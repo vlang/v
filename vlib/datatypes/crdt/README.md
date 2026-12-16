@@ -9,6 +9,28 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Registers
+
+#### LWWRegister[T] (Last-Write-Wins Register)
+A register holding a single value. Each write is tagged with a timestamp and the
+writing replica's identity. Merging keeps the write with the highest timestamp,
+breaking ties by the lexicographically greater replica identity.
+Local writes advance the timestamp strictly. If an explicit write or merge brings
+it to `max_i64`, `set` panics and leaves the register unchanged.
+
+```v nofmt
+import datatypes.crdt
+
+mut r1 := crdt.new_lwwregister_with_id[string]('node_a')
+mut r2 := crdt.new_lwwregister_with_id[string]('node_b')
+
+r1.set_with_timestamp('old', 10)
+r2.set_with_timestamp('new', 20)
+
+r1.merge(&r2)
+println(r1.get() or { 'unset' }) // new
+```
+
 ### Counters
 
 #### GCounter (Grow-only Counter)
