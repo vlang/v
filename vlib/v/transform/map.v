@@ -944,7 +944,8 @@ fn (t &Transformer) returned_const_map(id NodeId) bool {
 	source_id := t.unwrap_parens(id)
 	node := t.node_value(source_id)
 	if node.kind == .ident {
-		return t.collection_const_expr_for_ident(source_id) != none
+		// Lifted closure captures are registered as locals before lowering returns.
+		return t.var_type(node.value) == 0 && t.collection_const_expr_for_ident(source_id) != none
 	}
 	if node.kind != .selector || node.children_count != 1 { return false }
 	base := t.first_child_node(node)
