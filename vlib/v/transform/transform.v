@@ -23760,6 +23760,18 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 	if node.children_count > 0 {
 		original_fn_id := t.a.children[node.children_start]
 		original_fn := t.node_value(original_fn_id)
+		if original_fn.kind == .selector && original_fn.value in ['hex', 'bin', 'str_base']
+			&& original_fn.children_count == 1 {
+			receiver := t.first_child(original_fn)
+			name := source_type_name(t.node_type(receiver))
+			if flat.is_custom_integer_name(name) {
+				mut args := [t.transform_expr(receiver)]
+				for i in 1 .. node.children_count {
+					args << t.transform_expr(t.a.children[node.children_start + i])
+				}
+				return t.make_call_typed('${name}__${original_fn.value}', args, flat.source_type_string)
+			}
+		}
 		generic_callee := original_fn.kind == .index
 			&& t.generic_call_type_args(original_fn).len > 0
 		// Type arguments wrap a method selector but do not turn it into a runtime

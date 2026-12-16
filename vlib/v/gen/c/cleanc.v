@@ -1175,6 +1175,7 @@ mut:
 	libc_compat_fns                map[string]bool
 	tc                             &types.TypeChecker = unsafe { nil }
 	has_builtins                   bool
+	integer_widths                 []int
 	tmp_count                      int
 	line_start                     bool
 	field_name_set                 map[string]bool   // every struct field's C name (lazy) — for const/field collision checks
@@ -1510,9 +1511,10 @@ mut:
 
 struct TypeMetadataTextCache {
 mut:
-	texts  flat.TypeTextTable
-	ids    [4096]u32
-	states [4096]u8
+	integer_widths []int
+	texts          flat.TypeTextTable
+	ids            [4096]u32
+	states         [4096]u8
 }
 
 // AST text is immutable during collection. Remember both positive and negative
@@ -2423,8 +2425,12 @@ fn is_type_metadata_node_of_class(node &flat.Node, class u8, mut cache TypeMetad
 	if class & cgen_kind_class_sizeof != 0 && is_optional_sizeof_node(node) {
 		return true
 	}
-	return class & cgen_kind_class_typedef_text != 0
-		&& cache.may_need_array_typedef(node.value_text())
+	if class & cgen_kind_class_typedef_text == 0 { return false }
+	text := node.value_text()
+	if flat.is_custom_integer_name(text) {
+		cache.integer_widths << int(flat.integer_width(text))
+	}
+	return cache.may_need_array_typedef(text)
 }
 
 @[direct_array_access]
@@ -4649,6 +4655,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.collect_integer_widths()
 	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
@@ -5022,6 +5029,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	} else {
 		g.gen_pre_body_support_declarations()
 	}
+	g.emit_integer_width_helpers()
 	g.release_scoped_fn_items()
 	g.callback_wrapper_decls()
 	g.spawn_wrapper_decls()
@@ -7046,6 +7054,7 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 			else {}
 		}
 	}
+	g.integer_widths = cache.integer_widths
 	g.type_metadata_nodes_ready = true
 	g.embed_payload_nodes_ready = true
 	g.sizeof_offsetof_nodes_ready = true
@@ -15033,6 +15042,9 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 			return
 		}
 	}
+	if g.integer_widths.len > 0 && g.gen_width_cast(semantic_expected, id, semantic_actual, false) {
+		return
+	}
 	if expected is types.Primitive && expected.size <= 64
 		&& !is_f32_primitive(expected) && semantic_actual is types.Primitive
 		&& node.kind != .call {
@@ -17500,6 +17512,9 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 		&& g.callback_target_overrides.len == 0 {
 		return numeric_literal_c_text(&node)
 	}
+	if g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(id)) {
+		return g.expr_to_string(id)
+	}
 	if _ := int128_signedness(g.usable_expr_type(id)) {
 		// A 128-bit constant has to reach C as an expression built from the helpers.
 		// A cast to the struct representation plus a plain `<<` does not compile on
@@ -18766,7 +18781,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 				g.gen_boolean_infix(node, lhs_id, rhs_id)
 				return
 			}
-			if g.gen_int128_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type) {
+			if (g.integer_widths.len > 0 && g.gen_width_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type))
+				|| g.gen_int128_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type) {
 				g.expected_enum = old_expected_enum
 				return
 			}
@@ -18988,7 +19004,7 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					return
 				}
 			}
-			if g.gen_int128_prefix(node, child_id) {
+			if (g.integer_widths.len > 0 && g.gen_width_prefix(node.op, child_id)) || g.gen_int128_prefix(node, child_id) {
 				return
 			}
 			if node.op == .minus && g.gen_checked_integer_negation(id, child_id) {
@@ -19353,7 +19369,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					return
 				}
 			}
-			if g.gen_int128_inc_dec(node.op, child_id, g.usable_expr_type(child_id)) {
+			if g.gen_width_update(node.op, child_id, flat.empty_node, g.usable_expr_type(child_id), types.Type(types.int_))
+				|| g.gen_int128_inc_dec(node.op, child_id, g.usable_expr_type(child_id)) {
 				return
 			}
 			if child.kind == .ident && g.current_param_is_mut(child.value) {
@@ -20110,7 +20127,8 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 				ct = g.resolve_fn_ptr_type(ct)
 			}
 			cast_arg := g.a.nodes[int(cast_arg_id)]
-			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
+			if (g.integer_widths.len > 0 && g.gen_width_cast(target_type, cast_arg_id, cast_arg_type, true))
+				|| g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
 			}
 			if shared_alias_ptr := g.shared_alias_pointer_type_from_text(target_type_id) {
@@ -21730,6 +21748,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')
 	g.emit_int128_preamble()
+	g.emit_integer_width_types()
 	g.writeln('struct sync__Channel;')
 	g.writeln('typedef struct sync__Channel* chan;')
 	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ <= 201710L')

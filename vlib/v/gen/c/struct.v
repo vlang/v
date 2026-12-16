@@ -2817,6 +2817,10 @@ fn (mut g FlatGen) gen_default_value_for_type(typ types.Type) {
 }
 
 fn (mut g FlatGen) gen_default_value_for_clean_type(clean_typ types.Type) {
+	if clean_typ is types.Primitive && clean_typ.size > 64 && types.is_custom_integer(clean_typ) {
+		g.write(g.default_aggregate_open(g.value_c_type(clean_typ)) + '{0}}')
+		return
+	}
 	if clean_typ is types.Map {
 		g.write_new_map(clean_typ.key_type, clean_typ.value_type)
 		return
@@ -6905,6 +6909,10 @@ fn (mut g FlatGen) map_key_temp_c_type(key_type types.Type) string {
 fn (g &FlatGen) map_callback_names(key_type types.Type) (string, string, string, string) {
 	// Aliases have the same key representation and callbacks as their base type.
 	clean_key := unalias_type(key_type)
+	if clean_key is types.Primitive && types.is_custom_integer(clean_key) {
+		base := 'vbi_key_${clean_key.size}'
+		return '${base}_hash', '${base}_eq', '${base}_clone', 'map_free_nop'
+	}
 	if clean_key is types.String {
 		return 'map_hash_string', 'map_eq_string', 'map_clone_string', 'map_free_string'
 	}

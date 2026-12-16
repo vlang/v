@@ -6452,6 +6452,9 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 			return t.make_call_typed(method_name, [expr], flat.source_type_string)
 		}
 	}
+	if flat.is_custom_integer_name(source_type_name(clean_typ)) {
+		return t.make_call_typed(source_type_name(clean_typ) + '__str', [expr], flat.source_type_string)
+	}
 	match clean_typ {
 		flat.source_type_bool {
 			return t.make_scalar_str_call('bool.str', [expr])
@@ -9156,6 +9159,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 // would cut the value back to its low half.
 fn is_wide_integer_type_name(name_id u32) bool {
 	return name_id in [transform_source_type_u128, transform_source_type_i128]
+		|| flat.is_custom_integer_name(source_type_name(name_id))
 }
 
 // wide_integer_format_conversion lowers a format specifier on a 128-bit value. The
@@ -9198,11 +9202,16 @@ fn (mut t Transformer) wide_integer_format_conversion(expr NodeId, typ_id u32, f
 		width = w
 	}
 	if base > 0 {
-		text = t.make_call_typed('u128__str_base',
-			[
-				t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
-				t.make_int_literal(base),
-			], flat.source_type_string)
+		type_name := source_type_name(t.trimmed_type_id(typ_id))
+		if flat.is_custom_integer_name(type_name) {
+			text = t.make_call_typed(type_name + '__str_base', [expr, t.make_int_literal(base)], flat.source_type_string)
+		} else {
+			text = t.make_call_typed('u128__str_base',
+				[
+					t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
+					t.make_int_literal(base),
+				], flat.source_type_string)
+		}
 		if format == 'X' {
 			text = t.make_call_typed('v3_string_upper_ascii', [text], flat.source_type_string)
 		}

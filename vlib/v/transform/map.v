@@ -1543,6 +1543,10 @@ fn (t &Transformer) map_callback_names_for_type(key_type_id u32) (string, string
 	}
 	if !isnil(t.tc) {
 		clean := t.tc.parse_type(normalized_key)
+		if clean is types.Primitive && types.is_custom_integer(clean) {
+			base := 'vbi_key_${clean.size}'
+			return '${base}_hash', '${base}_eq', '${base}_clone', 'map_free_nop'
+		}
 		if clean is types.ArrayFixed {
 			base := '${t.tc.c_type(clean)}_map_key'
 			return '${base}_hash', '${base}_eq', '${base}_clone', '${base}_free'
