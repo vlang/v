@@ -2415,6 +2415,57 @@ fn test_retire_connection_id_lost_by_timer_is_resent() {
 
 // resend_test_crypto returns the CRYPTO frames in an Initial or Handshake
 // datagram the client sent, decrypted with the client's own `keys`.
+// build_test_hello_retry_request_with_cookie builds a cookie-only HRR
+// (RFC 8446 §4.1.4), the shape that keeps the client's key share.
+fn build_test_hello_retry_request_with_cookie(cookie []u8) ![]u8 {
+	mut body := []u8{}
+	body << u8(0x03)
+	body << u8(0x03)
+	body << hello_retry_request_random[..].clone()
+	body << u8(0)
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
+	body << u8(0)
+	mut ext := []u8{}
+	mut sv := []u8{}
+	sv << u8(tls_version_1_3 >> 8)
+	sv << u8(tls_version_1_3)
+	ext << encode_extension(ext_supported_versions, sv)!
+	mut ck := []u8{}
+	ck << u8(cookie.len >> 8)
+	ck << u8(cookie.len)
+	ck << cookie
+	ext << encode_extension(ext_cookie, ck)!
+	body << u8(ext.len >> 8)
+	body << u8(ext.len)
+	body << ext
+	return encode_handshake_message(.server_hello, body)!
+}
+
+// After a HelloRetryRequest the client sends ClientHello2 on the Initial
+// CRYPTO stream at the next offset, not at zero.
+fn test_hello_retry_request_queues_client_hello2_at_the_next_crypto_offset() {
+	mut c := resend_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	ch1_len := u64(c.client_hello.len)
+	hrr := build_test_hello_retry_request_with_cookie('retry-cookie'.bytes())!
+	hrr_msg, _ := parse_handshake_message(hrr)!
+	c.dispatch_handshake_message(hrr_msg, hrr)!
+	mut result := PollResult{}
+	c.drain_outgoing(u64(1000), mut result)!
+	assert result.outgoing.len == 1
+	mut crypto := []CryptoFrame{}
+	for frame in resend_test_frames(result.outgoing[0], c.initial_keys_client)! {
+		if frame is CryptoFrame {
+			crypto << frame
+		}
+	}
+	assert crypto.len == 1
+	assert crypto[0].offset == ch1_len
+}
+
 fn resend_test_crypto(datagram QuicDatagram, keys QuicPacketProtectionKeys) ![]CryptoFrame {
 	mut found := []CryptoFrame{}
 	for frame in resend_test_frames(datagram, keys)! {
