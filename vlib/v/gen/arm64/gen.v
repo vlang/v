@@ -884,12 +884,13 @@ fn (mut g Gen) reuse_saved_pair(func &ssa.Function) int {
 		if g.value_homes[index] == reg { return 0 }
 	}
 	mut best := 0
-	mut reads := 1
-	// Match the scalar prefix used by parameter allocation. Single-use
-	// parameters can already share their spill slot with an initial store.
+	// Prefer the result pointer to a single read. An initial store can
+	// already share the parameter spill slot, so keep that slot intact.
+	mut reads := int(g.is_large_struct_type(func.typ))
 	for pi, use in g.param_uses {
 		id := func.params[pi]
 		if pi >= 8 || !g.regalloc_scalar(id) || g.is_float_type(g.m.values[id].typ) { break }
+		if use.count == 1 && use.stored { continue }
 		if use.needs_slot && use.count > reads && g.m.values[id].index == pi
 			&& g.value_home_reg(id) == 0 {
 			best = int(id)
