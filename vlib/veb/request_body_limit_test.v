@@ -144,3 +144,109 @@ fn test_conflicting_lengths_cannot_hide_an_oversized_body() {
 	}
 	assert parse_limited_body('Content-Length: 3\r\nContent-Length: 3', 'abc', 3, false)! == 'abc'
 }
+
+// Reject oversized bodies with 413 before calling the handler.
+struct LimitBodyApp {
+	Middleware[LimitBodyContext]
+}
+
+struct LimitBodyContext {
+	Context
+}
+
+@['/upload'; post]
+fn (app &LimitBodyApp) upload(mut ctx LimitBodyContext) Result {
+	return ctx.text('stored ${ctx.req.data.len} bytes')
+}
+
+@['/ping'; post]
+fn (app &LimitBodyApp) ping(mut ctx LimitBodyContext) Result {
+	return ctx.text('pong')
+}
+
+// limited_request posts one body through an app whose `/upload` route allows
+// ten bytes.
+fn limited_request(url string, body string) &Context {
+	return request_with_limit(10, url, body)
+}
+
+// request_with_limit posts one body through an app whose `/upload` route allows
+// `max_bytes` bytes.
+fn request_with_limit(max_bytes int, url string, body string) &Context {
+	mut app := LimitBodyApp{}
+	app.route_use('/upload', body_limit[LimitBodyContext](max_bytes))
+	return render_request[LimitBodyApp, LimitBodyContext](mut app, http.Request{
+		method: .post
+		url:    url
+		data:   body
+		header: http.new_header_from_map({
+			http.CommonHeader.host:           'localhost'
+			http.CommonHeader.content_type:   'text/plain'
+			http.CommonHeader.content_length: '${body.len}'
+		})
+	}) or { panic(err) }
+}
+
+fn test_a_body_within_the_limit_reaches_the_handler() {
+	ctx := limited_request('/upload', '12345')
+	assert ctx.res.status_code == int(http.Status.ok)
+	assert ctx.res.body == 'stored 5 bytes'
+}
+
+fn test_a_body_at_exactly_the_limit_reaches_the_handler() {
+	ctx := limited_request('/upload', '1234567890')
+	assert ctx.res.status_code == int(http.Status.ok)
+}
+
+fn test_a_body_past_the_limit_is_refused_with_413() {
+	ctx := limited_request('/upload', '12345678901')
+	assert ctx.res.status_code == int(http.Status.request_entity_too_large)
+	assert ctx.res.body.contains('exceeds the limit of 10 bytes')
+}
+
+fn test_a_route_without_the_limit_is_unaffected() {
+	// The same oversized body on an unprotected route answers normally: the
+	// limit is per route, not global.
+	ctx := limited_request('/ping', '12345678901')
+	assert ctx.res.status_code == int(http.Status.ok)
+	assert ctx.res.body == 'pong'
+}
+
+fn test_a_limit_of_zero_refuses_any_non_empty_body() {
+	empty := request_with_limit(0, '/upload', '')
+	assert empty.res.status_code == int(http.Status.ok)
+	assert empty.res.body == 'stored 0 bytes'
+	one_byte := request_with_limit(0, '/upload', '1')
+	assert one_byte.res.status_code == int(http.Status.request_entity_too_large)
+	assert one_byte.res.body == 'request body of 1 bytes exceeds the limit of 0 bytes'
+}
+
+fn test_http1_request_head_byte_limit_maps_to_431() {
+	assert request_head_error_response(http.RequestHeaderLimitError{}).bytestr() == http_431_response.bytestr()
+	assert request_head_error_response(http.HeaderLimitError{}).bytestr() == http_431_response.bytestr()
+}
+
+fn test_malformed_request_line_maps_to_400_with_body() {
+	// An empty request target or a doubled space before the HTTP version is a
+	// client error, so the raw response is a framed 400, never an empty 500.
+	// See https://github.com/vlang/v/issues/32333.
+	for head in ['GET  HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n',
+		'GET /  HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'] {
+		http.parse_request_head_str(head) or {
+			resp := http.parse_response(request_head_error_response(err).bytestr()) or {
+				panic(err)
+			}
+			assert resp.status_code == int(http.Status.bad_request)
+			assert resp.body == '400 Bad Request'
+			assert resp.header.get(.content_length) or { '' } == resp.body.len.str()
+			assert resp.header.get(.connection) or { '' } == 'close'
+			continue
+		}
+		assert false, 'accepted malformed request head: ' + head
+	}
+}
+
+fn test_listening_process_ids_from_lsof_output() {
+	assert listening_process_ids_from_lsof_output('42\n123\n') == [42, 123]
+	assert listening_process_ids_from_lsof_output('42\ninvalid\n0\n-1\n') == [42]
+}
