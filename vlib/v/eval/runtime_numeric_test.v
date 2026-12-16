@@ -60,3 +60,27 @@ fn main() {
 }
 ') or { panic(err) }
 }
+
+fn test_eval_custom_integer_precision_and_storage() {
+	mut e := create()
+	e.run_text('
+fn main() {
+	mut color := u24(0xff_ffff)
+	color++
+	assert color == 0
+	color -= 1
+	assert color == 16777215
+	assert sizeof(u24) == 3
+	assert sizeof(i41) == 6
+	assert u1(1) + u1(1) == 0
+	assert i1(-1) / i1(-1) == -1
+	assert ~u7(1) == 126
+	assert i7(-1).hex() == "7f"
+	assert u24(5).bin() == "101"
+	assert i7(-1) >>> 1 == 63
+	n := 17
+	assert i17(-2) >> n == -1
+	assert u63(0x7fff_ffff_ffff_ffff) + 1 == 0
+}
+') or { panic(err) }
+}

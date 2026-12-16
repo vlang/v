@@ -1937,7 +1937,7 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 }
 
 fn (mut e Eval) apply_assignment_op(op flat.Op, left Value, rhs Value, typ u32) !Value {
-	if e.comptime_mode {
+	if e.comptime_mode || custom_integer_width(typ) > 0 {
 		operator := match op {
 			.plus_assign { flat.Op.plus }
 			.minus_assign { flat.Op.minus }
@@ -5067,6 +5067,9 @@ fn (mut e Eval) eval_array_init(node &flat.Node) !Value {
 
 fn (mut e Eval) eval_array_init_flow(node &flat.Node) !FlowSignal {
 	array_type_name := if node.typ != 0 { node.typ } else { node.source_value_id() }
+	if flat.packed_element(flat.source_type_name(array_type_name)) != '' {
+		return error('v.eval: bit-packed arrays are unsupported')
+	}
 	is_fixed_array := is_fixed_array_type_name(array_type_name)
 	elem_type_name := if is_fixed_array {
 		fixed_array_elem_type_name(array_type_name)
@@ -5498,7 +5501,7 @@ fn (mut e Eval) apply_postfix_target_flow(target_id flat.NodeId, op flat.Op) !Fl
 }
 
 fn (mut e Eval) apply_postfix_op(op flat.Op, old Value, typ u32) !Value {
-	if e.comptime_mode && op in [.inc, .dec] {
+	if (e.comptime_mode || custom_integer_width(typ) > 0) && op in [.inc, .dec] {
 		return e.comptime_typed_infix(if op == .inc { .plus } else { .minus }, old, Value(i64(1)), e.comptime_numeric_type(typ))
 	}
 	if op == .inc {
@@ -6287,6 +6290,17 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 		return MethodCallResult{ value: result.value, receiver: receiver, mutated_args: result.mutated_args }
 	}
 	static_type_name := e.normalize_type_name(receiver_type_name_id)
+	if receiver is i64 && custom_integer_width(static_type_name) > 0
+		&& ((method_name in ['hex', 'bin'] && args.len == 0) || (method_name == 'str_base' && args.len == 1)) {
+		base := match method_name {
+			'hex' { 16 }
+			'bin' { 2 }
+			else { int(e.value_as_int(args[0])!) }
+		}
+		if base < 2 || base > 36 { return error('v.eval: invalid integer base') }
+		text := format_custom_integer(receiver, custom_integer_width(static_type_name), base)
+		return MethodCallResult{ value: Value(text), receiver: receiver }
+	}
 	if receiver is StructValue
 		&& receiver.type_name in [comptime_builtin_message_error, flat.source_type_id('MessageError'),
 			flat.source_type_id('builtin.MessageError')]
@@ -7569,12 +7583,12 @@ fn (e &Eval) cast_value_in_module(value Value, type_name_id u32, module_name str
 	}
 	target_name := e.qualify_type_name(module_name, name)
 	source := e.unwrap_sum_cast_value(value, target_name)
-	if name in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16, flat.source_type_i32,
-		flat.source_type_i64, flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-		flat.source_type_u64, flat.source_type_isize, flat.source_type_uint, flat.source_type_rune,
-		flat.source_type_char] {
+	if comptime_is_integer_type(name) {
 		integer := e.value_as_int(source)!
 		return Value(e.comptime_integer_cast(integer, name))
+	}
+	if flat.is_custom_integer_name(flat.source_type_name(name)) {
+		return error('v.eval: unsupported integer width `${flat.source_type_name(name)}`')
 	}
 	if name in [flat.source_type_f32, flat.source_type_f64] {
 		float_value := e.value_as_f64(source)!
@@ -7965,6 +7979,18 @@ fn (e &Eval) sizeof_type_layout(raw_name_id u32, module_name string, seen []Type
 	}
 	if shape.has(.array_type) || name_id == eval_type_array {
 		return TypeLayout{ size: 6 * pointer_size, align: pointer_size }
+	}
+	name := flat.source_type_name(name_id)
+	if flat.is_custom_integer_name(name) {
+		size := (i64(flat.integer_width(name)) + 7) / 8
+		align := if size in [i64(1), 2, 4] {
+			size
+		} else if size % 8 == 0 {
+			i64(8)
+		} else {
+			i64(1)
+		}
+		return TypeLayout{ size: size, align: align }
 	}
 	return match name_id {
 		flat.source_type_bool, flat.source_type_i8, flat.source_type_u8, flat.source_type_char {

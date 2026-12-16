@@ -170,11 +170,25 @@ fn comptime_integer_literal(text string) !i64 {
 	return i64(strconv.common_parse_uint(clean, base, 64, true, true)!)
 }
 
+fn custom_integer_width(typ u32) int {
+	if typ == 0 || !flat.source_type_shape(typ).has(.builtin_alias) { return 0 }
+	name := flat.source_type_name(typ)
+	if !flat.is_custom_integer_name(name) { return 0 }
+	width := int(flat.integer_width(name))
+	return if width < 64 { width } else { 0 }
+}
+
+fn is_unsigned_integer_type(typ u32) bool {
+	return typ in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
+		flat.source_type_u64, flat.source_type_uint, flat.source_type_char]
+		|| (custom_integer_width(typ) > 0 && flat.source_type_name(typ)[0] == `u`)
+}
+
 fn comptime_is_integer_type(typ u32) bool {
 	return typ in [flat.source_type_int, flat.source_type_i8, flat.source_type_i16,
 		flat.source_type_i32, flat.source_type_i64, flat.source_type_u8, flat.source_type_u16,
 		flat.source_type_u32, flat.source_type_u64, flat.source_type_isize, flat.source_type_uint,
-		flat.source_type_rune, flat.source_type_char]
+		flat.source_type_rune, flat.source_type_char] || custom_integer_width(typ) > 0
 }
 
 fn (e &Eval) comptime_integer_cast(value i64, typ u32) i64 {
@@ -199,7 +213,14 @@ fn (e &Eval) comptime_integer_cast(value i64, typ u32) i64 {
 				value
 			}
 		}
-		else { return value }
+		else {
+			width := custom_integer_width(typ)
+			if width == 0 { return value }
+			bits := u64(value) & ((u64(1) << width) - 1)
+			if flat.source_type_name(typ)[0] == `u` { return i64(bits) }
+			sign := u64(1) << (width - 1)
+			return i64((bits ^ sign) - sign)
+		}
 	}
 }
 
@@ -349,6 +370,9 @@ fn (e &Eval) comptime_infix_operand_type(node &flat.Node) u32 {
 	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
 		left := e.comptime_numeric_type(e.infer_expr_type_name(e.child(node, 0)))
 		if node.op == .right_shift_unsigned {
+			if custom_integer_width(left) > 0 {
+				return flat.source_type_id('u' + flat.source_type_name(left)[1..])
+			}
 			return match left {
 				flat.source_type_i8 { flat.source_type_u8 }
 				flat.source_type_i16 { flat.source_type_u16 }
@@ -377,10 +401,8 @@ fn (e &Eval) comptime_mixed_sign_comparison(node &flat.Node, left Value, right V
 	left_type := e.comptime_numeric_type(e.infer_expr_type_name(left_id))
 	right_type := e.comptime_numeric_type(e.infer_expr_type_name(right_id))
 	if !comptime_is_integer_type(left_type) || !comptime_is_integer_type(right_type) { return none }
-	unsigned_types := [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-		flat.source_type_u64, flat.source_type_uint, flat.source_type_char]
-	left_unsigned := left_type in unsigned_types
-	right_unsigned := right_type in unsigned_types
+	left_unsigned := is_unsigned_integer_type(left_type)
+	right_unsigned := is_unsigned_integer_type(right_type)
 	if left_unsigned == right_unsigned { return none }
 	// Untyped literals adopt the other operand's storage type. All other mixed
 	// comparisons convert each operand separately, preserving negative signed
@@ -435,8 +457,7 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source
 	if left is EnumValue { return e.comptime_typed_infix(op, Value(left.value), right, typ) }
 	if right is EnumValue { return e.comptime_typed_infix(op, left, Value(right.value), typ) }
 	if left is i64 && right is i64 && comptime_is_integer_type(typ) {
-		unsigned := typ in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
-			flat.source_type_u64, flat.source_type_uint, flat.source_type_char]
+		unsigned := is_unsigned_integer_type(typ)
 		if unsigned {
 			lhs := u64(e.comptime_integer_cast(left, typ))
 			rhs := u64(e.comptime_integer_cast(right, typ))
@@ -475,11 +496,17 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source
 			}
 		}
 		if op in [.left_shift, .right_shift, .right_shift_unsigned] {
-			width := e.sizeof_type_layout(typ, 'builtin', []).size * 8
-			if right < 0 || right >= width {
-				return Value(i64(0))
+			precision := custom_integer_width(typ)
+			width := if precision > 0 {
+				i64(precision)
+			} else {
+				e.sizeof_type_layout(typ, 'builtin', []).size * 8
 			}
 			lhs := e.comptime_integer_cast(left, typ)
+			if right < 0 || right >= width {
+				if precision > 0 && op == .right_shift && lhs < 0 { return Value(i64(-1)) }
+				return Value(i64(0))
+			}
 			shifted := if op == .left_shift {
 				i64(u64(lhs) << right)
 			} else if unsigned || op == .right_shift_unsigned {
@@ -505,7 +532,9 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source
 }
 
 fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
-	if !e.comptime_mode { return e.apply_prefix(op, value) }
+	if !e.comptime_mode && custom_integer_width(source_type) == 0 {
+		return e.apply_prefix(op, value)
+	}
 	typ := comptime_promoted_integer_type(e.comptime_numeric_type(source_type))
 	if value is i64 && comptime_is_integer_type(typ) && op in [.minus, .bit_not] {
 		result := if op == .minus { i64(u64(0) - u64(value)) } else { ~value }
