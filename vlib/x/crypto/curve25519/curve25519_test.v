@@ -139,8 +139,6 @@ fn test_low_order_points() ! {
 fn test_legacy_scalar_mult() ! {
 	for mut item in tests_vectors {
 		mut got := []u8{len: 32}
-		// clamp the input, because scalar_mult assumed its has been clamped
-		clamp(mut item.input)!
 		scalar_mult(mut got, mut item.input, item.base)!
 		assert got == item.expect
 	}
