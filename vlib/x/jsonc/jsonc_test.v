@@ -92,9 +92,14 @@ fn test_is_valid_rejects_malformed_json() {
 	assert !is_valid('/* unterminated')
 }
 
+const string_quotes = ['"', "'"]!
+const ascii_newlines = ['\n', '\r', '\r\n']!
+const unicode_line_separators = ['\u2028', '\u2029']!
+const json5_line_terminators = ['\n', '\r', '\r\n', '\u2028', '\u2029']!
+
 fn test_public_api_rejects_unescaped_newlines_as_syntax_errors() {
-	for quote in ['"', "'"] {
-		for separator in ['\n', '\r', '\r\n'] {
+	for quote in string_quotes {
+		for separator in ascii_newlines {
 			text := '{"name":' + quote + 'a' + separator + 'b' + quote + '}'
 			assert !is_valid(text)
 			assert violation(text) == none
@@ -109,7 +114,7 @@ fn test_public_api_rejects_unescaped_newlines_as_syntax_errors() {
 }
 
 fn test_public_api_accepts_unescaped_unicode_line_separators_in_strings() {
-	for separator in ['\u2028', '\u2029'] {
+	for separator in unicode_line_separators {
 		text := '{"name":"a' + separator + 'b"}'
 		assert is_valid(text)
 		assert violation(text) == none
@@ -339,9 +344,11 @@ fn test_public_api_byte_range_is_a_usable_slice() {
 	assert false, 'expected an unquoted multibyte key to be reported'
 }
 
+const token_indents = ['', '  ']!
+
 fn test_public_api_token_positions_after_carriage_returns() {
-	for separator in ['\n', '\r', '\r\n'] {
-		for indent in ['', '  '] {
+	for separator in ascii_newlines {
+		for indent in token_indents {
 			text := '// heading' + separator + '{' + separator + indent + 'clé: 1}'
 			start := text.index('clé') or { panic('missing key') }
 			v := violation(text) or { panic('expected an unquoted key violation') }
@@ -765,7 +772,7 @@ fn test_lex_rejects_raw_control_character() {
 }
 
 fn test_lex_positions_after_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		text := '/* heading' + separator + separator + ' */{"a":"\\v"}'
 		v := lex_violation(text)
 		start := text.index('\\v') or { panic('missing escape') }
@@ -865,7 +872,7 @@ fn test_strip_comments_preserves_byte_offsets() {
 }
 
 fn test_strip_comments_preserves_all_line_terminator_bytes() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		prefix := '/* é🎼'
 		text := prefix + separator + ' note' + separator + '*/{"a":1}'
 		expected := ' '.repeat(prefix.len) + separator + ' '.repeat(5) + separator +
@@ -889,7 +896,7 @@ fn stripped_comment_decode_error_location(text string) (int, int) {
 }
 
 fn test_strip_comments_keeps_following_decode_error_positions() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		text := '\uFEFF/* heading' + separator + separator + ' */{"clé":false}'
 		stripped := strip_comments(text)
 		assert stripped.len == text.len
@@ -1006,8 +1013,10 @@ fn test_validate_rejects_unquoted_keys() {
 	assert violation_in('{"x": 1, b: 2}').message.contains('not quoted')
 }
 
+const escaped_unquoted_keys = [r'\u0061', r'clé\u0031', r'\u0074rue', r'Inf\u0069nity']!
+
 fn test_validate_escaped_unquoted_keys_keep_original_spans() {
-	for key in [r'\u0061', r'clé\u0031', r'\u0074rue', r'Inf\u0069nity'] {
+	for key in escaped_unquoted_keys {
 		text := '/* 🎼 */{\r\n  ' + key + ': 1}'
 		v := violation_in(text)
 		assert v != nil
@@ -1126,7 +1135,7 @@ fn test_validate_positions_recover_byte_offsets() {
 }
 
 fn test_validate_positions_after_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		// Unicode line separators are legal inside comments, which the rune pass ignores.
 		text := '\uFEFF{/* heading' + separator + separator + ' */\tclé: 1}'
 		v := violation_in(text)
