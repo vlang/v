@@ -1,0 +1,15 @@
+vlib/v/parser/tests/tmpl_html_at_html_line_err.html:4:2: error: expected 1 argument, but got 2 (veb action: main__main)
+    2 | <ul>
+    3 | @for item in items
+    4 | @html('tmpl_html_after_call_card.html', item, 5)
+      |  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    5 | @end
+    6 | </ul>
+called from vlib/v/parser/tests/tmpl_html_at_html_line_err.vv:4:10
+    2 | 
+    3 | fn main() {
+    4 |     println($html('tmpl_html_at_html_line_err.html', ['a']))
+      |             ^
+    5 | }
+Details: have (string, int literal)
+         want (string)

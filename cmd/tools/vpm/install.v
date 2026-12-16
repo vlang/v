@@ -46,7 +46,7 @@ fn vpm_install(query []string) {
 		path := os.join_path(root_dir, 'v.mod')
 		manifest := vmod.from_file(path) or {
 			label := if is_local_project { './v.mod' } else { path }
-			vpm_error('failed to read `${label}`', details: err.msg())
+			vpm_error('failed to read `${label}`: ${err.msg()}')
 			exit(1)
 		}
 		project_deps_for_manifest(root_dir, manifest) or {
