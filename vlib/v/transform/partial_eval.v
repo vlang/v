@@ -8,7 +8,10 @@
 //
 // The flat AST has no resolved symbols, so names are matched by text with
 // conservative rules: constants and functions are keyed by `module.name` and
-// looked up in the module of the file being rewritten, and inside a function
+// looked up in the module of the file being rewritten. A short module name
+// declared in more than one directory (`io.util` and `os.util` are both
+// `module util`) is ambiguous, so nothing is collected or substituted for it.
+// Inside a function
 // every name bound locally (parameters, declarations, loop variables, closure
 // captures, lambda parameters and implicit `it`/`err`/`a`/`b`) is never
 // substituted, even outside the block that binds it. Top-level statements of a
@@ -48,11 +51,14 @@ pub mut:
 // partial_eval runs the pass over every file root of `a`.
 pub fn partial_eval(mut a flat.FlatAst, config PartialEvalConfig) PartialEvalResult {
 	mut result := PartialEvalResult{}
+	ambiguous := ambiguous_module_names(a)
 	for raw_id in a.file_node_ids {
 		root := flat.NodeId(raw_id)
+		mod := file_module_name(a, root)
 		scope := PartialEvalScope{
-			mod:    file_module_name(a, root)
-			locals: file_local_names(a, root)
+			mod:       mod
+			ambiguous: mod in ambiguous
+			locals:    file_local_names(a, root)
 		}
 		partial_eval_node(mut a, root, config, scope, mut result)
 	}
@@ -62,8 +68,11 @@ pub fn partial_eval(mut a flat.FlatAst, config PartialEvalConfig) PartialEvalRes
 // PartialEvalScope is the name context of the node being rewritten: the module
 // of its file and the names bound locally in the enclosing function.
 struct PartialEvalScope {
-	mod    string
-	locals map[string]bool
+	mod string
+	// ambiguous is set when `mod` names modules in several directories, so a
+	// bare name cannot be resolved by its text and is never substituted.
+	ambiguous bool
+	locals    map[string]bool
 }
 
 // implicit_local_names are bound by the compiler without a declaration: `err`
@@ -75,9 +84,46 @@ fn (s &PartialEvalScope) is_local(name string) bool {
 	return name in s.locals
 }
 
-// key returns the config key a bare `name` resolves to in this scope.
+// key returns the config key a bare `name` resolves to in this scope, or ''
+// (never a config key) when the module of the scope is ambiguous.
 fn (s &PartialEvalScope) key(name string) string {
+	if s.ambiguous {
+		return ''
+	}
 	return '${s.mod}.${name}'
+}
+
+// ambiguous_module_names returns the short module names declared by files in
+// more than one directory. The flat AST keys modules by that short name only,
+// so constants of such modules could be confused with each other.
+fn ambiguous_module_names(a &flat.FlatAst) map[string]bool {
+	mut dirs := map[string]string{}
+	mut ambiguous := map[string]bool{}
+	for raw_id in a.file_node_ids {
+		root := flat.NodeId(raw_id)
+		file_node := a.node(root)
+		// Empty `.file` markers precede each parsed file and declare nothing.
+		if file_node.children_count == 0 {
+			continue
+		}
+		mod := file_module_name(a, root)
+		dir := file_dir(file_node.value_text())
+		if prev := dirs[mod] {
+			if prev != dir {
+				ambiguous[mod] = true
+			}
+		} else {
+			dirs[mod] = dir
+		}
+	}
+	return ambiguous
+}
+
+// file_dir returns the directory part of a file path, accepting both `/` and
+// `\` separators.
+fn file_dir(path string) string {
+	idx := path.replace('\\', '/').last_index_u8(`/`)
+	return if idx < 0 { '' } else { path[..idx] }
 }
 
 // file_module_name returns the module declared by a file root, `main` if none.
@@ -181,15 +227,22 @@ fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]boo
 // to a fixed point, but one level is enough to remove the common
 // `default_x()` accessors without risking unbounded unfolding.
 pub fn collect_partial_eval_config(a &flat.FlatAst) PartialEvalConfig {
+	ambiguous := ambiguous_module_names(a)
 	mut consts := map[string]ConstValue{}
 	for raw_id in a.file_node_ids {
 		root := flat.NodeId(raw_id)
-		collect_const_values(a, root, file_module_name(a, root), mut consts)
+		mod := file_module_name(a, root)
+		if mod !in ambiguous {
+			collect_const_values(a, root, mod, mut consts)
+		}
 	}
 	mut fn_consts := map[string]ConstValue{}
 	for raw_id in a.file_node_ids {
 		root := flat.NodeId(raw_id)
-		collect_fn_constants(a, root, file_module_name(a, root), consts, mut fn_consts)
+		mod := file_module_name(a, root)
+		if mod !in ambiguous {
+			collect_fn_constants(a, root, mod, consts, mut fn_consts)
+		}
 	}
 	return PartialEvalConfig{
 		consts:    consts
@@ -362,10 +415,26 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 			}
 			return id
 		}
+		.spawn_expr {
+			// `spawn f()` and `go f()` need a call operand to start a thread, so
+			// the call itself is never folded; only its arguments are rewritten.
+			for i, kid in a.children_of(node) {
+				if a.node(kid).kind == .call {
+					partial_eval_call_args(mut a, kid, config, scope, mut result)
+					continue
+				}
+				new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
+				if new_kid != kid {
+					a.set_child_slot(id, int(node.children_start) + i, new_kid)
+				}
+			}
+			return id
+		}
 		.fn_decl {
 			fn_scope := PartialEvalScope{
-				mod:    scope.mod
-				locals: fn_local_names(a, id)
+				mod:       scope.mod
+				ambiguous: scope.ambiguous
+				locals:    fn_local_names(a, id)
 			}
 			partial_eval_children(mut a, id, config, fn_scope, mut result)
 			return id
@@ -398,6 +467,22 @@ fn partial_eval_children(mut a flat.FlatAst, id flat.NodeId, config PartialEvalC
 	node := a.node(id)
 	kids := a.children_of(node)
 	for i, kid in kids {
+		new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
+		if new_kid != kid {
+			a.set_child_slot(id, int(node.children_start) + i, new_kid)
+		}
+	}
+}
+
+// partial_eval_call_args rewrites the arguments of a call, leaving its callee
+// (the first child) and the call node itself in place.
+fn partial_eval_call_args(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfig, scope &PartialEvalScope, mut result PartialEvalResult) {
+	node := a.node(id)
+	kids := a.children_of(node)
+	for i, kid in kids {
+		if i == 0 {
+			continue
+		}
 		new_kid := partial_eval_node(mut a, kid, config, scope, mut result)
 		if new_kid != kid {
 			a.set_child_slot(id, int(node.children_start) + i, new_kid)

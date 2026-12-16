@@ -3,6 +3,8 @@ module transform
 import os
 import v.astjson
 import v.flat
+import v.parser
+import v.pref
 
 const fixture_source = 'module main
 
@@ -505,4 +507,135 @@ fn test_script_select_receive_variable_shadows_const() {
 		collect_ident_names(a, flat.NodeId(raw_id), mut idents)
 	}
 	assert idents.filter(it == 'n').len == 2
+}
+
+const spawn_source = 'module main
+
+const n = 2
+
+fn val() int {
+	return 3
+}
+
+fn twice(x int) int {
+	return x * 2
+}
+
+fn main() {
+	t := spawn val()
+	println(t.wait())
+	u := go twice(n)
+	println(u.wait())
+}
+'
+
+// find_kind_children returns the child kinds of every node of `kind`.
+fn find_kind_children(a &flat.FlatAst, id flat.NodeId, kind flat.NodeKind, mut out [][]flat.NodeKind) {
+	node := a.node(id)
+	if node.kind == kind {
+		out << a.children_of(node).map(a.node(it).kind)
+	}
+	for child in a.children_of(node) {
+		find_kind_children(a, child, kind, mut out)
+	}
+}
+
+fn test_spawn_call_is_not_folded() {
+	mut a := parse_source(spawn_source)
+	config := collect_partial_eval_config(a)
+	assert config.fn_consts['main.val'].value == '3'
+	res := partial_eval(mut a, config)
+	assert res.folded_calls == 0
+	mut spawns := [][]flat.NodeKind{}
+	mut calls := [][]flat.NodeKind{}
+	for raw_id in a.file_node_ids {
+		find_kind_children(a, flat.NodeId(raw_id), .spawn_expr, mut spawns)
+		find_kind_children(a, flat.NodeId(raw_id), .call, mut calls)
+	}
+	assert spawns.len == 2
+	for kids in spawns {
+		assert kids == [flat.NodeKind.call]
+	}
+	// The argument of `go twice(n)` is still substituted.
+	assert res.folded_idents == 1
+	assert calls.any(it == [flat.NodeKind.ident, .int_literal])
+}
+
+// parse_tree writes `files` (relative path => source) under a fresh directory
+// and parses them into one AST.
+fn parse_tree(name string, files map[string]string) flat.FlatAst {
+	root := os.join_path(os.vtmp_dir(), 'partial_eval_${name}_${os.getpid()}')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut paths := []string{}
+	for rel, source in files {
+		path := os.join_path(root, rel)
+		os.mkdir_all(os.dir(path)) or { panic(err) }
+		os.write_file(path, source) or { panic(err) }
+		paths << path
+	}
+	mut prefs := pref.new_preferences()
+	prefs.enable_globals = true
+	prefs.is_fmt = true
+	mut p := parser.Parser.new(prefs)
+	ptr := p.parse_files(paths)
+	return *ptr
+}
+
+fn test_same_short_module_in_two_directories_is_not_substituted() {
+	mut a := parse_tree('dup_mod', {
+		'a/util/u.v': 'module util
+
+const x = 1
+
+pub fn d() int {
+	return x
+}
+
+pub fn e() int {
+	return x + 1
+}
+'
+		'b/util/u.v': 'module util
+
+const x = 2
+
+pub fn f() int {
+	return x
+}
+'
+	})
+	config := collect_partial_eval_config(a)
+	assert 'util.x' !in config.consts
+	assert 'util.d' !in config.fn_consts
+	res := partial_eval(mut a, config)
+	assert res.folded_idents == 0
+	assert res.folded_calls == 0
+	assert fn_return_value(a, 'd') == 'ident:x'
+	assert fn_return_value(a, 'f') == 'ident:x'
+	// A hand-made config is not applied to the ambiguous module either.
+	res2 := partial_eval(mut a, PartialEvalConfig{
+		consts: {
+			'util.x': int_value('2')
+		}
+	})
+	assert res2.folded_idents == 0
+	// The same module split over files of one directory is still folded.
+	mut b := parse_tree('one_mod', {
+		'c/util/a.v': 'module util
+
+const x = 5
+'
+		'c/util/b.v': 'module util
+
+pub fn d() int {
+	return x
+}
+'
+	})
+	one := collect_partial_eval_config(b)
+	assert one.consts['util.x'].value == '5'
+	assert partial_eval(mut b, one).folded_idents == 1
+	assert fn_return_value(b, 'd') == 'int_literal:5'
 }
