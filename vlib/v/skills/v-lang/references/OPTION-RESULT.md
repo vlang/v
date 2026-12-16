@@ -19,7 +19,52 @@
 Prefer `!T` as the default. An option forces every caller to invent a meaning for
 `none`; a result at least makes them read the message.
 
+## Taking the address of an option field
+
+`&token.letter` points to the whole option, even when it holds `none`. Use `*field` in a guard
+to read the option. Only the assignment through the pointer requires `unsafe`.
+
+```v
+struct Token {
+mut:
+	letter ?rune
+}
+
+fn set_letter(field &?rune) {
+	unsafe {
+		*field = `é`
+	}
+}
+
+fn main() {
+	mut token := Token{}
+	field := &token.letter
+	assert *field == none
+	set_letter(field)
+	if letter := *field {
+		assert letter == `é`
+	} else {
+		assert false
+	}
+}
+```
+
 ## The unwrapping forms
+
+Inside an imported generic function, `or` keeps the caller's concrete type when a local
+type has the same name. For example, this `FlagConfig` stays distinct from `flag.FlagConfig`:
+
+```v
+import flag
+
+struct FlagConfig {}
+
+fn main() {
+	config, rest := flag.to_struct[FlagConfig](['app'], skip: 1) or { panic(err) }
+	assert config == FlagConfig{}
+	assert rest.len == 0
+}
+```
 
 ```v
 import os
@@ -52,11 +97,36 @@ fn main() {
 }
 ```
 
-The block of `or` either produces a value of the unwrapped type or leaves: with
-`return`, `break`, `continue` or `panic`. A `return` there follows the enclosing
-function's return type, not the type of the call that failed. `err` exists only
-in the block of a result: an option has no error to name, so its block cannot use
-`err`.
+The block of `or` supplies a fallback value or leaves with `return`, `break`,
+`continue` or `panic`. A `return` there follows the enclosing function's return
+type, not the type of the call that failed. `err` exists only in the block of a
+result: an option has no error to name, so its block cannot use `err`.
+
+When assigning a result to an option, use `or { none }` to turn failure into
+absence. This sets the option and continues the enclosing function:
+
+```v
+fn build(fail bool) !int {
+	if fail {
+		return error('cannot build')
+	}
+	return 7
+}
+
+fn run(fail bool) !int {
+	mut value := ?int(99)
+	value = build(fail) or { none }
+	return value or { -1 }
+}
+
+fn main() {
+	assert (run(false) or { panic(err) }) == 7
+	assert (run(true) or { panic(err) }) == -1
+	mut value := ?int(none)
+	value = build(true) or { ?int(13) }
+	assert (value or { -1 }) == 13
+}
+```
 
 ## Propagating without adding noise
 
@@ -84,6 +154,37 @@ the error. Anywhere else, make the boundary explicit:
 port := find_port(cfg) or { return error('no port configured') }
 ```
 
+## Operators on unwrapped values
+
+Unwrapping with `!`, `?`, or `or {}` preserves operator overloads on an alias,
+including an alias of a sum type:
+
+```v
+type Value = int | string
+
+type Ordered = Value
+
+fn (a Ordered) < (b Ordered) bool {
+	return (a as int) < (b as int)
+}
+
+fn result_value(value Ordered) !Ordered {
+	return value
+}
+
+fn option_value(value Ordered) ?Ordered {
+	return value
+}
+
+fn main() {
+	a := Ordered(Value(1))
+	b := Ordered(Value(2))
+	assert a < result_value(b)!
+	assert option_value(a)? < b
+	assert a < (option_value(b) or { a })
+}
+```
+
 ## Smart casts
 
 Inside `if x != none`, V narrows `x`, so the unwrapped value is available without
@@ -109,6 +210,47 @@ fn main() {
 ```
 
 The guard is the idiomatic form, because it cannot be forgotten.
+
+Use the narrowed value on the right of `value == none || ...`, where that operand
+runs only when the option is present. The `else` branch of `if value == none`
+also reads the payload:
+
+```v
+fn exceeds(value ?int, limit int) bool {
+	return value == none || value > limit
+}
+
+fn with_default(value ?int) int {
+	return if value == none { 0 } else { value }
+}
+
+fn main() {
+	assert exceeds(none, 3)
+	assert exceeds(5, 3)
+	assert !exceeds(2, 3)
+	assert with_default(none) == 0
+	assert with_default(5) == 5
+}
+```
+
+Dereference a narrowed optional pointer to read its payload, including inside
+an array mapper:
+
+```v
+type Value = int | string
+
+fn copies(pointer ?&Value) []Value {
+	if pointer != none {
+		return [1, 2].map(*pointer)
+	}
+	return []
+}
+
+fn main() {
+	assert copies(&Value(1)) == [Value(1), Value(1)]
+	assert copies(none) == []Value{}
+}
+```
 
 ## Rules that are not negotiable
 

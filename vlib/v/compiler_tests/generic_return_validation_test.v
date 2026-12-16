@@ -90,3 +90,16 @@ fn main() {
 		assert result.exit_code == 0, result.output
 	}
 }
+
+fn test_unused_generic_return_of_a_known_local() {
+	source := "fn wrong_local[T]() int {
+	value := 'hello'
+	return value
+}
+
+fn main() {}
+"
+	result := check_generic_return_source('wrong_local', source, false)
+	assert result.exit_code == 1, result.output
+	assert result.output.contains('cannot use `string` as type `int` in return argument'), result.output
+}

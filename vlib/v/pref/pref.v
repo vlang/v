@@ -43,30 +43,47 @@ pub mut:
 	compile_values map[string]string
 	backend        string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
-	fastc_native_bridge   bool
-	ccompiler             string = 'gcc'
-	c99                   bool
+	fastc_native_bridge bool
+	ccompiler           string = 'gcc'
+	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
+	// Empty keeps the historical gnu11 default.
+	c_std string
+	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
+	// Empty means the extension mode is taken from c_std itself.
+	c_extensions string
+	// cxx_std is the C++ standard used for C++ helper objects, e.g. "gnu++17".
+	// Empty keeps the historical gnu++17 default.
+	cxx_std string
+	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
+	error_c_std_downgrade bool
+	// no_std suppresses V's language-standard switch for C and C++ units.
+	no_std                bool
 	force_bounds_checking bool
-	enable_globals        bool
-	vroot                 string = detect_vroot()
-	vexe                  string = detect_vexe()
-	vhash                 string
-	vcurrent_hash         string
-	selfhost              bool
-	building_v            bool // compiling the V compiler itself: no generics, skip monomorphization
-	is_prod               bool
-	warn_about_allocs     bool
-	is_debug              bool
-	is_test               bool // at least one compatible user test file is being compiled
-	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	migrate_json2         bool // rewrite supported legacy json calls while formatting
-	is_livemain           bool
-	is_liveshared         bool
-	is_shared             bool
-	subsystem             Subsystem
-	no_builtin            bool
-	no_preludes           bool
-	module_search_paths   []string
+	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+	// `[direct_array_access]` functions, for auditing and hardening builds.
+	checked_unsafe      bool
+	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	enable_globals      bool
+	vroot               string = detect_vroot()
+	vexe                string = detect_vexe()
+	vhash               string
+	vcurrent_hash       string
+	selfhost            bool
+	building_v          bool // compiling the V compiler itself: no generics, skip monomorphization
+	is_prod             bool
+	warn_about_allocs   bool
+	is_debug            bool
+	is_test             bool // at least one compatible user test file is being compiled
+	is_fmt              bool // preserve source-only syntax needed by the V formatter
+	meta_limit          u64 = 1_000_000 // maximum interpreter steps per compile-time expression
+	migrate_json2       bool // rewrite supported legacy json calls while formatting
+	is_livemain         bool
+	is_liveshared       bool
+	is_shared           bool
+	subsystem           Subsystem
+	no_builtin          bool
+	no_preludes         bool
+	module_search_paths []string
 	// module_resolution_root is the directory that owns the entry sources. It
 	// distinguishes a project's retired `modules/` lookup level from a project
 	// whose own root happens to carry that name.
@@ -83,6 +100,9 @@ pub mut:
 	// explicit capability so guarded stdlib assembly selects its software path.
 	supports_inline_asm            bool
 	preserve_comptime_conditionals bool
+	// preserve_fn_contracts retains source clauses for verification tools. Normal
+	// compilation lowers them to assertions after validating their restricted scope.
+	preserve_fn_contracts bool
 	// exclude holds the `-exclude` glob patterns, already expanded for `@vroot`,
 	// `@vlib` and `@vmodules`. A source file whose path matches one of them is
 	// dropped from every directory listing, e.g. `-exclude @vlib/math/*.c.v`
@@ -275,6 +295,87 @@ pub fn new_preferences() &Preferences {
 	}
 }
 
+// c_standard_values is the complete set of accepted -std values. ISO spellings
+// select strict C; GNU spellings select the same standard with GNU extensions.
+pub fn c_standard_values() []string {
+	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu90', 'gnu99', 'gnu11', 'gnu17',
+		'gnu23']
+}
+
+// cxx_standard_values is the complete set of accepted -cxx-std values.
+pub fn cxx_standard_values() []string {
+	return ['c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'gnu++11', 'gnu++14', 'gnu++17', 'gnu++20',
+		'gnu++23']
+}
+
+// cxx_std_is_valid reports whether a -cxx-std value is accepted.
+pub fn cxx_std_is_valid(cxx_std string) bool {
+	return cxx_std.to_lower() in cxx_standard_values()
+}
+
+// c_extension_values is the complete set of accepted -c-extensions values.
+pub fn c_extension_values() []string {
+	return ['iso', 'gnu']
+}
+
+// c_std_is_valid reports whether a -std value is accepted.
+pub fn c_std_is_valid(c_std string) bool {
+	return c_std.to_lower() in c_standard_values()
+}
+
+// c_extensions_is_valid reports whether a -c-extensions value is accepted.
+pub fn c_extensions_is_valid(c_extensions string) bool {
+	return c_extensions.to_lower() in c_extension_values()
+}
+
+// c_std_is_strict reports whether extensions are disabled for the selection.
+// An empty selection keeps the historical gnu11 default.
+pub fn c_std_is_strict(c_std string, c_extensions string) bool {
+	if c_extensions == 'iso' {
+		return true
+	}
+	if c_extensions == 'gnu' {
+		return false
+	}
+	return c_std != '' && !c_std.to_lower().starts_with('gnu')
+}
+
+// c_std_version returns the numeric year of a C standard. Both "c89" and
+// "gnu89" report 89. An empty or unknown selection reports 0.
+pub fn c_std_version(c_std string) int {
+	mut text := c_std.trim_space().to_lower()
+	if text !in c_standard_values() {
+		return 0
+	}
+	if text.starts_with('gnu') {
+		text = text[3..]
+	} else if text.starts_with('c') {
+		text = text[1..]
+	}
+	return if text.is_int() { text.int() } else { 0 }
+}
+
+// c_effective_standard combines the selected standard and extension mode into
+// the spelling passed to the C compiler. An empty selection keeps gnu11.
+pub fn c_effective_standard(c_std string, c_extensions string) string {
+	selected := if c_std.trim_space() == '' { 'gnu11' } else { c_std.trim_space().to_lower() }
+	version := c_std_version(selected)
+	mut gnu := selected.starts_with('gnu')
+	if c_extensions == 'gnu' {
+		gnu = true
+	} else if c_extensions == 'iso' {
+		gnu = false
+	}
+	prefix := if gnu { 'gnu' } else { 'c' }
+	return '${prefix}${version}'
+}
+
+// c_runtime_standard returns the same effective dialect for every C translation unit.
+// Native helpers must never silently use a newer language standard than the program.
+pub fn c_runtime_standard(c_std string, c_extensions string) string {
+	return c_effective_standard(c_std, c_extensions)
+}
+
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
@@ -282,10 +383,11 @@ pub fn option_may_consume_value(option string) bool {
 		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
 		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
-		'-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
-		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
-		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
+		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
+		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
+		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
+		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
+		'--memory-limit']
 }
 
 fn two_digits(value int) string {
@@ -356,8 +458,16 @@ fn target_build_time() time.Time {
 	return time.unix_nanosecond(source_date_epoch.i64(), 0)
 }
 
-// detect_vroot prefers the installed checkout and keeps the baked root for standalone compilers.
+// detect_vroot uses the build checkout for cached tools and the installed checkout for compilers.
 fn detect_vroot() string {
+	baked_root := @VMODROOT
+	$if v_cached_tool ? {
+		// A cache may be inside an unrelated checkout. Its ancestors are not
+		// the source tree that supplied this tool's compiler and standard library.
+		if baked_root.len > 0 {
+			return baked_root
+		}
+	}
 	executable := os.executable()
 	if executable.len > 0 {
 		vroot := detect_vroot_from(os.real_path(executable))
@@ -365,7 +475,6 @@ fn detect_vroot() string {
 			return vroot
 		}
 	}
-	baked_root := @VMODROOT
 	if baked_root.len > 0 {
 		return baked_root
 	}
@@ -612,6 +721,71 @@ fn module_path_from_search_root(mod string, mod_path string, search_root string)
 	path := os.join_path_single(search_root, mod_path)
 	if dir_is_module(path) {
 		return path
+	}
+	// A `base_url` manifest moves the module's sources (submodules included)
+	// under its source folder, so `foo.bar` lives at `foo/src/bar`.
+	redirected := base_url_redirected_module_candidate(search_root, mod)
+	if redirected != '' {
+		if dir_is_module(redirected) {
+			return redirected
+		}
+	}
+	return none
+}
+
+// base_url_redirected_module_candidate maps `mod` to the directory its submodule
+// would live in when the top-level module below `search_root` redirects its
+// sources with `base_url` in its `v.mod`. It returns '' when no manifest below
+// `search_root` owns a prefix of `mod`. The longest prefix wins, so a dotted
+// manifest name resolves before a shorter one.
+pub fn base_url_redirected_module_candidate(search_root string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	parts := mod.split('.')
+	for prefix_len := parts.len - 1; prefix_len >= 1; prefix_len-- {
+		top_dir := os.join_path_single(search_root, parts[..prefix_len].join(os.path_separator))
+		candidate := base_url_submodule_candidate(top_dir, mod)
+		if candidate != '' {
+			if os.is_dir(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ''
+}
+
+// base_url_submodule_candidate maps `mod` into the `base_url` source folder of
+// the module in `top_dir`. It returns '' when `top_dir` holds no `v.mod` with a
+// `base_url` that owns a prefix of `mod`.
+pub fn base_url_submodule_candidate(top_dir string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	vmod_path := os.join_path_single(top_dir, 'v.mod')
+	if !os.is_file(vmod_path) {
+		return ''
+	}
+	manifest := vmod.from_file(vmod_path) or { return '' }
+	if manifest.base_url == '' || manifest.name == '' {
+		return ''
+	}
+	tail := mod_tail_after_manifest_name(mod, manifest.name) or { return '' }
+	if tail == '' {
+		return ''
+	}
+	return os.join_path_single(manifest.source_root(top_dir), tail.replace('.', os.path_separator))
+}
+
+// mod_tail_after_manifest_name strips the owning manifest name from `mod`:
+// `foo.bar` under manifest `foo` leaves `bar`. Anything else is not owned by
+// that manifest.
+fn mod_tail_after_manifest_name(mod string, manifest_name string) ?string {
+	if mod == manifest_name {
+		return ''
+	}
+	if mod.starts_with(manifest_name + '.') {
+		return mod[manifest_name.len + 1..]
 	}
 	return none
 }
@@ -1859,12 +2033,10 @@ pub fn comptime_flag_is_target_dependent(name string) bool {
 // comptime_optional_flag_value supports comptime optional flag value handling for pref.
 pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'new_int' {
-		// SSA currently lowers `int` to i32, including array and string headers.
-		// Its builtin limits must use that width even on a 64-bit target.
+		// SSA lowers `int` to the target pointer width, just like the C backend.
 		if p.backend in ['arm64', 'amd64', 'x64'] {
-			return false
+			return p.target.pointer_bits == 64
 		}
-		// The C backend lowers `int` to the target pointer width.
 		return p.target.pointer_bits == 64 || name in p.user_defines
 	}
 	// Test mode is added internally to `user_defines`, but `$if test ?` only asks

@@ -1,4 +1,4 @@
-import json2
+import v.tests.testdata.generic_names
 
 fn decode_shadow[T](value &T) T {
 	return *value
@@ -226,9 +226,9 @@ fn test_generic_callback_parameter_keeps_its_own_signature() {
 }
 
 fn test_imported_generic_parameter_shadows_main_function() {
-	users := json2.decode[[]ShadowUser]('[{"name":"Ada"}]') or { panic(err) }
+	users := generic_names.decode_elements[ShadowUser]([ShadowUser{'Ada'}]) or { panic(err) }
 	assert users.len == 1
 	assert users[0].name == 'Ada'
-	values := json2.decode[[]int]('[2,3]') or { panic(err) }
+	values := generic_names.decode_elements[int]([0, 1]) or { panic(err) }
 	assert values == [2, 3]
 }

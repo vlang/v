@@ -1,0 +1,27 @@
+vlib/v/checker/tests/option_field_pointer_type_err.vv:15:12: error: cannot use `&?rune` as `&rune` in argument 1 to `read_rune`
+   13 | fn main() {
+   14 |     token := Token{letter: `x`}
+   15 |     read_rune(&token.letter)
+      |               ~~~~~~~~~~~~~
+   16 |     read_option(&token.letter?)
+   17 |     payload := &token.letter?
+vlib/v/checker/tests/option_field_pointer_type_err.vv:16:14: error: cannot use `&rune` as `&?rune` in argument 1 to `read_option`
+   14 |     token := Token{letter: `x`}
+   15 |     read_rune(&token.letter)
+   16 |     read_option(&token.letter?)
+      |                 ~~~~~~~~~~~~~~
+   17 |     payload := &token.letter?
+   18 |     read_option(payload)
+vlib/v/checker/tests/option_field_pointer_type_err.vv:18:14: error: cannot use `&rune` as `&?rune` in argument 1 to `read_option`
+   16 |     read_option(&token.letter?)
+   17 |     payload := &token.letter?
+   18 |     read_option(payload)
+      |                 ~~~~~~~
+   19 |     read_option(token.letter?)
+   20 | }
+vlib/v/checker/tests/option_field_pointer_type_err.vv:19:14: error: cannot use `rune` as `&?rune` in argument 1 to `read_option`
+   17 |     payload := &token.letter?
+   18 |     read_option(payload)
+   19 |     read_option(token.letter?)
+      |                 ~~~~~~~~~~~~~
+   20 | }
