@@ -2908,6 +2908,24 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 			return
 		}
 	}
+	// A mut optional parameter is a view of the caller's payload. A mutable
+	// guard aliases that storage, while a value guard needs an independent copy.
+	if source_name.len > 0 && tc.visible_mut_param_binding_owns_name(source_name)
+		&& tc.ownership_type_requires_destruction(typ) {
+		view_id := tc.ownership_unwrap_expr(source_id)
+		if tc.a.node(view_id).kind == .ident && tc.resolve_type(view_id) is OptionType
+			&& unalias_type(typ) !is Pointer {
+			guard := tc.a.node(tc.direct_parent_id(source_id))
+			if tc.a.child_node(guard, 0).is_mut {
+				st.owned_vars.delete(name)
+				st.owned_var_types.delete(name)
+				tc.ownership_add_borrow(source_name, name, pos, true)
+			} else if tc.ownership_projection_action(source_id, pos, true) == .clone_value {
+				tc.ownership_mark_owned(name, typ, pos)
+			}
+			return
+		}
+	}
 	source_participates := source_name.len > 0 && tc.ownership_storage_participates(source_name)
 	// A `mut` root owns the slot it indexes only when the root is not itself a borrow. Reading
 	// through a borrowed alias (`mut t := &table; if val := t[k]`) leaves the slot owned by the
@@ -13606,6 +13624,25 @@ fn (st &OwnershipState) fn_param_mut(fn_name string) ?[]bool {
 	return none
 }
 
+// Returning &binding from a mutable guard forwards the caller's reference.
+// Returning the payload by value still goes through the normal move checks.
+fn (mut tc TypeChecker) ownership_returns_mut_optional_guard_ref(expr_id flat.NodeId, name string) bool {
+	if tc.ownership_borrowed_name(expr_id) != name {
+		return false
+	}
+	source := tc.ownership_borrowed_alias_source(name, true) or { return false }
+	if !tc.visible_mut_param_binding_owns_name(source) {
+		return false
+	}
+	for borrow in tc.ownership_state().borrowed_vars[source] {
+		if borrow.borrower == name && borrow.is_mut
+			&& tc.ownership_guard_source_for_binding(borrow.pos, name) != flat.empty_node {
+			return true
+		}
+	}
+	return false
+}
+
 fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -13657,7 +13694,8 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 			}
 		}
 		// A reference to caller storage does not transfer ownership of its fields.
-		if name.len > 0 && tc.current_fn_can_return_borrowed_mut_receiver(name) {
+		if name.len > 0 && (tc.current_fn_can_return_borrowed_mut_receiver(name)
+			|| tc.ownership_returns_mut_optional_guard_ref(expr_id, name)) {
 			return_type := unalias_type(tc.fn_context.return_type)
 			payload := contextual_payload_type(return_type) or { *return_type }
 			if unalias_type(payload) is Pointer {
@@ -16259,6 +16297,10 @@ pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(source flat.Nod
 // Allocating string ranges retain ownership; local string views remain non-owning. Other
 // cloneable values are marked for lowering; uncloneable values never fall through to moves.
 fn (mut tc TypeChecker) ownership_borrowed_projection_action(id flat.NodeId, pos flat.NodeId) OwnershipBorrowedProjectionAction {
+	return tc.ownership_projection_action(id, pos, false)
+}
+
+fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.NodeId, retained bool) OwnershipBorrowedProjectionAction {
 	clean_id := tc.ownership_unwrap_expr(id)
 	mut st := tc.ownership_state()
 	if action := st.borrowed_projection_actions[int(id)] {
@@ -16276,7 +16318,7 @@ fn (mut tc TypeChecker) ownership_borrowed_projection_action(id flat.NodeId, pos
 		return .owned_value
 	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
-	if !is_string_view && !tc.ownership_expr_borrows_storage(id) {
+	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
 	}
 	typ := tc.resolve_type(clean_id)
