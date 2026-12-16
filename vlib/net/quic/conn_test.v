@@ -3412,22 +3412,27 @@ fn test_receive_credit_after_final_size_and_reordered_stream_data() {
 	check_reset_final_size_conflict(mut c, 17, short_fin, now)!
 }
 
+fn conn_bytes(text string) []u8 {
+	// Frame encoding copies the payload and assertions only read these literal views.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // A reordered FIN fixes the stream limit even while there are gaps.
 // Reading the contiguous prefix and then the rest frees connection credit.
 fn check_out_of_order_fin(mut c QuicConn, now u64) !u64 {
 	id := u64(9)
-	cid_test_send(mut c, encode_stream_frame(id, 6, 'gh'.bytes(), true, true)!, now)!
+	cid_test_send(mut c, encode_stream_frame(id, 6, conn_bytes('gh'), true, true)!, now)!
 	assert c.read_stream(id)!.len == 0
-	cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now + 1)!
+	cid_test_send(mut c, encode_stream_frame(id, 0, conn_bytes('abcd'), false, true)!, now + 1)!
 	stream := c.streams.get(id) or { panic('missing peer stream') }
 	assert stream.recv.state == .size_known
-	assert c.read_stream(id)! == 'abcd'.bytes()
+	assert c.read_stream(id)! == conn_bytes('abcd')
 	prefix := c.poll(none, now + 2)!
 	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 48']
 
-	cid_test_send(mut c, encode_stream_frame(id, 4, 'ef'.bytes(), false, true)!, now + 3)!
+	cid_test_send(mut c, encode_stream_frame(id, 4, conn_bytes('ef'), false, true)!, now + 3)!
 	assert stream.recv.state == .data_recvd
-	assert c.read_stream(id)! == 'efgh'.bytes()
+	assert c.read_stream(id)! == conn_bytes('efgh')
 	assert c.read_stream(id)!.len == 0
 	complete := c.poll(none, now + 4)!
 	assert event_test_frames(mut c, .application_data, complete)! == ['MAX_DATA 56']
@@ -3439,13 +3444,13 @@ fn check_out_of_order_fin(mut c QuicConn, now u64) !u64 {
 // or grant receive credit before the missing bytes arrive.
 fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 	id := u64(13)
-	cid_test_send(mut c, encode_stream_frame(id, 0, 'abcd'.bytes(), false, true)!, now)!
-	assert c.read_stream(id)! == 'abcd'.bytes()
+	cid_test_send(mut c, encode_stream_frame(id, 0, conn_bytes('abcd'), false, true)!, now)!
+	assert c.read_stream(id)! == conn_bytes('abcd')
 	prefix := c.poll(none, now + 1)!
 	assert event_test_frames(mut c, .application_data, prefix)! == ['MAX_DATA 64',
 		'MAX_STREAM_DATA ${id} 16']
 
-	tail := encode_stream_frame(id, 6, 'gh'.bytes(), false, true)!
+	tail := encode_stream_frame(id, 6, conn_bytes('gh'), false, true)!
 	payload := tail.repeat(max_stream_pending_fragments + 1)
 	cid_test_send(mut c, payload, now + 2)!
 	assert c.state == .established
@@ -3453,8 +3458,8 @@ fn check_repeated_stream_tail_after_read(mut c QuicConn, now u64) !u64 {
 	assert c.read_stream(id)!.len == 0
 	assert c.poll(none, now + 3)!.outgoing.len == 0
 
-	cid_test_send(mut c, encode_stream_frame(id, 4, 'ef'.bytes(), false, true)!, now + 4)!
-	assert c.read_stream(id)! == 'efgh'.bytes()
+	cid_test_send(mut c, encode_stream_frame(id, 4, conn_bytes('ef'), false, true)!, now + 4)!
+	assert c.read_stream(id)! == conn_bytes('efgh')
 	assert c.conn_bytes_read == 32
 	raised := c.poll(none, now + 5)!
 	assert event_test_frames(mut c, .application_data, raised)! == ['MAX_DATA 72',
