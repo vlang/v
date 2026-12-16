@@ -4300,10 +4300,21 @@ fn (mut g Gen) memory_address(ptr int, size int) (int, int) {
 	}
 	if size in [1, 2, 4, 8] {
 		if slot := g.alloca_slot(base) {
-			from_sp := g.stack_size + g.transient_stack_size + slot + bytes
-			if (from_sp >= 0 || (g.frameless && from_sp >= -128)) && from_sp < size * 4096 && from_sp % size == 0
-				&& (g.alloca_alignment(base) or { 0 }) <= 16 {
-				return int(sp), from_sp / size
+			from_fp := slot + bytes
+			from_sp := g.stack_size + g.transient_stack_size + from_fp
+			if from_sp % size == 0 && (g.alloca_alignment(base) or { 0 }) <= 16 {
+				if (from_sp >= 0 || (g.frameless && from_sp >= -128)) && from_sp < size * 4096 {
+					return int(sp), from_sp / size
+				}
+				if !g.frameless && from_fp >= -256 && from_fp < 0 {
+					return int(fp), from_fp / size
+				}
+				// Split a large stack displacement between ADD and the scaled
+				// memory operand, avoiding a second ADD for the low 12 bits.
+				if from_sp >= size * 4096 && from_sp < 0x1000000 {
+					g.emit32(asm_add_imm_lsl12(Reg(9), sp, u32(from_sp >> 12)))
+					return 9, (from_sp & 0xfff) / size
+				}
 			}
 		}
 	}
