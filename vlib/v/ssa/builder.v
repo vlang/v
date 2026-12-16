@@ -16436,6 +16436,17 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 	}
 	if ssa_params.len == 0 {
 		ssa_params << b.resolve_type(flat.source_type_id(receiver_type))
+	} else {
+		// An inherited method's declaration describes the embedded interface,
+		// but the receiver still carries the outer interface's dispatch tag.
+		actual_interface := b.resolve_type(interface_id)
+		if b.is_interface_type_id(actual_interface) {
+			ssa_params[0] = if b.is_pointer_type(ssa_params[0]) {
+				b.m.type_store.get_ptr(actual_interface)
+			} else {
+				actual_interface
+			}
+		}
 	}
 	ret_type := b.ssa_type_from_checker_type(ret)
 	stub_id := b.register_synthetic_function(stub_name, ret_type, ssa_params)
