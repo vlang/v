@@ -91,6 +91,40 @@ pub fn (mut b Builder) write_string(s string) {
 	}
 }
 
+// try_reserve reports whether `len` more bytes fit in the buffer's existing
+// capacity. It never grows the buffer. A slice reports cap == len, so it is
+// refused too.
+fn (mut b Builder) try_reserve(len int) bool {
+	if len <= 0 {
+		return true
+	}
+	return len <= b.cap - b.len
+}
+
+// try_write_string appends the string `s` to the buffer, but only when the
+// buffer already has enough spare capacity. It never grows the buffer: it
+// returns false and leaves it unchanged when `s` does not fit.
+pub fn (mut b Builder) try_write_string(s string) bool {
+	if !b.try_reserve(s.len) {
+		return false
+	}
+	for c in s {
+		b << c
+	}
+	return true
+}
+
+// try_write appends the bytes of `data` to the buffer, but only when the
+// buffer already has enough spare capacity. It never grows the buffer: it
+// returns false and leaves it unchanged when `data` does not fit.
+pub fn (mut b Builder) try_write(data []u8) bool {
+	if !b.try_reserve(data.len) {
+		return false
+	}
+	b << data
+	return true
+}
+
 pub fn (mut b Builder) writeln(s string) {
 	if s != '' {
 		b.write_string(s)

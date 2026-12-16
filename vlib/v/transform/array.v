@@ -2566,6 +2566,28 @@ fn (mut t Transformer) lower_array_insert_call(node Node, fn_node Node, base_typ
 	return t.make_call_typed(if prepend { 'array__prepend' } else { 'array__insert' }, args, flat.source_type_void)
 }
 
+// lower_array_try_push_call lowers `a.try_push(v)`/`a.try_insert(i, v)` to the
+// fallible builtin calls, which copy the value only when the array already has
+// spare capacity. The value is materialized once, like `array.insert` does.
+fn (mut t Transformer) lower_array_try_push_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
+	insert := fn_node.value == 'try_insert'
+	value_slot := if insert { 2 } else { 1 }
+	if node.children_count <= value_slot || fn_node.children_count == 0 { return none }
+	base_id := t.first_child(fn_node)
+	base := t.transform_lvalue(base_id)
+	mut args := [t.runtime_addr(base, base_type_id)]
+	if insert {
+		args << t.transform_expr_for_type(t.child(node, 1), flat.source_type_int)
+	}
+	value := t.transform_expr_for_type(t.child(node, value_slot), elem_type_id)
+	value_name := t.new_temp('arr_val')
+	t.pending_stmts << t.make_decl_assign_typed(value_name, value, elem_type_id)
+	args << t.make_prefix(.amp, t.make_ident(value_name))
+	target := if insert { 'array__try_insert' } else { 'array__try_push' }
+	t.mark_fn_used(target)
+	return t.make_call_typed(target, args, flat.source_type_bool)
+}
+
 fn (mut t Transformer) lower_array_push_many_call(node Node, fn_node Node, base_type_id u32, elem_type_id u32) ?NodeId {
 	if node.children_count < 3 || fn_node.children_count == 0 { return none }
 	base_id := t.first_child(fn_node)

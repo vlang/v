@@ -11353,7 +11353,9 @@ fn (tc &TypeChecker) builtin_array_annotation_expected_type(node flat.Node, arg_
 		return builtin_void_type
 	}
 	if !((callee.value == 'insert' && arg_index in [1, 2])
-		|| (callee.value == 'prepend' && arg_index == 1)) {
+		|| (callee.value == 'prepend' && arg_index == 1)
+		|| (callee.value == 'try_insert' && arg_index == 2)
+		|| (callee.value == 'try_push' && arg_index == 1)) {
 		return builtin_void_type
 	}
 	receiver_type := tc.resolve_type(tc.a.child(callee, 0))
@@ -11384,6 +11386,10 @@ fn (tc &TypeChecker) builtin_array_annotation_expected_type(node flat.Node, arg_
 		if tc.a.node(arg_id).kind == .array_literal && !tc.expr_is_empty_bare_array_literal(arg_id) {
 			return builtin_void_type
 		}
+		return *array_type.elem_type
+	}
+	if (callee.value == 'try_push' && arg_index == 1)
+		|| (callee.value == 'try_insert' && arg_index == 2) {
 		return *array_type.elem_type
 	}
 	return builtin_void_type

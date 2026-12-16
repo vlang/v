@@ -9167,6 +9167,14 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					}
 					return known_method_call('array.${fn_node.value}', params, builtin_void_type)
 				}
+				'try_push', 'try_insert' {
+					params := if fn_node.value == 'try_insert' {
+						tarr3(mutating_receiver_param_type(base_type), builtin_int_type, clean_array.elem_type)
+					} else {
+						tarr2(mutating_receiver_param_type(base_type), clean_array.elem_type)
+					}
+					return known_method_call('array.${fn_node.value}', params, builtin_bool_type)
+				}
 				'filter' {
 					if bad_type := tc.ownership_default_clone_missing_method(clean_array.elem_type) {
 						tc.record_error(.call_arg_mismatch, 'cannot filter array elements: `${bad_type}` requires ownership destruction but has no `clone()` method', id)
@@ -13480,6 +13488,9 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 		'delete' {
 			tarr2(base_type, m.key_type)
 		}
+		'try_put' {
+			tarr3(base_type, m.key_type, m.value_type)
+		}
 		'clear', 'free', 'keys', 'values' {
 			tarr1(base_type)
 		}
@@ -13503,6 +13514,9 @@ fn (tc &TypeChecker) map_builtin_call_info(base_type Type, m Map, method string,
 		}
 		'move' {
 			Type(m)
+		}
+		'try_put' {
+			builtin_bool_type
 		}
 		else {
 			builtin_void_type
@@ -20021,7 +20035,7 @@ fn (tc &TypeChecker) is_known_call(node flat.Node) bool {
 			}
 			// The builtin map methods; any other name is an unknown method, as in V1.
 			return fn_node.value in ['clone', 'move', 'delete', 'clear', 'free', 'keys', 'values',
-				'reserve', 'str']
+				'reserve', 'try_put', 'str']
 		}
 		if clean_type is String {
 			if fn_node.value == 'hex' {
@@ -20103,8 +20117,9 @@ fn (tc &TypeChecker) is_known_array_receiver_method(receiver &Type, method strin
 		// resolve_call_info/resolve_type, including `[]thread T.wait()`.
 		return method in ['first', 'last', 'pop', 'pop_left', 'contains', 'join', 'index', 'last_index',
 			'repeat', 'repeat_to_depth', 'delete', 'delete_last', 'clear', 'insert', 'prepend',
-			'filter', 'map', 'any', 'all', 'count', 'sort_with_compare', 'sorted_with_compare',
-			'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals', 'wait']
+			'try_push', 'try_insert', 'filter', 'map', 'any', 'all', 'count', 'sort_with_compare',
+			'sorted_with_compare', 'sort', 'sorted', 'clone', 'reverse', 'reverse_in_place', 'equals',
+			'wait']
 			|| (method == 'bytestr' && is_byte_type(receiver.elem_type))
 	}
 	if receiver is ArrayFixed {
