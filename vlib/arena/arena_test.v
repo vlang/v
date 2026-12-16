@@ -288,7 +288,7 @@ fn test_spawned_threads_have_their_own_arenas() {
 	main_arena.push()
 	p := unsafe { malloc(16) }
 	unsafe { vmemset(p, 42, 16) }
-	mut threads := []thread int{}
+	mut threads := []thread int{cap: 4}
 	for id in 0 .. 4 {
 		threads << spawn worker(id)
 	}
@@ -344,11 +344,11 @@ fn test_other_threads_recognize_arena_memory_while_arenas_change() {
 	main_arena.pop()
 	// The registry of chunks changes on some threads, while others look up
 	// arena memory in it.
-	mut churners := []thread int{}
+	mut churners := []thread int{cap: 3}
 	for _ in 0 .. 3 {
 		churners << spawn churn_arenas(100)
 	}
-	mut releasers := []thread bool{}
+	mut releasers := []thread bool{cap: 3}
 	for _ in 0 .. 3 {
 		releasers << spawn release_repeatedly(p, 2000)
 	}

@@ -178,7 +178,7 @@ fn test_structured_thread_safe_records() {
 	defer { os.rmdir_all(lfolder) or {} }
 	mut l := new_thread_safe_log()
 	l.set_full_logpath(lpath)
-	mut tasks := []thread{}
+	mut tasks := []thread{cap: 4}
 	for worker in 0 .. 4 {
 		tasks << spawn fn [mut l, worker] () {
 			for entry in 0 .. 25 {
