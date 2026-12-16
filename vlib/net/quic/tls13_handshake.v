@@ -2,6 +2,7 @@ module quic
 
 import crypto.ecdsa
 import crypto.sha256
+import x.crypto.curve25519
 
 // TlsAlert is the subset of RFC 8446 §6's alert descriptions this
 // handshake actually produces -- not the full registry, matching this
@@ -101,6 +102,37 @@ pub:
 	transport_parameters QuicTransportParameters // this client's own offered set
 	ca_bundle_pem        string                  // trust anchor for the server's certificate chain
 	alpn_protocols       []string                // offered application protocols, most preferred first (RFC 7301 §3.1) -- e.g. ['h3']
+	// RFC 8446 §4.2.7 NamedGroup to offer in supported_groups and
+	// key_share. Defaults to secp256r1; x25519 is also supported.
+	group u16 = named_group_secp256r1
+}
+
+// EphemeralKey owns the one ephemeral ECDHE key this handshake generated,
+// whichever group was negotiated. Exactly one of the two key fields is live,
+// selected by `group`; free() releases that one and is idempotent, so every
+// error path can call it unconditionally.
+struct EphemeralKey {
+mut:
+	group          u16
+	ecdsa_private  ?ecdsa.PrivateKey
+	x25519_private ?&curve25519.PrivateKey
+	freed          bool
+}
+
+fn (mut k EphemeralKey) free() {
+	if k.freed {
+		return
+	}
+	k.freed = true
+	if k.group == named_group_x25519 {
+		mut key := k.x25519_private or { return }
+		unsafe {
+			key.free()
+		}
+	} else {
+		mut key := k.ecdsa_private or { return }
+		key.free()
+	}
 }
 
 // Tls13ClientHandshake drives a single QUIC-scoped TLS 1.3 client
@@ -142,7 +174,7 @@ mut:
 	// synthetic message_hash substitution is a follow-up's job once HRR
 	// response generation exists.
 	got_hello_retry_request bool
-	ecdhe_private           ecdsa.PrivateKey
+	ephemeral               EphemeralKey
 	ca_bundle_pem           string
 	// The SNI hostname this client sent in its own ClientHello -- retained
 	// so process_certificate_or_request can pass it to
@@ -238,7 +270,7 @@ pub fn (mut h Tls13ClientHandshake) free() {
 		return
 	}
 	h.freed = true
-	h.ecdhe_private.free()
+	h.ephemeral.free()
 	if h.verified_chain != unsafe { nil } {
 		h.verified_chain.free()
 	}
@@ -262,32 +294,55 @@ fn (h &Tls13ClientHandshake) transcript_hash() []u8 {
 // send. `p.transport_parameters` is validated by build_client_hello itself
 // (rejects any server-only parameter) before anything is allocated.
 pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandshake, []u8) {
-	ecdhe_public, ecdhe_private := ecdsa.generate_key(nid: .prime256v1) or {
-		return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral ECDHE keypair: ${err.msg()}')
-	}
-	defer {
-		ecdhe_public.free()
-	}
-	ecdhe_public_bytes := ecdhe_public.uncompressed_bytes() or {
-		ecdhe_private.free()
-		return handshake_error(.handshake_failure, 'quic: failed to encode ephemeral ECDHE public key: ${err.msg()}')
+	mut ephemeral := EphemeralKey{ group: p.group }
+	mut ecdhe_public_bytes := []u8{}
+	if p.group == named_group_x25519 {
+		mut x25519_private := curve25519.PrivateKey.new() or {
+			return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral X25519 keypair: ${err.msg()}')
+		}
+		x25519_public := x25519_private.public_key() or {
+			unsafe {
+				x25519_private.free()
+			}
+			return handshake_error(.handshake_failure, 'quic: failed to encode ephemeral X25519 public key: ${err.msg()}')
+		}
+		ecdhe_public_bytes = x25519_public.bytes() or {
+			unsafe {
+				x25519_private.free()
+			}
+			return handshake_error(.handshake_failure, 'quic: failed to encode ephemeral X25519 public key: ${err.msg()}')
+		}
+		ephemeral.x25519_private = x25519_private
+	} else {
+		ecdhe_public, ecdhe_private := ecdsa.generate_key(nid: .prime256v1) or {
+			return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral ECDHE keypair: ${err.msg()}')
+		}
+		ephemeral.ecdsa_private = ecdhe_private
+		defer {
+			ecdhe_public.free()
+		}
+		ecdhe_public_bytes = ecdhe_public.uncompressed_bytes() or {
+			ephemeral.free()
+			return handshake_error(.handshake_failure, 'quic: failed to encode ephemeral ECDHE public key: ${err.msg()}')
+		}
 	}
 
 	client_hello := build_client_hello(ClientHelloParams{
 		random:               p.random
 		server_name:          p.server_name
+		group:                p.group
 		ecdhe_public_key:     ecdhe_public_bytes
 		transport_parameters: p.transport_parameters
 		alpn_protocols:       p.alpn_protocols
 	}) or {
-		ecdhe_private.free()
+		ephemeral.free()
 		return handshake_error(.handshake_failure, 'quic: failed to build ClientHello: ${err.msg()}')
 	}
 
 	mut h := &Tls13ClientHandshake{
 		state:          .wait_server_hello
 		transcript:     client_hello.clone()
-		ecdhe_private:  ecdhe_private
+		ephemeral:      ephemeral
 		ca_bundle_pem:  p.ca_bundle_pem
 		server_name:    p.server_name
 		alpn_protocols: p.alpn_protocols
@@ -357,20 +412,33 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, f
 			if parsed.cipher_suite != cipher_suite_tls_aes_128_gcm_sha256 {
 				return handshake_error(.illegal_parameter, 'quic: ServerHello cipher_suite 0x${parsed.cipher_suite:04x} was not offered')
 			}
-			if parsed.key_share_group != named_group_secp256r1 {
+			if parsed.key_share_group != h.ephemeral.group {
 				return handshake_error(.illegal_parameter, 'quic: ServerHello key_share selected an unoffered group 0x${parsed.key_share_group:04x}')
 			}
 
-			peer_public := ecdsa.PublicKey.from_uncompressed_bytes(parsed.key_share_key_exchange,
-				nid: .prime256v1
-			) or {
-				return handshake_error(.decode_error, 'quic: malformed ServerHello key_share: ${err.msg()}')
-			}
-			defer {
-				peer_public.free()
-			}
-			shared_secret := h.ecdhe_private.derive_shared_secret(peer_public) or {
-				return handshake_error(.decrypt_error, 'quic: ECDHE shared secret derivation failed: ${err.msg()}')
+			mut shared_secret := []u8{}
+			if h.ephemeral.group == named_group_x25519 {
+				mut key := h.ephemeral.x25519_private or {
+					return handshake_error(.handshake_failure, 'quic: no X25519 key for the negotiated group')
+				}
+				shared_secret = key.x25519(parsed.key_share_key_exchange) or {
+					return handshake_error(.decrypt_error, 'quic: X25519 shared secret derivation failed: ${err.msg()}')
+				}
+			} else {
+				peer_public := ecdsa.PublicKey.from_uncompressed_bytes(parsed.key_share_key_exchange,
+					nid: .prime256v1
+				) or {
+					return handshake_error(.decode_error, 'quic: malformed ServerHello key_share: ${err.msg()}')
+				}
+				defer {
+					peer_public.free()
+				}
+				mut key := h.ephemeral.ecdsa_private or {
+					return handshake_error(.handshake_failure, 'quic: no ECDSA key for the negotiated group')
+				}
+				shared_secret = key.derive_shared_secret(peer_public) or {
+					return handshake_error(.decrypt_error, 'quic: ECDHE shared secret derivation failed: ${err.msg()}')
+				}
 			}
 
 			h.accumulate(framed_message)
