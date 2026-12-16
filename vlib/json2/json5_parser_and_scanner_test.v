@@ -3,6 +3,11 @@ module json2
 import encoding.utf8
 import strings
 
+const json5_line_terminators = ['\n', '\r', '\r\n', '\u2028', '\u2029']!
+const json5_string_quotes = ['"', "'"]!
+const json5_ascii_newlines = ['\n', '\r', '\r\n']!
+const json5_unicode_separators = ['\u2028', '\u2029']!
+
 fn test_parse_scalars() {
 	assert parse_json5_test('null')! is Null
 	assert parse_json5_test('true')!.bool()
@@ -339,7 +344,7 @@ fn test_scan_source_offsets_preserve_invalid_utf8_width() {
 }
 
 fn test_scan_counts_all_json5_line_terminators() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029']! {
+	for separator in json5_line_terminators {
 		mut s := new_json5_scanner('// heading' + separator + separator + '  false')
 		tok := s.next()!
 		assert tok.kind == .bool
@@ -515,7 +520,7 @@ fn test_scan_escape_sequences() {
 }
 
 fn test_scan_rejects_decimal_digit_escapes() {
-	for quote in ['"', "'"]! {
+	for quote in json5_string_quotes {
 		for digit in 0 .. 10 {
 			digit_escape := if digit == 0 {
 				'${quote}\\00${quote}'
@@ -561,8 +566,8 @@ fn test_scan_line_continuation() {
 }
 
 fn test_scan_rejects_unescaped_newlines_in_strings() {
-	for quote in ['"', "'"]! {
-		for separator in ['\n', '\r', '\r\n']! {
+	for quote in json5_string_quotes {
+		for separator in json5_ascii_newlines {
 			mut s := new_json5_scanner('// heading\n  ' + quote + 'a' + separator + 'b' + quote)
 			s.next() or {
 				if err is JsonScanError {
@@ -580,8 +585,8 @@ fn test_scan_rejects_unescaped_newlines_in_strings() {
 }
 
 fn test_scan_accepts_unescaped_unicode_line_separators_in_strings() {
-	for quote in ['"', "'"]! {
-		for separator in ['\u2028', '\u2029']! {
+	for quote in json5_string_quotes {
+		for separator in json5_unicode_separators {
 			mut s := new_json5_scanner(quote + 'a' + separator + 'b' + quote + ' true')
 			assert s.next()!.lit == 'a' + separator + 'b'
 			next := s.next()!
@@ -1116,13 +1121,13 @@ fn test_json5_typed_error_preview_stays_on_source_line() {
 	object := "{'" + 'é'.repeat(75) + "': false}"
 	context := '...' + 'é'.repeat(47) + "': \\e[31mfalse\\e[0m}\n" +
 		' '.repeat(53) + '\\e[31m~~~~~\\e[0m'
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// previous' + separator + object + separator + '// next'
 		assert_json5_decode_error_context[map[string]int](input, 2, 81, context)
 		assert_json5_decode_error_context[int]('{' + separator + 'name: 1}', 1, 1,
 			'\\e[31m{\\e[0m\n\\e[31m~\\e[0m')
 	}
-	for separator in ['\u2028', '\u2029'] {
+	for separator in json5_unicode_separators {
 		assert_json5_decode_error_context[int]("'é" + separator + "rest'", 1, 1,
 			"\\e[31m'é\\e[0m\n\\e[31m~~\\e[0m")
 	}
@@ -1177,7 +1182,7 @@ fn test_json5_typed_error_columns_count_code_points() {
 	assert_json5_decode_error[int]('/* 🎼 é */ false', 1, 11, 'false')
 	assert_json5_decode_error[map[string]int](r'{\u00e9: false}', 1, 10, 'false')
 	assert_json5_decode_error[map[string]int]('{\té:\tfalse}', 1, 20, 'false')
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// 🎼 é' + separator + '{é: false}'
 		assert_json5_decode_error[map[string]int](input, 2, 5, 'false')
 	}
@@ -1203,7 +1208,7 @@ fn test_json5_error_source_mapping_is_independent_of_reused_token_storage() {
 }
 
 fn test_json5_typed_error_counts_each_line_terminator_and_limits_context() {
-	for separator in ['\n', '\r', '\r\n', '\u2028', '\u2029'] {
+	for separator in json5_line_terminators {
 		input := '// heading' + separator + '/* another line */' + separator +
 			'\tfalse' + separator + '/* following line */'
 		decode_json5[int](input) or {
