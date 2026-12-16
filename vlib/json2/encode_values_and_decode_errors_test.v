@@ -1022,7 +1022,7 @@ fn checked_decoder(json string, room int) !Decoder {
 
 // value_texts returns the JSON text of every value in values_info, in order.
 fn value_texts(decoder Decoder) []string {
-	mut texts := []string{}
+	mut texts := []string{cap: decoder.values_info.len}
 	for value_info in decoder.values_info {
 		texts << decoder.json[value_info.position..value_info.position + value_info.length]
 	}
@@ -1038,17 +1038,21 @@ fn test_values_are_stored_in_one_array_in_document_order() {
 		.object, .string, .null, .string, .string, .string, .boolean]
 }
 
+const exact_bound_inputs = ['1', '"text"', 'null', '[1]', '[1, 2, 3]', '{"a": 1}',
+	'{"a": [1, 2], "b": {"c": "d"}}', '[[[1]]]', ' [ 1 , 2 ] ']!
+
 fn test_value_count_bound_is_exact_without_empty_containers() {
-	for json in ['1', '"text"', 'null', '[1]', '[1, 2, 3]', '{"a": 1}', '{"a": [1, 2], "b": {"c": "d"}}',
-		'[[[1]]]', ' [ 1 , 2 ] '] {
+	for json in exact_bound_inputs {
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len == value_count_bound(json), json
 	}
 }
 
+const short_json_with_separators = ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
+	r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]']!
+
 fn test_value_count_bound_counts_separators_in_strings_of_short_json() {
-	for json in ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
-		r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]'] {
+	for json in short_json_with_separators {
 		assert json.len < skip_strings_min_json_len
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len <= value_count_bound(json), json
@@ -1056,20 +1060,15 @@ fn test_value_count_bound_counts_separators_in_strings_of_short_json() {
 }
 
 fn test_value_count_bound_skips_strings_of_long_json() {
-	items := ['"a,b:c[d{e"', '{"k,:[{": ",:[{"}', r'["\"", "\\", "\u005b"]',
-		r'{"a\",\":": "b\\", "c": ",\\\",:"}', r'["\\\\", 1, "{\"a\":[1,2]}"]']
-	mut elements := []string{}
-	mut len := 0
-	for len < skip_strings_min_json_len {
-		elements << items
-		len += items.join(',').len
-	}
-	json := '[' + elements.join(',') + ']'
+	segment := short_json_with_separators[..].join(',')
+	repetitions := (skip_strings_min_json_len + segment.len - 1) / segment.len
+	json := '[' + (segment + ',').repeat(repetitions - 1) + segment + ']'
 	assert json.len >= skip_strings_min_json_len
-	decoder := checked_decoder(json, value_count_bound(json))!
-	assert decoder.values_info.len == value_count_bound(json)
-	// the root array, and the 1, 3, 4, 5 and 4 values of every repetition of `items`
-	assert decoder.values_info.len == 1 + (elements.len / items.len) * 17
+	bound := value_count_bound(json)
+	decoder := checked_decoder(json, bound)!
+	assert decoder.values_info.len == bound
+	// The root array plus 1, 3, 4, 5 and 4 values per segment.
+	assert decoder.values_info.len == 1 + repetitions * 17
 }
 
 // naive_json_string_end is json_string_end, one byte at a time.
@@ -1083,6 +1082,8 @@ fn naive_json_string_end(json string, start int) int {
 	}
 	return if i < json.len { i } else { json.len }
 }
+
+const string_end_specials = [r'\"', r'\\', r'\n', r'\u0022', r'\\\"', '"']!
 
 fn test_json_string_end() {
 	assert json_string_end('"abc"', 1) == 4
@@ -1100,7 +1101,7 @@ fn test_json_string_end() {
 		assert json_string_end(closed, 1) == len + 1, closed
 		assert json_string_end(closed[..len + 1], 1) == len + 1, 'not closed, len: ${len}'
 		for pos in 0 .. len {
-			for special in [r'\"', r'\\', r'\n', r'\u0022', r'\\\"', '"'] {
+			for special in string_end_specials {
 				json := '"' + plain[..pos] + special + plain[pos..] + '", "next"'
 				assert json_string_end(json, 1) == naive_json_string_end(json, 1), json
 				truncated := json[..1 + pos + special.len]
@@ -1132,35 +1133,42 @@ fn test_word_has_byte() {
 	assert !word_has_byte(0xffffffffffffffff, 0x7f)
 }
 
+const empty_container_inputs = ['[]', '{}', '[[], {}]', '{"a": {}}']!
+
 fn test_value_count_bound_counts_a_value_too_many_for_an_empty_container() {
 	// An empty array or object is the only JSON for which the bound is higher than the
 	// number of values.
-	for json in ['[]', '{}', '[[], {}]', '{"a": {}}'] {
+	for json in empty_container_inputs {
 		decoder := checked_decoder(json, value_count_bound(json))!
 		assert decoder.values_info.len < value_count_bound(json), json
 		assert decoder.values_info.len > 0, json
 	}
 }
 
+const invalid_checker_inputs = ['["a"', '[', '[[[[', '{"a"', '{"a":', '[1,', '[1 2', '{"a" 1}',
+	'1 2', '[1,,2]', '{,}', '[}', '{]', '"open', 'tru', '-', '["open, [1, 2]', r'["a\", 1, 2]',
+	r'["\q", 1, 2]', r'["\u12", 1, 2]', '[1 "a", 2, 3]', r'[1, \"a", 2, 3]', '["a"x, 1, 2]']!
+
 fn test_invalid_json_is_an_error() {
 	// The checker puts a value in values_info before it knows that the JSON is invalid.
 	// It can then see more values than value_count_bound() made room for, as in `["a"`.
-	for json in ['["a"', '[', '[[[[', '{"a"', '{"a":', '[1,', '[1 2', '{"a" 1}', '1 2', '[1,,2]',
-		'{,}', '[}', '{]', '"open', 'tru', '-', '["open, [1, 2]', r'["a\", 1, 2]', r'["\q", 1, 2]',
-		r'["\u12", 1, 2]', '[1 "a", 2, 3]', r'[1, \"a", 2, 3]', '["a"x, 1, 2]'] {
+	for json in invalid_checker_inputs {
 		if _ := decode[Any](json) {
 			assert false, 'invalid JSON was decoded: `${json}`'
 		}
 	}
 }
 
+const initial_value_capacities = [0, 1, 2, 5]!
+
 fn test_checker_grows_values_info_when_it_has_no_room() {
 	json := '{"a": [1, {"b": null}], "c": "d", "e": true}'
 	expected := checked_decoder(json, value_count_bound(json))!
-	for room in [0, 1, 2, 5] {
+	expected_texts := value_texts(expected)
+	for room in initial_value_capacities {
 		decoder := checked_decoder(json, room)!
 		assert decoder.values_info.len == expected.values_info.len, 'room: ${room}'
-		assert value_texts(decoder) == value_texts(expected), 'room: ${room}'
+		assert value_texts(decoder) == expected_texts, 'room: ${room}'
 	}
 }
 
