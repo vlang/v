@@ -366,7 +366,7 @@ fn test_server_normalizes_invalid_handler_response() {
 	conn.set_write_timeout(5 * time.second)
 
 	request := 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
-	conn.write(request.bytes())!
+	conn.write_string(request)!
 	response := read_http_response(mut conn)!
 	lines := response.split('\r\n')
 	assert lines[0] == 'HTTP/1.1 200 OK'
@@ -395,7 +395,7 @@ fn test_server_coerces_invalid_status_code_to_internal_server_error() {
 	conn.set_write_timeout(5 * time.second)
 
 	request := 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
-	conn.write(request.bytes())!
+	conn.write_string(request)!
 	response := read_http_response(mut conn)!
 	lines := response.split('\r\n')
 	assert lines[0] == 'HTTP/1.1 500 Internal Server Error'
@@ -528,7 +528,7 @@ fn test_server_keep_alive() {
 
 	// Send first request with Connection: keep-alive
 	request1 := 'GET /test1 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-	conn.write(request1.bytes())!
+	conn.write_string(request1)!
 	mut resp1 := read_http_response(mut conn)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
@@ -536,7 +536,7 @@ fn test_server_keep_alive() {
 
 	// Send second request on the same connection
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-	conn.write(request2.bytes())!
+	conn.write_string(request2)!
 	mut resp2 := read_http_response(mut conn)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
@@ -544,7 +544,7 @@ fn test_server_keep_alive() {
 
 	// Send third request with Connection: close to end the connection
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
-	conn.write(request3.bytes())!
+	conn.write_string(request3)!
 	mut resp3 := read_http_response(mut conn)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
@@ -583,7 +583,7 @@ fn test_server_keep_alive_many_requests() {
 	for i in 0 .. total_requests {
 		path := if i % 2 == 0 { '/left' } else { '/right' }
 		request := 'GET ${path}?n=${i} HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-		conn.write(request.bytes())!
+		conn.write_string(request)!
 		resp := read_http_response(mut conn)!
 		assert resp.contains('request #${i + 1}')
 		assert resp.contains(path)
@@ -591,7 +591,7 @@ fn test_server_keep_alive_many_requests() {
 	}
 
 	request_done := 'GET /done HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n\r\n'
-	conn.write(request_done.bytes())!
+	conn.write_string(request_done)!
 	resp_done := read_http_response(mut conn)!
 	assert resp_done.contains('request #${total_requests + 1}')
 	assert resp_done.contains('/done')
@@ -630,7 +630,7 @@ fn test_server_max_keep_alive_requests() {
 
 	// Send first request
 	request1 := 'GET /test1 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-	conn.write(request1.bytes())!
+	conn.write_string(request1)!
 	mut resp1 := read_http_response(mut conn)!
 	log.info('Response 1: ${resp1}')
 	assert resp1.contains('request #1')
@@ -638,7 +638,7 @@ fn test_server_max_keep_alive_requests() {
 
 	// Send second request
 	request2 := 'GET /test2 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-	conn.write(request2.bytes())!
+	conn.write_string(request2)!
 	mut resp2 := read_http_response(mut conn)!
 	log.info('Response 2: ${resp2}')
 	assert resp2.contains('request #2')
@@ -646,7 +646,7 @@ fn test_server_max_keep_alive_requests() {
 
 	// Send third request - should get Connection: close since max is reached
 	request3 := 'GET /test3 HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: keep-alive\r\n\r\n'
-	conn.write(request3.bytes())!
+	conn.write_string(request3)!
 	mut resp3 := read_http_response(mut conn)!
 	log.info('Response 3: ${resp3}')
 	assert resp3.contains('request #3')
