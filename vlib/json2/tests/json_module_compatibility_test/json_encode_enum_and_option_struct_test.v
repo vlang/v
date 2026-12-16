@@ -133,3 +133,25 @@ fn test_option_sumtype_enum() {
 	assert dump(json2.encode(Test4{ a: 'foo' }, escape_unicode: true)) == '{"a":"foo"}'
 	assert dump(json2.encode(Test4{ a: MessageType2.warning }, escape_unicode: true)) == '{"a":"warning"}'
 }
+
+pub struct SomeStruct {
+pub mut:
+	test ?string
+}
+
+pub struct MyStruct {
+pub mut:
+	result ?SomeStruct
+	id     string
+}
+
+fn test_main() {
+	a := MyStruct{
+		id:     'some id'
+		result: SomeStruct{}
+	}
+	encoded_string := json2.encode(a, escape_unicode: true)
+	assert encoded_string == '{"result":{},"id":"some id"}'
+	test := json2.decode[MyStruct](encoded_string)!
+	assert test == a
+}

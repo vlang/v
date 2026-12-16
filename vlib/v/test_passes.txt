@@ -136,7 +136,6 @@ vlib/crypto/sha3/sha3_test.v
 vlib/crypto/sha512/sha384_shavs_test.v
 vlib/crypto/sha512/sha512_224_shavs_test.v
 vlib/crypto/sha512/sha512_256_shavs_monte_test.v
-vlib/crypto/sha512/sha512_256_shavs_test.v
 vlib/crypto/sha512/sha512_shavs_monte_test.v
 vlib/crypto/sha512/sha512_shavs_test.v
 vlib/crypto/sha512/sha512_test.v
@@ -2206,15 +2205,12 @@ vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_sumtypes_and_embeds_test.v
-vlib/json2/tests/json_module_compatibility_test/json_encode_enum_test.v
-vlib/json2/tests/json_module_compatibility_test/json_encode_generic_fixed_array_regression_test.v
+vlib/json2/tests/json_module_compatibility_test/json_encode_enum_and_option_struct_test.v
 vlib/json2/tests/json_module_compatibility_test/json_encode_primitives_and_embeds_test.v
 vlib/json2/tests/json_module_compatibility_test/json_omitempty_and_maps_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_none_test.v
-vlib/json2/tests/json_module_compatibility_test/json_option_struct_test.v
 vlib/json2/tests/json_module_compatibility_test/json_option_test.v
 vlib/json2/tests/json_module_compatibility_test/json_pointer_values_and_mutability_test.v
-vlib/json2/tests/json_module_compatibility_test/json_raw_and_decode_results_test.v
 vlib/json2/tests/json_module_compatibility_test/json_sumtype_and_generic_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/legacy_json_edge_cases_test.v
