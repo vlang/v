@@ -80,32 +80,28 @@ fn test_doc_decodes_strings() {
 // a closing quote or a control byte must be seen at every offset, before and after an
 // escape earlier in the same string.
 fn test_doc_strings_at_every_offset() {
+	escapes := {
+		r'\"':     '"'
+		r'\\':     '\\'
+		r'\t':     '\t'
+		r'\u00e9': 'é'
+	}
 	for lead in ['', r'\n'] {
+		decoded_lead := if lead == '' { '' } else { '\n' }
 		for at in 0 .. 20 {
 			a := 'a'.repeat(at)
 			z := 'z'.repeat(19 - at)
+			prefix := '["' + lead + a
+			expected := decoded_lead + a
 			mut d := jsondoc.Doc{}
-			for esc, want in {
-				r'\"':     '"'
-				r'\\':     '\\'
-				r'\t':     '\t'
-				r'\u00e9': 'é'
-			} {
-				src := '["' + lead + a + esc + z + '"]'
+			for esc, want in escapes {
+				src := prefix + esc + z + '"]'
 				got := d.parse(src.bytes()) or { panic('refused ${src}') }
-				assert got.at(0).as_string() == (if lead == '' {
-					''
-				} else {
-					'\n'
-				}) + a + want + z
+				assert got.at(0).as_string() == expected + want + z
 			}
-			plain := d.parse(('["' + lead + a + '"]').bytes()) or { panic('refused plain') }
-			assert plain.at(0).as_string() == (if lead == '' {
-				''
-			} else {
-				'\n'
-			}) + a
-			if _ := d.parse(('["' + lead + a + '\x01' + z + '"]').bytes()) {
+			plain := d.parse((prefix + '"]').bytes()) or { panic('refused plain') }
+			assert plain.at(0).as_string() == expected
+			if _ := d.parse((prefix + '\x01' + z + '"]').bytes()) {
 				assert false, 'took a control byte at ${at}'
 			}
 		}
@@ -165,13 +161,18 @@ fn test_doc_fuzz() {
 	mut d2 := jsondoc.Doc{}
 	mut out := []u8{}
 	mut again := []u8{}
+	seeds := doc_seeds.map(it.bytes())
+	tokens := doc_tokens.map(it.bytes())
+	mut b := []u8{}
 	for _ in 0 .. iters {
-		mut b := doc_seeds[rand.intn(doc_seeds.len) or { 0 }].bytes()
+		b.clear()
+		b << seeds[rand.intn(seeds.len) or { 0 }]
 		for _ in 0 .. 1 + (rand.intn(4) or { 0 }) {
 			pos := rand.intn(b.len + 1) or { 0 }
 			match rand.intn(3) {
 				0 {
-					b.insert(pos, doc_tokens[rand.intn(doc_tokens.len) or { 0 }].bytes())
+					token := tokens[rand.intn(tokens.len) or { 0 }]
+					b.insert(pos, token)
 				}
 				1 {
 					if pos < b.len { b.delete(pos) }
@@ -490,11 +491,14 @@ fn test_escapes_are_found_at_every_offset() {
 		u8(0x01): '\\u0001'
 		u8(0x1f): '\\u001f'
 	}
+	prefixes := []string{len: 20, init: '"' + 'a'.repeat(index)}
+	suffixes := []string{len: 20, init: 'a'.repeat(19 - index) + '"'}
+	mut b := []u8{len: 20, init: `a`}
 	for c, want in escapes {
-		for at in 0 .. 20 {
-			mut b := []u8{len: 20, init: `a`}
+		for at in 0 .. b.len {
 			b[at] = c
-			assert enc(b.bytestr()) == '"' + 'a'.repeat(at) + want + 'a'.repeat(19 - at) + '"'
+			assert enc(b.bytestr()) == prefixes[at] + want + suffixes[at]
+			b[at] = `a`
 		}
 	}
 	clean := ' !#[]~\x7f' + 'é'.repeat(4) + '0123456789'
