@@ -230,11 +230,8 @@ vlib/json2/tests/any_and_attributes_test.v
 vlib/json2/tests/autofree_json_test.v
 vlib/json2/tests/decode_arrays_strings_and_sumtypes_test.v
 vlib/json2/tests/decode_references_numbers_and_booleans_test.v
-vlib/json2/tests/decode_standard_and_maps_test.v
-vlib/json2/tests/decode_struct_and_enum_test.v
 vlib/json2/tests/encode_struct_test.v
 vlib/json2/tests/encode_test.v
-vlib/json2/tests/encode_values_and_fields_test.v
 vlib/json2/tests/json2_test.v
 vlib/json2/tests/json2_test_new_err/json_sumtype_test.v
 vlib/json2/tests/json2_test_new_err/optional_and_missing_fields_test.v
@@ -246,6 +243,7 @@ vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_and_decoder_test.v
+vlib/json2/tests/standard_values_and_maps_test.v
 vlib/log/default_test.v
 vlib/log/file_log_and_structured_test.v
 vlib/log/log_test.v
@@ -2145,7 +2143,6 @@ vlib/yaml/yaml_conformance_test.v
 vlib/yaml/yaml_test.v
 cmd/tools/vcreate/vcreate_web_test.v
 vlib/crypto/ed25519/internal/edwards25519/element_test.v
-vlib/net/http/h2_conn_test.v
 vlib/net/http/h2_mux_conn_test.v
 vlib/net/http/h2_server_test.v
 vlib/v/tests/comptime/comptime_call_test.v
@@ -2190,7 +2187,6 @@ vlib/db/pg/pg_orm_test.v
 vlib/db/sqlite/prod_gcc_orm_create_table_regression_test.v
 vlib/db/sqlite/sqlite_orm_option_field_test.v
 vlib/db/sqlite/sqlite_orm_test.v
-vlib/json2/tests/json_module_compatibility_test/json_array_roundtrip_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_test.v
@@ -2204,8 +2200,7 @@ vlib/json2/tests/json_module_compatibility_test/json_pointer_values_and_mutabili
 vlib/json2/tests/json_module_compatibility_test/json_sumtype_and_generic_decode_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/legacy_json_edge_cases_test.v
-vlib/orm/orm_aggregate_test.v
-vlib/orm/orm_complex_and_generic_queries_test.v
+vlib/orm/orm_aggregate_and_join_test.v
 vlib/orm/orm_create_drop_and_references_test.v
 vlib/orm/orm_dynamic_and_custom_operators_test.v
 vlib/orm/orm_embed_and_generic_struct_field_test.v
@@ -2215,7 +2210,6 @@ vlib/orm/orm_func_test.v
 vlib/orm/orm_generic_where_shadow_test.v
 vlib/orm/orm_insert_test.v
 vlib/orm/orm_interface_and_option_array_test.v
-vlib/orm/orm_join_test.v
 vlib/orm/orm_nested_struct_and_mut_db_test.v
 vlib/orm/orm_null_test.v
 vlib/orm/orm_option_subselect_test.v
