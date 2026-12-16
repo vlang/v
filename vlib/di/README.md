@@ -42,6 +42,10 @@ missing providers (`?&T` becomes `none`, `optional` on `&T` is skipped).
 Automatic providers preserve field defaults. A reference field without `@[inject]`
 needs a non-nil default or an explicit factory.
 
+Typed registrations check the requested type before resolving or injecting a service.
+A type mismatch returns an error even for optional fields. With raw factories or
+`use_instance`, the caller must supply a pointer to the exact type that consumers expect.
+
 Only `&T` and `?&T` fields can be auto-wired. Value fields with
 `@[inject]` return an error. Interface fields (`Repo`) cannot be
 rebuilt from a `voidptr`, so they return a guidance error; wire them
@@ -68,7 +72,8 @@ c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
 - `resolve_ptr(token) !voidptr` resolves a token to a raw pointer.
 - `inject[T](mut instance)` fills `@[inject]` fields on a value.
 - `create_scope() &Container` creates a request-scoped child container.
-- `start() !` boots singletons (`on_start` in creation order).
+- `start() !` boots singletons and calls `on_start` in creation order. On a request
+  scope, it also starts request services already resolved in that scope.
 - `dispose() !` runs `on_stop` in reverse order and clears the cache.
 
 ## Lifetimes

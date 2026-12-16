@@ -192,34 +192,54 @@ struct Frame {
 	payload []u8
 }
 
+// payload_text borrows the frame payload from the captured output.
+fn (f &Frame) payload_text() string {
+	return http1.str_view(f.payload, 0, f.payload.len)
+}
+
 // Client is the test's side of a connection: its encoder and decoder.
 struct Client {
 mut:
-	enc &http2.Encoder = http2.new_encoder(http2.default_table_size)
-	dec &http2.Decoder = http2.new_decoder(http2.default_table_size)
+	enc          &http2.Encoder = http2.new_encoder(http2.default_table_size)
+	dec          &http2.Decoder = http2.new_decoder(http2.default_table_size)
+	header_block []u8
 }
 
 fn frame(typ u8, flags u8, stream u32, payload []u8) []u8 {
-	mut out := []u8{}
-	http2.write_frame_header(mut out, payload.len, typ, flags, stream)
-	out << payload
+	mut out := []u8{cap: http2.frame_header_len + payload.len}
+	append_frame(mut out, typ, flags, stream, payload)
 	return out
 }
 
+fn append_frame(mut out []u8, typ u8, flags u8, stream u32, payload []u8) {
+	http2.write_frame_header(mut out, payload.len, typ, flags, stream)
+	out << payload
+}
+
 fn settings(params [][]u32) []u8 {
-	mut p := []u8{}
+	mut out := []u8{cap: http2.frame_header_len + 6 * params.len}
+	append_settings(mut out, params)
+	return out
+}
+
+fn append_settings(mut out []u8, params [][]u32) {
+	http2.write_frame_header(mut out, 6 * params.len, http2.frame_settings, 0, 0)
 	for kv in params {
-		p << u8(kv[0] >> 8)
-		p << u8(kv[0])
-		http2.put_u32(mut p, kv[1])
+		out << u8(kv[0] >> 8)
+		out << u8(kv[0])
+		http2.put_u32(mut out, kv[1])
 	}
-	return frame(http2.frame_settings, 0, 0, p)
 }
 
 fn window_update(stream u32, n u32) []u8 {
-	mut p := []u8{}
-	http2.put_u32(mut p, n)
-	return frame(http2.frame_window_update, 0, stream, p)
+	mut out := []u8{cap: http2.frame_header_len + 4}
+	append_window_update(mut out, stream, n)
+	return out
+}
+
+fn append_window_update(mut out []u8, stream u32, n u32) {
+	http2.write_frame_header(mut out, 4, http2.frame_window_update, 0, stream)
+	http2.put_u32(mut out, n)
 }
 
 // block encodes fields given as 'name: value' strings.
@@ -234,12 +254,32 @@ fn (mut cl Client) block(fields []string) []u8 {
 }
 
 fn (mut cl Client) get(stream u32, path string) []u8 {
-	return frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.block([
-		':method: GET',
-		':scheme: http',
-		':path: ${path}',
-		':authority: x',
-	]))
+	mut out := []u8{}
+	cl.append_get(mut out, stream, path)
+	return out
+}
+
+fn (mut cl Client) begin_request(method string, path string) {
+	cl.header_block.clear()
+	cl.enc.begin(mut cl.header_block)
+	cl.enc.field(mut cl.header_block, ':method', method, .incremental)
+	cl.enc.field(mut cl.header_block, ':scheme', 'http', .incremental)
+	cl.enc.field(mut cl.header_block, ':path', path, .incremental)
+	cl.enc.field(mut cl.header_block, ':authority', 'x', .incremental)
+}
+
+fn (mut cl Client) append_echo(mut out []u8, stream u32, length string) {
+	cl.begin_request('POST', '/echo')
+	if length != '' {
+		cl.enc.field(mut cl.header_block, 'content-length', length, .incremental)
+	}
+	append_frame(mut out, http2.frame_headers, http2.flag_end_headers, stream, cl.header_block)
+}
+
+fn (mut cl Client) append_get(mut out []u8, stream u32, path string) {
+	cl.begin_request('GET', path)
+	out.ensure_cap(out.len + http2.frame_header_len + cl.header_block.len)
+	append_frame(mut out, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, stream, cl.header_block)
 }
 
 // open is a fresh h2 connection: its preface and SETTINGS already read, our
@@ -248,7 +288,7 @@ fn open(mut w Worker, params [][]u32) &Conn {
 	mut c := new_conn()
 	c.h2_ok = true
 	mut b := http2.preface.bytes()
-	b << settings(params)
+	append_settings(mut b, params)
 	feed(mut w, mut c, b)
 	out := take(mut w, mut c)
 	fs := parse(out)
@@ -271,15 +311,22 @@ fn feed(mut w Worker, mut c Conn, b []u8) {
 // take is the output so far, as a socket that takes everything would get it: what
 // h2_pump stages once wbuf is out included.
 fn take(mut w Worker, mut c Conn) []u8 {
-	mut out := c.wbuf.clone()
-	c.wbuf.clear()
-	for !isnil(c.h2) && w.h2_pump(mut c) {
-		out << c.wbuf
-		c.wbuf.clear()
-	}
+	mut out := []u8{cap: c.wbuf.len}
+	take_into(mut w, mut c, mut out)
 	return out
 }
 
+fn take_into(mut w Worker, mut c Conn, mut out []u8) {
+	for {
+		out << c.wbuf
+		c.wbuf.clear()
+		if isnil(c.h2) || !w.h2_pump(mut c) {
+			break
+		}
+	}
+}
+
+// Frame payloads are read-only slices of the captured output.
 fn parse(b []u8) []Frame {
 	mut fs := []Frame{}
 	mut p := 0
@@ -290,7 +337,7 @@ fn parse(b []u8) []Frame {
 			typ:     fh.typ
 			flags:   fh.flags
 			stream:  fh.stream
-			payload: b[p + 9..p + 9 + fh.length].clone()
+			payload: b[p + 9..p + 9 + fh.length]
 		}
 		p += 9 + fh.length
 	}
@@ -307,17 +354,28 @@ mut:
 	reset   u32 = 0xffffffff
 }
 
+// body_text borrows the response body until more data is appended.
+fn (r &Response) body_text() string {
+	return http1.str_view(r.body, 0, r.body.len)
+}
+
 // responses decodes the frames per stream, in order.
 fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 	mut r := map[u32]Response{}
+	cl.collect_responses(fs, mut r)
+	return r
+}
+
+fn (mut cl Client) collect_responses(fs []Frame, mut r map[u32]Response) {
+	mut out := []u8{}
+	mut flds := http2.Fields{}
 	for f in fs {
 		if f.stream == 0 {
 			continue
 		}
 		mut x := r[f.stream] or { Response{} }
 		if f.typ == http2.frame_headers {
-			mut out := []u8{}
-			mut flds := http2.Fields{}
+			out.clear()
 			assert cl.dec.decode(f.payload, mut out, mut flds, 1 << 20) == http2.hpack_ok
 			for k in 0 .. flds.n {
 				h := flds.f[k]
@@ -339,7 +397,6 @@ fn (mut cl Client) responses(fs []Frame) map[u32]Response {
 		}
 		r[f.stream] = x
 	}
-	return r
 }
 
 fn goaway_code(fs []Frame) i64 {
@@ -357,7 +414,7 @@ fn test_prior_knowledge_request() {
 	mut cl := Client{}
 	feed(mut w, mut c, cl.get(1, '/baseline2?a=13&b=42'))
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].status == '200' && r[1].body == '55'.bytes() && r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == '55' && r[1].ended
 	assert r[1].headers['content-type'] == 'text/plain; charset=utf-8'
 	assert r[1].headers['content-length'] == '2'
 	assert 'connection' !in r[1].headers
@@ -382,7 +439,7 @@ fn test_repeated_blocks_follow_the_table() {
 	}
 	mut r := cl.responses(parse(take(mut w, mut c)))
 	for id in [u32(1), 3, 5, 7] {
-		assert r[id].status == '200' && r[id].body == '2'.bytes(), 'stream ${id}'
+		assert r[id].status == '200' && r[id].body_text() == '2', 'stream ${id}'
 	}
 	assert c.h2.memo_bn == again.len // streams 5 and 7 came from it
 	// a new :path entry: the same four bytes now name it and :authority
@@ -390,8 +447,8 @@ fn test_repeated_blocks_follow_the_table() {
 	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		11, again))
 	r = cl.responses(parse(take(mut w, mut c)))
-	assert r[9].body == '42'.bytes()
-	assert r[11].status == '200' && r[11].body == '42'.bytes()
+	assert r[9].body_text() == '42'
+	assert r[11].status == '200' && r[11].body_text() == '42'
 }
 
 // The remembered head is parsed once and kept on its connection: another connection's
@@ -414,9 +471,9 @@ fn test_remembered_head_outlives_other_requests() {
 		5, again))
 	ra := ca.responses(parse(take(mut w, mut a)))
 	for id in [u32(1), 3, 5] {
-		assert ra[id].status == '200' && ra[id].body == '2'.bytes(), 'stream ${id}'
+		assert ra[id].status == '200' && ra[id].body_text() == '2', 'stream ${id}'
 	}
-	assert cb.responses(parse(take(mut w, mut b)))[1].body == '42'.bytes()
+	assert cb.responses(parse(take(mut w, mut b)))[1].body_text() == '42'
 }
 
 fn test_http1_on_an_h2_listener() {
@@ -444,13 +501,13 @@ fn test_many_streams_in_one_read() {
 	mut cl := Client{}
 	mut b := []u8{}
 	for i in 0 .. 100 {
-		b << cl.get(u32(2 * i + 1), '/baseline2?a=${i}&b=1')
+		cl.append_get(mut b, u32(2 * i + 1), '/baseline2?a=${i}&b=1')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 100
 	for i in 0 .. 100 {
-		assert r[u32(2 * i + 1)].body == '${i + 1}'.bytes()
+		assert r[u32(2 * i + 1)].body_text() == '${i + 1}'
 	}
 }
 
@@ -459,27 +516,24 @@ fn test_body_across_frames_and_trailers() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	body := []u8{len: 40000, init: u8(index)}
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, 1, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-		'content-length: 40000',
-	]))
-	b << frame(http2.frame_data, 0, 1, body[..15000])
-	b << frame(http2.frame_data, http2.flag_padded, 1, [u8(3), 0, 0, 0]) // all padding
+	mut b := []u8{cap: body.len}
+	cl.append_echo(mut b, 1, '40000')
+	append_frame(mut b, http2.frame_data, 0, 1, body[..15000])
+	append_frame(mut b, http2.frame_data, http2.flag_padded, 1, [u8(3), 0, 0, 0]) // all padding
 	feed(mut w, mut c, b)
 	assert c.reading
-	mut padded := [u8(4)]
+	mut padded := []u8{cap: 1 + 15000 + 4}
+	padded << 4
 	padded << body[15000..30000]
 	padded << [u8(0), 0, 0, 0]
-	mut b2 := frame(http2.frame_data, http2.flag_padded, 1, padded)
-	b2 << frame(http2.frame_data, 0, 1, body[30000..])
+	b.clear()
+	append_frame(mut b, http2.frame_data, http2.flag_padded, 1, padded)
+	append_frame(mut b, http2.frame_data, 0, 1, body[30000..])
 	// trailers end it
-	b2 << frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
+	append_frame(mut b, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
 		'x-trailer: t',
 	]))
-	feed(mut w, mut c, b2)
+	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '200' && r[1].body == body
 	assert !c.reading
@@ -489,20 +543,15 @@ fn test_content_length_must_match() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, 1, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-		'content-length: 5',
-	]))
-	b << frame(http2.frame_data, http2.flag_end_stream, 1, 'abc'.bytes())
+	mut b := []u8{}
+	cl.append_echo(mut b, 1, '5')
+	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, 'abc'.bytes())
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_protocol && r[1].status == ''
 	// the connection goes on
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
 // Uploader sends bodies the way a client must: within the windows the server gives.
@@ -536,18 +585,7 @@ fn (mut u Uploader) apply(fs []Frame) bool {
 			grew = true
 		}
 	}
-	for id, r in u.cl.responses(fs) {
-		mut x := u.resp[id] or { Response{} }
-		if r.status != '' {
-			x.status = r.status
-		}
-		x.body << r.body
-		x.ended = x.ended || r.ended
-		if r.reset != 0xffffffff {
-			x.reset = r.reset
-		}
-		u.resp[id] = x
-	}
+	u.cl.collect_responses(fs, mut u.resp)
 	return grew
 }
 
@@ -560,8 +598,8 @@ fn test_parallel_uploads_finish() {
 	c.h2_ok = true
 	mut b := http2.preface.bytes()
 	// the echoes come back whole: our windows for them are wide open
-	b << settings([[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
-	b << window_update(0, u32(http2.max_window - http2.default_window))
+	append_settings(mut b, [[u32(http2.settings_initial_window_size), u32(http2.max_window)]])
+	append_window_update(mut b, 0, u32(http2.max_window - http2.default_window))
 	feed(mut w, mut c, b)
 	mut u := Uploader{}
 	u.apply(parse(take(mut w, mut c)))
@@ -570,20 +608,17 @@ fn test_parallel_uploads_finish() {
 	body := []u8{len: size, init: u8(index * 31)}
 	mut sent := []int{len: n}
 	mut open := []u8{}
+	length := size.str()
 	for k in 0 .. n {
 		id := u32(2 * k + 1)
-		open << frame(http2.frame_headers, http2.flag_end_headers, id, u.cl.block([
-			':method: POST',
-			':scheme: http',
-			':path: /echo',
-			':authority: x',
-			'content-length: ${size}',
-		]))
+		u.cl.append_echo(mut open, id, length)
 		u.win[id] = u.init_win
+		u.resp[id] = Response{ body: []u8{cap: size} }
 	}
 	feed(mut w, mut c, open)
+	mut round := []u8{cap: n * (http2.frame_header_len + http2.default_frame_size)}
 	for _ in 0 .. 10000 {
-		mut round := []u8{}
+		round.clear()
 		for k in 0 .. n {
 			id := u32(2 * k + 1)
 			mut amount := i64(size - sent[k])
@@ -596,7 +631,11 @@ fn test_parallel_uploads_finish() {
 				continue
 			}
 			end := sent[k] + int(amount) == size
-			round << frame(http2.frame_data, if end { http2.flag_end_stream } else { u8(0) }, id, body[sent[k]..sent[k] + int(amount)])
+			append_frame(mut round, http2.frame_data, if end {
+				http2.flag_end_stream
+			} else {
+				u8(0)
+			}, id, body[sent[k]..sent[k] + int(amount)])
 			sent[k] += int(amount)
 			u.win[id] = (u.win[id] or { 0 }) - amount
 			u.conn_win -= amount
@@ -627,18 +666,14 @@ fn test_body_past_the_limit() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, 1, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-	]))
-	b << frame(http2.frame_data, 0, 1, []u8{len: 1001})
+	mut b := []u8{}
+	cl.append_echo(mut b, 1, '')
+	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 1001})
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 	assert c.h2.buffered == 0
 }
 
@@ -649,16 +684,13 @@ fn test_window_given_during_the_body_reaches_the_response() {
 	mut c := open(mut w, [[u32(http2.settings_initial_window_size), 1000]])
 	mut cl := Client{}
 	body := []u8{len: 40000, init: u8(index)}
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, 1, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-	]))
-	b << window_update(1, 100000)
-	b << frame(http2.frame_data, 0, 1, body[..16000])
-	b << frame(http2.frame_data, 0, 1, body[16000..32000])
-	b << frame(http2.frame_data, http2.flag_end_stream, 1, body[32000..])
+	mut b := []u8{}
+	cl.append_echo(mut b, 1, '')
+	append_window_update(mut b, 1, 100000)
+	b.ensure_cap(b.len + 3 * http2.frame_header_len + body.len)
+	append_frame(mut b, http2.frame_data, 0, 1, body[..16000])
+	append_frame(mut b, http2.frame_data, 0, 1, body[16000..32000])
+	append_frame(mut b, http2.frame_data, http2.flag_end_stream, 1, body[32000..])
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].ended && r[1].body == body
@@ -674,7 +706,7 @@ fn test_held_output_is_bounded() {
 	mut cl := Client{}
 	mut b := []u8{}
 	for i in 0 .. 4 {
-		b << cl.get(u32(2 * i + 1), '/big')
+		cl.append_get(mut b, u32(2 * i + 1), '/big')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -685,9 +717,7 @@ fn test_held_output_is_bounded() {
 	}
 	assert c.h2.held == big_body.len && c.h2.sending == 1
 	// a reset gives its share back
-	mut p := []u8{}
-	http2.put_u32(mut p, http2.err_cancel)
-	feed(mut w, mut c, frame(http2.frame_rst_stream, 0, 1, p))
+	feed(mut w, mut c, rst(1))
 	assert c.h2.held == 0 && c.h2.sending == 0
 }
 
@@ -695,17 +725,20 @@ fn test_held_output_is_bounded() {
 // same read), so the flood count never grows; past h2_cancels resets that are half of
 // what was served, the connection ends. MadeYouReset gets there by making us reset.
 fn test_rapid_reset_ends_the_connection() {
-	mut p := []u8{}
-	http2.put_u32(mut p, http2.err_cancel)
+	mut b := []u8{}
 	for made in [false, true] {
 		mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 		mut c := open(mut w, [])
 		mut cl := Client{}
-		mut b := []u8{}
+		b.clear()
 		for i in 0 .. h2_cancels + 1 {
 			id := u32(2 * i + 1)
-			b << cl.get(id, '/baseline2?a=1&b=1')
-			b << if made { window_update(id, 0) } else { frame(http2.frame_rst_stream, 0, id, p) }
+			cl.append_get(mut b, id, '/baseline2?a=1&b=1')
+			if made {
+				append_window_update(mut b, id, 0)
+			} else {
+				append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
+			}
 		}
 		assert goaway_code(parse(feed_all(mut w, mut c, b))) == http2.err_enhance_your_calm, 'made=${made}'
 	}
@@ -713,12 +746,12 @@ fn test_rapid_reset_ends_the_connection() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := []u8{}
+	b.clear()
 	for i in 0 .. 6 * h2_cancels {
 		id := u32(2 * i + 1)
-		b << cl.get(id, '/baseline2?a=1&b=1')
+		cl.append_get(mut b, id, '/baseline2?a=1&b=1')
 		if i % 3 == 0 {
-			b << frame(http2.frame_rst_stream, 0, id, p)
+			append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 		}
 	}
 	r := cl.responses(parse(feed_all(mut w, mut c, b)))
@@ -731,7 +764,7 @@ fn feed_all(mut w Worker, mut c Conn, b []u8) []u8 {
 	mut out := []u8{}
 	for _ in 0 .. 10000 {
 		w.process(mut c)
-		out << take(mut w, mut c)
+		take_into(mut w, mut c, mut out)
 		if c.rbuf.len == 0 || c.close_after {
 			break
 		}
@@ -750,17 +783,17 @@ fn test_one_read_is_answered_a_batch_at_a_time() {
 	feed(mut w, mut c, window_update(0, 0x7fff0000))
 	take(mut w, mut c)
 	for i in 0 .. 8 {
-		c.rbuf << cl.get(u32(2 * i + 1), '/big')
+		cl.append_get(mut c.rbuf, u32(2 * i + 1), '/big')
 	}
 	w.process(mut c)
 	assert c.rbuf.len > 0, 'the rest of the read waits'
 	assert c.wbuf.cap <= shrink_wbuf_above
 	mut out := []u8{}
 	for c.rbuf.len > 0 {
-		out << take(mut w, mut c)
+		take_into(mut w, mut c, mut out)
 		w.process(mut c)
 	}
-	out << take(mut w, mut c)
+	take_into(mut w, mut c, mut out)
 	r := cl.responses(parse(out))
 	for i in 0 .. 8 {
 		assert r[u32(2 * i + 1)].status == '200'
@@ -777,26 +810,22 @@ fn test_frames_after_our_reset_are_ignored() {
 	}, 0)
 	mut c := open(mut w, [])
 	mut cl := Client{}
-	mut b := frame(http2.frame_headers, http2.flag_end_headers, 1, cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-	]))
-	b << frame(http2.frame_data, 0, 1, []u8{len: 200})
+	mut b := []u8{}
+	cl.append_echo(mut b, 1, '')
+	append_frame(mut b, http2.frame_data, 0, 1, []u8{len: 200})
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].status == '413' && r[1].reset == http2.err_no_error
 	mut b2 := frame(http2.frame_data, 0, 1, []u8{len: 50})
-	b2 << frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
+	append_frame(mut b2, http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream, 1, cl.block([
 		'x-trailer: t',
 	]))
-	b2 << cl.get(3, '/baseline2?a=1&b=2')
+	cl.append_get(mut b2, 3, '/baseline2?a=1&b=2')
 	feed(mut w, mut c, b2)
 	fs := parse(take(mut w, mut c))
 	assert goaway_code(fs) == -1 && !c.close_after
 	r2 := cl.responses(fs)
-	assert r2[3].body == '3'.bytes() && 1 !in r2
+	assert r2[3].body_text() == '3' && 1 !in r2
 }
 
 // A status HTTP/2 cannot carry ends the stream rather than the connection.
@@ -805,8 +834,8 @@ fn test_unsendable_status() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/status/103')
-	b << cl.get(3, '/status/1000')
-	b << cl.get(5, '/status/204')
+	cl.append_get(mut b, 3, '/status/1000')
+	cl.append_get(mut b, 5, '/status/204')
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r[1].reset == http2.err_internal && r[3].reset == http2.err_internal
@@ -821,7 +850,8 @@ fn test_flow_control_holds_and_releases() {
 	mut fs := parse(take(mut w, mut c))
 	mut r := cl.responses(fs)
 	assert r[1].status == '200' && r[1].body.len == 1000 && !r[1].ended
-	mut got := r[1].body.clone()
+	mut got := []u8{cap: big_body.len}
+	got << r[1].body
 	// the stream window opens; the connection window (65535) then holds it
 	feed(mut w, mut c, window_update(1, 200000))
 	r = cl.responses(parse(take(mut w, mut c)))
@@ -843,7 +873,7 @@ fn (mut cl Client) grpc(stream u32, msg []u8) []u8 {
 		'content-type: application/grpc',
 		'te: trailers',
 	]))
-	b << frame(http2.frame_data, http2.flag_end_stream, stream, msg)
+	append_frame(mut b, http2.frame_data, http2.flag_end_stream, stream, msg)
 	return b
 }
 
@@ -883,13 +913,14 @@ fn test_trailers_follow_the_body() {
 	assert fs.map(it.typ) == [http2.frame_headers, http2.frame_data, http2.frame_headers]
 	assert fs.map(it.flags & http2.flag_end_stream) == [u8(0), 0, http2.flag_end_stream]
 	mut r := cl.responses(fs)
-	assert r[1].body == 'body'.bytes() && r[1].ended
+	assert r[1].body_text() == 'body' && r[1].ended
 	assert r[1].headers['grpc-status'] == '0' && r[1].headers['grpc-message'] == 'ok'
 	// held back: the trailers wait for the last DATA
 	feed(mut w, mut c, cl.get(3, '/bigtr'))
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert r[3].body.len == 1000 && !r[3].ended && 'grpc-status' !in r[3].headers
-	mut got := r[3].body.clone()
+	mut got := []u8{cap: big_body.len}
+	got << r[3].body
 	feed(mut w, mut c, window_update(3, 200000))
 	r = cl.responses(parse(take(mut w, mut c)))
 	assert !r[3].ended && 'grpc-status' !in r[3].headers // the connection window holds it
@@ -905,7 +936,7 @@ fn test_trailers_follow_the_body() {
 	feed(mut w, mut c, cl.get(5, '/big'))
 	mut all := take(mut w, mut c)
 	feed(mut w, mut c, window_update(5, 200000))
-	all << take(mut w, mut c)
+	take_into(mut w, mut c, mut all)
 	fs = parse(all)
 	assert cl.responses(fs)[5].ended
 	assert fs.filter(it.stream == 5 && it.typ == http2.frame_headers).len == 1
@@ -921,10 +952,11 @@ fn test_file_answer_streams() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := window_update(0, 1 << 20)
-	b << cl.get(1, '/file')
+	cl.append_get(mut b, 1, '/file')
 	feed(mut w, mut c, b)
 	mut r := cl.responses(parse(take(mut w, mut c)))
-	mut got := r[1].body.clone()
+	mut got := []u8{cap: data.len}
+	got << r[1].body
 	assert r[1].headers['content-length'] == '150000' && !r[1].ended
 	feed(mut w, mut c, window_update(1, 1 << 20))
 	r = cl.responses(parse(take(mut w, mut c)))
@@ -939,19 +971,20 @@ fn test_continuation() {
 	mut cl := Client{}
 	blk := cl.block([':method: GET', ':scheme: http', ':path: /headers', ':authority: example.org',
 		'cookie: a=1', 'cookie: b=2', 'cookie: c=3'])
-	mut b := frame(http2.frame_headers, http2.flag_end_stream, 1, blk[..5])
-	b << frame(http2.frame_continuation, 0, 1, blk[5..9])
-	b << frame(http2.frame_continuation, http2.flag_end_headers, 1, blk[9..])
+	mut b := []u8{cap: 3 * http2.frame_header_len + blk.len}
+	append_frame(mut b, http2.frame_headers, http2.flag_end_stream, 1, blk[..5])
+	append_frame(mut b, http2.frame_continuation, 0, 1, blk[5..9])
+	append_frame(mut b, http2.frame_continuation, http2.flag_end_headers, 1, blk[9..])
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].body == 'example.org'.bytes()
+	assert r[1].body_text() == 'example.org'
 	assert r[1].headers['x-cookie'] == 'a=1; b=2; c=3'
 	assert r[1].headers['set-cookie'] == 'k=v'
 	// another frame inside a header block ends the connection
 	mut b2 := frame(http2.frame_headers, http2.flag_end_stream, 3, cl.block([
 		':method: GET',
 	]))
-	b2 << settings([])
+	append_settings(mut b2, [])
 	feed(mut w, mut c, b2)
 	assert goaway_code(parse(take(mut w, mut c))) == http2.err_protocol && c.close_after
 }
@@ -987,7 +1020,7 @@ fn test_malformed_requests_reset_the_stream() {
 	assert cl.responses(parse(take(mut w, mut c)))[id].reset == http2.err_protocol
 	id += 2
 	feed(mut w, mut c, cl.get(id, '/baseline2?a=2&b=2'))
-	assert cl.responses(parse(take(mut w, mut c)))[id].body == '4'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[id].body_text() == '4'
 }
 
 fn test_stream_limit() {
@@ -1002,21 +1035,14 @@ fn test_stream_limit() {
 	mut b := []u8{}
 	for i in 0 .. h2_max_streams + 1 {
 		// bodies that never come keep the streams open
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
-			':method: POST',
-			':scheme: http',
-			':path: /echo',
-			':authority: x',
-		]))
+		cl.append_echo(mut b, u32(2 * i + 1), '')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == 1 && r[u32(2 * h2_max_streams + 1)].reset == http2.err_refused_stream
 	assert c.h2.open == h2_max_streams
 	// a reset frees one
-	mut p := []u8{}
-	http2.put_u32(mut p, http2.err_cancel)
-	feed(mut w, mut c, frame(http2.frame_rst_stream, 0, 1, p))
+	feed(mut w, mut c, rst(1))
 	assert c.h2.open == h2_max_streams - 1
 }
 
@@ -1073,15 +1099,12 @@ fn test_connection_errors() {
 fn test_ping_and_flood() {
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
 	mut c := open(mut w, [])
-	feed(mut w, mut c, frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes()))
+	ping := frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes())
+	feed(mut w, mut c, ping)
 	fs := parse(take(mut w, mut c))
 	assert fs.len == 1 && fs[0].typ == http2.frame_ping && fs[0].flags == http2.flag_ack
 	assert fs[0].payload == 'abcdefgh'.bytes()
-	mut b := []u8{}
-	for _ in 0 .. h2_flood + 1 {
-		b << frame(http2.frame_ping, 0, 0, 'abcdefgh'.bytes())
-	}
-	feed(mut w, mut c, b)
+	feed(mut w, mut c, ping.repeat(h2_flood + 1))
 	assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm
 }
 
@@ -1102,7 +1125,7 @@ fn test_large_header_list_answers_431() {
 	// the decoder kept the table in step: the client's next block refers to entries
 	// the refused one added
 	feed(mut w, mut c, cl.get(3, '/baseline2?a=1&b=1'))
-	assert cl.responses(parse(take(mut w, mut c)))[3].body == '2'.bytes()
+	assert cl.responses(parse(take(mut w, mut c)))[3].body_text() == '2'
 }
 
 // fire answers every deferred response on c, as the event loop does once each is due,
@@ -1126,19 +1149,19 @@ fn test_deferred_and_404() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/defer')
-	b << cl.get(3, '/nope')
-	b << cl.get(5, '/defer?n=2')
-	b << cl.get(7, '/baseline2?a=1&b=2')
+	cl.append_get(mut b, 3, '/nope')
+	cl.append_get(mut b, 5, '/defer?n=2')
+	cl.append_get(mut b, 7, '/baseline2?a=1&b=2')
 	t0 := time.sys_mono_now()
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body == '3'.bytes()
+	assert 1 !in r && 5 !in r && r[3].status == '404' && r[7].body_text() == '3'
 	assert c.h2.waiting == 2 && c.h2.open == 2 && c.h2_waits() && !c.reading
 	assert w.timers.a.len == 2 && w.timers.a[0].due >= t0 + 10 * u64(time.millisecond)
 	assert fire(mut w, mut c) == 4 // stream 5 waited three times
 	r2 := cl.responses(parse(take(mut w, mut c)))
 	for id in [u32(1), 5] {
-		assert r2[id].status == '200' && r2[id].body == 'late'.bytes() && r2[id].ended
+		assert r2[id].status == '200' && r2[id].body_text() == 'late' && r2[id].ended
 		assert 'x-dropped' !in r2[id].headers
 	}
 	assert c.h2.open == 0 && c.h2.waiting == 0 && !c.h2_waits() && !c.close_after
@@ -1153,15 +1176,15 @@ fn test_deferred_follows_window() {
 	feed(mut w, mut c, cl.get(1, '/defer'))
 	take(mut w, mut c)
 	mut b := settings([[u32(http2.settings_initial_window_size), 1]])
-	b << window_update(1, 2)
+	append_window_update(mut b, 1, 2)
 	feed(mut w, mut c, b)
 	take(mut w, mut c)
 	fire(mut w, mut c)
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[1].status == '200' && r[1].body == 'lat'.bytes() && !r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == 'lat' && !r[1].ended
 	feed(mut w, mut c, window_update(1, 10))
 	fs := parse(take(mut w, mut c))
-	assert fs.len == 1 && fs[0].payload == 'e'.bytes() && fs[0].flags == http2.flag_end_stream
+	assert fs.len == 1 && fs[0].payload_text() == 'e' && fs[0].flags == http2.flag_end_stream
 	assert c.h2.open == 0
 }
 
@@ -1172,7 +1195,7 @@ fn test_deferred_stream_reset() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/defer')
-	b << frame(http2.frame_rst_stream, 0, 1, [u8(0), 0, 0, 8]) // CANCEL
+	append_frame(mut b, http2.frame_rst_stream, 0, 1, cancel_payload)
 	feed(mut w, mut c, b)
 	assert c.h2.open == 0 && c.h2.waiting == 0 && !c.h2_waits()
 	assert fire(mut w, mut c) == 0
@@ -1193,8 +1216,8 @@ fn test_reset_streams_keep_counting_until_due() {
 	// 150 cancels and refusals in all: under h2_cancels, so the connection stays
 	for k in 0 .. 150 {
 		id := u32(2 * k + 1)
-		b << cl.get(id, '/defer')
-		b << rst(id)
+		cl.append_get(mut b, id, '/defer')
+		append_frame(mut b, http2.frame_rst_stream, 0, id, cancel_payload)
 	}
 	feed(mut w, mut c, b)
 	assert !c.close_after
@@ -1203,25 +1226,30 @@ fn test_reset_streams_keep_counting_until_due() {
 	assert w.timers.a.len == h2_max_streams
 	// the streams past the limit were refused
 	fs := parse(take(mut w, mut c))
-	refused := fs.filter(it.typ == http2.frame_rst_stream)
-	assert refused.len == 150 - h2_max_streams
+	mut refused := 0
+	for f in fs {
+		if f.typ == http2.frame_rst_stream {
+			refused++
+		}
+	}
+	assert refused == 150 - h2_max_streams
 	// once the timers are due the connection takes requests again
 	assert fire(mut w, mut c) == 0
 	assert c.h2.orphans == 0
 	feed(mut w, mut c, cl.get(601, '/baseline2?a=1&b=2'))
 	r := cl.responses(parse(take(mut w, mut c)))
-	assert r[601].body == '3'.bytes()
+	assert r[601].body_text() == '3'
 }
 
 // requests is n copies of frames on streams from id on, two apart: the client's
 // block is the same bytes once its encoder has indexed the fields.
 fn requests(mut cl Client, path string, id u32, n int, window bool) [][]u8 {
-	mut out := [][]u8{}
+	mut out := [][]u8{cap: n}
 	for k in 0 .. n {
 		sid := id + u32(2 * k)
 		mut b := cl.get(sid, path)
 		if window {
-			b << window_update(sid, 0x7fff0000)
+			append_window_update(mut b, sid, 0x7fff0000)
 		}
 		out << b
 	}
@@ -1323,17 +1351,19 @@ fn test_h2_fuzz() {
 	n := os.getenv('VILTRUM_FUZZ_ITERS').int()
 	iters := if n > 0 { n / 10 } else { 3000 }
 	mut w := new_worker(h2_router(), Options{ send_date: false }, 0)
+	mut b := []u8{}
 	for _ in 0 .. iters {
 		mut c := open(mut w, [])
-		mut b := []u8{}
+		b.clear()
 		for _ in 0 .. 1 + rand.intn(6) or { 0 } {
-			mut f := seeds[rand.intn(seeds.len) or { 0 }].clone()
+			f := seeds[rand.intn(seeds.len) or { 0 }]
+			start := b.len
+			b << f
 			for _ in 0 .. rand.intn(3) or { 0 } {
 				if f.len > 0 {
-					f[rand.intn(f.len) or { 0 }] = u8(rand.intn(256) or { 0 })
+					b[start + (rand.intn(f.len) or { 0 })] = u8(rand.intn(256) or { 0 })
 				}
 			}
-			b << f
 		}
 		feed(mut w, mut c, b)
 		parse(flow(mut w, mut c))
@@ -1352,11 +1382,16 @@ fn test_h2_fuzz() {
 // held output as the windows allow, then what streams with nothing left to send
 // generate, until neither moves.
 fn flow(mut w Worker, mut c Conn) []u8 {
-	mut out := take(mut w, mut c)
-	for !isnil(c.h2) && (w.h2_drain(mut c) > 0 || c.wbuf.len > 0) {
-		out << take(mut w, mut c)
-	}
+	mut out := []u8{cap: c.wbuf.len}
+	flow_into(mut w, mut c, mut out)
 	return out
+}
+
+fn flow_into(mut w Worker, mut c Conn, mut out []u8) {
+	take_into(mut w, mut c, mut out)
+	for !isnil(c.h2) && (w.h2_drain(mut c) > 0 || c.wbuf.len > 0) {
+		take_into(mut w, mut c, mut out)
+	}
 }
 
 // ticks runs every stream timer as the event loop does once each is due, without
@@ -1366,14 +1401,16 @@ fn ticks(mut w Worker, mut c Conn) []u8 {
 	for w.timers.a.len > 0 {
 		t := w.timers.pop()
 		if t.tick != 0 && w.st_tick(mut c, t.stream, t.cb(), t.arg) {
-			out << flow(mut w, mut c)
+			flow_into(mut w, mut c, mut out)
 		}
 	}
 	return out
 }
 
+const cancel_payload = [u8(0), 0, 0, 8] // CANCEL
+
 fn rst(id u32) []u8 {
-	return frame(http2.frame_rst_stream, 0, id, [u8(0), 0, 0, 8]) // CANCEL
+	return frame(http2.frame_rst_stream, 0, id, cancel_payload)
 }
 
 // An SSE stream over HTTP/2: the head without END_STREAM, each event as its own DATA
@@ -1389,11 +1426,11 @@ fn test_h2_sse_stream() {
 	assert r[1].headers['content-type'] == 'text/event-stream'
 	assert r[1].headers['cache-control'] == 'no-cache'
 	assert 'transfer-encoding' !in r[1].headers && 'content-length' !in r[1].headers
-	assert r[1].body == 'id: 1\nevent: hello\ndata: /sse\n\n'.bytes()
+	assert r[1].body_text() == 'id: 1\nevent: hello\ndata: /sse\n\n'
 	assert c.h2.streaming == 1 && c.h2.open == 1 && c.h2_waits()
 	fs := parse(ticks(mut w, mut c))
 	assert fs.len == 3 && fs.all(it.typ == http2.frame_data && it.stream == 1)
-	assert fs[0].payload == 'event: tick\ndata: x\n\n'.bytes() && fs[0].flags == 0
+	assert fs[0].payload_text() == 'event: tick\ndata: x\n\n' && fs[0].flags == 0
 	assert fs[2].payload.len == 0 && fs[2].flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.streaming == 0 && !c.h2_waits()
 	assert h2_counts.closed == closed + 1 && !c.close_after
@@ -1406,20 +1443,20 @@ fn test_h2_streams_share_the_connection() {
 	mut c := open(mut w, [])
 	mut cl := Client{}
 	mut b := cl.get(1, '/sse?n=1')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/baseline2?a=1&b=2')
-	b << cl.get(7, '/sse?n=2')
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/baseline2?a=1&b=2')
+	cl.append_get(mut b, 7, '/sse?n=2')
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[5].body == '3'.bytes() && r[5].ended
+	assert r[5].body_text() == '3' && r[5].ended
 	assert !r[1].ended && !r[3].ended && !r[7].ended && r[3].body.len == 0
 	assert c.h2.streaming == 3 && c.h2.open == 3
 	// a request after them is not held up either
 	feed(mut w, mut c, cl.get(9, '/baseline2?a=2&b=2'))
-	assert cl.responses(parse(flow(mut w, mut c)))[9].body == '4'.bytes()
+	assert cl.responses(parse(flow(mut w, mut c)))[9].body_text() == '4'
 	r2 := cl.responses(parse(ticks(mut w, mut c)))
-	assert r2[1].ended && r2[1].body == 'event: tick\ndata: x\n\n'.bytes()
-	assert r2[7].ended && r2[7].body == 'event: tick\ndata: x\n\n'.repeat(2).bytes()
+	assert r2[1].ended && r2[1].body_text() == 'event: tick\ndata: x\n\n'
+	assert r2[7].ended && r2[7].body_text() == 'event: tick\ndata: x\n\n'.repeat(2)
 	assert 3 !in r2 && c.h2.streaming == 1 && c.h2.open == 1
 	// the one left ends with its connection, and leaves its topic
 	closed := h2_counts.closed
@@ -1438,17 +1475,19 @@ fn test_h2_generated_stream_follows_the_window() {
 	feed(mut w, mut c, cl.get(1, '/gen'))
 	r := cl.responses(parse(flow(mut w, mut c)))
 	// a piece, then two bytes of the next; the next waits for the rest to go
-	assert r[1].status == '200' && r[1].body == 'chunkch'.bytes() && !r[1].ended
+	assert r[1].status == '200' && r[1].body_text() == 'chunkch' && !r[1].ended
 	assert c.h2.held == 3 && c.h2.sending == 1 && !c.h2_waits()
 	assert flow(mut w, mut c).len == 0
 	feed(mut w, mut c, window_update(1, 100))
 	fs := parse(flow(mut w, mut c))
-	mut body := r[1].body.clone()
+	expected := 'chunk'.repeat(5)
+	mut body := []u8{cap: expected.len}
+	body << r[1].body
 	for f in fs {
 		assert f.typ == http2.frame_data && f.stream == 1
 		body << f.payload
 	}
-	assert body == 'chunk'.repeat(5).bytes() && fs.last().flags == http2.flag_end_stream
+	assert http1.str_view(body, 0, body.len) == expected && fs.last().flags == http2.flag_end_stream
 	assert c.h2.open == 0 && c.h2.held == 0 && c.h2.sending == 0
 	assert h2_counts.closed == closed + 1
 }
@@ -1464,7 +1503,7 @@ fn test_h2_stream_ended_at_once_and_head() {
 	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers | http2.flag_end_stream,
 		3, cl.block([':method: HEAD', ':scheme: http', ':path: /sse', ':authority: x'])))
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[1].body == 'all'.bytes() && r[1].ended
+	assert r[1].body_text() == 'all' && r[1].ended
 	assert r[3].status == '200' && r[3].ended && r[3].body.len == 0
 	assert r[3].headers['content-type'] == 'text/event-stream'
 	assert c.h2.open == 0 && c.h2.streaming == 0 && h2_counts.closed == closed + 1
@@ -1479,13 +1518,14 @@ fn test_h2_stream_reset_by_the_client() {
 	mut cl := Client{}
 	closed := h2_counts.closed
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sse')
+	cl.append_get(mut b, 3, '/sse')
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	assert c.h2.streaming == 2 && 'news' in w.topics
-	mut rb := rst(1)
-	rb << rst(3)
-	feed(mut w, mut c, rb)
+	b.clear()
+	append_frame(mut b, http2.frame_rst_stream, 0, 1, cancel_payload)
+	append_frame(mut b, http2.frame_rst_stream, 0, 3, cancel_payload)
+	feed(mut w, mut c, b)
 	assert c.h2.streaming == 0 && c.h2.open == 0 && 'news' !in w.topics
 	assert h2_counts.closed == closed + 2
 	assert ticks(mut w, mut c).len == 0
@@ -1500,8 +1540,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	c.fd = 3
 	mut cl := Client{}
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/gen')
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/gen')
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [unsafe { &Conn(nil) }, unsafe { nil }, unsafe { nil }, c]
@@ -1528,8 +1568,8 @@ fn test_h2_send_and_publish_reach_streams() {
 	}
 	assert touched.len == 1 && c.touched
 	r := cl.responses(parse(flow(mut w, mut c)))
-	assert r[1].body == 'oneevent: e\ndata: three\n\n'.bytes()
-	assert r[3].body == 'twoevent: e\ndata: three\n\n'.bytes()
+	assert r[1].body_text() == 'oneevent: e\ndata: three\n\n'
+	assert r[3].body_text() == 'twoevent: e\ndata: three\n\n'
 	assert 5 !in r && !r[1].ended && !r[3].ended
 }
 
@@ -1544,10 +1584,10 @@ fn test_h2_slow_stream_is_reset() {
 	mut cl := Client{}
 	closed := h2_counts.closed
 	mut b := cl.get(1, '/sub')
-	b << cl.get(3, '/sub')
-	b << cl.get(5, '/sub')
-	b << window_update(1, 1 << 20)
-	b << window_update(5, 1 << 20)
+	cl.append_get(mut b, 3, '/sub')
+	cl.append_get(mut b, 5, '/sub')
+	append_window_update(mut b, 1, 1 << 20)
+	append_window_update(mut b, 5, 1 << 20)
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [c]
@@ -1557,7 +1597,7 @@ fn test_h2_slow_stream_is_reset() {
 	for _ in 0 .. 3 {
 		w.deliver(http1.stream_post('news', http1.StreamId{}, http1.StreamId{}, big.data, big.len), mut
 			conns, mut touched)
-		out << flow(mut w, mut c)
+		flow_into(mut w, mut c, mut out)
 	}
 	r := cl.responses(parse(out))
 	assert r[3].reset == http2.err_cancel && r[3].body.len == 0
@@ -1577,7 +1617,7 @@ fn test_h2_heartbeat() {
 	assert !w.h2_heartbeats(mut c, last + 14000)
 	assert w.h2_heartbeats(mut c, last + 15000)
 	fs := parse(flow(mut w, mut c))
-	assert fs.len == 1 && fs[0].stream == 1 && fs[0].payload == ': \n\n'.bytes()
+	assert fs.len == 1 && fs[0].stream == 1 && fs[0].payload_text() == ': \n\n'
 	assert !w.h2_heartbeats(mut c, last + 16000) // the comment counts as output
 }
 
@@ -1594,8 +1634,8 @@ fn test_h2_stream_allocates_nothing() {
 	c.fd = 0
 	mut cl := Client{}
 	mut b := cl.get(1, '/sub')
-	b << window_update(0, 0x7fff0000)
-	b << window_update(1, 0x7fff0000)
+	append_window_update(mut b, 0, 0x7fff0000)
+	append_window_update(mut b, 1, 0x7fff0000)
 	feed(mut w, mut c, b)
 	flow(mut w, mut c)
 	mut conns := [c]
@@ -1640,12 +1680,7 @@ fn test_bodies_at_once_are_bounded() {
 	fit := int(c.h2.budget / c.h2.stream_win) // 16 at the defaults
 	mut b := []u8{}
 	for i in 0 .. fit + 1 {
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
-			':method: POST',
-			':scheme: http',
-			':path: /echo',
-			':authority: x',
-		]))
+		cl.append_echo(mut b, u32(2 * i + 1), '')
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
@@ -1654,16 +1689,11 @@ fn test_bodies_at_once_are_bounded() {
 	// a GET beside them is served, and a reset body makes room for one more
 	feed(mut w, mut c, cl.get(u32(2 * fit + 3), '/baseline2'))
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * fit + 3)].status == '200'
-	mut p := []u8{}
-	http2.put_u32(mut p, http2.err_cancel)
-	feed(mut w, mut c, frame(http2.frame_rst_stream, 0, 1, p))
+	feed(mut w, mut c, rst(1))
 	assert c.h2.bodies == fit - 1
-	feed(mut w, mut c, frame(http2.frame_headers, http2.flag_end_headers, u32(2 * fit + 5), cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-	])))
+	b.clear()
+	cl.append_echo(mut b, u32(2 * fit + 5), '')
+	feed(mut w, mut c, b)
 	assert take(mut w, mut c).len == 0 && c.h2.bodies == fit
 }
 
@@ -1677,34 +1707,24 @@ fn test_small_bodies_at_once_are_served() {
 	n := 100
 	mut b := []u8{}
 	for i in 0 .. n {
-		b << frame(http2.frame_headers, http2.flag_end_headers, u32(2 * i + 1), cl.block([
-			':method: POST',
-			':scheme: http',
-			':path: /echo',
-			':authority: x',
-			'content-length: 9',
-		]))
+		cl.append_echo(mut b, u32(2 * i + 1), '9')
 	}
+	payload := 'ninebytes'.bytes()
 	for i in 0 .. n {
-		b << frame(http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), 'ninebytes'.bytes())
+		append_frame(mut b, http2.frame_data, http2.flag_end_stream, u32(2 * i + 1), payload)
 	}
 	feed(mut w, mut c, b)
 	r := cl.responses(parse(take(mut w, mut c)))
 	assert r.len == n
 	for _, x in r {
-		assert x.status == '200' && x.body == 'ninebytes'.bytes() && x.ended
+		assert x.status == '200' && x.body == payload && x.ended
 	}
 	assert c.h2.bodies == 0 && c.h2.reserved == 0 && c.h2.open == 0
 	// more than it said: reset at the frame that goes past, not at the end
-	mut d := frame(http2.frame_headers, http2.flag_end_headers, u32(2 * n + 1), cl.block([
-		':method: POST',
-		':scheme: http',
-		':path: /echo',
-		':authority: x',
-		'content-length: 4',
-	]))
-	d << frame(http2.frame_data, 0, u32(2 * n + 1), 'abcde'.bytes())
-	feed(mut w, mut c, d)
+	b.clear()
+	cl.append_echo(mut b, u32(2 * n + 1), '4')
+	append_frame(mut b, http2.frame_data, 0, u32(2 * n + 1), 'abcde'.bytes())
+	feed(mut w, mut c, b)
 	assert cl.responses(parse(take(mut w, mut c)))[u32(2 * n + 1)].reset == http2.err_protocol
 	assert c.h2.bodies == 0 && c.h2.reserved == 0
 }
@@ -1726,10 +1746,7 @@ fn test_flood_counts_every_idle_frame() {
 		mut cl := Client{}
 		feed(mut w, mut c, cl.get(1, '/baseline2')) // stream 1 is closed from here on
 		assert cl.responses(parse(take(mut w, mut c)))[1].status == '200', name
-		mut b := []u8{}
-		for _ in 0 .. h2_flood + 1 {
-			b << f
-		}
+		b := f.repeat(h2_flood + 1)
 		feed(mut w, mut c, b)
 		assert goaway_code(parse(take(mut w, mut c))) == http2.err_enhance_your_calm, name
 	}

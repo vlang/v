@@ -37,8 +37,9 @@ mut:
 // Provider describes one registered token.
 pub struct Provider {
 pub:
-	token    string
-	lifetime Lifetime
+	token     string
+	type_name string
+	lifetime  Lifetime
 pub mut:
 	factory  fn (mut c Container) !voidptr = unsafe { nil }
 	start_fn ?fn (voidptr) !
@@ -112,15 +113,15 @@ fn inject_token(attrs []string) Injection {
 	return Injection{}
 }
 
-// normalize_type_token strips pointer, optional and module prefixes
-// from a field type name so `@[inject]` resolves by plain type name.
-fn normalize_type_token(full string) string {
-	mut s := full.trim_space().all_after_last('.')
-	for s.starts_with('?') || s.starts_with('&') {
-		s = s[1..]
+// Strip one reference while preserving the module and any nested pointer.
+fn injected_type_name(full string) !string {
+	if full.starts_with('?&') {
+		return full[2..]
 	}
-	// `&Repo` keeps the leading `&` stripped above; interfaces stay as-is.
-	return s
+	if full.starts_with('&') {
+		return full[1..]
+	}
+	return error('di: `@[inject]` requires a reference field, got `${full}`')
 }
 
 // find_provider looks up a provider in this container or its parents.
@@ -232,23 +233,23 @@ pub fn (mut c Container) register[T](lifetime Lifetime) ! {
 		}
 	}
 	c.providers[token] = Provider{
-		token:    token
-		lifetime: lifetime
-		factory:  fn (mut cc Container) !voidptr {
+		token:     token
+		lifetime:  lifetime
+		type_name: typeof[T]().name
+		factory:   fn (mut cc Container) !voidptr {
 			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
 			return voidptr(inst)
 		}
-		start_fn: start_fn
-		stop_fn:  stop_fn
+		start_fn:  start_fn
+		stop_fn:   stop_fn
 	}
 }
 
 // register_named registers type `T` under a custom token. It behaves
-// like `register` but allows named bindings for interface-style wiring
-// where several implementations share one struct shape.
+// like `register` but allows multiple named instances of the same type.
 pub fn (mut c Container) register_named[T](token string, lifetime Lifetime) ! {
 	if token in c.providers {
 		return error('di: provider `${token}` is already registered')
@@ -266,17 +267,18 @@ pub fn (mut c Container) register_named[T](token string, lifetime Lifetime) ! {
 		}
 	}
 	c.providers[token] = Provider{
-		token:    token
-		lifetime: lifetime
-		factory:  fn (mut cc Container) !voidptr {
+		token:     token
+		lifetime:  lifetime
+		type_name: typeof[T]().name
+		factory:   fn (mut cc Container) !voidptr {
 			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
 			return voidptr(inst)
 		}
-		start_fn: start_fn
-		stop_fn:  stop_fn
+		start_fn:  start_fn
+		stop_fn:   stop_fn
 	}
 }
 
@@ -391,19 +393,26 @@ pub fn (mut c Container) resolve_ptr(token string) !voidptr {
 	return error('di: no provider registered for token `${token}`')
 }
 
+// Check the registration before invoking a factory or casting a cached pointer.
+// Raw factories and use_instance rely on the caller for type safety.
+fn (mut c Container) resolve_typed(token string, expected string) !voidptr {
+	if provider := c.find_provider(token) {
+		if provider.type_name != '' && provider.type_name != expected {
+			return error('di: provider `${token}` has type `${provider.type_name}`, expected `${expected}`')
+		}
+	}
+	return c.resolve_ptr(token)
+}
+
 // resolve resolves type `T` by its default token.
 pub fn (mut c Container) resolve[T]() !&T {
-	token := default_token[T]()
-	ptr := c.resolve_ptr(token)!
-	unsafe {
-		return &T(ptr)
-	}
+	return c.resolve_by_token[T](default_token[T]())
 }
 
 // resolve_by_token resolves a named token and casts it to `&T`.
 // It is the typed companion of `resolve_ptr` for `@[inject: 'name']`.
 pub fn (mut c Container) resolve_by_token[T](token string) !&T {
-	ptr := c.resolve_ptr(token)!
+	ptr := c.resolve_typed(token, typeof[T]().name)!
 	unsafe {
 		return &T(ptr)
 	}
@@ -424,29 +433,31 @@ pub fn (mut c Container) inject[T](mut instance T) ! {
 			}
 		} $else $if field.typ is $pointer {
 			if injection.enabled {
+				expected := injected_type_name(type_name_of(instance.$(field.name)))!
 				mut token := injection.token
 				is_optional := token == 'optional'
 				if token == '' || is_optional {
-					token = normalize_type_token(type_name_of(instance.$(field.name)))
+					token = expected.all_after_last('.')
 				}
 				if is_optional {
 					if _ := c.find_provider(token) {
-						ptr := c.resolve_ptr(token)!
+						ptr := c.resolve_typed(token, expected)!
 						instance.$(field.name) = cast_ptr(ptr, instance.$(field.name))
 					}
 				} else {
-					ptr := c.resolve_ptr(token)!
+					ptr := c.resolve_typed(token, expected)!
 					instance.$(field.name) = cast_ptr(ptr, instance.$(field.name))
 				}
 			}
 		} $else $if field.typ is $option {
 			if injection.enabled {
+				expected := injected_type_name(type_name_of(instance.$(field.name)))!
 				mut token := injection.token
 				if token == '' || token == 'optional' {
-					token = normalize_type_token(type_name_of(instance.$(field.name)))
+					token = expected.all_after_last('.')
 				}
 				if _ := c.find_provider(token) {
-					ptr := c.resolve_ptr(token)!
+					ptr := c.resolve_typed(token, expected)!
 					instance.$(field.name) = cast_ptr(ptr, instance.$(field.name))
 				} else {
 					instance.$(field.name) = none
@@ -476,7 +487,8 @@ pub fn (c &Container) create_scope() &Container {
 	}
 }
 
-// start calls `on_start` on instantiated singletons in creation order.
+// start instantiates registered singletons and calls `on_start` in creation order
+// for instances owned by this container, including already resolved request services.
 // Call it after registering and pre-resolving the services that must boot.
 pub fn (mut c Container) start() ! {
 	// instantiate any singletons that were registered but not yet resolved
@@ -489,7 +501,7 @@ pub fn (mut c Container) start() ! {
 	}
 	for token in c.creation_order {
 		if token in c.instances {
-			p := c.providers[token] or { continue }
+			p := c.find_provider(token) or { continue }
 			if f := p.start_fn {
 				ptr := c.instances[token] or { continue }
 				f(ptr)!

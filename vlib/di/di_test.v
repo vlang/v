@@ -355,11 +355,14 @@ fn test_module_global_visible() {
 	assert got.prefix == 'test'
 }
 
-fn test_scope_dispose_runs_inherited_stop_hooks() {
+fn test_scope_runs_inherited_lifecycle_hooks() {
 	mut c := new_container()
 	c.register[LifecycleSvc](.request)!
 	mut scope := c.create_scope()
 	svc := scope.resolve[LifecycleSvc]()!
+	assert svc.start_count == 0
+	scope.start()!
+	assert svc.start_count == 1
 	assert svc.stop_count == 0
 	scope.dispose()!
 	// The provider lives on the root, but the instance is owned by the
@@ -477,4 +480,36 @@ fn test_auto_provider_rejects_unwired_reference() ! {
 		return
 	}
 	assert false
+}
+
+fn test_reject_mismatched_named_resolution() {
+	mut c := new_container()
+	c.register_named[TestRepo]('TestLogger', .singleton)!
+	if _ := c.resolve[TestLogger]() {
+		assert false, 'default token accepted a different type'
+	}
+	assert c.instances.len == 0
+	_ := c.resolve_by_token[TestRepo]('TestLogger')!
+	mut scope := c.create_scope()
+	if _ := scope.resolve_by_token[TestLogger]('TestLogger') {
+		assert false, 'cached provider accepted a different type'
+	}
+	mut opt := NeedsOptional{}
+	if _ := scope.inject(mut opt) {
+		assert false, 'optional injection accepted a different type'
+	}
+}
+
+fn test_reject_mismatched_module_injection() {
+	mut m := new_module('services')
+	m.provide[TestLogger](.singleton)!
+	m.provide_named[TestLogger]('primary_repo', .singleton)!
+	mut c := build_container([m])!
+	c.register[TestService](.singleton)!
+	c.resolve[TestService]() or {
+		assert err.msg().contains('primary_repo')
+		assert err.msg().contains('has type')
+		return
+	}
+	assert false, 'named injection accepted a different type'
 }

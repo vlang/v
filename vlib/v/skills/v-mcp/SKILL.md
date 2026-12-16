@@ -1,6 +1,6 @@
 ---
 name: v-mcp
-description: Using the V MCP server, `v mcp serve`, to read and change V code through the compiler itself - the AST, declarations, references, diagnostics, stdlib docs, an AST-aware rename, a guarded edit and the formatter. Use when an agent needs to know what a V file declares, whether V code compiles, where a symbol is used, or what a stdlib function takes, and to make a change safely across files. Does not cover the language rules themselves (see v-lang), the build and test loop (see v-workflow), writing test cases (see v-testing), scripting a task in V (see v-scripts), or the command surface outside the MCP server (see v-tools).
+description: Inspect, check, test, verify and edit V projects with the V MCP server.
 license: MIT
 ---
 
@@ -46,6 +46,7 @@ through the resource URIs described in `references/TOOLS.md`.
 | Is it formatted? | `v_fmt_check` |
 | What does vet say? | `v_vet` |
 | Which tests can this break? | `v_affected` |
+| Are its contracts provable? | `v_verify` |
 | Do the tests pass? | `v_test_run` |
 | What are this app's routes? | `v_veb_routes` |
 | Rename a symbol | `v_rename_symbol` |
@@ -62,6 +63,9 @@ through the resource URIs described in `references/TOOLS.md`.
    it compile", and it returns records with file, line and column.
 4. **`v_test_run`** for behaviour. `v_check` cannot catch a wrong result.
    Run **`v_affected`** first to narrow the suite to the tests a change can reach.
+5. **`v_verify`** when the code carries `requires`/`ensures` contracts or
+   arithmetic whose boundary matters. It proves obligations over every allowed
+   input; `v_check` only type-checks them.
 
 ## Prefer asking over reading
 
@@ -125,7 +129,8 @@ The server is the checker. Do not finish a change without it:
 ```
 
 Then format what you touched with `v_format`, narrow with `v_affected`, and run
-the tests with `v_test_run`. See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
+the tests with `v_test_run`. Use `v_verify` to check contract obligations.
+See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
 commands.
 
 ## Related Skills
@@ -135,5 +140,7 @@ commands.
 - **The build loop**: see [v-workflow](../v-workflow/SKILL.md) for `v.mod`,
   dependencies, flags and when `./v self` is required.
 - **Tests**: see [v-testing](../v-testing/SKILL.md) for what to assert.
+- **Proofs**: see [v-verify](../v-verify/SKILL.md) for contracts, solver setup
+  and what `v_verify`'s exit codes mean.
 - **Web apps**: see [v-veb](../v-veb/SKILL.md) for veb, and use `v_veb_routes` to
   read the routes of an app you have not opened.

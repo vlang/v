@@ -47,13 +47,13 @@ fn test_detect_formats() {
 	assert detect('-----BEGIN CERTIFICATE-----'.bytes()) == .pem
 
 	mut tar := []u8{len: 512, init: 0}
-	for i, c in 'ustar'.bytes() {
+	for i, c in 'ustar' {
 		tar[257 + i] = c
 	}
 	assert detect(tar) == .tar
 
 	mut iso := []u8{len: 0x8006, init: 0}
-	for i, c in 'CD001'.bytes() {
+	for i, c in 'CD001' {
 		iso[0x8001 + i] = c
 	}
 	assert detect(iso) == .iso9660

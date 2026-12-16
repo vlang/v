@@ -193,6 +193,7 @@ fn (mut g Gen) free_tables() {
 	free_zeroed_table(g.ra_interval.data, g.ra_interval.len * int(sizeof(int)))
 	free_zeroed_table(g.ra_value_block.data, g.ra_value_block.len * int(sizeof(int)))
 	free_zeroed_table(g.ra_block_index.data, g.ra_block_index.len * int(sizeof(int)))
+	free_zeroed_table(g.copy_heads.data, g.copy_heads.len * int(sizeof(int)))
 }
 
 // arm64_gen_worker generates ranges until none is left. Its Gen, and the
@@ -201,6 +202,7 @@ fn arm64_gen_worker(arg voidptr) voidptr {
 	mut batch := unsafe { &Arm64GenBatch(arg) }
 	mut g := Gen.new(batch.parent.m)
 	g.freestanding = batch.parent.freestanding
+	g.descriptor_args = batch.parent.descriptor_args
 	g.gc_runtime = batch.parent.gc_runtime
 	unsafe {
 		g.global_index = batch.parent.global_index

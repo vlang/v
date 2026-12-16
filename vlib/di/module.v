@@ -44,17 +44,18 @@ pub fn (mut m Module) provide[T](lifetime Lifetime) ! {
 		}
 	}
 	m.providers[token] = Provider{
-		token:    token
-		lifetime: lifetime
-		factory:  fn (mut cc Container) !voidptr {
+		token:     token
+		lifetime:  lifetime
+		type_name: typeof[T]().name
+		factory:   fn (mut cc Container) !voidptr {
 			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
 			return voidptr(inst)
 		}
-		start_fn: start_fn
-		stop_fn:  stop_fn
+		start_fn:  start_fn
+		stop_fn:   stop_fn
 	}
 }
 
@@ -88,17 +89,18 @@ pub fn (mut m Module) provide_named[T](token string, lifetime Lifetime) ! {
 		}
 	}
 	m.providers[token] = Provider{
-		token:    token
-		lifetime: lifetime
-		factory:  fn (mut cc Container) !voidptr {
+		token:     token
+		lifetime:  lifetime
+		type_name: typeof[T]().name
+		factory:   fn (mut cc Container) !voidptr {
 			mut inst := cc.new_injected[T]()!
 			$if T is Initializable {
 				inst.on_init()!
 			}
 			return voidptr(inst)
 		}
-		start_fn: start_fn
-		stop_fn:  stop_fn
+		start_fn:  start_fn
+		stop_fn:   stop_fn
 	}
 }
 

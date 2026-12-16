@@ -6,27 +6,27 @@ mut:
 }
 
 // is_empty checks if the queue is empty
-pub fn (queue Queue[T]) is_empty() bool {
+pub fn (queue &Queue[T]) is_empty() bool {
 	return queue.elements.is_empty()
 }
 
 // len returns the length of the queue
-pub fn (queue Queue[T]) len() int {
+pub fn (queue &Queue[T]) len() int {
 	return queue.elements.len()
 }
 
 // peek returns the head of the queue (first element added)
-pub fn (queue Queue[T]) peek() !T {
+pub fn (queue &Queue[T]) peek() !T {
 	return queue.elements.first()
 }
 
 // last returns the tail of the queue (last element added)
-pub fn (queue Queue[T]) last() !T {
+pub fn (queue &Queue[T]) last() !T {
 	return queue.elements.last()
 }
 
 // index returns the element at the given index of the queue
-pub fn (queue Queue[T]) index(idx int) !T {
+pub fn (queue &Queue[T]) index(idx int) !T {
 	return queue.elements.index(idx)
 }
 
@@ -41,11 +41,11 @@ pub fn (mut queue Queue[T]) pop() !T {
 }
 
 // str returns a string representation of the queue
-pub fn (queue Queue[T]) str() string {
+pub fn (queue &Queue[T]) str() string {
 	return queue.elements.str()
 }
 
 // array returns a array representation of the queue
-pub fn (queue Queue[T]) array() []T {
+pub fn (queue &Queue[T]) array() []T {
 	return queue.elements.array()
 }

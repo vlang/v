@@ -397,7 +397,11 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		conn.close() or {}
 	}
 
-	mut reader := io.new_buffered_reader(reader: &conn)
+	mut reader := $if windows {
+		io.new_buffered_reader(reader: &ServerSocketReader{ server: w.server, conn: &conn })
+	} $else {
+		io.new_buffered_reader(reader: &conn)
+	}
 	defer {
 		unsafe {
 			reader.free()
