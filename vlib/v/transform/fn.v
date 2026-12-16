@@ -11507,7 +11507,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 				method_name := t.resolve_collection_receiver_method_name(base_id, fn_node.value,
 					clean_base_type)
 				if method_name.len > 0 && method_name != array_builtin_method
-					&& method_name != 'Array_string__join'
+					&& method_name !in ['Array_string__join', '[]string.join']
 					&& !t.receiver_method_name_is_open_generic(method_name) {
 					args := t.transform_receiver_method_args(node, base_id, method_name)
 					ret_type_source_id_join := t.receiver_method_return_type(method_name, node.typ)
@@ -11518,7 +11518,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 			}
 			receiver := t.transform_expr(base_id)
 			if t.validating_generic_spec {
-				if t.normalize_type_alias(t.array_elem_type(t.node_type(receiver))) != flat.source_type_string {
+				receiver_type := t.trim_pointer_type(t.node_type(receiver))
+				if t.normalize_type_alias(t.array_elem_type(receiver_type)) != flat.source_type_string {
 					base_name := if base_node.kind == .ident && base_node.value.len > 0 {
 						base_node.value
 					} else {
