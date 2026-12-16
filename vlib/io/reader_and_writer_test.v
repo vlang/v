@@ -76,7 +76,7 @@ fn test_read_all_stops_on_zero_length_read_after_partial_data() {
 		assert false
 		''.bytes()
 	}
-	assert res == 'hello'.bytes()
+	assert res == expected_bytes('hello')
 	assert reader.call_count == 2
 }
 
@@ -293,7 +293,7 @@ fn test_read_exact_fills_across_short_reads() {
 	}
 	mut buf := []u8{len: 11}
 	read_exact(mut r, mut buf)!
-	assert buf.bytestr() == 'hello world'
+	assert buf == expected_bytes('hello world')
 }
 
 fn test_read_exact_errors_on_short_stream() {
@@ -388,7 +388,7 @@ fn test_read_at_least_ok() {
 	mut buf := []u8{len: 5}
 	n := read_at_least(mut r, mut buf, 3)!
 	assert n >= 3
-	assert buf.bytestr() == 'hello'
+	assert buf == expected_bytes('hello')
 }
 
 fn test_read_at_least_eof() {
@@ -444,7 +444,7 @@ fn test_limited_reader() {
 		data: 'abcdefghij'
 	}
 	mut l := limited_reader(cr, 4)
-	assert drain(mut l) == 'abcd'.bytes()
+	assert drain(mut l) == expected_bytes('abcd')
 	// exhausted: further reads report Eof
 	mut b := []u8{len: 4}
 	l.read(mut b) or {
@@ -465,7 +465,7 @@ fn test_tee_reader_mirrors() {
 		data: 'hi'
 	}
 	tr := tee_reader(cr, w)
-	assert drain(mut Reader(tr)) == 'hi'.bytes()
+	assert drain(mut Reader(tr)) == expected_bytes('hi')
 	w.close()
 	assert os.read_file(path) or { panic('must read: ${err}') } == 'hi'
 }
@@ -478,7 +478,7 @@ fn test_multi_reader_concatenates() {
 		data: 'cd'
 	}
 	mut m := multi_reader([Reader(c1), Reader(c2)])
-	assert drain(mut Reader(m)) == 'abcd'.bytes()
+	assert drain(mut Reader(m)) == expected_bytes('abcd')
 	mut empty := multi_reader([]Reader{})
 	mut eb := []u8{len: 4}
 	empty.read(mut eb) or {
@@ -493,7 +493,7 @@ fn test_section_reader_window() {
 		data: 'abcdefghij'
 	}
 	mut s := section_reader(cr, 5)
-	assert drain(mut Reader(s)) == 'abcde'.bytes()
+	assert drain(mut Reader(s)) == expected_bytes('abcde')
 	mut b := []u8{len: 4}
 	s.read(mut b) or {
 		assert err is Eof
@@ -511,7 +511,7 @@ fn test_read_byte_and_full() {
 	assert read_byte(mut Reader(c))! == `y`
 	mut rest := []u8{len: 1}
 	read_full(mut Reader(c), mut rest)!
-	assert rest.bytestr() == 'z'
+	assert rest == expected_bytes('z')
 	if _ := read_byte(mut Reader(c)) {
 		assert false, 'read_byte at Eof must error'
 	} else {
@@ -585,10 +585,10 @@ fn test_reader_combinators_preserve_buffer_length() {
 	mut buf := []u8{len: 8, init: `x`}
 	assert limited.read(mut buf)! == 2
 	assert buf.len == 8
-	assert buf.bytestr() == 'abxxxxxx'
+	assert buf == expected_bytes('abxxxxxx')
 	assert section.read(mut buf)! == 2
 	assert buf.len == 8
-	assert buf.bytestr() == 'abxxxxxx'
+	assert buf == expected_bytes('abxxxxxx')
 }
 
 fn test_multi_reader_propagates_errors_and_preserves_zero_reads() {
@@ -1237,7 +1237,7 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 	mut reader := new_array_buffered_reader('abcdef'.bytes(), 4)
 	defer { reader.free() }
 	assert reader.buffered() == 0
-	assert reader.peek(2)!.bytestr() == 'ab'
+	assert reader.peek(2)! == expected_bytes('ab')
 	assert reader.buffered() == 4
 	mut buf := []u8{len: 2}
 	assert reader.read(mut buf)! == 2
@@ -1245,7 +1245,7 @@ fn test_buffered_counts_only_unread_bytes_already_in_memory() {
 	assert reader.read(mut buf)! == 2
 	assert reader.buffered() == 0
 	assert reader.read(mut buf)! == 2
-	assert buf.bytestr() == 'ef'
+	assert buf == expected_bytes('ef')
 }
 
 fn test_peek_refill_buffer() {
