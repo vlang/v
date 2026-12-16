@@ -1052,7 +1052,15 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			if value.kind == .instruction {
 				producer := g.m.instrs[value.index]
 				typ := g.m.type_store.types[value.typ]
-				if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
+				// Narrow right shifts already use X registers without wrapping.
+				// Keep their width-specific limit on the immediate count.
+				if typ.kind == .int_t && typ.width in [8, 16, 32]
+					&& producer.op in [.lshr, .ashr] && producer.operands.len == 2
+					&& instr.op in [.and_, .or_, .xor]
+					&& g.m.values[instr.operands[1 - i]].kind != .constant
+					&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < u32(typ.width) {
+					g.ra_list[index].folded_home = folded_product_home
+				} else if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
 					&& ((producer.op == .mul && instr.op == .add && i == 1)
 						|| (producer.op in [.shl, .lshr, .ashr]
 							&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64

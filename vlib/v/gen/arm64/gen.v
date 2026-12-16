@@ -1575,6 +1575,21 @@ fn (g &Gen) extract_width(shift ssa.Instruction, mask_id int) u32 {
 	return if offset <= 64 - width { width } else { 0 }
 }
 
+// LSLV, LSRV and ASRV on X registers already use only the low six bits.
+// Removing an in-place AND Xn, Xn, #63 keeps the count in its assigned register.
+fn (mut g Gen) fold_shift_count_mask(id int) {
+	if g.current_instr_start == 0 || g.text_words.len != g.current_instr_start { return }
+	reg := g.value_home_reg(id)
+	if reg < 14 || reg > last_allocatable_reg { return }
+	if g.text_words.last() != (u32(0x92401400) | (u32(reg) << 5) | u32(reg)) { return }
+	index := g.regalloc_interval_index(id)
+	if index < 0 { return }
+	iv := g.ra_list[index]
+	if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { return }
+	g.text_words.delete_last()
+	g.current_instr_start--
+}
+
 // AND with a nonnegative mask bounds the count even when the input is negative.
 fn (g &Gen) shift_count_in_range(count ssa.Value, width int) bool {
 	if count.kind != .instruction { return false }
@@ -1893,7 +1908,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 					}
 					g.emit32(op | (kind << 22) | (scale << 10))
 				}
-				g.emit_wrap_to_width(8, val.typ)
+				// Match the unfused logical operation for narrow right shifts.
+				if g.narrow_int_width(g.m.values[id].typ) == 0 {
+					g.emit_wrap_to_width(8, val.typ)
+				}
 				g.store_val(8, val_id)
 				return
 			}
@@ -1916,6 +1934,9 @@ fn (mut g Gen) gen_instr(val_id int) {
 					return
 				}
 				check_shift_count = !g.shift_count_in_range(count, shift_width)
+				if !check_shift_count && shift_width == 64 {
+					g.fold_shift_count_mask(instr.operands[1])
+				}
 			}
 			lhs_reg := g.load_val(instr.operands[0], 8)
 			if instr.op in [.add, .sub] {
