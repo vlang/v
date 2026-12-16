@@ -17841,6 +17841,9 @@ pub fn run(args []string) {
 			m.release_codegen_analysis_metadata()
 
 			mut g := arm64.Gen.new(m)
+			g.descriptor_args = is_prod && !is_o && !is_shared && prefs.hot_fn.len == 0
+				&& !prefs.is_livemain && !prefs.is_liveshared && target.os == 'macos'
+				&& 'freestanding' !in prefs.user_defines
 			g.prune_unused = 'freestanding' in prefs.user_defines
 				|| (target.os == 'linux' && !is_o && prefs.hot_fn.len == 0)
 			g.freestanding = 'freestanding' in prefs.user_defines

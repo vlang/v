@@ -71,6 +71,8 @@ mut:
 	// (freestanding objects register helpers the program may never call).
 pub mut:
 	prune_unused bool
+	// Enable private register entries for direct calls in a closed executable.
+	descriptor_args bool
 	// freestanding links the program's own runtime definitions of libc-named
 	// symbols (see Linker.freestanding).
 	freestanding bool
@@ -587,7 +589,7 @@ fn (mut g Gen) gen_func(func_idx int) {
 				alignment := g.m.type_align(ptr_type.elem_type)
 				if blk_id == func.blocks[0] && instr.operands.len == 0 && elem_size > 0
 					&& vi + 1 < blk.instrs.len {
-					if off := g.initial_param_slot(val_id, blk.instrs[vi + 1], ptr_type.elem_type, alignment) {
+					if off := g.initial_param_slot(&func, val_id, blk.instrs[vi + 1], ptr_type.elem_type, alignment) {
 						g.set_alloca_slot(val_id, off, (elem_size + 7) & ~7, alignment)
 						continue
 					}
@@ -626,9 +628,18 @@ fn (mut g Gen) gen_func(func_idx int) {
 	g.stack_size = (slot_offset + 15) & ~0xF
 
 	fn_start := g.text_offset()
-	sym_name := '_' + func.name
+	mut sym_name := '_' + func.name
 	g.macho.add_symbol(sym_name, u64(fn_start), true, 1)
 	g.fn_offsets[func.name] = fn_start
+
+	descriptor := g.descriptor_arg(func)
+	if descriptor.words != 0 {
+		// Indirect calls still enter with a pointer. Direct calls skip the loads.
+		g.unpack_descriptor(descriptor.index, descriptor)
+		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
+		sym_name = descriptor_entry(func_idx)
+		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
+	}
 
 	// Prologue: stp fp, lr, [sp, -16]! ; mov fp, sp ; sub sp, sp, #frame
 	g.frameless = g.frameless && g.stack_size == 0 && g.ra_clobbers.len == 0
@@ -680,6 +691,14 @@ fn (mut g Gen) gen_func(func_idx int) {
 		}
 		if g.is_large_struct_type(param_val.typ) {
 			off := g.stack_slot(pid) or { 0 }
+			if descriptor.words != 0 {
+				for i := 0; i + 1 < descriptor.words; i += 2 {
+					g.emit_store_pair_fp(descriptor.reg(i), descriptor.reg(i + 1), off + i * 8)
+				}
+				if descriptor.words == 3 { g.emit_store_fp(descriptor.reg(2), off + 16) }
+				reg_idx++
+				continue
+			}
 			if reg_idx < 8 {
 				g.emit_aggregate_words(reg_idx, off, (param_size + 7) / 8, true)
 				reg_idx++
@@ -935,9 +954,8 @@ fn (mut g Gen) gen_product_pair(lo int, hi int) bool {
 	return true
 }
 
-// initial_param_slot reuses the prologue spill when the only use of a
-// parameter initializes a fresh local of the same type in the entry block.
-fn (g &Gen) initial_param_slot(local int, next int, typ ssa.TypeID, alignment int) ?int {
+// Share a parameter spill with a fresh local when no write can affect another use.
+fn (g &Gen) initial_param_slot(f &ssa.Function, local int, next int, typ ssa.TypeID, alignment int) ?int {
 	val := g.m.values[next]
 	if val.kind != .instruction {
 		return none
@@ -949,7 +967,11 @@ fn (g &Gen) initial_param_slot(local int, next int, typ ssa.TypeID, alignment in
 	id := store.operands[0]
 	arg := g.m.values[id]
 	if arg.kind != .argument || arg.typ != typ || arg.index < 0 || arg.index >= g.param_uses.len
-		|| g.param_uses[arg.index].count != 1 {
+		|| arg.index >= f.params.len || f.params[arg.index] != id {
+		return none
+	}
+	if g.param_uses[arg.index].count != 1 && (!g.descriptor_args || g.descriptor_words(typ) == 0
+		|| !g.read_only_descriptor(f, id, local, next)) {
 		return none
 	}
 	off := g.stack_slot(id) or { return none }
@@ -2419,6 +2441,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		&& g.m.values[fn_ref_id].kind == .func_ref && g.m.values[fn_ref_id].index >= 0
 		&& g.m.values[fn_ref_id].index < g.m.funcs.len
 		&& g.m.funcs[g.m.values[fn_ref_id].index].is_c_extern
+	descriptor := g.direct_descriptor_arg(instr)
 	if !is_indirect {
 		name := g.m.values[fn_ref_id].name
 		if name in ['string__eq', 'fast_string_eq'] && !is_c_extern && g.gen_string_eq(val_id, instr) {
@@ -2426,7 +2449,9 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		}
 		for i in 1 .. instr.operands.len {
 			arg := instr.operands[i]
-			if g.value_home_reg(arg) == literal_home { g.gen_instr(arg) }
+			if g.value_home_reg(arg) == literal_home && (descriptor.words == 0 || i != descriptor.index + 1) {
+				g.gen_instr(arg)
+			}
 		}
 	}
 	if g.gen_simd_intrinsic(val_id, instr, g.m.values[fn_ref_id].name) {
@@ -2470,6 +2495,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	for ai in 1 .. instr.operands.len {
 		arg_id := instr.operands[ai]
 		arg_val := g.m.values[arg_id]
+		if descriptor.words != 0 && ai == descriptor.index + 1 {
+			g.pass_descriptor(arg_id, descriptor)
+			arg_reg++
+			continue
+		}
 		if c_variadic_start >= 0 && ai - 1 >= c_variadic_start {
 			if g.is_float_type(arg_val.typ) {
 				g.load_float_bits_to_reg(arg_id, 8)
@@ -2675,6 +2705,10 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if is_indirect {
 		target_reg := g.load_val(fn_ref_id, 16)
 		g.emit32(asm_blr(Reg(target_reg)))
+	} else if descriptor.words != 0 {
+		sym := g.macho.add_undefined(descriptor_entry(fn_ref.index))
+		g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
+		g.emit32(asm_bl(0))
 	} else {
 		target := if is_c_extern { -1 } else { g.fn_offsets[fn_name] or { -1 } }
 		if target >= 0 {
