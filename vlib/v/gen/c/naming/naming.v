@@ -5,7 +5,7 @@ import strings
 // Keep this marker synchronized with v.flat's static type-method name codec.
 const static_type_method_name_marker = '@static@'
 const static_type_method_c_marker = '__static__'
-const internal_symbol_c_prefix = '__v3_internal_symbol_'
+const internal_symbol_c_prefix = '__internal_symbol_'
 // operator_method_c_prefix starts the C name of an operator overload method
 // (`Vec.+`). sanitize spells an operator as a word (`Vec__plus`), and an ordinary
 // method of the same receiver can have that word as its name (`Vec.plus`). No

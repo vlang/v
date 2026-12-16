@@ -639,7 +639,7 @@ fn test_no_main_exports_initialize_windows_runtime() {
 			'void v_sdl_app_quit(void) {',
 			'_vno_main_init_caller();',
 			'void _vinit() {',
-			'static bool _v3_no_main_initialized = false;',
+			'static bool _v_no_main_initialized = false;',
 			'static void _vno_main_init_caller(void) {',
 			'_vinit();',
 		]

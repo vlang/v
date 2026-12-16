@@ -1952,16 +1952,16 @@ fn test_incremental_program_keeps_one_owner_for_cached_and_new_literals() ! {
 	root := os.join_path(os.vtmp_dir(), 'incremental_literal_owner_${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	declarations := 'typedef struct { const char* str; int len; int literal; } string;\nstatic const string _v3_lit_cached = {"cached", 6, 1};\nstatic inline int cached_length(void) { return _v3_lit_cached.len; }\n'
+	declarations := 'typedef struct { const char* str; int len; int literal; } string;\nstatic const string _v_lit_cached = {"cached", 6, 1};\nstatic inline int cached_length(void) { return _v_lit_cached.len; }\n'
 	declarations_path := os.join_path(root, 'declarations.h')
 	os.write_file(declarations_path, declarations)!
 	for length in [3, 7] {
 		// Inline prefix code must keep its storage before the body, while each
 		// edited body owns its new literal. The cached source remains reusable.
-		body := 'static const string _v3_lit_cached = {"cached", 6, 1};\nstatic const string _v3_lit_new = {"new", ${length}, 1};\nint main(void) { return cached_length() != 6 || _v3_lit_cached.len != 6 || _v3_lit_new.len != ${length}; }\n'
+		body := 'static const string _v_lit_cached = {"cached", 6, 1};\nstatic const string _v_lit_new = {"new", ${length}, 1};\nint main(void) { return cached_length() != 6 || _v_lit_cached.len != 6 || _v_lit_new.len != ${length}; }\n'
 		combined := v3_incremental_main_source(declarations_path, declarations, body)
-		assert !combined.contains('static const string _v3_lit_cached =')
-		assert combined.contains('static const string _v3_lit_new =')
+		assert !combined.contains('static const string _v_lit_cached =')
+		assert combined.contains('static const string _v_lit_new =')
 		assert os.read_file(declarations_path)! == declarations
 		source := os.join_path(root, 'main.c')
 		binary := os.join_path(root, 'main')

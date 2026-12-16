@@ -127,10 +127,10 @@ fn main() {
 	literal_wrapper := capturing_callback_spawn_wrapper(c_source, literal)
 	named := capturing_callback_c_body(c_source, 'check_named_callback')
 	named_wrapper := capturing_callback_spawn_wrapper(c_source, named)
-	destroy := 'closure__closure_try_destroy((void*)__v3_spawn_args->f);'
-	assert literal_wrapper.contains(' = __v3_spawn_args->f'), literal_wrapper
+	destroy := 'closure__closure_try_destroy((void*)__v_spawn_args->f);'
+	assert literal_wrapper.contains(' = __v_spawn_args->f'), literal_wrapper
 	assert literal_wrapper.contains(destroy), literal_wrapper
-	assert named_wrapper.contains(' = __v3_spawn_args->f'), named_wrapper
+	assert named_wrapper.contains(' = __v_spawn_args->f'), named_wrapper
 	assert !named_wrapper.contains(destroy), named_wrapper
 
 	for name in ['worker', 'literal', 'named'] {

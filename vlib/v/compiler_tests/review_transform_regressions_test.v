@@ -5567,8 +5567,8 @@ fn make_memdup_noscan() &int {
 
 fn make_aligned_memdup() &int {
 	local := 43
-	v3_aligned_memdup := pass
-	return v3_aligned_memdup(&local)
+	v_aligned_memdup := pass
+	return v_aligned_memdup(&local)
 }
 
 fn make_builtin_memdup() &int {
@@ -5847,8 +5847,8 @@ fn main() {
 	out, c_source := run_good_with_c(v3_bin, 'owned_value_receiver_method_closure', '-nocache -ownership', source)
 	assert c_source.contains('closure__closure_create_with_data_and_drop'), c_source
 	assert c_source.contains('string__free(&((ctx->receiver).text));'), c_source
-	assert c_source.contains('.receiver = __v3_method_receiver_clone_'), c_source
-	assert c_source.contains('Holder__read(__v3_method_receiver_clone_'), c_source
+	assert c_source.contains('.receiver = __v_method_receiver_clone_'), c_source
+	assert c_source.contains('Holder__read(__v_method_receiver_clone_'), c_source
 	assert out == 'owned:7\nowned:7'
 }
 

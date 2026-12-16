@@ -136,7 +136,7 @@ fn main() {
 	assert generated.contains('.cb = erased_event_callback_adapter_'), generated
 	assert generated.contains('desc.cb = erased_event_callback_adapter_'), generated
 	assert generated.contains('concrete.cb = concrete_event_callback_adapter_'), generated
-	assert generated.contains('__v3_internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
+	assert generated.contains('__internal_symbol_local_alias_desc.cb = concrete_event_callback_adapter_'), generated
 	assert generated.contains('.plain = plain_event'), generated
 	assert !generated.contains('.cb = (_fn_ptr'), generated
 	assert !generated.contains('desc.cb = (_fn_ptr'), generated

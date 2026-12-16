@@ -34,10 +34,10 @@ struct IndexedPruneCase {
 	lacks []string
 }
 
-const lit_a = '_v3_lit_1_aaaaaaaaaaaaaaaa'
-const lit_b = '_v3_lit_1_bbbbbbbbbbbbbbbb'
-const lit_c = '_v3_lit_1_cccccccccccccccc'
-const lit_d = '_v3_lit_1_dddddddddddddddd'
+const lit_a = '_v_lit_1_aaaaaaaaaaaaaaaa'
+const lit_b = '_v_lit_1_bbbbbbbbbbbbbbbb'
+const lit_c = '_v_lit_1_cccccccccccccccc'
+const lit_d = '_v_lit_1_dddddddddddddddd'
 
 // The wrappers of these declarations are lines 2 and 4.
 const indexed_declarations = 'int first;\n' + indexed_literal(lit_a, 'a') +

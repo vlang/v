@@ -945,11 +945,11 @@ fn (mut g FlatGen) gen_no_main_runtime_init_caller() {
 	// Keep the guard translation-unit-local, but not function-local. Clang's
 	// `internal_linkage` pragma for `-is_o` otherwise gives a local static both a
 	// private definition and an external relocation on macOS.
-	g.writeln('static bool _v3_no_main_initialized = false;')
+	g.writeln('static bool _v_no_main_initialized = false;')
 	// Export wrappers in cached module units share the program's initializer.
 	storage := if g.cache_split { '' } else { 'static ' }
 	g.writeln('${storage}void _vno_main_init_caller(void) {')
-	g.writeln('\tif (_v3_no_main_initialized) { return; }')
+	g.writeln('\tif (_v_no_main_initialized) { return; }')
 	// Native constructors can reach an export before main supplies argv. Leave
 	// executable initialization for main; libraries must still initialize on call.
 	if g.has_builtins && !g.object_file_mode && !g.suppress_main && !g.is_shared {
@@ -959,7 +959,7 @@ fn (mut g FlatGen) gen_no_main_runtime_init_caller() {
 			g.writeln('\tif (g_main_argv == 0) { return; }')
 		}
 	}
-	g.writeln('\t_v3_no_main_initialized = true;')
+	g.writeln('\t_v_no_main_initialized = true;')
 	// The argument globals stay zero-initialized for library callers.
 	// An executable main reaches this helper after setting its process arguments.
 	g.gen_trace_startup()
@@ -1011,7 +1011,7 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 	g.writeln('\tonce = true;')
 	g.writeln('\t_vcleanup();')
 	if g.coverage_dir.len > 0 {
-		g.writeln('\tv3_write_coverage_stats();')
+		g.writeln('\tv_write_coverage_stats();')
 	}
 	if g.target.os == 'windows' {
 		// FlsFree invokes the destructors while their code still belongs to this image.
@@ -1450,11 +1450,11 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 	// first. A module object only calls them: the cache records which ones it
 	// calls, so that a program that reads the module from its header defines them
 	// too, and an object never has a helper that a program defines as well.
-	if synthetic_name.starts_with('__v3_autostr_') {
+	if synthetic_name.starts_with('__v_autostr_') {
 		return true
 	}
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_struct_eq_')
-		|| synthetic_name.starts_with('__v3_default_clone_') {
+	if synthetic_name.starts_with('__v_sum_eq_') || synthetic_name.starts_with('__v_struct_eq_')
+		|| synthetic_name.starts_with('__v_default_clone_') {
 		return g.cache_program_files[file_name]
 			|| g.cache_program_files[g.a.real_source_path(file_name)]
 	}
@@ -1467,7 +1467,7 @@ fn (g &FlatGen) is_program_specialization_fn_node_with_qfn(node flat.Node, node_
 
 // is_auto_str_helper_name reports whether `name` is a synthesized auto-str helper.
 fn is_auto_str_helper_name(name string) bool {
-	return c_short_name_view(name).starts_with('__v3_autostr_')
+	return c_short_name_view(name).starts_with('__v_autostr_')
 }
 
 fn is_generated_fn_after_markused(name string) bool {
@@ -1798,9 +1798,9 @@ fn (g &FlatGen) qualified_fn_name_in_module_c(module_name string, name string) s
 		return 'v_panic'
 	}
 	synthetic_name := c_short_name_view(name)
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
-		|| synthetic_name.starts_with('__v3_default_clone_') {
+	if synthetic_name.starts_with('__v_sum_eq_') || synthetic_name.starts_with('__v_autostr_')
+		|| synthetic_name.starts_with('__v_struct_eq_')
+		|| synthetic_name.starts_with('__v_default_clone_') {
 		return g.cname(synthetic_name)
 	}
 	// Vinix links directly to `main__kmain`, the long-standing C symbol for a
@@ -1841,9 +1841,9 @@ fn qualified_fn_name_in_module(module_name string, name string) string {
 		return 'v_panic'
 	}
 	synthetic_name := c_short_name_view(name)
-	if synthetic_name.starts_with('__v3_sum_eq_') || synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
-		|| synthetic_name.starts_with('__v3_default_clone_') {
+	if synthetic_name.starts_with('__v_sum_eq_') || synthetic_name.starts_with('__v_autostr_')
+		|| synthetic_name.starts_with('__v_struct_eq_')
+		|| synthetic_name.starts_with('__v_default_clone_') {
 		return c_name(synthetic_name)
 	}
 	if module_name.len > 0 && module_name != 'main' && module_name != 'builtin' {
@@ -1908,23 +1908,23 @@ const c_main_runtime_shadow_fn_names = {
 fn (g &FlatGen) main_runtime_shadow_fn_c_name(module_name string, name string) ?string {
 	// Use the reserved namespace so source names such as main__sync stay distinct.
 	if name in ['main.sync', 'main.syncfs'] {
-		return '__v3_internal_symbol_libc_${name[5..]}'
+		return '__internal_symbol_libc_${name[5..]}'
 	}
 	// System headers define these names as macros. Keep main__near etc. available to V.
 	if name in ['main.near', 'main.far', 'main.pascal', 'main.cdecl', 'main.small', 'main.hyper',
 		'main.h_addr', 'main.s6_addr', 'main.s_addr', 'main.s_host', 'main.s_net', 'main.s_imp',
 		'main.s_impno', 'main.s_lh'] {
-		return '__v3_internal_symbol_macro_${name[5..]}'
+		return '__internal_symbol_macro_${name[5..]}'
 	}
 	if module_name !in ['', 'main'] || name.starts_with('C.') {
 		return none
 	}
 	if name in ['sync', 'syncfs'] {
-		return '__v3_internal_symbol_libc_${name}'
+		return '__internal_symbol_libc_${name}'
 	}
 	if name in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'h_addr', 's6_addr', 's_addr',
 		's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
-		return '__v3_internal_symbol_macro_${name}'
+		return '__internal_symbol_macro_${name}'
 	}
 	mut c_type_name := false
 	if !isnil(g.tc) {
@@ -2132,10 +2132,10 @@ fn (mut g FlatGen) direct_call_name_uncached(name string) string {
 	synthetic_name := c_short_name_view(name)
 	// The length and first-byte guards below only skip comparisons that cannot match; this
 	// runs for every direct call, and most names match none of the special cases.
-	if synthetic_name.len > 5 && synthetic_name[0] == `_` && (synthetic_name.starts_with('__v3_sum_eq_')
-		|| synthetic_name.starts_with('__v3_autostr_')
-		|| synthetic_name.starts_with('__v3_struct_eq_')
-		|| synthetic_name.starts_with('__v3_default_clone_')) {
+	if synthetic_name.len > 5 && synthetic_name[0] == `_` && (synthetic_name.starts_with('__v_sum_eq_')
+		|| synthetic_name.starts_with('__v_autostr_')
+		|| synthetic_name.starts_with('__v_struct_eq_')
+		|| synthetic_name.starts_with('__v_default_clone_')) {
 		return g.cname(synthetic_name)
 	}
 	if (name.len == 16 || name.len == 17 || name.len == builtin_map_set_fn_key.len)
@@ -2314,8 +2314,8 @@ fn (mut g FlatGen) direct_call_name_for_call(id flat.NodeId, name string) string
 	// Synthesized helpers carry their complete, globally unique C symbol in the
 	// source name. Their owning module only controls cache-object placement; it
 	// must not be prepended to calls made from that same module.
-	if name.starts_with('__v3_sum_eq_') || name.starts_with('__v3_autostr_')
-		|| name.starts_with('__v3_struct_eq_') || name.starts_with('__v3_default_clone_') {
+	if name.starts_with('__v_sum_eq_') || name.starts_with('__v_autostr_')
+		|| name.starts_with('__v_struct_eq_') || name.starts_with('__v_default_clone_') {
 		return g.direct_call_name(name)
 	}
 	if !name.contains('.') && g.tc.cur_module.len > 0 && g.tc.cur_module !in ['main', 'builtin'] {
@@ -2462,7 +2462,7 @@ fn (mut g FlatGen) libc_compat_call_name(name string) ?string {
 	// tiny runtime compatibility helper instead of emitting an undeclared call.
 	if name == 'C.gettid' {
 		g.libc_compat_fns['gettid'] = true
-		return 'v3_gettid'
+		return 'v_runtime_gettid'
 	}
 	if name in ['C.v_filelock_lock', 'C.v_filelock_unlock'] {
 		g.libc_compat_fns['filelock'] = true
@@ -3042,7 +3042,7 @@ fn (mut g FlatGen) gen_compiler_default_free_call(fn_node flat.Node, resolved_ta
 	}
 	if resolved_target_name in ['free', 'builtin.free'] && cgen_type_is_pointer_like(base_type) {
 		if g.pointer_free_needs_aligned_free(base_type) {
-			g.write('v3_aligned_free(')
+			g.write('v_aligned_free(')
 		} else {
 			g.write('free(')
 		}
@@ -4826,16 +4826,16 @@ fn (mut g FlatGen) callback_wrapper_decls() {
 		g.writeln(def)
 	}
 	if g.callback_identity_used {
-		g.writeln('typedef void (*__v3_callback_identity_fn)(void);')
-		g.writeln('static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {')
+		g.writeln('typedef void (*__v_callback_identity_fn)(void);')
+		g.writeln('static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {')
 		mut keys := g.callback_wrapper_names.keys()
 		keys.sort()
 		for key in keys {
 			wrapper_name := g.callback_wrapper_names[key]
 			actual_name := key.all_before('|')
-			g.writeln('\tif (__v3_identity_candidate == (__v3_callback_identity_fn)${wrapper_name}) { return (__v3_callback_identity_fn)${actual_name}; }')
+			g.writeln('\tif (__v_identity_candidate == (__v_callback_identity_fn)${wrapper_name}) { return (__v_callback_identity_fn)${actual_name}; }')
 		}
-		g.writeln('\treturn __v3_identity_candidate;')
+		g.writeln('\treturn __v_identity_candidate;')
 		g.writeln('}')
 	}
 	if g.cache_split && has_callback_support {
@@ -5207,8 +5207,8 @@ fn (mut g FlatGen) spawn_wrapper_body_with_pre(call_expr string, ret_ct string, 
 		// The wrapper is the first V frame of a spawned thread. Give the thread an
 		// alternate signal stack, so that the segfault handler can still report a
 		// stack overflow. `&arg` marks the top of the thread stack, for the handler.
-		pre = 'void* __v3_signal_stack = __v_thread_signal_stack_enter(&arg); ${pre}'
-		post = '${post}__v_thread_signal_stack_leave(__v3_signal_stack); '
+		pre = 'void* __v_signal_stack = __v_thread_signal_stack_enter(&arg); ${pre}'
+		post = '${post}__v_thread_signal_stack_leave(__v_signal_stack); '
 	}
 	if ret_ct == 'void' || ret_ct.len == 0 {
 		return '${pre}${call_expr}; ${post}return NULL;'
@@ -5282,7 +5282,7 @@ fn (mut g FlatGen) ensure_args_spawn_wrapper(cfn string, args []SpawnPackedArg, 
 	mut call_args := []string{}
 	for i, arg in args {
 		fields += '${arg.field_ct} a${i}; '
-		call_args << arg.call_expr.replace_once('p->', '__v3_spawn_args->')
+		call_args << arg.call_expr.replace_once('p->', '__v_spawn_args->')
 	}
 	for i, capture in captures {
 		fields += '${capture.field_ct} c${i}; '
@@ -5293,14 +5293,14 @@ fn (mut g FlatGen) ensure_args_spawn_wrapper(cfn string, args []SpawnPackedArg, 
 	// so restoring them here writes into this spawned thread's environment.
 	for i, capture in captures {
 		if capture.copy_array {
-			pre += 'memmove(${capture.global_cname}, __v3_spawn_args->c${i}, sizeof(${capture.global_cname})); '
+			pre += 'memmove(${capture.global_cname}, __v_spawn_args->c${i}, sizeof(${capture.global_cname})); '
 		} else {
-			pre += '${capture.global_cname} = __v3_spawn_args->c${i}; '
+			pre += '${capture.global_cname} = __v_spawn_args->c${i}; '
 		}
 	}
 	body := g.spawn_wrapper_body_with_pre('${cfn}(${call_args.join(', ')})', ret_ct, pre,
-		'__v_thread_free(__v3_spawn_args); ')
-	g.add_spawn_wrapper_def('static void* ${wrapper_name}(void* arg) { ${struct_name}* __v3_spawn_args = (${struct_name}*)arg; ${body} }')
+		'__v_thread_free(__v_spawn_args); ')
+	g.add_spawn_wrapper_def('static void* ${wrapper_name}(void* arg) { ${struct_name}* __v_spawn_args = (${struct_name}*)arg; ${body} }')
 	return wrapper_name, struct_name
 }
 
@@ -5350,7 +5350,7 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 	mut call_args := []string{}
 	for i, arg in args {
 		fields += '${arg.field_ct} a${i}; '
-		call_args << arg.call_expr.replace_once('p->', '__v3_spawn_args->')
+		call_args << arg.call_expr.replace_once('p->', '__v_spawn_args->')
 	}
 	for i, capture in captures {
 		fields += '${capture.field_ct} c${i}; '
@@ -5359,19 +5359,19 @@ fn (mut g FlatGen) ensure_fn_value_spawn_wrapper(fn_ct string, args []SpawnPacke
 	mut pre := ''
 	for i, capture in captures {
 		if capture.copy_array {
-			pre += 'memmove(${capture.global_cname}, __v3_spawn_args->c${i}, sizeof(${capture.global_cname})); '
+			pre += 'memmove(${capture.global_cname}, __v_spawn_args->c${i}, sizeof(${capture.global_cname})); '
 		} else {
-			pre += '${capture.global_cname} = __v3_spawn_args->c${i}; '
+			pre += '${capture.global_cname} = __v_spawn_args->c${i}; '
 		}
 	}
 	destroy := if destroys_fn {
-		'${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)__v3_spawn_args->f); '
+		'${g.closure_runtime_fn_c_name('closure_try_destroy')}((void*)__v_spawn_args->f); '
 	} else {
 		''
 	}
-	body := g.spawn_wrapper_body_with_pre('__v3_spawn_args->f(${call_args.join(', ')})',
-		ret_ct, pre, '${destroy}__v_thread_free(__v3_spawn_args); ')
-	g.add_spawn_wrapper_def('static void* ${wrapper_name}(void* arg) { ${struct_name}* __v3_spawn_args = (${struct_name}*)arg; ${body} }')
+	body := g.spawn_wrapper_body_with_pre('__v_spawn_args->f(${call_args.join(', ')})',
+		ret_ct, pre, '${destroy}__v_thread_free(__v_spawn_args); ')
+	g.add_spawn_wrapper_def('static void* ${wrapper_name}(void* arg) { ${struct_name}* __v_spawn_args = (${struct_name}*)arg; ${body} }')
 	return wrapper_name, struct_name
 }
 
@@ -7144,7 +7144,7 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 			g.interface_str_lit('none')
 		}
 		g.writeln('string __test_err_msg_${idx} = ${message};')
-		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", ${test_error_printf_args('__test_err_msg_${idx}')});')
+		g.writeln('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", ${test_error_printf_args('__test_err_msg_${idx}')});')
 		g.writeln('__test_failures++;')
 		g.indent--
 		g.writeln('}')
@@ -7516,26 +7516,26 @@ fn (mut g FlatGen) gen_compiler_vexe_env_setup() {
 	g.writeln('\tif (getenv("VEXE") == NULL || getenv("VEXE")[0] == 0) {')
 	if runtime_vexe.len > 0 {
 		vexe := c_escape(runtime_vexe)
-		g.writeln('\t\tconst char* v3_vexe = "${vexe}";')
+		g.writeln('\t\tconst char* v_vexe = "${vexe}";')
 	} else {
-		g.writeln('\t\tconst char* v3_arg0 = argc > 0 ? argv[0] : "v";')
-		g.writeln("\t\tconst char* v3_base = strrchr(v3_arg0, '/');")
-		g.writeln('\t\tv3_base = v3_base == NULL ? v3_arg0 : v3_base + 1;')
-		g.writeln('\t\tif (v3_base[0] == 0) v3_base = "v";')
-		g.writeln('\t\tconst char* v3_checkout_root = "${root}";')
-		g.writeln('\t\tchar v3_checkout_vexe[4096];')
-		g.writeln('\t\tsnprintf(v3_checkout_vexe, sizeof(v3_checkout_vexe), "%s/%s", v3_checkout_root, v3_base);')
-		g.writeln('\t\tif (access(v3_checkout_vexe, F_OK) != 0) snprintf(v3_checkout_vexe, sizeof(v3_checkout_vexe), "%s/v", v3_checkout_root);')
-		g.writeln('\t\tchar v3_src_real[4096];')
-		g.writeln('\t\tchar* v3_src_real_result = realpath(v3_arg0, v3_src_real);')
-		g.writeln('\t\tconst char* v3_vexe = v3_src_real_result != NULL ? v3_src_real : v3_arg0;')
-		g.writeln('\t\tif (access(v3_checkout_vexe, F_OK) == 0) v3_vexe = v3_checkout_vexe;')
+		g.writeln('\t\tconst char* v_arg0 = argc > 0 ? argv[0] : "v";')
+		g.writeln("\t\tconst char* v_base = strrchr(v_arg0, '/');")
+		g.writeln('\t\tv_base = v_base == NULL ? v_arg0 : v_base + 1;')
+		g.writeln('\t\tif (v_base[0] == 0) v_base = "v";')
+		g.writeln('\t\tconst char* v_checkout_root = "${root}";')
+		g.writeln('\t\tchar v_checkout_vexe[4096];')
+		g.writeln('\t\tsnprintf(v_checkout_vexe, sizeof(v_checkout_vexe), "%s/%s", v_checkout_root, v_base);')
+		g.writeln('\t\tif (access(v_checkout_vexe, F_OK) != 0) snprintf(v_checkout_vexe, sizeof(v_checkout_vexe), "%s/v", v_checkout_root);')
+		g.writeln('\t\tchar v_src_real[4096];')
+		g.writeln('\t\tchar* v_src_real_result = realpath(v_arg0, v_src_real);')
+		g.writeln('\t\tconst char* v_vexe = v_src_real_result != NULL ? v_src_real : v_arg0;')
+		g.writeln('\t\tif (access(v_checkout_vexe, F_OK) == 0) v_vexe = v_checkout_vexe;')
 	}
-	g.writeln('\t\tif (v3_vexe[0] != 0) {')
+	g.writeln('\t\tif (v_vexe[0] != 0) {')
 	g.writeln('#ifdef _WIN32')
-	g.writeln('\t\t\t_putenv_s("VEXE", v3_vexe);')
+	g.writeln('\t\t\t_putenv_s("VEXE", v_vexe);')
 	g.writeln('#else')
-	g.writeln('\t\t\tsetenv("VEXE", v3_vexe, 1);')
+	g.writeln('\t\t\tsetenv("VEXE", v_vexe, 1);')
 	g.writeln('#endif')
 	g.writeln('\t\t}')
 	g.writeln('\t}')
@@ -8203,7 +8203,7 @@ fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name 
 	}
 	// Compiler intrinsics and unresolved function values do not have the stable
 	// V function declaration needed by the tracing ABI.
-	if name.starts_with('__v3_')
+	if name.starts_with('__v3_') || name.starts_with('__v_')
 		|| (resolved_target_name.len == 0 && fn_node.kind !in [.ident, .selector]) {
 		return none
 	}
@@ -8812,11 +8812,11 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			return
 		}
 	}
-	if fn_node.kind == .ident && fn_name == 'v3_heap_array' && node.children_count == 2 {
+	if fn_node.kind == .ident && fn_name == 'v_heap_array' && node.children_count == 2 {
 		arg_id := g.a.child(node, 1)
 		arg_type := types.unwrap_pointer(g.usable_expr_type(arg_id))
 		if arg_type is types.Array {
-			g.write('v3_heap_array(')
+			g.write('v_heap_array(')
 			g.gen_expr_with_expected_type(arg_id, arg_type)
 			g.write(')')
 			return
@@ -9082,7 +9082,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			return
 		}
 		if g.pointer_free_needs_aligned_free(arg_type) {
-			g.write('v3_aligned_free(')
+			g.write('v_aligned_free(')
 			g.gen_expr(arg_id)
 			g.write(')')
 			return
@@ -13720,7 +13720,7 @@ fn (mut g FlatGen) gen_callback_infix_direct_operand(id flat.NodeId, expected ty
 }
 
 fn (mut g FlatGen) gen_callback_identity_operand(id flat.NodeId) {
-	g.write('__v3_callback_identity((__v3_callback_identity_fn)(')
+	g.write('__v_callback_identity((__v_callback_identity_fn)(')
 	g.gen_expr(id)
 	g.write('))')
 }
@@ -18526,7 +18526,7 @@ fn (mut g FlatGen) c_extern_forward_decls() {
 		g.tc.cur_module = decl.module_name
 		node := g.a.nodes[decl.node_idx]
 		if g.is_native_function_alias(name) {
-			original_name := name['v3_native_bridge_'.len..]
+			original_name := name['v_native_bridge_'.len..]
 			g.writeln('#ifdef V3CACHE_NATIVE_OWNER')
 			if g.c_extern_forced_decls[original_name] || g.c_extern_forced_decls['C.' + original_name]
 				|| g.should_emit_c_extern_decl_from_file(original_name, decl.file, decl.module_name) {
@@ -19869,7 +19869,7 @@ fn (g &FlatGen) c_extern_export_name(cfn string) string {
 
 fn (g &FlatGen) is_native_function_alias(cfn string) bool {
 	if g.native_function_aliases.len == 0 { return false }
-	prefix := 'v3_native_bridge_'
+	prefix := 'v_native_bridge_'
 	return cfn.starts_with(prefix) && g.native_function_aliases[cfn[prefix.len..]] == cfn
 }
 
@@ -21232,7 +21232,7 @@ fn (mut g FlatGen) fn_ptr_typedef_ready(encoded string) bool {
 
 fn (mut g FlatGen) fn_ptr_nested_typedef_ready(ct string) bool {
 	bare := ct.trim_right('*')
-	if bare.starts_with('__v3_sum_fixed_pointer_') {
+	if bare.starts_with('__v_sum_fixed_pointer_') {
 		return g.emitted_fixed_array_typedefs[bare] || g.cached_support_identifiers[bare]
 	}
 	if ct.starts_with('fn_ptr:') { return g.fn_ptr_typedef_ready(fn_ptr_typedef_normalized(ct)) }

@@ -210,12 +210,12 @@ fn main() {
 	_ := "\${label:-4s}\${value:6.2f}\${n:04d}\${65:c}"
 }
 ')
-	assert has_call_to(m, 'main', 'v3_string_pad')
-	assert has_call_to(m, 'main', 'v3_f64_fixed')
-	assert has_call_to(m, 'main', 'v3_int_zpad')
-	assert has_call_to(m, 'main', 'v3_char_string')
-	for name in ['v3_string_pad', 'v3_f64_fixed', 'v3_int_zpad', 'v3_i64_zpad', 'v3_u64_zpad',
-		'v3_char_string'] {
+	assert has_call_to(m, 'main', 'v_string_pad')
+	assert has_call_to(m, 'main', 'v_f64_fixed')
+	assert has_call_to(m, 'main', 'v_int_zpad')
+	assert has_call_to(m, 'main', 'v_char_string')
+	for name in ['v_string_pad', 'v_f64_fixed', 'v_int_zpad', 'v_i64_zpad', 'v_u64_zpad',
+		'v_char_string'] {
 		f := find_func(m, name)
 		assert f.blocks.len > 0
 	}
@@ -232,8 +232,8 @@ fn main() {
 	_ := same(["x"], ["x"])
 }
 ')
-	assert has_call_to(m, 'same', '__v3_array_eq_string')
-	f := find_func(m, '__v3_array_eq_string')
+	assert has_call_to(m, 'same', '__v_array_eq_string')
+	f := find_func(m, '__v_array_eq_string')
 	assert f.blocks.len > 0
 }
 
@@ -245,8 +245,8 @@ fn main() {
 	values.sort()
 }
 ')
-	assert has_call_to(m, 'main', 'v3_array_sort_int')
-	f := find_func(m, 'v3_array_sort_int')
+	assert has_call_to(m, 'main', 'v_array_sort_int')
+	f := find_func(m, 'v_array_sort_int')
 	assert f.blocks.len > 1
 }
 
@@ -657,7 +657,7 @@ fn main() {
 	_ := has_name("malloc")
 }
 ')
-	assert has_call_to(m, 'has_name', '__v3_fixed_array_contains_string')
+	assert has_call_to(m, 'has_name', '__v_fixed_array_contains_string')
 	assert !has_call_to(m, 'has_name', 'array_new')
 }
 

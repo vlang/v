@@ -171,7 +171,7 @@ fn test_owned_array_reference_wrappers_keep_data_borrowed() {
 		assert t.pending_stmts.len == 2
 		branch := t.pending_stmts.last()
 		assert owned_array_storage_call_count(&a, branch, default_clone_helper_name(flat.source_type_id('[]Res'))) == 0
-		assert owned_array_storage_call_count(&a, branch, 'v3_heap_array') == 0
+		assert owned_array_storage_call_count(&a, branch, 'v_heap_array') == 0
 		assert owned_array_storage_call_count(&a, branch, '__v3_clone_owned_ierror') == 0
 	}
 }
@@ -190,7 +190,7 @@ fn test_owned_array_synthetic_pointer_acquisition_still_copies() {
 	assert t.pending_stmts.len == 2
 	branch := t.pending_stmts.last()
 	assert owned_array_storage_call_count(&a, branch, default_clone_helper_name(flat.source_type_id('[]Res'))) == 1
-	assert owned_array_storage_call_count(&a, branch, 'v3_heap_array') == 1
+	assert owned_array_storage_call_count(&a, branch, 'v_heap_array') == 1
 }
 
 fn check_owned_array_result_branch(a &flat.FlatAst, branch_id flat.NodeId) {
@@ -341,10 +341,10 @@ fn test_owned_sum_array_pointer_variants_keep_the_mutable_caller_header() {
 		wrapped := t.wrap_sum_value_for_storage(t.make_ident('values'), flat.source_type_id(target))
 		assert a.nodes[int(wrapped)].kind == .struct_init
 		mut clones := owned_array_storage_call_count(&a, wrapped, default_clone_helper_name(flat.source_type_id('[]Res')))
-		mut heap_headers := owned_array_storage_call_count(&a, wrapped, 'v3_heap_array')
+		mut heap_headers := owned_array_storage_call_count(&a, wrapped, 'v_heap_array')
 		for statement in t.pending_stmts {
 			clones += owned_array_storage_call_count(&a, statement, default_clone_helper_name(flat.source_type_id('[]Res')))
-			heap_headers += owned_array_storage_call_count(&a, statement, 'v3_heap_array')
+			heap_headers += owned_array_storage_call_count(&a, statement, 'v_heap_array')
 		}
 		// Direct value matching wins over the nested pointer alternative and still clones.
 		assert clones == if target == 'DirectValueStorage' { 1 } else { 0 }

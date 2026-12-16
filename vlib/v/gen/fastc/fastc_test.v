@@ -890,10 +890,10 @@ fn test_fastc_collect_c_name_ids_scans_index_markers() {
 
 fn test_fastc_collect_c_name_ids_finds_native_bridge_calls() {
 	ids := {
-		'v3_native_bridge_open': 0
-		'alpha__one':            1
+		'v_native_bridge_open': 0
+		'alpha__one':           1
 	}
-	text := 'int f(void) { return v3_native_bridge_open(1) + alpha__one(); } int xv3_native_bridge_open;'
+	text := 'int f(void) { return v_native_bridge_open(1) + alpha__one(); } int xv_native_bridge_open;'
 	mut found := []int{}
 	fastc_collect_c_name_ids(text, 0, text.len, ids, mut found)
 	assert found == [0, 1]

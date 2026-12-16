@@ -3772,7 +3772,7 @@ fn main() {
 
 	getter_body := c_fn_body(c_source, 'void fixture_1__exercise(void) {')
 	assert getter_body.contains('&__addr_'), getter_body
-	assert !getter_body.contains('&__v3_internal_symbol_op_fixture_1__Dict__op_index('), getter_body
+	assert !getter_body.contains('&__internal_symbol_op_fixture_1__Dict__op_index('), getter_body
 
 	enum_body := c_fn_body(c_source, 'void fixture_2__exercise(void) {')
 	assert enum_body.contains('__new_array_noscan(0, 2, sizeof(fixture_2__Tiny))'), enum_body
@@ -3793,7 +3793,7 @@ mut:
 }
 
 fn v3_array_new() int { return 5 }
-fn __v3_internal_symbol_array_new() int { return 6 }
+fn __internal_symbol_array_new() int { return 6 }
 
 fn zero(mut calls HeaderCalls) int {
 	calls.count++
@@ -3802,7 +3802,7 @@ fn zero(mut calls HeaderCalls) int {
 
 fn main() {
 	assert v3_array_new() == 5
-	assert __v3_internal_symbol_array_new() == 6
+	assert __internal_symbol_array_new() == 6
 	mut calls := HeaderCalls{}
 	mut values := []int{len: zero(mut calls), cap: zero(mut calls)}
 	assert calls.count == 2
@@ -5246,24 +5246,24 @@ fn make_alias() &Bare {
 	assert c_source.contains('__attribute__((aligned))')
 	assert !c_source.contains('aligned(aligned)')
 	assert c_source.contains('_aligned_malloc((size_t)sz, alignment)')
-	assert c_source.contains('static inline void v3_aligned_free(void* p)')
+	assert c_source.contains('static inline void v_aligned_free(void* p)')
 	assert !c_source.contains('uintptr_t raw = (uintptr_t)malloc')
-	assert c_source.contains('v3_aligned_free(h)')
-	assert c_source.contains('v3_aligned_free(a)')
-	assert c_source.contains('v3_aligned_free(d)')
-	assert c_source.contains('v3_aligned_free(pa)')
-	assert c_source.contains('v3_aligned_free(ha)')
+	assert c_source.contains('v_aligned_free(h)')
+	assert c_source.contains('v_aligned_free(a)')
+	assert c_source.contains('v_aligned_free(d)')
+	assert c_source.contains('v_aligned_free(pa)')
+	assert c_source.contains('v_aligned_free(ha)')
 	param_signature := 'main__Bare* make_param_alias(main__Bare __heap_value_param_0) {'
 	param_body := c_fn_body(c_source, param_signature)
 	assert param_body.contains('main__Bare __esc_1 = __heap_value_param_0;')
-	assert param_body.contains('v3_aligned_memdup(&__esc_1,')
-	assert param_body.count('v3_aligned_memdup(') == 1
+	assert param_body.contains('v_aligned_memdup(&__esc_1,')
+	assert param_body.count('v_aligned_memdup(') == 1
 	assert param_body.contains('sizeof(main__Bare)')
 	assert param_body.contains('V_ALIGNOF(main__Bare)')
 	make_direct_body := c_fn_body(c_source, 'main__Bare* make_direct(void) {')
-	assert make_direct_body.contains('v3_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
+	assert make_direct_body.contains('v_aligned_memdup(&(main__Bare){.x = 5}, sizeof(main__Bare), V_ALIGNOF(main__Bare))'), make_direct_body
 	assert !c_source.contains('V_ALIGNOF(Bare)')
-	assert c_source.contains('v3_aligned_memdup(&__assoc_')
+	assert c_source.contains('v_aligned_memdup(&__assoc_')
 	out := run_good(v3_bin, 'bare_aligned_attribute_cgen', source)
 	assert out == '29'
 }
@@ -5454,9 +5454,9 @@ fn main() {
 	assert !upcast_body.contains('->name'), upcast_body
 
 	aligned_body := c_fn_body(c_source, 'void fixture_9__exercise(void) {')
-	assert aligned_body.contains('(fixture_9__Aligned*)v3_aligned_memdup('), aligned_body
+	assert aligned_body.contains('(fixture_9__Aligned*)v_aligned_memdup('), aligned_body
 	assert !aligned_body.contains('(fixture_9__Aligned*)memdup('), aligned_body
-	assert aligned_body.contains('v3_aligned_free(p)'), aligned_body
+	assert aligned_body.contains('v_aligned_free(p)'), aligned_body
 }
 
 fn test_interface_arguments_and_collection_receivers() {
@@ -5792,16 +5792,16 @@ fn free_strings() {
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	compound_body := c_fn_body(c_source, 'void fixture_0__exercise(void) {')
 	assert compound_body.contains('string__plus('), compound_body
-	assert compound_body.contains('__v3_internal_symbol_op_fixture_0__Num__plus('), compound_body
+	assert compound_body.contains('__internal_symbol_op_fixture_0__Num__plus('), compound_body
 
 	ref_body := c_fn_body(c_source, 'void fixture_1__exercise(void) {')
 	assert ref_body.contains('ref_arg'), ref_body
-	assert !ref_body.contains('&__v3_internal_symbol_op_fixture_1__Dict__op_index('), ref_body
+	assert !ref_body.contains('&__internal_symbol_op_fixture_1__Dict__op_index('), ref_body
 
 	sum_body := c_fn_body(c_source, 'void fixture_2__exercise(void) {')
 	assert sum_body.contains('fixture_2__read(&((fixture_2__Value[])'), sum_body
 	assert sum_body.count('fixture_2__Dict__op_index(') == 1, sum_body
-	assert !sum_body.contains('&__v3_internal_symbol_op_fixture_2__Dict__op_index('), sum_body
+	assert !sum_body.contains('&__internal_symbol_op_fixture_2__Dict__op_index('), sum_body
 
 	main_body := c_fn_body(c_source, 'void fixture_3__exercise(void) {')
 	assert main_body.len > 0, c_source
@@ -5839,7 +5839,7 @@ fn free_strings() {
 
 	join_body := c_fn_body(c_source, 'string fixture_6__concat_path(string dir, string name) {')
 	assert !join_body.contains('string__plus(string__plus(dir,'), join_body
-	assert join_body.contains(', __v3_internal_symbol_join_'), join_body
+	assert join_body.contains(', __internal_symbol_join_'), join_body
 }
 
 const overloaded_index_getter_source = 'struct Dict {

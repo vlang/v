@@ -207,7 +207,7 @@ fn main() {
 	c_code := os.read_file(bin_out + '.c') or { panic(err) }
 	assert c_code.contains('Context__before_request(user_context)'), c_code
 	assert !c_code.contains('Context__before_request(&user_context->veb__Context)'), c_code
-	assert c_code.contains('AnonStruct_v3_inferred_'), c_code
+	assert c_code.contains('AnonStruct_inferred_'), c_code
 	assert !c_code.contains('v_struct'), c_code
 }
 

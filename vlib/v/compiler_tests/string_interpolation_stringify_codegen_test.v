@@ -313,8 +313,8 @@ fn main() {
 	assert c.next().str() + (c.next().str() + c.next().str()) == \'131415\'
 	assert c.n == 15
 	assert greeting == \'hello world!\'
-	__v3_internal_symbol_join_0 := \'reserved\'
-	assert \'<\${__v3_internal_symbol_join_0}>\' == \'<reserved>\'
+	__internal_symbol_join_0 := \'reserved\'
+	assert \'<\${__internal_symbol_join_0}>\' == \'<reserved>\'
 	text := \'Привет\'
 	assert decorate(text) == \'<Привет> / Привет\'
 	zero := u8(0).ascii_str()

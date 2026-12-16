@@ -2468,7 +2468,7 @@ fn valid_symbol_name(name string) bool {
 }
 
 fn markused_generated_c_helper_name(name string) bool {
-	return name in ['string__plus', 'v3_c_lit', 'array__get', 'sum_type_index',
+	return name in ['string__plus', 'v_c_lit', 'array__get', 'sum_type_index',
 		'sum_type_index_resolved', 'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved',
 		'c.FlatGen.sum_type_index', 'c.FlatGen.sum_type_index_resolved',
 		'v.gen.c.FlatGen.sum_type_index', 'v.gen.c.FlatGen.sum_type_index_resolved',

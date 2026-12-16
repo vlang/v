@@ -2455,12 +2455,12 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		if native_context.needs_bridge {
 			for name, declaration in fastc_native_bridge_declarations(functions, native_context, prefs.vroot) {
 				native_declarations[name] = declaration
-				function_c_names['C.' + name] = 'v3_native_bridge_' + name
+				function_c_names['C.' + name] = 'v_native_bridge_' + name
 			}
 		}
 	}
 	for name in native_aliases {
-		function_c_names['C.' + name] = 'v3_native_bridge_' + name
+		function_c_names['C.' + name] = 'v_native_bridge_' + name
 	}
 	if prefs.target_libc_headers {
 		for key, signature in functions {
@@ -5362,7 +5362,7 @@ fn fastc_partition_c_directive_ranges(total_len int, lines []FastcCDirectiveLine
 // fastc_function_id_table numbers the C names of the indexed functions and
 // methods (the keys of the signature index), as the emitted definitions and
 // calls spell them.
-const fastc_native_bridge_prefix = 'v3_native_bridge_'
+const fastc_native_bridge_prefix = 'v_native_bridge_'
 
 fn fastc_function_id_table(functions map[string]FastcFunctionSignature, function_c_names map[string]string, declared_kinds map[u32]FastcDeclaredTypeKind) map[string]int {
 	mut ids := map[string]int{}
@@ -5464,7 +5464,7 @@ fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int,
 		if !indexed && i >= start + 2 && text[i - 1] == `3` && text[i - 2] == `v`
 			&& i + 14 < end && text[i + 1] == `n` && text[i + 8] == `b`
 			&& unsafe { vmemcmp(text.str + i + 1, c'native_bridge_', 14) } == 0 {
-			// `v3_native_bridge_<name>`: a C function called through the native bridge.
+			// `v_native_bridge_<name>`: a C function called through the native bridge.
 			word_start = i - 2
 			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
 		}

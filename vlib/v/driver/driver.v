@@ -4459,7 +4459,7 @@ fn v3_parallel_c_declaration_header(prefix string, vroot string) (string, string
 		native_source := native_directives.str()
 		variables, complete := modulecache.c_source_static_variable_identifiers(native_source)
 		if !complete || modulecache.c_source_replicated_function_has_static_storage(native_source)
-			|| variables.keys().any(!it.starts_with('_v3_lit_') && !it.starts_with('_str_')) {
+			|| variables.keys().any(!it.starts_with('_v_lit_') && !it.starts_with('_str_')) {
 			reason = 'native C declarations may contain shared state'
 		}
 	}
@@ -22003,18 +22003,18 @@ fn cache_module_auto_str_types(mut state V3ModuleCacheState, entry modulecache.E
 // C of a module object calls, by `helper_types` (see auto_str_helper_types). They
 // are recorded with the header of the module, see cache_module_auto_str_types.
 fn cache_object_auto_str_types(body string, helper_types map[string]string) []string {
-	if helper_types.len == 0 || !body.contains('__v3_autostr_') {
+	if helper_types.len == 0 || !body.contains('__v_autostr_') {
 		return []string{}
 	}
 	mut seen := map[string]bool{}
 	mut names := []string{}
 	mut pos := 0
 	for {
-		at := body.index_after_('__v3_autostr_', pos)
+		at := body.index_after_('__v_autostr_', pos)
 		if at < 0 {
 			break
 		}
-		mut end := at + '__v3_autostr_'.len
+		mut end := at + '__v_autostr_'.len
 		for end < body.len && (body[end].is_letter() || body[end].is_digit() || body[end] == `_`) {
 			end++
 		}
@@ -22043,7 +22043,7 @@ fn auto_str_helper_types(a &flat.FlatAst) map[string]string {
 	for idx in 0 .. a.nodes.len {
 		node := unsafe { &a.nodes[idx] }
 		if node.kind != .fn_decl || node.children_count == 0
-			|| !node.value.starts_with('__v3_autostr_') || node.value in helper_types {
+			|| !node.value.starts_with('__v_autostr_') || node.value in helper_types {
 			continue
 		}
 		param := a.child_node(node, 0)
@@ -23295,8 +23295,8 @@ fn v3_cached_c_unit_source(source string, owner bool) string {
 
 const v3_program_wrappers_begin = '/* V3CACHE_PROGRAM_WRAPPERS */'
 const v3_program_wrappers_end = '/* V3CACHE_PROGRAM_WRAPPERS_END */'
-const v3_callback_identity_case = '\tif (__v3_identity_candidate == (__v3_callback_identity_fn)'
-const v3_callback_identity_fn = '__v3_callback_identity'
+const v3_callback_identity_case = '\tif (__v_identity_candidate == (__v_callback_identity_fn)'
+const v3_callback_identity_fn = '__v_callback_identity'
 
 // v3_cached_object_program_compile_signature tells the module objects of two
 // programs apart when their generated C differs in a way that reaches the
@@ -23519,7 +23519,7 @@ fn prune_cached_program_wrappers(prefix string, body string) string {
 // prune_foreign_program_wrappers drops, from the declarations that a module
 // object is compiled with, the wrappers that the code of the object does not
 // refer to. `body` is that code. A wrapper that a kept wrapper calls stays, and
-// `__v3_callback_identity` knows the wrappers that stay.
+// `__v_callback_identity` knows the wrappers that stay.
 // What a wrapper section holds besides `static` functions and declarations stays
 // in every object (see v3_opaque_program_wrappers), and can refer to a wrapper as
 // the code does: a function that is not `static` calls one, a variable is
@@ -23544,7 +23544,7 @@ struct V3ProgramWrapperIndex {
 	// what goes when no code refers to the function.
 	function_lines map[string][]int
 	texts          map[string]string
-	// The lines of `__v3_callback_identity` that know a wrapper, by wrapper.
+	// The lines of `__v_callback_identity` that know a wrapper, by wrapper.
 	identity_lines map[string][]int
 	// What the sections hold that stays in every object, and can refer to a wrapper.
 	retained string

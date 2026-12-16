@@ -63,8 +63,8 @@ struct FastcMethodNameMemoCase {
 fn test_fastc_lazy_method_names_preserve_receiver_and_operator_spelling() {
 	cases := [
 		FastcMethodNameMemoCase{'Thing.run', '', 'Thing*', 'run', 'Thing_run'},
-		FastcMethodNameMemoCase{'main.Thing.+', 'main', 'Thing**', '+', '__v3_internal_symbol_op_Thing_plus'},
-		FastcMethodNameMemoCase{'other.deep.Thing.[]=', 'other.deep', 'other__deep__Thing*', '[]=', '__v3_internal_symbol_op_other__deep__Thing_op_index_set'},
+		FastcMethodNameMemoCase{'main.Thing.+', 'main', 'Thing**', '+', '__internal_symbol_op_Thing_plus'},
+		FastcMethodNameMemoCase{'other.deep.Thing.[]=', 'other.deep', 'other__deep__Thing*', '[]=', '__internal_symbol_op_other__deep__Thing_op_index_set'},
 		FastcMethodNameMemoCase{'json2.Array_Any.str', 'json2', 'Array_json2__Any*', 'str', 'json2__Array_Any_str'},
 		FastcMethodNameMemoCase{'json2.Array_Map_Any.str', 'json2', 'Array_Map_json2__Any*', 'str', 'json2__Array_Map_Any_str'},
 		FastcMethodNameMemoCase{'sync.Channel.try_push', 'sync', 'sync__Channel*', 'try_push', 'sync__Channel_try_push'},
@@ -114,7 +114,7 @@ fn test_fastc_lazy_names_preserve_existing_memo_and_compact_override_precedence(
 	// Independent parser instances retain separate memo ownership.
 	other := fastc_name_memo_test_parser(map[string]string{})
 	assert other.c_function_name_for_key('custom') == 'main__custom'
-	assert other.c_method_name('same_key', 'second', 'Other', '+') == '__v3_internal_symbol_op_second__Other_plus'
+	assert other.c_method_name('same_key', 'second', 'Other', '+') == '__internal_symbol_op_second__Other_plus'
 }
 
 fn test_fastc_lazy_names_preserve_target_entry_and_test_main_resolution() {

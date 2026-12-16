@@ -3598,7 +3598,7 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 		}
 		// A pointer still needs its fixed-array typedef, whose elements may be
 		// inline sums that become complete only after the sum declaration.
-		late_slot_alias := is_fn_ptr_alias && ct.contains('__v3_sum_fixed_pointer_')
+		late_slot_alias := is_fn_ptr_alias && ct.contains('__v_sum_fixed_pointer_')
 		late_alias := late_slot_alias || sum_pointer_needs_erased_storage(parsed_target)
 		if late_alias != after_arrays { continue }
 		if is_fn_ptr_alias {

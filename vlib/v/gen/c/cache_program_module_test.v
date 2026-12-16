@@ -43,7 +43,7 @@ fn test_synthesized_helpers_follow_the_requesting_file_scope() {
 	mut g := FlatGen.new()
 	g.a = &a
 	g.set_cache_program_files(&a, ['main.v'])
-	for helper in ['__v3_sum_eq_reflection__Type', '__v3_default_clone_reflection__Type'] {
+	for helper in ['__v_sum_eq_reflection__Type', '__v_default_clone_reflection__Type'] {
 		node_id := a.add_node(flat.Node{
 			kind:  .fn_decl
 			value: helper
@@ -64,7 +64,7 @@ fn test_auto_str_helpers_belong_to_the_program() {
 	mut g := FlatGen.new()
 	g.a = &a
 	g.set_cache_program_files(&a, ['main.v'])
-	helper := '__v3_autostr_reflection__Type'
+	helper := '__v_autostr_reflection__Type'
 	node_id := a.add_node(flat.Node{
 		kind:  .fn_decl
 		value: helper
@@ -159,8 +159,8 @@ fn test_program_file_checks_resolve_through_the_source_path_table() {
 	g.cache_program_files = {
 		'recorded.v': true
 	}
-	for helper in ['__v3_sum_eq_reflection__Type', '__v3_autostr_reflection__Type',
-		'__v3_default_clone_reflection__Type'] {
+	for helper in ['__v_sum_eq_reflection__Type', '__v_autostr_reflection__Type',
+		'__v_default_clone_reflection__Type'] {
 		node_id := a.add_node(flat.Node{
 			kind:  .fn_decl
 			value: helper
@@ -910,19 +910,19 @@ int main() { return selected(); }
 }
 
 fn test_cache_generated_support_keeps_only_reached_literal_storage() {
-	source := 'static const string _v3_lit_used = {"used", 4, 1};
-static const string _v3_lit_unused = {"unused", 6, 1};
-static string _v3_lit_direct = {"direct", 6, 1};
-static inline string used() { return _v3_lit_used; }
-static inline string unused() { return _v3_lit_unused; }
-int main() { println("_v3_lit_unused"); println(_v3_lit_direct); println(used()); }
+	source := 'static const string _v_lit_used = {"used", 4, 1};
+static const string _v_lit_unused = {"unused", 6, 1};
+static string _v_lit_direct = {"direct", 6, 1};
+static inline string used() { return _v_lit_used; }
+static inline string unused() { return _v_lit_unused; }
+int main() { println("_v_lit_unused"); println(_v_lit_direct); println(used()); }
 '
 	pruned := cache_prune_generated_support(source)
-	assert pruned.contains('static const string _v3_lit_used'), pruned
-	assert pruned.contains('static string _v3_lit_direct'), pruned
-	assert !pruned.contains('static const string _v3_lit_unused'), pruned
+	assert pruned.contains('static const string _v_lit_used'), pruned
+	assert pruned.contains('static string _v_lit_direct'), pruned
+	assert !pruned.contains('static const string _v_lit_unused'), pruned
 	assert !pruned.contains('static inline string unused()'), pruned
-	assert pruned.contains('println("_v3_lit_unused")'), pruned
+	assert pruned.contains('println("_v_lit_unused")'), pruned
 }
 
 fn test_zstd_cache_header_keeps_public_declarations_without_implementation() ! {
@@ -981,7 +981,7 @@ fn test_no_main_initializer_linkage_matches_module_split() {
 		storage := if split { '' } else { 'static ' }
 		assert source.contains('${storage}void _vno_main_init_caller(void);')
 		assert source.contains('${storage}void _vno_main_init_caller(void) {')
-		assert source.contains('static bool _v3_no_main_initialized = false;')
+		assert source.contains('static bool _v_no_main_initialized = false;')
 		if split {
 			assert !source.contains('static void _vno_main_init_caller')
 		}
@@ -1029,7 +1029,7 @@ fn test_cached_initializer_waits_for_arguments_only_in_executables() {
 	defer { os.rmdir_all(root) or {} }
 	modes := ['executable', 'object', 'suppressed', 'shared', 'no_main', 'postinclude']
 	// Each fixture's generated implementation uses the same runtime symbols.
-	names := ['g_main_argv', 'init_calls', '_vinit', '_vno_main_init_caller', '_v3_no_main_initialized']
+	names := ['g_main_argv', 'init_calls', '_vinit', '_vno_main_init_caller', '_v_no_main_initialized']
 	mut sources := ['#include <stdbool.h>', '#include <stdio.h>']
 	mut checks := []string{cap: modes.len}
 	for mode in modes {
@@ -1425,7 +1425,7 @@ fn test_ownership_recursive_drop_helpers_deduplicate_emitted_c_symbol() {
 		name_id: flat.source_type_id("pkg.Sink['s,'s,Writer]")
 	}))] = flat.source_type_id('pkg.Sink[Writer]')
 	g.gen_ownership_recursive_drop_helpers()
-	assert g.sb.str().count('static void __v3_ownership_drop_pkg__Sink_Writer(') == 1
+	assert g.sb.str().count('static void __v_ownership_drop_pkg__Sink_Writer(') == 1
 }
 
 fn test_usable_resolved_sum_type_requires_exact_qualified_name() {
@@ -1847,10 +1847,10 @@ fn test_heap_local_memdup_expr_uses_aligned_memdup_for_aligned_structs() {
 		name_id: flat.source_type_id('Aligned')
 	})
 	pointer_copy := g.heap_local_memdup_expr('p', aligned_type, 'Aligned', true)
-	pointer_expected := '(Aligned*)v3_aligned_memdup(p, sizeof(Aligned), 64)'
+	pointer_expected := '(Aligned*)v_aligned_memdup(p, sizeof(Aligned), 64)'
 	assert pointer_copy == pointer_expected
 	value_copy := g.heap_local_memdup_expr('x', aligned_type, 'Aligned', false)
-	value_expected := '(Aligned*)v3_aligned_memdup(&x, sizeof(Aligned), 64)'
+	value_expected := '(Aligned*)v_aligned_memdup(&x, sizeof(Aligned), 64)'
 	assert value_copy == value_expected
 	plain_type := types.Type(types.Struct{
 		name_id: flat.source_type_id('Plain')
@@ -1861,7 +1861,7 @@ fn test_heap_local_memdup_expr_uses_aligned_memdup_for_aligned_structs() {
 		typ:  types.Type(types.ArrayFixed{ elem_type: aligned_type, len: 2 })
 	}]
 	holder_type := types.Type(types.Struct{ name_id: flat.source_type_id('Holder') })
-	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v3_aligned_memdup(&h, sizeof(Holder), V_ALIGNOF(Holder))'
+	assert g.heap_local_memdup_expr('h', holder_type, 'Holder', false) == '(Holder*)v_aligned_memdup(&h, sizeof(Holder), V_ALIGNOF(Holder))'
 	assert g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: holder_type }))
 	assert !g.pointer_free_needs_aligned_free(types.Type(types.Pointer{ base_type: plain_type }))
 }
@@ -2215,7 +2215,7 @@ fn test_tinyc_declarations_preserve_explicit_stack_alignment() {
 		g.set_ccompiler('tcc')
 		g.register_struct_decl_info_at(int(decl), node.value, node.value,
 			'main', 'aligned.v', 'aligned.v', node)
-		for name in ['alloca', 'v_alloca', '__v3_internal_symbol_libc_alloca'] {
+		for name in ['alloca', 'v_alloca', '__internal_symbol_libc_alloca'] {
 			local := stmt_test_node(mut a, .ident, name, [])
 			value := stmt_test_node(mut a, .int_literal, '7', [])
 			assignment := stmt_test_node(mut a, .decl_assign, '', [local, value])
@@ -2230,9 +2230,9 @@ fn test_tinyc_declarations_preserve_explicit_stack_alignment() {
 		generated := g.sb.str()
 		assert generated.contains('= alloca(sizeof(Aligned)'), generated
 		assert !generated.contains('__builtin_alloca'), generated
-		assert generated.contains(' __v3_internal_symbol_libc_alloca = 7;'), generated
+		assert generated.contains(' __internal_symbol_libc_alloca = 7;'), generated
 		assert generated.contains(' v_alloca = 7;'), generated
-		assert generated.contains(' __v3_internal_symbol_source___v3_internal_symbol_libc_alloca = 7;'), generated
+		assert generated.contains(' __internal_symbol_source___internal_symbol_libc_alloca = 7;'), generated
 		assert !generated.contains(' alloca ='), generated
 		assert generated.contains('(size_t)(64)')
 		assert generated.contains('Aligned* staging')
