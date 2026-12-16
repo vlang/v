@@ -461,6 +461,9 @@ fn main() {
 ```
 
 A lifetime is an apostrophe followed by a name, with no closing apostrophe.
+In a parameter or field declaration, `p &&'a int` gives a double reference a lifetime.
+In an expression such as `enabled && 'a b' in names`, the quoted text is a string.
+
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
 
