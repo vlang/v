@@ -385,11 +385,14 @@ fn test_is_finite_is_the_negation_of_nan_or_inf() {
 	}
 }
 
+const normalization_min_normal = 2.2250738585072014e-308 // 2**-1022
+const normalization_inputs = [f64(1.0), -1.0, 0.5, -12.75, normalization_min_normal,
+	-normalization_min_normal, max_f64]!
+
 // math.normalize is the copy of math/bits.normalize that lives in the top-level math
 // module; bits.normalize is covered by vlib/math/bits/bits_test.v, this one is not.
 fn test_normalize_keeps_the_value_and_reports_an_exponent() {
-	smallest_normal := 2.2250738585072014e-308 // 2**-1022
-	for x in [f64(1.0), -1.0, 0.5, -12.75, smallest_normal, -smallest_normal, max_f64]! {
+	for x in normalization_inputs {
 		y, exp := normalize(x)
 		assert y == x
 		assert exp == 0
@@ -677,6 +680,11 @@ fn test_fma_and_floor_mod() {
 	assert floor_mod(1.0, 0.0) != floor_mod(1.0, 0.0)
 }
 
+const floor_div_dividends = [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0]!
+const floor_div_divisors = [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0]!
+const floor_div_rounding_dividends = [-10.0, -1.0, 1.0, 10.0]!
+const floor_div_rounding_divisors = [0.3, pi, e]!
+
 fn test_floor_div() {
 	// Floored quotient, the counterpart of floor_mod (issue #31082).
 	assert floor_div(-10.0, 7.0) == -2.0
@@ -688,8 +696,8 @@ fn test_floor_div() {
 	assert floor_div(5.5, 2.0) == 2.0
 	assert floor_div(-5.5, 2.0) == -3.0
 	// Quotient/remainder invariant: q * y + r == x.
-	for x in [-10.0, -5.5, -1.0, 0.0, 1.0, 5.5, 10.0]! {
-		for y in [-7.0, -3.0, -1.5, 1.5, 3.0, 7.0]! {
+	for x in floor_div_dividends {
+		for y in floor_div_divisors {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert q * y + r == x
@@ -735,8 +743,8 @@ fn test_floor_div() {
 	assert floor_div(-10.0, e) == -4.0 // -3.68 floored toward -inf
 	assert approx(floor_mod(-10.0, e), 4.0 * e - 10.0)
 	// The invariant still holds for these divisors, allowing for f64 rounding.
-	for x in [-10.0, -1.0, 1.0, 10.0]! {
-		for y in [y3, pi, e]! {
+	for x in floor_div_rounding_dividends {
+		for y in floor_div_rounding_divisors {
 			q := floor_div(x, y)
 			r := floor_mod(x, y)
 			assert approx(q * y + r, x)
@@ -1205,9 +1213,11 @@ fn test_modf_parts_share_the_sign_of_the_input() {
 	assert !signbit(pi)
 }
 
+const modf_reconstruction_inputs = [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456,
+	1e10, -1e10, 0.1, -0.1, 3.141592653589793]!
+
 fn test_modf_integer_plus_fraction_reconstructs_the_input() {
-	for x in [f64(0.0), 1.0, -1.0, 0.5, -0.5, 1.5, -1.5, 123.456, -123.456, 1e10, -1e10, 0.1, -0.1,
-		3.141592653589793]! {
+	for x in modf_reconstruction_inputs {
 		i, f := modf(x)
 		assert i == trunc(x)
 		assert i + f == x
@@ -1246,6 +1256,8 @@ fn test_modf_special_cases() {
 	assert signbit(tiny_f)
 }
 
+const modf_large_integers = [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]!
+
 // Every value at or above 2**52 is already an integer, so the fraction must be zero and
 // the returned integer part must be the input itself.
 fn test_modf_large_values_are_already_integers() {
@@ -1260,7 +1272,7 @@ fn test_modf_large_values_are_already_integers() {
 	assert pi == maxpowtwo - 1.0
 	assert pf == 0.0
 	// Above the threshold the input is passed through untouched.
-	for x in [f64(1.0e16), 1.0e17, 1.0e100, max_f64, -1.0e17]! {
+	for x in modf_large_integers {
 		i, f := modf(x)
 		assert i == x
 		assert f == 0.0
@@ -1282,15 +1294,18 @@ fn test_modf_boundary_at_maxpowtwo() {
 	assert bf == 0.0
 }
 
+const modf_signed_integers = [0.0, -0.0, 2.0, -2.0]!
+const modf_signed_fractions = [0.25, -0.25]!
+
 fn test_modf_preserves_zero_signs() {
-	for value in [0.0, -0.0, 2.0, -2.0]! {
+	for value in modf_signed_integers {
 		integer, fraction := modf(value)
 		assert integer == value
 		assert fraction == 0.0
 		assert signbit(integer) == signbit(value)
 		assert signbit(fraction) == signbit(value)
 	}
-	for value in [0.25, -0.25]! {
+	for value in modf_signed_fractions {
 		integer, fraction := modf(value)
 		assert integer == 0.0
 		assert fraction == value
@@ -1535,10 +1550,12 @@ fn test_scalbn_zero_and_infinity_pass_through() {
 	assert is_nan(scalbn(nan(), 5))
 }
 
+const scalbn_roundtrip_inputs = [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64]!
+
 // frexp and scalbn are inverse operations: f == frac * 2**exp, so scalbn of the
 // decomposition must rebuild f exactly for normals and subnormals alike.
 fn test_scalbn_inverts_frexp() {
-	for x in [f64(1.0), -1.0, 0.5, 1.5, -12.75, 1024.0, 1e-300, 1e300, max_f64]! {
+	for x in scalbn_roundtrip_inputs {
 		frac, exp := frexp(x)
 		assert abs(frac) >= 0.5
 		assert abs(frac) < 1.0
