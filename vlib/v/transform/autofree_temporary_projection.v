@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // Find the owner of the whole projection before lowering any intermediate field.
@@ -18,14 +18,14 @@ fn (mut t Transformer) autofree_temporary_projection_root(id flat.NodeId) ?flat.
 	return root
 }
 
-fn (mut t Transformer) replace_autofree_projection_root(id flat.NodeId, root flat.NodeId, owner flat.NodeId) flat.NodeId {
+fn (mut t Transformer) replace_autofree_projection_root(id NodeId, root NodeId, owner NodeId) NodeId {
 	if id == root { return owner }
-	node := t.a.nodes[int(id)]
-	child := t.replace_autofree_projection_root(t.a.child(&node, 0), root, owner)
+	node := t.node_value(id)
+	child := t.replace_autofree_projection_root(t.first_child(node), root, owner)
 	return t.copy_node_with_children(node, [child])
 }
 
-fn (mut t Transformer) lower_autofree_temporary_projection(id flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) lower_autofree_temporary_projection(id NodeId) ?NodeId {
 	root := t.autofree_temporary_projection_root(id) or { return none }
 	owner_type := t.tc.resolve_type(root).source_type_id()
 	value_type := t.tc.resolve_type(id).source_type_id()
@@ -35,7 +35,7 @@ fn (mut t Transformer) lower_autofree_temporary_projection(id flat.NodeId) ?flat
 		// a checked storage boundary can acquire the independent field clone.
 		return none
 	}
-	mut drops := []flat.NodeId{}
+	mut drops := []NodeId{}
 	owner := t.materialize_autofree_temporary(t.transform_expr(root), owner_type, mut drops)
 	projection := t.replace_autofree_projection_root(id, root, owner)
 	mut value := t.transform_expr(projection)
@@ -49,37 +49,28 @@ fn (mut t Transformer) lower_autofree_temporary_projection(id flat.NodeId) ?flat
 
 // Keep a temporary alive through a borrowing operation, including an early exit
 // while a later operand is being evaluated. The normal path disables the defer.
-fn (mut t Transformer) materialize_autofree_temporary(value flat.NodeId, typ u32, mut drops []flat.NodeId) flat.NodeId {
+fn (mut t Transformer) materialize_autofree_temporary(value NodeId, typ u32, mut drops []NodeId) NodeId {
 	owner := t.materialize_autofree_call_arg(value, typ, mut drops)
 	live := t.new_temp('autofree_live')
 	t.pending_stmts << t.make_decl_assign_typed(live, t.make_bool_literal(true), flat.source_type_bool)
-	drop := t.make_expr_stmt(t.make_call_typed('drop_owned', [owner], flat.source_type_void))
+	drop := t.make_call_stmt('drop_owned', [owner])
 	guard := t.make_if_with_skip_ownership_drops(t.make_ident(live), t.make_block([drop]), t.make_empty())
 	body := t.make_block([guard])
-	start := t.a.children.len
-	t.a.children << body
-	t.pending_stmts << t.a.add_node(flat.Node{
-		kind:           .defer_stmt
-		children_start: start
-		children_count: 1
-	})
+	t.pending_stmts << t.add_unary(body, Node{ kind: .defer_stmt })
 	drops << t.make_assign(t.make_ident(live), t.make_bool_literal(false))
 	return owner
 }
 
-fn (mut t Transformer) materialize_autofree_projection_borrow(id flat.NodeId, mut drops []flat.NodeId) ?flat.NodeId {
+fn (mut t Transformer) materialize_autofree_projection_borrow(id NodeId, mut drops []NodeId) ?NodeId {
 	root := t.autofree_temporary_projection_root(id) or { return none }
 	typ := t.tc.resolve_type(root).source_type_id()
 	owner := t.materialize_autofree_temporary(t.transform_expr(root), typ, mut drops)
 	return t.transform_expr(t.replace_autofree_projection_root(id, root, owner))
 }
 
-fn (mut t Transformer) lower_autofree_projection_comparison(id flat.NodeId, node flat.Node) ?flat.NodeId {
-	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] {
-		return none
-	}
-	left := t.a.child(&node, 0)
-	right := t.a.child(&node, 1)
+fn (mut t Transformer) lower_autofree_projection_comparison(id NodeId, node Node) ?NodeId {
+	if node.children_count != 2 || node.op !in [.eq, .ne, .lt, .gt, .le, .ge] { return none }
+	left, right := t.operands(node)
 	for operand in [left, right] {
 		match t.tc.resolve_type(operand) {
 			types.String, types.Primitive, types.Char, types.Rune, types.ISize, types.USize {}
@@ -92,7 +83,7 @@ fn (mut t Transformer) lower_autofree_projection_comparison(id flat.NodeId, node
 	}
 	// Only builtin comparisons borrow here. An overloaded operator may retain
 	// its operands, including operators reached by aggregate equality helpers.
-	mut drops := []flat.NodeId{}
+	mut drops := []NodeId{}
 	mut lhs := t.materialize_autofree_projection_borrow(left, mut drops) or { t.transform_expr(left) }
 	lhs = t.snapshot_transformed_expr_for_reuse(lhs, t.node_type(left), 'autofree_compare_left')
 	rhs := t.materialize_autofree_projection_borrow(right, mut drops) or { t.transform_expr(right) }

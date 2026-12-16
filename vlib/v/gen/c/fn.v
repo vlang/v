@@ -117,13 +117,12 @@ struct FlatFnGenItem {
 	direct_array_access       bool
 	ignore_overflow           bool
 mut:
-	cost              int
-	skip_prelude_scan bool
+	cost    int
+	prelude FnPreludePlan
 }
 
 struct FlatFnGenCandidate {
-	preferred_name string
-	item           FlatFnGenItem
+	item FlatFnGenItem
 }
 
 // The moved_flat_fn_gen_* helpers return their argument: pushing a call result
@@ -220,40 +219,19 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		nodes := g.top_level_nodes()
 		g.collect_fn_gen_candidates_range(nodes, 0, nodes.len, '', '', direct_array_access_fns, ignore_overflow_fns, program_modules)
 	}
-	// One entry per preferred name; each candidate keeps the index of its entry,
-	// so the selection pass below needs no name lookups.
-	mut preferred_index := map[string]int{}
-	preferred_index.reserve(u32(candidates.len))
-	mut preferred_fns := []PreferredFlatFnCandidate{cap: candidates.len}
-	mut candidate_preferred := []int{len: candidates.len}
-	for ci, candidate in candidates {
-		pi := preferred_index[candidate.preferred_name] or {
-			preferred_index[candidate.preferred_name] = preferred_fns.len
-			preferred_fns << PreferredFlatFnCandidate{}
-			preferred_fns.len - 1
-		}
-		candidate_preferred[ci] = pi
-		mut preferred := unsafe { &preferred_fns[pi] }
-		if candidate.item.is_program_specialization {
-			preferred.has_program_specialization = true
-		}
-		rank := c_backend_fn_file_rank(candidate.item.file)
-		if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
-			&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
-			preferred.node_id = int(candidate.item.node_id)
-			preferred.rank = rank
-			preferred.preferred_is_specialization = preferred.has_program_specialization
-		}
+	// Sorting by C name groups competing declarations in source order. Keep
+	// only their destinations so preparation still runs in declaration order.
+	mut keys := []FlatFnGenItemSortKey{cap: candidates.len}
+	for i, candidate in candidates {
+		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
+			c_name: candidate.item.c_name
+			idx:    i
+		})
 	}
-	mut items := []FlatFnGenItem{cap: candidates.len}
-	// Dedup the selected C names within this pass only. This used to be the
-	// generator-wide `emitted_fns` field, which new_parallel_worker_config handed
-	// to every forked cgen worker; since the map header became pointer sized that
-	// sharing is a true alias rather than a private header copy, so an entry a
-	// worker added would make this pass drop the function instead of selecting it.
-	// Every candidate's C name is its preferred name, so the flag lives with the
-	// preferred entry.
-	mut emitted := []bool{len: preferred_fns.len}
+	sorted_keys := g.sorted_fn_gen_item_keys(keys)
+	mut destinations := []FnGenDestination{len: candidates.len}
+	count := select_fn_gen_destinations(candidates, sorted_keys, mut destinations)
+	mut items := []FlatFnGenItem{len: count}
 	mut prep_stack := []flat.NodeId{cap: 256}
 	mut prep_type_text_cache := map[u32]bool{}
 	// In parallel-prep mode the exact-cost pass (or its serial fallback) also
@@ -268,18 +246,13 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		g.preseed_type_seen = &PreseedTypeSeen{}
 	}
 	for ci, candidate in candidates {
-		pi := candidate_preferred[ci]
-		preferred := preferred_fns[pi]
-		if preferred.node_id != int(candidate.item.node_id) {
+		dest := destinations[ci]
+		if dest.index == 0 {
 			continue
 		}
 		item := candidate.item
 		qfn := item.c_name
 		if qfn.len > 0 {
-			if emitted[pi] {
-				continue
-			}
-			emitted[pi] = true
 			node := g.a.nodes[int(item.node_id)]
 			if node.value.contains('[') && node.value.contains('].') {
 				qualified := if item.module !in ['', 'main', 'builtin']
@@ -309,43 +282,73 @@ fn (mut g FlatGen) collect_fn_gen_items() []FlatFnGenItem {
 		} else {
 			flat_fn_gen_item_cost(g.a, item.node_id)
 		}
-		items << moved_flat_fn_gen_item(FlatFnGenItem{
+		items[dest.index - 1] = moved_flat_fn_gen_item(FlatFnGenItem{
 			node_id:                   item.node_id
 			file:                      item.file
 			module:                    item.module
 			c_name:                    item.c_name
 			cost:                      cost
-			is_program_specialization: preferred.has_program_specialization
+			is_program_specialization: dest.specialization
 			is_program:                item.is_program
 			direct_array_access:       item.direct_array_access
 			ignore_overflow:           item.ignore_overflow
 		})
 	}
-	// Sort compact (name, index) keys instead of moving whole items through every
-	// merge pass, then permute the items once, in place. The sort is stable, so
-	// equal names keep their selection order exactly as when sorting the items.
-	mut keys := []FlatFnGenItemSortKey{cap: items.len}
-	for i, item in items {
-		keys << moved_flat_fn_gen_sort_key(FlatFnGenItemSortKey{
-			c_name: item.c_name
-			idx:    i
-		})
-	}
-	sorted_keys := g.sorted_fn_gen_item_keys(keys)
-	mut unsorted := items.clone()
-	for i, key in sorted_keys {
-		items[i] = unsorted[key.idx]
-	}
-	// The candidate list, the unsorted copy and the key lists are spent, but the
-	// arena they are in can stay until cgen is done: give their pages back.
+	// Only the list storage is temporary. The names belong to longer-lived arenas.
 	unsafe {
 		candidates.free()
-		unsorted.free()
 		keys.free()
-		preferred_fns.free()
-		candidate_preferred.free()
+		destinations.free()
 	}
 	return items
+}
+
+struct FnGenDestination {
+	index          int // one-based, zero for a discarded declaration
+	specialization bool
+}
+
+fn select_fn_gen_destinations(candidates []FlatFnGenCandidate, keys []FlatFnGenItemSortKey, mut destinations []FnGenDestination) int {
+	mut count := 0
+	mut start := 0
+	for start < keys.len {
+		first := keys[start]
+		mut end := start + 1
+		for end < keys.len && keys[end].c_name == first.c_name {
+			end++
+		}
+		if end == start + 1 {
+			count++
+			destinations[first.idx] = FnGenDestination{count, candidates[first.idx].item.is_program_specialization}
+		} else {
+			mut preferred := PreferredFlatFnCandidate{}
+			for pos in start .. end {
+				item := candidates[keys[pos].idx].item
+				if item.is_program_specialization {
+					preferred.has_program_specialization = true
+				}
+				rank := c_backend_fn_file_rank(item.file)
+				if preferred.node_id < 0 || rank > preferred.rank || (rank == preferred.rank
+					&& preferred.has_program_specialization && !preferred.preferred_is_specialization) {
+					preferred.node_id = int(item.node_id)
+					preferred.rank = rank
+					preferred.preferred_is_specialization = preferred.has_program_specialization
+				}
+			}
+			for pos in start .. end {
+				idx := keys[pos].idx
+				if int(candidates[idx].item.node_id) == preferred.node_id {
+					count++
+					destinations[idx] = FnGenDestination{count, preferred.has_program_specialization}
+					if first.c_name.len > 0 {
+						break
+					}
+				}
+			}
+		}
+		start = end
+	}
+	return count
 }
 
 struct FlatFnGenItemSortKey {
@@ -409,8 +412,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 		}
 		preferred_name := g.fn_c_name_in_module_known(item_module, node.value, qfn)
 		candidates << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   flat.NodeId(i)
 				file:                      item_file
 				module:                    item_module
@@ -427,7 +429,15 @@ fn (mut g FlatGen) collect_fn_gen_candidates_range(nodes []i32, start int, end i
 	return candidates
 }
 
+struct FnSelectionAttrs {
+	direct   DirectArrayAccessFns
+	overflow DirectArrayAccessFns
+}
+
 fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccessFns, map[string]bool) {
+	if !isnil(g.prepared_selection) && g.cache_program_files.len == 0 {
+		return g.prepared_selection.direct, g.prepared_selection.overflow, map[string]bool{}
+	}
 	mut direct_node_ids := map[int]bool{}
 	mut direct_source_positions := map[u64]bool{}
 	mut overflow_node_ids := map[int]bool{}
@@ -438,14 +448,16 @@ fn (g &FlatGen) fn_gen_selection_info() (DirectArrayAccessFns, DirectArrayAccess
 	// Resolving a path is a syscall per file; there is nothing to match when no
 	// program files are cached, and each file is resolved once for both passes.
 	mut program_file_flags := map[string]bool{}
-	for directive_idx in g.top_level_nodes() {
-		directive := g.a.nodes[directive_idx]
-		if directive.kind == .file {
-			scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
-			continue
-		}
-		if directive.kind == .module_decl && !scan_file_is_program {
-			non_program_modules[directive.value] = true
+	if g.cache_program_files.len > 0 {
+		for directive_idx in g.top_level_nodes() {
+			directive := g.a.nodes[directive_idx]
+			if directive.kind == .file {
+				scan_file_is_program = g.file_is_cache_program_file(directive.value, mut program_file_flags)
+				continue
+			}
+			if directive.kind == .module_decl && !scan_file_is_program {
+				non_program_modules[directive.value] = true
+			}
 		}
 	}
 	mut cur_file_is_program := false
@@ -664,7 +676,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 		old_cur_fn_is_specialized := g.cur_fn_is_specialized
 		g.cur_fn_is_specialized = g.a.specialized_fn_nodes[int(item.node_id)]
 			|| g.is_program_specialization_fn_node(node, int(item.node_id), item.module)
-		g.gen_fn_in_module(item.node_id, node, item.module, item.skip_prelude_scan)
+		g.gen_fn_in_module(item.node_id, node, item.module, item.prelude)
 		g.cur_fn_is_specialized = old_cur_fn_is_specialized
 		g.user_code_checks = old_user_code_checks
 		g.ignore_overflow = old_ignore_overflow
@@ -778,6 +790,7 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 }
 
 fn (mut g FlatGen) gen_synthetic_main_after_fns() {
+	g.gen_startup_entry()
 	if g.suppress_main {
 		if g.needs_no_main_runtime_init_caller() {
 			g.gen_no_main_runtime_init_caller()
@@ -1000,8 +1013,37 @@ fn (mut g FlatGen) gen_shared_runtime_callers() {
 	if g.coverage_dir.len > 0 {
 		g.writeln('\tv3_write_coverage_stats();')
 	}
+	if g.target.os == 'windows' {
+		// FlsFree invokes the destructors while their code still belongs to this image.
+		g.writeln('#if defined(__TINYC__)')
+		g.writeln('\t_v_tinyc_windows_thread_local_cleanup();')
+		g.writeln('#endif')
+	}
 	g.writeln('}')
 	g.writeln('')
+	if g.target.os == 'windows' && !g.has_exported_dll_main() {
+		g.writeln('BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved) {')
+		g.writeln('\t(void)instance;')
+		g.writeln('\tif (reason == DLL_PROCESS_ATTACH) {')
+		g.writeln('\t\t_vinit_caller();')
+		g.writeln('\t} else if (reason == DLL_PROCESS_DETACH && reserved == NULL) {')
+		// At process termination, other threads have already gone away and the
+		// image stays mapped. Run teardown only for an explicit FreeLibrary.
+		g.writeln('\t\t_vcleanup_caller();')
+		g.writeln('\t}')
+		g.writeln('\treturn TRUE;')
+		g.writeln('}')
+		g.writeln('')
+	}
+}
+
+fn (g &FlatGen) has_exported_dll_main() bool {
+	for _, name in g.a.export_fn_names {
+		if name == 'DllMain' {
+			return true
+		}
+	}
+	return false
 }
 
 fn (g &FlatGen) has_entry_main() bool {
@@ -1200,6 +1242,11 @@ fn (mut g FlatGen) should_emit_fn_node_in_module_known(node flat.Node, node_inde
 	// `array.pointers` is emitted as an intrinsic at call sites; the raw
 	// builtin body has an erased `array` receiver and generates invalid C.
 	if module_name == 'builtin' && node.value == 'array.pointers' {
+		return false
+	}
+	// The concrete error types are program-specific, including with cached builtins.
+	// Emit IError.free beside the interface dispatchers instead of its erased body.
+	if module_name == 'builtin' && node.value == 'IError.free' {
 		return false
 	}
 	// Concrete drop_owned calls are emitted as ownership intrinsics at every call
@@ -2717,7 +2764,7 @@ fn qualify_name_in_module(module_name string, name string) string {
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
-	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, false)
+	g.gen_fn_in_module(flat.empty_node, node, g.tc.cur_module, FnPreludePlan{})
 }
 
 fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
@@ -2738,6 +2785,17 @@ fn (g &FlatGen) fn_decl_attributes(node_id flat.NodeId) []string {
 	return []string{}
 }
 
+// fn_decl_section_c_attribute returns the `section("...")` C attribute of a
+// function, used by ISRs and vector tables that the linker must place at a
+// fixed address. MSVC has no equivalent, so it gets nothing.
+fn (g &FlatGen) fn_decl_section_c_attribute(node_id flat.NodeId) ?string {
+	if int(node_id) < 0 || g.ccompiler == 'msvc' {
+		return none
+	}
+	section := cgen_decl_attr_arg(g.fn_decl_attributes(node_id), 'section') or { return none }
+	return 'section("${c_escape(section)}")'
+}
+
 // GCC requires function definition attributes to precede the declarator.
 fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 	if int(node_id) < 0 || g.ccompiler == 'msvc' {
@@ -2751,6 +2809,9 @@ fn (g &FlatGen) fn_decl_c_attribute(node_id flat.NodeId) string {
 			'_destructor' { c_attrs << 'destructor' }
 			else {}
 		}
+	}
+	if section := g.fn_decl_section_c_attribute(node_id) {
+		c_attrs << section
 	}
 	if c_attrs.len == 0 {
 		return ''
@@ -2786,17 +2847,18 @@ fn (g &FlatGen) fn_decl_noreturn_prefix(node_id flat.NodeId) string {
 	return ''
 }
 
-// A `@[_naked]` body is the whole function: the compiler must not wrap it in a
-// prologue and epilogue, or the hand-written `ret` returns through a frame it
-// never set up. Keep it separate from fn_decl_c_attribute so body generation
-// can detect naked functions. MSVC is left out: its `__declspec(naked)` is
-// x86-only, and it has no inline assembly for the body to begin with.
+// A `@[naked]` (or the older `@[_naked]`) body is the whole function: the
+// compiler must not wrap it in a prologue and epilogue, or the hand-written
+// `ret` returns through a frame it never set up. Keep it separate from
+// fn_decl_c_attribute so body generation can detect naked functions. MSVC is
+// left out: its `__declspec(naked)` is x86-only, and it has no inline assembly
+// for the body to begin with.
 fn (g &FlatGen) fn_decl_naked_prefix(node_id flat.NodeId) string {
 	if g.ccompiler == 'msvc' {
 		return ''
 	}
 	for raw_attr in g.fn_decl_attributes(node_id) {
-		if cgen_attr_name_view(raw_attr) == '_naked' {
+		if cgen_attr_name_view(raw_attr) in ['naked', '_naked'] {
 			return '__attribute__((naked)) '
 		}
 	}
@@ -5932,7 +5994,7 @@ fn (g &FlatGen) print_fn_selector_matches(c_name string, module_name string, sou
 }
 
 // gen_fn_in_module emits fn in module output for c.
-fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, skip_prelude_scan bool) {
+fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_name string, prelude FnPreludePlan) {
 	g.tc.cur_module = module_name
 	g.cur_fn_name = node.value
 	g.cur_fn_source_file = if source_file := g.a.source_files[node.pos.id] {
@@ -5959,11 +6021,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.emitted_loop_break_labels.clear()
 	g.goto_label_c_names.clear()
 	g.goto_label_count = 0
-	mut prelude_scan := if skip_prelude_scan {
-		FnPreludeScan{}
-	} else {
-		g.collect_fn_prelude_scan(node)
-	}
+	mut prelude_scan := g.fn_prelude_scan(node, prelude)
 	g.goto_label_lock_scopes = prelude_scan.goto_label_lock_scopes.move()
 	g.cur_c_fn_calls = prelude_scan.c_fn_calls.move()
 	g.pending_loop_label = ''
@@ -7039,6 +7097,12 @@ fn (mut g FlatGen) gen_test_file_suite_hook(c_name string) {
 	}
 }
 
+// test_error_printf_args supplies the C int precision and pointer for %.*s.
+// A negative precision is ignored, so cap long messages before narrowing.
+fn test_error_printf_args(message string) string {
+	return '${message}.len > 2147483647 ? 2147483647 : (int)${message}.len, (char*)${message}.str'
+}
+
 fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
@@ -7052,7 +7116,7 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 			g.interface_str_lit('none')
 		}
 		g.writeln('string __test_err_msg_${idx} = ${message};')
-		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", __test_err_msg_${idx}.len, __test_err_msg_${idx}.str);')
+		g.writeln('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(test_fn.failure_file)}", ${test_fn.failure_line}, "${c_escape(test_fn.name)}", ${test_error_printf_args('__test_err_msg_${idx}')});')
 		g.writeln('__test_failures++;')
 		g.indent--
 		g.writeln('}')
@@ -7520,6 +7584,77 @@ fn (mut g FlatGen) gen_all_defers_range(start int, end int) {
 // gen_defers_from emits defers from output for c.
 fn (mut g FlatGen) gen_defers_from(start int) {
 	g.gen_defers_range(start, g.defers.len)
+}
+
+// gen_block_expr_value_then_defers ends a GNU statement expression whose block registered
+// defers from `defer_start`: it computes the value into a temporary, runs the defers, then
+// yields the temporary, so a defer can neither drop the value nor run before it. A fixed
+// array can be neither initialised from another array nor yielded by value, so it is
+// copied into the one member of a struct temporary; the caller then writes the returned
+// suffix (`.v`) after the closing `})` to read that member. A value whose type has no C
+// spelling cannot be held, so it is an error, returned before anything is written.
+fn (mut g FlatGen) gen_block_expr_value_then_defers(value_id flat.NodeId, defer_start int) !string {
+	if none_id := g.block_expr_none_value(value_id) {
+		// A `none` reads nothing and has no effect, so the defers may run before it. Its own
+		// type is the generic Option, not the one the context writes it as (`(?int, int)`
+		// writes `__v_option_i64`), so it gets no temporary. A nested block ending in `none`
+		// is run for its statements and defers first.
+		if none_id != value_id {
+			g.gen_expr(value_id)
+			g.writeln(';')
+		}
+		g.gen_defers_from(defer_start)
+		g.gen_expr(none_id)
+		return ''
+	}
+	value_type := g.usable_expr_type(value_id)
+	c_type := g.value_c_type(value_type)
+	if c_type == 'void' {
+		g.gen_expr(value_id)
+		g.writeln(';')
+		g.gen_defers_from(defer_start)
+		return ''
+	}
+	if c_type.len == 0 {
+		return error('no C type for the value of a block expression with a defer in ${g.cur_fn_name} (${g.cur_fn_source_file})')
+	}
+	if fixed := array_fixed_type(*value_type) {
+		holder := g.tmp_name()
+		g.write('struct { ${c_type} v; } ${holder}; memcpy(${holder}.v, ')
+		g.gen_fixed_array_copy_source(value_id, types.Type(fixed))
+		g.writeln(', sizeof(${holder}.v));')
+		g.gen_defers_from(defer_start)
+		g.write(holder)
+		return '.v'
+	}
+	tmp := g.tmp_name()
+	g.write('${c_type} ${tmp} = ')
+	g.gen_expr(value_id)
+	g.writeln(';')
+	g.gen_defers_from(defer_start)
+	g.write(tmp)
+	return ''
+}
+
+// block_expr_none_value returns the `none` that `id` yields, when `id` is a `none` or a
+// block whose last value is one, directly or through nested blocks.
+fn (g &FlatGen) block_expr_none_value(id flat.NodeId) ?flat.NodeId {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return none
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind == .none_expr {
+		return id
+	}
+	if node.kind != .block || node.children_count == 0 {
+		return none
+	}
+	last_id := g.a.child(&node, node.children_count - 1)
+	last := g.a.nodes[int(last_id)]
+	if last.kind == .expr_stmt && last.children_count == 1 {
+		return g.block_expr_none_value(g.a.child(&last, 0))
+	}
+	return g.block_expr_none_value(last_id)
 }
 
 fn (mut g FlatGen) gen_defers_range(start int, end int) {
@@ -8351,6 +8486,15 @@ fn (mut g FlatGen) c_call_is_int_out_arg(arg_id flat.NodeId, arg_idx int, param_
 
 fn c_type_is_pointer_to_platform_int(t &types.Type) bool {
 	if t is types.Pointer {
+		// Only V's own platform `int` (not a C typedef alias such as
+		// C.ptrdiff_t / C.intptr_t / C.ssize_t / C.SQLLEN, which are pointer-
+		// width on the C side) needs the 4-byte int-out copy. An alias to int
+		// (e.g. `type C.x = C.ptrdiff_t`) keeps its C width, so passing its
+		// address directly is correct; wrapping it in a C `int` truncates the
+		// value and can corrupt memory (see issue #31429).
+		if t.base_type is types.Alias {
+			return false
+		}
 		base := unalias_type(t.base_type)
 		if base is types.Primitive {
 			return base.size == 0 && base.props.has(.integer) && !base.props.has(.unsigned)
@@ -12245,10 +12389,12 @@ fn (g &FlatGen) name_uses_specialized_generic_abi(name string) bool {
 			return true
 		}
 	}
-	if _ := g.generic_receiver_method_call_info(name) {
+	// The registry lookup is cheap and answers for almost every specialized
+	// method declaration; resolving the receiver method only decides the rest.
+	if name in g.tc.specialized_generic_fns {
 		return true
 	}
-	if name in g.tc.specialized_generic_fns {
+	if _ := g.generic_receiver_method_call_info(name) {
 		return true
 	}
 	return false
@@ -14824,10 +14970,47 @@ fn codegen_variadic_elem_param_text(param_type u32) u32 {
 	return clean
 }
 
+// plain_concrete_fn_name_shadows_generic reports whether a concrete function of
+// the current module, or a known concrete signature, takes the plain `name`
+// before a generic function of that name. The answer depends on the name, the
+// module and the signature tables only: the body memo keeps it per module and
+// file while the signature table keeps its size.
+@[direct_array_access]
 fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
+	mut memo := g.body_context_type_memo()
+	if isnil(memo) || memo.generic_shadows.len == 0 {
+		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	}
+	slot := body_name_slot(name, body_generic_shadow_slots)
+	entry := unsafe { &memo.generic_shadows[slot] }
+	if entry.generation == memo.name_generation && entry.signatures == g.tc.fn_ret_types.len
+		&& entry.name == name {
+		return entry.shadows
+	}
+	shadows := g.plain_concrete_fn_name_shadows_generic_uncached(name)
+	memo.generic_shadows[slot] = BodyGenericShadowQuery{
+		name:       name
+		generation: memo.name_generation
+		signatures: g.tc.fn_ret_types.len
+		shadows:    shadows
+	}
+	return shadows
+}
+
+// body_name_slot hashes a name into a body memo table of `slots` (a power of two) entries.
+@[direct_array_access; inline]
+fn body_name_slot(name string, slots int) int {
+	mut h := u32(2166136261)
+	for i in 0 .. name.len {
+		h = (h ^ u32(name[i])) * 16777619
+	}
+	return int(h & u32(slots - 1))
+}
+
+fn (g &FlatGen) plain_concrete_fn_name_shadows_generic_uncached(name string) bool {
 	if g.non_generic_fn_decl_exists_in_module(name, g.tc.cur_module) {
 		return true
 	}
@@ -18001,6 +18184,12 @@ fn (mut g FlatGen) forward_decl_items(items []FlatFnGenItem, mut forwarded_expor
 				g.write(g.exported_symbol_attribute())
 			}
 		}
+		// Keep the prototype consistent with the definition for firmware
+		// attributes; both are valid on a C declaration.
+		g.write(g.fn_decl_naked_prefix(item.node_id))
+		if section := g.fn_decl_section_c_attribute(item.node_id) {
+			g.write('__attribute__((${section})) ')
+		}
 		g.write(g.fn_return_type_name(ret_type))
 		g.write(' ')
 		g.write_macro_safe_v_function_name(qfn)
@@ -19763,6 +19952,7 @@ const c_winapi_extern_symbols = {
 	'DeleteFiber':                     true
 	'DeleteFileW':                     true
 	'DestroyWindow':                   true
+	'DeviceIoControl':                 true
 	'DisconnectNamedPipe':             true
 	'EmptyClipboard':                  true
 	'ExitProcess':                     true
@@ -19789,6 +19979,7 @@ const c_winapi_extern_symbols = {
 	'GetComputerNameW':                true
 	'GetConsoleMode':                  true
 	'GetConsoleScreenBufferInfo':      true
+	'GetConsoleTitleW':                true
 	'GetCurrentDirectoryW':            true
 	'GetCurrentProcess':               true
 	'GetCurrentProcessId':             true
@@ -21259,6 +21450,9 @@ fn (mut g FlatGen) fn_ptr_type_key(typ types.FnType) string {
 // fn_ptr_signature_type normalizes fixed arrays and nested callbacks while preserving pointer depth.
 fn (mut g FlatGen) fn_ptr_signature_type(typ types.Type) ?string {
 	if slot_type := g.sum_pointer_slot_c_type(typ) { return slot_type }
+	// Function definitions already use this for backed enums; fn-pointer typedefs must
+	// use it too, or a u64 enum is spelled `int` and loses every bit above 32.
+	if wide_ct := g.wide_enum_signature_c_type(typ) { return wide_ct }
 	if typ is types.OptionType || typ is types.ResultType {
 		return g.optional_type_name(typ)
 	}

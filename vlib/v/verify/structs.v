@@ -15,15 +15,20 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
-			if node.kind != .struct_decl { continue }
+			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
 			if name in seen || attributes[int(id)].len != 0 {
 				if strict { return g.failure(node, 'duplicate or attributed struct') }
 				seen[name] = true
 				g.structs.delete(name)
+				g.interfaces.delete(name)
 				continue
 			}
 			seen[name] = true
+			if node.kind == .interface_decl {
+				g.collect_interface(node, name) or { if strict { return err } }
+				continue
+			}
 			fields := g.struct_fields(node) or {
 				if strict { return err }
 				continue
@@ -64,6 +69,12 @@ fn (g &Generator) record_type(node &flat.Node, name string) string {
 fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {
 	symbol := 'v${g.next_symbol}'
 	g.next_symbol++
+	if typ.is_float() {
+		g.uses_floats = true
+		g.definitions << '(declare-fun ${symbol} () (_ BitVec ${g.width(typ)}))'
+		g.inputs << Input{ name: name, symbol: symbol, type_name: typ.name() }
+		return g.define('((_ to_fp ${typ.fp_format()}) ${symbol})', typ)
+	}
 	g.definitions << '(declare-fun ${symbol} () ${g.sort(typ)})'
 	g.inputs << Input{ name: name, symbol: symbol, type_name: typ.name() }
 	return Value{ term: symbol, typ: typ }
@@ -78,7 +89,11 @@ fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 }
 
 fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
-	if target == .record && value.record_name != record_name {
+	if target == .record && record_name in g.interfaces {
+		g.check_interface(node, value, record_name)!
+		return Value{ ...value, record_name: record_name, interface_name: record_name }
+	}
+	if value.interface_name != '' || (target == .record && value.record_name != record_name) {
 		return g.failure(node, 'expected struct `${record_name}`')
 	}
 	return g.stored_value(g.coerce(node, value, target, false)!)
@@ -86,7 +101,7 @@ fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, rec
 
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
-	if name == '' || node.op != .none {
+	if name == '' || name in g.interfaces || node.op != .none {
 		return g.failure(node, 'unsupported struct literal')
 	}
 	layout := g.structs[name]
@@ -110,7 +125,8 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
-	field := g.structs[owner.record_name][node.value] or {
+	layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
+	field := g.structs[layout][node.value] or {
 		return g.failure(node, 'unknown struct field `${node.value}`')
 	}
 	return Value{ typ: field.typ, term: owner.fields[node.value] }
@@ -121,8 +137,18 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	if owner.kind != .ident || !state.bindings[owner.value].is_mut {
 		return g.failure(lhs, 'field assignment requires a mutable local struct')
 	}
+	binding := state.bindings[owner.value]
+	mut name := owner.value
+	if binding.value.typ == .reference {
+		g.check_local_effect(node)!
+		name = binding.value.target
+		if !state.bindings[name].is_mut {
+			return g.failure(lhs, 'reference target is immutable')
+		}
+	}
 	rhs := g.expression(g.a.child(node, 1), mut state)!
-	value := state.bindings[owner.value].value
+	value := state.bindings[name].value
+	if value.typ != .record { return g.failure(lhs, 'expected a struct field') }
 	old := g.field_value(lhs, value)!
 	if !g.structs[value.record_name][lhs.value].is_mut {
 		return g.failure(lhs, 'cannot assign to immutable field `${lhs.value}`')
@@ -130,7 +156,7 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	// Keep copies, earlier return snapshots and sibling branches independent.
 	mut fields := value.fields.clone()
 	fields[lhs.value] = g.assignment_result(node, old, rhs, mut state)!.term
-	state.bindings[owner.value] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
 }
 
 fn (mut g Generator) merge_record(condition string, left Value, right Value) Value {

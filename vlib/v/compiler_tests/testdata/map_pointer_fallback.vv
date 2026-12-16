@@ -1,0 +1,60 @@
+#include "@VEXEROOT/vlib/v/compiler_tests/testdata/autofree_map_interpolation_heap.h"
+
+fn C.interpolation_heap_start()
+fn C.interpolation_heap_stop() int
+
+struct Entry {
+	names map[string]string
+}
+
+fn source(values &map[string]Entry, mut calls []int) &map[string]Entry {
+	calls[0]++
+	return values
+}
+
+fn check(values &map[string]Entry, key string, replace bool, mut calls []int) {
+	mut entry := unsafe { source(values, mut calls)[key] }
+	assert entry.names.len == int(key == 'hit')
+	if !replace {
+		return
+	}
+	entry = Entry{}
+	assert entry.names.len == 0
+}
+
+fn replace_entry(values &map[string]Entry, key string, mut calls []int) {
+	mut entry := Entry{}
+	entry = unsafe { source(values, mut calls)[key] }
+	assert entry.names.len == int(key == 'hit')
+}
+
+@[manualfree]
+fn main() {
+	mut values := {
+		'hit': Entry{
+			names: {
+				'k': 'v'
+			}
+		}
+	}
+	mut calls := [0]
+	for key in ['miss', 'hit'] {
+		for replace in [false, true] {
+			C.interpolation_heap_start()
+			check(&values, key, replace, mut calls)
+			replace_entry(&values, key, mut calls)
+			assert C.interpolation_heap_stop() == 0
+			assert values['hit'].names['k'] == 'v'
+			assert values.len == 1
+		}
+	}
+	assert calls[0] == 8
+	stored := values['hit'] or { panic('missing entry') }
+	unsafe {
+		stored.names.free()
+		values.free()
+		values.free()
+		assert values.len == 0
+	}
+	println('ok')
+}

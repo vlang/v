@@ -9,6 +9,7 @@ __global (
 )
 
 struct Test {
+mut:
 	a int
 }
 
@@ -47,6 +48,56 @@ fn test_discarded_struct_returned_through_local_is_freed_once() {
 	}
 	make_local_test(4)
 	assert unsafe { freed_sum } == 4
+}
+
+fn make_checked_local_test(a int) Test {
+	value := Test{a}
+	assert value.a == a
+	return value
+}
+
+fn test_discarded_struct_after_reading_local_is_freed_once() {
+	unsafe {
+		freed_sum = 0
+	}
+	make_checked_local_test(8)
+	assert unsafe { freed_sum } == 8
+}
+
+fn make_updated_local_test(a int) Test {
+	mut value := Test{a}
+	value.a += 1
+	return value
+}
+
+fn test_discarded_local_after_scalar_field_update_is_freed_once() {
+	unsafe {
+		freed_sum = 0
+	}
+	make_updated_local_test(8)
+	assert unsafe { freed_sum } == 9
+}
+
+fn make_forwarded_local_test(a int) Test {
+	value := make_test(a)
+	return value
+}
+
+fn make_branched_local_test(a int) Test {
+	value := Test{a}
+	if a < 0 {
+		return value
+	}
+	return value
+}
+
+fn test_discarded_forwarded_and_branched_local_results_are_freed_once() {
+	unsafe {
+		freed_sum = 0
+	}
+	make_forwarded_local_test(8)
+	make_branched_local_test(16)
+	assert unsafe { freed_sum } == 24
 }
 
 struct Mixed {

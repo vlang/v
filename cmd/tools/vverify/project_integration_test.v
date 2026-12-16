@@ -135,3 +135,206 @@ fn test_project_cli_checks_struct_methods_and_loop_invariants() {
 	assert failure.output.contains('loop invariant preservation:'), failure.output
 	assert failure.output.contains('loop counter.value ='), failure.output
 }
+
+fn test_explicit_specializations_and_interface_method_dispatch() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	source := 'interface Getter { get() int }
+		struct Counter { value int }
+		fn (c Counter) get() int { return c.value }
+		fn identity[T](x T) T { return x }
+		fn check(n int) {
+			c := Counter{value:n}
+			view := Getter(c)
+			assert identity[int](view.get()) == n
+			assert identity[f64](0.5) + 0.25 == 0.75
+		}'
+	path := os.join_path(directory, 'types.v')
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, path])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
+	// The int instance succeeds. The f64 instance fails on NaN, even though the
+	// only call here uses a finite input. The caller cannot rely on the body.
+	os.write_file(path, source.replace('return x', 'assert x == x; return x'))!
+	failed := project_verify(['--solver', solver, path])
+	assert failed.exit_code == 1, failed.output
+	assert failed.output.contains('can fail in `identity`'), failed.output
+	assert failed.output.contains('depends on unproved contracts in `identity`'), failed.output
+}
+
+fn test_recursive_descent_guards_sequence_caller() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'count.v')
+	source := 'fn count(n int) int
+		requires n >= 0
+		ensures result == n
+	{
+		if n == 0 { return 0 }
+		return count(n - 1) + 1
+	}
+	fn caller() {
+		mut values := []int{len:2}
+		values[1] = count(2)
+		mut text := "v"
+		text += "!"
+		assert values[1] == text.len
+	}'
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, path])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('proved recursive call decreases'), valid.output
+	assert valid.output.contains('2 functions checked; 0 skipped'), valid.output
+	os.write_file(path, source.replace('count(n - 1) + 1', 'count(n)'))!
+	invalid := project_verify(['--solver', solver, path])
+	assert invalid.exit_code == 1, invalid.output
+	assert invalid.output.contains('can fail in `count`'), invalid.output
+	assert invalid.output.contains('depends on unproved contracts in `count`'), invalid.output
+}
+
+fn test_project_cli_checks_scalar_sizes_c_abs_and_printed_backend_function() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'target.c.v')
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		source := 'module main
+		fn C.abs(x i32) i32
+		fn magnitude(x i32) {
+			assert sizeof(i32) == 4
+			if x == min_i32 { return }
+			y := C.abs(x)
+			assert y >= 0
+		}'
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('proved C.abs argument is not INT_MIN'), proof.output
+		assert proof.output.contains('3 proved, 0 disproved, 0 unknown; 1 functions checked; 0 skipped'), proof.output
+		os.write_file(path, source.replace('if x == min_i32 { return }', ''))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('x = -2147483648'), failure.output
+		query := os.join_path(directory, '${kind}.smt2')
+		os.write_file(path, 'module main\nfn mix(x u32, y u32, z u32) u32 { return (x ^ y) & ~z }')!
+		backend := project_verify(['--check-c-backend', '--emit-smt', query, ...args])
+		assert backend.exit_code == 0, backend.output
+		assert backend.output.contains('proved C backend bitwise equivalence in `mix`'), backend.output
+		smt := os.read_file(query)!
+		assert smt.contains('bvxor') && smt.contains('bvand') && smt.contains('bvnot'), smt
+		os.write_file(path, 'fn inc(x u32) u32 { return x + 1 }')!
+		unsupported := project_verify(['--check-c-backend', ...args])
+		assert unsupported.exit_code == 2, unsupported.output
+		assert unsupported.output.contains('only bitwise expressions'), unsupported.output
+	}
+}
+
+fn test_project_cli_checks_heap_aliases_channel_capacity_and_wait() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'resources.v')
+	source := 'struct Cell {
+	mut:
+		value int
+	}
+	fn echo(x int) int { return x }
+	fn check(n int) {
+		mut a := &Cell{value: n}
+		alias := a
+		a.value = 4
+		c := chan int{cap: 1}
+		c <- alias.value
+		x := <-c
+		t := spawn echo(x)
+		y := t.wait()
+		assert y == 4
+	}'
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('2 functions checked; 0 skipped'), proof.output
+		assert proof.output.contains('proved channel receive has data'), proof.output
+		assert proof.output.contains('proved thread has not been joined'), proof.output
+		os.write_file(path, source.replace('c <- alias.value', 'c <- alias.value\n c <- n'))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('channel send has space'), failure.output
+		assert failure.output.contains('can fail in `check`'), failure.output
+	}
+}
+
+fn test_project_cli_checks_reference_snapshots_with_value_methods() {
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	path := os.join_path(directory, 'snapshots.v')
+	source := 'struct Cell {
+	mut:
+		value int
+	}
+	fn (c Cell) get() int { return c.value }
+	fn read_snapshot(p &Cell) int {
+		snapshot := *p
+		return snapshot.get()
+	}
+	fn check(n int) {
+		mut p := &Cell{value: n}
+		alias := p
+		snapshot := *alias
+		p.value = 9
+		assert snapshot.get() == n
+		assert read_snapshot(alias) == 9
+	}'
+	for kind in ['z3', 'cvc5'] {
+		env_name := if kind == 'z3' { 'Z3_EXE' } else { 'CVC5_EXE' }
+		solver := os.find_abs_path_of_executable(os.getenv_opt(env_name) or { kind }) or { continue }
+		args := ['--solver-kind', kind, '--solver', solver, path]
+		os.write_file(path, source)!
+		proof := project_verify(args)
+		assert proof.exit_code == 0, proof.output
+		assert proof.output.contains('3 functions checked; 0 skipped'), proof.output
+		os.write_file(path, source.replace('assert snapshot.get() == n', 'assert snapshot.get() == 9'))!
+		failure := project_verify(args)
+		assert failure.exit_code == 1, failure.output
+		assert failure.output.contains('can fail in `check`'), failure.output
+	}
+}
+
+fn test_map_option_and_result_paths_in_project() {
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	directory := project_test_directory()
+	defer { os.rmdir_all(directory) or {} }
+	os.write_file(os.join_path(directory, 'lookup.v'), 'module lookup
+		fn lookup(key int) ?int {
+			values := {1: 7}
+			value := values[key] or { return none }
+			return value
+		}
+		fn require_value(key int) !int {
+			value := lookup(key) or { return error("missing") }
+			return value
+		}')!
+	path := os.join_path(directory, 'check.v')
+	source := 'module lookup
+		fn check(key int) {
+			value := require_value(key) or { 0 }
+			assert key != 1 || value == 7
+			assert key == 1 || value == 0
+		}'
+	os.write_file(path, source)!
+	valid := project_verify(['--solver', solver, directory])
+	assert valid.exit_code == 0, valid.output
+	assert valid.output.contains('3 functions checked; 0 skipped'), valid.output
+	os.write_file(path, source.replace('value == 0', 'value == 7'))!
+	bad := project_verify(['--solver', solver, directory])
+	assert bad.exit_code == 1, bad.output
+	assert bad.output.contains('can fail in `check`'), bad.output
+}

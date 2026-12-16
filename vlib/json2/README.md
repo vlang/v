@@ -40,6 +40,10 @@
 Aliases of `Any` decode through the selected concrete variant, including at the
 root of a JSON value or as array and map elements.
 
+Struct field metadata is cached per type for the lifetime of the process. The cache uses
+persistent heap storage, so a type can be encoded or decoded for the first time inside an
+`arena` allocation scope or a `-prealloc` request scope without a separate warm-up call.
+
 ## Typed map keys
 
 Integer map keys are parsed as the declared integer type with range checks. Invalid
@@ -65,7 +69,7 @@ also consumes the runtime stack.
 
 ## JSON5
 
-Set `json5: true` on the existing encoding or decoding options to use JSON5:
+Use `decode_json5` to decode JSON5 and set `json5: true` on the encoding options to encode it:
 
 ```v
 import json2
@@ -76,7 +80,7 @@ struct Config {
 }
 
 fn main() {
-	cfg := json2.decode[Config]("{displayName: 'V', port: 0x1F90,}", json5: true)!
+	cfg := json2.decode_json5[Config]("{displayName: 'V', port: 0x1F90,}")!
 	text := json2.encode(cfg,
 		json5:           true
 		single_quotes:   true
@@ -132,16 +136,18 @@ as with decimal JSON5 numbers. Dynamic `Any` values use json2's existing native
 numeric types, so re-encoding normalizes number spelling and its default `f64`
 numbers have the usual floating-point precision limits.
 
-`strict: true` controls type conversion independently of `json5`: it still rejects
+`strict: true` controls type conversion independently of the dialect: it still rejects
 quoted numbers, non-optional `null` values and fixed arrays of the wrong length.
-`encode_append` and `decode_reuse` accept the same JSON5 options as `encode` and `decode`.
+`encode_append` and `decode_reuse` accept the same JSON5 options as `encode` and
+`decode_json5`.
 JSON5 encoding releases temporary map keys. Decoded strings own their text, and decoding releases
 its UTF-8 scratch buffers.
 
 ### Migrating from x.json5
 
-The `x.json5` module has been removed. Import `json2` and add `json5: true` to
-`encode`, `decode`, `parse`, `parse_text`, `parse_file` and `decode_file` calls.
+The `x.json5` module has been removed. Import `json2`. Call `decode_json5` instead
+of `decode`, and add `json5: true` to `encode`, `parse`, `parse_text`, `parse_file`
+and `decode_file` calls.
 Replace `encode_with_opts` with `encode` and use `EncoderOptions`: `indent` becomes
 `prettify: true, indent_string: ...`. Replace `@[json5: 'name']` with `@[json: 'name']`.
 
@@ -156,6 +162,8 @@ are removed, keys and strings use JSON quoting, and number literals retain their
 `parse` returns `json2.Any`; use `str()` and `as_array()` instead of `string()` and
 `array()`. `parse_text` returns a `Doc` with `value`, `value_opt`, `get`, `decode` and
 `reflect`. `get` distinguishes missing paths (`none`) from explicit `null` values.
+`value`, `value_opt`, `get`, and `to_any` borrow the document receiver, so the
+document remains usable after these calls in ownership mode.
 `decode_any` converts a dynamic tree with the same options as `decode`.
 `Doc.decode` keeps the options used to parse the document. `Doc.reflect` leaves
 missing or incompatible fields at their defaults.
@@ -224,11 +232,16 @@ maps and maps held in `Any`, and to compact, pretty, and appended output.
 
 #### decode[T]
 
+For standard JSON, `decode`, `decode_standard` and `decode_reuse` require one top-level value.
+Only whitespace may follow it. For example, `null` is valid and `null]` returns a syntax error.
+
 `decode_standard[T](text, options)` decodes standard JSON without generating a JSON5
 decoder for `T`. Use it for HTTP APIs, protocol messages and other standard JSON input
 to reduce generated code. It keeps the same lenient defaults and `strict: true` type
 conversion as `decode`. It always rejects JSON5 syntax, even if `options.json5` is true.
-Existing `decode[T](text)` and `decode[T](text, json5: true)` calls keep their behavior.
+`decode[T](text, options)` also parses only standard JSON and ignores `options.json5`;
+call `decode_json5[T](text, options)` for JSON5 input. `decode_json5` accepts the same
+target types and `strict` conversion as `decode`.
 
 ```v
 import json2
@@ -317,6 +330,15 @@ json2.decode[Person]('{"name": "Bob", "age": 20, "birthday": "2022-03-11 13:54:2
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": 1647006865}')!
 json2.decode[Person]('{"name": "Bob", "age": "20", "birthday": "1647006865"}}')!
 ```
+
+#### Raw JSON fields
+
+A `string` or `?string` field marked `@[raw]` holds a complete JSON value. The encoder writes
+nonempty text verbatim, without validation or escaping. For example, use `'"hello"'` for a JSON
+string and `'{"n":1}'` for an object. Use an ordinary string field for untrusted plain text.
+
+An empty V string encodes as `""`. An absent optional field follows the usual omission rules.
+Add `@[json_null]` to write an absent field as `null`.
 
 #### raw decode
 

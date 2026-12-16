@@ -1,5 +1,17 @@
 module quic
 
+fn cc_test_packet(pn u64, time_sent u64) SentPacketInfo {
+	return SentPacketInfo{
+		packet_number:    pn
+		time_sent:        time_sent
+		sent_bytes:       1200
+		is_ack_eliciting: true
+		in_flight:        true
+	}
+}
+
+const cc_first_packet = [cc_test_packet(0, 1000)]
+
 fn test_new_newreno_starts_in_slow_start_with_initial_window() {
 	c := new_newreno_congestion_control()
 	assert c.congestion_window == initial_window
@@ -19,16 +31,7 @@ fn test_on_packets_acked_grows_window_fully_in_slow_start() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	acked := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_acked(acked)
+	c.on_packets_acked(cc_first_packet)
 
 	assert c.bytes_in_flight == 0
 	assert c.congestion_window == initial_window + 1200
@@ -39,16 +42,7 @@ fn test_on_packets_acked_grows_window_proportionally_in_congestion_avoidance() {
 		congestion_window: 12000
 		ssthresh:          6000
 	}
-	acked := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_acked(acked)
+	c.on_packets_acked(cc_first_packet)
 	// max_datagram_size(1200) * sent_bytes(1200) / cwnd(12000) = 120
 	assert c.congestion_window == 12120
 }
@@ -67,16 +61,7 @@ fn test_slow_start_resumes_after_persistent_congestion_drops_below_ssthresh() {
 	}
 	assert c.is_in_slow_start()
 
-	acked := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_acked(acked)
+	c.on_packets_acked(cc_first_packet)
 	assert c.congestion_window == 2400 + 1200 // full slow-start growth
 }
 
@@ -87,28 +72,12 @@ fn test_on_packets_acked_does_not_grow_window_during_recovery() {
 
 	// Sent at-or-before recovery start: part of the episode that triggered
 	// recovery, must not grow cwnd.
-	acked := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        3000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	acked := [cc_test_packet(0, 3000)]
 	c.on_packets_acked(acked)
 	assert c.congestion_window == before
 
 	// Sent AFTER recovery started: a genuinely new packet, does grow cwnd.
-	acked2 := [
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        6000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	acked2 := [cc_test_packet(1, 6000)]
 	c.on_packets_acked(acked2)
 	assert c.congestion_window == before + 1200
 }
@@ -117,16 +86,7 @@ fn test_on_packets_lost_ordinary_loss_halves_window_via_ssthresh() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_lost(lost, false, 5000)
+	c.on_packets_lost(cc_first_packet, false, 5000)
 
 	assert c.bytes_in_flight == 0
 	assert c.ssthresh or { 0 } == 6000 // initial_window(12000) * 0.5
@@ -143,16 +103,7 @@ fn test_on_packets_lost_persistent_congestion_collapses_to_minimum_window() {
 	mut c := new_newreno_congestion_control()
 	c.on_packet_sent_cc(1200)
 
-	lost := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_lost(lost, true, 5000)
+	c.on_packets_lost(cc_first_packet, true, 5000)
 
 	assert c.congestion_window == minimum_window
 	assert c.congestion_recovery_start_time == none
@@ -167,31 +118,14 @@ fn test_single_reaction_per_recovery_episode() {
 	mut c := new_newreno_congestion_control() // cwnd = 12000
 	c.on_packet_sent_cc(3600)
 
-	first_loss := [
-		SentPacketInfo{
-			packet_number:    0
-			time_sent:        1000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
-	c.on_packets_lost(first_loss, false, 5000)
+	c.on_packets_lost(cc_first_packet, false, 5000)
 	assert c.congestion_window == 6000 // 12000 * 0.5
 
 	assert c.congestion_recovery_start_time or { 0 } == 5000
 
 	// Sent at time 2000, BEFORE the recovery episode started (5000) --
 	// belongs to the same episode, must NOT trigger a second halving.
-	second_loss := [
-		SentPacketInfo{
-			packet_number:    1
-			time_sent:        2000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	second_loss := [cc_test_packet(1, 2000)]
 	c.on_packets_lost(second_loss, false, 6000)
 	assert c.congestion_window == 6000 // unchanged: still one reaction
 
@@ -199,15 +133,7 @@ fn test_single_reaction_per_recovery_episode() {
 
 	// Sent at time 7000, AFTER the recovery episode started (5000) -- a
 	// genuinely new loss episode, must react again.
-	third_loss := [
-		SentPacketInfo{
-			packet_number:    2
-			time_sent:        7000
-			sent_bytes:       1200
-			is_ack_eliciting: true
-			in_flight:        true
-		},
-	]
+	third_loss := [cc_test_packet(2, 7000)]
 	c.on_packets_lost(third_loss, false, 8000)
 	assert c.congestion_window == 3000 // 6000 * 0.5
 
@@ -220,4 +146,44 @@ fn test_on_packets_lost_with_empty_batch_is_a_no_op() {
 	c.on_packets_lost([]SentPacketInfo{}, false, 5000)
 	assert c.congestion_window == before
 	assert c.congestion_recovery_start_time == none
+}
+
+// test_ecn_state_parses_counts_without_erroring_and_never_validates is the
+// plan's own explicitly named test: ECN counts from a received ACK frame
+// are recorded without erroring, and NEVER treated as validated -- so no
+// future congestion-control code path could react to them.
+fn test_ecn_state_parses_counts_without_erroring_and_never_validates() {
+	mut s := new_ecn_state()
+	assert !s.is_validated()
+
+	s.note_ack_ecn_counts(EcnCounts{
+		ect0:   10
+		ect1:   0
+		ecn_ce: 3
+	})
+	assert s.last_ect0 == 10
+	assert s.last_ect1 == 0
+	assert s.last_ecn_ce == 3
+
+	// Regardless of what was recorded -- including a non-zero ECN-CE
+	// count, which a real ECN-reacting implementation would treat as a
+	// congestion signal -- v1 never reports validated.
+	assert !s.is_validated()
+}
+
+fn test_ecn_state_records_latest_cumulative_totals() {
+	mut s := new_ecn_state()
+	s.note_ack_ecn_counts(EcnCounts{
+		ect0:   1
+		ect1:   2
+		ecn_ce: 3
+	})
+	s.note_ack_ecn_counts(EcnCounts{
+		ect0:   5
+		ect1:   6
+		ecn_ce: 7
+	})
+	assert s.last_ect0 == 5
+	assert s.last_ect1 == 6
+	assert s.last_ecn_ce == 7
 }

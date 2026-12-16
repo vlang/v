@@ -82,7 +82,7 @@ fn (ctx &Context) bind_map[T]() !T {
 	for key, value in ctx.form {
 		data[key] = value
 	}
-	mut res := T{}
+	mut res := $zero(T)
 	$for field in T.fields {
 		value := data[field.name] or { '' }
 		present := field.name in data

@@ -293,3 +293,43 @@ fn main() {
 		}
 	}
 }
+
+fn test_spec_predicate_and_inherited_interface_contract_runtime_behavior() ! {
+	prefix := 'spec fn bounded(x u32) bool { return x < 100 }
+	spec interface Stepper {
+		step(x u32) u32 { requires bounded(x) ensures result == x + 1 }
+	}
+	struct Counter implements Stepper {}
+	fn (c Counter) step(n u32) u32 { return n }
+	'
+	for production in [false, true] {
+		flags := if production { ['-prod'] } else { []string{} }
+		for input in [u32(1), u32(100)] {
+			source := prefix + 'fn main() { c := Counter{}; println(c.step(u32(${input}))) }'
+			program := contract_program('spec_trait_${input}_${production}', source, flags)!
+			result := cmdexec.run_in_merged(program, [], '')
+			if production {
+				assert result.exit_code == 0, result.output
+				assert result.output.trim_space() == input.str()
+			} else {
+				assert result.exit_code != 0
+				assert result.output.contains(if input == 100 {
+					'requires contract failed'
+				} else {
+					'ensures contract failed'
+				}), result.output
+			}
+		}
+	}
+}
+
+fn test_specification_interface_rejects_structural_implementation() ! {
+	source := 'spec interface Stepper { step(x u32) u32 { ensures result == x } }
+	struct Unchecked {}
+	fn (u Unchecked) step(x u32) u32 { return x }
+	fn use(s Stepper) u32 { return s.step(1) }
+	fn unchecked_call() u32 { return use(Unchecked{}) }'
+	check_contract_rejections({
+		source: 'specification interface'
+	}, 'unchecked_call()')!
+}

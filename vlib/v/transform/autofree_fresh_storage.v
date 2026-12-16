@@ -1,6 +1,6 @@
 module transform
 
-import v.flat
+import v.flat { NodeId, Node }
 import v.types
 
 // Supply the exact specialization and its concrete result type to the checker.

@@ -272,9 +272,10 @@ fn skill_desc(skill mcp.Skill) SkillDesc {
 		}
 	}
 	return SkillDesc{
-		uri:         skill_root(skill.uri)
-		frontmatter: skill.frontmatter
-		files:       files
+		uri:          skill_root(skill.uri)
+		manifest_uri: skill.uri
+		frontmatter:  skill.frontmatter
+		files:        files
 	}
 }
 
@@ -455,14 +456,14 @@ fn (v &Vfs) info_for(attr Attr, name string) VfsFileInfo {
 	}
 }
 
-// record_content stores fetched bytes on the node so later stats and reads see
-// the same snapshot.
-fn (mut t Tree) record_content(ino u64, data []u8) {
+// record_observed stores the fetched size on the node so later stats see it
+// without keeping the bytes: open handles hold their own snapshot and the
+// bounded cache owns cached content.
+fn (mut t Tree) record_observed(ino u64, size int) {
 	if ino == 0 || ino > u64(t.nodes.len) {
 		return
 	}
-	t.nodes[int(ino) - 1].entry.content = data
-	t.nodes[int(ino) - 1].entry.size = i64(data.len)
+	t.nodes[int(ino) - 1].entry.size = i64(size)
 }
 
 // VfsFileInfo is the io.fs.FileInfo adapter of one tree entry.
@@ -580,9 +581,14 @@ pub fn (v &Vfs) open(name string) !fs.File {
 	}
 	data := v.read_file(name)!
 	id := v.table.reserve(data.len)!
+	info := VfsFileInfo{
+		name_: base_name(name)
+		size_: u64(data.len)
+		typ:   os.FileType.regular
+	}
 	return fs.File(VfsFile{
 		data:  data
-		info:  v.info_for(attr, base_name(name))
+		info:  info
 		table: v.table
 		id:    id
 	})
@@ -671,7 +677,7 @@ fn (v &Vfs) resource_bytes(ino u64) ![]u8 {
 	v.mu.unlock()
 	if cached_entry := cached {
 		v.mu.lock()
-		v.tree.record_content(ino, cached_entry.data)
+		v.tree.record_observed(ino, cached_entry.data.len)
 		v.mu.unlock()
 		return cached_entry.data
 	}
@@ -685,7 +691,7 @@ fn (v &Vfs) resource_bytes(ino u64) ![]u8 {
 		digest:    digest
 		ttl_ms:    fetched.ttl_ms
 	})
-	v.tree.record_content(ino, fetched.bytes)
+	v.tree.record_observed(ino, fetched.bytes.len)
 	v.mu.unlock()
 	return fetched.bytes
 }

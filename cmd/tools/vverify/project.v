@@ -104,6 +104,10 @@ fn load_verification_project(paths []string) !VerificationProject {
 }
 
 fn check_project_sources(project VerificationProject) ! {
+	compile_project_snapshot(project, '')!
+}
+
+fn compile_project_snapshot(project VerificationProject, backend_function string) !string {
 	directory := os.join_path(os.temp_dir(), 'v_verify_project_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer { os.rmdir_all(directory) or {} }
@@ -138,6 +142,8 @@ fn check_project_sources(project VerificationProject) ! {
 	}
 	search_paths << '@vmodules'
 	for module_name in project.root_modules {
-		check_snapshot(root_paths[module_name], directory, search_paths, copied)!
+		output := compile_snapshot(root_paths[module_name], directory, search_paths, copied, backend_function)!
+		if backend_function != '' { return output }
 	}
+	return ''
 }

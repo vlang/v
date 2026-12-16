@@ -85,6 +85,17 @@ fn test_autofree_option_none_cmp_keeps_evaluation_order() {
 	assert unsafe { freed_none_cmp } == 4 + 1 + (3 + 2 + 1)
 }
 
+fn local_none_cmp(n int) ?NoneCmpExt {
+	value := NoneCmpExt{n}
+	return value
+}
+
+fn test_autofree_option_none_cmp_frees_local_payload() {
+	reset_freed_none_cmp()
+	assert local_none_cmp(4) != none
+	assert unsafe { freed_none_cmp } == 4
+}
+
 fn borrow_none_cmp(value NoneCmpExt) ?NoneCmpExt {
 	return value
 }

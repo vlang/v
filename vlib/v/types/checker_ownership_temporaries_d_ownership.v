@@ -36,7 +36,10 @@ pub fn (mut tc TypeChecker) ownership_prepare_temporaries() {
 			}
 		}
 		for i, typ in params {
-			if typ is Unknown || unalias_type(typ) is Pointer || !tc.ownership_type_requires_destruction(typ)
+			// An interface wrapper can own a concrete receiver even when the
+			// implementation itself has no destructor.
+			if typ is Unknown || unalias_type(typ) is Pointer
+				|| (i != 0 && !tc.ownership_type_requires_destruction(typ))
 				|| tc.type_text_has_generic_placeholder(typ.source_type_id()) {
 				summary.parameters << OwnershipParameterProof{}
 				continue
@@ -89,7 +92,8 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	if decl.kind != .fn_decl { return false, false }
 	mut returns := []flat.NodeId{}
 	result := unalias_type(tc.parse_type(typ))
-	tc.ownership_collect_returns(decl, result is Struct, mut returns)
+	payload := unalias_type(unwrap_option_or_result(result))
+	tc.ownership_collect_returns(decl, payload is Struct || payload is String, mut returns)
 	mut path := visiting.clone()
 	path << id
 	mut independent := returns.len > 0
@@ -102,41 +106,83 @@ fn (mut tc TypeChecker) ownership_return_storage(id flat.NodeId, typ u32, visiti
 	return independent, buffer
 }
 
-fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, struct_result bool, mut returns []flat.NodeId) {
+fn (tc &TypeChecker) ownership_collect_returns(parent &flat.Node, trace_local bool, mut returns []flat.NodeId) {
 	for i in 0 .. parent.children_count {
 		id := tc.a.child(parent, i)
 		if !tc.valid_node_id(id) { continue }
 		node := tc.a.node(id)
 		if node.kind in [.fn_literal, .lambda_expr, .fn_decl] { continue }
+		before := returns.len
 		if node.kind == .return_stmt {
-			value := if node.children_count == 1 { tc.a.child(node, 0) } else { flat.empty_node }
-			returns << if struct_result {
-				tc.ownership_returned_struct_source(parent, i, value)
-			} else {
-				value
-			}
+			returns << if node.children_count == 1 { tc.a.child(node, 0) } else { flat.empty_node }
 		}
 		if node.children_count > 0 {
-			tc.ownership_collect_returns(node, struct_result, mut returns)
+			tc.ownership_collect_returns(node, trace_local, mut returns)
+		}
+		if trace_local && parent.kind in [.fn_decl, .block] {
+			// A nested return can refer to a local declared outside its branch.
+			for j in before .. returns.len {
+				returns[j] = tc.ownership_returned_local_source(parent, i, returns[j])
+			}
 		}
 	}
 }
 
+// A branch may read the local or transfer it directly to the caller. Storage changes,
+// captures and other escapes prevent reuse of the initializer's proof.
+fn (tc &TypeChecker) ownership_local_use_preserves_storage(id flat.NodeId, name string, mut budget int) bool {
+	budget--
+	if budget < 0 || !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind == .return_stmt && node.children_count == 1
+		&& tc.ownership_expr_names_local(tc.a.child(node, 0), name) {
+		return true
+	}
+	// A write to a plain scalar field cannot replace owned storage.
+	if node.kind in [.assign, .selector_assign] && node.children_count == 2 {
+		lhs := tc.a.child(node, 0)
+		field := tc.a.node(lhs)
+		if field.kind == .selector && field.children_count == 1
+			&& tc.ownership_expr_names_local(tc.a.child(field, 0), name)
+			&& tc.resolve_type(lhs) is Primitive
+			&& !tc.ownership_expr_mentions_name(tc.a.child(node, 1), name) {
+			return true
+		}
+	}
+	if node.kind in [.if_expr, .expr_stmt, .block] {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_local_use_preserves_storage(tc.a.child(node, i), name, mut budget) {
+				return false
+			}
+		}
+		return true
+	}
+	return tc.ownership_loan_uses_safe(id, name, true, false, 0, mut budget)
+}
+
 // A returned local transfers its initializer's storage if no intervening use
 // could have replaced or shared it. Check the initializer's fields as usual.
-fn (tc &TypeChecker) ownership_returned_struct_source(parent &flat.Node, index int, value flat.NodeId) flat.NodeId {
+fn (tc &TypeChecker) ownership_returned_local_source(parent &flat.Node, index int, value flat.NodeId) flat.NodeId {
 	id := tc.ownership_unwrap_expr(value)
 	if !tc.valid_node_id(id) { return value }
 	local := tc.a.node(id)
 	if local.kind != .ident { return value }
+	mut budget := 4096
+	if !tc.ownership_local_use_preserves_storage(tc.a.child(parent, index), local.value, mut budget) {
+		return value
+	}
 	for i := index - 1; i >= 0; i-- {
 		stmt := tc.a.child(parent, i)
 		if !tc.ownership_expr_mentions_name(stmt, local.value) { continue }
+		if tc.ownership_local_use_preserves_storage(stmt, local.value, mut budget) {
+			continue
+		}
 		decl := tc.a.node(stmt)
 		if decl.kind == .decl_assign && decl.value == '' && decl.children_count == 2
 			&& tc.ownership_expr_names_local(tc.a.child(decl, 0), local.value) {
 			init := tc.ownership_unwrap_expr(tc.a.child(decl, 1))
-			if tc.valid_node_id(init) && tc.a.node(init).kind == .struct_init {
+			if tc.valid_node_id(init) && tc.a.node(init).kind in [.struct_init, .call, .string_interp,
+				.infix] {
 				return init
 			}
 		}
@@ -147,13 +193,21 @@ fn (tc &TypeChecker) ownership_returned_struct_source(parent &flat.Node, index i
 
 fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visiting []flat.NodeId) bool {
 	name := tc.resolved_call_name(id) or {
+		call := tc.a.node(id)
+		if call.children_count > 0 {
+			callee := tc.a.child_node(call, 0)
+			if callee.kind == .selector && tc.ownership_builtin_fresh_copy_call(*call, callee.value) {
+				return true
+			}
+		}
 		// Generic templates can lack a resolved callee even when the
 		// receiver already has a concrete builtin type.
 		receiver := tc.ownership_clone_receiver_id(id)
 		return tc.valid_node_id(receiver) && tc.resolve_type(receiver) is String
 			&& tc.ownership_independent_builtin_call('string.clone', tc.resolve_type(id).source_type_id())
 	}
-	if tc.ownership_independent_builtin_call(name, tc.resolve_type(id).source_type_id()) {
+	if tc.ownership_builtin_fresh_copy_call_name(name)
+		|| tc.ownership_independent_builtin_call(name, tc.resolve_type(id).source_type_id()) {
 		return true
 	}
 	decl := tc.visible_mutation_fn_decl(name, '') or { return false }
@@ -228,6 +282,22 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 				flat.source_type_syntax(expected).raw_base(), visiting, depth + 1))
 		}
 		typ = unalias_type(tc.parse_type(flat.source_type_syntax(expected).raw_base()))
+		// Unwrapping a borrowed optional interface clones the concrete payload.
+		// The fallback and every implementation must also be independent.
+		if typ is Interface && node.kind == .or_expr && node.children_count == 2
+			&& tc.ownership_expr_is_borrowed_projection(tc.a.child(&node, 0)) {
+			impls := tc.interface_impl_names(typ.source_type_id())
+			if impls.len == 0 { return false }
+			for impl in impls {
+				mut seen := map[u32]bool{}
+				if !tc.ownership_copy_has_independent_storage(*tc.parse_type(impl), mut seen) {
+					return false
+				}
+			}
+			fallback := tc.a.child(&node, 1)
+			return tc.stmt_definitely_returns(fallback)
+				|| tc.ownership_value_has_independent_storage(fallback, expected, visiting, depth + 1)
+		}
 	}
 	if node.kind == .prefix && node.value == '...' { return false }
 	if node.kind == .cast_expr && visiting.len == 0 && node.children_count == 1 {
@@ -255,7 +325,7 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 			return typ is String && tc.ownership_string_interp_allocates(id)
 		}
 		.infix {
-			return expected == flat.source_type_string && node.op == .plus
+			return typ is String && node.op == .plus
 				&& tc.resolve_type(id) is String
 		}
 		.call {
@@ -964,4 +1034,9 @@ fn (tc &TypeChecker) ownership_projection_is_container_length(id flat.NodeId) bo
 	}
 	base := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
 	return base is String || base is Array || base is Map || base is ArrayFixed
+}
+
+// ownership_independent_call_result checks the complete return value before receiver cleanup.
+pub fn (mut tc TypeChecker) ownership_independent_call_result(id flat.NodeId) bool {
+	return tc.ownership_independent_call_storage(id, []flat.NodeId{})
 }
