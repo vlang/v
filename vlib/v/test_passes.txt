@@ -233,14 +233,12 @@ vlib/json2/tests/encode_test.v
 vlib/json2/tests/json2_test.v
 vlib/json2/tests/json2_test_new_err/optional_fields_and_sumtypes_test.v
 vlib/json2/tests/json2_tests/json2_test.v
-vlib/json2/tests/json2_tests/json_module_compatibility_test/json_decode_todo_test.v
 vlib/json2/tests/json2_tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/json_module_compatibility_test/json_decode_args_test.v
 vlib/json2/tests/json_module_compatibility_test/json_test.v
 vlib/json2/tests/old_json_compatibility/json_decode_struct_default_test.v
 vlib/json2/tests/scanner_and_decoder_test.v
 vlib/json2/tests/standard_values_and_maps_test.v
-vlib/log/default_test.v
 vlib/log/log_test.v
 vlib/maps/maps_test.v
 vlib/math/big/array_ops_test.v
@@ -296,7 +294,7 @@ vlib/net/mbedtls/mbedtls_head_with_content_length_test.v
 vlib/net/mbedtls/mbedtls_read_timeout_test.v
 vlib/net/mbedtls/mbedtls_sslconn_shutdown_does_not_panic_test.v
 vlib/net/mbedtls/mbedtls_tcc_arm64_compiles_test.v
-vlib/net/raw_test.v
+vlib/net/lookup_and_raw_sockets_test.v
 vlib/net/s3/integration_test.v
 vlib/net/s3/signer_and_operations_test.v
 vlib/net/smtp/smtp_internal_test.v
