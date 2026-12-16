@@ -46,13 +46,12 @@ fn frame(mut app App) {
 	for pass in 0 .. 2 {
 		trace.reset()
 		app.gg.begin()
+		// Repeat the same runs so each glyph also reuses its subpixel cache key.
 		texts := match app.frames * 2 + pass {
-			0 { ['A', 'B'] }
-			1 { ['C', 'D'] }
-			2 { ['E', 'F'] }
-			3 { ['G', 'H'] }
-			4 { ['AB', 'CD'] }
-			else { ['EF', 'GH'] }
+			0, 4 { ['AB', 'CD'] }
+			1, 5 { ['EF', 'GH'] }
+			2 { ['IJ', 'KL'] }
+			else { ['MN', 'OP'] }
 		}
 		for i, text in texts {
 			app.gg.draw_text(8, 8 + i * 20, text)

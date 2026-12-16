@@ -145,6 +145,49 @@ fn test_library_frontier_preserves_diagnostics_in_a_later_frontier() {
 	assert !tc.reachable_library_fns['dependency.Unused.str']
 }
 
+fn test_library_frontier_keeps_destructor_discovered_in_a_late_body() {
+	$if ownership ? {
+		root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_drop_${os.getpid()}')
+		os.mkdir_all(root) or { panic(err) }
+		defer { os.rmdir_all(root) or { panic(err) } }
+		main_path := os.join_path(root, 'main.v')
+		library_path := os.join_path(root, 'dependency.v')
+		os.write_file(main_path, 'module main
+import dependency
+fn main() { _ := dependency.entry() }
+') or { panic(err) }
+		os.write_file(library_path, 'module dependency
+interface Drop {
+mut:
+	drop()
+}
+struct Resource implements Drop {
+	value int
+}
+fn (mut resource Resource) drop() { _ := resource.value }
+pub fn entry() int {
+	resource := Resource{value: 42}
+	return resource.value
+}
+') or { panic(err) }
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_files([main_path, library_path])
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		tc.skip_library_bodies_for_reachability({
+			library_path: true
+		}, []string{}, false)
+		tc.check_semantics()
+		assert tc.errors.len == 0, tc.errors.str()
+		assert tc.ownership_drop_type_names().len == 0
+		used, _ := mark_used_checking_library_bodies(a, mut tc, false)
+		assert tc.errors.len == 0, tc.errors.str()
+		assert used['dependency.Resource.drop']
+		assert tc.reachable_library_fns['dependency.Resource.drop']
+	}
+}
+
 fn library_frontier_same_named_source(methods bool, first_module string) (&flat.FlatAst, &types.TypeChecker) {
 	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_same_name_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }

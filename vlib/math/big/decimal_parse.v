@@ -21,7 +21,7 @@ fn integer_from_decimal_string(characters string) Integer {
 	}
 	value := decimal_parse(text, powers, powers.len - 1)
 	return Integer{
-		digits: value.digits
+		digits: value.digits.clone()
 		signum: if negative { -1 } else { 1 }
 	}
 }

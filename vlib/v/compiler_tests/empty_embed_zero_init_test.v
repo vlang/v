@@ -113,3 +113,38 @@ fn test_struct_with_leading_empty_member_cpp_and_msvc_output() {
 		assert !msvc_out.contains(unwanted), 'MSVC output has `${unwanted}`'
 	}
 }
+
+// Opaque C types and interfaces lack V fields but still have C storage.
+fn test_zero_init_distinguishes_opaque_and_zero_length_members() {
+	dir := os.join_path(os.vtmp_dir(), 'compiler_opaque_zero_init_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.c.v')
+	os.write_file(source, 'struct C.Opaque {}
+struct Holder {
+	value C.Opaque
+}
+struct Zero {
+	items [0]int
+	count int
+}
+interface Decoder {
+	decode() int
+}
+fn main() {
+	h := Holder{}
+	z := Zero{}
+	mut decoders := map[string]Decoder{}
+	d := decoders["x"]
+	println(d.decode() + z.count)
+	_ = h
+}
+')!
+	out := os.join_path(dir, 'main.c')
+	res := cmdexec.run(@VEXE, ['-nocache', '-gc', 'none', '-cc', 'clang', '-o', out, source])
+	assert res.exit_code == 0, res.output
+	code := os.read_file(out)!
+	assert code.contains('(main__Holder){0}')
+	assert code.contains('(Decoder){0}')
+	assert code.contains('(main__Zero){}')
+}

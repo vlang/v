@@ -148,3 +148,13 @@ import term
 assert term.printable_len(term.red('世界')) == 4
 assert term.printable_len('n\u0303') == 1
 ```
+
+## Color and escape-sequence detection
+
+`term.can_show_color_on_stdout()` and `term.can_show_color_on_stderr()` check whether ANSI color
+output should be enabled on stdout or stderr. Both return `false` when `NO_COLOR` is set and
+non-empty, unless `VCOLORS=always` overrides it.
+
+`term.supports_escape_sequences(fd)` checks whether a file descriptor supports ANSI escape
+sequences (following `VCOLORS=always|never` and `TERM=dumb`, without being disabled by `NO_COLOR`),
+which is useful for cursor movement and progress rendering that does not depend on color.
