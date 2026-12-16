@@ -225,7 +225,7 @@ fn test_ormap_all_merge_orders_converge() {
 	]
 	replicas := [a, b, c]
 	for order in orders {
-		mut ordered := []ORMap[string, string]{}
+		mut ordered := []ORMap[string, string]{cap: order.len}
 		for index in order {
 			ordered << replicas[index]
 		}
@@ -325,7 +325,7 @@ fn test_ormap_generic_int_keys() {
 fn test_ormap_randomized_convergence() {
 	mut seed := 24680
 	for round in 0 .. 20 {
-		mut replicas := []ORMap[int, int]{}
+		mut replicas := []ORMap[int, int]{cap: 4}
 		for _ in 0 .. 4 {
 			replicas << new_ormap[int, int]()
 		}

@@ -155,7 +155,7 @@ fn test_mvregister_three_concurrent_writes_all_merge_orders() {
 	]
 	replicas := [a, b, c]
 	for order in orders {
-		mut ordered := []MVRegister[string]{}
+		mut ordered := []MVRegister[string]{cap: order.len}
 		for index in order {
 			ordered << replicas[index]
 		}
@@ -218,7 +218,7 @@ fn test_mvregister_duplicate_concurrent_values_are_not_deduplicated() {
 fn test_mvregister_randomized_convergence() {
 	mut seed := 12345
 	for round in 0 .. 20 {
-		mut replicas := []MVRegister[int]{}
+		mut replicas := []MVRegister[int]{cap: 4}
 		for i in 0 .. 4 {
 			replicas << new_mvregister_with_id[int]('node_${i}')
 		}

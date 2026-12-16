@@ -187,7 +187,7 @@ fn test_lwwregister_all_merge_orders_converge() {
 	]
 	replicas := [a, b, c]
 	for order in orders {
-		mut ordered := []LWWRegister[string]{}
+		mut ordered := []LWWRegister[string]{cap: order.len}
 		for index in order {
 			ordered << replicas[index]
 		}

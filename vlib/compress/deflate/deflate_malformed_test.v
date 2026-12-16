@@ -420,7 +420,7 @@ fn test_too_many_literal_length_or_distance_codes() {
 	b.code(litlen, 285) // a match of length 258
 	b.put(0, 1) // at distance 1
 	b.code(litlen, end_of_block)
-	assert decode_problem(b.buf, 'a'.repeat(259).bytes()) == ''
+	assert decode_problem(b.buf, []u8{len: 259, init: `a`}) == ''
 	one_more := code_lengths(287, used)
 	b = dynamic_block(one_more, no_distances)
 	b.code(one_more, lit_a)

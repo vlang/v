@@ -285,13 +285,14 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 	oversized_response := tls_server_request_response(port,
 		'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 5\r\n\r\n')!
 	assert oversized_response.starts_with('HTTP/1.1 413 Request Entity Too Large\r\n')
-	assert oversized_response.to_lower().contains('content-length: 0\r\n')
-	assert oversized_response.to_lower().contains('connection: close\r\n')
+	lower_response := oversized_response.to_lower_ascii()
+	assert lower_response.contains('content-length: 0\r\n')
+	assert lower_response.contains('connection: close\r\n')
 
 	malformed_response := tls_server_request_response(port,
 		'POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: -1\r\n\r\n')!
 	assert malformed_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
-	assert malformed_response.to_lower().contains('connection: close\r\n')
+	assert malformed_response.to_lower_ascii().contains('connection: close\r\n')
 
 	// A chunked message with an invalid chunk size is malformed framing. A
 	// bare `Transfer-Encoding: chunked` head without body bytes is not: the
@@ -300,7 +301,7 @@ fn test_server_tls_rejects_oversized_and_malformed_http1_framing() {
 	transfer_encoding_response := tls_server_request_response(port,
 		'POST / HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n')!
 	assert transfer_encoding_response.starts_with('HTTP/1.1 400 Bad Request\r\n')
-	assert transfer_encoding_response.to_lower().contains('connection: close\r\n')
+	assert transfer_encoding_response.to_lower_ascii().contains('connection: close\r\n')
 
 	oversized_head := 'GET /' + 'a'.repeat(http.default_max_http1_request_head_size) + ' HTTP/1.1\r\n\r\n'
 	oversized_head_response := tls_server_request_response(port, oversized_head)!
@@ -664,7 +665,7 @@ fn test_server_tls_close_interrupts_idle_keep_alive() {
 	}
 	if response_bytes.len > 0 {
 		response := response_bytes.bytestr()
-		assert response.to_lower().contains('connection: keep-alive')
+		assert response.to_lower_ascii().contains('connection: keep-alive')
 		assert response.contains('tls hello /idle')
 	}
 

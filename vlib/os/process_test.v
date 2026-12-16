@@ -451,7 +451,11 @@ fn test_run() {
 	assert p.status == .running
 	assert p.pid > 0
 	assert p.pid != os.getpid()
+	before_poll := p.code
 	assert p.is_alive()
+	$if windows {
+		assert p.code == before_poll
+	}
 
 	p.stdin_write('continue\n')
 	sw := time.new_stopwatch()
@@ -463,9 +467,26 @@ fn test_run() {
 		time.sleep(time.millisecond)
 	}
 	assert !p.is_alive(), 'child should exit after receiving stdin'
+	assert p.code == 0
 	p.wait()
 	assert p.code == 0
 	assert p.status == .exited
+}
+
+fn test_is_alive_records_exit_code_before_wait() {
+	mut p := os.new_process(test_os_process)
+	p.set_args(['-exitcode', '7', '-timeout_ms', '0'])
+	p.run()
+	defer {
+		p.wait()
+		p.close()
+	}
+	sw := time.new_stopwatch()
+	for p.is_alive() && sw.elapsed() < echo_wait_timeout {
+		time.sleep(time.millisecond)
+	}
+	assert !p.is_alive()
+	assert p.code == 7
 }
 
 fn test_wait() {
@@ -636,14 +657,6 @@ fn test_pipe_read_while_process_is_alive() {
 	p.stdin_write('continue\n')
 	p.wait()
 	assert p.code == 0
-}
-
-fn test_process_is_alive_call_sets_exit_code() {
-	eprintln(@FN)
-	mut p := os.new_process($if windows { echo_process_exe_filename } $else { 'echo' })
-	p.run()
-	p.is_alive()
-	assert p.code != -1
 }
 
 fn test_pipe_read_returns_none_after_eof() {

@@ -830,7 +830,7 @@ fn test_get_index() {
 // a 100x100 tree, so every point lands in exactly one quadrant and the stored
 // count has to match the inserted count.
 fn quadtree_grid() []AABB {
-	mut points := []AABB{}
+	mut points := []AABB{cap: 9 * 9}
 	for i in 0 .. 9 {
 		for j in 0 .. 9 {
 			points << AABB{

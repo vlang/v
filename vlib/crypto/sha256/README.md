@@ -5,9 +5,9 @@
 
 - `sha256.sum(data)` and `sha256.sum224(data)` return the 32-byte and 28-byte
   digests of `data`; `sha256.sum256` is an alias for the SHA-256 digest.
-- `sha256.new()` and `sha256.new224()` return a `Digest` for streaming input:
-  `write(data)` adds bytes, and `sum(prefix)` returns the digest without
-  changing the state.
+- `sha256.new()` and `sha256.new224()` return an initialized `&sha256.Digest`.
+  Use either constructor for streaming input. Call `write(data)` to add bytes
+  and `sum(prefix)` to obtain the digest without changing its state.
 - `sha256.hexhash(text)` and `sha256.hexhash_224(text)` return hexadecimal
   strings.
 - `sha256.size`, `sha256.size224` and `sha256.block_size` describe the
@@ -16,6 +16,11 @@
 ```v
 import crypto.sha256
 
+struct Stream {
+mut:
+	digest &sha256.Digest = sha256.new()
+}
+
 fn main() {
 	data := 'V language'.bytes()
 	digest := sha256.sum(data)
@@ -23,8 +28,8 @@ fn main() {
 	assert digest == sha256.sum256(data)
 	assert sha256.hexhash('V language').len == 2 * sha256.size
 
-	mut d := sha256.new()
-	d.write(data) or { panic(err) }
-	assert d.sum([]u8{}) == digest
+	mut stream := Stream{}
+	stream.digest.write(data) or { panic(err) }
+	assert stream.digest.sum([]u8{}) == digest
 }
 ```
