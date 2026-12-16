@@ -173,7 +173,8 @@ fn test_client_explicit_grpc_status_overrides_http_mapping() {
 	for http_status in [401, 404, 503] {
 		expect_status(http_status, h, [], .permission_denied, 'permission denied')
 	}
-	assert parse_unary_response(503, grpc_hdr(grpc_ok_hdr), encode_frame('ok'.bytes(), false))! == 'ok'.bytes()
+	ok := 'ok'.bytes()
+	assert parse_unary_response(503, grpc_hdr(grpc_ok_hdr), encode_frame(ok, false))! == ok
 }
 
 fn test_client_malformed_grpc_status_does_not_use_http_mapping() {
@@ -264,13 +265,15 @@ fn test_length_limit() {
 }
 
 fn test_stream_of_frames() {
-	mut stream := []u8{}
-	stream << encode_frame('one'.bytes(), false)
-	stream << encode_frame('two'.bytes(), true)
+	one := 'one'.bytes()
+	two := 'two'.bytes()
+	mut stream := []u8{cap: 3 * frame_header_len + one.len + two.len}
+	stream << encode_frame(one, false)
+	stream << encode_frame(two, true)
 	stream << encode_frame([]u8{}, false)
 	frames := decode_frames(stream)!
 	assert frames.len == 3
-	assert frames[0].payload == 'one'.bytes()
+	assert frames[0].payload == one
 	assert frames[1].compressed
 	assert frames[2].payload.len == 0
 }
@@ -655,23 +658,33 @@ fn (mut e EchoSvc) grpc_call(path string, reqs [][]u8, mut ctx ServerContext) !(
 	}
 }
 
-fn grpc_request_multi(path string, payloads [][]u8) http.Request {
+const grpc_x_body = encode_frame('x'.bytes(), false).bytestr()
+
+fn grpc_framed_request(path string, body string) http.Request {
 	mut h := http.new_header()
 	h.add(.content_type, 'application/grpc+proto')
-	mut body := []u8{}
-	for p in payloads {
-		body << encode_frame(p, false)
-	}
 	return http.Request{
 		method: .post
 		url:    path
 		header: h
-		data:   body.bytestr()
+		data:   body
 	}
 }
 
 fn grpc_request(path string, payload []u8) http.Request {
-	return grpc_request_multi(path, [payload])
+	return grpc_framed_request(path, encode_frame(payload, false).bytestr())
+}
+
+fn grpc_request_multi(path string, payloads [][]u8) http.Request {
+	mut size := frame_header_len * payloads.len
+	for p in payloads {
+		size += p.len
+	}
+	mut body := []u8{cap: size}
+	for p in payloads {
+		body << encode_frame(p, false)
+	}
+	return grpc_framed_request(path, body.bytestr())
 }
 
 fn new_grpc_test_server() GrpcServer {
@@ -699,7 +712,7 @@ fn test_grpc_ok_frames_reply_and_sets_status_trailer() {
 
 fn test_grpc_metadata_leading_vs_trailing() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Ok', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Ok', grpc_x_body))
 	// set_header -> leading response header; set_trailer -> real h2 trailer
 	assert (resp.header.get_custom('x-lead') or { '' }) == 'L'
 	assert (resp.trailers.get_custom('x-trail') or { '' }) == 'T'
@@ -732,7 +745,7 @@ fn test_grpc_client_streaming_reads_every_request_frame() {
 
 fn test_grpc_error_is_trailers_only_with_encoded_message() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Boom', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Boom', grpc_x_body))
 
 	assert resp.status_code == 200 // gRPC failures are still HTTP 200
 	assert resp.body == '' // no body -> Trailers-Only fold
@@ -744,7 +757,7 @@ fn test_grpc_error_is_trailers_only_with_encoded_message() {
 
 fn test_grpc_unknown_procedure_is_unimplemented() {
 	mut s := new_grpc_test_server()
-	resp := s.handle(grpc_request('/echo.Echo/Missing', 'x'.bytes()))
+	resp := s.handle(grpc_framed_request('/echo.Echo/Missing', grpc_x_body))
 	assert resp.status_code == 200
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '12' // unimplemented
 }
@@ -757,7 +770,7 @@ fn test_grpc_rejects_non_grpc_content_type() {
 		method: .post
 		url:    '/echo.Echo/Ok'
 		header: h
-		data:   encode_frame('x'.bytes(), false).bytestr()
+		data:   grpc_x_body
 	}
 	resp := s.handle(req)
 	assert (resp.trailers.get_custom('grpc-status') or { '' }) == '13' // internal
@@ -819,7 +832,7 @@ fn test_grpc_timeout_header_reaches_the_handler() {
 		method: .post
 		url:    '/echo.Echo/Deadline'
 		header: h
-		data:   encode_frame('x'.bytes(), false).bytestr()
+		data:   grpc_x_body
 	})
 	assert resp.status_code == 200
 	assert (resp.header.get_custom('x-seen-timeout') or { '' }) == '150000000u'
