@@ -416,7 +416,7 @@ fn test_request_accessors() {
 		assert false
 	}
 	assert c.body_int()? == 7
-	assert c.body().bytestr() == ' 7 '
+	assert output_view(c.body()) == ' 7 '
 	assert test_ctx('GET HTTP://h HTTP/1.1\r\nHost: h\r\n\r\n')!.path() == '/'
 }
 
@@ -615,7 +615,7 @@ fn test_handler_path_allocates_nothing() {
 		}
 		assert allocated_bytes() - before == 0
 	}
-	assert c.out.bytestr().ends_with('{"message":"Hello, World!"}')
+	assert output_view(c.out).ends_with('{"message":"Hello, World!"}')
 }
 
 // A seventeenth response header is dropped, not a panic: a panic would take the
@@ -642,10 +642,6 @@ fn test_content_range_of_a_huge_file() {
 	assert c.crange.len >= 24 + 6 + 20 + 1 + 20 + 1 + 20
 }
 
-fn dx_out(c Ctx) string {
-	return c.out.bytestr()
-}
-
 fn get_with(headers string) !Ctx {
 	return test_ctx('GET /p HTTP/1.1\r\nHost: h\r\n${headers}\r\n')!
 }
@@ -670,17 +666,18 @@ fn test_body_text_is_a_view() {
 fn test_html() {
 	mut c := get_with('')!
 	c.html(200, '<p>hi</p>')
-	assert dx_out(c) == 'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9\r\n\r\n<p>hi</p>'
+	assert output_view(c.out) == 'HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: 9\r\n\r\n<p>hi</p>'
 }
 
 fn test_redirect() {
 	mut c := get_with('')!
 	c.redirect(303, '/items?flash=saved')
-	assert dx_out(c) == 'HTTP/1.1 303 See Other\r\nContent-Length: 0\r\nLocation: /items?flash=saved\r\n\r\n'
+	assert output_view(c.out) == 'HTTP/1.1 303 See Other\r\nContent-Length: 0\r\nLocation: /items?flash=saved\r\n\r\n'
 	// a Location that would split the response is dropped, the redirect still answers
 	mut bad := get_with('')!
 	bad.redirect(302, '/x\r\nSet-Cookie: a=b')
-	assert !dx_out(bad).contains('Set-Cookie') && dx_out(bad).starts_with('HTTP/1.1 302 ')
+	out := output_view(bad.out)
+	assert !out.contains('Set-Cookie') && out.starts_with('HTTP/1.1 302 ')
 }
 
 fn test_cookie_reads_every_cookie_header() {
@@ -704,7 +701,7 @@ fn test_set_cookie_defaults_are_the_safe_ones() {
 	mut c := get_with('')!
 	c.set_cookie(name: 'session', value: 'vt_1')
 	c.no_content(204)
-	assert dx_out(c).contains('\r\nSet-Cookie: session=vt_1; Path=/; HttpOnly; SameSite=Lax\r\n')
+	assert output_view(c.out).contains('\r\nSet-Cookie: session=vt_1; Path=/; HttpOnly; SameSite=Lax\r\n')
 }
 
 fn test_set_cookie_attributes() {
@@ -723,7 +720,7 @@ fn test_set_cookie_attributes() {
 	c.set_cookie(name: 'plain', value: '1', same_site: .unset, path: '')
 	c.clear_cookie(name: 'session')
 	c.no_content(204)
-	out := dx_out(c)
+	out := output_view(c.out)
 	assert out.contains('\r\nSet-Cookie: pref=a-b; Path=/app; Domain=example.com; Max-Age=3600; Secure; SameSite=Strict\r\n')
 	// SameSite=None only works with Secure, so it always carries it
 	assert out.contains('\r\nSet-Cookie: embed=1; Path=/; Secure; HttpOnly; SameSite=None\r\n')
@@ -741,7 +738,7 @@ fn test_invalid_cookies_are_dropped() {
 	c.set_cookie(name: 'big', value: 'v'.repeat(600)) // over the in-place buffer
 	c.set_cookie(name: 'ok', value: '1')
 	c.no_content(204)
-	out := dx_out(c)
+	out := output_view(c.out)
 	assert out.count('Set-Cookie') == 1 && out.contains('Set-Cookie: ok=1;')
 }
 
@@ -756,7 +753,7 @@ fn test_header_buffer_is_reused_across_requests() {
 		c.set_cookie(name: 'n', value: '${i}')
 		c.set_cookie(name: 'm', value: 'x${i}')
 		c.no_content(204)
-		out := dx_out(c)
+		out := output_view(c.out)
 		assert out.contains('Set-Cookie: n=${i};') && out.contains('Set-Cookie: m=x${i};')
 		assert c.nhval < 100 // started over, did not pile up
 	}
@@ -767,11 +764,11 @@ fn test_set_allow() {
 	c.allow = u16(1) << int(Method.get) | u16(1) << int(Method.head) | u16(1) << int(Method.post)
 	c.set_allow()
 	c.text(405, 'method not allowed')
-	assert dx_out(c).contains('\r\nAllow: GET, HEAD, POST\r\n')
+	assert output_view(c.out).contains('\r\nAllow: GET, HEAD, POST\r\n')
 	mut none_set := test_ctx('DELETE /p HTTP/1.1\r\nHost: h\r\n\r\n')!
 	none_set.set_allow()
 	none_set.text(405, 'x')
-	assert !dx_out(none_set).contains('\r\nAllow:')
+	assert !output_view(none_set.out).contains('\r\nAllow:')
 }
 
 fn test_helpers_allocate_nothing() {
@@ -915,7 +912,7 @@ fn test_sha1_matches_the_standard_library() {
 fn test_ws_accept_rfc_example() {
 	mut out := [28]u8{}
 	ws_accept('dGhlIHNhbXBsZSBub25jZQ==', mut out)
-	assert out[..].bytestr() == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
+	assert output_view(out[..]) == 's3pPLMBiTxaQ9kYGzzhZRbK+xOo='
 }
 
 fn test_ws_key_shape() {
