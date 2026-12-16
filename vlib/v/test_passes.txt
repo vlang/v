@@ -57,7 +57,6 @@ examples/readline/readline_test.v
 vlib/archive/tar/reader_test.v
 vlib/arrays/arrays_test.v
 vlib/arrays/diff/diff_test.v
-vlib/arrays/fold_and_reverse_iterator_test.v
 vlib/arrays/parallel/parallel_test.v
 vlib/arrays/uniq_test.v
 vlib/benchmark/benchmark_test.v
@@ -191,7 +190,6 @@ vlib/encoding/cbor/tests/embed_struct_and_time_test.v
 vlib/encoding/cbor/tests/upstream_appendix_a_test.v
 vlib/encoding/csv/csv_reader_test.v
 vlib/encoding/csv/reader_and_writer_test.v
-vlib/encoding/csv/utils_test.v
 vlib/encoding/hex/hex_test.v
 vlib/encoding/html/escape_test.v
 vlib/encoding/iconv/iconv_test.v
@@ -291,11 +289,10 @@ vlib/math/complex/complex_test.v
 vlib/math/decimal/decimal_test.v
 vlib/math/easing/easing_test.v
 vlib/math/arithmetic_and_interpolation_test.v
-vlib/math/erf_and_trig_extremes_test.v
+vlib/math/float_extremes_test.v
 vlib/math/factorial_and_gcd_test.v
-vlib/math/float_bits_and_rounding_test.v
+vlib/math/float_functions_test.v
 vlib/math/fractions/fraction_test.v
-vlib/math/log_and_invhyp_test.v
 vlib/math/math_bench_test.v
 vlib/math/math_test.v
 vlib/math/stats/stats_test.v
@@ -385,7 +382,7 @@ vlib/os/signal_test.v
 vlib/os/xdg_test.v
 vlib/pico_http_parser/pico_http_parser_test.v
 vlib/picoev/picoev_test.v
-vlib/picohttpparser/misc_test.v
+vlib/picohttpparser/request_headers_body_and_formatting_test.v
 vlib/picohttpparser/request_and_response_builder_test.v
 vlib/pool/connection_test.v
 vlib/rand/cuid2/cuid2_test.v
@@ -446,12 +443,11 @@ vlib/term/ui/mouse_config_test.v
 vlib/term/ui/termios_nix_test.v
 vlib/term/ui/ui_test.v
 vlib/time/date_ops_and_operators_test.v
-vlib/time/duration_and_stopwatch_test.v
+vlib/time/duration_and_arithmetic_test.v
 vlib/time/misc/misc_test.v
 vlib/time/parse_autofree_test.v
 vlib/time/parse_and_unix_negative_test.v
 vlib/time/sys_mono_now_test.v
-vlib/time/time_arithmetic_and_conversion_test.v
 vlib/time/time_format_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
@@ -2185,8 +2181,7 @@ vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
 vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
-vlib/x/encoding/asn1/bit_and_octet_string_test.v
-vlib/x/encoding/asn1/character_strings_test.v
+vlib/x/encoding/asn1/strings_test.v
 vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/element_and_length_test.v
 vlib/x/encoding/asn1/extra1_test.v
