@@ -293,6 +293,8 @@ fn test_h2_response_to_http_enforces_decoded_byte_limit() {
 // the same `enable_http2: true` server.
 const h2c_atimeout = 500 * time.millisecond
 
+const h2c_empty_settings = H2Frame(H2SettingsFrame{}).encode()
+
 struct H2cEchoHandler {}
 
 fn (mut h H2cEchoHandler) handle(req Request) Response {
@@ -402,7 +404,7 @@ fn test_server_h2c_prior_knowledge() {
 	])
 	mut out := []u8{}
 	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -608,7 +610,7 @@ fn test_server_h2c_sets_remote_addr() {
 	])
 	mut out := []u8{}
 	out << h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -687,7 +689,7 @@ fn build_server_stream(resp_fields []H2HeaderField, body_chunks [][]u8) []u8 {
 	mut senc := H2HpackEncoder{}
 	hdr := senc.encode(resp_fields)
 	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
@@ -810,7 +812,7 @@ fn test_h2_conn_post_body() {
 
 fn test_h2_conn_goaway_errors() {
 	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2GoawayFrame{
 		last_stream_id: 0
 		error_code:     u32(H2ErrorCode.protocol_error)
@@ -830,7 +832,7 @@ fn test_h2_conn_goaway_errors() {
 fn test_h2_conn_rst_stream_errors() {
 	mut senc := H2HpackEncoder{}
 	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    senc.encode([H2HeaderField{':status', '200'}])
@@ -860,7 +862,7 @@ fn test_h2_conn_continuation() {
 	])
 	split := full.len / 2
 	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    full[..split]
@@ -890,7 +892,7 @@ fn test_h2_conn_ping_ack() {
 	// A server PING before the response must be answered with a PING ACK.
 	mut senc := H2HpackEncoder{}
 	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2PingFrame{
 		data: [u8(1), 2, 3, 4, 5, 6, 7, 8]
 	}).encode()
@@ -977,7 +979,7 @@ fn test_h2_conn_large_body_flow_control() {
 	// stream windows.
 	body := 'a'.repeat(1_000).bytes().repeat(70)
 	mut inbound := []u8{}
-	inbound << H2Frame(H2SettingsFrame{}).encode()
+	inbound << h2c_empty_settings
 	inbound << H2Frame(H2WindowUpdateFrame{
 		stream_id:             0
 		window_size_increment: 70000
@@ -1060,7 +1062,7 @@ fn build_streamed_response(status string, content_length string, chunks [][]u8) 
 	}
 	hdr := senc.encode(fields)
 	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
@@ -1252,7 +1254,7 @@ fn test_h2_response_field_error_rejects_te() {
 fn build_server_interim_stream(interim []H2HeaderField) []u8 {
 	mut senc := H2HpackEncoder{}
 	mut out := []u8{}
-	out << H2Frame(H2SettingsFrame{}).encode()
+	out << h2c_empty_settings
 	out << H2Frame(H2SettingsFrame{
 		ack: true
 	}).encode()
