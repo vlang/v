@@ -93,3 +93,31 @@ fn test_array_pointer_cast_from_temporary_and_value_parameter() {
 	assert *p == [u8(11)]
 	assert *q == [u8(22)]
 }
+
+@[noinline]
+fn header_from_if(n u8) &[]u8 {
+	return unsafe { &[]u8(if n == 0 { [u8(11)] } else { [n, 42] }) }
+}
+
+@[noinline]
+fn header_from_match(n u8) &[]u8 {
+	return unsafe {
+		&[]u8(match n {
+			0 { [u8(22)] }
+			else { [n, 43] }
+		})
+	}
+}
+
+fn test_array_pointer_cast_retains_branch_header_after_return() {
+	first_if := header_from_if(0)
+	second_if := header_from_if(31)
+	first_match := header_from_match(0)
+	second_match := header_from_match(32)
+	assert first_if != second_if
+	assert first_match != second_match
+	assert *first_if == [u8(11)]
+	assert *second_if == [u8(31), 42]
+	assert *first_match == [u8(22)]
+	assert *second_match == [u8(32), 43]
+}

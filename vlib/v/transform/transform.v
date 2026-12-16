@@ -26462,6 +26462,12 @@ fn (mut t Transformer) transform_cast_expr(id NodeId, node Node) NodeId {
 		if t.is_value_match_or_if_operand(match_cast_child) {
 			value := t.materialize_value_branch_operand(match_cast_child)
 			if value != match_cast_child {
+				// A branch produces a fresh array header. Its staging variable
+				// cannot provide storage for a reference that outlives the cast.
+				if is_pointer_type(target_type) && !t.is_interface_type(target_type)
+					&& t.takes_storage_address(&node) {
+					return t.make_call_typed('v3_heap_array', [value], target_type)
+				}
 				start := t.a.children.len
 				t.a.children << value
 				new_id := t.rebuild_expr(node, .cast_expr, node.typ, start, 1)

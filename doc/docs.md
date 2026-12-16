@@ -4496,6 +4496,12 @@ This *may* change in V 1.0 .
 
 ## References
 
+An unsafe cast such as `&[]u8(bytes)` takes the address of an addressable dynamic
+array's header, including when the array is declared through a type alias. Appending
+to that array updates the header seen through the reference. If the operand produces
+a temporary array value, such as an `if` or `match` expression, the cast allocates a
+separate header that can outlive the cast.
+
 Pointers to concrete values can be passed to optional interface parameters when their types
 implement the interface. The option contains an interface value referring to the original object.
 Additional pointer layers, such as `&&Record`, must be dereferenced before passing the object.
