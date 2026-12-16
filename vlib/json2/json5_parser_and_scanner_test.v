@@ -24,10 +24,13 @@ fn test_parse_uppercase_hexadecimal_digits() {
 	assert parse_json5_test('"\\xAB"')!.str() == '\u00AB'
 }
 
+const json5_musical_score_escapes = [r'"\uD83C\uDFBC"', r"'\ud83c\udfbc'", r'"\u{1F3BC}"']!
+
 fn test_parse_utf16_surrogate_pairs_in_strings_and_keys() {
-	for text in [r'"\uD83C\uDFBC"', r"'\ud83c\udfbc'", r'"\u{1F3BC}"'] {
-		assert parse_json5_test(text)!.str() == '🎼'
-		assert parse_json5_test(text)!.str().bytes() == [u8(0xf0), 0x9f, 0x8e, 0xbc]
+	for text in json5_musical_score_escapes {
+		decoded := parse_json5_test(text)!.str()
+		assert decoded == '🎼'
+		assert decoded.bytes() == [u8(0xf0), 0x9f, 0x8e, 0xbc]
 	}
 	assert parse_json5_test(r'"a\uD83C\uDFBC\uD83D\uDE00z"')!.str() == 'a🎼😀z'
 	assert parse_json5_test(r'"\uDBFF\uDFFF"')!.str() == rune(0x10ffff).str()
@@ -35,9 +38,11 @@ fn test_parse_utf16_surrogate_pairs_in_strings_and_keys() {
 	assert (object['🎼'] or { panic('missing decoded key') }).str() == '😀'
 }
 
+const json5_invalid_surrogates = [r'"\uD83C"', r'"\uDFBC"', r'"\uD83C\u0041"', r'"\uD83C\uD83C"',
+	r'"\uD83Cx\uDFBC"', r'"\uD83C\uDFB"', r'"\u{D83C}"']!
+
 fn test_parse_rejects_malformed_surrogate_escapes() {
-	for text in [r'"\uD83C"', r'"\uDFBC"', r'"\uD83C\u0041"', r'"\uD83C\uD83C"', r'"\uD83Cx\uDFBC"',
-		r'"\uD83C\uDFB"', r'"\u{D83C}"'] {
+	for text in json5_invalid_surrogates {
 		parse_json5_test(text) or { continue }
 		assert false, 'expected invalid surrogate escape to fail: ${text}'
 	}
@@ -190,8 +195,10 @@ fn test_parse_quoted_numeric_keys_and_bare_keyword_keys() {
 	assert doc.value('NaN').int() == 7
 }
 
+const json5_numeric_keys = ['42', '0x10', '.5', '-42', '+Infinity', '-NaN']!
+
 fn test_parse_numeric_key_errors_keep_original_positions() {
-	for key in ['42', '0x10', '.5', '-42', '+Infinity', '-NaN'] {
+	for key in json5_numeric_keys {
 		parse_json5_doc_test('// heading\r\n{\n  ' + key + ': 1}') or {
 			assert err is JsonScanError
 			perr := err as JsonScanError
@@ -353,9 +360,11 @@ fn test_scan_counts_all_json5_line_terminators() {
 	}
 }
 
+const json5_space_separators = [0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005,
+	0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]!
+
 fn test_scan_accepts_all_unicode_space_separators() {
-	for code in [0x20, 0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007,
-		0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000]! {
+	for code in json5_space_separators {
 		space := rune(code).str()
 		assert decode_json5[int](space + '1' + space)! == 1
 		mut s := new_json5_scanner(space + '1' + space + 'true' + space)
@@ -438,10 +447,13 @@ fn test_scan_unicode_escapes_in_identifiers_keep_source_positions() {
 	}
 }
 
+const json5_invalid_identifier_escapes = [r'\u0030', r'\u0301', r'\u0903', r'\u203f', r'\u0660',
+	r'\u200c', r'\u0020', r'\uD800', r'\uDC00', r'a\u00b2', r'a\u0488', r'a\u0020', r'a\u000a',
+	r'a\u002f', r'a\u005c', r'\x61', r'a\x62', r'\U0061', r'\u12', r'a\u00ZZ', r'\u{61}', r'a\',
+	r'\']!
+
 fn test_scan_rejects_invalid_identifier_escapes() {
-	for source in [r'\u0030', r'\u0301', r'\u0903', r'\u203f', r'\u0660', r'\u200c', r'\u0020',
-		r'\uD800', r'\uDC00', r'a\u00b2', r'a\u0488', r'a\u0020', r'a\u000a', r'a\u002f', r'a\u005c',
-		r'\x61', r'a\x62', r'\U0061', r'\u12', r'a\u00ZZ', r'\u{61}', r'a\', r'\']! {
+	for source in json5_invalid_identifier_escapes {
 		mut s := new_json5_scanner(source)
 		s.next() or {
 			assert err is JsonScanError
@@ -542,20 +554,22 @@ fn test_scan_rejects_decimal_digit_escapes() {
 	}
 }
 
+// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
+const json5_line_continuations = [
+	'// heading\n  "a\\\nb" true',
+	'// heading\n  "a\\\rb" true',
+	'// heading\n  "a\\\r\nb" true',
+	'// heading\n  "a\\\u2028b" true',
+	'// heading\n  "a\\\u2029b" true',
+	"// heading\n  'a\\\nb' true",
+	"// heading\n  'a\\\rb' true",
+	"// heading\n  'a\\\r\nb' true",
+	"// heading\n  'a\\\u2028b' true",
+	"// heading\n  'a\\\u2029b' true",
+]!
+
 fn test_scan_line_continuation() {
-	// LF, CR, CRLF, line separator, and paragraph separator with both quote styles.
-	for source in [
-		'// heading\n  "a\\\nb" true',
-		'// heading\n  "a\\\rb" true',
-		'// heading\n  "a\\\r\nb" true',
-		'// heading\n  "a\\\u2028b" true',
-		'// heading\n  "a\\\u2029b" true',
-		"// heading\n  'a\\\nb' true",
-		"// heading\n  'a\\\rb' true",
-		"// heading\n  'a\\\r\nb' true",
-		"// heading\n  'a\\\u2028b' true",
-		"// heading\n  'a\\\u2029b' true",
-	]! {
+	for source in json5_line_continuations {
 		mut s := new_json5_scanner(source)
 		assert s.next()!.lit == 'ab'
 		next := s.next()!
@@ -619,9 +633,12 @@ fn test_scan_numbers() {
 	}
 }
 
+const json5_number_signs = ['', '+', '-']!
+const json5_leading_zero_decimals = ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2']!
+
 fn test_scan_rejects_leading_zero_decimals() {
-	for sign in ['', '+', '-']! {
-		for digits in ['00', '01', '007', '08', '09', '00.5', '01.5', '00e1', '01e+2']! {
+	for sign in json5_number_signs {
+		for digits in json5_leading_zero_decimals {
 			mut s := new_json5_scanner('// heading\n  ' + sign + digits)
 			s.next() or {
 				if err is JsonScanError {
@@ -1247,6 +1264,8 @@ fn test_json5_typed_error_counts_each_line_terminator_and_limits_context() {
 	assert_json5_decode_error[int]('// heading\r\n\r\u2028\u2029false', 5, 1, 'false')
 }
 
+const json5_invalid_code_points = [-1, 0x110000]!
+
 // The oracle counts and FNV-1a checksums come directly from Unicode 15.0.0
 // UnicodeData.txt, independently of the generated range lookup. The generator in
 // testdata/gen_json5_unicode.py prints them when regenerating the tables.
@@ -1267,7 +1286,7 @@ fn test_json5_identifier_categories_match_unicode_data() {
 	assert part_count == 139470
 	assert start_hash == u64(8722130277568546833)
 	assert part_hash == u64(2985726584840843653)
-	for code in [-1, 0x110000] {
+	for code in json5_invalid_code_points {
 		assert !json5_is_ident_start(code)
 		assert !json5_is_ident_part(code)
 	}
