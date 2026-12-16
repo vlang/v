@@ -322,6 +322,8 @@ fn test_rollback_preserves_active_image_after_failed_backup() ! {
 	assert slot.read_image()! == 'old firmware'.bytes()
 }
 
+const expected_old_firmware = 'old firmware'.bytes()
+const first_firmware = 'first firmware'.bytes()
 const new_firmware = 'new firmware'.bytes()
 const next_firmware = 'next firmware'.bytes()
 
@@ -336,7 +338,7 @@ fn test_write_image_keeps_active_bytes_when_backup_copy_fails() ! {
 	assert err_msg.contains('injected failure at backup_copy'), err_msg
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
-	assert reopened.read_image()! == 'old firmware'.bytes()
+	assert reopened.read_image()! == expected_old_firmware
 }
 
 fn test_write_image_keeps_active_bytes_when_backup_rename_fails() ! {
@@ -350,7 +352,7 @@ fn test_write_image_keeps_active_bytes_when_backup_rename_fails() ! {
 	assert err_msg.contains('injected failure at backup_rename'), err_msg
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
-	assert reopened.read_image()! == 'old firmware'.bytes()
+	assert reopened.read_image()! == expected_old_firmware
 }
 
 fn test_write_image_keeps_active_bytes_when_state_write_fails() ! {
@@ -365,7 +367,7 @@ fn test_write_image_keeps_active_bytes_when_state_write_fails() ! {
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
-	assert reopened.read_image()! == 'old firmware'.bytes()
+	assert reopened.read_image()! == expected_old_firmware
 }
 
 fn test_write_image_keeps_active_bytes_when_image_write_fails() ! {
@@ -380,7 +382,7 @@ fn test_write_image_keeps_active_bytes_when_image_write_fails() ! {
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
-	assert reopened.read_image()! == 'old firmware'.bytes()
+	assert reopened.read_image()! == expected_old_firmware
 }
 
 fn test_write_image_keeps_active_bytes_when_image_replace_fails() ! {
@@ -395,7 +397,7 @@ fn test_write_image_keeps_active_bytes_when_image_replace_fails() ! {
 	assert slot.state() == .active
 	reopened := new_file_slot(dir)!
 	assert reopened.state() == .active
-	assert reopened.read_image()! == 'old firmware'.bytes()
+	assert reopened.read_image()! == expected_old_firmware
 }
 
 fn test_activate_commits_state_before_removing_the_backup() ! {
@@ -475,7 +477,7 @@ fn test_failed_rollback_preserves_retry_on_same_slot() ! {
 		assert slot.state() == .active
 		reopened := new_file_slot(dir)!
 		assert reopened.state() == .active
-		assert reopened.read_image()! == 'old firmware'.bytes()
+		assert reopened.read_image()! == expected_old_firmware
 	}
 }
 
@@ -500,7 +502,7 @@ fn test_reopen_resumes_interrupted_rollback() ! {
 			assert reopened.state() == .active
 			reopened.rollback()!
 			if with_backup {
-				assert reopened.read_image()! == 'old firmware'.bytes()
+				assert reopened.read_image()! == expected_old_firmware
 			} else {
 				assert !os.exists(os.join_path(dir, image_file_name))
 			}
@@ -522,11 +524,11 @@ fn test_retry_after_restoring_image_but_failing_final_commit() ! {
 		assert msg.contains('injected failure at ' + step), msg
 		assert slot.state() == .pending
 	}
-	assert slot.read_image()! == 'old firmware'.bytes()
+	assert slot.read_image()! == expected_old_firmware
 	assert os.exists(os.join_path(dir, previous_file_name))
 	slot.rollback()!
 	assert slot.state() == .active
-	assert slot.read_image()! == 'old firmware'.bytes()
+	assert slot.read_image()! == expected_old_firmware
 	assert !os.exists(os.join_path(dir, previous_file_name))
 }
 
@@ -541,7 +543,7 @@ fn test_reopen_after_interrupted_first_write() ! {
 	assert reopened.state() == .active
 	assert !os.exists(os.join_path(dir, temp_file_name))
 	assert !os.exists(os.join_path(dir, image_file_name))
-	reopened.write_image('first firmware'.bytes())!
+	reopened.write_image(first_firmware)!
 	reopened.mark_bootable()!
 	assert reopened.read_image()! == 'first firmware'.bytes()
 }
@@ -550,7 +552,7 @@ fn test_missing_bootable_image_is_still_an_error() ! {
 	dir := temp_slot_dir('missing_bootable')
 	defer { os.rmdir_all(dir) or {} }
 	mut slot := new_file_slot(dir)!
-	slot.write_image('first firmware'.bytes())!
+	slot.write_image(first_firmware)!
 	slot.mark_bootable()!
 	os.rm(os.join_path(dir, image_file_name))!
 	new_file_slot(dir) or {
