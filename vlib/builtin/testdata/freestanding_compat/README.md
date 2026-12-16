@@ -193,7 +193,7 @@ The C process regression exercises `vfork`, session creation, descriptor duplica
 It checks parent-stack preservation, failed execution, argv/environment, and descriptor flags:
 
 ```sh
-./v -silent vlib/v/compiler_tests/freestanding_process_test.v
+./v -silent vlib/v/compiler_tests/freestanding_process_and_macos_libc_abi_test.v
 ```
 
 The subprocess capture regression covers literal arguments, live environment changes, merged

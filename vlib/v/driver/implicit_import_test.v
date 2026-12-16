@@ -644,6 +644,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 			ast.add_node(flat.Node{ kind: .ident, value: name })
 		}
 		ast.children = [flat.NodeId(0), 1, 2, 3, 4, 5, flat.empty_node]
+		ast.nodes[5].typ = flat.source_type_id('[]typeof(__expr_4)')
 		ast.nodes[5].children_start = 0
 		ast.nodes[5].children_count = i32(ast.children.len)
 		ast.user_code_start = 2
@@ -657,6 +658,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 		assert ast.nodes.map(it.value) == ['first', 'a', 'b', 'second', 'third', 'c', 'd', 'e',
 			'f', 'last']
 		assert ast.children == [flat.NodeId(1), 2, 5, 6, 7, 8, flat.empty_node]
+		assert flat.source_type_name(ast.nodes[8].typ) == '[]typeof(__expr_7)'
 		assert ast.nodes[8].children_start == 0
 		assert ast.nodes[8].children_count == ast.children.len
 		assert ast.user_code_start == 5

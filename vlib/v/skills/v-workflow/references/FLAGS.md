@@ -26,8 +26,14 @@ v run main.v -- --verbose --input=x
 | `-g` | larger binary, V line numbers | whenever you will debug |
 | `-cg` | adds C line numbers too | when you need to step into the C |
 | `-prod` | slower build | release builds only |
+| `-O2` | request level 2 C optimization | tuning without `-prod` |
+| `-Os`, `-Oz` | optimize for size | when size is the constraint |
 | `-showcc` | prints the C command and post-link steps | when a C build or its output goes wrong |
 | `-keepc` | keeps the generated `.c` | when debugging codegen |
+
+`-O0` through `-O3`, `-Os` and `-Oz` request a C optimization level.
+Use `-showcc` to see the arguments passed to the selected compiler. An explicit
+level alone leaves `$if prod` disabled. With `-prod`, it overrides the default level.
 
 `-prod` bypasses the V module-object cache so imported function bodies are available
 for cross-module inlining. Native C support objects keep their separate cache.
@@ -131,8 +137,8 @@ v -W error.v                # warnings as errors
 v -cstrict file.v           # stricter C diagnostics
 ```
 
-`-W` is what a CI job should use: without it a warning does not fail the build and
-the warning count only ever grows.
+Use `-W` in CI to catch warnings. For example, `v -check` warns if a directory has
+no V sources for the target. Adding `-W` or `-prod` makes that check fail.
 
 ## Coverage
 
