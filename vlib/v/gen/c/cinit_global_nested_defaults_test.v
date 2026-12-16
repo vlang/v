@@ -62,6 +62,7 @@ fn main() {
 	assert lines.len == 1, code
 	init := lines[0].all_after(' heap = ')
 	assert init.contains('.slots = {{'), init
-	// Only the outermost literal, which C accepts there, keeps its type.
-	assert init.count('){') == 1, init
+	// The direct initializer of the global is a plain brace list too.
+	assert init.starts_with('{.first = '), init
+	assert init.count('){') == 0, init
 }

@@ -318,7 +318,7 @@ __global (
 
 fn main() {}
 ")
-	assert c_code.contains('__attribute__ ((section (".requests"))) volatile main__Request boot_request = (main__Request){.revision = 2, .id = {((u64)(0x11)), 0x22, 0x33, 0x44}};'), c_code
+	assert c_code.contains('__attribute__ ((section (".requests"))) volatile main__Request boot_request = {.revision = 2, .id = {((u64)(0x11)), 0x22, 0x33, 0x44}};'), c_code
 	assert !c_code.contains('boot_request = ({'), c_code
 	assert !c_code.contains('memmove(boot_request'), c_code
 }
