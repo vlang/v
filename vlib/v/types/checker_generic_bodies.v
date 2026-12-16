@@ -178,10 +178,14 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 	dependent := tc.type_param_dependent_names(node, params)
 	mut statements := map[int]bool{}
 	for err in open.errors {
+		if err.kind == .return_mismatch && tc.generic_return_in_comptime_scope(err.node, fn_idx) {
+			continue
+		}
 		if is_visibility_error(err.msg)
 			|| is_generic_return_arity_error(err)
 			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
-				&& tc.operand_is_plain(err.node) && !tc.value_is_type_tested(err.node, fn_idx)
+				&& tc.operand_is_plain(err.node)
+				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0)
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements))
@@ -191,6 +195,23 @@ fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx 
 			tc.errors << err
 		}
 	}
+}
+
+// A return inside a reflected loop or conditional may never be selected.
+// Leave those statements to the specialized body.
+fn (tc &TypeChecker) generic_return_in_comptime_scope(id flat.NodeId, fn_idx int) bool {
+	mut current := id
+	for _ in 0 .. 4096 {
+		if int(current) == fn_idx {
+			return false
+		}
+		node := tc.checked_node(current) or { return true }
+		if node.kind in [.comptime_for, .comptime_if] {
+			return true
+		}
+		current = tc.direct_parent_id(current)
+	}
+	return true
 }
 
 fn is_generic_return_arity_error(err TypeError) bool {

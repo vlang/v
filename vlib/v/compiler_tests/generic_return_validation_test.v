@@ -103,3 +103,25 @@ fn main() {}
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('cannot use `string` as type `int` in return argument'), result.output
 }
+
+fn test_inactive_generic_returns_are_not_diagnosed() {
+	source := r'struct Empty {}
+
+fn inactive[T](value T) int {
+	_ = value
+	$for field in T.fields {
+		return 1, 2
+	}
+	$if T is int {
+		return 3, 4
+	}
+	return 0
+}
+
+fn main() {
+	assert inactive(Empty{}) == 0
+}
+'
+	result := check_generic_return_source('inactive', source, false)
+	assert result.exit_code == 0, result.output
+}

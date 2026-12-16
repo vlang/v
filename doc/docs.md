@@ -6229,9 +6229,9 @@ Cross-module privacy violations that do not depend on type parameters are diagno
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
 
-Generic declarations also check explicit return statements before instantiation. A return must
-supply the declared number of values, and a value whose type is already known must match a
-concrete return type. Checks that depend on a type argument remain part of instantiation.
+Before instantiation, generic declarations check the number of explicit return values and
+compare simple values of known type with the declared concrete return type. Checks that
+depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
