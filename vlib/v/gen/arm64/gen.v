@@ -626,9 +626,17 @@ fn (mut g Gen) gen_func(func_idx int) {
 	g.stack_size = (slot_offset + 15) & ~0xF
 
 	fn_start := g.text_offset()
-	sym_name := '_' + func.name
+	mut sym_name := '_' + func.name
 	g.macho.add_symbol(sym_name, u64(fn_start), true, 1)
 	g.fn_offsets[func.name] = fn_start
+
+	if func_idx == g.m.array_push_id && !g.freestanding && 'memcpy' !in g.m.export_c_names
+		&& g.emit_array_push_leaf(func) {
+		// Keep the framed fallback in its own unwind range.
+		g.macho.unwind_saved_pairs[sym_name] = unwind_frameless
+		sym_name = 'l_v_array_push_fallback'
+		g.macho.add_symbol(sym_name, u64(g.text_offset()), false, 1)
+	}
 
 	// Prologue: stp fp, lr, [sp, -16]! ; mov fp, sp ; sub sp, sp, #frame
 	g.frameless = g.frameless && g.stack_size == 0 && g.ra_clobbers.len == 0
@@ -2332,6 +2340,61 @@ fn (mut g Gen) gen_empty_array(val_id int, instr ssa.Instruction, name string) b
 	g.emit_store_pair_fp(int(xzr), int(xzr), off + 16)
 	g.emit_mov_imm(8, 16) // managed storage
 	g.emit_store_pair_fp(8, size, off + 32)
+	return true
+}
+
+// Handle common append widths before creating the frame for growth, slice
+// cloning and memcpy. Keep x0 (array) and x1 (source) intact for fallback.
+fn (mut g Gen) emit_array_push_leaf(func &ssa.Function) bool {
+	if func.params.len != 2 || func.typ != 0 { return false }
+	typ := g.ptr_elem_type(func.params[0])
+	if typ <= 0 || g.m.type_store.types[typ].fields.len != 6 || g.m.type_size(typ) != 48
+		|| g.m.struct_field_offset(typ, 2) != 16 || g.m.struct_field_size(typ, 2) != 8
+		|| g.m.struct_field_size(typ, 3) != 8 || g.m.struct_field_size(typ, 5) != 8
+		|| g.m.struct_field_offset(typ, 3) != 24 || g.m.struct_field_offset(typ, 4) != 32
+		|| g.m.struct_field_offset(typ, 5) != 40 {
+		return false
+	}
+	g.emit32(asm_ldp_offset(Reg(2), Reg(3), Reg(0), 2))
+	g.emit32(asm_cmp_reg(Reg(2), Reg(3)))
+	full := g.text_words.len
+	g.emit32(0)
+	// Load the flags (low word) and element size together.
+	g.emit32(asm_ldp_offset(Reg(4), Reg(3), Reg(0), 4))
+	slice := g.text_words.len
+	g.emit32(0)
+	g.emit32(asm_ldr(Reg(4), Reg(0)))
+	g.emit32(asm_madd(Reg(4), Reg(2), Reg(3), Reg(4)))
+	g.emit32(asm_add_imm(Reg(2), Reg(2), 1))
+	for width in [8, 1, 4, 24, 16, 32, 48, 2] {
+		g.emit32(asm_cmp_imm(Reg(3), u32(width)))
+		next := g.text_words.len
+		g.emit32(0)
+		if width < 16 {
+			g.emit_integer_load(5, 1, width, 0, false)
+			g.emit32(match width {
+				1 { asm_str_imm_b(Reg(5), Reg(4), 0) }
+				2 { asm_str_imm_h(Reg(5), Reg(4), 0) }
+				4 { asm_str_imm_w(Reg(5), Reg(4), 0) }
+				else { asm_str(Reg(5), Reg(4)) }
+			})
+		} else {
+			for i in 0 .. width / 16 {
+				g.emit32(asm_ldr_q_imm(16 + i, Reg(1), u32(i)))
+			}
+			if width == 24 { g.emit32(asm_ldr_imm(Reg(5), Reg(1), 2)) }
+			for i in 0 .. width / 16 {
+				g.emit32(asm_str_q_imm(16 + i, Reg(4), u32(i)))
+			}
+			if width == 24 { g.emit32(asm_str_imm(Reg(5), Reg(4), 2)) }
+		}
+		g.emit32(asm_str_imm(Reg(2), Reg(0), 2))
+		g.emit32(asm_ret())
+		g.text_words[next] = asm_b_cond(cond_ne, i32(g.text_words.len - next))
+	}
+	g.text_words[full] = asm_b_cond(cond_ge, i32(g.text_words.len - full))
+	// TBNZ w4, #6, fallback tests ArrayFlags.is_slice.
+	g.text_words[slice] = u32(0x37300004) | (u32(g.text_words.len - slice) << 5)
 	return true
 }
 
