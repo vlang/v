@@ -130,7 +130,7 @@ fn test_doc_reorders_arrays_by_k() {
 	src := '{"version":4,"tags":["a","b","c","d"],"orders":[{"uid":482913077,"lines":[1,2,3]},{"uid":731004512,"lines":[]}]}'
 	root := d.parse(src.bytes())?
 	reorder(root, 2)
-	mut out := []u8{}
+	mut out := []u8{cap: src.len}
 	encode_into(mut out, root)
 	assert out.bytestr() == '{"version":4,"tags":["b","a","d","c"],"orders":[{"uid":731004512,"lines":[]},{"uid":482913077,"lines":[2,1,3]}]}'
 	root1 := d.parse('[1,2,3,4]'.bytes())?
@@ -275,8 +275,8 @@ struct Page {
 fn enc[T](v T) string {
 	mut out := []u8{}
 	encode_into(mut out, v)
-	// and again with room to spare: the writers take a fast path when out has capacity
-	mut roomy := []u8{cap: 4096}
+	// Exercise the fast path with enough capacity for the entire encoding.
+	mut roomy := []u8{cap: out.len}
 	encode_into(mut roomy, v)
 	assert roomy == out
 	return out.bytestr()
