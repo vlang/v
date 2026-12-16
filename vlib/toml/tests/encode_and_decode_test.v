@@ -1530,11 +1530,11 @@ fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
 // mixed_nesting alternates array and inline-table containers along one
 // chain, so the shared counter counts both forms in a single document.
 fn mixed_nesting(n int) string {
-	mut opens := []string{}
+	mut opens := []string{cap: n}
 	for i in 0 .. n {
 		opens << if i % 2 == 0 { '[' } else { '{key = ' }
 	}
-	mut closing := []string{}
+	mut closing := []string{cap: n}
 	for i := n - 1; i >= 0; i-- {
 		closing << if opens[i].len == 1 { ']' } else { '}' }
 	}

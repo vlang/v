@@ -169,11 +169,7 @@ fn test_struct_round_trip_preserves_dotted_keys() {
 	d := toml.decode[Holder](enc) or { panic('redecode failed: ${err.msg()}') }
 	inner := d.nested.inner
 	assert inner.len == 1
-	mut keys := []string{}
-	for k, _ in inner {
-		keys << k
-	}
-	assert keys == [src_key]
+	assert inner.keys() == [src_key]
 }
 
 const toml_table_text = '

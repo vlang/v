@@ -118,8 +118,8 @@ fn test_decode_rune_at() {
 
 fn test_decode_rune_at_walks_a_string() {
 	s := 'a©\xff★\x00🚀'
-	mut runes := []rune{}
-	mut sizes := []int{}
+	mut runes := []rune{cap: 6}
+	mut sizes := []int{cap: 6}
 	mut i := 0
 	for {
 		r, size := utf8.decode_rune_at(s, i)
