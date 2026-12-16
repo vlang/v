@@ -44,9 +44,9 @@ fn narrow_cas_u16(ptr &u16, old u16, new u16, order Ordering) bool {
 	return C.atomic_compare_exchange_strong_u16(voidptr(ptr), voidptr(&expected), new)
 }
 
-// Word-sized fallbacks for targets without native primitives.
-$if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
-	$if arm32 || rv32 {
+// Word-sized fallbacks for targets without native primitives (rv32).
+$if !amd64 && !i386 && !arm64 && !rv64 && !ppc && !arm32 && !ppc64 && !ppc64le && !s390x && !loongarch64 && !sparc64 {
+	$if rv32 {
 		#flag -latomic
 	}
 	fn C.atomic_load_u32(voidptr) u32
@@ -87,8 +87,9 @@ $if !amd64 && !i386 && !arm64 && !rv64 && !ppc {
 		mut expected := old
 		return C.atomic_compare_exchange_strong_u64(voidptr(ptr), voidptr(&expected), new)
 	}
-} $else $if ppc {
-	// 32-bit PowerPC has no doubleword reserve form; use the C path for 64-bit.
+} $else $if arm32 || ppc {
+	// ARMv7 and 32-bit PowerPC have native 32-bit primitives, but no portable
+	// doubleword reserve form; use the C path for 64-bit.
 	#flag -latomic
 
 	fn C.atomic_load_u64(voidptr) u64
