@@ -45,7 +45,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 	}
 	for path in paths {
 		directory := os.real_path(if os.is_dir(path) { path } else { os.dir(path) })
-		selected := pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target)
+		selected := pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c', prefs.target).filter(c_backend_source(it))
 		if !os.is_dir(path) && os.real_path(path) !in selected {
 			return error('`${path}` is not selected by the host C backend; explicit inputs must be compatible non-test source files')
 		}

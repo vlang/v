@@ -32,3 +32,23 @@ fn test_project_sources_match_the_c_host_backend_family() {
 	assert 'backendfiles.c.v' in names
 	assert 'backendfiles.wasm.v' !in names
 }
+
+fn test_c_backend_selection_applies_to_root_paths() {
+	dir := os.join_path(os.vtmp_dir(), 'vverify_roots_${rand.uuid_v4()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer { os.rmdir_all(dir) or {} }
+	for suffix in ['c', 'wasm', 'native', 'js'] {
+		file := os.join_path(dir, 'root.${suffix}.v')
+		os.write_file(file, 'module main\nfn read() u32 { return 1 }') or { panic(err) }
+		if suffix != 'c' {
+			if _ := load_verification_project([file]) {
+				assert false, 'unexpected host C input ${file}'
+			} else {
+				assert err.msg().contains('not selected by the host C backend')
+			}
+		}
+	}
+	project := load_verification_project([dir]) or { panic(err) }
+	assert project.sources.len == 1
+	assert os.file_name(project.sources[0].file) == 'root.c.v'
+}

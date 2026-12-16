@@ -984,6 +984,17 @@ fn must_get(mut cache Cache, uri string) CacheEntry {
 	return cache.get(uri) or { panic('missing ${uri}') }
 }
 
+@[manualfree]
+fn assert_vfs_bytes(data []u8, expected string) {
+	// Borrow the caller's buffer for this comparison, including any embedded zero bytes.
+	actual := if data.len == 0 {
+		''
+	} else {
+		unsafe { tos(data.data, data.len) }
+	}
+	assert actual == expected
+}
+
 fn assert_missing(mut cache Cache, uri string) {
 	if entry := cache.get(uri) {
 		assert false, 'expected ${uri} to be missing, got ${entry.data.len} bytes'
@@ -994,7 +1005,7 @@ fn test_put_and_get() {
 	mut cache := new_test_cache(4, 1024, 100)
 	assert cache.put('a', 'alpha'.bytes())
 	entry := must_get(mut cache, 'a')
-	assert entry.data.bytestr() == 'alpha'
+	assert_vfs_bytes(entry.data, 'alpha')
 	assert entry.stored_at == 1000
 }
 
@@ -1100,7 +1111,7 @@ fn test_stats() {
 	assert cache.put('a', 'aaa'.bytes())
 	assert cache.put('b', 'bb'.bytes())
 	entry := must_get(mut cache, 'b')
-	assert entry.data.bytestr() == 'bb'
+	assert_vfs_bytes(entry.data, 'bb')
 	assert_missing(mut cache, 'a')
 	stats := cache.stats()
 	assert stats.entries == 1
@@ -1116,7 +1127,7 @@ fn test_put_replaces_existing_entry() {
 	cache.now_override = 1001
 	assert cache.put('a', 'new'.bytes())
 	entry := must_get(mut cache, 'a')
-	assert entry.data.bytestr() == 'new'
+	assert_vfs_bytes(entry.data, 'new')
 	assert entry.stored_at == 1001
 	assert cache.stats().entries == 1
 	assert cache.stats().bytes == 3
@@ -1133,7 +1144,7 @@ fn test_entry_metadata_roundtrip() {
 	entry := must_get(mut cache, 'res://a')
 	assert entry.mime_type == 'text/plain'
 	assert entry.digest == 'sha256:abc'
-	assert entry.data.bytestr() == 'body'
+	assert_vfs_bytes(entry.data, 'body')
 }
 
 fn test_invalid_config() {
@@ -1494,9 +1505,9 @@ fn test_resource_read_and_cache() {
 	assert counters.read_count('notes://alpha') == 0
 
 	first := mounted.read_file('resources/notes/alpha')!
-	assert first.bytestr() == fixture_alpha
+	assert_vfs_bytes(first, fixture_alpha)
 	second := mounted.read_file('resources/notes/alpha')!
-	assert second.bytestr() == fixture_alpha
+	assert_vfs_bytes(second, fixture_alpha)
 	assert counters.read_count('notes://alpha') == 1
 
 	// A tool call clears the server's cache, so the next read goes out again.
@@ -1504,13 +1515,13 @@ fn test_resource_read_and_cache() {
 		'text': json.Any('hello')
 	})!
 	assert out.status == ToolStatus.text
-	assert out.bytes.bytestr() == '"hello"'
+	assert_vfs_bytes(out.bytes, '"hello"')
 	third := mounted.read_file('resources/notes/alpha')!
-	assert third.bytestr() == fixture_alpha
+	assert_vfs_bytes(third, fixture_alpha)
 	assert counters.read_count('notes://alpha') == 2
 
 	guide := mounted.read_file('resources/notes/team/docs/guide')!
-	assert guide.bytestr() == fixture_guide
+	assert_vfs_bytes(guide, fixture_guide)
 }
 
 fn test_multipart_and_blob_resource_reads() {
@@ -1525,14 +1536,15 @@ fn test_multipart_and_blob_resource_reads() {
 
 	// A multipart reply stays the raw JSON array of content blocks.
 	multipart := mounted.read_file('resources/multi/blocks')!
-	blocks := json.decode_standard[[]json.Any](multipart.bytestr())!
+	raw := multipart.bytestr()
+	blocks := json.decode_standard[[]json.Any](raw)!
 	assert blocks.len == 2
-	assert multipart.bytestr().contains('first block')
-	assert multipart.bytestr().contains('second block')
+	assert raw.contains('first block')
+	assert raw.contains('second block')
 
 	// A single blob block is base64-decoded to its bytes.
 	blob := mounted.read_file('resources/blob/data')!
-	assert blob.bytestr() == 'binary\x00data'
+	assert_vfs_bytes(blob, 'binary\x00data')
 }
 
 fn test_skill_digest_mismatch() {
@@ -1546,7 +1558,7 @@ fn test_skill_digest_mismatch() {
 	}
 
 	good := mounted.read_file('skills/demo/SKILL.md')!
-	assert good.bytestr() == fixture_skill_md
+	assert_vfs_bytes(good, fixture_skill_md)
 	mut mismatch := ''
 	if _ := mounted.read_file('skills/demo/references/bad.txt') {
 		assert false, 'corrupt skill file must not read'
@@ -1570,11 +1582,11 @@ fn test_tool_result_selection() {
 		'text': json.Any('hello')
 	})!
 	assert text.status == ToolStatus.text
-	assert text.bytes.bytestr() == '"hello"'
+	assert_vfs_bytes(text.bytes, '"hello"')
 
 	structured := mounted.invoke('tools/structured', map[string]json.Any{})!
 	assert structured.status == ToolStatus.json
-	assert structured.bytes.bytestr() == '{"answer":42}'
+	assert_vfs_bytes(structured.bytes, '{"answer":42}')
 
 	failed := mounted.invoke('tools/echo', {
 		'text': json.Any('fail')
@@ -1597,7 +1609,7 @@ fn test_io_fs_interfaces() {
 	assert !info.is_dir()
 	assert info.size() == u64(fixture_alpha.len)
 	data := fs.read_file(mounted, 'resources/notes/alpha')!
-	assert data.bytestr() == fixture_alpha
+	assert_vfs_bytes(data, fixture_alpha)
 	entries := fs.read_dir(mounted, 'resources')!
 	assert entries.any(it.name() == 'notes')
 	assert entries.any(it.name() == 'page')
@@ -1822,16 +1834,16 @@ fn test_multi_server_parent_resource_routing() {
 
 	// The existing guide child moves each parent resource below ~value.
 	parent_b := mounted.read_file('b/resources/notes/team/docs/~value')!
-	assert parent_b.bytestr() == 'parent from b'
+	assert_vfs_bytes(parent_b, 'parent from b')
 	assert counters_a.read_count('notes://team/docs') == 0
 	assert counters_b.read_count('notes://team/docs') == 1
 
 	// The merged alias shares the same owner and cache entry.
 	merged_b := mounted.read_file('resources/notes/team/docs/b:~value')!
-	assert merged_b.bytestr() == 'parent from b'
+	assert_vfs_bytes(merged_b, 'parent from b')
 	assert counters_b.read_count('notes://team/docs') == 1
 	parent_a := mounted.read_file('resources/notes/team/docs/a:~value')!
-	assert parent_a.bytestr() == 'parent from a'
+	assert_vfs_bytes(parent_a, 'parent from a')
 	assert counters_a.read_count('notes://team/docs') == 1
 }
 
