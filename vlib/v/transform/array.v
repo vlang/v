@@ -3236,12 +3236,13 @@ fn (mut t Transformer) transform_array_predicate(predicate_id NodeId, default_el
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { default_elem_name }
+	// A lambda parameter belongs to the callback, even when an enclosing local has that name.
+	elem_name := default_elem_name
 	old_elem_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type_id, raw_elem_type_id)
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -3347,13 +3348,13 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 			}
 		}
 	}
-	elem_name := if lambda_param.len > 0 { lambda_param } else { elem_name_default }
+	elem_name := elem_name_default
 	elem_decl := t.make_decl_assign_typed(elem_name, elem_expr, elem_type)
 	old_elem_id := t.var_type(elem_name)
 
 	t.set_var_type_with_raw(elem_name, elem_type, t.array_receiver_raw_elem_type(fn_node, elem_type))
 	predicate_source := if lambda_param.len > 0 {
-		predicate_expr_id
+		t.substitute_ident(predicate_expr_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(predicate_expr_id, 'it', elem_name)
 	}
@@ -3450,9 +3451,9 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 		}
 	}
 	mut map_fn_name := ''
-	elem_name := if lambda_param.len > 0 { lambda_param } else { t.new_temp('map_it') }
+	elem_name := t.new_temp('map_it')
 	mapped_source := if lambda_param.len > 0 {
-		map_id
+		t.substitute_ident(map_id, lambda_param, elem_name)
 	} else {
 		t.substitute_ident(map_id, 'it', elem_name)
 	}
@@ -6134,12 +6135,18 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 		}
 		return new_id
 	}
+	if node.kind == .sizeof_expr && node.children_count == 0 && node.value_text() == name {
+		// A bare sizeof operand can be stored as text instead of an identifier child.
+		return t.add_unary(t.make_ident(replacement), Node{ kind: .sizeof_expr, typ: flat.source_type_uint })
+	}
 	if node.kind == .lambda_expr && node.children_count > 1 {
-		first := t.first_child_node(node)
-		if first.kind == .ident && first.value == name { return id }
+		for i in 0 .. node.children_count - 1 {
+			param := t.a.child_node(&node, i)
+			if param.kind == .ident && param.value == name { return id }
+		}
 	}
 	if node.kind == .fn_literal && !t.fn_literal_captures_name(id, name) { return id }
-	if node.kind == .call && node.children_count > 1 {
+	if name == 'it' && node.kind == .call && node.children_count > 1 {
 		fn_id := t.first_child(node)
 		fn_node := t.node_value(fn_id)
 		if fn_node.kind == .selector && fn_node.value in ['any', 'all', 'count', 'filter', 'map']
@@ -6147,7 +6154,12 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 			mut new_children := []NodeId{cap: node.children_count}
 			new_children << t.substitute_ident(fn_id, name, replacement)
 			for i in 1 .. node.children_count {
-				new_children << t.child(node, i)
+				arg := t.child(node, i)
+				new_children << if t.a.node(arg).kind == .lambda_expr {
+					t.substitute_ident(arg, name, replacement)
+				} else {
+					arg
+				}
 			}
 			return t.copy_node_with_children(Node{ ...node, is_mut: false }, new_children)
 		}
@@ -6157,7 +6169,7 @@ fn (mut t Transformer) substitute_ident(id NodeId, name string, replacement stri
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child := t.a.node(child_id)
-		if name == 'it' && node.kind == .array_init && child.kind == .field_init && child.value == 'init' {
+		if name in ['it', 'index'] && node.kind == .array_init && child.kind == .field_init && child.value == 'init' {
 			new_children << child_id
 			continue
 		}
