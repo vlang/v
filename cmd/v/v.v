@@ -491,7 +491,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(tool_build_environment(true))
+	build.set_environment(tool_build_environment(name, true))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -843,13 +843,12 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
-	mut environment := os.environ()
-	// The prefix already includes VFLAGS. Keep the original environment for the tool,
-	// but do not prepend the flags twice or retry its build with another compiler.
-	environment['VFLAGS'] = ''
+	// The prefix already includes VFLAGS. Build with tool_build_environment, which clears
+	// it (and VCOVDIR for the test runners), so the flags are not prepended twice, and do
+	// not retry the build with another compiler.
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(environment)
+	build.set_environment(tool_build_environment(tool_name, false))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -910,6 +909,9 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 		// vfmt reads `-path` from VFLAGS itself, to find the modules a file imports.
 		// Building it with them only made a new build of the tool for every `-path`.
 		compile_args = external_tool_args_without_path(compile_args)
+	}
+	if tool_name in tools_built_without_coverage {
+		compile_args = external_tool_args_without_coverage(compile_args)
 	}
 	if tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		compile_args = external_tool_args_without_gc(compile_args)
@@ -979,12 +981,22 @@ fn external_tool_args_without_target(args []string) []string {
 
 // external_tool_args_without_path removes `-path` and its value.
 fn external_tool_args_without_path(args []string) []string {
+	return external_tool_args_without_options(args, ['-path'])
+}
+
+// external_tool_args_without_coverage removes `-coverage` or `-cov` and its folder.
+fn external_tool_args_without_coverage(args []string) []string {
+	return external_tool_args_without_options(args, ['-coverage', '-cov'])
+}
+
+// external_tool_args_without_options removes each of `options` and the value after it.
+fn external_tool_args_without_options(args []string, options []string) []string {
 	mut result := []string{cap: args.len}
-	mut skip_path_value := false
+	mut skip_option_value := false
 	mut value_follows := false
 	for i, arg in args {
-		if skip_path_value {
-			skip_path_value = false
+		if skip_option_value {
+			skip_option_value = false
 			continue
 		}
 		if value_follows {
@@ -992,8 +1004,8 @@ fn external_tool_args_without_path(args []string) []string {
 			value_follows = false
 			continue
 		}
-		if arg == '-path' {
-			skip_path_value = true
+		if arg in options {
+			skip_option_value = true
 			continue
 		}
 		result << arg

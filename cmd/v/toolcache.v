@@ -467,6 +467,11 @@ const ambient_build_variables = ['CFLAGS', 'LDFLAGS', 'VCOVDIR', 'PKG_CONFIG_PAT
 
 const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 
+// tools_built_without_coverage are the test runners. `-coverage <dir>` and `VCOVDIR` describe
+// the tests that they compile, which get both at runtime. The runner itself is built without
+// coverage, so that its own sources stay out of the reports and a new folder reuses its binary.
+const tools_built_without_coverage = ['vtest', 'vtest-self']
+
 // tool_cache_key derives the content address of a cached tool binary. Everything that can
 // change the produced executable without being visible in the recorded source manifest has
 // to be part of it: the V executable, the tool's own sources, and the build flags.
@@ -488,6 +493,9 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	// coverage directory must not be handed back once that setting is gone.
 	for name in ambient_build_variables {
 		if options.optional_compiler && name in optional_compiler_target_flags {
+			continue
+		}
+		if name == 'VCOVDIR' && tool_name in tools_built_without_coverage {
 			continue
 		}
 		parts << 'env${tool_cache_field_separator}${name}${tool_cache_field_separator}${os.getenv(name)}'
@@ -1302,26 +1310,35 @@ fn unique_cache_path_token(attempt int) string {
 // tool_cache_build_lock_wait bounds the wait for another process building the same tool.
 const tool_cache_build_lock_wait = 30 * time.minute
 
-// tool_build_environment keeps target link inputs out of the host compiler bootstrap.
-fn tool_build_environment(optional_compiler bool) map[string]string {
+// tool_build_environment keeps target link inputs out of the host compiler bootstrap, and
+// coverage out of the test runners.
+fn tool_build_environment(tool_name string, optional_compiler bool) map[string]string {
 	mut environment := os.environ()
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
 	if optional_compiler {
-		$if windows {
-			// Windows looks up environment variables case-insensitively.
-			for name in environment.keys() {
-				if name.to_upper_ascii() in optional_compiler_target_flags {
-					environment.delete(name)
-				}
-			}
-		} $else {
-			for name in optional_compiler_target_flags {
+		delete_environment_variables(mut environment, optional_compiler_target_flags)
+	}
+	if tool_name in tools_built_without_coverage {
+		delete_environment_variables(mut environment, ['VCOVDIR'])
+	}
+	return environment
+}
+
+// delete_environment_variables removes the variables `names` from `environment`.
+fn delete_environment_variables(mut environment map[string]string, names []string) {
+	$if windows {
+		// Windows looks up environment variables case-insensitively.
+		for name in environment.keys() {
+			if name.to_upper_ascii() in names {
 				environment.delete(name)
 			}
 		}
+	} $else {
+		for name in names {
+			environment.delete(name)
+		}
 	}
-	return environment
 }
 
 // build_tool_binary compiles the tool into its cache slot and records its source closure.
@@ -1363,7 +1380,7 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	build_args << ['-dump-files', dumped, '-o', staged, entry.source]
 	mut process := os.new_process(vexe)
 	process.set_args(build_args)
-	process.set_environment(tool_build_environment(entry.optional_compiler))
+	process.set_environment(tool_build_environment(entry.name, entry.optional_compiler))
 	process.set_redirect_stdio_merged()
 	// Drain the pipe while the child is still running. Waiting first deadlocks as soon as
 	// the build produces more output than the pipe buffer holds -- a few hundred V

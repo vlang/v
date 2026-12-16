@@ -600,7 +600,7 @@ fn test_the_cache_key_covers_vflags() {
 		optional_compiler: true
 	}
 	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
-	assert tool_build_environment(true)['VFLAGS'] == ''
+	assert tool_build_environment('v3_full', true)['VFLAGS'] == ''
 	os.setenv('VFLAGS', '-cc clang -prod', true)
 	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
 	// The optional compilers are built without VFLAGS: one build serves all of its values.
@@ -1413,11 +1413,42 @@ fn test_the_cache_key_covers_ambient_native_flags() {
 		os.setenv('ldflags', 'target-only.o', true)
 		assert os.getenv('CFLAGS') == '-DOPTIONAL_TARGET=1'
 		assert os.getenv('LDFLAGS') == 'target-only.o'
-		assert tool_build_environment(true).keys().all(it.to_upper_ascii() !in [
+		assert tool_build_environment('v3_full', true).keys().all(it.to_upper_ascii() !in [
 			'CFLAGS',
 			'LDFLAGS',
 		])
 	}
+}
+
+// The test runners get `VCOVDIR` at runtime and pass it to the tests they compile. Their own
+// build is the same for every folder, which therefore is not part of their key.
+fn test_the_test_runner_is_built_without_the_coverage_folder() {
+	directory := toolcache_test_dir('coverage')
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	vexe := os.join_path(directory, 'v')
+	os.write_file(vexe, 'a pretend V executable')!
+	source := os.join_path(directory, 'vtest.v')
+	os.write_file(source, 'module main\n')!
+	previous := os.getenv_opt('VCOVDIR') or { '' }
+	defer {
+		if previous == '' {
+			os.unsetenv('VCOVDIR')
+		} else {
+			os.setenv('VCOVDIR', previous, true)
+		}
+	}
+	folder := os.join_path(directory, 'coverage')
+	for tool in ['vtest', 'vtest-self', 'vdemo'] {
+		os.setenv('VCOVDIR', '', true)
+		baseline := tool_cache_key(vexe, tool, [source], [])
+		os.setenv('VCOVDIR', folder, true)
+		runner := tool in tools_built_without_coverage
+		assert (tool_cache_key(vexe, tool, [source], []) == baseline) == runner, tool
+		assert (tool_build_environment(tool, false)['VCOVDIR'] or { '' } == '') == runner, tool
+	}
+	assert tools_built_without_coverage == ['vtest', 'vtest-self']
 }
 
 // A tool that compiles local C sources or includes local headers has to be rebuilt when any
