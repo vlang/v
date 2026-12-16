@@ -401,7 +401,7 @@ fn test_middleware_passes_through() {
 }
 
 fn test_middleware_allocates_nothing() {
-	raw := 'GET /j HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip, br\r\n\r\n'.bytes()
+	raw := request_bytes('GET /j HTTP/1.1\r\nHost: h\r\nAccept-Encoding: gzip, br\r\n\r\n')
 	mut f := Frame{}
 	n := frame(raw, mut f, Limits{})!
 	mut c := Ctx.new()
@@ -450,7 +450,7 @@ fn test_put_spare_full_and_slice() {
 fn test_views_share_memory() {
 	buf := 'GET /abc HTTP/1.1'.bytes()
 	v := view(buf, 4, 4)
-	assert v.bytestr() == '/abc'
+	assert str_view(v, 0, v.len) == '/abc'
 	assert unsafe { &u8(v.data) } == unsafe { &u8(buf.data) + 4 }
 	s := str_view(buf, 4, 4)
 	assert s == '/abc'
@@ -462,10 +462,10 @@ fn test_case_and_tokens() {
 	assert eq_ci('Content-Length', 'content-length')
 	assert !eq_ci('Content-Lengt', 'content-length')
 	assert lower(`A`) == `a` && lower(`z`) == `z` && lower(`-`) == `-`
-	for c in "!#$%&'*+-.^_`|~09azAZ".bytes() {
+	for c in "!#$%&'*+-.^_`|~09azAZ" {
 		assert is_tchar(c)
 	}
-	for c in ' \t"(),/:;<=>?@[\\]{}\x7f\x00'.bytes() {
+	for c in ' \t"(),/:;<=>?@[\\]{}\x7f\x00' {
 		assert !is_tchar(c)
 	}
 }
@@ -483,7 +483,7 @@ fn test_parse_i64() {
 }
 
 fn test_helpers_allocate_nothing() {
-	buf := 'GET /abc HTTP/1.1'.bytes()
+	buf := request_bytes('GET /abc HTTP/1.1')
 	mut out := []u8{cap: 4096}
 	before := allocated_bytes()
 	for i in 0 .. 10000 {
@@ -699,7 +699,10 @@ fn run_forms(mut u Ctx, mut m Ctx) {
 }
 
 fn parse_msg(raw string) !Head {
-	buf := raw.bytes()
+	return parse_request_bytes(raw.bytes())
+}
+
+fn parse_request_bytes(buf []u8) !Head {
 	mut f := Frame{}
 	frame(buf, mut f, Limits{})!
 	if f.head_end <= 0 {
@@ -784,14 +787,21 @@ fn test_host_values() {
 	}
 }
 
-fn test_too_many_fields_is_431() {
-	mut raw := strings.new_builder(32 * 12)
-	raw.write_string('GET / HTTP/1.1\r\nHost: x\r\n')
-	for i in 0 .. 32 {
-		raw.write_string('X-${i}: v\r\n')
+// numbered_request adds one X- header per index in first .. end after Host.
+fn numbered_request(first int, end int) []u8 {
+	mut raw := []u8{cap: 32 + (end - first) * 12}
+	append_str(mut raw, 'GET / HTTP/1.1\r\nHost: x\r\n')
+	for i in first .. end {
+		append_str(mut raw, 'X-')
+		append_int(mut raw, i)
+		append_str(mut raw, ': v\r\n')
 	}
-	raw.write_string('\r\n')
-	parse_msg(raw.str()) or {
+	append_str(mut raw, '\r\n')
+	return raw
+}
+
+fn test_too_many_fields_is_431() {
+	parse_request_bytes(numbered_request(0, 32)) or {
 		assert err.code() == 431
 		return
 	}
@@ -799,13 +809,7 @@ fn test_too_many_fields_is_431() {
 }
 
 fn test_exactly_max_fields_is_accepted() {
-	mut raw := strings.new_builder(max_fields * 12)
-	raw.write_string('GET / HTTP/1.1\r\nHost: x\r\n')
-	for i in 1 .. max_fields {
-		raw.write_string('X-${i}: v\r\n')
-	}
-	raw.write_string('\r\n')
-	h := parse_msg(raw.str())!
+	h := parse_request_bytes(numbered_request(1, max_fields))!
 	assert h.nfields == max_fields
 }
 
@@ -827,8 +831,7 @@ fn test_allocated_bytes_sees_an_allocation() {
 }
 
 fn test_parse_allocates_nothing() {
-	buf :=
-		'GET /baseline11?a=13&b=42 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: wrk\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n'.bytes()
+	buf := request_bytes('GET /baseline11?a=13&b=42 HTTP/1.1\r\nHost: localhost\r\nUser-Agent: wrk\r\nAccept: */*\r\nConnection: keep-alive\r\n\r\n')
 	mut f := Frame{}
 	n := frame(buf, mut f, Limits{})!
 	assert n == buf.len
@@ -875,7 +878,7 @@ fn test_cl_value_must_be_digits() {
 }
 
 fn test_frame_fast_resumes_with_the_same_head() {
-	buf := 'POST /save HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nok'.bytes()
+	buf := request_bytes('POST /save HTTP/1.1\r\nHost: x\r\nContent-Length: 2\r\n\r\nok')
 	mut f := Frame{}
 	mut h := Head{}
 	for i in 0 .. buf.len {
@@ -890,14 +893,14 @@ fn test_frame_fast_resumes_with_the_same_head() {
 }
 
 fn test_scan_words_keep_input_byte_order() {
-	buf := 'x12345678'.bytes()
+	buf := request_bytes('x12345678')
 	assert unsafe { load4(&buf[1]) } == 0x34333231
 	assert unsafe { load8(&buf[1]) } == 0x3837363534333231
 }
 
 fn test_value_end_matches_bytewise_control_boundary() {
+	mut buf := []u8{len: 32, init: `a`}
 	for c in [u8(0x1f), 0x20, 0x7f, 0x80, 0x09] {
-		mut buf := []u8{len: 32, init: `a`}
 		for offset in 0 .. 24 {
 			buf[offset] = c
 			expected := if c == 0x1f || c == 0x7f { offset } else { buf.len }
@@ -910,7 +913,7 @@ fn test_value_end_matches_bytewise_control_boundary() {
 const chunked_req = 'POST /c HTTP/1.1\r\nHost: x\r\ntransfer-encoding: Chunked\r\n\r\n' +
 	'4;name=val\r\nWiki\r\n5 ; a = "q\\"x"\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\nX-Trailer: 1\r\n\r\n'
 
-// request_bytes borrows a request for read-only framing checks.
+// request_bytes borrows a fixture for read-only checks.
 fn request_bytes(s string) []u8 {
 	// The fixture stays alive and unchanged for the lifetime of the view.
 	return unsafe { s.str.vbytes(s.len) }
