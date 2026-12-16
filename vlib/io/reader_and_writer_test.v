@@ -953,7 +953,7 @@ fn test_flush_handles_partial_writes() {
 		chunk: 2
 	}
 	mut bw := new_buffered_writer(writer: &cw, cap: 8)!
-	data := 'abcdefg'.bytes()
+	data := copy_fixture_bytes('abcdefg')
 
 	written := bw.write(data)!
 	assert written == data.len
@@ -970,7 +970,7 @@ fn test_flush_preserves_unwritten_data_on_error() {
 		chunk: 3
 	}
 	mut bw := new_buffered_writer(writer: &fw, cap: 8)!
-	data := 'abcdefg'.bytes()
+	data := copy_fixture_bytes('abcdefg')
 	_ = bw.write(data)!
 
 	if _ := bw.flush() {
@@ -978,9 +978,9 @@ fn test_flush_preserves_unwritten_data_on_error() {
 	} else {
 		assert err.msg() == 'forced write failure'
 	}
-	assert fw.result == 'abc'.bytes()
+	assert fw.result == expected_bytes('abc')
 	assert bw.buffered() == 4
-	assert bw.buf[..bw.buffered()] == 'defg'.bytes()
+	assert bw.buf[..bw.buffered()] == expected_bytes('defg')
 
 	bw.flush()!
 	assert bw.buffered() == 0
@@ -991,7 +991,7 @@ fn test_write_returns_error_for_zero_progress_writes() {
 	mut zw := ZeroProgressWriter{}
 	mut bw := new_buffered_writer(writer: &zw, cap: 4)!
 
-	if _ := bw.write('12345'.bytes()) {
+	if _ := bw.write(copy_fixture_bytes('12345')) {
 		assert false
 	} else {
 		assert err.msg() == 'writer returned an invalid number of bytes while writing'
@@ -1116,7 +1116,7 @@ fn test_write_string_propagates_writer_error() {
 
 fn test_multi_writer_write_successful() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestWriter{})
-	n := mw.write('0123456789'.bytes()) or {
+	n := mw.write(copy_fixture_bytes('0123456789')) or {
 		assert false
 		return
 	}
@@ -1125,13 +1125,13 @@ fn test_multi_writer_write_successful() {
 
 fn test_multi_writer_write_incomplete() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestIncompleteWriter{})
-	_ := mw.write('0123456789'.bytes()) or { return }
+	_ := mw.write(copy_fixture_bytes('0123456789')) or { return }
 	assert false
 }
 
 fn test_multi_writer_write_error() {
 	mut mw := new_multi_writer(&TestWriter{}, &TestErrorWriter{}, &TestWriter{})
-	_ := mw.write('0123456789'.bytes()) or { return }
+	_ := mw.write(copy_fixture_bytes('0123456789')) or { return }
 	assert false
 }
 
@@ -1555,7 +1555,7 @@ fn test_byte_buffer_roundtrip() {
 	b.put_u32_le(0xCAFEBABE)
 	b.put_u64_be(0x0123456789ABCDEF)
 	b.put_u64_le(0xFEDCBA9876543210)
-	b.put_bytes('hi'.bytes())
+	b.put_bytes(copy_fixture_bytes('hi'))
 	assert b.remaining() == 1 + 2 + 2 + 4 + 4 + 8 + 8 + 2
 	b.flip()
 	assert b.get_u8()! == 0xAB
@@ -1565,7 +1565,7 @@ fn test_byte_buffer_roundtrip() {
 	assert b.get_u32_le()! == 0xCAFEBABE
 	assert b.get_u64_be()! == 0x0123456789ABCDEF
 	assert b.get_u64_le()! == 0xFEDCBA9876543210
-	assert b.get_bytes(2)! == 'hi'.bytes()
+	assert b.get_bytes(2)! == expected_bytes('hi')
 	assert b.remaining() == 0
 }
 
@@ -1665,7 +1665,7 @@ fn (mut w WriteBuf) write(buf []u8) !int {
 
 fn test_make_readerwriter_reads_what_the_reader_returns() {
 	mut reader := ReadBuf{
-		data: 'hello world'.bytes()
+		data: copy_fixture_bytes('hello world')
 	}
 	mut rw := make_readerwriter(&reader, &WriteBuf{})
 	mut buf := []u8{len: 5}
@@ -1679,7 +1679,7 @@ fn test_make_readerwriter_reads_what_the_reader_returns() {
 fn test_make_readerwriter_writes_what_the_writer_accepts() {
 	mut writer := &WriteBuf{ data: []u8{cap: 6} }
 	mut rw := make_readerwriter(ReadBuf{}, writer)
-	data := 'abcdef'.bytes()
+	data := copy_fixture_bytes('abcdef')
 	n := rw.write(data) or { panic(err) }
 	assert n == 6
 	assert writer.data == data
@@ -1712,7 +1712,7 @@ fn test_make_readerwriter_propagates_the_writers_error() {
 // uses it for.
 fn test_make_readerwriter_copies_through_both_halves() {
 	mut reader := ReadBuf{
-		data: 'abcdefghij'.bytes()
+		data: copy_fixture_bytes('abcdefghij')
 	}
 	mut writer := &WriteBuf{ data: []u8{cap: 8} }
 	mut rw := make_readerwriter(&reader, writer)
@@ -1727,7 +1727,7 @@ fn test_make_readerwriter_copies_through_both_halves() {
 }
 
 fn copy_fixture_bytes(text string) []u8 {
-	// The reader and assertions only read these static strings.
+	// Readers, writers and assertions only read these static strings.
 	return unsafe { text.str.vbytes(text.len) }
 }
 
