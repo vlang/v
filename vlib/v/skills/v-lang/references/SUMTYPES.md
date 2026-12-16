@@ -151,6 +151,21 @@ fn main() {
 }
 ```
 
+## Pointer casts
+
+Dereference an ordinary struct pointer with `*p`. An `as` cast cannot remove its pointer layer:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn main() {
+	p := &Item{1}
+	_ := p as Item
+}
+```
+
 ## Enums are not strings
 
 An enum variant is `.running`, not `'running'`. Comparisons like

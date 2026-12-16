@@ -6967,6 +6967,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 			declared_type = tc.cur_scope.lookup_id(child.name_id()) or { Type(Unknown{}) }
 		} else if child.kind == .selector {
 			declared_type = tc.selector_declared_value_type(*child) or { Type(Unknown{}) }
+		} else if child.kind in [.index, .paren] {
+			declared_type = tc.declared_receiver_expr_type(child_id) or { Type(Unknown{}) }
 		}
 		declared_type = unalias_type(unwrap_pointer(declared_type))
 		if declared_type is SumType || declared_type is Interface {
@@ -6975,7 +6977,8 @@ fn (mut tc TypeChecker) check_as_expr(id flat.NodeId, node flat.Node) {
 	}
 	if clean_child !is SumType && clean_child !is Interface {
 		target := unalias_type(tc.parse_type(node.source_value_id()))
-		if clean_child.source_type_id() == target.source_type_id() {
+		// A no-op cast must preserve pointer indirection as well as the value type.
+		if unalias_type(as_child_type).source_type_id() == target.source_type_id() {
 			return
 		}
 		suffix := if target is SumType {
