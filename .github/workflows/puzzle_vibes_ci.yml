@@ -29,7 +29,15 @@ jobs:
         run: v retry -- v install sdl && v ~/.vmodules/sdl/setup.vsh
 
       - name: Install Shy
-        run: v retry -- v install https://github.com/medvednikov/shy
+        run: |
+          v retry -- v install https://github.com/medvednikov/shy
+          # Remove once Shy's asset lookup no longer constructs an empty AssetRef.
+          shy_patch="$GITHUB_WORKSPACE/.github/shy_current_v.patch"
+          if git -C ~/.vmodules/shy apply --check "$shy_patch"; then
+            git -C ~/.vmodules/shy apply "$shy_patch"
+          else
+            git -C ~/.vmodules/shy apply --reverse --check "$shy_patch"
+          fi
 
       - name: Clone Puzzle Vibes
         run: v retry -- git clone https://github.com/medvednikov/puzzle_vibes/

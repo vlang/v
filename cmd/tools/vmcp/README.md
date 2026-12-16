@@ -1,14 +1,21 @@
 # V MCP tool server
 
 `v mcp serve` exposes compiler tools over MCP stdio. `--read-only` omits the three
-editing tools; `v mcp tools` prints the available catalog.
+editing tools; `v mcp tools` prints the available catalog. `v mcp fs` serves any
+directory over MCP instead.
+
+Configure the solver for `v_verify` with `Z3_EXE`, `CVC5_EXE` or the server PATH.
+Clients can select `z3` or `cvc5` through `solver_kind`. Exit 1 gives `unproved`.
+Check the `disproved` and `unknown` counts to distinguish the outcomes.
+Exit 3 gives `incomplete`. A fully skipped selection reports zero
+`functions_checked` and the number `skipped`, even with `allow_skips`.
 
 Tool argument schemas are JSON objects. Their descriptions preserve quotes,
 backslashes and line breaks using JSON string escaping, so `tools/list` can be
 decoded as a complete JSON response in both writable and read-only modes.
 Tools omit the optional `title` that would repeat their stable `name`.
-Tests limit raw catalogue strings to 12,000 bytes and the complete `tools/list`
-stdio response, including its newline, to 13,000 bytes. These are byte budgets;
+Tests limit raw catalogue strings to 14,000 bytes and the complete `tools/list`
+stdio response, including its newline, to 17,000 bytes. These are byte budgets;
 token counts depend on the client's model.
 
 Integer arguments retain the precision of their JSON number text, including at
@@ -44,6 +51,15 @@ and report `diagnostics_omitted` plus a hint when the array is shortened.
 `error_count` and `warning_count` describe all parsed diagnostics, including the
 omitted ones. `v_run` still returns its program output with the existing line limit.
 
+Both `v_check` and `v_test_run` request `-agent-errors`. This adds an error code,
+source snippet, explanation, suggested fix and documentation link when available.
+Each JSON diagnostic retains the reported span (`end_line`, `end_column`),
+`details` and `called_from` call sites. The `kind` field holds the severity.
+A more specific `label` such as `builder error` still counts in `error_count`.
+`v_check` returns unparsed text, such as a compiler crash, in `output`.
+It also requests `-json-errors`, which disables automatic retries with the
+compatibility compiler. `v_run` continues to request the text form.
+
 `v_format` returns parser diagnostics for malformed source and leaves the file
 untouched, including when `write: true` is requested.
 
@@ -52,6 +68,48 @@ field also updates values initialized with that field name.
 
 Every installed help text is listed as a readable `v://help/<topic>` resource.
 The `v://help/{topic}` template describes those same registered topics.
+
+The skills bundled with the compiler are published through the MCP Skills
+extension: `skills/list` enumerates them, and every skill file is readable as a
+`skill://<name>/<path>` resource. `resources/directory/read` lists a skill
+directory's direct children.
+
+## Serving a directory
+
+`v mcp fs` serves any directory over MCP with the tools and resources of
+`mcp.filesystem`. It is read-only by default (`read_file`, `list_directory`,
+`directory_tree`, `search_files`, `get_file_info`); `--read-write` adds the tools
+that change files (`write_file`, `edit_file`, `create_directory`, `move_file`).
+`--root <dir>` selects the tree (default: the current directory) and
+`--http <addr>` serves Streamable HTTP instead of stdio. Every request path is
+confined to the root, including through symlinks.
+
+## Querying and materializing a server
+
+`mount`, `ls`, `cat`, `search` and `call` connect to one MCP server for each
+invocation. Select an HTTP endpoint with `--http URL`, or launch a stdio server
+with `--stdio -- CMD ARGS...`. Put every client option and positional argument
+before `--stdio --`; everything after the delimiter belongs to the server.
+
+```sh
+v mcp ls tools --stdio -- v mcp serve --read-only
+v mcp cat resources/v/version --stdio -- v mcp serve --read-only
+v mcp search language --resources --stdio -- v mcp serve --read-only
+v mcp call --tool v_project_info --json '{}' --stdio -- v mcp serve --read-only
+v mcp mount --dir ./mcp-view --stdio -- v mcp serve --read-only
+```
+
+`ls` lists a projected directory (the root by default), and `cat` prints a
+projected file. `search` matches catalog names and descriptions; combine
+`--tools`, `--resources` and `--skills` to restrict the namespaces.
+`call --tool NAME` invokes the original tool name. Use `--json` for a JSON
+object, including numbers and booleans, or repeat `--arg KEY=VALUE` for string
+arguments. Choose one argument form.
+
+`mount` writes a snapshot into `--dir` (default `.mcpfs`), including a
+`.mcpfs.json` manifest that maps local files to MCP resources and tools. It
+exits after copying; it does not keep a live operating-system mount. Resource
+files that cannot be read are reported as skipped.
 
 ## Registering with a coding agent
 
@@ -86,6 +144,7 @@ scope restrictions and identifies files that the installer will not create.
 | VS Code | `<config>/Code/User/mcp.json` | `.vscode/mcp.json` | `servers` |
 | Zed | `<zed>/settings.json` | not handled | `context_servers` |
 | Gemini CLI | `~/.gemini/settings.json` | `.gemini/settings.json` | `mcpServers` |
+| Antigravity | `~/.gemini/config/mcp_config.json` | `.agents/mcp_config.json` | `mcpServers` |
 
 `<config>` is the platform config directory: `%APPDATA%` on Windows,
 `~/Library/Application Support` on macOS, and `$XDG_CONFIG_HOME` (default

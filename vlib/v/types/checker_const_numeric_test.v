@@ -1,16 +1,13 @@
 module types
 
-import os
 import v.flat
 import v.parser
 import v.pref
 
 fn numeric_const_fixture(name string, source string) (&flat.FlatAst, &TypeChecker) {
-	path := os.join_path(os.vtmp_dir(), 'numeric_const_${name}_${os.getpid()}.v')
-	os.write_file(path, source) or { panic(err) }
-	defer { os.rm(path) or {} }
+	path := 'numeric_const_${name}.v'
 	mut p := parser.Parser.new(pref.new_preferences())
-	a := p.parse_file(path)
+	a := p.parse_text(path, source)
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)
 	return a, tc

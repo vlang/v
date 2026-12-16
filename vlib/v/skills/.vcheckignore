@@ -7,8 +7,6 @@
 # 100 characters would make a skill almost impossible to route to, which is the
 # one thing the format exists to do well.
 #
-# Only the entry files are exempted. Everything under `references/` is still
-# checked normally, and `skills_test.v` enforces what is lost here: body lines
-# stay under 100 characters, fences stay balanced, and any `v` fence is marked
-# `v ignore` so it is never handed to the compiler as a runnable example.
+# Only the entry files are exempted. References are checked normally.
+# skills_test.v runs check-md on the entry bodies without their front matter.
 */SKILL.md

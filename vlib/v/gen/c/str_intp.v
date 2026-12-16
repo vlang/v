@@ -103,7 +103,47 @@ fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)
-	g.write('string_plus_many(${parts.len}, ${name}); })')
+	if !g.autofree_string_join_parts() {
+		g.write('string_plus_many(${parts.len}, ${name}); })')
+		return
+	}
+	// The join copies every part. Keep the result alive while releasing only
+	// independent temporaries; named storage and borrowed call results survive.
+	g.write('string ${name}_result = string_plus_many(${parts.len}, ${name}); ')
+	for i, part in parts {
+		if g.string_join_part_is_owned(part) {
+			// Numeric conversions can use stack buffers marked as literals.
+			g.write('if (!${name}[${i}].is_lit) v_free(${name}[${i}].str); ')
+		}
+	}
+	g.write('${name}_result; })')
+}
+
+fn (g &FlatGen) autofree_string_join_parts() bool {
+	return !isnil(g.tc) && g.tc.autofree_enabled() && !g.cur_fn_manualfree
+}
+
+fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
+	mut current := id
+	for int(current) >= 0 && int(current) < g.a.nodes.len {
+		node := g.a.nodes[int(current)]
+		if node.kind in [.paren, .cast_expr] && node.children_count == 1 {
+			current = g.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .string_interp || g.is_string_plus_call(node) {
+			return true
+		}
+		if node.kind != .call {
+			return false
+		}
+		// A function value can shadow a declaration with a fresh-return summary.
+		// Only the resolved callee can establish ownership of the returned buffer.
+		name := g.resolved_call_name(current) or { return false }
+		return g.tc.ownership_fn_returns_fresh_owned(name)
+			|| g.tc.ownership_fn_returns_fresh_string(name)
+	}
+	return false
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {
@@ -132,7 +172,7 @@ fn (g &FlatGen) string_interp_child_type(child_id flat.NodeId, child flat.Node) 
 	// locals introduced during generation (e.g. the `err` of an or-body lowered here,
 	// or for-loop vars) that resolve_type may stale-cache as `int`.
 	if child.kind == .ident {
-		if scope_typ := g.tc.cur_scope.lookup(child.value) {
+		if scope_typ := g.tc.cur_scope.lookup_id(child.name_id()) {
 			if scope_typ !is types.Void {
 				typ = scope_typ
 			}
@@ -569,6 +609,9 @@ fn (mut g FlatGen) intern_string(value string) int {
 
 // fixed_float_buffer_helper preserves v3_f64_fixed's shortest-decimal rounding without
 // materializing its intermediate decimal string. The caller reserves precision + 312 bytes.
+// The rounding term is added only when the shortest digits go past the requested precision:
+// adding it to a value that needs no rounding can move it by one ulp, which then shows up
+// as a wrong last digit (`${8068285150000.0:.3f}` printed `8068285150000.001`).
 fn (mut g FlatGen) fixed_float_buffer_helper() {
 	if !g.can_use_fixed_float_buffer() {
 		return
@@ -577,11 +620,16 @@ fn (mut g FlatGen) fixed_float_buffer_helper() {
 	g.writeln('strconv__Dec64 strconv__f64_to_decimal(u64 mant, u64 exp);')
 	g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out) {')
 	g.writeln(' if (!isfinite(x)) return f64__str(x);')
-	g.writeln(' double y = fabs(x) + 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
-	g.writeln(' union { double f; u64 u; } bits; bits.f = y;')
-	g.writeln(' u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
-	g.writeln(' multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
-	g.writeln(' strconv__Dec64 d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln(' union { double f; u64 u; } bits; bits.f = fabs(x);')
+	g.writeln(' strconv__Dec64 d;')
+	g.writeln(' for (int pass = 0;; ++pass) {')
+	g.writeln('  u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
+	g.writeln('  multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
+	g.writeln('  d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln('  while (d.e < 0 && d.m % 10 == 0) { d.m /= 10; d.e++; }')
+	g.writeln('  if (pass > 0 || -d.e <= precision) break;')
+	g.writeln('  bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
+	g.writeln(' }')
 	g.writeln(' u8 digits[32]; int count = 0; u64 m = d.m;')
 	g.writeln(" do { digits[count++] = (u8)('0' + m % 10); m /= 10; } while (m != 0);")
 	g.writeln(' int decimal_pos = count + d.e; int whole = decimal_pos > 0 ? decimal_pos : 1;')
