@@ -137,6 +137,12 @@ v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
 
+## Nested builds
+
+`v test` clears `VFLAGS` before running a test. To reuse the session's compiler flags
+in a nested build, add `os.split_args(os.getenv('VTEST_VFLAGS'))!` to the arguments
+after `@VEXE` and before the source path.
+
 ## Measuring coverage
 
 ```bash

@@ -285,6 +285,12 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 		FormatOptions{}) == inline_named
 }
 
+fn test_formatter_keeps_generic_anonymous_return_layout() {
+	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	out := vfmt('anon_struct_return', source)
+	assert out == source, out
+}
+
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {
 	source := 'fn main() {\n\tb := decode[struct {\n\t\ta string\n\t}](text)!.a\n\t_ = b\n}\n'
 	out := vfmt('anon_struct_type_arg', source)
@@ -1574,6 +1580,70 @@ fn test_formatter_preserves_lifetime_annotations() {
 	assert out.contains("return Borrowed['a, T]{"), out
 	assert out.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), out
 	assert vfmt('lifetime_annotations_twice', out) == out
+}
+
+fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
+	source := "fn yes() bool {
+	return true
+}
+
+fn deref['a](p &&'a int) int {
+	return unsafe { **p }
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested []bool = [(yes()
+		&& 'nested value'.contains('value'))]
+	value && 'a int
+	label string = '+'
+}
+
+fn main() {
+	p := ['a b', 'c d']
+	assert 'a b' in p && 'c d' in p
+	assert p.len > 0 && 'c d' in p
+	println('+')
+}
+"
+	assert reparse_diagnostics('logical_and_lifetime_source', source, 'ownership') == 0
+	out := vfmt('logical_and_lifetime', source)
+	assert out.contains("'a b' in p && 'c d' in p"), out
+	assert out.contains("p.len > 0 && 'c d' in p"), out
+	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("'grouped value'.contains('value')"), out
+	assert out.contains("'nested value'.contains('value')"), out
+	assert out.contains("second['a](p &'a int) &'a int"), out
+	assert out.replace(' ', '').contains("value&&'aint"), out
+	assert out.replace(' ', '').contains("p&&'aint"), out
+	assert reparse_diagnostics('logical_and_lifetime_formatted', out, 'ownership') == 0, out
+	assert vfmt('logical_and_lifetime_twice', out) == out
+}
+
+fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value', 'x, y', 'pub mut x, y',
+		'pub: x, y']
+	for i, field in fields {
+		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+		name := 'modified_double_reference_${i}'
+		assert reparse_diagnostics(name, source, 'ownership') == 0, source
+		out := vfmt(name, source)
+		last_field := if field.contains(',') { 'y' } else { 'value' }
+		assert out.replace(' ', '').replace('\t', '').contains("${last_field}&&'aint"), out
+		assert out.contains("'+'"), out
+		assert reparse_diagnostics(name + '_formatted', out, 'ownership') == 0, out
+		assert vfmt(name + '_twice', out) == out
+	}
 }
 
 fn test_formatter_preserves_lifetimes_inside_interpolation() {

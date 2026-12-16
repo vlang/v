@@ -1268,7 +1268,9 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			}
 		}
 		.typeof_expr {
-			if n.source_value_id() != 0 {
+			if n.source_value_id() in g.a.synthesized_anon_struct_types {
+				g.write(g.type_text(n.value_text()))
+			} else if n.source_value_id() != 0 {
 				g.write('typeof[${g.type_text(n.value_text())}]()')
 			} else {
 				g.write('typeof(')

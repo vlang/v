@@ -66,14 +66,13 @@ fn asm_ret() u32 {
 
 // === Store/Load Pair ===
 
-// stp r1, r2, [sp, -16]! (callee-saved pair)
-fn asm_stp_pair_pre(r1 Reg, r2 Reg) u32 {
-	return 0xA9BF0000 | (u32(r2) << 10) | (31 << 5) | u32(r1)
+// Pre-indexed STP and post-indexed LDP use signed offsets in 8-byte units.
+fn asm_stp_pair_pre(r1 Reg, r2 Reg, words i32) u32 {
+	return 0xA9800000 | (u32(-words & 0x7f) << 15) | (u32(r2) << 10) | (31 << 5) | u32(r1)
 }
 
-// ldp r1, r2, [sp], 16 (restore callee-saved pair)
-fn asm_ldp_pair_post(r1 Reg, r2 Reg) u32 {
-	return 0xA8C10000 | (u32(r2) << 10) | (31 << 5) | u32(r1)
+fn asm_ldp_pair_post(r1 Reg, r2 Reg, words i32) u32 {
+	return 0xA8C00000 | (u32(words & 0x7f) << 15) | (u32(r2) << 10) | (31 << 5) | u32(r1)
 }
 
 // === Arithmetic ===
@@ -173,6 +172,11 @@ fn asm_orr(rd Reg, rn Reg, rm Reg) u32 {
 // eor rd, rn, rm (xor)
 fn asm_eor(rd Reg, rn Reg, rm Reg) u32 {
 	return 0xCA000000 | (u32(rm) << 16) | (u32(rn) << 5) | u32(rd)
+}
+
+// orn rd, xzr, rm (mvn rd, rm)
+fn asm_mvn(rd Reg, rm Reg) u32 {
+	return 0xAA2003E0 | (u32(rm) << 16) | u32(rd)
 }
 
 // orr rd, xzr, rm (mov rd, rm)

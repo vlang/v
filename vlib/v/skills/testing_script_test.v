@@ -18,7 +18,7 @@ fn test_testing_script_rejects_empty_real_runner_selections() {
 	empty := os.join_path(root, 'empty')
 	os.mkdir_all(suite)!
 	os.mkdir_all(empty)!
-	os.write_file(os.join_path(suite, 'alpha_test.v'), 'module main\nimport os\nfn test_codex_one() {\n\tassert \$d("wrapper_proof", "missing") == "present"\n\tprintln("Summary for all V _test.v files: 0 total. test output")\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".one", "ran")!\n\tassert true\n}\nfn test_codex_two() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".two", "ran")!\n\tassert true\n}\n')!
+	os.write_file(os.join_path(suite, 'alpha_test.v'), 'module main\nimport os\nfn test_codex_one() {\n\tassert os.getenv("VFLAGS") == ""\n\tflags := os.split_args(os.getenv("VTEST_VFLAGS"))!\n\tassert flags.contains("wrapper_proof=present")\n\tassert \$d("wrapper_proof", "missing") == "present"\n\tprintln("Summary for all V _test.v files: 0 total. test output")\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".one", "ran")!\n\tassert true\n}\nfn test_codex_two() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".two", "ran")!\n\tassert true\n}\n')!
 	os.write_file(os.join_path(suite, 'beta_test.v'), 'module main\nimport os\nfn test_codex_three() {\n\tos.write_file(os.getenv("TESTING_SCRIPT_PROOF") + ".three", "ran")!\n\tassert true\n}\n')!
 	// A .vsh target runs immediately; compile its source as .v to reuse the wrapper.
 	source := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'v', 'skills', 'v-testing',

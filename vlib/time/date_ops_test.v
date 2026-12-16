@@ -236,3 +236,150 @@ fn test_new_checked_agrees_with_new_for_valid_times() {
 		assert new_checked(fields) or { Time{} }.str() == Time.new(fields).str()
 	}
 }
+
+fn test_until_future() {
+	target := now().add(hour + 123 * nanosecond)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+}
+
+fn test_until_past() {
+	target := now().add(-hour - 123 * nanosecond)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+	assert duration < 0
+}
+
+fn test_until_utc() {
+	target := utc().add(hour)
+	before := now()
+	duration := until(target)
+	after := now()
+	assert duration <= target - before
+	assert duration >= target - after
+}
+
+fn test_until_current_time() {
+	target := now()
+	duration := until(target)
+	after := now()
+	assert duration <= 0
+	assert duration >= target - after
+}
+
+fn test_unix_microsecond_at_the_epoch() {
+	epoch := unix_microsecond(0, 0)
+	assert epoch.str() == '1970-01-01 00:00:00'
+	assert epoch.unix() == 0
+	assert epoch.nanosecond == 0
+	assert unix_microsecond(0, 1).nanosecond == 1000
+	assert unix_microsecond(0, 1).unix() == 0
+}
+
+fn test_unix_microsecond_scales_microseconds_into_nanoseconds() {
+	assert unix_microsecond(0, 123456).nanosecond == 123456000
+	assert unix_microsecond(0, 999999).nanosecond == 999999000
+	assert unix_microsecond(1078058096, 0).nanosecond == 0
+	assert unix_microsecond(1078058096, 1).nanosecond == 1000
+	assert unix_microsecond(1078058096, 500000).nanosecond == 500000000
+	assert unix_microsecond(4107542400, 500000).nanosecond == 500000000
+}
+
+fn test_unix_microsecond_keeps_the_epoch_component() {
+	assert unix_microsecond(1078058096, 999999).unix() == 1078058096
+	assert unix_microsecond(1564366499, 123456).unix() == 1564366499
+	assert unix_microsecond(4107542400, 0).unix() == 4107542400
+	assert unix_microsecond(1781531121, 42).unix() == 1781531121
+}
+
+fn test_unix_microsecond_renders_the_wall_clock() {
+	assert unix_microsecond(1078058096, 999999).str() == '2004-02-29 12:34:56'
+	assert unix_microsecond(1564366499, 123456).str() == '2019-07-29 02:14:59'
+	assert unix_microsecond(4107542400, 500000).str() == '2100-03-01 00:00:00'
+	assert unix_microsecond(0, 999999).str() == '1970-01-01 00:00:00'
+	assert unix_microsecond(1, 0).str() == '1970-01-01 00:00:01'
+}
+
+fn test_unix_microsecond_goes_negative_before_the_epoch() {
+	before_epoch := unix_microsecond(-1, 999999)
+	assert before_epoch.str() == '1969-12-31 23:59:59'
+	assert before_epoch.unix() == -1
+	assert before_epoch.nanosecond == 999999000
+	two_before := unix_microsecond(-2, 1)
+	assert two_before.str() == '1969-12-31 23:59:58'
+	assert two_before.unix() == -2
+	assert two_before.nanosecond == 1000
+}
+
+// `unix_microsecond` splits the epoch and the fraction apart, while
+// `unix_micro` takes a single packed microsecond count. They must agree.
+fn test_unix_microsecond_agrees_with_unix_micro() {
+	for unix_ts in [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400]! {
+		for us in [0, 1, 123456, 500000, 999999] {
+			split := unix_microsecond(unix_ts, us)
+			packed := unix_micro(unix_ts * 1000000 + i64(us))
+			assert split.str() == packed.str(), '${unix_ts}.${us}: ${split.str()} != ${packed.str()}'
+			assert split.nanosecond == packed.nanosecond, '${unix_ts}.${us}: ${split.nanosecond} != ${packed.nanosecond}'
+			assert split.unix() == packed.unix(), '${unix_ts}.${us}: ${split.unix()} != ${packed.unix()}'
+		}
+	}
+}
+
+// A sub-second component must never leak into the epoch, so every microsecond
+// value has to land inside the same whole second.
+fn test_unix_microsecond_never_crosses_a_second_boundary() {
+	for us in [0, 1, 2, 500000, 999998, 999999] {
+		assert unix_microsecond(1078058096, us).unix() == 1078058096
+	}
+	assert unix_microsecond(1078058096 + 1, 0).unix() == 1078058097
+}
+
+fn test_days_from_unix_epoch() {
+	s := '2000-05-10 22:11:03'
+	time_test := parse(s) or {
+		eprintln('> failing format: ${s} | err: ${err}')
+		assert false
+		return
+	}
+	one_day_in_seconds := 86400
+
+	assert time_test.days_from_unix_epoch() == 11087
+	assert time_test.days_from_unix_epoch() == int(time_test.unix / one_day_in_seconds)
+	assert days_from_unix_epoch(1970, 1, 1) == 0
+	assert days_from_unix_epoch(1970, 2, 1) == 31
+	assert days_from_unix_epoch(1970, 3, 1) == 59
+	assert days_from_unix_epoch(2022, 11, 10) == 19306
+	// years before 1, in the proleptic Gregorian calendar; the year 0 is a leap year
+	assert days_from_unix_epoch(1, 1, 1) == -719162
+	assert days_from_unix_epoch(0, 12, 31) == -719163
+	assert days_from_unix_epoch(0, 3, 1) == -719468
+	assert days_from_unix_epoch(0, 2, 29) == -719469
+	assert days_from_unix_epoch(0, 1, 1) == -719528
+	assert days_from_unix_epoch(-1, 12, 31) == -719529
+	assert days_from_unix_epoch(-4, 1, 1) == -720989
+	assert days_from_unix_epoch(-400, 3, 1) == -719468 - days_per_400_years
+	assert days_from_unix_epoch(-401, 12, 31) == -865626
+}
+
+fn test_date_from_days_after_unix_epoch() {
+	assert date_from_days_after_unix_epoch(11087).year == 2000
+	assert date_from_days_after_unix_epoch(11087).month == 5
+	assert date_from_days_after_unix_epoch(11087).day == 10
+	assert date_from_days_after_unix_epoch(1).year == 1970
+	assert date_from_days_after_unix_epoch(1).month == 1
+	assert date_from_days_after_unix_epoch(1).day == 2
+
+	assert date_from_days_after_unix_epoch(31).year == 1970
+	assert date_from_days_after_unix_epoch(31).month == 2
+	assert date_from_days_after_unix_epoch(31).day == 1
+
+	assert date_from_days_after_unix_epoch(59).year == 1970
+	assert date_from_days_after_unix_epoch(59).month == 3
+	assert date_from_days_after_unix_epoch(59).day == 1
+}

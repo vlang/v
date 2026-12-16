@@ -170,6 +170,40 @@ fn main() {
 	assert res.output.contains('notice: unused function: `helper`'), res.output
 }
 
+fn test_check_counts_private_constant_references_in_the_declaring_module_only() ! {
+	root := os.join_path(os.vtmp_dir(), 'private_constant_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'helper'))!
+	defer { os.rmdir_all(root) or {} }
+	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "notice_probe" }')!
+	os.write_file(os.join_path(root, 'helper', 'helper.v'), 'module helper
+
+pub fn echo(probe_threshold int) int {
+	return probe_threshold
+}
+')!
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import helper
+
+const probe_threshold = 1
+const used_in_peer = 2
+
+fn main() {
+	println(helper.echo(read_peer()))
+}
+')!
+	os.write_file(os.join_path(root, 'peer.v'), 'module main
+
+fn read_peer() int {
+	return used_in_peer
+}
+')!
+	res := os.exec([@VEXE, '-check', '-nocolor', root])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('notice: unused constant: `probe_threshold`'), res.output
+	assert !res.output.contains('notice: unused constant: `used_in_peer`'), res.output
+}
+
 fn test_check_prints_warnings_next_to_errors() {
 	res := check_output('failing', "module main\n\nfn main() {\n\tunused := 1\n\tbad := 'a' + 1\n\tprintln(bad)\n}\n")
 	assert res.exit_code == 1, res.output
