@@ -2,11 +2,32 @@ module eval
 
 import os
 
+// eval_strconv_compiler builds a compiler with only the eval backend, once per test process.
+// `@VEXE` may be a production launcher without eval, which would otherwise build its full
+// optional compiler with -prod first, for longer than the per-test time limit on CI.
+fn eval_strconv_compiler() !string {
+	name := $if windows { 'eval_strconv_compiler.exe' } $else { 'eval_strconv_compiler' }
+	compiler := os.join_path(os.vtmp_dir(), 'eval_strconv_${os.getpid()}', name)
+	if os.is_executable(compiler) {
+		return compiler
+	}
+	os.mkdir_all(os.dir(compiler))!
+	v_dir := os.dir(os.dir(@FILE))
+	build := os.exec([@VEXE, '-gc', 'none', '-compile-backend', 'eval', '-path',
+		'${os.dir(v_dir)}|@vlib|@vmodules', '-o', compiler, os.join_path(v_dir, 'v.v')])
+	assert build.exit_code == 0, build.output
+	return compiler
+}
+
+fn testsuite_end() {
+	os.rmdir_all(os.join_path(os.vtmp_dir(), 'eval_strconv_${os.getpid()}')) or {}
+}
+
 fn run_eval_strconv_program(code string) !os.Result {
 	path := os.join_path(os.vtmp_dir(), 'eval_strconv_${os.getpid()}.v')
 	os.write_file(path, code)!
 	defer { os.rm(path) or {} }
-	return os.exec([@VEXE, '-b', 'eval', path])
+	return os.exec([eval_strconv_compiler()!, '-b', 'eval', path])
 }
 
 fn test_eval_signed_integer_parsing_from_string_loop() ! {
@@ -37,7 +58,7 @@ fn test_eval_signed_integer_parsing_from_string_loop() ! {
 	assert compiled.exit_code == 0, compiled.output
 	c := os.exec([exe])
 	assert c.exit_code == 0, c.output
-	evaluated := os.exec([@VEXE, '-b', 'eval', path])
+	evaluated := os.exec([eval_strconv_compiler()!, '-b', 'eval', path])
 	assert evaluated.exit_code == 0, evaluated.output
 	assert evaluated.output == c.output
 }

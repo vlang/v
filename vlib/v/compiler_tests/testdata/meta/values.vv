@@ -1,0 +1,88 @@
+module main
+
+struct MetaRecord {
+	name string
+	items []int
+	counts map[string]int
+}
+
+fn meta_fibonacci(n int) int {
+	if n < 2 {
+		return n
+	}
+	return meta_fibonacci(n - 1) + meta_fibonacci(n - 2)
+}
+
+fn meta_selected_squares(n int) []int {
+	mut values := []int{}
+	for i in 0 .. n {
+		if i == 1 {
+			continue
+		}
+		if i == 5 {
+			break
+		}
+		values << i * i
+	}
+	return values
+}
+
+fn meta_record() MetaRecord {
+	mut counts := map[string]int{}
+	for word in ['red', 'blue', 'red'] {
+		counts[word] += 1
+	}
+	return MetaRecord{
+		name: 'quote: \' slash: \\ dollar: \$ unicode: λ\n'
+		items: meta_selected_squares(10)
+		counts: counts
+	}
+}
+
+@[comptime]
+fn meta_attributed_total(n int) int {
+	mut total := 0
+	for i in 0 .. n {
+		total += i
+	}
+	return total
+}
+
+@[comptime]
+fn (record MetaRecord) meta_attributed_method() int {
+	return record.items.len + record.counts['red']
+}
+
+fn meta_crc_table(poly u32) [256]u32 {
+	mut values := [256]u32{}
+	for i in 0 .. 256 {
+		mut crc := u32(i)
+		for _ in 0 .. 8 {
+			crc = if crc & 1 == 1 { (crc >> 1) ^ poly } else { crc >> 1 }
+		}
+		values[i] = crc
+	}
+	return values
+}
+
+const meta_fib = $comptime(meta_fibonacci(12))
+const meta_data = $comptime(meta_record())
+const meta_total = meta_attributed_total(7)
+const meta_method_total = meta_data.meta_attributed_method()
+const meta_crc = $comptime(meta_crc_table(0xedb88320))
+const meta_dependent = $comptime(meta_fib + meta_total)
+
+fn main() {
+	assert meta_fib == 144
+	assert meta_total == 21
+	assert meta_method_total == 6
+	assert meta_dependent == 165
+	assert meta_data.name == 'quote: \' slash: \\ dollar: \$ unicode: λ\n'
+	assert meta_data.items == [0, 4, 9, 16]
+	assert meta_data.counts == {'red': 2, 'blue': 1}
+	assert meta_crc[0] == 0
+	assert meta_crc[1] == 0x77073096
+	assert meta_crc[255] == 0x2d02ef8d
+	assert $comptime(meta_fibonacci(10)) == 55
+	println('meta values ok')
+}

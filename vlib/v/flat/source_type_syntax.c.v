@@ -3518,6 +3518,7 @@ fn source_type_syntax_miss(id u32) &SourceTypeSyntax {
 	// Another writer may have published this ID while the entry was packed.
 	cached := source_type_syntax_find(id)
 	if !isnil(cached) {
+		unsafe { node_payload_free(entry) }
 		return &cached.syntax
 	}
 	// source_type_syntax_layout shares its table under the writer lock.

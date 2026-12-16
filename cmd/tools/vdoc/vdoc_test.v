@@ -78,6 +78,60 @@ fn test_the_search_has_no_results_without_a_section() {
 	}
 }
 
+fn test_html_shell_has_navigation_and_admonitions() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_shell_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(os.join_path(dir, 'src', 'a'))!
+	os.mkdir_all(os.join_path(dir, 'src', 'b'))!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	// A manifest fixes the module root independently of the test runner's temporary path.
+	os.write_file(os.join_path(dir, 'v.mod'), 'Module { name: "shell" }\n')!
+	a_source := '// A module.\n//\n// ::: tip Remember\n// Use `v doc`.\n// :::\nmodule a\n\n// run runs.\npub fn run() {}\n'
+	os.write_file(os.join_path(dir, 'src', 'a', 'a.v'), a_source)!
+	description := 'b'.repeat(159) + '界'
+	os.write_file(os.join_path(dir, 'src', 'b', 'b.v'), '// ${description}extra\nmodule b\n\n// stop stops.\npub fn stop() {}\n')!
+	out := os.join_path(dir, 'html')
+	mut args := [vdoc_exe, 'doc', '-f', 'html', '-m', '-o', out, os.join_path(dir, 'src')]
+	if theme := os.getenv_opt('VDOCTHEME') {
+		args << ['-theme-dir', theme]
+	}
+	res := os.exec_opt(args)!
+	assert res.exit_code == 0, res.output
+	a_html := os.read_file(os.join_path(out, 'a.html'))!
+	assert a_html.contains('<aside class="doc-sidebar"'), a_html
+	assert a_html.contains('<nav class="doc-pager"'), a_html
+	assert a_html.contains('<meta name="description" content="A module.'), a_html
+	assert a_html.contains('<div class="admonition tip">'), a_html
+	assert a_html.contains('<p class="admonition-title">Remember</p>'), a_html
+	assert a_html.contains('href="./b.html"'), a_html
+	b_html := os.read_file(os.join_path(out, 'b.html'))!
+	assert b_html.contains('<meta name="description" content="${description}"')
+	assert utf8.validate_str(b_html)
+	assert b_html.contains('href="./a.html"'), b_html
+}
+
+fn test_html_shell_hides_sidebar_for_one_module() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_one_module_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'a.v'), '// A module.\nmodule a\n')!
+	out := os.join_path(dir, 'out')
+	os.mkdir_all(out)!
+	mut args := [vdoc_exe, 'doc', '-f', 'html', '-o', out, dir]
+	if theme := os.getenv_opt('VDOCTHEME') {
+		args << ['-theme-dir', theme]
+	}
+	res := os.exec_opt(args)!
+	assert res.exit_code == 0, res.output
+	page := os.read_file(os.join_path(out, 'a.html'))!
+	assert !page.contains('doc-sidebar'), page
+}
+
 fn test_ignore_rules() {
 	os.write_file('.vdocignore', ['pattern1', 'pattern2', '/path1'].join_lines())!
 	os.mkdir('subdir')!
@@ -651,6 +705,19 @@ const internal = 1
 	}
 	assert res.exit_code == 0
 	assert res.output.replace('\r\n', '\n').trim_space() == 'module module_without_public_symbols'
+}
+
+fn test_doc_reports_an_unknown_symbol_filter() {
+	mod_dir := 'symbol_filter_unknown'
+	os.mkdir(mod_dir)!
+	os.write_file(os.join_path(mod_dir, 'main.v'), 'module symbol_filter_unknown
+
+pub fn hello() {}
+')!
+	// `os.execute` (not `execute_opt`) so the expected non-zero exit is not an error.
+	res := os.exec([vdoc_exe, 'doc', '-no-color', '${'./' + mod_dir}', 'NotAThing'])
+	assert res.exit_code != 0
+	assert res.output.contains('`NotAThing` symbol in module `symbol_filter_unknown` not found')
 }
 
 fn test_resolve_relative_markdown_link() {

@@ -218,6 +218,14 @@ fn test_ls() {
 	}
 }
 
+fn test_ls_names_an_empty_path_in_its_error() {
+	os.ls('') or {
+		assert err.msg() == 'ls() expects a folder, not an empty string'
+		return
+	}
+	assert false, 'ls of an empty path succeeded'
+}
+
 fn create_tree() ! {
 	os.mkdir_all('myfolder/f1/f2/f3')!
 	os.mkdir_all('myfolder/a1/a2/a3', mode: 0o700)!

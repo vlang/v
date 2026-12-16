@@ -42,6 +42,27 @@ fn main() {
 }
 ```
 
+The subject of `match` is a full expression; parentheses may enclose only part of it.
+Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
+calls a function named `match`:
+
+```v
+fn match() int {
+	return 18
+}
+
+fn main() {
+	a := 1
+	b := 2
+	result := match (a << 4) | b {
+		18 { 'ok' }
+		else { 'else' }
+	}
+	assert result == 'ok'
+	assert match() == 18
+}
+```
+
 ## Exhaustiveness
 
 A `match` over a sum type must cover every variant. The diagnostic names what is
@@ -81,6 +102,25 @@ A `match` on a public enum marked `@[non_exhaustive]` requires an `else` branch
 outside the enum's defining module. The diagnostic asks for that fallback
 whether the match lists some or all of the known variants.
 
+## Alias variants
+
+If an alias and its base type are declared as separate sum variants, `is` keeps
+them distinct, just like `match`.
+
+```v
+type Version = string
+type Value = Version | string
+
+fn is_version(value Value) bool {
+	return value is Version
+}
+
+fn main() {
+	assert !is_version(Value('plain'))
+	assert is_version(Value(Version('go1')))
+}
+```
+
 ## Narrowing with is and as
 
 ```v
@@ -103,6 +143,47 @@ fn main() {
 
 `is` tests a variant and narrows the value inside the branch, so `as` is rarely
 needed; `v as string` unwraps explicitly, and panics on the wrong variant.
+
+## Common fields in generic functions
+
+Reading a field from a sum-typed local or parameter requires that every variant have the field
+with the same type. Generic functions and methods apply that rule when their concrete types are
+known. Narrow the value with `is` or `match` before reading a variant-specific field.
+
+```v failcompile
+struct FieldNumber {
+	value int
+}
+
+struct FieldNegation {
+	inner int
+}
+
+type FieldExpr = FieldNegation | FieldNumber
+
+fn read_field[T](e T) int {
+	return e.value
+}
+
+fn main() {
+	println(read_field(FieldExpr(FieldNumber{3})))
+}
+```
+
+## Pointer casts
+
+Dereference an ordinary struct pointer with `*p`. An `as` cast cannot remove its pointer layer:
+
+```v failcompile
+struct Item {
+	value int
+}
+
+fn main() {
+	p := &Item{1}
+	_ := p as Item
+}
+```
 
 ## Enums are not strings
 
@@ -131,7 +212,36 @@ fn main() {
 }
 ```
 
+## Reassigning a narrowed value
+
+A multiple-return assignment replaces a sum variable as a whole, even inside a branch
+where that variable was narrowed to another variant:
+
+```v
+type Value = int | string
+
+fn next_value() (string, int) {
+	return 'updated', 1
+}
+
+fn main() {
+	mut value := Value(1)
+	mut count := 0
+	if value is int {
+		value, count = next_value()
+	}
+	assert value is string
+	assert (value as string) == 'updated'
+	assert count == 1
+}
+```
+
 ## Aliases versus structs
+
+A generic sum constructed inside an imported module keeps the caller's type argument.
+For example, passing a `main` struct to a module's `leaf[T]` preserves that struct in
+the returned `Node[T]`, including when the function explicitly casts `Node[T](Leaf[T]{...})`.
+The runnable example is `generic_sum_module_argument_test.v` in the parent skill directory.
 
 | Need | Use |
 | --- | --- |
