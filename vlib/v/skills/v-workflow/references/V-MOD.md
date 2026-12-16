@@ -56,8 +56,10 @@ For `import foo.bar`, in order:
 and without a project manifest. A manifest or project boundary at the entry module
 keeps separate projects in the later lookup steps.
 
-Imports in the standard library and dependencies outside the application tree
-skip application project-root modules. The external dependency case is covered by
+Imports in the standard library skip application project-root modules. External
+dependencies search their own modules and the standard library first. With the
+default search paths, a dependency can still import a module supplied only by
+the application as a last resort. Both cases are covered by
 `vlib/v/skills/external_import_precedence_test.v`.
 A user submodule such as `repro.io` keeps its own namespace when it imports
 standard-library code that depends on `io`. This also applies when running the
