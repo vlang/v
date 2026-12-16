@@ -899,7 +899,7 @@ fn test_used_main_function_does_not_retain_same_named_module_function() {
 		if library_used {
 			used['library.parse'] = true
 		}
-		mut b := Builder{ used_fns: used, a: p.a }
+		mut b := Builder{ m: Module.new(), used_fns: used, a: p.a }
 		b.prepare_used_fn_lookups()
 		b.collect_export_fn_shadows()
 		assert b.source_fn_is_used('parse', 'main')
