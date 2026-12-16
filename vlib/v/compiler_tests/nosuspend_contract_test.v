@@ -251,6 +251,21 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			accepted: false
 			source:   '@[nosuspend]\nfn handler(a string, b string) bool { return a == b }\nfn main() { assert handler("a", "a") }\n'
 		},
+		NosuspendCase{
+			name:     'channel_iteration'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(ch chan int) { for _ in ch {} }\nfn main() { ch := chan int{}; handler(ch) }'
+		},
+		NosuspendCase{
+			name:     'compound_assign_operator_blocking'
+			accepted: false
+			source:   'import time\nstruct Tick { n int }\nfn (a Tick) + (b Tick) Tick { time.sleep(1)\nreturn Tick{a.n + b.n} }\n@[nosuspend]\nfn handler(mut t Tick) { t += Tick{1} }\nfn main() { mut t := Tick{1}; handler(mut t) }'
+		},
+		NosuspendCase{
+			name:     'in_operator_blocking'
+			accepted: false
+			source:   'import time\nstruct Tick { n int }\nfn (a Tick) == (b Tick) bool { time.sleep(1)\nreturn a.n == b.n }\n@[nosuspend]\nfn handler(items []Tick, t Tick) bool { return t in items }\nfn main() { _ = handler([Tick{1}], Tick{1}) }'
+		},
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
 	fastc_source := os.join_path(root, 'fastc.v')

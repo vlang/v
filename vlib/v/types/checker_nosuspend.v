@@ -432,6 +432,16 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 		return
 	}
 	if node.kind == .for_in_stmt {
+		// `for x in ch` receives until the channel closes, which suspends.
+		// The header is key, value, iterable, followed by direct body statements.
+		if node.children_count >= 3 && node.value != '4'
+			&& s.tc.a.child_node(node, 2).kind != .range {
+			iterable := unalias_type(s.tc.parse_type(s.type_name(s.tc.a.child(node, 2),
+				bindings)))
+			if iterable is Channel {
+				s.report(id, chain, anchor, 'channel iteration may suspend')
+			}
+		}
 		mut header := node.value.int()
 		if header < 3 {
 			header = 3
@@ -589,6 +599,30 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 			// unexpanded `.string_interp` node in check mode while a build
 			// lowers each part to explicit `str` calls.
 			s.walk_string_interp(id, decl, chain, anchor, bindings)
+		}
+		.assign, .decl_assign, .selector_assign, .index_assign {
+			// Compound assignment lowers to the LHS type's operator method.
+			if node.kind != .decl_assign && node.op !in [.assign, .none]
+				&& node.children_count >= 2 {
+				operator := compound_assignment_infix_op(node.op) or { node.op }
+				s.walk_implicit_operator(id, s.tc.a.child(node, 0), operator, decl, chain,
+					anchor, bindings)
+			}
+		}
+		.postfix {
+			// `x++`/`x--` lower to the operand type's `+`/`-` method.
+			if node.children_count > 0 && node.op in [.inc, .dec] {
+				operator := if node.op == .inc { flat.Op.plus } else { flat.Op.minus }
+				s.walk_implicit_operator(id, s.tc.a.child(node, 0), operator, decl, chain,
+					anchor, bindings)
+			}
+		}
+		.in_expr {
+			// Membership compares each operand with the container's `==`.
+			for i in 0 .. node.children_count {
+				s.walk_implicit_operator(id, s.tc.a.child(node, i), .eq, decl, chain, anchor,
+					bindings)
+			}
 		}
 		.call {
 			name := s.tc.resolved_call_name(id) or { s.tc.call_display_name(*node) }
@@ -765,6 +799,24 @@ fn (mut s NoSuspendScan) walk_infix_operator(id flat.NodeId, node flat.Node, dec
 	}
 	mut seen := map[u32]bool{}
 	s.walk_operator_overloads(typ, node.op, decl, chain, anchor, id, mut seen)
+}
+
+// walk_implicit_operator follows the operator method behind a node that a
+// build lowers to a call but which stays a plain node in check mode: compound
+// assignment, postfix increment/decrement, and membership.
+fn (mut s NoSuspendScan) walk_implicit_operator(id flat.NodeId, operand_id flat.NodeId, op flat.Op, decl NoSuspendFunction, chain []string, anchor flat.NodeId, bindings map[string]u32) {
+	mut typ := *s.tc.parse_type(s.type_name(operand_id, bindings))
+	if typ.source_type_id() == 0 || typ.source_type_id() == flat.source_type_unknown {
+		typ = s.tc.resolve_type(operand_id)
+	}
+	if typ.source_type_id() == 0 || typ.source_type_id() == flat.source_type_unknown {
+		return
+	}
+	if !s.tc.comparison_calls_operator_method(&typ, op) {
+		return
+	}
+	mut seen := map[u32]bool{}
+	s.walk_operator_overloads(typ, op, decl, chain, anchor, id, mut seen)
 }
 
 // nosuspend_infix_lowes_to_string_call reports whether an infix expression
