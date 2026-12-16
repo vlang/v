@@ -164,6 +164,11 @@ fn test_client_http_error_mapping() {
 	expect_status(418, grpc_hdr({}), [], .unknown, 'HTTP 418')
 }
 
+fn fixture_bytes(text string) []u8 {
+	// encode_frame copies the payload, so these literal views stay read-only.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_client_explicit_grpc_status_overrides_http_mapping() {
 	h := grpc_hdr({
 		'content-type': 'application/grpc+proto'
@@ -173,7 +178,7 @@ fn test_client_explicit_grpc_status_overrides_http_mapping() {
 	for http_status in [401, 404, 503] {
 		expect_status(http_status, h, [], .permission_denied, 'permission denied')
 	}
-	ok := 'ok'.bytes()
+	ok := fixture_bytes('ok')
 	assert parse_unary_response(503, grpc_hdr(grpc_ok_hdr), encode_frame(ok, false))! == ok
 }
 
@@ -196,13 +201,13 @@ fn test_client_wrong_content_type() {
 }
 
 fn test_client_multiple_frames_rejected() {
-	mut body := encode_frame('a'.bytes(), false)
-	body << encode_frame('b'.bytes(), false)
+	mut body := encode_frame(fixture_bytes('a'), false)
+	body << encode_frame(fixture_bytes('b'), false)
 	expect_status(200, grpc_hdr(grpc_ok_hdr), body, .internal, 'expected 1')
 }
 
 fn test_client_compressed_frame_rejected() {
-	body := encode_frame('a'.bytes(), true)
+	body := encode_frame(fixture_bytes('a'), true)
 	expect_status(200, grpc_hdr(grpc_ok_hdr), body, .unimplemented, 'compressed')
 }
 
@@ -214,7 +219,7 @@ fn test_client_percent_decodes_grpc_message() {
 }
 
 fn test_roundtrip() {
-	payload := 'hello proto'.bytes()
+	payload := fixture_bytes('hello proto')
 	framed := encode_frame(payload, false)
 	assert framed.len == frame_header_len + payload.len
 	assert framed[0] == 0
@@ -240,7 +245,7 @@ fn test_empty_payload() {
 }
 
 fn test_incomplete_data() {
-	framed := encode_frame('abcdef'.bytes(), false)
+	framed := encode_frame(fixture_bytes('abcdef'), false)
 	// short header, then short payload: both signal incomplete via n == 0
 	for cut in [0, 3, frame_header_len, framed.len - 1] {
 		_, n := decode_frame(framed[..cut])!
@@ -265,8 +270,8 @@ fn test_length_limit() {
 }
 
 fn test_stream_of_frames() {
-	one := 'one'.bytes()
-	two := 'two'.bytes()
+	one := fixture_bytes('one')
+	two := fixture_bytes('two')
 	mut stream := []u8{cap: 3 * frame_header_len + one.len + two.len}
 	stream << encode_frame(one, false)
 	stream << encode_frame(two, true)
@@ -279,8 +284,8 @@ fn test_stream_of_frames() {
 }
 
 fn test_truncated_stream() {
-	mut stream := encode_frame('one'.bytes(), false)
-	stream << encode_frame('two'.bytes(), false)[..4]
+	mut stream := encode_frame(fixture_bytes('one'), false)
+	stream << encode_frame(fixture_bytes('two'), false)[..4]
 	if _ := decode_frames(stream) {
 		assert false, 'truncated tail must error'
 	}
