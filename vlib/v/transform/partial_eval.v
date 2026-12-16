@@ -415,9 +415,10 @@ fn partial_eval_node(mut a flat.FlatAst, id flat.NodeId, config PartialEvalConfi
 			}
 			return id
 		}
-		.spawn_expr {
-			// `spawn f()` and `go f()` need a call operand to start a thread, so
-			// the call itself is never folded; only its arguments are rewritten.
+		.spawn_expr, .expr_stmt {
+			// `spawn f()` and `go f()` need a call operand to start a thread, and
+			// a call statement `f()` would become an unused bare literal, so the
+			// call itself is never folded; only its arguments are rewritten.
 			for i, kid in a.children_of(node) {
 				if a.node(kid).kind == .call {
 					partial_eval_call_args(mut a, kid, config, scope, mut result)

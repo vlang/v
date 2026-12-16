@@ -561,6 +561,52 @@ fn test_spawn_call_is_not_folded() {
 	assert calls.any(it == [flat.NodeKind.ident, .int_literal])
 }
 
+const call_stmt_source = 'module main
+
+const n = 2
+
+fn val() int {
+	return 3
+}
+
+fn twice(x int) int {
+	return x * 2
+}
+
+fn main() {
+	val()
+	defer {
+		val()
+	}
+	twice(n)
+	x := val()
+	println(x)
+}
+'
+
+fn test_call_statement_is_not_folded() {
+	mut a := parse_source(call_stmt_source)
+	config := collect_partial_eval_config(a)
+	assert config.fn_consts['main.val'].value == '3'
+	res := partial_eval(mut a, config)
+	// Only `x := val()` is folded; the bare `val()` statements stay calls.
+	assert res.folded_calls == 1
+	mut stmts := [][]flat.NodeKind{}
+	mut calls := [][]flat.NodeKind{}
+	mut decls := [][]flat.NodeKind{}
+	for raw_id in a.file_node_ids {
+		find_kind_children(a, flat.NodeId(raw_id), .expr_stmt, mut stmts)
+		find_kind_children(a, flat.NodeId(raw_id), .call, mut calls)
+		find_kind_children(a, flat.NodeId(raw_id), .decl_assign, mut decls)
+	}
+	assert stmts.filter(it == [flat.NodeKind.call]).len == 4
+	assert !stmts.any(it == [flat.NodeKind.int_literal])
+	// The argument of `twice(n)` is still substituted.
+	assert res.folded_idents == 1
+	assert calls.any(it == [flat.NodeKind.ident, .int_literal])
+	assert decls.any(it == [flat.NodeKind.ident, .int_literal])
+}
+
 // parse_tree writes `files` (relative path => source) under a fresh directory
 // and parses them into one AST.
 fn parse_tree(name string, files map[string]string) flat.FlatAst {
