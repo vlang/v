@@ -41,7 +41,9 @@ fn test_little_endian_u16_end() {
 }
 
 fn test_little_endian_put_u16() {
-	mut buf := []u8{len: 2}
+	mut storage := [2]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	little_endian_put_u16(mut buf, 0x8725)
 	assert buf == expected_little_endian_bytes('\x25\x87')
 	little_endian_put_u16(mut buf, 0)
@@ -51,7 +53,9 @@ fn test_little_endian_put_u16() {
 }
 
 fn test_little_endian_put_u16_at() {
-	mut buf := []u8{len: 4}
+	mut storage := [4]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	little_endian_put_u16_at(mut buf, 0x8725, 1)
 	assert buf == expected_little_endian_bytes('\x00\x25\x87\x00')
 
@@ -63,7 +67,9 @@ fn test_little_endian_put_u16_at() {
 }
 
 fn test_little_endian_put_u16_end() {
-	mut buf := []u8{len: 4}
+	mut storage := [4]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	little_endian_put_u16_end(mut buf, 0x8725)
 	assert buf == expected_little_endian_bytes('\x00\x00\x25\x87')
 
@@ -112,7 +118,9 @@ fn test_little_endian_u32_end() {
 }
 
 fn test_little_endian_put_u32() {
-	mut buf := []u8{len: 4}
+	mut storage := [4]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	little_endian_put_u32(mut buf, 0x872fea95)
 	assert buf == expected_little_endian_bytes('\x95\xea\x2f\x87')
 	little_endian_put_u32(mut buf, 0)
@@ -194,7 +202,9 @@ fn test_little_endian_u64_end() {
 }
 
 fn test_little_endian_put_u64() {
-	mut buf := []u8{len: 8}
+	mut storage := [8]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	little_endian_put_u64(mut buf, 0x872fea95fdf2e68f)
 	assert buf == expected_little_endian_bytes('\x8f\xe6\xf2\xfd\x95\xea\x2f\x87')
 	little_endian_put_u64(mut buf, 0)
@@ -438,7 +448,9 @@ fn test_stream_read_and_write_bytes() {
 		data:  writer.data.clone()
 		chunk: 2
 	}
-	mut decoded := []u8{len: bytes.len}
+	mut storage := [5]u8{}
+	// read fills the local buffer without resizing or retaining it.
+	mut decoded := unsafe { (&storage[0]).vbytes(storage.len) }
 	read(mut reader, little_endian, mut decoded)!
 	assert decoded == bytes
 }
@@ -509,7 +521,9 @@ fn test_big_endian_u16_end() {
 }
 
 fn test_big_endian_put_u16() {
-	mut buf := []u8{len: 2}
+	mut storage := [2]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	big_endian_put_u16(mut buf, 0x8725)
 	assert buf == expected_big_endian_bytes('\x87\x25')
 	big_endian_put_u16(mut buf, 0)
@@ -519,7 +533,9 @@ fn test_big_endian_put_u16() {
 }
 
 fn test_big_endian_put_u16_at() {
-	mut buf := []u8{len: 4}
+	mut storage := [4]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	big_endian_put_u16_at(mut buf, 0x8725, 1)
 	assert buf == expected_big_endian_bytes('\x00\x87\x25\x00')
 
@@ -574,7 +590,9 @@ fn test_big_endian_u32_end() {
 }
 
 fn test_big_endian_put_u32() {
-	mut buf := []u8{len: 4}
+	mut storage := [4]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	big_endian_put_u32(mut buf, 0x872fea95)
 	assert buf == expected_big_endian_bytes('\x87\x2f\xea\x95')
 	big_endian_put_u32(mut buf, 0)
@@ -649,7 +667,9 @@ fn test_big_endian_u64_end() {
 }
 
 fn test_big_endian_put_u64() {
-	mut buf := []u8{len: 8}
+	mut storage := [8]u8{}
+	// The put calls only overwrite bytes within this local buffer.
+	mut buf := unsafe { (&storage[0]).vbytes(storage.len) }
 	big_endian_put_u64(mut buf, 0x872fea95fdf2e68f)
 	assert buf == expected_big_endian_bytes('\x87\x2f\xea\x95\xfd\xf2\xe6\x8f')
 	big_endian_put_u64(mut buf, 0)
