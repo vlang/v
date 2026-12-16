@@ -364,11 +364,11 @@ fn test_file_answers_allocate_nothing() {
 
 // serve_lent is one event as the event loop handles it: buffers lent, the request
 // read and served, its response written out, the empty buffers taken back.
-fn serve_lent(mut w Worker, mut c Conn, req []u8) string {
+fn serve_lent(mut w Worker, mut c Conn, req []u8, capture bool) string {
 	w.lend(mut c)
 	unsafe { c.rbuf.push_many(req.data, req.len) }
 	w.process(mut c)
-	out := c.wbuf.bytestr()
+	out := if capture { c.wbuf.bytestr() } else { '' }
 	unsafe {
 		c.wbuf.len = 0
 	}
@@ -382,15 +382,15 @@ fn test_quiet_connection_holds_no_buffers() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
 	mut c := &Conn{}
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0
-	out := serve_lent(mut w, mut c, shapes['get'].bytes())
+	req := shapes['get'].bytes()
+	out := serve_lent(mut w, mut c, req, true)
 	assert out.ends_with('\r\n\r\n55')
 	assert c.rbuf.cap == 0 && c.wbuf.cap == 0 && w.rpool.n == 1 && w.wpool.n == 1
 	// a request cut short keeps its read buffer until the rest comes; the write buffer,
 	// empty, goes back
-	req := shapes['get'].bytes()
-	assert serve_lent(mut w, mut c, req[..10]) == ''
+	assert serve_lent(mut w, mut c, req[..10], true) == ''
 	assert c.rbuf.len == 10 && c.rbuf.cap > 0 && c.wbuf.cap == 0 && w.rpool.n == 0
-	assert serve_lent(mut w, mut c, req[10..]).ends_with('\r\n\r\n55')
+	assert serve_lent(mut w, mut c, req[10..], true).ends_with('\r\n\r\n55')
 	assert c.rbuf.cap == 0 && w.rpool.n == 1
 	// output the socket has not taken keeps the write buffer
 	w.lend(mut c)
@@ -444,13 +444,14 @@ fn test_quiet_connection_holds_no_buffers() {
 // hold more than one pair between them.
 fn test_quiet_connections_share_the_pool() {
 	mut w := new_worker(make_router(), Options{ send_date: false }, 0)
-	mut conns := []&Conn{}
+	req := shapes['pipelined'].bytes()
+	mut conns := []&Conn{cap: 100}
 	for _ in 0 .. 100 {
 		conns << &Conn{}
 	}
 	for _ in 0 .. 3 {
 		for mut c in conns {
-			assert serve_lent(mut w, mut c, shapes['pipelined'].bytes()).count('\r\n\r\nok') == 16
+			assert serve_lent(mut w, mut c, req, true).count('\r\n\r\nok') == 16
 		}
 	}
 	assert w.rpool.n == 1 && w.wpool.n == 1
@@ -465,7 +466,7 @@ fn test_lent_buffers_allocate_nothing() {
 	for name, raw in shapes {
 		req := raw.bytes()
 		for _ in 0 .. 200 {
-			serve_lent(mut w, mut a, req)
+			serve_lent(mut w, mut a, req, false)
 		}
 		before := http1.allocated_bytes()
 		for _ in 0 .. 5000 {
@@ -601,7 +602,7 @@ fn stream_worker(opts Options) &Worker {
 
 fn run_stream(mut w Worker, req string) &Conn {
 	mut c := new_conn()
-	c.rbuf << req.bytes()
+	http1.append_str(mut c.rbuf, req)
 	w.process_waiting(mut c)
 	return c
 }
@@ -643,7 +644,7 @@ fn test_stream_generated_on_drain() {
 fn test_stream_with_connection_close() {
 	mut w := stream_worker(Options{})
 	mut c := new_conn()
-	c.rbuf << 'GET /sse?n=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n'.bytes()
+	http1.append_str(mut c.rbuf, 'GET /sse?n=1 HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n')
 	w.process(mut c)
 	assert !isnil(c.st) && !c.close_after && !c.reading
 	for !isnil(c.st) {
@@ -657,7 +658,7 @@ fn test_stream_with_connection_close() {
 fn open_sub(mut w Worker) (&Conn, []&Conn) {
 	mut c := new_conn()
 	c.reset(3)
-	c.rbuf << 'GET /sub HTTP/1.1\r\nHost: x\r\n\r\n'.bytes()
+	http1.append_str(mut c.rbuf, 'GET /sub HTTP/1.1\r\nHost: x\r\n\r\n')
 	w.process(mut c)
 	assert !isnil(c.st) && c.subs.len == 1
 	unsafe {
