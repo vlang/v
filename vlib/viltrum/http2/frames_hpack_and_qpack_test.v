@@ -20,7 +20,7 @@ fn test_qpack_rfc9204_b1() {
 }
 
 fn test_qpack_roundtrip() {
-	mut b := []u8{}
+	mut b := []u8{cap: 32}
 	qpack_begin(mut b)
 	qpack_field(mut b, ':status', '200')
 	qpack_field(mut b, ':status', '418')
@@ -84,15 +84,15 @@ fn test_frame_header_length_boundaries() {
 }
 
 fn test_frame_header_masks_reserved_stream_bit() {
-	bytes := [u8(0), 0, 0, frame_data, flag_ack, 0xff, 0xff, 0xff, 0xff]
+	bytes := [u8(0), 0, 0, frame_data, flag_ack, 0xff, 0xff, 0xff, 0xff]!
 	header := read_frame_header(&bytes[0])
 	assert header.stream == 0x7fffffff
 	assert header.flags == flag_ack
 }
 
 fn test_get_u32_reads_big_endian_patterns() {
-	first := [u8(0x01), 0x23, 0x45, 0x67]
-	second := [u8(0xff), 0x80, 0x00, 0x01]
+	first := [u8(0x01), 0x23, 0x45, 0x67]!
+	second := [u8(0xff), 0x80, 0x00, 0x01]!
 	assert unsafe { get_u32(&first[0]) } == 0x01234567
 	assert unsafe { get_u32(&second[0]) } == 0xff800001
 }
@@ -168,7 +168,7 @@ fn test_static_table() {
 
 // RFC 7541 C.1
 fn test_integers() {
-	mut out := []u8{}
+	mut out := []u8{cap: 6}
 	write_int(mut out, 0, 5, 10)
 	assert out == [u8(0x0a)]
 	out.clear()
@@ -246,12 +246,12 @@ fn test_rfc_encode() {
 
 fn test_encoder_lowercases_names() {
 	mut e := new_encoder(default_table_size)
-	mut out := []u8{}
+	mut out := []u8{cap: 32}
 	e.field(mut out, 'Content-Type', 'text/plain', .incremental)
 	e.field(mut out, 'X-Custom', 'v', .incremental)
 	e.field(mut out, 'CONTENT-TYPE', 'text/plain', .incremental) // the entry just added
 	mut d := new_decoder(default_table_size)
-	mut dec := []u8{}
+	mut dec := []u8{cap: 64}
 	mut fs := Fields{}
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	assert list(dec, fs) == ['content-type: text/plain', 'x-custom: v', 'content-type: text/plain']
@@ -308,7 +308,7 @@ fn test_too_large_keeps_the_table() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
 	big := 'x'.repeat(300)
-	mut b1 := []u8{}
+	mut b1 := []u8{cap: big.len + 32}
 	e.field(mut b1, ':method', 'GET', .incremental)
 	e.field(mut b1, 'big', big, .incremental)
 	e.field(mut b1, 'after', 'kept', .incremental)
@@ -317,7 +317,7 @@ fn test_too_large_keeps_the_table() {
 	assert d.decode(b1, mut out, mut fs, 250) == hpack_too_large
 	assert list(out, fs) == [':method: GET']
 	assert d.t.size == e.t.size && d.t.count == 2
-	mut b2 := []u8{}
+	mut b2 := []u8{cap: 2}
 	e.field(mut b2, 'big', big, .incremental)
 	e.field(mut b2, 'after', 'kept', .incremental)
 	assert b2 == [u8(0x80 | (static_len + 2)), u8(0x80 | (static_len + 1))]
@@ -337,9 +337,11 @@ fn test_too_large_keeps_the_table() {
 // as malformed once its list is far past the limit, instead of decoded to the end.
 fn test_amplified_block_is_refused() {
 	mut d := new_decoder(default_table_size)
-	mut b := []u8{}
+	value := 'y'.repeat(4000)
+	// The literal uses six framing bytes, then each indexed field uses one.
+	mut b := []u8{cap: value.len + 6 + 20 + 1000}
 	mut e := new_encoder(default_table_size)
-	e.field(mut b, 'x', 'y'.repeat(4000), .incremental)
+	e.field(mut b, 'x', value, .incremental)
 	for _ in 0 .. 20 {
 		b << 0x80 | u8(static_len + 1)
 	}
@@ -357,9 +359,9 @@ fn test_amplified_block_is_refused() {
 fn test_encoder_size_updates() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
-	mut out := []u8{}
+	mut out := []u8{cap: 9}
 	e.field(mut out, 'a', 'b', .incremental)
-	mut dec := []u8{}
+	mut dec := []u8{cap: 2}
 	mut fs := Fields{}
 	assert d.decode(out, mut dec, mut fs, 1 << 20) == hpack_ok
 	// the peer shrinks the table to 0 and back: the next block says both, smallest first
@@ -398,8 +400,8 @@ fn enc_block(mut e Encoder, text string, fields []string, mut out []u8) bool {
 fn test_encoder_replays_unchanged_blocks() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
-	mut out := []u8{}
-	mut dec := []u8{}
+	mut out := []u8{cap: 32}
+	mut dec := []u8{cap: 32}
 	mut fs := Fields{}
 	head := ['content-type', 'text/plain', 'date', 'Mon']
 	head_text := '200 OK|text/plain|Mon'
@@ -441,9 +443,9 @@ fn test_encoder_replays_unchanged_blocks() {
 fn test_decoder_generation() {
 	mut e := new_encoder(default_table_size)
 	mut d := new_decoder(default_table_size)
-	mut b := []u8{}
+	mut b := []u8{cap: 5}
 	e.field(mut b, ':method', 'GET', .incremental) // static: no entry
-	mut dec := []u8{}
+	mut dec := []u8{cap: 12}
 	mut fs := Fields{}
 	g0 := d.generation()
 	assert d.decode(b, mut dec, mut fs, 1 << 20) == hpack_ok && d.generation() == g0
