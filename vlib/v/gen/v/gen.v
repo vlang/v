@@ -698,7 +698,7 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 	}
 	mut implied := map[string]bool{}
 	mut vlib_dirs := map[string]bool{}
-	mut vlib_listed := false
+	mut vlib := ''
 	for id, n in g.a.nodes {
 		if n.pos.id != g.file_id || n.kind != .selector || n.children_count == 0 {
 			continue
@@ -711,13 +711,15 @@ fn (mut g Gen) collect_implied_imports(fnode &flat.Node) {
 			// and on a case-insensitive one (macOS, Windows) `vlib/Time` is the `time` module —
 			// so a static call on a type named `Time` implied a bogus `import Time`, which the
 			// formatter then wrote into the file and broke the build.
-			if !vlib_listed {
-				vlib_listed = true
-				for entry in os.ls(os.join_path(@VEXEROOT, 'vlib')) or { []string{} } {
+			if vlib == '' {
+				// The launcher sets VEXE to the installed compiler, even for cached tools.
+				vexe := os.getenv('VEXE')
+				vlib = os.join_path(if vexe != '' { os.dir(vexe) } else { @VEXEROOT }, 'vlib')
+				for entry in os.ls(vlib) or { []string{} } {
 					vlib_dirs[entry] = true
 				}
 			}
-			if vlib_dirs[name] && os.is_dir(os.join_path(@VEXEROOT, 'vlib', name)) {
+			if vlib_dirs[name] && os.is_dir(os.join_path(vlib, name)) {
 				implied[name] = true
 			}
 		}
@@ -913,7 +915,7 @@ fn (mut g Gen) stmt(id flat.NodeId) {
 		.import_decl {
 			g.import_decl(id)
 		}
-		.fn_decl, .c_fn_decl {
+		.fn_decl, .c_fn_decl, .spec_fn_decl {
 			g.fn_decl(id)
 		}
 		.struct_decl {
@@ -1266,7 +1268,9 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			}
 		}
 		.typeof_expr {
-			if n.source_value_id() != 0 {
+			if n.source_value_id() in g.a.synthesized_anon_struct_types {
+				g.write(g.type_text(n.value_text()))
+			} else if n.source_value_id() != 0 {
 				g.write('typeof[${g.type_text(n.value_text())}]()')
 			} else {
 				g.write('typeof(')
@@ -4296,7 +4300,7 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 		recv = params[0]
 		params = unsafe { params[1..] }
 	}
-	g.write('fn ')
+	g.write(if n.kind == .spec_fn_decl { 'spec fn ' } else { 'fn ' })
 	name := n.value
 	if int(recv) >= 0 {
 		rn := g.a.node(recv)
@@ -5019,7 +5023,8 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 	if n.op == .arrow {
 		g.write('pub ')
 	}
-	g.write('interface ${n.value}')
+	is_spec := (n.flags & flat.node_flag_spec_interface) != 0
+	g.write(if is_spec { 'spec interface ${n.value}' } else { 'interface ${n.value}' })
 	g.write_generic_params(n)
 	fields := g.a.children_of(n)
 	if fields.len == 0 && g.empty_braced_body_is_compact(n, n.pos.end)
@@ -5072,9 +5077,36 @@ fn (mut g Gen) interface_decl(id flat.NodeId) {
 			if mgp.len > 0 {
 				g.write('[${mgp.join(', ')}]')
 			}
-			g.params(fid, g.a.children_of(f))
+			members := g.a.children_of(f)
+			mut parameter_count := 0
+			for parameter_count < members.len && g.a.node(members[parameter_count]).kind == .param {
+				parameter_count++
+			}
+			g.params(fid, members[..parameter_count])
 			if f.typ_text().len > 0 {
 				g.write(' ${g.type_text(f.typ_text())}')
+			}
+			if is_spec {
+				g.writeln(' {')
+				base_indent := g.indent
+				mut mode := ''
+				for cid in members[parameter_count..] {
+					clause := g.a.node(cid)
+					if clause.value != mode {
+						g.indent = base_indent + 1
+						g.emit_comments_before(clause.pos.offset)
+						g.writeln(clause.value)
+						mode = clause.value
+					}
+					g.indent = base_indent + 2
+					g.emit_comments_before(clause.pos.offset)
+					g.expr(g.a.child(clause, 0))
+					g.writeln('')
+				}
+				g.indent = base_indent + 1
+				g.emit_comments_before(f.pos.end)
+				g.indent = base_indent
+				g.write('}')
 			}
 			suffix_width = g.node_source_width(fid)
 		} else {

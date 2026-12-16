@@ -65,18 +65,16 @@ fn testsuite_end() {
 fn test_server_runs_in_background() {
 	sw := time.new_stopwatch()
 	for sw.elapsed() < 5 * time.second {
-		resp := http.fetch(
+		if resp := http.fetch(
 			url:          '${memory_server.address}/heap'
 			max_retries:  1
 			read_timeout: 250 * time.millisecond
-		) or {
-			time.sleep(10 * time.millisecond)
-			continue
+		) {
+			if resp.status_code == 200 {
+				return
+			}
 		}
-		if resp.status_code == 200 {
-			return
-		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert false, 'Timed out waiting for background server to start'
 }

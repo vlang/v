@@ -349,6 +349,8 @@ fn v3_missing_include_candidates(search V3IncludeSearch, given []string, read []
 		missing[os.norm_path(dir)] = true
 	}
 	mut there := map[string]bool{}
+	quote_plain := quote_dirs.map(v3_dir_joins_plainly(it))
+	roots_plain := roots.map(v3_dir_joins_plainly(it))
 	for header in headers {
 		mut found := -1
 		for i, root in roots {
@@ -370,14 +372,28 @@ fn v3_missing_include_candidates(search V3IncludeSearch, given []string, read []
 			header[root.len + 1..]
 		}
 		name := v3_include_name_below(relative, root in frameworks) or { continue }
-		mut earlier := quote_dirs.clone()
-		earlier << roots[..found]
-		for dir in earlier {
-			below := v3_include_path_below(name, dir in frameworks) or { continue }
-			if os.join_path_single(dir, below) == header {
+		name_plain := v3_below_joins_plainly(name)
+		for i in 0 .. quote_dirs.len + found {
+			dir := if i < quote_dirs.len { quote_dirs[i] } else { roots[i - quote_dirs.len] }
+			dir_plain := if i < quote_dirs.len {
+				quote_plain[i]
+			} else {
+				roots_plain[i - quote_dirs.len]
+			}
+			framework := dir in frameworks
+			below := v3_include_path_below(name, framework) or { continue }
+			// `below` is `name` itself in a directory of plain headers. A name of
+			// several parts has `/` between them, which is not plain on Windows:
+			// it takes the general path there.
+			plain := dir_plain && if framework { v3_below_joins_plainly(below) } else { name_plain }
+			if plain {
+				if v3_is_plain_join(header, dir, below) {
+					continue
+				}
+			} else if os.join_path_single(dir, below) == header {
 				continue
 			}
-			if !v3_note_missing_below(dir, below, before, mut there, mut missing) {
+			if !v3_note_missing_below(dir, below, plain, before, mut there, mut missing) {
 				return none
 			}
 		}
@@ -387,10 +403,97 @@ fn v3_missing_include_candidates(search V3IncludeSearch, given []string, read []
 	return result
 }
 
+// v3_path_is_plain reports whether os.join_path_single leaves the inside of
+// `path` as it is: `path` has no separator of the other platform, no two
+// separators in a row and no `.` between two separators.
+@[direct_array_access]
+fn v3_path_is_plain(path string) bool {
+	sep := os.path_separator[0]
+	other := if sep == `/` { `\\` } else { `/` }
+	for i in 0 .. path.len {
+		c := path[i]
+		if c == other {
+			return false
+		}
+		if c == sep && i + 1 < path.len {
+			next := path[i + 1]
+			if next == sep || (next == `.` && i + 2 < path.len && path[i + 2] == sep) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// v3_dir_joins_plainly reports whether os.join_path_single(dir, below) starts
+// with `dir` and one separator, for each `below` that v3_below_joins_plainly
+// accepts. That holds for what os.norm_path returns, except for a root, which
+// ends with its separator, and for a path that starts with two of them.
+@[direct_array_access]
+fn v3_dir_joins_plainly(dir string) bool {
+	sep := os.path_separator[0]
+	if dir.len == 0 || dir[dir.len - 1] == sep {
+		return false
+	}
+	if dir.len > 1 && dir[dir.len - 1] == `.` && dir[dir.len - 2] == sep {
+		return false
+	}
+	return v3_path_is_plain(dir)
+}
+
+// v3_below_joins_plainly reports whether os.join_path_single(dir, below) ends
+// with one separator and `below`, for each `dir` that v3_dir_joins_plainly
+// accepts, and whether each part of `below` between separators has a name.
+@[direct_array_access]
+fn v3_below_joins_plainly(below string) bool {
+	sep := os.path_separator[0]
+	if below.len == 0 || below[0] == sep || below[below.len - 1] == sep {
+		return false
+	}
+	if below.len > 1 && below[0] == `.` && below[1] == sep {
+		return false
+	}
+	return v3_path_is_plain(below)
+}
+
+// v3_is_plain_join reports whether `path` is `dir`, a separator and `below`.
+@[direct_array_access]
+fn v3_is_plain_join(path string, dir string, below string) bool {
+	return path.len == dir.len + 1 + below.len && path[dir.len] == os.path_separator[0]
+		&& path.starts_with(dir) && path.ends_with(below)
+}
+
 // v3_note_missing_below records the first part of the way from `dir` to `below`
 // that is not there. It returns false when all of it is, and is recent. `below`
 // is an include name, with `/` between its parts.
-fn v3_note_missing_below(dir string, below string, before i64, mut there map[string]bool, mut missing map[string]bool) bool {
+// `plain` says that v3_dir_joins_plainly holds for `dir` and
+// v3_below_joins_plainly for `below`: each part of the way is then a prefix of
+// `dir`, a separator and `below`, which is what os.join_path_single returns for
+// them, one part after the other.
+@[direct_array_access]
+fn v3_note_missing_below(dir string, below string, plain bool, before i64, mut there map[string]bool, mut missing map[string]bool) bool {
+	if plain {
+		sep := os.path_separator[0]
+		full := dir + os.path_separator + below
+		mut end := dir.len + 1
+		for end < full.len {
+			end++
+			for end < full.len && full[end] != sep {
+				end++
+			}
+			current := if end == full.len { full } else { full[..end] }
+			exists := there[current] or {
+				found := os.exists(current)
+				there[current] = found
+				found
+			}
+			if !exists {
+				missing[current] = true
+				return true
+			}
+		}
+		return v3_path_is_older_than(dir, below, before)
+	}
 	mut current := dir
 	for part in below.split('/') {
 		current = os.join_path_single(current, part)
