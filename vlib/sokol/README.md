@@ -15,6 +15,29 @@ Import `sokol.sgl` to use the immediate-mode drawing API, or `sokol.sfons` for i
 These modules import their graphics and drawing dependencies and include the native headers in
 dependency order. Applications do not need an extra `sokol.sapp` import to establish that order.
 
+## Migrating from fontstash
+
+`sfons.create` now returns `&sfons.Context`. Change explicit `&fontstash.Context`
+annotations to `&sfons.Context` and use `sfons.Align` and `sfons.invalid` for this
+renderer. The standalone `fontstash` module still exposes the C library. Its
+contexts cannot be passed to `sfons.flush` or `sfons.destroy`.
+
+Atlas dimensions must be positive and at most 8192 pixels per side. Initial
+dimensions must also be powers of two. Invalid dimensions make `expand_atlas`
+and `reset_atlas` return zero without modifying the current atlas.
+
+Call `sfons.flush(ctx)` after recording text and before `sgl.draw()` each frame.
+If the atlas grows, earlier draws keep their original texture until `gfx.commit()`.
+The next flush or resize releases those textures. Call `sfons.destroy(ctx)` before
+shutting down the renderer to release any remaining textures.
+
+## Font measurements
+
+`sfons.Context.text_bounds` uses the same alignment as `draw_text`. Its four values
+are the left, top, right and bottom coordinates in pixels, with y increasing downward.
+`line_bounds` returns the aligned line top and the top plus the font's line height.
+The default alignment places the left edge at x and the baseline at y.
+
 ## Native input and pixel format values
 
 `gfx.PixelFormatInfo` includes `compressed` and `bytes_per_pixel`. The latter is an `i32`,
