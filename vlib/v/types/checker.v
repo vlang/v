@@ -11045,7 +11045,8 @@ fn (tc &TypeChecker) expected_context_for_expr(id flat.NodeId) ?Type {
 					continue
 				}
 				if expected_parent := tc.expected_context_for_expr(parent_id) {
-					if expected_map := map_type_from_receiver(expected_parent) {
+					context_type := contextual_payload_type(expected_parent) or { expected_parent }
+					if expected_map := map_type_from_receiver(context_type) {
 						return if i % 2 == 0 {
 							*expected_map.key_type
 						} else {
