@@ -17609,6 +17609,8 @@ pub fn run(args []string) {
 				test_run_only:        run_only
 				exact_used_fns:       true
 				use_native_c_sources: true
+				bounds_checks:        'no_bounds_checking' !in prefs.user_defines
+				force_bounds_checks:  prefs.force_bounds_checking
 				target:               ssa.TargetData{
 					os:   prefs.target.os
 					arch: 'amd64'
