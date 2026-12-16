@@ -1601,9 +1601,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			} else {
 				g.load_val(data, 8)
 			}
-			len_reg := g.load_val(instr.operands[1], 9)
-			flag := instr.operands[2]
-			flag_reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
+			len_reg, flag_reg := g.string_length_and_flag(instr, 9)
 			if g.value_home_reg(val_id) == return_buffer_home {
 				dst := Reg(g.result_pointer(11))
 				g.emit32(asm_stp_offset(Reg(data_reg), Reg(len_reg), dst, 0))
@@ -1630,6 +1628,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 
 			src_val := g.m.values[src_id]
 			if g.value_home_reg(src_id) == literal_home {
+				if off := g.copy_slot(ptr_id) {
+					g.store_local_string_literal(src_id, off)
+					return
+				}
 				base := g.load_val(ptr_id, 9)
 				g.store_string_literal(src_id, base)
 				return
@@ -3908,16 +3910,42 @@ fn (mut g Gen) string_symbol(content string) int {
 	return symbol
 }
 
+// Both descriptor fields are full words. Use XZR for zero and share a
+// register when the length and literal flag have the same constant value.
+fn (mut g Gen) string_length_and_flag(init ssa.Instruction, scratch int) (int, int) {
+	length := init.operands[1]
+	flag := init.operands[2]
+	len_reg := if g.is_zero_const(length) { int(xzr) } else { g.load_val(length, scratch) }
+	if g.is_zero_const(flag) { return len_reg, int(xzr) }
+	if g.m.values[length].kind == .constant && g.m.values[flag].kind == .constant
+		&& g.m.values[length].name == g.m.values[flag].name {
+		return len_reg, len_reg
+	}
+	return len_reg, g.load_val(flag, scratch + 1)
+}
+
+// Store through the frame directly when the pair fits its signed offset.
+fn (mut g Gen) store_local_string_literal(id int, off int) {
+	if base, index := g.pair_slot(off) {
+		init := g.m.instrs[g.m.values[id].index]
+		g.emit_string_address(init.operands[0], 8)
+		length, flag := g.string_length_and_flag(init, 9)
+		g.emit32(asm_stp_offset(Reg(8), Reg(length), base, index))
+		g.emit_store_fp(flag, off + 16)
+		return
+	}
+	g.emit_lea_fp(9, off)
+	g.store_string_literal(id, 9)
+}
+
 // Write a constant native string directly into its final descriptor.
 // The base is held in x9 or an allocated register.
 fn (mut g Gen) store_string_literal(id int, base int) {
 	init := g.m.instrs[g.m.values[id].index]
 	g.emit_string_address(init.operands[0], 8)
-	length := g.load_val(init.operands[1], 10)
+	length, flag := g.string_length_and_flag(init, 10)
 	g.emit32(asm_stp_offset(Reg(8), Reg(length), Reg(base), 0))
-	flag := init.operands[2]
-	reg := if g.is_zero_const(flag) { int(xzr) } else { g.load_val(flag, 10) }
-	g.emit32(asm_str_imm(Reg(reg), Reg(base), 2))
+	g.emit32(asm_str_imm(Reg(flag), Reg(base), 2))
 }
 
 fn (mut g Gen) emit_string_address(val_id int, reg int) {
@@ -4113,8 +4141,7 @@ fn (mut g Gen) emit_phi_copy_value(src_id int, dst_id int) {
 	if dst.typ > 0 && dst.typ < g.m.type_store.types.len && g.is_aggregate_type(dst.typ) {
 		dst_off := g.stack_slot(dst_id) or { return }
 		if g.value_home_reg(src_id) == literal_home {
-			g.emit_lea_fp(9, dst_off)
-			g.store_string_literal(src_id, 9)
+			g.store_local_string_literal(src_id, dst_off)
 			return
 		}
 		size := g.m.type_size(dst.typ)
