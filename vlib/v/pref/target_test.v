@@ -201,7 +201,7 @@ fn test_c_compiler_comptime_flags_use_effective_compiler() {
 }
 
 fn test_source_selection_uses_target_os_and_arch() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -255,7 +255,7 @@ fn test_source_selection_uses_target_os_and_arch() {
 }
 
 fn test_source_selection_excludes_tests_whose_stem_ends_in_d() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_test_source_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_test_source_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -275,7 +275,7 @@ fn test_source_selection_excludes_tests_whose_stem_ends_in_d() {
 }
 
 fn test_termux_source_selection_keeps_android_common_files_distinct() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_termux_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_termux_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -302,7 +302,7 @@ fn test_termux_source_selection_keeps_android_common_files_distinct() {
 }
 
 fn test_emscripten_source_and_test_selection_is_target_specific() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_emscripten_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_emscripten_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -329,7 +329,7 @@ fn test_emscripten_source_and_test_selection_is_target_specific() {
 }
 
 fn test_remaining_native_os_source_selection_is_target_specific() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_os_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_os_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -426,7 +426,7 @@ fn test_native_backend_tests_answer_to_both_spellings() {
 }
 
 fn test_native_backend_test_files_are_selected_from_a_directory() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_backend_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_backend_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

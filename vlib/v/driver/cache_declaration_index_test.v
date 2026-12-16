@@ -6,11 +6,11 @@ import strings
 // before the declarations were indexed: it splits them and collects their
 // wrappers for each body. The indexed steps have to return its text.
 fn walked_foreign_program_wrappers(declarations string, body string) string {
-	if !declarations.contains(v3_program_wrappers_begin) {
+	if !declarations.contains(v_program_wrappers_begin) {
 		return declarations
 	}
 	lines := declarations.split_into_lines()
-	items := v3_program_wrapper_items(lines)
+	items := v_program_wrapper_items(lines)
 	mut functions := map[string]int{}
 	mut prototypes := map[string][]int{}
 	mut pending := map[string]bool{}
@@ -22,7 +22,7 @@ fn walked_foreign_program_wrappers(declarations string, body string) string {
 		} else if !item.declares {
 			retained.writeln(item.text)
 		} else {
-			declared := v3_static_prototype_name(item)
+			declared := v_static_prototype_name(item)
 			if declared.len > 0 {
 				prototypes[declared] << i
 			}
@@ -44,7 +44,7 @@ fn walked_foreign_program_wrappers(declarations string, body string) string {
 					continue
 				}
 				pending.delete(name)
-				if name != v3_callback_identity_fn {
+				if name != v_callback_identity_fn {
 					// The identity function names every wrapper; that is not a call.
 					added.writeln(items[functions[name]].text)
 				}
@@ -71,12 +71,12 @@ fn walked_foreign_program_wrappers(declarations string, body string) string {
 			}
 		}
 	}
-	if v3_callback_identity_fn !in pending {
-		if index := functions[v3_callback_identity_fn] {
+	if v_callback_identity_fn !in pending {
+		if index := functions[v_callback_identity_fn] {
 			item := items[index]
 			for line in item.first_line .. item.first_line + item.lines {
-				if lines[line].starts_with(v3_callback_identity_case)
-					&& pending[lines[line][v3_callback_identity_case.len..].all_before(')')] {
+				if lines[line].starts_with(v_callback_identity_case)
+					&& pending[lines[line][v_callback_identity_case.len..].all_before(')')] {
 					dropped_lines[line] = true
 				}
 			}
@@ -156,8 +156,8 @@ const index_bodies = [
 // index_declaration_variants returns the declarations in every shape that the
 // steps tell apart.
 fn index_declaration_variants() map[string]string {
-	no_functions := 'int a;\n${v3_program_wrappers_begin}\ntypedef struct { int x; } _mvctx_1;\nint f(int a);\nint g = 1;\n${v3_program_wrappers_end}\nint b;\n'
-	unfinished := 'int a;\n${v3_program_wrappers_begin}\nstatic void done(void) { main__done(); }\nstatic void open(void) {\n\tmain__open();\n'
+	no_functions := 'int a;\n${v_program_wrappers_begin}\ntypedef struct { int x; } _mvctx_1;\nint f(int a);\nint g = 1;\n${v_program_wrappers_end}\nint b;\n'
+	unfinished := 'int a;\n${v_program_wrappers_begin}\nstatic void done(void) { main__done(); }\nstatic void open(void) {\n\tmain__open();\n'
 	return {
 		'sections':                      index_declarations
 		'carriage returns and newlines': index_declarations.replace('\n', '\r\n')
@@ -175,7 +175,7 @@ fn test_indexed_wrappers_are_those_of_the_walk() {
 	mut pruned_texts := 0
 	mut whole_texts := 0
 	for name, declarations in index_declaration_variants() {
-		index := new_v3_program_wrapper_index(declarations)
+		index := new_v_program_wrapper_index(declarations)
 		for body in index_bodies {
 			walked := walked_foreign_program_wrappers(declarations, body)
 			assert prune_foreign_program_wrappers(declarations, body) == walked, '${name}: ${body}'
@@ -195,7 +195,7 @@ fn test_indexed_wrappers_are_those_of_the_walk() {
 
 // The cases that the comparison above depends on, spelled out.
 fn test_indexed_wrappers_cover_each_kind_of_item() {
-	index := new_v3_program_wrapper_index(index_declarations)
+	index := new_v_program_wrapper_index(index_declarations)
 	// A body that refers to no wrapper keeps what a retained item refers to,
 	// the declarations, and nothing else.
 	plain := index.without_lines(index.foreign_lines(index_bodies[1]))
@@ -237,19 +237,19 @@ fn test_indexed_wrappers_cover_each_kind_of_item() {
 	// A function that does not end is not taken out; the one before it is.
 	unfinished := prune_foreign_program_wrappers(index_declaration_variants()['a function without an end'],
 		index_bodies[1])
-	assert unfinished == 'int a;\n${v3_program_wrappers_begin}\nstatic void open(void) {\n\tmain__open();\n'
+	assert unfinished == 'int a;\n${v_program_wrappers_begin}\nstatic void open(void) {\n\tmain__open();\n'
 }
 
 fn test_indexed_object_source_is_the_pruned_joined_source() {
 	mut indexed := 0
 	mut joined := 0
 	for name, declarations in index_declaration_variants() {
-		index := new_v3_module_declaration_index(declarations)
+		index := new_v_module_declaration_index(declarations)
 		for body in index_bodies {
-			expected := v3_cached_object_c_source(walked_foreign_program_wrappers(declarations,
+			expected := v_cached_object_c_source(walked_foreign_program_wrappers(declarations,
 				body) + body)
 			assert index.object_c_source(body) == expected, '${name}: ${body}'
-			if _ := index.literals.prune_unreferenced(v3_cached_c_unit_source('', false),
+			if _ := index.literals.prune_unreferenced(v_cached_c_unit_source('', false),
 				index.wrappers.foreign_lines(body), body)
 			{
 				indexed++
@@ -269,8 +269,8 @@ fn test_indexed_object_source_is_the_pruned_joined_source() {
 // What the object of a module is compiled from, for the cases that the
 // comparison above depends on.
 fn test_indexed_object_source_keeps_the_literals_of_what_stays() {
-	index := new_v3_module_declaration_index(index_declarations)
-	unit := v3_cached_c_unit_source('', false)
+	index := new_v_module_declaration_index(index_declarations)
+	unit := v_cached_c_unit_source('', false)
 	// No wrapper stays that names a literal: the literals go, but for the one
 	// that another definition names.
 	plain := index.object_c_source(index_bodies[1])

@@ -9,7 +9,7 @@ import os
 // directory that does hold sources, with or without a v.mod, must not warn.
 
 fn test_build_of_empty_directory_warns_about_missing_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_empty_directory_build_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_empty_directory_build_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	out := os.join_path(dir, 'empty_program')
@@ -20,7 +20,7 @@ fn test_build_of_empty_directory_warns_about_missing_sources() {
 }
 
 fn test_build_of_vmod_only_directory_warns_about_missing_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_vmod_only_build_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_vmod_only_build_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	os.write_file(os.join_path(dir, 'v.mod'), "module demo\n\nname: 'demo'\nversion: '0.1.0'\n")!
@@ -32,7 +32,7 @@ fn test_build_of_vmod_only_directory_warns_about_missing_sources() {
 }
 
 fn test_build_of_directory_with_sources_does_not_warn() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_sourced_directory_build_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_sourced_directory_build_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	// No v.mod on purpose: a directory of .v files is a legitimate build
@@ -45,7 +45,7 @@ fn test_build_of_directory_with_sources_does_not_warn() {
 }
 
 fn test_empty_directory_json_diagnostics() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_empty_json_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_empty_json_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	for strict in [false, true] {
@@ -65,7 +65,7 @@ fn test_empty_directory_json_diagnostics() {
 }
 
 fn test_empty_directory_with_explicit_file_list_does_not_warn() {
-	root := os.join_path(os.vtmp_dir(), 'v3_empty_list_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_empty_list_${os.getpid()}')
 	dir := os.join_path(root, 'empty')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(root) or {} }

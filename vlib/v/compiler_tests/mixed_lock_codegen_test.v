@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn test_mixed_read_and_write_lock_modes_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_mixed_lock_modes_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_mixed_lock_modes_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	src := os.join_path(dir, 'v3_mixed_lock_modes.v')
+	src := os.join_path(dir, 'v_mixed_lock_modes.v')
 	os.write_file(src, 'struct St {
 mut:
 	n int
@@ -22,7 +22,7 @@ fn main() {
 	}
 }
 ')!
-	c_path := os.join_path(dir, 'v3_mixed_lock_modes.c')
+	c_path := os.join_path(dir, 'v_mixed_lock_modes.c')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', c_path])
 	assert compile.exit_code == 0, compile.output
 	assert os.exists(c_path)

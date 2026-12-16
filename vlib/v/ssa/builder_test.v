@@ -369,19 +369,18 @@ fn test_builtin_ownership_drop_names_are_ssa_intrinsics() {
 		tc: tc
 	}
 	for name in ['drop_owned', 'drop_owned_T_string', 'builtin.drop_owned',
-		'builtin__drop_owned_T_array', 'drop_owned_v3_interface',
-		'builtin.drop_owned_v3_interface_T_Foo'] {
+		'builtin__drop_owned_T_array', 'drop_owned_v_interface', 'builtin.drop_owned_v_interface_T_Foo'] {
 		assert b.ownership_drop_intrinsic_name(name)
 	}
 }
 
-// test_v3_pthread_create_uses_the_sync_fallback validates this v3 regression case.
-fn test_v3_pthread_create_uses_the_sync_fallback() {
+// test_v_pthread_create_uses_the_sync_fallback validates this v3 regression case.
+fn test_v_pthread_create_uses_the_sync_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	mut found := false
 	for f in m.funcs {
-		if f.name != 'v3_pthread_create' {
+		if f.name != 'v_pthread_create_with_stack' {
 			continue
 		}
 		assert f.blocks.len > 0
@@ -483,7 +482,7 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	for f in m.funcs {
-		if f.name == 'v3_modulecache_file_metadata' {
+		if f.name == 'v_modulecache_file_metadata' {
 			assert !f.is_c_extern
 			assert f.params.len == 9
 			assert f.blocks.len == 1
@@ -930,7 +929,7 @@ fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 }
 
 fn test_native_enum_registration_evaluates_escaped_initializer_references() {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_escaped_enum_initializers_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_escaped_enum_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'module models\nenum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -989,7 +988,7 @@ fn test_wasm32_script_constants_reset_module_scope_after_imported_file() {
 }
 
 fn native_thread_test_module(name string, source string, detached bool) &Module {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_thread_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_thread_${name}_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, source) or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -1345,7 +1344,7 @@ return values[1] }
 	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
 		target: TargetData{ ptr_size: 4 }
 	})
-	assert !m.funcs.any(it.name in ['v3_native_map_hash_key', 'v3_native_map_index'])
+	assert !m.funcs.any(it.name in ['v_native_map_hash_key', 'v_native_map_index'])
 	source := m.funcs.filter(it.name == 'map__get')[0]
 	assert source.params.len == 1
 	lookup := m.funcs.filter(it.name == 'lookup')[0]

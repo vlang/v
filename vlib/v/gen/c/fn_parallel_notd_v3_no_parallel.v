@@ -2216,7 +2216,7 @@ fn (mut g FlatGen) prepare_pre_dispatch_master() {
 	}
 	// Force the lazily-built const short-name index now: workers share it
 	// read-only, so it must be complete before any fork starts.
-	_ = g.unique_const_ref_name('__v3_prewarm__') or { '' }
+	_ = g.unique_const_ref_name('__v_prewarm__') or { '' }
 }
 
 fn clone_array_method_receiver_cache(values map[u64]map[string]string) map[u64]map[string]string {

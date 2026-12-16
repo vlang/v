@@ -3,7 +3,7 @@ module transform
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
-const propagation_return_value = '__v3_propagation_return'
+const propagation_return_value = '__v_propagation_return'
 
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {

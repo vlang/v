@@ -75,7 +75,7 @@ const export_c_reserved_words = {
 	'while':    true
 }
 
-const export_v3_reserved_c_symbols = {
+const export_v_reserved_c_symbols = {
 	'i8':            true
 	'i16':           true
 	'i32':           true
@@ -7199,7 +7199,7 @@ fn (tc &TypeChecker) local_fn_decl_exists(name string) bool {
 }
 
 fn local_fn_decl_is_transform_created(name string) bool {
-	return name.starts_with('__v3_') || name.starts_with('__v_') || name.starts_with('__anon_fn_')
+	return name.starts_with('__v_') || name.starts_with('__anon_fn_')
 		|| name.starts_with('__v_top_level_compile_') || name.contains('.__anon_fn_')
 		|| (name.contains('[') && name.contains(']'))
 }
@@ -13858,7 +13858,7 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 		tc.check_generated_value_name(id, name, identifier, pos)
 		return
 	}
-	if name.starts_with('__v3_') || name.starts_with('__internal_symbol_')
+	if name.starts_with('__v_') || name.starts_with('__internal_symbol_')
 		|| source_name_is_numbered_string_symbol(name) {
 		return
 	}
@@ -13878,7 +13878,7 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 fn (mut tc TypeChecker) check_generated_value_name(id flat.NodeId, name string, identifier string, pos token.Pos) {
 	short_name := name.all_after_last('.')
 	// Like in ordinary files, the names the compiler itself declares are exempt.
-	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v3_')
+	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v_')
 		|| short_name.starts_with('__internal_symbol_') || source_name_is_numbered_string_symbol(short_name) {
 		return
 	}
@@ -15797,7 +15797,7 @@ fn export_natural_c_symbol(module_name string, name string) string {
 }
 
 fn is_valid_export_c_name(name string) bool {
-	if name == '' || name in export_c_reserved_words || name in export_v3_reserved_c_symbols {
+	if name == '' || name in export_c_reserved_words || name in export_v_reserved_c_symbols {
 		return false
 	}
 	first := name[0]
@@ -20630,7 +20630,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 // arithmetic can still contain independent calls and powers that V can evaluate.
 fn (mut tc TypeChecker) check_symbolic_enum_exprs(id flat.NodeId, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId) {
 	node := tc.a.node(id)
-	if node.kind == .paren && node.value == '__v3_comptime_value' {
+	if node.kind == .paren && node.value == '__v_comptime_value' {
 		// Compile-time evaluation already replaced the computation with its value.
 		// The retained source child is only checked as an ordinary expression.
 		return
@@ -20672,7 +20672,7 @@ fn (tc &TypeChecker) find_enum_value_in_node(id flat.NodeId, enum_name string) ?
 
 fn (tc &TypeChecker) node_contains_runtime_call(id flat.NodeId) bool {
 	node := *(tc.checked_node(id) or { return false })
-	if node.kind == .paren && node.value == '__v3_comptime_value' && node.children_count == 2 {
+	if node.kind == .paren && node.value == '__v_comptime_value' && node.children_count == 2 {
 		// The second child keeps the original computation available for semantic checking.
 		// Its execution has already completed; only the first child is a runtime value.
 		return tc.node_contains_runtime_call(tc.a.child(&node, 0))
@@ -24079,12 +24079,12 @@ fn comptime_static_subst_method_param_cond(cond string, var_name string, item Co
 				} else if index < item.param_types.ids.len {
 					comptime_static_deferred_type(item.param_types.ids[index])
 				} else {
-					'__v3_missing_method_param_type'
+					'__v_missing_method_param_type'
 				}
 			} else if member == 'name' {
 				"''"
 			} else {
-				'__v3_missing_method_param_type'
+				'__v_missing_method_param_type'
 			}
 			result = result[..start] + replacement + result[member_end..]
 			offset = start + replacement.len

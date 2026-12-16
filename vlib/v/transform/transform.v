@@ -52,31 +52,31 @@ fn owner_name_view(name string) string {
 // lowered to the option's `.value` field instead of a sum union field.
 pub const option_unwrap_marker = '?opt'
 const option_unwrap_marker_id = source_type_id(option_unwrap_marker)
-const skip_scope_drops_block_value = '__v3_skip_scope_drops'
-const prefix_scope_drops_block_value = '__v3_prefix_scope_drops'
+const skip_scope_drops_block_value = '__v_skip_scope_drops'
+const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
 
-const generated_variant_access_marker = '__v3_generated_variant_access'
-const optional_wrapper_access_marker = '__v3_optional_wrapper_access'
-const bound_method_array_index_marker = '__v3_bound_method_array_index'
-const array_accessor_index_marker = '__v3_array_accessor_index'
-const transformed_option_unwrap_access_marker = '__v3_transformed_option_unwrap_access'
+const generated_variant_access_marker = '__v_generated_variant_access'
+const optional_wrapper_access_marker = '__v_optional_wrapper_access'
+const bound_method_array_index_marker = '__v_bound_method_array_index'
+const array_accessor_index_marker = '__v_array_accessor_index'
+const transformed_option_unwrap_access_marker = '__v_transformed_option_unwrap_access'
 // transformed_interface_smartcast_access_marker marks the `_object` read built for an
 // interface smartcast, so transforming the lowered expression again keeps it as is.
-const transformed_interface_smartcast_access_marker = '__v3_transformed_interface_smartcast_access'
+const transformed_interface_smartcast_access_marker = '__v_transformed_interface_smartcast_access'
 // mut_optional_arg_marker marks the `&?&T` argument built for a `mut a ?T` parameter. The
 // `?T` view is stored separately as a numeric source type identity (mut_optional_arg_view_type).
-const mut_optional_arg_marker = '__v3_mut_optional_arg'
+const mut_optional_arg_marker = '__v_mut_optional_arg'
 // mut_optional_view_read_marker marks the `?T` read of a `mut a ?T` parameter that its body
 // reads as `?T`. The parameter's name follows it in the node's generic params
 // (mut_optional_view_read_param).
-const mut_optional_view_read_marker = '__v3_mut_optional_view_read'
-const debugger_smartcast_marker = '__v3_debugger_smartcasts'
-const non_aliasing_allocation_call_marker = '__v3_non_aliasing_allocation_call'
-const assert_infix_values_marker = '__v3_assert_infix_values:'
-const source_deref_marker = '__v3_source_deref'
-const source_mut_pointer_deref_marker = '__v3_source_mut_pointer_deref'
-const stack_value_decl_marker = '__v3_stack_value_decl'
-const zeroed_stack_value_decl_marker = '__v3_zeroed_stack_value_decl'
+const mut_optional_view_read_marker = '__v_mut_optional_view_read'
+const debugger_smartcast_marker = '__v_debugger_smartcasts'
+const non_aliasing_allocation_call_marker = '__v_non_aliasing_allocation_call'
+const assert_infix_values_marker = '__v_assert_infix_values:'
+const source_deref_marker = '__v_source_deref'
+const source_mut_pointer_deref_marker = '__v_source_mut_pointer_deref'
+const stack_value_decl_marker = '__v_stack_value_decl'
+const zeroed_stack_value_decl_marker = '__v_zeroed_stack_value_decl'
 // Small late-reachability sets are cheaper to lower directly than through a
 // sequence of disposable scoped-worker forks. Larger sets keep bounded scratch.
 const direct_late_transform_max_names = 64
@@ -5603,9 +5603,9 @@ fn (mut t Transformer) transform_serial_then_collect_pure(literal_decls []int) [
 	mut est_ms := f64(0)
 	sc_profile := !isnil(t.tc) && t.tc.verbose
 	// The per-function estimate timer runs for every closure-free function; keep
-	// it for explicit -d v3_ttime builds.
+	// it for explicit -d v_ttime builds.
 	mut est_profile := false
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		est_profile = sc_profile
 	}
 	mut scsw := time.new_stopwatch()
@@ -5858,7 +5858,7 @@ fn (mut t Transformer) transform_pure_items_serial(items []FnWorkItem) int {
 		if t.memo_node_types {
 			t.begin_node_type_memo(it.range_lo, it.fn_idx)
 		}
-		$if v3_ttime ? {
+		$if v_ttime ? {
 			mut item_sw := time.new_stopwatch()
 			t.transform_fn_body(it.fn_idx)
 			elapsed_us := item_sw.elapsed().microseconds()
@@ -14183,9 +14183,9 @@ pub fn (mut t Transformer) transform_expr(id NodeId) NodeId {
 	}
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.comptime_type_expr_type(t.first_child(node)) {
-			return if node.value_text() == '__v3_comptime_new' {
+			return if node.value_text() == '__v_comptime_new' {
 				t.comptime_new_value(target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -16185,7 +16185,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			if pointer_sum_replacement {
 				// A borrowed wrapper can name the payload already owned by this slot.
 				// The backend retains that obligation instead of freeing the new value.
-				replace := t.make_call_typed('__v3_replace_pointer_sum', [lvalue,
+				replace := t.make_call_typed('__v_replace_pointer_sum', [lvalue,
 					t.make_ident(tmp_name)], flat.source_type_void)
 				result << t.make_expr_stmt(replace)
 			} else {
@@ -18125,7 +18125,7 @@ fn (mut t Transformer) mark_sum_local_acquisition(rhs_id NodeId, sum_target_id u
 		if source.len > 0 && t.heaped_amp_locals[source] {
 			pointer := t.make_ident(source)
 			t.annotate(pointer, t.var_type(source))
-			return t.add_binary(value, pointer, Node{ kind: .paren, value: '__v3_transferred_sum_value', typ: sum_target_id })
+			return t.add_binary(value, pointer, Node{ kind: .paren, value: '__v_transferred_sum_value', typ: sum_target_id })
 		}
 	}
 	return value
@@ -19540,9 +19540,9 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 				t.set_node_typ(int(t.first_child(node)), primitive_cast_type)
 			}
 			if rhs.kind == .string_literal && rhs.children_count == 1
-				&& rhs.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				&& rhs.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 				if target_id := t.comptime_type_expr_type(t.first_child(rhs)) {
-					typ = if rhs.value_text() == '__v3_comptime_new' {
+					typ = if rhs.value_text() == '__v_comptime_new' {
 						pointer_to(target_id)
 					} else {
 						target_id
@@ -24711,7 +24711,7 @@ fn (mut t Transformer) lower_owned_array_index_move(source_id NodeId, index_id N
 
 // transform_string_interp transforms transform string interp data for transform.
 fn (mut t Transformer) transform_string_interp(id NodeId, node Node) NodeId {
-	if node.value_text() == '__v3_string_join' { return id }
+	if node.value_text() == '__v_string_join' { return id }
 	if node.children_count == 0 { return t.make_string_literal('') }
 	if t.string_interp_has_unresolved_generic_part(node) { return id }
 	if nested_match := t.transform_nested_match_string_interp_node(node) { return nested_match }
@@ -24877,7 +24877,7 @@ fn (mut t Transformer) make_string_join(parts []NodeId, source Node) NodeId {
 	t.mark_used_fn_key('string_plus_many')
 	return t.add_with_children(parts, Node{
 		kind:  .string_interp
-		value: '__v3_string_join'
+		value: '__v_string_join'
 		typ:   flat.source_type_string
 		pos:   source.pos
 	})
@@ -25238,7 +25238,7 @@ fn (t &Transformer) transformed_selector_type(node Node) u32 {
 
 fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 	node := t.checked_node(id) or { return none }
-	if node.kind == .array_init && node.value_text() == '__v3_comptime_type_array'
+	if node.kind == .array_init && node.value_text() == '__v_comptime_type_array'
 		&& node.children_count == 1 {
 		elem := t.comptime_type_expr_type(t.first_child(node)) or { return none }
 		return array_of(elem)
@@ -25278,7 +25278,7 @@ fn (mut t Transformer) comptime_type_expr_type(id NodeId) ?u32 {
 
 fn (t &Transformer) selector_base_is_comptime_type_value(id NodeId) bool {
 	node := t.checked_node(id) or { return false }
-	if node.kind == .typeof_expr || (node.kind == .array_init && node.value_text() == '__v3_comptime_type_array') {
+	if node.kind == .typeof_expr || (node.kind == .array_init && node.value_text() == '__v_comptime_type_array') {
 		return true
 	}
 	if node.kind == .ident {
@@ -25360,7 +25360,7 @@ fn (mut t Transformer) transform_selector_expr(id NodeId, node Node) NodeId {
 		// The generated loader initializes an unbound method pointer with Type.method.
 		// Native SSA needs the resolved function ident rather than a field selector.
 		if t.live_reload_runtime && !t.in_call_callee
-			&& os.base(t.cur_file).starts_with('v3_live_reload_') {
+			&& os.base(t.cur_file).starts_with('v_live_reload_') {
 			if method := t.tc.resolved_fn_value_name(id) {
 				if method in t.live_metadata.methods {
 					return t.lower_static_fn_value(id, node, method)
@@ -26845,7 +26845,7 @@ fn (t &Transformer) sum_has_variant_field(sum_type_id u32, field string) bool {
 
 // transform_paren_expr transforms transform paren expr data for transform.
 fn (mut t Transformer) transform_paren_expr(id NodeId, node Node) NodeId {
-	if node.value in ['__v3_comptime', '__v3_comptime_value'] {
+	if node.value in ['__v_comptime', '__v_comptime_value'] {
 		// Generic instance checking may transform a body before the deferred
 		// evaluator runs. Keep its computation in source form until evaluation.
 		if !t.only_collects_diagnostics() && !t.cur_fn_is_generic {
@@ -29718,7 +29718,7 @@ fn (t &Transformer) resolve_nonident_expr_type(id NodeId) u32 {
 			// Deferred $zero/$new markers carry a type operand, not string data.
 			// In particular, a specialized $new(sum) is already a sum pointer.
 			if node.children_count == 1
-				&& node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 				if marker_type := t.checker_expr_type_name(id) { return marker_type }
 			}
 			return flat.source_type_string
@@ -31364,6 +31364,6 @@ fn (mut t Transformer) collect_live_functions() {
 // should_rewrite_live_calls excludes generated runtime and the extracted bodies themselves.
 fn (t &Transformer) should_rewrite_live_calls() bool {
 	return t.live_reload_runtime && t.cur_module == 'main'
-		&& !os.base(t.cur_file).starts_with('v3_live_reload_')
+		&& !os.base(t.cur_file).starts_with('v_live_reload_')
 		&& t.cur_fn_name !in t.live_metadata.fns && t.cur_fn_name !in t.live_metadata.methods
 }

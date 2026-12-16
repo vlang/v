@@ -3,7 +3,7 @@ module main
 fn C.exit(int)
 fn v_map_str_piece(p voidptr, kind int, bytes int, fixed_len int) string { return "" }
 fn v_map_str(m map[string]int, key_kind int, val_kind int, fixed_len int) string { return "" }
-fn v3_map_set_sized(m voidptr, key voidptr, val voidptr, key_size i64, val_size i64) {}
+fn v_map_set_sized(m voidptr, key voidptr, val voidptr, key_size i64, val_size i64) {}
 
 __global g_main_argc = int(0)
 __global g_main_argv = unsafe { nil }
@@ -60,7 +60,7 @@ fn check_maps() {
 	if v_map_str(numbers, 1, 2, 0) != "{'two': -2}" { C.exit(2) }
 	key := "three"
 	value := 3
-	v3_map_set_sized(&numbers, &key, &value, sizeof(string), sizeof(int))
+	v_map_set_sized(&numbers, &key, &value, sizeof(string), sizeof(int))
 	if v_map_str(numbers, 1, 2, 0) != "{'two': -2, 'three': 3}" { C.exit(3) }
 	empty := map[string]int{}
 	if v_map_str(empty, 1, 2, 0) != "{}" { C.exit(4) }

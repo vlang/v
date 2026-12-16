@@ -167,7 +167,7 @@ fn test_c_must_have_files() {
 		compilation := os.exec([vexe, ...(os.split_args(alloptions) or { panic(err) }), path])
 		compile_ms := sw_compile.elapsed().milliseconds()
 		ensure_compilation_succeeded(compilation, cmd)
-		uses_v3 := generated_c_uses_v3_codegen(compilation.output)
+		uses_v3 := generated_c_uses_v_codegen(compilation.output)
 		if user_os == 'macos' && relpath.ends_with('_v3.v') {
 			assert uses_v3, '${relpath} must exercise the default V3 C backend on macOS'
 		}
@@ -231,7 +231,7 @@ fn test_fontstash_boehm_prealloc_copy_uses_atomic_allocator() {
 	cmd := '${os.quoted_path(vexe)} ${alloptions} ${os.quoted_path(path)}'
 	compilation := os.exec([vexe, ...(os.split_args(alloptions) or { panic(err) }), path])
 	ensure_compilation_succeeded(compilation, cmd)
-	assert !generated_c_uses_v3_codegen(compilation.output)
+	assert !generated_c_uses_v_codegen(compilation.output)
 	allocator_call := 'GC_MALLOC_ATOMIC('
 	mut matching_lines := []string{}
 	for raw_line in compilation.output.split_into_lines() {
@@ -250,7 +250,7 @@ fn test_fontstash_boehm_prealloc_copy_uses_atomic_allocator() {
 	assert matching_line.ends_with(';'), 'fontstash atomic ownership line must end with semicolon'
 }
 
-fn generated_c_uses_v3_codegen(generated_c string) bool {
+fn generated_c_uses_v_codegen(generated_c string) bool {
 	return !generated_c.contains('#define VV_LOC')
 }
 
@@ -260,7 +260,7 @@ fn test_map_guard_without_observed_error_does_not_allocate_error() {
 	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(path)}'
 	compilation := os.exec([vexe, '-o', '-', path])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		return
 	}
 	mut body := ''
@@ -286,7 +286,7 @@ fn test_addressable_map_fallback_does_not_allocate_carrier() {
 	cmd := '${os.quoted_path(vexe)} -old-compiler -o - ${os.quoted_path(path)}'
 	compilation := os.exec([vexe, '-old-compiler', '-o', '-', path])
 	ensure_compilation_succeeded(compilation, cmd)
-	assert !generated_c_uses_v3_codegen(compilation.output)
+	assert !generated_c_uses_v_codegen(compilation.output)
 	// The lookup goes through a generated helper rather than a `({ ... })`
 	// statement expression, which is a GNU extension MSVC cannot parse.
 	assert !compilation.output.contains('({ map*')
@@ -304,16 +304,16 @@ fn test_or_block_err_var_collision_does_not_emit_self_referential_err() {
 	compilation := os.exec([vexe, '-o', '-', path])
 	ensure_compilation_succeeded(compilation, cmd)
 	assert !compilation.output.contains('IError err = err.err;')
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('__v_option_string err =')
-		mut has_v3_or_block_err := false
+		mut has_v_or_block_err := false
 		for line in compilation.output.split_into_lines() {
 			trimmed := line.trim_space()
 			if trimmed.starts_with('IError err = __or_') && trimmed.ends_with('.err;') {
-				has_v3_or_block_err = true
+				has_v_or_block_err = true
 			}
 		}
-		assert has_v3_or_block_err
+		assert has_v_or_block_err
 		assert compilation.output.contains('IError__msg(&err)')
 		return
 	}
@@ -353,7 +353,7 @@ fn test_main_error_propagation_panic_branches_do_not_fall_through() {
 	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(source_path)}'
 	compilation := os.exec([vexe, '-o', '-', source_path])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		main_body := compilation.output.all_after('int main(int argc, char** argv) {').all_before('u8* malloc_noscan')
 		assert main_body.count('if (!__or_opt_') == 2
 		assert main_body.count('v_panic(') == 2
@@ -422,7 +422,7 @@ fn test_array_push_no_bounds_checking_keeps_max_len_panics() {
 	cmd := '${os.quoted_path(vexe)} -prod -no-bounds-checking -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-prod', '-no-bounds-checking', '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('void array__push(array* a, void* val) {')
 		assert !compilation.output.contains('array.push: negative len')
 		assert compilation.output.contains('array.push: len bigger than max_int')
@@ -465,7 +465,7 @@ fn test_windows_sharedlive_explicit_string_format_scalar_reference_uses_pointee(
 	cmd := '${os.quoted_path(vexe)} -o - -os windows -sharedlive ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', '-os', 'windows', '-sharedlive', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('= *__str_fmt_ptr_')
 		assert !compilation.output.contains('voidptr__str((void*)(p))')
 		return
@@ -484,7 +484,7 @@ fn test_simple_string_interpolation_does_not_emit_str_intp_runtime() {
 	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		return
 	}
 	assert !compilation.output.contains('builtin__str_intp')
@@ -501,7 +501,7 @@ fn test_auto_str_float_array_still_emits_str_intp_runtime() {
 	cmd := '${os.quoted_path(vexe)} -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		return
 	}
 	assert compilation.output.contains('builtin__str_intp')
@@ -538,7 +538,7 @@ fn main() {
 	cmd := '${os.quoted_path(vexe)} -o - -os windows -cc ${cc} ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', '-os', 'windows', '-cc', cc, test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('thirdparty/stdatomic/win/atomic.h')
 		assert compilation.output.contains('atomic_fetch_add_u32(')
 		assert !compilation.output.contains('__atomic_fetch_add')
@@ -632,7 +632,7 @@ fn test_no_main_exports_initialize_windows_runtime() {
 	compilation := os.exec([vexe, '-o', '-', '-os', 'windows', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
 	generated_c_lines := compilation.output.split_into_lines()
-	uses_v3 := generated_c_uses_v3_codegen(compilation.output)
+	uses_v3 := generated_c_uses_v_codegen(compilation.output)
 	expected_lines := if uses_v3 {
 		[
 			'static void _vno_main_init_caller(void);',
@@ -679,7 +679,7 @@ fn test_coverage_output_checks_counter_file_open() {
 	cmd := '${os.quoted_path(vexe)} -o - -coverage ${os.quoted_path(coverage_dir)} ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', '-coverage', coverage_dir, test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('FILE* cov_file = fopen(cov_filename, "wb+");')
 		assert compilation.output.contains('if (cov_file == NULL) return;')
 		assert compilation.output.contains('cov_nsecs = cov_ts.tv_nsec;')
@@ -813,7 +813,7 @@ fn test_user_defined_windows_dllmain_disables_generated_entrypoint() {
 	cmd := '${os.quoted_path(vexe)} -o - -os windows -shared -gc boehm ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-o', '-', '-os', 'windows', '-shared', '-gc', 'boehm', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert compilation.output.contains('void _vinit_caller(void) {')
 		assert compilation.output.contains('void _vcleanup_caller(void) {')
 		assert compilation.output.contains('_vno_main_init_caller();')
@@ -899,7 +899,7 @@ fn test_array_sort_with_compare_uses_stable_sort_adapters() {
 	for normalized.contains('  ') {
 		normalized = normalized.replace('  ', ' ')
 	}
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert normalized.contains('while ((__sort_j_')
 		assert normalized.contains('by_x(&(*(Foo*)array_get(')
 		assert normalized.contains('.x <')
@@ -1007,10 +1007,10 @@ fn test_auxiliary_c_symbols_use_stable_type_hashes() {
 	compare_b := generated_c_symbols_with_prefix(compilation_b.output, 'compare_')
 	keepalive_a := generated_c_symbols_with_prefix(compilation_a.output, '__v_boehm_collect_keepalive_')
 	keepalive_b := generated_c_symbols_with_prefix(compilation_b.output, '__v_boehm_collect_keepalive_')
-	uses_v3_a := generated_c_uses_v3_codegen(compilation_a.output)
-	uses_v3_b := generated_c_uses_v3_codegen(compilation_b.output)
-	assert uses_v3_a == uses_v3_b
-	if uses_v3_a {
+	uses_v_a := generated_c_uses_v_codegen(compilation_a.output)
+	uses_v_b := generated_c_uses_v_codegen(compilation_b.output)
+	assert uses_v_a == uses_v_b
+	if uses_v_a {
 		assert keepalive_a.len == 0
 		assert keepalive_b.len == 0
 		assert compare_a == compare_b
@@ -1040,7 +1040,7 @@ fn test_boehm_scope_pin_does_not_walk_array_elements() {
 	cmd := '${os.quoted_path(vexe)} -old-compiler -prod -gc boehm_full_opt -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-old-compiler', '-prod', '-gc', 'boehm_full_opt', '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, cmd)
-	assert !generated_c_uses_v3_codegen(compilation.output)
+	assert !generated_c_uses_v_codegen(compilation.output)
 	helper_signature := '_Array_main__Item(Array_main__Item* it, voidptr* out, int idx) {'
 	assert compilation.output.contains(helper_signature)
 	helper_body := compilation.output.all_after(helper_signature).all_before('\n}')
@@ -1068,7 +1068,7 @@ fn test_veb_implicit_ctx_alias_uses_user_context_name() {
 	for normalized.contains('  ') {
 		normalized = normalized.replace('  ', ' ')
 	}
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		assert normalized.contains('veb__Result App__index(App app, Context* c) { App__log(app, *c); return App__nested(app, c); }')
 		assert !normalized.contains('GC_reachable_here')
 		return
@@ -1101,7 +1101,7 @@ fn test_veb_implicit_ctx_alias_on_context_receiver_tmpl_not_found() {
 	c_cmd := '${os.quoted_path(vexe)} -gc boehm_full_opt -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-gc', 'boehm_full_opt', '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, c_cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		not_found_start := 'veb__Result Context__not_found(Context* c) {'
 		assert compilation.output.contains(not_found_start)
 		not_found_body :=
@@ -1189,7 +1189,7 @@ fn test_veb_template_scope_gc_pin_does_not_escape_loop_var() {
 	c_cmd := '${os.quoted_path(vexe)} -gc boehm_full_opt -o - ${os.quoted_path(test_source)}'
 	compilation := os.exec([vexe, '-gc', 'boehm_full_opt', '-o', '-', test_source])
 	ensure_compilation_succeeded(compilation, c_cmd)
-	if generated_c_uses_v3_codegen(compilation.output) {
+	if generated_c_uses_v_codegen(compilation.output) {
 		index_start := 'veb__Result App__index(App* app, Context* ctx) {'
 		assert compilation.output.contains(index_start)
 		index_body :=

@@ -4,7 +4,7 @@ import v.cmdexec
 import v.tempname
 
 fn const_cb_write_project(source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_const_callback_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_const_callback_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	header := '#ifndef V3_CONST_CALLBACK_NATIVE_H
 #define V3_CONST_CALLBACK_NATIVE_H

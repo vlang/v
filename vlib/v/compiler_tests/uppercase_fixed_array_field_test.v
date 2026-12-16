@@ -3,7 +3,7 @@ import v.parser
 import v.pref
 
 fn test_uppercase_fixed_array_fields_are_not_embeds() {
-	source_path := os.join_path(os.temp_dir(), 'v3_uppercase_fixed_array_field_${os.getpid()}.v')
+	source_path := os.join_path(os.temp_dir(), 'v_uppercase_fixed_array_field_${os.getpid()}.v')
 	os.write_file(source_path, 'pub struct C.ImGuiLike {\npub mut:\n\tColors [2]f32\n\tKeysData [3]i32\n}\n') or {
 		panic(err)
 	}

@@ -543,7 +543,7 @@ fn test_closure_runtime_import_marks_syntax_need() {
 	a.add_node(flat.Node{
 		kind:  .import_decl
 		value: 'closure'
-		typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+		typ:   flat.source_type_id('__v_builtin_closure_runtime')
 	})
 	assert markused_syntax_needs_closure_runtime(&a)
 }

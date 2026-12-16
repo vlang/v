@@ -130,7 +130,7 @@ fn test_is_ownership_autofree_test_ignores_flags_outside_the_directives() {
 	}
 	path := os.join_path(root, 'a_test.v')
 	for source in [
-		"fn test_x() {\n\tos.exec([v3_bin, '-ownership', '-d', 'ownership', source])\n}\n",
+		"fn test_x() {\n\tos.exec([v_bin, '-ownership', '-d', 'ownership', source])\n}\n",
 		"fn test_x() {\n\tos.execute('\${vexe} -autofree -o out main.v')\n}\n",
 		"fn test_x() {\n\tfor mode in ['-ownership', '-autofree'] {}\n}\n",
 		'fn t() {\n\tx := 1 // -gc boehm\n\ty := 2 /* -ownership */\n}\n',

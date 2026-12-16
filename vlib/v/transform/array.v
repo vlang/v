@@ -1994,7 +1994,7 @@ fn (mut t Transformer) clone_owned_array_value_for_capture(value NodeId, typ_id 
 	return t.clone_owned_array_storage_value(value, typ_id, true)
 }
 
-const owned_array_storage_expr_value = '__v3_owned_array_storage'
+const owned_array_storage_expr_value = '__v_owned_array_storage'
 
 // A sum conversion can acquire its payload before the outer storage hook runs.
 // Keep that fact on the expression so the same boundary does not clone it twice.

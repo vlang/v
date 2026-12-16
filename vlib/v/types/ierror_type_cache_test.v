@@ -106,7 +106,7 @@ fn test_struct_error_shadow_flags_use_exact_source_identity() {
 }
 
 fn generic_param_cache_fixture() !&flat.FlatAst {
-	path := os.join_path(os.vtmp_dir(), 'v3_generic_param_cache_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_generic_param_cache_${os.getpid()}.v')
 	os.write_file(path, 'struct Box[T] { value T }
 fn plain(value int) int { return value }
 fn identity[U](value U) U { return value }
@@ -159,7 +159,7 @@ fn test_library_reachability_keeps_inferred_generic_receiver_roots() {
 }
 
 fn test_library_reachability_keeps_top_level_compile_messages() {
-	path := os.join_path(os.vtmp_dir(), 'v3_library_compile_messages_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_library_compile_messages_${os.getpid()}.v')
 	os.write_file(path, 'module dependency
 \$compile_error("library error")
 \$compile_warn("library warning")
@@ -187,7 +187,7 @@ fn unused() {
 }
 
 fn test_library_reachability_follows_references_without_literal_or_declaration_names() {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_reference_names_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_reference_names_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := os.join_path(root, 'main.v')
@@ -234,7 +234,7 @@ pub fn CastTarget(value int) int { return value }
 }
 
 fn test_generic_diagnostic_walks_share_instantiation_without_changing_notices() {
-	path := os.join_path(os.vtmp_dir(), 'v3_generic_diagnostic_walks_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_generic_diagnostic_walks_${os.getpid()}.v')
 	os.write_file(path, 'fn diagnostics[T](value T) T {
 	\$if T is int {
 		\$compile_error("integer specialization")
@@ -325,7 +325,7 @@ fn test_generic_instantiation_falls_back_for_uncached_declarations() {
 }
 
 fn reflected_generic_method_fixture(argument string) !&flat.FlatAst {
-	path := os.join_path(os.vtmp_dir(), 'v3_reflected_generic_method_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_reflected_generic_method_${os.getpid()}.v')
 	os.write_file(path, 'module main
 struct Context { mut: value int }
 struct App {}

@@ -5471,7 +5471,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 		if current.kind in [.sql_expr, .comptime_if, .array_init] {
 			if current.kind == .comptime_if {
 				metadata := current.generic_params()
-				if metadata.len > 1 && metadata[0] == '__v3_comptime_match'
+				if metadata.len > 1 && metadata[0] == '__v_comptime_match'
 					&& candidate_names[metadata[1]] && shadow_depth[metadata[1]] == 0 {
 					used_names[metadata[1]] = true
 				}
@@ -5934,9 +5934,9 @@ fn (mut tc TypeChecker) prewarm_shared_type_cache() {
 		return
 	}
 	tc.prepare_tail_decl_ids()
-	_ = tc.local_fn_decl_exists('__v3_prewarm__')
-	_ = tc.unique_qualified_type_name(checker_source_v3_prewarm) or { u32(0) }
-	_ = tc.source_struct_has_non_builtin_error_embed(checker_source_v3_prewarm, '', '')
+	_ = tc.local_fn_decl_exists('__v_prewarm__')
+	_ = tc.unique_qualified_type_name(checker_source_v_prewarm) or { u32(0) }
+	_ = tc.source_struct_has_non_builtin_error_embed(checker_source_v_prewarm, '', '')
 }
 
 // install_type_cache_overlay freezes the master's warm type cache as the

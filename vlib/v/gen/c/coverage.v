@@ -172,7 +172,7 @@ fn (mut g FlatGen) emit_coverage_support() {
 	g.writeln('\tcov_secs = (long long)cov_ts.tv_sec;')
 	g.writeln('\tcov_nsecs = cov_ts.tv_nsec;')
 	g.writeln('#endif')
-	g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v3_${compile_tag}.%lld.%09ld.csv", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
+	g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v_${compile_tag}.%lld.%09ld.csv", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
 	g.writeln('\tFILE* cov_file = fopen(cov_filename, "wb+");')
 	g.writeln('\tif (cov_file == NULL) return;')
 	g.writeln('\tfprintf(cov_file, "# path: %s\\n", "${c_escape(g.coverage_dir)}");')
@@ -196,7 +196,7 @@ fn (mut g FlatGen) emit_coverage_support() {
 		}
 	}
 	if has_functions {
-		g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vfunctions_v3_${compile_tag}.%lld.%09ld.fcount", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
+		g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vfunctions_v_${compile_tag}.%lld.%09ld.fcount", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
 		g.writeln('\tFILE* fn_file = fopen(cov_filename, "wb+");')
 		g.writeln('\tif (fn_file != NULL) {')
 		g.writeln('\t\tfprintf(fn_file, "meta,position,hits\\n");')

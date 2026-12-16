@@ -1773,7 +1773,7 @@ fn inspect_tool_cache_candidates() []string {
 	return lines
 }
 
-fn is_v3_cache_subdir(name string) bool {
+fn is_v_cache_subdir(name string) bool {
 	if name in ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache', 'v3_crun_cache'] {
 		return true
 	}
@@ -3688,9 +3688,9 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 	vtmp_path := if opts.vtmp || opts.v3cache { tool_cache_wipe_place(os.vtmp_dir()) } else { '' }
 	// An empty `V3CACHE` names no folder; it is checked on the setting itself as well, since taken as
 	// a path it would be the working folder.
-	v3_setting := os.getenv('V3CACHE').trim_space()
-	configured_v3 := tool_cache_wipe_place(v3_setting)
-	v3_apart := opts.v3cache && v3_setting != '' && configured_v3 != ''
+	v_setting := os.getenv('V3CACHE').trim_space()
+	configured_v3 := tool_cache_wipe_place(v_setting)
+	v_apart := opts.v3cache && v_setting != '' && configured_v3 != ''
 		&& tool_cache_location(configured_v3) != tool_cache_location(vtmp_path)
 	mut tool_lines := []string{}
 	if opts.tools && (opts.dry_run || opts.verbose) {
@@ -3722,24 +3722,24 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 		run.wipe_folder_around_tool_roots(vtmp_path, 'V tmp.c and tests', true, opts, mut lines)!
 	}
 	if opts.v3cache {
-		if v3_apart {
+		if v_apart {
 			run.wipe_folder_around_tool_roots(configured_v3, 'V3 cache', true, opts, mut lines)!
 		} else if !opts.vtmp {
-			run.wipe_v3_folders_in(vtmp_path, opts, mut lines)!
+			run.wipe_v_folders_in(vtmp_path, opts, mut lines)!
 		}
 	}
 	lines << tool_lines
 	return lines
 }
 
-// wipe_v3_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
-// `is_v3_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
+// wipe_v_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
+// `is_v_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
 // left as it is, as in every other pass (see `tool_cache_wipe_takes`). VTMP is listed, and who owns
 // what in it told, through one opening of the folder it names, a link on the way and at its end
 // followed as builds follow them (see `names_and_others`). Every V3 cache folder is attempted, and
 // the first failure is reported afterwards.
-fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
-	mut v3_dirs := []string{}
+fn (mut run ToolCacheWipeRun) wipe_v_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
+	mut v_dirs := []string{}
 	mut left_any := false
 	if os.is_dir(vtmp_path) {
 		// A folder that another wipe removed meanwhile has nothing left to list.
@@ -3747,7 +3747,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 			return error('v wipe-cache: could not list V3 cache folders in ${vtmp_path}: ${err}')
 		}
 		for entry in entries {
-			if !is_v3_cache_subdir(entry) {
+			if !is_v_cache_subdir(entry) {
 				continue
 			}
 			candidate := os.join_path(vtmp_path, entry)
@@ -3762,12 +3762,12 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 				continue
 			}
 			if os.is_dir(candidate) || os.is_link(candidate) {
-				v3_dirs << candidate
+				v_dirs << candidate
 			}
 		}
 	}
 	mut first_error := ''
-	for dir in v3_dirs {
+	for dir in v_dirs {
 		run.wipe_folder_around_tool_roots(dir, 'V3 cache', false, opts, mut lines) or {
 			if first_error == '' {
 				first_error = err.msg()
@@ -3777,7 +3777,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 	if first_error != '' {
 		return error(first_error)
 	}
-	if v3_dirs.len > 0 || left_any {
+	if v_dirs.len > 0 || left_any {
 		return
 	}
 	lines << if opts.dry_run {

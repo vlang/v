@@ -5,7 +5,7 @@ import v.types
 
 // gen_string_interp emits string interp output for c.
 fn (mut g FlatGen) gen_string_interp(node flat.Node) {
-	if node.value == '__v3_string_join' {
+	if node.value == '__v_string_join' {
 		g.gen_string_join(node)
 		return
 	}

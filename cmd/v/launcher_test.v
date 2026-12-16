@@ -350,7 +350,7 @@ fn test_tool_launcher_does_not_select_a_checkout_above_its_cache() {
 	}
 }
 
-fn test_windows_makev_keeps_the_v3_tcc_root_absolute() {
+fn test_windows_makev_keeps_the_v_tcc_root_absolute() {
 	root := find_vroot(@FILE) or { panic('missing vroot') }
 	source := os.read_file(os.join_path(root, 'makev.bat'))!
 	assert source.contains('set tcc_dir=%~dp0thirdparty\\tcc')
@@ -539,7 +539,7 @@ fn test_install_external_tool_modules_leaves_a_build_with_a_path_to_the_compiler
 }
 
 fn test_ownership_bootstrap_recognizes_compiler_inputs_only() {
-	root := os.join_path(os.temp_dir(), 'v3_bootstrap_inputs_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_bootstrap_inputs_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	for entry in ['cmd/v', 'vlib/v'] {
 		directory := os.join_path(root, entry)

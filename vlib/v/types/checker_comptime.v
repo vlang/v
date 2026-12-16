@@ -2195,11 +2195,10 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
-		'__v3_comptime_type'] {
+	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
-		if node.value == '__v3_comptime_value' && node.children_count == 2 {
+		if node.value == '__v_comptime_value' && node.children_count == 2 {
 			tc.check_node(tc.a.child(&node, 0))
 		}
 		if node.children_count > 0 {
@@ -2457,7 +2456,7 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 }
 
 fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
-	if node.kind == .paren && node.value == '__v3_comptime_d' && node.children_count > 0 {
+	if node.kind == .paren && node.value == '__v_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
 		if tc.a.node(default_id).kind !in [.bool_literal, .char_literal, .float_literal,
 			.string_literal, .int_literal] {
@@ -7523,7 +7522,7 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		tc.meta_comptime_branches[int(id)] = -1
 	}
 	metadata := node.generic_params()
-	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
+	if metadata.len > 0 && metadata[0] == '__v_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
 			return
 		}
@@ -7668,7 +7667,7 @@ fn comptime_cond_has_type_metadata(cond string) bool {
 
 fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node flat.Node) bool {
 	metadata := node.generic_params()
-	if metadata.len < 7 || metadata[0] != '__v3_comptime_match' {
+	if metadata.len < 7 || metadata[0] != '__v_comptime_match' {
 		return false
 	}
 	subject := metadata[1]
@@ -10936,10 +10935,10 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 	}
 	if source.kind == .ident {
 		// A narrowing that V 0.5.2 did not have keeps the declared Option rules.
-		mut is_v3_only_unwrap := false
+		mut is_v_only_unwrap := false
 		if smart_type := tc.smartcast_type(source_id) {
-			is_v3_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
-			if !is_v3_only_unwrap {
+			is_v_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
+			if !is_v_only_unwrap {
 				parent_id := tc.direct_parent_id(id)
 				if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 					&& clean_return_type is OptionType {
@@ -10952,7 +10951,7 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 				return
 			}
 		}
-		if clean_source_type is OptionType || is_v3_only_unwrap {
+		if clean_source_type is OptionType || is_v_only_unwrap {
 			parent_id := tc.direct_parent_id(id)
 			if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 				&& clean_return_type !is OptionType && !main_allows_propagation {

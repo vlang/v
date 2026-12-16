@@ -10,7 +10,7 @@ import v.types
 
 // parse_checked_two_file_source reads parse checked two file source input for v3 tests.
 fn parse_checked_two_file_source(name string, main_source string, module_rel string, module_source string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.temp_dir(), 'v3_markused_${name}_project')
+	root := os.join_path(os.temp_dir(), 'v_markused_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -34,7 +34,7 @@ fn parse_checked_two_file_source(name string, main_source string, module_rel str
 }
 
 fn parse_checked_prelude_user_source(name string, prelude_rel string, prelude_source string, main_source string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.temp_dir(), 'v3_markused_${name}_project')
+	root := os.join_path(os.temp_dir(), 'v_markused_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -60,7 +60,7 @@ fn parse_checked_prelude_user_source(name string, prelude_rel string, prelude_so
 }
 
 fn compile_markused_fixture(name string, main_source string, module_rel string, module_source string) ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_markused_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_markused_${name}_${os.getpid()}')
 	source_dir := os.join_path(root, 'src')
 	module_path := os.join_path(source_dir, module_rel)
 	os.mkdir_all(os.dir(module_path))!

@@ -285,7 +285,7 @@ fn main() {
 // the program otherwise, and the compiler is such a program. On Linux the file
 // that declares them includes a system header too, for `prctl`.
 fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_helper() {
-	root := os.join_path(os.vtmp_dir(), 'v3_workers_prototypes_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_workers_prototypes_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -299,7 +299,7 @@ fn test_a_program_that_imports_v_workers_declares_the_functions_of_its_thread_he
 	generated := os.exec([workers_prototypes_vexe, '-nocache', '-os', 'linux', '-o', c_file, main_file])
 	assert generated.exit_code == 0, generated.output
 	lines := os.read_lines(c_file)!
-	for name in ['v3_pthread_zero', 'v3_pthread_create', 'v3_pthread_is_current'] {
+	for name in ['v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current'] {
 		mentions := lines.filter(it.contains('${name}('))
 		assert mentions.len > 1, name
 		// The first line that names it is its declaration, not a call.

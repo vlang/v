@@ -1528,7 +1528,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 			id := p.a.add_node(flat.Node{
 				kind:  .ident
 				value: source
-				typ:   flat.source_type_id('__v3_formatter_raw')
+				typ:   flat.source_type_id('__v_formatter_raw')
 				pos:   token.new_span(p.cur_file_id, call_start, end)
 			})
 			p.a.formatter_sources[int(id)] = source

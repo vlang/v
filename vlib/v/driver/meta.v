@@ -47,7 +47,7 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 	// file node supplies the module and import context for those expressions.
 	mut witnesses := []flat.NodeId{}
 	for index, file in a.nodes {
-		if isnil(tc) && file.kind == .paren && file.typ == 0 && file.value == '__v3_comptime_type' {
+		if isnil(tc) && file.kind == .paren && file.typ == 0 && file.value == '__v_comptime_type' {
 			witnesses << flat.NodeId(index)
 		}
 		if file.kind != .file {
@@ -124,7 +124,7 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 			errors << meta_expression_error(original, request, err.msg())
 			continue
 		}
-		if original.value == '__v3_comptime_type' {
+		if original.value == '__v_comptime_type' {
 			if value is eval.TypeValue {
 				if value.name in runner.comptime_structs {
 					a.add_node(flat.Node{ kind: .file, value: request.file_name })
@@ -158,7 +158,7 @@ fn prepare_meta_pass(mut a flat.FlatAst, prefs &pref.Preferences,
 		a.add_child(source)
 		a.set_node(request.id, flat.Node{
 			kind:           .paren
-			value:          '__v3_comptime_value'
+			value:          '__v_comptime_value'
 			children_start: i32(start)
 			children_count: 2
 			pos:            original.pos
@@ -209,7 +209,7 @@ fn resolve_meta_annotations(mut a flat.FlatAst) {
 			parts << syntax.inferred_parts()[j]
 			id := int(syntax.inferred_expr_ids()[j])
 			if id >= 0 && id < a.nodes.len && a.nodes[id].kind == .paren
-				&& a.nodes[id].value == '__v3_comptime_type' {
+				&& a.nodes[id].value == '__v_comptime_type' {
 				parts << a.nodes[id].typ
 				changed = true
 			} else {
@@ -252,7 +252,7 @@ fn meta_annotate_request_types(mut a flat.FlatAst, root flat.NodeId, tc &types.T
 
 fn meta_has_possible_requests(a &flat.FlatAst) bool {
 	for node in a.nodes {
-		if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_type'] {
+		if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_type'] {
 			return true
 		}
 		if node.kind == .directive && node.value.starts_with('@attributes:')
@@ -271,7 +271,7 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 	}
 	seen[int(id)] = true
 	node := a.node(id)
-	if node.kind == .paren && node.value == '__v3_comptime_value' {
+	if node.kind == .paren && node.value == '__v_comptime_value' {
 		// The original computation is retained only for checking. Revisiting it would
 		// execute nested markers twice on another preparation pass.
 		return
@@ -318,7 +318,7 @@ fn collect_meta_requests(a &flat.FlatAst, id flat.NodeId, module_name string, fi
 		}
 		return
 	}
-	if node.kind == .paren && node.value == '__v3_comptime' && node.children_count == 1 {
+	if node.kind == .paren && node.value == '__v_comptime' && node.children_count == 1 {
 		requests << MetaRequest{
 			id:          id
 			expression:  a.child(node, 0)
@@ -349,7 +349,7 @@ fn collect_meta_initializer_requests(a &flat.FlatAst, id flat.NodeId, module_nam
 		return
 	}
 	node := a.node(id)
-	if node.kind == .paren && node.value == '__v3_comptime' {
+	if node.kind == .paren && node.value == '__v_comptime' {
 		// An explicit request is always evaluated, so a C value it reads is reported.
 		collect_meta_requests(a, id, module_name, file_name, tc, mut runner, mut seen, mut
 			requests, mut errors)
@@ -388,7 +388,7 @@ fn meta_reads_c_value(a &flat.FlatAst, id flat.NodeId) bool {
 		return node.value == 'C'
 	}
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr]
-		|| (node.kind == .paren && node.value == '__v3_comptime_value') {
+		|| (node.kind == .paren && node.value == '__v_comptime_value') {
 		return false
 	}
 	for i in 0 .. node.children_count {
@@ -409,10 +409,10 @@ fn meta_subtree_contains_request(a &flat.FlatAst, id flat.NodeId, module_name st
 	}
 	node := a.node(id)
 	if node.kind == .paren {
-		if node.value == '__v3_comptime_value' {
+		if node.value == '__v_comptime_value' {
 			return false
 		}
-		if node.value == '__v3_comptime' {
+		if node.value == '__v_comptime' {
 			return true
 		}
 	}
@@ -440,10 +440,10 @@ fn meta_initializer_is_selected(a &flat.FlatAst, id flat.NodeId, module_name str
 	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] {
 		return false
 	}
-	if node.kind == .paren && node.value == '__v3_comptime' {
+	if node.kind == .paren && node.value == '__v_comptime' {
 		return true
 	}
-	if node.kind == .paren && node.value == '__v3_comptime_value' {
+	if node.kind == .paren && node.value == '__v_comptime_value' {
 		return false
 	}
 	if node.kind == .call && runner.is_comptime_call(id, module_name, file_name) {
@@ -497,7 +497,7 @@ fn finish_meta_expressions(mut a flat.FlatAst) {
 			a.set_node(flat.NodeId(index), flat.Node{ kind: .empty, pos: node.pos })
 			continue
 		}
-		if node.kind == .paren && node.value == '__v3_comptime_value'
+		if node.kind == .paren && node.value == '__v_comptime_value'
 			&& node.children_count == 2 {
 			sources << a.child(&node, 1)
 		}
@@ -525,7 +525,7 @@ fn finish_meta_expressions(mut a flat.FlatAst) {
 		}
 		live[int(id)] = true
 		node := a.node(id)
-		children := if node.kind == .paren && node.value == '__v3_comptime_value' {
+		children := if node.kind == .paren && node.value == '__v_comptime_value' {
 			1
 		} else {
 			int(node.children_count)
@@ -536,7 +536,7 @@ fn finish_meta_expressions(mut a flat.FlatAst) {
 	}
 	for i in 0 .. a.nodes.len {
 		node := a.nodes[i]
-		if node.kind == .paren && node.value == '__v3_comptime_value'
+		if node.kind == .paren && node.value == '__v_comptime_value'
 			&& node.children_count == 2 {
 			value := a.child_node(&node, 0)
 			a.set_node(flat.NodeId(i), flat.Node{

@@ -14,8 +14,8 @@ pub type TextId = u32
 
 pub const empty_node = NodeId(-1)
 const parent_page_size = 1024
-pub const method_value_borrow_receiver_marker = '__v3_method_value_borrow_receiver'
-pub const method_value_clone_receiver_marker_prefix = '__v3_method_value_clone_receiver:'
+pub const method_value_borrow_receiver_marker = '__v_method_value_borrow_receiver'
+pub const method_value_clone_receiver_marker_prefix = '__v_method_value_clone_receiver:'
 
 // Attribute kind sidecars preserve the public kind in the low bits and distinguish a
 // whole-string key from a keyed argument after legacy attribute strings are unquoted.

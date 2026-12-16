@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn test_builtin_const_macros_do_not_collide_with_locals() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_builtin_const_collision_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_builtin_const_collision_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_builtin_const_collision_input')
+	bin := os.join_path(dir, 'v_builtin_const_collision_input')
 	src := bin + '.v'
 	os.write_file(src, "fn make_degree() map[string]int {
 	mut degree := map[string]int{}
