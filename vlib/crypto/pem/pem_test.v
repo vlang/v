@@ -770,12 +770,14 @@ fn test_decode_end_line_right_after_crlf_begin_line() {
 	assert block.data.len == 0
 }
 
+const abc_bytes = 'ABC'.bytes()
+
 fn test_decode_non_empty_body_is_unchanged() {
 	block, rest := decode('-----BEGIN TEST-----\nQUJD\n-----END TEST-----\nrest') or {
 		assert false, 'decode failed'
 		return
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 	assert rest == '\nrest'
 }
 
@@ -1007,7 +1009,7 @@ fn test_single_header_is_parsed() {
 	assert block.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 	assert rest == '\n'
 }
 
@@ -1021,7 +1023,7 @@ fn test_last_of_several_headers_is_parsed() {
 		'DEK-Info':  ['DES-CBC,BFF968AA74691AC1']
 	}
 	assert block.header_by_key(.dekinfo) == ['DES-CBC,BFF968AA74691AC1']
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 }
 
 fn test_last_header_after_a_continuation_line_is_parsed() {
@@ -1033,7 +1035,7 @@ fn test_last_header_after_a_continuation_line_is_parsed() {
 		'Key-Info': ['DES-ECB,RSA-MD2,9FD3AAD2F2691B9A']
 		'DEK-Info': ['DES-CBC,F8143EDE5960C597']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 }
 
 fn test_repeated_header_as_last_line_is_kept() {
@@ -1093,7 +1095,7 @@ fn test_matching_end_type_is_accepted() {
 		return
 	}
 	assert block.block_type == 'RSA PRIVATE KEY'
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 	assert rest == '\n'
 }
 
@@ -1104,7 +1106,7 @@ fn test_text_after_matching_end_line_is_returned_as_rest() {
 		assert false, 'decode failed'
 		return
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 	assert rest == 'Extra stuff\nmore'
 }
 
@@ -1115,7 +1117,7 @@ fn test_consecutive_blocks_of_different_types() {
 		return
 	}
 	assert first.block_type == 'PRIVATE KEY'
-	assert first.data == 'ABC'.bytes()
+	assert first.data == abc_bytes
 	second, last := decode(rest) or {
 		assert false, 'decode of the second block failed'
 		return
@@ -1138,7 +1140,7 @@ fn test_header_without_blank_line() {
 	assert block.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 	assert rest == '\n'
 }
 
@@ -1162,7 +1164,7 @@ fn test_header_without_blank_line_and_crlf() {
 	assert block.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert block.data == 'ABC'.bytes()
+	assert block.data == abc_bytes
 }
 
 fn test_blank_line_and_no_header_forms_are_unchanged() {
@@ -1173,7 +1175,7 @@ fn test_blank_line_and_no_header_forms_are_unchanged() {
 	assert with_blank.headers == {
 		'Proc-Type': ['4,ENCRYPTED']
 	}
-	assert with_blank.data == 'ABC'.bytes()
+	assert with_blank.data == abc_bytes
 
 	no_headers := decode_only('-----BEGIN TEST-----\nQUJD\nQUJD\n-----END TEST-----\n') or {
 		assert false, 'decode_only failed'
