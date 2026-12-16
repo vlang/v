@@ -10760,6 +10760,34 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 						t.set_var_type_with_raw(lhs.value_text(), t.normalize_type_alias(value_type), value_type)
 					}
 				}
+			} else {
+				// A method's arity may be unknown until the generic body is cloned.
+				// Reject a known mismatch before it reaches declaration codegen.
+				rhs := t.node_value(rhs_id)
+				if rhs.kind == .call && rhs.children_count > 0
+					&& t.first_child_node(rhs).kind == .selector {
+					ret_id := t.get_call_return_type(rhs_id, rhs)
+					if ret_id != 0 && !t.generic_arg_is_unresolved(ret_id) {
+						ret_type := t.tc.parse_type(ret_id)
+						if ret_type !is types.Unknown {
+							count := if items := multi_return_types_from_type(ret_type, 0) {
+								items.len
+							} else if ret_type is types.Void {
+								0
+							} else {
+								1
+							}
+							if count != lhs_ids.len {
+								message := 'assignment mismatch: expected ${lhs_ids.len} values, got ${count}'
+								if t.only_collects_diagnostics() {
+									t.tc.record_transform_error(clone_id, rhs.pos, message)
+								} else {
+									t.record_monomorph_error(message)
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}
