@@ -1353,8 +1353,10 @@ fn test_dot_matches_a_newline_because_there_is_no_dotall_flag() {
 	assert star_start == 0 && star_end == 3
 }
 
+const consecutive_dot_patterns = [r'..', r'a..b', r'...', r'.{2}.', r'.*.', r'.?.']!
+
 fn test_consecutive_dots_are_a_syntax_error() {
-	for pattern in [r'..', r'a..b', r'...', r'.{2}.', r'.*.', r'.?.'] {
+	for pattern in consecutive_dot_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_consecutive_dots, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -1551,8 +1553,11 @@ fn bounds_replacement(_ regex.RE, text string, start int, end int) string {
 	return '#'
 }
 
+const non_word_boundary_patterns = [r'\W', r'\D', r'\S', r'[^a-z]', r'.']!
+const non_word_boundary_texts = ['', 'z', 'zz']!
+
 fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
-	for pattern in [r'\W', r'\D', r'\S', r'[^a-z]', r'.'] {
+	for pattern in non_word_boundary_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		start, end := re.match_string('')
 		assert start == -1 && end == 0, pattern
@@ -1560,7 +1565,7 @@ fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
 		assert re.find_all_str('') == []string{}, pattern
 	}
 	mut re := regex.regex_opt(r'\W') or { panic(err) }
-	for text in ['', 'z', 'zz']! {
+	for text in non_word_boundary_texts {
 		start, end := re.find(text)
 		assert start == -1 && end == -1
 		from_start, from_end := re.find_from(text, text.len)
@@ -1575,8 +1580,10 @@ fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
 	}
 }
 
+const consuming_token_patterns = [r'.+', r'\W+', r'[^a-z]+']!
+
 fn test_consuming_tokens_stop_at_the_subject_boundary() {
-	for pattern in [r'.+', r'\W+', r'[^a-z]+'] {
+	for pattern in consuming_token_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		start, end := re.find('!!')
 		assert start == 0 && end == 2, pattern
@@ -1618,8 +1625,10 @@ fn test_nul_bytes_inside_the_subject_are_still_matchable() {
 	assert empty_start == -1 && empty_end == 0
 }
 
+const required_final_token_patterns = [r'^a+.$', r'^a+a$', r'^[a]+.$', r'^\w+.$', r'^([^a-z]+.)$']!
+
 fn test_boundary_keeps_the_final_real_character_for_a_required_token() {
-	for pattern in [r'^a+.$', r'^a+a$', r'^[a]+.$', r'^\w+.$', r'^([^a-z]+.)$'] {
+	for pattern in required_final_token_patterns {
 		text := if pattern == r'^([^a-z]+.)$' { '!!!' } else { 'aaa' }
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string(text)
@@ -2370,8 +2379,10 @@ fn test_replace_on_a_const_regex_is_repeatable() {
 	assert shared_digits.replace('4 5 6', r'[\0]') == '[4] [5] [6]'
 }
 
+const zero_width_split_patterns = ['', r'a{0}', r'()', r'(?:)']!
+
 fn test_zero_width_split_does_not_invent_boundary_sections() {
-	for pattern in ['', r'a{0}', r'()', r'(?:)'] {
+	for pattern in zero_width_split_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		assert re.split('a') == ['a'], pattern
 		assert re.split('ab') == ['a', 'b'], pattern
@@ -2473,8 +2484,10 @@ fn test_or_inside_groups_selects_whole_alternatives() {
 	check_or_cases(grouped_or_cases)
 }
 
+const rejected_class_or_patterns = [r'[a]|[b]', r'([a]|[b])*', r'x[a]|[b]y']!
+
 fn test_or_between_two_char_classes_is_rejected() {
-	for pattern in [r'[a]|[b]', r'([a]|[b])*', r'x[a]|[b]y'] {
+	for pattern in rejected_class_or_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_invalid_or_with_cc, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -2639,10 +2652,12 @@ fn test_nested_groups_are_numbered_outside_in() {
 	assert re.get_group_by_id('aabbbccccdd', 2) == 'dd'
 }
 
+const unmatched_group_offsets = [0, 10, 15]!
+
 fn test_unmatched_group_bounds_remain_negative_after_scanning() {
 	text := 'zzzzzzzzzzzzzzbza'
 	mut re := regex.regex_opt(r'(?P<x>a)(?P<y>b)?') or { panic(err) }
-	for from in [0, 10, 15] {
+	for from in unmatched_group_offsets {
 		start, end := re.find_from(text, from)
 		assert start == 16 && end == 17
 		x_start, x_end := re.get_group_bounds_by_name('x')
@@ -2655,9 +2670,12 @@ fn test_unmatched_group_bounds_remain_negative_after_scanning() {
 	assert re.groups == [16, 17, -1, -1]
 }
 
+const empty_group_patterns = [r'()', r'(?:)', r'(){3}', r'(?:)*', r'(())', r'(a{0})', r'((ab){0})']!
+const empty_group_texts = ['', 'abc']!
+
 fn test_empty_groups_match_without_consuming_input() {
-	for pattern in [r'()', r'(?:)', r'(){3}', r'(?:)*', r'(())', r'(a{0})', r'((ab){0})'] {
-		for text in ['', 'abc'] {
+	for pattern in empty_group_patterns {
+		for text in empty_group_texts {
 			mut re := regex.regex_opt(pattern) or { panic(err) }
 			start, end := re.match_string(text)
 			assert start == 0 && end == 0, '${pattern} on "${text}": ${start}, ${end}'
