@@ -334,6 +334,46 @@ fn (tc &TypeChecker) refined_alias_info(t &Type) ?RefinedAliasInfo {
 	return none
 }
 
+// refined_rejects_zero reports whether `t` is a refined alias whose range
+// excludes the implicit zero value.
+fn (tc &TypeChecker) refined_rejects_zero(t Type) bool {
+	info := tc.refined_alias_info(&t) or { return false }
+	return !info.range_.contains_value(false, '0')
+}
+
+// check_refined_array_init rejects element storage that would be filled with
+// implicit zero values when the element refinement excludes zero. A dynamic
+// array is only affected when it can have elements; `init:` establishes every
+// element explicitly.
+fn (mut tc TypeChecker) check_refined_array_init(id flat.NodeId, node flat.Node, declared_array_type Type) {
+	elem := array_like_elem_type(declared_array_type) or { return }
+	if !tc.refined_rejects_zero(elem) {
+		return
+	}
+	mut has_init := false
+	mut len_value := if declared_array_type is ArrayFixed {
+		tc.fixed_array_len_value(declared_array_type) or { -1 }
+	} else {
+		0
+	}
+	for child_id in tc.a.children_of(&node) {
+		child := tc.a.node(child_id)
+		if child.kind != .field_init {
+			continue
+		}
+		if child.value == 'init' {
+			has_init = true
+		} else if child.value == 'len' && child.children_count > 0 {
+			len_value = tc.const_int_expr(tc.a.child(child, 0), tc.cur_module, []string{}) or { -1 }
+		}
+	}
+	if has_init || len_value <= 0 {
+		return
+	}
+	tc.record_error_at(.assignment_mismatch, 'zero value is outside the range of `${elem.name()}`; initialize elements with `init:`',
+		id, tc.array_init_head_pos(node))
+}
+
 // refined_static_int_value evaluates `value_id` when it is an integer literal
 // or a named constant. A named constant is folded by the signed `const_int_value`,
 // then read back at the constant's own width when its type is unsigned: the

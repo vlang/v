@@ -50,4 +50,20 @@ struct DefaultServer {
 	os.write_file(source, common + '\nfn main() { _ = Server{port: Port(1)}\n _ = DefaultServer{} }\n')!
 	accepted := os.exec([@VEXE, '-check', source])
 	assert accepted.exit_code == 0, accepted.output
+	// Implicit zero elements are the same bypass outside struct fields.
+	os.write_file(source, common + '\nfn main() { _ = []Port{len: 3} }\n')!
+	array_rejected := os.exec([@VEXE, '-check', source])
+	assert array_rejected.exit_code != 0, array_rejected.output
+	assert array_rejected.output.contains('zero value is outside the range of `Port`'), array_rejected.output
+	os.write_file(source, common + '\nfn main() { _ = [3]Port{} }\n')!
+	fixed_rejected := os.exec([@VEXE, '-check', source])
+	assert fixed_rejected.exit_code != 0, fixed_rejected.output
+	assert fixed_rejected.output.contains('zero value is outside the range of `Port`'), fixed_rejected.output
+	os.write_file(source, common + "\nfn main() { m := map[string]Port{}\n_ = m['k'] }\n")!
+	map_rejected := os.exec([@VEXE, '-check', source])
+	assert map_rejected.exit_code != 0, map_rejected.output
+	assert map_rejected.output.contains('zero value is outside the range of `Port`'), map_rejected.output
+	os.write_file(source, common + "\nfn main() { m := map[string]Port{}\n_ = m['k'] or { Port(1) } }\n")!
+	map_accepted := os.exec([@VEXE, '-check', source])
+	assert map_accepted.exit_code == 0, map_accepted.output
 }

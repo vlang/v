@@ -8796,6 +8796,11 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 					tc.record_warning_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 			}
+			if tc.unsafe_depth == 0 && !tc.index_is_handled_by_guard_or_or_block(id)
+				&& !tc.index_is_assignment_target(id) && tc.refined_rejects_zero(base_type.value_type) {
+				tc.record_error_at(.cannot_index, 'zero value is outside the range of `${base_type.value_type.name()}`; handle a missing key with `or {}` or an `if` guard',
+					id, tc.index_brackets_pos(node))
+			}
 			tc.register_synth_type(id, base_type.value_type)
 			return
 		}

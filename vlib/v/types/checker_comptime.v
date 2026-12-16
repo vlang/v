@@ -10206,6 +10206,7 @@ fn (mut tc TypeChecker) check_array_init(id flat.NodeId, node flat.Node) {
 			tc.array_init_head_pos(node))
 	}
 	init_elem_type := array_like_elem_type(declared_array_type)
+	tc.check_refined_array_init(id, node, declared_array_type)
 	for child_id in tc.a.children_of(&node) {
 		child := tc.a.node(child_id)
 		if child.kind == .field_init && child.value !in ['init', 'len', 'cap'] {

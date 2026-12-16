@@ -115,3 +115,18 @@ fn test_refined_named_constant_fills_full_unsigned_width() {
 	assert u16(Short(u16_max)) == 65535
 	assert u32(Word(all_ones)) == 4294967295
 }
+
+fn test_refined_range_allows_explicitly_initialized_aggregates() {
+	empty := []Port{}
+	assert empty.len == 0
+	ports := []Port{len: 2, init: Port(3)}
+	assert u16(ports[0]) == 3
+	fixed := [2]Port{init: Port(4)}
+	assert u16(fixed[1]) == 4
+	mut by_key := map[string]Port{}
+	by_key['x'] = Port(2)
+	assert u16(by_key['x'] or { Port(1) }) == 2
+	if value := by_key['x'] {
+		assert u16(value) == 2
+	}
+}
