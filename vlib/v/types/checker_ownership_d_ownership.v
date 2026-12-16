@@ -9792,6 +9792,27 @@ fn (mut tc TypeChecker) ownership_bind_for_in_vars(key_id flat.NodeId, val_id fl
 	tc.ownership_bind_for_in_var_from_storage(target_name, source_name, target_id, clones_storage_binding)
 }
 
+// ownership_for_in_mut_value_type returns the element type stored by a `for mut`
+// loop binding, whose scope type is a pointer to the element when V represents the
+// mutable binding that way in generated code.
+fn (tc &TypeChecker) ownership_for_in_mut_value_type(container_id flat.NodeId, target_id flat.NodeId) Type {
+	binding_type := tc.resolve_type(target_id)
+	if binding_type is Pointer {
+		container_type := tc.for_in_iterable_type(container_id)
+		elem_type := match container_type {
+			Array { *container_type.elem_type }
+			ArrayFixed { *container_type.elem_type }
+			Map { *container_type.value_type }
+			else { binding_type }
+		}
+		clean_elem := unalias_type(elem_type)
+		if clean_elem !is Pointer && clean_elem !is OptionType {
+			return elem_type
+		}
+	}
+	return binding_type
+}
+
 fn (mut tc TypeChecker) ownership_bind_mut_for_in_var(key_id flat.NodeId, val_id flat.NodeId, container_id flat.NodeId, has_val bool) {
 	if tc.ownership_effects_disabled() {
 		return
@@ -9805,8 +9826,9 @@ fn (mut tc TypeChecker) ownership_bind_mut_for_in_var(key_id flat.NodeId, val_id
 	}
 	target_id := if has_val { val_id } else { key_id }
 	target_name := tc.ownership_lhs_name(target_id)
+	target_type := tc.ownership_for_in_mut_value_type(container_id, target_id)
 	if target_name.len == 0 || target_name == '_'
-		|| !tc.ownership_type_requires_destruction(tc.resolve_type(target_id)) {
+		|| !tc.ownership_type_requires_destruction(target_type) {
 		return
 	}
 	tc.ownership_note_decl(target_name)
@@ -11030,6 +11052,13 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 			tc.ownership_consume_expr(rhs_id, 'blank identifier', assign_id)
 		}
 		return
+	}
+	if alias_source := tc.ownership_borrowed_alias_source(lhs_name, true) {
+		// Replacing a mutable loop binding with a read from its own container
+		// can alias the slot being replaced; lowering must not drop before storing.
+		if tc.ownership_expr_moves_named_storage(rhs_id, alias_source) {
+			tc.ownership_state().skip_drop_before_assign[int(assign_id)] = true
+		}
 	}
 	if tc.autofree_mode {
 		mut st := tc.ownership_state()

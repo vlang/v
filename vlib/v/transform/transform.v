@@ -15948,7 +15948,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if lowered := t.try_lower_sum_shared_field_assign(node) { return lowered }
 	if lowered := t.try_lower_interface_field_assign(node) { return lowered }
 	if lowered := t.try_lower_optional_selector_lvalue_assign(node) { return lowered }
-	if lowered := t.try_lower_pointer_value_assign(node) { return lowered }
+	if lowered := t.try_lower_pointer_value_assign(id, node) { return lowered }
 	if lowered := t.try_lower_map_index_fixed_array_assign(node) { return lowered }
 	if lowered := t.try_lower_map_index_selector_assign(node) { return lowered }
 	if lowered := t.try_lower_map_index_assign(id, node) { return lowered }
@@ -18146,7 +18146,7 @@ fn (mut t Transformer) transform_sum_value_with_storage(rhs_id NodeId, sum_targe
 }
 
 // try_lower_pointer_value_assign supports try lower pointer value assign handling for Transformer.
-fn (mut t Transformer) try_lower_pointer_value_assign(node Node) ?[]NodeId {
+fn (mut t Transformer) try_lower_pointer_value_assign(id NodeId, node Node) ?[]NodeId {
 	if node.kind != .assign || node.children_count != 2 { return none }
 	lhs_id := t.first_child(node)
 	lhs := t.node_value(lhs_id)
@@ -18202,8 +18202,25 @@ fn (mut t Transformer) try_lower_pointer_value_assign(node Node) ?[]NodeId {
 	}
 	new_lhs := t.make_prefix(.mul, t.make_ident(lhs.value_text()))
 	value := t.transform_expr_for_type(rhs_id, lhs_value_type_raw)
+	cloned_value := t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)
+	if !node.skip_ownership_drops() && !t.cur_fn_manualfree && !t.cur_fn_value_semantics
+		&& !isnil(t.tc)
+		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_value_type_raw))
+		&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
+		&& (!t.assignment_reuses_owned_storage(node)
+			|| (t.tc.autofree_enabled()
+				&& t.borrowed_projection_clone_required(rhs_id, lhs_value_type_raw))
+			|| t.autofree_call_returns_fresh_owned(rhs_id)) {
+		mut result := []NodeId{}
+		t.drain_pending(mut result)
+		tmp_name := t.new_temp('drop_assign')
+		result << t.make_decl_assign_typed(tmp_name, cloned_value, lhs_value_type_raw)
+		t.append_owned_lvalue_drop_before_assign(new_lhs, lhs_value_type_raw, mut result)
+		result << t.make_assign_after_owned_drop(new_lhs, t.make_ident(tmp_name))
+		return result
+	}
 	return [
-		t.make_assign(new_lhs, t.clone_borrowed_assignment_value(rhs_id, value, lhs_value_type_raw)),
+		t.make_assign(new_lhs, cloned_value),
 	]
 }
 
