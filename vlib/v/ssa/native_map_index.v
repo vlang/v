@@ -558,9 +558,12 @@ fn (mut b Builder) generate_native_map_find_body(func_id int, mode NativeMapLook
 		// The callback is known to be null. Share the direct string path
 		// and avoid another dispatch through the generic hasher for word keys.
 		byte_keys := b.m.add_block(func_id, 'map_find_hash_bytes')
-		size := b.map_state_load_i64(default, state, 4)
-		string_key := b.native_map_key_is_string(default, state, size)
+		// ARM64 stores the string-key flag independently of the key size.
+		// Only load the size when dispatching a byte key by width.
+		flag := b.block_instr1(.load, default, b.i8_type, b.map_has_string_keys_ptr(default, state))
+		string_key := b.block_instr2(.ne, default, b.i1_type, flag, b.m.get_or_add_const(b.i8_type, '0'))
 		b.block_instr3(.br, default, b.void_type, string_key, ValueID(hash_string), ValueID(byte_keys))
+		size := b.map_state_load_i64(byte_keys, state, 4)
 		generic := b.native_map_word_hashes(func_id, byte_keys, size, key, result, lookup)
 		other := b.native_map_key_hash(generic, state, key)
 		b.block_instr2(.store, generic, b.void_type, other, result)
