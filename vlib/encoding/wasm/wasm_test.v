@@ -2,6 +2,8 @@ module wasm
 
 import os
 
+const module_prefix = wasm_header()
+
 fn wasm_header() []u8 {
 	return [u8(0x00), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]
 }
@@ -109,7 +111,7 @@ fn assert_bad(data []u8) {
 }
 
 fn test_empty_module() {
-	m := parse_bytes(wasm_header())!
+	m := parse_bytes(module_prefix)!
 	assert m.type_count == 0
 	assert m.imports.len == 0
 	assert m.function_types.len == 0
@@ -176,7 +178,7 @@ fn test_export_lookup() {
 }
 
 fn test_custom_sections_may_repeat() {
-	mut b := wasm_header()
+	mut b := module_buffer(8)
 	mut name := []u8{cap: 2}
 	for s in ['a', 'b']! {
 		name.clear()
@@ -204,11 +206,8 @@ fn test_rejects_bad_header() {
 	assert_bad([u8(0x00), 0x61, 0x73])
 	assert_bad([u8(0x01), 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00])
 	assert_bad([u8(0x00), 0x61, 0x73, 0x6D, 0x02, 0x00, 0x00, 0x00])
-	h := wasm_header()
-	assert_bad(h[..7])
+	assert_bad(module_prefix[..7])
 }
-
-const module_prefix = wasm_header()
 
 fn module_buffer(extra int) []u8 {
 	mut b := []u8{cap: module_prefix.len + extra}
@@ -237,15 +236,15 @@ fn test_rejects_section_past_eof() {
 
 fn test_rejects_duplicate_and_out_of_order_sections() {
 	empty_vector := [u8(0x00)]
-	mut dup := wasm_header()
+	mut dup := module_buffer(6)
 	tsection(mut dup, 1, empty_vector)
 	tsection(mut dup, 1, empty_vector)
 	assert_bad(dup)
-	mut out_of_order := wasm_header()
+	mut out_of_order := module_buffer(6)
 	tsection(mut out_of_order, 7, empty_vector)
 	tsection(mut out_of_order, 1, empty_vector)
 	assert_bad(out_of_order)
-	mut late_data_count := wasm_header()
+	mut late_data_count := module_buffer(6)
 	tsection(mut late_data_count, 10, empty_vector)
 	tsection(mut late_data_count, 12, empty_vector)
 	assert_bad(late_data_count)
@@ -287,11 +286,11 @@ fn test_rejects_count_larger_than_payload() {
 }
 
 fn test_rejects_function_code_mismatch() {
-	mut without_code := wasm_header()
+	mut without_code := module_buffer(7)
 	tsection(mut without_code, 1, [u8(0x01)])
 	tsection(mut without_code, 3, [u8(0x01), 0x00])
 	assert_bad(without_code)
-	mut wrong_code_count := wasm_header()
+	mut wrong_code_count := module_buffer(10)
 	tsection(mut wrong_code_count, 1, [u8(0x01)])
 	tsection(mut wrong_code_count, 3, [u8(0x01), 0x00])
 	tsection(mut wrong_code_count, 10, [u8(0x00)])
@@ -299,7 +298,7 @@ fn test_rejects_function_code_mismatch() {
 }
 
 fn test_rejects_body_size_past_section() {
-	mut b := wasm_header()
+	mut b := module_buffer(12)
 	tsection(mut b, 1, [u8(0x01)])
 	tsection(mut b, 3, [u8(0x01), 0x00])
 	tsection(mut b, 10, [u8(0x01), 0x05, 0x00])
@@ -307,7 +306,7 @@ fn test_rejects_body_size_past_section() {
 }
 
 fn test_rejects_data_count_mismatch() {
-	mut b := wasm_header()
+	mut b := module_buffer(6)
 	tsection(mut b, 12, [u8(0x02)])
 	tsection(mut b, 11, [u8(0x01)])
 	assert_bad(b)
@@ -321,7 +320,7 @@ fn test_rejects_out_of_range_indices() {
 	tleb_u32(mut export_payload, 0)
 	assert_bad(single_section_module(7, export_payload))
 	assert_bad(single_section_module(8, [u8(0x00)]))
-	mut func_type := wasm_header()
+	mut func_type := module_buffer(7)
 	tsection(mut func_type, 1, [u8(0x01)])
 	tsection(mut func_type, 3, [u8(0x01), 0x05])
 	assert_bad(func_type)
@@ -334,9 +333,7 @@ fn import_only(desc []u8) []u8 {
 	tname(mut payload, 'm')
 	tname(mut payload, 'f')
 	payload << desc
-	mut b := wasm_header()
-	tsection(mut b, 2, payload)
-	return b
+	return single_section_module(2, payload)
 }
 
 fn test_rejects_bad_import_descriptors() {
@@ -358,7 +355,7 @@ fn test_rejects_trailing_bytes_in_sections() {
 }
 
 fn test_rejects_duplicate_export_name() {
-	mut b := wasm_header()
+	mut b := module_buffer(16)
 	tsection(mut b, 5, [u8(0x01), 0x00, 0x01])
 	mut exports := []u8{cap: 9}
 	tleb_u32(mut exports, 2)
