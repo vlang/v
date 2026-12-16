@@ -78,7 +78,7 @@ vlib/builtin/linux_bare/old/syscallwrapper_test.v
 vlib/builtin/map_clone_and_size_test.v
 vlib/builtin/map_of_floats_test.v
 vlib/builtin/map_test.v
-vlib/builtin/reuse_test.v
+vlib/builtin/string_bytes_and_utf_test.v
 vlib/builtin/rune_test.v
 vlib/builtin/sorting_test.v
 vlib/builtin/string_int_test.v
@@ -439,7 +439,6 @@ vlib/time/time_format_test.v
 vlib/time/time_test.v
 vlib/toml/scanner/scanner_test.v
 vlib/toml/tests/array_of_tables_2_level_test.v
-vlib/toml/tests/datetime_and_default_value_test.v
 vlib/toml/tests/encode_and_decode_test.v
 vlib/toml/tests/iarna_toml_spec_test.v
 vlib/toml/tests/json_test.v
@@ -2140,7 +2139,6 @@ vlib/veb/tests/veb_test.v
 vlib/veb/routing_static_handlers_and_translations_test.v
 vlib/wasm/tests/arithmetic_and_variables_test.v
 vlib/wasm/tests/calls_and_tables_test.v
-vlib/wasm/tests/debug_and_patch_test.v
 vlib/x/async/group_and_task_test.v
 vlib/x/async/pool_and_periodic_test.v
 vlib/x/async/tests/mcp/mcp_integration_test.v
@@ -2165,16 +2163,14 @@ vlib/x/crypto/slhdsa/slhdsa_sigver_test.v
 vlib/x/crypto/slhdsa/usage_test.v
 vlib/x/crypto/sm4/sm4_test.v
 vlib/x/dataframe/dataframe_test.v
-vlib/x/encoding/asn1/strings_test.v
 vlib/x/encoding/asn1/core_and_parser_test.v
 vlib/x/encoding/asn1/element_and_length_test.v
 vlib/x/encoding/asn1/oid_and_keys_test.v
 vlib/x/encoding/asn1/field_options_and_wrapper_types_test.v
 vlib/x/encoding/asn1/public_api_test.v
 vlib/x/encoding/asn1/sequence_and_set_test.v
-vlib/x/encoding/asn1/time_test.v
+vlib/x/encoding/asn1/strings_and_time_test.v
 vlib/x/executor/admission_test.v
-vlib/x/executor/config_and_errors_test.v
 vlib/x/executor/lifecycle_test.v
 vlib/x/executor/stress_test.v
 vlib/x/executor/sync_call_test.v
