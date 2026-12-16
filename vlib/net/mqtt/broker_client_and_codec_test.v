@@ -993,6 +993,7 @@ fn test_golden_connect_v311() {
 }
 
 fn test_connect_with_credentials_and_will() {
+	will_payload := [u8(`o`), `f`, `f`, `l`, `i`, `n`, `e`]
 	options := ConnectOptions{
 		client_id:      'dev-1'
 		version:        .v5_0
@@ -1003,7 +1004,7 @@ fn test_connect_with_credentials_and_will() {
 		session_expiry: 120 * time.second
 		will:           Will{
 			topic:   'devices/dev-1/status'
-			payload: 'offline'.bytes()
+			payload: will_payload
 			qos:     .at_least_once
 			retain:  true
 			delay:   5 * time.second
@@ -1027,17 +1028,18 @@ fn test_connect_with_credentials_and_will() {
 	assert connect.options.properties.any(it.id == .session_expiry_interval)
 	will := connect.options.will or { panic('missing will') }
 	assert will.topic == 'devices/dev-1/status'
-	assert will.payload == 'offline'.bytes()
+	assert will.payload == will_payload
 	assert will.qos == .at_least_once
 	assert will.retain
 	assert will.delay == 5 * time.second
 }
 
 fn test_publish_roundtrip() {
+	payload := [u8(`2`), `1`, `.`, `5`]
 	for qos in [QoS.at_most_once, .at_least_once, .exactly_once] {
 		p := Packet(Publish{
 			topic:     'sensors/temperature'
-			payload:   '21.5'.bytes()
+			payload:   payload
 			qos:       qos
 			packet_id: if qos == .at_most_once { u16(0) } else { u16(7) }
 			retain:    true
@@ -1046,7 +1048,7 @@ fn test_publish_roundtrip() {
 		decoded := decode(got) or { panic(err) }
 		msg := decoded as Publish
 		assert msg.topic == 'sensors/temperature'
-		assert msg.payload == '21.5'.bytes()
+		assert msg.payload == payload
 		assert msg.qos == qos
 		assert msg.retain
 		assert msg.packet_id == if qos == .at_most_once { u16(0) } else { u16(7) }
