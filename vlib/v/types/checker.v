@@ -20351,11 +20351,16 @@ fn (mut tc TypeChecker) check_backed_enum_field_value_ranges(node flat.Node, bac
 		}
 		if !is_flag && has_checked_value && field.children_count > 0
 			&& tc.integer_literal_source(tc.a.child(&field, 0)) == none {
-			if !enum_backing_value_fits(val, bounds, false) {
-				expr_id := tc.a.child(&field, 0)
+			expr_id := tc.a.child(&field, 0)
+			// The constant evaluator preserves unsigned 64-bit results as i64 bits.
+			// Only reinterpret a high bit when the expression itself is unsigned.
+			unsigned_high_bit := val < 0 && bounds.is_unsigned && bounds.bits == 64
+				&& type_is_unsigned_integer(tc.comptime_enum_local_expr_type(expr_id, map[string]Type{}))
+			if !unsigned_high_bit && !enum_backing_value_fits(val, bounds, false) {
 				tc.record_error_at(.assignment_mismatch, 'enum value `${val}` overflows the enum type `${backing}`, values of which have to be in [${enum_backing_min_text(bounds)}, ${enum_backing_max_text(bounds)}]', expr_id, tc.a.nodes[int(expr_id)].pos)
 			}
-			previous_is_max = enum_backing_int_is_max(val, bounds)
+			previous_is_max = (unsigned_high_bit && u64(val) == max_u64)
+				|| enum_backing_int_is_max(val, bounds)
 		}
 		has_previous = has_checked_value
 		next_val = val + 1
