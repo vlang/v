@@ -11997,6 +11997,17 @@ fn (t &Transformer) escape_append_target_is_array(lhs_id NodeId) bool {
 	return is_array_type(t.clean_array_append_lhs_type(t.trimmed_type_id(t.address_expr_type_name(lhs_id))))
 }
 
+// The overloaded setter replaces the value itself. Dropping the getter's
+// temporary in the caller would take the address of a non-lvalue.
+fn (t &Transformer) index_assign_calls_overloaded_setter(lhs &Node) bool {
+	if !is_index(lhs) || lhs.value == 'range' {
+		return false
+	}
+	base_type_id := t.lvalue_type(t.first_child(lhs))
+	return base_type_id != 0
+		&& t.tc.index_overload_call_info(t.tc.parse_type(base_type_id), true) != none
+}
+
 fn (t &Transformer) escape_index_assign_retains_value(lhs_id NodeId) bool {
 	if !t.valid_node_id(lhs_id) { return false }
 	mut lhs := t.node_value(lhs_id)
@@ -15882,6 +15893,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
 			&& t.tc.ownership_type_requires_destruction(lhs_type)
+			&& !(node.kind == .index_assign && t.index_assign_calls_overloaded_setter(lhs_node))
 			&& !t.tc.ownership_assignment_reinitializes_moved_value(id)
 			&& (!t.assignment_reuses_owned_storage(node)
 				|| (t.tc.autofree_enabled() && t.borrowed_projection_clone_required(rhs_id, lhs_type_name))
