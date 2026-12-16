@@ -953,11 +953,44 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 				continue
 			}
 			g.gen_instr(id)
-			if g.m.values[id].kind == .instruction && g.m.instrs[g.m.values[id].index].op == .load {
-				g.fold_adjacent_load(block_start)
+			if g.m.values[id].kind == .instruction {
+				match g.m.instrs[g.m.values[id].index].op {
+					.load { g.fold_adjacent_load(block_start) }
+					.trunc, .bitcast, .sext, .zext { g.fold_adjacent_extension(block_start) }
+					else {}
+				}
 			}
 		}
 	}
+}
+
+// Fold SXTW or UBFX #0, #32 into a producer whose result is overwritten.
+// Scratch x8 can also be consumed within the same SSA instruction.
+fn (mut g Gen) fold_adjacent_extension(block_start int) {
+	last := g.text_words.len - 1
+	if last <= block_start || last < g.current_instr_start { return }
+	ext := g.text_words[last]
+	op := ext & 0xfffffc00
+	if op !in [u32(0x93407c00), 0xd3407c00] { return }
+	src := (ext >> 5) & 31
+	dst := ext & 31
+	if src == 31 || (src != dst && (src != 8 || last == g.current_instr_start)) { return }
+	prev := g.text_words[last - 1]
+	if prev & 31 != src { return }
+	if prev & 0xffe0ffe0 == 0xaa0003e0 {
+		// Extend the original MOV source directly.
+		g.text_words[last - 1] = op | (((prev >> 16) & 31) << 5) | dst
+	} else {
+		// MOVZ with no shift fits either extension. A repeated extension
+		// is idempotent, as is zero extension after AND with a low mask.
+		low_mask := prev & 0xffff8000 == 0x92400000
+		if prev & 0xffe00000 != 0xd2800000 && prev & 0xfffffc00 != op
+			&& !(op == 0xd3407c00 && low_mask) {
+			return
+		}
+		g.text_words[last - 1] = (prev & ~u32(31)) | dst
+	}
+	g.text_words.delete_last()
 }
 
 // Combine adjacent loads, or fold a shifted ADD when the load overwrites
