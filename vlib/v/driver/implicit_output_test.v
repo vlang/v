@@ -112,17 +112,22 @@ fn test_default_output_for_project_directory_avoids_child_directory_collision() 
 		os.rmdir_all(root) or { panic(err) }
 	}
 	project_dir := os.join_path(root, 'foo')
-	real_project_dir := os.real_path(project_dir)
 	child_dir := os.join_path(project_dir, 'foo')
 	os.mkdir_all(child_dir)!
+	real_project_dir := os.real_path(project_dir)
 	os.write_file(os.join_path(child_dir, 'foo.v'), 'module foo\n')!
 
 	expected := os.join_path(real_project_dir, 'foo.out')
-	assert default_bin_file_for_input(project_dir) == expected
+	base := default_bin_file_for_input(project_dir)
+	assert project_executable_path(base, 'linux') == expected
+	assert project_executable_path(base + '.exe', 'windows') == base + '.exe'
+	os.mkdir_all(base + '.exe')!
+	assert project_executable_path(base + '.exe', 'windows') == expected + '.exe'
+	os.rmdir_all(base + '.exe')!
 
 	// If the fallback name is also a directory, keep choosing a free name.
 	os.mkdir_all(expected)!
-	assert default_bin_file_for_input(project_dir) == expected + '.out'
+	assert project_executable_path(base, 'linux') == expected + '.out'
 
 	os.write_file(os.join_path(project_dir, 'main.v'), 'module main\n\nimport foo\n\nfn main() {\n\tprintln(foo.message())\n\texit(42)\n}\n')!
 	os.write_file(os.join_path(child_dir, 'foo.v'), "module foo\n\npub fn message() string {\n\treturn 'DIR_OUTPUT_RAN'\n}\n")!

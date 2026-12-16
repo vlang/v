@@ -380,9 +380,10 @@ fn test_nested_values_with_distinct_parent_delimiters_remain_valid() ! {
 }
 
 fn test_tab_expansion_cannot_make_syntax_error_context_start_negative() {
+	tab_runs := ['\t'.repeat(7), '\t'.repeat(8), '\t'.repeat(16), '\t'.repeat(64)]!
 	for prefix in ['', '\n', 'previous line\n', 'long previous line '.repeat(4) + '\n']! {
-		for tabs in [7, 8, 16, 64] {
-			input := prefix + '"' + '\t'.repeat(tabs)
+		for tabs in tab_runs {
+			input := prefix + '"' + tabs
 			mut decoder := Decoder{ json: input, checker_idx: prefix.len }
 			mut rejected := false
 			decoder.check_string() or {
@@ -457,6 +458,8 @@ fn assert_standard_parser_depth_error(text string, character int) {
 	}
 }
 
+const over_limit_array = '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
+
 fn test_nesting_at_max_nesting_depth_still_parses() {
 	arr := '['.repeat(max_nesting_depth) + ']'.repeat(max_nesting_depth)
 	assert_parser_accepts_typed_input(arr)
@@ -466,8 +469,7 @@ fn test_nesting_at_max_nesting_depth_still_parses() {
 }
 
 fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
-	arr_bad := '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
-	assert_standard_parser_depth_error(arr_bad, max_nesting_depth + 1)
+	assert_standard_parser_depth_error(over_limit_array, max_nesting_depth + 1)
 
 	obj_bad := '{"a":'.repeat(max_nesting_depth + 1) + '0' + '}'.repeat(max_nesting_depth + 1)
 	if _ := decode[int](obj_bad, DecoderOptions{}) {
@@ -481,8 +483,7 @@ fn test_nesting_over_max_nesting_depth_errors_instead_of_crashing() {
 fn test_deeply_nested_value_inside_a_document_is_rejected() {
 	prefix := '{"key": [1, 2, '
 	suffix := ', 3]}'
-	body := '['.repeat(max_nesting_depth + 1) + ']'.repeat(max_nesting_depth + 1)
-	doc := prefix + body + suffix
+	doc := prefix + over_limit_array + suffix
 	if _ := decode[int](doc, DecoderOptions{}) {
 		assert false
 	} else {
@@ -492,25 +493,20 @@ fn test_deeply_nested_value_inside_a_document_is_rejected() {
 
 // mixed_nesting_string alternates array and object containers so the shared
 // counter counts both forms in one chain.
-fn mixed_nesting_string(levels int) string {
+fn mixed_nesting_string(levels int, object_start string) string {
 	if levels <= 0 {
 		return '0'
 	}
-	mut parts := []string{}
-	for i in 0 .. levels {
-		parts << if i % 2 == 0 { '[' } else { '{"k":' }
-	}
-	parts << '0'
-	for i := levels - 1; i >= 0; i-- {
-		parts << if i % 2 == 0 { ']' } else { '}' }
-	}
-	return parts.join('')
+	// Each pair wraps an object in an array. An odd level adds an innermost array.
+	pairs := levels / 2
+	center := if levels % 2 == 0 { '0' } else { '[0]' }
+	return ('[' + object_start).repeat(pairs) + center + '}]'.repeat(pairs)
 }
 
 fn test_mixed_array_and_object_nesting_at_both_boundaries() {
-	assert_parser_accepts_typed_input(mixed_nesting_string(max_nesting_depth))
+	assert_parser_accepts_typed_input(mixed_nesting_string(max_nesting_depth, '{"k":'))
 
-	if _ := decode[int](mixed_nesting_string(max_nesting_depth + 1), DecoderOptions{}) {
+	if _ := decode[int](mixed_nesting_string(max_nesting_depth + 1, '{"k":'), DecoderOptions{}) {
 		assert false
 	} else {
 		assert err.msg().contains('maximum nesting depth')
@@ -528,7 +524,7 @@ fn test_sibling_containers_do_not_accumulate_depth() {
 // a bounded nesting error must not poison the reused buffer of decode_reuse
 fn test_decode_reuse_recovers_after_a_depth_error() {
 	mut buffer := DecodeBuffer{}
-	over := mixed_nesting_string(max_nesting_depth + 1)
+	over := mixed_nesting_string(max_nesting_depth + 1, '{"k":')
 	if _ := decode_reuse[int](over, mut buffer, DecoderOptions{}) {
 		assert false
 	} else {
@@ -549,29 +545,10 @@ fn nested_any_object(levels int) string {
 	return '{"key":'.repeat(levels) + '0' + '}'.repeat(levels)
 }
 
-fn mixed_any_nesting(levels int) string {
-	mut parts := []string{cap: levels * 2 + 1}
-	for i in 0 .. levels {
-		parts << if i % 2 == 0 { '[' } else { '{"key":' }
-	}
-	parts << '0'
-	for i := levels - 1; i >= 0; i-- {
-		parts << if i % 2 == 0 { ']' } else { '}' }
-	}
-	return parts.join('')
-}
+const over_any_limit_array = nested_any_array(max_any_nesting_depth + 1)
 
 fn commented_any_array(levels int) string {
-	mut parts := []string{cap: levels * 2 + 1}
-	for _ in 0 .. levels {
-		parts << '['
-		parts << '/* nested */'
-	}
-	parts << '0'
-	for _ in 0 .. levels {
-		parts << ',]'
-	}
-	return parts.join('')
+	return '[/* nested */'.repeat(levels) + '0' + ',]'.repeat(levels)
 }
 
 fn assert_any_depth_error[T](text string, options DecoderOptions, character int) {
@@ -605,20 +582,23 @@ fn test_dynamic_any_nesting_at_max_depth_is_accepted() {
 	objects := nested_any_object(max_any_nesting_depth)
 	assert decode[Any](objects)! is map[string]Any
 	assert decode_json5[Any](objects)! is map[string]Any
-	assert decode[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
-	assert decode_json5[Any](mixed_any_nesting(max_any_nesting_depth))! is []Any
+	mixed := mixed_nesting_string(max_any_nesting_depth, '{"key":')
+	assert decode[Any](mixed)! is []Any
+	assert decode_json5[Any](mixed)! is []Any
 }
 
 fn test_dynamic_any_nesting_over_max_depth_returns_positioned_error() {
 	depth := max_any_nesting_depth + 1
-	assert_any_depth_error[Any](nested_any_array(depth), DecoderOptions{}, depth)
-	assert_any_depth_error_json5[Any](nested_any_array(depth), depth)
+	assert_any_depth_error[Any](over_any_limit_array, DecoderOptions{}, depth)
+	assert_any_depth_error_json5[Any](over_any_limit_array, depth)
+	objects := nested_any_object(depth)
 	object_error_character := max_any_nesting_depth * '{"key":'.len + 1
-	assert_any_depth_error[Any](nested_any_object(depth), DecoderOptions{}, object_error_character)
-	assert_any_depth_error_json5[Any](nested_any_object(depth), object_error_character)
+	assert_any_depth_error[Any](objects, DecoderOptions{}, object_error_character)
+	assert_any_depth_error_json5[Any](objects, object_error_character)
+	mixed := mixed_nesting_string(depth, '{"key":')
 	mixed_error_character := max_any_nesting_depth / 2 * ('['.len + '{"key":'.len) + 1
-	assert_any_depth_error[Any](mixed_any_nesting(depth), DecoderOptions{}, mixed_error_character)
-	assert_any_depth_error_json5[Any](mixed_any_nesting(depth), mixed_error_character)
+	assert_any_depth_error[Any](mixed, DecoderOptions{}, mixed_error_character)
+	assert_any_depth_error_json5[Any](mixed, mixed_error_character)
 }
 
 fn test_sibling_dynamic_any_containers_do_not_accumulate_depth() {
@@ -631,7 +611,7 @@ fn test_sibling_dynamic_any_containers_do_not_accumulate_depth() {
 fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 	// The typed outer array is outside the Any subtree; its Any element can contain
 	// up to max_any_nesting_depth additional containers.
-	decoded := decode_json5[[]Any](nested_any_array(max_any_nesting_depth + 1))!
+	decoded := decode_json5[[]Any](over_any_limit_array)!
 	assert decoded.len == 1
 	assert_any_depth_error_json5[[]Any](nested_any_array(max_any_nesting_depth + 2),
 		max_any_nesting_depth + 2)
@@ -640,7 +620,7 @@ fn test_dynamic_any_depth_is_shared_by_any_elements_and_parser_entrypoints() {
 	assert parse(max_input, json5: true)! is []Any
 	assert parse_text(max_input, json5: true)!.root is []Any
 
-	too_deep := nested_any_array(max_any_nesting_depth + 1)
+	too_deep := over_any_limit_array
 	if _ := parse(too_deep, json5: true) {
 		assert false, 'expected parse to reject deep dynamic Any values'
 	} else {
@@ -674,7 +654,7 @@ fn test_dynamic_any_depth_comments_do_not_change_the_container_limit() {
 
 fn test_dynamic_any_depth_error_does_not_poison_reused_buffer() {
 	mut buffer := DecodeBuffer{}
-	too_deep := nested_any_array(max_any_nesting_depth + 1)
+	too_deep := over_any_limit_array
 	if _ := decode_reuse[Any](too_deep, mut buffer, json5: true) {
 		assert false, 'expected reused decode to reject deep dynamic Any values'
 	} else {

@@ -615,6 +615,11 @@ a byte order mark outside a string or comment elsewhere in the file is rejected.
 Congratulations - you just wrote and executed your first V program!
 
 You can compile a program without execution with `v hello.v`.
+For a project directory, V normally names the executable after the directory.
+If the default executable path is a directory, V adds `.out` before any Windows `.exe`
+suffix until the path no longer names a directory. For example, on Linux, `v app/`
+writes `app/app.out` when `app/app/` exists.
+Use `-o` to choose a specific output path.
 See `v help` for all supported commands.
 
 From the example above, you can see that functions are declared with the `fn` keyword.
@@ -8398,9 +8403,10 @@ v clean ./cmd/mytool    # one project folder
 v clean hello.v         # one source file
 ```
 
-For a directory the executable is named after the directory, and for a `.v`
-file after the file, which is exactly what the compiler does, so `v clean .`
-after a `v .` build removes the binary that build left:
+For a directory, `v clean` looks for the directory name. For a `.v` file, it uses the
+file name without the extension. It does not look for a fallback `.out` suffix when
+a child directory shares the project name. For a typical `v .` build, run `v clean .`
+to remove the binary:
 
 ```shell
 $ v clean .

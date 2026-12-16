@@ -80,6 +80,7 @@ fn test_doc_decodes_strings() {
 // a closing quote or a control byte must be seen at every offset, before and after an
 // escape earlier in the same string.
 fn test_doc_strings_at_every_offset() {
+	mut d := jsondoc.Doc{}
 	escapes := {
 		r'\"':     '"'
 		r'\\':     '\\'
@@ -93,7 +94,6 @@ fn test_doc_strings_at_every_offset() {
 			z := 'z'.repeat(19 - at)
 			prefix := '["' + lead + a
 			expected := decoded_lead + a
-			mut d := jsondoc.Doc{}
 			for esc, want in escapes {
 				src := prefix + esc + z + '"]'
 				got := d.parse(src.bytes()) or { panic('refused ${src}') }
@@ -272,14 +272,21 @@ struct Page {
 	count int
 }
 
-fn enc[T](v T) string {
+fn encoded_bytes[T](v T) []u8 {
 	mut out := []u8{}
 	encode_into(mut out, v)
 	// Exercise the fast path with enough capacity for the entire encoding.
 	mut roomy := []u8{cap: out.len}
 	encode_into(mut roomy, v)
 	assert roomy == out
-	return out.bytestr()
+	return out
+}
+
+fn check_encoding[T](v T, expected string) {
+	out := encoded_bytes(v)
+	// The comparison finishes before the output buffer goes out of scope.
+	actual := unsafe { reuse_data_as_string(out) }
+	assert actual == expected
 }
 
 fn sample() Page {
@@ -317,12 +324,12 @@ fn sample() Page {
 
 fn test_matches_vlib_json_for_plain_data() {
 	p := sample()
-	assert enc(p) == json2.encode(p, escape_unicode: true)
-	assert enc([1, 2, 3]) == '[1,2,3]'
-	assert enc([]int{}) == '[]'
-	assert enc(true) == 'true'
-	assert enc(u64(18446744073709551615)) == '18446744073709551615'
-	assert enc(i64(-9223372036854775807 - 1)) == '-9223372036854775808'
+	check_encoding(p, json2.encode(p, escape_unicode: true))
+	check_encoding([1, 2, 3], '[1,2,3]')
+	check_encoding([]int{}, '[]')
+	check_encoding(true, 'true')
+	check_encoding(u64(18446744073709551615), '18446744073709551615')
+	check_encoding(i64(-9223372036854775807 - 1), '-9223372036854775808')
 }
 
 struct Event {
@@ -333,15 +340,15 @@ struct Event {
 // time.Time holds a &Location on V master, which a field walk cannot encode (issue #107).
 fn test_time_matches_vlib_json() {
 	t := time.unix(1793323412)
-	assert enc(t) == '"2026-10-30T01:23:32.000Z"'
+	check_encoding(t, '"2026-10-30T01:23:32.000Z"')
 	ev := Event{
 		name: 'deploy'
 		at:   t
 	}
-	assert enc(ev) == json2.encode(ev)
-	assert enc([t]) == json2.encode([t])
+	check_encoding(ev, json2.encode(ev))
+	check_encoding([t], json2.encode([t]))
 	now := time.now()
-	assert enc(now) == json2.encode(now)
+	check_encoding(now, json2.encode(now))
 }
 
 enum Level {
@@ -375,24 +382,24 @@ fn test_maps_enums_options_pointers_match_vlib_json() {
 			count: 4
 		}
 	}
-	assert enc(m) == json2.encode(m)
-	assert enc({
+	check_encoding(m, json2.encode(m))
+	check_encoding({
 		'msg': 'ok'
-	}) == '{"msg":"ok"}'
-	assert enc(Level.low) == '"low"'
+	}, '{"msg":"ok"}')
+	check_encoding(Level.low, '"low"')
 	keys := {
 		u64(18446744073709551615): 1
 	}
-	assert enc(keys) == json2.encode(keys)
+	check_encoding(keys, json2.encode(keys))
 	neg := {
 		-3: true
 	}
-	assert enc(neg) == json2.encode(neg)
+	check_encoding(neg, json2.encode(neg))
 	runes := {
 		`é`: 1
 	}
-	assert enc(runes) == json2.encode(runes)
-	assert enc(Mixed{}) == json2.encode(Mixed{})
+	check_encoding(runes, json2.encode(runes))
+	check_encoding(Mixed{}, json2.encode(Mixed{}))
 }
 
 enum Tone {
@@ -450,10 +457,10 @@ fn test_attrs_embeds_sumtypes_match_vlib_json() {
 		}), Tone.soft, 5, 'x', [1, 2]]
 		shape:  Rating{}
 	}
-	assert enc(t) == json2.encode(t)
-	assert enc(Tagged{}) == json2.encode(Tagged{})
-	assert enc(Tone.soft) == '"SOFT"'
-	assert enc(Shape(4)) == '4'
+	check_encoding(t, json2.encode(t))
+	check_encoding(Tagged{}, json2.encode(Tagged{}))
+	check_encoding(Tone.soft, '"SOFT"')
+	check_encoding(Shape(4), '4')
 }
 
 struct WithRaw {
@@ -465,20 +472,20 @@ struct WithRaw {
 // A @[raw] string field holds JSON text, as vlib json decodes into one: written as it
 // is, null when empty.
 fn test_raw_fields_are_written_as_they_are() {
-	assert enc(WithRaw{
+	check_encoding(WithRaw{
 		id:   1
 		tags: '["a", "b"]'
 		note: '{"x":1}'
-	}) == '{"id":1,"tags":["a", "b"],"n":{"x":1}}'
-	assert enc(WithRaw{}) == '{"id":0,"tags":null,"n":null}'
+	}, '{"id":1,"tags":["a", "b"],"n":{"x":1}}')
+	check_encoding(WithRaw{}, '{"id":0,"tags":null,"n":null}')
 }
 
 fn test_strings_are_escaped() {
-	assert enc('plain') == '"plain"'
-	assert enc('q"b\\s/') == '"q\\"b\\\\s/"'
-	assert enc('a\nb\rc\td\x08e\x0cf') == '"a\\nb\\rc\\td\\be\\ff"'
-	assert enc('\x01\x1f') == '"\\u0001\\u001f"'
-	assert enc('café') == '"café"'
+	check_encoding('plain', '"plain"')
+	check_encoding('q"b\\s/', '"q\\"b\\\\s/"')
+	check_encoding('a\nb\rc\td\x08e\x0cf', '"a\\nb\\rc\\td\\be\\ff"')
+	check_encoding('\x01\x1f', '"\\u0001\\u001f"')
+	check_encoding('café', '"café"')
 }
 
 // write_string checks eight bytes a turn, then the tail one by one: an escape must be
@@ -497,38 +504,38 @@ fn test_escapes_are_found_at_every_offset() {
 	for c, want in escapes {
 		for at in 0 .. b.len {
 			b[at] = c
-			assert enc(b.bytestr()) == prefixes[at] + want + suffixes[at]
+			check_encoding(b.bytestr(), prefixes[at] + want + suffixes[at])
 			b[at] = `a`
 		}
 	}
 	clean := ' !#[]~\x7f' + 'é'.repeat(4) + '0123456789'
-	assert enc(clean) == '"' + clean + '"'
+	check_encoding(clean, '"' + clean + '"')
 }
 
 fn test_integers_at_every_digit_count() {
 	mut p := u64(1)
 	for _ in 0 .. 19 {
 		for v in [p - 1, p, p + 1] {
-			assert enc(v) == v.str()
+			check_encoding(v, v.str())
 		}
 		p *= 10
 	}
-	assert enc(u64(0)) == '0'
-	assert enc(i64(-9223372036854775807) - 1) == '-9223372036854775808'
+	check_encoding(u64(0), '0')
+	check_encoding(i64(-9223372036854775807) - 1, '-9223372036854775808')
 }
 
 fn test_floats_round_trip() {
 	for f in [0.0, 1.5, -2.25, 0.1, 1e300, 123456.789] {
-		assert enc(f).f64() == f, f.str()
+		assert encoded_bytes(f).bytestr().f64() == f, f.str()
 	}
-	assert enc(0.1) == '0.1', enc(0.1)
-	assert enc(29.99) == '29.99', enc(29.99)
-	assert enc(f32(0.1)) == '0.1'
+	check_encoding(0.1, '0.1')
+	check_encoding(29.99, '29.99')
+	check_encoding(f32(0.1), '0.1')
 	third := 1.0 / 3.0
-	assert enc(third).f64() == third
-	assert enc(1e300).f64() == 1e300
-	assert enc(math.nan()) == 'null'
-	assert enc(math.inf(1)) == 'null'
+	assert encoded_bytes(third).bytestr().f64() == third
+	assert encoded_bytes(1e300).bytestr().f64() == 1e300
+	check_encoding(math.nan(), 'null')
+	check_encoding(math.inf(1), 'null')
 }
 
 fn test_encoding_allocates_nothing() {

@@ -18945,6 +18945,9 @@ fn (mut b Builder) string_index_data(header IndexHeader, base ValueID, index Val
 fn (mut b Builder) array_index_address(header IndexHeader, base ValueID, index ValueID) ValueID {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	if header.data != 0 {
+		if b.arm64_zero_index(index) {
+			return header.data
+		}
 		offset := b.emit2(.mul, b.i64_type, index, header.element_size)
 		return b.emit2(.add, ptr_i8, header.data, offset)
 	}

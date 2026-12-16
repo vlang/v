@@ -4154,12 +4154,7 @@ fn input_is_legacy_diagnostic_fixture(input_file string) bool {
 fn default_bin_file_for_input(input_file string) string {
 	if os.is_dir(input_file) {
 		real_input := os.real_path(input_file)
-		mut bin_file := os.join_path_single(real_input, os.file_name(real_input))
-		// Avoid colliding with a child directory, e.g. module `foo` inside project `foo`.
-		for os.is_dir(bin_file) {
-			bin_file += '.out'
-		}
-		return bin_file
+		return os.join_path_single(real_input, os.file_name(real_input))
 	}
 	resolved_input := if os.exists(input_file) { os.real_path(input_file) } else { input_file }
 	filename := os.file_name(resolved_input).trim_space()
@@ -6123,6 +6118,24 @@ fn with_executable_postfix(path string, target_os string) string {
 		return path
 	}
 	return path + '.exe'
+}
+
+// A project may contain a child directory named after the project itself.
+// Only adjust implicit executable paths, after applying the target suffix.
+fn project_executable_path(path string, target_os string) string {
+	if !os.is_dir(path) {
+		return path
+	}
+	suffix := if pref.normalized_os(target_os) == 'windows' && path.ends_with('.exe') {
+		'.exe'
+	} else {
+		''
+	}
+	mut base := path[..path.len - suffix.len] + '.out'
+	for os.is_dir(base + suffix) {
+		base += '.out'
+	}
+	return base + suffix
 }
 
 fn c_executable_bin_file_for_target(path string, target_os string, is_shared bool, is_o bool, c_only bool) string {
@@ -13657,6 +13670,9 @@ pub fn run(args []string) {
 		target_bin_file := c_executable_bin_file_for_target(bin_file, target.os, is_shared, is_o, c_only)
 		// The executable suffix does not belong to the requested generated C path.
 		bin_file = target_bin_file
+	}
+	if !explicit_output && !is_shared && !is_o && backend != 'wasm' && os.is_dir(input_file) {
+		bin_file = project_executable_path(bin_file, target.os)
 	}
 	validate_windows_icon_option(icon_path, target.os, backend, is_shared, is_o, c_only,
 		generate_c_project) or {
