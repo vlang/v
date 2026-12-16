@@ -80,6 +80,8 @@ mut:
 	used_fn_normalized map[string]bool
 	used_fn_suffixes   map[string]bool
 	cur_module         string
+	const_expr_depth   int
+	const_imports      map[i32]map[string]string
 	cur_func           int
 	cur_func_ret_type  u32
 	cur_block          BlockID
@@ -1629,6 +1631,12 @@ fn (mut b Builder) register_consts() {
 		}
 		if node.kind == .module_decl {
 			cur_module = b.source_module_name(node)
+			continue
+		}
+		// Native builds register constants by declared module name. Import aliases
+		// are file-scoped, so two files in one module can reuse an alias.
+		if node.kind == .import_decl && node.typ != 0 && b.source_modules.len == 0 {
+			b.const_imports[node.pos.id][node.typ_text()] = node.value_text().all_after_last('.')
 			continue
 		}
 		if node.kind == .const_decl {
@@ -11893,6 +11901,20 @@ fn (mut b Builder) build_assert(node flat.Node) {
 	b.cur_block = ok_block
 }
 
+// Expand constant initializers in the module where they were declared, not
+// the function that reads them. Nested aliases keep that context too.
+fn (mut b Builder) build_const_value(name string, expr_id flat.NodeId) ValueID {
+	previous_module := b.cur_module
+	if name.contains('.') {
+		b.cur_module = name.all_before_last('.')
+	}
+	b.const_expr_depth++
+	value := b.build_expr(expr_id)
+	b.const_expr_depth--
+	b.cur_module = previous_module
+	return value
+}
+
 // build_expr builds expr data for ssa.
 fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 	if int(id) < 0 {
@@ -11974,6 +11996,16 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.m.get_or_add_const(b.i64_type, '${offset}')
 		}
 		.ident {
+			// An inlined constant initializer cannot capture caller locals.
+			if b.const_expr_depth > 0 {
+				qualified := b.cur_module + '.' + node.value_text()
+				if expr_id := b.const_exprs[qualified] {
+					if addr := b.vars.get(qualified) {
+						return b.load_native_global(addr)
+					}
+					return b.build_const_value(qualified, expr_id)
+				}
+			}
 			if addr := b.vars.get(node.value_text()) {
 				addr_val := b.m.values[addr]
 				if addr_val.kind == .argument {
@@ -12046,7 +12078,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			}
 
 			if expr_id := b.lookup_const_expr(node.value_text()) {
-				return b.build_expr(expr_id)
+				return b.build_const_value(node.value_text(), expr_id)
 			}
 			// A function of this module wins over an enum member that only
 			// shares its name: `frame_fn: frame` in `main` is `main.frame`,
@@ -18215,7 +18247,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			return b.emit1(.load, b.deref_type(addr), addr)
 		}
 		if expr_id := b.lookup_const_expr(name) {
-			return b.build_expr(expr_id)
+			return b.build_const_value(name, expr_id)
 		}
 		if fn_idx := b.fn_ids[name] {
 			// Keep C signatures on function values for native ABI validation.
@@ -18316,9 +18348,13 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	}
 
 	if base.kind == .ident {
-		const_name := base.value_text() + '.' + field_name
+		mut owner := base.value_text()
+		if b.const_imports.len > 0 && (b.const_expr_depth > 0 || !b.vars.has(owner)) {
+			owner = b.const_imports[node.pos.id][owner] or { owner }
+		}
+		const_name := owner + '.' + field_name
 		if expr_id := b.lookup_const_expr(const_name) {
-			return b.build_expr(expr_id)
+			return b.build_const_value(const_name, expr_id)
 		}
 		if addr := b.vars.get(base.value_text()) {
 			if b.is_option_like_var(base.value_text()) {
