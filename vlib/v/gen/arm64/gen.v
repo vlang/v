@@ -606,6 +606,8 @@ fn (mut g Gen) gen_func(func_idx int) {
 		g.set_stack_slot(pid, -slot_offset)
 	}
 
+	// Projection sizes can depend on allocas visited later in block order.
+	mut indirect_args := []int{}
 	for blk_id in func.blocks {
 		blk := g.m.blocks[blk_id]
 		for vi, val_id in blk.instrs {
@@ -655,14 +657,28 @@ fn (mut g Gen) gen_func(func_idx int) {
 				slot_offset = (slot_offset + 15) & ~0xF
 				slot_offset += storage_size
 				g.set_alloca_slot(val_id, -slot_offset, alloc_size, alignment)
+			} else if g.value_home_reg(val_id) == indirect_arg_home {
+				indirect_args << int(val_id)
+			} else if instr.op in [.call, .call_indirect] && instr.typ == 0 {
+				// Void calls have no result to spill.
+				continue
 			} else if instr.op != .store && instr.op != .ret && instr.op != .br && instr.op != .jmp
 				&& instr.op != .unreachable && g.value_home_reg(val_id) in [0, folded_copy_home,
-				literal_home, indirect_arg_home] {
+				literal_home] {
 				slot_offset = g.reserve_value_stack_slot(val_id, slot_offset)
 			}
 		}
 	}
 
+	for id in indirect_args {
+		value := g.m.values[id]
+		src := g.m.instrs[value.index].operands[0]
+		// A narrower projection still needs a zero-padded temporary.
+		if g.aggregate_load_size(src, value.typ) != g.m.type_size(value.typ) {
+			g.value_homes[id - g.slot_value_base] = 0
+			slot_offset = g.reserve_value_stack_slot(id, slot_offset)
+		}
+	}
 	g.stack_size = (slot_offset + 15) & ~0xF
 
 	fn_start := g.text_offset()
@@ -929,13 +945,7 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 					continue
 				}
 			}
-			if g.value_home_reg(id) == indirect_arg_home {
-				value := g.m.values[id]
-				src := g.m.instrs[value.index].operands[0]
-				if g.aggregate_load_size(src, value.typ) == g.m.type_size(value.typ) { continue }
-				// A narrower projection needs the original padded copy.
-				g.value_homes[id - g.slot_value_base] = 0
-			}
+			if g.value_home_reg(id) == indirect_arg_home { continue }
 			if g.value_home_reg(id) == local_copy_home {
 				src := g.m.instrs[g.m.values[id].index].operands[0]
 				if off := g.alloca_slot(src) {
@@ -2361,6 +2371,13 @@ fn (mut g Gen) gen_sqrt_intrinsic(val_id int, instr ssa.Instruction, fn_name str
 	return true
 }
 
+// Indirect descriptors are read from their source pointer. Only the
+// stack-backed path consumes the offset.
+fn (g &Gen) descriptor_slot(id int) ?int {
+	if g.value_home_reg(id) == indirect_arg_home { return 0 }
+	return g.stack_slot(id)
+}
+
 fn (mut g Gen) load_string_pair(id int, off int, data int, length int, typ ssa.TypeID) {
 	if g.value_home_reg(id) == indirect_arg_home {
 		src := g.m.instrs[g.m.values[id].index].operands[0]
@@ -2463,8 +2480,8 @@ fn (mut g Gen) gen_string_eq(val_id int, instr ssa.Instruction) bool {
 		|| layout.field_names != ['str', 'len', 'is_lit'] || g.m.struct_field_size(typ, 1) != 8 {
 		return false
 	}
-	left := g.stack_slot(a) or { return false }
-	right := g.stack_slot(b) or { return false }
+	left := g.descriptor_slot(a) or { return false }
+	right := g.descriptor_slot(b) or { return false }
 	if g.value_home_reg(a) == literal_home || g.value_home_reg(b) == literal_home {
 		// Load a constant directly and avoid accessing its data on a length mismatch.
 		lit := if g.value_home_reg(b) == literal_home { b } else { a }
@@ -2647,7 +2664,7 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	arr := instr.operands[1]
 	typ := g.m.values[arr].typ
 	size_width := g.m.struct_field_size(typ, 5)
-	off := g.stack_slot(arr) or { return false }
+	off := g.descriptor_slot(arr) or { return false }
 	size_off := off + g.m.struct_field_offset(typ, 5)
 	sp_off := g.stack_size + g.transient_stack_size + size_off
 	idx := g.load_val(instr.operands[2], 8)
