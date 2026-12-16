@@ -54,8 +54,8 @@ fn run() {
 	assert text == 'value: 42'
 	// The caller's allocator is restored when make_text returns.
 	assert allocator.is_current()
-	copy := make_text(43)
-	assert !storage.owns(copy.str)
+	other := make_text(43)
+	assert !storage.owns(other.str)
 }
 
 fn main() {
