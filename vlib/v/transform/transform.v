@@ -341,6 +341,7 @@ mut:
 	// The map index whose entry a `++`/`--` operand mutates (`m[k].field++`); its
 	// lookup inserts the default value for a missing key.
 	map_entry_lvalue_node int = -1
+	map_fallback_index    int
 	in_selector_base      bool
 	// Set while transforming the base of a bound-method-value selector, where a
 	// `first()`/`last()` accessor base must keep its copying semantics instead of being
@@ -15788,6 +15789,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 			} else if node.op in [.plus_assign, .minus_assign] && is_pointer_type(lhs_type_id) {
 				new_children << t.transform_expr(child_id)
 			} else {
+				if node.op == .assign && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+					index := t.tc.ownership_map_fallback_index(child_id)
+					if index > 0 {
+						new_children << t.owned_map_lookup_replacement(child_id, lhs_type_id, index)
+						continue
+					}
+				}
 				value := t.transform_expr_for_type(child_id, lhs_type_id)
 				new_children << if node.op == .assign {
 					t.clone_borrowed_assignment_value(child_id, value, lhs_type_id)
@@ -15940,7 +15948,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				result << t.make_expr_stmt(replace)
 			} else {
 				drop_call := t.make_call_typed('drop_owned', [lvalue], flat.source_type_void)
-				result << t.make_expr_stmt(drop_call)
+				fallback := t.tc.ownership_map_fallback_index(lhs_id)
+				if fallback > 0 {
+					result << t.make_if_with_skip_ownership_drops(t.make_ident('__map_fallback_${fallback}'), t.make_block([t.make_expr_stmt(drop_call)]), t.make_empty())
+					result << t.make_named_assign('__map_fallback_${fallback}', t.make_bool_literal(true))
+				} else {
+					result << t.make_expr_stmt(drop_call)
+				}
 				result << t.make_assign_after_owned_drop(lvalue, t.make_ident(tmp_name))
 			}
 			t.update_smartcast_after_assignment(node.op, lhs_id, rhs_id)
@@ -18916,6 +18930,22 @@ fn (mut t Transformer) try_lower_string_compound_assign(id NodeId, node Node) ?[
 // transform_decl_assign_stmt transforms transform decl assign stmt data for transform.
 @[direct_array_access]
 fn (mut t Transformer) transform_decl_assign_stmt(id NodeId, node Node) []NodeId {
+	if node.children_count == 2 && !isnil(t.tc) && t.tc.autofree_mode && !t.cur_fn_manualfree {
+		index := t.tc.ownership_map_fallback_index(t.first_child(node))
+		if index > 0 {
+			previous := t.map_fallback_index
+			t.map_fallback_index = index
+			mut stmts := [t.make_decl_assign_typed('__map_fallback_${index}', t.make_bool_literal(false), flat.source_type_bool)]
+			stmts << t.transform_decl_assign_body(id, node)
+			t.map_fallback_index = previous
+			return stmts
+		}
+	}
+	return t.transform_decl_assign_body(id, node)
+}
+
+@[direct_array_access]
+fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
 	source_single_decl := node.children_count == 2 && node.pos.is_valid()
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }
