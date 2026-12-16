@@ -2422,6 +2422,60 @@ fn (mut g Gen) gen_array_get(val_id int, instr ssa.Instruction) bool {
 	return true
 }
 
+// gen_small_memory_call lowers fixed-size memcpy and zero fills without
+// setting up a libc call. Access exactly the requested bytes and preserve
+// the destination pointer for callers that use the return value.
+fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fill bool) bool {
+	if instr.operands.len != 4 || g.freestanding {
+		return false
+	}
+	count := g.m.values[instr.operands[3]]
+	if count.kind != .constant || g.m.type_store.types[count.typ].kind != .int_t
+		|| count.name !in ['1', '2', '4', '8', '16', '32'] {
+		return false
+	}
+	if g.m.type_store.types[g.m.values[instr.operands[1]].typ].kind != .ptr_t
+		|| (instr.typ != 0 && g.m.type_store.types[instr.typ].kind !in [.void_t, .ptr_t]) {
+		return false
+	}
+	arg := g.m.values[instr.operands[2]]
+	if zero_fill {
+		if arg.kind != .constant || arg.name != '0' || g.m.type_store.types[arg.typ].kind != .int_t {
+			return false
+		}
+	} else if g.m.type_store.types[arg.typ].kind != .ptr_t {
+		return false
+	}
+	size := count.name.int()
+	dst := g.load_val(instr.operands[1], 0)
+	if zero_fill {
+		if size <= 8 {
+			g.emit_integer_store(int(xzr), dst, size, 0)
+		} else {
+			g.emit32(asm_stp_offset(xzr, xzr, Reg(dst), 0))
+			if size == 32 {
+				g.emit32(asm_stp_offset(xzr, xzr, Reg(dst), 2))
+			}
+		}
+	} else {
+		src := g.load_val(instr.operands[2], 1)
+		if size <= 8 {
+			g.emit_integer_load(9, src, size, 0, false)
+			g.emit_integer_store(9, dst, size, 0)
+		} else if size == 16 {
+			g.emit32(asm_ldr_q_imm(16, Reg(src), 0))
+			g.emit32(asm_str_q_imm(16, Reg(dst), 0))
+		} else {
+			g.emit32(asm_ldp_q_offset(16, 17, Reg(src), 0))
+			g.emit32(asm_stp_q_offset(16, 17, Reg(dst), 0))
+		}
+	}
+	if instr.typ != 0 && g.m.type_store.types[instr.typ].kind == .ptr_t {
+		g.store_val(dst, val_id)
+	}
+	return true
+}
+
 // gen_call emits call output for arm64.
 fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	if instr.operands.len < 1 {
@@ -2464,6 +2518,10 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			fn_name = mapped
 			is_c_extern = false
 		}
+	}
+	if is_c_extern && fn_name in ['memcpy', 'memset']
+		&& g.gen_small_memory_call(val_id, instr, fn_name == 'memset') {
+		return
 	}
 	mut c_return_hfa := Arm64HfaLayout{}
 	if is_c_extern {
@@ -3848,7 +3906,10 @@ fn (mut g Gen) emit_store_typed(src_reg int, ptr_reg int, typ ssa.TypeID) {
 }
 
 fn (mut g Gen) emit_store_offset(src_reg int, ptr_reg int, typ ssa.TypeID, offset u32) {
-	size := g.m.type_size(typ)
+	g.emit_integer_store(src_reg, ptr_reg, g.m.type_size(typ), offset)
+}
+
+fn (mut g Gen) emit_integer_store(src_reg int, ptr_reg int, size int, offset u32) {
 	match size {
 		1 { g.emit32(asm_str_imm_b(Reg(src_reg), Reg(ptr_reg), offset)) }
 		2 { g.emit32(asm_str_imm_h(Reg(src_reg), Reg(ptr_reg), offset)) }
