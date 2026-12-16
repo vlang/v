@@ -495,6 +495,32 @@ fn main() {
 	assert local_scan.needs_sync
 }
 
+fn test_channel_generic_type_arguments_require_sync_runtime() {
+	for type_arg in ['chan int', 'int', 'string'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('generic_channel.v', 'module main
+struct Holder[T] {
+	v T
+}
+fn mk[T]() Holder[T] {
+	return Holder[T]{}
+}
+fn main() {
+	q := mk[${type_arg}]()
+	println(typeof(q).name)
+	println("chan int")
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		needs_sync := type_arg == 'chan int'
+		mut scan := ImplicitImportScan{}
+		scan_implicit_imports(a, a.nodes.len, mut scan)
+		assert scan.needs_sync == needs_sync, type_arg
+		flags := implicit_import_file_flags(a, 0, a.nodes.len)
+		assert (flags & implicit_file_needs_sync != 0) == needs_sync, type_arg
+	}
+}
+
 fn test_known_fields_and_call_returns_do_not_require_closure_runtime() {
 	scan := scan_implicit_import_source('known_fields', '
 type Builder = []u8
@@ -618,6 +644,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 			ast.add_node(flat.Node{ kind: .ident, value: name })
 		}
 		ast.children = [flat.NodeId(0), 1, 2, 3, 4, 5, flat.empty_node]
+		ast.nodes[5].typ = flat.source_type_id('[]typeof(__expr_4)')
 		ast.nodes[5].children_start = 0
 		ast.nodes[5].children_count = i32(ast.children.len)
 		ast.user_code_start = 2
@@ -631,6 +658,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 		assert ast.nodes.map(it.value) == ['first', 'a', 'b', 'second', 'third', 'c', 'd', 'e',
 			'f', 'last']
 		assert ast.children == [flat.NodeId(1), 2, 5, 6, 7, 8, flat.empty_node]
+		assert flat.source_type_name(ast.nodes[8].typ) == '[]typeof(__expr_7)'
 		assert ast.nodes[8].children_start == 0
 		assert ast.nodes[8].children_count == ast.children.len
 		assert ast.user_code_start == 5
@@ -686,6 +714,7 @@ fn test_synthetic_import_insertion_preserves_file_index_and_import_order() {
 		actual, _ := collect_import_scan_ids(ast, region, if region == 0 { 0 } else { 2 })
 		assert actual == expected
 	}
+	defer { ast.free_parents() }
 	mut indexed := types.TypeChecker.new(ast)
 	indexed.collect(ast)
 	ast.file_index_incomplete = true
@@ -709,6 +738,7 @@ fn test_file_index_gap_preserves_bundle_file_context() {
 		p.parse_file(path)
 	}
 	mut ast := p.a
+	defer { ast.free_parents() }
 	assert p.diagnostics.len == 0
 	// A synthesized bundle may have complete file nodes but no indexed pair.
 	ast.file_node_ids = [ast.file_node_ids[0], ast.file_node_ids[1], ast.file_node_ids[4],

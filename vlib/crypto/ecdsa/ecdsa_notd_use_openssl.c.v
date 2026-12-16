@@ -50,7 +50,7 @@ module ecdsa
 
 #flag windows -lws2_32
 
-// The bundled entropy provider calls CryptAcquireContext/CryptGenRandom.
+// The bundled entropy provider calls CryptAcquireContextA/CryptGenRandom.
 #flag windows -ladvapi32
 
 #flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
@@ -121,7 +121,11 @@ module ecdsa
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/entropy.o
 
-#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+$if windows && tinyc {
+	#flag @VEXEROOT/vlib/net/mbedtls/entropy_poll_windows_tcc.o
+} $else {
+	#flag @VEXEROOT/thirdparty/mbedtls/library/entropy_poll.o
+}
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/error.o
 
