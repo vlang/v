@@ -9,6 +9,31 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Clocks
+
+#### VClock (Vector Clock)
+A vector clock that maps each replica identity to a logical counter to track
+causality between events. `increment` advances one replica's counter, `merge`
+keeps the maximum counter for every replica, and `happens_before`,
+`happens_after`, and `concurrent_with` compare two clocks. Setting a counter to
+`0` removes that replica from the clock.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_vclock()
+mut b := crdt.new_vclock()
+
+a.increment('node_a')
+a.increment('node_a')
+b.merge(&a)
+b.increment('node_b')
+
+println(a.happens_before(&b)) // true
+println(b.get('node_a')) // 2
+println(a.get('node_b')) // 0
+```
+
 ### Registers
 
 #### LWWRegister[T] (Last-Write-Wins Register)
