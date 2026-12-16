@@ -208,3 +208,16 @@ fn test_lwwregister_equality() {
 	b.set_with_timestamp('y', 11)
 	assert (a == b) == false
 }
+
+fn test_lwwregister_timestamp_exhaustion() {
+	mut r := new_lwwregister_with_id[int]('node_a')
+	r.set_with_timestamp(1, max_i64 - 1)
+	r.set(2)
+	assert r.timestamp == max_i64
+	defer {
+		message := recover() or { panic('expected timestamp exhaustion') }
+		assert message == 'crdt: LWWRegister timestamp exhausted'
+		assert must_get(&r) == 2
+	}
+	r.set(3)
+}

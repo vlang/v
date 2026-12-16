@@ -15,6 +15,8 @@ and always converge to the same state when merged.
 A register holding a single value. Each write is tagged with a timestamp and the
 writing replica's identity. Merging keeps the write with the highest timestamp,
 breaking ties by the lexicographically greater replica identity.
+Local writes advance the timestamp strictly. If an explicit write or merge brings
+it to `max_i64`, `set` panics and leaves the register unchanged.
 
 ```v nofmt
 import datatypes.crdt

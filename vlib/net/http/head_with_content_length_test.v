@@ -2,6 +2,7 @@ module http
 
 import net
 import time
+import strings
 import compress.gzip
 import net.urllib
 import os
@@ -344,12 +345,13 @@ fn test_remote_addr_survives_a_full_header_table() {
 		t.wait()
 	}
 
-	mut head := 'GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n'
+	mut head := strings.new_builder(max_headers * 20)
+	head.write_string('GET / HTTP/1.1\r\nHost: ${server.addr}\r\nConnection: close\r\n')
 	for i in 0 .. max_headers - 2 {
-		head += 'X-Filler-${i}: v\r\n'
+		head.write_string('X-Filler-${i}: v\r\n')
 	}
-	head += '\r\n'
-	body := raw_request(server.addr, head)!
+	head.write_string('\r\n')
+	body := raw_request(server.addr, head.str())!
 	parts := body.split('|')
 	assert parts.len == 3
 	assert parts[0].starts_with('127.0.0.1:')

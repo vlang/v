@@ -57,10 +57,13 @@ pub fn (r &LWWRegister[T]) get() ?T {
 }
 
 // set writes a value using the current UTC time as its timestamp.
-// The timestamp is kept strictly monotonic for local writes.
+// Local timestamps increase strictly. set panics if the timestamp has reached max_i64.
 pub fn (mut r LWWRegister[T]) set(value T) {
 	mut timestamp := time.utc().unix_nano()
 	if r.has_value && timestamp <= r.timestamp {
+		if r.timestamp == max_i64 {
+			panic('crdt: LWWRegister timestamp exhausted')
+		}
 		timestamp = r.timestamp + 1
 	}
 	r.set_with_timestamp(value, timestamp)
