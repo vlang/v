@@ -1396,6 +1396,11 @@ fn (mut g Gen) gen_constant_shift(op ssa.OpCode, lhs_id int, count u64, width in
 	} else {
 		lhs := Reg(g.load_val(lhs_id, 8))
 		amount := u32(count)
+		if op == .shl && width == 32 && !g.is_signed_int_type(g.m.values[result_id].typ) {
+			g.emit32(asm_lsl_imm_w(8, lhs, amount))
+			g.store_val(8, result_id)
+			return
+		}
 		inst := match op {
 			.shl { asm_lsl_imm(8, lhs, amount) }
 			.ashr { asm_asr_imm(8, lhs, amount) }
@@ -1686,8 +1691,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 					} else {
 						asm_sub_imm(Reg(8), Reg(lhs_reg), 0)
 					}
-					g.emit32(base ^ imm)
-					g.emit_wrap_to_width(8, val.typ)
+					g.emit_wrapping_arithmetic(base ^ imm, val.typ)
 					g.store_val(8, val_id)
 					return
 				}
@@ -1720,13 +1724,13 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			match instr.op {
 				.add {
-					g.emit32(asm_add_reg(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
+					g.emit_wrapping_arithmetic(asm_add_reg(Reg(8), Reg(lhs_reg), Reg(rhs_reg)), val.typ)
 				}
 				.sub {
-					g.emit32(asm_sub_reg(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
+					g.emit_wrapping_arithmetic(asm_sub_reg(Reg(8), Reg(lhs_reg), Reg(rhs_reg)), val.typ)
 				}
 				.mul {
-					g.emit32(asm_mul(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
+					g.emit_wrapping_arithmetic(asm_mul(Reg(8), Reg(lhs_reg), Reg(rhs_reg)), val.typ)
 				}
 				.umulh {
 					g.emit32(asm_umulh(Reg(8), Reg(lhs_reg), Reg(rhs_reg)))
@@ -1768,7 +1772,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if check_shift_count {
 				g.emit32(asm_csel_lo_or_zero(Reg(8), Reg(8)))
 			}
-			if instr.op in [.add, .sub, .mul, .shl] {
+			if instr.op == .shl {
 				// The ops run on the full x register; a narrower integer has to
 				// wrap at its own width before a shift, compare or index reads
 				// the bits above it (bits.trailing_zeros_32's de Bruijn index
@@ -1853,8 +1857,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 		}
 		.neg {
 			src_reg := g.load_val(instr.operands[0], 8)
-			g.emit32(asm_sub_reg(Reg(8), xzr, Reg(src_reg)))
-			g.emit_wrap_to_width(8, val.typ)
+			g.emit_wrapping_arithmetic(asm_sub_reg(Reg(8), xzr, Reg(src_reg)), val.typ)
 			g.store_val(8, val_id)
 		}
 		.zext {
@@ -3560,6 +3563,17 @@ fn (mut g Gen) store_sign_extended(reg int, val_id int) {
 	} else {
 		g.store_val(reg, val_id)
 	}
+}
+
+// ADD, SUB and MUL produce the same low 32 bits at either width.
+// Clearing sf selects a W destination, which also zeroes the high half.
+fn (mut g Gen) emit_wrapping_arithmetic(word u32, typ ssa.TypeID) {
+	if g.narrow_int_width(typ) == 32 && !g.is_signed_int_type(typ) {
+		g.emit32(word & 0x7fffffff)
+		return
+	}
+	g.emit32(word)
+	g.emit_wrap_to_width(8, typ)
 }
 
 // emit_wrap_to_width wraps `reg` to the width of the 8, 16 or 32-bit integer
