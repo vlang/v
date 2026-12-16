@@ -310,8 +310,7 @@ vlib/net/ssl/ssl_alpn_and_read_timeout_test.v
 vlib/net/ssl/ssl_compiles_test.v
 vlib/net/ssl/ssl_read_all_test.v
 vlib/net/tcp_non_blocking_test.v
-vlib/net/tcp_read_write_race_and_last_write_test.v
-vlib/net/tcp_self_dial_from_many_clients_test.v
+vlib/net/tcp_connections_test.v
 vlib/net/tcp_simple_client_server_test.v
 vlib/net/tcp_test.v
 vlib/net/udp_test.v

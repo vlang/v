@@ -158,7 +158,7 @@ RFC 9421 Appendix B vectors are vendored under
 | B.2.6 | `ed25519` | **bytes-exact** |
 | B.2.4 | `ecdsa-p256-sha256` | verify (ECDSA non-deterministic) |
 
-`http_message_test.v` covers sign/verify roundtrips across all four
+`rfc9421_test.v` also covers sign/verify roundtrips across all four
 supported algorithms (including a freshly-generated P-384 key),
 tampered URL rejection, missing-header rejection, expiry enforcement,
 multi-signature coexistence, and `alg` / label validation.
