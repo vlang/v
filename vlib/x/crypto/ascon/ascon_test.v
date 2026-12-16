@@ -490,20 +490,22 @@ fn test_digest_size_matches_output_length() {
 	// Ascon-Hash256 always produces a 256-bit checksum.
 	assert hash256_size == 32
 
+	hash_msg := 'anything at all'.bytes()
 	mut h := new_hash256()
 	assert h.size() == 32
 	assert h.sum([]u8{}) == sum256([]u8{})
-	assert h.sum('anything at all'.bytes()).len == 32
-	assert h.sum('anything at all'.bytes()) == sum256('anything at all'.bytes())
+	assert h.sum(hash_msg).len == 32
+	assert h.sum(hash_msg) == sum256(hash_msg)
 
 	// Ascon-XOF128 takes the output length at construction time.
+	msg := 'message'.bytes()
 	for size in [1, 8, 16, 64, 100, 4096] {
 		mut x := new_xof128(size)
 		assert x.size() == size, 'xof size ${size}'
-		assert x.sum('message'.bytes()).len == size, 'xof size ${size}'
+		assert x.sum(msg).len == size, 'xof size ${size}'
 
-		oneshot := xof128('message'.bytes(), size)!
-		assert x.sum('message'.bytes()) == oneshot, 'xof size ${size}'
+		oneshot := xof128(msg, size)!
+		assert x.sum(msg) == oneshot, 'xof size ${size}'
 	}
 
 	// default_xof_size is the 512-bit size both defaults and _64 rely on.
@@ -515,8 +517,8 @@ fn test_digest_size_matches_output_length() {
 	for size in [1, 8, 64, 300] {
 		mut cx := new_cxof128(size, cs)!
 		assert cx.size() == size, 'cxof size ${size}'
-		assert cx.sum('message'.bytes()).len == size, 'cxof size ${size}'
-		assert cx.sum('message'.bytes()) == cxof128('message'.bytes(), size, cs)!, 'cxof size ${size}'
+		assert cx.sum(msg).len == size, 'cxof size ${size}'
+		assert cx.sum(msg) == cxof128(msg, size, cs)!, 'cxof size ${size}'
 	}
 }
 
@@ -648,14 +650,15 @@ fn test_digest_accessors_survive_free() {
 // reset restores the initial state after absorption, so the digest produces the
 // checksum of the message it is asked for again rather than accumulating.
 fn test_digest_reset_reinitializes_state() {
+	msg := 'absorbed'.bytes()
 	mut h := new_hash256()
-	_ := h.write('absorbed'.bytes())!
+	_ := h.write(msg)!
 	assert h.sum([]u8{}) != sum256([]u8{})
 
 	h.reset()
 	assert h.sum([]u8{}) == sum256([]u8{})
 	// The buffer was cleared, so a subsequent absorption starts clean.
-	_ := h.write('absorbed'.bytes())!
+	_ := h.write(msg)!
 	assert h.sum([]u8{}) != sum256([]u8{})
 }
 
@@ -701,10 +704,10 @@ fn test_xof_output_is_prefix_extendable() {
 	// The 64-byte form is cxof128_64, so this is the same property checked
 	// against the module's other public entry point rather than against a
 	// published vector for this customization string.
-	kat_cs := 'LWC_CXOF128_TEST'
+	kat_cs := 'LWC_CXOF128_TEST'.bytes()
 	kat_msg := 'the quick brown fox jumps over the lazy dog'.bytes()
-	mut k32 := new_cxof128(32, kat_cs.bytes())!
-	assert k32.sum(kat_msg) == cxof128_64(kat_msg, kat_cs.bytes())![..32]
+	mut k32 := new_cxof128(32, kat_cs)!
+	assert k32.sum(kat_msg) == cxof128_64(kat_msg, kat_cs)![..32]
 }
 
 // CXof128 with an empty customization string is not the same as Xof128: the
@@ -723,6 +726,7 @@ fn test_cxof128_empty_customization_is_not_xof128() {
 }
 
 fn test_ascon_hash256_streaming_matches_one_shot() {
+	empty_sum := sum256([]u8{})
 	// 8 bytes is exactly one rate block, so 1, 7, 8 and 9 bytes straddle every
 	// buffering path.
 	for n in [1, 7, 8, 9, 16, 17, 63, 64, 65] {
@@ -749,11 +753,12 @@ fn test_ascon_hash256_streaming_matches_one_shot() {
 		// An empty write is a no-op, not an extra block.
 		h.reset()
 		_ := h.write([]u8{})!
-		assert h.sum([]u8{}) == sum256([]u8{})
+		assert h.sum([]u8{}) == empty_sum
 	}
 }
 
 fn test_xof128_streaming_matches_one_shot() {
+	cs := 'cs'.bytes()
 	for n in [1, 7, 8, 9, 64, 65] {
 		msg := []u8{len: n, init: u8(n)}
 		exp := xof128(msg, default_xof_size)!
@@ -770,10 +775,10 @@ fn test_xof128_streaming_matches_one_shot() {
 		_ := x.write(msg)!
 		assert x.sum([]u8{}) == exp, 'length ${n}'
 
-		mut cx := new_cxof128(default_xof_size, 'cs'.bytes())!
+		mut cx := new_cxof128(default_xof_size, cs)!
 		_ := cx.write(msg[..half])!
 		_ := cx.write(msg[half..])!
-		assert cx.sum([]u8{}) == cxof128(msg, default_xof_size, 'cs'.bytes())!, 'length ${n}'
+		assert cx.sum([]u8{}) == cxof128(msg, default_xof_size, cs)!, 'length ${n}'
 	}
 }
 
@@ -1141,12 +1146,12 @@ fn test_xof128_read_partial_blocks() ! {
 	for item in xof128_test_data {
 		msg := hex.decode(item.msg)!
 		md := hex.decode(item.md)!
-		for size in [1, 3, 7, 8, 9] {
+		for size in [1, 3, 7, 8, 9]! {
 			mut x := new_xof128(64)
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0
-			mut out := []u8{}
+			mut out := []u8{cap: md.len}
 			for out.len < md.len {
 				n := if md.len - out.len < size { md.len - out.len } else { size }
 				mut part := []u8{len: n}
@@ -1344,12 +1349,12 @@ fn test_cxof128_read_partial_blocks() ! {
 		msg := hex.decode(item.msg)!
 		cs := hex.decode(item.z)!
 		md := hex.decode(item.md)!
-		for size in [1, 3, 7, 8, 9] {
+		for size in [1, 3, 7, 8, 9]! {
 			mut x := new_cxof128(64, cs)!
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0
-			mut out := []u8{}
+			mut out := []u8{cap: md.len}
 			for out.len < md.len {
 				n := if md.len - out.len < size { md.len - out.len } else { size }
 				mut part := []u8{len: n}
