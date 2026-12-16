@@ -233,9 +233,7 @@ vlib/json2/tests/decode_references_numbers_and_booleans_test.v
 vlib/json2/tests/encode_struct_test.v
 vlib/json2/tests/encode_test.v
 vlib/json2/tests/json2_test.v
-vlib/json2/tests/json2_test_new_err/json_sumtype_test.v
-vlib/json2/tests/json2_test_new_err/optional_and_missing_fields_test.v
-vlib/json2/tests/json2_tests/decode_struct_and_map_test.v
+vlib/json2/tests/json2_test_new_err/optional_fields_and_sumtypes_test.v
 vlib/json2/tests/json2_tests/json2_test.v
 vlib/json2/tests/json2_tests/json_module_compatibility_test/json_decode_todo_test.v
 vlib/json2/tests/json2_tests/json_module_compatibility_test/json_test.v
@@ -392,9 +390,8 @@ vlib/sync/waitgroup_test.v
 vlib/term/term_test.v
 vlib/term/ui/1_term_and_ui_compilation_test.v
 vlib/term/ui/2_term_and_ui_compilation_test.v
-vlib/term/ui/input_nix_test.v
 vlib/term/ui/draw_and_mouse_config_test.v
-vlib/term/ui/termios_nix_test.v
+vlib/term/ui/input_and_termios_nix_test.v
 vlib/term/ui/ui_test.v
 vlib/time/date_ops_and_formats_test.v
 vlib/time/duration_arithmetic_and_format_test.v

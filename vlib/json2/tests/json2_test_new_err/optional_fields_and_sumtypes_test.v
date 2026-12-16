@@ -59,3 +59,57 @@ fn test_decode_missing_maps_field() ! {
 	assert '${info.items}' == '[]'
 	assert '${info.maps}' == '{}'
 }
+
+type Prices = Price | []Price
+
+pub struct ShopResponseData {
+	attributes Attributes
+}
+
+struct Attributes {
+	price ?Prices
+}
+
+struct Price {
+	net f64
+}
+
+fn test_main() {
+	data3 := json.encode(ShopResponseData{
+		attributes: Attributes{
+			price: Prices([Price{
+				net: 1.2
+			}])
+		}
+	})
+	assert data3 == '{"attributes":{"price":[{"net":1.2,"_type":"Price"}]}}'
+
+	entity3 := json.decode[ShopResponseData](data3) or { panic(err) }
+	assert entity3 == ShopResponseData{
+		attributes: Attributes{
+			price: Prices([Price{
+				net: 1.2
+			}])
+		}
+	}
+}
+
+type ArrayOrString = []bool | []int | []string | string
+
+struct Some {
+	t ArrayOrString
+}
+
+fn test_json_decode_with_sumtype() {
+	v1 := json.decode[Some]('{"t": ["string", "string2"]}')!
+	println(v1)
+	assert v1.t == ArrayOrString(['string', 'string2'])
+
+	v2 := json.decode[Some]('{"t": [11, 22]}')!
+	println(v2)
+	assert v2.t == ArrayOrString([11, 22])
+
+	v3 := json.decode[Some]('{"t": [true, false]}')!
+	println(v3)
+	assert v3.t == ArrayOrString([true, false])
+}
