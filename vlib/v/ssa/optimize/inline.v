@@ -14,6 +14,11 @@ import v.ssa
 // instruction of unoptimized code, which is about three times denser.
 
 const inline_budget = 40
+// Allow more room for annotated accessors while still bounding each caller.
+const arm64_inline_budget = 56
+const arm64_hinted_budget = 200
+// A native array descriptor fits in six words.
+const arm64_inline_struct_limit = 48
 const inline_call_cost = 12
 const inline_caller_growth_limit = 4000
 
@@ -84,15 +89,38 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 		|| func.name in m.noinline_fns {
 		return -1
 	}
-	if func.typ != 0 && !is_inline_scalar(m, func.typ) && m.type_store.types[func.typ].kind != .void_t {
+	hinted := m.target.arch == 'arm64' && func.name in m.inline_fns
+	struct_limit := if hinted { 2 * arm64_inline_struct_limit } else { arm64_inline_struct_limit }
+	struct_result := func.typ != 0 && !is_inline_scalar(m, func.typ) && m.type_store.types[func.typ].kind != .void_t
+	if struct_result && (m.target.arch != 'arm64' || m.type_store.types[func.typ].kind != .struct_t
+		|| m.type_size(func.typ) > struct_limit) {
 		return -1
 	}
-	for param in func.params {
-		if !is_inline_scalar(m, m.values[param].typ) {
-			return -1
-		}
+	mut returned := false
+	budget := if hinted {
+		arm64_hinted_budget
+	} else if m.target.arch == 'arm64' {
+		arm64_inline_budget
+	} else {
+		inline_budget
+	}
+	// Leave operations with dedicated ARM64 lowering visible to codegen.
+	if m.target.arch == 'arm64' && func.name in ['array_get', 'string__eq', 'fast_string_eq',
+		'string_bytes_equal'] {
+		return -1
 	}
 	mut cost := 0
+	for param in func.params {
+		typ := m.values[param].typ
+		if is_inline_scalar(m, typ) { continue }
+		// Small by-value structs can be substituted directly when the
+		// argument type matches. Account for the possible copy in words.
+		if m.target.arch != 'arm64' || typ <= 0 || typ >= m.type_store.types.len
+			|| m.type_store.types[typ].kind != .struct_t || m.type_size(typ) > struct_limit {
+			return -1
+		}
+		cost += (m.type_size(typ) + 7) / 8
+	}
 	for blk_id in func.blocks {
 		for val_id in m.blocks[blk_id].instrs {
 			val := m.values[val_id]
@@ -101,6 +129,16 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 			}
 			instr := m.instrs[val.index]
 			match instr.op {
+				.ret {
+					// Each incoming value must have the exact layout of the aggregate phi.
+					if struct_result && (instr.operands.len != 1
+						|| m.values[instr.operands[0]].kind !in [.argument, .instruction]
+						|| m.values[instr.operands[0]].typ != func.typ) {
+						return -1
+					}
+					returned = true
+					cost++
+				}
 				.inline_asm, .call_sret, .switch_ {
 					return -1
 				}
@@ -122,11 +160,12 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 					cost++
 				}
 			}
-			if cost > inline_budget {
+			if cost > budget {
 				return -1
 			}
 		}
 	}
+	if struct_result && !returned { return -1 }
 	return cost
 }
 
@@ -162,13 +201,22 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 
 fn inline_arguments_match(m &ssa.Module, call_id ssa.ValueID, callee int) bool {
 	instr := m.instrs[m.values[call_id].index]
+	result := m.funcs[callee].typ
+	if result != 0 && m.type_store.types[result].kind == .struct_t && m.values[call_id].typ != result {
+		return false
+	}
 	params := m.funcs[callee].params
 	if instr.operands.len - 1 != params.len {
 		return false
 	}
 	for i, param in params {
 		arg := m.values[instr.operands[i + 1]]
-		if arg.typ != m.values[param].typ {
+		target := m.values[param].typ
+		if arg.typ == target { continue }
+		// The ARM64 ABI passes typed pointers and void pointers alike.
+		// Preserve the formal pointee type inside the cloned body.
+		if m.target.arch != 'arm64' || arg.typ <= 0 || target <= 0
+			|| m.type_store.types[arg.typ].kind != .ptr_t || m.type_store.types[target].kind != .ptr_t {
 			return false
 		}
 	}
@@ -209,7 +257,13 @@ fn inline_call(mut m ssa.Module, caller int, blk_id int, at int, callee int) ?in
 	}
 	mut value_map := map[int]ssa.ValueID{}
 	for i, param in m.funcs[callee].params {
-		value_map[int(param)] = call.operands[i + 1]
+		arg := call.operands[i + 1]
+		target := m.values[param].typ
+		value_map[int(param)] = if m.values[arg].typ == target {
+			arg
+		} else {
+			m.add_instr(.bitcast, ssa.BlockID(blk_id), target, [arg])
+		}
 	}
 	entry := m.funcs[caller].blocks[0]
 	mut copied := [][]ssa.ValueID{}

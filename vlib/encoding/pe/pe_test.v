@@ -146,6 +146,30 @@ fn test_rva_to_offset() {
 	assert rva_error(f, 0x2000) == 'pe: rva 8192 is not inside any section'
 }
 
+fn test_rva_to_offset_checks_input_length() {
+	for is_64 in [false, true] {
+		data := minimal_pe(is_64)
+		// Both sections are described, but the file ends in the header padding.
+		headers := parse_bytes(data[..0x1c0])!
+		assert headers.rva_to_offset(0x1bf)! == 0x1bf
+		assert rva_error(headers, 0x1c0) == 'pe: rva 448 is not backed by file data'
+		assert rva_error(headers, 0x1000) == 'pe: rva 4096 is not backed by file data'
+
+		// A partial section maps only the bytes that are present.
+		partial := parse_bytes(data[..0x280])!
+		assert partial.rva_to_offset(0x107f)! == 0x27f
+		assert rva_error(partial, 0x1080) == 'pe: rva 4224 is not backed by file data'
+	}
+}
+
+fn test_rva_to_offset_does_not_wrap_raw_offset() {
+	mut data := minimal_pe(true)
+	first_section := pe_offset + 24 + 112 + 16 * 8
+	set_u32(mut data, first_section + 20, 0xffffffff)
+	f := parse_bytes(data)!
+	assert rva_error(f, 0x1001) == 'pe: rva 4097 is not backed by file data'
+}
+
 fn test_section_and_directory_lookup() {
 	f := parse_bytes(minimal_pe(true))!
 	assert f.section_for_rva(0x1100)?.name == '.rdata'

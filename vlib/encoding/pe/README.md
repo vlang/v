@@ -34,10 +34,11 @@ fn main() {
   size of image and headers, checksum, DLL characteristics and the
   `supports_aslr()` / `supports_nx()` / `is_dll()` helpers.
   `is_executable()` checks for the executable image flag and excludes DLLs.
-- `directories`: the 16 optional-header data directory entries. Addresses are
+- `directories`: up to 16 optional-header data directory entries. Addresses are
   RVAs, except `.certificate_table`, which is a file offset into the
   Authenticode attribute certificate table.
 - `sections`: name, virtual size and address, raw size and offset, and
   characteristics.
-- `rva_to_offset(rva)`: maps an RVA through the section table, with bounds
-  checks against the file-backed part of each section.
+- `rva_to_offset(rva)`: maps an RVA in the headers or a section to a file offset.
+  It returns an error if the byte lies outside the input or in the zero-filled
+  part of a section.

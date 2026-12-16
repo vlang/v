@@ -120,6 +120,7 @@ pub:
 
 // File is a parsed PE image header.
 pub struct File {
+	file_size u64
 pub:
 	machine             Machine
 	sections_count      u16
@@ -187,19 +188,22 @@ pub fn (f &File) section_for_rva(rva u32) ?Section {
 }
 
 // rva_to_offset converts a relative virtual address to a file offset.
+// It returns an error for addresses without a corresponding byte in the input.
 pub fn (f &File) rva_to_offset(rva u32) !u32 {
+	mut offset := u64(rva)
 	if s := f.section_for_rva(rva) {
 		delta := rva - s.virtual_address
 		if delta >= s.raw_size {
 			return error('pe: rva ${rva} is not backed by file data')
 		}
-		return s.raw_offset + delta
+		offset = u64(s.raw_offset) + delta
+	} else if rva >= f.size_of_headers {
+		return error('pe: rva ${rva} is not inside any section')
 	}
-	// The headers are mapped at the start of the image and occupy size_of_headers.
-	if rva < f.size_of_headers {
-		return rva
+	if offset >= f.file_size || offset > max_u32 {
+		return error('pe: rva ${rva} is not backed by file data')
 	}
-	return error('pe: rva ${rva} is not inside any section')
+	return u32(offset)
 }
 
 // parse_file reads and parses the PE headers of `path`.
@@ -296,6 +300,7 @@ pub fn parse_bytes(data []u8) !&File {
 		}
 	}
 	return &File{
+		file_size:           u64(data.len)
 		machine:             machine
 		sections_count:      sections_count
 		timestamp:           timestamp
