@@ -22311,14 +22311,25 @@ fn (t &Transformer) comptime_struct_type_known(raw_id u32) bool {
 	for candidate_id in [clean_id, base_id] {
 		if candidate_id == 0 { continue }
 		short_id := unqualified_type(candidate_id)
-		if prepared {
-			if t.generic_checker_struct_names[candidate_id] || t.generic_checker_struct_short_names[short_id] {
-				return !t.comptime_interface_type_known(clean_id)
-			}
-			continue
+		exact := if prepared {
+			t.generic_checker_struct_names[candidate_id]
+		} else {
+			cache.struct_names[candidate_id]
 		}
-		if cache.struct_names[candidate_id] || cache.struct_short_names[short_id] {
+		if exact {
 			return !t.comptime_interface_type_known(clean_id)
+		}
+		short_match := if prepared {
+			t.generic_checker_struct_short_names[short_id]
+		} else {
+			cache.struct_short_names[short_id]
+		}
+		if short_match {
+			// An imported struct can share its short name with a different type in main.
+			return !t.comptime_interface_type_known(clean_id) && !t.comptime_enum_type_known(candidate_id)
+				&& !t.generic_checker_sum_name_known(candidate_id)
+				&& !(flat.source_type_query(candidate_id).has(.main_prefix)
+					&& t.generic_checker_sum_name_known(source_type_syntax(candidate_id).main_base()))
 		}
 	}
 	return false
