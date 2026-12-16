@@ -1482,7 +1482,7 @@ fn (mut g Parser) parse_return() !bool {
 				} else {
 					g.return_type_text()
 				}
-				expression = '({ ${flat.source_type_name(local_type)} ${temporary} = (${fastc_c_value_identifier(local_name)}); (${pointer_text})v_fastc_heap_copy(&${temporary}, sizeof(${flat.source_type_name(local_type)})); })'
+				expression = '({ ${flat.source_type_name(local_type)} ${temporary} = (${g.local_c_name(local_name)}); (${pointer_text})v_fastc_heap_copy(&${temporary}, sizeof(${flat.source_type_name(local_type)})); })'
 			}
 		}
 	}

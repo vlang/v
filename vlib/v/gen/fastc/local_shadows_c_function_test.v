@@ -20,6 +20,11 @@ fn test_fastc_locals_named_like_c_functions() {
 
 fn C.getpid() int
 
+fn escaped() &int {
+	getpid := 42
+	return &getpid
+}
+
 fn main() {
 	getpid := C.getpid()
 	println(getpid > 0)
@@ -29,6 +34,8 @@ fn main() {
 		total += if getpid2 == getpid { 1 } else { 0 }
 	}
 	println(total)
+	value := escaped()
+	println(*value)
 }
 
 fn exp_of(x int) int {
@@ -54,5 +61,5 @@ fn init() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3\ntrue\n2', run.output
+	assert run.output.trim_space() == '3\ntrue\n2\n42', run.output
 }
