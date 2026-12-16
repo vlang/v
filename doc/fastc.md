@@ -122,6 +122,8 @@ Ordinary programs support the following constructs:
 - `$for` loops over `T.methods`, with `method.name`, `x.$method(...)` and
   `method.return_type is T`, and field kind tests such as `field.is_map` and `field.is_struct`.
   A generic instance for a pointer is neither `$struct` nor `$enum`.
+- Explicit `!void` and `?void` returns on functions and callbacks.
+- `$new(int)` allocates a zero-initialized integer, as in the C backend.
 - Generic static methods such as `Box.create[T](value)`, also called through an import.
 - Static methods and constant arrays of functions used as function values.
 - `init` and `cleanup` functions with parameters, which are ordinary functions rather than

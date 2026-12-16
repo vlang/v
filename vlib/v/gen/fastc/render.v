@@ -4180,7 +4180,9 @@ fn (g &Parser) render_option_value_comparison(tokens []FastcExpressionToken) ?Fa
 		g.option_success_expression(fastc_type_option, payload, value)
 	}
 	c_type := fastc_output_c_type(flat.source_type_name(payload))
-	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)', '(*(${c_type} *)__vf_opt_right.data)', payload, []u32{}, 0)
+	// Fixed arrays in option payloads use the wrapper, unlike raw struct fields.
+	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none { '.data' } else { '' }
+	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)${storage}', '(*(${c_type} *)__vf_opt_right.data)${storage}', payload, []u32{}, 0)
 	equal := '(__vf_opt_left.state == __vf_opt_right.state && (__vf_opt_left.state != 0 || (${value_equal})))'
 	return FastcRenderedExpression{
 		typ:    flat.source_type_bool
@@ -5754,6 +5756,10 @@ fn (g &Parser) should_box_variant(expected_type u32, actual_type u32) bool {
 		return false
 	}
 	resolved_actual := g.underlying_alias_type(actual_type)
+	if g.declared_kinds[g.semantic_type_key(expected_type)] == .interface_
+		&& g.declared_kinds[g.semantic_type_key(fastc_trim_pointer_type(resolved_actual))] == .interface_ {
+		return expected_type != fastc_trim_pointer_type(resolved_actual)
+	}
 	if g.declared_kinds[g.semantic_type_key(resolved_actual)] == .struct_ {
 		return true
 	}
@@ -6875,11 +6881,19 @@ fn (g &Parser) render_method_receiver_expression(tokens []FastcExpressionToken) 
 	return none
 }
 
-// render_sumtype_common_field_access lowers `x.f` where `x` is a boxed sum type and `f`
-// is a field common to every variant (V's "common sum-type field"). FastC boxes only a
-// `void*` payload, so the field is read through a runtime switch on the type tag that
-// casts the payload to the matched variant. Returns none unless `tokens` is exactly such
-// a member chain.
+// A grouped match arm exposes a concrete view for method calls. Common field
+// dispatch needs the original sum tag and object, not that concrete pointer.
+fn (g &Parser) sum_field_receiver(tokens []FastcExpressionToken) ?string {
+	if path := fastc_member_chain_path(tokens, 0, tokens.len) {
+		if cast := g.member_smartcasts[path] {
+			if cast.subject_source != '' && cast.variants.ids.len > 0 {
+				return cast.subject_source
+			}
+		}
+	}
+	return g.render_member_receiver(tokens)
+}
+
 // fastc_sumtype_field_switch_source renders the `({ … switch(_typ) … })` statement-expression
 // that reads the common field `field_name` (type `field_type`) from the boxed sum type
 // `receiver_type` (already rendered as `receiver_source`).
@@ -6944,6 +6958,11 @@ fn (g &Parser) fastc_interface_field_switch_source(receiver_type_source_id u32, 
 	return '(*({ ${receiver_type} ${subject} = (${receiver_source}); ${storage_type} *${result_var}; switch (${subject}${access}_typ) { ${cases.join(' ')} default: ${failure} } ${result_var}; }))'
 }
 
+// render_sumtype_common_field_access lowers `x.f` where `x` is a boxed sum type and `f`
+// is a field common to every variant (V's "common sum-type field"). FastC boxes only a
+// `void*` payload, so the field is read through a runtime switch on the type tag that
+// casts the payload to the matched variant. Returns none unless `tokens` is exactly such
+// a member chain.
 fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken) ?FastcRenderedExpression {
 	if tokens.len < 3 || tokens.last().tok != .name || tokens[tokens.len - 2].tok != .dot {
 		return none
@@ -6968,7 +6987,7 @@ fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken)
 
 				// A plain member chain renders through render_member_receiver; a call/index
 				// receiver is rendered as a general expression.
-				receiver_source := if member := g.render_member_receiver(receiver_tokens) {
+				receiver_source := if member := g.sum_field_receiver(receiver_tokens) {
 					member
 				} else {
 					g.render_call_argument_expression(receiver_tokens, receiver_type) or {
@@ -7020,7 +7039,7 @@ fn (g &Parser) render_sumtype_common_field_access(tokens []FastcExpressionToken)
 	}
 	mid_receiver_tokens := tokens[..split]
 	mid_receiver_type := g.infer_expression_type(mid_receiver_tokens) or { return none }
-	receiver_source := g.render_member_receiver(mid_receiver_tokens) or { return none }
+	receiver_source := g.sum_field_receiver(mid_receiver_tokens) or { return none }
 	switch_source := g.fastc_sumtype_field_switch_source(mid_receiver_type, receiver_source, common_field, field_type) or { return none }
 	mut suffix := ''
 	mut suffix_type := field_type

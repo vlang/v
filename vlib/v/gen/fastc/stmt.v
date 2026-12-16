@@ -3097,6 +3097,9 @@ fn (g &Parser) option_value_type_for_expression(tokens []FastcExpressionToken) u
 				method_signature := g.functions[method_key]
 				return method_signature.option_type
 			}
+			if specialized := g.mono_functions[method_key] {
+				return specialized.option_type
+			}
 			break
 		}
 	}

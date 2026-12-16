@@ -158,7 +158,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 }
 
-fn test_fastc_comptime_new_rejects_a_primitive_with_a_diagnostic() {
+fn test_fastc_comptime_new_initializes_an_integer() {
 	$if !macos && !linux {
 		return
 	}
@@ -174,9 +174,10 @@ fn main() {
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
 	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root])
-	// Primitives are not declared structs: the fastc lowering must refuse them with a diagnostic.
-	assert build.exit_code != 0, build.output
-	assert build.output.contains('`$new` for `int`'), build.output
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '0', run.output
 }
 
 fn test_fastc_comptime_zero_of_a_channel_is_a_null_channel() {

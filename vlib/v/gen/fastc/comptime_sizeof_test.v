@@ -24,7 +24,13 @@ fn bytes_for[T](n int) u64 {
 	return u64(n) * u64($sizeof(T))
 }
 
+fn width(wide bool) uint {
+	return if wide { $sizeof(Cell) } else { $sizeof(u16) }
+}
+
 fn main() {
+	println(width(true))
+	println(width(false))
 	println(bytes_for[Cell](3))
 	println($sizeof(u16))
 }
@@ -40,5 +46,5 @@ fn main() {
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '24\n2', run.output
+	assert run.output.trim_space() == '8\n2\n24\n2', run.output
 }

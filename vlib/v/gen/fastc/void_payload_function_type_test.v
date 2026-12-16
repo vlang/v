@@ -22,14 +22,14 @@ struct Ops {
 	cb     Callback = unsafe { nil }
 }
 
-fn add(p voidptr, a u32, b u32) ! {
+fn add(p voidptr, a u32, b u32) !void {
 	if a == 0 {
 		return error("zero")
 	}
 	println(a + b)
 }
 
-fn maybe(x int) ? {
+fn maybe(x int) ?void {
 	if x < 0 {
 		return none
 	}

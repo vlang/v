@@ -2187,14 +2187,15 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	typ := g.parse_type()!
 	g.expect(.rpar)!
 	layout := g.underlying_alias_type(typ)
-	// An undeclared key reads as the enum's zero value, `.struct_`, so check membership first:
-	// primitives are not declared structs and must be rejected here.
 	layout_key := g.semantic_type_key(layout)
-	if layout_key !in g.declared_kinds || g.declared_kinds[layout_key] != .struct_ {
+	init := if fastc_is_numeric_expression_type(layout) {
+		g.comptime_zero_value(typ)!
+	} else if layout_key in g.declared_kinds && g.declared_kinds[layout_key] == .struct_ {
+		fastc_register_composite_type(typ, mut g.composite_types)
+		g.render_empty_struct_initializer(layout)
+	} else {
 		return g.unsupported('`\$new` for `${flat.source_type_name(typ)}`')
 	}
-	fastc_register_composite_type(typ, mut g.composite_types)
-	init := g.render_empty_struct_initializer(layout)
 	c_type := fastc_output_c_type(flat.source_type_name(typ))
 	// The pointer belongs to the program, which may free it, so it never comes from the box arena.
 	value := '({ ${c_type} __vf_new_value = ${init}; (${c_type}*)v_fastc_heap_copy(&__vf_new_value, sizeof(${c_type})); })'

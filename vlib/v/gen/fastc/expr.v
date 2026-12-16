@@ -2571,7 +2571,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 	// `$embed_file(...).to_string()` may be continued by a member chain, even on the
 	// following lines (`.replace(...)`), so it is read as the first operand below.
 	if prefix == '' && g.tok == .dollar && !g.dollar_keyword_is('embed_file')
-		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') {
+		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') && !g.dollar_keyword_is('sizeof') {
 		return g.read_comptime_if_expression()!
 	}
 	if prefix == '' && g.tok == .key_spawn {
@@ -3400,6 +3400,20 @@ fn (mut g Parser) finish_read_expression(mut result strings.Builder, mut express
 		}
 		flags.has_not = true
 	}
+	// A typed fixed array can be the entire expression, including a for-in source.
+	if expression_tokens.len >= 7 && expression_tokens[0].tok == .lsbr
+		&& expression_tokens[2].tok == .rsbr && expression_tokens[4].tok == .lsbr
+		&& expression_tokens.last().tok == .rsbr {
+		if typ := g.fixed_array_type_from_expression_tokens(expression_tokens[..4]) {
+			mut values := expression_tokens[4..].clone()
+			values << FastcExpressionToken{ tok: .not }
+			if literal := g.render_array_literal_argument(values, typ) {
+				g.last_expression_type = literal.typ
+				g.last_expression = expression_tokens
+				return literal.source
+			}
+		}
+	}
 	// A boolean `is` expression with a flow-sensitive `&&` narrowing is handled first, on the
 	// original tokens: its operands (including any `(x as T).field`) must render with the
 	// narrowing active, which the general as-cast rewrite below cannot do. A top-level
@@ -4200,6 +4214,9 @@ fn (g &Parser) semicolon_continues_value_expression(tokens []FastcExpressionToke
 		}
 		if operand_start < tokens.len {
 			typ := g.infer_expression_type_range(tokens, operand_start, tokens.len) or { u32(0) }
+			if typ == flat.source_type_bool {
+				return false
+			}
 			// Pointers cannot be operands of bitwise AND. The next line starts
 			// an address expression, often the final value of an if branch.
 			if flat.source_type_query(g.underlying_alias_type(typ)).has(.c_pointer_suffix) {
@@ -4779,7 +4796,13 @@ fn (g &Parser) render_boolean_is_expression(tokens []FastcExpressionToken) ?Fast
 		return none
 	}
 	lhs_type := fastc_normalize_inferred_type(g.infer_expression_type(lhs_tokens) or { return none })
-	if !g.is_boxed_type(lhs_type) {
+	mut narrowed_tag := ''
+	if path := fastc_member_chain_path(lhs_tokens, 0, lhs_tokens.len) {
+		if cast := g.member_smartcasts[path] {
+			narrowed_tag = cast.tag_source
+		}
+	}
+	if narrowed_tag == '' && !g.is_boxed_type(lhs_type) {
 		return none
 	}
 	mut variant_c := ''
@@ -4797,9 +4820,15 @@ fn (g &Parser) render_boolean_is_expression(tokens []FastcExpressionToken) ?Fast
 	if variant_c == '' {
 		return none
 	}
+	operator := if inner[is_idx].tok == .key_is { '==' } else { '!=' }
+	if narrowed_tag != '' {
+		return FastcRenderedExpression{
+			source: '((${narrowed_tag}) ${operator} __v_typeid_${variant_c})'
+			typ: flat.source_type_bool
+		}
+	}
 	lhs_source := g.render_call_argument_expression(lhs_tokens, lhs_type) or { return none }
 	access := if flat.source_type_query(lhs_type).has(.c_pointer_suffix) { '->' } else { '.' }
-	operator := if inner[is_idx].tok == .key_is { '==' } else { '!=' }
 	return FastcRenderedExpression{
 		source: '(((${lhs_source})${access}_typ) ${operator} __v_typeid_${variant_c})'
 		typ:    flat.source_type_bool

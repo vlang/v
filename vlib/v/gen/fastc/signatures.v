@@ -663,6 +663,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 						'Option'
 					})
 					tok = scan.scan()
+					if fastc_is_explicit_void_payload(tok, scan.lit) {
+						tok = scan.scan()
+					}
 					if tok in [.lcbr, .semicolon] {
 						option_type = flat.source_type_void
 					} else if tok == .lpar {

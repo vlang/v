@@ -1009,6 +1009,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		if g.tok in [.not, .question] {
 			return_type = flat.source_type_id(if g.tok == .not { '__v_result' } else { 'Option' })
 			g.next()
+			if fastc_is_explicit_void_payload(g.tok, g.lit) {
+				g.next()
+			}
 			if g.tok in [.lcbr, .semicolon] {
 				option_return_type = flat.source_type_void
 			} else if g.tok == .lpar {
