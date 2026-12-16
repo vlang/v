@@ -2175,3 +2175,14 @@ fn test_plain_enum_match_must_be_exhaustive() {
 	assert shared == '14'
 	run_bad(v3_bin, 'bad_enum_match_shared_value_missing_field', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
 }
+
+// A match nested in a branch of another match on the same immutable enum value
+// only has to list the fields that branch named (vsl and vtl quantile methods).
+fn test_nested_enum_match_is_narrowed_by_outer_branch() {
+	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n\td\n}\n'
+	nested := run_good(v3_bin, 'good_enum_match_nested_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut x := 0\n\tmatch k {\n\t\t.a { x = 1 }\n\t\t.b, .c, .d {\n\t\t\tx = match k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n\treturn x\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c) + f(.d)))\n}\n')
+	assert nested == '10'
+	run_bad(v3_bin, 'bad_enum_match_nested_narrowed_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tmatch k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
+	// A mutable binding can change inside the branch, so it is not narrowed.
+	run_bad(v3_bin, 'bad_enum_match_nested_mut_not_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut m := k\n\treturn match m {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tm = .a\n\t\t\tmatch m {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.a` or `else {}` at the end)')
+}
