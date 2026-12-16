@@ -13637,8 +13637,9 @@ fn (mut tc TypeChecker) check_interface_reserved_parameter_names() {
 			continue
 		}
 		tc.check_interface_field_method_collisions(node)
+		iface_id := tc.qualify_decl_name_id(node.source_value_id())
+		tc.check_embedded_interface_method_conflicts(flat.NodeId(index), node, iface_id)
 		if tc.spec_interface_files.len > 0 {
-			iface_id := tc.qualify_decl_name_id(node.source_value_id())
 			for embed in tc.interface_embeds.type_ids(iface_id) or { []u32{} } {
 				if tc.interface_metadata_name(embed) in tc.spec_interface_files {
 					tc.record_error_at(.assignment_mismatch, 'specification interfaces cannot be embedded', flat.NodeId(index), node.pos)

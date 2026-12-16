@@ -5632,7 +5632,8 @@ fn main() {
 
 #### Embedded interface
 
-Interfaces support embedding, just like structs:
+Interfaces support embedding, just like structs. When embedded interfaces declare a method
+with the same name, their signatures must match:
 
 ```v
 pub interface Reader {

@@ -5698,6 +5698,56 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 	return !tc.type_compatible(clean_actual, clean_target)
 }
 
+// check_embedded_interface_method_conflicts validates all declarations that supply
+// a method, before method lookup collapses them to a single name.
+fn (mut tc TypeChecker) check_embedded_interface_method_conflicts(id flat.NodeId, node flat.Node, iface_id u32) {
+	if tc.interface_embeds.type_ids(iface_id) == none {
+		return
+	}
+	mut pending := [iface_id]
+	mut seen := map[u32]bool{}
+	mut owners := map[string]u32{}
+	for pending.len > 0 {
+		candidate := pending.pop()
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		metadata := tc.interface_metadata_name(candidate)
+		for method in tc.interface_abstract_methods[metadata] or { []string{} } {
+			if owner := owners[method] {
+				if !tc.embedded_interface_method_signatures_match(owner, candidate, method) {
+					tc.record_error_at(.duplicate_decl, 'interface `${node.value}` has conflicting signatures for embedded method `${method}`', id, tc.source_line_declaration_pos(id))
+					return
+				}
+			} else {
+				owners[method] = candidate
+			}
+		}
+		pending << (tc.interface_embeds.type_ids(metadata) or { []u32{} })
+	}
+}
+
+fn (tc &TypeChecker) embedded_interface_method_signatures_match(left u32, right u32, method string) bool {
+	left_key := tc.interface_method_signature_key(left, method) or { return true }
+	right_key := tc.interface_method_signature_key(right, method) or { return true }
+	left_params, left_ret := tc.specialized_interface_method_signature(left, left_key)
+	right_params, right_ret := tc.specialized_interface_method_signature(right, right_key)
+	if left_params.len != right_params.len
+		|| (tc.fn_variadic[left_key] or { false }) != (tc.fn_variadic[right_key] or { false })
+		|| (tc.declaration_param_mutability[left_key] or { []bool{} }) != (tc.declaration_param_mutability[right_key] or { []bool{} })
+		|| (tc.fn_shared_params[left_key] or { []bool{} }) != (tc.fn_shared_params[right_key] or { []bool{} })
+		|| !semantic_types_equal(unalias_type(left_ret), unalias_type(right_ret)) {
+		return false
+	}
+	for i in 1 .. left_params.len {
+		if !semantic_types_equal(unalias_type(left_params[i]), unalias_type(right_params[i])) {
+			return false
+		}
+	}
+	return true
+}
+
 fn (tc &TypeChecker) interface_embedding_exceeds(iface_name_id u32, depth int, mut path map[u32]bool) bool {
 	if depth > 100 {
 		return true
