@@ -17168,12 +17168,20 @@ fn (t &Transformer) optional_selector_lvalue_source(id NodeId) bool {
 }
 
 fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[]NodeId {
-	if node.kind !in [.assign, .selector_assign] || node.children_count != 2 { return none }
+	if node.kind !in [.assign, .selector_assign, .index_assign] || node.children_count != 2 {
+		return none
+	}
 	op_name := compound_assign_struct_operator_symbol(node.op) or { return none }
 	lhs_id, rhs_id := t.operands(node)
 	lhs := t.node_value(lhs_id)
 	if lhs.kind == .ident && lhs.value_text().len == 0 { return none }
+	if lhs.kind == .index {
+		return t.try_lower_sum_index_compound_assign(lhs_id, rhs_id, op_name)
+	}
 	if lhs.kind !in [.ident, .selector] || (lhs.kind == .selector && !t.optional_selector_lvalue_source(lhs_id)) {
+		if lhs.kind == .selector {
+			return t.try_lower_sum_index_compound_assign(lhs_id, rhs_id, op_name)
+		}
 		return none
 	}
 	mut lhs_type := (if lhs.kind == .ident {
@@ -17188,19 +17196,53 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 	operator_type := t.compound_assign_operator_type(lhs_id, lhs_type, op_name) or { return none }
 
 	method_name := t.struct_operator_fn_name(operator_type, op_name) or { return none }
+	is_sum_compound := t.is_sum_type_name(t.normalize_type_alias(lhs_type))
+	mut write_lhs := NodeId(-1)
+	mut read_lhs := NodeId(-1)
+	mut call_lhs := NodeId(-1)
+	if is_sum_compound {
+		// Snapshot the sum lvalue before transforming and running the RHS so
+		// side effects in the RHS cannot change the left operand passed to the operator.
+		write_lhs = if lhs.kind == .ident {
+			t.make_ident(lhs.value_text())
+		} else {
+			t.transform_and_snapshot_sum_index_lvalue(lhs_id)
+		}
+		read_lhs = if lhs.kind == .ident {
+			t.make_ident(lhs.value_text())
+		} else {
+			t.transform_expr(write_lhs)
+		}
+		lhs_tmp := t.new_temp('sum_compound_lhs')
+		t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, if lhs.kind == .ident {
+			t.transform_expr(lhs_id)
+		} else {
+			read_lhs
+		}, lhs_type)
+		call_lhs = t.make_ident(lhs_tmp)
+	}
 	rhs := t.transform_expr_for_type(rhs_id, lhs_type)
 	t.mark_fn_used_name(method_name)
-	read_lhs := if lhs.kind == .ident {
-		t.make_ident(lhs.value_text())
-	} else {
-		t.transform_expr(lhs_id)
+	if !is_sum_compound {
+		read_lhs = if lhs.kind == .ident {
+			t.make_ident(lhs.value_text())
+		} else {
+			t.transform_expr(lhs_id)
+		}
+		write_lhs = if lhs.kind == .ident {
+			t.make_ident(lhs.value_text())
+		} else {
+			t.transform_lvalue(lhs_id)
+		}
+		call_lhs = read_lhs
 	}
-	write_lhs := if lhs.kind == .ident {
-		t.make_ident(lhs.value_text())
-	} else {
-		t.transform_lvalue(lhs_id)
+	mut call_rhs := rhs
+	if is_sum_compound {
+		rhs_tmp := t.new_temp('sum_compound_rhs')
+		t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, lhs_type)
+		call_rhs = t.make_ident(rhs_tmp)
 	}
-	call := t.make_call_typed(method_name, [read_lhs, rhs], lhs_type)
+	call := t.make_call_typed(method_name, [call_lhs, call_rhs], lhs_type)
 	if lhs.kind == .ident && !isnil(t.tc) && t.tc.autofree_enabled()
 		&& !t.cur_fn_manualfree && !t.cur_fn_value_semantics && !node.skip_ownership_drops()
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(lhs_type))
@@ -17218,6 +17260,238 @@ fn (mut t Transformer) try_lower_struct_compound_assign(id NodeId, node Node) ?[
 		return result
 	}
 	return [t.make_assign(write_lhs, call)]
+}
+
+// transform_and_snapshot_sum_index_lvalue transforms an index/selector lvalue and snapshots
+// every index expression and pointer base in one left-to-right pass before later index
+// expressions or the RHS run, so side effects in a later index or the RHS cannot redirect
+// the destination before the writeback.
+fn (mut t Transformer) transform_and_snapshot_sum_index_lvalue(id NodeId) NodeId {
+	if id < 0 { return id }
+	node := t.node_value(id)
+	match node.kind {
+		.index {
+			if node.children_count < 2 || t.is_range_index_expr(id) {
+				return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+			}
+			first_id := t.first_child(node)
+			first_node := t.node_value(first_id)
+			mut base := if first_node.kind in [.index, .selector, .paren]
+				&& !t.is_range_index_expr(t.unwrap_parens(first_id)) {
+				t.transform_and_snapshot_sum_index_lvalue(first_id)
+			} else {
+				t.stabilize_transformed_lvalue_for_reuse(t.transform_element_index_base_expr(first_id))
+			}
+			first_type := t.node_or_original_expr_type(first_id)
+			if is_pointer_type(t.normalize_type_alias(first_type))
+				&& !t.is_ordering_snapshot_temp(base) {
+				if t.node_type(base) == 0 && first_type != 0 {
+					t.annotate(base, first_type)
+				}
+				base = t.spill_transformed_lvalue_component(base, 'sum_index_ptr')
+				if first_type != 0 {
+					t.annotate(base, first_type)
+				}
+			}
+			if node.op == .gated_index && node.value_text() != 'range' && node.children_count == 2 {
+				raw_idx := t.transform_value_operand(t.child(node, 1))
+				idx := if t.is_pure_constant_expr(raw_idx) || t.is_ordering_snapshot_temp(raw_idx) {
+					raw_idx
+				} else {
+					t.spill_transformed_lvalue_component(raw_idx, 'sum_index_pos')
+				}
+				mut base_type := t.node_type(base)
+				if base_type == 0 {
+					base_type = first_type
+				}
+				if base_type == 0 {
+					base_type = t.resolve_expr_type(first_id)
+				}
+				base_type = t.normalize_type_alias(t.trim_pointer_type(base_type))
+				len_sel := if t.is_fixed_array_type(base_type) {
+					t.make_fixed_array_len_expr(base_type)
+				} else {
+					t.make_selector(base, 'len', flat.source_type_int)
+				}
+				cond := t.make_infix(.lt, idx, t.make_int_literal(0))
+				t.annotate(cond, flat.source_type_bool)
+				wrapped := t.make_typed_infix(.plus, idx, len_sel, flat.source_type_int)
+				then_block := t.make_block([t.make_expr_stmt(wrapped)])
+				else_block := t.make_block([t.make_expr_stmt(idx)])
+				if_start := t.a.children.len
+				t.a.children << cond
+				t.a.children << then_block
+				t.a.children << else_block
+				pos_expr := t.a.add_node(Node{
+					kind:           .if_expr
+					children_start: if_start
+					children_count: 3
+					typ:            flat.source_type_int
+				})
+				pos_tmp := t.spill_transformed_lvalue_component(pos_expr, 'sum_index_pos')
+				mut index_typ := node.typ
+				if index_typ == 0 {
+					index_typ = node.source_value_id()
+				}
+				return t.make_index(base, pos_tmp, index_typ)
+			}
+			mut children := []NodeId{cap: node.children_count}
+			children << base
+			for i in 1 .. node.children_count {
+				idx := t.transform_value_operand(t.child(node, i))
+				if t.is_pure_constant_expr(idx) || t.is_ordering_snapshot_temp(idx) {
+					children << idx
+				} else {
+					children << t.spill_transformed_lvalue_component(idx, 'sum_index_pos')
+				}
+			}
+			return t.rebuild_transformed_lvalue(node, children)
+		}
+		.selector {
+			if node.children_count == 0 || t.selector_chain_has_sum_shared_field(id)
+				|| t.has_smartcast(t.expr_key(id)) {
+				return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+			}
+			base_id := t.first_child(node)
+			if t.has_smartcast(t.expr_key(base_id)) {
+				return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+			}
+			base_type := t.node_or_original_expr_type(base_id)
+			iface_name_id := t.resolve_interface_type_name(base_type)
+			if iface_name_id != 0 && node.value_text() !in ['_typ', '_object'] {
+				if _ := t.interface_field_type_name(iface_name_id, node.value_text()) {
+					return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+				}
+			}
+			mut base := t.transform_and_snapshot_sum_index_lvalue(base_id)
+			if is_pointer_type(t.normalize_type_alias(base_type))
+				&& !t.is_ordering_snapshot_temp(base) {
+				if t.node_type(base) == 0 && base_type != 0 {
+					t.annotate(base, base_type)
+				}
+				base = t.spill_transformed_lvalue_component(base, 'sum_sel_ptr')
+				if base_type != 0 {
+					t.annotate(base, base_type)
+				}
+			}
+			mut children := []NodeId{cap: node.children_count}
+			children << base
+			for i in 1 .. node.children_count {
+				children << t.stabilize_transformed_lvalue_component(t.transform_expr(t.child(node, i)), 'drop_lvalue_selector')
+			}
+			return t.rebuild_transformed_lvalue(node, children)
+		}
+		.prefix {
+			if node.op != .mul || node.children_count == 0 {
+				return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+			}
+			ptr_id := t.first_child(node)
+			mut ptr := t.transform_and_snapshot_sum_index_lvalue(ptr_id)
+			operand := t.node_value(ptr)
+			if node.value.len == 0 && operand.kind == .prefix
+				&& operand.value == source_mut_pointer_deref_marker
+				&& operand.children_count == 1 {
+				ptr = t.make_prefix(.mul, t.first_child(operand))
+				t.annotate(ptr, operand.typ)
+			}
+			ptr_type := t.node_or_original_expr_type(ptr_id)
+			if !t.is_ordering_snapshot_temp(ptr) {
+				if t.node_type(ptr) == 0 && ptr_type != 0 {
+					t.annotate(ptr, ptr_type)
+				}
+				ptr = t.spill_transformed_lvalue_component(ptr, 'sum_deref_ptr')
+				if ptr_type != 0 {
+					t.annotate(ptr, ptr_type)
+				}
+			}
+			return t.rebuild_transformed_lvalue(node, [ptr])
+		}
+		.call {
+			if node.children_count == 1 {
+				callee := t.first_child_node(node)
+				if callee.kind == .selector && callee.value_text() in ['first', 'last']
+					&& callee.children_count > 0 {
+					base_id := t.first_child(callee)
+					raw_base_type := t.lvalue_type(base_id)
+					base_type := t.normalize_type_alias(if raw_base_type != 0 {
+						raw_base_type
+					} else {
+						t.node_or_original_expr_type(base_id)
+					})
+					clean_base_type := pointer_base(base_type)
+					if is_array_type(clean_base_type) {
+						mut base := t.transform_and_snapshot_sum_index_lvalue(base_id)
+						if is_pointer_type(base_type) {
+							if !t.is_ordering_snapshot_temp(base) {
+								if t.node_type(base) == 0 && base_type != 0 {
+									t.annotate(base, base_type)
+								}
+								base = t.spill_transformed_lvalue_component(base, 'sum_accessor_ptr')
+								if base_type != 0 {
+									t.annotate(base, base_type)
+								}
+							}
+							base = t.make_prefix(.mul, base)
+							t.annotate(base, clean_base_type)
+						}
+						method := callee.value_text()
+						len_expr := t.make_selector(base, 'len', flat.source_type_int)
+						is_empty := t.make_infix(.eq, len_expr, t.make_int_literal(0))
+						t.annotate(is_empty, flat.source_type_bool)
+						panic_call := t.make_call('panic', [
+							t.make_string_literal('array.${method}: array is empty'),
+						])
+						t.pending_stmts << t.make_if_with_skip_ownership_drops(is_empty,
+							t.make_block([t.make_expr_stmt(panic_call)]), -1)
+						index := if method == 'first' {
+							t.make_int_literal(0)
+						} else {
+							last_idx := t.make_typed_infix(.minus, t.make_selector(base, 'len',
+								flat.source_type_int), t.make_int_literal(1), flat.source_type_int)
+							t.spill_transformed_lvalue_component(last_idx, 'sum_index_pos')
+						}
+						return t.make_index(base, index, raw_base(clean_base_type))
+					}
+				}
+			}
+			return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+		}
+		.paren {
+			if node.children_count == 0 { return id }
+			child := t.transform_and_snapshot_sum_index_lvalue(t.first_child(node))
+			return t.rebuild_transformed_lvalue(node, [child])
+		}
+		else {
+			return t.stabilize_transformed_lvalue_for_reuse(t.transform_lvalue(id))
+		}
+	}
+}
+
+// try_lower_sum_index_compound_assign lowers `a[i] op= b` to a call of the operator declared
+// on the element's sum type, or on its alias when the alias declares it.
+fn (mut t Transformer) try_lower_sum_index_compound_assign(lhs_id NodeId, rhs_id NodeId, op_name string) ?[]NodeId {
+	lhs_type := t.lvalue_type(lhs_id)
+	unaliased_lhs := t.normalize_type_alias(lhs_type)
+	if !t.is_sum_type_name(unaliased_lhs) { return none }
+	sum_type := t.resolve_sum_name(unaliased_lhs)
+	if sum_type == 0 { return none }
+	mut operator_type := sum_type
+	if op := struct_operator_name_to_op(op_name) {
+		if alias_type := t.operator_alias_type_for_operand(lhs_id, op) {
+			operator_type = alias_type
+		}
+	}
+	method_name := t.struct_operator_fn_name(operator_type, op_name) or { return none }
+	t.mark_struct_operator_used_name(method_name)
+	// Transform, stabilize, and snapshot nested index expressions left to right before the RHS.
+	lvalue := t.transform_and_snapshot_sum_index_lvalue(lhs_id)
+	lhs_tmp := t.new_temp('sum_index_lhs')
+	t.pending_stmts << t.make_decl_assign_typed(lhs_tmp, t.transform_expr(lvalue), lhs_type)
+	rhs := t.transform_expr_for_type(rhs_id, lhs_type)
+	rhs_tmp := t.new_temp('sum_index_rhs')
+	t.pending_stmts << t.make_decl_assign_typed(rhs_tmp, rhs, lhs_type)
+	call := t.make_call_typed(method_name, [t.make_ident(lhs_tmp), t.make_ident(rhs_tmp)], lhs_type)
+	return [t.make_assign(lvalue, call)]
 }
 
 fn (mut t Transformer) compound_assign_operator_type(lhs_id NodeId, lhs_type_id u32, op_name string) ?u32 {
