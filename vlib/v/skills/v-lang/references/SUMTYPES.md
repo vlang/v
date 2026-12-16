@@ -102,6 +102,25 @@ A `match` on a public enum marked `@[non_exhaustive]` requires an `else` branch
 outside the enum's defining module. The diagnostic asks for that fallback
 whether the match lists some or all of the known variants.
 
+## Alias variants
+
+If an alias and its base type are declared as separate sum variants, `is` keeps
+them distinct, just like `match`.
+
+```v
+type Version = string
+type Value = Version | string
+
+fn is_version(value Value) bool {
+	return value is Version
+}
+
+fn main() {
+	assert !is_version(Value('plain'))
+	assert is_version(Value(Version('go1')))
+}
+```
+
 ## Narrowing with is and as
 
 ```v
