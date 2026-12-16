@@ -227,6 +227,17 @@ fn (mut b Builder) arm64_array_stride(node &flat.Node, ptr ValueID) ValueID {
 				return b.m.get_or_add_const(b.i64_type, size.str())
 			}
 		}
+		// Use the layout from array construction only when the registered
+		// name and module-local resolution agree on a populated struct.
+		if typ := b.struct_types[elem] {
+			layout := b.m.type_store.types[typ]
+			if layout.kind == .struct_t && layout.fields.len > 0 && b.resolve_type(elem) == typ {
+				size := b.m.type_size(typ)
+				if size > 0 {
+					return b.m.get_or_add_const(b.i64_type, size.str())
+				}
+			}
+		}
 	}
 	return b.block_load_array_int_field(b.cur_block, ptr, 5)
 }
