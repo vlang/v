@@ -170,6 +170,13 @@ pub fn (app &App) index(mut ctx Context) veb.Result {
 In a template, `@include "partials.txt/header.txt"` uses that path as written.
 An extensionless include such as `footer` resolves to `footer.html`.
 
+For HTML that does not need veb, `$html('page.html')` returns a trusted
+`html.Html` and HTML-escapes every `${...}` interpolation; import
+`x.templating.html` to use it. A template whose first line is `@params` becomes a
+typed function, and `@html('partial.html', args)` composes typed partials. `$html`
+rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so write
+real tags and use `@html` for composition.
+
 ## Validation
 
 A veb app is checked the same way as any V code, and `-check` catches most of it —

@@ -32,6 +32,13 @@ with `-d net_nonblocking_sockets` or `-use-coroutines` take other paths.
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
 
+Failed TCP connection attempts use stable error codes: `err_connection_refused.code()` for a
+refused connection, `err_connect_timed_out.code()` for a connection timeout, and
+`err_connect_failed.code()` for other connection failures. `dial_tcp` and `dial_tcp_with_bind`
+retain the native socket diagnostics in their messages. When several resolved addresses fail,
+the returned code describes the last attempt. Address resolution and local bind errors retain
+their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
+
 UDP multicast example:
 
 ```v
