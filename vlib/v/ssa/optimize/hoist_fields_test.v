@@ -290,3 +290,51 @@ fn test_arm64_map_lookup_reads_an_unchanged_key_in_place() {
 		}
 	}
 }
+
+// `if a[i].name == key` copied the whole element to read its string field.
+// A nested record read whole loads from the unchanged source at the read.
+fn test_arm64_forwards_whole_reads_of_a_nested_field() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{
+		arch: 'arm64'
+	}
+	word := m.type_store.get_int(64)
+	bytes := m.type_store.get_ptr(m.type_store.get_int(8))
+	str := m.type_store.register(ssa.Type{
+		kind:        .struct_t
+		fields:      [bytes, word, word]
+		field_names: ['str', 'len', 'is_lit']
+	})
+	ctx := m.type_store.register(ssa.Type{
+		kind:        .struct_t
+		fields:      [str, word]
+		field_names: ['name', 'typ']
+	})
+	eq_id := m.new_function('string__eq', word)
+	eq := m.add_value(.func_ref, word, 'string__eq', eq_id)
+	f := m.new_function('match_name', word)
+	src := m.add_value(.argument, m.type_store.get_ptr(ctx), 'src', 0)
+	key := m.add_value(.argument, str, 'key', 1)
+	m.func_add_param(f, src)
+	m.func_add_param(f, key)
+	entry := m.add_block(f, 'entry')
+	body := m.add_block(f, 'body')
+	m.add_instr(.jmp, entry, 0, [ssa.ValueID(body)])
+	whole := m.add_instr(.load, body, ctx, [src])
+	slot := m.add_instr(.alloca, body, m.type_store.get_ptr(ctx), [])
+	m.add_instr(.store, body, 0, [whole, slot])
+	name_addr := m.add_instr(.get_element_ptr, body, m.type_store.get_ptr(str), [slot,
+		m.get_or_add_const(word, '0')])
+	name := m.add_instr(.load, body, str, [name_addr])
+	call := m.add_instr(.call, body, word, [eq, name, key])
+	m.add_instr(.ret, body, 0, [call])
+	build_cfg(mut m)
+	cfg := cfg_data_from_module(m)
+	compute_dominators(mut m, &cfg)
+	rebuild_use_lists(mut m)
+	hoist_immutable_struct_fields(mut m)
+	assert slot !in m.blocks[body].instrs
+	read := m.instrs[m.values[call].index].operands[1]
+	read_addr := m.instrs[m.values[read].index].operands[0]
+	assert m.instrs[m.values[read_addr].index].operands[0] == src
+}

@@ -355,7 +355,7 @@ fn (integer Integer) add(addend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
 	// Initialize the new result's private buffer before returning its immutable value.
-	unsafe { add_digit_array(integer.digits, addend.digits, mut result.digits) }
+	add_digit_array(integer.digits, addend.digits, mut result.digits)
 	return result
 }
 
@@ -369,12 +369,10 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe {
-		if cmp > 0 {
-			subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
-		} else {
-			subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
-		}
+	if cmp > 0 {
+		subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+	} else {
+		subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
 	}
 	return result
 }
@@ -397,7 +395,7 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
+	multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits)
 	return result
 }
 
@@ -898,9 +896,13 @@ pub fn (integer Integer) hex() string {
 }
 
 // radix_str returns the string representation of the integer `a` in the specified radix.
+// A radix of 0 returns '0'. It panics if `radix` is 1 or greater than 36.
 pub fn (integer Integer) radix_str(radix u32) string {
 	if integer.signum == 0 || radix == 0 {
 		return '0'
+	}
+	if radix == 1 || radix > 36 {
+		panic('math.big: Radix must be between 2 and 36 (inclusive)')
 	}
 	if radix == 10 {
 		return integer.decimal_str()

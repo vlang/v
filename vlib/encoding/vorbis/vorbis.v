@@ -29,14 +29,12 @@ pub fn decode_file(path string) !DecodedSong {
 	mut res := DecodedSong{
 		path: path
 	}
-	unsafe {
-		size := C.stb_vorbis_decode_filename(&char(res.path.str), &res.channels, &res.sample_rate,
-			&res.data)
-		if size == -1 {
-			return error('could not decode ogg file')
-		}
-		res.sample_len = size
+	size := C.stb_vorbis_decode_filename(&char(res.path.str), &res.channels, &res.sample_rate,
+		&res.data)
+	if size == -1 {
+		return error('could not decode ogg file')
 	}
+	res.sample_len = size
 	return res
 }
 
@@ -47,12 +45,10 @@ pub fn decode_memory(ptr &u8, len i32) !DecodedSong {
 	mut res := DecodedSong{
 		path: ':memory:'
 	}
-	unsafe {
-		size := C.stb_vorbis_decode_memory(ptr, len, &res.channels, &res.sample_rate, &res.data)
-		if size == -1 {
-			return error('could not decode ogg/vorbis memory block')
-		}
-		res.sample_len = size
+	size := C.stb_vorbis_decode_memory(ptr, len, &res.channels, &res.sample_rate, &res.data)
+	if size == -1 {
+		return error('could not decode ogg/vorbis memory block')
 	}
+	res.sample_len = size
 	return res
 }

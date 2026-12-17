@@ -1280,11 +1280,16 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 }
 
 // mkdir creates a new directory with the specified path.
+// After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
+// and `..` or a doubled separator between names is an error. A `/` in such a path still counts
+// as `\`.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
-	apath := real_path(path)
+	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
+	// in exists and is_dir, so that they find the directory that is made here.
+	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
 	w_apath := apath.to_wide()
 	// to_wide allocates a buffer that nothing else holds, so it is freed here.
 	defer { unsafe { free(w_apath) } }

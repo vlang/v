@@ -422,11 +422,31 @@ fn unquote_display_name(s string) string {
 	return t
 }
 
+// string renders the address as an RFC 5322 mailbox. CR, LF and NUL are
+// stripped from both fields first: they cannot appear in a header field,
+// and re-emitting them would let a crafted name or address inject headers.
 pub fn (a Address) string() string {
-	if a.name == '' {
-		return a.address
+	name := strip_header_controls(a.name)
+	address := strip_header_controls(a.address)
+	if name == '' {
+		return address
 	}
-	return '"${escape_display_name(a.name)}" <${a.address}>'
+	return '"${escape_display_name(name)}" <${address}>'
+}
+
+// strip_header_controls removes bytes that terminate or truncate a header field.
+fn strip_header_controls(s string) string {
+	if !s.contains('\r') && !s.contains('\n') && !s.contains('\x00') {
+		return s
+	}
+	mut out := []u8{cap: s.len}
+	for c in s.bytes() {
+		if c == `\r` || c == `\n` || c == `\x00` {
+			continue
+		}
+		out << c
+	}
+	return out.bytestr()
 }
 
 // escape_display_name escapes backslashes and quotes per RFC 5322 3.2.1,

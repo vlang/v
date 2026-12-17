@@ -678,14 +678,14 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	}
 
 	// then execute global middleware functions
-	if dispatch.global_handlers != unsafe { nil } {
+	if dispatch.global_handlers != nil {
 		if validate_middleware[X](mut user_context, dispatch.global_handlers(dispatch.app)) == false {
 			middleware_has_sent_response = true
 			return
 		}
 	}
 
-	if dispatch.serve_static != unsafe { nil }
+	if dispatch.serve_static != nil
 		&& dispatch.serve_static(dispatch.app, voidptr(&user_context), url, host) {
 		return
 	}
@@ -698,7 +698,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 
 	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
 		route = matched.route
-		if dispatch.global_handlers != unsafe { nil } {
+		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
 				user_context.Context.req.method)) {
 				middleware_has_sent_response = true
@@ -804,7 +804,7 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 	}
 	// execute middleware functions after veb is done and before the response is send
 	mut was_done := true
-	if dispatch.global_handlers_after != unsafe { nil } {
+	if dispatch.global_handlers_after != nil {
 		// A deferred (`after`) response does not exist yet: the timer
 		// thread writes it later, so framing middleware (compression,
 		// ...) must not touch this context now. Throttle leases in the
@@ -1265,7 +1265,7 @@ fn send_string(mut conn net.TcpConn, s string) ! {
 	$if trace_response ? {
 		eprintln('> send_string:\n${s}\n')
 	}
-	if voidptr(conn) == unsafe { nil } {
+	if voidptr(conn) == nil {
 		return error('connection was closed before send_string')
 	}
 	conn.write_string(s)!
