@@ -2490,6 +2490,60 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 		payload)
 }
 
+// scope_lint_name_is reports whether the resolved call `name` is `short`,
+// either bare or as the last `.`-separated segment. It does not allocate.
+@[inline]
+fn scope_lint_name_is(name string, short string) bool {
+	if !name.ends_with(short) {
+		return false
+	}
+	return name.len == short.len || name[name.len - short.len - 1] == `.`
+}
+
+// track_prealloc_scope_decl records locals that were allocated from malloc
+// while a prealloc scope or a pushed arena was routing allocations. It feeds
+// the escape warning emitted at return/global-store sites. Scope and arena
+// handles themselves are not tracked: returning them is the constructor pattern.
+fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.NodeId) {
+	if !tc.fn_context.scope_open || lhs_name.len == 0 || lhs_name == '_' {
+		return
+	}
+	rhs := tc.a.node(rhs_id)
+	if rhs.kind != .call {
+		return
+	}
+	name := tc.resolved_call_name(rhs_id) or { return }
+	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
+		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
+		tc.fn_context.scope_alloc_locals[lhs_name] = true
+	}
+}
+
+// track_prealloc_scope_call follows whether allocations are currently routed
+// to a scope: `prealloc_scope_begin` and `arena.Arena.push` open one; ending,
+// freeing, resetting or popping it stops the routing. Allocations made while
+// it was open stay tracked.
+fn (mut tc TypeChecker) track_prealloc_scope_call(name string) {
+	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push' {
+		tc.fn_context.scope_open = true
+	} else if tc.fn_context.scope_open && (scope_lint_name_is(name, 'prealloc_scope_end')
+		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.pop') {
+		tc.fn_context.scope_open = false
+	}
+}
+
+// warn_prealloc_scope_escape emits the shared diagnostic for a scope-derived
+// value that is about to outlive its function.
+fn (mut tc TypeChecker) warn_prealloc_scope_escape(kind TypeErrorKind, name string, id flat.NodeId, pos token.Pos) {
+	if tc.fn_context.scope_alloc_locals.len == 0 || !tc.should_diagnose(id) {
+		return
+	}
+	if name in tc.fn_context.scope_alloc_locals {
+		tc.record_warning_at(kind, '`${name}` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends', id, pos)
+	}
+}
+
 // check_return validates check return state for types.
 @[direct_array_access]
 fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
@@ -2710,6 +2764,17 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 				tc.check_node(child_id)
 				tc.record_error_at(.return_mismatch, '`${child.value}` cannot be referenced outside `unsafe` blocks as it might be stored on stack. Consider declaring `${clean_base.name().all_after_last('.')}` as `@[heap]`.', child_id, child.pos)
 				return
+			}
+		}
+		if child.kind == .ident && tc.unsafe_depth == 0 {
+			tc.warn_prealloc_scope_escape(.return_mismatch, child.value, child_id, child.pos)
+		}
+		if child.kind == .prefix && child.op == .amp && child.children_count > 0
+			&& tc.unsafe_depth == 0 {
+			value_id := tc.a.child(child, 0)
+			value := tc.a.node(value_id)
+			if value.kind == .ident {
+				tc.warn_prealloc_scope_escape(.return_mismatch, value.value, value_id, value.pos)
 			}
 		}
 		raw_child_type := tc.resolve_type(child_id)
@@ -4872,6 +4937,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		tc.record_chained_bare_generic_struct_method_inference_error(id, node, info)
 		if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
 			tc.remember_resolved_call(id, info.name)
+			tc.track_prealloc_scope_call(info.name)
 		}
 		if info.return_type !is Void && info.return_type !is Unknown {
 			tc.remember_expr_type(id, info.return_type)
