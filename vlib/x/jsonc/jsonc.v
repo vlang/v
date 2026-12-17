@@ -27,12 +27,20 @@ pub type Doc = json2.Doc
 pub fn (d Doc) str() string {
 	mut encoded := []u8{cap: 2048}
 	// No views of the scratch buffers escape, so growth can release old storage.
-	unsafe { encoded.flags.set(.noslices) }
-	defer { unsafe { encoded.free() } }
+	encoded.flags.set(.noslices)
+	defer {
+		unsafe {
+			encoded.free()
+		}
+	}
 	json2.encode_append(d.root, mut encoded, json5: true)
 	mut output := []u8{cap: encoded.len}
-	unsafe { output.flags.set(.noslices) }
-	defer { unsafe { output.free() } }
+	output.flags.set(.noslices)
+	defer {
+		unsafe {
+			output.free()
+		}
+	}
 	mut i := 0
 	for i < encoded.len {
 		current := encoded[i]
