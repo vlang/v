@@ -31,6 +31,7 @@ println(stack)
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] Segment tree (range queries and point updates)
 - [x] BiMap (bidirectional map)
 - [x] SlotMap (generational arena)
 - [x] Quadtree
@@ -126,6 +127,17 @@ reused by later inserts with an incremented generation, so stale handles never
 resolve to new values. `clear()` invalidates every existing handle while keeping
 the map reusable. `keys()` and `values()` return live entries in slot order, and
 `len()`/`is_empty()` inspect the size.
+
+## Segment tree
+
+`new_segment_tree[T](values, op)` builds a segment tree over `values` using an
+associative binary operation `op`. The operation is called in left-to-right
+order, so both commutative operations (`+`, min, max) and non-commutative ones
+(string concatenation) work. `len()` and `is_empty()` inspect the tree;
+`query(left, right)` returns the aggregate over the half-open range
+`[left, right)` and errors on empty or out-of-range intervals; `update(index,
+value)` replaces one element and recomputes ancestors, erroring on an invalid
+index. Construction is O(n), queries and updates are O(log n).
 
 ## Ordered B-trees
 
