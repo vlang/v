@@ -2175,6 +2175,8 @@ println(anums) // => [1, 10, 100]
 println(typeof(anums).name) // => []int
 ```
 
+You can also index the value directly where a function returns a fixed size array.
+
 Whole fixed size arrays and their ranges can be passed to mutable array parameters.
 These arguments borrow the original elements, so writes through either the array parameter
 or another alias are immediately visible through both. Returned or stored views keep sharing
