@@ -1,9 +1,9 @@
-module types
+module main
 
 import os
 
 fn test_identical_nested_match_conditions_are_still_rejected() {
-	path := os.join_path(os.vtmp_dir(), 'v3_match_pattern_identity_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_match_pattern_identity_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'struct Params { values []int }
 fn choose(p Params) int {
@@ -21,7 +21,7 @@ fn main() { println(choose(Params{})) }
 }
 
 fn test_cast_target_in_index_selector_distinguishes_match_conditions() {
-	path := os.join_path(os.vtmp_dir(), 'v3_cast_index_pattern_identity_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_cast_index_pattern_identity_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'struct A { x int }
 struct B { x int }

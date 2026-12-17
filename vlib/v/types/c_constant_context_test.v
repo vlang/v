@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_c_integer_constant_adopts_numeric_alias_call_context() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_constant_context_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_constant_context_${os.getpid()}.c.v')
 	os.write_file(path, 'module main\n\ntype Flag = uint\n\nfn consume(value Flag) {}\n\nfn main() { consume(C.TEST_FLAG) }\n')!
 	defer {
 		os.rm(path) or {}
@@ -20,7 +20,7 @@ fn test_c_integer_constant_adopts_numeric_alias_call_context() {
 }
 
 fn test_windows_invalid_handle_constant_has_pointer_type() {
-	path := os.join_path(os.vtmp_dir(), 'v3_invalid_handle_constant_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_invalid_handle_constant_${os.getpid()}.c.v')
 	os.write_file(path, 'module main
 
 fn C.GetStdHandle(kind int) voidptr
@@ -50,7 +50,7 @@ fn main() {
 }
 
 fn test_windows_invalid_handle_constant_pointer_type_in_both_comparison_orders() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_pointer_constant_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_pointer_constant_${os.getpid()}.c.v')
 	os.write_file(path, 'module main
 fn C.get_handle() voidptr
 fn main() {
@@ -74,7 +74,7 @@ fn main() {
 }
 
 fn test_c_integer_constants_do_not_become_handle_pointers() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_integer_pointer_mismatch_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_integer_pointer_mismatch_${os.getpid()}.c.v')
 	os.write_file(path, 'module main
 fn C.get_handle() voidptr
 fn main() {

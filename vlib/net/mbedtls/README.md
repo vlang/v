@@ -1,9 +1,12 @@
 # net.mbedtls
 
-With `validate: true` and an empty `verify`, SSL clients load trusted CA certificates from
-`SSL_CERT_FILE` when it names an existing file, or from the first available common system CA
-bundle. Initialization fails if no bundle is found or the selected bundle cannot be loaded.
-Set `verify` explicitly to select a CA file or in-memory CA certificates instead.
+With `validate: true` and an empty `verify`, SSL clients load trusted CA certificates from the
+OS trust store: `SSL_CERT_FILE` when set (authoritatively), otherwise the first available common
+system CA bundle. An existing but empty or unreadable store is an error; it is never silently
+replaced with public roots. Applications on systems without a trust store can opt in to the
+embedded Mozilla snapshot by importing `net.mbedtls.fallback` and calling
+`fallback.install()`. Set `verify` explicitly to select a CA file or in-memory CA certificates
+instead; an explicit bundle always replaces the default store.
 Loading a CA bundle does not configure a client certificate. Servers that request optional
 client authentication can accept clients without `cert` and `cert_key`.
 

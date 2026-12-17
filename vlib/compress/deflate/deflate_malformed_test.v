@@ -32,18 +32,26 @@ fn collect(chunk []u8, userdata voidptr) int {
 
 // in_zlib puts a raw DEFLATE stream that decodes to `plain` in a zlib container.
 fn in_zlib(raw []u8, plain []u8) []u8 {
-	mut z := [u8(0x78), 0x9c]
-	z << raw
-	z << binary.big_endian_get_u32(adler32.sum(plain))
+	trailer := 2 + raw.len
+	mut z := []u8{len: trailer + 4}
+	z[0] = 0x78
+	z[1] = 0x9c
+	copy(mut z[2..trailer], raw)
+	binary.big_endian_put_u32_at(mut z, adler32.sum(plain), trailer)
 	return z
 }
 
 // in_gzip puts a raw DEFLATE stream that decodes to `plain` in a gzip container.
 fn in_gzip(raw []u8, plain []u8) []u8 {
-	mut g := [u8(0x1f), 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff]
-	g << raw
-	g << binary.little_endian_get_u32(crc32.sum(plain))
-	g << binary.little_endian_get_u32(u32(plain.len))
+	trailer := 10 + raw.len
+	mut g := []u8{len: trailer + 8}
+	g[0] = 0x1f
+	g[1] = 0x8b
+	g[2] = 8
+	g[9] = 0xff
+	copy(mut g[10..trailer], raw)
+	binary.little_endian_put_u32_at(mut g, crc32.sum(plain), trailer)
+	binary.little_endian_put_u32_at(mut g, u32(plain.len), trailer + 4)
 	return g
 }
 
@@ -62,7 +70,7 @@ fn decode_error(raw []u8) string {
 	} else {
 		msg = err.msg()
 	}
-	mut errors := []string{}
+	mut errors := []string{cap: 8}
 	zlib.decompress_with_callback(z, collect, &sink) or { errors << err.msg() }
 	gzip.decompress_with_callback(g, collect, &sink) or { errors << err.msg() }
 	zlib.decompress(z) or { errors << err.msg() }
@@ -95,7 +103,8 @@ fn decode_problem(raw []u8, plain []u8) string {
 	if n != plain.len {
 		return '${n} bytes delivered, expected ${plain.len}'
 	}
-	mut outputs := [sink.out]
+	mut outputs := [][]u8{cap: 9}
+	outputs << sink.out
 	mut zlib_sink := Sink{}
 	zlib.decompress_with_callback(z, collect, &zlib_sink) or { return 'error: ${err.msg()}' }
 	outputs << zlib_sink.out
@@ -129,20 +138,23 @@ mut:
 }
 
 fn (mut b Bits) put(value int, count int) {
-	for i in 0 .. count {
+	mut remaining := count
+	mut bits := value
+	for remaining > 0 {
 		if b.used == 0 {
 			b.buf << u8(0)
 		}
-		b.buf[b.buf.len - 1] |= u8(((value >> i) & 1) << b.used)
-		b.used = (b.used + 1) & 7
+		n := if remaining < 8 - b.used { remaining } else { 8 - b.used }
+		b.buf[b.buf.len - 1] |= u8((bits & ((1 << n) - 1)) << b.used)
+		b.used = (b.used + n) & 7
+		bits >>= n
+		remaining -= n
 	}
 }
 
 // pad appends zero bits, for a block that is rejected before its data is read.
 fn (mut b Bits) pad(count int) {
-	for _ in 0 .. count {
-		b.put(0, 1)
-	}
+	b.put(0, count)
 }
 
 // code writes the code of symbol `sym` in the canonical Huffman code that the code
@@ -183,6 +195,10 @@ const cl_order = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 
 // code of 4 bits.
 const plain_cl = []int{len: 19, init: if index < 16 { 4 } else { 0 }}
 
+// With equal lengths, each plain_cl code is the symbol itself. Reverse its
+// four bits because Bits.put writes the low bit first.
+const plain_cl_codes = [0, 8, 4, 12, 2, 10, 6, 14, 1, 9, 5, 13, 3, 11, 7, 15]!
+
 // header starts a final dynamic block (RFC 1951 §3.2.7) that announces `hlit`
 // literal/length and `hdist` distance code lengths, written with the code length
 // code `cl`. The code lengths, and then the data, are up to the caller.
@@ -204,10 +220,10 @@ fn header(hlit int, hdist int, cl []int) Bits {
 fn dynamic_block(litlen []int, dist []int) Bits {
 	mut b := header(litlen.len, dist.len, plain_cl)
 	for l in litlen {
-		b.code(plain_cl, l)
+		b.put(plain_cl_codes[l], 4)
 	}
 	for l in dist {
-		b.code(plain_cl, l)
+		b.put(plain_cl_codes[l], 4)
 	}
 	return b
 }
@@ -404,7 +420,7 @@ fn test_too_many_literal_length_or_distance_codes() {
 	b.code(litlen, 285) // a match of length 258
 	b.put(0, 1) // at distance 1
 	b.code(litlen, end_of_block)
-	assert decode_problem(b.buf, 'a'.repeat(259).bytes()) == ''
+	assert decode_problem(b.buf, []u8{len: 259, init: `a`}) == ''
 	one_more := code_lengths(287, used)
 	b = dynamic_block(one_more, no_distances)
 	b.code(one_more, lit_a)

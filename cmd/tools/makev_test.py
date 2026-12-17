@@ -28,6 +28,11 @@ def routine(name: str) -> str:
     return SOURCE[match.start():stop]
 
 
+def command_text(line: str) -> str:
+    # Programs found on PATH run through call, so a .cmd shim returns.
+    return line.lstrip().removeprefix("call ")
+
+
 class BootstrapConfigurationTests(unittest.TestCase):
     def test_bootstrap_prepares_a_temporary_uint_compatible_snapshot(self):
         build = routine("build")
@@ -46,7 +51,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
             with self.subTest(compiler=compiler):
                 commands = [
                     line for line in routine("build_bootstrap_with_" + compiler).splitlines()
-                    if line.lstrip().startswith('"!' + compiler + '_exe!" ')
+                    if command_text(line).startswith('"!' + compiler + '_exe!" ')
                     and '"%V_C_FILE%"' in line
                 ]
                 self.assertEqual(len(commands), 1)
@@ -58,7 +63,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
         # -B selects TCC's runtime, not the snapshot's V header search root.
         command = next(
             line for line in routine("build_bootstrap_with_tcc").splitlines()
-            if line.lstrip().startswith('"!tcc_exe!" ') and '"%V_C_FILE%"' in line
+            if command_text(line).startswith('"!tcc_exe!" ') and '"%V_C_FILE%"' in line
         )
         self.assertIn(' -I "%~dp0." ', command)
         # An unescaped trailing backslash before a closing Windows quote is
@@ -71,7 +76,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
         # assertion rather than joining the compiler loop above.
         commands = [
             line for line in routine("build_bootstrap_with_msvc").splitlines()
-            if line.lstrip().startswith("cl ") and '"%V_C_FILE%"' in line
+            if command_text(line).startswith("cl ") and '"%V_C_FILE%"' in line
         ]
         self.assertEqual(len(commands), 1)
         self.assertIn("%VC_BOOTSTRAP_DEFINE%", commands[0])
@@ -115,7 +120,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
                 with self.subTest(compiler=compiler, stage=stage):
                     body = routine("build_" + stage + "_with_" + compiler)
                     prefix = "cl " if compiler == "msvc" else '"!' + compiler + '_exe!" '
-                    links = [line for line in body.splitlines() if line.lstrip().startswith(prefix)
+                    links = [line for line in body.splitlines() if command_text(line).startswith(prefix)
                              and ('"%V_C_FILE%"' in line or '"%V_STAGE_C%"' in line)]
                     self.assertEqual(len(links), 1)
                     if compiler != "tcc":
@@ -132,6 +137,20 @@ class BootstrapConfigurationTests(unittest.TestCase):
                     ), lines[select_at:link_at + 1])
                     self.assertIn(" %TCC_OPENLIBM% ", links[0])
 
+    def test_tcc_links_import_fma_like_vlib_math(self):
+        # vlib/math calls C99 fma, which TCC's MSVCRT and OpenLibm lack. V's own TCC
+        # builds import it from the Universal CRT through math's #flag, which these
+        # direct links of generated C do not see.
+        math_flags = (ROOT / "vlib" / "math" / "float_ops.c.v").read_text(encoding="utf-8")
+        self.assertIn("#flag windows @VEXEROOT/vlib/math/fma_windows_tcc.def", math_flags)
+        self.assertIn('set TCC_UCRT_IMPORTS="%~dp0vlib\\math\\fma_windows_tcc.def"\n', SOURCE)
+        for stage in ("bootstrap", "stage"):
+            with self.subTest(stage=stage):
+                links = [line for line in routine("build_" + stage + "_with_tcc").splitlines()
+                         if line.startswith('"!tcc_exe!" ')]
+                self.assertEqual(len(links), 1)
+                self.assertIn(" %TCC_OPENLIBM% %TCC_UCRT_IMPORTS% ", links[0])
+
     def test_msvc_fallbacks_build_the_next_stage(self):
         attempts = re.findall(
             r"call :build_msvc_stage (tcc|msvc|clang|gcc)\b", routine("msvc_strap")
@@ -141,7 +160,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
     def test_clang_generation_matches_the_stage_compiler(self):
         commands = routine("build_stage_with_clang").splitlines()
         configure = next(line for line in commands if line.startswith("set stage_vflags="))
-        compile_c = next(line for line in commands if line.lstrip().startswith('"!clang_exe!" '))
+        compile_c = next(line for line in commands if command_text(line).startswith('"!clang_exe!" '))
         self.assertIn('!clang_vflags!', configure)
         self.assertIn('if !clang_msvc! EQU 1 set stage_vflags=-cc msvc', routine('build_stage_with_clang'))
         self.assertNotIn('--target=', compile_c)
@@ -161,27 +180,27 @@ class BootstrapConfigurationTests(unittest.TestCase):
         for label in ("build_bootstrap_with_clang", "build_stage_with_clang"):
             with self.subTest(label=label):
                 command = next(line.strip() for line in routine(label).splitlines()
-                               if line.lstrip().startswith('"!clang_cl_exe!" '))
+                               if command_text(line).startswith('"!clang_cl_exe!" '))
                 self.assertIn('/std:c11', command)
                 self.assertIn('/link /STACK:33554432', command)
                 self.assertIn('/DV_INT128_PORTABLE=1', command)
                 self.assertNotIn('-municode', command)
                 gnu_command = next(line.strip() for line in routine(label).splitlines()
-                                   if line.lstrip().startswith('"!clang_exe!" '))
+                                   if command_text(line).startswith('"!clang_exe!" '))
                 self.assertNotIn('V_INT128_PORTABLE', gnu_command)
         self.assertIn('set updated_vflags=!clang_vflags!', routine('clang_strap'))
 
     def test_directly_linked_stage_does_not_require_gc(self):
         generate = next(
             line for line in routine("generate_stage_c").splitlines()
-            if line.lstrip().startswith('"%V_BOOTSTRAP%" ')
+            if command_text(line).startswith('"%V_BOOTSTRAP%" ')
         )
         self.assertIn("-gc none", generate)
 
     def test_bootstrap_only_emits_c_and_never_spawns_a_stage_compiler(self):
         commands = [
             line for line in SOURCE.splitlines()
-            if line.lstrip().startswith('"%V_BOOTSTRAP%" ')
+            if command_text(line).startswith('"%V_BOOTSTRAP%" ')
         ]
         self.assertEqual(len(commands), 1)
         self.assertIn('-o "%V_STAGE_C%" cmd/v', commands[0])
@@ -197,7 +216,7 @@ class BootstrapConfigurationTests(unittest.TestCase):
                     "if !ERRORLEVEL! NEQ 0 exit /b !ERRORLEVEL!", body
                 )
                 prefix = "cl " if compiler == "msvc" else '"!' + compiler + '_exe!" '
-                link = next(line for line in body.splitlines() if line.lstrip().startswith(prefix))
+                link = next(line for line in body.splitlines() if command_text(line).startswith(prefix))
                 self.assertIn('"%V_STAGE_C%"', link)
                 self.assertIn('"%V_STAGE%"', link)
                 self.assertNotIn("%VC_BOOTSTRAP_DEFINE%", link)
@@ -288,7 +307,8 @@ class BatchExecutionTests(unittest.TestCase):
             clang.write_text('@echo off\necho x86_64-w64-windows-gnu\n', encoding="utf-8")
             lines = routine("build_bootstrap_with_clang").splitlines()
             for index, line in enumerate(lines):
-                if line.lstrip().startswith(('"!clang_exe!" ', '"!clang_cl_exe!" ')):
+                command = command_text(line)
+                if command.startswith(('"!clang_exe!" ', '"!clang_cl_exe!" ')):
                     lines[index] = "call :stub_compile"
             script = "\n".join([
                 "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
@@ -310,6 +330,70 @@ class BatchExecutionTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn("target=x86_64-w64-windows-gnu", result.stdout)
             self.assertIn("mode=0", result.stdout)
+
+    def test_compilers_found_on_path_return_when_they_are_cmd_shims(self):
+        # clang, gcc and cl come from PATH and may be .cmd shims. A shim run
+        # without call ends the routine at once, skipping the rest of it: the
+        # cleanup after a link, and the message and --version after a failed
+        # Clang or GCC bootstrap. Each run of the compiler must come back.
+        with tempfile.TemporaryDirectory(prefix="makev compiler shims ") as directory:
+            workdir = Path(directory)
+            shim = workdir / "compiler shim" / "cc.cmd"
+            shim.parent.mkdir()
+            shim.write_bytes(
+                b"@echo off\r\n"
+                b'if "%~1" == "-dumpmachine" (echo x86_64-w64-windows-gnu& exit /b 0)\r\n'
+                b"echo ran compiler %1\r\n"
+                b"exit /b %STUB_EXIT%\r\n"
+            )
+            # MSVC's cl is run by name, so its shim is found on PATH (System32 keeps where).
+            shutil.copyfile(shim, shim.parent / "cl.cmd")
+            system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+            path = os.pathsep.join([str(shim.parent), system32])
+            for name, variable in (
+                ("build_bootstrap_with_clang", "clang_exe"),
+                ("build_stage_with_clang", "clang_exe"),
+                ("build_bootstrap_with_gcc", "gcc_exe"),
+                ("build_stage_with_gcc", "gcc_exe"),
+                ("build_bootstrap_with_msvc", "unused"),
+                ("build_stage_with_msvc", "unused"),
+            ):
+                script = "\n".join([
+                    "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
+                    'set "' + variable + "=" + str(shim) + '"',
+                    "set clang_msvc=0",
+                    "call :" + name,
+                    "echo returned rc=!ERRORLEVEL!",
+                    "exit /b 0",
+                    routine(name), routine("configure_clang_target"),
+                    ":resolve_executable", 'set "resolved_exe=!clang_exe!"', "exit /b 0",
+                    ":find_gcc_exe", "exit /b 0",
+                    ":generate_stage_c", "exit /b 0",
+                    ":try_delete", "echo cleaned up %~1", "exit /b 0",
+                ])
+                harness = workdir / "shim harness.bat"
+                harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+                # Only a failed Clang or GCC bootstrap goes on to print the version.
+                prints_version = not name.startswith("build_stage") and not name.endswith("msvc")
+                cleans_up = not prints_version
+                for stub_exit, expected_rc, expected_runs in (
+                    (0, 0, 1),
+                    (3, 1 if prints_version else 3, 2 if prints_version else 1),
+                ):
+                    with self.subTest(routine=name, stub_exit=stub_exit):
+                        result = subprocess.run(
+                            [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)],
+                            cwd=workdir,
+                            env=dict(os.environ, STUB_EXIT=str(stub_exit), PATH=path),
+                            capture_output=True, text=True, errors="replace",
+                            timeout=15, check=False,
+                        )
+                        output = result.stdout + result.stderr
+                        self.assertEqual(result.returncode, 0, output)
+                        self.assertIn("returned rc=" + str(expected_rc), output)
+                        self.assertEqual(output.count("ran compiler"), expected_runs, output)
+                        if cleans_up:
+                            self.assertIn("cleaned up", output)
 
     def test_clang_target_configuration_preserves_the_installed_runtime(self):
         with tempfile.TemporaryDirectory(prefix="makev clang target ") as directory:
@@ -350,6 +434,85 @@ class BatchExecutionTests(unittest.TestCase):
                         self.assertIn("mode=" + expected_mode, result.stdout)
                         self.assertIn(str(clang_cl if expected_mode == "1" else clang), result.stdout)
                         self.assertNotIn("--target", result.stdout)
+
+    def test_compat_script_runs_with_powershell_else_pwsh(self):
+        # Windows PowerShell stays first; pwsh runs only when powershell is not
+        # on PATH, and with neither the build stops through :error. The chosen
+        # program may be a .cmd shim, so control must come back to :build: a
+        # zero exit continues, a nonzero exit goes to :error without trying
+        # the other program.
+        build = routine("build")
+        found = [build.find("call :resolve_executable " + name) for name in ("powershell", "pwsh")]
+        self.assertTrue(any(index >= 0 for index in found), "no powershell lookup in :build")
+        first = min(index for index in found if index >= 0)
+        start = build.rindex("\n", 0, first) + 1
+        script_line = build.index("\n", build.index("vc_compat_uint.ps1", start)) + 1
+        check = "if !ERRORLEVEL! NEQ 0 goto :error\n"
+        self.assertTrue(build.startswith(check, script_line), "no exit check after the script")
+        lookup = build[start:script_line + len(check)]
+        self.assertIn('"!resolved_exe!" -NoProfile', lookup)
+        with tempfile.TemporaryDirectory(prefix="makev powershell lookup ") as directory:
+            workdir = Path(directory)
+            stubs = {}
+            for name in ("powershell", "pwsh"):
+                stub_dir = workdir / (name + " stub")
+                stub_dir.mkdir()
+                (stub_dir / (name + ".cmd")).write_bytes(
+                    b"@echo off\r\necho ran " + name.encode() + b" %*\r\nexit /b %STUB_EXIT%\r\n"
+                )
+                stubs[name] = str(stub_dir)
+            script = "\n".join([
+                "@echo off", "setlocal EnableExtensions EnableDelayedExpansion",
+                'set "V_C_FILE=v_win.c"', 'set "vc_dir=vc"',
+                lookup,
+                "echo continued after the compat script",
+                "exit /b 0",
+                routine("resolve_executable"),
+                ":error", "echo error label reached", "exit /b 1",
+            ])
+            harness = workdir / "lookup harness.bat"
+            harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+            # System32 keeps where.exe; Windows PowerShell lives in a subfolder of it.
+            system32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+            for path_dirs, expected, stub_exit in (
+                ([stubs["powershell"], stubs["pwsh"]], "powershell", 0),
+                ([stubs["pwsh"], stubs["powershell"]], "powershell", 0),
+                ([stubs["pwsh"]], "pwsh", 0),
+                ([stubs["powershell"]], "powershell", 0),
+                ([stubs["powershell"], stubs["pwsh"]], "powershell", 3),
+                ([stubs["pwsh"]], "pwsh", 3),
+                ([], None, 0),
+            ):
+                with self.subTest(path=[Path(d).name for d in path_dirs], stub_exit=stub_exit):
+                    env = dict(os.environ, PATH=os.pathsep.join(path_dirs + [system32]),
+                               STUB_EXIT=str(stub_exit))
+                    result = subprocess.run(
+                        [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)],
+                        cwd=workdir, env=env, capture_output=True, text=True,
+                        errors="replace", timeout=15, check=False,
+                    )
+                    output = result.stdout + result.stderr
+                    if expected is None:
+                        self.assertEqual(result.returncode, 1, output)
+                        self.assertIn("Neither powershell nor pwsh was found on PATH", output)
+                        self.assertIn("error label reached", output)
+                        # The guard stops before an empty command is run.
+                        self.assertNotIn("ran ", output)
+                        self.assertNotIn("is not recognized", output)
+                        self.assertNotIn("continued after", output)
+                    else:
+                        self.assertIn("ran " + expected + " -NoProfile", output)
+                        self.assertIn("vc_compat_uint.ps1", output)
+                        other = "pwsh" if expected == "powershell" else "powershell"
+                        self.assertNotIn("ran " + other, output)
+                        if stub_exit == 0:
+                            self.assertEqual(result.returncode, 0, output)
+                            self.assertIn("continued after the compat script", output)
+                            self.assertNotIn("error label reached", output)
+                        else:
+                            self.assertEqual(result.returncode, 1, output)
+                            self.assertIn("error label reached", output)
+                            self.assertNotIn("continued after", output)
 
     def test_tcc_links_use_the_installed_bundle_openlibm(self):
         # Updating an existing checkout does not switch its branch, and --local
@@ -423,6 +586,7 @@ class BatchExecutionTests(unittest.TestCase):
                     "exit /b !ERRORLEVEL!",
                     body,
                     routine("select_tcc_openlibm"),
+                    routine("resolve_executable"),
                     ":download_tcc",
                     '>>"download.txt" echo update existing checkout',
                     "exit /b 0",
@@ -459,8 +623,96 @@ class BatchExecutionTests(unittest.TestCase):
                     self.assertEqual(link.lower().count("openlibm.o"), 1 if present else 0, link)
                     if present:
                         self.assertIn(' "' + str(openlibm) + '" ', link)
+                    fma_imports = workdir / "vlib" / "math" / "fma_windows_tcc.def"
+                    self.assertEqual(link.count(' "' + str(fma_imports) + '" '), 1, link)
                     self.assertIn("-Wl,-stack=33554432", link)
                     self.assertNotIn("stale value", link)
+
+    def test_tcc_update_clones_when_the_folder_is_not_a_checkout(self):
+        # Without a .git of its own, git pull would search upward and run in the
+        # V checkout, and TCC would never be cloned. Like GNUmakefile's fresh_tcc,
+        # a folder that is not a checkout is removed and cloned again.
+        for state in ("missing", "empty", "files", "locked", "checkout", "worktree"):
+            with self.subTest(state=state), tempfile.TemporaryDirectory(
+                prefix="makev TCC update "
+            ) as directory:
+                workdir = Path(directory)
+                tcc_dir = workdir / "thirdparty" / "tcc"
+                stray = tcc_dir / "lib" / "stray.txt"
+                log = workdir / "calls.txt"
+                if state != "missing":
+                    tcc_dir.mkdir(parents=True)
+                if state not in ("missing", "empty"):
+                    stray.parent.mkdir()
+                    stray.write_text("not from a clone", encoding="utf-8")
+                if state == "checkout":
+                    (tcc_dir / ".git").mkdir()
+                if state == "worktree":
+                    (tcc_dir / ".git").write_text("gitdir: elsewhere\n", encoding="utf-8")
+                if state in ("checkout", "worktree"):
+                    (tcc_dir / "tcc.exe").write_text("installed", encoding="utf-8")
+                bin_dir = workdir / "bin"
+                bin_dir.mkdir()
+                # The shim logs each git command and the folder it ran in.
+                (bin_dir / "git.cmd").write_bytes(
+                    b'@echo off\r\n>>"%test_log%" echo git %* in %CD%\r\nexit /b 0\r\n'
+                )
+                preamble = SOURCE[:SOURCE.index(":verifyopt\n")]
+                preamble = preamble.replace("%~dp0", str(workdir) + "\\")
+                script = "\n".join([
+                    preamble,
+                    "call :download_tcc",
+                    "exit /b !ERRORLEVEL!",
+                    routine("download_tcc"),
+                    # Like git clone, the stub refuses a folder that is not empty.
+                    ":bootstrap_tcc",
+                    '>>"%test_log%" echo bootstrap',
+                    'dir /b /a "%tcc_dir%" 2>nul | findstr "^" >nul && exit /b 128',
+                    'if not exist "%tcc_dir%" mkdir "%tcc_dir%"',
+                    '>"%tcc_exe%" echo cloned',
+                    "exit /b 0",
+                    ":patch_tcc_defs",
+                    "exit /b 0",
+                    ":error",
+                    "exit /b 1",
+                ])
+                harness = workdir / "TCC update.bat"
+                harness.write_bytes(script.replace("\n", "\r\n").encode("utf-8"))
+                env = dict(os.environ, test_log=str(log),
+                           PATH=str(bin_dir) + os.pathsep + os.environ.get("PATH", ""))
+                env.pop("TCC_GIT", None)
+                env.pop("TCC_BRANCH", None)
+                command = [os.environ.get("ComSpec", "cmd.exe"), "/d", "/c", str(harness)]
+                # An open file without delete sharing keeps rmdir from removing it.
+                held = open(stray, encoding="utf-8") if state == "locked" else None
+                try:
+                    result = subprocess.run(
+                        command, cwd=workdir, env=env, capture_output=True, text=True,
+                        errors="replace", timeout=45, check=False,
+                    )
+                finally:
+                    if held is not None:
+                        held.close()
+                output = result.stdout + result.stderr
+                calls = log.read_text(encoding="utf-8").splitlines() if log.exists() else []
+                self.assertEqual("is not a git checkout" in output,
+                                 state in ("empty", "files", "locked"), output)
+                if state in ("checkout", "worktree"):
+                    self.assertEqual([call.lower() for call in calls],
+                                     [("git pull --rebase --quiet in " + str(tcc_dir)).lower()],
+                                     output)
+                    self.assertTrue(stray.is_file(), output)
+                elif state == "locked":
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertEqual(calls, [], output)
+                    self.assertIn("Could not remove", output)
+                    self.assertTrue(stray.is_file(), output)
+                else:
+                    self.assertEqual(result.returncode, 0, output)
+                    self.assertEqual(calls, ["bootstrap"], output)
+                    self.assertFalse(stray.exists(), output)
+                    self.assertEqual((tcc_dir / "tcc.exe").read_text(encoding="utf-8").strip(),
+                                     "cloned", output)
 
     def test_tcc_bootstrap_links_external_helpers_without_an_existing_compiler(self):
         if not (ROOT / "thirdparty" / "tcc" / "tcc.exe").is_file():
@@ -472,9 +724,9 @@ class BatchExecutionTests(unittest.TestCase):
             # snapshots embedded static definitions and hid missing link inputs.
             snapshot_source = r"""
 #include <stddef.h>
-void *v3_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
-int v3_win_thread_is_current(unsigned int);
-int v3_win_thread_join(void *);
+void *v_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
+int v_win_thread_is_current(unsigned int);
+int v_win_thread_join(void *);
 unsigned long long v_time_ticks_ms(void);
 int v_toolcache_close_handle(void *);
 void *v_toolcache_create_file_w(const unsigned short *, unsigned int,
@@ -487,9 +739,9 @@ int v_toolcache_root_is_private(const unsigned short *);
 
 /* Relocations keep every helper referenced, even with an optimizing compiler. */
 void (*const helpers[])(void) = {
-    (void (*)(void))v3_win_thread_create,
-    (void (*)(void))v3_win_thread_is_current,
-    (void (*)(void))v3_win_thread_join,
+    (void (*)(void))v_win_thread_create,
+    (void (*)(void))v_win_thread_is_current,
+    (void (*)(void))v_win_thread_join,
     (void (*)(void))v_time_ticks_ms,
     (void (*)(void))v_toolcache_close_handle,
     (void (*)(void))v_toolcache_create_file_w,
@@ -503,7 +755,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof(helpers) / sizeof(helpers[0]); ++i) {
         if (helpers[i] == NULL) return 1;
     }
-    return v_time_ticks_ms() == 0 || v3_win_thread_is_current(0);
+    return v_time_ticks_ms() == 0 || v_win_thread_is_current(0);
 }
 """
             # Use the actual configuration and bootstrap routine, including its
@@ -564,7 +816,7 @@ int main(void) {
         lines = body.splitlines()
         replacements = {"generate": 0, "link": 0, "final": 0}
         for index, line in enumerate(lines):
-            command = line.lstrip()
+            command = command_text(line)
             if command.startswith('"%V_BOOTSTRAP%" '):
                 lines[index] = command.replace('"%V_BOOTSTRAP%"', "call :stub_generate", 1)
                 replacements["generate"] += 1
@@ -1274,7 +1526,7 @@ int main(void) {
         lines = body.splitlines()
         replaced = {"build": 0, "updated": 0, "run": 0}
         for index, line in enumerate(lines):
-            command = line.lstrip()
+            command = command_text(line)
             if command.startswith('"%V_STAGE%" ') or command.startswith('"%V_EXE%" '):
                 lines[index] = "call :stub_build " + command.split(" ", 1)[1]
                 replaced["build"] += 1

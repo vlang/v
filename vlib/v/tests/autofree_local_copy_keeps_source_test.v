@@ -265,28 +265,32 @@ fn test_drops_after_a_map_of_an_if_expression_stay_in_their_block() {
 	assert copy_tokens('x"a+b', ['a', 'c']) == ['b', 'c', 'xx', '']
 }
 
-// Storing a local into a map value moves it: the map holds the local's own buffer and
-// frees it. A copy would leave the local's buffer without an owner, so it would leak.
+// Storing a local into a map value gives the map its own copy, which the map frees; the
+// local still frees its own buffer at the end of its scope.
 struct Pager {
 mut:
 	cache map[int][]u8
 }
 
-fn (mut p Pager) load(n int) voidptr {
+fn (mut p Pager) load(n int) int {
 	mut buf := []u8{len: 4}
 	buf[0] = u8(n)
-	data := buf.data
 	p.cache[n] = buf
-	return data
+	buf[1] = 7
+	return buf.len
 }
 
-fn test_a_local_stored_into_a_map_value_is_moved() {
+fn test_a_local_stored_into_a_map_value_keeps_its_value() {
 	mut p := Pager{}
 	for i in 0 .. 3 {
-		data := p.load(i)
-		assert p.cache[i].data == data
+		assert p.load(i) == 4
 		assert p.cache[i][0] == u8(i)
+		assert p.cache[i][1] == 0
 	}
+	p.cache[1][0] = 9
+	assert p.cache[0][0] == 0
+	assert p.cache[1][0] == 9
+	assert p.cache[2][0] == 2
 }
 
 // A map read with an `or` block (`m[k] or { ... }`) lowers to an `if`, whose found branch

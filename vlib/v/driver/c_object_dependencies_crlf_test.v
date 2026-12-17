@@ -5,7 +5,7 @@ import os
 // A compiler on Windows lists the dependencies of `-M` with CRLF line ends. The
 // list must read as it does with LF ones, or no C object is ever cached there.
 fn test_c_object_dependencies_read_crlf_line_continuations() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_crlf_deps_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_crlf_deps_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

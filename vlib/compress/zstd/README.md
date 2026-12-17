@@ -21,5 +21,5 @@ fn main() {
 For a runnable example in this repository, see
 [examples/read_zstd_file.v](examples/read_zstd_file.v).
 
-`read_zstd_files_test.v` is a test file. Run it with
-`v test read_zstd_files_test.v`, not with `v read_zstd_files_test.v`.
+`zstd_files_and_tcc_compile_test.v` is a test file. Run it with
+`v test zstd_files_and_tcc_compile_test.v`, not with `v zstd_files_and_tcc_compile_test.v`.

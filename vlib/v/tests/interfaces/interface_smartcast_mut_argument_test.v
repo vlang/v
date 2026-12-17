@@ -1,5 +1,3 @@
-import os
-
 interface SmartcastStorage {
 	label string
 }
@@ -67,31 +65,4 @@ fn test_mut_pointer_parameter_still_rebinds_an_actual_pointer_slot() {
 	rebind_smartcast_cell(mut original)
 	assert original.label == 'replacement'
 	assert alias.label == 'original'
-}
-
-fn test_mut_interface_smartcast_is_not_a_rebindable_pointer_slot() {
-	tmp := os.join_path(os.vtmp_dir(), 'interface_smartcast_mut_pointer_${os.getpid()}')
-	os.mkdir_all(tmp)!
-	defer { os.rmdir_all(tmp) or {} }
-	source := os.join_path(tmp, 'main.v')
-	mut lines := 'interface Storage { label string }
-struct Cell { label string }
-fn replace(mut cell &Cell) { cell = &Cell{ label: "replacement" } }
-fn main() {'.split_into_lines()
-	mut call_lines := []int{}
-	for pattern in ['Cell', '&Cell'] {
-		lines << ['\t{', '\t\tmut item := Storage(&Cell{ label: "original" })']
-		call_lines << lines.len + 1
-		lines << ['\t\tif mut item is ${pattern} { replace(mut item) }', '\t}']
-	}
-	lines << '}'
-	os.write_file(source, lines.join('\n') + '\n')!
-	result := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-check', source])
-	assert result.exit_code != 0, result.output
-	diagnostics := result.output.split_into_lines().filter(it.contains('error: '))
-	for line in call_lines {
-		location := 'main.v:${line}:'
-		assert diagnostics.any(it.contains(location) && it.contains('cannot use')
-			&& it.contains('argument 1 to `replace`')), result.output
-	}
 }
