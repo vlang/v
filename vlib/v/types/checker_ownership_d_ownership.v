@@ -4888,11 +4888,13 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if node.children_count != 1 {
 			return true, false, false
 		}
-		expr_id := tc.a.child(&node, 0)
+		expr_id := tc.ownership_unwrap_unsafe_value(tc.a.child(&node, 0))
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id) {
-			return true, true, false
+			// A returned call result that already owns its storage carries that
+			// ownership to the caller, who must release it. A literal needs none.
+			return true, true, tc.ownership_prescan_expr_carries_owner(expr_id)
 		}
 		wraps_buffer := tc.ownership_string_wraps_fresh_local_buffer(fn_node, expr_id)
 		return true, wraps_buffer, wraps_buffer
@@ -4912,6 +4914,22 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_expr_carries_owner reports a call whose result is already an
+// owner: the callee either transfers its own fresh storage or a function the
+// prescan recorded as returning owned values. Resolving the callee records the
+// dependency that rescans the caller once the callee's summary changes.
+fn (mut tc TypeChecker) ownership_prescan_expr_carries_owner(id flat.NodeId) bool {
+	node := tc.a.node(id)
+	if node.kind != .call {
+		return false
+	}
+	if info := tc.ownership_prescan_call_info(*node, map[string]Type{}) {
+		st := tc.ownership_state()
+		return info.name in st.ownership_fns || st.fresh_string_returns[info.name]
+	}
+	return false
 }
 
 // ownership_prescan_param_interp_allocates reports a single-part interpolation, such as
@@ -5320,7 +5338,8 @@ fn (tc &TypeChecker) ownership_buffer_allocation_is_local(id flat.NodeId, name s
 			return false
 		}
 		first_arg = 2
-	} else if callee.value !in ['malloc', 'malloc_noscan', 'malloc_uninit', 'vcalloc', 'vcalloc_noscan'] {
+	} else if callee.value !in ['malloc', 'malloc_noscan', 'malloc_uninit', 'malloc_string_buffer',
+		'vcalloc', 'vcalloc_noscan'] {
 		return false
 	}
 	if !tc.ownership_call_is_builtin(call_id, callee.value) {
@@ -17315,6 +17334,10 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 		// conversion, so their ownership is not visible to the return summary.
 		if name in ['strings.repeat', 'strings.repeat_string']
 			&& tc.ownership_fn_declared_in_stdlib_module(name, 'strings') {
+			return true
+		}
+		// `[]string.join` fills a string struct built over a fresh allocation.
+		if name == 'array.join' && tc.ownership_fn_declared_in_builtin(name) {
 			return true
 		}
 	}

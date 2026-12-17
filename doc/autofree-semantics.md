@@ -134,7 +134,7 @@ A string function counts as returning a new string when each of its returns is a
 literal, a concatenation, a new-string interpolation as above, `clone`,
 `repeat`, `to_upper` or `to_lower` of a string, a call to such a function, or
 `vstring`, `vstring_with_len` or `tos` over a local buffer that the function
-allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
+allocates itself with `malloc`, `malloc_noscan`, `malloc_string_buffer` or `vcalloc`. Apart from that
 return, the function may only index the buffer, reallocate it, and pass it or
 an offset of it to `vmemcpy`, `vmemmove`, `vmemset` (as statements whose result
 is discarded) or `vmemcmp`; any other use,
