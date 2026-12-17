@@ -116,3 +116,44 @@ fn test_link_plan_path_covers_user_flag_plan() {
 fn root_for_link_plan() string {
 	return os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
 }
+
+// In-tree programs whose own C sources (`#flag @DIR/file.c`) include V's
+// vendored Mbed TLS/PSA headers must opt in explicitly: the vendored dirs
+// that net.mbedtls publishes no longer reach user C. native_tls.c.v (the
+// vlibc native TLS probe) failed with `'mbedtls/version.h' file not found`
+// before it added the opt-in.
+fn test_in_tree_user_c_including_vendored_mbedtls_opts_in() {
+	vroot := @VEXEROOT
+	opt_in := '#flag -I @VEXEROOT/thirdparty/mbedtls/include'
+	mut checked := 0
+	for dir in ['vlib', 'examples', 'cmd'] {
+		for vfile in os.walk_ext(os.join_path(vroot, dir), '.v') {
+			if vfile.contains('${os.path_separator}thirdparty${os.path_separator}') {
+				continue
+			}
+			content := os.read_file(vfile) or { continue }
+			if !content.contains('#flag @DIR/') {
+				continue
+			}
+			for line in content.split_into_lines() {
+				trimmed := line.trim_space()
+				if !trimmed.starts_with('#flag @DIR/') {
+					continue
+				}
+				rel := trimmed.all_after('#flag @DIR/').trim_space()
+				if !(rel.ends_with('.c') || rel.ends_with('.cpp') || rel.ends_with('.m')
+					|| rel.ends_with('.mm')) {
+					continue
+				}
+				csrc := os.read_file(os.join_path(os.dir(vfile), rel)) or { continue }
+				if !csrc.contains('<mbedtls/') && !csrc.contains('<psa/')
+					&& !csrc.contains('"mbedtls/') && !csrc.contains('"psa/') {
+					continue
+				}
+				checked++
+				assert content.contains(opt_in), '${vfile}: ${rel} includes vendored Mbed TLS headers without `${opt_in}`'
+			}
+		}
+	}
+	assert checked > 0
+}
