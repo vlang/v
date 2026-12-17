@@ -4,7 +4,7 @@ import v.cmdexec
 const vexe = os.join_path(@VMODROOT, 'v' + $if windows { '.exe' } $else { '' })
 
 fn library_bodies_test_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_bodies_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_bodies_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root

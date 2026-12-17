@@ -1,0 +1,39 @@
+module main
+
+fn get() int {
+	return 100
+}
+
+fn main() {
+	a := u8(200)
+	x := 100
+	i := i64(5)
+	b := u16(3)
+	c := i8(2)
+	y := a * x
+	println(y)
+	println(typeof(y).name)
+	println(typeof(x * i).name)
+	println(typeof(a + b).name)
+	println(typeof(b + a).name)
+	println(typeof(c * a).name)
+	println(typeof(a + 1).name)
+	println(typeof(a + 1000).name)
+	z := a + 100
+	println(z)
+	w := a * get()
+	println(w)
+	f := f32(1.5)
+	println(typeof(f * x).name)
+	println(typeof(f * 2.0).name)
+	println(typeof(f * 2.0 * 1.0).name)
+	d := 2.5
+	println(typeof(f * d).name)
+	n := c * -1
+	println(typeof(n).name)
+	println(n)
+	s := "abc"
+	step := 1
+	p := unsafe { &u8(s.str) + step }
+	println(unsafe { *p })
+}

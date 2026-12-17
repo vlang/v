@@ -109,6 +109,13 @@ fn testsuite_begin() {
 	}
 	mode := os.args[2]
 	if mode in ['leader-success', 'leader-failure'] {
+		$if windows {
+			if os.args[3] != '' {
+				// Windows ticks are system-wide. Report the start before spawning the pipe writer.
+				println('leader-start ${time.ticks()}')
+				os.flush()
+			}
+		}
 		mut writer := os.new_process(os.executable())
 		writer.set_args([timeout_pipe_probe, 'writer', os.args[3], os.args[4]])
 		// Inherit both output pipes and the leader's process group.
@@ -131,6 +138,12 @@ fn testsuite_begin() {
 		println('late descendant stdout')
 		eprintln('late descendant stderr')
 		exit(0)
+	}
+	if mode == 'large-output' {
+		println(os.getwd())
+		println('o'.repeat(262144))
+		eprintln('e'.repeat(262144))
+		exit(7)
 	}
 	if mode == 'fast' {
 		println('fast child stdout')
@@ -176,9 +189,23 @@ fn test_run_with_timeout_keeps_deadline_after_an_early_leader_exit() {
 			os.rm(marker + '.lock') or {}
 		}
 		sw := time.new_stopwatch()
-		result := run_in_mode(os.executable(), [timeout_pipe_probe, 'leader-success', marker, '2500'], '', merge_output, 500)
-		elapsed := sw.elapsed().milliseconds()
+		result, timed_out := run_in_mode_with_env_timed(os.executable(), [
+			timeout_pipe_probe,
+			'leader-success',
+			marker,
+			'2500',
+		], '', merge_output, 500, map[string]string{}, false)
+		mut elapsed := sw.elapsed().milliseconds()
+		$if windows {
+			// cmdexec starts its deadline after CreateProcess. Exclude slow executable startup.
+			finished := time.ticks()
+			started := result.output.all_after('leader-start ').all_before('\n').trim_space().i64()
+			assert started > 0 && started <= finished, result.output
+			elapsed = finished - started
+		}
 		wait_for_timeout_descendant(marker, result.output)
+		assert timed_out, result.output
+		assert !result.output.contains('late descendant'), result.output
 		assert result.exit_code != 0, result.output
 		assert elapsed < 2000, 'inherited pipes bypassed the 500ms deadline: ${elapsed}ms'
 		assert_no_unreaped_child('a timed out early-exiting leader')
@@ -206,4 +233,16 @@ fn test_run_with_timeout_does_not_confuse_empty_open_pipes_with_eof() {
 	assert result.exit_code != 0, result.output
 	assert sw.elapsed().milliseconds() >= timeout_direct_child_ms
 	assert_no_unreaped_child('a quiet native child')
+}
+
+fn test_run_in_with_timeout_drains_large_output_in_work_folder() ! {
+	work := os.join_path(os.vtmp_dir(), 'cmdexec_capture_${os.getpid()}')
+	os.mkdir_all(work)!
+	defer { os.rmdir_all(work) or {} }
+	result := run_in_with_timeout(os.executable(), [timeout_pipe_probe, 'large-output', '', ''],
+		work, 5000)
+	assert result.exit_code == 7
+	assert result.output.contains(os.real_path(work))
+	assert result.output.count('o') >= 262144
+	assert result.output.count('e') >= 262144
 }

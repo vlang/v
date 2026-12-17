@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_return_analysis_preserves_local_noreturn_shadowing() {
-	root := os.join_path(os.vtmp_dir(), 'v3_return_tail_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_return_tail_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
@@ -15,6 +15,7 @@ fn explicit_return() int { panic := fn (_ string) {}; panic("stop"); return 7 }
 ')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := TypeChecker.new(a)
 	tc.collect(a)

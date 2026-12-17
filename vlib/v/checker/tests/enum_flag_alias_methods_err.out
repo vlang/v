@@ -1,0 +1,27 @@
+vlib/v/checker/tests/enum_flag_alias_methods_err.vv:17:18: error: duplicate method `has`, `has` is an enum type built-in method
+   15 | 
+   16 | // The alias has the built-in method, so it cannot declare its own.
+   17 | fn (p PermAlias) has(other PermAlias) bool {
+      |                  ~~~
+   18 |     return p == other
+   19 | }
+vlib/v/checker/tests/enum_flag_alias_methods_err.vv:24:9: error: unknown method or field: `ColorAlias.has`
+   22 |     // Only flag enums have the flag methods, also through an alias.
+   23 |     c := ColorAlias(Color.red)
+   24 |     _ := c.has(.red)
+      |            ~~~~~~~~~
+   25 |     // The methods are on the enum and on one pointer to it.
+   26 |     mut p := Perm.read
+vlib/v/checker/tests/enum_flag_alias_methods_err.vv:24:4: error: assignment mismatch: 1 variable but `has()` returns 0 values
+   22 |     // Only flag enums have the flag methods, also through an alias.
+   23 |     c := ColorAlias(Color.red)
+   24 |     _ := c.has(.red)
+      |       ~~
+   25 |     // The methods are on the enum and on one pointer to it.
+   26 |     mut p := Perm.read
+vlib/v/checker/tests/enum_flag_alias_methods_err.vv:29:7: error: unknown function: pp.has
+   27 |     mut ptr := &p
+   28 |     pp := &ptr
+   29 |     _ := pp.has(.read)
+      |          ~~~~~~~~~~~~~
+   30 | }

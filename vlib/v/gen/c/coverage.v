@@ -24,7 +24,7 @@ mut:
 struct CoverageFunction {
 	name       string // the V name, as written
 	start_line int    // 1-based line of the declaration
-	counter    int    // index into the generated _v3_cov array
+	counter    int    // index into the generated _v_cov array
 }
 
 // set_coverage enables V-compatible line coverage output.
@@ -68,7 +68,7 @@ fn (mut g FlatGen) write_coverage_point(node flat.Node) {
 		info.counters << counter
 		g.coverage_counter_count++
 	}
-	g.writeln('_v3_cov[${counter}]++;')
+	g.writeln('_v_cov[${counter}]++;')
 }
 
 // write_coverage_function_entry emits the counter increment that records fn
@@ -94,12 +94,12 @@ fn (mut g FlatGen) write_coverage_function_entry(node flat.Node, c_name string) 
 		start_line: position.line
 		counter:    counter
 	}
-	g.writeln('_v3_cov[${counter}]++;')
+	g.writeln('_v_cov[${counter}]++;')
 }
 
 fn (mut g FlatGen) gen_coverage_registration() {
 	if g.coverage_dir.len > 0 {
-		g.writeln('atexit(v3_write_coverage_stats);')
+		g.writeln('atexit(v_write_coverage_stats);')
 	}
 }
 
@@ -157,8 +157,8 @@ fn (mut g FlatGen) emit_coverage_support() {
 	counter_count := if g.coverage_counter_count > 0 { g.coverage_counter_count } else { 1 }
 	compile_tag := '${os.getpid()}_${time.now().unix_micro()}'
 	g.emit_windows_monotonic_clock()
-	g.writeln('static unsigned long long _v3_cov[${counter_count}];')
-	g.writeln('static void v3_write_coverage_stats(void) {')
+	g.writeln('static unsigned long long _v_cov[${counter_count}];')
+	g.writeln('static void v_write_coverage_stats(void) {')
 	g.writeln('\tchar cov_filename[4096];')
 	g.writeln('\tlong long cov_secs = 0;')
 	g.writeln('\tlong cov_nsecs = 0;')
@@ -172,7 +172,7 @@ fn (mut g FlatGen) emit_coverage_support() {
 	g.writeln('\tcov_secs = (long long)cov_ts.tv_sec;')
 	g.writeln('\tcov_nsecs = cov_ts.tv_nsec;')
 	g.writeln('#endif')
-	g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v3_${compile_tag}.%lld.%09ld.csv", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
+	g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v_${compile_tag}.%lld.%09ld.csv", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
 	g.writeln('\tFILE* cov_file = fopen(cov_filename, "wb+");')
 	g.writeln('\tif (cov_file == NULL) return;')
 	g.writeln('\tfprintf(cov_file, "# path: %s\\n", "${c_escape(g.coverage_dir)}");')
@@ -180,7 +180,7 @@ fn (mut g FlatGen) emit_coverage_support() {
 	g.writeln('\tfprintf(cov_file, "meta,point,hits\\n");')
 	for _, info in g.coverage_files {
 		for point_index, counter in info.counters {
-			g.writeln('\tif (_v3_cov[${counter}] != 0) fprintf(cov_file, "${info.fhash},${point_index},%llu\\n", _v3_cov[${counter}]);')
+			g.writeln('\tif (_v_cov[${counter}] != 0) fprintf(cov_file, "${info.fhash},${point_index},%llu\\n", _v_cov[${counter}]);')
 		}
 	}
 	g.writeln('\tfclose(cov_file);')
@@ -196,13 +196,13 @@ fn (mut g FlatGen) emit_coverage_support() {
 		}
 	}
 	if has_functions {
-		g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vfunctions_v3_${compile_tag}.%lld.%09ld.fcount", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
+		g.writeln('\tsnprintf(cov_filename, sizeof(cov_filename), "%s/vfunctions_v_${compile_tag}.%lld.%09ld.fcount", "${c_escape(g.coverage_dir)}", cov_secs, cov_nsecs);')
 		g.writeln('\tFILE* fn_file = fopen(cov_filename, "wb+");')
 		g.writeln('\tif (fn_file != NULL) {')
 		g.writeln('\t\tfprintf(fn_file, "meta,position,hits\\n");')
 		for _, info in g.coverage_files {
 			for function_position, function in info.functions {
-				g.writeln('\t\tif (_v3_cov[${function.counter}] != 0) fprintf(fn_file, "${info.fhash},${function_position},%llu\\n", _v3_cov[${function.counter}]);')
+				g.writeln('\t\tif (_v_cov[${function.counter}] != 0) fprintf(fn_file, "${info.fhash},${function_position},%llu\\n", _v_cov[${function.counter}]);')
 			}
 		}
 		g.writeln('\t\tfclose(fn_file);')

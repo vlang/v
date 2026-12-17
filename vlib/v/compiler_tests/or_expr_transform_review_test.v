@@ -9,12 +9,12 @@ fn or_review_gen_c(name string, cases map[string]string) string {
 		calls << '${fixture}()'
 	}
 	src := '${fixtures.join('\n')}\nfn main() {\n\t${calls.join('\n\t')}\n}\n'
-	dir := os.join_path(os.vtmp_dir(), 'v3_or_review_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	base := os.join_path(dir, 'v3_${name}')
+	base := os.join_path(dir, 'v_${name}')
 	src_path := base + '.v'
 	os.write_file(src_path, src) or { panic(err) }
 	c_path := base + '.c'
@@ -26,7 +26,7 @@ fn or_review_gen_c(name string, cases map[string]string) string {
 }
 
 fn or_review_compile_fixture(dir string, name string, src string) string {
-	bin_path := os.join_path(dir, 'v3_${name}')
+	bin_path := os.join_path(dir, 'v_${name}')
 	src_path := bin_path + '.v'
 	os.write_file(src_path, src) or { panic(err) }
 	compile := os.exec([@VEXE, '-enable-globals', src_path, '-b', 'c', '-o', bin_path])
@@ -35,7 +35,7 @@ fn or_review_compile_fixture(dir string, name string, src string) string {
 }
 
 fn or_review_run_batch(name string, cases map[string]OrReviewFixture) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_or_review_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut fixtures := []string{cap: cases.len}
@@ -85,7 +85,7 @@ struct OrReviewFixture {
 }
 
 fn or_review_check_rejections(cases map[string]OrReviewFixture) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_or_review_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_or_review_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}
