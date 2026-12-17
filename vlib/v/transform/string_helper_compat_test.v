@@ -22,7 +22,7 @@ fn test_normalized_literal_compare_requires_builtin_helper() {
 			receiver := t.make_ident('text')
 			selector := t.make_selector(receiver, method, flat.source_type_string)
 			call := t.make_call_expr_typed(selector, [], flat.source_type_string)
-			tc.sparse_resolved_call_names[int(call)] = name
+			tc.sparse_resolved_calls[int(call)] = flat.source_type_id(name)
 			lit := t.make_string_literal('x')
 			expr := t.make_infix(.eq, call, lit)
 			assert t.resolve_receiver_method_name(receiver, method) == name
@@ -54,7 +54,7 @@ fn test_split_for_in_requires_builtin_helper() {
 		selector := t.make_selector(receiver, 'split', flat.source_type_id('[]string'))
 		delim := t.make_string_literal(',')
 		call := t.make_call_expr_typed(selector, [delim], flat.source_type_id('[]string'))
-		tc.sparse_resolved_call_names[int(call)] = 'string.split'
+		tc.sparse_resolved_calls[int(call)] = flat.source_type_id('string.split')
 		binding := t.make_ident('part')
 		start := a.children.len
 		a.children << [binding, flat.empty_node, call]
