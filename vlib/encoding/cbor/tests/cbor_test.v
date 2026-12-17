@@ -709,6 +709,20 @@ fn test_int_range_overflow_rejected() {
 	}
 }
 
+fn test_int_round_trips_full_width() {
+	// `int` is 64-bit on this build, so its bounds are not i32's.
+	for value in [int(0), 1, -1, max_int, min_int] {
+		bytes := cbor.encode[int](value, cbor.EncodeOpts{ initial_cap: 9 })!
+		got := cbor.decode[int](bytes, cbor.DecodeOpts{})!
+		assert got == value, 'int round trip failed for ${value}'
+	}
+	// A value just past i32's range is still rejected by the i32 target.
+	too_wide := cbor.encode[i64](i64(max_i32) + 1, cbor.EncodeOpts{ initial_cap: 9 })!
+	if _ := cbor.decode[i32](too_wide, cbor.DecodeOpts{}) {
+		assert false, 'expected i32 range error'
+	}
+}
+
 fn test_negative_to_unsigned_rejected() {
 	bytes := cbor.encode[i64](-1, cbor.EncodeOpts{ initial_cap: 1 })!
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {
@@ -891,6 +905,39 @@ fn test_unknown_field_rejected_when_opted_in() {
 	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_unknown_fields: true }) {
 		assert false, 'expected UnknownFieldError'
 	}
+}
+
+fn test_unknown_field_error_names_the_key() {
+	cbor.decode[Strict](unknown_struct_field_wire, cbor.DecodeOpts{ deny_unknown_fields: true }) or {
+		if err is cbor.UnknownFieldError {
+			assert err.name == 'b'
+			return
+		}
+		assert false, 'expected UnknownFieldError, got ${err}'
+		return
+	}
+	assert false, 'expected UnknownFieldError'
+}
+
+fn test_duplicate_struct_key_rejected_when_opted_in() {
+	// {"a": 1, "a": 2}
+	bytes := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+	got := cbor.decode[Strict](bytes, cbor.DecodeOpts{})!
+	assert got.a == 2
+	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+		assert false, 'expected duplicate key error'
+	} else {
+		assert err.msg().contains('duplicate map key "a"')
+	}
+}
+
+fn test_canonical_map_sorts_encoded_keys() {
+	m := {
+		'bb': 2
+		'a':  1
+	}
+	bytes := cbor.encode[map[string]int](m, cbor.EncodeOpts{ canonical: true })!
+	assert bytes == [u8(0xa2), 0x61, 0x61, 0x01, 0x62, 0x62, 0x62, 0x02]
 }
 
 // ---------------------------------------------------------------------

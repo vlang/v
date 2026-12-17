@@ -2,6 +2,7 @@ module filesystem
 
 import json2 as json
 import mcp
+import net.http
 import os
 
 // TextBlock is one MCP text content block of a tool result.
@@ -277,4 +278,102 @@ fn test_resources_and_template() ! {
 	listing := fs.read_resource(file_uri(os.join_path(root, 'sub')))!
 	assert listing.contents[0].mime_type == directory_mime_type
 	assert listing.contents[0].text.contains('b.json')
+}
+
+// post_mcp sends one JSON-RPC message to a server through its HTTP entry
+// point, which is the public way to drive registered handlers.
+fn post_mcp(mut server mcp.Server, header http.Header, body string) http.Response {
+	return server.handle_http_request(http.Request{
+		method: .post
+		url:    '/mcp'
+		header: header
+		data:   body
+	})
+}
+
+fn test_registered_handlers_serve_tools_resources_and_templates() ! {
+	root := fixture_root('register')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'hello.txt'), 'hello')!
+	mut server := mcp.new_server(name: 'filesystem-register', version: '1.0.0')
+	mut fs := new(Config{ root: root })!
+	fs.register(mut server)!
+
+	init_response := post_mcp(mut server, http.new_header(),
+		'{"jsonrpc":"2.0","id":1,"method":"initialize","params":' +
+			'{"protocolVersion":"${mcp.protocol_version}","capabilities":{},' +
+			'"clientInfo":{"name":"c","version":"0"}}}')
+	assert init_response.status_code == 200
+	session_id := init_response.header.get_custom('MCP-Session-Id') or { '' }
+	assert session_id != ''
+	mut header := http.new_header()
+	header.set_custom('MCP-Session-Id', session_id)!
+	notified := post_mcp(mut server, header,
+		'{"jsonrpc":"2.0","method":"notifications/initialized"}')
+	assert notified.status_code == 202
+
+	// The registered tool closure reads through the provider.
+	tool := post_mcp(mut server, header,
+		'{"jsonrpc":"2.0","id":2,"method":"tools/call",' +
+			'"params":{"name":"read_file","arguments":{"path":"hello.txt"}}}')
+	assert tool.status_code == 200
+	assert tool.body.contains('hello')
+
+	// The registered resource closure serves an enumerated resource.
+	enumerated := post_mcp(mut server, header,
+		'{"jsonrpc":"2.0","id":3,"method":"resources/read",' +
+			'"params":{"uri":"${file_uri(os.join_path(root, 'hello.txt'))}"}}')
+	assert enumerated.status_code == 200
+	assert enumerated.body.contains('hello')
+
+	// A file created after registration is served by the template closure.
+	late_path := os.join_path(root, 'late.txt')
+	os.write_file(late_path, 'late')!
+	template := post_mcp(mut server, header,
+		'{"jsonrpc":"2.0","id":4,"method":"resources/read",' +
+			'"params":{"uri":"${file_uri(late_path)}"}}')
+	assert template.status_code == 200
+	assert template.body.contains('late')
+}
+
+fn test_new_os_fs_validates_its_root_and_file_stat() ! {
+	base := fixture_root('osfs')!
+	defer {
+		os.rmdir_all(base) or {}
+	}
+	root := os.join_path(base, 'root')
+	os.mkdir(root)!
+	fs := new_os_fs(root, false)!
+	assert fs.root == os.real_path(root)
+	if _ := new_os_fs('', false) {
+		assert false, 'an empty root must be rejected'
+	} else {
+		assert err.msg().contains('root is required')
+	}
+	if _ := new_os_fs(os.join_path(base, 'missing'), false) {
+		assert false, 'a missing root must be rejected'
+	} else {
+		assert err.msg().contains('does not exist')
+	}
+	plain := os.join_path(base, 'plain.txt')
+	os.write_file(plain, 'x')!
+	if _ := new_os_fs(plain, false) {
+		assert false, 'a file root must be rejected'
+	} else {
+		assert err.msg().contains('not a directory')
+	}
+
+	path := os.join_path(root, 'a.txt')
+	os.write_file(path, 'abc')!
+	mut file := OsFile{
+		file: os.open(path)!
+		path: path
+	}
+	info := file.stat()!
+	assert info.name() == 'a.txt'
+	assert info.size() == 3
+	assert !info.is_dir()
+	file.close()
 }
