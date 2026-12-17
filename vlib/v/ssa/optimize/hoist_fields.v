@@ -375,6 +375,12 @@ fn instruction_readers(m &ssa.Module, id ssa.ValueID) []ssa.ValueID {
 // them, as dominance-based GVN does for loads. A path that runs through
 // `block` again without passing `first` makes the answer false.
 fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later ssa.ValueID) bool {
+	return memory_unchanged_ignoring(m, block, first, later, 0)
+}
+
+// memory_unchanged_ignoring is memory_unchanged_between that also accepts the
+// store `ignore`, which is known not to write the loaded memory.
+fn memory_unchanged_ignoring(m &ssa.Module, block int, first ssa.ValueID, later ssa.ValueID, ignore ssa.ValueID) bool {
 	if m.values[first].kind != .instruction {
 		return false
 	}
@@ -383,11 +389,11 @@ fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later s
 	src_root := pointer_root(m, src)
 	first_block := m.instrs[m.values[first].index].block
 	if first_block == block {
-		return no_memory_write_in(m, block, first, later, src_root)
+		return no_memory_write_in(m, block, first, later, src_root, ignore)
 	}
 	if !block_dominates(m, first_block, block)
-		|| !no_memory_write_in(m, first_block, first, 0, src_root)
-		|| !no_memory_write_in(m, block, 0, later, src_root) {
+		|| !no_memory_write_in(m, first_block, first, 0, src_root, ignore)
+		|| !no_memory_write_in(m, block, 0, later, src_root, ignore) {
 		return false
 	}
 	mut work := m.blocks[block].preds.clone()
@@ -397,7 +403,7 @@ fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later s
 		if b == first_block || seen[b] {
 			continue
 		}
-		if b == block || seen.len >= 64 || !no_memory_write_in(m, b, 0, 0, src_root) {
+		if b == block || seen.len >= 64 || !no_memory_write_in(m, b, 0, 0, src_root, ignore) {
 			return false
 		}
 		seen[b] = true
@@ -408,7 +414,7 @@ fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later s
 
 // no_memory_write_in reports whether no instruction of `block` after `from`
 // (or from its start for 0) and before `to` (or to its end for 0) may write memory.
-fn no_memory_write_in(m &ssa.Module, block int, from ssa.ValueID, to ssa.ValueID, src_root ssa.ValueID) bool {
+fn no_memory_write_in(m &ssa.Module, block int, from ssa.ValueID, to ssa.ValueID, src_root ssa.ValueID, ignore ssa.ValueID) bool {
 	mut active := from == 0
 	for id in m.blocks[block].instrs {
 		if id == to && to != 0 {
@@ -427,7 +433,8 @@ fn no_memory_write_in(m &ssa.Module, block int, from ssa.ValueID, to ssa.ValueID
 		}
 		ins := m.instrs[v.index]
 		if ins.op == .store {
-			if ins.operands.len == 2 && stores_to_other_local(m, ins.operands[1], src_root) {
+			if id == ignore || (ins.operands.len == 2
+				&& stores_to_other_local(m, ins.operands[1], src_root)) {
 				continue
 			}
 			return false
@@ -520,4 +527,93 @@ fn comes_after(m &ssa.Module, block int, first ssa.ValueID, later ssa.ValueID) b
 		}
 	}
 	return false
+}
+
+// Native map lookups that only read the memory their key pointer points to, write nothing a key could live in and keep no
+// pointer to it. Insertions and deletions may write the very storage a key
+// was copied from, so they keep their copies.
+const readonly_pointer_arg_fns = ['map__get', 'map__get_check', 'map__get_key_check', 'map__exists',
+	'v_map_find']
+
+// forward_readonly_call_args passes a source in place of a fresh copy that
+// only feeds a read-only pointer argument, as LLVM's memcpyopt does for
+// readonly arguments. `m[node.value]` copied the key to a temporary slot for
+// the lookup; the lookup now reads the key where it already is.
+fn forward_readonly_call_args(mut m ssa.Module) {
+	if m.target.arch != 'arm64' {
+		return
+	}
+	mut changed := false
+	mut dead := map[ssa.ValueID]bool{}
+	for fi in 0 .. m.funcs.len {
+		for blk in m.funcs[fi].blocks {
+			for id in m.blocks[blk].instrs {
+				v := m.values[id]
+				if v.kind != .instruction {
+					continue
+				}
+				call := m.instrs[v.index]
+				if call.op != .call || call.operands.len < 3 {
+					continue
+				}
+				callee := m.values[call.operands[0]]
+				if callee.kind != .func_ref || callee.name !in readonly_pointer_arg_fns {
+					continue
+				}
+				// Only the key: map__get returns its default value pointer itself.
+				for ai in 2 .. 3 {
+					slot := call.operands[ai]
+					sv := m.values[slot]
+					if sv.kind != .instruction || m.instrs[sv.index].op != .alloca
+						|| m.instrs[sv.index].operands.len != 0 || sv.uses.len != 2 {
+						continue
+					}
+					mut init := ssa.ValueID(0)
+					for use in sv.uses {
+						if use == id {
+							continue
+						}
+						u := m.instrs[m.values[use].index]
+						if u.op == .store && u.operands.len == 2 && u.operands[1] == slot
+							&& u.operands[0] != slot {
+							init = use
+						}
+					}
+					if init == 0 {
+						continue
+					}
+					copied := m.instrs[m.values[init].index].operands[0]
+					cv := m.values[copied]
+					if cv.kind != .instruction || m.instrs[cv.index].op != .load
+						|| m.instrs[cv.index].operands.len != 1 {
+						continue
+					}
+					src := m.instrs[cv.index].operands[0]
+					if m.values[src].typ != sv.typ
+						|| !memory_unchanged_ignoring(m, blk, copied, id, init) {
+						continue
+					}
+					m.instrs[v.index].operands[ai] = src
+					dead[init] = true
+					dead[slot] = true
+					if cv.uses.len == 1 {
+						dead[copied] = true
+					}
+					changed = true
+				}
+			}
+		}
+		if dead.len > 0 {
+			for id, _ in dead {
+				m.detach_instruction_uses(id)
+			}
+			for blk in m.funcs[fi].blocks {
+				m.blocks[blk].instrs = m.blocks[blk].instrs.filter(it !in dead)
+			}
+			dead.clear()
+		}
+	}
+	if changed {
+		rebuild_use_lists(mut m)
+	}
 }

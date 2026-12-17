@@ -245,3 +245,48 @@ fn test_arm64_forwards_whole_reads_of_an_unchanged_copy() {
 		}
 	}
 }
+
+// `m[info.name]` copied the key to a temporary for the lookup. A map lookup
+// only reads its key, so it now reads `info.name` where it is, unless the
+// source may change between the copy and the call.
+fn test_arm64_map_lookup_reads_an_unchanged_key_in_place() {
+	for write in [false, true] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{
+			arch: 'arm64'
+		}
+		word := m.type_store.get_int(64)
+		bytes := m.type_store.get_ptr(m.type_store.get_int(8))
+		str := m.type_store.register(ssa.Type{
+			kind:        .struct_t
+			fields:      [bytes, word, word]
+			field_names: ['str', 'len', 'is_lit']
+		})
+		str_ptr := m.type_store.get_ptr(str)
+		lookup_id := m.new_function('map__get_check', bytes)
+		lookup := m.add_value(.func_ref, bytes, 'map__get_check', lookup_id)
+		f := m.new_function('find', bytes)
+		table := m.add_value(.argument, bytes, 'table', 0)
+		key_src := m.add_value(.argument, str_ptr, 'key', 1)
+		m.func_add_param(f, table)
+		m.func_add_param(f, key_src)
+		entry := m.add_block(f, 'entry')
+		whole := m.add_instr(.load, entry, str, [key_src])
+		slot := m.add_instr(.alloca, entry, str_ptr, [])
+		m.add_instr(.store, entry, 0, [whole, slot])
+		if write {
+			m.add_instr(.store, entry, 0, [m.get_or_add_const(word, '0'), key_src])
+		}
+		call := m.add_instr(.call, entry, bytes, [lookup, table, slot])
+		m.add_instr(.ret, entry, 0, [call])
+		rebuild_use_lists(mut m)
+		forward_readonly_call_args(mut m)
+		passed := m.instrs[m.values[call].index].operands[2]
+		if write {
+			assert passed == slot
+		} else {
+			assert passed == key_src
+			assert slot !in m.blocks[entry].instrs
+		}
+	}
+}
