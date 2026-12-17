@@ -132,93 +132,81 @@ fn (mut p Packer) write_head(major u8, arg u64) {
 	if arg < 24 {
 		p.reserve(1)
 		pos := p.extend_unchecked(1)
-		unsafe {
-			p.buf[pos] = major | u8(arg)
-		}
+		p.buf[pos] = major | u8(arg)
+
 		return
 	}
 	if arg <= 0xff {
 		p.reserve(2)
 		pos := p.extend_unchecked(2)
-		unsafe {
-			p.buf[pos] = major | 24
-			p.buf[pos + 1] = u8(arg)
-		}
+		p.buf[pos] = major | 24
+		p.buf[pos + 1] = u8(arg)
+
 		return
 	}
 	if arg <= 0xffff {
 		p.reserve(3)
 		pos := p.extend_unchecked(3)
-		unsafe {
-			p.buf[pos] = major | 25
-			p.buf[pos + 1] = u8(arg >> 8)
-			p.buf[pos + 2] = u8(arg)
-		}
+		p.buf[pos] = major | 25
+		p.buf[pos + 1] = u8(arg >> 8)
+		p.buf[pos + 2] = u8(arg)
+
 		return
 	}
 	if arg <= 0xffffffff {
 		p.reserve(5)
 		pos := p.extend_unchecked(5)
-		unsafe {
-			p.buf[pos] = major | 26
-			p.buf[pos + 1] = u8(arg >> 24)
-			p.buf[pos + 2] = u8(arg >> 16)
-			p.buf[pos + 3] = u8(arg >> 8)
-			p.buf[pos + 4] = u8(arg)
-		}
+		p.buf[pos] = major | 26
+		p.buf[pos + 1] = u8(arg >> 24)
+		p.buf[pos + 2] = u8(arg >> 16)
+		p.buf[pos + 3] = u8(arg >> 8)
+		p.buf[pos + 4] = u8(arg)
+
 		return
 	}
 	p.reserve(9)
 	pos := p.extend_unchecked(9)
-	unsafe {
-		p.buf[pos] = major | 27
-		p.buf[pos + 1] = u8(arg >> 56)
-		p.buf[pos + 2] = u8(arg >> 48)
-		p.buf[pos + 3] = u8(arg >> 40)
-		p.buf[pos + 4] = u8(arg >> 32)
-		p.buf[pos + 5] = u8(arg >> 24)
-		p.buf[pos + 6] = u8(arg >> 16)
-		p.buf[pos + 7] = u8(arg >> 8)
-		p.buf[pos + 8] = u8(arg)
-	}
+	p.buf[pos] = major | 27
+	p.buf[pos + 1] = u8(arg >> 56)
+	p.buf[pos + 2] = u8(arg >> 48)
+	p.buf[pos + 3] = u8(arg >> 40)
+	p.buf[pos + 4] = u8(arg >> 32)
+	p.buf[pos + 5] = u8(arg >> 24)
+	p.buf[pos + 6] = u8(arg >> 16)
+	p.buf[pos + 7] = u8(arg >> 8)
+	p.buf[pos + 8] = u8(arg)
 }
 
 @[direct_array_access; inline]
 fn (mut p Packer) write_be_u16(v u16) {
 	p.reserve(2)
 	pos := p.extend_unchecked(2)
-	unsafe {
-		p.buf[pos] = u8(v >> 8)
-		p.buf[pos + 1] = u8(v)
-	}
+	p.buf[pos] = u8(v >> 8)
+	p.buf[pos + 1] = u8(v)
 }
 
 @[direct_array_access; inline]
 fn (mut p Packer) write_be_u32(v u32) {
 	p.reserve(4)
 	pos := p.extend_unchecked(4)
-	unsafe {
-		p.buf[pos] = u8(v >> 24)
-		p.buf[pos + 1] = u8(v >> 16)
-		p.buf[pos + 2] = u8(v >> 8)
-		p.buf[pos + 3] = u8(v)
-	}
+	p.buf[pos] = u8(v >> 24)
+	p.buf[pos + 1] = u8(v >> 16)
+	p.buf[pos + 2] = u8(v >> 8)
+	p.buf[pos + 3] = u8(v)
 }
 
 @[direct_array_access; inline]
 fn (mut p Packer) write_be_u64(v u64) {
 	p.reserve(8)
 	pos := p.extend_unchecked(8)
-	unsafe {
-		p.buf[pos] = u8(v >> 56)
-		p.buf[pos + 1] = u8(v >> 48)
-		p.buf[pos + 2] = u8(v >> 40)
-		p.buf[pos + 3] = u8(v >> 32)
-		p.buf[pos + 4] = u8(v >> 24)
-		p.buf[pos + 5] = u8(v >> 16)
-		p.buf[pos + 6] = u8(v >> 8)
-		p.buf[pos + 7] = u8(v)
-	}
+	p.buf[pos] = u8(v >> 56)
+	p.buf[pos + 1] = u8(v >> 48)
+	p.buf[pos + 2] = u8(v >> 40)
+	p.buf[pos + 3] = u8(v >> 32)
+	p.buf[pos + 4] = u8(v >> 24)
+	p.buf[pos + 5] = u8(v >> 16)
+	p.buf[pos + 6] = u8(v >> 8)
+	p.buf[pos + 7] = u8(v)
 }
 
 // --------------------------------------------------------------------
@@ -257,9 +245,7 @@ pub fn (mut p Packer) pack_negative_arg(arg u64) {
 pub fn (mut p Packer) pack_bool(v bool) {
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
-	unsafe {
-		p.buf[pos] = if v { u8(0xf5) } else { u8(0xf4) }
-	}
+	p.buf[pos] = if v { u8(0xf5) } else { u8(0xf4) }
 }
 
 // pack_null emits CBOR null (simple value 22, byte 0xf6).
@@ -267,9 +253,7 @@ pub fn (mut p Packer) pack_bool(v bool) {
 pub fn (mut p Packer) pack_null() {
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
-	unsafe {
-		p.buf[pos] = 0xf6
-	}
+	p.buf[pos] = 0xf6
 }
 
 // pack_undefined emits CBOR undefined (simple value 23, byte 0xf7).
@@ -277,9 +261,7 @@ pub fn (mut p Packer) pack_null() {
 pub fn (mut p Packer) pack_undefined() {
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
-	unsafe {
-		p.buf[pos] = 0xf7
-	}
+	p.buf[pos] = 0xf7
 }
 
 // pack_simple emits a CBOR simple value. Values 0..23 use the inline
@@ -298,9 +280,8 @@ pub fn (mut p Packer) pack_simple(v u8) ! {
 	if v < 24 {
 		p.reserve(1)
 		pos := p.extend_unchecked(1)
-		unsafe {
-			p.buf[pos] = 0xe0 | v
-		}
+		p.buf[pos] = 0xe0 | v
+
 		return
 	}
 	if v < 32 {
@@ -308,10 +289,8 @@ pub fn (mut p Packer) pack_simple(v u8) ! {
 	}
 	p.reserve(2)
 	pos := p.extend_unchecked(2)
-	unsafe {
-		p.buf[pos] = 0xf8
-		p.buf[pos + 1] = v
-	}
+	p.buf[pos] = 0xf8
+	p.buf[pos + 1] = v
 }
 
 // --------------------------------------------------------------------
@@ -396,9 +375,8 @@ fn (mut p Packer) open_indef_or_error(head u8, is_string bool) ! {
 	}
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
-	unsafe {
-		p.buf[pos] = head
-	}
+	p.buf[pos] = head
+
 	if is_string {
 		p.indef_string_open = true
 	} else {
@@ -447,9 +425,7 @@ pub fn (mut p Packer) pack_break() ! {
 	}
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
-	unsafe {
-		p.buf[pos] = 0xff
-	}
+	p.buf[pos] = 0xff
 }
 
 // --------------------------------------------------------------------
@@ -462,17 +438,15 @@ pub fn (mut p Packer) pack_float64(v f64) {
 	p.reserve(9)
 	pos := p.extend_unchecked(9)
 	bits := math.f64_bits(v)
-	unsafe {
-		p.buf[pos] = 0xfb
-		p.buf[pos + 1] = u8(bits >> 56)
-		p.buf[pos + 2] = u8(bits >> 48)
-		p.buf[pos + 3] = u8(bits >> 40)
-		p.buf[pos + 4] = u8(bits >> 32)
-		p.buf[pos + 5] = u8(bits >> 24)
-		p.buf[pos + 6] = u8(bits >> 16)
-		p.buf[pos + 7] = u8(bits >> 8)
-		p.buf[pos + 8] = u8(bits)
-	}
+	p.buf[pos] = 0xfb
+	p.buf[pos + 1] = u8(bits >> 56)
+	p.buf[pos + 2] = u8(bits >> 48)
+	p.buf[pos + 3] = u8(bits >> 40)
+	p.buf[pos + 4] = u8(bits >> 32)
+	p.buf[pos + 5] = u8(bits >> 24)
+	p.buf[pos + 6] = u8(bits >> 16)
+	p.buf[pos + 7] = u8(bits >> 8)
+	p.buf[pos + 8] = u8(bits)
 }
 
 // pack_float32 always emits a 4-byte IEEE 754 float.
@@ -481,13 +455,11 @@ pub fn (mut p Packer) pack_float32(v f32) {
 	p.reserve(5)
 	pos := p.extend_unchecked(5)
 	bits := math.f32_bits(v)
-	unsafe {
-		p.buf[pos] = 0xfa
-		p.buf[pos + 1] = u8(bits >> 24)
-		p.buf[pos + 2] = u8(bits >> 16)
-		p.buf[pos + 3] = u8(bits >> 8)
-		p.buf[pos + 4] = u8(bits)
-	}
+	p.buf[pos] = 0xfa
+	p.buf[pos + 1] = u8(bits >> 24)
+	p.buf[pos + 2] = u8(bits >> 16)
+	p.buf[pos + 3] = u8(bits >> 8)
+	p.buf[pos + 4] = u8(bits)
 }
 
 // pack_float16_bits always emits a 2-byte IEEE 754 float.
@@ -495,11 +467,9 @@ pub fn (mut p Packer) pack_float32(v f32) {
 pub fn (mut p Packer) pack_float16_bits(bits u16) {
 	p.reserve(3)
 	pos := p.extend_unchecked(3)
-	unsafe {
-		p.buf[pos] = 0xf9
-		p.buf[pos + 1] = u8(bits >> 8)
-		p.buf[pos + 2] = u8(bits)
-	}
+	p.buf[pos] = 0xf9
+	p.buf[pos + 1] = u8(bits >> 8)
+	p.buf[pos + 2] = u8(bits)
 }
 
 // pack_float emits the shortest IEEE 754 width that preserves the value,
