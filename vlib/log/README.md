@@ -130,13 +130,13 @@ fn main() {
 ```
 
 Available attribute constructors: `str_attr`, `int_attr`, `float_attr`,
-`bool_attr`, `time_attr`, `group` and `err`. User fields named `time`, `level` or `msg` are ignored so a
-record cannot spoof its metadata. Non-finite floats (NaN, infinity) are written
-as JSON `null`. For hot paths there are two slice-free options: reuse an `Attrs`
-builder with `log_attrs` (it starts with room for eight fields and grows if
-needed), or pass a stack allocated `FixedAttrs` list (`fixed1` .. `fixed4`) to
-`log_fixed`. Built-in handlers render into a reused scratch buffer and write it
-with a single call.
+`bool_attr`, `time_attr`, `group` and `err`. User fields named `time`, `level`
+or `msg` are ignored so a record cannot spoof its metadata. Non-finite floats
+(NaN, infinity) are written as JSON `null`. For hot paths there are two
+slice-free options: reuse an `Attrs` builder with `log_attrs` (it starts with
+room for eight fields and grows if needed), or pass a stack allocated
+`FixedAttrs` list (`fixed1` .. `fixed4`) to `log_fixed`. Built-in handlers
+render into a reused scratch buffer and write it with a single call.
 
 Built-in handlers: `TextHandler`, `JSONHandler`, `MultiHandler` and
 `DiscardHandler`. `HandlerOptions` supports a fixed or runtime adjustable level,
