@@ -10840,6 +10840,8 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				}
 				b.sum_guard_variants.delete(addr)
 			}
+		} else if lhs.kind == .index && node.op == .assign && parallel_values.len == 0
+			&& b.build_array_store_after_rhs(lhs_id, lhs, rhs_id) {
 		} else if lhs.kind == .selector || lhs.kind == .index
 			|| (lhs.kind == .prefix && lhs.op == .mul) {
 			addr := if lhs.kind == .selector {
@@ -10910,6 +10912,10 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 	for i < node.children_count {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
+		if node.op == .assign && b.build_array_store_after_rhs(lhs_id, b.a.nodes[int(lhs_id)], rhs_id) {
+			i += 2
+			continue
+		}
 		addr := b.build_index_lvalue_addr(lhs_id, b.a.nodes[int(lhs_id)], node.op)
 		if node.op == .assign {
 			rhs_val := b.build_expr(rhs_id)
@@ -17201,6 +17207,7 @@ fn (mut b Builder) build_array_len_mutator_call(base_id flat.NodeId, method stri
 	if method == 'delete_last' {
 		len32 := b.block_load_native_int(b.cur_block, len_ptr)
 		len64 := b.emit1(.zext, b.i64_type, len32)
+		b.emit_delete_last_check(len64)
 		one := b.m.get_or_add_const(b.i64_type, '1')
 		new_len := b.emit2(.sub, b.i64_type, len64, one)
 		new_len32 := b.coerce_numeric_value(new_len, b.deref_type(len_ptr))
@@ -18803,6 +18810,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		} else {
 			container_len = b.load_struct_field_from_value(base, b.array_type, 'len')
 		}
+		// A checked slice panics on a negative bound instead of counting it from
+		// the end, like `array.slice` and `string.substr` of the C backend.
+		checked := b.range_needs_bounds_check(&node)
 		mut start := b.m.get_or_add_const(b.i64_type, '0')
 		if node.children_count > 1 {
 			start_node := b.a.child_node(&node, 1)
@@ -18810,7 +18820,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				start = b.m.get_or_add_const(b.i64_type, '0')
 			} else {
 				start = b.build_expr(b.a.child(&node, 1))
-				start = b.normalize_range_bound(start, container_len)
+				start = if checked {
+					b.coerce_int_value(start, b.i64_type)
+				} else {
+					b.normalize_range_bound(start, container_len)
+				}
 			}
 		}
 		mut end := b.m.get_or_add_const(b.i64_type, '0')
@@ -18820,7 +18834,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				end = container_len
 			} else {
 				end = b.build_expr(b.a.child(&node, 2))
-				end = b.normalize_range_bound(end, container_len)
+				end = if checked {
+					b.coerce_int_value(end, b.i64_type)
+				} else {
+					b.normalize_range_bound(end, container_len)
+				}
 			}
 		} else {
 			end = container_len
@@ -18834,14 +18852,21 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		if base_typ == b.str_type {
 			for substr_name in ['string.substr', 'string__substr', 'substr'] {
 				if substr_id := b.runtime_fn_lookup(substr_name) {
+					// `string.substr` checks the bounds itself.
 					substr_ref := b.m.add_value(.func_ref, b.str_type, substr_name, substr_id)
 					return b.emit4(.call, b.str_type, substr_ref, base, start, end)
 				}
+			}
+			if checked {
+				b.emit_slice_bounds_check(start, end, container_len)
 			}
 			data := b.load_struct_field_from_value(base, b.str_type, 'str')
 			slice_data := b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, start)
 			slice_len := b.emit2(.sub, b.i64_type, end, start)
 			return b.emit_make_owned_string(b.cur_block, slice_data, slice_len)
+		}
+		if checked {
+			b.emit_slice_bounds_check(start, end, container_len)
 		}
 		fn_ref := b.m.add_value(.func_ref, b.array_type, 'array_slice', b.runtime_fn_id('array_slice'))
 		return b.emit4(.call, b.array_type, fn_ref, base, start, end)
@@ -18911,12 +18936,17 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 	}
 	actual_elem_size := if elem_size > 0 { elem_size } else { 8 }
 	length := b.fixed_array_len_value(b.fixed_array_len_text(type_name_id))
+	checked := b.range_needs_bounds_check(&node)
 	mut start := b.m.get_or_add_const(b.i64_type, '0')
 	if node.children_count > 1 {
 		start_node := b.a.child_node(&node, 1)
 		if start_node.kind != .empty {
 			start = b.build_expr(b.a.child(&node, 1))
-			start = b.normalize_range_bound(start, length)
+			start = if checked {
+				b.coerce_int_value(start, b.i64_type)
+			} else {
+				b.normalize_range_bound(start, length)
+			}
 		}
 	}
 	mut end := length
@@ -18924,12 +18954,19 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 		end_node := b.a.child_node(&node, 2)
 		if end_node.kind != .empty {
 			end = b.build_expr(b.a.child(&node, 2))
-			end = b.normalize_range_bound(end, length)
+			end = if checked {
+				b.coerce_int_value(end, b.i64_type)
+			} else {
+				b.normalize_range_bound(end, length)
+			}
 		}
 	}
 	if node.op == .gated_index {
 		start = b.clamp_range_bound(start, length)
 		end = b.clamp_range_bound(end, length)
+	}
+	if checked {
+		b.emit_slice_bounds_check(start, end, length)
 	}
 	count := b.emit2(.sub, b.i64_type, end, start)
 	base_addr := b.build_lvalue_addr(base_id)
