@@ -218,7 +218,7 @@ fn wrap_getaddrinfo_error(code int) ! {
 			return error_with_code('net: getaddrinfo failed: ${os.posix_get_error_msg(err_code)}',
 				err_code)
 		}
-		return error_with_code('net: getaddrinfo failed: ${unsafe { cstring_to_vstring(C.gai_strerror(code)) }}',
+		return error_with_code('net: getaddrinfo failed: ${cstring_to_vstring(C.gai_strerror(code))}',
 			code)
 	}
 }
@@ -264,7 +264,7 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	hints.ai_socktype = int(typ)
 	hints.ai_flags = C.AI_PASSIVE
 
-	results := &C.addrinfo(unsafe { nil })
+	results := &C.addrinfo(nil)
 
 	sport := '${port}'
 	defer {

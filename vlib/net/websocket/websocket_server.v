@@ -205,8 +205,8 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 	mut server_client := &ServerClient{
 		resource_name: 'GET'
 		client_key:    key
-		client:        unsafe { c }
-		server:        unsafe { &s }
+		client:        c
+		server:        &s
 	}
 	digest := create_key_challenge_response(key)!
 	handshake_response := 'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${digest}\r\n\r\n'
@@ -232,7 +232,7 @@ fn (mut s Server) attach_client(mut server_client ServerClient, handshake_respon
 	// the client is accepted
 	server_client.client.socket_write(handshake_response.bytes())!
 	lock s.server_state {
-		s.server_state.clients[server_client.client.id] = unsafe { server_client }
+		s.server_state.clients[server_client.client.id] = server_client
 	}
 	s.setup_callbacks(mut server_client)
 	s.send_attached_event(mut server_client) or {
