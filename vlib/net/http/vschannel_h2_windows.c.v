@@ -19,7 +19,7 @@ fn C.vschannel_h2_close(tls_ctx &C.TlsContext)
 // must outlive the transport.
 struct VSchannelH2Transport {
 mut:
-	ctx &C.TlsContext = unsafe { nil }
+	ctx &C.TlsContext = nil
 }
 
 // read fills `buf` with up to buf.len decrypted application bytes, returning the
