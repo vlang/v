@@ -33,6 +33,7 @@ println(stack)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Segment tree (range queries and point updates)
 - [x] Fenwick tree (binary indexed tree)
+- [x] Interval tree (overlapping interval queries)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -165,6 +166,18 @@ returns the sum over `[left, right)` (an empty range returns zero), and
 `point(index)` returns one element. `add(index, delta)` adds to an element and
 `update(index, value)` replaces it; all queries and updates are O(log n) and
 invalid bounds return errors.
+
+## Interval tree
+
+`new_interval_tree[T]()` creates an empty interval tree over half-open
+intervals `[start, end)` with values of type `T`. `insert(start, end, value)`
+adds an interval and errors when `start >= end`; intervals sharing a start are
+kept in insertion order. `remove(start, end, value) bool` removes one matching
+interval. `query(start, end) ![]T` returns the values of intervals overlapping
+`[start, end)`, ordered by interval start and then insertion order, and errors
+on an invalid range. `len()` and `is_empty()` inspect the tree. It is an
+augmented AVL tree, so insertions, removals and queries take O(log n + k) for
+`k` reported intervals.
 
 ## Ordered B-trees
 
