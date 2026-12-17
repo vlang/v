@@ -45,3 +45,17 @@ fn test_parse_address_ignores_brackets_in_comments() {
 	assert a.address == 'alice@example.com'
 	assert a.name == 'Alice'
 }
+
+fn test_parse_address_leading_comment() {
+	a := parse_address('(c) e@f')!
+	assert a.address == 'e@f'
+	assert a.name == ''
+	b := parse_address('  (c, (nested) d) e@f (trailing)')!
+	assert b.address == 'e@f'
+}
+
+fn test_parse_address_unbalanced_leading_comment() {
+	if _ := parse_address('(c e@f') {
+		assert false
+	}
+}

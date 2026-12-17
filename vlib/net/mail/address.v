@@ -43,7 +43,12 @@ pub fn parse_address(s string) !Address {
 		return error('mail: no address found')
 	}
 	// no angle brackets: bare addr-spec plus optional trailing CFWS.
-	core, trailing := split_bare_addr(line)
+	// Leading CFWS such as `(comment) a@b` is allowed before the addr-spec.
+	lead := leading_cfws_len(line)
+	if lead < 0 {
+		return error('mail: invalid address')
+	}
+	core, trailing := split_bare_addr(line[lead..])
 	if trailing != '' && !is_cfws_only(trailing) {
 		return error('mail: invalid address')
 	}
@@ -236,6 +241,42 @@ fn is_cfws_only(s string) bool {
 		return false
 	}
 	return true
+}
+
+// leading_cfws_len returns the length of the spaces, tabs, and RFC 5322
+// comments at the start of `s`, or -1 when a leading comment is unbalanced.
+fn leading_cfws_len(s string) int {
+	mut i := 0
+	for i < s.len {
+		c := s[i]
+		if c == ` ` || c == `\t` {
+			i++
+			continue
+		}
+		if c != `(` {
+			break
+		}
+		mut depth := 1
+		mut esc := false
+		i++
+		for i < s.len && depth > 0 {
+			cc := s[i]
+			if esc {
+				esc = false
+			} else if cc == `\\` {
+				esc = true
+			} else if cc == `(` {
+				depth++
+			} else if cc == `)` {
+				depth--
+			}
+			i++
+		}
+		if depth != 0 {
+			return -1
+		}
+	}
+	return i
 }
 
 // split_bare_addr splits a bracket-less line into its addr-spec core and
