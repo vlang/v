@@ -535,3 +535,38 @@ fn test_copy_of_a_parameter_holding_a_pointer_sum_keeps_source() {
 		assert w.name == 'ww'
 	}
 }
+
+// A `@[manualfree]` body gets no implicit cleanup, so it keeps move semantics: a copy
+// would leave an owner that nothing frees. The callers check the shared identity and
+// free each value once themselves.
+@[manualfree]
+fn manualfree_store_plain_and_return(mut slot Slot, n int) Counted {
+	value := new_counted(n)
+	slot.plain = value
+	return value
+}
+
+@[manualfree]
+fn manualfree_stored_return_is_moved() bool {
+	mut slot := Slot{}
+	returned := manualfree_store_plain_and_return(mut slot, 4)
+	same := returned.p == slot.plain.p && *returned.p == 4
+	unsafe { slot.plain.free() }
+	return same
+}
+
+@[manualfree]
+fn manualfree_assigned_local_is_moved() bool {
+	mut first := new_counted(5)
+	mut second := new_counted(6)
+	unsafe { second.free() }
+	second = first
+	same := second.p == first.p && *second.p == 5
+	unsafe { first.free() }
+	return same
+}
+
+fn test_manualfree_body_keeps_move_semantics() {
+	assert manualfree_stored_return_is_moved()
+	assert manualfree_assigned_local_is_moved()
+}

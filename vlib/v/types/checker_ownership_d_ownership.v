@@ -11732,7 +11732,10 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_name string, rhs_id flat.NodeId, lhs_type Type, assign_id flat.NodeId) bool {
 	// Only a copy into another local: a store into a field, element or map value still
 	// moves the local into its container, which then frees it.
-	if lhs_name == rhs_name || rhs_name.contains('[') || lhs_name.contains_any('.[') {
+	// A `@[manualfree]` body releases its values itself, so a copy would leave an owner
+	// that nothing frees.
+	if tc.ownership_cur_fn_is_manualfree() || lhs_name == rhs_name || rhs_name.contains('[')
+		|| lhs_name.contains_any('.[') {
 		return false
 	}
 	clean_id := tc.ownership_unwrap_expr(rhs_id)
@@ -17817,7 +17820,8 @@ fn (mut tc TypeChecker) ownership_can_move_var(name string, target string, pos f
 // the local `name` has already moved into a field or an element. Both that storage and the
 // caller would free the value otherwise.
 fn (mut tc TypeChecker) ownership_return_clones_stored_local(name string, expr_id flat.NodeId) bool {
-	if !tc.autofree_mode || name == '' || name.contains_any('.[') {
+	if !tc.autofree_mode || tc.ownership_cur_fn_is_manualfree() || name == ''
+		|| name.contains_any('.[') {
 		return false
 	}
 	mut st := tc.ownership_state()
