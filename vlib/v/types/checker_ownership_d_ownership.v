@@ -4487,6 +4487,37 @@ fn (mut tc TypeChecker) ownership_register_fn_param_mut_alias(name string, param
 	tc.ownership_state().ownership_fn_param_mut[name] = params.clone()
 }
 
+// ownership_prescan_round_fork returns the checker that runs one prescan round in
+// a disposable arena. A round registers fn literals in the item index maps, so the
+// fork gets private copies: shared map buffers would receive keys from the round
+// arena, or grow into storage that this checker never sees.
+fn (mut tc TypeChecker) ownership_prescan_round_fork() &TypeChecker {
+	mut r := tc.fork_for_parallel_check()
+	r.verbose = tc.verbose
+	r.ownership_return_item_by_name = tc.ownership_return_item_by_name.clone()
+	r.ownership_param_item_by_name = tc.ownership_param_item_by_name.clone()
+	return r
+}
+
+// ownership_prescan_round_promote copies the item index entries that the round `r`
+// added back into this checker. Call it after leaving the round arena: inserting a
+// new key clones the key into the current arena.
+fn (mut tc TypeChecker) ownership_prescan_round_promote(r &TypeChecker) {
+	ownership_promote_item_indexes(mut tc.ownership_return_item_by_name, r.ownership_return_item_by_name)
+	ownership_promote_item_indexes(mut tc.ownership_param_item_by_name, r.ownership_param_item_by_name)
+}
+
+fn ownership_promote_item_indexes(mut dst map[string]int, src map[string]int) {
+	for name, item_idx in src {
+		if existing := dst[name] {
+			if existing == item_idx {
+				continue
+			}
+		}
+		dst[name] = item_idx
+	}
+}
+
 fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem, max_rounds int) {
 	if items.len == 0 {
 		return
@@ -4511,9 +4542,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 		mut round_scope := voidptr(0)
 		$if prealloc {
 			round_scope = unsafe { prealloc_scope_begin() }
-			r = tc.fork_for_parallel_check()
-			r.verbose = tc.verbose
-			r.ownership_return_item_by_name = tc.ownership_return_item_by_name
+			r = tc.ownership_prescan_round_fork()
 			// Retain dependencies recorded in earlier rounds: later rounds scan only
 			// pending functions, so callers that are not scanned this round must
 			// still be queued when one of their callees changes.
@@ -4592,6 +4621,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 		}
 		$if prealloc {
 			tc.ownership_return_edges = r.ownership_return_edges.clone()
+			tc.ownership_prescan_round_promote(r)
 			tc.ownership_merge_parallel_check_worker(r)
 			unsafe { prealloc_scope_free_after(round_scope) }
 		}
@@ -6988,9 +7018,7 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 		mut round_scope := voidptr(0)
 		$if prealloc {
 			round_scope = unsafe { prealloc_scope_begin() }
-			r = tc.fork_for_parallel_check()
-			r.verbose = tc.verbose
-			r.ownership_param_item_by_name = tc.ownership_param_item_by_name
+			r = tc.ownership_prescan_round_fork()
 		}
 		r.ownership_param_changed_items = []bool{len: items.len}
 		r.ownership_param_track_changes = true
@@ -7033,6 +7061,7 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 			}
 		}
 		$if prealloc {
+			tc.ownership_prescan_round_promote(r)
 			tc.ownership_merge_parallel_check_worker(r)
 			unsafe { prealloc_scope_free_after(round_scope) }
 		}

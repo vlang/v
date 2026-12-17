@@ -497,3 +497,78 @@ fn test_nested_ownership_batch_changes_reach_parent() {
 		assert parent.ownership.ownership_fn_return_slots['nested'] == [1]
 	}
 }
+
+fn test_ownership_prescan_round_item_indexes_are_private_until_promoted() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		tc.ownership_return_item_by_name['outer'] = 0
+		tc.ownership_param_item_by_name['outer'] = 0
+		$if prealloc {
+			// The round writes fn literals inside its own arena; the promoted keys
+			// must still be readable after that arena is released and reused.
+			scope := unsafe { prealloc_scope_begin() }
+			mut r := tc.ownership_prescan_round_fork()
+			r.ownership_return_item_by_name['outer' + '__fn_literal_${7}'] = 0
+			r.ownership_param_item_by_name['outer' + '__fn_literal_${8}'] = 0
+			assert 'outer__fn_literal_7' !in tc.ownership_return_item_by_name
+			assert 'outer__fn_literal_8' !in tc.ownership_param_item_by_name
+			unsafe { prealloc_scope_leave(scope) }
+			tc.ownership_prescan_round_promote(r)
+			unsafe { prealloc_scope_free_after(scope) }
+			reuse := unsafe { prealloc_scope_begin() }
+			mut junk := []string{}
+			for i in 0 .. 1000 {
+				junk << 'x'.repeat(24) + i.str()
+			}
+			assert junk.len == 1000
+			unsafe { prealloc_scope_end(reuse) }
+		} $else {
+			mut r := tc.ownership_prescan_round_fork()
+			r.ownership_return_item_by_name['outer' + '__fn_literal_${7}'] = 0
+			r.ownership_param_item_by_name['outer' + '__fn_literal_${8}'] = 0
+			assert 'outer__fn_literal_7' !in tc.ownership_return_item_by_name
+			assert 'outer__fn_literal_8' !in tc.ownership_param_item_by_name
+			tc.ownership_prescan_round_promote(r)
+		}
+		assert tc.ownership_return_item_by_name.keys() == ['outer', 'outer__fn_literal_7']
+		assert tc.ownership_return_item_by_name['outer__fn_literal_7'] == 0
+		assert tc.ownership_param_item_by_name.keys() == ['outer', 'outer__fn_literal_8']
+		assert tc.ownership_param_item_by_name['outer__fn_literal_8'] == 0
+	}
+}
+
+fn test_ownership_prescan_fn_literal_returns_across_rounds() {
+	$if ownership ? {
+		// The returned fn literal is registered while `outer` is scanned in the first
+		// round; later rounds must still find it and record `outer` as its caller.
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('literals.v', 'module main
+fn leaf(p &int) &int { return p }
+fn middle(p &int) &int { return leaf(p) }
+fn outer() fn (&int) &int { return fn (q &int) &int { return middle(q) } }
+fn caller(p &int) &int { return outer()(p) }
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		items := tc.ownership_fn_scan_items()
+		assert items.len == 4
+		tc.ownership_prescan_fn_returns(items, 4)
+		assert tc.errors.len == 0, tc.errors.str()
+		for name in ['leaf', 'middle'] {
+			assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
+		}
+		mut literal_returns := 0
+		for name, sources in tc.ownership_state().ownership_fn_returns_param {
+			if name.contains('__fn_literal_') {
+				assert sources == [0], name
+				literal_returns++
+			}
+		}
+		assert literal_returns == 1, tc.ownership_state().ownership_fn_returns_param.str()
+		tc.ownership_prescan_owned_call_params(items, 4)
+		assert tc.errors.len == 0, tc.errors.str()
+	}
+}
