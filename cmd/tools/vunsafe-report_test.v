@@ -1,0 +1,53 @@
+import os
+
+const tdir = os.join_path(os.vtmp_dir(), 'vunsafe_report_test_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rmdir_all(tdir)!
+}
+
+fn write_project(name string, files map[string]string) !string {
+	root := os.join_path(tdir, name)
+	os.rmdir_all(root) or {}
+	for rel, content in files {
+		full := os.join_path(root, rel)
+		os.mkdir_all(os.dir(full))!
+		os.write_file(full, content)!
+	}
+	return root
+}
+
+fn test_unsafe_report_counts_the_surface() {
+	root := write_project('counts', {
+		'clean.v': 'module main\n\nfn main() {\n\tprintln("ok")\n}\n'
+		'risky.v': 'module main\n\n#include "foo.h"\n\n@[direct_array_access]\nfn f(p &int) int {\n\tx := unsafe { *p }\n\tC.free(voidptr(0))\n\tasm x86 {\n\t\tnop\n\t}\n\treturn x\n}\n'
+	})!
+	res := os.exec([@VEXE, 'unsafe-report', '--json', root])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('"scanned":2'), res.output
+	assert res.output.contains('"unsafe_count":1'), res.output
+	assert res.output.contains('"c_calls":1'), res.output
+	assert res.output.contains('"asm_count":1'), res.output
+	assert res.output.contains('"direct_array_access":1'), res.output
+	assert res.output.contains('"c_includes":1'), res.output
+	assert res.output.contains('"total":5'), res.output
+}
+
+fn test_unsafe_report_fail_flag() {
+	dirty := write_project('dirty', {
+		'main.v': 'module main\n\nfn f(p &int) int {\n\treturn unsafe { *p }\n}\n'
+	})!
+	res := os.exec([@VEXE, 'unsafe-report', '--fail', dirty])
+	assert res.exit_code == 1, res.output
+	clean := write_project('clean', {
+		'main.v': 'module main\n\nfn main() {}\n'
+	})!
+	ok := os.exec([@VEXE, 'unsafe-report', '--fail', clean])
+	assert ok.exit_code == 0, ok.output
+}
+
+fn test_unsafe_report_is_a_v_command() {
+	res := os.exec([@VEXE, 'unsafe-report', '-h'])
+	assert res.exit_code == 0, res.output
+	assert res.output.contains('v unsafe-report'), res.output
+}
