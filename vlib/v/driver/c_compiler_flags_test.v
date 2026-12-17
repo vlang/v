@@ -6,6 +6,7 @@ import v.cmdexec
 import v.pref
 import v.gen.c as cgen
 import v.util.cache_refresh
+import v.util.testsession
 
 fn test_refresh_records_entry_only_for_project_interface_scopes() {
 	vroot := os.dir(@VEXE)
@@ -2117,6 +2118,45 @@ fn test_add_c_language_runtime_link_flags() {
 	mut existing := ['-lstdc++', '-lobjc']
 	add_c_language_runtime_link_flags(mut existing, existing.clone(), 'objective-c++', target)
 	assert existing == ['-lstdc++', '-lobjc']
+}
+
+fn test_session_object_cache_pointer_is_used_and_recovered_without_links() {
+	previous_vtmp := os.vtmp_dir()
+	previous_cache := os.getenv_opt('V3CACHE')
+	root := os.join_path(previous_vtmp, 'v_test_object_cache_pointer_${os.getpid()}')
+	cache_root := os.join_path(root, 'cache')
+	session := os.join_path(root, 'tsession_pointer')
+	defer {
+		if value := previous_cache {
+			os.setenv('V3CACHE', value, true)
+		} else {
+			os.unsetenv('V3CACHE')
+		}
+		os.setenv('VTMP', previous_vtmp, true)
+		os.rmdir_all(root) or {}
+	}
+	shared := os.join_path(cache_root, 'v3_thirdparty_objs')
+	os.mkdir_all(shared)!
+	os.mkdir_all(session)!
+	os.setenv('VTMP', session, true)
+	os.setenv('V3CACHE', cache_root, true)
+	object := os.join_path(os.real_path(shared), 'helper_deadbeef_o_cafe.o')
+	os.write_file(object, 'broken')!
+	rejected := 'ld: ${object}: file format not recognized'
+	// Without a link or pointer, the session caches its own objects, and a fixed-name folder
+	// in the configured cache root stays the user's.
+	assert native_object_cache_dir() == os.join_path(session, 'v3_thirdparty_objs')
+	assert v_cache_failure_artifacts(rejected) == []
+	// Where the session could not link its folder, the pointer leads every object cache user
+	// to the shared folder, and the driver may discard a rejected object in it.
+	os.write_file(os.join_path(session, testsession.shared_object_cache_pointer),
+		os.real_path(shared))!
+	assert native_object_cache_dir() == os.real_path(shared)
+	assert arm64_cache_dir() == os.real_path(shared)
+	assert v_cache_failure_artifacts(rejected) == [object]
+	assert v_discard_cache_artifacts([object]) >= 1
+	assert !os.exists(object)
+	assert !os.exists(os.join_path(session, 'v3_thirdparty_objs'))
 }
 
 fn test_v_cache_failure_artifacts_needs_a_cached_path_and_a_whole_file_failure() {

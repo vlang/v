@@ -377,7 +377,6 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 }
 
 // Cache standalone C units when the compiler manifests a headerless build.
-const arm64_c_cache_directory = 'v3_thirdparty_objs'
 const arm64_c_object_cache_stats = &CObjectCacheStats{}
 
 // One record per process: it remembers `cc --version` and file signatures.
@@ -386,7 +385,7 @@ fn arm64_cache_stats() &CObjectCacheStats {
 }
 
 fn arm64_cache_dir() string {
-	return os.join_path(os.vtmp_dir(), arm64_c_cache_directory)
+	return native_object_cache_dir()
 }
 
 fn arm64_text_hash(parts ...string) string {
