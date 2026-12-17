@@ -15012,6 +15012,10 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		return b.emit1(.bitcast, target_type, value)
 	}
 	if b.is_int_type(from_type) && b.is_int_type(target_type) {
+		if target_type == b.i1_type {
+			zero := b.m.get_or_add_const(from_type, '0')
+			return b.emit2(.ne, target_type, value, zero)
+		}
 		from_width := b.scalar_type_width(from_type)
 		to_width := b.scalar_type_width(target_type)
 		if to_width > 0 && from_width > 0 && to_width < from_width {

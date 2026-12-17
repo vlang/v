@@ -982,6 +982,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 Use `uint` for pointer addresses and C `size_t` values to preserve
 the full unsigned range. Existing spellings still compile with deprecation warnings.
 Pointer subtraction returns `int`, including in translated C code.
+An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
+and `true` for every other value.
 
 ### 128-bit integers
 
