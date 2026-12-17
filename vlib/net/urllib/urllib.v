@@ -654,14 +654,20 @@ pub fn (mut u URL) set_path(p string) !bool {
 // In general, code should call escaped_path instead of
 // reading u.raw_path directly.
 pub fn (u &URL) escaped_path() string {
-	if u.raw_path != '' && valid_encoded_path(u.raw_path) {
-		unescape(u.raw_path, .encode_path) or { return '' }
+	if u.raw_path != '' && valid_encoded_path(u.raw_path)
+		&& raw_path_decodes_to(u.raw_path, u.path) {
 		return u.raw_path
 	}
 	if u.path == '*' {
 		return '*' // don't escape (Issue 11202)
 	}
 	return escape(u.path, .encode_path)
+}
+
+// raw_path_decodes_to reports whether raw_path is a valid escaping of path.
+fn raw_path_decodes_to(raw_path string, path string) bool {
+	decoded := unescape(raw_path, .encode_path) or { return false }
+	return decoded == path
 }
 
 // valid_encoded_path reports whether s is a valid encoded path.
