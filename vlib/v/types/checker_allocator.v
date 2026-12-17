@@ -116,7 +116,11 @@ fn (mut tc TypeChecker) materialize_allocator_call(id flat.NodeId, node flat.Nod
 			actual += last_type.types.len - 1
 		}
 	}
-	if actual >= expected { return node }
+	// The allocator is a fixed parameter, so a call that passes at least as many
+	// arguments as the callee has parameters must have supplied it. A variadic
+	// callee breaks that count: extra arguments may all belong to its variadic
+	// tail, so there the allocator position is identified by type instead.
+	if actual >= expected && !info.is_variadic { return node }
 	argument_index := 1 + info.arg_offset + allocator_index - receiver_count
 	if argument_index < 1 || argument_index > node.children_count { return node }
 	// A supplied allocator remains explicit even when another argument is missing.

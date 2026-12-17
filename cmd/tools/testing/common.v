@@ -2132,7 +2132,7 @@ pub fn get_test_details(file string) TestDetails {
 fn test_details_from_source(source string) TestDetails {
 	// Cache settings can occur in nested compiler commands even without vtest directives.
 	mut res := TestDetails{
-		own_cache: source.contains('-nocache') || source.contains('V3CACHE')
+		own_cache: test_chooses_own_cache(source)
 	}
 	if !source.contains('// vtest ') {
 		return res
@@ -2173,6 +2173,18 @@ const uncached_test_module_dirs = ['vlib/v/types']
 pub fn test_builds_without_cache(file string) bool {
 	dir := os.dir(file).replace('\\', '/')
 	return uncached_test_module_dirs.any(dir.ends_with('/' + it))
+}
+
+// test_chooses_own_cache reports whether a test passes its own `-nocache` or `V3CACHE` to
+// the builds it runs: in its code and string literals, or in its `// vtest vflags:`.
+// A comment that only names one of them chooses nothing.
+fn test_chooses_own_cache(source string) bool {
+	if !source.contains('-nocache') && !source.contains('V3CACHE') {
+		return false
+	}
+	text := test_text(source, keep_strings: true)
+	return text.contains('-nocache') || text.contains('V3CACHE')
+		|| test_file_vflags(source).contains('-nocache')
 }
 
 // test_uses_own_module_cache reports whether the test `file` (an absolute path) is

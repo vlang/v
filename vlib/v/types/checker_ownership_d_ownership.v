@@ -2766,6 +2766,10 @@ fn (tc &TypeChecker) ownership_type_requires_destruction_inner(typ Type, depth i
 			if tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
 				return true
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in tc.unions {
+				return false
+			}
 			if seen[typ.source_type_id()] {
 				return false
 			}
@@ -12926,9 +12930,13 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 		}
 		root_type = tc.resolve_type(base).source_type_id()
 	}
-	// A sum type is always dropped whole: nothing moves out of its variant.
+	// A sum type is always dropped whole: nothing moves out of its variant. An owned
+	// local struct without a drop target of its own still destroys its owning fields
+	// one by one, including the field that a plain copy would share.
 	if _ := tc.ownership_drop_target_for_type_name(root_type) {
-	} else if unalias_type(tc.parse_type(root_type)) !is SumType {
+	} else if unalias_type(tc.parse_type(root_type)) !is SumType
+		&& !(root in st.owned_vars
+			&& tc.ownership_type_requires_destruction(tc.parse_type(root_type))) {
 		return false
 	}
 	typ := tc.resolve_type(id)
@@ -13290,6 +13298,100 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	return tc.ownership_collect_expr_result(lhs_name, if_id, lhs_type, pos, mut moved_sources)
 }
 
+// ownership_mark_autofree_branch_index_copy makes a branch result that reads a map value or an
+// array element, as in `x := if c { m[k] } else { y }`, a copy under -autofree, like the same
+// read in `x := m[k]` leaves the container alone. Moving it out would leave an empty value in
+// the container, which a later read would get.
+fn (mut tc TypeChecker) ownership_mark_autofree_branch_index_copy(lhs_name string, expr_id flat.NodeId, id flat.NodeId, typ Type, pos flat.NodeId) bool {
+	if tc.ownership_cur_fn_is_manualfree() || tc.ownership_expr_is_mutable_index_move(id, typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_type_has_drop_without_clone(typ, mut seen) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	tc.ownership_mark_owned(lhs_name, typ, pos)
+	return true
+}
+
+// ownership_type_has_drop_without_clone reports whether `typ` holds, itself or in a field,
+// element, option or sum variant, a struct with a custom `free()` and no compatible `clone()`.
+// The default clone copies such a struct field by field, so a copy would share a resource
+// like a file descriptor that both the copy's and the original's `free()` then release.
+// The default clone check allows these under -autofree, so a copy that keeps the original
+// alive must check them itself.
+fn (tc &TypeChecker) ownership_type_has_drop_without_clone(typ Type, mut seen map[u32]bool) bool {
+	match typ {
+		Alias {
+			return tc.ownership_type_has_drop_without_clone(typ.base_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_type_has_drop_without_clone(typ.base_type, mut seen)
+		}
+		ResultType {
+			return tc.ownership_type_has_drop_without_clone(typ.base_type, mut seen)
+		}
+		Array {
+			return tc.ownership_type_has_drop_without_clone(typ.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_type_has_drop_without_clone(typ.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_type_has_drop_without_clone(typ.key_type, mut seen)
+				|| tc.ownership_type_has_drop_without_clone(typ.value_type, mut seen)
+		}
+		Struct {
+			if tc.ownership_type_has_clone_method(typ) {
+				return false
+			}
+			name_id := typ.source_type_id()
+			if tc.ownership_type_has_explicit_drop(name_id) {
+				return true
+			}
+			if seen[name_id] {
+				return false
+			}
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.ownership_type_requires_destruction(field.typ)
+					&& tc.ownership_type_has_drop_without_clone(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		SumType {
+			if tc.ownership_type_has_clone_method(typ) {
+				return false
+			}
+			name_id := typ.source_type_id()
+			if seen[name_id] {
+				return false
+			}
+			seen[name_id] = true
+			base := tc.sum_base_name(name_id)
+			for variant_id in tc.sum_types.type_ids(base) or { return true } {
+				variant_type := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant_id))
+				if tc.ownership_type_requires_destruction(variant_type)
+					&& tc.ownership_type_has_drop_without_clone(variant_type, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		else {
+			return false
+		}
+	}
+}
+
 // An or expression copies only the successful interface payload. Its concrete
 // implementation must be safe to clone even when the source remains live.
 fn (mut tc TypeChecker) ownership_note_borrowed_interface_unwrap(source flat.NodeId) {
@@ -13368,6 +13470,11 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		}
 		source_type := tc.resolve_type(id)
 		if node.kind == .index && tc.ownership_type_requires_destruction(source_type) {
+			if tc.autofree_mode && tc.ownership_mark_autofree_branch_index_copy(lhs_name, expr_id,
+				id, source_type, pos)
+			{
+				return true
+			}
 			tc.ownership_mark_owned(name, source_type, pos)
 			ownership_add_conditional_move_source(mut moved_sources, name, '')
 			return true
@@ -14721,6 +14828,9 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		if tc.ownership_mark_return_from_array_element_method(st.cur_fn, i, expr_id, id) {
 			continue
 		}
+		if tc.autofree_mode {
+			tc.ownership_autofree_move_returned_call_args(expr_id, i, id)
+		}
 		if tc.autofree_mode && name.contains('.')
 			&& tc.ownership_type_requires_destruction(tc.resolve_type(expr_id))
 			&& !tc.sum_escape_has_pointer_variant(tc.resolve_type(expr_id)) {
@@ -14817,6 +14927,33 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		tc.ownership_note_drop_types(st.cur_fn, entries)
 	}
 	tc.ownership_state().path_active = false
+}
+
+// ownership_autofree_move_returned_call_args moves the owned local that `return error(message)`
+// or `return error_with_code(message, code)` stores in the returned error. Under `-autofree` a
+// call doesn't move its arguments, so without this the local would be dropped at the return
+// while the error still holds it. Only these builtins are certain to keep their argument as
+// it is: the return analysis only knows which arguments may flow into another function's
+// result, and moving all of them would leak the ones that don't (`choose(a, b)` returns only
+// one).
+fn (mut tc TypeChecker) ownership_autofree_move_returned_call_args(expr_id flat.NodeId, slot_idx int, pos flat.NodeId) {
+	if !tc.ownership_call_is_builtin_error_ctor(tc.ownership_unwrap_expr(expr_id), tc.cur_module) {
+		return
+	}
+	mut st := tc.ownership_state()
+	for arg_id in tc.ownership_call_result_source_args(expr_id) {
+		arg_name := tc.ownership_expr_ident_name(arg_id)
+		if arg_name.len == 0 || arg_name !in st.owned_vars {
+			continue
+		}
+		if !tc.ownership_move_var_result(arg_name, st.cur_fn, pos, true, st.cur_fn, false) {
+			continue
+		}
+		st.mark_fn_return_owned(st.cur_fn)
+		for return_slot in tc.ownership_return_slot_indices(expr_id, slot_idx, '') {
+			tc.ownership_add_fn_return_slot(st.cur_fn, return_slot)
+		}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_record_propagation_drops() {

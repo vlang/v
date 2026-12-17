@@ -15815,8 +15815,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		// A callable struct field takes precedence over method-name fallbacks.
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
-	// Function values from an array, map, or another call are called indirectly.
-	if fn_node.kind in [.index, .prefix, .call] && b.is_function_value_expr(fn_node_id) {
+	// An expression returned by another call is a callee value. Lowering may
+	// have overwritten its source annotation with the enclosing call's result.
+	if fn_node.kind == .call
+		|| (fn_node.kind in [.index, .prefix] && b.is_function_value_expr(fn_node_id)) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
