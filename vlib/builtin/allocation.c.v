@@ -230,6 +230,22 @@ fn malloc_string_buffer(n int) &u8 {
 		}
 		return unsafe { vmemory_block_malloc_aligned(n, 1) }
 	}
+	$if vgc && !trace_malloc ? {
+		// Callers overwrite the bytes they use, as with malloc_noscan under the
+		// other collectors, so skip vgc's zero fill on the noscan span. An active
+		// scoped arena keeps its malloc_noscan path.
+		$if !no_builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
+				return unsafe { malloc_noscan(n) }
+			}
+		}
+		if n < 0 {
+			_memory_panic('malloc_noscan', n)
+		} else if n == 0 {
+			return &u8(unsafe { nil })
+		}
+		return unsafe { &u8(vgc_malloc_noscan_opts(uint(n), false)) }
+	}
 	return unsafe { malloc_noscan(n) }
 }
 
@@ -595,7 +611,7 @@ pub fn vcalloc_noscan(n int) &u8 {
 		if n < 0 {
 			_memory_panic(@FN, n)
 		}
-		return checked_zero_allocation(unsafe { vgc_calloc(uint(n)) }, n)
+		return checked_zero_allocation(unsafe { vgc_calloc_noscan(uint(n)) }, n)
 	} $else $if gcboehm ? {
 		if n < 0 {
 			_memory_panic(@FN, n)
