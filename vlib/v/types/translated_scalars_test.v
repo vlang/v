@@ -3,7 +3,7 @@ module main
 import os
 
 fn test_translated_scalar_rules_do_not_leak_into_regular_files() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_scalars_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_scalars_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	translated_cases := {

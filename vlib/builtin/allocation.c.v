@@ -69,6 +69,10 @@ __global total_m = i64(0)
 fn C.vheap_alloc(p voidptr, n u64)
 fn C.vheap_free(p voidptr)
 
+$if android {
+	fn C.posix_memalign(memptr &voidptr, alignment uint, size uint) i32
+}
+
 @[if track_heap ?]
 fn _ht_alloc(p &u8, n int) {
 	// A failed request creates no live allocation for a profiler to record.
@@ -105,6 +109,9 @@ pub fn malloc(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -162,6 +169,9 @@ pub fn malloc_noscan(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -276,6 +286,9 @@ pub fn malloc_uncollectable(n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
+	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
 	} $else $if vgc ? {
@@ -329,6 +342,9 @@ pub fn v_realloc(b &u8, n int) &u8 {
 				return new_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_realloc(b, n)
 	}
 	$if prealloc {
 		if !prealloc_heap_active() {
@@ -396,6 +412,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc && !freestanding && !v_bare_libc ? {
+		return cu_realloc(old_data, new_size)
 	}
 	$if debug_realloc ? {
 		// Note: this is slower, but helps debugging memory problems.
@@ -506,6 +525,9 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_calloc(n, can_fail)
 	}
 	$if prealloc {
 		if use_prealloc {
@@ -667,7 +689,9 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if freestanding {
+		$if checked_unsafe && !prealloc ? {
+			cu_free(ptr)
+		} $else $if freestanding {
 			unsafe { __free(ptr) }
 		} $else $if windows {
 			// Warning! On windows, we always use _aligned_free to free memory.
@@ -787,6 +811,9 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return C.memcpy(cu_alloc_aligned(n, align, false), src, sz)
+	}
 	mut res := &u8(unsafe { nil })
 	$if prealloc {
 		if !prealloc_heap_active() {
@@ -822,6 +849,17 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 				// without needing to track whether the memory was originally allocated
 				// by malloc or _aligned_malloc.
 				res = unsafe { C._aligned_malloc(n, align) }
+			} $else $if android {
+				// Android before API 28 lacks aligned_alloc. posix_memalign also
+				// requires a multiple of the pointer size for smaller alignments.
+				mut alignment := uint(align)
+				if alignment > 0 && alignment < sizeof(voidptr) {
+					alignment = sizeof(voidptr)
+				}
+				mut block := voidptr(0)
+				if C.posix_memalign(&block, alignment, uint(n)) == 0 {
+					res = &u8(block)
+				}
 			} $else {
 				res = unsafe { C.aligned_alloc(align, n) }
 			}

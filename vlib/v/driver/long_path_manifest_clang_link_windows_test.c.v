@@ -61,7 +61,7 @@ fn test_clang_build_with_its_own_manifest_keeps_it() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_user_manifest')!
+	root := manifest_test_root('v_long_path_manifest_clang_user_manifest')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -104,7 +104,7 @@ fn test_clang_build_with_another_arch_embeds_for_the_clang_machine() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_arch')!
+	root := manifest_test_root('v_long_path_manifest_clang_arch')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -122,14 +122,14 @@ fn test_clang_build_with_another_arch_embeds_for_the_clang_machine() ! {
 
 // test_parallel_clang_link_puts_the_manifest_last_and_retries: the link of `-parallel-cc`
 // (which Windows programs reach only when their C splits safely, so it is called here directly,
-// as in parallel_cc_test.v) puts V's manifest object after the program's own inputs, and runs
+// as in c_link_input_flags_test.v) puts V's manifest object after the program's own inputs, and runs
 // once more without it when the link fails with it.
 fn test_parallel_clang_link_puts_the_manifest_last_and_retries() ! {
 	if !clang_is_mingw() {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_parallel_clang')!
+	root := manifest_test_root('v_long_path_manifest_parallel_clang')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -162,7 +162,7 @@ fn test_parallel_clang_link_puts_the_manifest_last_and_retries() ! {
 		}
 		output := os.join_path(root, '${name}.exe')
 		mut stats := CObjectCacheStats{}
-		build := compile_v3_parallel_c(source, 'clang', &plan, &plan, []string{}, []string{},
+		build := compile_v_parallel_c(source, 'clang', &plan, &plan, []string{}, []string{},
 			'', manifest, false, build_dir, output, false, false, 2, 2, false, false, pref.host_target(),
 			@VEXEROOT, mut stats)
 		assert build.exit_code == 0, '${name}: ${build.output}'
@@ -220,7 +220,7 @@ fn test_split_manifest_object_linked_last_leaves_the_programs_own_manifest_in_co
 		eprintln('skipped: neither gcc nor a MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_split_manifest_link')!
+	root := manifest_test_root('v_split_manifest_link')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -286,7 +286,7 @@ fn test_clang_linker_answer_is_recorded_per_flags() ! {
 		eprintln('skipped: no MinGW clang, or no GNU ld')
 		return
 	}
-	root := manifest_test_root('v3_clang_linker_record')!
+	root := manifest_test_root('v_clang_linker_record')!
 	clang := os.find_abs_path_of_executable('clang')!
 	lld_plan := V3CCompilerFlagPlan{
 		before_inputs: ['-O0']
@@ -342,7 +342,7 @@ fn test_clang_link_that_fails_is_retried_once_without_the_manifest() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_retry')!
+	root := manifest_test_root('v_long_path_manifest_clang_retry')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -350,7 +350,7 @@ fn test_clang_link_that_fails_is_retried_once_without_the_manifest() ! {
 	exe := os.join_path(root, 'clang_no_lib.exe')
 	for flags in [[]string{}, ['-parallel-cc']] {
 		res := cmdexec.run(@VEXE, ['-showcc', '-cc', 'clang', ...flags, '-ldflags',
-			'-lno_such_library_v3_test', '-o', exe, src])
+			'-lno_such_library_v_test', '-o', exe, src])
 		assert res.exit_code != 0, res.output
 		links := clang_link_lines(res.output)
 		assert links.len == 2, '${flags}: ${res.output}'

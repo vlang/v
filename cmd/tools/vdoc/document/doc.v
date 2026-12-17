@@ -621,8 +621,9 @@ fn (mut d Doc) parse_file(path string) ! {
 	// generated helper when its private replacement is declared in a later file.
 	for id in a.children_of(file_node) {
 		node := a.node(id)
-		if node.kind == .fn_decl {
-			if receiver, method := flat.decode_static_type_method_name(node.value) {
+		if node.kind == .fn_decl || (node.kind == .c_fn_decl && node.value.starts_with('V:')) {
+			raw_name := if node.kind == .c_fn_decl { node.value[2..] } else { node.value }
+			if receiver, method := flat.decode_static_type_method_name(raw_name) {
 				name := '${receiver}.${method}'
 				d.declared_static_names[name] = true
 				if name in d.generated_names {
@@ -1007,7 +1008,8 @@ fn (mut d Doc) populate_scoped_contents(paths []string) {
 }
 
 fn is_documentable(kind flat.NodeKind) bool {
-	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl]
+	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl,
+		.c_fn_decl]
 }
 
 // qualified_symbol_name is the name a symbol filter can use for a child declaration,
@@ -1038,8 +1040,15 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		.interface_decl { kind = .interface }
 		.struct_decl { kind = .struct }
 		.type_decl { kind = .typedef }
-		.fn_decl {
+		.fn_decl, .c_fn_decl {
 			kind = .function
+			// Formatter mode tags bodyless V declarations and foreign bindings separately.
+			if node.kind == .c_fn_decl {
+				if !name.starts_with('V:') {
+					return error('foreign declaration')
+				}
+				name = name[2..]
+			}
 			if receiver, method := flat.decode_static_type_method_name(name) {
 				name = '${receiver}.${method}'
 				kind = .method
@@ -1082,7 +1091,7 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		kind:        kind
 		tags:        tags
 		parent_name: parent_name
-		return_type: if node.kind == .fn_decl { node.typ_text() } else { '' }
+		return_type: if node.kind in [.fn_decl, .c_fn_decl] { node.typ_text() } else { '' }
 		attrs:       attrs
 		is_pub:      is_pub
 		platform:    platform_from_filename(path)
@@ -1159,7 +1168,7 @@ fn (d &Doc) enum_helper_node(enum_node DocNode, helper EnumHelper, name string) 
 
 fn declaration_content(a &flat.FlatAst, source string, id flat.NodeId, attributes []string) string {
 	node := a.node(id)
-	mut content := if node.kind == .fn_decl {
+	mut content := if node.kind in [.fn_decl, .c_fn_decl] {
 		function_signature(a, source, node)
 	} else {
 		declaration_source(a, source, id)
@@ -1228,8 +1237,14 @@ fn function_signature(a &flat.FlatAst, source string, node &flat.Node) string {
 		} else if ch == `=` && i + 1 < source.len && source[i + 1] == `>`
 			&& paren_depth == 0 && bracket_depth == 0 {
 			return source[start..i].trim_space()
+		} else if node.kind == .c_fn_decl && paren_depth == 0 && bracket_depth == 0
+			&& (ch in [`\n`, `;`] || (ch == `/` && i + 1 < source.len && source[i + 1] == `/`)) {
+			return source[start..i].trim_space()
 		}
 		i++
+	}
+	if node.kind == .c_fn_decl {
+		return source[start..].trim_space()
 	}
 	return source[start..int(node.pos.end)].trim_space()
 }

@@ -3,7 +3,7 @@ module types
 import os
 
 fn test_interface_context_preserves_mutability_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_context_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_context_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	prefix := 'interface Layout { mut: id int }

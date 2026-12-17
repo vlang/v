@@ -70,7 +70,7 @@ fn main() {
 }
 
 fn test_c_typedef_aliases_are_preserved_for_x11_abi_shapes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_x11_alias_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_x11_alias_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	x11_alias_write_project(root)

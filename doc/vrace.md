@@ -2,9 +2,9 @@
 
 Tracking issue: [#33387](https://github.com/vlang/v/issues/33387).
 
-The experimental `-d vrace` runtime records explicitly annotated memory accesses in V.
-This implements the first phase of the tracking issue. Existing `-race` builds continue to use
-ThreadSanitizer. Neither the compiler nor the synchronization library emits `vrace_*` hooks yet.
+The experimental `-d vrace` runtime records manual access annotations and
+[limited C backend instrumentation](vrace_reads.md). Standard `-race` builds continue to use
+ThreadSanitizer.
 
 ## Run the runtime tests
 
@@ -46,9 +46,9 @@ the same token to describe its happens-before relationship. An annotation does n
 mutex, channel or memory fence for application data. Different token addresses remain distinct
 even when they occupy the same aligned word.
 
-Call `vrace_thread_exit()` before each annotated worker returns. Thread starters do not call it
-automatically in this foundation. Without that call, operating-system thread-ID reuse can hide
-races by inheriting the previous lifetime's identity.
+The pthread starters and detached Windows thread starter retire thread identities automatically.
+Call `vrace_thread_exit()` before returning from other annotated workers. Otherwise a reused
+operating-system thread ID can inherit an earlier lifetime's clock.
 
 ## Algorithm and limits
 
@@ -68,8 +68,8 @@ This foundation deliberately has fixed limits:
   lose synchronization history and therefore also cause false reports.
 - Memory accesses share an eight-byte shadow word. Disjoint byte accesses within one word may
   be reported as conflicting. Range traversal includes partial first and last words.
-- Only explicitly annotated accesses and synchronization are observed. Spawn, join, channels,
-  mutexes, atomics, allocation and deallocation do not supply implicit annotations.
+- Only some accesses and synchronization events are observed. In particular, thread creation,
+  join, atomics, allocation and deallocation do not supply implicit synchronization edges.
 - Reusing memory addresses without retiring their history can cause false reports. Reset is a
   test-isolation operation requiring quiescence, not a concurrent allocation hook.
 - Reports and suppression are process-wide. The runtime prints reports and continues; it does
@@ -79,7 +79,7 @@ This foundation deliberately has fixed limits:
 
 ## Remaining phases
 
-1. Add C-backend read/write barriers and synchronization, allocation and thread-lifecycle hooks,
+1. Complete C-backend access, synchronization, allocation and thread-lifecycle hooks,
    without evaluating user expressions twice or instrumenting the detector itself.
 2. Add equivalent instrumentation to the other backends as address information becomes available.
 3. Address bounded-history and thread-identity limits, then switch `-race` deliberately and run

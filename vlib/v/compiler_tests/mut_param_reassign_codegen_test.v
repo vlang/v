@@ -3,7 +3,7 @@ import os
 import v.tempname
 
 fn mut_param_reassign_fixture_dir() string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_mut_param_reassign_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_reassign_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	return dir
 }
@@ -13,7 +13,7 @@ fn mut_param_reassign_run_good_with_c(name string, source string) (string, strin
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-keepc', '-o', bin])

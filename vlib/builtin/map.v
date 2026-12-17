@@ -410,6 +410,7 @@ fn new_map_update_init(update &map, n int, key_bytes int, value_bytes int, keys 
 
 // move moves the map to a new location in memory and resets the old location
 // to an empty map with the same key/value operations.
+@[manualfree]
 pub fn (mut m map) move() map {
 	r := *m
 	unsafe {
@@ -597,15 +598,78 @@ fn (mut m map) set_general(key voidptr, value voidptr) {
 	m.len++
 }
 
+// try_put stores `value` under `key`, but only when the map can do it without
+// growing or rehashing its own storage. Updating a key that already exists always
+// succeeds, even at full capacity. Inserting a new key succeeds only when the
+// dense key/value storage and the metadata table both have a free slot. It
+// returns false and leaves the map unchanged otherwise. The map's storage never
+// grows, but like any insertion, a new string key is still cloned by the map.
+pub fn (mut m map) try_put(key voidptr, value voidptr) bool {
+	if m.metas == unsafe { nil } {
+		return false
+	}
+	mut index, mut meta := m.key_to_index(key)
+	index, meta = m.meta_less(index, meta)
+	for meta == unsafe { m.metas[index] } {
+		kv_index := int(unsafe { m.metas[index + 1] })
+		pkey := unsafe { m.key_values.key(kv_index) }
+		if m.keys_equal(key, pkey) {
+			unsafe {
+				pval := m.key_values.value(kv_index)
+				vmemcpy(pval, value, m.value_bytes)
+			}
+			return true
+		}
+		index += 2
+		meta += probe_inc
+	}
+	// A new key would make set_general() expand the metadata table.
+	if u32(5) * u32(m.len) > u32(2) * m.even_index {
+		return false
+	}
+	if m.key_values.len >= m.key_values.cap {
+		return false
+	}
+	// meta_greater() shifts entries up to the first free slot, and may grow the
+	// metadata tail. Find that slot first, so a refusal leaves the map untouched.
+	mut free_index := index
+	mut free_meta := meta
+	for unsafe { m.metas[free_index] } != 0 {
+		resident := unsafe { m.metas[free_index] }
+		if free_meta > resident {
+			free_meta = resident
+		}
+		free_index += 2
+		free_meta += probe_inc
+	}
+	if free_index >= m.even_index + m.extra_metas {
+		return false
+	}
+	if ((free_meta >> hashbits) - 1) << 1 == m.extra_metas {
+		return false
+	}
+	kv_index := m.key_values.expand()
+	unsafe {
+		pkey := m.key_values.key(kv_index)
+		pvalue := m.key_values.value(kv_index)
+		m.clone_fn(pkey, key)
+		vmemcpy(pvalue, value, m.value_bytes)
+	}
+	m.meta_greater(index, meta, u32(kv_index))
+	m.len++
+	return true
+}
+
 // Doubles the size of the hashmap
 fn (mut m map) expand() {
 	old_cap := m.even_index
+	old_meta_bytes := sizeof(u32) * (old_cap + 2 + m.extra_metas)
 	m.even_index = ((m.even_index + 2) << 1) - 2
 	// Check if any hashbits are left
 	if m.cached_hashbits == 0 {
 		m.shift += max_cached_hashbits
 		m.cached_hashbits = max_cached_hashbits
-		m.rehash()
+		m.rehash(old_meta_bytes)
 	} else {
 		m.cached_rehash(old_cap)
 		m.cached_hashbits--
@@ -617,24 +681,28 @@ fn (mut m map) expand() {
 // to their hash value into the newly sized key-value container.
 // Rehashes are performed when the load_factor is going to surpass
 // the max_load_factor in an operation.
-fn (mut m map) rehash() {
+fn (mut m map) rehash(old_meta_bytes u32) {
 	meta_bytes := sizeof(u32) * (m.even_index + 2 + m.extra_metas)
-	m.reserve_metas(meta_bytes)
+	m.reserve_metas(old_meta_bytes, meta_bytes)
 }
 
-fn (mut m map) reserve_metas(meta_bytes u32) {
-	unsafe {
-		// Old metas are discarded and rebuilt below, so allocate fresh
-		// instead of reallocating (v_realloc cannot preserve unknown-size
-		// blocks under -prealloc; use realloc_data when content matters).
-		// Keep the nil guard on a nonempty request before the zeroed table
-		// reaches the rebuild loop.
-		free(m.metas)
-		fresh := vcalloc(int(meta_bytes))
-		if isnil(fresh) && meta_bytes > 0 {
-			_memory_panic(@FN, int(meta_bytes))
+fn (mut m map) reserve_metas(old_meta_bytes u32, meta_bytes u32) {
+	if isnil(m.metas) {
+		fresh := unsafe { malloc_noscan(int(meta_bytes)) }
+		if isnil(fresh) { _memory_panic(@FN, int(meta_bytes)) }
+		unsafe {
+			vmemset(fresh, 0, int(meta_bytes))
+			m.metas = &u32(fresh)
 		}
-		m.metas = &u32(fresh)
+	} else {
+		unsafe {
+			// v_realloc cannot know the old block size, and under -prealloc it
+			// copies the whole new size from the old block. Pass the real old
+			// size so realloc_data copies only bytes that actually exist.
+			x := realloc_data(byteptr(m.metas), int(old_meta_bytes), int(meta_bytes))
+			m.metas = &u32(x)
+			vmemset(m.metas, 0, int(meta_bytes))
+		}
 	}
 	for i := 0; i < m.key_values.len; i++ {
 		if !m.key_values.has_index(i) {
@@ -647,11 +715,25 @@ fn (mut m map) reserve_metas(meta_bytes u32) {
 	}
 }
 
+// reserve_growth_fits reports whether the metadata table can still double
+// from `index`: its byte size must fit both the u32 intermediate of
+// `meta_bytes` and the signed int accepted by the allocator.
+fn (m &map) reserve_growth_fits(index u32) bool {
+	max_meta_bytes := if u64(max_int) < u64(max_u32) { u64(max_int) } else { u64(max_u32) }
+	max_slots := max_meta_bytes / u64(sizeof(u32))
+	return u64(index) * 2 + 4 + u64(m.extra_metas) <= max_slots
+}
+
 // reserve ensures that the map can store at least `n` entries without rehashing.
 pub fn (mut m map) reserve(n u32) {
 	if m.len == 0 {
 		old_index := m.even_index
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			// Without this guard the even index wraps at 0xfffffffe and the
+			// loop never reaches the allocation below.
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.even_index = ((m.even_index + 2) << 1) - 2
 			if m.cached_hashbits == 0 {
 				m.shift += max_cached_hashbits
@@ -671,6 +753,9 @@ pub fn (mut m map) reserve(n u32) {
 		}
 	} else {
 		for u64(n) * 5 > u64(m.even_index) * 2 {
+			if !m.reserve_growth_fits(m.even_index) {
+				panic('map.reserve: the metadata table cannot hold ${n} entries')
+			}
 			m.expand()
 		}
 	}
@@ -1189,7 +1274,7 @@ fn (mut m map) delete_compacted(index int) {
 			}
 		}
 	}
-	staged.rehash()
+	staged.rehash(0) // staged.metas is nil, so there is no old block to copy
 	old_storage := m.key_values
 	old_metas := m.metas
 	m.key_values = staged.key_values

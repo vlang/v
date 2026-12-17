@@ -84,7 +84,7 @@ fn frame(mut app App) {
 		scale_factor = 1
 	}
 	text_cfg := gg.TextCfg{
-		size: 16 * int(scale_factor)
+		size: 13 * int(scale_factor)
 	}
 	mut y := 10
 	for line in lines {

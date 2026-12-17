@@ -17,6 +17,10 @@ import time
 // Allow time for handshakes under concurrent test load.
 const integration_tls_budget = 10 * time.second
 
+const integration_ping = [u8(`p`), `i`, `n`, `g`]
+const integration_tick = [u8(`t`), `i`, `c`, `k`]
+const integration_x = [u8(`x`)]
+
 fn testsuite_end() {
 	// fetch() keeps TLS connections in the default HTTP transport after a call.
 	http.close_idle_connections()
@@ -100,6 +104,14 @@ fn start_tls_server(port int, service TlsSvc) (&http.Server, thread) {
 	return srv, t
 }
 
+fn close_and_wake_tls_server(mut srv http.Server) {
+	srv.close()
+	// Wake the TLS accept loop without shortening the handshake budget.
+	// The listener may already have shut down before we connect.
+	mut wake := net.dial_tcp(srv.addr) or { return }
+	wake.close() or {}
+}
+
 // tls_client returns a Client pointed at the loopback server. Certificate
 // validation is off because the fixture's issuer is untrusted.
 fn tls_client(port int) Client {
@@ -132,16 +144,16 @@ fn test_integration_unary_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	reply := c.unary('/tls.Echo/Unary', 'ping'.bytes()) or {
+	reply := c.unary('/tls.Echo/Unary', integration_ping) or {
 		assert false, 'unary failed: ${err}'
 		return
 	}
-	assert reply.payload == 'ping'.bytes()
+	assert reply.payload == integration_ping
 	// leading metadata came back as a response header; the h2 layer folds
 	// trailers into the same header set, so trailing metadata is visible too
 	assert reply.metadata['x-lead'] == ['L']
@@ -165,13 +177,14 @@ fn test_integration_default_validate_rejects_untrusted_server() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := Client{
 		base_url: 'https://127.0.0.1:${port}'
 	}
-	if _ := c.unary('/tls.Echo/Unary', 'ping'.bytes()) {
+	assert c.validate
+	if _ := c.unary('/tls.Echo/Unary', integration_ping) {
 		assert false, 'default validate must reject the untrusted server'
 	}
 }
@@ -189,18 +202,18 @@ fn test_integration_server_stream_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	reply := c.server_stream('/tls.Echo/Fan', 'tick'.bytes()) or {
+	reply := c.server_stream('/tls.Echo/Fan', integration_tick) or {
 		assert false, 'server_stream failed: ${err}'
 		return
 	}
 	assert reply.payloads.len == 2
-	assert reply.payloads[0] == 'tick'.bytes()
-	assert reply.payloads[1] == 'tick'.bytes()
+	assert reply.payloads[0] == integration_tick
+	assert reply.payloads[1] == integration_tick
 }
 
 // test_integration_client_stream_over_tls_h2 sends several framed request
@@ -215,18 +228,20 @@ fn test_integration_client_stream_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	reply := c.client_stream('/tls.Echo/Unary', ['one'.bytes(), 'two'.bytes()]) or {
+	first := [u8(`o`), `n`, `e`]
+	second := [u8(`t`), `w`, `o`]
+	reply := c.client_stream('/tls.Echo/Unary', [first, second]) or {
 		assert false, 'client_stream failed: ${err}'
 		return
 	}
 	// the stub echoes the first message back; the point is that every request
 	// frame crossed the h2 connection without tripping the framing code
-	assert reply.payload == 'one'.bytes()
+	assert reply.payload == first
 }
 
 // test_integration_error_status_over_tls_h2 checks the failure path end to end:
@@ -242,12 +257,12 @@ fn test_integration_error_status_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	if _ := c.unary('/tls.Echo/Boom', 'x'.bytes()) {
+	if _ := c.unary('/tls.Echo/Boom', integration_x) {
 		assert false, 'a handler error must not look like success'
 	} else {
 		assert err is StatusError, 'expected StatusError, got ${err.msg()}'
@@ -268,12 +283,12 @@ fn test_integration_unknown_procedure_over_tls_h2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	if _ := c.unary('/tls.Echo/Missing', 'x'.bytes()) {
+	if _ := c.unary('/tls.Echo/Missing', integration_x) {
 		assert false, 'a routing miss must not look like success'
 	} else {
 		assert err is StatusError
@@ -297,12 +312,12 @@ fn test_integration_deadline_over_tls_h2() {
 	mut srv, t := start_tls_server(port, TlsSvc{ release_slow_call: release_slow_call })
 	defer {
 		release_slow_call.close()
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut c := tls_client(port)
 
-	if _ := c.unary('/tls.Echo/Slow', 'x'.bytes(), timeout(150 * time.millisecond)) {
+	if _ := c.unary('/tls.Echo/Slow', integration_x, timeout(150 * time.millisecond)) {
 		assert false, 'expected the 150ms deadline to expire while the handler waited'
 	} else {
 		assert err is StatusError, 'expected StatusError, got ${err.msg()}'
@@ -325,13 +340,13 @@ fn test_integration_client_requires_http2() {
 	}
 	mut srv, t := start_tls_server(port, TlsSvc{})
 	defer {
-		srv.close()
+		close_and_wake_tls_server(mut srv)
 		t.wait()
 	}
 	mut h := http.new_header()
 	h.add(.content_type, 'application/grpc+proto')
 	h.add_custom('te', 'trailers') or {}
-	mut body := encode_frame('x'.bytes(), false)
+	mut body := encode_frame(integration_x, false)
 
 	// HTTP/1.1: the h2-only trailers never arrive, so no grpc-status exists
 	resp := http.fetch(

@@ -14,16 +14,16 @@ import v.modulecache
 // The C compiler writes a dependency manifest while compiling with `-MD`.
 // V reads that file list, never preprocessed header contents.
 
-// v3_program_dependency_file is where the C compiler writes the files that it read
+// v_program_dependency_file is where the C compiler writes the files that it read
 // for the program, in the directory of the build.
-const v3_program_dependency_file = 'v3_program_unit.d'
+const v_program_dependency_file = 'v_program_unit.d'
 
-// v3_compiled_sources returns the files that the compiler driver of the command
+// v_compiled_sources returns the files that the compiler driver of the command
 // `args` compiles: the arguments that are no options, no values of options, and
 // that it knows as sources by their names. After `-x <language>` and until
 // `-x none`, the driver compiles every such argument in that language, a header
 // or an object too.
-fn v3_compiled_sources(args []string) []string {
+fn v_compiled_sources(args []string) []string {
 	mut sources := []string{}
 	mut language := 'none'
 	mut i := 0
@@ -45,12 +45,12 @@ fn v3_compiled_sources(args []string) []string {
 			continue
 		}
 		if arg[0] == `-` {
-			i += v3_compiler_option_values(arg)
+			i += v_compiler_option_values(arg)
 			continue
 		}
 		ext := os.file_ext(arg)
 		if language != 'none'
-			|| (ext in v3_compiled_source_suffixes && ext !in ['.h', '.hh', '.hpp', '.H']) {
+			|| (ext in v_compiled_source_suffixes && ext !in ['.h', '.hh', '.hpp', '.H']) {
 			sources << arg
 		}
 	}
@@ -60,17 +60,17 @@ fn v3_compiled_sources(args []string) []string {
 // A dependency manifest can only certify this cache lane when it names the
 // translation unit alone. Native headers can perform unreported lookups,
 // expand volatile macros, or change between preprocessing and publication.
-const v3_native_header_cache_bypass = 'native headers require C compiler processing'
+const v_native_header_cache_bypass = 'native headers require C compiler processing'
 
-fn v3_headerless_c_cache_issue(args []string, unit string, work_dir string, depfile string, generated_c string) string {
-	unit_path := v3_dependency_path(unit, work_dir)
-	files := v3_parse_dependency_file(depfile).map(v3_dependency_path(it, work_dir))
+fn v_headerless_c_cache_issue(args []string, unit string, work_dir string, depfile string, generated_c string) string {
+	unit_path := v_dependency_path(unit, work_dir)
+	files := v_parse_dependency_file(depfile).map(v_dependency_path(it, work_dir))
 	if unit_path !in files {
 		return 'the C compiler did not report the translation unit'
 	}
 	if files.any(it != unit_path) || generated_c.contains('__has_include')
 		|| args.any(it.contains('__has_include')) {
-		return v3_native_header_cache_bypass
+		return v_native_header_cache_bypass
 	}
 	mut inputs := V3HeaderInputs{}
 	inputs.add_time_of(generated_c)
@@ -81,18 +81,18 @@ fn v3_headerless_c_cache_issue(args []string, unit string, work_dir string, depf
 	return ''
 }
 
-fn v3_dependency_path(path string, work_dir string) string {
+fn v_dependency_path(path string, work_dir string) string {
 	if os.is_abs_path(path) {
 		return os.norm_path(path)
 	}
 	return os.norm_path(os.join_path_single(work_dir, path))
 }
 
-// v3_parse_dependency_file returns the files that the rules of `text` name as what
+// v_parse_dependency_file returns the files that the rules of `text` name as what
 // their targets are made of: `text` is what a C compiler writes for `make` with
 // `-MD`. A space, a `#` or a backslash of a name has a backslash before it, a `$`
 // is written twice, and a backslash at the end of a line continues the rule.
-fn v3_parse_dependency_file(text string) []string {
+fn v_parse_dependency_file(text string) []string {
 	mut files := []string{}
 	mut word := []u8{}
 	mut in_target := true
@@ -155,11 +155,11 @@ fn v3_parse_dependency_file(text string) []string {
 	return files
 }
 
-// v3_parse_include_search reads what GCC and Clang print for `-E -v`: the
+// v_parse_include_search reads what GCC and Clang print for `-E -v`: the
 // directories between `#include "..." search starts here:` and
 // `End of search list.`, those for `#include "..."` first, and before them the
 // ones that they leave out because they are not there.
-fn v3_parse_include_search(output string) ?V3IncludeSearch {
+fn v_parse_include_search(output string) ?V3IncludeSearch {
 	mut search := V3IncludeSearch{}
 	mut listing := false
 	mut ended := false
@@ -201,9 +201,9 @@ fn v3_parse_include_search(output string) ?V3IncludeSearch {
 	return search
 }
 
-// v3_include_search_args returns the arguments of a command that compiles with a C
+// v_include_search_args returns the arguments of a command that compiles with a C
 // compiler driver which decide where the driver looks for an included file.
-fn v3_include_search_args(args []string) []string {
+fn v_include_search_args(args []string) []string {
 	mut search := []string{}
 	mut i := 0
 	for i < args.len {
@@ -218,7 +218,7 @@ fn v3_include_search_args(args []string) []string {
 			}
 			continue
 		}
-		values := v3_compiler_option_values(arg)
+		values := v_compiler_option_values(arg)
 		if values > 0 {
 			i += values
 			continue
@@ -235,9 +235,9 @@ fn v3_include_search_args(args []string) []string {
 	return search
 }
 
-// v3_include_search_language returns the language whose search `args` compile
+// v_include_search_language returns the language whose search `args` compile
 // with: C++ has directories of its own.
-fn v3_include_search_language(args []string) string {
+fn v_include_search_language(args []string) string {
 	mut language := 'c'
 	for i, arg in args {
 		if arg.trim_space() == '-x' && i + 1 < args.len {
@@ -252,25 +252,25 @@ fn v3_include_search_language(args []string) string {
 	return language
 }
 
-// v3_include_search returns where `compiler` looks for an included file when it
+// v_include_search returns where `compiler` looks for an included file when it
 // compiles with `args` in the directory `cc_dir`. It asks the compiler, once for a
 // module cache, a set of arguments and an environment: the answer is kept there for
 // as long as the directories that it names are there, and those that it leaves out
 // are not.
-fn v3_include_search(manager &modulecache.Manager, compiler string, args []string, cc_dir string) ?V3IncludeSearch {
-	search_args := v3_include_search_args(args)
-	language := v3_include_search_language(args)
+fn v_include_search(manager &modulecache.Manager, compiler string, args []string, cc_dir string) ?V3IncludeSearch {
+	search_args := v_include_search_args(args)
+	language := v_include_search_language(args)
 	compiler_path := os.find_abs_path_of_executable(compiler) or { compiler }
 	mut identity := ['v3-include-search-3', os.real_path(compiler_path),
-		v3_cache_file_identity(compiler_path), language]
+		v_cache_file_identity(compiler_path), language]
 	identity << search_args
-	for name in v3_link_environment_names {
+	for name in v_link_environment_names {
 		identity << '${name}=${os.getenv(name)}'
 	}
 	record := os.join_path_single(manager.dir, 'include_search_${c_hash_bytes(u64(1469598103934665603), identity.join('\n').bytes()).hex()}')
 	if kept := os.read_file(record) {
-		if search := v3_parse_include_search(kept) {
-			absolute := v3_absolute_include_search(search, cc_dir)
+		if search := v_parse_include_search(kept) {
+			absolute := v_absolute_include_search(search, cc_dir)
 			if absolute.dirs.all(os.is_dir(it)) && absolute.absent.all(!os.exists(it)) {
 				return absolute
 			}
@@ -280,24 +280,24 @@ fn v3_include_search(manager &modulecache.Manager, compiler string, args []strin
 	query << ['-x', language, '-E', '-v', os.path_devnull]
 	// The compiler says where it searches on its standard error, in the language
 	// of the user unless it is asked for another.
-	result := v3_run_in_c_locale(compiler, query, cc_dir)
+	result := v_run_in_c_locale(compiler, query, cc_dir)
 	if result.exit_code != 0 {
 		return none
 	}
-	search := v3_parse_include_search(result.output)?
+	search := v_parse_include_search(result.output)?
 	if manager.ensure_dir() {
 		os.write_file(record, result.output) or {}
 	}
-	return v3_absolute_include_search(search, cc_dir)
+	return v_absolute_include_search(search, cc_dir)
 }
 
-// v3_absolute_include_search returns `search` with the directories that are
+// v_absolute_include_search returns `search` with the directories that are
 // relative to the directory of the build as absolute ones.
-fn v3_absolute_include_search(search V3IncludeSearch, cc_dir string) V3IncludeSearch {
+fn v_absolute_include_search(search V3IncludeSearch, cc_dir string) V3IncludeSearch {
 	return V3IncludeSearch{
-		dirs:       v3_tcc_absolute_include_dirs(search.dirs, cc_dir)
-		frameworks: v3_tcc_absolute_include_dirs(search.frameworks, cc_dir)
-		absent:     v3_tcc_absolute_include_dirs(search.absent, cc_dir)
+		dirs:       v_tcc_absolute_include_dirs(search.dirs, cc_dir)
+		frameworks: v_tcc_absolute_include_dirs(search.frameworks, cc_dir)
+		absent:     v_tcc_absolute_include_dirs(search.absent, cc_dir)
 	}
 }
 
@@ -324,7 +324,7 @@ fn (mut inputs V3ProgramLinkInputs) add_header_inputs(headers &V3HeaderInputs) {
 			inputs.time_parts << part
 		}
 	}
-	if inputs.time_question.len == 0 && v3_time_names_can_be_built(inputs.time_parts) {
+	if inputs.time_question.len == 0 && v_time_names_can_be_built(inputs.time_parts) {
 		inputs.time_question = 'the C of the program can put the name of a macro for the time of its compilation together of ${inputs.time_parts.join(', ')}'
 	}
 	if headers.relative_paths {
@@ -344,7 +344,7 @@ fn (mut inputs V3ProgramLinkInputs) add_header_inputs(headers &V3HeaderInputs) {
 }
 
 // add_compiled_headers adds the headers that a C compiler read when it ran a
-// command in `cc_dir`, which made it write them to v3_program_dependency_file, or
+// command in `cc_dir`, which made it write them to v_program_dependency_file, or
 // says why they are not known. `unit` is the C of the program, `search` where the
 // compiler looks for an included file, and `before` a time, in seconds, from
 // before the command started.
@@ -352,24 +352,24 @@ fn (mut inputs V3ProgramLinkInputs) add_compiled_headers(manager &modulecache.Ma
 	if inputs.unknown.len > 0 {
 		return
 	}
-	text := os.read_file(os.join_path_single(cc_dir, v3_program_dependency_file)) or {
+	text := os.read_file(os.join_path_single(cc_dir, v_program_dependency_file)) or {
 		inputs.unknown = 'the compiler did not tell which headers it read'
 		return
 	}
 	mut read := []string{}
 	mut relative_paths := false
-	for name in v3_parse_dependency_file(text) {
+	for name in v_parse_dependency_file(text) {
 		path := if os.is_abs_path(name) { name } else { os.norm_path(os.join_path(cc_dir, name)) }
 		// What is in the directory of the build is made by the build, and what the
 		// linker reads is an input of the link.
-		if !path.starts_with(cc_dir + '/') && !v3_path_is_link_input(path) && path !in read {
+		if !path.starts_with(cc_dir + '/') && !v_path_is_link_input(path) && path !in read {
 			read << path
 			if !os.is_abs_path(name) {
 				relative_paths = true
 			}
 		}
 	}
-	mut headers := v3_kept_header_inputs(manager, read, unit, search, before)
+	mut headers := v_kept_header_inputs(manager, read, unit, search, before)
 	if relative_paths {
 		headers.relative_paths = true
 	}

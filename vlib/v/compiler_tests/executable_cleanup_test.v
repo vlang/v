@@ -38,7 +38,7 @@ fn assert_cleanup_registered_after_init(c_code string) {
 }
 
 fn test_executable_mains_invoke_module_cleanup() {
-	root := os.join_path(os.vtmp_dir(), 'v3_executable_cleanup_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_executable_cleanup_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

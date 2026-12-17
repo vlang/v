@@ -869,10 +869,10 @@ fn test_fastc_returned_callbacks_preserve_arguments_and_optional_results() {
 }
 
 fn fastc_abi_layout_support() string {
-	fastc_set_compact_v3_type_names(true)
+	fastc_set_compact_v_type_names(true)
 	packet_type := fastc_c_declared_type_name(fastc_type_key('main', 'Packet'))
 	cacheline_type := fastc_c_declared_type_name(fastc_type_key('main', 'Cacheline'))
-	fastc_set_compact_v3_type_names(false)
+	fastc_set_compact_v_type_names(false)
 	return $embed_file('testdata/declaration_abi/layout.c').to_string().replace('PACKET_TYPE', packet_type)
 		.replace('CACHELINE_TYPE', cacheline_type)
 }
@@ -893,9 +893,9 @@ fn test_fastc_cinit_grouped_volatile_exports_and_struct_layout() {
 	$if macos || linux {
 		source := fastc_callback_probe_c(true)
 		section := $if macos { '__DATA,__fastc' } $else { '.fastc' }
-		fastc_set_compact_v3_type_names(true)
+		fastc_set_compact_v_type_names(true)
 		request_type := fastc_c_declared_type_name(fastc_type_key('main', 'Request'))
-		fastc_set_compact_v3_type_names(false)
+		fastc_set_compact_v_type_names(false)
 		assert source.contains('section("${section}")'), source
 		assert source.contains('volatile ${request_type} boot_request'), source
 		assert !source.contains('\tboot_request = '), source

@@ -1,0 +1,5 @@
+module borrowed
+
+pub fn fresh_ints(values []int) []int {
+	return values
+}
