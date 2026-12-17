@@ -1,13 +1,18 @@
 module engine
 
+import sync.stdatomic
 import time
 import viltrum.http1
 
 // QUIC v1 (RFC 9000) on the worker's epoll loop: connections, packets, frames, ACKs,
 // loss recovery and NewReno (RFC 9002), streams and flow control. The handshake is
-// hs13's (quic.h); HTTP/3 on the streams is h3_linux.c.v. Each worker binds its own
-// UDP socket with SO_REUSEPORT on a listener's port: the kernel picks the socket by
-// the 4-tuple, so every packet of a connection reaches the worker that owns it.
+// hs13's (quic.h); HTTP/3 on the streams is h3_linux.c.v. Each worker has its own
+// UDP socket with SO_REUSEPORT on a listener's port, and our connection IDs start with
+// the worker's index: a program on the port (viltrum_udp_steer) hands each datagram
+// to the worker its connection ID names. A new connection goes to the worker with the
+// fewest, through a Retry when it reached another (retry). Where the kernel refuses
+// the program, it picks the socket by the 4-tuple, which also keeps a connection on
+// one worker, just not spread evenly.
 // See docs/design/1.x-http3.md for the scope; what is left out is answered with a
 // connection close or dropped.
 
@@ -18,6 +23,8 @@ struct C.viltrum_udp_batch {}
 
 fn C.viltrum_udp_batch_new() &C.viltrum_udp_batch
 fn C.viltrum_udp_open(host &char, port int) int
+fn C.viltrum_udp_steer(fd int, n u32) int
+fn C.viltrum_quic_retry_tag(odcid &u8, odcid_len u64, pkt &u8, len u64, tag &u8) int
 fn C.viltrum_udp_recv(fd int, b &C.viltrum_udp_batch, bufs &u8, each u64) int
 fn C.viltrum_udp_len(b &C.viltrum_udp_batch, i int) u32
 fn C.viltrum_udp_addr(b &C.viltrum_udp_batch, i int) voidptr
@@ -77,6 +84,7 @@ const qf_max_data = u8(4)
 const qf_max_streams = u8(5)
 const qf_reset = u8(6) // RESET_STREAM
 const qf_ping = u8(7)
+const qf_max_sd = u8(8) // MAX_STREAM_DATA for a client unidirectional stream
 
 struct QRange {
 mut:
@@ -174,8 +182,10 @@ mut:
 	key       u64 // our connection ID, as the table's key
 	ikey      u64 // the client's first DCID, keyed as long as Initial packets may use it
 	cid       [8]u8
-	odcid     [20]u8
+	odcid     [20]u8 // the client's first DCID (from our Retry's token when retried)
 	odcid_len int
+	rscid     [8]u8 // the connection ID our Retry gave it
+	retried   bool
 	dcid      [20]u8 // the client's connection ID: the DCID of our packets
 	dcid_len  int
 	addr      [128]u8
@@ -228,6 +238,20 @@ mut:
 	held         []&QStream // requests waiting while unsent is past quic_unsent_max
 	unsent       i64        // response bytes queued and not yet sent once
 	ctl          &QStream = unsafe { nil } // our HTTP/3 control stream
+	// QPACK (h3_linux.c.v): the dynamic table our response heads refer to, and what
+	// the client's unidirectional streams are
+	qenc        &QStream = unsafe { nil } // our encoder stream
+	qp_peer_cap u32 // the client's SETTINGS_QPACK_MAX_TABLE_CAPACITY
+	qp_cap      u32 // the capacity we set: 0 until the table is in use
+	qp_used     u32 // bytes of it the entries take
+	qp_ins      u32 // entries inserted
+	qp_krc      u32 // Known Received Count: inserts the client has acknowledged
+	qp_date_seq u32 // the date (Quic.date_seq) the newest date entry holds, 0 none
+	qp_date_abs u32
+	qp_ct       [h3_ct_max]u32 // content-type entries by Quic.cts index: absolute index + 1
+	uni_kind    [3]u8
+	uni_skip    [3]u64 // control stream bytes to drop: the rest of a frame we do not read
+	uni_due     u8     // bits: the client's unidirectional streams owed a MAX_STREAM_DATA
 	// recovery and congestion control
 	srtt      i64
 	rttvar    i64
@@ -246,6 +270,10 @@ mut:
 struct Quic {
 mut:
 	w       &Worker
+	share   &ConnCount = unsafe { nil } // the sockets and loads every worker sees
+	index   int  // this worker's: the first byte of our connection IDs when steer is set
+	steer   bool // the kernel hands a datagram to the worker its connection ID names
+	load_ns i64  // when this worker's count in share was last set to its own
 	fds     []int
 	srvs    []&TlsServer
 	conns   map[u64]&QuicConn
@@ -269,6 +297,12 @@ mut:
 	now    i64
 	memo   [h3_memo_slots]H3Memo // HTTP/3 response heads (h3_linux.c.v)
 	blk    []u8
+	// content-type values seen in response heads, each a dynamic table entry per
+	// connection; the date in heads, numbered as it changes
+	cts       [h3_ct_max]string
+	ncts      int
+	date_seq  u32
+	last_date [29]u8
 	// a datagram being built: its packets are sealed together at its end
 	pk_at  [3]int
 	pk_hdr [3]int
@@ -279,9 +313,11 @@ mut:
 	npk    int
 }
 
-fn new_quic(w &Worker) &Quic {
+fn new_quic(w &Worker, share &ConnCount, index int) &Quic {
 	mut q := &Quic{
 		w:      w
+		share:  share
+		index:  index
 		rb:     C.viltrum_udp_batch_new()
 		sb:     C.viltrum_udp_batch_new()
 		rbufs:  []u8{len: quic_batch * quic_rx_size}
@@ -479,27 +515,22 @@ fn (mut q Quic) give_buf(mut b []u8) {
 // open_quic binds one UDP socket for this worker on each listener that serves HTTP/3.
 // cold: startup.
 fn (mut q Quic) open(listeners []Listener, srvs []&TlsServer) bool {
+	// the sockets were bound for every worker in worker order (ConnCount.open_udp)
+	row := if q.index < q.share.quic_fds.len { q.share.quic_fds[q.index] } else { []int{} }
+	mut k := 0
 	for i, ln in listeners {
-		if !ln.http3 || isnil(srvs[i]) {
+		if !ln.http3 || ln.tls == none {
 			continue
 		}
-		colon := ln.addr.last_index(':') or { return false }
-		mut host := ln.addr[..colon] // cold: startup
-		if host.starts_with('[') && host.ends_with(']') {
-			host = host[1..host.len - 1] // cold: startup
-		}
-		if host == '0.0.0.0' {
-			host = ''
-		}
-		fd := C.viltrum_udp_open(&char(host.str), ln.addr[colon + 1..].int()) // cold: startup
-		if fd < 0 {
-			eprintln('[viltrum] HTTP/3: cannot bind UDP ${ln.addr}') // cold: startup failure
+		if k >= row.len || isnil(srvs[i]) {
 			return false
 		}
-		q.fds << fd
+		q.fds << row[k]
 		q.srvs << srvs[i]
-		q.gso = C.viltrum_udp_gso(fd)
+		q.gso = C.viltrum_udp_gso(row[k])
+		k++
 	}
+	q.steer = q.share.quic_steer
 	if q.fds.len > 0 {
 		q.w.h2_buffers()
 	}
@@ -581,11 +612,15 @@ fn (mut q Quic) datagram(fi int, p &u8, n int, addr voidptr, alen u32) {
 		if typ == 3 {
 			return
 		}
+		mut tok := 0 // an Initial's token: where and how long
+		mut tok_len := 0
 		if typ == 0 {
 			tl, j := qv_get(p, n, i)
 			if j < 0 || u64(n - j) < tl {
 				return
 			}
+			tok = j
+			tok_len = int(tl)
 			i = j + int(tl)
 		}
 		length, j := qv_get(p, n, i)
@@ -603,7 +638,15 @@ fn (mut q Quic) datagram(fi int, p &u8, n int, addr voidptr, alen u32) {
 			if typ != 0 || off != 0 || n < quic_min_dgram {
 				return
 			}
-			found = q.accept(fi, dcid, dl, unsafe { p + off + 7 + dl }, sl, addr, alen) or {
+			scid := unsafe { p + off + 7 + dl }
+			if tok_len == 0 && q.steer {
+				t := q.target()
+				if t != q.index {
+					q.retry(fi, dcid, dl, scid, sl, addr, alen, t)
+					return
+				}
+			}
+			found = q.accept(fi, dcid, dl, scid, sl, addr, alen, unsafe { p + tok }, tok_len) or {
 				return
 			}
 		}
@@ -645,11 +688,15 @@ fn (mut q Quic) version_negotiation(fi int, p &u8, dl int, sl int, addr voidptr,
 }
 
 // accept starts a connection for a client's first Initial packet.
-fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr, alen u32) ?&QuicConn {
+fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr, alen u32, tok &u8, tok_len int) ?&QuicConn {
 	srv := q.srvs[fi]
 	if isnil(srv.pair) || !srv.pair.own {
 		return none // hs13 cannot use this certificate: QUIC has no mbedtls to fall back on
 	}
+	// a token from our Retry (retry): the client's first DCID, which the transport
+	// parameters must name, while this DCID is the Retry's
+	retried := tok_len >= 2 && unsafe { tok[0] } == `V` && int(unsafe { tok[1] }) <= 20
+		&& tok_len == 2 + int(unsafe { tok[1] }) && dl == quic_cid_len
 	mut c := &QuicConn{ // cold: one per connection
 		fd:          q.fds[fi]
 		srv:         srv
@@ -661,16 +708,25 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	if C.viltrum_quic_random(&srv.drbg, &c.cid[0], quic_cid_len) != 0 {
 		return none
 	}
+	if q.steer {
+		c.cid[0] = u8(q.index)
+	}
 	c.key = qkey(&c.cid[0])
 	if c.key in q.conns {
 		return none
 	}
 	unsafe {
-		vmemcpy(&c.odcid[0], dcid, dl)
+		if retried {
+			vmemcpy(&c.odcid[0], tok + 2, int(tok[1]))
+			vmemcpy(&c.rscid[0], dcid, quic_cid_len)
+		} else {
+			vmemcpy(&c.odcid[0], dcid, dl)
+		}
 		vmemcpy(&c.dcid[0], scid, sl)
 		vmemcpy(&c.addr[0], addr, int(alen))
 	}
-	c.odcid_len = dl
+	c.retried = retried
+	c.odcid_len = if retried { int(unsafe { tok[1] }) } else { dl }
 	c.dcid_len = sl
 	c.addr_len = alen
 	c.ikey = qkey(dcid)
@@ -687,7 +743,87 @@ fn (mut q Quic) accept(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr,
 	q.conns[c.key] = c
 	q.conns[c.ikey] = c
 	q.all << c
+	if !retried {
+		q.load(1) // a retried one was counted here when the Retry went out (target)
+	}
 	return c
+}
+
+// load adds d to this worker's count of QUIC connections.
+fn (mut q Quic) load(d int) {
+	if q.index < q.share.quic_load.len {
+		stdatomic.add_i64(&q.share.quic_load[q.index], d)
+	}
+}
+
+// target is the worker a new connection should go to: this one unless another holds
+// fewer connections, that one then counted for it already, so the Initials that come
+// together spread out rather than all picking the same worker.
+fn (mut q Quic) target() int {
+	n := q.share.quic_load.len
+	if q.index >= n {
+		return q.index
+	}
+	for _ in 0 .. 4 {
+		mine := stdatomic.load_i64(&q.share.quic_load[q.index])
+		mut best := q.index
+		mut low := mine
+		for w in 0 .. n {
+			v := stdatomic.load_i64(&q.share.quic_load[w])
+			if v < low {
+				low = v
+				best = w
+			}
+		}
+		if best == q.index {
+			return best
+		}
+		slot := &q.share.quic_load[best]
+		if C.atomic_compare_exchange_strong_u64(voidptr(slot), voidptr(&low), u64(low + 1)) {
+			return best
+		}
+	}
+	return q.index
+}
+
+// retry answers a client's first Initial with a Retry (RFC 9000 17.2.5) whose new
+// connection ID starts with worker t's index, so the client's next Initial, sent to
+// that ID, reaches t (viltrum_udp_steer). The token carries the first DCID to t for
+// its transport parameters; it proves nothing about the address (the Retry is for
+// placement, not validation).
+fn (mut q Quic) retry(fi int, dcid &u8, dl int, scid &u8, sl int, addr voidptr, alen u32, t int) {
+	b := q.slot()
+	if b < 0 {
+		return
+	}
+	mut o := unsafe { &u8(q.sbuf.data) + b * quic_dgram }
+	mut cid := [quic_cid_len]u8{}
+	if C.viltrum_quic_random(&q.srvs[fi].drbg, &cid[0], quic_cid_len) != 0 {
+		return
+	}
+	cid[0] = u8(t)
+	mut x := 0
+	unsafe {
+		o[0] = 0xf0 // long header, type Retry
+		o[1] = 0
+		o[2] = 0
+		o[3] = 0
+		o[4] = 1
+		o[5] = u8(sl)
+		vmemcpy(o + 6, scid, sl)
+		x = 6 + sl
+		o[x] = quic_cid_len
+		vmemcpy(o + x + 1, &cid[0], quic_cid_len)
+		x += 1 + quic_cid_len
+		o[x] = `V`
+		o[x + 1] = u8(dl)
+		vmemcpy(o + x + 2, dcid, dl)
+		x += 2 + dl
+	}
+	if C.viltrum_quic_retry_tag(dcid, u64(dl), o, u64(x), unsafe { o + x }) != 0 {
+		return
+	}
+	q.queue(q.fds[fi], b, x + 16, addr, alen)
 }
 
 // --- receiving ---
@@ -1199,6 +1335,9 @@ fn (mut q Quic) our_params(c &QuicConn) int {
 	n += q.tp_int(p, n, 0x09, quic_max_uni)
 	n += q.tp_bytes(p, n, 0x0c, unsafe { nil }, 0)
 	n += q.tp_bytes(p, n, 0x0f, &c.cid[0], quic_cid_len)
+	if c.retried {
+		n += q.tp_bytes(p, n, 0x10, &c.rscid[0], quic_cid_len) // retry_source_connection_id
+	}
 	return n
 }
 
@@ -1230,7 +1369,13 @@ fn (c &QuicConn) stream(id u64) &QStream {
 			if id >> 2 < quic_max_uni { c.uni[id >> 2] } else { unsafe { &QStream(nil) } }
 		}
 		3 {
-			if id == 3 { c.ctl } else { unsafe { &QStream(nil) } }
+			if id == 3 {
+				c.ctl
+			} else if id == 7 {
+				c.qenc
+			} else {
+				unsafe { &QStream(nil) }
+			}
 		}
 		else {
 			unsafe { &QStream(nil) }
@@ -1345,7 +1490,7 @@ fn (mut q Quic) on_stream(mut c QuicConn, t int, p &u8, n int, i int) int {
 		st = q.open_stream(mut c, id)
 		if id & 2 != 0 {
 			st.rx_max = quic_uni_window
-			st.served = true // shortcut: the client's control and QPACK streams are read and dropped
+			st.served = true // the client's control and QPACK streams: h3_uni reads them
 		} else {
 			st.tx_max = c.peer_bidi_local
 		}
@@ -1377,10 +1522,16 @@ fn (mut q Quic) on_stream(mut c QuicConn, t int, p &u8, n int, i int) int {
 		}
 	}
 	if id & 2 != 0 {
-		// discarded, but counted in order so its offsets add up
+		// read as it comes (h3_uni keeps only an instruction or frame cut short), the
+		// window moved on as it is
 		st.rx_off = reasm(mut st.rx, st.rx_off, mut st.ooo, off, unsafe { p + k }, int(l))
-		unsafe {
-			st.rx.len = 0
+		if !q.h3_uni(mut c, int(id >> 2), mut st) {
+			return -1
+		}
+		used := st.rx_off - u64(st.rx.len)
+		if st.rx_max - used < quic_uni_window / 2 {
+			st.rx_max = used + quic_uni_window
+			c.uni_due |= u8(1) << (id >> 2)
 		}
 		return end
 	}
@@ -1726,6 +1877,11 @@ fn (mut q Quic) frames_lost(mut c QuicConn, mut sp QuicSpace, pk &QSent) {
 			qf_max_streams {
 				c.max_strm_due = true
 			}
+			qf_max_sd {
+				if !isnil(c.stream(fr.id)) {
+					c.uni_due |= u8(1) << (fr.id >> 2)
+				}
+			}
 			else {}
 		}
 	}
@@ -1800,6 +1956,14 @@ fn (mut q Quic) arm(mut c QuicConn) {
 // tick runs the timers that are due.
 fn (mut q Quic) tick() {
 	q.now = i64(time.sys_mono_now())
+	if q.steer && q.now - q.load_ns >= 1_000_000_000 {
+		// shortcut: a Retry never answered, or a second one for an Initial in two
+		// datagrams, counted a connection that never came; the real count replaces it
+		// once a second, dropping Retries still in flight. Count those apart if a burst
+		// straddling it ever piles up on one worker.
+		q.load_ns = q.now
+		stdatomic.store_i64(&q.share.quic_load[q.index], q.all.len)
+	}
 	if q.now < q.next_ns {
 		return
 	}
@@ -1900,6 +2064,7 @@ fn (mut q Quic) kill(mut c QuicConn) {
 		return
 	}
 	c.dead = true
+	q.load(-1)
 	q.conns.delete(c.key)
 	if c.ikey != 0 {
 		q.conns.delete(c.ikey)
@@ -1917,6 +2082,8 @@ fn (mut q Quic) kill(mut c QuicConn) {
 	}
 	q.give_back(c.ctl)
 	c.ctl = unsafe { nil }
+	q.give_back(c.qenc)
+	c.qenc = unsafe { nil }
 	unsafe {
 		c.sendq.len = 0
 		c.held.len = 0
@@ -2340,6 +2507,28 @@ fn (mut q Quic) put_data(mut c QuicConn, s int, p &u8, room int) int {
 		c.max_data_due = false
 		sp.frames << QFrame{
 			kind: qf_max_data
+		}
+	}
+	if c.uni_due != 0 {
+		for k in 0 .. c.uni.len {
+			if c.uni_due & (u8(1) << k) == 0 || room - n < 17 {
+				continue
+			}
+			c.uni_due &= ~(u8(1) << k)
+			st := c.uni[k]
+			if isnil(st) || st.gone {
+				continue
+			}
+			unsafe {
+				p[n] = 0x11
+			}
+			n++
+			n += qv_put(unsafe { p + n }, st.id)
+			n += qv_put(unsafe { p + n }, st.rx_max)
+			sp.frames << QFrame{
+				kind: qf_max_sd
+				id:   st.id
+			}
 		}
 	}
 	if c.max_strm_due && room - n > 9 {
