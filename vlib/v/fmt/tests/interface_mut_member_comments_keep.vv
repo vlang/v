@@ -1,6 +1,6 @@
 interface ISomething {
-	// docs for method 1
 mut:
+	// docs for method 1
 	method1()
 	// docs for method 2
 	method2()
@@ -9,7 +9,7 @@ mut:
 interface IOther {
 	a int
 	// comment before the specifier
-	// docs for b
 mut:
+	// docs for b
 	b int
 }

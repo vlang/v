@@ -8,181 +8,166 @@ fn C.puts(&u8) int
 fn C.alarm(u32) u32
 fn C.pipe(&i32) i32
 fn C.close(i32) i32
-
 $if macos {
-	fn C.read(i32, voidptr, uint) C.ptrdiff_t
+fn C.read(i32, voidptr, uint) C.ptrdiff_t
 } $else {
-	fn C.read(i32, voidptr, uint) i64
+fn C.read(i32, voidptr, uint) i64
 }
-
-struct C.pollfd {
-	fd      int
-	events  i16
-	revents i16
-}
-
+struct C.pollfd { fd int events i16 revents i16 }
 fn C.poll(&C.pollfd, u64, int) int
 
 fn C.unlink(&u8) int
 fn C.rmdir(&u8) int
-
 fn entries(path string) []string {
-	items := os.ls(path) or {
-		C.exit(1)
-		return []string{}
-	}
-	for item in items {
-		if item == '.' || item == '..' { C.exit(2) }
-	}
-	return items
+    items := os.ls(path) or { C.exit(1); return []string{} }
+    for item in items {
+        if item == "." || item == ".." { C.exit(2) }
+    }
+    return items
 }
-
 fn cleanup(path string) {
-	for item in entries(path) {
-		child := path + '/' + item
-		if os.is_dir(child) && !os.is_link(child) {
-			cleanup(child)
-		} else if C.unlink(child.str) != 0 {
-			C.exit(3)
-		}
-	}
-	if C.rmdir(path.str) != 0 { C.exit(4) }
+    for item in entries(path) {
+        child := path + "/" + item
+        if os.is_dir(child) && !os.is_link(child) {
+            cleanup(child)
+        } else if C.unlink(child.str) != 0 { C.exit(3) }
+    }
+    if C.rmdir(path.str) != 0 { C.exit(4) }
 }
 
 __global g_main_argc = int(0)
 __global g_main_argv = unsafe { nil }
-
 fn arguments() []string { return []string{} }
 
 fn check_poll() {
-	C.alarm(5)
-	if sizeof(C.pollfd) != 8 { C.exit(6) }
-	mut signed := i16(-1234)
-	if sizeof(signed) != 2 || i64(signed) != -1234 { C.exit(7) }
-	mut fds := [2]i32{}
-	if C.pipe(&fds[0]) != 0 { C.exit(1) }
-	C.close(fds[1])
-	mut descriptor := C.pollfd{ fd: fds[0], events: i16(C.POLLIN) }
-	if C.poll(&descriptor, 1, 0) != 1 { C.exit(2) }
-	mut byte := u8(0)
-	if C.read(fds[0], &byte, 1) != 0 { C.exit(3) }
-	C.close(fds[0])
-	descriptor.revents = 0
-	if C.poll(&descriptor, 1, 0) != 1 { C.exit(4) }
-	if descriptor.revents & i16(C.POLLNVAL) == 0 { C.exit(5) }
-	C.alarm(0)
+    C.alarm(5)
+    if sizeof(C.pollfd) != 8 { C.exit(6) }
+    mut signed := i16(-1234)
+    if sizeof(signed) != 2 || i64(signed) != -1234 { C.exit(7) }
+    mut fds := [2]i32{}
+    if C.pipe(&fds[0]) != 0 { C.exit(1) }
+    C.close(fds[1])
+    mut descriptor := C.pollfd{fd: fds[0], events: i16(C.POLLIN)}
+    if C.poll(&descriptor, 1, 0) != 1 { C.exit(2) }
+    mut byte := u8(0)
+    if C.read(fds[0], &byte, 1) != 0 { C.exit(3) }
+    C.close(fds[0])
+    descriptor.revents = 0
+    if C.poll(&descriptor, 1, 0) != 1 { C.exit(4) }
+    if descriptor.revents & i16(C.POLLNVAL) == 0 { C.exit(5) }
+    C.alarm(0)
 }
 
 fn check_directory(empty string, target string) {
-	C.alarm(5)
-	if entries(empty).len != 0 { C.exit(5) }
-	items := entries(target)
-	if items.len != 3 { C.exit(6) }
-	mut hidden := false
-	mut prefix := false
-	mut directory := false
-	for item in items {
-		if item == '.hidden' { hidden = true }
-		if item == '..prefix' { prefix = true }
-		if item == 'nested' { directory = true }
-	}
-	if !hidden || !prefix || !directory { C.exit(7) }
-	cleanup(target)
-	cleanup(empty)
-	C.alarm(0)
+    C.alarm(5)
+    if entries(empty).len != 0 { C.exit(5) }
+    items := entries(target)
+    if items.len != 3 { C.exit(6) }
+    mut hidden := false
+    mut prefix := false
+    mut directory := false
+    for item in items {
+        if item == ".hidden" { hidden = true }
+        if item == "..prefix" { prefix = true }
+        if item == "nested" { directory = true }
+    }
+    if !hidden || !prefix || !directory { C.exit(7) }
+    cleanup(target)
+    cleanup(empty)
+    C.alarm(0)
 }
 
 $if macos {
-	fn C.malloc(uint) voidptr
-	fn C.memcpy(voidptr, voidptr, uint) voidptr
-	fn memdup(source voidptr, size int) voidptr {
-		result := C.malloc(uint(size))
-		return C.memcpy(result, source, uint(size))
-	}
-	fn monitor(sem &sync.Semaphore, ready &sync.Semaphore) int {
-		mut wake := unsafe { &sync.Semaphore(voidptr(sem)) }
-		mut started := unsafe { &sync.Semaphore(voidptr(ready)) }
-		mut ticks := 0
-		for {
-			if wake.timed_wait(10000000) { return ticks }
-			ticks++
-			if ticks == 1 { started.post() }
-		}
-		return ticks
-	}
+fn C.malloc(uint) voidptr
+fn C.memcpy(voidptr, voidptr, uint) voidptr
+fn memdup(source voidptr, size int) voidptr {
+    result := C.malloc(uint(size))
+    return C.memcpy(result, source, uint(size))
+}
+fn monitor(sem &sync.Semaphore, ready &sync.Semaphore) int {
+    mut wake := unsafe { &sync.Semaphore(voidptr(sem)) }
+    mut started := unsafe { &sync.Semaphore(voidptr(ready)) }
+    mut ticks := 0
+    for {
+        if wake.timed_wait(10000000) { return ticks }
+        ticks++
+        if ticks == 1 { started.post() }
+    }
+    return ticks
+}
 
-	fn check_semaphore() {
-		C.alarm(5)
-		mut sem := sync.Semaphore{}
-		sem.init(0)
-		started := sync.monotonic_now()
-		if sem.timed_wait(20000000) { C.exit(1) }
-		elapsed := sync.monotonic_now() - started
-		if elapsed < 1000000 || elapsed > 1000000000 { C.exit(2) }
-		sem.post()
-		if !sem.timed_wait(1000000) { C.exit(3) }
-		mut ready := sync.Semaphore{}
-		ready.init(0)
-		worker := spawn monitor(&sem, &ready)
-		if !ready.timed_wait(1000000000) { C.exit(4) }
-		sem.post()
-		if worker.wait() < 1 { C.exit(5) }
-		ready.destroy()
-		sem.destroy()
-		C.alarm(0)
-	}
+fn check_semaphore() {
+    C.alarm(5)
+    mut sem := sync.Semaphore{}
+    sem.init(0)
+    started := sync.monotonic_now()
+    if sem.timed_wait(20000000) { C.exit(1) }
+    elapsed := sync.monotonic_now() - started
+    if elapsed < 1000000 || elapsed > 1000000000 { C.exit(2) }
+    sem.post()
+    if !sem.timed_wait(1000000) { C.exit(3) }
+    mut ready := sync.Semaphore{}
+    ready.init(0)
+    worker := spawn monitor(&sem, &ready)
+    if !ready.timed_wait(1000000000) { C.exit(4) }
+    sem.post()
+    if worker.wait() < 1 { C.exit(5) }
+    ready.destroy()
+    sem.destroy()
+    C.alarm(0)
+}
 } $else {
-	fn C.usleep(u32) int
-	fn C.malloc(uint) voidptr
-	fn C.memcpy(voidptr, voidptr, uint) voidptr
-	fn memdup(source voidptr, size i64) voidptr {
-		result := C.malloc(uint(size))
-		return C.memcpy(result, source, uint(size))
-	}
-	fn monitor(sem &sync.Semaphore) int {
-		mut wake := unsafe { &sync.Semaphore(voidptr(sem)) }
-		mut ticks := 0
-		for {
-			if wake.timed_wait(10000000) { return ticks }
-			ticks++
-		}
-		return ticks
-	}
+fn C.usleep(u32) int
+fn C.malloc(uint) voidptr
+fn C.memcpy(voidptr, voidptr, uint) voidptr
+fn memdup(source voidptr, size i64) voidptr {
+    result := C.malloc(uint(size))
+    return C.memcpy(result, source, uint(size))
+}
+fn monitor(sem &sync.Semaphore) int {
+    mut wake := unsafe { &sync.Semaphore(voidptr(sem)) }
+    mut ticks := 0
+    for {
+        if wake.timed_wait(10000000) { return ticks }
+        ticks++
+    }
+    return ticks
+}
 
-	fn check_semaphore() {
-		C.alarm(5)
-		mut sem := sync.Semaphore{}
-		sem.init(0)
-		started := sync.monotonic_now()
-		if sem.timed_wait(20000000) { C.exit(1) }
-		elapsed := sync.monotonic_now() - started
-		if elapsed < 1000000 || elapsed > 1000000000 { C.exit(2) }
-		sem.post()
-		if !sem.timed_wait(1000000) { C.exit(3) }
-		worker := spawn monitor(&sem)
-		C.usleep(25000)
-		sem.post()
-		if worker.wait() < 1 { C.exit(4) }
-		sem.destroy()
-		C.alarm(0)
-	}
+fn check_semaphore() {
+    C.alarm(5)
+    mut sem := sync.Semaphore{}
+    sem.init(0)
+    started := sync.monotonic_now()
+    if sem.timed_wait(20000000) { C.exit(1) }
+    elapsed := sync.monotonic_now() - started
+    if elapsed < 1000000 || elapsed > 1000000000 { C.exit(2) }
+    sem.post()
+    if !sem.timed_wait(1000000) { C.exit(3) }
+    worker := spawn monitor(&sem)
+    C.usleep(25000)
+    sem.post()
+    if worker.wait() < 1 { C.exit(4) }
+    sem.destroy()
+    C.alarm(0)
+}
 }
 
 fn main() {
 	args := arguments()
-	if args.len == 2 && args[1] == 'poll' {
+	if args.len == 2 && args[1] == "poll" {
 		check_poll()
-	} else if args.len == 2 && args[1] == 'semaphore' {
+	} else if args.len == 2 && args[1] == "semaphore" {
 		check_semaphore()
-	} else if args.len == 4 && args[1] == 'directory' {
+	} else if args.len == 4 && args[1] == "directory" {
 		check_directory(args[2], args[3])
-	} else if args.len == 4 && args[1] == 'all' {
+	} else if args.len == 4 && args[1] == "all" {
 		check_poll()
-		C.puts(c'poll')
+		C.puts(c"poll")
 		check_directory(args[2], args[3])
-		C.puts(c'directory')
+		C.puts(c"directory")
 		check_semaphore()
-		C.puts(c'semaphore')
+		C.puts(c"semaphore")
 	} else {
 		C.exit(100)
 	}

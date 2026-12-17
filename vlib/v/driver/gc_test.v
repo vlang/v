@@ -153,9 +153,8 @@ fn test_vgc_is_kept_for_cross_compilation() {
 	assert !v_gc_is_disabled(false, false, host.os, host.arch, 'c', 'vgc')
 	assert !v_gc_is_disabled(false, false, cross_os, host.arch, 'c', 'vgc')
 	assert !v_gc_is_disabled(false, false, host.os, cross_arch, 'c', 'vgc')
-	// The compiler itself may be built with vgc; cross C output and the native
-	// backends have no collector.
-	assert !v_gc_is_disabled(true, false, host.os, host.arch, 'c', 'vgc')
+	// The compiler itself, portable C output and the native backend have no collector.
+	assert v_gc_is_disabled(true, false, host.os, host.arch, 'c', 'vgc')
 	assert v_gc_is_disabled(false, true, host.os, host.arch, 'c', 'vgc')
 	assert v_gc_is_disabled(false, false, host.os, host.arch, 'arm64', 'vgc')
 	assert v_gc_is_disabled(false, false, host.os, host.arch, 'amd64', 'vgc')

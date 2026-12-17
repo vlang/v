@@ -188,3 +188,59 @@ fn main() {
 		assert result.output.contains('ssa: unsupported 128-bit'), '${source}\n${result.output}'
 	}
 }
+
+fn wide_division_module(arch string) &Module {
+	source := 'module main
+fn divide(a u128, b u128) u128 { return a / b }
+fn modulo(a u128, b u128) u128 { return a % b }
+fn main() {}
+'
+	path := os.join_path(os.vtmp_dir(), 'ssa_wide_division_${arch}_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, source) or { panic(err) }
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	transform.transform(mut a, tc)
+	return build_with_options(a, map[string]bool{}, tc, BuildOptions{
+		target: TargetData{
+			arch: arch
+		}
+	})
+}
+
+fn wide_division_shape(m &Module) (int, int) {
+	mut helper_calls := 0
+	mut loop_blocks := 0
+	for function in m.funcs {
+		if function.name !in ['divide', 'modulo'] {
+			continue
+		}
+		for block in function.blocks {
+			if m.blocks[block].name.starts_with('wide_div_') {
+				loop_blocks++
+			}
+			for id in m.blocks[block].instrs {
+				instruction := m.instrs[m.values[id].index]
+				if instruction.op == .call
+					&& m.values[instruction.operands[0]].name in ['__udivti3', '__umodti3'] {
+					helper_calls++
+				}
+			}
+		}
+	}
+	return helper_calls, loop_blocks
+}
+
+fn test_unsigned_wide_division_is_inline_only_on_amd64() {
+	amd64_calls, amd64_loops := wide_division_shape(wide_division_module('amd64'))
+	assert amd64_calls == 0
+	assert amd64_loops > 0
+	arm64_calls, arm64_loops := wide_division_shape(wide_division_module('arm64'))
+	assert arm64_calls == 2
+	assert arm64_loops == 0
+}

@@ -9510,8 +9510,8 @@ fn (b &Builder) c_variant_function_names() map[string]bool {
 fn (mut b Builder) build_functions() {
 	c_variant_names := b.c_variant_function_names()
 	mut cur_module := ''
-	mut built_functions := 0
-	mut built_for_function := []bool{len: b.m.funcs.len}
+	mut jobs := []FunctionJob{}
+	mut job_for_function := []bool{len: b.m.funcs.len}
 	for node_index, node in b.a.nodes {
 		if node.kind == .file {
 			cur_module = ''
@@ -9573,19 +9573,20 @@ fn (mut b Builder) build_functions() {
 				continue
 			}
 			func_id := b.fn_ids[fn_name]
-			if func_id < built_for_function.len && built_for_function[func_id] {
+			// Same-named declarations (a generic fallback and an arch-specific
+			// body): the first in source order is the one that runs.
+			if func_id < job_for_function.len && job_for_function[func_id] {
 				continue
 			}
-			built_for_function[func_id] = true
-			b.build_function(node_index, cur_module)
-			built_functions++
-			if built_functions % 100 == 0 {
-				$if !prealloc ? {
-					gc_collect()
-				}
+			job_for_function[func_id] = true
+			jobs << FunctionJob{
+				node_index:  node_index
+				module_name: cur_module
+				func_id:     func_id
 			}
 		}
 	}
+	b.run_function_jobs(mut jobs)
 	if b.top_level_main && !b.skip_fn_bodies && b.hot_fn.len == 0 {
 		b.build_top_level_main()
 	}
@@ -13880,7 +13881,9 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				if node.op == .mul {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
 				}
-				if !signed {
+				// amd64 divides unsigned 128-bit values inline on 64-bit limbs; the
+				// other native targets keep the faster __udivti3/__umodti3 call.
+				if !signed && b.m.target.arch in ['amd64', 'x64'] {
 					lhs := b.wide_integer_operand(lhs_id)
 					rhs := b.wide_integer_operand(rhs_id)
 					quotient, remainder := b.build_wide_unsigned_divrem(lhs, rhs)
@@ -16382,9 +16385,11 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		fn_idx = b.runtime_fn_ids[resolved_name]
 	} else if idx := b.fn_ids[resolved_name] {
 		fn_idx = idx
-		if b.m.funcs[idx].is_prototype || b.m.funcs[idx].blocks.len == 0 {
-			if stub_id := b.register_interface_method_stub(resolved_name, base_id,
-				fn_node.value) {
+		// A body-less declaration of an interface method (for example a
+		// platform-only interface) dispatches through a generated stub.
+		if b.m.funcs[idx].is_prototype {
+			if stub_id := b.register_interface_method_stub_for(resolved_name, base_id,
+				fn_node.value, true) {
 				resolved_name = b.m.funcs[stub_id].name
 				fn_idx = stub_id
 				is_method = true
@@ -16707,6 +16712,13 @@ fn (mut b Builder) native_map_key_uses_string_layout(type_name_id u32) bool {
 // type-id dispatch switch, but keeping the method signature lets programs that
 // call through an interface compile and keeps later codegen deterministic.
 fn (mut b Builder) register_interface_method_stub(name string, base_id flat.NodeId, method string) ?int {
+	return b.register_interface_method_stub_for(name, base_id, method, false)
+}
+
+// register_interface_method_stub_for registers the dispatch stub of an interface
+// method call. With `interfaces_only`, candidates that do not resolve to an
+// interface type (a module name in `mod.fn()`, a concrete receiver) are skipped.
+fn (mut b Builder) register_interface_method_stub_for(name string, base_id flat.NodeId, method string, interfaces_only bool) ?int {
 	if b.tc == unsafe { nil } {
 		return none
 	}
@@ -16735,7 +16747,7 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 			continue
 		}
 		candidate_id := flat.source_type_id(candidate)
-		if !b.is_interface_related_type(b.resolve_type(candidate_id)) {
+		if interfaces_only && !b.is_interface_related_type(b.resolve_type(candidate_id)) {
 			continue
 		}
 		has_signature := b.tc.interface_method_signature_key(candidate_id, method_name) != none

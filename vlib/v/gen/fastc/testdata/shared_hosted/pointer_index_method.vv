@@ -24,7 +24,7 @@ fn point_methods(base &Point, n int) int {
 
 fn string_methods(base &string, n int) string {
 	first := unsafe { base[0].replace(base[1], base[2]) }
-	mut last := ''
+	mut last := ""
 	unsafe {
 		last = base[n - 1].to_upper()
 	}
@@ -49,8 +49,8 @@ fn (mut list PointList) add_point(point &Point) {
 }
 
 fn check_pointer_insertion() {
-	first := &Point{ x: 5, y: 7 }
-	second := &Point{ x: 3, y: 9 }
+	first := &Point{x: 5, y: 7}
+	second := &Point{x: 3, y: 9}
 	mut list := PointList{}
 	list.add_point(first)
 	list.add_point(second)
@@ -66,15 +66,15 @@ fn main() {
 	check_pointer_insertion()
 	points := [Point{1, 2}, Point{3, 4}]
 	assert point_methods(&points[0], 2) == 17
-	words := ['abc', 'b', 'x']
-	assert string_methods(&words[0], 3) == 'axcXbb'
-	mut names := ['ab', 'cd']
-	assert mut_array_methods(mut names) == 'ABc'
-	assert words[0][1].ascii_str() == 'b'
+	words := ["abc", "b", "x"]
+	assert string_methods(&words[0], 3) == "axcXbb"
+	mut names := ["ab", "cd"]
+	assert mut_array_methods(mut names) == "ABc"
+	assert words[0][1].ascii_str() == "b"
 	assert points[1].sum(points[0]) == 10
 	fixed_points := [Point{5, 6}, Point{7, 8}]!
 	assert fixed_points[0].sum(fixed_points[1]) == 26
-	fixed_words := ['xy', 'y']!
-	assert fixed_words[0].replace(fixed_words[1], 'z') == 'xz'
-	println('ok')
+	fixed_words := ["xy", "y"]!
+	assert fixed_words[0].replace(fixed_words[1], "z") == "xz"
+	println("ok")
 }
