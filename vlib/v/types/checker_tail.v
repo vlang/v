@@ -9324,6 +9324,15 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			if fn_node.value == 'clone' {
 				return known_method_call('array.clone', tarr1(base_type), make_array_type(fixed_array.elem_type))
 			}
+			if fn_node.value in ['sorted', 'sorted_with_compare'] {
+				mut params := tarr1(base_type)
+				if fn_node.value == 'sorted_with_compare' {
+					params << tc.array_compare_type(fixed_array.elem_type)
+				} else if call_explicit_arg_count(node) > 0 {
+					params << builtin_bool_type
+				}
+				return known_method_call('array.${fn_node.value}', params, make_array_type(fixed_array.elem_type))
+			}
 		}
 		mut array_pointers_fallback := false
 		if fn_node.value == 'pointers' {
