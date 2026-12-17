@@ -10234,7 +10234,14 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
 	t.pending_stmts = outer_pending
-	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), t.make_block_skip_scope_drops(some_stmts), t.make_empty())
+	mut some_body := t.make_block_skip_scope_drops(some_stmts)
+	if pointer_payload {
+		is_nil := t.make_infix(.eq, value, t.a.add(.nil_literal))
+		nil_text := t.make_string_literal('${option_prefix}&nil)')
+		nil_body := t.make_block_skip_scope_drops([t.make_named_assign(res_name, nil_text)])
+		some_body = t.make_block_skip_scope_drops([t.make_if(is_nil, nil_body, some_body)])
+	}
+	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), some_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
