@@ -168,7 +168,7 @@ fn format_float_sb(f f64, p strconv.BF_param, upper_case bool, mut sb strings.Bu
 @[manualfree]
 fn (data &StrIntpData) process_str_intp_data(mut sb strings.Builder) {
 	x := data.fmt
-	typ :=  StrIntpType(x & 0x1F) 
+	typ := unsafe { StrIntpType(x & 0x1F) }
 	mut align := int((x >> 5) & 0x01)
 	upper_case := ((x >> 7) & 0x01) > 0
 	sign := int((x >> 8) & 0x01)
@@ -243,7 +243,8 @@ fn (data &StrIntpData) process_str_intp_data(mut sb strings.Builder) {
 		bf.align = .right
 	}
 
-			// strings
+	unsafe {
+		// strings
 		if typ == .si_s {
 			if upper_case {
 				s := data.d.d_s.to_upper()
@@ -656,7 +657,7 @@ fn (data &StrIntpData) process_str_intp_data(mut sb strings.Builder) {
 				sb.write_string('***ERROR!***')
 			}
 		}
-	
+	}
 }
 
 // StrIntpCgenData is a storing struct used by cgen.
@@ -684,7 +685,7 @@ pub:
 pub fn str_intp(data_len int, input_base &StrIntpData) string {
 	mut res := strings.new_builder(64)
 	for i := 0; i < data_len; i++ {
-		data :=  &input_base[i] 
+		data := unsafe { &input_base[i] }
 		// avoid empty strings
 		if data.str.len != 0 {
 			res.write_string(data.str)
@@ -695,7 +696,7 @@ pub fn str_intp(data_len int, input_base &StrIntpData) string {
 		}
 	}
 	ret := res.str()
-	 res.free() 
+	unsafe { res.free() }
 	return ret
 }
 
@@ -735,7 +736,8 @@ pub fn str_intp_sub(base_str string, in_str string) string {
 		exit(1)
 	}
 	// return base_str[..index] + in_str + base_str[index+2..]
-			st_str := base_str[..index]
+	unsafe {
+		st_str := base_str[..index]
 		if index + 2 < base_str.len {
 			en_str := base_str[index + 2..]
 			res_str := 'builtin__str_intp(2, _MOV((StrIntpData[]){{_S("${st_str}"), ${si_s_code}, {.d_s = ${in_str} }, 0, 0, 0},{_S("${en_str}"), 0, {0}, 0, 0, 0}}))'
@@ -746,5 +748,5 @@ pub fn str_intp_sub(base_str string, in_str string) string {
 		res2_str := 'builtin__str_intp(1, _MOV((StrIntpData[]){{_S("${st_str}"), ${si_s_code}, {.d_s = ${in_str} }, 0, 0, 0}}))'
 		st_str.free()
 		return res2_str
-	
+	}
 }

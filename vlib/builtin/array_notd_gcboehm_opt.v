@@ -25,7 +25,7 @@ fn alloc_array_data_noscan(total_size u64) voidptr {
 
 @[inline]
 fn alloc_array_data_noscan_uninit(total_size u64) voidptr {
-	raw :=  malloc_noscan_uninit(array_data_allocation_size(total_size)) 
+	raw := unsafe { malloc_noscan_uninit(array_data_allocation_size(total_size)) }
 	return init_array_data(raw)
 }
 
@@ -36,7 +36,7 @@ fn __new_array_noscan(mylen int, cap int, elm_size int) array {
 	panic_on_negative_cap(cap)
 	cap_ := if cap < mylen { mylen } else { cap }
 	total_size := u64(cap_) * u64(elm_size)
-	mut data :=  nil 
+	mut data := unsafe { nil }
 	if cap_ > 0 && mylen == 0 {
 		data = alloc_array_data_noscan_uninit(total_size)
 	} else if cap_ > 0 {
@@ -66,17 +66,18 @@ fn __new_array_with_default_noscan(mylen int, cap int, elm_size int, val voidptr
 	if cap_ > 0 {
 		arr.data = alloc_array_data_noscan(u64(cap_) * u64(elm_size))
 	}
-	if val != 0 && arr.data !=  nil  {
+	if val != 0 && arr.data != unsafe { nil } {
 		if elm_size == 1 {
 			byte_value := *(&u8(val))
 			dptr := &u8(arr.data)
 			for i in 0 .. arr.len {
-									dptr[i] = byte_value
-				
+				unsafe {
+					dptr[i] = byte_value
+				}
 			}
 		} else {
 			for i in 0 .. arr.len {
-				 arr.set_unsafe(i, val) 
+				unsafe { arr.set_unsafe(i, val) }
 			}
 		}
 	}
@@ -97,9 +98,9 @@ fn __new_array_with_multi_default_noscan(mylen int, cap int, elm_size int, val v
 	if cap_ > 0 {
 		arr.data = alloc_array_data_noscan(u64(cap_) * u64(elm_size))
 	}
-	if val != 0 && arr.data !=  nil  {
+	if val != 0 && arr.data != unsafe { nil } {
 		for i in 0 .. arr.len {
-			 arr.set_unsafe(i, charptr(val) + i * elm_size) 
+			unsafe { arr.set_unsafe(i, charptr(val) + i * elm_size) }
 		}
 	}
 	return arr
@@ -121,7 +122,7 @@ fn __new_array_with_array_default_noscan(mylen int, cap int, elm_size int, val a
 	}
 	for i in 0 .. arr.len {
 		val_clone := val.clone()
-		 arr.set_unsafe(i, &val_clone) 
+		unsafe { arr.set_unsafe(i, &val_clone) }
 	}
 	return arr
 }
@@ -147,11 +148,12 @@ fn new_array_from_c_array_noscan(len int, cap int, elm_size int, c_array voidptr
 		flags:        .managed | .noscan_data
 	}
 	// TODO: Write all memory functions (like memcpy) in V
-			vmemcpy(arr.data, c_array, copy_size)
+	unsafe {
+		vmemcpy(arr.data, c_array, copy_size)
 		if total_size > copy_size {
 			vmemset(&u8(arr.data) + copy_size, 0, total_size - copy_size)
 		}
-	
+	}
 	return arr
 }
 
@@ -160,7 +162,7 @@ fn (mut a array) ensure_cap_noscan(required int) {
 }
 
 fn (a array) repeat_to_depth_noscan(count int, depth int) array {
-	return  a.repeat_to_depth(count, depth) 
+	return unsafe { a.repeat_to_depth(count, depth) }
 }
 
 fn (mut a array) insert_noscan(i int, val voidptr) {
@@ -168,7 +170,7 @@ fn (mut a array) insert_noscan(i int, val voidptr) {
 }
 
 fn (mut a array) insert_many_noscan(i int, val voidptr, size int) {
-	 a.insert_many(i, val, size) 
+	unsafe { a.insert_many(i, val, size) }
 }
 
 fn (mut a array) prepend_noscan(val voidptr) {
@@ -176,7 +178,7 @@ fn (mut a array) prepend_noscan(val voidptr) {
 }
 
 fn (mut a array) prepend_many_noscan(val voidptr, size int) {
-	 a.prepend_many(val, size) 
+	unsafe { a.prepend_many(val, size) }
 }
 
 fn (mut a array) pop_left_noscan() voidptr {
@@ -192,7 +194,7 @@ fn (a array) clone_static_to_depth_noscan(depth int) array {
 }
 
 fn (a &array) clone_to_depth_noscan(depth int) array {
-	return  a.clone_to_depth(depth) 
+	return unsafe { a.clone_to_depth(depth) }
 }
 
 fn (mut a array) push_noscan(val voidptr) {
@@ -200,7 +202,7 @@ fn (mut a array) push_noscan(val voidptr) {
 }
 
 fn (mut a array) push_many_noscan(val voidptr, size int) {
-	 a.push_many(val, size) 
+	unsafe { a.push_many(val, size) }
 }
 
 fn (a array) reverse_noscan() array {
@@ -212,5 +214,5 @@ fn (mut a array) grow_cap_noscan(amount int) {
 }
 
 fn (mut a array) grow_len_noscan(amount int) {
-	 a.grow_len(amount) 
+	unsafe { a.grow_len(amount) }
 }

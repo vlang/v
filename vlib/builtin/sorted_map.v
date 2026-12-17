@@ -48,8 +48,9 @@ fn new_sorted_map(n int, value_bytes int) SortedMap { // TODO: Remove `n`
 fn new_sorted_map_init(n int, value_bytes int, keys &string, values voidptr) SortedMap {
 	mut out := new_sorted_map(n, value_bytes)
 	for i in 0 .. n {
-					out.set(keys[i], &u8(values) + i * value_bytes)
-		
+		unsafe {
+			out.set(keys[i], &u8(values) + i * value_bytes)
+		}
 	}
 	return out
 }
@@ -59,7 +60,7 @@ fn new_sorted_map_init(n int, value_bytes int, keys &string, values voidptr) Sor
 // each insertion.
 fn new_node() &mapnode {
 	return &mapnode{
-		children:  nil 
+		children: unsafe { nil }
 		len:      0
 	}
 }
@@ -69,23 +70,24 @@ fn new_node() &mapnode {
 fn (mut m SortedMap) set(key string, value voidptr) {
 	mut node := m.root
 	mut child_index := 0
-	mut parent := &mapnode( nil )
+	mut parent := &mapnode(unsafe { nil })
 	for {
 		if node.len == max_len {
-			if parent ==  nil  {
+			if parent == unsafe { nil } {
 				parent = new_node()
 				m.root = parent
 			}
 			parent.split_child(child_index, mut node)
 			if key == parent.keys[child_index] {
-									vmemcpy(parent.values[child_index], value, m.value_bytes)
-				
+				unsafe {
+					vmemcpy(parent.values[child_index], value, m.value_bytes)
+				}
 				return
 			}
 			if key < parent.keys[child_index] {
-				node =  &mapnode(parent.children[child_index]) 
+				node = unsafe { &mapnode(parent.children[child_index]) }
 			} else {
-				node =  &mapnode(parent.children[child_index + 1]) 
+				node = unsafe { &mapnode(parent.children[child_index + 1]) }
 			}
 		}
 		mut i := 0
@@ -93,11 +95,12 @@ fn (mut m SortedMap) set(key string, value voidptr) {
 			i++
 		}
 		if i != node.len && key == node.keys[i] {
-							vmemcpy(node.values[i], value, m.value_bytes)
-			
+			unsafe {
+				vmemcpy(node.values[i], value, m.value_bytes)
+			}
 			return
 		}
-		if node.children ==  nil  {
+		if node.children == unsafe { nil } {
 			mut j := node.len - 1
 			for j >= 0 && key < node.keys[j] {
 				node.keys[j + 1] = node.keys[j]
@@ -105,16 +108,17 @@ fn (mut m SortedMap) set(key string, value voidptr) {
 				j--
 			}
 			node.keys[j + 1] = key
-							node.values[j + 1] = malloc(m.value_bytes)
+			unsafe {
+				node.values[j + 1] = malloc(m.value_bytes)
 				vmemcpy(node.values[j + 1], value, m.value_bytes)
-			
+			}
 			node.len++
 			m.len++
 			return
 		}
 		parent = node
 		child_index = i
-		node =  &mapnode(node.children[child_index]) 
+		node = unsafe { &mapnode(node.children[child_index]) }
 	}
 }
 
@@ -126,29 +130,33 @@ fn (mut n mapnode) split_child(child_index int, mut y mapnode) {
 		z.keys[j] = y.keys[j + degree]
 		z.values[j] = y.values[j + degree]
 	}
-	if y.children !=  nil  {
-		z.children =  &voidptr(malloc(int(children_bytes))) 
+	if y.children != unsafe { nil } {
+		z.children = unsafe { &voidptr(malloc(int(children_bytes))) }
 		for jj := degree - 1; jj >= 0; jj-- {
-							z.children[jj] = y.children[jj + degree]
-			
+			unsafe {
+				z.children[jj] = y.children[jj + degree]
+			}
 		}
 	}
-			if n.children == nil {
+	unsafe {
+		if n.children == nil {
 			n.children = &voidptr(malloc(int(children_bytes)))
 		}
 		n.children[n.len + 1] = n.children[n.len]
-	
+	}
 	for j := n.len; j > child_index; j-- {
 		n.keys[j] = n.keys[j - 1]
 		n.values[j] = n.values[j - 1]
-					n.children[j] = n.children[j - 1]
-		
+		unsafe {
+			n.children[j] = n.children[j - 1]
+		}
 	}
 	n.keys[child_index] = y.keys[mid_index]
 	n.values[child_index] = y.values[mid_index]
-			n.children[child_index] = voidptr(y)
+	unsafe {
+		n.children[child_index] = voidptr(y)
 		n.children[child_index + 1] = voidptr(z)
-	
+	}
 	n.len++
 }
 
@@ -161,20 +169,21 @@ fn (m SortedMap) get(key string, out voidptr) bool {
 			i--
 		}
 		if i != -1 && key == node.keys[i] {
-							vmemcpy(out, node.values[i], m.value_bytes)
-			
+			unsafe {
+				vmemcpy(out, node.values[i], m.value_bytes)
+			}
 			return true
 		}
-		if node.children ==  nil  {
+		if node.children == unsafe { nil } {
 			break
 		}
-		node =  &mapnode(node.children[i + 1]) 
+		node = unsafe { &mapnode(node.children[i + 1]) }
 	}
 	return false
 }
 
 fn (m SortedMap) exists(key string) bool {
-	if m.root ==  nil  { // TODO: find out why root can be nil
+	if m.root == unsafe { nil } { // TODO: find out why root can be nil
 		return false
 	}
 	mut node := m.root
@@ -186,10 +195,10 @@ fn (m SortedMap) exists(key string) bool {
 		if i != -1 && key == node.keys[i] {
 			return true
 		}
-		if node.children ==  nil  {
+		if node.children == unsafe { nil } {
 			break
 		}
-		node =  &mapnode(node.children[i + 1]) 
+		node = unsafe { &mapnode(node.children[i + 1]) }
 	}
 	return false
 }
@@ -205,26 +214,26 @@ fn (n &mapnode) find_key(k string) int {
 fn (mut n mapnode) remove_key(k string) bool {
 	idx := n.find_key(k)
 	if idx < n.len && n.keys[idx] == k {
-		if n.children ==  nil  {
+		if n.children == unsafe { nil } {
 			n.remove_from_leaf(idx)
 		} else {
 			n.remove_from_non_leaf(idx)
 		}
 		return true
 	} else {
-		if n.children ==  nil  {
+		if n.children == unsafe { nil } {
 			return false
 		}
 		flag := if idx == n.len { true } else { false }
-		if  &mapnode(n.children[idx]) .len < degree {
+		if unsafe { &mapnode(n.children[idx]) }.len < degree {
 			n.fill(idx)
 		}
 
-		mut node := &mapnode( nil )
+		mut node := &mapnode(unsafe { nil })
 		if flag && idx > n.len {
-			node =  &mapnode(n.children[idx - 1]) 
+			node = unsafe { &mapnode(n.children[idx - 1]) }
 		} else {
-			node =  &mapnode(n.children[idx]) 
+			node = unsafe { &mapnode(n.children[idx]) }
 		}
 		return node.remove_key(k)
 	}
@@ -240,37 +249,37 @@ fn (mut n mapnode) remove_from_leaf(idx int) {
 
 fn (mut n mapnode) remove_from_non_leaf(idx int) {
 	k := n.keys[idx]
-	if  &mapnode(n.children[idx]) .len >= degree {
-		mut current :=  &mapnode(n.children[idx]) 
-		for current.children !=  nil  {
-			current =  &mapnode(current.children[current.len]) 
+	if unsafe { &mapnode(n.children[idx]) }.len >= degree {
+		mut current := unsafe { &mapnode(n.children[idx]) }
+		for current.children != unsafe { nil } {
+			current = unsafe { &mapnode(current.children[current.len]) }
 		}
 		predecessor := current.keys[current.len - 1]
 		n.keys[idx] = predecessor
 		n.values[idx] = current.values[current.len - 1]
-		mut node :=  &mapnode(n.children[idx]) 
+		mut node := unsafe { &mapnode(n.children[idx]) }
 		node.remove_key(predecessor)
-	} else if  &mapnode(n.children[idx + 1]) .len >= degree {
-		mut current :=  &mapnode(n.children[idx + 1]) 
-		for current.children !=  nil  {
-			current =  &mapnode(current.children[0]) 
+	} else if unsafe { &mapnode(n.children[idx + 1]) }.len >= degree {
+		mut current := unsafe { &mapnode(n.children[idx + 1]) }
+		for current.children != unsafe { nil } {
+			current = unsafe { &mapnode(current.children[0]) }
 		}
 		successor := current.keys[0]
 		n.keys[idx] = successor
 		n.values[idx] = current.values[0]
-		mut node :=  &mapnode(n.children[idx + 1]) 
+		mut node := unsafe { &mapnode(n.children[idx + 1]) }
 		node.remove_key(successor)
 	} else {
 		n.merge(idx)
-		mut node :=  &mapnode(n.children[idx]) 
+		mut node := unsafe { &mapnode(n.children[idx]) }
 		node.remove_key(k)
 	}
 }
 
 fn (mut n mapnode) fill(idx int) {
-	if idx != 0 &&  &mapnode(n.children[idx - 1]) .len >= degree {
+	if idx != 0 && unsafe { &mapnode(n.children[idx - 1]) }.len >= degree {
 		n.borrow_from_prev(idx)
-	} else if idx != n.len &&  &mapnode(n.children[idx + 1]) .len >= degree {
+	} else if idx != n.len && unsafe { &mapnode(n.children[idx + 1]) }.len >= degree {
 		n.borrow_from_next(idx)
 	} else if idx != n.len {
 		n.merge(idx)
@@ -280,23 +289,25 @@ fn (mut n mapnode) fill(idx int) {
 }
 
 fn (mut n mapnode) borrow_from_prev(idx int) {
-	mut child :=  &mapnode(n.children[idx]) 
-	mut sibling :=  &mapnode(n.children[idx - 1]) 
+	mut child := unsafe { &mapnode(n.children[idx]) }
+	mut sibling := unsafe { &mapnode(n.children[idx - 1]) }
 	for i := child.len - 1; i >= 0; i-- {
 		child.keys[i + 1] = child.keys[i]
 		child.values[i + 1] = child.values[i]
 	}
-	if child.children !=  nil  {
+	if child.children != unsafe { nil } {
 		for i := child.len; i >= 0; i-- {
-							child.children[i + 1] = child.children[i]
-			
+			unsafe {
+				child.children[i + 1] = child.children[i]
+			}
 		}
 	}
 	child.keys[0] = n.keys[idx - 1]
 	child.values[0] = n.values[idx - 1]
-	if child.children !=  nil  {
-					child.children[0] = sibling.children[sibling.len]
-		
+	if child.children != unsafe { nil } {
+		unsafe {
+			child.children[0] = sibling.children[sibling.len]
+		}
 	}
 	n.keys[idx - 1] = sibling.keys[sibling.len - 1]
 	n.values[idx - 1] = sibling.values[sibling.len - 1]
@@ -305,13 +316,14 @@ fn (mut n mapnode) borrow_from_prev(idx int) {
 }
 
 fn (mut n mapnode) borrow_from_next(idx int) {
-	mut child :=  &mapnode(n.children[idx]) 
-	mut sibling :=  &mapnode(n.children[idx + 1]) 
+	mut child := unsafe { &mapnode(n.children[idx]) }
+	mut sibling := unsafe { &mapnode(n.children[idx + 1]) }
 	child.keys[child.len] = n.keys[idx]
 	child.values[child.len] = n.values[idx]
-	if child.children !=  nil  {
-					child.children[child.len + 1] = sibling.children[0]
-		
+	if child.children != unsafe { nil } {
+		unsafe {
+			child.children[child.len + 1] = sibling.children[0]
+		}
 	}
 	n.keys[idx] = sibling.keys[0]
 	n.values[idx] = sibling.values[0]
@@ -319,10 +331,11 @@ fn (mut n mapnode) borrow_from_next(idx int) {
 		sibling.keys[i - 1] = sibling.keys[i]
 		sibling.values[i - 1] = sibling.values[i]
 	}
-	if sibling.children !=  nil  {
+	if sibling.children != unsafe { nil } {
 		for i := 1; i <= sibling.len; i++ {
-							sibling.children[i - 1] = sibling.children[i]
-			
+			unsafe {
+				sibling.children[i - 1] = sibling.children[i]
+			}
 		}
 	}
 	child.len++
@@ -330,18 +343,19 @@ fn (mut n mapnode) borrow_from_next(idx int) {
 }
 
 fn (mut n mapnode) merge(idx int) {
-	mut child :=  &mapnode(n.children[idx]) 
-	sibling :=  &mapnode(n.children[idx + 1]) 
+	mut child := unsafe { &mapnode(n.children[idx]) }
+	sibling := unsafe { &mapnode(n.children[idx + 1]) }
 	child.keys[mid_index] = n.keys[idx]
 	child.values[mid_index] = n.values[idx]
 	for i in 0 .. sibling.len {
 		child.keys[i + degree] = sibling.keys[i]
 		child.values[i + degree] = sibling.values[i]
 	}
-	if child.children !=  nil  {
+	if child.children != unsafe { nil } {
 		for i := 0; i <= sibling.len; i++ {
-							child.children[i + degree] = sibling.children[i]
-			
+			unsafe {
+				child.children[i + degree] = sibling.children[i]
+			}
 		}
 	}
 	for i := idx + 1; i < n.len; i++ {
@@ -349,8 +363,9 @@ fn (mut n mapnode) merge(idx int) {
 		n.values[i - 1] = n.values[i]
 	}
 	for i := idx + 2; i <= n.len; i++ {
-					n.children[i - 1] = n.children[i]
-		
+		unsafe {
+			n.children[i - 1] = n.children[i]
+		}
 	}
 	child.len += sibling.len + 1
 	n.len--
@@ -369,10 +384,10 @@ pub fn (mut m SortedMap) delete(key string) {
 
 	if m.root.len == 0 {
 		// tmp := t.root
-		if m.root.children ==  nil  {
+		if m.root.children == unsafe { nil } {
 			return
 		} else {
-			m.root =  &mapnode(m.root.children[0]) 
+			m.root = unsafe { &mapnode(m.root.children[0]) }
 		}
 		// free(tmp)
 	}
@@ -382,17 +397,17 @@ pub fn (mut m SortedMap) delete(key string) {
 // starting at `at`. Keys are inserted in order.
 fn (n &mapnode) subkeys(mut keys []string, at int) int {
 	mut position := at
-	if n.children !=  nil  {
+	if n.children != unsafe { nil } {
 		// Traverse children and insert
 		// keys inbetween children
 		for i in 0 .. n.len {
-			child :=  &mapnode(n.children[i]) 
+			child := unsafe { &mapnode(n.children[i]) }
 			position += child.subkeys(mut keys, position)
 			keys[position] = n.keys[i]
 			position++
 		}
 		// Insert the keys of the last child
-		child :=  &mapnode(n.children[n.len]) 
+		child := unsafe { &mapnode(n.children[n.len]) }
 		position += child.subkeys(mut keys, position)
 	} else {
 		// If leaf, insert keys
@@ -407,7 +422,7 @@ fn (n &mapnode) subkeys(mut keys []string, at int) int {
 
 pub fn (m &SortedMap) keys() []string {
 	mut keys := []string{len: m.len}
-	if m.root ==  nil  || m.root.len == 0 {
+	if m.root == unsafe { nil } || m.root.len == 0 {
 		return keys
 	}
 	m.root.subkeys(mut keys, 0)
@@ -419,7 +434,7 @@ fn (mut n mapnode) free() {
 }
 
 pub fn (mut m SortedMap) free() {
-	if m.root ==  nil  {
+	if m.root == unsafe { nil } {
 		return
 	}
 	m.root.free()
