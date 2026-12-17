@@ -28,6 +28,7 @@ fn test_native_prod_optimizations_match_expected_output() {
 		run := os.execute(output)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['15', '15204265544333524439',
-			'12728163220216855018', '2420', '1 2 99 1099 77 2 141', 'int', 'int', 'none', '6 3 100']
+			'12728163220216855018', '2420', '1 2 99 1099 77 2 141', 'int', 'int', 'none', '6 3 100',
+			'0 0 x z none']
 	}
 }
