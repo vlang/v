@@ -1,6 +1,5 @@
 module parser
 
-import os
 import v.flat
 import v.pref
 import v.token
@@ -36,14 +35,10 @@ fn run() {
 }
 
 fn test_local_type_index_is_reset_between_files() {
-	root := os.join_path(os.vtmp_dir(), 'v3_local_type_index_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
 	mut p := Parser.new(pref.new_preferences())
 	for name in ['First', 'Other'] {
-		path := os.join_path(root, '${name}.v')
-		os.write_file(path, 'fn run() {\n _ := ${name}{}\n struct ${name} {}\n}\n')!
-		p.parse_file(path)
+		source := 'fn run() {\n _ := ${name}{}\n struct ${name} {}\n}\n'
+		p.parse_text('${name}.v', source)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 		assert p.local_type_decls_by_block[9] == [name]
 	}

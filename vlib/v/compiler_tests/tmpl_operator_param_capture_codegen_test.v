@@ -9,7 +9,7 @@ import v.tempname
 // the capture, so the closure calls the wrong symbol (the top-level `render`, returning `TOP:`)
 // instead of the operator argument (`LOCAL:`).
 fn test_operator_body_template_captures_function_valued_parameter() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_operator_param_capture_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_operator_param_capture_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'top' }\n") or { panic(err) }
@@ -30,10 +30,10 @@ fn test_operator_body_template_captures_function_valued_parameter() {
 // overloading"). A function-typed operand used to be accepted in the declaration, although
 // every use of the operator was then rejected.
 fn test_operator_with_function_typed_operand_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_operator_fn_operand_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_operator_fn_operand_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_tmpl_operator_fn_operand.v')
+	source := os.join_path(root, 'v_tmpl_operator_fn_operand.v')
 	os.write_file(source, "struct R {\n\trow string\n}\n\nfn (r R) + (render fn (string) string) string {\n\treturn render(r.row)\n}\n\nfn main() {\n\tprintln(R{row: 'abc'}.row)\n}\n") or {
 		panic(err)
 	}

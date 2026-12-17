@@ -20,8 +20,8 @@ COMPILERS = ('gcc', 'msvc', 'tcc')
 RUNNER = 'run_multiwindow_win32_w3_green.ps1'
 EXIT_CHECK = 'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
 W5_RUNNER = 'run_multiwindow_win32_w5_a1.ps1'
-# The main and multiwindow jobs build V; gcc also builds it for its self-test shards.
-BUILD_STEPS = {'gcc': 3, 'msvc': 2, 'tcc': 2}
+# The main jobs build V, and so do the multiwindow jobs of msvc and tcc.
+BUILD_STEPS = {'gcc': 1, 'msvc': 2, 'tcc': 2}
 
 
 def workflow_sources():
@@ -282,7 +282,7 @@ class WorkflowConfigurationTests(unittest.TestCase):
     def test_missing_build_step_is_rejected(self):
         changed = dict(self.workflows)
         changed['gcc'] = changed['gcc'].replace('.\\makev.bat -gcc', 'missing', 1)
-        with self.assertRaisesRegex(ValueError, 'expected 3 Windows build steps, got 2'):
+        with self.assertRaisesRegex(ValueError, 'expected 1 Windows build steps, got 0'):
             build_scripts(changed)
 
     def test_file_hashes_are_byte_exact(self):

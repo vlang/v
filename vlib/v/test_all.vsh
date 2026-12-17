@@ -5,15 +5,15 @@ import time
 import v.util.vtest
 
 const total_steps = 8
-const temp_prefix = 'v3_test_all'
+const temp_prefix = 'v_test_all'
 const unit_test_batch_size = 16
 // `v test` builds up to 32 internal tests of one module into one binary (see
 // cmd/tools/testing/batch.v): a module is compiled once for each such batch.
 const unit_test_module_batch_size = 32
 // The `v` launcher serves plain builds of the V3 source with a copy of the compiler named here
 // (cmd/v/shared_test_compiler.v).
-const unit_shared_v3_env = 'V3_TEST_UNIT_SHARED_V3'
-const unit_v3_src_env = 'V3_TEST_UNIT_V3_SRC'
+const unit_shared_v_env = 'V3_TEST_UNIT_SHARED_V3'
+const unit_v_src_env = 'V3_TEST_UNIT_V3_SRC'
 // A module cache that `--prepare-unit-cache` warmed once, which every unit-test batch of every
 // shard starts from instead of warming its own.
 const unit_cache_env = 'V3_TEST_UNIT_CACHE'
@@ -82,7 +82,7 @@ struct Config {
 	repo_root    string
 	vlib_dir     string
 	tests_dir    string
-	v3_src       string
+	v_src        string
 	c99          bool
 	c99_flag     string
 	host_backend string
@@ -162,24 +162,24 @@ fn main() {
 		return
 	}
 
-	v3_bin := temp_path(cfg, 'v3')
+	v_bin := temp_path(cfg, 'v3')
 	v3_ownership_bin := temp_path(cfg, 'v3_ownership')
 	hello_c_bin := temp_path(cfg, 'hello_c')
 	hello_arm_bin := temp_path(cfg, 'hello_arm64')
 	v4_arm_bin := temp_path(cfg, 'v4_arm64')
-	v3_lang_bin := temp_path(cfg, 'v3_lang')
+	v_lang_bin := temp_path(cfg, 'v_lang')
 	v4_bin := temp_path(cfg, 'v4_chain')
 	v5_bin := temp_path(cfg, 'v5_chain')
 	v6_bin := temp_path(cfg, 'v6_chain')
 	cleanup_files([
-		v3_bin,
+		v_bin,
 		v3_ownership_bin,
 		hello_c_bin,
 		hello_c_bin + '.c',
 		hello_arm_bin,
 		v4_arm_bin,
-		v3_lang_bin,
-		v3_lang_bin + '.c',
+		v_lang_bin,
+		v_lang_bin + '.c',
 		v4_bin,
 		v4_bin + '.c',
 		v5_bin,
@@ -190,7 +190,7 @@ fn main() {
 
 	if cfg.units != .skip_units {
 		section(1, 'V3 unit tests${shard_label(cfg.shard)}')
-		run_v3_unit_tests(cfg)
+		run_v_unit_tests(cfg)
 	}
 	if cfg.prepare_unit_cache != '' {
 		return
@@ -202,38 +202,38 @@ fn main() {
 	}
 
 	section(2, 'Build v3')
-	run('${host_v_cmd(cfg)} -o ${q(v3_bin)} ${q(cfg.v3_src)}')
+	run('${host_v_cmd(cfg)} -o ${q(v_bin)} ${q(cfg.v_src)}')
 	// The unlocked example oracle includes an `-autofree` case. Keep its optional
 	// ownership checker out of the compiler used by ordinary compatibility cases.
 	if vtest.skip_ownership_autofree_tests() {
 		println('  SKIP ownership-enabled V3 compiler (ownership/autofree tests disabled)')
 	} else {
-		run('${host_v_cmd(cfg)} -d ownership -o ${q(v3_ownership_bin)} ${q(cfg.v3_src)}')
+		run('${host_v_cmd(cfg)} -d ownership -o ${q(v3_ownership_bin)} ${q(cfg.v_src)}')
 	}
 
 	section(3, 'Requested vlib tests')
 	for rel_path in requested_vlib_tests {
 		test_path := os.join_path(cfg.repo_root, rel_path)
 		test_bin := temp_path(cfg, rel_path.replace('/', '_').replace('.v', ''))
-		run('${q(v3_bin)} ${q(test_path)} -o ${q(test_bin)}')
+		run('${q(v_bin)} ${q(test_path)} -o ${q(test_bin)}')
 		run(q(test_bin))
 		cleanup_files([test_bin, test_bin + '.c'])
 	}
 
 	section(4, 'C backend hello world')
 	hello_v := os.join_path(cfg.tests_dir, 'testdata', 'hello.v')
-	run('${q(v3_bin)} ${cfg.c99_flag} ${q(hello_v)} -b c -o ${q(hello_c_bin)}')
+	run('${q(v_bin)} ${cfg.c99_flag} ${q(hello_v)} -b c -o ${q(hello_c_bin)}')
 	run(q(hello_c_bin))
 	cleanup_files([hello_c_bin, hello_c_bin + '.c'])
 
 	section(5, 'Unlocked examples C oracle')
-	run_unlocked_examples(cfg, v3_bin, v3_ownership_bin)
+	run_unlocked_examples(cfg, v_bin, v3_ownership_bin)
 
 	section(6, 'ARM64 self-host hello world')
 	if cfg.c99 {
 		println('  Skipping ARM64 self-host in C99 mode (-c99 applies to the C backend)')
 	} else if cfg.host_backend == 'arm64' && cfg.host_os == 'macos' {
-		run('${q(v3_bin)} -selfhost -b arm64 -o ${q(v4_arm_bin)} ${q(cfg.v3_src)}')
+		run('${q(v_bin)} -selfhost -b arm64 -o ${q(v4_arm_bin)} ${q(cfg.v_src)}')
 		run('${q(v4_arm_bin)} -b arm64 -o ${q(hello_arm_bin)} ${q(hello_v)}')
 		run(q(hello_arm_bin))
 		cleanup_files([v4_arm_bin, hello_arm_bin])
@@ -243,14 +243,14 @@ fn main() {
 
 	section(7, 'Self-host chain (v3->v4->v5->v6)')
 	println('  Building v4 from v...')
-	run('${q(v3_bin)} ${cfg.c99_flag} -selfhost -o ${q(v4_bin)} ${q(cfg.v3_src)}')
+	run('${q(v_bin)} ${cfg.c99_flag} -selfhost -o ${q(v4_bin)} ${q(cfg.v_src)}')
 	println('  Building v5 from v4...')
-	run('${q(v4_bin)} ${cfg.c99_flag} -selfhost -o ${q(v5_bin)} ${q(cfg.v3_src)}')
+	run('${q(v4_bin)} ${cfg.c99_flag} -selfhost -o ${q(v5_bin)} ${q(cfg.v_src)}')
 	println('  Building v6 from v5...')
-	run('${q(v5_bin)} ${cfg.c99_flag} -selfhost -o ${q(v6_bin)} ${q(cfg.v3_src)}')
+	run('${q(v5_bin)} ${cfg.c99_flag} -selfhost -o ${q(v6_bin)} ${q(cfg.v_src)}')
 	println('  Comparing generated C output from v4 and v5...')
-	run('${q(v4_bin)} ${cfg.c99_flag} -selfhost -b c -o ${q(v5_bin + '.c')} ${q(cfg.v3_src)}')
-	run('${q(v5_bin)} ${cfg.c99_flag} -selfhost -b c -o ${q(v6_bin + '.c')} ${q(cfg.v3_src)}')
+	run('${q(v4_bin)} ${cfg.c99_flag} -selfhost -b c -o ${q(v5_bin + '.c')} ${q(cfg.v_src)}')
+	run('${q(v5_bin)} ${cfg.c99_flag} -selfhost -b c -o ${q(v6_bin + '.c')} ${q(cfg.v_src)}')
 	converged_size := assert_same_file_bytes('v5/v6 generated C output', v5_bin + '.c', v6_bin + '.c')
 	println('  v5.c=v6.c (${converged_size} bytes) - chain converged')
 	cleanup_files([v4_bin, v4_bin + '.c', v5_bin, v5_bin + '.c', v6_bin, v6_bin + '.c'])
@@ -259,13 +259,13 @@ fn main() {
 	lang_v := os.join_path(cfg.tests_dir, 'testdata', 'test_all_lang_features.v')
 	lang_out := os.join_path(cfg.tests_dir, 'test_all_lang_features.out')
 	// The suite declares `__global` variables, which need -enable-globals.
-	run('${q(v3_bin)} ${cfg.c99_flag} -enable-globals ${q(lang_v)} -b c -o ${q(v3_lang_bin)}')
-	v3_c_out := run_output(cfg, q(v3_lang_bin))
+	run('${q(v_bin)} ${cfg.c99_flag} -enable-globals ${q(lang_v)} -b c -o ${q(v_lang_bin)}')
+	v_c_out := run_output(cfg, q(v_lang_bin))
 	expected_out := read_text_file(lang_out)
-	assert_same_text('language feature output', v3_c_out, expected_out)
-	println('  v3 C OK (${v3_c_out.split_into_lines().len} lines)')
+	assert_same_text('language feature output', v_c_out, expected_out)
+	println('  v3 C OK (${v_c_out.split_into_lines().len} lines)')
 	println('  ARM64 coverage is the one-generation macOS self-host smoke test in the ARM64 step')
-	cleanup_files([v3_bin, v3_ownership_bin, v3_lang_bin, v3_lang_bin + '.c'])
+	cleanup_files([v_bin, v3_ownership_bin, v_lang_bin, v_lang_bin + '.c'])
 
 	println('')
 	if cfg.units == .skip_units {
@@ -275,24 +275,24 @@ fn main() {
 	}
 }
 
-fn run_v3_unit_tests(cfg Config) {
+fn run_v_unit_tests(cfg Config) {
 	old_vflags := os.getenv('VFLAGS')
 	old_vjobs := os.getenv('VJOBS')
 	old_v3cache := os.getenv_opt('V3CACHE')
-	old_shared_v3 := os.getenv_opt(unit_shared_v3_env)
-	old_v3_src := os.getenv_opt(unit_v3_src_env)
+	old_shared_v3 := os.getenv_opt(unit_shared_v_env)
+	old_v_src := os.getenv_opt(unit_v_src_env)
 	unit_cache := temp_path(cfg, 'unit_cache')
 	shared_v3 := temp_path(cfg, 'unit_shared_v3')
 	reuse_log := shared_v3 + '.reused'
 	mut prepared_v3 := ''
-	if cfg.prod_compiler && (old_shared_v3 != none || old_v3_src != none) {
+	if cfg.prod_compiler && (old_shared_v3 != none || old_v_src != none) {
 		provided_compiler := old_shared_v3 or { '' }
-		provided_source := old_v3_src or { '' }
+		provided_source := old_v_src or { '' }
 		if provided_compiler == '' || provided_source == '' {
-			fail('${unit_shared_v3_env} and ${unit_v3_src_env} must both name the prepared compiler and its source')
+			fail('${unit_shared_v_env} and ${unit_v_src_env} must both name the prepared compiler and its source')
 		}
-		if os.real_path(provided_source) != os.real_path(cfg.v3_src) {
-			fail('prepared V3 compiler source does not match ${cfg.v3_src}: ${provided_source}')
+		if os.real_path(provided_source) != os.real_path(cfg.v_src) {
+			fail('prepared V3 compiler source does not match ${cfg.v_src}: ${provided_source}')
 		}
 		if !os.is_file(provided_compiler) || !os.is_executable(provided_compiler) {
 			fail('prepared V3 compiler is not executable: ${provided_compiler}')
@@ -312,12 +312,12 @@ fn run_v3_unit_tests(cfg Config) {
 	// programs. Run bounded batches and reset only this suite-owned cache between them.
 	// Cache regression tests use their own roots and still exercise reuse within a test.
 	os.setenv('V3CACHE', unit_cache, true)
-	// Hundreds of tests build V3 from cfg.v3_src with only `-gc none` and `-path`, many of
+	// Hundreds of tests build V3 from cfg.v_src with only `-gc none` and `-path`, many of
 	// them once per test function. Build that compiler once, in the environment the tests
 	// inherit, and let the `v` launcher serve their builds with a copy of it. CI can
 	// optimize this driver itself; explicit compiler-build options still bypass reuse.
-	os.unsetenv(unit_shared_v3_env)
-	os.unsetenv(unit_v3_src_env)
+	os.unsetenv(unit_shared_v_env)
+	os.unsetenv(unit_v_src_env)
 	if prepared_v3 != '' {
 		// One optimized build before CI fans out avoids concurrent native optimization
 		// in every shard. Each shard copies it to its own path and keeps its own cache.
@@ -326,10 +326,10 @@ fn run_v3_unit_tests(cfg Config) {
 		os.chmod(shared_v3, 0o755) or { fail('failed to make shared V3 compiler executable: ${err}') }
 	} else {
 		println('  Building shared V3 test compiler...')
-		run('${host_v_cmd(cfg)} -o ${q(shared_v3)} ${q(cfg.v3_src)}')
+		run('${host_v_cmd(cfg)} -o ${q(shared_v3)} ${q(cfg.v_src)}')
 	}
-	os.setenv(unit_shared_v3_env, shared_v3, true)
-	os.setenv(unit_v3_src_env, cfg.v3_src, true)
+	os.setenv(unit_shared_v_env, shared_v3, true)
+	os.setenv(unit_v_src_env, cfg.v_src, true)
 	// Each batch starts from a cache that already holds the modules nearly every test
 	// compiles, builtin first among them; a cold cache rebuilt them in every batch. Cache
 	// entries name the headers they depend on relative to the cache, so a copy is valid.
@@ -391,9 +391,7 @@ fn run_v3_unit_tests(cfg Config) {
 			}
 			// `v test` builds test files of one directory into shared binaries
 			// (cmd/tools/testing/batch.v); it needs the files of the directory together.
-			mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
-				'test']
-			args << group
+			args := unit_test_args(cfg, group)
 			println('> ${args.join(' ')}')
 			// The runner lists the files that failed; a failed batch already ran its files one
 			// by one, so the list names them exactly.
@@ -462,8 +460,8 @@ fn run_v3_unit_tests(cfg Config) {
 	} else {
 		os.unsetenv('V3CACHE')
 	}
-	restore_env(unit_shared_v3_env, old_shared_v3)
-	restore_env(unit_v3_src_env, old_v3_src)
+	restore_env(unit_shared_v_env, old_shared_v3)
+	restore_env(unit_v_src_env, old_v_src)
 	cleanup_files([shared_v3, reuse_log])
 	if claims_error != '' {
 		println('  --claims: ${claims_error}')
@@ -531,17 +529,60 @@ fn unit_test_chunks_of_shard(cfg Config) [][]string {
 	enabled := enabled_unit_tests(cfg, os.walk_ext(cfg.script_dir, '_test.v').sorted())
 	// With claims, each shard goes through all of the tests and runs those that it claims.
 	shard := if cfg.claims == '' { cfg.shard } else { UnitShard{} }
-	return unit_shard_chunks(enabled, shard)
+	if units := unit_test_units(cfg, enabled) {
+		return unit_shard_chunks(units, shard)
+	}
+	return unit_shard_chunks(unit_test_chunks(enabled), shard)
 }
 
-// unit_shard_chunks deals the sorted `paths` out to `shard.count` shards and returns the ones
-// of `shard.index`, in chunks (see unit_test_chunks). `v test` builds the tests of one module
-// in one folder into shared binaries, compiling the module once for each: the paths are dealt
-// in chunks of such tests, in turn, so that neighbouring chunks, which tend to be alike in
-// cost, land in different shards, and a batch is not split over the shards. Every path lands
-// in exactly one shard.
-fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
-	chunks := unit_test_chunks(paths)
+// unit_test_args returns the command that runs the unit tests `paths`.
+fn unit_test_args(cfg Config, paths []string) []string {
+	mut args := [cfg.vexe, '-gc', 'none', '-path', cfg.vlib_dir, '-enable-globals', '-silent',
+		'test']
+	args << paths
+	return args
+}
+
+// unit_test_units returns the files that `v test` would build into each test binary, if it ran
+// all of `paths` at once: it finds more files that fit together among all those of a folder
+// than in the slices of unit_test_chunks. It returns none when `v test` did not list all of
+// them, as on Windows, whose command lines are too short for so many paths.
+fn unit_test_units(cfg Config, paths []string) ?[][]string {
+	list := temp_path(cfg, 'unit_test_units.txt')
+	os.rm(list) or {}
+	os.setenv('VTEST_LIST_UNITS', list, true)
+	defer {
+		os.unsetenv('VTEST_LIST_UNITS')
+		os.rm(list) or {}
+	}
+	result := os.exec(unit_test_args(cfg, paths))
+	if result.exit_code != 0 {
+		return none
+	}
+	text := os.read_file(list) or { return none }
+	units := parse_unit_test_units(text)
+	mut listed := []string{}
+	for unit in units {
+		listed << unit
+	}
+	if listed.sorted() != paths.sorted() {
+		note(cfg, '  `v test` did not list the unit tests it was given; not using its batches')
+		return none
+	}
+	return units
+}
+
+// parse_unit_test_units reads the units that `v test` lists with VTEST_LIST_UNITS.
+fn parse_unit_test_units(text string) [][]string {
+	return text.split('\n\n').map(it.split_into_lines().filter(it != '')).filter(it.len > 0)
+}
+
+// unit_shard_chunks deals `chunks` out to `shard.count` shards and returns the ones of
+// `shard.index`. `v test` builds the tests of one module in one folder into shared binaries,
+// compiling the module once for each: the tests are dealt in chunks of such tests, in turn, so
+// that neighbouring chunks, which tend to be alike in cost, land in different shards, and a
+// batch is not split over the shards. Every chunk lands in exactly one shard.
+fn unit_shard_chunks(chunks [][]string, shard UnitShard) [][]string {
 	mut dealt := [][]string{cap: chunks.len / shard.count + 1}
 	for i := shard.index - 1; i < chunks.len; i += shard.count {
 		dealt << chunks[i]
@@ -549,10 +590,10 @@ fn unit_shard_chunks(paths []string, shard UnitShard) [][]string {
 	return dealt
 }
 
-// unit_shard_files is unit_shard_chunks, as one list of paths.
+// unit_shard_files is unit_shard_chunks of the unit_test_chunks of `paths`, as one list.
 fn unit_shard_files(paths []string, shard UnitShard) []string {
 	mut files := []string{}
-	for chunk in unit_shard_chunks(paths, shard) {
+	for chunk in unit_shard_chunks(unit_test_chunks(paths), shard) {
 		files << chunk
 	}
 	return files
@@ -575,13 +616,21 @@ fn unit_test_chunks(paths []string) [][]string {
 		mut by_module := map[string][]string{}
 		for path in paths[start..end] {
 			module_name := unit_test_module(path)
-			if module_name !in by_module {
-				modules << module_name
+			// Programs that import large modules share their binaries with each other.
+			imports := if module_name in ['', 'main'] {
+				vtest.test_import_group(os.read_file(path) or { '' })
+			} else {
+				''
 			}
-			by_module[module_name] << path
+			key := '${imports}\n${module_name}'
+			if key !in by_module {
+				modules << key
+			}
+			by_module[key] << path
 		}
-		for module_name in modules {
-			group := by_module[module_name]
+		for key in modules {
+			group := by_module[key]
+			module_name := key.all_after('\n')
 			chunk_size := if module_name in ['', 'main'] {
 				unit_test_batch_size
 			} else {
@@ -643,15 +692,23 @@ fn unit_test_windows(chunks [][]string) [][]string {
 const unit_test_program_markers = ['@VEXE', 'os.execute(', 'os.exec(', 'os.system(', 'cmdexec.',
 	'os.new_process(', 'os.execvp(']
 
-// unit_windows_heaviest_first orders `windows` by the number of their files that start other
-// programs, windows with equal numbers in their order. Windows differ by minutes; the shards
-// that claim them end at about the same time when the long ones are taken first.
+// A unit test that mentions one of these builds the compiler.
+const unit_test_compiler_build_markers = ["'v.v'", "/v.v'", "'cmd', 'v')"]
+
+// unit_windows_heaviest_first orders `windows` by the number of tests in their files that start
+// other programs, windows with equal numbers in their order. Windows differ by minutes; the
+// shards that claim them end at about the same time when the long ones are taken first.
 fn unit_windows_heaviest_first(windows [][]string) [][]string {
 	mut weights := []int{len: windows.len}
 	for i, window in windows {
 		for path in window {
 			source := os.read_file(path) or { continue }
-			weights[i] += if unit_test_program_markers.any(source.contains(it)) { 20 } else { 1 }
+			weights[i] += if unit_test_program_markers.any(source.contains(it)) {
+				5 + 3 * source.count('\nfn test_') +
+					if unit_test_compiler_build_markers.any(source.contains(it)) { 150 } else { 0 }
+			} else {
+				1
+			}
 		}
 	}
 	mut order := []int{len: windows.len, init: index}
@@ -753,6 +810,12 @@ fn self_check_unit_shards() {
 	assert unit_shard_files(paths, UnitShard{ index: 1, count: 3 }) == first_shard
 	assert unit_shard_files(paths, UnitShard{}) == paths
 	assert unit_test_windows(unit_test_chunks(paths)).map(it.len) == [16, 7]
+	assert parse_unit_test_units('') == []
+	assert parse_unit_test_units('a\nb\n\nc\n') == [['a', 'b'], ['c']]
+	assert unit_shard_chunks([['a', 'b'], ['c'], ['d']], UnitShard{ index: 1, count: 2 }) == [
+		['a', 'b'],
+		['d'],
+	]
 }
 
 fn shard_label(shard UnitShard) string {
@@ -906,7 +969,7 @@ fn parse_config() Config {
 		repo_root:          repo_root
 		vlib_dir:           os.join_path(repo_root, 'vlib')
 		tests_dir:          tests_dir
-		v3_src:             os.join_path(script_dir, 'v.v')
+		v_src:              os.join_path(script_dir, 'v.v')
 		c99:                options.c99
 		c99_flag:           if options.c99 { '-c99' } else { '' }
 		host_backend:       native_backend_arch()
@@ -1222,7 +1285,7 @@ fn example_gui(path string, timeout_seconds int) ExampleCase {
 	}
 }
 
-fn run_unlocked_examples(cfg Config, v3_bin string, v3_ownership_bin string) {
+fn run_unlocked_examples(cfg Config, v_bin string, v3_ownership_bin string) {
 	examples := unlocked_examples()
 	mut ran := 0
 	for i, example_case in examples {
@@ -1233,7 +1296,7 @@ fn run_unlocked_examples(cfg Config, v3_bin string, v3_ownership_bin string) {
 		compiler := if '-autofree' in example_case.compile_flags {
 			v3_ownership_bin
 		} else {
-			v3_bin
+			v_bin
 		}
 		if run_unlocked_example(cfg, compiler, example_case, i) {
 			ran++
@@ -1242,7 +1305,7 @@ fn run_unlocked_examples(cfg Config, v3_bin string, v3_ownership_bin string) {
 	println('  ${ran}/${examples.len} real C oracle cases compiled and ran/smoked through V3 C')
 }
 
-fn run_unlocked_example(cfg Config, v3_bin string, example_case ExampleCase, index int) bool {
+fn run_unlocked_example(cfg Config, v_bin string, example_case ExampleCase, index int) bool {
 	src := os.join_path(cfg.repo_root, example_case.path)
 	bin := temp_path(cfg, 'example_${index}')
 	stdin_path := temp_path(cfg, 'example_${index}_stdin')
@@ -1251,7 +1314,7 @@ fn run_unlocked_example(cfg Config, v3_bin string, example_case ExampleCase, ind
 		println('  SKIP ${example_case.path} (requires `xvfb-run` or an active display)')
 		return false
 	}
-	mut compile_cmd := q(v3_bin)
+	mut compile_cmd := q(v_bin)
 	if cfg.c99_flag.len > 0 {
 		compile_cmd += ' ' + cfg.c99_flag
 	}

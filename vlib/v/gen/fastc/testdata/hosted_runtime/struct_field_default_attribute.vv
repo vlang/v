@@ -1,0 +1,45 @@
+module main
+pub struct Index {
+	pub:
+	x int
+}
+pub struct G {
+	pub mut:
+	n int
+	index_cache &Index = unsafe { nil } @[json: "-"]
+	label string = "default" @[json: "label"]
+	count int @[json: "count"] = 7
+	flag int = 5 @[skip]
+	arr []int = [1, 2] @[json: "arr"]
+	paren int = (1 + 2) @[json: "paren"]
+}
+pub struct Base {
+	pub mut:
+	x int = 4
+}
+pub struct Outer {
+	pub mut:
+	Base = Base{} @[json: "b"]
+	n int
+}
+fn main() {
+	o := Outer{}
+	assert o.n == 0
+	g := G{}
+	assert g.n == 0
+	assert g.index_cache == unsafe { nil }
+	assert g.label == "default"
+	assert g.count == 7
+	assert g.flag == 5
+	assert g.arr.len == 2
+	assert g.arr[1] == 2
+	assert g.paren == 3
+	mut skipped := 0
+	$for f in G.fields {
+		$if f.attrs.contains("skip") {
+			skipped++
+		}
+	}
+	assert skipped == 1
+	println("ok")
+}

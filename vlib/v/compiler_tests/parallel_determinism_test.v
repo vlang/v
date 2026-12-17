@@ -4,7 +4,7 @@ import v.cmdexec
 import v.tempname
 
 fn determinism_write_project() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_parallel_determinism_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_parallel_determinism_project_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "parallel_determinism" }\n') or {
 		panic(err)

@@ -100,7 +100,7 @@ fn run_process_io_fixture(name string) bool {
 	return true
 }
 
-const echo_wait_timeout = 5 // seconds
+const echo_wait_timeout = 5 * time.second
 
 fn testsuite_begin() {
 	// Copies of the test binary use the filename to select an I/O fixture
@@ -451,11 +451,15 @@ fn test_run() {
 	assert p.status == .running
 	assert p.pid > 0
 	assert p.pid != os.getpid()
+	before_poll := p.code
 	assert p.is_alive()
+	$if windows {
+		assert p.code == before_poll
+	}
 
 	p.stdin_write('continue\n')
 	sw := time.new_stopwatch()
-	for p.is_alive() && sw.elapsed() < echo_wait_timeout * time.second {
+	for p.is_alive() && sw.elapsed() < echo_wait_timeout {
 		$if trace_process_output ? {
 			os.system_args(['ps', '-opid=', '-oppid=', '-ouser=', '-onice=', '-of=', '-ovsz=',
 				'-orss=', '-otime=', '-oargs=', '-p', '${p.pid}'])
@@ -463,9 +467,26 @@ fn test_run() {
 		time.sleep(time.millisecond)
 	}
 	assert !p.is_alive(), 'child should exit after receiving stdin'
+	assert p.code == 0
 	p.wait()
 	assert p.code == 0
 	assert p.status == .exited
+}
+
+fn test_is_alive_records_exit_code_before_wait() {
+	mut p := os.new_process(test_os_process)
+	p.set_args(['-exitcode', '7', '-timeout_ms', '0'])
+	p.run()
+	defer {
+		p.wait()
+		p.close()
+	}
+	sw := time.new_stopwatch()
+	for p.is_alive() && sw.elapsed() < echo_wait_timeout {
+		time.sleep(time.millisecond)
+	}
+	assert !p.is_alive()
+	assert p.code == 7
 }
 
 fn test_wait() {
@@ -509,19 +530,16 @@ fn test_slurping_output() {
 fn echo(mut p os.Process, echo_string string) {
 	// append `\n`, as `echo.exe` use `read_line()`
 	p.stdin_write(echo_string + '\n')
-	mut got_echo_back := false
+	timer := time.new_stopwatch()
 	mut echo_back := ''
-	mut timeout := 0
-	for p.is_alive() && timeout < echo_wait_timeout * 1000 / 50 {
-		echo_back = p.stdout_read()
-		if echo_back.len > 0 {
-			got_echo_back = true
+	for p.is_alive() && timer.elapsed() < echo_wait_timeout {
+		echo_back += p.stdout_read()
+		if echo_back.ends_with('\n') {
 			break
 		}
-		time.sleep(50 * time.millisecond)
-		timeout++
+		time.sleep(time.millisecond)
 	}
-	assert got_echo_back
+	assert echo_back.ends_with('\n'), echo_back
 	assert echo_back.trim_space() == echo_string.trim_space()
 }
 
@@ -620,19 +638,18 @@ fn test_pipe_read_while_process_is_alive() {
 	defer { p.close() }
 	mut stdout_output := ''
 	mut stderr_output := ''
-	mut timeout := 0
-	for p.is_alive() && timeout < echo_wait_timeout * 1000 / 20 {
+	timer := time.new_stopwatch()
+	for p.is_alive() && timer.elapsed() < echo_wait_timeout {
 		if out := p.pipe_read(.stdout) {
 			stdout_output += out
 		}
 		if err := p.pipe_read(.stderr) {
 			stderr_output += err
 		}
-		if stdout_output.len > 0 && stderr_output.len > 0 {
+		if stdout_output.contains('stdout, start') && stderr_output.contains('stderr, start') {
 			break
 		}
-		time.sleep(20 * time.millisecond)
-		timeout++
+		time.sleep(time.millisecond)
 	}
 	assert p.is_alive(), 'child must stay alive until the pipe reads finish'
 	assert stdout_output.contains('stdout, start'), stdout_output
@@ -722,11 +739,11 @@ fn concurrent_spawn_noise(rounds int) int {
 fn test_concurrent_spawns_from_multiple_threads() {
 	eprintln(@FN)
 	spawns_per_thread := 8
-	mut noise := []thread int{}
+	mut noise := []thread int{cap: 2}
 	for _ in 0 .. 2 {
 		noise << spawn concurrent_spawn_noise(300000)
 	}
-	mut workers := []thread int{}
+	mut workers := []thread int{cap: 4}
 	for id in 0 .. 4 {
 		workers << spawn concurrent_spawn_worker(id, spawns_per_thread)
 	}

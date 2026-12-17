@@ -100,7 +100,7 @@ fn glob_match_wildcard(name string, pattern string) bool {
 	return true
 }
 
-fn glob_match(dir string, pattern string, next_pattern string, mut matches []string) []string {
+fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut matches []string) []string {
 	mut subdirs := []string{}
 	if is_file(dir) {
 		return subdirs
@@ -110,7 +110,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 	mut pat := pattern
 	if pat == '*' {
 		mode = GlobMatch.any
-		if next_pattern != pattern && next_pattern != '' {
+		if !is_last && next_pattern != '' {
 			for file in files {
 				if is_dir('${dir}/${file}') {
 					subdirs << '${dir}/${file}'
@@ -171,7 +171,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 		if hit {
 			if is_dir(fpath) {
 				subdirs << fpath
-				if next_pattern == pattern && next_pattern != '' {
+				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
 			} else {
@@ -200,7 +200,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	mut subdirs := [cwd]
 	for i := first; i < steps.len; i++ {
 		step := steps[i]
-		step2 := if i + 1 == steps.len { step } else { steps[i + 1] }
+		is_last := i + 1 == steps.len
+		step2 := if is_last { step } else { steps[i + 1] }
 		if step == '' {
 			continue
 		}
@@ -214,7 +215,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
 				}
 			}
-			if i + 1 != steps.len {
+			if !is_last {
 				if dd !in subdirs {
 					subdirs << dd
 				}
@@ -223,7 +224,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		mut subs := []string{}
 		for sd in subdirs {
 			// The folders walked already carry the start folder in front.
-			subs << glob_match(sd.replace('//', '/'), step, step2, mut matches)
+			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, mut matches)
 		}
 		subdirs = subs.clone()
 	}
@@ -418,13 +419,10 @@ pub fn execute(cmd string) Result {
 }
 
 fn execute_shell(cmd string) Result {
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${cmd}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_execute_shell(cmd)
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${cmd}") is not supported in freestanding builds' }
 	} $else {
 		// The C capture helper writes C int values, including on big-endian hosts.
 		mut pid := i32(0)
@@ -470,19 +468,15 @@ pub fn exec(args []string) Result {
 			output:    'exec requires at least one argument'
 		}
 	}
-	mut cargs := []&char{cap: args.len + 1}
-	for arg in args {
-		cargs << &char(arg.str)
-	}
-	cargs << &char(unsafe { nil })
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${args[0]}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_exec_capture(args, args[0])
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${args[0]}") is not supported in freestanding builds' }
 	} $else {
+		mut cargs := []&char{cap: args.len + 1}
+		// Borrow argv entries until the native capture helper consumes them.
+		for i in 0 .. args.len { cargs << &char(args[i].str) }
+		cargs << &char(unsafe { nil })
 		// The C capture helper writes C int values, including on big-endian hosts.
 		mut pid := i32(0)
 		mut read_fd := i32(-1)

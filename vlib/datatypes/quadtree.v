@@ -89,7 +89,7 @@ pub fn (mut q Quadtree) clear() {
 }
 
 // get_nodes recursively returns the subdivisions the tree has.
-pub fn (q Quadtree) get_nodes() []Quadtree {
+pub fn (q &Quadtree) get_nodes() []Quadtree {
 	mut nodes := []Quadtree{}
 	if q.nodes.len > 0 {
 		for j in 0 .. q.nodes.len {

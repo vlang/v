@@ -9,6 +9,35 @@ Each `.h` file in the sokol source code is well-documented as can be seen here:
 
 [sokol_audio.h](https://github.com/floooh/sokol/blob/master/sokol_audio.h)
 
+## Module dependencies
+
+Import `sokol.sgl` to use the immediate-mode drawing API, or `sokol.sfons` for its font renderer.
+These modules import their graphics and drawing dependencies and include the native headers in
+dependency order. Applications do not need an extra `sokol.sapp` import to establish that order.
+
+## Migrating from fontstash
+
+`sfons.create` now returns `&sfons.Context`. Change explicit `&fontstash.Context`
+annotations to `&sfons.Context` and use `sfons.Align` and `sfons.invalid` for this
+renderer. The standalone `fontstash` module still exposes the C library. Its
+contexts cannot be passed to `sfons.flush` or `sfons.destroy`.
+
+Atlas dimensions must be positive and at most 8192 pixels per side. Initial
+dimensions must also be powers of two. Invalid dimensions make `expand_atlas`
+and `reset_atlas` return zero without modifying the current atlas.
+
+Call `sfons.flush(ctx)` after recording text and before `sgl.draw()` each frame.
+If the atlas grows, earlier draws keep their original texture until `gfx.commit()`.
+The next flush or resize releases those textures. Call `sfons.destroy(ctx)` before
+shutting down the renderer to release any remaining textures.
+
+## Font measurements
+
+`sfons.Context.text_bounds` uses the same alignment as `draw_text`. Its four values
+are the left, top, right and bottom coordinates in pixels, with y increasing downward.
+`line_bounds` returns the aligned line top and the top plus the font's line height.
+The default alignment places the left edge at x and the baseline at y.
+
 ## Native input and pixel format values
 
 `gfx.PixelFormatInfo` includes `compressed` and `bytes_per_pixel`. The latter is an `i32`,
@@ -17,6 +46,20 @@ block-based storage calculations instead of multiplying this field by the pixel 
 
 `sapp.TouchPoint.identifier` is a pointer-width `uint`. `sapp.MouseButton.invalid` has the
 native sentinel value `0x100`; the left, right and middle buttons have values 0, 1 and 2.
+
+## Remote control and media keys
+
+On Android, the D-pad sends arrow keys. Its center button, Enter and numpad Enter all
+send `.enter`. Menu and Escape send `.menu` and `.escape`. Key events include modifiers
+and report repeated presses through `key_repeat`.
+
+The first Android Back press sends an Escape key-down followed immediately by key-up.
+Call `sapp.consume_event()` during that key-down to keep the app open. Otherwise Back
+closes the app. Holding Back does not repeat the sequence.
+
+On Android, X11 and Wayland, `sapp.run()` and `gg.Context.run()` report `.media_play_pause`,
+`.media_stop`, `.media_next`, `.media_previous`, `.media_rewind` and `.media_fast_forward`.
+Separate Play and Pause buttons both send `.media_play_pause`.
 
 ## Windows graphics backend
 
@@ -30,6 +73,9 @@ v -d sokol_d3d11 examples/gg/minimal.v
 This selects `SOKOL_D3D11` and links D3D11/DXGI without changing the default
 Windows OpenGL path. Screenshot/readback uses the selected backend, but real
 D3D11 pixel correctness should be validated on Windows.
+
+The selected backend clears conflicting Sokol backend macros inherited through `CFLAGS`,
+including `SOKOL_WGPU`. Neither Windows backend requires WebGPU headers.
 
 ## Example from `@VEXEROOT/examples/sokol/sounds/simple_sin_tones.v`
 

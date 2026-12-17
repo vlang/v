@@ -156,3 +156,41 @@ fn test_an_error_with_a_shared_field_keeps_the_handle() {
 	c.warnings = []IError{}
 	assert shared_items(saved[0]) == 'nn: aa,bb'
 }
+
+// Fields whose names are C keywords are cloned through their C names.
+struct KeywordInner {
+	long  string
+	short []string
+}
+
+struct KeywordError {
+	Error
+	auto   string
+	signed KeywordInner
+}
+
+fn (e KeywordError) msg() string {
+	return '${e.auto} ${e.signed.long} ${e.signed.short}'
+}
+
+fn keyword_error(n int) IError {
+	return KeywordError{
+		auto:   'a'.repeat(n)
+		signed: KeywordInner{
+			long:  'l'.repeat(n)
+			short: ['s'.repeat(n)]
+		}
+	}
+}
+
+fn test_an_error_with_c_keyword_fields_is_copied() {
+	mut c := Conn{}
+	c.warnings << keyword_error(2)
+	saved := c.warnings.clone()
+	c.warnings = []IError{}
+	assert saved[0].msg() == "aa ll ['ss']"
+	c.last_err = keyword_error(3)
+	mut msg := ''
+	c.run() or { msg = err.msg() }
+	assert msg == "aaa lll ['sss']"
+}

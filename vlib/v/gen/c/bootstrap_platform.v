@@ -3,7 +3,7 @@ module c
 // headerless_compiler_platform_helpers supplies SDK-independent native facades
 // for a portable compiler snapshot. Each facade follows the consumer's platform.
 fn (mut g FlatGen) headerless_compiler_platform_helpers() {
-	g.emit_c_runtime_declarations(['stat'])
+	g.emit_c_runtime_declarations(['stat', 'lstat'])
 	g.writeln('#if defined(__FreeBSD__) || defined(__OpenBSD__)')
 	g.emit_c_runtime_declarations(['sysctl'])
 	g.writeln('#endif')
@@ -12,8 +12,8 @@ fn (mut g FlatGen) headerless_compiler_platform_helpers() {
 	g.write(headerless_compiler_file_metadata)
 	g.collect_preserved_c_fns(['mach_host_self', 'mach_task_self', 'mach_port_deallocate',
 		'host_page_size', 'host_statistics64', 'task_info', 'syscall', 'v_runtime_free_memory_darwin',
-		'v3_linux_parent_death_signal', 'v3_linux_memory_file', 'v3_linux_name_worker',
-		'v3_modulecache_file_metadata'])
+		'v_linux_parent_death_signal', 'v_linux_memory_file', 'v_linux_name_worker',
+		'v_modulecache_file_metadata'])
 }
 
 // Mach statistics append fields in new revisions; the count limits the kernel's
@@ -64,11 +64,11 @@ const headerless_compiler_linux_syscalls = r'
 int prctl(int, ...);
 long syscall(long, ...);
 
-static int v3_linux_parent_death_signal(int signal_number) {
+static int v_linux_parent_death_signal(int signal_number) {
 	return prctl(1, (unsigned long)signal_number, 0UL, 0UL, 0UL);
 }
 
-static int v3_linux_memory_file(const char* name) {
+static int v_linux_memory_file(const char* name) {
 #if defined(__x86_64__)
 	return (int)syscall(319, name, 0U);
 #elif defined(__i386__)
@@ -82,7 +82,7 @@ static int v3_linux_memory_file(const char* name) {
 #endif
 }
 
-static int v3_linux_name_worker(void) {
+static int v_linux_name_worker(void) {
 	return prctl(15, "v3-pool", 0UL, 0UL, 0UL);
 }
 #endif
@@ -91,12 +91,12 @@ static int v3_linux_name_worker(void) {
 // BSD and Windows retain the existing content-signature fallback. On Darwin
 // and Linux the standalone stat layout exposes the same timestamps as the SDK.
 const headerless_compiler_file_metadata = r'
-static int v3_modulecache_file_metadata(const char* path, u64* device, u64* inode,
+static int v_modulecache_file_metadata(const char* path, int nofollow, u64* device, u64* inode,
 	u64* size, u64* mtime_seconds, u64* mtime_nanoseconds,
 	u64* ctime_seconds, u64* ctime_nanoseconds) {
 #if defined(__APPLE__) || defined(__linux__)
 	struct stat info;
-	if (stat(path, &info) != 0) return 0;
+	if ((nofollow ? lstat(path, &info) : stat(path, &info)) != 0) return 0;
 	*device = (u64)info.st_dev;
 	*inode = (u64)info.st_ino;
 	*size = (u64)info.st_size;
@@ -104,9 +104,10 @@ static int v3_modulecache_file_metadata(const char* path, u64* device, u64* inod
 	*mtime_nanoseconds = (u64)info.st_mtimensec;
 	*ctime_seconds = (u64)info.st_ctime;
 	*ctime_nanoseconds = (u64)info.st_ctimensec;
-	return 1;
+	return nofollow && S_ISLNK(info.st_mode) ? 2 : 1;
 #else
 	(void)path;
+	(void)nofollow;
 	(void)device;
 	(void)inode;
 	(void)size;

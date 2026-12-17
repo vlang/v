@@ -45,32 +45,31 @@ fn add_digit_array(operand_a []u64, operand_b []u64, mut sum []u64) {
 		return
 	}
 
-	mut a, mut b := if operand_a.len >= operand_b.len {
-		operand_a, operand_b
-	} else {
-		operand_b, operand_a
+	if operand_a.len < operand_b.len {
+		add_digit_array(operand_b, operand_a, mut sum)
+		return
 	}
 	mut carry := u64(0)
-	for index in 0 .. b.len {
-		partial := carry + a[index] + b[index]
+	for index in 0 .. operand_b.len {
+		partial := carry + operand_a[index] + operand_b[index]
 		sum[index] = partial & max_digit
 		carry = partial >> digit_bits
 	}
 
-	for index in b.len .. a.len {
-		partial := carry + a[index]
+	for index in operand_b.len .. operand_a.len {
+		partial := carry + operand_a[index]
 		sum[index] = partial & max_digit
 		carry = partial >> digit_bits
 	}
 
-	sum[a.len] = carry
+	sum[operand_a.len] = carry
 	shrink_tail_zeros(mut sum)
 }
 
 // Subtracts operand_b from operand_a and stores the difference in storage.
 // It assumes operand_a contains the larger "integer" and that storage is
 // the same size as operand_a and is 0
-@[direct_array_access]
+@[direct_array_access; ignore_overflow]
 fn subtract_digit_array(operand_a []u64, operand_b []u64, mut storage []u64) {
 	// Zero length cases
 	if operand_a.len == 0 {

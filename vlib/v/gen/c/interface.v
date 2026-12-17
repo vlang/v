@@ -96,7 +96,7 @@ fn (mut g FlatGen) interface_tmp(prefix string) string {
 
 fn (g &FlatGen) interface_str_lit(value string) string {
 	text := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
-	return 'v3_c_lit("${c_escape(text)}", ${text.len})'
+	return 'v_c_lit("${c_escape(text)}", ${text.len})'
 }
 
 fn (g &FlatGen) interface_str_plus(left string, right string) string {
@@ -521,7 +521,8 @@ fn (mut g FlatGen) collect_interface_impls() {
 			g.iface_type_ids[interface_dispatch_boxed_type_key(iface_id, concrete_id)] = type_ids[concrete_id]
 		}
 		if g.is_ierror_type_name(iface_id) {
-			g.collect_ierror_method_emit_names(impls)
+			g.collect_ierror_method_emit_names(impls, g.cache_split
+				|| g.should_emit_interface_dispatch(iface_id, 'free'))
 		}
 	}
 	g.tc.end_interface_impl_queries(memo_opened)
@@ -781,9 +782,12 @@ fn (g &FlatGen) interface_dispatch_param_types(iface_name_id u32, decl_key strin
 	return decl_params
 }
 
-fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32) {
+fn (mut g FlatGen) collect_ierror_method_emit_names(impls []u32, include_free bool) {
 	for concrete in impls {
-		for method in ['msg', 'code'] {
+		for method in ['msg', 'code', 'free'] {
+			if method == 'free' && !include_free {
+				continue
+			}
 			call := g.ierror_method_call(concrete, method) or { continue }
 			g.add_ierror_method_emit_name(call.method_name)
 		}
@@ -892,6 +896,13 @@ fn (g &FlatGen) ierror_direct_method_name(concrete_id u32, method string) ?strin
 			return qdirect
 		}
 	}
+	if g.tc.type_aliases.contains(concrete_id) {
+		if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
+			if g.ierror_method_signature_matches(inherited, concrete_id, method) {
+				return inherited
+			}
+		}
+	}
 	return none
 }
 
@@ -914,13 +925,14 @@ fn (g &FlatGen) ierror_method_return_matches(method string, ret &types.Type) boo
 	return match method {
 		'msg' { clean is types.String }
 		'code' { clean.source_type_id() == flat.source_type_int }
+		'free' { clean is types.Void }
 		else { false }
 	}
 }
 
 fn (g &FlatGen) ierror_clean_type(typ types.Type) types.Type {
 	clean0 := types.unwrap_pointer(typ)
-	return if clean0 is types.Alias { *clean0.base_type } else { clean0 }
+	return *types.unalias_type(&clean0)
 }
 
 struct IErrorMethodCall {
@@ -967,7 +979,7 @@ fn (g &FlatGen) ierror_promoted_method_call(concrete_id u32, method string, mut 
 }
 
 fn (g &FlatGen) ierror_method_receiver_expr(concrete_id u32, path []types.StructField, recv_is_ptr bool) string {
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	object := '(${concrete_ct}*)i->_object'
 	if path.len == 0 {
 		return if recv_is_ptr { object } else { '*${object}' }
@@ -991,11 +1003,11 @@ fn (g &FlatGen) type_can_box_as_ierror(concrete_id u32) bool {
 
 fn (g &FlatGen) ierror_concrete_name(t &types.Type) ?u32 {
 	clean := g.ierror_payload_concrete_type(t)
-	if clean !is types.Struct {
+	if clean !is types.Struct && clean !is types.Alias && clean !is types.Enum {
 		return none
 	}
 	iface_id := g.ierror_interface_name() or { return none }
-	name_id := (clean as types.Struct).source_type_id()
+	name_id := clean.source_type_id()
 	scoped_name_id := g.tc.resolve_ierror_payload_name(name_id)
 	if scoped_name_id != name_id && g.iface_type_id(iface_id, scoped_name_id) != 0 {
 		return scoped_name_id
@@ -1016,6 +1028,9 @@ fn (g &FlatGen) ierror_payload_concrete_type(t types.Type) types.Type {
 	for {
 		clean = types.unwrap_pointer(clean)
 		if clean is types.Alias {
+			if g.type_can_box_as_ierror(clean.source_type_id()) {
+				return clean
+			}
 			if seen[clean.source_type_id()] {
 				return clean
 			}
@@ -1084,7 +1099,7 @@ fn (mut g FlatGen) ierror_from_expr_string_with_type(id flat.NodeId, actual type
 		return none
 	}
 	expr := g.expr_to_string(id)
-	concrete_ct := g.tc.c_type(g.tc.parse_canonical_type(concrete_id))
+	concrete_ct := g.interface_concrete_storage_c_type(concrete_id)
 	pointer_object_is_owned := actual is types.Pointer
 		&& g.ierror_pointer_payload_creates_owned_object(node)
 	object := if actual is types.Pointer {
@@ -1156,13 +1171,19 @@ fn (g &FlatGen) ierror_array_get_base_name(node flat.Node) ?string {
 	if clean.kind == .prefix && clean.op == .mul && clean.children_count > 0 {
 		clean = g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 0))])
 	}
-	if clean.kind != .call || clean.children_count < 2 {
+	// Lowered array loops use an in-range index instead of an array_get call.
+	// Both forms must propagate the container's stack pointer aliases.
+	if (clean.kind != .call && !clean.is_in_range_index()) || clean.children_count < 2 {
 		return none
 	}
 	// Check the cheap base shape before resolving the call target name.
-	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, 1))])
+	base_pos := if clean.kind == .index { 0 } else { 1 }
+	base := g.ierror_pointer_payload_unwrapped_node(g.a.nodes[int(g.a.child(&clean, base_pos))])
 	if base.kind != .ident || base.value.len == 0 {
 		return none
+	}
+	if clean.kind == .index {
+		return base.value
 	}
 	target := g.call_target_name(g.a.child(&clean, 0))
 	if target !in ['array_get', 'array__get'] {
@@ -1225,7 +1246,7 @@ fn (g &FlatGen) ierror_pointer_payload_root_needs_heap_copy(root flat.Node) bool
 	if param_type := g.cur_param_types[root.value] {
 		return param_type !is types.Pointer
 	}
-	if local_type := g.tc.cur_scope.lookup(root.value) {
+	if local_type := g.tc.cur_scope.lookup_id(root.name_id()) {
 		if local_type is types.Pointer && g.ierror_local_pointer_is_owned(root.value) {
 			return true
 		}
@@ -1576,6 +1597,13 @@ fn (mut g FlatGen) interface_method_stubs() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			if g.cache_split {
+				g.writeln('/* V3CACHE_MODULE main */')
+			}
+			g.gen_ierror_free_dispatch(iface_name_id)
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1599,6 +1627,11 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	for iface_name_id, methods in g.interfaces {
 		iface_name := flat.source_type_name(iface_name_id)
 		cn := g.cname(iface_name)
+		if g.is_ierror_type_name(iface_name_id)
+			&& (g.cache_split || g.should_emit_interface_dispatch(iface_name_id, 'free')) {
+			g.writeln('void IError__free(IError* i);')
+			g.ierror_dispatch_target_forward_decls(iface_name_id, 'free', 'void')
+		}
 		for method in methods {
 			if !g.should_emit_interface_dispatch(iface_name_id, method) {
 				continue
@@ -1626,7 +1659,7 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 			ret_type := g.interface_dispatch_return_type(iface_name_id, decl_key, sig_key)
 			sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 			storage_cn := g.interface_storage_c_name(iface_name_id)
-			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${cn}__${method}(${storage_cn}* i')
+			g.write('${g.interface_dispatch_linkage()}${g.fn_return_type_name(ret_type)} ${g.cname(mname)}(${storage_cn}* i')
 			for pi := 1; pi < sig_params.len; pi++ {
 				pct := g.interface_dispatch_param_c_type(sig_params[pi])
 				g.write(', ${pct} _a${pi - 1}')
@@ -1637,6 +1670,40 @@ fn (mut g FlatGen) interface_method_forward_decls() {
 	if g.interfaces.len > 0 {
 		g.writeln('')
 	}
+}
+
+// Manual error cleanup owns the pointed-to allocation, even for pointer-backed
+// interfaces. Preserve the shared sentinels and invoke the concrete free method
+// before releasing the box. This dispatcher must be generated for each program.
+fn (mut g FlatGen) gen_ierror_free_dispatch(iface_name_id u32) {
+	// The dispatcher can precede the sentinel definitions. Clang requires their
+	// object linkage on the first declaration, at file scope.
+	linkage_attr := g.object_file_variable_linkage()
+	g.writeln('${linkage_attr}extern IError builtin__none__;')
+	g.writeln('${linkage_attr}extern IError builtin__error_sentinel;')
+	g.writeln('void IError__free(IError* i) {')
+	g.indent++
+	g.writeln('if (i == NULL || i->_object == NULL || i->_object == builtin__none__._object || i->_object == builtin__error_sentinel._object) return;')
+	g.writeln('switch (i->_typ) {')
+	for concrete_id in g.iface_impls[iface_name_id] or { []u32{} } {
+		id := g.iface_type_id(iface_name_id, concrete_id)
+		call := g.ierror_method_call(concrete_id, 'free') or { continue }
+		if id == 0 {
+			continue
+		}
+		params := g.tc.fn_param_types[call.method_name] or { []types.Type{} }
+		recv_is_ptr := params.len > 0 && params[0] is types.Pointer
+		recv := g.ierror_method_receiver_expr(concrete_id, call.path, recv_is_ptr)
+		g.writeln('case ${id}: ${g.interface_method_call_cname(call.method_name)}(${recv}); break;')
+	}
+	g.writeln('default: break;')
+	g.writeln('}')
+	g.writeln(g.ownership_free_call('i->_object'))
+	g.writeln('i->_object = NULL;')
+	g.writeln('i->_object_is_boxed = false;')
+	g.writeln('i->_typ = 0;')
+	g.indent--
+	g.writeln('}')
 }
 
 fn (g &FlatGen) interface_dispatch_linkage() string {
@@ -1772,7 +1839,7 @@ fn (mut g FlatGen) interface_dispatch_signature(iface_name_id u32, cn string, me
 	ret_ct := g.fn_return_type_name(ret_type)
 	sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	mut sig := '${ret_ct} ${cn}__${method}(${storage_cn}* i'
+	mut sig := '${ret_ct} ${g.cname(mname)}(${storage_cn}* i'
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		sig += ', ${pct} _a${pi - 1}'
@@ -1870,7 +1937,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	mut sig_params := g.interface_dispatch_param_types(iface_name_id, decl_key, sig_key)
 	mut arg_names := []string{}
 	storage_cn := g.interface_storage_c_name(iface_name_id)
-	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${cn}__${method}(${storage_cn}* i')
+	g.write('${g.interface_dispatch_linkage()}${ret_ct} ${g.cname(mname)}(${storage_cn}* i')
 	for pi := 1; pi < sig_params.len; pi++ {
 		pct := g.interface_dispatch_param_c_type(sig_params[pi])
 		an := '_a${pi - 1}'
@@ -1922,7 +1989,8 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 				}
 				g.write('\t\tcase ${id}: ')
 				dispatched_ids << id
-				mut call := '${g.cname(concrete)}__${method}(${recv}'
+				target_name := '${concrete}.${method}'
+				mut call := '${g.cname(target_name)}(${recv}'
 				for ai, an in arg_names {
 					arg_idx := ai + 1
 					concrete_param := if arg_idx < concrete_params.len {
@@ -2029,7 +2097,7 @@ fn (mut g FlatGen) gen_interface_dispatch_with_fallback(iface_name_id u32, cn st
 	if panic_on_default {
 		if g.is_shared {
 			for id in dispatched_ids {
-				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${cn}__${method}},'
+				g.interface_exports << '\t{"${cn}", "${method}", ${id}u, (void*)${g.cname(mname)}},'
 			}
 		}
 		g.gen_interface_dispatch_export_lookup(cn, method, ret_ct, storage_cn, sig_params,
@@ -2367,9 +2435,21 @@ fn (g &FlatGen) interface_semantic_application_candidates(iface_name_id u32, _co
 	return result
 }
 
+// Explicit cdecl and the default convention have the same ABI, even in nested
+// callbacks. Keep their distinct typedefs and compare only the dispatch keys.
+fn (mut g FlatGen) interface_callbacks_compatible(actual types.Type, expected types.Type) bool {
+	left := g.fn_ptr_signature_type(actual) or { return false }
+	if !left.starts_with('fn_ptr:') {
+		return false
+	}
+	right := g.fn_ptr_signature_type(expected) or { return false }
+	return left.replace('fn_ptr:[cdecl]', 'fn_ptr:') == right.replace('fn_ptr:[cdecl]', 'fn_ptr:')
+}
+
 fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, expected_ret types.Type, sig_params []types.Type) bool {
 	ret_type := g.tc.fn_ret_types[method_key] or { return false }
 	if g.fn_return_type_name(ret_type) != g.fn_return_type_name(expected_ret)
+		&& !g.interface_callbacks_compatible(ret_type, expected_ret)
 		&& !g.interface_dispatch_wrapped_return_can_adapt(expected_ret, ret_type) {
 		return false
 	}
@@ -2379,6 +2459,7 @@ fn (mut g FlatGen) interface_dispatch_signature_compatible(method_key string, ex
 	}
 	for i in 1 .. params.len {
 		if g.tc.c_type(params[i]) != g.tc.c_type(sig_params[i])
+			&& !g.interface_callbacks_compatible(params[i], sig_params[i])
 			&& g.interface_arg_conversion_expr('_iface_arg', sig_params[i], params[i]) == none {
 			return false
 		}
@@ -2522,7 +2603,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 				g.interface_str_lit('`'))
 		}
 		types.ISize {
-			return 'v3_i64_zpad((i64)(${expr}), 0)'
+			return 'v_i64_zpad((i64)(${expr}), 0)'
 		}
 		types.USize {
 			return 'u64__str((u64)(${expr}))'
@@ -2542,7 +2623,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			}
 			if name_id in [flat.source_type_i8, flat.source_type_i16, flat.source_type_i32,
 				flat.source_type_i64, flat.source_type_int] {
-				return 'v3_i64_zpad((i64)(${expr}), 0)'
+				return 'v_i64_zpad((i64)(${expr}), 0)'
 			}
 			if name_id in [flat.source_type_u8, flat.source_type_u16, flat.source_type_u32,
 				flat.source_type_u64] {
@@ -2574,7 +2655,7 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			value_kind := map_str_kind(g.tc, clean.value_type)
 			if key_kind != 0 && value_kind != 0 {
 				fixed_len := map_str_fixed_len(clean.value_type)
-				return 'v3_map_str(${expr}, ${key_kind}, ${value_kind}, ${fixed_len})'
+				return 'v_map_str(${expr}, ${key_kind}, ${value_kind}, ${fixed_len})'
 			}
 			return g.interface_map_str_expr(clean, expr, mut stack)
 		}
@@ -2585,6 +2666,9 @@ fn (mut g FlatGen) interface_implicit_str_expr(typ types.Type, expr string, quot
 			return g.interface_result_str_expr(clean.base_type, expr, mut stack)
 		}
 		types.Enum {
+			if custom := g.interface_custom_str_expr(clean.source_type_id(), types.Type(clean), expr) {
+				return custom
+			}
 			return '${g.enum_autostr_c_name(clean.source_type_id())}__autostr(${expr})'
 		}
 		types.Struct {
@@ -2641,6 +2725,9 @@ fn (g &FlatGen) interface_method_call_cname(method_key string) string {
 fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, expr string) ?string {
 	type_name := flat.source_type_name(type_name_id)
 	method_key := g.tc.concrete_method_signature_key(type_name_id, 'str') or { return none }
+	if g.tc.is_declared_unsafe_fn(method_key) {
+		return none
+	}
 	if typ is types.Alias {
 		direct_key := '${type_name}.str'
 		qualified_key := '${flat.source_type_name(g.tc.qualify_type_name(type_name_id))}.str'
@@ -2653,12 +2740,18 @@ fn (mut g FlatGen) interface_custom_str_expr(type_name_id u32, typ types.Type, e
 	}
 	params := g.tc.fn_param_types[method_key] or { []types.Type{} }
 	wants_ptr := params.len > 0 && params[0] is types.Pointer
+	method := g.interface_method_call_cname(method_key)
+	if wants_ptr && g.interface_unaliased_type(typ) is types.Enum {
+		// An enum value can be a C constant, like `Color__red`, which has no address.
+		tmp := g.interface_tmp('iface_str_enum')
+		return '({ ${g.value_c_type(typ)} ${tmp} = ${expr}; ${method}(&${tmp}); })'
+	}
 	arg := if wants_ptr {
 		if typ is types.Pointer { expr } else { '&(${expr})' }
 	} else {
 		if typ is types.Pointer { '*(${expr})' } else { expr }
 	}
-	return '${g.interface_method_call_cname(method_key)}(${arg})'
+	return '${method}(${arg})'
 }
 
 fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string, prefix_pointer bool, mut stack []InterfaceStringifyVisit) ?string {
@@ -2707,11 +2800,11 @@ fn (mut g FlatGen) interface_result_str_expr(base_type types.Type, expr string, 
 	return '((${expr}).ok ? ${ok} : ${failed})'
 }
 
-// interface_str_storage_c_type names the C type that an element, key or value is read back
-// as. A backed enum (and a fixed array of them) is stored in its backing type, which
-// `TypeChecker.c_type` does not know; reading it as an `int` reads past the element.
+// interface_str_storage_c_type names the emitted storage of an element, key or value.
+// The checker uses placeholder option/result payloads and spells backed enums as int;
+// reading those layouts instead of the concrete C types can misread or truncate values.
 fn (mut g FlatGen) interface_str_storage_c_type(typ types.Type) string {
-	return g.backed_enum_storage_c_type(typ) or { g.tc.c_type(typ) }
+	return g.value_c_type(typ)
 }
 
 fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut stack []InterfaceStringifyVisit) ?string {
@@ -2723,7 +2816,7 @@ fn (mut g FlatGen) interface_array_str_expr(arr types.Array, expr string, mut st
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}
-	item_str = 'v3_indent_multiline(${item_str})'
+	item_str = 'v_indent_multiline(${item_str})'
 	return '({ Array ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('[')}; for (int ${idx} = 0; ${idx} < ${tmp}.len; ++${idx}) { if (${idx} > 0) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, item_str)}; } ${g.interface_str_plus(out, g.interface_str_lit(']'))}; })'
 }
 
@@ -2736,7 +2829,7 @@ fn (mut g FlatGen) interface_fixed_array_str_expr(arr types.ArrayFixed, expr str
 	mut item_str := g.interface_implicit_str_expr(arr.elem_type, item, true, mut stack) or {
 		g.interface_str_lit('<array value>')
 	}
-	item_str = 'v3_indent_multiline(${item_str})'
+	item_str = 'v_indent_multiline(${item_str})'
 	return '({ ${elem_ct}* ${tmp} = (${elem_ct}*)(${expr}); string ${out} = ${g.interface_str_lit('[')}; for (int ${idx} = 0; ${idx} < ${arr.len}; ++${idx}) { if (${idx} > 0) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, item_str)}; } ${g.interface_str_plus(out, g.interface_str_lit(']'))}; })'
 }
 
@@ -2754,8 +2847,8 @@ fn (mut g FlatGen) interface_map_str_expr(map_type types.Map, expr string, mut s
 	mut value_str := g.interface_implicit_str_expr(map_type.value_type, value, true, mut stack) or {
 		g.interface_str_lit('<map value>')
 	}
-	key_str = 'v3_indent_multiline(${key_str})'
-	value_str = 'v3_indent_multiline(${value_str})'
+	key_str = 'v_indent_multiline(${key_str})'
+	value_str = 'v_indent_multiline(${value_str})'
 	return '({ map ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('{')}; bool first = true; for (int ${idx} = 0; ${idx} < ${tmp}.data->key_values.len; ++${idx}) { if (${tmp}.data->key_values.deletes != 0 && ${tmp}.data->key_values.all_deleted != 0 && ${tmp}.data->key_values.all_deleted[${idx}] != 0) continue; if (!first) ${out} = ${g.interface_str_plus(out, g.interface_str_lit(', '))}; ${out} = ${g.interface_str_plus(out, key_str)}; ${out} = ${g.interface_str_plus(out, g.interface_str_lit(': '))}; ${out} = ${g.interface_str_plus(out, value_str)}; first = false; } ${g.interface_str_plus(out, g.interface_str_lit('}'))}; })'
 }
 
@@ -2782,7 +2875,10 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 	}))
 	mut body := '${ct} ${tmp} = ${expr}; string ${out} = ${g.interface_str_lit('${display_name}{\n')};'
 	for field in fields {
-		field_expr := '${tmp}.${c_field_name(field.name)}'
+		mut field_expr := '${tmp}.${c_field_name(field.name)}'
+		if g.tc.struct_field_is_shared(struct_name_id, field.name) {
+			field_expr += '->val'
+		}
 		field_clean_type := g.interface_unaliased_type(field.typ)
 		mut field_str := if field_clean_type.source_type_id() == struct_name_id {
 			g.interface_str_lit(empty_struct)
@@ -2806,7 +2902,7 @@ fn (mut g FlatGen) interface_struct_str_expr(struct_name_id u32, expr string, mu
 			g.interface_implicit_str_expr(field.typ, field_expr, field_clean_type is types.String, mut
 				stack) or { g.interface_str_lit('<field value>') }
 		}
-		field_str = 'v3_indent_multiline(${field_str})'
+		field_str = 'v_indent_multiline(${field_str})'
 		body += ' ${out} = ${g.interface_str_plus(out, g.interface_str_lit('    ${field.name}: '))};'
 		body += ' ${out} = ${g.interface_str_plus(out, field_str)};'
 		body += ' ${out} = ${g.interface_str_plus(out, g.interface_str_lit('\n'))};'

@@ -1,3 +1,30 @@
+/* Jost and its license are in the `fonts` folder. A browser only loads the files that a page needs. */
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-cyrillic.woff2') format('woff2');
+	unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-latin-ext.woff2') format('woff2');
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+		U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+		U+A720-A7FF;
+}
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-latin.woff2') format('woff2');
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+		U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 :root {
 	--background-color: #fff;
 	--link-color: #2779bd;
@@ -23,6 +50,7 @@
 	--menu-search-badge-background-color: #00000044;
 	--menu-search-badge-background-hover-color: #0000004d;
 	--toc-text-color: #2779bd;
+	--toc-detail-color: #6b7280;
 	--toc-indicator-color: #4299e1;
 	--code-default-text-color: #2c3e64;
 	--code-background-color: #edf2f7;
@@ -40,6 +68,27 @@
 	--attribute-text-color: #000000cf;
 	--table-header-line-color: #2c3e64;
 	--table-background-color: #edf2f7;
+	--admonition-tip-color: #2f855a;
+	--admonition-info-color: #2b6cb0;
+	--admonition-warning-color: #c05621;
+	--admonition-danger-color: #c53030;
+	--admonition-note-color: #4a5568;
+	/* Design tokens shared by the layout, controls and dialogs. */
+	--font-sans: Jost, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
+	--space-1: 0.25rem;
+	--space-2: 0.5rem;
+	--space-3: 0.75rem;
+	--space-4: 1rem;
+	--space-5: 1.5rem;
+	--space-6: 2rem;
+	--radius-sm: 0.2rem;
+	--radius-md: 0.4rem;
+	--radius-lg: 0.75rem;
+	--border-width: 1px;
+	--border-color: var(--title-bottom-line-color);
+	--shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.16);
+	--shadow-md: 0 12px 32px rgba(0, 0, 0, 0.22);
 }
 html.dark {
 	--background-color: #1a202c;
@@ -64,6 +113,7 @@ html.dark {
 	--menu-search-badge-background-color: #4a5568;
 	--menu-search-badge-background-hover-color: #4a5568;
 	--toc-text-color: #90cdf4;
+	--toc-detail-color: #94a3b8;
 	--toc-indicator-color: #4299e1;
 	--code-default-text-color: #cbd5e0;
 	--code-background-color: #2d3748;
@@ -81,6 +131,11 @@ html.dark {
 	--platforms-border-color: #63b3ed;
 	--table-header-line-color: #cbd5e0;
 	--table-background-color: #2d3748;
+	--admonition-tip-color: #68d391;
+	--admonition-info-color: #63b3ed;
+	--admonition-warning-color: #f6ad55;
+	--admonition-danger-color: #fc8181;
+	--admonition-note-color: #cbd5e0;
 }
 html.dark .dark-icon {
 	display: none;
@@ -93,17 +148,7 @@ html {
 }
 body {
 	margin: 0;
-	font-family:
-		Jost,
-		-apple-system,
-		BlinkMacSystemFont,
-		'Segoe UI',
-		Helvetica,
-		Arial,
-		sans-serif,
-		'Apple Color Emoji',
-		'Segoe UI Emoji',
-		'Segoe UI Symbol';
+	font-family: var(--font-sans);
 	background-color: #fff;
 	background-color: var(--background-color);
 	color: #000;
@@ -150,7 +195,7 @@ hr {
 	scrollbar-width: thin;
 	scrollbar-color: #a0aec0 transparent;
 	scrollbar-color: var(--menu-scrollbar-color) transparent;
-	font-family: Jost, sans-serif;
+	font-family: var(--font-sans);
 }
 *::-webkit-scrollbar {
 	width: 4px;
@@ -220,43 +265,41 @@ hr {
 	width: 1.2rem;
 	height: 1.2rem;
 }
-.doc-nav #search {
-	position: relative;
-	margin: 0.6rem 1.2rem 1rem 1.2rem;
+.doc-nav .search-button {
 	display: flex;
-}
-.doc-nav #search input {
+	align-items: center;
+	gap: 0.5rem;
+	width: calc(100% - 2.4rem);
+	margin: 0.6rem 1.2rem 1rem 1.2rem;
+	padding: 0.5rem 0.75rem 0.5rem 1rem;
 	border: none;
-	width: 100%;
-	border-radius: 0.2rem;
-	padding: 0.5rem 1rem;
-	outline: none;
-	background-color: #00000044;
+	border-radius: var(--radius-sm);
 	background-color: var(--menu-search-background-color);
-	color: #fff;
-	color: var(--menu-search-text-color);
-}
-.doc-nav #search input::placeholder {
-	color: #edf2f7;
-	text-transform: uppercase;
+	color: var(--menu-search-font-color);
+	font-family: var(--font-sans);
 	font-size: 12px;
 	font-weight: 600;
+	line-height: 1.25rem;
+	text-transform: uppercase;
+	cursor: pointer;
 }
-.doc-nav #search-keys {
-	position: absolute;
-	height: 100%;
-	align-items: center;
+.doc-nav .search-button .search-icon {
+	width: 1rem;
+	height: 1rem;
+	flex: 0 0 auto;
+}
+.doc-nav .search-button #search-keys {
 	display: flex;
-	top: 0;
-	right: 0.75rem;
+	margin-left: auto;
 	opacity: 0.33;
+	text-transform: none;
 	transition: opacity 0.1s;
 }
-.doc-nav #search-keys.hide {
-	opacity: 0;
+.doc-nav .search-button:hover #search-keys {
+	opacity: 0.8;
 }
-.doc-nav #search-keys kbd {
-	padding: 2.5px 4px;
+.doc-nav .search-button kbd {
+	padding: 0 4px;
 	margin-left: 1px;
 	font-size: 11px;
 	background-color: var(--menu-background-color);
@@ -315,82 +358,143 @@ hr {
 .doc-nav > .content a:hover {
 	text-decoration: underline;
 }
-.doc-nav .search {
-	overflow-y: auto;
+/* Search dialog, in the colors of the navigation menu */
+.search-dialog {
+	position: fixed;
+	inset: 0;
+	z-index: 100;
+	display: flex;
+	align-items: flex-start;
+	justify-content: center;
+	padding: 10vh var(--space-4) var(--space-4);
+	background-color: rgba(0, 0, 0, 0.45);
 }
-.doc-nav .search.hidden {
+.search-dialog[hidden] {
 	display: none;
 }
-.doc-nav .search li {
-	line-height: 1.5;
+body.search-open .doc-scrollview {
+	overflow: hidden;
 }
-.doc-nav > .search .result:hover,
-.doc-nav > .search .result.selected {
-	background-color: #00000021;
+.search-dialog .search-panel {
+	position: relative;
+	width: min(640px, 100%);
+	max-height: min(70vh, 600px);
+	overflow-y: auto;
+	box-sizing: border-box;
+	padding: var(--space-3);
+	font-family: var(--font-sans);
+	color: var(--menu-text-color);
+	background-color: var(--menu-background-color);
+	border-radius: var(--radius-md);
+	scrollbar-width: thin;
+	scrollbar-color: var(--menu-scrollbar-color) transparent;
+	box-shadow: var(--shadow-md);
+}
+.search-dialog .search-input {
+	width: 100%;
+	box-sizing: border-box;
+	padding: 0.65rem 3rem 0.65rem 0.75rem;
+	border: none;
+	border-radius: var(--radius-sm);
+	background-color: var(--menu-search-background-color);
+	color: var(--menu-search-font-color);
+	font-family: var(--font-sans);
+	font-size: 1rem;
+	outline: none;
+}
+.search-dialog .search-input::placeholder {
+	color: var(--menu-search-font-color);
+	opacity: 0.7;
+}
+.search-dialog .search-input-row {
+	position: relative;
+	display: flex;
+	align-items: center;
+}
+.search-dialog .search-close {
+	position: absolute;
+	top: 50%;
+	right: 0.4rem;
+	z-index: 1;
+	transform: translateY(-50%);
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 1.75rem;
+	height: 1.75rem;
+	padding: 0;
+	border: none;
+	border-radius: var(--radius-sm);
+	background-color: transparent;
+	color: var(--menu-text-color);
+	font-size: 1.25rem;
+	line-height: 1;
+	cursor: pointer;
+}
+.search-dialog .search-close:hover {
 	background-color: var(--menu-search-result-background-hover-color);
 }
-.doc-nav > .search .result:hover > .link > .definition > .badge {
-	background-color: #0000004d;
+.search-dialog .search-results {
+	list-style: none;
+	padding: var(--space-3) 0 0;
+	margin: 0;
+}
+.search-dialog .search li {
+	line-height: 1.5;
+}
+.search-dialog .result {
+	border-radius: var(--radius-sm);
+}
+.search-dialog .result:hover,
+.search-dialog .result.selected {
+	background-color: var(--menu-search-result-background-hover-color);
+}
+.search-dialog .result:hover > .link > .definition > .badge,
+.search-dialog .result.selected > .link > .definition > .badge {
 	background-color: var(--menu-search-badge-background-hover-color);
 }
-.doc-nav > .search .result > .link {
-	padding: 0.5rem 1.4rem;
+.search-dialog .result > .link {
+	padding: var(--space-2) var(--space-3);
 	text-decoration: none;
-	color: #fff;
 	color: var(--menu-text-color);
 	display: block;
 }
-.doc-nav > .search .result > .link > .definition {
+.search-dialog .result > .link > .definition {
 	display: flex;
+	align-items: center;
+	gap: var(--space-2);
 }
-.doc-nav > .search .result > .link > .definition > .title {
-	color: #90cdf4;
+.search-dialog .result > .link > .definition > .title {
 	color: var(--menu-search-title-text-color);
 	font-size: 0.875rem;
-	font-weight: 500;
+	font-weight: 600;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
 }
-.doc-nav > .search .result > .link > .definition > .badge {
+.search-dialog .result > .link > .definition > .badge {
 	font-size: 0.75rem;
 	display: inline-flex;
-	padding: 0 0.5rem;
-	background-color: #00000044;
+	padding: 0 var(--space-2);
 	background-color: var(--menu-search-badge-background-color);
 	margin-left: auto;
 	align-items: center;
 	border-radius: 9999px;
 	font-weight: 500;
+	white-space: nowrap;
 }
-.doc-nav > .search .result > .link > .description {
-	font-family:
-		Jost,
-		-apple-system,
-		BlinkMacSystemFont,
-		'Segoe UI',
-		Helvetica,
-		Arial,
-		sans-serif,
-		'Apple Color Emoji',
-		'Segoe UI Emoji',
-		'Segoe UI Symbol';
+.search-dialog .result > .link > .description {
+	font-family: var(--font-sans);
 	font-size: 0.75rem;
 	overflow: hidden;
 	white-space: nowrap;
 	text-overflow: ellipsis;
-	margin-top: 0.25rem;
+	margin-top: var(--space-1);
 }
-.doc-nav > .search > hr.separator {
-	margin: 0.5rem 0;
-	border-color: #00000044;
-	border-color: var(--menu-search-separator-color);
-	box-sizing: content-box;
-	height: 0;
-	border-width: 0;
-	border-top-width: 1px;
-	border-style: solid;
-	overflow: visible;
+.search-dialog .search-status {
+	padding: var(--space-3);
+	text-align: center;
+	font-size: 0.9rem;
 }
 
 /* Main content */
@@ -405,11 +509,53 @@ hr {
 	display: flex;
 	flex-direction: column-reverse;
 }
+
+/* Previous / next module navigation */
+.doc-pager {
+	display: flex;
+	gap: var(--space-4);
+	margin: var(--space-6) 0 var(--space-4);
+	padding-top: var(--space-4);
+	border-top: var(--border-width) solid var(--border-color);
+}
+.doc-pager:empty {
+	display: none;
+}
+.doc-pager a {
+	flex: 0 1 45%;
+	padding: var(--space-3) var(--space-4);
+	border: var(--border-width) solid var(--border-color);
+	border-radius: var(--radius-md);
+	background-color: var(--background-color);
+	color: var(--link-color);
+	font-size: 0.9rem;
+	font-weight: 500;
+	text-decoration: none;
+	transition:
+		border-color 0.2s,
+		box-shadow 0.2s,
+		transform 0.2s;
+}
+.doc-pager a:hover {
+	border-color: var(--link-color);
+	box-shadow: var(--shadow-sm);
+	transform: translateY(-1px);
+}
+.doc-pager a.next {
+	margin-left: auto;
+	text-align: right;
+}
+
 .doc-content {
 	display: flex;
 	flex-direction: column;
 	padding: 1rem;
 	overflow: hidden;
+	/* Clips like `hidden`, without making the content a scroll container, which would keep the
+	platform selector from staying at the top while the page scrolls. Unlike `hidden`, it does
+	not let the content be narrower than its widest line, so `min-width` does. */
+	overflow: clip;
+	min-width: 0;
 }
 .doc-content img {
 	width: auto;
@@ -451,7 +597,7 @@ hr {
 }
 .doc-content > .doc-node > .title {
 	display: flex;
-	font-family: Jost, sans-serif;
+	font-family: var(--font-sans);
 	font-weight: 500;
 	padding: 0.3rem;
 	align-items: center;
@@ -469,14 +615,14 @@ hr {
 	background-color: var(--code-background-color);
 	color: var(--attribute-text-color);
 	margin-right: 0.8rem;
-	font-family: 'Jetbrains Mono', monospace;
+	font-family: var(--font-mono);
 	font-size: 0.9rem;
 }
 .doc-content > .doc-node > .attributes > .attribute-deprecated {
 	background-color: var(--attribute-deprecated-background-color);
 	color: var(--attribute-deprecated-text-color);
 }
-.doc-content > .doc-node > .platforms {
+.doc-content > .doc-node .platforms {
 	margin: 0.6rem 0 0;
 	padding: 0.4rem 0.8rem;
 	border-left: 3px solid var(--platforms-border-color);
@@ -485,10 +631,48 @@ hr {
 	max-width: none;
 }
 /* The note about the platforms sits on top of the declarations that it is about. */
-.doc-content > .doc-node > .platforms + .signature {
+html:not([data-platform]) .doc-content > .doc-node .platforms + .signature {
 	margin-top: 0;
 	border-top-left-radius: 0;
 	border-top-right-radius: 0;
+}
+/* With a platform selected, the symbols that are shown are all available on it. */
+html[data-platform] .doc-content > .doc-node .platforms {
+	display: none;
+}
+/* The platform selector of a module documented with `-os cross`, at the top right of the page
+while it scrolls. It takes no space, so that it is next to the name of the module at first. */
+.doc-content > .platform-bar {
+	position: sticky;
+	top: 0.6rem;
+	z-index: 10;
+	height: 0;
+	display: flex;
+	justify-content: flex-end;
+	align-items: flex-start;
+}
+.doc-content > .platform-bar > .platform-select {
+	margin-top: 0.3rem;
+	padding: 0.2rem 0.4rem;
+	box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+	font-family: var(--font-sans);
+	font-size: 0.9rem;
+	color: var(--text-color);
+	background-color: var(--code-background-color);
+	border: 1px solid var(--code-signature-border-color);
+	border-radius: 4px;
+}
+.doc-content [hidden] {
+	display: none !important;
+}
+.doc-toc [hidden],
+.doc-nav .content li[hidden] {
+	display: none;
+}
+/* With all the platforms, a function that is declared differently on some of them has the label
+of its first declaration. */
+html:not([data-platform]) .doc-toc .toc-variant ~ .toc-variant {
+	display: none;
 }
 .doc-content > .doc-node > .title > .link {
 	display: flex;
@@ -568,7 +752,7 @@ hr {
 	box-sizing: border-box;
 	-ms-overflow-style: none;
 	scrollbar-width: none;
-	font-family: Jost, sans-serif;
+	font-family: var(--font-sans);
 }
 .doc-toc::-webkit-scrollbar {
 	display: none;
@@ -606,6 +790,92 @@ hr {
 	font-weight: 400;
 	padding-left: 0.8rem;
 }
+/* The groups of the table of contents, like the functions and the types of a module. */
+.doc-toc summary {
+	cursor: pointer;
+	color: var(--toc-text-color);
+	font-size: 0.9rem;
+	font-weight: 600;
+	/* Like the links, after their border. */
+	padding-left: calc(0.4rem + 2px);
+	list-style: none;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.doc-toc summary::-webkit-details-marker {
+	display: none;
+}
+.doc-toc summary::before {
+	content: '▸';
+	display: inline-block;
+	width: 1em;
+}
+.doc-toc details[open] > summary::before {
+	content: '▾';
+}
+.doc-toc details summary > a {
+	display: inline;
+	padding-left: 0;
+	border-left: none;
+}
+/* The entries without their own group line up with the ones that have one. */
+.doc-toc details > ul > li > a {
+	padding-left: calc(0.4rem + 1em);
+}
+.doc-toc details > ul {
+	padding-left: 0.8rem;
+}
+/* The functions of a module, and the methods of a type, like `(mut f File) read(buf)`. */
+.doc-toc details > ul a {
+	font-weight: 400;
+	white-space: nowrap;
+	line-height: 1.75;
+}
+/* The receiver, the type parameters and the parameters are dimmed, so that the names stand out. */
+.doc-toc .toc-detail {
+	color: var(--toc-detail-color);
+}
+/* A deprecated symbol, with a badge that stays visible when its label is cut. */
+.doc-toc a.deprecated {
+	display: flex;
+	align-items: center;
+	gap: 0.4rem;
+}
+/* A deprecated type with members stays on the line of its marker. */
+.doc-toc summary > a.deprecated {
+	display: inline-flex;
+	max-width: calc(100% - 1em);
+	vertical-align: bottom;
+}
+.doc-toc a.deprecated > .toc-label {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	text-decoration: line-through;
+}
+.doc-toc .toc-badge {
+	flex: none;
+	padding: 0 0.35rem;
+	border-radius: 100px;
+	font-size: 0.7rem;
+	font-weight: 500;
+	line-height: 1.4;
+	color: var(--attribute-deprecated-text-color);
+	background-color: var(--attribute-deprecated-background-color);
+}
+/* The types are entries of their group, not headings of the table of contents. */
+.doc-toc .toc-group details > summary {
+	font-weight: 400;
+}
+.doc-toc details details > ul {
+	margin-left: 0.5rem;
+	padding-left: 0.5rem;
+	border-left: 1px solid var(--menu-indent-line-color);
+}
+.doc-toc .toc-count {
+	font-weight: 400;
+	color: var(--toc-detail-color);
+}
 
 /* Code highlight */
 pre,
@@ -615,7 +885,7 @@ pre code {
 	color: var(--code-default-text-color);
 	font-size: 0.948em;
 	text-shadow: none;
-	font-family: 'Jetbrains Mono', monospace;
+	font-family: var(--font-mono);
 	background-color: #edf2f7;
 	background-color: var(--code-background-color);
 	border-radius: 0.25rem;
@@ -637,6 +907,9 @@ pre code {
 	display: block;
 	overflow-x: auto;
 	padding: 5px;
+}
+pre code {
+	padding-right: 2.75rem;
 }
 code {
 	padding: 0 0.2rem;
@@ -698,6 +971,64 @@ pre {
 	margin: 0 0 0.4rem 0;
 }
 
+/* Admonitions: a visible accent and a bold first line, without any icons or assets. */
+.admonition {
+	margin: var(--space-4) 0;
+	padding: var(--space-3) var(--space-4);
+	background-color: var(--code-background-color);
+	border: var(--border-width) solid var(--border-color);
+	border-left-width: 4px;
+	border-radius: var(--radius-md);
+}
+.admonition-title {
+	display: flex;
+	align-items: center;
+	margin-bottom: var(--space-1);
+	font-weight: 600;
+}
+.admonition-title::before {
+	content: '';
+	flex: none;
+	width: 0.5rem;
+	height: 0.5rem;
+	margin-right: var(--space-2);
+	border-radius: 50%;
+	background-color: currentColor;
+}
+.admonition p:last-child {
+	margin-bottom: 0;
+}
+.admonition.tip {
+	border-left-color: var(--admonition-tip-color);
+}
+.admonition.tip > .admonition-title {
+	color: var(--admonition-tip-color);
+}
+.admonition.info {
+	border-left-color: var(--admonition-info-color);
+}
+.admonition.info > .admonition-title {
+	color: var(--admonition-info-color);
+}
+.admonition.warning {
+	border-left-color: var(--admonition-warning-color);
+}
+.admonition.warning > .admonition-title {
+	color: var(--admonition-warning-color);
+}
+.admonition.danger {
+	border-left-color: var(--admonition-danger-color);
+}
+.admonition.danger > .admonition-title {
+	color: var(--admonition-danger-color);
+}
+.admonition.note {
+	border-left-color: var(--admonition-note-color);
+}
+.admonition.note > .admonition-title {
+	color: var(--admonition-note-color);
+}
+
 table {
 	border: 1px solid var(--table-background-color);
 	border-collapse: collapse;
@@ -714,13 +1045,49 @@ tr:nth-child(even) {
 }
 
 button.copy {
-	border: none;
-	background-color: transparent;
+	border: 1px solid var(--border-color);
+	background-color: var(--code-background-color);
 	position: absolute;
 	font-size: 12px;
 	top: 5px;
 	right: 5px;
-	color: var(--ref-symbol-hover-color);
+	padding: 2px 5px;
+	border-radius: var(--radius-sm, 0.25rem);
+	color: var(--link-color);
+	cursor: pointer;
+	opacity: 0;
+	transition: opacity 150ms ease;
+}
+pre:hover button.copy,
+pre:focus-within button.copy,
+button.copy:focus-visible,
+button.copy.copied {
+	opacity: 1;
+}
+@media (hover: none) {
+	button.copy {
+		opacity: 1;
+	}
+}
+@media (prefers-reduced-motion: reduce) {
+	button.copy {
+		transition: none;
+	}
+}
+button.copy:hover {
+	border-color: var(--toc-indicator-color);
+}
+button.copy:focus-visible {
+	outline: 2px solid var(--toc-indicator-color);
+}
+button.copy .copy-feedback {
+	display: none;
+}
+button.copy.copied svg {
+	display: none;
+}
+button.copy.copied .copy-feedback {
+	display: inline;
 }
 
 /* Medium screen and up */
@@ -755,14 +1122,15 @@ button.copy {
 }
 
 @media (max-width: 1023px) {
+	#page {
+		padding-top: 116px;
+	}
 	.doc-nav.hidden {
 		height: auto;
 	}
-	.doc-nav.hidden #search {
-		display: none;
-	}
-	.doc-nav .search.mobile-hidden {
-		display: none;
+	/* The search button stays reachable so the keyboard shortcuts work with the menu closed. */
+	.doc-nav.hidden .search-button {
+		margin-bottom: 0.5rem;
 	}
 	.doc-nav > .heading-container > .heading > .info {
 		align-items: center;
@@ -824,6 +1192,72 @@ button.copy {
 	}
 }
 
+@media (max-width: 767px) {
+	.doc-pager {
+		flex-wrap: wrap;
+	}
+	.doc-pager a {
+		flex: 1 1 100%;
+	}
+}
+
+/* Visually hidden, still exposed to assistive technology. */
+.sr-only {
+	position: absolute;
+	width: 1px;
+	height: 1px;
+	padding: 0;
+	margin: -1px;
+	overflow: hidden;
+	clip: rect(0, 0, 0, 0);
+	white-space: nowrap;
+	border: 0;
+}
+
+/* Back to top */
+.back-to-top {
+	position: fixed;
+	right: var(--space-5);
+	bottom: var(--space-5);
+	z-index: 20;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 2.5rem;
+	height: 2.5rem;
+	padding: 0;
+	border: var(--border-width) solid var(--border-color);
+	border-radius: 50%;
+	background-color: var(--background-color);
+	color: var(--text-color);
+	box-shadow: var(--shadow-sm);
+	cursor: pointer;
+	opacity: 0;
+	visibility: hidden;
+	transform: translateY(0.5rem);
+	transition:
+		opacity 0.2s,
+		transform 0.2s,
+		visibility 0.2s;
+}
+.back-to-top.visible {
+	opacity: 1;
+	visibility: visible;
+	transform: none;
+}
+.back-to-top span {
+	font-size: 1.2rem;
+	line-height: 1;
+}
+
+:focus-visible {
+	outline: 2px solid var(--toc-indicator-color);
+	outline-offset: 2px;
+}
+.doc-nav :focus-visible {
+	outline-color: var(--menu-text-color);
+}
+
 #skip-to-content-link {
 	height: 30px;
 	left: 50%;
@@ -831,11 +1265,22 @@ button.copy {
 	position: absolute;
 	transform: translateY(-100%);
 	transition: transform 0.3s;
-	background: var(--links);
-	color: var(--warn-text);
-	border-radius: 1px;
+	background: var(--link-color);
+	color: #fff;
+	border-radius: var(--radius-sm);
 }
 #skip-to-content-link:focus {
 	transform: translateY(0%);
 	z-index: 1000;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	*,
+	*::before,
+	*::after {
+		animation-duration: 0.01ms !important;
+		animation-iteration-count: 1 !important;
+		transition-duration: 0.01ms !important;
+		scroll-behavior: auto !important;
+	}
 }
