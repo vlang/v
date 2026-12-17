@@ -218,7 +218,7 @@ fn wrap_getaddrinfo_error(code int) ! {
 			return error_with_code('net: getaddrinfo failed: ${os.posix_get_error_msg(err_code)}',
 				err_code)
 		}
-		return error_with_code('net: getaddrinfo failed: ${cstring_to_vstring(C.gai_strerror(code))}',
+		return error_with_code('net: getaddrinfo failed: ${unsafe { cstring_to_vstring(C.gai_strerror(code)) }}',
 			code)
 	}
 }
