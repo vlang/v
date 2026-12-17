@@ -211,10 +211,10 @@ pub fn (mut db DB) close() ! {
 	if db.closed { return }
 	db.closed = true
 	mut failure := ''
-	if db.tls && unsafe { db.ssl_conn != nil } {
+	if db.tls && db.ssl_conn != nil {
 		db.ssl_conn.close() or { failure = err.msg() }
 	}
-	if unsafe { db.conn != nil } {
+	if db.conn != nil {
 		db.conn.close() or { if failure == '' { failure = err.msg() } }
 	}
 	if failure != '' { return ConnectionError{ message: failure } }
@@ -941,7 +941,7 @@ fn (mut db DB) read_response_i64() !i64 {
 	for total_read < db.resp_buf.len {
 		remaining := db.resp_buf.len - total_read
 		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := unsafe { &db.resp_buf[total_read] }
+		mut chunk_ptr := &db.resp_buf[total_read]
 
 		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
 		total_read += bytes_read
@@ -968,7 +968,7 @@ fn (mut db DB) read_response_simple_string() !string {
 	for total_read < db.resp_buf.len {
 		remaining := db.resp_buf.len - total_read
 		chunk_size := if remaining > 1 { 1 } else { remaining }
-		mut chunk_ptr := unsafe { &db.resp_buf[total_read] }
+		mut chunk_ptr := &db.resp_buf[total_read]
 
 		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
 		total_read += bytes_read

@@ -103,8 +103,8 @@ struct SQLError {
 // because it implements `orm.Connection` and `orm.TransactionalConnection`.
 @[heap]
 pub struct DB {
-	database &C.duckdb_database   = unsafe { nil }
-	conn     &C.duckdb_connection = unsafe { nil }
+	database &C.duckdb_database   = nil
+	conn     &C.duckdb_connection = nil
 pub mut:
 	is_open bool
 mut:
@@ -163,14 +163,14 @@ pub fn (r &Row) get_int(col_name string) int {
 }
 
 fn cstring(ptr &char) string {
-	if ptr == &char(unsafe { nil }) {
+	if ptr == &char(nil) {
 		return ''
 	}
 	return unsafe { cstring_to_vstring(ptr) }
 }
 
 fn cstring_len(ptr &char, len int) string {
-	if ptr == &char(unsafe { nil }) || len <= 0 {
+	if ptr == &char(nil) || len <= 0 {
 		return ''
 	}
 	// vstring_with_len reuses the C buffer, so clone it before the DuckDB
@@ -198,7 +198,7 @@ fn read_result(res &C.duckdb_result) []Row {
 				continue
 			}
 			s := C.duckdb_value_string(res, u64(c), u64(r))
-			if s.data == &char(unsafe { nil }) {
+			if s.data == &char(nil) {
 				vals << ''
 				nulls << true
 			} else {
@@ -233,11 +233,11 @@ fn result_error(res &C.duckdb_result, query string) SQLError {
 // open opens the database at `path` (use ':memory:' for an in-memory database)
 // and returns a connection to it.
 pub fn open(path string) !DB {
-	mut database := &C.duckdb_database(unsafe { nil })
+	mut database := &C.duckdb_database(nil)
 	if C.duckdb_open(&char(path.str), &database) != success {
 		return error('duckdb: failed to open ${path}')
 	}
-	mut conn := &C.duckdb_connection(unsafe { nil })
+	mut conn := &C.duckdb_connection(nil)
 	if C.duckdb_connect(database, &conn) != success {
 		C.duckdb_close(&database)
 		return error('duckdb: failed to connect to ${path}')
@@ -347,7 +347,7 @@ pub fn (db &DB) q_string(query string) !string {
 
 // prepare creates a prepared statement. The caller must call `finalize`.
 pub fn (db &DB) prepare(query string) !Stmt {
-	mut handle := &C.duckdb_prepared_statement(unsafe { nil })
+	mut handle := &C.duckdb_prepared_statement(nil)
 	if C.duckdb_prepare(db.conn, &char(query.str), &handle) != success {
 		mut msg := cstring(C.duckdb_prepare_error(handle))
 		if msg == '' {
@@ -369,7 +369,7 @@ pub fn (db &DB) prepare(query string) !Stmt {
 // statements directly.
 @[heap]
 pub struct Stmt {
-	stmt &C.duckdb_prepared_statement = unsafe { nil }
+	stmt &C.duckdb_prepared_statement = nil
 }
 
 // finalize releases the prepared statement.
