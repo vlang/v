@@ -21,6 +21,27 @@ fn big_after_write(mut items []Big, item Big) int {
 	return item.a + item.b
 }
 
+struct Owner {
+	index int
+	gen   int
+	name  string
+	key   string
+}
+
+// The literal is written straight into the option's payload.
+@[noinline]
+fn owner_at(names []string, i int) ?Owner {
+	if i < 0 || i >= names.len {
+		return none
+	}
+	return Owner{
+		index: i
+		gen:   i * 2
+		name:  names[i]
+		key:   names[names.len - 1 - i]
+	}
+}
+
 struct Prim {
 	name string
 }
@@ -190,4 +211,9 @@ fn main() {
 		c: 3
 	}]
 	println('${big_sum(bigs[0])} ${big_after_write(mut bigs, bigs[0])} ${bigs[0].a}')
+	owner := owner_at(['x', 'y', 'z'], 0) or { Owner{} }
+	missing := owner_at(['x'], 3) or { Owner{
+		name: 'none'
+	} }
+	println('${owner.index} ${owner.gen} ${owner.name} ${owner.key} ${missing.name}')
 }
