@@ -16516,7 +16516,8 @@ pub fn run(args []string) {
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}
-		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+			|| pre_tc.has_nosuspend_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v_cache_fallback('allocation contracts need the original function bodies')
@@ -16527,6 +16528,7 @@ pub fn run(args []string) {
 				pre_tc.check_required_allocators(false, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(false)
+			pre_tc.check_nosuspend_contracts(false, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -16562,11 +16564,16 @@ pub fn run(args []string) {
 					pre_tc.monomorphize_for_diagnostics = false
 				}
 			}
+			// The check-only tree is never lowered, but both contract scanners
+			// resolve the calls a lowering would introduce (overloaded
+			// operators, string interpolation) themselves, so this scan
+			// agrees with the lowered one a build runs.
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 			if require_allocator {
 				pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(true)
+			pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -17627,12 +17634,14 @@ pub fn run(args []string) {
 	// Function-local smartcasts are not backend metadata. Their empty backing
 	// map may have been replaced inside a transform or specialization arena.
 	pre_tc.reset_codegen_smartcasts()
-	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+		|| pre_tc.has_nosuspend_contracts() {
 		pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 		if require_allocator {
 			pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 		}
 		pre_tc.check_ffi_lifetime_contracts(true)
+		pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 		if pre_tc.errors.len > 0 {
 			restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 				&pruned_declarations, checker_notices_printed)
