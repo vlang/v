@@ -182,6 +182,14 @@ fn (p Mem2regPass) label() string {
 
 fn (p Mem2regPass) run(mut m ssa.Module, mut ctx PassContext) {
 	promote_memory_to_register(mut m, ctx.dom, &ctx.cfg)
+	// Inlined copies only show their local destinations once argument
+	// slots are promoted. The CFG is unchanged, so the dominators still hold.
+	if lower_scalar_copies(mut m) {
+		// Drop the dead address tests so the locals have only loads and stores.
+		dead_code_elimination(mut m)
+		rebuild_use_lists(mut m)
+		promote_memory_to_register(mut m, ctx.dom, &ctx.cfg)
+	}
 	hoist_immutable_struct_fields(mut m)
 }
 
