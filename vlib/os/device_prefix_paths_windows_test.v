@@ -29,6 +29,8 @@ fn testsuite_begin() {
 	if mode == 'list' {
 		names := os.ls('.') or { ['${err}'] }
 		println('listed ${names}')
+		// Each twin has a file of its own, that can be opened in a folder that may not be listed.
+		println('holds ${twins.values().filter(os.exists(it))}')
 		exit(0)
 	} else if mode != '' {
 		// The folder to start a process in. Such a start can end this program, and not the tests.
@@ -233,6 +235,66 @@ fn test_mv_by_cp_moves_the_named_folder() {
 	assert listed('${folder}\\moved.')! == ['dot.txt']
 }
 
+// What is deleted must be what was copied, however the source is spelled.
+fn test_mv_by_cp_deletes_what_it_copied() {
+	names := ['file', 'file.', 'file ', 'twin', 'twin.', 'twin ']
+	// The share is only tried where the folder can be reached through it.
+	spellings := places(new_folder('from')!)
+	os.rmdir('${root}\\from')!
+	mut count := 0
+	for spelling in spellings {
+		for start in [spelling.start, '${spelling.start}twin\\..\\', spelling.start + '\\'] {
+			for end in ['', '\\'] {
+				for name in names {
+					if end != '' && name.starts_with('file') {
+						continue
+					}
+					folder := new_twins('from')!
+					for file in names[..3] {
+						os.write_file('\\\\?\\${folder}\\${file}', file)!
+					}
+					// Without `\\?\`, a separator keeps a space before it, but not one dot.
+					moved := if spelling.exact || name + end == 'twin \\' {
+						name
+					} else {
+						name[..4]
+					}
+					os.mv_by_cp(start + name + end, '${root}\\to')!
+					source := '${start}${name}${end}|'
+					assert listed(folder)! == names.filter(it != moved).sorted(), source
+					if name.starts_with('file') {
+						assert os.read_file('${root}\\to')! == moved, source
+						os.rm('${root}\\to')!
+					} else {
+						assert listed('${root}\\to')! == [twins[moved]], source
+						os.rmdir_all('${root}\\to')!
+					}
+					for twin, file in twins {
+						if twin != moved {
+							assert listed('${folder}\\${twin}')! == [file], source
+						}
+					}
+					os.rmdir_all('\\\\?\\${folder}')!
+					count++
+				}
+			}
+		}
+	}
+	assert count > 0
+}
+
+// The link is deleted, and not the folder that it leads to.
+fn test_mv_by_cp_deletes_a_link_and_keeps_its_target() {
+	folder := new_twins('move_link')!
+	if !link('${folder}\\twin', '${folder}\\link') {
+		return
+	}
+	os.mv_by_cp('//?/${folder}/link'.replace('\\', '/'), '${folder}\\moved')!
+	assert listed(folder)! == ['moved', 'twin', 'twin ', 'twin.']
+	assert listed('${folder}\\moved')! == ['plain.txt']
+	assert listed('${folder}\\twin')! == ['plain.txt']
+}
+
 // These paths are longer than the buffer that real_path starts with.
 fn test_a_path_over_4096_characters() {
 	mut path := '\\\\?\\' + new_folder('deep')!
@@ -316,6 +378,40 @@ fn test_a_process_starts_in_the_named_folder() {
 				assert folder_of_child(place.start + name, assign) == "'${expected}'", '${place.start}${name}| ${assign}'
 			}
 		}
+	}
+}
+
+// A volume can have no drive letter, and then its folders have no name without a prefix. A folder
+// that may not be read, named through its volume, is such a path on every computer.
+fn test_a_process_starts_in_a_folder_without_a_drive_letter() {
+	folder := new_twins('volume')!
+	answer := os.exec(['mountvol', folder[..3], '/L'])
+	volume := answer.output.trim_space()
+	if answer.exit_code != 0 || !volume.starts_with('\\\\?\\Volume{') {
+		eprintln('skipping, ${folder[..3]} has no volume name: ${volume}')
+		return
+	}
+	defer {
+		os.unsetenv(child_mode)
+	}
+	for name in ['twin', 'twin ', 'twin.'] {
+		path := '\\\\?\\${folder}\\${name}'
+		user := os.getenv('USERDOMAIN') + '\\' + os.getenv('USERNAME')
+		denied := os.exec(['icacls', path, '/deny', '${user}:(RD)'])
+		assert denied.exit_code == 0, denied.output
+		if _ := os.ls(path) {
+			eprintln('skipping, `${path}` can be read all the same')
+			return
+		}
+		work_folder := volume + path[7..]
+		os.setenv(child_mode, work_folder, true)
+		result := os.exec([os.executable()])
+		allowed := os.exec(['icacls', path, '/remove:d', user])
+		assert allowed.exit_code == 0, allowed.output
+		// No spelling reaches `twin.`, see test_a_process_does_not_start_in_another_folder.
+		started := name != 'twin.'
+		assert result.exit_code == int(!started), '${work_folder}|: ${result.output}'
+		assert result.output.contains("holds ['${twins[name]}']") == started, '${work_folder}|: ${result.output}'
 	}
 }
 

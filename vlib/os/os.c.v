@@ -1494,12 +1494,12 @@ fn win_final_path(wpath &u16, buf &u16, buf_len int) (string, bool) {
 	return '', false
 }
 
-// win_device_real_path is real_path for a `path` with a device prefix, and its result keeps one.
-// The name after `\\?\` can't be written without it when it ends in a dot or a space. A path that
-// can't be opened, such as one that does not exist yet, keeps its links.
-fn win_device_real_path(path string) string {
+// win_device_full_path returns the one spelling of a `path` with a device prefix that every Windows
+// function takes for the same file. Some of them read `//?/` as `\\.\`, and others as `\\?\`. The
+// result starts with `\\?\`, unless `path` is too long for win_full_path. Links are not followed.
+fn win_device_full_path(path string) string {
 	$if windows {
-		mut native_path := path.replace('/', '\\')
+		native_path := path.replace('/', '\\')
 		mut clean := ''
 		if native_path[2] == `?` {
 			// Windows does not resolve `.`, `..` and doubled separators after `\\?\`. No file has
@@ -1510,13 +1510,24 @@ fn win_device_real_path(path string) string {
 			}
 		} else {
 			// After `\\.\` Windows resolves them, and drops dots and spaces at the end. It does not
-			// drop them once a file name follows, so that is settled here.
+			// drop them once a separator follows, so that is settled here, and `\\?\` keeps it so.
 			clean = win_full_path(native_path)
+			if has_device_prefix(clean) {
+				clean = '\\\\?\\' + clean[4..]
+			}
 		}
 		// `clean` has no prefix for `\\?\` alone, or for a path too long for win_full_path.
-		if has_device_prefix(clean) {
-			native_path = clean
-		}
+		return if has_device_prefix(clean) { clean } else { native_path }
+	}
+	return path
+}
+
+// win_device_real_path is real_path for a `path` with a device prefix, and its result keeps one.
+// The name after `\\?\` can't be written without it when it ends in a dot or a space. A path that
+// can't be opened, such as one that does not exist yet, keeps its links.
+fn win_device_real_path(path string) string {
+	$if windows {
+		native_path := win_device_full_path(path)
 		wpath := native_path.to_wide()
 		// to_wide allocates a buffer that nothing else holds, so it is freed here.
 		defer { unsafe { free(wpath) } }

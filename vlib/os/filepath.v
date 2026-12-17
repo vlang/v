@@ -504,6 +504,18 @@ fn real_path_keep_prefix(path string) string {
 	return real_path(path)
 }
 
+// full_path_keep_prefix returns a spelling of a Windows `path` with a device prefix that names the
+// same file for every function in this module, without a separator at its end. It follows no links,
+// so a link can be deleted by it. Any other path is returned unchanged.
+fn full_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_full_path(path).trim_right('\\')
+		}
+	}
+	return path.clone()
+}
+
 // is_normal_path returns `true` if the given
 // `path` is NOT a network or Windows device path.
 fn is_normal_path(path string) bool {

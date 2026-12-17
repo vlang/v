@@ -240,16 +240,21 @@ fn win_assign_job(mut wdata WProcess) bool {
 // very folder. A path without a device prefix is returned unchanged.
 // CreateProcessW takes a `\\?\` path, but still drops the dots and spaces at its end and one dot at
 // the end of every part, and cmd.exe goes to the Windows folder when it is started with one. So the
-// prefix is removed, and a separator is added where that keeps the name whole. It returns `none`
-// when Windows would take both spellings for another folder, as for `\\?\C:\a.`.
+// prefix is removed, and a separator is added where that keeps the name whole. A folder that has no
+// name without a prefix, such as one on a volume without a drive letter, keeps it. It returns `none`
+// when Windows would take every spelling for another folder, as for `\\?\C:\a.`.
 fn win_work_folder(path string) ?string {
 	if !has_device_prefix(path) {
 		return path
 	}
 	name := normalize_windows_extended_path_prefix(real_path_keep_prefix(path))
-	for spelling in [name, name + '\\'] {
-		if win_full_path(spelling) == spelling {
-			return spelling
+	// GetFullPathNameW drops what CreateProcessW drops, also after `\\?\`.
+	for start in ['', '\\\\?\\'] {
+		for end in ['', '\\'] {
+			spelling := start + name + end
+			if win_full_path(spelling) == spelling {
+				return spelling
+			}
 		}
 	}
 	return none
