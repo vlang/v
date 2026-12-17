@@ -18800,6 +18800,7 @@ const builtin_attribute_names = [
 	'naked',
 	'noalloc',
 	'allocator',
+	'nosuspend',
 	'nocopy',
 	'noescape',
 	'no_send',
