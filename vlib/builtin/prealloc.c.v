@@ -432,7 +432,11 @@ mut:
 	start   &u8 = 0 // 8
 	// zero_until is the end of the region known to be zero (fresh mmap pages).
 	// Calloc-sized bumps inside it need no memset.
-	zero_until     &u8             = 0 // 8
+	zero_until &u8 = 0 // 8
+	// floor is the lowest address that a realloc may resize in place. An arena
+	// temporary mark raises it, so memory from before the mark never grows into
+	// or shrinks out of the memory that ending the mark rewinds.
+	floor          &u8             = 0 // 8
 	previous       &VMemoryBlock   = 0 // 8
 	next           &VMemoryBlock   = 0 // 8
 	scope          &VPreallocScope = 0
@@ -1440,6 +1444,7 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 				mb.current = mb.start
 				// Rewound storage may be dirty, so calloc must zero it again.
 				mb.zero_until = mb.start
+				mb.floor = mb.start
 				kept += size
 				last_kept = mb
 				mb = mb.next
@@ -1463,6 +1468,93 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 		}
 	}
 	return false
+}
+
+// prealloc_scope_rejoin makes a scope that was left (see `prealloc_scope_leave`)
+// current again without rewinding it, so its earlier allocations stay valid.
+// Allocation continues in the last block of the scope that holds data. It
+// returns false, leaving the scope untouched, when the scope is still current
+// or is being freed.
+@[unsafe]
+fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
+	$if prealloc {
+		if scope_ptr == unsafe { nil } {
+			return false
+		}
+		unsafe {
+			mut scope := &VPreallocScope(scope_ptr)
+			if scope.previous != 0 || scope.first == 0
+				|| C.v_prealloc_atomic_load_i32(&scope.free_requested) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.abandoned) != 0
+				|| C.v_prealloc_atomic_load_i32(&scope.finalized) != 0 {
+				return false
+			}
+			parent := vmemory_block_current_or_new()
+			scope.previous = parent
+			scope.saved_next = parent.next
+			parent.next = scope.first
+			scope.first.previous = parent
+			g_memory_block = prealloc_scope_tail(scope)
+			prealloc_trace_scope(c'rejoin', scope)
+			return true
+		}
+	}
+	return false
+}
+
+// prealloc_scope_tail returns the last block of `scope` that holds data, or
+// its first block. The blocks after it are empty, so this is where the scope
+// continues to allocate when it is not the current one.
+@[unsafe]
+fn prealloc_scope_tail(scope &VPreallocScope) &VMemoryBlock {
+	unsafe {
+		mut tail := scope.first
+		mut mb := scope.first
+		for mb != 0 && mb.is_scope && mb.scope == scope {
+			if mb.current != mb.start {
+				tail = mb
+			}
+			mb = mb.next
+		}
+		return tail
+	}
+}
+
+// prealloc_scope_rewind_to releases the memory that `scope` allocated after
+// `cursor` in `block`, keeping its blocks for reuse. A nil `block` rewinds the
+// whole scope. When the scope is current, allocation continues at the mark.
+@[unsafe]
+fn prealloc_scope_rewind_to(scope &VPreallocScope, block &VMemoryBlock, cursor &u8) {
+	unsafe {
+		mut mb := scope.first
+		if block != 0 {
+			if !block.is_scope || block.scope != scope || i64(cursor) < i64(block.start)
+				|| i64(cursor) > i64(block.current) {
+				panic('arena: temporary scope mark does not belong to this arena')
+			}
+			prealloc_stats_add_used(i64(cursor) - i64(block.current))
+			block.current = cursor
+			if i64(block.zero_until) > i64(cursor) {
+				block.zero_until = cursor
+			}
+			// Marks still open start at or below `cursor`.
+			if i64(block.floor) > i64(cursor) {
+				block.floor = cursor
+			}
+			mb = block.next
+		}
+		for mb != 0 && mb.is_scope && mb.scope == scope {
+			prealloc_stats_add_used(-i64(vmemory_block_used(mb)))
+			mb.current = mb.start
+			mb.zero_until = mb.start
+			mb.floor = mb.start
+			mb = mb.next
+		}
+		cur := g_memory_block
+		if cur != 0 && cur.is_scope && cur.scope == scope {
+			g_memory_block = if block != 0 { block } else { scope.first }
+		}
+	}
 }
 
 // prealloc_scope_suspend temporarily makes the parent of the active nested
@@ -1668,7 +1760,7 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 	unsafe {
 		mut mb := g_memory_block
 		if mb != nil && old_data != nil && old_size >= 0 && new_size >= 0
-			&& old_data + old_size == mb.current {
+			&& old_data + old_size == mb.current && old_data >= mb.floor {
 			new_end := old_data + new_size
 			if new_end <= mb.stop {
 				mb.current = new_end

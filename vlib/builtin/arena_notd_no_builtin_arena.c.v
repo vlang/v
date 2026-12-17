@@ -53,6 +53,9 @@ mut:
 	// scope is the prealloc scope backing this arena under -prealloc; the
 	// chunk list and registry are unused in that build.
 	scope voidptr = unsafe { nil }
+	// suspended holds the state of `scope` while an allocator selection under
+	// -prealloc runs below this arena (see arena_prealloc_detach).
+	suspended voidptr = unsafe { nil }
 	// The epoch invalidates old marks even if a new arena reuses this address.
 	// temp_top identifies the innermost mark (0 for none), temp_seq the last issued.
 	temp_top u64
@@ -728,6 +731,110 @@ pub fn v_arena_try_new(chunk_size int) voidptr {
 	return a
 }
 
+$if prealloc {
+	// arena_prealloc_enter makes the prealloc scope of `a` current, creating it
+	// on first use. A repushed arena continues its scope without rewinding it,
+	// so memory allocated before stays valid until reset() or free(). `state`
+	// is the value the caller stored in `a.state`; it is cleared on failure.
+	@[unsafe]
+	fn arena_prealloc_enter(mut a VArena, state int) {
+		if a.scope == unsafe { nil } {
+			a.scope = unsafe { prealloc_scope_begin() }
+		} else if !unsafe { prealloc_scope_rejoin(a.scope) } {
+			C.v_prealloc_atomic_cas_i32(&a.state, state, 0)
+			panic('arena: the prealloc scope of the arena can not be resumed')
+		}
+		if a.scope == unsafe { nil } {
+			C.v_prealloc_atomic_cas_i32(&a.state, state, 0)
+			panic('arena: could not start a prealloc scope')
+		}
+	}
+
+	// arena_prealloc_detach suspends the prealloc scopes of the arenas from the
+	// top of this thread's arena stack down to `stop` (exclusive), so that the
+	// allocator below them is current. arena_prealloc_attach undoes it.
+	@[unsafe]
+	fn arena_prealloc_detach(stop &VArena) {
+		top := g_arena_top
+		mut a := top
+		for a != unsafe { nil } && voidptr(a) != voidptr(stop) {
+			state := unsafe { prealloc_scope_suspend(a.scope) }
+			if state == unsafe { nil } {
+				unsafe { arena_prealloc_attach(top, a) }
+				panic('arena: with -prealloc, an allocator can be selected only while the scopes of the pushed arenas are the innermost prealloc scopes')
+			}
+			a.suspended = state
+			a = a.below
+		}
+	}
+
+	// arena_prealloc_attach resumes, innermost last, the scopes suspended by
+	// arena_prealloc_detach for the arenas from `top` down to `stop` (exclusive).
+	@[unsafe]
+	fn arena_prealloc_attach(top &VArena, stop &VArena) {
+		if top == unsafe { nil } || voidptr(top) == voidptr(stop) {
+			return
+		}
+		unsafe { arena_prealloc_attach(top.below, stop) }
+		mut a := unsafe { top }
+		unsafe { prealloc_scope_resume(a.scope, a.suspended) }
+		a.suspended = unsafe { nil }
+	}
+
+	// arena_prealloc_calloc allocates `size` zeroed bytes in arena `handle` (or
+	// with the allocator below all arenas when it is nil), without changing the
+	// current allocator. `active_here` tells whether the arena is on this
+	// thread's arena stack; otherwise the caller has reserved it (state 2).
+	@[unsafe]
+	fn arena_prealloc_calloc(handle voidptr, active_here bool, size int, can_fail bool) &u8 {
+		top := g_arena_top
+		if handle != unsafe { nil } && handle == voidptr(top) {
+			return unsafe { arena_prealloc_calloc_current(size, can_fail) }
+		}
+		if handle == unsafe { nil } || active_here {
+			stop := unsafe { &VArena(handle) }
+			unsafe { arena_prealloc_detach(stop) }
+			result := unsafe { arena_prealloc_calloc_current(size, can_fail) }
+			unsafe { arena_prealloc_attach(top, stop) }
+			return result
+		}
+		mut a := unsafe { &VArena(handle) }
+		unsafe { arena_prealloc_enter(mut a, 2) }
+		result := unsafe { arena_prealloc_calloc_current(size, can_fail) }
+		unsafe { prealloc_scope_leave(a.scope) }
+		return result
+	}
+
+	@[unsafe]
+	fn arena_prealloc_calloc_current(size int, can_fail bool) &u8 {
+		if can_fail {
+			return unsafe { prealloc_try_calloc(size) } or { unsafe { nil } }
+		}
+		return unsafe { prealloc_calloc(size) }
+	}
+
+	// arena_prealloc_block returns the block where the scope of `a` allocates
+	// next. `a.scope` must not be nil.
+	@[unsafe]
+	fn arena_prealloc_block(a &VArena) &VMemoryBlock {
+		scope := unsafe { &VPreallocScope(a.scope) }
+		mb := g_memory_block
+		if mb != unsafe { nil } && mb.is_scope && mb.scope == scope {
+			return mb
+		}
+		return unsafe { prealloc_scope_tail(scope) }
+	}
+
+	// arena_prealloc_invalidate makes the temporary marks of `a` stale after its
+	// memory was rewound or released.
+	fn arena_prealloc_invalidate(mut a VArena) {
+		arena_lock()
+		a.epoch = arena_next_epoch()
+		arena_unlock()
+		a.temp_top = 0
+	}
+}
+
 // v_arena_push makes `handle` the allocator of the current thread. It is the
 // low-level hook behind `Arena.push()`; use that.
 @[unsafe]
@@ -737,23 +844,7 @@ pub fn v_arena_push(handle voidptr) {
 		panic('arena: push() of an arena that is already active on this or another thread')
 	}
 	$if prealloc {
-		// A repushed arena reuses the scope it already owns, so earlier
-		// allocations stay valid. A retained scope is ended first.
-		if a.scope != unsafe { nil } {
-			keep := if a.max_chunk_size > 0 { a.max_chunk_size } else { a.chunk_size }
-			reused := unsafe { prealloc_scope_reenter(a.scope, keep) }
-			if !reused {
-				old := a.scope
-				a.scope = unsafe { prealloc_scope_begin() }
-				unsafe { prealloc_scope_end(old) }
-			}
-		} else {
-			a.scope = unsafe { prealloc_scope_begin() }
-		}
-		if a.scope == unsafe { nil } {
-			C.v_prealloc_atomic_cas_i32(&a.state, 1, 0)
-			panic('arena: could not start a prealloc scope')
-		}
+		unsafe { arena_prealloc_enter(mut a, 1) }
 	}
 	a.below = g_arena_top
 	g_arena_top = a
@@ -809,6 +900,11 @@ pub fn v_arena_resume(previous voidptr) {
 pub fn v_arena_scope_enter(handle voidptr) VArenaSelection {
 	previous := voidptr(g_arena_top)
 	if handle == unsafe { nil } {
+		$if prealloc {
+			// Allocation follows the current prealloc block, so step below the
+			// scopes of the pushed arenas.
+			unsafe { arena_prealloc_detach(nil) }
+		}
 		g_arena_top = unsafe { nil }
 		return VArenaSelection{ previous: previous }
 	}
@@ -826,7 +922,14 @@ pub fn v_arena_scope_enter(handle voidptr) VArenaSelection {
 		if C.v_prealloc_atomic_cas_i32(&a.state, 0, 1) == 0 {
 			panic('arena: selected allocator is active outside the current allocator stack')
 		}
+		$if prealloc {
+			unsafe { arena_prealloc_enter(mut a, 1) }
+		}
 		a.below = g_arena_top
+	} else {
+		$if prealloc {
+			unsafe { arena_prealloc_detach(a) }
+		}
 	}
 	g_arena_top = a
 	return VArenaSelection{ previous: previous, selected: handle, pushed: !active_here }
@@ -843,6 +946,9 @@ pub fn v_arena_scope_leave(selection &VArenaSelection) {
 		v_arena_pop(selection.selected)
 	} else {
 		g_arena_top = unsafe { &VArena(selection.previous) }
+		$if prealloc {
+			unsafe { arena_prealloc_attach(&VArena(selection.previous), &VArena(selection.selected)) }
+		}
 	}
 }
 
@@ -874,6 +980,7 @@ pub fn v_arena_reset(handle voidptr) {
 		if a.scope != unsafe { nil } {
 			unsafe { prealloc_scope_leave(a.scope) }
 		}
+		arena_prealloc_invalidate(mut a)
 	} $else {
 		unsafe { arena_release_chunks(mut a, true) }
 		// Earlier temporary scopes point into released chunks now.
@@ -983,17 +1090,28 @@ pub fn v_arena_temp_begin(handle voidptr) VArenaTempMark {
 	a.temp_seq++
 	// Resizing an earlier allocation in place could move the cursor across the mark.
 	a.last = unsafe { nil }
-	chunk := a.chunk
+	mut chunk := voidptr(a.chunk)
 	mut cursor := unsafe { &u8(nil) }
-	if !isnil(chunk) {
-		cursor = chunk.cursor
+	$if prealloc {
+		// The mark is the next free byte of the arena's prealloc scope.
+		chunk = unsafe { nil }
+		if a.scope != unsafe { nil } {
+			mut block := unsafe { arena_prealloc_block(a) }
+			cursor = block.current
+			block.floor = cursor
+			chunk = voidptr(block)
+		}
+	} $else {
+		if !isnil(a.chunk) {
+			cursor = a.chunk.cursor
+		}
 	}
 	mark := VArenaTempMark{
 		arena:  handle
 		epoch:  a.epoch
 		token:  a.temp_seq
 		parent: a.temp_top
-		chunk:  voidptr(chunk)
+		chunk:  chunk
 		cursor: voidptr(cursor)
 	}
 	a.temp_top = mark.token
@@ -1014,6 +1132,16 @@ pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
 	}
 	arena_temp_check(a, mark, 'temp_end')
 	arena_temp_check_top(a, mark, 'temp_end')
+	$if prealloc {
+		if a.scope != unsafe { nil } {
+			unsafe {
+				prealloc_scope_rewind_to(&VPreallocScope(a.scope), &VMemoryBlock(mark.chunk),
+					&u8(mark.cursor))
+			}
+		}
+		a.temp_top = mark.parent
+		return
+	}
 	mut c := a.chunk
 	for !isnil(c) && voidptr(c) != mark.chunk {
 		prev := c.prev
@@ -1076,6 +1204,10 @@ pub fn v_arena_calloc_in(handle voidptr, size int) &u8 {
 		return unsafe { nil }
 	}
 	if handle == unsafe { nil } {
+		$if prealloc {
+			// Prealloc allocates in the current block, which may be an arena's.
+			return unsafe { arena_prealloc_calloc(nil, false, size, false) }
+		}
 		// Reuse the canonical allocation path, including GC, tracking and tracing.
 		// In particular, never clear the thread's current arena temporarily.
 		return vcalloc_impl(size, false)
@@ -1092,6 +1224,13 @@ pub fn v_arena_calloc_in(handle voidptr, size int) &u8 {
 	}
 	if !active_here && C.v_prealloc_atomic_cas_i32(&a.state, 0, 2) == 0 {
 		panic('arena: allocation in an arena active on another thread or being modified')
+	}
+	$if prealloc {
+		result := unsafe { arena_prealloc_calloc(handle, active_here, size, false) }
+		if !active_here {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+		return result
 	}
 	if active_here {
 		result := unsafe { arena_alloc(mut a, size, 0) }
@@ -1114,6 +1253,11 @@ pub fn v_arena_try_calloc_in(handle voidptr, size int) ?&u8 {
 	}
 	if size == 0 { return unsafe { &u8(nil) } }
 	if handle == unsafe { nil } {
+		$if prealloc {
+			result := unsafe { arena_prealloc_calloc(nil, false, size, true) }
+			if result == unsafe { nil } { return none }
+			return result
+		}
 		result := vcalloc_scoped_impl(size, false, false, true)
 		if result == unsafe { nil } { return none }
 		return result
@@ -1133,6 +1277,11 @@ pub fn v_arena_try_calloc_in(handle voidptr, size int) ?&u8 {
 	}
 	defer {
 		if !active_here { C.v_prealloc_atomic_cas_i32(&a.state, 2, 0) }
+	}
+	$if prealloc {
+		result := unsafe { arena_prealloc_calloc(handle, active_here, size, true) }
+		if result == unsafe { nil } { return none }
+		return result
 	}
 	result := unsafe { arena_try_alloc(mut a, size, 0) }
 	if result == unsafe { nil } { return none }
