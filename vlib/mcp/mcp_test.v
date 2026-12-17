@@ -1,5 +1,6 @@
 module mcp
 
+import net.http
 import os
 import time
 
@@ -853,4 +854,38 @@ fn test_stdio_server_serves_a_process_until_its_input_ends() {
 	process.close()
 	assert code == 0, output
 	assert decode_response(output.trim_space())!.result == '{}'
+}
+
+fn accept_modes_for(value string) AcceptModes {
+	return parse_accept(http.new_header(key: .accept, value: value))
+}
+
+fn test_parse_accept_q_zero_refuses_a_media_type() {
+	json_refused := accept_modes_for('application/json;q=0')
+	assert !json_refused.json
+	all_refused := accept_modes_for('*/*;q=0')
+	assert !all_refused.json
+	assert !all_refused.sse
+}
+
+fn test_parse_accept_specific_ranges_override_wildcards() {
+	json_only := accept_modes_for('*/*;q=0, application/json')
+	assert json_only.json
+	assert !json_only.sse
+	assert !json_only.prefers_sse()
+	sse_only := accept_modes_for('application/json;q=0, */*')
+	assert !sse_only.json
+	assert sse_only.sse
+	assert sse_only.prefers_sse()
+}
+
+fn test_parse_accept_prefers_the_higher_q_value() {
+	sse_preferred := accept_modes_for('text/event-stream;q=0.9, application/json;q=0.5')
+	assert sse_preferred.json
+	assert sse_preferred.sse
+	assert sse_preferred.prefers_sse()
+	equal := accept_modes_for('application/json, text/event-stream')
+	assert equal.json
+	assert equal.sse
+	assert !equal.prefers_sse()
 }
