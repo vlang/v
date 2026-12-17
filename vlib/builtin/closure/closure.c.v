@@ -13,7 +13,7 @@ type ClosureDataDropFn = fn (voidptr)
 
 struct ClosurePage {
 mut:
-	next            &ClosurePage =  nil 
+	next            &ClosurePage = nil
 	exec_page_start voidptr
 }
 
@@ -51,20 +51,20 @@ mut:
 	frame_generation u64
 	records          []ClosureLifetimeRecord
 	frames           []ClosureLifetimeFrame
-	next_free        &ClosureLifetimeState =  nil 
+	next_free        &ClosureLifetimeState = nil
 }
 
 // Lifetime owns a set of tracked closure callbacks that can be reclaimed together.
 pub struct Lifetime {
 mut:
-	state      &ClosureLifetimeState =  nil 
+	state      &ClosureLifetimeState = nil
 	generation u64
 	disposed   bool
 }
 
 struct FrameToken {
 mut:
-	state            &ClosureLifetimeState =  nil 
+	state            &ClosureLifetimeState = nil
 	thread_id        u64
 	state_generation u64
 	generation       u64
@@ -75,15 +75,15 @@ struct Closure {
 	ClosureMutex
 mut:
 	closure_ptr              voidptr
-	closure_get_data         ClosureGetDataFn =  nil 
+	closure_get_data         ClosureGetDataFn = nil
 	closure_cap              int
 	free_closure_ptr         voidptr
-	pages                    &ClosurePage =  nil 
+	pages                    &ClosurePage = nil
 	v_page_size              int          = int(0x4000)
 	live                     map[voidptr]ClosureLiveInfo
 	active_lifetimes         map[u64]&ClosureLifetimeState
 	next_generation          u64
-	free_lifetime_states     &ClosureLifetimeState =  nil 
+	free_lifetime_states     &ClosureLifetimeState = nil
 	next_lifetime_generation u64
 	lifetime_state_allocs    u64
 	// wasm32: the slot of each live closure, by trampoline (see closure_wasm32.c.v)
@@ -360,10 +360,10 @@ fn closure_return_ptr(exec_ptr voidptr) voidptr {
 @[inline]
 fn closure_slot_meta(exec_ptr voidptr) &voidptr {
 	$if wasm32 {
-		return  &voidptr(g_closure.wasm_slots[exec_ptr] or { nil }) 
+		return unsafe { &voidptr(g_closure.wasm_slots[exec_ptr] or { nil }) }
 	}
 	$if freestanding && linux && !native && arm64 {
-		return  &voidptr(&u8(exec_ptr) - g_closure.v_page_size) 
+		return unsafe { &voidptr(&u8(exec_ptr) - g_closure.v_page_size) }
 	}
 	return unsafe { &voidptr(&u8(exec_ptr) - assumed_page_size) }
 }
@@ -419,10 +419,10 @@ fn closure_is_managed(exec_ptr voidptr) bool {
 	$if wasm32 {
 		return exec_ptr in g_closure.wasm_slots
 	}
-	exec_addr :=  uint(exec_ptr) 
+	exec_addr := unsafe { uint(exec_ptr) }
 	mut page := g_closure.pages
-	for page !=  nil  {
-		page_addr :=  uint(page.exec_page_start) 
+	for page != nil {
+		page_addr := unsafe { uint(page.exec_page_start) }
 		if exec_addr >= page_addr && exec_addr < page_addr + uint(g_closure.v_page_size) {
 			slot_offset := exec_addr - page_addr
 			return slot_offset >= uint(closure_size) && slot_offset % uint(closure_size) == 0
@@ -537,21 +537,21 @@ fn (mut lifetime Lifetime) ensure_state() !&ClosureLifetimeState {
 fn active_closure_lifetime_no_lock(thread_id u64) &ClosureLifetimeState {
 	$if is_coroutine ? {
 		slot := coroutine_closure_lifetime_slot()
-		if slot !=  nil  {
+		if slot != nil {
 			// A suspended frame stays attached to its own coroutine.
-			return  &ClosureLifetimeState(*slot) 
+			return unsafe { &ClosureLifetimeState(*slot) }
 		}
 	}
-	return g_closure.active_lifetimes[thread_id] or {  nil  }
+	return g_closure.active_lifetimes[thread_id] or { nil }
 }
 
 @[inline]
 fn set_active_closure_lifetime_no_lock(thread_id u64, state &ClosureLifetimeState) {
 	$if is_coroutine ? {
 		slot := coroutine_closure_lifetime_slot()
-		if slot !=  nil  {
+		if slot != nil {
 			// Only the running coroutine can update its slot.
-			 *slot = voidptr(state) 
+			unsafe { *slot = voidptr(state) }
 			return
 		}
 	}
@@ -709,8 +709,9 @@ pub fn new_lifetime() Lifetime {
 pub fn lifetime_state_allocs(out &u64) {
 	closure_ensure_initialized()
 	closure_mtx_lock_platform()
-			*out = g_closure.lifetime_state_allocs
-	
+	unsafe {
+		*out = g_closure.lifetime_state_allocs
+	}
 	closure_mtx_unlock_platform()
 }
 
@@ -774,7 +775,7 @@ fn (mut lifetime Lifetime) end_frame(token FrameToken) ! {
 	state.active = false
 	state.frame_start = 0
 	state.frame_gen = 0
-	set_active_closure_lifetime_no_lock(thread_id,  nil )
+	set_active_closure_lifetime_no_lock(thread_id, nil)
 	closure_mtx_unlock_platform()
 }
 
@@ -837,7 +838,7 @@ pub fn (mut lifetime Lifetime) dispose() ! {
 		return error('closure lifetime dispose while suspended')
 	}
 	closure_lifetime_reclaim_no_lock(mut state, 0)
-	lifetime.state =  nil 
+	lifetime.state = nil
 	lifetime.disposed = true
 	closure_lifetime_recycle_state_no_lock(mut state)
 	closure_mtx_unlock_platform()
@@ -901,7 +902,7 @@ fn closure_alloc() {
 		closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
 		// Managed-slot validation reserves slot zero on every page. Keep later
 		// pages consistent so lifetime reclamation can reuse all published slots.
-		if g_closure.pages.next !=  nil  {
+		if g_closure.pages.next != nil {
 			g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
 			g_closure.closure_cap--
 		}
@@ -922,7 +923,7 @@ fn closure_init_body() {
 	mut page_size := get_page_size_platform()
 	g_closure.v_page_size = page_size // Store calculated size
 	g_closure.next_generation = 0
-	g_closure.free_lifetime_states =  nil 
+	g_closure.free_lifetime_states = nil
 	g_closure.next_lifetime_generation = 0
 	g_closure.lifetime_state_allocs = 0
 
@@ -961,9 +962,9 @@ fn closure_init_body() {
 			desc[0] = g_closure.closure_ptr
 			desc[1] = nil
 		}
-		g_closure.closure_get_data =  ClosureGetDataFn(desc) 
+		g_closure.closure_get_data = unsafe { ClosureGetDataFn(desc) }
 	} else {
-		g_closure.closure_get_data =  ClosureGetDataFn(accessor) 
+		g_closure.closure_get_data = unsafe { ClosureGetDataFn(accessor) }
 	}
 
 	if !closure_has_static_templates() {
@@ -980,7 +981,7 @@ fn closure_create(func voidptr, data voidptr) voidptr {
 // closure_create_with_data creates closure objects with explicit context ownership(INTERNAL COMPILER USE ONLY).
 @[direct_array_access]
 fn closure_create_with_data(func voidptr, data voidptr, owns_data bool) voidptr {
-	return closure_create_with_data_and_drop(func, data, owns_data,  nil )
+	return closure_create_with_data_and_drop(func, data, owns_data, nil)
 }
 
 // closure_create_with_data_and_drop creates an owned closure context with type-aware cleanup(INTERNAL COMPILER USE ONLY).

@@ -826,7 +826,7 @@ fn test_closure_lifetime_dispose_recycles_state_for_later_lifetimes() {
 	}
 	helper := source[start..start + end]
 	assert helper.contains('closure_lifetime_recycle_state_no_lock(mut state)')
-	assert helper.contains('lifetime.state = unsafe { nil }')
+	assert helper.contains('lifetime.state = nil')
 	assert helper.contains('lifetime.disposed = true')
 	assert !helper.contains('free(state)')
 }
