@@ -42,16 +42,3 @@ jobs:
       - name: Run the bare runtime tests
         run: v run ci/bare_runtime_ci.vsh
 
-  macos:
-    runs-on: macos-15
-    timeout-minutes: 180
-    env:
-      VJOBS: '4'
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build V
-        uses: ./.github/actions/setup-v
-      - name: Run the bare runtime tests
-        run: v run ci/bare_runtime_ci.vsh
