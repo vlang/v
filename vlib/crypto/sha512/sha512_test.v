@@ -1584,3 +1584,14 @@ fn test_short_messages() {
 		}
 	}
 }
+
+// The 'abc' examples from FIPS 180-4, covering the hex wrappers of all four
+// SHA-512 variants.
+fn test_hexhash_variants() {
+	assert hexhash('abc') == 'ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a' +
+		'2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f'
+	assert hexhash_384('abc') == 'cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed' +
+		'8086072ba1e7cc2358baeca134c825a7'
+	assert hexhash_512_224('abc') == '4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa'
+	assert hexhash_512_256('abc') == '53048e2681941ef99b2e29b76b4c7dabe4c2d0c634fc6d46e0e2f13107e7af23'
+}
