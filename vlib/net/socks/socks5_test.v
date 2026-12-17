@@ -56,4 +56,56 @@ fn test_parse_ipv4() {
 	assert parse_ipv4('255.255.255.255')! == [u8(255), 255, 255, 255]
 	assert parse_ipv4('127.0.0.1')! == [u8(127), 0, 0, 1]
 	parse_ipv4('1.2..2') or { assert err.msg() == 'Ip address not valid' }
+	parse_ipv4('1.2.3') or { assert err.msg() == 'Ip address not valid' }
+	parse_ipv4('256.1.1.1') or { assert err.msg() == 'Ip address not valid' }
+}
+
+fn test_socks5_handshake_rejects_invalid_ports() {
+	for host in ['example.com:abc', 'example.com:0', 'example.com:65536', 'example.com:70000',
+		'example.com:'] {
+		mut conn := &Socks5TestConnection{}
+		if _ := handshake(mut conn, host, '', '') {
+			assert false, 'invalid port must be rejected: ${host}'
+		}
+		assert conn.closed, 'a failed handshake must close the proxy connection: ${host}'
+	}
+}
+
+fn test_socks5_handshake_port_bounds() ! {
+	for host, want in {
+		'example.com':       u16(80)
+		'example.com:1':     u16(1)
+		'example.com:65535': u16(65535)
+	} {
+		mut conn := &Socks5TestConnection{}
+		_ := handshake(mut conn, host, '', '')!
+		request := conn.writes[1]
+		port := u16(request[request.len - 2]) << 8 | u16(request[request.len - 1])
+		assert port == want, '${host} -> ${port}'
+	}
+}
+
+fn test_socks5_handshake_numeric_domains_are_not_ipv4() ! {
+	for domain in ['1234', '1.2.3', '1.2.3.4.5'] {
+		mut conn := &Socks5TestConnection{}
+		_ := handshake(mut conn, '${domain}:80', '', '')!
+		request := conn.writes[1]
+		assert request[3] == addr_type_fqdn, domain
+		assert request.len == 3 + 1 + 1 + domain.len + 2, domain
+	}
+}
+
+fn test_socks5_handshake_ipv4_is_four_octets() ! {
+	mut conn := &Socks5TestConnection{}
+	_ := handshake(mut conn, '127.0.0.1:8080', '', '')!
+	assert conn.writes[1] == [socks_version5, u8(1), u8(0), addr_type_ipv4, u8(127), u8(0), u8(0),
+		u8(1), u8(0x1f), u8(0x90)]
+}
+
+fn test_socks5_handshake_rejects_invalid_ipv4() {
+	mut conn := &Socks5TestConnection{}
+	if _ := handshake(mut conn, '999.1.1.1:80', '', '') {
+		assert false, 'out-of-range octet must be rejected'
+	}
+	assert conn.closed
 }

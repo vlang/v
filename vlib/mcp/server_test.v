@@ -2212,3 +2212,196 @@ fn test_notification_handler_sees_every_client_notification() {
 	assert seen.try_pop(mut got) == .success
 	assert got == '${stdio_session_id} notifications/x {"a":1}'
 }
+
+// initialize_stdio_session runs the handshake and the initialized notification
+// on the stdio session, which is what every session-level test needs first.
+fn initialize_stdio_session(mut server Server) ! {
+	server.dispatch_message(Request{
+		id:     encode_id(1)
+		method: 'initialize'
+		params: encode_initialize_params(InitializeParams{
+			protocol_version: protocol_version
+			capabilities:     '{}'
+			client_info:      Implementation{
+				name:    'c'
+				version: '0'
+			}
+		})
+	}.encode(), stdio_session_id, .stdio)!
+	server.dispatch_message(new_notification('notifications/initialized', empty).encode(),
+		stdio_session_id, .stdio)!
+}
+
+// next_server_request returns the next request the server queued for the
+// client, waiting for it up to two seconds.
+fn next_server_request(mut server Server) !Request {
+	deadline := time.now().add(2 * time.second)
+	for time.now() < deadline {
+		queued := server.drain_session_notifications(stdio_session_id)
+		if queued.len != 0 {
+			return decode_request(queued[0])
+		}
+		time.sleep(2 * time.millisecond)
+	}
+	return error('no server request was queued')
+}
+
+fn test_notify_list_changed_methods_queue_catalog_notifications() {
+	mut server := new_server(name: 'listchanged', version: '0')
+	initialize_stdio_session(mut server)!
+	server.notify_tools_list_changed()
+	server.notify_resources_list_changed()
+	server.notify_prompts_list_changed()
+	queue := server.drain_session_notifications(stdio_session_id)
+	assert queue.len == 3
+	assert decode_notification(queue[0])!.method == 'notifications/tools/list_changed'
+	assert decode_notification(queue[1])!.method == 'notifications/resources/list_changed'
+	assert decode_notification(queue[2])!.method == 'notifications/prompts/list_changed'
+}
+
+fn test_server_sample_request_round_trip() ! {
+	mut server := new_server(name: 'sample', version: '0')
+	initialize_stdio_session(mut server)!
+	mut request_thread := spawn fn [mut server] () !CreateMessageResult {
+		return server.sample(stdio_session_id, CreateMessageParams{
+			messages:   [
+				SamplingMessage{
+					role:    'user'
+					content: '{"type":"text","text":"hi"}'
+				},
+			]
+			max_tokens: 16
+		}, 2 * time.second)
+	}()
+	request := next_server_request(mut server)!
+	assert request.method == 'sampling/createMessage'
+	assert request.params.contains('"maxTokens":16')
+	reply := Response{
+		id:     request.id
+		result: '{"role":"assistant","content":{"type":"text","text":"hello"},' +
+			'"model":"mock","stopReason":"endTurn"}'
+	}.encode()
+	server.dispatch_message(reply, stdio_session_id, .stdio)!
+	result := request_thread.wait()!
+	assert result.role == 'assistant'
+	assert result.model == 'mock'
+	assert result.stop_reason == 'endTurn'
+}
+
+fn test_server_elicit_request_round_trip() ! {
+	mut server := new_server(name: 'elicit', version: '0')
+	initialize_stdio_session(mut server)!
+	mut request_thread := spawn fn [mut server] () !ElicitResult {
+		return server.elicit(stdio_session_id, ElicitParams{
+			message:          'May I proceed?'
+			requested_schema: ElicitSchema{
+				properties: '{"proceed":{"type":"boolean"}}'
+				required:   ['proceed']
+			}
+		}, 2 * time.second)
+	}()
+	request := next_server_request(mut server)!
+	assert request.method == 'elicitation/create'
+	assert request.params.contains('"requestedSchema"')
+	assert request.params.contains('"proceed"')
+	reply := Response{
+		id:     request.id
+		result: '{"action":"accept","content":{"proceed":true}}'
+	}.encode()
+	server.dispatch_message(reply, stdio_session_id, .stdio)!
+	result := request_thread.wait()!
+	assert result.action == 'accept'
+	assert result.content == '{"proceed":true}'
+}
+
+fn test_stateless_input_required_for_roots_and_sampling() ! {
+	mut server := new_server(name: 'mrtr-roots', version: '1.0.0')
+	server.add_tool(Tool{ name: 'ask' }, fn (ctx Context, _ string) !ToolResult {
+		roots := ctx.take_roots_result('roots') or {
+			return ctx.require_roots('roots')
+		}
+		sampling := ctx.take_sampling_result('sample') or {
+			return ctx.require_sampling('sample', CreateMessageParams{
+				messages:   [
+					SamplingMessage{
+						role:    'user'
+						content: '{"type":"text","text":"hi"}'
+					},
+				]
+				max_tokens: 8
+			})
+		}
+		return tool_text_result('${roots.roots.len}:${sampling.model}')
+	})!
+	// The sentinel is not a wire error: its code is zero by contract.
+	assert InputRequired{}.code() == 0
+	meta := '"_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}",' +
+		'"${meta_client_capabilities_key}":{}}'
+	first := server.dispatch_message(Request{
+		id:     encode_id(1)
+		method: 'tools/call'
+		params: '{"name":"ask","arguments":{},${meta}}'
+	}.encode(), stdio_session_id, .stdio)!
+	first_result := decode_response(first.response)!.result
+	assert first_result.contains('"resultType":"input_required"')
+	assert first_result.contains('roots/list')
+
+	second := server.dispatch_message(Request{
+		id:     encode_id(2)
+		method: 'tools/call'
+		params: '{"name":"ask","arguments":{},${meta},' +
+			'"inputResponses":{"roots":{"roots":[{"uri":"file:///a"},{"uri":"file:///b"}]}}}'
+	}.encode(), stdio_session_id, .stdio)!
+	second_result := decode_response(second.response)!.result
+	assert second_result.contains('"resultType":"input_required"')
+	assert second_result.contains('sampling/createMessage')
+
+	third := server.dispatch_message(Request{
+		id:     encode_id(3)
+		method: 'tools/call'
+		params: '{"name":"ask","arguments":{},${meta},' +
+			'"inputResponses":{"roots":{"roots":[{"uri":"file:///a"}]},' +
+			'"sample":{"role":"assistant","content":{"type":"text","text":"ok"},' +
+			'"model":"mock","stopReason":"endTurn"}}}'
+	}.encode(), stdio_session_id, .stdio)!
+	third_response := decode_response(third.response)!
+	assert third_response.error.code == 0
+	assert third_response.result.contains('1:mock')
+}
+
+fn test_dispatch_errors_expose_json_rpc_code_and_message() {
+	mut server := new_server(name: 'errors', version: '0')
+	for raw, expected in {
+		'[]':       invalid_request
+		'not json': parse_error
+	} {
+		mut seen := false
+		server.dispatch_message(raw, stdio_session_id, .stdio) or {
+			seen = true
+			assert err.code() == expected.code
+			assert err.msg() == expected.message
+		}
+		assert seen, raw
+	}
+}
+
+fn test_origin_is_allowed_accepts_loopback_and_configured_origins() {
+	server := new_server(name: 'origin', version: '0')
+	for origin in ['http://localhost:3000', 'https://127.0.0.1:8443', 'http://[::1]:9000', 'null'] {
+		assert server.origin_is_allowed(origin), origin
+	}
+	for origin in ['https://attacker.example', 'http://localhost.evil.example'] {
+		assert !server.origin_is_allowed(origin), origin
+	}
+	restricted := new_server(
+		name:            'origin'
+		version:         '0'
+		allowed_origins: [
+			'https://app.example',
+		]
+	)
+	assert restricted.origin_is_allowed('https://app.example')
+	assert !restricted.origin_is_allowed('http://localhost:3000')
+	wildcard := new_server(name: 'origin', version: '0', allowed_origins: ['*'])
+	assert wildcard.origin_is_allowed('https://anything.example')
+}

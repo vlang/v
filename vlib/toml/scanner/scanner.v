@@ -273,9 +273,7 @@ pub fn (mut s Scanner) scan() !token.Token {
 // free frees all allocated resources.
 @[unsafe]
 pub fn (mut s Scanner) free() {
-	unsafe {
-		s.text.free()
-	}
+	s.text.free()
 }
 
 // remaining returns how many characters remain in the text input.

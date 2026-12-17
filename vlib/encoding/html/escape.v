@@ -158,5 +158,19 @@ fn unescape_numeric(input string) ?rune {
 	if value == 0 || value > 0x10ffff || (value >= 0xd800 && value <= 0xdfff) {
 		return rune(0xfffd)
 	}
+	if value >= 0x80 && value <= 0x9f {
+		// HTML reads these C1 control references as Windows-1252 (`&#150;` is `–`).
+		// The five codes that Windows-1252 leaves undefined keep their value (0).
+		replacement := windows_1252_c1_references[value - 0x80]
+		if replacement != 0 {
+			return replacement
+		}
+	}
 	return rune(value)
 }
+
+// windows_1252_c1_references maps the numeric references 0x80 to 0x9F to the characters
+// that the HTML standard gives them, or to 0 where it keeps the code point.
+const windows_1252_c1_references = [rune(0x20ac), 0, 0x201a, 0x0192, 0x201e, 0x2026, 0x2020, 0x2021,
+	0x02c6, 0x2030, 0x0160, 0x2039, 0x0152, 0, 0x017d, 0, 0, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022,
+	0x2013, 0x2014, 0x02dc, 0x2122, 0x0161, 0x203a, 0x0153, 0, 0x017e, 0x0178]!

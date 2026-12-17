@@ -3,13 +3,13 @@
 // that can be found in the LICENSE file.
 module auth
 
-import rand
 import crypto.rand as crypto_rand
 import crypto.hmac
 import crypto.sha256
 import crypto.pbkdf2
 import encoding.hex
 import strconv
+import rand
 
 const max_safe_unsigned_integer = u32(4_294_967_295)
 const password_iterations = 600_000
@@ -31,7 +31,6 @@ pub:
 }
 
 pub fn new[T](db T) Auth[T] {
-	set_rand_crypto_safe_seed()
 	sql db {
 		create table Token
 	} or { eprintln('veb.auth: failed to create table Token') }
@@ -43,16 +42,26 @@ pub fn new[T](db T) Auth[T] {
 
 // fn (mut app App) add_token(user_id int, ip string) !string {
 pub fn (mut app Auth[T]) add_token(user_id int) !string {
-	mut uuid := rand.uuid_v4()
+	value := generate_token()
 	token := Token{
 		user_id: user_id
-		value:   uuid
+		value:   value
 		// ip: ip
 	}
 	sql app.db {
 		insert token into Token
 	}!
-	return uuid
+	return value
+}
+
+// generate_token returns a random v4 UUID from the OS cryptographic random
+// source, so an auth token does not depend on the process-global PRNG.
+fn generate_token() string {
+	mut bytes := crypto_rand.bytes(16) or { panic(err) }
+	// Set the version (4) and RFC 4122 variant bits, like rand.uuid_v4.
+	bytes[6] = (bytes[6] & 0x0f) | 0x40
+	bytes[8] = (bytes[8] & 0x3f) | 0x80
+	return '${bytes[0..4].hex()}-${bytes[4..6].hex()}-${bytes[6..8].hex()}-${bytes[8..10].hex()}-${bytes[10..16].hex()}'
 }
 
 pub fn (app &Auth[T]) find_token(value string) ?Token {
