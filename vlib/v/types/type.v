@@ -622,7 +622,9 @@ fn (t &Type) composite_source_type_id() u32 {
 	}
 	if t is ArrayFixed {
 		// Keep the canonical prefix form: ?[3]u8 and [3]?u8 have different nesting.
-		if t.is_packed { return flat.source_type_id('\$packed([${t.len}]${t.elem_type.name()})') }
+		if t.is_packed {
+			return flat.source_type_id(flat.packed_array_name(t.len.str(), t.elem_type.name()))
+		}
 		return flat.source_type_fixed_array(t.len, t.len_expr, t.elem_type.source_type_id(), false)
 	}
 	if t is Channel {

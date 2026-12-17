@@ -31,7 +31,7 @@ fn test_packed_integer_backends() {
 		assert result.output.trim_space() == expected.trim_space(), target
 		for statement in ['i := -1\n\ta[i] = 4', 'i := 8\n\tprintln(int(a[i]))'] {
 			bad := os.join_path(dir, 'bounds.v')
-			os.write_file(bad, 'fn main() {\n\tmut a := \$packed([8]u7){}\n\ta[1] = 17\n\t${statement}\n}\n')!
+			os.write_file(bad, 'fn main() {\n\tmut a := [8]u7{packed: true}\n\ta[1] = 17\n\t${statement}\n}\n')!
 			failed := packed_run(target, bad, output, runner, node)
 			assert failed.exit_code != 0, '${target} accepted ${statement}'
 			assert failed.output.contains('out of range') || failed.output.contains('out of bounds'), '${target} ${failed.output}'

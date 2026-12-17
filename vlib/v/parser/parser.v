@@ -8660,7 +8660,6 @@ fn (mut p Parser) skip_parens() {
 }
 
 fn (mut p Parser) parse_comptime_expr() flat.NodeId {
-	if p.starts_packed_integer() { return p.packed_integer_expr() }
 	if p.peek() == .key_for {
 		return p.parse_comptime_if()
 	}
@@ -15893,7 +15892,7 @@ fn (mut p Parser) array_literal() flat.NodeId {
 		p.next()
 		// A `!` that is detached from what follows marks a fixed array literal, it does not
 		// start an element type: `x == [1]! && y`.
-		if p.tok == .name || p.starts_packed_integer() || (p.tok in [.amp, .and] && !p.amp_after_array_brackets_is_infix())
+		if p.tok == .name || (p.tok in [.amp, .and] && !p.amp_after_array_brackets_is_infix())
 			|| p.tok == .question
 			|| (p.tok == .not && token_can_start_type_name(p.peek()) && p.tok_end == p.peek_pos)
 			|| (p.tok == .lsbr && p.current_lbr_starts_array_type()) {
@@ -15926,6 +15925,9 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			}
 			// may have init
 			if p.tok == .lcbr {
+				if packed := p.packed_array_init(size_str, elem_type, bracket_start) {
+					return packed
+				}
 				p.next()
 				init_mark := p.pending_children.len
 				mut has_positional_error := false
@@ -15938,6 +15940,9 @@ fn (mut p Parser) array_literal() flat.NodeId {
 						fname_start := p.span_start()
 						fname_end := p.tok_end
 						fname := p.expect_name()
+						if fname == 'packed' {
+							p.invalid_packed_field(fname_start, fname_end, false)
+						}
 						if fname in ['len', 'cap'] && !p.prefs.is_fmt {
 							p.record_diagnostic_span('`len` and `cap` are invalid attributes for fixed array dimension',
 								fname_start, fname_end)
@@ -16138,7 +16143,6 @@ fn (p &Parser) fixed_array_const_name(node &flat.Node) ?string {
 }
 
 fn (mut p Parser) parse_fixed_array_literal_type_name() string {
-	if p.starts_packed_integer() { return p.packed_integer_type() }
 	lifetime := p.consume_lifetime_type_param()
 	if lifetime.len > 0 {
 		typ := p.parse_fixed_array_literal_type_name()
@@ -16265,6 +16269,11 @@ fn (mut p Parser) fixed_array_value_literal(fixed_type_id u32, start int) flat.N
 // already consumed, so the `.array_init` node spans the whole expression rather
 // than just the `{...}` initializer.
 fn (mut p Parser) array_init_after_element_type(elem_type_id u32, start int) flat.NodeId {
+	if p.tok == .lcbr && p.peek() == .name && p.peek_lit in ['len', 'packed'] {
+		if packed := p.packed_array_init('', flat.source_type_name(elem_type_id), start) {
+			return packed
+		}
+	}
 	p.check(.lcbr)
 	mark := p.pending_children.len
 	defer {
@@ -16283,6 +16292,7 @@ fn (mut p Parser) array_init_after_element_type(elem_type_id u32, start int) fla
 			fname_start := p.span_start()
 			fname_end := p.tok_end
 			fname := p.expect_name()
+			if fname == 'packed' { p.invalid_packed_field(fname_start, fname_end, true) }
 			if fname == 'len' {
 				has_len = true
 			} else if fname == 'init' {
@@ -18193,7 +18203,7 @@ fn (mut p Parser) lbr_starts_array_type_from_offset(offset int) bool {
 
 // can_start_type_name reports whether can start type name applies in parser.
 fn (p &Parser) can_start_type_name() bool {
-	return token_can_start_type_name(p.tok) || (p.tok == .dollar && p.s.src[p.tok_pos..].starts_with(r'$packed('))
+	return token_can_start_type_name(p.tok)
 }
 
 fn (mut p Parser) shared_token_is_identifier(allow_multiline_modifier bool) bool {
@@ -18547,7 +18557,6 @@ fn (mut p Parser) starts_comptime_type() bool {
 }
 
 fn (mut p Parser) parse_type_name_bytes() string {
-	if p.starts_packed_integer() { return p.packed_integer_type() }
 	if p.starts_comptime_type() {
 		start := p.tok_pos
 		id := p.parse_comptime_expr()
@@ -18646,10 +18655,13 @@ fn (mut p Parser) parse_type_name_bytes() string {
 	}
 	// array []T or fixed [N]T
 	if p.tok == .lsbr {
+		array_start := p.span_start()
 		p.next()
 		if p.tok == .rsbr {
 			p.next()
-			return '[]' + p.parse_type_name_bytes()
+			elem := p.parse_type_name_bytes()
+			if packed := p.packed_array_type('', elem, array_start) { return packed }
+			return '[]' + elem
 		}
 		// fixed array [N]T — the size may be a const expression (`[segs + 1]f32`),
 		// not just a single token, so parse the whole expression and recover its
@@ -18659,7 +18671,9 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		size_end := p.tok_pos
 		p.check(.rsbr)
 		size_str := p.fixed_array_size_text(size_node, size_start, size_end)
-		return '[${size_str}]' + p.parse_type_name_bytes()
+		elem := p.parse_type_name_bytes()
+		if packed := p.packed_array_type(size_str, elem, array_start) { return packed }
+		return '[${size_str}]' + elem
 	}
 	// multi-return (T, U)
 	if p.tok == .lpar {

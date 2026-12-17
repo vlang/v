@@ -6,6 +6,22 @@ import v.token
 import v.util
 import v.pref
 
+// Avoid enabling the packed expression path for identifiers such as
+// `packed_values` or declarations like `packed := 1`.
+fn fastc_has_packed_attribute(source string) bool {
+	mut offset := 0
+	for {
+		pos := source.index_after('packed', offset) or { return false }
+		offset = pos + 'packed'.len
+		for offset < source.len && source[offset].is_space() { offset++ }
+		if offset < source.len && source[offset] == `:`
+			&& (offset + 1 == source.len || source[offset + 1] != `=`) {
+			return true
+		}
+	}
+	return false
+}
+
 fn fastc_packed_name(info flat.PackedArray) string {
 	return 'VfpArray_${info.len}_${flat.source_type_name(info.elem)}'
 }
@@ -15,21 +31,26 @@ fn fastc_packed_info(typ u32) ?flat.PackedArray {
 	if !name.starts_with('VfpArray_') { return none }
 	count := name[9..].all_before('_')
 	elem := name.all_after_last('_')
-	return flat.packed_array(flat.source_type_id('\$packed([${count}]${elem})'))
+	return flat.packed_array(flat.source_type_id(flat.packed_array_name(count, elem)))
 }
 
-fn fastc_scan_packed_type(mut scan scanner.Scanner) !flat.PackedArray {
-	if scan.scan() != .name || scan.lit != 'packed' || scan.scan() != .lpar
-		|| scan.scan() != .lsbr || scan.scan() != .number {
-		return error('expected `\$packed([N]T)`')
+// The opening bracket has already been consumed. Commit the lookahead
+// only after recognizing a complete packed initializer or type annotation.
+fn fastc_scan_packed_type(mut scan scanner.Scanner) ?flat.PackedArray {
+	mut probe := scan
+	mut tok := probe.scan()
+	mut size := ''
+	if tok == .number {
+		size = probe.lit
+		tok = probe.scan()
 	}
-	count := scan.lit
-	if scan.scan() != .rsbr || scan.scan() != .name { return error('expected fixed-width element') }
-	elem := scan.lit
-	info := flat.packed_array(flat.source_type_id('\$packed([${count}]${elem})')) or {
-		return error('invalid packed array length or element type')
-	}
-	if count != info.len.str() || scan.scan() != .rpar { return error('invalid packed array type') }
+	if tok != .rsbr || probe.scan() != .name { return none }
+	elem := probe.lit
+	if probe.scan() != .lcbr || probe.scan() != .name { return none }
+	count := probe.packed_array_length(size)?
+	info := flat.packed_array(flat.source_type_id(flat.packed_array_name(count, elem)))?
+	if count != info.len.str() { return none }
+	scan = probe
 	return info
 }
 
@@ -39,7 +60,7 @@ fn fastc_packed_runtime(sources []FastcSourceFile, prefs &pref.Preferences) stri
 	mut width := 0
 	mut declarations := map[string]string{}
 	for file in sources {
-		if !file.source.contains(r'$packed') { continue }
+		if !fastc_has_packed_attribute(file.source) { continue }
 		mut scan := scanner.new_scanner(prefs, .normal)
 		scan.init(token.File.unindexed(file.path, file.source.len), file.source)
 		for {
@@ -49,9 +70,8 @@ fn fastc_packed_runtime(sources []FastcSourceFile, prefs &pref.Preferences) stri
 				bits := int(flat.integer_width(scan.lit))
 				if bits > width { width = bits }
 			}
-			if tok != .dollar { continue }
-			mut probe := scan
-			info := fastc_scan_packed_type(mut probe) or { continue }
+			if tok != .lsbr { continue }
+			info := fastc_scan_packed_type(mut scan) or { continue }
 			if info.bits > width { width = info.bits }
 			name := fastc_packed_name(info)
 			declarations[name] = 'typedef struct { u8 data[${info.bytes}]; } ${name};'
@@ -63,16 +83,8 @@ fn fastc_packed_runtime(sources []FastcSourceFile, prefs &pref.Preferences) stri
 		'\n' + declarations.values().join('\n') + '\n'
 }
 
-fn (mut g Parser) packed_type() !flat.PackedArray {
-	info := fastc_scan_packed_type(mut g.s)!
+fn (mut g Parser) packed_declaration(name string, is_mut bool, info flat.PackedArray) {
 	g.next()
-	return info
-}
-
-fn (mut g Parser) packed_declaration(name string, is_mut bool) ! {
-	info := g.packed_type()!
-	g.expect(.lcbr)!
-	g.expect(.rcbr)!
 	g.consume_statement_end()
 	typ := fastc_packed_name(info)
 	g.set_scoped_local(name, FastcLocal{ typ: flat.source_type_id(typ), is_mut: is_mut })
@@ -277,10 +289,13 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 	if g.tok == .key_sizeof {
 		g.next()
 		g.expect(.lpar)!
-		if g.tok == .dollar {
-			info := g.packed_type()!
-			code = info.bytes.str()
-		} else {
+		if g.tok == .lsbr {
+			if info := fastc_scan_packed_type(mut g.s) {
+				g.next()
+				code = info.bytes.str()
+			}
+		}
+		if code == '' {
 			name := g.lit
 			if name in g.locals {
 				code = 'sizeof(${g.packed_base(name)})'

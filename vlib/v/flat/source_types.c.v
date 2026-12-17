@@ -105,7 +105,9 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.starts_with('...') { shape.set(.variadic) }
 	if text.starts_with('[]') { shape.set(.array_type) }
 	if text.starts_with('map[') { shape.set(.map_type) }
-	if text.starts_with('[') { shape.set(.leading_bracket) }
+	// A packed type carries its own layout. Ordinary [N]T decomposition
+	// would include the storage attribute in the element name.
+	if text.starts_with('[') && packed_element(text) == '' { shape.set(.leading_bracket) }
 	if text.starts_with('?') { shape.set(.option_type) }
 	if text.starts_with('!') { shape.set(.result_type) }
 	if text.starts_with('mut ') { shape.set(.mutable_type) }
@@ -178,7 +180,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
 		else { false }
 	}
-	if builtin || is_custom_integer_name(text) || packed_element(text) != '' {
+	if builtin || is_custom_integer_name(text) {
 		shape.set(.builtin_alias)
 	} else {
 		query.set(.struct_candidate)

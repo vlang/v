@@ -1,5 +1,5 @@
 vlib/v/checker/tests/arbitrary_width_integer_packed_address.vv:6:7: error: cannot take the address of a bit-packed array element
-    4 |     mut a := $packed([8]u7){}
+    4 |     mut a := [8]u7{packed: true}
     5 |     a[0] = 3
     6 |     p := &a[0]
       |          ~~~~~
@@ -12,7 +12,7 @@ vlib/v/checker/tests/arbitrary_width_integer_packed_address.vv:8:6: error: canno
       |         ~~~~~~~
     9 |     _ = ordinary(a)
    10 | }
-vlib/v/checker/tests/arbitrary_width_integer_packed_address.vv:9:15: error: cannot use `$packed([8]u7)` as `[8]u7` in argument 1 to `ordinary`
+vlib/v/checker/tests/arbitrary_width_integer_packed_address.vv:9:15: error: cannot use `[8]u7{packed: true}` as `[8]u7` in argument 1 to `ordinary`
     7 |     println(p)
     8 |     _ = a[0..4]
     9 |     _ = ordinary(a)

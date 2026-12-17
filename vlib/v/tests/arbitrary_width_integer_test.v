@@ -143,7 +143,7 @@ fn test_integer_power_wraps_at_declared_width() {
 	values[0] **= 3
 	assert values[0] == 88
 	assert values[1] == 5
-	mut packed := $packed([3]u7){}
+	mut packed := [3]u7{packed: true}
 	packed[0] = 127
 	packed[1] = 6
 	packed[2] = 127
@@ -222,8 +222,8 @@ fn test_compact_integer_storage_and_packed_arrays() {
 	assert sizeof(u129) == 17
 	assert sizeof(Compact) == 5
 	assert sizeof([8]u7) == 8
-	assert sizeof($packed([8]u7)) == 7
-	mut a := $packed([8]u7){}
+	assert sizeof([8]u7{packed: true}) == 7
+	mut a := [8]u7{packed: true}
 	assert a.len == 8
 	for i in 0 .. 8 { a[i] = u7(i * 13 + 1) }
 	for i in 0 .. 8 {
@@ -238,12 +238,12 @@ fn test_compact_integer_storage_and_packed_arrays() {
 		assert value == a[index]
 	}
 	assert a.str() == '[1, 14, 27, 41, 53, 66, 84, 92]'
-	mut b := $packed([4]i9){}
+	mut b := []i9{len: 4, packed: true}
 	b[2] = i9(-200)
 	b[1] = 100
 	assert b[2] == -200
 	assert b[1] == 100
-	mut c := $packed([3]u65){}
+	mut c := [3]u65{packed: true}
 	c[1] = u65(1) << 64
 	assert c[1] == u65(1) << 64
 	assert c[2] == 0
@@ -257,11 +257,11 @@ fn test_compact_integer_storage_and_packed_arrays() {
 struct PackedRow {
 mut:
 	flag u8
-	cols $packed([8]u7)
+	cols [8]u7{packed: true}
 	last u8
 }
 
-fn read_packed(a $packed([8]u7)) u7 {
+fn read_packed(a [8]u7{packed: true}) u7 {
 	return a[3]
 }
 
@@ -270,6 +270,11 @@ fn test_integer_arrays_in_records_and_parameters() {
 	mut r := PackedRow{}
 	r.cols[3] = 77
 	assert read_packed(r.cols) == 77
+	mut other := []u7{len: 8, packed: true}
+	other[3] = 101
+	assert sizeof(other) == 7
+	assert other.len == 8
+	assert read_packed(other) == 101
 	assert r.last == 0
 	assert r.cols[2] == 0
 	mut seq := [3]u24{}
@@ -335,7 +340,7 @@ fn test_integer_stride_map_keys_and_packed_byte_boundary() {
 	m[u24(0x20000)] = 'two'
 	assert m[u24(0x10000)] == 'one'
 	assert m[u24(0x20000)] == 'two'
-	mut z := $packed([16]u1){}
+	mut z := [16]u1{packed: true}
 	z[7] = 1
 	z[8] = 1
 	z[7] ^= 1

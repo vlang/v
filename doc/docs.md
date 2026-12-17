@@ -1000,19 +1000,25 @@ constant. On the C backend an integer occupies the smallest whole number of byte
 hold it. For example, `u24` uses three bytes and `u129` uses seventeen. Arithmetic uses a
 scalar or fixed 64-bit words and needs no heap allocation.
 
-Ordinary arrays give each element its own bytes. `$packed([N]T)` lays out fixed-width
-integers back to back in a fixed array. The first element begins at the low bit of the
-first byte. Padding occurs only after the final element. Indexing reads and writes a value,
-so you cannot take a pointer to a bit-packed element.
+Ordinary arrays give each element its own bytes. Use `[N]T{packed: true}` to store
+fixed-width integers back to back across byte boundaries. `[]T{len: N, packed: true}`
+makes the same fixed-size array. Both forms require a positive decimal literal for `N`.
+Use the bracketed length in field declarations and function signatures.
+
+The first element begins at the low bit of the first byte. Padding occurs only after
+the final element. You can read and write elements by index, but you cannot take the
+address of a packed element or slice a packed array.
 
 ```v
 fn main() {
-	mut samples := $packed([8]u7){}
+	mut samples := [8]u7{packed: true}
 	samples[1] = 100
 	samples[2] = 17
 	assert samples[1] == 100
 	assert samples[2] == 17
-	assert sizeof($packed([8]u7)) == 7
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
 	assert sizeof([8]u7) == 8
 }
 ```
@@ -1027,7 +1033,7 @@ The C, native AMD64 and native ARM64 backends support the full range of integer 
 On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
 multiword integers uses temporary storage on the stack.
 
-`$packed` fixed arrays support indexing, updates and iteration on C, native AMD64,
+Bit-packed fixed arrays support indexing, updates and iteration on C, native AMD64,
 native ARM64, WebAssembly, the evaluator, JavaScript and FastC. The byte layout is the
 same on each backend, including for elements wider than 64 bits. WebAssembly's restrictions
 on ordinary fixed arrays still apply. The JavaScript compatibility generator uses

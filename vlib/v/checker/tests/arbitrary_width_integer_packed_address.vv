@@ -1,7 +1,7 @@
 fn ordinary(values [8]u7) u7 { return values[0] }
 
 fn main() {
-	mut a := $packed([8]u7){}
+	mut a := [8]u7{packed: true}
 	a[0] = 3
 	p := &a[0]
 	println(p)

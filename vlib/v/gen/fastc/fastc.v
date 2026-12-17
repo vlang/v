@@ -2282,7 +2282,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		}
 		translated:                    source_file.header.translated
 		source_has_select:             source_file.header.has_select
-		source_has_packed:             source_file.source.contains(r'$packed')
+		source_has_packed:             fastc_has_packed_attribute(source_file.source)
 		has_startup_inits:             ctx.has_startup_inits
 		has_cleanup_hooks:             ctx.has_cleanup_hooks
 		s:                             scanner.new_scanner(prefs, .normal)

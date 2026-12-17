@@ -2,68 +2,56 @@ module parser
 
 import v.flat
 
-fn (mut p Parser) starts_packed_integer() bool {
-	return p.tok == .dollar && p.peek() == .name && p.peek_lit == 'packed'
+// Both [8]u7{packed: true} and []u7{len: 8, packed: true} denote the
+// same fixed array, including in signatures, fields and sizeof.
+fn (mut p Parser) packed_array_type(size string, elem string, start int) ?string {
+	if p.tok != .lcbr || p.peek() != .name || (p.peek_lit != 'packed'
+		&& (size != '' || p.peek_lit != 'len')) {
+		return none
+	}
+	mut probe := p.s
+	count := probe.packed_array_length(size)?
+	for p.tok != .rcbr && p.tok != .eof { p.next() }
+	p.check(.rcbr)
+	width := int(flat.integer_width(elem))
+	n := count.int()
+	if p.prefs.is_fmt { return flat.packed_array_name(count, elem) }
+	if n < 1 || count != n.str() {
+		p.record_diagnostic_span('packed arrays need a positive decimal literal length', start, p.prev_tok_end)
+	} else if width == 0 || elem[0] !in [`i`, `u`] {
+		p.record_diagnostic_span('packed arrays require a fixed-width integer element', start, p.prev_tok_end)
+	} else if n > 2147483640 / width {
+		p.record_diagnostic_span('packed array is too large', start, p.prev_tok_end)
+	} else if !flat.is_custom_integer_name(elem) && p.prefs.backend !in ['js', 'wasm'] {
+		// Standard widths already occupy a whole number of bytes.
+		return '[${count}]${elem}'
+	} else {
+		return flat.packed_array_name(count, elem)
+	}
+	return '[1]u8'
 }
 
-// A packed scalar has an integral byte size. A packed fixed array has one
-// continuous bit sequence with padding only after the final element.
-fn (mut p Parser) packed_integer_type() string {
-	start := p.tok_pos
-	p.next()
-	p.next()
-	p.check(.lpar)
-	mut count := 0
-	array := p.tok == .lsbr
-	if array {
-		p.next()
-		text := p.lit
-		count = text.int()
-		if count < 1 || text != count.str() {
-			p.record_diagnostic('expected a positive decimal array length in `\$packed`', p.tok_pos)
-		}
-		if p.tok != .rsbr { p.next() }
-		p.check(.rsbr)
-	}
-	name := p.expect_name()
-	p.check(.rpar)
-	width := int(flat.integer_width(name))
-	if width == 0 || count > 2147483640 / width {
-		p.record_diagnostic_span('`\$packed` expects a fixed-width integer or a fixed array of integers', start, p.prev_tok_end)
-		return 'u8'
-	}
-	inner := if array { '[${count}]${name}' } else { name }
-	// Standard widths can use ordinary fixed arrays wherever those have a
-	// lowering. JS and WASM need the packed marker even for whole bytes.
-	if !p.prefs.is_fmt && (!array || (!flat.is_custom_integer_name(name)
-		&& p.prefs.backend !in ['js', 'wasm'])) {
-		return inner
-	}
-	return '\$packed(${inner})'
-}
-
-fn (mut p Parser) packed_integer_expr() flat.NodeId {
-	start := p.tok_pos
-	name := p.packed_integer_type()
+fn (mut p Parser) packed_array_init(size string, elem string, start int) ?flat.NodeId {
+	// Keep the original initializer fields and their comments for vfmt.
+	if p.prefs.is_fmt { return none }
+	name := p.packed_array_type(size, elem, start)?
 	typ := flat.source_type_id(name)
-	if name.contains('[') {
-		p.check(.lcbr)
-		p.check(.rcbr)
-		return p.add_node(flat.Node{
-			kind:         .array_init
-			source_value: typ
-			typ:          typ
-			pos:          p.span_to(start)
-		})
-	}
-	p.check(.lpar)
-	inner := p.cast_value_expr()
-	p.check(.rpar)
 	return p.add_node(flat.Node{
-		kind:           .cast_expr
-		source_value:   typ
-		children_start: p.add_child(inner)
-		children_count: 1
-		pos:            p.span_to(start)
+		kind:         .array_init
+		source_value: typ
+		typ:          typ
+		pos:          p.span_to(start)
 	})
+}
+
+// Valid packed initializers have already been consumed. Reject a misplaced
+// attribute instead of silently constructing an ordinary array.
+fn (mut p Parser) invalid_packed_field(start int, end int, dynamic bool) {
+	if p.prefs.is_fmt { return }
+	message := if dynamic {
+		'expected `[]T{len: N, packed: true}` with a positive decimal literal length'
+	} else {
+		'expected `[N]T{packed: true}` with no other initializer fields'
+	}
+	p.record_diagnostic_span(message, start, end)
 }

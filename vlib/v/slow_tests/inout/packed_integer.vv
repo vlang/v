@@ -1,11 +1,11 @@
 struct Row {
 mut:
 	before u8
-	a $packed([8]u7)
+	a [8]u7{packed: true}
 	after u8
 }
 
-fn read_cell(a $packed([8]u7), i int) u7 {
+fn read_cell(a [8]u7{packed: true}, i int) u7 {
 	return a[i]
 }
 
@@ -22,8 +22,8 @@ fn main() {
 	println(int(r.a[0]))
 	println(int(r.a[1]))
 
-	mut a := $packed([8]u7){}
-	println(sizeof($packed([8]u7)))
+	mut a := []u7{len: 8, packed: true}
+	println(sizeof([8]u7{packed: true}))
 	println(a.len)
 	for i in 0 .. 8 {
 		a[i] = u7(i * 13 + 1)
@@ -32,13 +32,14 @@ fn main() {
 	duplicate[0]++
 	assert int(a[0]) == 1
 	assert int(duplicate[0]) == 2
+	assert int(read_cell(a, 0)) == 1
 	a[3]++
 	a[6] += 5
 	for i, value in a {
 		assert a[i] == value
 		println(int(value))
 	}
-	mut b := $packed([4]i9){}
+	mut b := [4]i9{packed: true}
 	b[1] = 100
 	b[2] = i9(-200)
 	b[3] = 255
@@ -48,13 +49,13 @@ fn main() {
 	println(int(b[1]))
 	println(int(b[2]))
 	println(int(b[3]))
-	mut flags := $packed([16]u1){}
+	mut flags := [16]u1{packed: true}
 	flags[7] = 1
 	flags[8] = 1
 	flags[7] ^= 1
 	println(int(flags[7]))
 	println(int(flags[8]))
-	mut wide := $packed([3]u65){}
+	mut wide := []u65{len: 3, packed: true}
 	wide[1] = u65(1) << 64
 	wide[2] = 17
 	wide[1] += 7
@@ -71,7 +72,7 @@ fn main() {
 	println(int(wide[2]))
 	println(wide)
 	println(b.str())
-	mut bytes := $packed([2]u8){}
+	mut bytes := [2]u8{packed: true}
 	bytes[1] = 201
 	println(int(bytes[1]))
 }

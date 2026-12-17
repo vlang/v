@@ -3543,8 +3543,11 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 		return g.unsupported('redeclaration of `${name}`')
 	}
 	g.next()
-	if g.source_has_packed && g.tok == .dollar && g.dollar_keyword_is('packed') {
-		return g.packed_declaration(name, is_mut)
+	if g.source_has_packed && g.tok == .lsbr {
+		if info := fastc_scan_packed_type(mut g.s) {
+			g.packed_declaration(name, is_mut, info)
+			return
+		}
 	}
 	if g.source_has_packed && g.tok == .name {
 		if info := g.packed_wide_operand(g.lit, g.s) {
