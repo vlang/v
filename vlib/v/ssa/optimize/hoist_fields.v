@@ -34,6 +34,8 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 	mut groups := []FieldGroup{}
 	mut dead := map[ssa.ValueID]bool{}
 	mut whole_loads := []ssa.ValueID{}
+	mut field_reads := []ssa.ValueID{}
+	mut field_read_addrs := []ssa.ValueID{}
 	for fi in 0 .. m.funcs.len {
 		func := m.funcs[fi]
 		if func.blocks.len < 2 {
@@ -106,6 +108,8 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 				}
 				groups.clear()
 				whole_loads.clear()
+				field_reads.clear()
+				field_read_addrs.clear()
 				slot_elem := m.type_store.types[m.values[slot].typ].elem_type
 				for use in m.values[slot].uses {
 					u := m.values[use]
@@ -129,6 +133,22 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 						continue
 					}
 					ptr := m.type_store.types[u.typ]
+					if ptr.kind == .ptr_t && ptr.elem_type > 0
+						&& m.type_store.types[ptr.elem_type].kind == .struct_t {
+						// A nested record, such as a string field, read whole: like a
+						// whole read, it can load from the unchanged source in place.
+						for reader in u.uses {
+							r := m.values[reader]
+							if r.kind != .instruction || m.instrs[r.index].op != .load
+								|| r.typ != ptr.elem_type {
+								src = 0
+								break
+							}
+							field_reads << reader
+							field_read_addrs << use
+						}
+						continue
+					}
 					if ptr.kind != .ptr_t || !memory_is_scalar(m, ptr.elem_type) {
 						src = 0
 						continue
@@ -182,6 +202,15 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 							break
 						}
 					}
+					for fr in field_reads {
+						if src == 0 {
+							break
+						}
+						if !memory_unchanged_between(m, m.instrs[m.values[fr].index].block,
+							copied_id, fr) {
+							src = 0
+						}
+					}
 				}
 				// Replacing every read lets the copy die; keep wide records copied.
 				forward := src != 0 && groups.len <= hoist_forward_fields
@@ -223,6 +252,17 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 						])
 						m.replace_uses(wl, fresh)
 						dead[wl] = true
+					}
+					for i, fr in field_reads {
+						fr_block := m.instrs[m.values[fr].index].block
+						pos := m.blocks[fr_block].instrs.index(fr)
+						old_addr := m.instrs[m.values[field_read_addrs[i]].index]
+						addr := insert_instr_at(mut m, fr_block, pos, .get_element_ptr,
+							m.values[field_read_addrs[i]].typ, [src, old_addr.operands[1]])
+						fresh := insert_instr_at(mut m, fr_block, pos + 1, .load, m.values[fr].typ,
+							[addr])
+						m.replace_uses(fr, fresh)
+						dead[fr] = true
 					}
 					// Nothing reads the copy now: drop it with its field addresses.
 					for use in m.values[slot].uses {

@@ -46,6 +46,7 @@ fn (tc &TypeChecker) new_check_tail_prepared() &CheckTailPrepared {
 // current: the checker points to the header until the next check, long after
 // the caller has released that arena. It returns nil when the arena cannot be
 // left, and the scans after the check then work as they do without a pool.
+@[unsafe]
 fn (tc &TypeChecker) new_check_tail_prepared_outside(scope voidptr) &CheckTailPrepared {
 	$if prealloc {
 		if scope != unsafe { nil } {

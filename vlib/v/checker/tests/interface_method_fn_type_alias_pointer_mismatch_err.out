@@ -1,4 +1,4 @@
-vlib/v/checker/tests/interface_method_fn_type_alias_pointer_mismatch_err.vv:21:9: warning: a function that is not `@[unsafe]` should not return a null `&EquivalentHandler`; return `?&EquivalentHandler` or mark the function `@[unsafe]`
+vlib/v/checker/tests/interface_method_fn_type_alias_pointer_mismatch_err.vv:21:9: error: a function that is not `@[unsafe]` cannot return a null `&EquivalentHandler`; return `?&EquivalentHandler` or mark the function `@[unsafe]`
    19 | fn (_ PointerCallbackProvider) callback() &EquivalentHandler {
    20 |     // The callback is never called; nil only supplies the deliberately mismatched return value.
    21 |     return unsafe { nil }

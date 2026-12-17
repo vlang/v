@@ -252,6 +252,22 @@ fn test_timsort_stability() {
 	assert a[3].val == 3
 }
 
+fn test_timsort_merges_runs_stably() {
+	mut a := []TimPair{len: 300, init: TimPair{(index * 7) % 11, index}}
+	mut expected := []TimPair{cap: a.len}
+	for key in 0 .. 11 {
+		for pair in a {
+			if pair.key == key {
+				expected << pair
+			}
+		}
+	}
+	timsort(mut a, fn (x TimPair, y TimPair) bool {
+		return x.key < y.key
+	})
+	assert a == expected
+}
+
 fn test_timsort_matches_merge_sort() {
 	max_len := 300
 	mut aux := []int{len: max_len}

@@ -63,7 +63,7 @@ pub fn privkey_from_string(s string) !PrivateKey {
 	defer {
 		C.mbedtls_pk_free(&pk)
 	}
-	ret := C.mbedtls_pk_parse_key(&pk, buf.data, uint(buf.len), unsafe { nil }, 0, C.mbedtls_ctr_drbg_random,
+	ret := C.mbedtls_pk_parse_key(&pk, buf.data, uint(buf.len), nil, 0, C.mbedtls_ctr_drbg_random,
 		voidptr(&ctr_drbg))
 	if ret != 0 {
 		return error_with_code('crypto.ecdsa: mbedtls_pk_parse_key failed (not an unencrypted EC private key?)',
