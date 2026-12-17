@@ -7068,6 +7068,9 @@ With `-gc vgc`, `-d vgc_parallel_mark` enables helper threads for the mark phase
 Mark bits are updated with 32-bit atomic compare-and-swap; only the shared work queue is locked,
 so this is opt-in because queue contention can cost more than it saves on small heaps. The
 GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
+`-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
+`vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
+collector does not pay for them.
 
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.

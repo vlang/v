@@ -397,7 +397,9 @@ fn vgc_mark_worker() {
 			continue
 		}
 		round = 0
-		C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		}
 		vgc_scan_work_obj(obj_addr)
 	}
 	C.vgc_atomic_add_u32(&vgc_heap.gc_workers_done, 1)
@@ -445,8 +447,10 @@ fn vgc_scan_work_obj(obj_addr uint) {
 	if span == unsafe { nil } || span.noscan {
 		return
 	}
-	C.vgc_counter_add_atomic(&vgc_heap.gc_spans_visited, u64(1))
-	C.vgc_counter_add_atomic(&vgc_heap.gc_objs_scanned, u64(1))
+	$if vgc_mark_stats ? {
+		C.vgc_counter_add_atomic(&vgc_heap.gc_spans_visited, u64(1))
+		C.vgc_counter_add_atomic(&vgc_heap.gc_objs_scanned, u64(1))
+	}
 	if span.has_ptrmap {
 		vgc_scan_precise(obj_addr, span.ptrmap, span.ptr_words)
 	} else {
@@ -467,7 +471,9 @@ fn vgc_drain_mark_work() {
 		if obj_addr == 0 {
 			break
 		}
-		C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_gets, u64(1))
+		}
 		vgc_scan_work_obj(obj_addr)
 	}
 }
@@ -656,7 +662,9 @@ fn vgc_work_put_locked(addr uint) {
 		buf.obj[buf.nobj] = addr
 		buf.nobj++
 	}
-	C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+	$if vgc_mark_stats ? {
+		C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+	}
 }
 
 // Add a pointer to the mark work queue
@@ -686,7 +694,9 @@ fn vgc_work_put(addr uint) {
 			buf.obj[buf.nobj] = addr
 			buf.nobj++
 		}
-		C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+		$if vgc_mark_stats ? {
+			C.vgc_counter_add_atomic(&vgc_heap.gc_work_puts, u64(1))
+		}
 		return
 	}
 
@@ -959,7 +969,9 @@ fn vgc_memory_use() uint {
 // It is the P0 density proxy: with the current object queue, spans_visited
 // counts span visits (one per dequeued scanable object), so objs_scanned /
 // spans_visited is ~1. A span queue (P1) should push it above 1 on
-// high-fanout heaps.
+// high-fanout heaps. The default object-queue marker only counts with
+// -d vgc_mark_stats, so the default collector pays nothing for them; the
+// GreenTea span queue (-d vgc_greentea) always counts.
 pub struct VGCMarkStats {
 pub:
 	work_puts     u64 // objects enqueued for scanning
@@ -973,7 +985,8 @@ pub:
 	single_spans  u64 // spans scanned via the representative fast path
 }
 
-// vgc_mark_stats returns the current GreenTea baseline counters.
+// vgc_mark_stats returns the current GreenTea baseline counters. Without
+// -d vgc_mark_stats or -d vgc_greentea, the mark counters stay zero.
 pub fn vgc_mark_stats() VGCMarkStats {
 	return VGCMarkStats{
 		work_puts:     C.vgc_counter_load(&vgc_heap.gc_work_puts)
