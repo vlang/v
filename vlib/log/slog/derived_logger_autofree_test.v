@@ -28,3 +28,23 @@ fn test_derived_loggers_compile_and_log_with_autofree() {
 	assert out.contains('"msg":"c","n":1}'), out
 	assert out.contains('"msg":"d","g":{"ok":true}}'), out
 }
+
+// SampledHandler and AsyncHandler keep their inner handler behind a pointer,
+// so wrapping and deriving them compiles and works with -autofree too.
+fn test_wrapping_handlers_compile_and_log_with_autofree() {
+	mut cap := &AutofreeCapture{}
+	jh := new_json_handler(io.Writer(cap), HandlerOptions{})
+	async_h := new_async_handler(new_sampled_handler(jh, 2), 8)
+	l := new_logger(async_h)
+	l.warn('skipped')
+	l.warn('kept')
+	// a derived handler samples with its own counter
+	req := l.with(str_attr('req', 'r1')).with_group('g')
+	req.warn('skipped2', int_attr('n', 1))
+	req.warn('kept2', int_attr('n', 2))
+	async_h.close()
+	out := cap.buf.bytestr()
+	assert out.contains('"msg":"kept"}'), out
+	assert out.contains('"msg":"kept2","req":"r1","g":{"n":2}}'), out
+	assert !out.contains('skipped'), out
+}

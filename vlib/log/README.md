@@ -145,3 +145,25 @@ Built-in handlers: `TextHandler`, `JSONHandler`, `MultiHandler` and
 `DiscardHandler`. `HandlerOptions` supports a fixed or runtime adjustable level,
 `replace_attr` for redaction, time format, local time and source capture (when
 compiled with call site support).
+
+### Wrapping handlers
+
+`SampledHandler` forwards one record in every N (deterministic) or with
+probability 1/N (random). `AsyncHandler` moves formatting and I/O to a worker
+thread. Each queued record carries the context it was logged with, and
+handlers derived with `with`/`with_group` share the worker and queue of the
+handler they were derived from: closing any of them flushes every queued
+record and stops the shared worker. Because it buffers records, it is lossy
+on abrupt exit: call `close()` to drain the queue before shutting down.
+
+```v
+import log.slog
+import os
+
+fn main() {
+	h := slog.new_json_handler(os.stderr(), slog.HandlerOptions{})
+	async_h := slog.new_async_handler(slog.new_sampled_handler(h, 10), 1024)
+	defer { async_h.close() }
+	slog.new_logger(async_h).info('sampled and asynchronous')
+}
+```
