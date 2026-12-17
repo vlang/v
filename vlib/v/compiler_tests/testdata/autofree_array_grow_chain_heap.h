@@ -1,6 +1,8 @@
 #ifndef AUTOFREE_ARRAY_GROW_CHAIN_HEAP_H
 #define AUTOFREE_ARRAY_GROW_CHAIN_HEAP_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "Array growth allocation tests require -d track_heap"
 #endif
@@ -11,7 +13,7 @@ static void *grow_heap_live[GROW_HEAP_SLOTS];
 static int grow_heap_tracking;
 static int grow_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (!grow_heap_tracking || !pointer) return;
     for (int i = 0; i < GROW_HEAP_SLOTS; i++) {

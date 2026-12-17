@@ -1,6 +1,8 @@
 #ifndef NET_RESOLVE_HEAP_TRACKING_H
 #define NET_RESOLVE_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "net resolve allocation tests require -d track_heap"
 #endif
@@ -13,7 +15,7 @@ static unsigned long long net_heap_sizes[NET_HEAP_SLOTS];
 static int net_heap_enabled;
 static int net_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     if (!net_heap_enabled || !pointer) return;
     for (int i = 0; i < NET_HEAP_SLOTS; i++) {
         if (!net_heap_live[i]) {
