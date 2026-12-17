@@ -457,6 +457,41 @@ their existing conservative behavior. This change does not fix their replacement
 arbitrary indexed custom-resource moves safe. Functions marked `@[manualfree]` remain responsible
 for their own cleanup.
 
+## Autofree array growth
+
+With `-autofree` and no garbage collector, an array that outgrows its buffer keeps the old
+buffer until the array itself is released, and then releases both. A copy of the array taken
+before the growth, such as a by-value argument, stays readable until then. This applies to
+struct fields and arrays grown through `mut` parameters as well as to locals. A local array
+that is never copied, sliced or borrowed releases each outgrown buffer at once.
+
+Copying a field out of an owned local struct copies the field's storage, because the local
+still releases that field when it leaves scope.
+
+```v
+struct Bag {
+mut:
+	items []int
+}
+
+fn read_while_growing(view []int, mut bag Bag) int {
+	for i in 0 .. 100 {
+		bag.items << i
+	}
+	return view[0] + view.len
+}
+
+fn main() {
+	mut bag := Bag{}
+	bag.items << 7
+	assert read_while_growing(bag.items, mut bag) == 8
+	assert bag.items.len == 101
+}
+```
+
+`vlib/v/compiler_tests/autofree_array_grow_chain_test.v` checks that these buffers are
+released.
+
 ## Enabling the check in your own build
 
 ```bash
