@@ -3500,7 +3500,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		}
 		if c_variadic_start >= 0 && ai - 1 >= c_variadic_start {
 			if g.is_float_type(arg_val.typ) {
-				g.load_float_bits_to_reg(arg_id, 8)
+				if g.is_f32_type(arg_val.typ) {
+					// C promotes an unnamed float argument to double before passing it.
+					g.load_float_operand(arg_id, 16)
+					g.emit32(asm_fmov_x_d(Reg(8), 16))
+				} else {
+					g.load_float_bits_to_reg(arg_id, 8)
+				}
 				g.emit_store_sp(8, stack_off)
 				stack_off += 8
 			} else {
