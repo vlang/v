@@ -9,6 +9,7 @@ algorithms from RFC 7518 (JWA) and RFC 8037 (EdDSA).
 - `HS256`: HMAC using SHA-256 (symmetric)
 - `HS384`: HMAC using SHA-384 (symmetric)
 - `HS512`: HMAC using SHA-512 (symmetric)
+- `RS256`: RSASSA-PKCS1-v1_5 using SHA-256 (asymmetric, RSA keys of at least 2048 bits)
 - `EdDSA`: Ed25519 signature algorithm (asymmetric)
 
 In accordance with security best practices, `none` and arbitrary unapproved
@@ -18,6 +19,7 @@ Every verification call requires `VerifyOptions.algorithm`. Choose this algorith
 from trusted application configuration for the verification key. Do not derive it
 from the token header. For Ed25519 public keys, always select `.eddsa`; selecting an
 HMAC algorithm would allow anyone who knows the public key to forge tokens.
+Likewise, verify RS256 tokens only with `algorithm: .rs256` and an RSA public key.
 
 Registered timestamp claims (`exp`, `nbf`, `iat`) use signed 64-bit integer Unix
 seconds. Verification rejects malformed JSON and claims that cannot be decoded as
@@ -120,6 +122,40 @@ fn main() {
 	// Verify using Ed25519 public key
 	tok := jwt.verify[jwt.StandardClaims](token, pubkey, jwt.VerifyOptions{
 		algorithm: .eddsa
+	})!
+	println('Verified subject: ${tok.claims.sub or { '' }}')
+}
+```
+
+### Asymmetric Signatures (RS256 / RSA)
+
+RS256 signs with an RSA private key and verifies with the matching RSA public key.
+Both keys are PEM or DER encoded and must have a modulus of at least 2048 bits;
+smaller keys and non-RSA public keys are rejected. Verification must select
+`algorithm: .rs256`.
+
+```v
+import os
+import time
+import x.crypto.jwt
+
+fn main() {
+	private_pem := os.read_file('private.pem')!
+	public_pem := os.read_file('public.pem')!
+
+	claims := jwt.StandardClaims{
+		sub: 'rsa-user'
+		exp: time.now().unix() + 600
+	}
+
+	// Sign using the RSA private key
+	token := jwt.sign_with_secret(claims, private_pem, jwt.SignOptions{
+		algorithm: .rs256
+	})!
+
+	// Verify using the RSA public key
+	tok := jwt.verify_with_secret[jwt.StandardClaims](token, public_pem, jwt.VerifyOptions{
+		algorithm: .rs256
 	})!
 	println('Verified subject: ${tok.claims.sub or { '' }}')
 }

@@ -400,7 +400,7 @@ fn C.mbedtls_pk_get_type(ctx &C.mbedtls_pk_context) i32
 
 // mbedtls_pk_get_bitlen is not exposed by net.mbedtls; RS256 checks the RSA
 // modulus size with it (RFC 7518 §3.3).
-fn C.mbedtls_pk_get_bitlen(ctx &C.mbedtls_pk_context) usize
+fn C.mbedtls_pk_get_bitlen(ctx &C.mbedtls_pk_context) uint
 
 // Named mbedTLS selectors for RS256 (PKCS#1 v1.5 with SHA-256 over an RSA
 // key, RFC 7518 §3.3). Values confirmed against the vendored headers, not
@@ -483,7 +483,7 @@ fn rsa_sign_pkcs1v15_sha256(key []u8, data []u8) ![]u8 {
 	if parse_ret != 0 {
 		return error('mbedtls_pk_parse_key failed: ${parse_ret}')
 	}
-	if C.mbedtls_pk_get_bitlen(&pk) < usize(rs256_min_rsa_bits) {
+	if C.mbedtls_pk_get_bitlen(&pk) < uint(rs256_min_rsa_bits) {
 		return error('RS256 requires an RSA key of at least ${rs256_min_rsa_bits} bits')
 	}
 
@@ -525,7 +525,7 @@ fn rsa_verify_pkcs1v15_sha256(key []u8, data []u8, sig []u8) !bool {
 	if C.mbedtls_pk_get_type(&pk) != mbedtls_pk_rsa {
 		return error('RS256 requires an RSA public key')
 	}
-	if C.mbedtls_pk_get_bitlen(&pk) < usize(rs256_min_rsa_bits) {
+	if C.mbedtls_pk_get_bitlen(&pk) < uint(rs256_min_rsa_bits) {
 		return error('RS256 requires an RSA key of at least ${rs256_min_rsa_bits} bits')
 	}
 
