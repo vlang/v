@@ -26,7 +26,7 @@ fn test_cached_header_parameter_does_not_conflict_with_merged_imports() {
 }
 
 fn test_cached_module_header_uses_original_source_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cached_module_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cached_module_identity_${os.getpid()}')
 	source := os.join_path(root, 'app', 'html', 'html.v')
 	header := os.join_path(root, 'cache', 'html.vh')
 	os.mkdir_all(os.dir(source))!
@@ -53,7 +53,7 @@ fn test_cached_module_header_uses_original_source_identity() {
 }
 
 fn test_synthetic_vsh_import_has_no_source_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_synthetic_vsh_import_${os.getpid()}.vsh')
+	path := os.join_path(os.vtmp_dir(), 'v_synthetic_vsh_import_${os.getpid()}.vsh')
 	os.write_file(path, '// a comment without it\nfn helper() {}\n')!
 	defer {
 		os.rm(path) or {}
@@ -69,7 +69,7 @@ fn test_synthetic_vsh_import_has_no_source_diagnostics() {
 }
 
 fn test_synthetic_runtime_import_may_match_current_module() {
-	path := os.join_path(os.vtmp_dir(), 'v3_synthetic_self_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_synthetic_self_import_${os.getpid()}.v')
 	os.write_file(path, 'module sync\n')!
 	defer {
 		os.rm(path) or {}
@@ -88,7 +88,7 @@ fn test_synthetic_runtime_import_may_match_current_module() {
 }
 
 fn test_explicit_import_keeps_source_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_explicit_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_explicit_import_${os.getpid()}.v')
 	os.write_file(path, 'import time math\n')!
 	defer {
 		os.rm(path) or {}
@@ -102,7 +102,7 @@ fn test_explicit_import_keeps_source_diagnostics() {
 }
 
 fn test_explicit_unused_import_keeps_source_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_explicit_unused_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_explicit_unused_import_${os.getpid()}.v')
 	os.write_file(path, 'import os\n')!
 	defer {
 		os.rm(path) or {}
@@ -120,7 +120,7 @@ fn test_explicit_unused_import_keeps_source_diagnostics() {
 // A submodule import names its parent module or alias in its module path,
 // which is not an attribute use of that import.
 fn test_submodule_import_path_does_not_use_parent_import() {
-	path := os.join_path(os.vtmp_dir(), 'v3_submodule_import_path_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_submodule_import_path_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for imports, display_name in {
 		'import term as te\nimport te.ui\n': 'te (term)'
@@ -137,7 +137,7 @@ fn test_submodule_import_path_does_not_use_parent_import() {
 }
 
 fn test_qualified_field_and_enum_value_attributes_use_imports() {
-	path := os.join_path(os.vtmp_dir(), 'v3_qualified_member_attribute_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_qualified_member_attribute_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for declaration in ['struct Item {\n\tname string @[schema.Skip]\n}\n',
 		'enum Kind {\n\tfirst @[schema.Skip]\n}\n'] {
@@ -153,7 +153,7 @@ fn test_qualified_field_and_enum_value_attributes_use_imports() {
 }
 
 fn test_sql_table_references_use_imports() {
-	path := os.join_path(os.vtmp_dir(), 'v3_sql_table_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_sql_table_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for import_path in ['schema_base', 'model.schema_base', 'model.schema_base as schema'] {
 		qualifier := if import_path.ends_with(' as schema') { 'schema' } else { 'schema_base' }
@@ -174,7 +174,7 @@ fn test_sql_table_references_use_imports() {
 }
 
 fn test_sql_table_references_leave_unrelated_imports_unused() {
-	path := os.join_path(os.vtmp_dir(), 'v3_sql_unused_table_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_sql_unused_table_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for table_name in ['BaseRegion', 'other.BaseRegion', 'other_schema_base.BaseRegion'] {
 		os.write_file(path, 'import orm\nimport schema_base\nfn run(db orm.Connection) {\n sql db {\n create table ${table_name}\n } or {}\n}\nfn main() {}\n')!
@@ -191,7 +191,7 @@ fn test_sql_table_references_leave_unrelated_imports_unused() {
 }
 
 fn test_sql_table_import_usage_is_scoped_to_its_file() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sql_import_files_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sql_import_files_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	unused_path := os.join_path(root, 'unused.v')
@@ -211,7 +211,7 @@ fn test_sql_table_import_usage_is_scoped_to_its_file() {
 }
 
 fn test_unused_import_index_keeps_only_files_that_need_usage_diagnostics() {
-	root := os.join_path(os.vtmp_dir(), 'v3_unused_import_index_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_unused_import_index_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	used_path := os.join_path(root, 'used.v')
@@ -256,7 +256,7 @@ fn test_unused_import_index_keeps_only_files_that_need_usage_diagnostics() {
 }
 
 fn unused_import_diagnostics(warns_are_errors bool, explicit_warns_are_errors bool) TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'v3_unused_import_prod_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_unused_import_prod_${os.getpid()}.v')
 	os.write_file(path, 'import os\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -283,7 +283,7 @@ fn test_unused_import_stays_a_warning_in_prod_builds() {
 }
 
 fn test_aliased_import_may_have_the_same_basename() {
-	path := os.join_path(os.vtmp_dir(), 'v3_same_basename_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_same_basename_import_${os.getpid()}.v')
 	os.write_file(path, 'module html\n\nimport net.html as net_html\n')!
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -295,7 +295,7 @@ fn test_aliased_import_may_have_the_same_basename() {
 }
 
 fn test_nested_module_can_import_another_module_with_the_same_basename() {
-	root := os.join_path(os.vtmp_dir(), 'v3_nested_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_nested_import_${os.getpid()}')
 	path := os.join_path(root, 'nn', 'layers', 'layer.v')
 	os.mkdir_all(os.dir(path))!
 	defer { os.rmdir_all(root) or {} }
@@ -314,7 +314,7 @@ fn test_nested_module_can_import_another_module_with_the_same_basename() {
 }
 
 fn test_nested_module_rejects_its_canonical_self_import() {
-	root := os.join_path(os.vtmp_dir(), 'v3_nested_self_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_nested_self_import_${os.getpid()}')
 	path := os.join_path(root, 'nn', 'layers', 'layer.v')
 	os.mkdir_all(os.dir(path))!
 	os.mkdir_all(os.join_path(root, 'layers'))!
@@ -330,7 +330,7 @@ fn test_nested_module_rejects_its_canonical_self_import() {
 }
 
 fn test_self_import_identity_is_scoped_to_each_file() {
-	root := os.join_path(os.vtmp_dir(), 'v3_multiple_module_identities_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_multiple_module_identities_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	mut paths := []string{}
 	for parent in ['first', 'second', 'third'] {
@@ -352,7 +352,7 @@ fn test_self_import_identity_is_scoped_to_each_file() {
 }
 
 fn test_manifestless_nested_module_rejects_its_canonical_self_import() {
-	root := os.join_path(os.vtmp_dir(), 'v3_manifestless_self_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_manifestless_self_import_${os.getpid()}')
 	path := os.join_path(root, 'nn', 'layers', 'layer.v')
 	os.mkdir_all(os.dir(path))!
 	os.mkdir_all(os.join_path(root, 'layers'))!
@@ -370,7 +370,7 @@ fn test_manifestless_nested_module_rejects_its_canonical_self_import() {
 }
 
 fn test_vlib_is_the_module_search_root_for_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_vlib_module_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_vlib_module_identity_${os.getpid()}')
 	time_file := os.join_path(root, 'vlib', 'time', 'time.v')
 	module_file := os.join_path(root, 'vlib', 'v', 'gen', 'v', 'module.v')
 	os.mkdir_all(os.dir(time_file))!
@@ -397,7 +397,7 @@ fn test_vlib_is_the_module_search_root_for_identity() {
 }
 
 fn test_explicit_module_search_root_defines_self_import_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_path_module_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_path_module_identity_${os.getpid()}')
 	module_file := os.join_path(root, 'nn', 'layers', 'layer.v')
 	os.mkdir_all(os.dir(module_file))!
 	os.mkdir_all(os.join_path(root, 'layers'))!
@@ -414,7 +414,7 @@ fn test_explicit_module_search_root_defines_self_import_identity() {
 }
 
 fn test_nested_vlib_project_manifest_defines_module_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_nested_vlib_project_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_nested_vlib_project_${os.getpid()}')
 	project := os.join_path(root, 'vlib', 'v', 'tests', 'project')
 	module_file := os.join_path(project, 'mod1', 'mod1.v')
 	os.mkdir_all(os.dir(module_file))!
@@ -433,7 +433,7 @@ fn test_nested_vlib_project_manifest_defines_module_identity() {
 }
 
 fn test_sql_expression_references_use_imports() {
-	path := os.join_path(os.vtmp_dir(), 'v3_sql_expression_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_sql_expression_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for import_path in ['time', 'time as clock', 'app.time as clock', 'strings', 'strings as clock'] {
 		qualifier := if import_path.ends_with(' as clock') {
@@ -464,7 +464,7 @@ fn test_sql_expression_references_use_imports() {
 }
 
 fn test_sql_expression_literals_leave_imports_unused() {
-	path := os.join_path(os.vtmp_dir(), 'v3_sql_literal_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_sql_literal_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for expression in ["'time . now()'", "'a time . now() value'", "'time.now()'", r"r'time . now()'",
 		r'r"time . now()"', r"'escaped \' time . now()'", r'"escaped \" time . now()"', r"r'time.now()\'",
@@ -483,7 +483,7 @@ fn test_sql_expression_literals_leave_imports_unused() {
 }
 
 fn test_sql_literals_preserve_real_import_usage_after_them_and_in_interpolation() {
-	path := os.join_path(os.vtmp_dir(), 'v3_sql_literal_followed_by_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_sql_literal_followed_by_import_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	for expression in [r"r'ends\' + time.now().format_ss()", r"'${time.now()}'"] {
 		os.write_file(path, 'import orm\nimport time\nfn run(db orm.Connection) {\n sql db {\n select from Foo where updated_at == ${expression}\n } or {}\n}\nfn main() {}\n')!
@@ -498,7 +498,7 @@ fn test_sql_literals_preserve_real_import_usage_after_them_and_in_interpolation(
 }
 
 fn unused_import_notices(source string) ![]string {
-	path := os.join_path(os.vtmp_dir(), 'v3_skipped_comptime_import_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_skipped_comptime_import_${os.getpid()}.v')
 	os.write_file(path, source)!
 	defer {
 		os.rm(path) or {}

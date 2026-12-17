@@ -8,7 +8,7 @@ import v.tempname
 // shadows a top-level `render`; the captured local must win (`LOCAL:`), proving the closure
 // capture list is registered for the template IIFE.
 fn test_tmpl_iife_captures_fn_literal_capture() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_fn_literal_capture_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_fn_literal_capture_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'capfn' }\n") or { panic(err) }

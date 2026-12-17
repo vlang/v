@@ -7,7 +7,7 @@ import v.pref
 import v.token
 
 fn parse_literal_spelling_source(name string, source string) &flat.FlatAst {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_spelling_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_spelling_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}

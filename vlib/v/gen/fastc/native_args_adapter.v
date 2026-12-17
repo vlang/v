@@ -109,7 +109,7 @@ fn (adapter FastcNativeArgsAdapter) args_struct() string {
 	for i, typ in adapter.parameter_types {
 		out.write_string(' ${typ} a${i};')
 	}
-	out.write_string(' } v3_native_args_${adapter.name};\n')
+	out.write_string(' } v_native_args_${adapter.name};\n')
 	return out.str()
 }
 
@@ -129,14 +129,14 @@ pub fn (adapter FastcNativeArgsAdapter) native_side() string {
 		adapter.parameter_types.join(', ')
 	}
 	call := '((${adapter.return_type} (*)(${parameters}))&${adapter.name})(${arguments.join(', ')})'
-	out.write_string('static ${adapter.return_type} v3_native_adapter_${adapter.name}(v3_native_args_${adapter.name} *a) { ')
+	out.write_string('static ${adapter.return_type} v_native_adapter_${adapter.name}(v_native_args_${adapter.name} *a) { ')
 	if adapter.return_type == 'void' {
 		out.write_string('${call};')
 	} else {
 		out.write_string('return ${call};')
 	}
 	out.write_string(' }\n')
-	out.write_string('${adapter.return_type} (*v3_native_bridge_args_${adapter.name})(v3_native_args_${adapter.name} *) = &v3_native_adapter_${adapter.name};\n')
+	out.write_string('${adapter.return_type} (*v_native_bridge_args_${adapter.name})(v_native_args_${adapter.name} *) = &v_native_adapter_${adapter.name};\n')
 	return out.str()
 }
 
@@ -145,7 +145,7 @@ pub fn (adapter FastcNativeArgsAdapter) native_side() string {
 pub fn (adapter FastcNativeArgsAdapter) program_side() string {
 	mut out := strings.new_builder(256)
 	out.write_string(adapter.args_struct())
-	out.write_string('extern ${adapter.return_type} (*v3_native_bridge_args_${adapter.name})(v3_native_args_${adapter.name} *);\n')
-	out.write_string('#define v3_native_bridge_${adapter.name}(...) v3_native_bridge_args_${adapter.name}(&(v3_native_args_${adapter.name}){__VA_ARGS__})\n')
+	out.write_string('extern ${adapter.return_type} (*v_native_bridge_args_${adapter.name})(v_native_args_${adapter.name} *);\n')
+	out.write_string('#define v_native_bridge_${adapter.name}(...) v_native_bridge_args_${adapter.name}(&(v_native_args_${adapter.name}){__VA_ARGS__})\n')
 	return out.str()
 }

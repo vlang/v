@@ -1,0 +1,16 @@
+interface IAbc {
+	some_method()
+}
+
+struct Struct {}
+
+fn (s Struct) some_method() {}
+
+struct Other {
+	x int = 7
+}
+
+fn type_unimplemented_interface() {
+	ivalue := IAbc(Struct{})
+	_ := ivalue as Other
+}

@@ -14,7 +14,7 @@
 
 #include <sys/resource.h>
 
-V_PEAK_RSS_SCOPE V_PEAK_RSS_INT v3_bench_peak_rss_kb(void) {
+V_PEAK_RSS_SCOPE V_PEAK_RSS_INT v_bench_peak_rss_kb(void) {
 	struct rusage usage;
 	if (getrusage(RUSAGE_SELF, &usage) != 0) {
 		return -1;

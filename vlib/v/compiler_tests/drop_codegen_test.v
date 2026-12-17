@@ -5,9 +5,9 @@ import v.tempname
 
 fn compile_drop_codegen(src string, out string) os.Result {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -19,11 +19,11 @@ fn compile_drop_codegen(src string, out string) os.Result {
 }
 
 fn test_drop_codegen_covers_scope_exits_and_owned_container_elements() {
-	root := os.join_path(os.vtmp_dir(), 'v3_drop_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_drop_codegen_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_drop_codegen.v')
-	out := os.join_path(root, 'v3_drop_codegen_program')
+	src := os.join_path(root, 'v_drop_codegen.v')
+	out := os.join_path(root, 'v_drop_codegen_program')
 	source := "module main
 
 struct Resource implements Drop {

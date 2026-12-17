@@ -12,6 +12,27 @@ fn fastc_token_can_be_decl_name(tok token.Token) bool {
 	return tok == .name || (tok.is_keyword() && tok != .key_volatile)
 }
 
+// The independent fastc frontend must reject contracts until it implements their
+// runtime checks. A newline after the signature must not turn one into a stub.
+fn fastc_signature_has_contract(scan scanner.Scanner, current token.Token) bool {
+	if current == .name {
+		if scan.lit !in ['requires', 'ensures'] {
+			return false
+		}
+		mut lookahead := scan
+		return lookahead.scan() != .dot
+	}
+	if current != .semicolon {
+		return false
+	}
+	mut lookahead := scan
+	mut tok := lookahead.scan()
+	for tok == .semicolon {
+		tok = lookahead.scan()
+	}
+	return tok == .name && lookahead.lit in ['requires', 'ensures'] && lookahead.scan() != .dot
+}
+
 fn fastc_skip_attribute(mut scan scanner.Scanner) !token.Token {
 	mut tok := scan.scan()
 	mut depth := 1
@@ -77,8 +98,9 @@ fn fastc_shared_parameter_is_name(scan scanner.Scanner, path string, module_name
 	return boundary in [.comma, .semicolon, .rpar, .eof]
 }
 
-// fastc_skip_struct_field_attributes consumes every `@[...]` attribute that follows a
-// field's type or default. It returns the next token and the required/skip flags.
+// fastc_skip_struct_field_attributes consumes every `@[...]` group at the scanner, written before a
+// field name or after a field's type or default. It returns the next token and whether the groups
+// make the field required or skipped (see `fastc_scan_struct_field_attribute`).
 fn fastc_skip_struct_field_attributes(mut scan scanner.Scanner, first token.Token) !(token.Token, bool, bool) {
 	mut tok := first
 	mut is_required := false
@@ -93,29 +115,148 @@ fn fastc_skip_struct_field_attributes(mut scan scanner.Scanner, first token.Toke
 	return tok, is_required, is_skip
 }
 
+// fastc_scan_struct_field_attribute consumes one `@[...]` group whose opening token has been read,
+// and returns the token after it and whether the group makes the field required or skipped. It
+// reads the group into attributes as V's `parse_field_attrs_with_kinds_mode` does:
+// - an attribute ends where its tokens end, and the next one starts right there, with or without
+//   a `;` or `,` between them;
+// - a name, `.` and a following name or `pub` are one name, such as `skip.Foo`;
+// - `name(...)` ends at the first `)` and takes one token per argument; V keeps `name`, or
+//   `name: arg` when an argument has no name of its own;
+// - `name: arg` takes exactly one token, which V refuses to be `]`, `:`, `[` or `}`;
+// - a quoted attribute is its text: `@['skip']` is `skip`;
+// - the group ends at its first `]` outside a call, and `@[if cond]` is a guard, not an attribute.
+// `skip` is set when an attribute is exactly `skip`, which json2, cbor, toml, the ORM's queries and
+// `field.attrs.contains('skip')` test; V's ORM `create table` also leaves out a `skip: x` column.
+// `required` is set when an attribute's name, the part before `:`, is `required`, as V's checker
+// reads it. When V's group ends with a `[` read in it still open, the tokens up to the group's
+// matching `]` are consumed and set no flag: V's struct parser drops them, or reads a name among
+// them as the next field.
 fn fastc_scan_struct_field_attribute(mut scan scanner.Scanner) !(token.Token, bool, bool) {
 	mut tok := scan.scan()
-	mut depth := 1
 	mut is_required := false
 	mut is_skip := false
-	for depth > 0 {
+	// `open` counts the `[` and `@[` read in the group whose `]` has not come yet.
+	mut open := 0
+	if tok == .key_if {
+		for tok != .rsbr {
+			if tok == .eof {
+				return error('fastc parser does not support unfinished struct field attribute')
+			}
+			tok = scan.scan()
+		}
+	}
+	for tok != .rsbr {
 		if tok == .eof {
 			return error('fastc parser does not support unfinished struct field attribute')
 		}
-		if tok == .name && scan.lit == 'required' {
-			is_required = true
+		if tok in [.comma, .semicolon] {
+			tok = scan.scan()
+			continue
 		}
-		if tok == .name && scan.lit == 'skip' {
-			is_skip = true
-		}
-		if tok == .lsbr {
-			depth++
-		} else if tok == .rsbr {
-			depth--
+		is_name := tok in [.name, .key_pub]
+		mut attribute := if tok == .string { fastc_attribute_unquote(scan.lit) } else { scan.lit }
+		if tok in [.lsbr, .attribute] {
+			open++
 		}
 		tok = scan.scan()
+		if is_name && tok == .dot && fastc_attribute_next_token(scan) in [.name, .key_pub] {
+			tok = scan.scan()
+			attribute += '.' + scan.lit
+			tok = scan.scan()
+		}
+		if tok == .lpar {
+			mut has_argument := false
+			mut first_argument := ''
+			tok = scan.scan()
+			for tok != .rpar {
+				if tok == .eof {
+					return error('fastc parser does not support unfinished struct field attribute')
+				}
+				if tok == .comma {
+					tok = scan.scan()
+					continue
+				}
+				mut is_named := false
+				if tok == .name && fastc_attribute_next_token(scan) == .colon {
+					is_named = true
+					scan.scan()
+					tok = scan.scan()
+				}
+				mut argument := scan.lit.trim_space()
+				if tok == .dot && fastc_attribute_next_token(scan) == .name {
+					tok = scan.scan()
+					argument = '.' + scan.lit
+				}
+				if tok in [.lsbr, .attribute] {
+					open++
+				} else if tok == .rsbr {
+					open--
+				}
+				if !is_named && !has_argument {
+					has_argument = true
+					first_argument = argument
+				}
+				tok = scan.scan()
+			}
+			tok = scan.scan()
+			if has_argument {
+				attribute += ': ' + first_argument
+			}
+			is_skip = is_skip || attribute == 'skip'
+			is_required = is_required || fastc_attribute_name(attribute) == 'required'
+			continue
+		}
+		if tok == .colon {
+			tok = scan.scan()
+			if tok in [.rsbr, .colon, .lsbr, .rcbr] {
+				return error('fastc parser does not support struct field attribute `${attribute.trim_space()}:` without an argument')
+			}
+			attribute += ': ' + scan.lit.trim_space()
+			tok = scan.scan()
+		}
+		attribute = attribute.trim_space()
+		is_skip = is_skip || attribute == 'skip'
+		is_required = is_required || fastc_attribute_name(attribute) == 'required'
 	}
-	return tok, is_required, is_skip
+	// `tok` is the `]` that ends V's group. While a `[` read in the group is open, that `]` and the
+	// ones after it close such brackets, and the group's own `]` comes later.
+	mut unclosed := open
+	for unclosed > 0 {
+		unclosed--
+		tok = scan.scan()
+		for tok != .rsbr {
+			if tok == .eof {
+				return error('fastc parser does not support unfinished struct field attribute')
+			}
+			if tok in [.lsbr, .attribute] {
+				unclosed++
+			}
+			tok = scan.scan()
+		}
+	}
+	return scan.scan(), is_required, is_skip
+}
+
+// fastc_attribute_next_token returns the token after the one `scan` has just read, without
+// consuming it: it scans a copy of the scanner.
+fn fastc_attribute_next_token(scan scanner.Scanner) token.Token {
+	mut lookahead := scan
+	return lookahead.scan()
+}
+
+// fastc_attribute_unquote is V's `attr_unquote`: a quoted attribute's text without its quotes.
+fn fastc_attribute_unquote(text string) string {
+	if text.len >= 2 && (text[0] == `'` || text[0] == `"`) && text[text.len - 1] == text[0] {
+		return text[1..text.len - 1]
+	}
+	return text
+}
+
+// fastc_attribute_name returns an attribute's name as V's checker reads it (`attribute_name_is`):
+// the part before the first `:`, without surrounding spaces.
+fn fastc_attribute_name(attribute string) string {
+	return attribute.all_before(':').trim_space()
 }
 
 fn fastc_skip_balanced_tokens(mut scan scanner.Scanner, first token.Token, open token.Token, close token.Token) !token.Token {
@@ -232,6 +373,12 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			previous_tok = .unknown
 			continue
 		}
+		if tok == .name && scan.lit == 'spec' && brace_depth == 0 {
+			mut lookahead := scan
+			if lookahead.scan() in [.key_fn, .key_interface] {
+				return error('specification contracts require the C backend in ${path}')
+			}
+		}
 		if tok == .key_type && brace_depth == 0 {
 			mut alias_scan := scan
 			if alias_scan.scan() == .name {
@@ -263,6 +410,7 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			mut parameter_generic_values := []bool{}
 			mut receiver_type := u32(0)
 			mut receiver_key := ''
+			mut is_static_method := false
 			if tok == .lpar {
 				tok = scan.scan()
 				mut receiver_is_mut := false
@@ -327,6 +475,7 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 				}
 				receiver_type = flat.source_type_id(fastc_c_declared_type_name(type_key))
 				receiver_key = type_key
+				is_static_method = true
 				tok = scan.scan()
 				if tok != .name && !tok.is_keyword() {
 					return error('fastc parser does not support static method declaration in ${path}')
@@ -496,6 +645,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 			}
 			tok = scan.scan()
 			mut return_type := flat.source_type_void
+			if fastc_signature_has_contract(scan, tok) {
+				return error('function contracts require the C backend; fastc cannot compile contracts in ${path}')
+			}
 			mut return_types := []u32{}
 			mut option_type := u32(0)
 			mut returned_function := FastcFunctionTypeInfo{}
@@ -511,6 +663,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 						'Option'
 					})
 					tok = scan.scan()
+					if fastc_is_explicit_void_payload(tok, scan.lit) {
+						tok = scan.scan()
+					}
 					if tok in [.lcbr, .semicolon] {
 						option_type = flat.source_type_void
 					} else if tok == .lpar {
@@ -538,6 +693,9 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 					tok = tok_scan_token_2_2
 				}
 			}
+			if fastc_signature_has_contract(scan, tok) {
+				return error('function contracts require the C backend; fastc cannot compile contracts in ${path}')
+			}
 			if tok != .lcbr && tok != .semicolon {
 				return error('fastc parser does not support function `${name}` body in ${path}')
 			}
@@ -563,6 +721,7 @@ fn collect_function_signatures_at(source string, source_offset int, path string,
 				is_disabled:                   !next_declaration_is_enabled
 				is_c_extern:                   is_c_function && next_declaration_is_c_extern
 				is_markused:                   !is_c_function && next_declaration_is_markused
+				is_static_method:              is_static_method
 				export_name:                   if is_c_function { '' } else { next_export_name }
 				c_symbol:                      if is_c_function { next_c_symbol } else { '' }
 				module_name:                   header.module_name
@@ -843,6 +1002,9 @@ fn fastc_scan_function_alias_signature(mut scan scanner.Scanner, path string, he
 			tok = scan.scan()
 			if fastc_is_void_return_boundary(tok) {
 				option_type = flat.source_type_void
+			} else if fastc_is_explicit_void_payload(tok, scan.lit) {
+				option_type = flat.source_type_void
+				tok = scan.scan()
 			} else if tok == .lpar {
 				return_types_source_ids_2_2, tok_scan_token_2_2_2_2_2_2_2_2_2 := fastc_scan_multi_return_types(mut scan, path, header.module_name, header.imports, declared_types, prefs.building_v)!
 				return_types = return_types_source_ids_2_2.clone()
@@ -1207,6 +1369,14 @@ fn collect_interface_method_signatures(source string, path string, header FastcS
 				tok = scan.scan()
 				continue
 			}
+			if tok == .attribute {
+				// The bootstrap scanner only needs the method signature for dispatch.
+				if scan.scan() != .key_unsafe || scan.scan() != .rsbr {
+					return error('fastc parser only supports `@[unsafe]` before an interface method in ${path}')
+				}
+				tok = scan.scan()
+				continue
+			}
 			if tok == .key_mut {
 				members_are_mutable = true
 				tok = scan.scan()
@@ -1529,10 +1699,15 @@ fn fastc_peek_option_element(scan scanner.Scanner, path string, module_name stri
 // generic field type such as `Stack[Item]`. The scanner copy starts immediately
 // after `first`, so this does not advance declaration scanning.
 fn fastc_peek_generic_type_argument(first token.Token, scan scanner.Scanner, path string, module_name string, imports map[string]string, declared_types map[u32]bool, allow_short_placeholders bool) u32 {
-	if first != .name {
+	mut probe := scan
+	mut name_token := first
+	// `&Stack[Item]` keeps the argument of the generic struct it points to.
+	for (name_token in [.amp, .and]) {
+		name_token = probe.scan()
+	}
+	if name_token != .name {
 		return u32(0)
 	}
-	mut probe := scan
 	mut tok := probe.scan()
 	if tok == .dot {
 		if probe.scan() != .name {
@@ -1564,6 +1739,12 @@ struct FastcFunctionTypeInfo {
 
 fn fastc_is_void_return_boundary(tok token.Token) bool {
 	return tok in [.semicolon, .comma, .rpar, .lcbr, .assign, .attribute, .rcbr, .eof]
+}
+
+// fastc_is_explicit_void_payload reports the `void` in `!void` and `?void`, which
+// function types accept as an explicit spelling of the payload-free `!` and `?`.
+fn fastc_is_explicit_void_payload(tok token.Token, lit string) bool {
+	return tok == .name && lit == 'void'
 }
 
 // fastc_peek_function_type preserves the signature that fastc_scan_type erases to
@@ -1605,7 +1786,7 @@ fn fastc_peek_function_type(scan scanner.Scanner, path string, module_name strin
 	if tok in [.not, .question] {
 		return_type = flat.source_type_id(if tok == .not { '__v_result' } else { 'Option' })
 		value_tok := look.scan()
-		if fastc_is_void_return_boundary(value_tok) {
+		if fastc_is_void_return_boundary(value_tok) || fastc_is_explicit_void_payload(value_tok, look.lit) {
 			option_value_type = flat.source_type_void
 		} else {
 			option_value_type, _ = fastc_scan_type(mut look, value_tok, path, module_name, imports, declared_types, allow_short_placeholders)!
@@ -1674,6 +1855,11 @@ fn fastc_scan_type_bytes(mut scan scanner.Scanner, first token.Token, path strin
 		return inner_type + '*'.repeat(pointers), next_token
 	}
 	if optional && fastc_is_void_return_boundary(tok) {
+		return wrapper + '*'.repeat(pointers), tok
+	}
+	// `!void` and `?void` spell the payload-free `!` and `?` explicitly.
+	if optional && fastc_is_explicit_void_payload(tok, scan.lit) {
+		tok = scan.scan()
 		return wrapper + '*'.repeat(pointers), tok
 	}
 	if tok == .ellipsis {
@@ -2414,31 +2600,53 @@ fn fastc_collect_generated_template_references(source string, path string, prefs
 	}
 }
 
-fn fastc_collect_active_body_references(source string, source_file FastcSourceFile, function_name string, prefs &pref.Preferences, available_names map[string]bool, mut references map[string]bool) {
+fn fastc_collect_active_body_references(source string, source_file FastcSourceFile, function_name string, prefs &pref.Preferences, available_names map[string]bool, outer_iterates_methods bool, mut references map[string]bool) {
 	file := token.File.unindexed(source_file.path, source.len)
 	mut scan := scanner.new_scanner(prefs, .normal)
 	scan.init(file, source)
+	mut previous := token.Token.unknown
+	mut iterates_methods := outer_iterates_methods
 	mut tok := scan.scan()
 	for tok != .eof {
 		if tok == .dollar {
 			mut lookahead := scan
 			if lookahead.scan() == .key_if {
 				selected := fastc_scan_selected_comptime_branch(mut scan, scan.scan(), source_file.path, prefs) or {
+					previous = tok
 					tok = scan.scan()
 					continue
 				}
 				if selected.source != '' {
-					fastc_collect_active_body_references(selected.source, source_file, function_name, prefs, available_names, mut references)
+					fastc_collect_active_body_references(selected.source, source_file, function_name, prefs, available_names, iterates_methods, mut references)
 				}
+				previous = .rcbr
 				tok = selected.tok
 				continue
 			}
 			fastc_collect_veb_template_references(source_file, function_name, scan, prefs, available_names, mut references)
 		}
-		if (tok == .name || tok.is_keyword()) && scan.lit in available_names {
-			references[scan.lit] = true
+		if tok == .name || tok.is_keyword() {
+			if scan.lit in available_names {
+				references[scan.lit] = true
+			}
+			if !iterates_methods && previous == .dot && scan.lit == 'methods' {
+				iterates_methods = true
+			}
+		} else if tok == .string && iterates_methods {
+			fastc_collect_method_name_reference(scan.lit, available_names, mut references)
 		}
+		previous = tok
 		tok = scan.scan()
+	}
+}
+
+// fastc_collect_method_name_reference records a string naming a function inside a
+// `$for m in T.methods` loop: such a loop calls the method that `$if m.name == 'name'`
+// selects through `x.$m()`.
+fn fastc_collect_method_name_reference(lit string, available_names map[string]bool, mut references map[string]bool) {
+	name := lit.trim('\'"')
+	if name in available_names {
+		references[name] = true
 	}
 }
 
@@ -2543,6 +2751,8 @@ fn fastc_collect_file_references(source_file FastcSourceFile, prefs &pref.Prefer
 			function_references = references[function_name].move()
 		}
 		mut depth := 1
+		mut body_previous := token.Token.lcbr
+		mut iterates_methods := false
 		tok = scan.scan()
 		for depth > 0 && tok != .eof {
 			if tok == .lcbr {
@@ -2553,19 +2763,29 @@ fn fastc_collect_file_references(source_file FastcSourceFile, prefs &pref.Prefer
 				mut lookahead := scan
 				if lookahead.scan() == .key_if {
 					selected := fastc_scan_selected_comptime_branch(mut scan, scan.scan(), source_file.path, prefs) or {
+						body_previous = tok
 						tok = scan.scan()
 						continue
 					}
 					if selected.source != '' {
-						fastc_collect_active_body_references(selected.source, source_file, function_name, prefs, available_names, mut function_references)
+						fastc_collect_active_body_references(selected.source, source_file, function_name, prefs, available_names, iterates_methods, mut function_references)
 					}
+					body_previous = .rcbr
 					tok = selected.tok
 					continue
 				}
 				fastc_collect_veb_template_references(source_file, function_name, scan, prefs, available_names, mut function_references)
-			} else if (tok == .name || tok.is_keyword()) && scan.lit in available_names {
-				function_references[scan.lit] = true
+			} else if tok == .name || tok.is_keyword() {
+				if scan.lit in available_names {
+					function_references[scan.lit] = true
+				}
+				if !iterates_methods && body_previous == .dot && scan.lit == 'methods' {
+					iterates_methods = true
+				}
+			} else if tok == .string && iterates_methods {
+				fastc_collect_method_name_reference(scan.lit, available_names, mut function_references)
 			}
+			body_previous = tok
 			tok = scan.scan()
 		}
 		references[function_name] = function_references.move()

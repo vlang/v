@@ -10,7 +10,7 @@ compiler suite uses its own successful ancestor even if portability is pending.
 No external Python packages are required.
 """
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, CancelledError, ThreadPoolExecutor, wait
 from functools import cache
 from itertools import islice
 import json
@@ -19,6 +19,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+from threading import Event
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
@@ -42,11 +43,21 @@ TESTED_MARK = "ci-tested-commit"
 MSAN_COMPILER_ARTIFACT = "v-msan-linux-x64"
 MSAN_BASELINE_BATCH_SIZE = 3
 MSAN_API_TIMEOUT = 5
-MSAN_TEST_JOBS = {
-    f"memory-sanitizer / sanitize-memory-clang-{shard}"
-    for shard in ("compiler (shard 0)", "compiler (shard 1)", "compiler (shard 2)",
-                  "compiler (shard 3)", "examples-0", "examples-1")
+MSAN_EXAMPLES_JOB = "memory-sanitizer / sanitize-memory-clang-examples"
+MSAN_LEGACY_EXAMPLE_JOBS = {f"{MSAN_EXAMPLES_JOB}-{shard}" for shard in range(2)}
+MSAN_COMPILER_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-compiler (shard {shard}/2)"
+    for shard in range(2)
 }
+MSAN_PAIRED_COMPILER_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-compiler (shards {first} and {second})"
+    for first, second in ((0, 3), (1, 2))
+}
+MSAN_LEGACY_COMPILER_JOBS = {
+    f"memory-sanitizer / sanitize-memory-clang-compiler (shard {shard})"
+    for shard in range(4)
+}
+MSAN_TEST_JOBS = MSAN_COMPILER_JOBS | {MSAN_EXAMPLES_JOB}
 # Conclusions of runs whose started suites all ran to the end.
 FINISHED = {"success", "failure"}
 MAX_RUNS = 50
@@ -164,7 +175,14 @@ def validate(entries):
             continue
         if path.name in known or path in LANE_WORKFLOWS.values():
             continue
-        if re.search(r"(?m)^  push:\s*$", path.read_text(encoding="utf-8")):
+        push = re.search(r"(?m)^  push:[ \t]*$(?:\n    branches: \[([^\n]*)\]$)?",
+                         path.read_text(encoding="utf-8"))
+        if not push:
+            continue
+        # A standalone push workflow must list literal branches outside master.
+        branches = [branch.strip() for branch in (push[1] or "").split(",")]
+        if any(branch == "master" or not re.fullmatch(r"[a-zA-Z0-9_./-]+", branch)
+               for branch in branches):
             raise ValueError(f"ungated master-push workflow: {path.name}")
     # The portability caller adds the shared gate to both bootstrap workflows
     # and the called suites.
@@ -226,7 +244,7 @@ class GitHubAPI:
         self.repository = repository
         self.timeout = timeout
 
-    def get(self, path):
+    def get(self, path, *, cancel=None, missing_ok=False):
         request = Request(
             f"https://api.github.com/repos/{self.repository}/{path}",
             headers={
@@ -238,10 +256,15 @@ class GitHubAPI:
         )
         last_error = None
         for _ in range(3):
+            if cancel is not None and cancel.is_set():
+                raise CancelledError()
             try:
                 with urlopen(request, timeout=self.timeout) as response:
                     return json.load(response)
             except (HTTPError, URLError, OSError, ValueError) as error:
+                if missing_ok and isinstance(error, HTTPError) and error.code == 404:
+                    error.close()
+                    return None
                 last_error = error
         raise RuntimeError(f"GitHub API GET {path} failed: {last_error}")
 
@@ -321,21 +344,29 @@ def tested_base(api, after, run_id, lane, ancestor=is_ancestor):
     return base
 
 
-def msan_shards_passed(api, run_id, sha):
-    remaining = MSAN_TEST_JOBS.copy()
+def msan_shards_passed(api, run_id, sha, *, cancel=None):
+    compiler_matrices = (MSAN_COMPILER_JOBS, MSAN_PAIRED_COMPILER_JOBS, MSAN_LEGACY_COMPILER_JOBS)
+    recognized = MSAN_TEST_JOBS | MSAN_PAIRED_COMPILER_JOBS | MSAN_LEGACY_COMPILER_JOBS | MSAN_LEGACY_EXAMPLE_JOBS
+    passed = set()
     # The other portability jobs can put the test shards beyond the first page.
     for page in range(1, 11):
-        jobs = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}").get("jobs")
+        listing = api.get(f"actions/runs/{run_id}/jobs?filter=latest&per_page=100&page={page}",
+                          cancel=cancel, missing_ok=True)
+        if listing is None:
+            return False
+        jobs = listing.get("jobs")
         if not isinstance(jobs, list):
             raise ValueError("invalid MemorySanitizer job listing")
         for job in jobs:
             name = job.get("name")
-            if name in MSAN_TEST_JOBS:
+            if name in recognized:
                 if (job.get("head_sha") != sha or job.get("status") != "completed"
                         or job.get("conclusion") != "success"):
                     return False
-                remaining.discard(name)
-        if not remaining:
+                passed.add(name)
+        compiler_passed = any(matrix <= passed for matrix in compiler_matrices)
+        examples_passed = MSAN_EXAMPLES_JOB in passed or MSAN_LEGACY_EXAMPLE_JOBS <= passed
+        if compiler_passed and examples_passed:
             return True
         if len(jobs) < 100:
             break
@@ -368,26 +399,42 @@ def msan_tested_base(api, after, run_id, ancestor=is_ancestor, artifacts=None, e
     candidates = msan_baseline_candidates(artifacts, after, run_id, ancestor, expand_history)
     # The newest candidate usually passes. Only look up several runs after a miss.
     batch_size = 1
+    cancellations = []
     with ThreadPoolExecutor(max_workers=2 * MSAN_BASELINE_BATCH_SIZE) as pool:
-        while batch := list(islice(candidates, batch_size)):
-            batch_size = MSAN_BASELINE_BATCH_SIZE
-            lookups = [
-                (candidate_id, sha, known_ancestor,
-                 pool.submit(api.get, f"actions/runs/{candidate_id}"),
-                 pool.submit(msan_shards_passed, api, candidate_id, sha))
-                for candidate_id, sha, known_ancestor in batch
-            ]
-            for candidate_id, sha, known_ancestor, details, shards in lookups:
-                run = details.result()
-                if (run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
-                        and run.get("head_branch") == "master" and run.get("head_sha") == sha
-                        and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
-                                for key in ("repository", "head_repository"))
-                        and shards.result()):
+        try:
+            while batch := list(islice(candidates, batch_size)):
+                batch_size = MSAN_BASELINE_BATCH_SIZE
+                lookups = []
+                for candidate_id, sha, known_ancestor in batch:
+                    cancel = Event()
+                    cancellations.append(cancel)
+                    details = pool.submit(api.get, f"actions/runs/{candidate_id}",
+                                          cancel=cancel, missing_ok=True)
+                    shards = pool.submit(msan_shards_passed, api, candidate_id, sha, cancel=cancel)
+                    lookups.append((candidate_id, sha, known_ancestor, details, shards, cancel))
+                for candidate_id, sha, known_ancestor, details, shards, cancel in lookups:
+                    completed, _ = wait((details, shards), return_when=FIRST_COMPLETED)
+                    if shards in completed and shards.exception() is None and not shards.result():
+                        cancel.set()
+                        continue
+                    run = details.result()
+                    if run is None or not (
+                            run.get("path") == str(LANE_WORKFLOWS["portability"]) and run.get("event") == "push"
+                            and run.get("head_branch") == "master" and run.get("head_sha") == sha
+                            and all(((run.get(key) or {}).get("full_name") or "").casefold() == repository
+                                    for key in ("repository", "head_repository"))):
+                        cancel.set()
+                        continue
+                    if not shards.result():
+                        continue
                     if not known_ancestor and not (expand_history() and ancestor(sha, after)):
                         continue
                     print(f"Selecting MemorySanitizer from changes since run {candidate_id} at {sha}", file=sys.stderr)
                     return sha
+        finally:
+            # Let pending lookups stop retrying or fetching pages before the pool joins its workers.
+            for cancel in cancellations:
+                cancel.set()
     return None
 
 

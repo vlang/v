@@ -9,7 +9,7 @@ import v.transform
 import v.types
 
 fn generate_global_volatile_source(mut g FlatGen, name string, source string) string {
-	source_path := os.join_path(os.temp_dir(), 'v3_global_volatile_${name}_${os.getpid()}.v')
+	source_path := os.join_path(os.temp_dir(), 'v_global_volatile_${name}_${os.getpid()}.v')
 	os.write_file(source_path, source) or { panic(err) }
 	defer {
 		os.rm(source_path) or {}

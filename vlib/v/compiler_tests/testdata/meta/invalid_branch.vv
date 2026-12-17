@@ -1,0 +1,14 @@
+module main
+
+fn choose(flag bool) int {
+	if flag {
+		return 'wrong return type' // meta-error
+	}
+	return 17
+}
+
+const result = $comptime(choose(false))
+
+fn main() {
+	println(result)
+}

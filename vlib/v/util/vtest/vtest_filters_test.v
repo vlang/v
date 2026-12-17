@@ -71,6 +71,8 @@ fn test_is_ownership_autofree_test_recognises_paths() {
 	// Windows separators and letter case must not hide the marker.
 	assert is_ownership_autofree_test(ownership_file.replace('/', '\\'))
 	assert is_ownership_autofree_test(ownership_file.to_upper())
+	assert is_ownership_autofree_test('ownership/a_test.v')
+	assert !is_ownership_autofree_test(os.join_path(root, 'ownership_notes', 'a_test.v'))
 	// A path that does not exist is simply not an ownership test.
 	assert !is_ownership_autofree_test(os.join_path(root, 'missing_test.v'))
 }
@@ -128,7 +130,7 @@ fn test_is_ownership_autofree_test_ignores_flags_outside_the_directives() {
 	}
 	path := os.join_path(root, 'a_test.v')
 	for source in [
-		"fn test_x() {\n\tos.exec([v3_bin, '-ownership', '-d', 'ownership', source])\n}\n",
+		"fn test_x() {\n\tos.exec([v_bin, '-ownership', '-d', 'ownership', source])\n}\n",
 		"fn test_x() {\n\tos.execute('\${vexe} -autofree -o out main.v')\n}\n",
 		"fn test_x() {\n\tfor mode in ['-ownership', '-autofree'] {}\n}\n",
 		'fn t() {\n\tx := 1 // -gc boehm\n\ty := 2 /* -ownership */\n}\n',
@@ -196,9 +198,11 @@ fn test_test_import_group_reads_the_imports_of_the_program() {
 		'module main\n\nimport v.gen.c as cgen\nfn test_a() {}\n':              'compiler'
 		'// a comment\nimport net.http\nimport v.parser\nfn test_a() {}\n':     'compiler'
 		'import net.http { Request }\nfn test_a() {}\n':                        'network'
+		'import x.sessions.storage as store\nfn test_a() {}\n':                 'network'
 		'#flag -lm\n@[has_globals]\nmodule main\nimport veb\nfn test_a() {}\n': 'network'
 		'import os\nimport v.cmdexec\nimport v.tempname\nfn test_a() {}\n':     ''
 		'import netlib\nimport v.genx\nfn test_a() {}\n':                       ''
+		'import x.sessionsx\nimport v.g\nfn test_a() {}\n':                     ''
 		'fn test_a() {}\n':                                                     ''
 		'':                                                                     ''
 		// A program that the test compiles.
@@ -206,4 +210,48 @@ fn test_test_import_group_reads_the_imports_of_the_program() {
 	} {
 		assert test_import_group(source) == expected, source
 	}
+}
+
+fn test_redis_server_with_a_rewritten_title_on_the_default_port() {
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server *:6379')
+	assert is_default_port_redis_server('12345   ??  Ss     0:01.23 /opt/homebrew/opt/redis/bin/redis-server 127.0.0.1:6379')
+	assert is_default_port_redis_server('  321 ?        Ssl    0:00 redis-server ::1:6379')
+	assert is_default_port_redis_server('  321 ?        Ssl    0:00 redis-server *:6379 [cluster]')
+}
+
+fn test_redis_server_with_a_rewritten_title_on_another_port() {
+	// The default port is a prefix of these ports.
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server *:63790')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server 127.0.0.1:63799')
+	// A server, that another tool started on a random port.
+	assert !is_default_port_redis_server('12345   ??  Ss     0:01.23 /usr/bin/redis-server 127.0.0.1:54321')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server *:26379 [sentinel]')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server *:637')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server unixsocket:/tmp/redis.sock')
+}
+
+fn test_redis_server_without_a_rewritten_title() {
+	// `set-proc-title no` keeps the original command line, which may not show the port.
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server /tmp/redis.conf')
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 /usr/bin/redis-server /etc/redis/redis.conf')
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server')
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server --port 6379 --set-proc-title no')
+	assert is_default_port_redis_server(' 1234 ?        Ssl    0:10 /src/redis-server-8.0/src/redis-server /tmp/redis.conf')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server --port 63790 --set-proc-title no')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 redis-server /tmp/redis.conf --port 7000')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 /src/redis-server-8.0/src/redis-server *:7000')
+}
+
+fn test_other_processes_are_not_redis_servers() {
+	assert !is_default_port_redis_server('')
+	assert !is_default_port_redis_server('  PID TTY      STAT   TIME COMMAND')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 mysqld --port 6379')
+	assert !is_default_port_redis_server(' 1234 ?        Ssl    0:10 nc -l 127.0.0.1:6379')
+}
+
+fn test_session_flags_preserve_literal_arguments() {
+	args := ['-cc', r'\\server\build tools\cc.exe', '-cflags', '-DNAME="two words"', "it's", '',
+		'trailing\\']
+	assert os.split_args(session_flags(args))! == args
+	assert os.split_args(session_flags([]string{}))! == []string{}
 }

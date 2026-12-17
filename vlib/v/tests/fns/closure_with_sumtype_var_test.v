@@ -1,5 +1,4 @@
 import encoding.binary
-import rand
 
 type DataType = int | string
 
@@ -62,7 +61,9 @@ fn test_closure_with_sumtype_var() {
 	data.add('1')
 	data.add('22')
 	data.add('334455')
-	data.add(rand.string(rand.int_in_range(10, 100)!))
+	payload := 'fixed payload'
+	payload_offset := data.len
+	data.add(payload.clone())
 	data.add('5')
 	data.add(1)
 	data.add(2)
@@ -70,6 +71,8 @@ fn test_closure_with_sumtype_var() {
 	data.add(4)
 	data.add(5)
 	ret := data.build()
-	dump(ret)
-	assert binary.big_endian_u16_at(ret, 0) == ret[2..].len
+	assert binary.big_endian_u16_at(ret, 0) == ret.len - 2
+	assert binary.big_endian_u16_at(ret, payload_offset) == payload.len
+	payload_start := payload_offset + 2
+	assert ret[payload_start..payload_start + payload.len].bytestr() == payload
 }

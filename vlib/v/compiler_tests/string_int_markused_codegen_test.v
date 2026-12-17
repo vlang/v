@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_top_level_string_int_roots_exact_receiver_method() {
-	root := os.join_path(os.vtmp_dir(), 'v3_string_int_markused_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_string_int_markused_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -54,7 +54,7 @@ use_local_receiver()
 }
 
 fn test_top_level_or_block_root_receiver_call_roots_string_int() {
-	root := os.join_path(os.vtmp_dir(), 'v3_string_int_or_root_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_string_int_or_root_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

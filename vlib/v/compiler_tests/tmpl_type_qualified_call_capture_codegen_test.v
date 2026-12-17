@@ -7,7 +7,7 @@ import v.tempname
 // base; without excluding type/static names it would add `Tool` to the closure's capture list
 // and emit an invalid `fn [Tool]` capture, breaking compilation.
 fn test_tmpl_iife_does_not_capture_type_qualified_callee_base() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_type_qualified_call_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_type_qualified_call_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tqcc' }\n") or { panic(err) }
