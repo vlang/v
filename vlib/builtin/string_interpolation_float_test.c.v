@@ -37,6 +37,13 @@ fn test_fixed_precision_float_interpolation_without_rounding() {
 	assert '${2.675:.2f}|${0.125:.2f}|${-2.5:.0f}|${whole + 0.0625:.1f}' == '2.67|0.13|-3|8068285150000.1'
 }
 
+fn test_fixed_precision_float_interpolation_rounds_the_digits_not_the_value() {
+	// Adding the rounding term to these values moved them by one ulp, past the next digit.
+	a := 406764.17720767204
+	b := -195027.14311008784
+	assert '${a:.10f}|${b:.10f}|${a:-18.10f}|' == '406764.1772076720|-195027.1431100878|406764.1772076720 |'
+}
+
 fn test_fixed_precision_interpolation_allocation_budget() {
 	$if vgc ? {
 		a := 10.3
