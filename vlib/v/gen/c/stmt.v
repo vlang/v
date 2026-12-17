@@ -2231,13 +2231,10 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 					g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 					g.writeln('${result}._object_is_boxed = true;')
 				}
-			} else if fields := g.tc.ownership_ierror_string_fields(concrete_type) {
+			} else if fields := g.tc.ownership_ierror_clone_fields(concrete_type) {
 				value := '_clone_ierror_value${tmp}'
 				g.writeln('${concrete_ct} ${value} = *((${concrete_ct}*)${object});')
-				for name in fields {
-					field := g.field_c_name(concrete_type, name)
-					g.writeln('${value}.${field} = string__clone(${value}.${field});')
-				}
+				g.gen_ownership_struct_fields_clone(concrete_type, value, fields, 0)
 				g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 				g.writeln('${result}._object_is_boxed = true;')
 			} else if g.ownership_type_requires_destruction(concrete_type, 0) {
@@ -2257,6 +2254,89 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 	g.indent--
 	g.writeln('}')
 	g.write('${result}; })')
+}
+
+// gen_ownership_field_clone replaces the storage that `expr`, a shallow copy, shares with its
+// source by copies of its own, for a field type that ownership_ierror_clone_fields accepts.
+fn (mut g FlatGen) gen_ownership_field_clone(typ types.Type, expr string, depth int) {
+	if depth > 64 || !g.ownership_type_requires_destruction(typ, depth) {
+		return
+	}
+	match typ {
+		types.Alias {
+			g.gen_ownership_field_clone(typ.base_type, expr, depth + 1)
+		}
+		types.String {
+			g.writeln('${expr} = string__clone(${expr});')
+		}
+		types.OptionType {
+			g.writeln('if ((${expr}).ok) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.base_type, '(${expr}).value', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Array {
+			g.writeln('${expr} = array__clone_to_depth(&(${expr}), 0);')
+			if g.ownership_type_requires_destruction(typ.elem_type, depth + 1) {
+				idx := g.tmp_count
+				g.tmp_count++
+				elem_ct := g.value_c_type(typ.elem_type)
+				g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < (${expr}).len; _clone_i${idx}++) {')
+				g.indent++
+				g.gen_ownership_field_clone(typ.elem_type, '(*((${elem_ct}*)array_get(${expr}, _clone_i${idx})))',
+					depth + 1)
+				g.indent--
+				g.writeln('}')
+			}
+		}
+		types.ArrayFixed {
+			idx := g.tmp_count
+			g.tmp_count++
+			g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < ${typ.len}; _clone_i${idx}++) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.elem_type, '(${expr})[_clone_i${idx}]', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Struct {
+			owner_id := typ.source_type_id()
+			mut names := []string{}
+			for field in g.tc.struct_fields_for_type(owner_id) {
+				// A shared field keeps its handle, as the drop leaves it alone.
+				if g.ownership_type_requires_destruction(field.typ, depth + 1)
+					&& !g.tc.struct_field_is_shared(owner_id, field.name) {
+					names << field.name
+				}
+			}
+			owner := types.Type(typ)
+			g.gen_ownership_struct_fields_clone(&owner, expr, names, depth)
+		}
+		else {}
+	}
+}
+
+// gen_ownership_struct_fields_clone clones the fields `names` of the struct value `expr`.
+fn (mut g FlatGen) gen_ownership_struct_fields_clone(owner &types.Type, expr string, names []string, depth int) {
+	owner_id := owner.source_type_id()
+	packed := g.struct_decl_pack_for_name(owner_id).len > 0
+	for field in g.tc.struct_fields_for_type(owner_id) {
+		if field.name !in names {
+			continue
+		}
+		field_expr := '(${expr}).${g.field_c_name(owner, field.name)}'
+		if packed {
+			idx := g.tmp_count
+			g.tmp_count++
+			tmp := '_clone_packed${idx}'
+			g.writeln('${g.value_c_type(field.typ)} ${tmp};')
+			g.writeln('memcpy(&${tmp}, &(${field_expr}), sizeof(${tmp}));')
+			g.gen_ownership_field_clone(field.typ, tmp, depth + 1)
+			g.writeln('memcpy(&(${field_expr}), &${tmp}, sizeof(${tmp}));')
+		} else {
+			g.gen_ownership_field_clone(field.typ, field_expr, depth + 1)
+		}
+	}
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {

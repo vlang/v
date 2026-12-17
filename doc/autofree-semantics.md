@@ -157,9 +157,11 @@ Cleanup in nested blocks and on a failed propagation stays in that variant.
 
 Returning a borrowed `IError` field and cloning an `[]IError` array give the
 destination independent error objects. A copy keeps the concrete error type.
-The compiler can duplicate plain error structs that contain only strings and
-scalar fields. Other errors with owned storage need a compatible `clone()`
-method. The checker considers all possible implementations when the concrete
+Without a `clone()` method, the compiler copies an error struct field by
+field. Strings, arrays, fixed arrays, options, and nested plain structs of
+these values are duplicated. Shared fields keep their handle. A borrowed error
+constant, a map, interface, sum type, union, or a custom `free()` needs a
+compatible `clone()` method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
 ## Temporary method receivers

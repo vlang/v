@@ -2902,6 +2902,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 			return none
 		}
 		Interface {
+			// An error is copied with the dynamic error clone, which keeps its concrete type.
 			if is_ierror_type(typ) {
 				return tc.ownership_default_clone_missing_ierror_method(true)
 			}
@@ -2913,29 +2914,87 @@ fn (tc &TypeChecker) ownership_default_clone_missing_method_inner(typ Type, requ
 	}
 }
 
-// ownership_ierror_string_fields lists the fields to duplicate in a plain error payload.
-// Other owning fields or custom destructors require an explicit clone method.
-pub fn (tc &TypeChecker) ownership_ierror_string_fields(typ Type) ?[]string {
+// ownership_ierror_clone_fields lists the fields that the dynamic IError clone duplicates in an
+// error payload without a `clone()` method: strings, arrays, fixed arrays and options of such
+// values, and plain structs made of them. Values that need no destruction and shared handles
+// are copied as they are. Maps, interfaces, sums, unions and custom destructors require an
+// explicit clone method.
+pub fn (tc &TypeChecker) ownership_ierror_clone_fields(typ Type) ?[]string {
 	if typ !is Struct || isnil(tc.ownership) || typ.source_type_id() in tc.unions
 		|| tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
 		return none
 	}
+	name_id := typ.source_type_id()
+	mut seen := map[u32]bool{}
+	seen[name_id] = true
 	mut names := []string{}
-	for field in tc.struct_fields_for_type(typ.source_type_id()) {
+	for field in tc.struct_fields_for_type(name_id) {
 		if field.is_embed && field.typ.source_type_id() in [ownership_source_error,
 			ownership_source_builtin_error] {
 			continue
 		}
-		match field.typ {
-			String { names << field.name }
-			Primitive, Enum, Rune, Char, ISize, USize {}
-			else { return none }
+		// A shared field is a handle that the drop leaves alone, so the copy keeps it.
+		if !tc.ownership_type_requires_destruction(field.typ)
+			|| tc.struct_field_is_shared(name_id, field.name) {
+			continue
 		}
+		if !tc.ownership_ierror_field_cloneable(field.typ, mut seen) {
+			return none
+		}
+		names << field.name
 	}
 	if names.len == 0 {
 		return none
 	}
 	return names
+}
+
+// ownership_ierror_field_cloneable reports whether a field of `typ` can be duplicated by
+// ownership_ierror_clone_fields. `seen` holds the structs on the path from the error, so a
+// struct that contains itself is rejected rather than checked forever.
+fn (tc &TypeChecker) ownership_ierror_field_cloneable(typ Type, mut seen map[u32]bool) bool {
+	if !tc.ownership_type_requires_destruction(typ) {
+		return true
+	}
+	match typ {
+		Alias {
+			return tc.ownership_ierror_field_cloneable(typ.base_type, mut seen)
+		}
+		String {
+			return true
+		}
+		Array {
+			return tc.ownership_ierror_field_cloneable(typ.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_ierror_field_cloneable(typ.elem_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_ierror_field_cloneable(typ.base_type, mut seen)
+		}
+		Struct {
+			name_id := typ.source_type_id()
+			// A union member is not known to be the active one, so it cannot be cloned.
+			if seen[name_id] || name_id in tc.unions || tc.ownership_type_has_explicit_drop(name_id) {
+				return false
+			}
+			seen[name_id] = true
+			for field in tc.struct_fields_for_type(name_id) {
+				if tc.struct_field_is_shared(name_id, field.name) {
+					continue
+				}
+				if !tc.ownership_ierror_field_cloneable(field.typ, mut seen) {
+					return false
+				}
+			}
+			// The same struct can be the type of more than one field.
+			seen.delete(name_id)
+			return true
+		}
+		else {
+			return false
+		}
+	}
 }
 
 // ownership_default_clone_missing_ierror_method validates the failed branch shared by
@@ -2950,7 +3009,7 @@ fn (tc &TypeChecker) ownership_default_clone_missing_ierror_method(allow_field_c
 			continue
 		}
 		if !tc.ownership_ierror_has_compatible_clone_method(concrete_type)
-			&& (!allow_field_clone || tc.ownership_ierror_string_fields(concrete_type) == none) {
+			&& (!allow_field_clone || tc.ownership_ierror_clone_fields(concrete_type) == none) {
 			return concrete_source_id_2
 		}
 	}

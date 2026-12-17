@@ -18483,6 +18483,8 @@ fn (mut t Transformer) clone_result_error(source NodeId) NodeId {
 // clone_owned_ierror gives `err` an independent error object, preserving its concrete type.
 fn (mut t Transformer) clone_owned_ierror(err NodeId) NodeId {
 	t.mark_fn_used('string__clone')
+	// An error type without a clone() method is copied field by field.
+	t.mark_fn_used('array__clone_to_depth')
 	cloned := t.make_call_typed('__v_clone_owned_ierror', [err], source_type_id('IError'))
 	if isnil(t.tc) { return cloned }
 	for concrete_source_id_3 in t.tc.ierror_impl_names() {
