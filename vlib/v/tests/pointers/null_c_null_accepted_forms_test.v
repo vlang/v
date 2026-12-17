@@ -84,8 +84,3 @@ fn test_runtime_ident_shadowing_const_is_not_folded_as_null() {
 	a := shadowed_address(3)
 	assert u64(a) == 2
 }
-
-fn test_wide_nonzero_addresses_stay_allowed() {
-	b := &Node(u128(18446744073709551616) / u128(2))
-	assert u64(b) == u64(0x8000000000000000)
-}

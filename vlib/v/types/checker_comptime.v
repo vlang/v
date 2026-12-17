@@ -6723,24 +6723,26 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	}
 	// A parameter or local shadowing a same-named global const must not fold
 	// as that const: `offset - 1` with `fn address(offset u64)` is a runtime
-	// address, not the const `offset`.
-	if tc.cast_null_expr_has_runtime_ident(id) {
-		return false
-	}
+	// address, not the const `offset`. Such operands skip the const folds
+	// below, but a local initialized with a literal zero (`b := 0`) still
+	// counts as a null cast through the source-text fallback.
+	has_runtime_ident := tc.cast_null_expr_has_runtime_ident(id)
 	// Compile-time zero expressions such as `1 - 1` are null too, while a
 	// computed address like `u64(buf) + offset` involves a runtime value and
 	// stays allowed for struct pointer targets.
-	if value := tc.const_int_expr(id, tc.cur_module, []) {
-		if value != 0 {
+	if !has_runtime_ident {
+		if value := tc.const_int_expr(id, tc.cur_module, []) {
+			if value != 0 {
+				return false
+			}
+			// The signed fold ignores integer cast widths and signedness, so
+			// `u64(~u32(0)) + 1` wrongly folds to zero. Only treat the operand
+			// as null when wrapping 64-bit evaluation agrees.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
 			return false
 		}
-		// The signed fold ignores integer cast widths and signedness, so
-		// `u64(~u32(0)) + 1` wrongly folds to zero. Only treat the operand
-		// as null when wrapping 64-bit evaluation agrees.
-		if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
-			return unsigned_value == 0
-		}
-		return false
 	}
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .int_literal {
@@ -6752,16 +6754,18 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	if node.kind != .ident || node.value.len == 0 {
 		return false
 	}
-	if value := tc.const_int_value(node.value, []string{}) {
-		if value != 0 {
+	if !has_runtime_ident {
+		if value := tc.const_int_value(node.value, []string{}) {
+			if value != 0 {
+				return false
+			}
+			// As above, a named const may hold a mistyped nonzero address such as
+			// `u64(~u32(0)) + 1`; confirm with wrapping 64-bit evaluation.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
 			return false
 		}
-		// As above, a named const may hold a mistyped nonzero address such as
-		// `u64(~u32(0)) + 1`; confirm with wrapping 64-bit evaluation.
-		if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
-			return unsigned_value == 0
-		}
-		return false
 	}
 	source := tc.source_for_file(node.pos.id) or { return false }
 	end := int_min(int_max(node.pos.offset, 0), source.len)

@@ -38,4 +38,7 @@ fn main() {
 		a: C.NULL
 	}
 	println(p.x + h.a.x)
+	// A 128-bit address that wraps to zero in 64-bit folding is not null.
+	// Check-only: TinyCC cannot compile a u128 to pointer cast.
+	_ = &Node(u128(18446744073709551616) / u128(2))
 }
