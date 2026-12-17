@@ -86,7 +86,7 @@ fn (mut pv Picoev) poll_once(max_wait_in_sec int) int {
 				if read_events != 0 {
 					trace_fd('do callback ${target.fd}')
 					// do callback!
-					unsafe { target.cb(target.fd, read_events, &pv) }
+					target.cb(target.fd, read_events, &pv)
 				}
 			}
 		}

@@ -49,5 +49,5 @@ fn main() {
   Serialize access to a context and its copies.
 - The sequence number is limited to `u64`, so a context is good for at most
   `2^64 - 1` messages. RFC 9180 allows a sequence number shorter than the nonce.
-- The KEM is validated through `x.crypto.curve25519`, which rejects all-zero
+- The KEM is validated through `crypto.x25519`, which rejects all-zero
   Diffie-Hellman shared secrets and low-order points.

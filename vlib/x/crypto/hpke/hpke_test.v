@@ -145,6 +145,23 @@ fn test_base_roundtrip() ! {
 	}
 }
 
+fn test_kem_keeps_the_callers_secret_key() ! {
+	// X25519 fixes five bits of a scalar; these keys have all of them the other way.
+	mut sk_r := []u8{len: 32, init: u8(index + 1)}
+	mut sk_e := []u8{len: 32, init: u8(index + 2)}
+	sk_r[0], sk_r[31] = 0x07, 0x80
+	sk_e[0], sk_e[31] = 0x0f, 0x81
+	before_r := sk_r.clone()
+	before_e := sk_e.clone()
+	pk_r := x25519_public_key(sk_r)!
+	pk_e := x25519_public_key(sk_e)!
+	sent, enc := kem_encap_with_sk(pk_r, sk_e, pk_e)!
+	received := kem_decap(enc, sk_r)!
+	assert sent == received
+	assert sk_r == before_r
+	assert sk_e == before_e
+}
+
 fn open_error(mut ctx Context, aad []u8, ciphertext []u8) string {
 	ctx.open(aad, ciphertext) or { return err.msg() }
 	return ''

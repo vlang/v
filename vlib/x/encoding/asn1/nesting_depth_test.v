@@ -25,10 +25,8 @@ fn testsuite_end() {
 }
 
 fn decode_nesting_depth_test_case(arg voidptr) {
-	unsafe {
-		args := &NestingDepthTestArgs(arg)
-		args.result.store(decode_nesting_depth_test_result(args.bytes, args.use_parser))
-	}
+	args := &NestingDepthTestArgs(arg)
+	args.result.store(decode_nesting_depth_test_result(args.bytes, args.use_parser))
 }
 
 fn decode_nesting_depth_test_result(bytes []u8, use_parser bool) int {

@@ -12,7 +12,7 @@ fn C.sqlite3_bind_text(&C.sqlite3_stmt, i32, &char, i32, voidptr) i32
 // Only for V ORM
 fn (db &DB) init_stmt(query string) (&C.sqlite3_stmt, int) {
 	// println('init_stmt("${query}")')
-	stmt := &C.sqlite3_stmt(unsafe { nil })
+	stmt := &C.sqlite3_stmt(nil)
 	err := C.sqlite3_prepare_v2(db.conn, &char(query.str), query.len, &stmt, 0)
 	return stmt, err
 }
@@ -82,7 +82,7 @@ fn (stmt &Stmt) get_text(idx int) ?string {
 		return none
 	} else {
 		b := &char(C.sqlite3_column_text(stmt.stmt, idx))
-		if b == &char(unsafe { nil }) {
+		if b == &char(nil) {
 			return ''
 		}
 		l := C.sqlite3_column_bytes(stmt.stmt, idx)
