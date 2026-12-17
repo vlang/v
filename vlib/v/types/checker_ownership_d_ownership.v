@@ -17547,8 +17547,12 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 // keeps V1's aliasing semantics (see ownership_report_moved): the container is still
 // used after the read, so it must keep its element. A pointer sum, or a type with its
 // own `free()` but no `clone()`, keeps moving: a structural copy would release the same
-// resource twice (see ownership_type_drop_without_clone for the diagnostic).
+// resource twice (see ownership_type_drop_without_clone for the diagnostic). A
+// `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
 fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
+	if tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
 	typ := tc.resolve_type(id)
 	mut seen := map[u32]bool{}
 	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {

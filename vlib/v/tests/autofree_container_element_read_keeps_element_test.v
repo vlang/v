@@ -189,3 +189,33 @@ fn test_custom_free_with_clone_keeps_element() {
 	}
 	assert frees == 3
 }
+
+// A `@[manualfree]` body gets no implicit cleanup, so its reads are not cloned.
+struct Bumped {
+	id int
+}
+
+fn (b &Bumped) free() {}
+
+fn (b &Bumped) clone() Bumped {
+	return Bumped{b.id + 10}
+}
+
+fn read_bumped(m map[string]Bumped) int {
+	b := m['a'] or { return -1 }
+	return b.id
+}
+
+@[manualfree]
+fn manual_read_bumped(m map[string]Bumped) int {
+	b := m['a'] or { return -1 }
+	return b.id
+}
+
+fn test_manualfree_read_does_not_clone() {
+	m := {
+		'a': Bumped{5}
+	}
+	assert read_bumped(m) == 15
+	assert manual_read_bumped(m) == 5
+}
