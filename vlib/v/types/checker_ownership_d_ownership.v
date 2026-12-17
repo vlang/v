@@ -328,6 +328,7 @@ mut:
 	drop_loop_control_counts       map[string]int
 	drop_loop_iteration_counts     map[string]int
 	drop_scope_counts              map[string]int
+	or_body_scope_slots            map[int]int
 	drop_type_names                map[u32]bool
 	value_receiver_methods         map[string]bool
 	owned_globals                  flat.TypeTextBindings
@@ -518,6 +519,7 @@ fn new_ownership_state() &OwnershipState {
 		drop_loop_control_counts:         map[string]int{}
 		drop_loop_iteration_counts:       map[string]int{}
 		drop_scope_counts:                map[string]int{}
+		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
 		value_receiver_methods:           map[string]bool{}
 		owned_globals:                    flat.TypeTextBindings{}
@@ -700,6 +702,7 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		drop_loop_control_counts:         map[string]int{}
 		drop_loop_iteration_counts:       map[string]int{}
 		drop_scope_counts:                map[string]int{}
+		or_body_scope_slots:              map[int]int{}
 		drop_type_names:                  map[u32]bool{}
 		value_receiver_methods:           src.value_receiver_methods
 		owned_globals:                    src.owned_globals
@@ -889,6 +892,7 @@ fn (mut st OwnershipState) own_drop_records() {
 	st.drop_loop_control_counts = st.drop_loop_control_counts.clone()
 	st.drop_loop_iteration_counts = st.drop_loop_iteration_counts.clone()
 	st.drop_scope_counts = st.drop_scope_counts.clone()
+	st.or_body_scope_slots = st.or_body_scope_slots.clone()
 }
 
 fn (mut tc TypeChecker) ownership_fork_for_parallel_check(src &TypeChecker, share_summaries bool) {
@@ -983,6 +987,7 @@ fn ownership_clone_state_for_observation(src &OwnershipState) &OwnershipState {
 	result.drop_loop_control_counts = src.drop_loop_control_counts
 	result.drop_loop_iteration_counts = src.drop_loop_iteration_counts
 	result.drop_scope_counts = src.drop_scope_counts
+	result.or_body_scope_slots = src.or_body_scope_slots
 	result.drop_records_shared = true
 	result.drop_type_names = src.drop_type_names.clone()
 	result.array_lengths = src.array_lengths.clone()
@@ -1484,6 +1489,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_controls, src.drop_at_loop_controls)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_loop_iterations, src.drop_at_loop_iterations)
 	ownership_merge_drop_lists_by_name(mut dst.drop_at_scope_exit, src.drop_at_scope_exit)
+	for id, slots in src.or_body_scope_slots {
+		dst.or_body_scope_slots[id] = slots
+	}
 	ownership_merge_source_type_set(mut dst.drop_type_names, src.drop_type_names)
 	for id, consumed in src.owned_sum_drop_reads {
 		if consumed {
@@ -20564,6 +20572,38 @@ pub fn (tc &TypeChecker) ownership_drop_entries_at_loop_iteration(fn_name string
 // scopes, which the C backend consumes in order for each block it emits.
 pub fn (tc &TypeChecker) records_scope_drops() bool {
 	return tc.ownership != unsafe { nil }
+}
+
+// ownership_scope_slot_mark returns how many scope-drop slots the current function has
+// recorded so far, so a caller can measure the slots one construct records.
+fn (mut tc TypeChecker) ownership_scope_slot_mark() int {
+	if tc.ownership == unsafe { nil } {
+		return 0
+	}
+	st := tc.ownership_state()
+	return st.drop_scope_counts[st.cur_fn] or { 0 }
+}
+
+// ownership_record_or_body_scope_slots stores how many scope-drop slots the checker
+// recorded while checking the `or` body `body_id`, counted from `mark`.
+fn (mut tc TypeChecker) ownership_record_or_body_scope_slots(body_id flat.NodeId, mark int) {
+	if tc.ownership == unsafe { nil } {
+		return
+	}
+	mut st := tc.ownership_state()
+	slots := (st.drop_scope_counts[st.cur_fn] or { 0 }) - mark
+	st.own_drop_records()
+	st.or_body_scope_slots[int(body_id)] = slots
+}
+
+// ownership_or_body_scope_slots returns how many scope-drop slots the checker recorded
+// for the `or` body `body_id`, including its own scope, or -1 when it recorded none
+// for that node. The transformer and codegen consume them when they elide that body.
+pub fn (tc &TypeChecker) ownership_or_body_scope_slots(body_id flat.NodeId) int {
+	if tc.ownership == unsafe { nil } {
+		return -1
+	}
+	return tc.ownership.or_body_scope_slots[int(body_id)] or { -1 }
 }
 
 pub fn (tc &TypeChecker) ownership_drop_entries_at_scope_exit(fn_name string, source_file string, index int) []OwnershipDropEntry {

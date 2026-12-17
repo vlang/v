@@ -10854,6 +10854,10 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	}
 	fallback_id := tc.a.child(&node, 1)
 	outer_expected := tc.expected_context_for_expr(id) or { builtin_void_type }
+	mut or_scope_slot_mark := 0
+	$if ownership ? {
+		or_scope_slot_mark = tc.ownership_scope_slot_mark()
+	}
 	tc.push_scope()
 	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
 		|| int(id) == tc.channel_send_or_expr_id) {
@@ -10874,6 +10878,9 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	tc.expected_expr_id = saved_expected_expr_id
 	tc.expected_expr_type = saved_expected_expr_type
 	tc.pop_scope()
+	$if ownership ? {
+		tc.ownership_record_or_body_scope_slots(fallback_id, or_scope_slot_mark)
+	}
 	mut unsafe_alias_paths := [unsafe_alias_success]
 	mut pointer_alias_paths := [
 		snapshot_pointer_binding_value_keys(pointer_alias_success),

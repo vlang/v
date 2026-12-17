@@ -19,6 +19,10 @@ const propagation_return_value = '__v_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+// An `or` body annotated by the transformer with the scope-drop slots the checker
+// recorded for it, and an empty block that only consumes that many slots.
+const or_scope_slots_block_prefix = '__v_or_scope_slots:'
+const consume_scope_drops_block_prefix = '__v_consume_scope_drops:'
 
 struct CInlineAsmIO {
 	constraint string
@@ -1084,6 +1088,15 @@ fn (mut g FlatGen) gen_scope_ownership_drop_count(count int) {
 
 fn (g &FlatGen) block_consumes_scope_ownership_drops(block flat.Node) bool {
 	return block.value != skip_scope_drops_block_value
+}
+
+// or_body_scope_slot_count returns the scope-drop slots recorded for an `or` body
+// that codegen elides; an unannotated body has only its own slot.
+fn or_body_scope_slot_count(body flat.Node) int {
+	if body.value.starts_with(or_scope_slots_block_prefix) {
+		return body.value[or_scope_slots_block_prefix.len..].int()
+	}
+	return 1
 }
 
 fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
@@ -3755,6 +3768,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			}
 		}
 		.block {
+			if node.children_count == 0 && node.value.starts_with(consume_scope_drops_block_prefix) {
+				// The transformer dropped an `or` body; skip the slots the checker
+				// recorded for its scopes.
+				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
+				return
+			}
 			g.writeln('{')
 			g.push_scope()
 			is_unsafe := node.value == 'unsafe'
@@ -11738,8 +11757,9 @@ fn (mut g FlatGen) gen_decl_or_expr(lhs flat.Node, or_node flat.Node) {
 		g.gen_expr_with_expected_type(expr_id, expr_type)
 		g.writeln(';')
 		// The or block is elided (a preceding none check proved the value
-		// present), but the checker still recorded its scope-drop slot.
-		g.take_scope_ownership_drop_count(1)
+		// present), but the checker still recorded scope-drop slots for it and
+		// for every scope nested in it.
+		g.take_scope_ownership_drop_count(or_body_scope_slot_count(or_body))
 		return
 	}
 	opt_ct := g.optional_type_name_for_expr(expr_id, expr_type)

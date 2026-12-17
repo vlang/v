@@ -1570,6 +1570,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		&& t.normalize_type_alias(new_expr_type) == t.normalize_type_alias(value_type) {
 		t.pending_stmts = outer_pending
 		t.pending_stmts << prelude
+		t.skip_elided_or_body_scope_slots(body_id)
 		return new_expr
 	}
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id)
@@ -1580,6 +1581,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		} else {
 			t.pending_stmts = outer_pending
 			t.pending_stmts << prelude
+			t.skip_elided_or_body_scope_slots(body_id)
 			return new_expr
 		}
 	}
@@ -1754,6 +1756,27 @@ fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 	return clean_id
 }
 
+// or_body_scope_slots returns the scope-drop slots the checker recorded for the
+// source `or` body `body_id` and the scopes nested in it, or -1 when unknown.
+fn (t &Transformer) or_body_scope_slots(body_id NodeId) int {
+	if isnil(t.tc) {
+		return -1
+	}
+	return t.tc.ownership_or_body_scope_slots(body_id)
+}
+
+// skip_elided_or_body_scope_slots keeps codegen's scope-drop slots aligned when an
+// `or` body is dropped because its source is already known to hold a value.
+fn (mut t Transformer) skip_elided_or_body_scope_slots(body_id NodeId) {
+	slots := t.or_body_scope_slots(body_id)
+	if slots <= 0 {
+		return
+	}
+	marker := t.make_block([]NodeId{})
+	t.a.nodes[marker].value = '${consume_scope_drops_block_prefix}${slots}'
+	t.pending_stmts << marker
+}
+
 fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(node)
@@ -1767,6 +1790,12 @@ fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId
 	err_scope := t.enter_implicit_err_scope(has_shape(t.node_type(new_expr), .result_type))
 	new_body := t.transform_or_body_for_codegen(body_id)
 	t.leave_implicit_err_scope(err_scope)
+	slots := t.or_body_scope_slots(body_id)
+	if slots >= 0 && slots != 1 && t.a.nodes[new_body].kind == .block
+		&& t.a.nodes[new_body].value == '' {
+		// Codegen may still elide this body; tell it how many slots to skip then.
+		t.a.nodes[new_body].value = '${or_scope_slots_block_prefix}${slots}'
+	}
 
 	start := t.a.children.len
 	t.a.children << new_expr
