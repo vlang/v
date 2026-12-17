@@ -18,9 +18,33 @@ pub const err_connect_timed_out = error_with_code('net: connect timed out', erro
 pub const err_timed_out = error_with_code('net: op timed out', errors_base + 9)
 pub const err_timed_out_code = errors_base + 9
 pub const err_connection_refused = error_with_code('net: connection refused', errors_base + 10)
+// err_tls_certificate_invalid_code marks deterministic TLS certificate or
+// trust-store setup failures. Retrying them cannot succeed, so HTTP retry
+// logic stops on this code instead of exhausting max_retries. Code that wraps
+// such an error must preserve this code to keep that guarantee.
+pub const err_tls_certificate_invalid_code = errors_base + 11
+
+// tcp_connect_error classifies a failed connect without discarding its native diagnostic.
+fn tcp_connect_error(cause IError) IError {
+	mut code := err_connect_failed.code()
+	$if windows {
+		if cause.code() == int(WsaError.wsaeconnrefused) {
+			code = err_connection_refused.code()
+		} else if cause.code() == int(WsaError.wsaetimedout) {
+			code = err_connect_timed_out.code()
+		}
+	} $else {
+		if cause.code() == C.ECONNREFUSED {
+			code = err_connection_refused.code()
+		} else if cause.code() == C.ETIMEDOUT {
+			code = err_connect_timed_out.code()
+		}
+	}
+	return error_with_code('${cause.msg()}; socket code: ${cause.code()}', code)
+}
 
 pub fn socket_error_message(potential_code int, s string) !int {
-	return socket_error(potential_code) or { return error('${err.msg()}; ${s}') }
+	return socket_error(potential_code) or { return error_with_code('${err.msg()}; ${s}', err.code()) }
 }
 
 pub fn socket_error(potential_code int) !int {

@@ -2,11 +2,38 @@ module ssa
 
 // native_platform_constant returns the native runtime constants for the host
 // ABI used by direct code generation.
+// has_native_platform_constant reports whether the builder knows the value of
+// `C.name` for `target` without asking the C compiler.
+pub fn has_native_platform_constant(name string, target TargetData) bool {
+	if name in ['environ', 'errno', 'FLT_EPSILON', 'DBL_EPSILON'] {
+		return true
+	}
+	native_platform_constant(name, target) or { return false }
+	return true
+}
+
 fn native_platform_constant(name string, target TargetData) ?i64 {
 	if target.is_linux() {
+		if target.arch == 'arm64' {
+			if value := native_linux_arm64_constant(name) {
+				return value
+			}
+		}
 		return native_linux_constant(name)
 	}
 	return native_darwin_constant(name)
+}
+
+// native_linux_arm64_constant returns the value of a constant on Linux arm64 where it is not
+// the one that native_linux_constant gives, which is that of Linux amd64. The kernel's
+// arch/arm64/include/uapi/asm/fcntl.h gives these two open flags other bits than
+// include/uapi/asm-generic/fcntl.h does: the amd64 values are O_DIRECT and O_LARGEFILE there.
+fn native_linux_arm64_constant(name string) ?i64 {
+	match name {
+		'O_DIRECTORY' { return i64(0x4000) }
+		'O_NOFOLLOW' { return i64(0x8000) }
+		else { return none }
+	}
 }
 
 fn native_linux_constant(name string) ?i64 {
@@ -35,6 +62,10 @@ fn native_linux_constant(name string) ?i64 {
 		'RTLD_GLOBAL' { return i64(256) }
 		'RAND_MAX' { return i64(2147483647) }
 		'FIONREAD' { return i64(21531) }
+		'SIGSTOP' { return i64(19) }
+		'SIG_ERR' { return i64(-1) }
+		'WNOHANG' { return i64(1) }
+		'TIOCGWINSZ' { return i64(0x5413) }
 		'_SC_PAGESIZE', '_SC_PAGE_SIZE' { return i64(30) }
 		'_SC_NPROCESSORS_CONF' { return i64(83) }
 		'_SC_NPROCESSORS_ONLN' { return i64(84) }

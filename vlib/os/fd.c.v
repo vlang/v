@@ -36,6 +36,9 @@ pub fn fd_write(fd int, s string) {
 				continue
 			}
 			if we != 0 || written == 0 {
+				$if !i386 && !windows && !openbsd {
+					if we != 0 { bf_set_last_errno(we) }
+				}
 				return
 			}
 			remaining_fs = remaining_fs - written
@@ -73,7 +76,8 @@ pub fn fd_slurp(fd int) []string {
 	return res
 }
 
-// fd_read reads data from the file descriptor. It returns the read data, and how many bytes were read.
+// fd_read reads up to maxbytes from the file descriptor. It returns the data and byte count,
+// zero at EOF or for fd -1, and a negative count on a read error. Use last_error() on Unix.
 // On signal interruption (EINTR), the read is retried so callers do not see spurious empty results
 // when a signal (for example a Boehm GC stop-the-world signal in a multi-threaded program) interrupts
 // a blocking read.
@@ -90,7 +94,10 @@ pub fn fd_read(fd int, maxbytes int) (string, int) {
 			}
 			if re != 0 || nr < 0 {
 				free(buf)
-				return '', re
+				$if !i386 && !windows && !openbsd {
+					bf_set_last_errno(re)
+				}
+				return '', -1
 			}
 			if nr == 0 {
 				free(buf)
@@ -118,7 +125,13 @@ pub fn fd_read(fd int, maxbytes int) (string, int) {
 				break
 			}
 			if nbytes < 0 {
-				free(buf)
+				$if !windows {
+					saved_errno := C.errno
+					free(buf)
+					C.errno = saved_errno
+				} $else {
+					free(buf)
+				}
 				return '', nbytes
 			}
 			buf[nbytes] = 0
@@ -152,10 +165,25 @@ fn C.FD_ZERO(fdset &C.fd_set)
 fn C.FD_SET(fd i32, fdset &C.fd_set)
 fn C.FD_ISSET(fd i32, fdset &C.fd_set) i32
 
+$if !windows && !freestanding && !syscalls {
+	#include "@DIR/fd_poll.h"
+	fn C.v_os_fd_poll_revents(fd i32, events i16) i16
+}
+
+$if !windows && !freestanding && !syscalls {
+	fn fd_is_pending_poll(fd int) bool {
+		revents := C.v_os_fd_poll_revents(i32(fd), i16(C.POLLIN))
+		if (revents & i16(C.POLLNVAL)) != 0 {
+			return false
+		}
+		return (revents & i16(C.POLLIN | C.POLLHUP | C.POLLERR)) != 0
+	}
+}
+
 // fd_is_pending returns true, when there is pending data, waiting to be read from file descriptor `fd`.
 // If the file descriptor is closed, or if reading from it, will block (there is no data), fd_is_pending returns false.
 pub fn fd_is_pending(fd int) bool {
-	if fd == -1 {
+	if fd < 0 {
 		return false
 	}
 	mut bytes_avail := int(0)
@@ -163,7 +191,7 @@ pub fn fd_is_pending(fd int) bool {
 		// FIONREAD answers directly; there is no select-based fallback for
 		// fds that dislike the ioctl. The request code is per OS: linux
 		// 0x541B, BSD/Darwin 0x4004667f.
-		request := $if linux ? { u64(0x541B) } $else { u64(0x4004667f) }
+		request := $if linux { u64(0x541B) } $else { u64(0x4004667f) }
 		ic := fsys_ioctl(fd, request, &bytes_avail)
 		return ic == 0 && bytes_avail > 0
 	}
@@ -177,24 +205,25 @@ pub fn fd_is_pending(fd int) bool {
 					return bytes_avail > 0
 				}
 			}
+			read_set := C.fd_set{}
+			C.FD_ZERO(&read_set)
+			C.FD_SET(fd, &read_set)
+			mut ts := C.timeval{
+				tv_sec:  0
+				tv_usec: 0
+			}
+			res := C.select(fd + 1, &read_set, unsafe { nil }, unsafe { nil }, &ts)
+			if res > 0 && C.FD_ISSET(fd, &read_set) != 0 {
+				return true
+			}
+			return false
 		} $else {
 			if C.ioctl(fd, u64(C.FIONREAD), &bytes_avail) == 0 {
 				return bytes_avail > 0
 			}
+			// poll avoids FD_SETSIZE and needs no sys/select.h include in
+			// headerless cross-generated C on Darwin.
+			return fd_is_pending_poll(fd)
 		}
-		read_set := C.fd_set{}
-		C.FD_ZERO(&read_set)
-		C.FD_SET(fd, &read_set)
-		mut ts := C.timeval{
-			tv_sec:  0
-			tv_usec: 0
-		}
-		res := C.select(fd + 1, &read_set, unsafe { nil }, unsafe { nil }, &ts)
-		if res > 0 {
-			if C.FD_ISSET(fd, &read_set) != 0 {
-				return true
-			}
-		}
-		return false
 	}
 }

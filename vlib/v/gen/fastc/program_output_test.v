@@ -1,6 +1,7 @@
 module fastc
 
 import os
+import time
 import v.cmdexec
 import v.pref
 
@@ -18,8 +19,15 @@ fn fastc_program_output(name string, source string) string {
 // `mymod/mymod.v` for an imported module) to their source.
 fn fastc_program_output_files(name string, files map[string]string) string {
 	root := os.join_path(os.vtmp_dir(), 'fastc_${name}_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
+	program := build_fastc_output_program(root, files)
+	run := cmdexec.run_in_merged(program, [], root)
+	assert run.exit_code == 0, run.output
+	return run.output
+}
+
+fn build_fastc_output_program(root string, files map[string]string) string {
+	os.mkdir_all(root) or { panic(err) }
 	for rel_path, source in files {
 		path := os.join_path(root, rel_path)
 		os.mkdir_all(os.dir(path)) or { panic(err) }
@@ -36,9 +44,124 @@ fn fastc_program_output_files(name string, files map[string]string) string {
 	c_file := os.join_path(root, 'main.c')
 	program := os.join_path(root, 'program')
 	os.write_file(c_file, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-w', '-o', program, c_file, '-lm'])
+	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-w', '-o', program, c_file, '-lm'])
 	assert build.exit_code == 0, build.output
-	run := cmdexec.run_in_merged(program, [], root)
+	return program
+}
+
+const fastc_output_batch_root = os.join_path(os.vtmp_dir(),
+	'fastc_output_batch_${os.getpid()}_${time.now().unix_nano()}')
+
+// These probes only print values computed from local state.
+const fastc_combined_output_cases = ['typeof_name', 'inline_map', 'enum_power',
+	'generic_struct_operators', 'pointer_embed_defaults', 'mixed_sign_comparison', 'mixed_sign_bitwise',
+	'struct_field_default_attribute', 'numeric_promotion', 'power_expression', 'escaped_dollar']
+
+const fastc_output_marker = '__fastc_output_case__:'
+
+fn testsuite_end() {
+	os.rmdir_all(fastc_output_batch_root) or {}
+}
+
+fn fastc_output_batch_program() string {
+	program := os.join_path(fastc_output_batch_root, 'program')
+	if os.is_executable(program) {
+		return program
+	}
+	cases := {
+		'typeof_name':              fastc_output_typeof_name_source
+		'eprint':                   fastc_output_eprint_source
+		'inline_map':               fastc_output_inline_map_source
+		'wide_collection_strings':  fastc_output_wide_collection_strings_source
+		'enum_power':               fastc_output_enum_power_source
+		'generic_struct_operators': fastc_output_generic_struct_operators_source
+		// The explicit main.Payload reference must stay in the entry module.
+		'pointer_embed_defaults':   $embed_file('testdata/hosted_runtime/pointer_embed_defaults.vv').to_string()
+		'spawn_append':             $embed_file('testdata/hosted_runtime/spawn_append.vv').to_string()
+		'main_libc_names':          $embed_file('testdata/shared_hosted/main_libc_names.vv').to_string()
+		'spawn_detach':             $embed_file('testdata/hosted_runtime/spawn_detach.vv').to_string()
+	}
+	mut files := map[string]string{}
+	mut calls := map[string]string{}
+	mut dispatch := 'module main\nfn C.getenv(&char) &char\nfn main() {\n'
+	dispatch += 'selected := unsafe { C.getenv(c"FASTC_OUTPUT_CASE") }\n'
+	dispatch += 'if selected == unsafe { nil } { panic("missing FastC output case") }\n'
+	dispatch += 'match unsafe { cstring_to_vstring(selected) } {\n'
+	for name, source in cases {
+		if name == 'wide_collection_strings' && sizeof(voidptr) != 8 {
+			continue
+		}
+		files['${name}.v'] = source.replace_once('\nfn main() {', '\nfn probe_${name}() {')
+		calls[name] = 'probe_${name}()'
+	}
+	hosted_cases := {
+		'mixed_sign_comparison':          $embed_file('testdata/hosted_runtime/mixed_sign_comparison.vv').to_string()
+		'mixed_sign_bitwise':             $embed_file('testdata/hosted_runtime/mixed_sign_bitwise.vv').to_string()
+		'struct_field_default_attribute': $embed_file('testdata/hosted_runtime/struct_field_default_attribute.vv').to_string()
+		'numeric_promotion':              $embed_file('testdata/hosted_runtime/numeric_promotion.vv').to_string()
+		'power_expression':               $embed_file('testdata/hosted_runtime/power_expression.vv').to_string()
+		'escaped_dollar':                 $embed_file('testdata/hosted_runtime/escaped_dollar.vv').to_string()
+	}
+	mut imports := []string{cap: hosted_cases.len}
+	for name, fixture in hosted_cases {
+		probe := 'probe_${name}'
+		files['${probe}/probe.v'] = fixture.replace_once('module main\n', 'module ${probe}\n')
+			.replace_once('\nfn main() {', '\npub fn exercise() {')
+		imports << 'import ${probe}'
+		calls[name] = '${probe}.exercise()'
+	}
+	for name, call in calls {
+		dispatch += '"${name}" { ${call} }\n'
+	}
+	dispatch += '"all_local_probes" {\n'
+	for name in fastc_combined_output_cases {
+		call := calls[name] or { panic('missing FastC output probe ${name}') }
+		dispatch += 'println("${fastc_output_marker}${name}")\n${call}\n'
+	}
+	dispatch += 'println("${fastc_output_marker}end")\n}\n'
+	files['hits.h'] = $embed_file('testdata/hosted_runtime/spawn_hits.h').to_string()
+	dispatch += 'else { panic("unknown FastC output case") }\n}\n}\n'
+	files['main.v'] = dispatch.replace_once('module main\n', 'module main\n${imports.join('\n')}\n')
+	return build_fastc_output_program(fastc_output_batch_root, files)
+}
+
+fn fastc_shared_program_output(name string) string {
+	program := fastc_output_batch_program()
+	if os.getenv('VTEST_ONLY_FN') == '' {
+		index := fastc_combined_output_cases.index(name)
+		if index >= 0 {
+			return fastc_combined_program_output(program, index)
+		}
+	}
+	return run_fastc_output_program(program, name)
+}
+
+fn fastc_combined_program_output(program string, index int) string {
+	output_path := os.join_path(fastc_output_batch_root, 'local_probes.out')
+	if !os.is_file(output_path) {
+		output := run_fastc_output_program(program, 'all_local_probes')
+		assert output.starts_with('${fastc_output_marker}${fastc_combined_output_cases[0]}\n'), output
+		assert output.ends_with('${fastc_output_marker}end\n'), output
+		os.write_file(output_path, output) or { panic(err) }
+	}
+	output := os.read_file(output_path) or { panic(err) }
+	name := fastc_combined_output_cases[index]
+	begin_marker := '${fastc_output_marker}${name}\n'
+	begin := output.index(begin_marker) or {
+		panic('missing output for ${name}: ${output}')
+	}
+	next := fastc_combined_output_cases[index + 1] or { 'end' }
+	start := begin + begin_marker.len
+	end := output.index_after('${fastc_output_marker}${next}\n', start) or {
+		panic('missing end of output for ${name}: ${output}')
+	}
+	return output[start..end]
+}
+
+fn run_fastc_output_program(program string, name string) string {
+	run := cmdexec.run_in_merged_with_env(program, [], fastc_output_batch_root, {
+		'FASTC_OUTPUT_CASE': name
+	})
 	assert run.exit_code == 0, run.output
 	return run.output
 }
@@ -50,13 +173,33 @@ fn test_fastc_typeof_name_spells_types_like_v() {
 	$if !macos && !linux {
 		return
 	}
-	output := fastc_program_output('typeof_name', 'module main
+	output := fastc_shared_program_output('typeof_name')
+	expected := [
+		'int literal',
+		'int literal',
+		'int literal',
+		'int literal',
+		'f64',
+		'f64',
+		'int literal',
+		'rune',
+		'[]int',
+		'map[string]int',
+		'Point',
+		'&Point',
+		'strings.Builder',
+		'[3]int',
+		'[]&Point',
+		'map[string][]Point',
+		'[2][3]u8',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+const fastc_output_typeof_name_source = 'module main
 
 import strings
-
-struct Point {
-	x int
-}
 
 fn main() {
 	println(typeof(5).name)
@@ -88,36 +231,9 @@ fn main() {
 	ff := [2][3]u8{}
 	println(typeof(ff).name)
 }
-')
-	expected := [
-		'int literal',
-		'int literal',
-		'int literal',
-		'int literal',
-		'f64',
-		'f64',
-		'int literal',
-		'rune',
-		'[]int',
-		'map[string]int',
-		'Point',
-		'&Point',
-		'strings.Builder',
-		'[3]int',
-		'[]&Point',
-		'map[string][]Point',
-		'[2][3]u8',
-		'',
-	].join('\n')
-	assert output == expected, output
-}
+'
 
-// `eprint`/`eprintln` print any value, as `print`/`println` do, to stderr.
-fn test_fastc_eprint_prints_non_strings_to_stderr() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('eprint', 'module main
+const fastc_output_eprint_source = 'module main
 
 enum Color {
 	red
@@ -140,7 +256,14 @@ fn main() {
 	eprintln("")
 	println("stdout")
 }
-')
+'
+
+// `eprint`/`eprintln` print any value, as `print`/`println` do, to stderr.
+fn test_fastc_eprint_prints_non_strings_to_stderr() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('eprint')
 	expected := [
 		'5',
 		'1.5',
@@ -157,13 +280,7 @@ fn main() {
 	assert output == expected, output
 }
 
-// An inline map literal has the type of its first entry, so `println` prints it
-// and an array literal of maps is typed as V types it.
-fn test_fastc_println_prints_inline_map_literals() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('inline_map', 'module main
+const fastc_output_inline_map_source = 'module main
 
 fn count(m map[string]int) int {
 	return m.len
@@ -178,7 +295,15 @@ fn main() {
 	maps := [{"a": 1}, {"b": 2}]
 	println(maps)
 }
-')
+'
+
+// An inline map literal has the type of its first entry, so `println` prints it
+// and an array literal of maps is typed as V types it.
+fn test_fastc_println_prints_inline_map_literals() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('inline_map')
 	expected := [
 		"{'k': 1}",
 		"{'a': 'x', 'b': 'y'}",
@@ -190,14 +315,7 @@ fn main() {
 	assert output == expected, output
 }
 
-fn test_fastc_collection_strings_preserve_platform_integer_storage() {
-	$if !macos && !linux {
-		return
-	}
-	if sizeof(voidptr) != 8 {
-		return
-	}
-	output := fastc_program_output('wide_collection_strings', 'module main
+const fastc_output_wide_collection_strings_source = 'module main
 fn main() {
     positive := int(4294967297)
     negative := -positive
@@ -210,20 +328,23 @@ fn main() {
     fixed := [positive, negative]!
     println("\${fixed}")
 }
-')
+'
+
+fn test_fastc_collection_strings_preserve_platform_integer_storage() {
+	$if !macos && !linux {
+		return
+	}
+	if sizeof(voidptr) != 8 {
+		return
+	}
+	output := fastc_shared_program_output('wide_collection_strings')
 	expected := ['{4294967297: -4294967297}', "{'wide': 4294967297}", '[4294967297, -4294967297]',
 		'[4294967297, -4294967297]', '[4294967297]', '[4294967297]', '[4294967297, -4294967297]',
 		''].join('\n')
 	assert output == expected, output
 }
 
-// Enum discriminants that use `**` on integer literals are folded to constants,
-// grouping to the right as the C backend does.
-fn test_fastc_enum_discriminants_fold_integer_powers() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('enum_power', 'module main
+const fastc_output_enum_power_source = 'module main
 
 enum Flag {
 	a = 2 ** 3
@@ -241,7 +362,15 @@ fn main() {
 	println(int(Flag.f))
 	println(Flag.d)
 }
-')
+'
+
+// Enum discriminants that use `**` on integer literals are folded to constants,
+// grouping to the right as the C backend does.
+fn test_fastc_enum_discriminants_fold_integer_powers() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('enum_power')
 	expected := ['8', '9', '16', '17', '64', 'd', ''].join('\n')
 	assert output == expected, output
 }
@@ -496,14 +625,7 @@ fn main() {
 	assert output == expected, output
 }
 
-// Operator methods of generic structs (`fn (a Gen[T]) + (b Gen[T]) Gen[T]`)
-// and methods that build their own struct (`Gen[T]{...}`) are monomorphized
-// like other generic methods, so `Gen[int]{3} + Gen[int]{3}` compiles.
-fn test_fastc_monomorphizes_generic_struct_operators() {
-	$if !macos && !linux {
-		return
-	}
-	output := fastc_program_output('generic_struct_operators', 'module main
+const fastc_output_generic_struct_operators_source = 'module main
 
 struct Gen[T] {
 	v T
@@ -585,8 +707,189 @@ fn main() {
 	println(pr.k)
 	println(pr.v)
 }
-')
+'
+
+// Operator methods of generic structs (`fn (a Gen[T]) + (b Gen[T]) Gen[T]`)
+// and methods that build their own struct (`Gen[T]{...}`) are monomorphized
+// like other generic methods, so `Gen[int]{3} + Gen[int]{3}` compiles.
+fn test_fastc_monomorphizes_generic_struct_operators() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('generic_struct_operators')
 	expected := ['6', '8', '20', '3.5', '5', 'true', 'true', 'true', 'false', '1024', '5.0625',
 		'5', '84', '3', 'ab', ''].join('\n')
 	assert output == expected, output
+}
+
+// A comparison of a signed and an unsigned integer compares their values, as cgen does,
+// rather than converting the signed operand to unsigned as plain C would. Casts and calls
+// as operands render specially, which must not skip that lowering.
+fn test_fastc_mixed_sign_comparisons_compare_values() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('mixed_sign_comparison')
+	assert output.trim_space().split_into_lines() == ['true'].repeat(11), output
+}
+
+// V's bitwise operators bind tighter than comparisons, so a comparison with a bitwise
+// operand is composed on its own; a signed and an unsigned operand still compare by value.
+fn test_fastc_mixed_sign_comparisons_with_bitwise_operands_compare_values() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('mixed_sign_bitwise')
+	assert output.trim_space().split_into_lines() == ['true', 'true', 'true', 'true', 'true', 'false',
+		'true', 'true', 'true', 'true', 'true'], output
+}
+
+// A struct field may combine a default value and an attribute, in either order.
+fn test_fastc_struct_field_accepts_default_and_attribute() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('struct_field_default_attribute')
+	assert output.trim_space() == 'ok'
+}
+
+// Promoted fields copy pointer embeds before applying overrides to shared defaults.
+fn test_fastc_pointer_embeds_preserve_defaults_and_copy_on_override() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('pointer_embed_defaults')
+	assert output.trim_space() == 'ok', output
+}
+
+// Mixed numeric operands are promoted as the checker promotes them: the operand
+// that the other widens to wins (`u8 * int` is `int`, `int * i64` is `i64`),
+// otherwise the left one does; an integer literal adopts the other operand's
+// type unless it does not fit a narrow one; `f32` stays `f32` unless the other
+// operand is `f64`. A prefix `&` addresses only its own operand, so
+// `&u8(raw) + step` steps over `u8`s.
+fn test_fastc_mixed_numeric_operands_are_promoted_like_the_checker() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('numeric_promotion')
+	expected := [
+		'20000',
+		'int',
+		'i64',
+		'u16',
+		'u16',
+		'i8',
+		'u8',
+		'int',
+		'44',
+		'20000',
+		'f32',
+		'f32',
+		'f32',
+		'f64',
+		'i8',
+		'-2',
+		'98',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+// `a ** b` is lowered as in the C backend: an integer power by squaring with V's
+// results for negative exponents and the result wrapped to the operands' type, a
+// float power through `pow`. `**` groups to the right, binds tighter than `*`,
+// and a prefix minus applies to its result. A power of integer literals stays a
+// constant, so it can size a fixed array, and `**=` updates its target once.
+// `**p` dereferences twice.
+fn test_fastc_power_expressions_and_assignments() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('power_expression')
+	expected := [
+		'9',
+		'512',
+		'-9',
+		'13',
+		'64',
+		'0',
+		'1',
+		'-1',
+		'0',
+		'-128',
+		'12157665459056928801',
+		'1.4142135623730951',
+		'2.25',
+		'1024',
+		'2.25',
+		'4',
+		'27',
+		'[9, 8]',
+		'27 9',
+		'27',
+		'1.4142135623730951',
+		'9 3.0 [2, 9]',
+		'25',
+		'3',
+		'',
+	].join('\n')
+	assert output == expected, output
+}
+
+// V escapes `$` as `\$` to keep it out of an interpolation. C has no `\$` escape (TinyCC
+// and clang warn about an unknown escape sequence), so the C literal holds a plain `$`.
+fn test_fastc_escaped_dollar_is_a_plain_dollar_in_c() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('escaped_dollar')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	assert c_source.contains(r'_S("cost: $5")'), 'plain dollar literal'
+	assert c_source.contains(r'_S("x${y}")'), 'dollar before a brace'
+	assert c_source.contains(r'_S(" $price ${price}")'), 'dollars in an interpolation segment'
+	assert !c_source.contains(r'\$'), r'C has no `\$` escape'
+	assert output.trim_space() == r'cost: $5', output
+}
+
+// A spawn appended to a thread array (`threads << spawn f(arg)`) whose argument renders as
+// a statement expression with a loop (`.map(...)`, `.filter(...)`, `[]T{len: n, init: ...}`,
+// `[]Struct{len: n}` with field defaults) is re-rendered from its tokens by the append path.
+// The spawn must still render as the call, not as an empty `()` element.
+fn test_fastc_spawn_with_statement_expression_argument_appended_to_thread_array() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('spawn_append')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	assert !c_source.contains(' = ();'), 'a spawn rendered as an empty expression'
+	assert output.trim_space() == 'ok', output
+}
+
+// A fire-and-forget `spawn f()` statement discards the handle, so the thread is detached.
+// The spawn stays in g.last_expression as one atom (for the append path above), so the
+// statement must still be told apart from other thread-typed values.
+fn test_fastc_spawn_statement_detaches_the_thread() {
+	$if !macos && !linux {
+		return
+	}
+	output := fastc_shared_program_output('spawn_detach')
+	c_source := os.read_file(os.join_path(fastc_output_batch_root, 'main.c')) or { panic(err) }
+	detach := c_source.all_after('check_detach(void) {').all_before('\n}')
+	assert detach.count('pthread_detach(') >= 3, detach
+	assert output.trim_space() == 'ok', output
+}
+
+// A main-module function can have the name of any libc function that FastC's
+// prelude headers declare (`sleep`, `time`, `remove`; on macOS also `bind` and
+// `accept`), not only one of naming.c_name's libc collisions. Main-module
+// functions are named `main__<name>`, so none of them redeclares a libc
+// function. A constant of the same name as a function keeps its value, and calls,
+// function values, generic instances, spawned calls and module init still reach
+// the function.
+fn test_fastc_main_module_functions_named_like_libc_functions() {
+	$if macos || linux {
+		output := fastc_shared_program_output('main_libc_names')
+		assert output == 'init\n42\n8\n101\nnow\nx!\n2\n42\n40\n42\n10\n102\n', output
+	}
 }

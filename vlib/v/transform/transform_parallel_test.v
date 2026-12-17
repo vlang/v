@@ -81,7 +81,7 @@ fn test_generated_calls_publish_exact_resolution_except_cgen_intrinsics() {
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	call_id := t.make_call('main.helper', []flat.NodeId{})
 	assert tc.resolved_call_name(call_id)? == 'main.helper'
-	intrinsic_id := t.make_call('__v3_clone_owned_ierror', []flat.NodeId{})
+	intrinsic_id := t.make_call('__v_clone_owned_ierror', []flat.NodeId{})
 	assert tc.resolved_call_name(intrinsic_id) == none
 }
 
@@ -90,7 +90,7 @@ fn test_forwarded_optional_conversion_propagates_borrowed_clone() {
 	option := types.Type(types.OptionType{ base_type: &types.Type(payload) })
 	result := types.Type(types.ResultType{ base_type: &types.Type(payload) })
 	option_clones := ['string__clone']
-	result_clones := ['__v3_clone_owned_ierror', 'string__clone']
+	result_clones := ['__v_clone_owned_ierror', 'string__clone']
 	assert forwarded_wrapper_clone_calls(option, true) == option_clones
 	assert forwarded_wrapper_clone_calls(result, true) == result_clones
 	assert forwarded_wrapper_clone_calls(option, false) == []string{}
@@ -132,7 +132,7 @@ fn forwarded_wrapper_clone_calls(wrapper types.Type, clone_borrowed bool) []stri
 	if wrapper is types.ResultType {
 		assert forwarded_wrapper_error_reads(&a, else_id) == 1
 		assert else_calls == if clone_borrowed {
-			['__v3_clone_owned_ierror']
+			['__v_clone_owned_ierror']
 		} else {
 			[]string{}
 		}
@@ -768,7 +768,7 @@ fn test_fn_span_map_expansion_estimate_includes_fixed_array_runtime_init() {
 fn test_fn_span_map_expansion_estimate_includes_comptime_zero_value_markers() {
 	mut a := flat.FlatAst.new()
 	mut markers := []flat.NodeId{}
-	for marker_name in ['__v3_comptime_zero', '__v3_comptime_new'] {
+	for marker_name in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := a.add_node(flat.Node{
 			kind:  .ident
 			value: '[4096][]int'
@@ -5148,12 +5148,12 @@ fn test_merge_worker_signatures_updates_checker_method_suffix_index() {
 
 	assert 'widgets.Box.open' !in master.tc.fn_ret_types
 	assert 'widgets.Box.open' !in master.tc.fn_param_types
-	assert 'Box.open' !in master.tc.receiver_method_suffix_index
-	assert worker.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert !master.tc.has_receiver_method_suffix('Box.open')
+	assert (worker.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	master.merge_worker_signatures(worker)
 
 	assert master.tc.fn_param_types_for_name('widgets.Box.open') == params
-	assert master.tc.receiver_method_suffix_index['Box.open'] == 'widgets.Box.open'
+	assert (master.tc.receiver_method_suffix('Box.open') or { '' }) == 'widgets.Box.open'
 	assert master.tc.fn_param_types_for_name('Box.open') == params
 	assert master.tc.fn_param_types_for_name('open') == params
 }
@@ -5221,7 +5221,7 @@ fn test_transform_worker_records_struct_operators_in_private_map() {
 	assert master.used_struct_operator_fns['main.Point.==']
 }
 
-fn test_shared_transform_worker_reads_immutable_used_fn_snapshot() {
+fn test_transform_worker_reads_immutable_used_fn_snapshot() {
 	$if !v3_no_parallel ? {
 		mut a := flat.FlatAst.new()
 		mut tc := types.TypeChecker.new(&a)
@@ -5229,14 +5229,15 @@ fn test_shared_transform_worker_reads_immutable_used_fn_snapshot() {
 			'main': true
 		})
 		master.retain_worker_results = true
-		master.node_context_read_only = true
 		shared_used_fns := master.used_fns.clone()
-		master.used_fns_root = unsafe { &shared_used_fns }
+		master.used_fns_helper_snapshot = unsafe { &shared_used_fns }
 
 		worker_tc := tc.fork_for_parallel_transform(&a)
 		mut worker := master.fork_worker(&a, worker_tc)
 		assert worker.used_fn_contains_name('main')
-
+		assert voidptr(worker.used_fns_parent) == voidptr(master.used_fns_helper_snapshot)
+		assert isnil(worker.used_fns_root)
+		// Inserting into the master's live map must not touch the helper's view.
 		master.mark_used_fn_key('master_only')
 		assert !worker.used_fn_contains_name('master_only')
 		worker.mark_used_fn_key('worker_only')

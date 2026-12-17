@@ -1,0 +1,11 @@
+module main
+
+fn meta_failure() int {
+	panic('meta panic sentinel')
+}
+
+const result = $comptime(meta_failure()) // meta-error
+
+fn main() {
+	println(result)
+}

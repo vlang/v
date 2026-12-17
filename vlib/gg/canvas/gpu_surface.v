@@ -107,11 +107,12 @@ mut:
 	// The active layer, which receives the draws, clips and saves until the
 	// save that created it is restored, and the restored layers this device
 	// samples until it flushes.
-	layer    &GpuSurface = unsafe { nil }
-	retired  []&GpuSurface
-	is_layer bool
-	origin_x int
-	origin_y int
+	layer                  &GpuSurface = unsafe { nil }
+	retired                []&GpuSurface
+	is_layer               bool
+	origin_x               int
+	origin_y               int
+	document_gradient_hole bool
 	// The saves made on this device, and the canvas matrix of each.
 	save_count     int
 	saved_matrices []Matrix
@@ -153,6 +154,7 @@ fn (mut ctx GpuContext) new_sized_surface(width int, height int, texture_width i
 	})
 	if sample_count > 1 {
 		s.msaa = gfx.make_image(&gfx.ImageDesc{
+			label:         c'vox-gg-discard-attachment'
 			render_target: true
 			width:         texture_width
 			height:        texture_height
@@ -161,6 +163,7 @@ fn (mut ctx GpuContext) new_sized_surface(width int, height int, texture_width i
 		})
 	}
 	s.depth = gfx.make_image(&gfx.ImageDesc{
+		label:         c'vox-gg-discard-attachment'
 		render_target: true
 		width:         texture_width
 		height:        texture_height
@@ -591,6 +594,14 @@ fn (mut s GpuSurface) device_draw_drrect(outer RRect, inner RRect, paint Paint) 
 		s.clip_shape(rrect_shape(inner), .difference, !paint.anti_alias)!
 	}
 	if outer.is_rect() {
+		$if vox_gg_svg ? {
+			if inner.is_rect() && paint.gradient != none && s.ctx.is_gl && !s.ctx.owns_gfx {
+				s.document_gradient_hole = true
+				defer { s.document_gradient_hole = false }
+				s.device_draw_rect(o, paint)!
+				return
+			}
+		}
 		s.device_draw_rect(o, paint)!
 	} else {
 		s.draw_rrect_unchecked(outer, paint)!
@@ -812,7 +823,7 @@ fn (mut s GpuSurface) draw_shape(geometry_in ShapeGeometry, paint Paint) ! {
 	clipped := !clip.analytic.is_empty()
 	// Graphite draws a layer as an edge-AA quad: a pixel-aligned rect uses the
 	// bounds renderer, another rect the per-edge AA quad renderer.
-	uniforms, opaque := shaded_uniforms(paint, clip.analytic)!
+	mut uniforms, opaque := shaded_uniforms(paint, clip.analytic)!
 	pixel_aligned := !stroked && geometry.kind == .rect && is_pixel_aligned(geometry.rect, s.transform)
 	step := if pixel_aligned {
 		RenderStep.cover_bounds
@@ -842,6 +853,14 @@ fn (mut s GpuSurface) draw_shape(geometry_in ShapeGeometry, paint Paint) ! {
 	// analytic clip) always reads the destination; without coverage only a
 	// translucent paint does.
 	depends_on_dst := coverage || clipped || !opaque
+	gradient_hole := $if vox_gg_svg ? {
+		s.document_gradient_hole && step == .cover_bounds
+	} $else {
+		false
+	}
+	if gradient_hole && !clipped {
+		uniforms = document_unclipped_gradient_uniforms(uniforms)
+	}
 	s.check_uniform_capacity([uniforms], clip.elements)!
 	depth := s.next_draw_depth()!
 	mut order := DrawOrder{
@@ -882,7 +901,8 @@ fn (mut s GpuSurface) draw_shape(geometry_in ShapeGeometry, paint Paint) ! {
 	} else {
 		write_analytic_rrect_instance(mut instance, geometry, s.transform, paint, order.depth, 0)
 	}
-	s.record(step, coverage || depends_on_dst, instance, uniforms, order,
+	// Keep the OpenGL blend state stable as the hole enters or leaves the clip.
+	s.record(step, coverage || depends_on_dst || gradient_hole, instance, uniforms, order,
 		draw_clip)
 	s.bounds.record_draw(draw_bounds, order.paint_order)
 	$if gg_canvas_debug ? {
@@ -898,21 +918,30 @@ fn shaded_uniforms(paint Paint, analytic AnalyticClip) !(PaintUniforms, bool) {
 	clipped := !analytic.is_empty()
 	color := paint.color.premul()
 	mut shading, gradient := paint.shading()!
+	mut image_opaque := false
 	mut image := ImageUniforms{}
 	mut texture := TextureBinding{}
 	if layer := paint.layer_image {
 		shading = .image
+		image_opaque = layer.document_opaque && layer.mask_color.a == 1
 		image = ImageUniforms{
 			// The identity local matrix of drawSpecial()'s Rect2Rect(src, dst).
-			upper2x2:       [f32(1), 0, 0, 1]!
-			inv_dimensions: [f32(1) / f32(layer.texture_width), f32(1) / f32(layer.texture_height)]!
+			upper2x2:              [layer.document_scale[0], f32(0), 0, layer.document_scale[1]]!
+			inv_dimensions:        [f32(1) / f32(layer.texture_width),
+				f32(1) / f32(layer.texture_height)]!
+			translation:           layer.document_translation
+			document_local_coords: layer.document_repeat_filter || layer.color_transform.image_quad_coords
+			mask_color:            layer.mask_color
+			color_transform:       layer.color_transform
 		}
 		texture = TextureBinding{
-			kind:  .image
-			image: layer.image
+			kind:                   .image
+			image:                  layer.image
+			document_linear_filter: layer.document_linear_filter
+			document_repeat_filter: layer.document_repeat_filter
 		}
 	}
-	opaque := color.is_opaque() && shading != .image
+	opaque := color.is_opaque() && (shading != .image || image_opaque)
 		&& (!shading.is_gradient() || gradient.opaque)
 	return PaintUniforms{
 		color:    color
@@ -935,7 +964,11 @@ fn shaded_uniforms(paint Paint, analytic AnalyticClip) !(PaintUniforms, bool) {
 // whole surface clears the pending draws.
 fn (mut s GpuSurface) draw_flood_fill(clip ClipResult, paint Paint) ! {
 	clipped := !clip.analytic.is_empty()
-	uniforms, opaque := shaded_uniforms(paint, clip.analytic)!
+	mut uniforms, opaque := shaded_uniforms(paint, clip.analytic)!
+	gradient_hole := $if vox_gg_svg ? { s.document_gradient_hole } $else { false }
+	if gradient_hole && !clipped {
+		uniforms = document_unclipped_gradient_uniforms(uniforms)
+	}
 	color := uniforms.color
 	if !clipped && opaque && uniforms.shading == .solid && clip.elements.len == 0
 		&& clip.scissor.contains(s.device_bounds()) {
@@ -969,7 +1002,7 @@ fn (mut s GpuSurface) draw_flood_fill(clip ClipResult, paint Paint) ! {
 	write_cover_bounds_instance(mut instance, Rect{
 		vals: [sc.right(), sc.bottom(), -sc.left(), -sc.top()]!
 	}, s.transform, order.depth, 0)
-	s.record(.cover_bounds, depends_on_dst, instance, uniforms, order, DrawClip{
+	s.record(.cover_bounds, depends_on_dst || gradient_hole, instance, uniforms, order, DrawClip{
 		scissor:      clip.scissor
 		draw_bounds:  clip.draw_bounds
 		shape_bounds: clip.shape_bounds
@@ -1174,6 +1207,15 @@ pub fn (mut s GpuSurface) flush() ! {
 		return
 	}
 	mut ctx := s.ctx
+	$if windows && sokol_d3d11 ? {
+		if ctx.is_d3d11 && s.draws.any(!d3d11_canvas_supports_draw(it)) {
+			s.reset_draws()
+			s.free_retired_layers()
+			return error('gg.canvas: unsupported D3D11 render step and paint combination')
+		}
+	}
+	d3d11 := $if windows && sokol_d3d11 ? { true } $else { false }
+	uses_storage_buffers := d3d11 || ctx.is_gl
 	// A pass with a draw that requires MSAA (depth-only clip draws, path steps)
 	// is multisampled, even on a single-sampled surface.
 	requires_msaa := s.draws.any(is_wedge_step(it.step) || it.step in [.cover_fill,
@@ -1270,7 +1312,7 @@ pub fn (mut s GpuSurface) flush() ! {
 	for b in 0 .. batches.len - 1 {
 		first_draw := s.draws[keys[batches[b]].draw]
 		mut uniform_slot_offset := 0
-		if ctx.is_gl && has_uniforms(first_draw.step) {
+		if uses_storage_buffers && has_uniforms(first_draw.step) {
 			// Each shader views the same storage buffer as an array of its
 			// own paint struct. Align a batch to that struct's stride and
 			// add its base index to the instances instead of rebinding.
@@ -1318,7 +1360,7 @@ pub fn (mut s GpuSurface) flush() ! {
 				patch_u32(mut instances, start + k * stride + ssbo_offset, u32(slot + uniform_slot_offset))
 			}
 		}
-		if ctx.is_gl && has_uniforms(first_draw.step) {
+		if uses_storage_buffers && has_uniforms(first_draw.step) {
 			storage_uniforms << serialize_uniforms(batch_uniforms[b])
 		}
 	}
@@ -1373,6 +1415,12 @@ pub fn (mut s GpuSurface) flush() ! {
 	// Like Graphite on Metal, a multisampled pass discards its samples and
 	// loads existing pixels with a draw from the resolve texture.
 	load_msaa := s.load && samples > 1
+	load_pipeline := if load_msaa { ctx.load_msaa_pipeline() } else { gfx.Pipeline{} }
+	if load_msaa && gfx.query_pipeline_state(load_pipeline) != .valid {
+		s.reset_draws()
+		s.free_retired_layers()
+		return error('gg.canvas: could not create the MSAA load pipeline')
+	}
 	if load_msaa {
 		pass.action.colors[0].load_action = .dontcare
 	} else if s.load {
@@ -1392,7 +1440,7 @@ pub fn (mut s GpuSurface) flush() ! {
 	pass.action.depth.store_action = .dontcare
 	gfx.begin_pass(&pass)
 	if load_msaa {
-		gfx.apply_pipeline(ctx.load_msaa_pipeline())
+		gfx.apply_pipeline(load_pipeline)
 		mut bindings := gfx.Bindings{}
 		bindings.fs.images[0] = s.color
 		bindings.fs.samplers[0] = ctx.msaa_load_sampler
@@ -1455,20 +1503,28 @@ pub fn (mut s GpuSurface) flush() ! {
 			}
 			.image {
 				bindings.fs.images[0] = draw.texture.image
-				bindings.fs.samplers[0] = ctx.layer_sampler()
+				bindings.fs.samplers[0] = if draw.texture.document_repeat_filter {
+					document_image_repeat_sampler()
+				} else if draw.texture.document_linear_filter {
+					document_image_sampler()
+				} else {
+					ctx.layer_sampler()
+				}
 			}
 			.none {}
 		}
-		if ctx.is_gl && has_uniforms(draw.step) {
+		if uses_storage_buffers && has_uniforms(draw.step) {
 			bindings.vs.storage_buffers[0] = paint_buffer
-			bindings.fs.storage_buffers[0] = paint_buffer
+			if !d3d11 || draw.uniforms.clipped || draw.uniforms.shading.is_gradient() {
+				bindings.fs.storage_buffers[0] = paint_buffer
+			}
 		}
 		gfx.apply_bindings(&bindings)
 		gfx.apply_uniforms(.vs, 0, &intrinsic_range)
-		if writes_color(draw.step) {
+		if (!d3d11 || draw.uniforms.clipped) && writes_color(draw.step) {
 			gfx.apply_uniforms(.fs, 0, &intrinsic_range)
 		}
-		if !ctx.is_gl {
+		if !uses_storage_buffers {
 			paint_uniforms := serialize_uniforms(batch_uniforms[b])
 			paint_range := gfx.Range{
 				ptr:  paint_uniforms.data
@@ -1487,6 +1543,16 @@ pub fn (mut s GpuSurface) flush() ! {
 				gfx.draw(0, int(template_count), count)
 			}
 			else { gfx.draw(0, 4, count) }
+		}
+	}
+	// Sokol resolves OpenGL multisample passes with glBlitFramebuffer,
+	// which uses the current scissor. Resolve the entire backing texture
+	// so pass clears and earlier batches outside the final scissor survive.
+	if ctx.is_gl && samples > 1 && batches.len > 1 {
+		final_scissor := real_scissors[batches[batches.len - 2]]
+		backing := Rect.ltrb(0, 0, f32(s.texture_width), f32(s.texture_height))
+		if !rect_equal(final_scissor, backing) {
+			gfx.apply_scissor_rect(0, 0, s.texture_width, s.texture_height, false)
 		}
 	}
 	gfx.end_pass()
@@ -1569,6 +1635,7 @@ fn rect_equal(a Rect, b Rect) bool {
 fn (mut s GpuSurface) dynamic_msaa_attachments() !gfx.Attachments {
 	if s.dynamic_msaa.id == 0 {
 		s.dynamic_msaa = gfx.make_image(&gfx.ImageDesc{
+			label:         c'vox-gg-discard-attachment'
 			render_target: true
 			width:         s.texture_width
 			height:        s.texture_height
@@ -1576,6 +1643,7 @@ fn (mut s GpuSurface) dynamic_msaa_attachments() !gfx.Attachments {
 			sample_count:  4
 		})
 		s.dynamic_depth = gfx.make_image(&gfx.ImageDesc{
+			label:         c'vox-gg-discard-attachment'
 			render_target: true
 			width:         s.texture_width
 			height:        s.texture_height

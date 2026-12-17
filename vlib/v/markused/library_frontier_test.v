@@ -7,8 +7,40 @@ import v.parser
 import v.pref
 import v.types
 
+fn test_cached_callers_keep_source_interface_implementations_and_their_helpers() {
+	root := os.join_path(os.vtmp_dir(), 'v_cache_source_interface_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or { panic(err) } }
+	main_path := os.join_path(root, 'main.v')
+	library_path := os.join_path(root, 'dependency.v')
+	os.write_file(main_path, 'module main
+import dependency
+struct Value {}
+fn (_ Value) read() int { return helper() }
+fn helper() int { return 42 }
+fn main() {}
+') or { panic(err) }
+	os.write_file(library_path, 'module dependency
+pub interface Reader { read() int }
+') or { panic(err) }
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_files([main_path, library_path])
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.check_semantics()
+	assert tc.errors.len == 0, tc.errors.str()
+	ordinary, _ := mark_used_with_generic_usage(a, &tc)
+	assert !ordinary['Value.read']
+	assert !ordinary['helper']
+	used := mark_used_for_cache(a, &tc, []string{}, {
+		'dependency': true
+	})
+	assert used['Value.read']
+	assert used['helper']
+}
+
 fn test_mark_all_preserves_library_generic_calls_for_literal_output() {
-	root := os.join_path(os.vtmp_dir(), 'v3_mark_all_literal_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mark_all_literal_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -40,7 +72,7 @@ fn library_frontier_source(tail_body string) (&flat.FlatAst, &types.TypeChecker)
 }
 
 fn library_frontier_large_source(tail_body string, unused_count int) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -113,8 +145,51 @@ fn test_library_frontier_preserves_diagnostics_in_a_later_frontier() {
 	assert !tc.reachable_library_fns['dependency.Unused.str']
 }
 
+fn test_library_frontier_keeps_destructor_discovered_in_a_late_body() {
+	$if ownership ? {
+		root := os.join_path(os.vtmp_dir(), 'v_library_frontier_drop_${os.getpid()}')
+		os.mkdir_all(root) or { panic(err) }
+		defer { os.rmdir_all(root) or { panic(err) } }
+		main_path := os.join_path(root, 'main.v')
+		library_path := os.join_path(root, 'dependency.v')
+		os.write_file(main_path, 'module main
+import dependency
+fn main() { _ := dependency.entry() }
+') or { panic(err) }
+		os.write_file(library_path, 'module dependency
+interface Drop {
+mut:
+	drop()
+}
+struct Resource implements Drop {
+	value int
+}
+fn (mut resource Resource) drop() { _ := resource.value }
+pub fn entry() int {
+	resource := Resource{value: 42}
+	return resource.value
+}
+') or { panic(err) }
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_files([main_path, library_path])
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := types.TypeChecker.new(a)
+		tc.collect(a)
+		tc.skip_library_bodies_for_reachability({
+			library_path: true
+		}, []string{}, false)
+		tc.check_semantics()
+		assert tc.errors.len == 0, tc.errors.str()
+		assert tc.ownership_drop_type_names().len == 0
+		used, _ := mark_used_checking_library_bodies(a, mut tc, false)
+		assert tc.errors.len == 0, tc.errors.str()
+		assert used['dependency.Resource.drop']
+		assert tc.reachable_library_fns['dependency.Resource.drop']
+	}
+}
+
 fn library_frontier_same_named_source(methods bool, first_module string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_same_name_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_same_name_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -187,7 +262,7 @@ fn test_library_frontier_checks_same_named_function_after_a_builtin_body() {
 }
 
 fn library_frontier_multiple_errors_source(type_errors bool) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_multiple_errors_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_multiple_errors_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -254,7 +329,7 @@ fn test_library_frontier_reports_later_errors_in_legacy_diagnostic_order() {
 }
 
 fn test_large_library_fork_keeps_lazy_reachability_equal_to_eager_collection() {
-	root := os.join_path(os.vtmp_dir(), 'v3_large_library_reachability_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_large_library_reachability_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')

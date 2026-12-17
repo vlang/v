@@ -34,13 +34,16 @@ fn test_deadline_getters_agree_with_wait_state() ! {
 	}
 }
 
-fn connect_after_deadline_chunk_delay(path string) {
-	time.sleep(50 * time.millisecond)
+fn connect_deadline_probe(path string, delay time.Duration) {
+	if delay > 0 {
+		time.sleep(delay)
+	}
 	mut client := connect_stream(path) or { panic(err) }
 	client.close() or { panic(err) }
 }
 
 fn test_select_deadline_retries_chunks_and_preserves_unset_sentinels() ! {
+	chunk := $if windows { 5 * time.millisecond } $else { time.millisecond }
 	future := time.parse_iso8601('9999-12-31T23:59:59Z')!
 	for i, deadline in [time.Time{}, time.unix(0), future] {
 		path := 'v_unix_chunk_${os.getpid()}_${i}.sock'
@@ -50,9 +53,9 @@ fn test_select_deadline_retries_chunks_and_preserves_unset_sentinels() ! {
 			listener.close() or {}
 			os.rm(path) or {}
 		}
-		connector := spawn connect_after_deadline_chunk_delay(path)
-		ready := select_deadline_chunked(listener.sock.handle, .read, deadline,
-			5 * time.millisecond)!
+		delay := if deadline == future { 10 * chunk } else { time.Duration(0) }
+		connector := spawn connect_deadline_probe(path, delay)
+		ready := select_deadline_chunked(listener.sock.handle, .read, deadline, chunk)!
 		connector.wait()
 		assert ready
 	}

@@ -9,6 +9,28 @@ fn builtin_shape_call_name(a &flat.FlatAst, id flat.NodeId) string {
 	return a.nodes[int(a.child(&node, 0))].value
 }
 
+fn test_string_bytes_append_uses_helper_only_when_declared() {
+	mut a := flat.FlatAst.new()
+	mut tc := types.TypeChecker.new(&a)
+	tc.begin_sparse_transform_node_caches(0)
+	tc.fn_ret_types['string.bytes'] = tc.parse_type(transform_identity_u8_array)
+	mut t := new_transformer(mut a, &tc, map[string]bool{})
+	t.set_var_type('buf', transform_identity_u8_array)
+	buf := t.make_ident('buf')
+	method := t.make_selector(t.make_string_literal('test'), 'bytes', u32(0))
+	bytes := t.make_call_expr_typed(method, [], transform_identity_u8_array)
+	tc.sparse_resolved_calls[int(bytes)] = flat.source_type_id('string.bytes')
+	append := t.make_infix(.left_shift, buf, bytes)
+
+	stmts := t.try_lower_array_append_stmt(append) or { panic('missing array append') }
+	call := a.child(a.node(stmts.last()), 0)
+	assert builtin_shape_call_name(&a, call) == 'array__push_many'
+
+	tc.register_generated_fn_return_type('array.push_string_bytes', types.Type(types.void_))
+	fused := t.lower_append_string_bytes(*a.node(append)) or { panic('missing fused append') }
+	assert builtin_shape_call_name(&a, fused) == 'array.push_string_bytes'
+}
+
 fn test_builtin_call_shape_keeps_ordinary_bare_and_indexed_function_calls() {
 	mut a := flat.FlatAst.new()
 	mut tc := types.TypeChecker.new(&a)
@@ -46,7 +68,7 @@ fn test_builtin_call_shape_preserves_primitive_named_and_generic_casts() {
 		call := t.make_call_expr_typed(t.make_ident(target), [t.make_int_literal(1)],
 			flat.source_type_id(target))
 		if target == 'Target' {
-			tc.sparse_resolved_call_names[int(call)] = target
+			tc.sparse_resolved_calls[int(call)] = flat.source_type_id(target)
 		}
 		lowered := t.try_lower_builtin_call(call, a.nodes[int(call)]) or {
 			panic('cast ${target} was skipped')
@@ -58,7 +80,7 @@ fn test_builtin_call_shape_preserves_primitive_named_and_generic_casts() {
 	t.set_var_type('Target', flat.source_type_id('fn (int) int'))
 	shadowed := t.make_call_expr_typed(t.make_ident('Target'), [t.make_int_literal(2)],
 		flat.source_type_int)
-	tc.sparse_resolved_call_names[int(shadowed)] = 'Target'
+	tc.sparse_resolved_calls[int(shadowed)] = flat.source_type_id('Target')
 	assert t.try_lower_builtin_call(shadowed, a.nodes[int(shadowed)]) == none
 }
 

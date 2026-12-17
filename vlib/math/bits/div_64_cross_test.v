@@ -15,9 +15,25 @@ pub fn divide(hi u64, lo u64, y u64) u64 {
 	return q ^ r
 }
 ")!
-	generated := os.exec([@VEXE, '-new-compiler', '-no-retry-compilation', '-no-parallel', '-nocache',
-		'-gc', 'none', '-cross', '-cc', 'msvc', '-os', 'windows', '-arch', 'amd64', '-is_o', '-o',
-		c_source, source])
+	generated := os.exec([
+		@VEXE,
+		'-no-retry-compilation',
+		'-no-parallel',
+		'-nocache',
+		'-gc',
+		'none',
+		'-cross',
+		'-cc',
+		'msvc',
+		'-os',
+		'windows',
+		'-arch',
+		'amd64',
+		'-is_o',
+		'-o',
+		c_source,
+		source,
+	])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_source)!
 	start := code.index('__inline multi_return_u64_u64 bits__div_64(') or {
@@ -42,8 +58,8 @@ __attribute__((used)) ${function}
 	// optional Windows compilation when its intrinsic headers are usable.
 	intrin_probe := os.join_path(root, 'intrin_probe.c')
 	os.write_file(intrin_probe, '#include <intrin.h>\n')!
-	probe := os.exec([clang, '-target', 'x86_64-pc-windows-msvc', '-ffreestanding',
-		'-fsyntax-only', intrin_probe])
+	probe := os.exec([clang, '-target', 'x86_64-pc-windows-msvc', '-ffreestanding', '-fsyntax-only',
+		intrin_probe])
 	if probe.exit_code != 0 {
 		if probe.output.contains('file not found') {
 			if probe.output.contains("'intrin.h'") || probe.output.contains("'intrin0.h'") {

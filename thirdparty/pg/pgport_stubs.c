@@ -283,10 +283,12 @@ int pg_b64_dec_len(int srclen) {
 int pg_b64_encode(const char *src, int len, char *dst, int dstlen) {
 	int i = 0, j = 0;
 	while (i < len) {
+		/* A final group of 1 or 2 bytes is padded with 2 or 1 '='. SCRAM's
+		 * 32-byte client proof needs one; the server rejects it without. */
+		int rem = (len - i >= 3) ? 0 : 3 - (len - i);
 		unsigned int b0 = (unsigned char)src[i++];
 		unsigned int b1 = (i < len) ? (unsigned char)src[i++] : 0;
 		unsigned int b2 = (i < len) ? (unsigned char)src[i++] : 0;
-		int rem = (i > len) ? (i - len) : 0;
 		if (j + 4 > dstlen) {
 			return -1;
 		}

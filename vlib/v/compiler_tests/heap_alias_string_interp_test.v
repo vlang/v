@@ -44,7 +44,7 @@ fn main() {
 '
 
 fn test_interpolating_a_heap_alias_reads_it_once() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_heap_alias_interp_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_heap_alias_interp_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -53,7 +53,7 @@ fn test_interpolating_a_heap_alias_reads_it_once() {
 	src := os.join_path(dir, 'main.v')
 	os.write_file(src, heap_program) or { panic(err) }
 	exe := os.join_path(dir, 'main.exe')
-	build := os.exec([vexe, '-new-compiler', '-o', exe, src])
+	build := os.exec([vexe, '-o', exe, src])
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output

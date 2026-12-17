@@ -1,5 +1,6 @@
 module unix
 
+import io
 import time
 import net
 
@@ -29,6 +30,14 @@ pub fn shutdown(handle int, config net.ShutdownConfig) int {
 
 // Select waits for an io operation (specified by parameter `test`) to be available
 fn select(handle int, test Select, timeout time.Duration) !bool {
+	if handle < 0 {
+		return error_with_code('net.unix: invalid socket handle for select', C.EINVAL)
+	}
+	$if !windows {
+		if handle >= C.FD_SETSIZE {
+			return error_with_code('net.unix: socket handle exceeds FD_SETSIZE', C.EINVAL)
+		}
+	}
 	set := C.fd_set{}
 
 	C.FD_ZERO(&set)
@@ -153,5 +162,5 @@ fn wrap_read_result(result int) !int {
 	if result != 0 {
 		return result
 	}
-	return error('none')
+	return io.Eof{}
 }

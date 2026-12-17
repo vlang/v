@@ -5,10 +5,11 @@ import v.pref
 import v.types
 
 // parse_parser_regression_source reads parse parser regression source input for v3 tests.
-fn parse_parser_regression_source(name string, source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+fn parse_parser_regression_source(name string, source string, defines ...string) &flat.FlatAst {
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
+	prefs.user_defines << defines
 	mut p := parser.Parser.new(prefs)
 	p.parse_into(src)
 	return p.a
@@ -18,24 +19,25 @@ fn parse_parser_regression_sources(name string, sources []string) &flat.FlatAst 
 	mut prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
 	for i, source in sources {
-		src := os.join_path(os.temp_dir(), 'v3_${name}_${i}.v')
+		src := os.join_path(os.temp_dir(), 'v_${name}_${i}.v')
 		os.write_file(src, source) or { panic(err) }
 		p.parse_into(src)
 	}
 	return p.a
 }
 
-fn parse_parser_regression_diagnostics(name string, source string) []parser.Diagnostic {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+fn parse_parser_regression_diagnostics(name string, source string, defines ...string) []parser.Diagnostic {
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
+	prefs.user_defines << defines
 	mut p := parser.Parser.new(prefs)
 	p.parse_into(src)
 	return p.diagnostics
 }
 
 fn parse_parser_regression_backend_diagnostics(name string, source string, backend string) []parser.Diagnostic {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.backend = backend
@@ -52,7 +54,7 @@ fn test_assert_message_requires_a_comma() {
 }
 
 fn test_vv_input_is_counted_as_v_source() {
-	path := os.join_path(os.temp_dir(), 'v3_parser_source_count_${os.getpid()}.vv')
+	path := os.join_path(os.temp_dir(), 'v_parser_source_count_${os.getpid()}.vv')
 	os.write_file(path, 'fn main() {}\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -197,7 +199,7 @@ fn test_interface_method_type_head_keyword_param_name_is_disambiguated() {
 
 fn test_lifetime_generic_suffixes_are_erased() {
 	a := parse_parser_regression_source('lifetime_generic_suffixes',
-		'struct IgnoreMatch {}\nstruct Match[T] {}\n\ninterface Matcher {\n\tmatched[^a](item Match[IgnoreMatch[^a]]) IgnoreMatch[^a]\n}\n\nfn use(item Match[IgnoreMatch[^a]]) {}\nfn after() int {\n\treturn 1\n}\n')
+		"struct IgnoreMatch {}\nstruct Match[T] {}\n\ninterface Matcher {\n\tmatched['a](item Match[IgnoreMatch['a]]) IgnoreMatch['a]\n}\n\nfn use(item Match[IgnoreMatch['a]]) {}\nfn after() int {\n\treturn 1\n}\n", 'ownership')
 	assert interface_method_param_types(a, 'Matcher', 'matched') == [
 		'Match[IgnoreMatch]',
 	]
@@ -207,7 +209,7 @@ fn test_lifetime_generic_suffixes_are_erased() {
 
 fn test_lifetime_generic_struct_init_suffixes_are_erased() {
 	a := parse_parser_regression_source('lifetime_generic_struct_init_suffixes',
-		'struct Candidate {}\nstruct Slot[T] {}\n\nfn make[^a]() {\n\t_ := Candidate[^a]{}\n\t_ := Slot[int, ^a]{}\n}\n')
+		"struct Candidate {}\nstruct Slot[T] {}\n\nfn make['a]() {\n\t_ := Candidate['a]{}\n\t_ := Slot[int, 'a]{}\n}\n", 'ownership')
 	assert struct_init_values(a) == ['Candidate', 'Slot[int]']
 }
 
@@ -269,7 +271,7 @@ fn test_isreftype_shared_local_parses_as_expression() {
 			continue
 		}
 		callee := a.child_node(&node, 0)
-		if callee.kind != .ident || callee.value != '__v3_isreftype' {
+		if callee.kind != .ident || callee.value != '__v_isreftype' {
 			continue
 		}
 		argument := a.child_node(&node, 1)
@@ -376,7 +378,7 @@ fn test_res_uses_a_dedicated_node_and_rejects_trailing_argument_tokens() {
 	result_nodes := valid.nodes.filter(it.kind == .defer_result)
 	assert result_nodes.len == 1, '${result_nodes}'
 	assert result_nodes[0].value == '0'
-	assert !valid.nodes.any(it.kind == .ident && it.value == '__v3_defer_result')
+	assert !valid.nodes.any(it.kind == .ident && it.value == '__v_defer_result')
 
 	max_index := parse_parser_regression_source('res_max_int_index',
 		'fn value() (int, int) {\n\tdefer {\n\t\t_ := $res(2147483647)\n\t}\n\treturn 1, 2\n}\n')
@@ -920,4 +922,28 @@ fn test_normalized_option_result_fixed_array_type_names_parse_as_wrapped_arrays(
 			assert res.base_type.len == 3
 		}
 	}
+}
+
+fn test_apostrophe_lifetime_and_string_keys() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_with_string_keys',
+		"fn borrow['a](value &'a string) &'a string { return value }\nfn use() int {\n m := {'a': 1, 'a, b': 2, 'a]': 3}\n return m['a'] + m['a, b'] + m['a]'] + (2 ^ 1)\n}\n", 'ownership')
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_apostrophe_lifetimes_allow_comments() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_with_comments',
+		"fn borrow[/* declaration */ 'a /* parameter */](value &/* borrow */ 'a /* type */ string) &/* result */ 'a /* type */ string { return value }\n", 'ownership')
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_apostrophe_lifetimes_before_same_line_strings() {
+	diagnostics := parse_parser_regression_diagnostics('lifetime_before_punctuation_string',
+		"fn borrow['a](value &'a string) &'a string { println('!'); return value }\n", 'ownership')
+	assert diagnostics.len == 0, diagnostics.str()
+}
+
+fn test_multiline_string_keys_with_brackets_are_not_lifetimes() {
+	diagnostics := parse_parser_regression_diagnostics('multiline_string_keys_with_brackets',
+		"fn use() int {\n m := {'a]\n b': 7, 'c,\n d': 11}\n return m['a]\n b'] + m['c,\n d']\n}\n")
+	assert diagnostics.len == 0, diagnostics.str()
 }

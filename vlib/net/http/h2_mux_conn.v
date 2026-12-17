@@ -138,9 +138,12 @@ fn h2_response_field_with_value_error(f H2HeaderField) string {
 // following final response accepted. RFC 9113 §8.3: the only response
 // pseudo-header is :status, pseudo-headers MUST precede regular fields and MUST
 // NOT be duplicated; regular fields follow h2_response_field_with_value_error.
+// Both clients reject conflicting Content-Length fields. Leading zeros do not
+// change the numeric value, so 04 and 4 can appear in the same response.
 fn h2_response_headers_error(fields []H2HeaderField) string {
 	mut seen_regular := false
 	mut seen_status := false
+	mut content_length := ''
 	for f in fields {
 		if f.name.starts_with(':') {
 			if f.name != ':status' || seen_regular || seen_status {
@@ -153,6 +156,16 @@ fn h2_response_headers_error(fields []H2HeaderField) string {
 		reason := h2_response_field_with_value_error(f)
 		if reason != '' {
 			return reason
+		}
+		// Multiple content-length fields with differing values are a malformed
+		// response (RFC 9110 §8.6); validate every occurrence, not just the last.
+		// Compare the digits without leading zeros rather than u64() values:
+		// u64() saturates, so different values past its range would compare equal.
+		if f.name == 'content-length' && all_digits(f.value) {
+			if content_length != '' && content_length.trim_left('0') != f.value.trim_left('0') {
+				return 'conflicting content-length values ${content_length} and ${f.value}'
+			}
+			content_length = f.value
 		}
 	}
 	return ''
@@ -1048,6 +1061,9 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 			s.chunks.delete(0)
 			body_so_far += u64(chunk.len)
 			drained += u64(chunk.len)
+			if req.stop_copying_limit > 0 && i64(body_so_far) > req.stop_copying_limit {
+				resp.body_truncated = true
+			}
 			if req.stop_copying_limit < 0
 				|| i64(body_so_far) - i64(chunk.len) < req.stop_copying_limit {
 				if req.stop_copying_limit >= 0 && i64(body_so_far) > req.stop_copying_limit {
@@ -1096,6 +1112,7 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 		serr_code := s.err_code
 		retryable := s.retryable
 		if cancelled {
+			resp.body_truncated = true
 			s.mu.unlock()
 			// The connection-level window must still be credited for the bytes
 			// this round consumed, or the connection's receive window shrinks

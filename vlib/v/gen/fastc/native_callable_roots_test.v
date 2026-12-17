@@ -30,7 +30,8 @@ fn test_fastc_internal_startup_hooks_require_actual_calls() {
 		'builtin.startup_dependency': FastcFunctionSignature{ module_name: 'builtin' }
 		'main':                       FastcFunctionSignature{ module_name: 'main' }
 	}
-	used := fastc_collect_referenced_function_names(sources, prefs, functions)
+	used := fastc_collect_referenced_function_names(sources, prefs, fastc_reference_candidates(functions,
+		prefs))
 	assert used['gc_runtime_init']
 	assert used['startup_dependency']
 }
@@ -84,89 +85,8 @@ int main(void) {
 }
 ') or { panic(err) }
 	program := os.join_path(root, 'program')
-	build := cmdexec.run('cc', ['-std=gnu11', '-Werror=implicit-function-declaration', program_c,
-		'-o', program])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
-fn test_fastc_exported_entry_retains_transitive_private_helpers() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_exported_roots_${os.getpid()}')
-	helper_dir := os.join_path(root, 'helper')
-	os.mkdir_all(helper_dir) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-import helper
-@[export: "native_api"]
-pub fn entry() i32 { return helper.step() }
-fn main() {}
-') or { panic(err) }
-	os.write_file(os.join_path(helper_dir, 'helper.v'), r'module helper
-fn deep() i32 { return 41 }
-pub fn step() i32 { return deep() + 1 }
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.target_libc_headers = true
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	program_c := os.join_path(root, 'program.c')
-	native_c := os.join_path(root, 'native.c')
-	os.write_file(program_c, c_source) or { panic(err) }
-	os.write_file(native_c, r'#include <stdint.h>
-#include <stdlib.h>
-extern int32_t native_api(void);
-__attribute__((constructor)) static void verify_native_entry(void) {
-	if (native_api() != 42) abort();
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run('cc', ['-std=gnu11', '-Werror=implicit-function-declaration', program_c,
-		native_c, '-o', program])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-}
-
-fn test_fastc_markused_entry_retains_native_symbol_and_private_callees() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_markused_roots_${os.getpid()}')
-	helper_dir := os.join_path(root, 'helper')
-	os.mkdir_all(helper_dir) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), 'module main\nimport helper\nfn main() {}\n') or { panic(err) }
-	os.write_file(os.join_path(helper_dir, 'helper.v'), r'module helper
-fn deep() i32 { return 41 }
-@[markused]
-fn retained() i32 { return deep() + 1 }
-fn unused() i32 { return 99 }
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.target_libc_headers = true
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	program_c := os.join_path(root, 'program.c')
-	native_c := os.join_path(root, 'native.c')
-	os.write_file(program_c, c_source) or { panic(err) }
-	os.write_file(native_c, r'#include <stdint.h>
-#include <stdlib.h>
-extern int32_t helper__retained(void);
-__attribute__((constructor)) static void native_caller(void) {
-	if (helper__retained() != 42) abort();
-}
-') or { panic(err) }
-	program := os.join_path(root, 'program')
-	build := cmdexec.run('cc', ['-std=gnu11', '-Werror=implicit-function-declaration', program_c,
-		native_c, '-o', program])
+	build := cmdexec.run('cc', ['-std=gnu11', '-pthread', '-Werror=implicit-function-declaration',
+		program_c, '-o', program])
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output

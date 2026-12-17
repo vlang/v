@@ -1,3 +1,5 @@
+// vtest build: macos
+
 module time
 
 import os

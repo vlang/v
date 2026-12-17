@@ -8,19 +8,15 @@ on:
         required: false
         type: string
         default: ''
-  push:
-    branches:
-      - master
-    paths:
-      - '.github/workflows/release_ci.yml'
-      - 'cmd/tools/builders/windows_arm64_release.ps1'
+  workflow_call:
+
   pull_request:
     paths:
       - '.github/workflows/release_ci.yml'
       - 'cmd/tools/builders/windows_arm64_release.ps1'
 
 concurrency:
-  group: release-${{ github.workflow }}-${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || github.ref }}
+  group: release-release_ci-${{ inputs.release_tag || (github.ref_type == 'tag' && github.ref_name) || github.ref }}
   cancel-in-progress: ${{ github.ref_type != 'tag' && inputs.release_tag == '' }}
 
 permissions:
@@ -118,6 +114,7 @@ jobs:
           ./v -cc ${{ matrix.cc }} -prod -o v cmd/v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vup.v
           ./v -cc ${{ matrix.cc }} -prod cmd/tools/vdoctor.v
+          ./v -cc ${{ matrix.cc }} -prod -dump-files vfmt.inputs cmd/tools/vfmt.v
       - name: Compile release binaries (Windows)
         if: runner.os == 'Windows' && matrix.target == 'windows'
         run: |
@@ -125,6 +122,7 @@ jobs:
           ./v -prod -cc msvc -o cmd/vprod.exe cmd/v
           ./v -prod -cc msvc cmd/tools/vup.v
           ./v -prod -cc msvc cmd/tools/vdoctor.v
+          ./v -prod -cc msvc -dump-files vfmt.inputs cmd/tools/vfmt.v
           del ./*.exe
           del ./*.tmp.obj
           move cmd/vprod.exe v.exe
@@ -136,7 +134,57 @@ jobs:
         if: steps.platform.outputs.supported == 'true'
         shell: bash
         run: |
-          if [[ ${{ matrix.os }} == 'macos-14' ]]; then
+          # Keep the compiler's source list relocatable across archive extraction.
+          python3 - <<'PYTHON'
+          import hashlib, pathlib, subprocess
+          root = pathlib.Path.cwd().resolve()
+          inputs = pathlib.Path("vfmt.inputs")
+          manifest = root / "cmd/tools/vfmt.sources"
+          manifest.unlink(missing_ok=True)
+          try:
+              reported = {pathlib.Path(f).resolve() for f in inputs.read_text().splitlines() if f}
+              # Drop host SDK files, never a shipped dependency reported by the compiler.
+              sources = {p for p in reported if root in p.parents}
+              if root / "cmd/tools/vfmt.v" not in sources or not any(p.suffix == ".h" for p in sources):
+                  raise ValueError("missing formatter or native dependency list")
+
+              # A separately compiled object need not appear in the program's dependency
+              # list. Include the GC trees and native sources beside imported V files as
+              # opaque inputs, even when the compiler reported only their direct headers.
+              trees = {"thirdparty/libgc": "gc.c"}
+              if (root / "v.exe").is_file():
+                  trees["thirdparty/libatomic_ops"] = "atomic_ops.c"
+              tracked = subprocess.check_output(["git", "ls-files", "-z", "--", "vlib", *trees])
+              modules = {p.parent for p in sources}
+              for name in tracked.decode().split("\0"):
+                  path = root / name
+                  if name.startswith("thirdparty/") or (
+                      path.parent in modules and path.suffix in (".h", ".c", ".m", ".cpp", ".hpp", ".s", ".S")
+                  ):
+                      sources.add(path)
+              for tree, entry in trees.items():
+                  if root / tree / entry not in sources:
+                      raise ValueError(f"missing {entry} sources")
+
+              rows = []
+              for path in sorted(sources):
+                  digest = hashlib.sha256(path.read_bytes()).hexdigest()
+                  rows.append(f"f {digest} {path.relative_to(root).as_posix()}")
+              v_suffixes = (".v", ".vv", ".vsh")
+              native_dirs = {p.parent for p in sources if not p.name.endswith(v_suffixes)}
+              for path in sorted({p.parent for p in sources}):
+                  kind = "n" if path in native_dirs and path != manifest.parent else "d"
+                  names = sorted(p.name for p in path.iterdir() if kind == "n" or p.name.endswith(v_suffixes))
+                  digest = hashlib.sha256("\n".join(names).encode()).hexdigest()
+                  rows.append(f"{kind} {digest} {path.relative_to(root).as_posix()}")
+              body = "\n".join(rows).encode()
+              manifest.write_bytes(body + b"\nend " + hashlib.sha256(body).hexdigest().encode() + b"\n")
+          except (OSError, ValueError, subprocess.CalledProcessError) as error:
+              print(f"::warning::Skipping bundled vfmt reuse: {error}")
+          finally:
+              inputs.unlink(missing_ok=True)
+          PYTHON
+          if [[ ${{ matrix.target }} == 'macos_arm64' ]]; then
             rm -rf thirdparty/tcc
             git clone --branch thirdparty-macos-arm64 --depth=1 https://github.com/vlang/tccbin thirdparty/tcc
           fi
@@ -156,10 +204,12 @@ jobs:
           cd ..
           if [[ $RUNNER_OS == 'Windows' ]]; then
             7z a -tzip ${{ matrix.artifact }} v/
+            # Not every Windows runner image ships zipinfo; 7-Zip is always available.
+            7z l ${{ matrix.artifact }}
           else
             zip -r9 --symlinks ${{ matrix.artifact }} v/
+            zipinfo ${{ matrix.artifact }}
           fi
-          zipinfo ${{ matrix.artifact }}
           mv ${{ matrix.artifact }} v/
           cd v/
       - name: Create artifact
@@ -169,9 +219,110 @@ jobs:
           name: ${{ matrix.target }}
           path: ${{ matrix.artifact }}
 
+  # Termux uses Android's bionic libc, so it cannot run the glibc Linux build.
+  # Pull requests that touch this workflow build it too, as a smoke test.
+  release-build-termux:
+    if: github.ref == 'refs/heads/master' || github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    strategy:
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            target: termux_arm64
+            image: aarch64
+            docker-platform: linux/arm64
+            artifact: v_termux_arm64.zip
+          - os: ubuntu-24.04
+            target: termux_x86_64
+            image: x86_64
+            docker-platform: linux/amd64
+            artifact: v_termux_x86_64.zip
+      fail-fast: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.release_tag || github.ref }}
+      - name: Verify release tag
+        if: github.ref_type == 'tag' || inputs.release_tag != ''
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+        run: |
+          git check-ref-format "refs/tags/$RELEASE_TAG"
+          case "$RELEASE_TAG" in
+            weekly.*|0.*) ;;
+            *) echo "Unsupported release tag: $RELEASE_TAG" >&2; exit 1 ;;
+          esac
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")"
+      - name: Check platform support in the selected source tree
+        id: platform
+        shell: bash
+        run: |
+          if grep -q TERMUX_VERSION GNUmakefile && [[ -f .github/workflows/retry.sh ]]; then
+            echo 'supported=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'Skipping Termux: the selected tag predates native Termux bootstrapping.'
+            echo 'supported=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Compile, verify and package the Termux release
+        if: steps.platform.outputs.supported == 'true'
+        shell: bash
+        env:
+          TERMUX_IMAGE: ${{ matrix.image }}
+          DOCKER_PLATFORM: ${{ matrix.docker-platform }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/termux-release"
+          mkdir -p "$out"
+          # Termux runs as a non-root user and copies the read-only checkout.
+          chmod 777 "$out"
+          # Its entrypoint clears the environment, so pass inputs as arguments.
+          docker run --rm --platform="$DOCKER_PLATFORM" \
+            --mount "type=bind,source=$GITHUB_WORKSPACE,destination=/src,readonly" \
+            --mount "type=bind,source=$out,destination=/out" \
+            "termux/termux-docker:$TERMUX_IMAGE" bash -c '
+              set -euo pipefail
+              artifact=$1
+              export TERMUX_VERSION=0.118.3
+              cp -r /src "$HOME/v"
+              cd "$HOME/v"
+              termux_mirror="${PREFIX:?}/etc/termux/mirrors/europe/packages.termux.dev"
+              test -f "$termux_mirror"
+              ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
+              bash .github/workflows/retry.sh pkg --check-mirror update -y
+              # Keep the base image libraries in sync with Git and OpenSSH.
+              bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
+              bash .github/workflows/retry.sh pkg install -y \
+                clang getconf libexecinfo libgc libgc-static make git zip
+              VFLAGS="-cc clang" make -j4 CC=clang
+              ./v -cc clang -prod -o v cmd/v
+              ./v -cc clang -prod cmd/tools/vup.v
+              ./v -cc clang -prod cmd/tools/vdoctor.v
+              ./v version
+              ./v -cc clang run examples/hello_world.v
+              find . -type d -name .git -exec rm -rf {} +
+              rm -rf vc/ v_old vlib/v/tests/bench/gcboehm/*.svg.xz
+              cd "$HOME"
+              zip -r9 --symlinks "/out/$artifact" v/
+            ' -- "$ARTIFACT"
+          zipinfo "$out/$ARTIFACT" | tail -n 1
+          unzip -l "$out/$ARTIFACT" v/v v/cmd/tools/vup v/cmd/tools/vdoctor
+      - name: Create artifact
+        if: steps.platform.outputs.supported == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ runner.temp }}/termux-release/${{ matrix.artifact }}
+          if-no-files-found: error
+
   release-publish:
     if: github.ref == 'refs/heads/master' && github.event_name == 'workflow_dispatch' && inputs.release_tag != ''
-    needs: release-build
+    needs: [release-build, release-build-termux]
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -186,9 +337,12 @@ jobs:
               test -f "$archive"
               echo "$GITHUB_WORKSPACE/$archive"
             done
-            if [[ -f windows_arm64/v_windows_arm64.zip ]]; then
-              echo "$GITHUB_WORKSPACE/windows_arm64/v_windows_arm64.zip"
-            fi
+            # Older tags may predate these platforms, so their archives are optional.
+            for archive in windows_arm64/v_windows_arm64.zip termux_arm64/v_termux_arm64.zip termux_x86_64/v_termux_x86_64.zip; do
+              if [[ -f "$archive" ]]; then
+                echo "$GITHUB_WORKSPACE/$archive"
+              fi
+            done
             echo 'RELEASE_ARCHIVES'
           } >> "$GITHUB_OUTPUT"
       - name: Create release

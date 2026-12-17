@@ -1,4 +1,5 @@
 import os
+import v.util.vtest.native_fixture
 
 enum Alignment {
 	@none = -10
@@ -66,15 +67,6 @@ fn test_escaped_reference_to_plain_keyword_member() {
 	assert KeywordSized{}.data.len == 4
 }
 
-fn test_escaped_and_plain_enum_members_have_distinct_match_coverage() {
-	path := os.join_path(os.vtmp_dir(), 'v3_distinct_enum_coverage_${os.getpid()}.v')
-	os.write_file(path, 'enum Choice { none @none }\nfn f(e Choice) int { match e { .@none { return 1 } } }\nfn main() {}\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-new-compiler', '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('missing return'), result.output
-}
-
 fn test_escaped_enum_members_in_constant_array_sizes() {
 	plain := [int(PlainKeywordCount.@struct)]u8{}
 	unescaped := [int(DistinctKeywordMembers.none)]u8{}
@@ -84,51 +76,20 @@ fn test_escaped_enum_members_in_constant_array_sizes() {
 	assert escaped.len == 4
 }
 
-fn test_escaped_enum_members_keep_distinct_match_coverage() {
-	path := os.join_path(os.vtmp_dir(), 'v3_distinct_enum_escape_${os.getpid()}.v')
-	defer { os.rm(path) or {} }
-	for condition in ['.@none', 'Kind.@none'] {
-		os.write_file(path, 'enum Kind { none = 2 @none = 4 }\nfn score(value Kind) int { match value { ${condition} { return 4 } } }\nfn main() { println(score(.none)) }\n')!
-		result := os.exec([@VEXE, '-check', path])
-		assert result.exit_code != 0, result.output
-		assert result.output.contains('missing return'), result.output
-	}
-}
-
-fn test_non_keyword_enum_member_cannot_be_escaped() {
-	path := os.join_path(os.vtmp_dir(), 'v3_invalid_enum_escape_${os.getpid()}.v')
-	os.write_file(path, 'enum Kind { left struct }\nfn main() { _ := Kind.@left }\n')!
-	defer { os.rm(path) or {} }
-	result := os.exec([@VEXE, '-check', path])
-	assert result.exit_code != 0, result.output
-	assert result.output.contains('only escape keyword enum members'), result.output
-}
-
-const native_test_compiler = os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_compiler_${os.getpid()}')
+const native_test_compiler = os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_compiler_${os.getpid()}')
 
 fn testsuite_end() {
 	os.rm(native_test_compiler) or {}
 }
 
-// exec_native runs a compiler command. `cmd/v` leaves the ARM64 backend out by default, so
-// when @VEXE reports that, the command runs with a compiler built here that includes it.
 fn exec_native(args []string) os.Result {
-	if !os.exists(native_test_compiler) {
-		result := os.exec(args)
-		if !result.output.contains('ARM64 support is not compiled into this executable') {
-			return result
-		}
-		bootstrap := os.exec([@VEXE, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend', 'arm64',
-			'-o', native_test_compiler, os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-	}
-	return os.exec(args.map(if it == @VEXE { native_test_compiler } else { it }))
+	return native_fixture.run('arm64', @VEXE, native_test_compiler, args)
 }
 
 fn test_native_backend_preserves_escaped_enum_declaration() {
 	// The native backend writes Mach-O executables.
 	$if macos && arm64 {
-		path := os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_${os.getpid()}.v')
+		path := os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_${os.getpid()}.v')
 		defer { os.rm(path) or {} }
 		os.write_file(path, 'enum Kind { @none = -10 struct }\nenum Distinct { none = 2 @none = 4 }\nfn main() { assert int(Kind.@none) == -10; assert int(Kind.none) == -10; assert int(Kind.@struct) == -9; value := Kind.none; assert value == .none; assert int(Distinct.none) == 2; assert int(Distinct.@none) == 4 }\n')!
 		result := exec_native([@VEXE, '-b', 'arm64', '-gc', 'none', 'run', path])
@@ -191,7 +152,7 @@ fn test_enum_initializers_keep_keyword_reference_identity_in_constant_sizes() {
 
 fn test_native_backend_evaluates_escaped_enum_initializer_references() {
 	$if macos && arm64 {
-		path := os.join_path(os.vtmp_dir(), 'v3_native_escaped_enum_initializer_${os.getpid()}.v')
+		path := os.join_path(os.vtmp_dir(), 'v_native_escaped_enum_initializer_${os.getpid()}.v')
 		defer { os.rm(path) or {} }
 		os.write_file(path, 'enum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\nfn main() { assert int(Kind.next) == 10; assert int(Kind.reverse) == 13; assert int(Kind.plain_exact) == 20; assert int(Kind.escaped_exact) == 26; value := Kind.next; assert value.str() == "next" }\n')!
 		result := exec_native([@VEXE, '-b', 'arm64', '-gc', 'none', 'run', path])

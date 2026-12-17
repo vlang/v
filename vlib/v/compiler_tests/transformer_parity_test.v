@@ -7,7 +7,7 @@ import v.types
 
 // parse_transform_source reads parse transform source input for v3 tests.
 fn parse_transform_source(source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_transformer_parity_input.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_parity_input.v')
 	return parse_transform_file(src, source)
 }
 
@@ -26,7 +26,7 @@ fn parse_transform_file(src string, source string) &flat.FlatAst {
 
 // parse_checked_transform_source reads parse checked transform source input for v3 tests.
 fn parse_checked_transform_source(source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_input.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_input.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -45,8 +45,8 @@ fn parse_checked_transform_source(source string) &flat.FlatAst {
 // builtin collection types such as `array` (7d98ceea18), so a fixture that declares one of
 // the builtin methods itself has to declare it there.
 fn parse_checked_transform_source_with_builtin(builtin_source string, source string) &flat.FlatAst {
-	builtin_src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_builtin.v')
-	src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_input.v')
+	builtin_src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_builtin.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_input.v')
 	os.write_file(builtin_src, 'module builtin\n' + builtin_source) or { panic(err) }
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
@@ -239,7 +239,7 @@ fn main() {
 
 // test_vmodroot_lowers_to_nearest_vmod_dir validates this v3 regression case.
 fn test_vmodroot_lowers_to_nearest_vmod_dir() {
-	root := os.join_path(os.temp_dir(), 'v3_vmodroot_transformer_parity')
+	root := os.join_path(os.temp_dir(), 'v_vmodroot_transformer_parity')
 	os.mkdir_all(root) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "parity" }') or { panic(err) }
 	src := os.join_path(root, 'main.v')
@@ -312,9 +312,13 @@ fn choose(flag bool) int {
 // test_if_expr_value_lowers_to_temp_and_branch_assigns validates this v3 regression case.
 fn test_if_expr_value_lowers_to_temp_and_branch_assigns() {
 	a := parse_transform_source('
+fn one() int {
+	return 1
+}
+
 fn main() {
 	x := if true {
-		1
+		one()
 	} else {
 		2
 	}
@@ -342,8 +346,12 @@ fn use(x int) int {
 	return x
 }
 
+fn one() int {
+	return 1
+}
+
 fn main() {
-	x := use(if true { 1 } else { 2 })
+	x := use(if true { one() } else { 2 })
 }
 ')
 	rhs := decl_rhs(a, 'main', 'x')
@@ -357,10 +365,14 @@ fn main() {
 // test_nested_if_expr_branch_lowers_to_outer_temp_assignment validates this v3 regression case.
 fn test_nested_if_expr_branch_lowers_to_outer_temp_assignment() {
 	a := parse_transform_source('
+fn one() int {
+	return 1
+}
+
 fn main() {
 	x := if true {
 		if false {
-			1
+			one()
 		} else {
 			2
 		}
@@ -382,6 +394,117 @@ fn main() {
 	}
 	assert if_count == 2
 	assert assign_count == 4
+}
+
+// test_scalar_if_expr_value_stays_conditional checks that a select between two
+// plain scalar values stays an if-expression, cast to the result type, which
+// the C backend emits as `(T)(cond ? a : b)`; a temporary assigned in an if
+// statement would keep C compilers from vectorizing loops over it.
+fn test_scalar_if_expr_value_stays_conditional() {
+	a := parse_transform_source('
+struct Pixel {
+	r u8
+	g u8
+}
+
+fn pick(mask []u32, a []f32, i int, p Pixel, limit f32) f32 {
+	x := if mask[i] != 0 && p.r > p.g { a[i] * 2 } else { limit }
+	return x
+}
+')
+	rhs := decl_rhs(a, 'pick', 'x')
+	assert rhs.kind == .cast_expr
+	assert rhs.children_count == 1
+	assert a.child_node(&rhs, 0).kind == .if_expr
+	pick_fn := find_fn(a, 'pick')
+	mut assign_count := 0
+	for i in 0 .. pick_fn.children_count {
+		assign_count += count_kind(a, a.child(&pick_fn, i), .assign)
+	}
+	assert assign_count == 0
+}
+
+// test_scalar_if_expr_operand_keeps_conditional_initializer checks that an
+// operand snapshot preserves the conditional form instead of branch assignments.
+fn test_scalar_if_expr_operand_keeps_conditional_initializer() {
+	a := parse_transform_source('
+fn pick(flag bool, a int, b int) int {
+	x := (if flag { a } else { b }) + 1
+	return x
+}
+')
+	rhs := decl_rhs(a, 'pick', 'x')
+	assert rhs.kind == .infix
+	assert count_kind(a, a.child(&rhs, 0), .if_expr) == 0
+	pick_fn := find_fn(a, 'pick')
+	mut conditional_decls := 0
+	mut assign_count := 0
+	for i in 0 .. pick_fn.children_count {
+		child_id := a.child(&pick_fn, i)
+		child := a.child_node(&pick_fn, i)
+		assign_count += count_kind(a, child_id, .assign)
+		if child.kind == .decl_assign && child.children_count == 2 {
+			mut value := a.child_node(child, 1)
+			for value.kind == .paren && value.children_count == 1 {
+				value = a.child_node(value, 0)
+			}
+			if value.kind == .cast_expr && value.children_count == 1
+				&& a.child_node(value, 0).kind == .if_expr {
+				conditional_decls++
+			}
+		}
+	}
+	assert conditional_decls == 1
+	assert assign_count == 0
+}
+
+// test_scalar_if_expr_select_nests_in_lowered_value checks that a plain inner
+// select stays conditional when its outer if-expression still lowers.
+fn test_scalar_if_expr_select_nests_in_lowered_value() {
+	a := parse_transform_source('
+fn one() int {
+	return 1
+}
+
+fn main() {
+	x := if true {
+		if false {
+			1
+		} else {
+			2
+		}
+	} else {
+		one()
+	}
+}
+')
+	rhs := decl_rhs(a, 'main', 'x')
+	assert rhs.kind == .ident
+	assert rhs.value.starts_with('__if_val_')
+	main_fn := find_fn(a, 'main')
+	mut cast_count := 0
+	mut assign_count := 0
+	for i in 0 .. main_fn.children_count {
+		child_id := a.child(&main_fn, i)
+		cast_count += count_kind(a, child_id, .cast_expr)
+		assign_count += count_kind(a, child_id, .assign)
+	}
+	assert cast_count == 1
+	assert assign_count == 2
+}
+
+// test_non_scalar_if_expr_value_still_lowers checks that selects between
+// values that are not scalars, such as strings, keep the temporary.
+fn test_non_scalar_if_expr_value_still_lowers() {
+	a := parse_transform_source("
+fn label(ok bool) string {
+	s := if ok { 'yes' } else { 'no' }
+	return s
+}
+")
+	rhs := decl_rhs(a, 'label', 's')
+	assert rhs.kind == .ident
+	assert rhs.value.starts_with('__if_val_')
 }
 
 // test_multi_return_decl_lowers_to_temp_field_decls validates this v3 regression case.
@@ -911,7 +1034,7 @@ fn main() {
 	mut selector_count := 0
 	for i in 0 .. main_fn.children_count {
 		child_id := a.child(&main_fn, i)
-		direct_count += count_call_name(a, child_id, '__v3_fixed_array_pointers')
+		direct_count += count_call_name(a, child_id, '__v_fixed_array_pointers')
 		copy_count += count_call_name(a, child_id, 'new_array_from_c_array')
 		selector_count += count_selector_value(a, child_id, 'pointers')
 	}

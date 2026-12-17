@@ -9,14 +9,14 @@ a custom environment variable that contains a list of paths.
 
 ## Usage
 
-```v
+```v norun
 import dl.loader
 
 // Load a library from a list of paths
 const default_paths = [
 	'not-existing-dynamic-link-library'
 	// 'C:\\Windows\\System32\\shell32.dll',
-	'shell32',
+	'shell32'
 ]
 
 fn main() {

@@ -1,0 +1,18 @@
+module main
+
+import db.sqlite
+
+struct Aa {
+	id    int @[primary; sql: serial]
+	title string
+}
+
+fn main() {
+	db := sqlite.connect(':memory:') or { panic(err) }
+
+	rows := sql db {
+		select from Aa order by lower(title)
+	}!
+
+	println(rows)
+}

@@ -1,7 +1,7 @@
 module builtin
 
 // freestanding.c.v provides builtin's own raw syscall runtime for freestanding
-// builds that run on a non-C backend (`-b x64` / `-b arm64`, the SSA pipeline).
+// builds that run on a non-C backend (`-b amd64` / `-b arm64`, the SSA pipeline).
 // The driver includes the per-platform bare builtin directory (and with it the
 // reference implementations of the malloc/realloc/memcpy surface and the
 // bare_* hooks in linux_bare) only when `backend == 'c'`, so on other backends
@@ -13,6 +13,8 @@ module builtin
 $if freestanding && native && linux {
 	$if amd64 {
 		const bare_sys_nr_read = u64(0)
+		const bare_sys_nr_fcntl = u64(72)
+		const bare_sys_nr_clock_gettime = u64(228)
 		const bare_sys_nr_write = u64(1)
 		const bare_sys_nr_mmap = u64(9)
 		const bare_sys_nr_munmap = u64(11)
@@ -42,6 +44,8 @@ $if freestanding && native && linux {
 		const bare_sys_nr_statfs = u64(137)
 	} $else $if arm64 {
 		const bare_sys_nr_read = u64(63)
+		const bare_sys_nr_fcntl = u64(25)
+		const bare_sys_nr_clock_gettime = u64(113)
 		const bare_sys_nr_write = u64(64)
 		const bare_sys_nr_mmap = u64(222)
 		const bare_sys_nr_munmap = u64(215)
@@ -476,12 +480,21 @@ $if freestanding && native && linux {
 		return bf_last_errno_cell
 	}
 
+	fn bf_descriptor_control(fd int, command int, value int) (int, int) {
+		return bf_split_int(bsys_call3(bare_sys_nr_fcntl, u64(fd), u64(command), u64(value)))
+	}
+
+	fn bf_clock_tai(stamp &FSysTaiTimespec) int {
+		return bf_errno_of(bsys_call2(bare_sys_nr_clock_gettime, 11, u64(stamp)))
+	}
+
 	pub fn bf_openat(path &u8, flags u64, mode u64) (int, int) {
 		rc := bsys_call4(bare_sys_nr_openat, bf_at_fdcwd, u64(path), flags, mode)
 		return bf_split_int(rc)
 	}
 
-	const bf_o_directory = u64(0o200000)
+	// O_DIRECTORY is 0o200000 on amd64, but 0o40000 on arm64 (0o200000 is O_DIRECT there).
+	const bf_o_directory = $if arm64 { u64(0o40000) } $else { u64(0o200000) }
 
 	pub fn bf_openat_dir(path &u8) (int, int) {
 		return bf_openat(path, u64(0) | bf_o_directory, u64(0))
@@ -630,8 +643,19 @@ $if freestanding && native && linux {
 	// is not nil, its resource usage. `options` takes the Linux W* values, passed
 	// through unchanged as the libc wait4 of a hosted build does.
 	pub fn bf_wait4(pid int, status &int, options int, rusage voidptr) int {
-		return bf_native_ret(bsys_call4(bare_sys_nr_wait4, u64(i64(pid)), u64(status),
+		mut kernel_status := i32(0)
+		kernel_pointer := if status == unsafe { nil } {
+			&i32(unsafe { nil })
+		} else {
+			&kernel_status
+		}
+		result := bf_native_ret(bsys_call4(bare_sys_nr_wait4, u64(i64(pid)), u64(kernel_pointer),
 			u64(i64(options)), u64(rusage)))
+		if result > 0 && status != unsafe { nil } {
+			// The kernel writes a C int; widen only a returned child status.
+			unsafe { *status = int(kernel_status) }
+		}
+		return result
 	}
 
 	pub fn bf_nanosleep(ms i64) int {

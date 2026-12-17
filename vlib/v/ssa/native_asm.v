@@ -12,7 +12,7 @@ import v.pref
 // error with source position, never a silently dropped statement.
 pub const native_asm_arches = ['amd64', 'arm64']
 
-pub const native_asm_backends = ['x64', 'arm64', 'native']
+pub const native_asm_backends = ['amd64', 'x64', 'arm64', 'native']
 
 // parse_native_inline_asm lowers the preserved raw source of an `asm` block
 // into an InlineAsmSpec. The grammar mirrors the C backend's parser in
@@ -270,6 +270,9 @@ fn parse_inline_asm_ios(source string) []InlineAsmIO {
 			expr_text
 		} else {
 			''
+		}
+		for i < source.len && source[i].is_space() {
+			i++
 		}
 		if named_alias.len == 0 && i + 2 <= source.len && source[i..i + 2] == 'as'
 			&& (i + 2 == source.len || source[i + 2].is_space()) {
