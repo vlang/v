@@ -41,11 +41,11 @@ pub mut:
 	// no body (to HEAD, or with status 1xx, 204 or 304) is its head alone, and
 	// `stream` is not called. The HTTP/2 path does not stream: it sends the
 	// response without a body.
-	stream StreamFn = unsafe { nil }
+	stream StreamFn = nil
 }
 
 fn (mut resp Response) free() {
-	unsafe { resp.header.free() }
+	resp.header.free()
 }
 
 // Formats resp to bytes suitable for HTTP response transmission
@@ -206,7 +206,7 @@ mut:
 }
 
 fn collect_response_decompressed_chunk(chunk []u8, userdata voidptr) int {
-	mut sink := unsafe { &ResponseDecompressionSink(userdata) }
+	mut sink := &ResponseDecompressionSink(userdata)
 	remaining := sink.max_output_len - sink.output_len
 	if chunk.len > remaining {
 		store_remaining := sink.max_stored_len - sink.data.len
