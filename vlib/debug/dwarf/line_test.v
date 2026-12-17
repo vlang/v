@@ -492,3 +492,81 @@ fn test_line_v5_huge_dir_index_is_unknown() {
 	assert t.files[0].name == 'a.c'
 	assert t.files[0].dir == ''
 }
+
+// v5_md5_fixture is a v5 line table whose file entries carry a
+// DW_LNCT_MD5 column in DW_FORM_data16, as clang always emits.
+fn v5_md5_fixture() []u8 {
+	mut b := []u8{}
+	b << [u8(0), 0, 0, 0]
+	b << [u8(5), 0]
+	b << [u8(8), 0]
+	header_len_pos := b.len
+	b << [u8(0), 0, 0, 0]
+	header_start := b.len
+	b << [u8(1), 1, 1, 0xfb, 14, 13]
+	for _ in 0 .. 12 {
+		b << u8(0)
+	}
+	// directory formats: path/string
+	b << u8(1)
+	b << [u8(1), 0x08]
+	// one directory: "d0"
+	b << u8(1)
+	b << 'd0'.bytes()
+	b << u8(0)
+	// file formats: path/string, directory_index/udata, MD5/data16
+	b << u8(3)
+	b << [u8(1), 0x08, 2, 0x0f, 5, 0x1e]
+	// two files, each with a 16-byte checksum
+	b << u8(2)
+	b << 'a.c'.bytes()
+	b << [u8(0), 0]
+	for i in 0 .. 16 {
+		b << u8(i)
+	}
+	b << 'b.h'.bytes()
+	b << [u8(0), 0]
+	for i in 0 .. 16 {
+		b << u8(0xf0 + i)
+	}
+	header_len := b.len - header_start
+	b[header_len_pos] = u8(header_len)
+	b[header_len_pos + 1] = u8(header_len >> 8)
+	b << [u8(0), 9, 2, 0x00, 0x40, 0, 0, 0, 0, 0, 0]
+	b << [u8(4), 0]
+	b << u8(1)
+	b << [u8(4), 1]
+	b << u8(1)
+	b << [u8(0), 1, 1]
+	unit_len := b.len - 4
+	b[0] = u8(unit_len)
+	b[1] = u8(unit_len >> 8)
+	return b
+}
+
+fn test_line_v5_md5_data16() {
+	t := parse_line_table(v5_md5_fixture(), 8, [], [])!
+	assert t.dirs == ['d0']
+	assert t.files.len == 2
+	assert t.files[0].name == 'a.c'
+	assert t.files[0].dir == 'd0'
+	assert t.files[0].md5.len == 16
+	assert t.files[0].md5[0] == 0
+	assert t.files[0].md5[15] == 15
+	assert t.files[1].name == 'b.h'
+	assert t.files[1].md5[0] == 0xf0
+	assert t.rows.len == 3
+	assert t.rows[0].file == 'a.c'
+	assert t.rows[1].file == 'b.h'
+}
+
+fn test_line_v5_truncated_md5() {
+	mut b := v5_md5_fixture()
+	// Shrink header_length so the second checksum runs past the header.
+	b[8] -= 30
+	if _ := parse_line_table(b, 8, [], []) {
+		assert false, 'expected truncated data16 error'
+	} else {
+		assert err.msg().contains('truncated')
+	}
+}

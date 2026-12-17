@@ -82,6 +82,10 @@ pub const form_exprloc = u64(0x18)
 pub const form_flag_present = u64(0x19)
 pub const form_ref_sig8 = u64(0x20)
 
+// form_implicit_const is DW_FORM_implicit_const (DWARF5 section 7.5.6): the
+// value is a SLEB128 stored in .debug_abbrev and takes no .debug_info bytes.
+pub const form_implicit_const = u64(0x21)
+
 // AttrValue is a decoded attribute value.
 pub type AttrValue = []u8 | bool | i64 | string | u64
 
@@ -133,11 +137,13 @@ pub:
 	attrs        []AbbrevAttr
 }
 
-// AbbrevAttr pairs an attribute name with its form.
+// AbbrevAttr pairs an attribute name with its form. For
+// DW_FORM_implicit_const, implicit_const holds the value from the abbrev.
 pub struct AbbrevAttr {
 pub:
-	name u64
-	form u64
+	name           u64
+	form           u64
+	implicit_const i64
 }
 
 // Unit is one compilation unit from .debug_info.
@@ -291,7 +297,21 @@ pub fn parse_abbrev_table(abbrev []u8, offset int) !map[u64]AbbrevDecl {
 			if name == 0 && form == 0 {
 				break
 			}
-			attrs << AbbrevAttr{ name: name, form: form }
+			mut implicit_const := i64(0)
+			if form == form_implicit_const {
+				// DWARF5 section 7.5.3: the constant follows the form in the abbrev.
+				if pos >= abbrev.len {
+					return error('dwarf: truncated implicit_const')
+				}
+				c, n5 := decode_i64_checked(abbrev[pos..])!
+				pos += n5
+				implicit_const = c
+			}
+			attrs << AbbrevAttr{
+				name:           name
+				form:           form
+				implicit_const: implicit_const
+			}
 		}
 		decls[code] = AbbrevDecl{ code: code, tag: tag, has_children: has_children, attrs: attrs }
 	}
@@ -310,6 +330,15 @@ fn parse_die(data []u8, pos int, decls map[u64]AbbrevDecl, addr_size u8, version
 	decl := decls[code] or { return error('dwarf: unknown abbrev code ${code}') }
 	mut attrs := []Attr{}
 	for aa in decl.attrs {
+		if aa.form == form_implicit_const {
+			attrs << Attr{
+				name:           aa.name
+				form:           aa.form
+				effective_form: aa.form
+				value:          AttrValue(aa.implicit_const)
+			}
+			continue
+		}
 		effective_form := attr_effective_form(data, cur, aa.form)
 		val, next := parse_attr_value(data, cur, aa.form, addr_size, version)!
 		attrs << Attr{

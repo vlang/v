@@ -339,3 +339,78 @@ fn test_indirect_form_keeps_effective_form() {
 		assert high.value == AttrValue(u64(0x1020))
 	}
 }
+
+// implicit_const_abbrev declares a CU whose DW_AT_language uses
+// DW_FORM_implicit_const (value -3 as SLEB128 0x7d), followed by a second decl.
+fn implicit_const_abbrev() []u8 {
+	return [
+		u8(0x01), // code 1
+		0x11, // compile_unit
+		0x01, // has children
+		0x13, // DW_AT_language
+		0x21, // DW_FORM_implicit_const
+		0x7d, // SLEB128 -3
+		0x03, // DW_AT_name
+		0x08, // DW_FORM_string
+		0x00,
+		0x00,
+		0x02, // code 2
+		0x2e, // subprogram
+		0x00, // no children
+		0x03, // DW_AT_name
+		0x08, // DW_FORM_string
+		0x00,
+		0x00,
+		0x00,
+	]
+}
+
+fn test_abbrev_implicit_const_keeps_following_decls() {
+	decls := parse_abbrev_table(implicit_const_abbrev(), 0)!
+	assert decls.len == 2
+	assert decls[1].attrs.len == 2
+	assert decls[1].attrs[0].form == form_implicit_const
+	assert decls[1].attrs[0].implicit_const == -3
+	assert decls[1].attrs[1].name == at_name
+	assert decls[1].attrs[1].form == form_string
+	assert decls[2].tag == tag_subprogram
+	assert decls[2].attrs.len == 1
+	assert decls[2].attrs[0].form == form_string
+}
+
+fn test_implicit_const_attr_value() {
+	mut b := []u8{}
+	b << [u8(0), 0, 0, 0]
+	// version 5, unit_type compile, addr_size 8, abbrev_offset 0
+	b << [u8(5), 0, 0x01, 8, 0, 0, 0, 0]
+	// CU DIE: language takes no bytes, name "a.c"
+	b << u8(1)
+	b << 'a.c'.bytes()
+	b << u8(0)
+	// subprogram DIE: name "main"
+	b << u8(2)
+	b << 'main'.bytes()
+	b << u8(0)
+	// end of CU children, end of top-level DIEs
+	b << [u8(0), 0]
+	unit_len := b.len - 4
+	b[0] = u8(unit_len)
+	units := parse_info(b, implicit_const_abbrev())!
+	assert units.len == 1
+	cu := units[0].die_by_tag(tag_compile_unit) or { panic('missing CU') }
+	lang := cu.attr(0x13) or { panic('missing language') }
+	assert lang.form == form_implicit_const
+	assert lang.effective_form == form_implicit_const
+	assert lang.value == AttrValue(i64(-3))
+	assert cu.string_attr(at_name) or { '' } == 'a.c'
+	assert cu.children.len == 1
+	assert cu.children[0].string_attr(at_name) or { '' } == 'main'
+}
+
+fn test_truncated_implicit_const() {
+	if _ := parse_abbrev_table([u8(0x01), 0x11, 0x00, 0x13, 0x21], 0) {
+		assert false, 'expected truncated implicit_const error'
+	} else {
+		assert err.msg().contains('implicit_const')
+	}
+}

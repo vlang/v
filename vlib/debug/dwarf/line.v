@@ -9,6 +9,8 @@ pub:
 	dir  string
 	time u64
 	size u64
+	// md5 is the 16-byte DW_LNCT_MD5 checksum (v5 only), or empty.
+	md5 []u8
 }
 
 // LineRow is one row of the line number matrix.
@@ -60,9 +62,13 @@ pub const lnt_path = u64(1)
 pub const lnt_directory_index = u64(2)
 pub const lnt_timestamp = u64(3)
 pub const lnt_size = u64(4)
+pub const lnt_md5 = u64(5)
 
 // form_line_strp is DW_FORM_line_strp: an offset into .debug_line_str.
 pub const form_line_strp = u64(0x1f)
+
+// form_data16 is DW_FORM_data16: a 16-byte constant, used for DW_LNCT_MD5.
+pub const form_data16 = u64(0x1e)
 
 // parse_line_table decodes one .debug_line unit. addr_size selects the
 // address width; strtab carries .debug_str for v5 strp forms and
@@ -354,6 +360,32 @@ fn read_v5_string(body []u8, pos int, hdr_end int, form u64, strtab []u8, line_s
 	}
 }
 
+// read_v5_data16 reads a DW_FORM_data16 value of a v5 entry.
+fn read_v5_data16(body []u8, pos int, hdr_end int) !([]u8, int) {
+	if pos + 16 > hdr_end {
+		return error('dwarf: truncated v5 data16')
+	}
+	return body[pos..pos + 16].clone(), pos + 16
+}
+
+// skip_v5_value skips a v5 entry field whose content is not decoded.
+fn skip_v5_value(body []u8, pos int, hdr_end int, form u64, strtab []u8, line_strtab []u8) !int {
+	match form {
+		form_data16 {
+			_, next := read_v5_data16(body, pos, hdr_end)!
+			return next
+		}
+		form_string, form_strp, form_line_strp {
+			_, next := read_v5_string(body, pos, hdr_end, form, strtab, line_strtab)!
+			return next
+		}
+		else {
+			_, next := read_v5_u64(body, pos, hdr_end, form)!
+			return next
+		}
+	}
+}
+
 fn read_v5_u64(body []u8, pos int, hdr_end int, form u64) !(u64, int) {
 	if pos > hdr_end {
 		return error('dwarf: truncated v5 number')
@@ -422,7 +454,7 @@ fn parse_v5_dirs(body []u8, pos int, hdr_end int, strtab []u8, line_strtab []u8)
 			if f.content == lnt_path {
 				path, cur = read_v5_string(body, cur, hdr_end, f.form, strtab, line_strtab)!
 			} else {
-				_, cur = read_v5_u64(body, cur, hdr_end, f.form)!
+				cur = skip_v5_value(body, cur, hdr_end, f.form, strtab, line_strtab)!
 			}
 			if cur > hdr_end {
 				return error('dwarf: truncated v5 dir entry')
@@ -452,6 +484,7 @@ fn parse_v5_files(body []u8, pos int, hdr_end int, dirs []string, strtab []u8, l
 		mut dir_idx := u64(0)
 		mut mtime := u64(0)
 		mut size := u64(0)
+		mut md5 := []u8{}
 		for f in formats {
 			if cur > hdr_end {
 				return error('dwarf: truncated v5 file entry')
@@ -469,8 +502,14 @@ fn parse_v5_files(body []u8, pos int, hdr_end int, dirs []string, strtab []u8, l
 				lnt_size {
 					size, cur = read_v5_u64(body, cur, hdr_end, f.form)!
 				}
+				lnt_md5 {
+					if f.form != form_data16 {
+						return error('dwarf: unsupported v5 MD5 form ${f.form}')
+					}
+					md5, cur = read_v5_data16(body, cur, hdr_end)!
+				}
 				else {
-					_, cur = read_v5_u64(body, cur, hdr_end, f.form)!
+					cur = skip_v5_value(body, cur, hdr_end, f.form, strtab, line_strtab)!
 				}
 			}
 			if cur > hdr_end {
@@ -482,7 +521,13 @@ fn parse_v5_files(body []u8, pos int, hdr_end int, dirs []string, strtab []u8, l
 		if dir_idx < u64(dirs.len) {
 			dir = dirs[int(dir_idx)]
 		}
-		files << LineFile{ name: name, dir: dir, time: mtime, size: size }
+		files << LineFile{
+			name: name
+			dir:  dir
+			time: mtime
+			size: size
+			md5:  md5
+		}
 	}
 	return files, cur
 }
