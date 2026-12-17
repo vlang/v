@@ -10834,7 +10834,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 					cur := b.emit1(.load, b.deref_type(target_addr), target_addr)
 					mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 					rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-					result := b.build_compound_assign_value(node.op, cur, rhs_val,
+					result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 						b.checked_expr_type_name(lhs_id))
 					b.emit2(.store, b.void_type, result, target_addr)
 				}
@@ -10864,7 +10864,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, addr)
 				mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, addr)
 			}
@@ -10897,7 +10897,7 @@ fn (mut b Builder) build_selector_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, field_ptr)
 				mut rhs_val := b.build_expr(rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, field_ptr)
 			}
@@ -10926,7 +10926,7 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 			cur := b.emit1(.load, field_type, addr)
 			mut rhs_val := b.build_expr(rhs_id)
 			rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-			result := b.build_compound_assign_value(node.op, cur, rhs_val,
+			result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 				b.checked_expr_type_name(lhs_id))
 			b.emit2(.store, b.void_type, result, addr)
 		}
@@ -13657,12 +13657,14 @@ fn (mut b Builder) wide_integer_mul(lhs ValueID, rhs ValueID) ValueID {
 }
 
 // wide_integer_variable_shift shifts a 128-bit value by a count known only at
-// run time (taken modulo 128), selecting between the in-limb and cross-limb
-// results without branches.
+// run time, selecting between the in-limb and cross-limb results without
+// branches. Like the C backend, a count of 128 or more (or a negative count)
+// shifts every bit out: the result is 0, or the sign fill for `>>` on `i128`.
 fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value ValueID, count ValueID) ValueID {
 	u64t := b.u64_type
 	low, high := b.wide_integer_limbs(b.cur_block, value)
 	zero := b.m.get_or_add_const(u64t, '0')
+	out_of_range := b.emit2(.uge, b.i1_type, count, b.m.get_or_add_const(u64t, '128'))
 	shift := b.emit2(.and_, u64t, count, b.m.get_or_add_const(u64t, '127'))
 	big := b.emit2(.uge, b.i1_type, shift, b.m.get_or_add_const(u64t, '64'))
 	s := b.emit2(.and_, u64t, shift, b.m.get_or_add_const(u64t, '63'))
@@ -13674,7 +13676,8 @@ fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value
 		small_low := b.emit2(.shl, u64t, low, s)
 		new_high := b.emit3(.select, u64t, big, small_low, small_high)
 		new_low := b.emit3(.select, u64t, big, zero, small_low)
-		return b.make_wide_integer(b.cur_block, new_low, new_high)
+		return b.make_wide_integer(b.cur_block, b.emit3(.select, u64t, out_of_range, zero,
+			new_low), b.emit3(.select, u64t, out_of_range, zero, new_high))
 	}
 	right := if arithmetic { OpCode.ashr } else { OpCode.lshr }
 	carry := b.emit3(.select, u64t, no_carry, zero, b.emit2(.shl, u64t, high, inverse))
@@ -13687,7 +13690,8 @@ fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value
 	}
 	new_low := b.emit3(.select, u64t, big, small_high, small_low)
 	new_high := b.emit3(.select, u64t, big, fill, small_high)
-	return b.make_wide_integer(b.cur_block, new_low, new_high)
+	return b.make_wide_integer(b.cur_block, b.emit3(.select, u64t, out_of_range, fill,
+		new_low), b.emit3(.select, u64t, out_of_range, fill, new_high))
 }
 
 fn (mut b Builder) make_wide_integer(block BlockID, low ValueID, high ValueID) ValueID {
@@ -13731,19 +13735,68 @@ fn (b &Builder) wide_integer_literal_value(id flat.NodeId) ?string {
 	return none
 }
 
-fn check_wide_integer_literal(value string) u64 {
-	return strconv.parse_uint(value.trim_left('-'), 0, 64) or {
-		panic('ssa: unsupported 128-bit integer literal outside a single 64-bit limb')
+// wide_integer_literal_limbs parses an integer literal (decimal, `0x`, `0o` or
+// `0b`, with `_` separators and an optional leading `-`) into the low and high
+// 64-bit limbs of its two's complement 128-bit value.
+fn wide_integer_literal_limbs(value string) (u64, u64) {
+	negative := value.starts_with('-')
+	mut digits := value.trim_left('-+').replace('_', '').to_lower()
+	mut base := u64(10)
+	if digits.len > 2 && digits[0] == `0` {
+		match digits[1] {
+			`x` { base = 16 }
+			`o` { base = 8 }
+			`b` { base = 2 }
+			else {}
+		}
+		if base != 10 {
+			digits = digits[2..]
+		}
 	}
+	if digits.len == 0 {
+		panic('ssa: unsupported 128-bit integer literal `${value}`')
+	}
+	mut low := u64(0)
+	mut high := u64(0)
+	for ch in digits {
+		digit := match true {
+			ch >= `0` && ch <= `9` { u64(ch - `0`) }
+			ch >= `a` && ch <= `f` { u64(ch - `a` + 10) }
+			else { base }
+		}
+		if digit >= base {
+			panic('ssa: unsupported 128-bit integer literal `${value}`')
+		}
+		// (high, low) = (high, low) * base + digit; base fits in 32 bits.
+		low_lo := (low & 0xffff_ffff) * base + digit
+		low_hi := (low >> 32) * base + (low_lo >> 32)
+		carry := low_hi >> 32
+		if high > (max_u64 - carry) / base {
+			panic('ssa: unsupported 128-bit integer literal wider than 128 bits: ${value}')
+		}
+		next_high := high * base + carry
+		low = (low_hi << 32) | (low_lo & 0xffff_ffff)
+		high = next_high
+	}
+	if negative && (low != 0 || high != 0) {
+		// Two's complement negation across both limbs.
+		low = ~low + 1
+		high = ~high + if low == 0 { u64(1) } else { u64(0) }
+	}
+	return low, high
+}
+
+// wide_integer_literal_fits_u64 reports whether a literal's magnitude fits in
+// a single 64-bit limb.
+fn wide_integer_literal_fits_u64(value string) bool {
+	_, high := wide_integer_literal_limbs(value.trim_left('-'))
+	return high == 0
 }
 
 fn (mut b Builder) wide_integer_from_literal(value string) ValueID {
-	magnitude := check_wide_integer_literal(value)
-	negative := value.starts_with('-') && magnitude != 0
-	low := if negative { u64(0) - magnitude } else { magnitude }
-	high := if negative { '18446744073709551615' } else { '0' }
+	low, high := wide_integer_literal_limbs(value)
 	return b.make_wide_integer(b.cur_block, b.m.get_or_add_const(b.u64_type, low.str()),
-		b.m.get_or_add_const(b.u64_type, high))
+		b.m.get_or_add_const(b.u64_type, high.str()))
 }
 
 fn (mut b Builder) wide_integer_from_scalar(value ValueID) ValueID {
@@ -13789,7 +13842,10 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				return b.wide_integer_from_literal(literal)
 			}
 			if literal := b.const_int_literal_value(child_id) {
-				check_wide_integer_literal(literal)
+				// A named constant wider than one limb has no scalar value.
+				if !wide_integer_literal_fits_u64(literal) {
+					return b.wide_integer_from_literal(literal)
+				}
 			}
 			target_id := if node.typ != 0 { node.typ } else { node.source_value_id() }
 			return b.convert_wide_integer(b.build_expr(child_id), b.wide_integer_type(),
@@ -20654,10 +20710,17 @@ fn (mut b Builder) emit4(op OpCode, typ TypeID, a ValueID, c ValueID, d ValueID,
 	return b.m.add_instr(op, b.cur_block, typ, ops)
 }
 
-fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_type_source_id u32) ValueID {
+fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_id flat.NodeId, lhs_type_source_id u32) ValueID {
 	typ := b.value_type(current)
 	if typ == b.wide_integer_type() || b.value_type(rhs) == b.wide_integer_type() {
-		panic('ssa: unsupported 128-bit integer operation: compound ${op}')
+		// Unalias the target type: `type Big = i128` is signed too.
+		signed := b.is_signed_wide_integer_expr(lhs_id)
+			|| flat.source_type_name(lhs_type_source_id) == 'i128'
+		value := b.build_wide_integer_compound(op, b.as_wide_integer(current), rhs, signed)
+		if typ == b.wide_integer_type() {
+			return value
+		}
+		return b.convert_wide_integer(value, typ, signed)
 	}
 	if typ == b.str_type && op == .plus_assign {
 		return b.build_string_infix(.plus, current, rhs)
@@ -20706,6 +20769,58 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		return b.coerce_numeric_value(value, typ)
 	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
+}
+
+// build_wide_integer_compound applies the operator of a compound assignment to
+// a 128-bit value, with the same lowering as the matching infix expression.
+// `signed` is the signedness of the assigned 128-bit value.
+fn (mut b Builder) build_wide_integer_compound(op flat.Op, current ValueID, rhs ValueID, signed bool) ValueID {
+	if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+		count := if b.value_type(rhs) == b.wide_integer_type() {
+			low, _ := b.wide_integer_limbs(b.cur_block, rhs)
+			low
+		} else {
+			b.coerce_numeric_value(rhs, b.u64_type)
+		}
+		arithmetic := op == .right_shift_assign && signed
+		return b.wide_integer_variable_shift(op == .left_shift_assign, arithmetic, current,
+			count)
+	}
+	right := b.as_wide_integer(rhs)
+	match op {
+		.plus_assign {
+			return b.wide_integer_add_sub(.add, current, right)
+		}
+		.minus_assign {
+			return b.wide_integer_add_sub(.sub, current, right)
+		}
+		.mul_assign {
+			return b.wide_integer_mul(current, right)
+		}
+		.div_assign {
+			helper := if signed { '__divti3' } else { '__udivti3' }
+			return b.wide_integer_runtime_call(helper, current, right, b.wide_integer_type())
+		}
+		.mod_assign {
+			helper := if signed { '__modti3' } else { '__umodti3' }
+			return b.wide_integer_runtime_call(helper, current, right, b.wide_integer_type())
+		}
+		.amp_assign, .pipe_assign, .xor_assign {
+			bit_op := match op {
+				.amp_assign { OpCode.and_ }
+				.pipe_assign { OpCode.or_ }
+				else { OpCode.xor }
+			}
+			lhs_low, lhs_high := b.wide_integer_limbs(b.cur_block, current)
+			rhs_low, rhs_high := b.wide_integer_limbs(b.cur_block, right)
+			low := b.block_instr2(bit_op, b.cur_block, b.u64_type, lhs_low, rhs_low)
+			high := b.block_instr2(bit_op, b.cur_block, b.u64_type, lhs_high, rhs_high)
+			return b.make_wide_integer(b.cur_block, low, high)
+		}
+		else {
+			panic('ssa: unsupported 128-bit integer operation: compound ${op}')
+		}
+	}
 }
 
 // build_compound_operator_call lowers `a += b` on operator-overloaded values

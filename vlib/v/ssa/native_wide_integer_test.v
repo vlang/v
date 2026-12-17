@@ -21,6 +21,17 @@ fn probe(signed i64, unsigned u64) {
     at_least := other >= u128(1)
     same_pointer := pointer == pointer
     copy := unsafe { *pointer }
+    mut compound := value
+    compound += i128(other)
+    compound -= signed
+    compound *= value
+    compound |= i128(other)
+    compound <<= signed
+    compound >>= unsigned
+    wide := u128(0x10000000000000000)
+    mut unsigned_compound := wide
+    unsigned_compound ^= u128(18446744073709551617)
+    unsigned_compound >>>= signed
 }
 fn main() {}
 '
@@ -99,15 +110,10 @@ fn main() {
 	built := cmdexec.run(@VEXE, ['-gc', 'none', '-o', driver, driver_source])
 	assert built.exit_code == 0, built.output
 	cases := [
-		// Negation, complement, multiplication, division, shifts, ++/--, float and
-		// pointer conversions and ranges are lowered; arm64_self_host_test.v runs them.
-		'fn probe() { mut x := u128(1)\nx += u128(1) }',
-		'struct Box { mut: value u128 }\nfn probe() { mut x := Box{value: u128(1)}\nx.value += u128(1) }',
-		'fn probe() { mut x := [u128(1)]\nx[0] += u128(1) }',
-		'fn probe(mut x u128) { x += u128(1) }',
-		'fn probe() { mut x := u128(1)\np := &x\nunsafe { *p += u128(1) } }',
-		'fn probe() u128 { return u128(0x10000000000000000) }',
-		'fn probe() u128 { return u128(18446744073709551616) }',
+		// Negation, complement, multiplication, division, shifts, ++/--, compound
+		// assignments, float and pointer conversions, ranges and literals wider than
+		// 64 bits are lowered; gen/arm64/native_wide_integer_test.v runs them.
+		'fn probe() u128 { return u128(0x1_0000_0000_0000_0000_0000_0000_0000_0000) }',
 		'fn probe(i u128) int { a := [1, 2, 3]!\nreturn a[i] }',
 		'fn probe(i u128) int { a := [1, 2, 3]\nreturn a[i] }',
 		'fn probe(i u128) u8 { return "abc"[i] }',

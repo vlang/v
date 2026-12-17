@@ -12556,18 +12556,14 @@ C callbacks passed to or returned from C functions support 64-bit integer and po
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
 
-Native 128-bit integers currently support integer widening, copying, bitwise `&`, `|`, `^`,
-addition, subtraction, comparisons, and shifts with constant counts from 0 through 127.
+Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
+compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and
+from the other integer, floating-point and pointer types. Literals may use all 128 bits.
 Signed scalar widening sign-extends for both `i128` and `u128`; unsigned scalar widening
 zero-extends.
-Signed `i128 >>` preserves the sign; `u128 >>` and `>>>` fill with zeroes.
-Multiplication, division, remainder, unary negation and complement, variable shifts,
-compound assignments, increment/decrement, narrowing casts, and conversions to or from
-floating-point values are unsupported and produce a diagnostic. Range iteration with 128-bit
-values is also unsupported. Array and string indices and slice bounds must use scalar integers.
-Integer literals must fit in a single 64-bit limb; construct larger values with shifts and
-bitwise operations.
-Use the C backend for the full set of 128-bit operations.
+Signed `i128 >>` preserves the sign; `u128 >>` and `>>>` fill with zeroes. As in the C backend,
+a shift count of 128 or more, or a negative count, shifts every bit out.
+Array and string indices and slice bounds must use scalar integers.
 
 ARM64 variable shifts return zero for negative counts or counts at or above the operand width.
 
