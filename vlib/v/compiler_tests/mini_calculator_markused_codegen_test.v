@@ -10,7 +10,7 @@ fn mini_calc_write_file(root string, rel string, src string) {
 }
 
 fn mini_calc_compile_run(name string, files map[string]string, main_file string) (string, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_mini_calc_markused_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mini_calc_markused_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -30,7 +30,7 @@ fn mini_calc_compile_run(name string, files map[string]string, main_file string)
 }
 
 fn mini_calc_compile_bad(name string, files map[string]string, main_file string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_mini_calc_markused_bad_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mini_calc_markused_bad_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -294,7 +294,7 @@ pub fn expr() int {
 
 fn test_mini_calculator_recursive_descent_compiles_and_runs() {
 	example := os.join_path(mini_calc_repo_root, 'examples', 'mini_calculator_recursive_descent.v')
-	root := os.join_path(os.vtmp_dir(), 'v3_mini_calculator_recursive_descent_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mini_calculator_recursive_descent_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

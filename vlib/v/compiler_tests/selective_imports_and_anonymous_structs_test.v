@@ -9,7 +9,7 @@ fn selective_import_write_file(root string, rel string, src string) {
 }
 
 fn selective_import_write_project_with_extra(name string, main_src string, extra_files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_selective_import_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_selective_import_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	selective_import_write_file(root, 'v.mod', "Module { name: 'selective_import_test' }\n")
 	selective_import_write_file(root, 'mymodules/main_functions.v', 'module mymodules
@@ -910,7 +910,7 @@ const vexe = @VEXE
 // `mod_source`, returning the compiler output so a failure names the error rather
 // than just the exit code.
 fn compiles(name string, mod_source string, main_source string) (bool, string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_anon_struct_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_anon_struct_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'holder')) or { panic(err) }
 	defer {
@@ -931,7 +931,7 @@ fn compiles(name string, mod_source string, main_source string) (bool, string) {
 // another. Reading them is also the point: knowing the name is exactly what an attempt
 // to name such a type needs.
 fn naming_generated_types_is_rejected(mod_source string, reader_source string) (int, []string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_anon_generated_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_anon_generated_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'holder')) or { panic(err) }
 	defer {

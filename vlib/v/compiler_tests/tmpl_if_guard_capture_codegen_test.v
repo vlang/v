@@ -7,7 +7,7 @@ import v.tempname
 // do not auto-capture. Here the guard binding shadows a top-level `render`; the guard binding
 // must win (`LOCAL:`), proving if-guard names are registered as local bindings.
 fn test_tmpl_iife_captures_if_guard_binding() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_if_guard_capture_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_if_guard_capture_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'igcap' }\n") or { panic(err) }

@@ -957,6 +957,19 @@ fn (mut t Transformer) make_interface_literal_from_expr(id NodeId, iface_name_id
 		source_type = t.trim_pointer_type(t.var_type(source_node.value))
 	}
 	if source_type == 0 { return none }
+	source_depth, source_base := t.pointer_type_depth_and_base(source_type)
+	if flat.source_type_shape(source_base).has(.leading_bracket) {
+		// Array operations erase element aliases, but interface tags describe
+		// the declared container type. Retain the storage pointer depth used by
+		// mutable arguments while restoring nested and fixed-array element types.
+		raw_base := t.trim_all_pointer_type(t.raw_checker_node_type(source_id))
+		if raw_base != 0 && t.normalize_type_alias(raw_base) == source_base {
+			source_type = raw_base
+			for _ in 0 .. source_depth {
+				source_type = flat.source_type_composition_one(.pointer, source_type)
+			}
+		}
+	}
 	source_is_generic_mut_pointer_slot := source_is_mut_pointer_slot
 		&& source_node.value !in t.pointer_value_rvalues
 	source_expr := if source_is_generic_mut_pointer_slot {
@@ -1296,7 +1309,9 @@ fn (mut t Transformer) transform_interface_method_call(id NodeId, node Node) Nod
 	return t.make_call_expr_typed(typed_callee, args, transformed.typ)
 }
 
-fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, node Node) ?u32 {
+// interface_method_call_decl returns the interface spelling ID of the receiver
+// of the method call `node` and the key of the method's declaration.
+fn (t &Transformer) interface_method_call_decl(node Node) ?(u32, string) {
 	if isnil(t.tc) || !is_call(node) { return none }
 	callee := t.first_child_node(node)
 	if !is_selector(callee) { return none }
@@ -1314,6 +1329,29 @@ fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, no
 	iface_name_id := t.resolve_interface_type_name(base_type)
 	if iface_name_id == 0 { return none }
 	decl_key := t.tc.interface_method_signature_key(iface_name_id, callee.value) or { return none }
+	return iface_name_id, decl_key
+}
+
+// specialized_interface_method_call_param_types returns the parameter types,
+// receiver first, of a method called through an interface, with the generic
+// arguments of a generic interface substituted.
+fn (t &Transformer) specialized_interface_method_call_param_types(node Node) ?[]types.Type {
+	iface_name_id, decl_key := t.interface_method_call_decl(node) or { return none }
+	decl_params, _ := t.tc.specialized_interface_method_signature(iface_name_id, decl_key)
+	if decl_params.len == 0 { return none }
+	// The declared receiver is the open interface (`&Gen`); the call's receiver
+	// is the instance (`&Gen[int]`). Copy first: a non-generic interface returns
+	// the checker's own slice.
+	mut params := decl_params.clone()
+	receiver_is_pointer := params[0] is types.Pointer
+	if receiver_is_pointer {
+		params[0] = *t.tc.parse_type(flat.source_type_composition_one(.pointer, iface_name_id))
+	}
+	return params
+}
+
+fn (t &Transformer) specialized_interface_method_call_return_type(_id NodeId, node Node) ?u32 {
+	iface_name_id, decl_key := t.interface_method_call_decl(node) or { return none }
 	_, ret := t.tc.specialized_interface_method_signature(iface_name_id, decl_key)
 	if ret is types.Unknown || ret is types.Void { return none }
 	ret_name := ret.source_type_id()

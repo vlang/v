@@ -478,8 +478,8 @@ mut:
 	unit_details   map[string]TestDetails
 	// Vet workers only read the paths and options recorded by tool_units before launch.
 	vet_batch_files map[string]VetBatchFile
-	// shared_v3_env holds the values that prepare_shared_v3 replaced.
-	shared_v3_env map[string]?string
+	// shared_v_env holds the values that prepare_shared_v3 replaced.
+	shared_v_env map[string]?string
 }
 
 pub fn (mut ts TestSession) add_failed_cmd(cmd string) {
@@ -1005,7 +1005,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	list := os.getenv_opt(test_list_units_env)
 	mut build_inputs := if ts.will_compile {
 		find_shared_v3 := list == none && os.getenv('VTEST_NO_SHARED_V3') != '1'
-			&& (os.getenv(shared_v3_env) == '' || os.getenv(shared_v3_ownership_env) == '')
+			&& (os.getenv(shared_v_env) == '' || os.getenv(shared_v3_ownership_env) == '')
 		inputs := scan_test_build_inputs(remaining_files,
 			find_shared_v3:   find_shared_v3
 			find_autofree:    list == none && 'self_msan_compiler' in ts.custom_defines
@@ -1031,7 +1031,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	if ts.needs_autofree_compiler(build_inputs.autofree_candidates) {
 		warm_autofree_compiler(ts.vexe)
 	}
-	ts.prepare_shared_v3(build_inputs.shared_v3_candidates)
+	ts.prepare_shared_v3(build_inputs.shared_v_candidates)
 	// The pool works on units: a single file, or a batch of the tests of one module.
 	mut units := ts.test_units(remaining_files,
 		sources:        build_inputs.sources
@@ -1078,15 +1078,15 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	ts.reporter.divider()
 	ts.show_list_of_failed_tests()
 
-	for name, value in ts.shared_v3_env {
+	for name, value in ts.shared_v_env {
 		if previous := value {
 			os.setenv(name, previous, true)
 		} else {
 			os.unsetenv(name)
 		}
 	}
-	if ts.shared_v3_env.len > 0 {
-		for name in shared_v3_names {
+	if ts.shared_v_env.len > 0 {
+		for name in shared_v_names {
 			shared_v3 := os.join_path(ts.vtmp_dir, name + $if windows { '.exe' } $else { '' })
 			os.rm(shared_v3) or {}
 			os.rm(shared_v3 + '.reused') or {}
@@ -1112,10 +1112,10 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	if ts.rm_binaries {
 		testsession.remove_empty_folders(ts.vtmp_dir)
 	}
-	// The compiler's own `v3_*` caches and probe results are not test artifacts; unless
+	// The compiler's own `v3_*` caches and `v_*` probe results are not test artifacts; unless
 	// VTEST_KEEP_SESSION=1 asked to keep the session, one holding only them goes as well.
 	entries := os.ls(ts.vtmp_dir) or { [] }
-	if entries.len == 0 || (ts.rm_binaries && entries.all(it.starts_with('v3_'))) {
+	if entries.len == 0 || (ts.rm_binaries && entries.all(it.starts_with('v3_') || it.starts_with('v_'))) {
 		os.rmdir_all(ts.vtmp_dir) or {}
 	}
 	ts.session_cleanup_mu.unlock()
@@ -1957,23 +1957,23 @@ pub fn h_divider() {
 // The `v` launcher serves plain builds of the V3 source named by these variables with copies of
 // the compiler they name, and builds with `-d ownership` with copies of the ownership compiler
 // (cmd/v/shared_test_compiler.v); vlib/v/test_all.vsh sets the first two as well.
-const shared_v3_env = 'V3_TEST_UNIT_SHARED_V3'
-const shared_v3_src_env = 'V3_TEST_UNIT_V3_SRC'
+const shared_v_env = 'V3_TEST_UNIT_SHARED_V3'
+const shared_v_src_env = 'V3_TEST_UNIT_V3_SRC'
 const shared_v3_ownership_env = 'V3_TEST_UNIT_SHARED_V3_OWNERSHIP'
-const shared_v3_min_builders = 2
-const shared_v3_source_marker = "'v.v'"
+const shared_v_min_builders = 2
+const shared_v_source_marker = "'v.v'"
 
-// shared_v3_names are the executables that prepare_shared_v3 builds in the session folder.
-const shared_v3_names = ['shared_v3', 'shared_v3_ownership']
+// shared_v_names are the executables that prepare_shared_v3 builds in the session folder.
+const shared_v_names = ['shared_v3', 'shared_v3_ownership']
 
-fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain bool, need_ownership bool) (bool, bool) {
+fn (ts &TestSession) shared_v_compilers_to_build(files []string, need_plain bool, need_ownership bool) (bool, bool) {
 	vroot := os.real_path(ts.vroot) + os.path_separator
 	mut skipped := map[string]bool{}
 	for path in ts.skip_files {
 		skipped[path] = true
 	}
-	mut plain_remaining := if need_plain { shared_v3_min_builders } else { 0 }
-	mut ownership_remaining := if need_ownership { shared_v3_min_builders } else { 0 }
+	mut plain_remaining := if need_plain { shared_v_min_builders } else { 0 }
+	mut ownership_remaining := if need_ownership { shared_v_min_builders } else { 0 }
 	for file in files {
 		if plain_remaining == 0 && ownership_remaining == 0 {
 			break
@@ -1983,7 +1983,7 @@ fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain boo
 			continue
 		}
 		source := os.read_file(path) or { continue }
-		if !source.contains(shared_v3_source_marker) {
+		if !source.contains(shared_v_source_marker) {
 			continue
 		}
 		ownership_builder := ownership_remaining > 0 && source.contains("'-d', 'ownership'")
@@ -2016,48 +2016,48 @@ fn (ts &TestSession) shared_v3_compilers_to_build(files []string, need_plain boo
 // prepare_shared_v3 prepares a compiler variant when at least two runnable files may use it.
 // If preparation fails, tests can still build the compiler themselves.
 fn (mut ts TestSession) prepare_shared_v3(files []string) {
-	if files.len < shared_v3_min_builders {
+	if files.len < shared_v_min_builders {
 		return
 	}
-	need_plain := os.getenv(shared_v3_env) == ''
+	need_plain := os.getenv(shared_v_env) == ''
 	need_ownership := os.getenv(shared_v3_ownership_env) == ''
 	if !need_plain && !need_ownership {
 		return
 	}
-	v3_src := os.join_path(ts.vroot, 'vlib', 'v', 'v.v')
-	if !os.is_file(v3_src) {
+	v_src := os.join_path(ts.vroot, 'vlib', 'v', 'v.v')
+	if !os.is_file(v_src) {
 		return
 	}
 	// A compiler shared by an outer runner must be of the same source.
-	if configured := os.getenv_opt(shared_v3_src_env) {
-		if os.real_path(configured) != os.real_path(v3_src) {
+	if configured := os.getenv_opt(shared_v_src_env) {
+		if os.real_path(configured) != os.real_path(v_src) {
 			return
 		}
 	}
-	build_plain, build_ownership := ts.shared_v3_compilers_to_build(files, need_plain, need_ownership)
+	build_plain, build_ownership := ts.shared_v_compilers_to_build(files, need_plain, need_ownership)
 	mut values := map[string]string{}
 	for i, should_build in [build_plain, build_ownership] {
 		if !should_build {
 			continue
 		}
-		shared_v3 := os.join_path(ts.vtmp_dir, shared_v3_names[i] + $if windows { '.exe' } $else { '' })
+		shared_v3 := os.join_path(ts.vtmp_dir, shared_v_names[i] + $if windows { '.exe' } $else { '' })
 		mut args := [ts.vexe, '-gc', 'none']
 		if i == 1 {
 			args << ['-d', 'ownership']
 		}
-		args << ['-path', os.join_path(ts.vroot, 'vlib'), '-o', shared_v3, v3_src]
+		args << ['-path', os.join_path(ts.vroot, 'vlib'), '-o', shared_v3, v_src]
 		build := os.exec(args)
 		if build.exit_code == 0 && os.is_executable(shared_v3) {
-			env := if i == 0 { shared_v3_env } else { shared_v3_ownership_env }
+			env := if i == 0 { shared_v_env } else { shared_v3_ownership_env }
 			values[env] = shared_v3
 		}
 	}
 	if values.len == 0 {
 		return
 	}
-	values[shared_v3_src_env] = v3_src
+	values[shared_v_src_env] = v_src
 	for name, value in values {
-		ts.shared_v3_env[name] = os.getenv_opt(name)
+		ts.shared_v_env[name] = os.getenv_opt(name)
 		os.setenv(name, value, true)
 	}
 }
@@ -2132,7 +2132,7 @@ pub fn get_test_details(file string) TestDetails {
 fn test_details_from_source(source string) TestDetails {
 	// Cache settings can occur in nested compiler commands even without vtest directives.
 	mut res := TestDetails{
-		own_cache: source.contains('-nocache') || source.contains('V3CACHE')
+		own_cache: test_chooses_own_cache(source)
 	}
 	if !source.contains('// vtest ') {
 		return res
@@ -2173,6 +2173,18 @@ const uncached_test_module_dirs = ['vlib/v/types']
 pub fn test_builds_without_cache(file string) bool {
 	dir := os.dir(file).replace('\\', '/')
 	return uncached_test_module_dirs.any(dir.ends_with('/' + it))
+}
+
+// test_chooses_own_cache reports whether a test passes its own `-nocache` or `V3CACHE` to
+// the builds it runs: in its code and string literals, or in its `// vtest vflags:`.
+// A comment that only names one of them chooses nothing.
+fn test_chooses_own_cache(source string) bool {
+	if !source.contains('-nocache') && !source.contains('V3CACHE') {
+		return false
+	}
+	text := test_text(source, keep_strings: true)
+	return text.contains('-nocache') || text.contains('V3CACHE')
+		|| test_file_vflags(source).contains('-nocache')
 }
 
 // test_uses_own_module_cache reports whether the test `file` (an absolute path) is
@@ -2302,9 +2314,9 @@ fn warm_autofree_compiler(vexe string) {
 }
 
 struct TestBuildInputs {
-	autofree_candidates  map[string]string
-	constraints          []string
-	shared_v3_candidates []string
+	autofree_candidates map[string]string
+	constraints         []string
+	shared_v_candidates []string
 mut:
 	sources map[string]string
 }
@@ -2321,7 +2333,7 @@ struct TestBuildScanOptions {
 // source text needed to plan batches and order the queue.
 fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuildInputs {
 	mut constraints := []string{}
-	mut shared_v3_candidates := []string{}
+	mut shared_v_candidates := []string{}
 	mut autofree_candidates := map[string]string{}
 	mut sources := map[string]string{}
 	for file in files {
@@ -2329,8 +2341,8 @@ fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuil
 		if options.remember_sources {
 			sources[file] = text
 		}
-		if options.find_shared_v3 && text.contains(shared_v3_source_marker) {
-			shared_v3_candidates << file
+		if options.find_shared_v3 && text.contains(shared_v_source_marker) {
+			shared_v_candidates << file
 		}
 		if options.find_autofree && test_file_starts_autofree_compiler(text) {
 			autofree_candidates[file] = test_details_from_source(text).vbuild
@@ -2345,10 +2357,10 @@ fn scan_test_build_inputs(files []string, options TestBuildScanOptions) TestBuil
 		}
 	}
 	return TestBuildInputs{
-		constraints:          constraints
-		shared_v3_candidates: shared_v3_candidates
-		autofree_candidates:  autofree_candidates
-		sources:              sources
+		constraints:         constraints
+		shared_v_candidates: shared_v_candidates
+		autofree_candidates: autofree_candidates
+		sources:             sources
 	}
 }
 

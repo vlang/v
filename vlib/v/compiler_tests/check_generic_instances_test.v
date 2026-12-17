@@ -236,7 +236,7 @@ fn main() { each([1]) }
 }
 
 fn compile_generic_program(name string, source string, flags []string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -464,7 +464,7 @@ fn test_instances_that_have_what_the_body_uses_stay_valid() {
 
 // The shadowing is found in the clone of `m`, which has to exist in a check too.
 fn test_a_global_shadowed_in_an_instance_of_a_smartcast_receiver_is_reported() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_instances_smartcast_global_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_generic_instances_smartcast_global_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -553,7 +553,7 @@ fn check_with_modules(name string, files map[string]string, modules map[string]s
 // check_with_modules_env is check_with_modules with the environment `env`
 // (`NAME=value`) added to the check.
 fn check_with_modules_env(name string, env string, files map[string]string, modules map[string]string) LibraryCheck {
-	dir := os.join_path(os.vtmp_dir(), 'v3_check_generic_library_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_check_generic_library_${name}_${os.getpid()}')
 	modules_dir := os.join_path(dir, 'modules')
 	program := os.join_path(dir, 'program')
 	defer {
@@ -816,7 +816,7 @@ fn test_a_library_that_imports_a_module_of_the_program_keeps_every_body() {
 
 // build_program_with_env builds the fixture with the given NAME=value environment entries.
 fn build_program_with_env(name string, source string, env []string, flags ...string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_build_generic_instances_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_build_generic_instances_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -1726,7 +1726,7 @@ fn write_concrete_instance_fixtures(dir string, sources map[string]string, main_
 }
 
 fn test_instances_accept_valid_concrete_types() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_concrete_instance_success_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_concrete_instance_success_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	// The callback assertions propagate Results from main.
@@ -1745,7 +1745,7 @@ fn test_instances_accept_valid_concrete_types() {
 
 fn run_concrete_instance_rejections(sources map[string]string, check bool) os.Result {
 	mode := if check { 'check' } else { 'build' }
-	dir := os.join_path(os.vtmp_dir(), 'v3_concrete_instance_rejections_${mode}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_concrete_instance_rejections_${mode}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 
@@ -1863,7 +1863,7 @@ fn first_routes[T](x T) int {
 	check := check_program('map_cast_comptime_for_valid_check', source)
 	assert check.exit_code == 0, check.output
 	assert error_lines(check.output) == [], check.output
-	dir := os.join_path(os.vtmp_dir(), 'v3_run_generic_instances_map_cast_comptime_for_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_run_generic_instances_map_cast_comptime_for_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -1927,7 +1927,7 @@ fn build_with_modules(name string, files map[string]string, modules map[string]s
 
 // build_with_modules_env builds with the additional environment entries `env`.
 fn build_with_modules_env(name string, files map[string]string, modules map[string]string, env []string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_build_generic_library_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_build_generic_library_${name}_${os.getpid()}')
 	modules_dir := os.join_path(dir, 'modules')
 	program := os.join_path(dir, 'program')
 	defer {

@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_nested_module_does_not_shadow_stdlib_dependencies() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_stdlib_module_collision_' + os.getpid().str())
+	root := os.join_path(os.vtmp_dir(), 'v_stdlib_module_collision_' + os.getpid().str())
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	vroot := os.join_path(root, 'toolchain')

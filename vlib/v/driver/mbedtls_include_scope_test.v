@@ -29,14 +29,40 @@ fn test_without_mbedtls_vendored_include_dirs_keeps_user_flags() {
 	sep := os.path_separator
 	vroot := ['C:', 'repo'].join(sep)
 	vendored := os.join_path(vroot, 'thirdparty', 'mbedtls', 'include')
+	vendored_lib := os.join_path(vroot, 'thirdparty', 'mbedtls', 'library')
 	user_dir := os.join_path('project', 'sysinclude')
 	app_tree := os.join_path('project', 'thirdparty', 'mbedtls', 'include')
-	flags := ['-I', vendored, '-I', user_dir, '-I' + vendored, '-D', 'X=1', '-I', app_tree,
-		'-isystem' + app_tree, user_dir + '.c']
+	// net.mbedtls and crypto.ecdsa publish their dirs in joined form; only those
+	// are dropped. The program's own `-I <dir>` is kept, even for the vendored
+	// tree: that is how user C opts in to the vendored headers.
+	flags := ['-I' + vendored, '-I', vendored, '-I', user_dir, '-I' + vendored_lib, '-D', 'X=1',
+		'-I', app_tree, '-I' + app_tree, '-isystem' + app_tree, '-Xclang', '-I' + vendored,
+		user_dir + '.c']
 	filtered := without_mbedtls_vendored_include_dirs(flags, vroot)
-	assert filtered == ['-I', user_dir, '-D', 'X=1', '-I', app_tree, '-isystem' + app_tree,
-		user_dir + '.c'], filtered.str()
+	assert filtered == ['-I', vendored, '-I', user_dir, '-D', 'X=1', '-I', app_tree, '-I' + app_tree,
+		'-isystem' + app_tree, '-Xclang', '-I' + vendored, user_dir + '.c'], filtered.str()
 	assert without_mbedtls_vendored_include_dirs([]string{}, vroot) == []
+}
+
+// The vendored dirs must stay marked at their source: if a module spelled
+// them as `-I <dir>`, they would be deduplicated with (and indistinguishable
+// from) a program's explicit opt-in, and user C would see them again.
+fn test_mbedtls_modules_publish_joined_vendored_include_dirs() {
+	for file in ['vlib/net/mbedtls/mbedtls.c.v', 'vlib/crypto/ecdsa/ecdsa_notd_use_openssl.c.v'] {
+		source := os.read_file(os.join_path(@VEXEROOT, file)) or { panic(err) }
+		mut joined := 0
+		for line in source.split_into_lines() {
+			text := line.trim_space()
+			if !text.starts_with('#flag') || !text.contains('thirdparty/mbedtls') {
+				continue
+			}
+			assert !text.contains('-I @VEXEROOT/thirdparty/mbedtls'), '${file}: ${text}'
+			if text.contains('-I@VEXEROOT/thirdparty/mbedtls/') {
+				joined++
+			}
+		}
+		assert joined == 5, file
+	}
 }
 
 // A link plan written by the pre-#32422 policy (v5, bare C sources passed
@@ -69,7 +95,7 @@ fn test_link_plan_path_covers_user_flag_plan() {
 			compiler: 'fixture compiler identity'
 		}
 	}
-	flags := ['-I', os.join_path(@VEXEROOT, 'thirdparty', 'mbedtls', 'include'), 'user.c']
+	flags := ['-I' + os.join_path(@VEXEROOT, 'thirdparty', 'mbedtls', 'include'), 'user.c']
 	full := CObjectFlagPlan{
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)

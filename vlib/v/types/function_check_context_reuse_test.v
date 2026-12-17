@@ -114,7 +114,7 @@ fn context_reuse_assert_outer(tc &TypeChecker, key string) {
 }
 
 fn test_function_check_context_early_errors_restore_outer_before_reuse() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_early_errors_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_early_errors_${os.getpid()}.v')
 	os.write_file(path, 'module main
 fn public_builtin() {}
 fn (global_receiver int) method() {}
@@ -201,7 +201,7 @@ fn context_reuse_check(path string, fast bool, mode int) &TypeChecker {
 }
 
 fn test_function_check_context_reuse_matches_fresh_and_freed_scoped_batches() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_reuse_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_reuse_${os.getpid()}.v')
 	os.write_file(path, 'module main
 type Value = int | string
 fn identity[T](value T) T { return value }

@@ -121,13 +121,17 @@ fn conditional_send_file_method(path string, headers map[string]string, use_take
 	return ctx
 }
 
+const takeover_modes = [false, true]!
+const range_ignored_methods = [http.Method.head, .post]!
+const conditional_methods = [http.Method.get, .head, .post]!
+
 fn test_static_preconditions_and_ranges_respect_request_method() {
 	path := conditional_fixture()
 	defer { os.rm(path) or {} }
 	first := conditional_send_file(path, {}, false)
 	etag := first.res.header.get(.etag) or { panic('missing etag') }
 	modified := first.res.header.get(.last_modified) or { panic('missing last-modified') }
-	for takeover in [false, true] {
+	for takeover in takeover_modes {
 		matched := conditional_send_file_method(path, {
 			'If-None-Match': etag
 		}, takeover, .post)
@@ -143,7 +147,7 @@ fn test_static_preconditions_and_ranges_respect_request_method() {
 			assert post.res.status_code == 200
 		}
 	}
-	for method in [http.Method.head, .post] {
+	for method in range_ignored_methods {
 		ctx := conditional_send_file_method(path, {
 			'Range': 'bytes=1-3'
 		}, true, method)
@@ -172,8 +176,8 @@ fn test_static_if_none_match_combines_repeated_fields() {
 	path := conditional_read_path
 	first := conditional_send_file(path, {}, false)
 	etag := first.res.header.get(.etag) or { panic('missing etag') }
-	for takeover in [false, true] {
-		for method in [http.Method.get, .head, .post] {
+	for takeover in takeover_modes {
+		for method in conditional_methods {
 			mut req := conditional_test_request({
 				'If-None-Match': '"missing"'
 			})
@@ -193,12 +197,15 @@ fn test_static_if_none_match_combines_repeated_fields() {
 	}
 }
 
+const retrieval_methods = [http.Method.get, .head]!
+const empty_etag_fields = ['', ' \t']!
+
 fn test_static_empty_if_none_match_still_overrides_modified_since() {
 	path := conditional_read_path
 	future := time.unix(os.file_last_mod_unix(path) + 3600).http_header_string()
-	for takeover in [false, true] {
-		for method in [http.Method.get, .head] {
-			for field in ['', ' \t'] {
+	for takeover in takeover_modes {
+		for method in retrieval_methods {
+			for field in empty_etag_fields {
 				mut req := conditional_test_request({
 					'If-None-Match':     field
 					'If-Modified-Since': future
@@ -363,15 +370,18 @@ fn test_identity_validator_does_not_short_circuit_compressed_response() {
 	assert !ctx.res.header.contains(.etag)
 }
 
+const static_encodings = ['gzip', 'zstd']!
+const sidecar_modes = [false, true]!
+
 fn test_static_encoded_if_none_match_star_checks_existence() {
 	dir := os.join_path(os.temp_dir(), 'veb_conditional_encoded_star')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	data := 'compressible static resource\n'.repeat(32)
-	for encoding in ['gzip', 'zstd'] {
+	for encoding in static_encodings {
 		ext := if encoding == 'gzip' { '.gz' } else { '.zst' }
-		for sidecar in [false, true] {
-			for method in [http.Method.get, .head, .post] {
+		for sidecar in sidecar_modes {
+			for method in conditional_methods {
 				path := os.join_path(dir, '${encoding}_${sidecar}_${method}.txt')
 				os.write_file(path, data) or { panic(err) }
 				cache_path := static_compression_cache_path(path, ext)

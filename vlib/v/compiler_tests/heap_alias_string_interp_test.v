@@ -44,7 +44,7 @@ fn main() {
 '
 
 fn test_interpolating_a_heap_alias_reads_it_once() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_heap_alias_interp_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_heap_alias_interp_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

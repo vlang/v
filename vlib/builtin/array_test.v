@@ -2345,3 +2345,56 @@ fn test_sort_with_compare_small_unsigned_difference() {
 	objects4.sort_with_compare(compare_page_object_keys_desc)
 	assert objects4.map(it.key.bytestr()) == ['C', 'B', 'A']
 }
+
+fn test_try_push_within_capacity() {
+	mut a := []int{cap: 2}
+	v1 := 10
+	v2 := 20
+	v3 := 30
+	assert a.try_push(v1)
+	assert a.try_push(v2)
+	assert a == [10, 20]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_push(v3)
+	assert a == [10, 20]
+	assert a.len == 2
+	assert a.cap == 2
+	// After growth the same push succeeds.
+	a << v3
+	assert a.try_push(v3)
+	assert a == [10, 20, 30, 30]
+}
+
+fn test_try_push_refuses_slice_with_spare_capacity() {
+	mut parent := []int{cap: 2}
+	parent << 1
+	parent << 2
+	mut view := unsafe { parent[..] }
+	unsafe { view.len = 1 }
+	assert view.flags.has(.is_slice)
+	assert view.cap > view.len
+	// Pushing would write into the parent's buffer, so it is refused.
+	assert !view.try_push(9)
+	assert view.len == 1
+	assert parent == [1, 2]
+}
+
+fn test_try_insert_within_capacity() {
+	mut a := []int{cap: 3}
+	a << 1
+	a << 3
+	v := 2
+	v4 := 4
+	assert a.try_insert(1, v)
+	assert a == [1, 2, 3]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_insert(0, v4)
+	assert a == [1, 2, 3]
+	// Out of range: refused, and nothing changed.
+	assert !a.try_insert(9, v4)
+	assert a == [1, 2, 3]
+	// After growth it succeeds again.
+	a << 5
+	assert a.try_insert(0, v4)
+	assert a == [4, 1, 2, 3, 5]
+}

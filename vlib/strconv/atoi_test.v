@@ -375,9 +375,12 @@ fn test_common_parse_int_error_on_high_digit() {
 	assert strconv.common_parse_int('-9223372036854775809', 0, 64, false, false) or { 1 } == min_i64
 }
 
+const empty_input_bases = [0, 2, 10, 16]!
+const empty_input_bit_sizes = [0, 8, 16, 32, 64]!
+
 fn test_parse_int_empty_string() {
-	for base in [0, 2, 10, 16] {
-		for bit_size in [0, 8, 16, 32, 64] {
+	for base in empty_input_bases {
+		for bit_size in empty_input_bit_sizes {
 			if value := strconv.parse_int('', base, bit_size) {
 				assert false, 'parse_int("", ${base}, ${bit_size}) returned ${value} instead of an error'
 			} else {
@@ -509,6 +512,8 @@ struct ExplicitBaseSeparator { // test struct
 	value u64 // of the same digits without the underscores
 }
 
+const separator_bit_sizes = [0, 64]!
+
 // The table above only uses base 0. With an explicit base, parse_int and
 // parse_uint treat an underscore as any other character that is not a digit.
 fn test_parse_explicit_base_rejects_underscores() {
@@ -523,7 +528,7 @@ fn test_parse_explicit_base_rejects_underscores() {
 		ExplicitBaseSeparator{'z_z', 36, 1295},
 	]
 	for c in cases {
-		for bit_size in [0, 64] {
+		for bit_size in separator_bit_sizes {
 			if value := strconv.parse_uint(c.input, c.base, bit_size) {
 				assert false, 'parse_uint("${c.input}", ${c.base}, ${bit_size}) returned ${value}'
 			} else {
@@ -558,7 +563,7 @@ fn test_parse_explicit_base_rejects_underscores() {
 		'0b1010_1010': 0b10101010
 		'0o7_7':       0o77
 	} {
-		for bit_size in [0, 64] {
+		for bit_size in separator_bit_sizes {
 			assert strconv.parse_uint(input, 0, bit_size)! == expected
 			assert strconv.parse_int(input, 0, bit_size)! == i64(expected)
 			assert strconv.parse_int('-' + input, 0, bit_size)! == -i64(expected)
@@ -576,6 +581,8 @@ fn test_parse_explicit_base_rejects_underscores() {
 	assert '1_000'.u64() == 1000
 }
 
+const invalid_octal_inputs = ['08', '09', '099', '0_8', '0_', '0__7']!
+
 fn test_parse_base_zero_implicit_octal() {
 	for input, expected in {
 		'0':    u64(0)
@@ -592,7 +599,7 @@ fn test_parse_base_zero_implicit_octal() {
 		assert strconv.parse_int('+' + input, 0, 64)! == i64(expected)
 		assert strconv.parse_int('-' + input, 0, 64)! == -i64(expected)
 	}
-	for input in ['08', '09', '099', '0_8', '0_', '0__7'] {
+	for input in invalid_octal_inputs {
 		if value := strconv.parse_uint(input, 0, 64) {
 			assert false, '${input} parsed as ${value}'
 		}
@@ -607,8 +614,13 @@ fn test_parse_base_zero_implicit_octal() {
 	assert strconv.parse_int('0x10', 0, 64)! == 16
 }
 
+const prefixes_without_digits = ['0b', '0B', '0o', '0O', '0x', '0X', '0b_', '0B_', '0o_', '0O_',
+	'0x_', '0X_']!
+const invalid_bit_sizes = [-1, 65]!
+const prefixed_zero_inputs = ['0b_0', '0B_0', '0o_0', '0O_0', '0x_0', '0X_0']!
+
 fn test_parse_base_zero_prefix_requires_digits() {
-	for input in ['0b', '0B', '0o', '0O', '0x', '0X', '0b_', '0B_', '0o_', '0O_', '0x_', '0X_'] {
+	for input in prefixes_without_digits {
 		value, code := strconv.common_parse_uint2(input, 0, 64)
 		assert value == 0
 		assert code > 0
@@ -620,12 +632,12 @@ fn test_parse_base_zero_prefix_requires_digits() {
 				assert false, '${signed} parsed as ${parsed}'
 			}
 		}
-		for bits in [-1, 65] {
+		for bits in invalid_bit_sizes {
 			_, bit_code := strconv.common_parse_uint2(input, 0, bits)
 			assert bit_code == -2
 		}
 	}
-	for input in ['0b_0', '0B_0', '0o_0', '0O_0', '0x_0', '0X_0'] {
+	for input in prefixed_zero_inputs {
 		assert strconv.parse_uint(input, 0, 64)! == 0
 		assert strconv.parse_int(input, 0, 64)! == 0
 	}

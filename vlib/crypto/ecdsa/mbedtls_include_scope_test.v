@@ -111,3 +111,42 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '41', run.output
 }
+
+// A program can still opt its own C in to V's vendored Mbed TLS headers with
+// an explicit `#flag -I @VEXEROOT/thirdparty/mbedtls/include` (for example to
+// wrap the vendored library itself). The modules mark the dirs they publish,
+// so only those are scoped away from user C; this explicit dir is kept.
+// Before, this failed with `'mbedtls/version.h' file not found`.
+fn test_user_c_can_opt_in_to_vendored_mbedtls_headers() ! {
+	workdir := os.join_path(os.vtmp_dir(), 'ecdsa_vendored_opt_in_${rand.ulid()}')
+	os.mkdir_all(workdir)!
+	defer {
+		os.rmdir_all(workdir) or {}
+	}
+	os.write_file(os.join_path(workdir, 'h.c'), '#include <mbedtls/version.h>
+int h_mbedtls_major(void) { return MBEDTLS_VERSION_MAJOR; }
+')!
+	source := os.join_path(workdir, 'main.v')
+	os.write_file(source, 'module main
+
+import net.mbedtls as _
+import crypto.ecdsa
+
+#flag -I @VEXEROOT/thirdparty/mbedtls/include
+#flag @DIR/h.c
+
+fn C.h_mbedtls_major() int
+
+fn main() {
+	k := ecdsa.PrivateKey.new() or { panic(err) }
+	k.free()
+	println(C.h_mbedtls_major())
+}
+')!
+	exe := os.join_path(workdir, 'probe' + $if windows { '.exe' } $else { '' })
+	build := os.exec([@VEXE, '-gc', 'none', '-o', exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '3', run.output
+}

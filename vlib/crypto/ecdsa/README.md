@@ -79,10 +79,23 @@ fn main() {
 
 ## Coexistence with a system Mbed TLS
 
-The default backend uses V's vendored Mbed TLS 3.6 for its own code but
-does not export its headers to the rest of the program: C files you add
-yourself (via `#flag file.c` or your own modules) keep resolving
-`#include <mbedtls/...>` against an installed system Mbed TLS, if any.
-Note the link still carries V's vendored copy (about 1,900 `mbedtls_` /
-`psa_` symbols), so mixing it with a system Mbed TLS 4.x in one binary
-needs care at link time -- the headers just no longer silently mix.
+The default backend uses V's vendored Mbed TLS 3.6 for its own code, but it
+does not export its headers to the rest of the program. C files you add yourself
+(via `#flag file.c` or your own modules) resolve `#include <mbedtls/...>` only
+against the search dirs of your program and the C compiler. With an installed
+system Mbed TLS, they use its headers. Without one, they fail to compile, even
+when the program imports this module.
+
+To compile your own C against V's vendored headers instead (for example to wrap
+the vendored library), add the dir explicitly, with a space after `-I`:
+
+```v ignore
+#flag -I @VEXEROOT/thirdparty/mbedtls/include
+```
+
+V's modules publish their own dirs in the joined form (`-I@VEXEROOT/...`), and
+only that form is kept away from your C files.
+
+The link still carries V's vendored copy (about 1,900 `mbedtls_` / `psa_`
+symbols), so mixing it with a system Mbed TLS 4.x in one binary needs care at
+link time.

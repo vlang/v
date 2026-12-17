@@ -455,7 +455,7 @@ fn pr_27962_generate_c(root string, name string, source string, flags string) st
 }
 
 fn test_pr_27962_regressions_are_fixed_in_v3() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pr_27962_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pr_27962_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -590,7 +590,7 @@ fn test_pr_28064_v1_regressions_pass_with_v3() {
 }
 
 fn test_math_big_mont_even_mask_bits_receiver_codegen() {
-	root := os.join_path(os.vtmp_dir(), 'v3_math_big_mont_even_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_math_big_mont_even_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -612,12 +612,12 @@ fn test_math_big_mont_even_mask_bits_receiver_codegen() {
 }
 
 fn aoc_compat_run(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_aoc_compat_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_aoc_compat_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	bin := os.join_path(root, 'v3_aoc_compat_${name}')
+	bin := os.join_path(root, 'v_aoc_compat_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, '-nocache', '-b', 'c', '-o', bin, '${src}'])

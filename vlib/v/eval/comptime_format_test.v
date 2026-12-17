@@ -124,3 +124,10 @@ fn test_comptime_format_checks_literal_tail_before_appending() {
 	}
 	assert false, 'the literal tail exceeded the limit'
 }
+
+fn test_comptime_float_fixed_preserves_shortest_digits_that_fit() {
+	assert comptime_float_fixed(0.005, 18, false) == '0.005000000000000000'
+	assert comptime_float_fixed(6157934977475107.0, 0, false) == '6157934977475107'
+	assert comptime_float_fixed(8068285150000.0, 3, false) == '8068285150000.000'
+	assert comptime_float_fixed(0.125, 2, false) == '0.13'
+}
