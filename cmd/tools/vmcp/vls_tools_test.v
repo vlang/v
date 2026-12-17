@@ -133,7 +133,9 @@ fn test_find_vls_binary_skips_directories_and_plain_files() {
 			assert find_vls_binary() == none, 'a non-executable vls file was taken for the binary'
 		})
 	}
-	with_vls_lookup(os.join_path(checkout, name), [checkout, plain, bin].join(os.path_delimiter),
+	// Windows has no executable bit, so a plain file named vls.exe counts as a program there.
+	search_dirs := $if windows { [checkout, bin] } $else { [checkout, plain, bin] }
+	with_vls_lookup(os.join_path(checkout, name), search_dirs.join(os.path_delimiter),
 		fn [real_vls] () {
 			assert find_vls_binary() or { '' } == real_vls
 		})
