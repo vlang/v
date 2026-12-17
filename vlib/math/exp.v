@@ -1,7 +1,5 @@
 module math
 
-import math.internal
-
 const f64_max_exp = f64(1024)
 const f64_min_exp = f64(-1021)
 const threshold = 7.09782712893383973096e+02 // 0x40862E42FEFA39EF
@@ -152,23 +150,54 @@ pub fn expm1(x f64) f64 {
 	if is_inf(x, -1) {
 		return f64(-1)
 	}
-	// FIXME: this should be improved
-	if abs(x) < ln2 { // Compute the taylor series S = x + (1/2!) x^2 + (1/3!) x^3 + ...
-		mut i := 1.0
-		mut sum := x
-		mut term := x / 1.0
-		i++
-		term *= x / f64(i)
-		sum += term
-		for abs(term) > abs(sum) * internal.f64_epsilon {
-			i++
-			term *= x / f64(i)
-			sum += term
-		}
-		return sum
-	} else {
-		return exp(x) - 1
+	mut xv := x
+	y := abs(xv)
+	// For |x| < 2^-54, x^2/2 is below half an ulp of x; returning x directly
+	// avoids extra arithmetic and preserves subnormals and signed zero.
+	if y < 5.55111512312578270212e-17 {
+		return xv
 	}
+	if y >= ln2_halfx3 {
+		if xv < -ln2_x56 {
+			return f64(-1)
+		}
+		return exp(xv) - 1
+	}
+	mut k := 0
+	mut c := 0.0
+	if y > ln2_half {
+		mut hi := 0.0
+		mut lo := 0.0
+		if xv > 0 {
+			hi = xv - ln2hi
+			lo = ln2lo
+			k = 1
+		} else {
+			hi = xv + ln2hi
+			lo = -ln2lo
+			k = -1
+		}
+		xv = hi - lo
+		c = (hi - xv) - lo
+	}
+	hfx := 0.5 * xv
+	hxs := xv * hfx
+	r1 := 1.0 + hxs * (expm1_q1 + hxs * (expm1_q2 + hxs * (expm1_q3 + hxs * (expm1_q4 +
+		hxs * expm1_q5))))
+	t := 3.0 - r1 * hfx
+	mut corr := hxs * ((r1 - t) / (6.0 - xv * t))
+	if k == 0 {
+		return xv - (xv * corr - hxs)
+	}
+	corr = xv * (corr - c) - c
+	corr -= hxs
+	if k == -1 {
+		return 0.5 * (xv - corr) - 0.5
+	}
+	if xv < -0.25 {
+		return -2.0 * (corr - (xv + 0.5))
+	}
+	return 1.0 + 2.0 * (xv - corr)
 }
 
 fn expmulti(hi f64, lo f64, k int) f64 {
