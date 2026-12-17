@@ -4550,7 +4550,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', child_id, child.pos)
 			return
 		}
-		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil {
+		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil
+			|| tc.expr_is_null_pointer_value(child_id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', id, tc.node_value_diagnostic_pos(child_id))
 			return
 		}
