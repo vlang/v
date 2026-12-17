@@ -10,24 +10,25 @@ import v.types
 // outgrown buffer therefore leaks.
 //
 // collect_grow_owned_arrays proves the common case where it is safe: a local
-// `mut a := []T{...}` (or a literal) declared at the top level of a function
-// body whose every use is one of
+// `mut a := []T{...}` (or a literal) declared directly in the statement list
+// `body_ids` (a function body or any block nested in it, such as a loop body),
+// whose every later use in that list is one of
 //   - `a << x` as a statement, where `x` does not mention `a`,
 //   - `a.len` and `a.cap`,
 //   - `a[i]` as a plain element read or write (never sliced, never with `&`
 //     or `mut`, never as a method receiver, and only bound to a local when the
 //     element is a scalar), and
 //   - `for x in a` (not `for mut`) whose body does not push to `a`,
-// plus an optional `return a` as the last statement of the body. Nothing can
+// plus an optional `return a` as the last statement of the list. Nothing can
 // then hold the buffer while `a` grows, so the transformer sets `.noslices`
 // right after the declaration (ensure_cap then frees each outgrown buffer, as
 // it already does for builtin code that sets the flag itself) and clears it
 // again before `return a`, so the caller's copy keeps the default behaviour.
+// The local goes out of scope at the end of the list, so later statements of
+// enclosing lists cannot refer to it. transform_stmts calls this for each list
+// while grow_owned_enabled is set for the current function.
 fn (mut t Transformer) collect_grow_owned_arrays(body_ids []flat.NodeId) {
-	t.grow_owned_decls = map[int]string{}
-	t.grow_owned_returns = map[int]string{}
-	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree || t.cur_fn_value_semantics
-		|| body_ids.len == 0 {
+	if body_ids.len == 0 {
 		return
 	}
 	for i, id in body_ids {
