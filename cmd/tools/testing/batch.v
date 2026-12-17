@@ -871,7 +871,10 @@ fn test_text(source string, opts TestTextOptions) string {
 			mut depth := 1
 			i += 2
 			for i < out.len && depth > 0 {
-				if out[i] == `/` && i + 1 < out.len && out[i + 1] == `*` {
+				if out[i] == `/` && i + 1 < out.len && out[i + 1] == `*`
+					&& (i + 2 >= out.len || out[i + 2] != `/`) {
+					// Like the scanner, `/*/` (as in `//*/`) closes the comment instead
+					// of opening a nested one.
 					depth++
 					i += 2
 				} else if out[i] == `*` && i + 1 < out.len && out[i + 1] == `/` {

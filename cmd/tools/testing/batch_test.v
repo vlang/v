@@ -121,6 +121,8 @@ fn test_units_batch_files_that_name_process_calls_only_in_comments() ! {
 		// The calls themselves keep a file apart.
 		'e_test.v': 'module util\nfn test_e() {\n\texit(0) // the exit code\n}\n'
 		'f_test.v': "module util\nfn test_f() {\n\targs := ['-nocache'] // the cache\n\tassert args.len == 1\n}\n"
+		// `//*/` ends a block comment, so the exit() after it is real code.
+		'g_test.v': 'module util\n/*\nfn old() {}\n//*/\n\nfn test_g() {\n\texit(0)\n}\n'
 	}
 	mut paths := []string{}
 	for name, source in files {
@@ -134,7 +136,7 @@ fn test_units_batch_files_that_name_process_calls_only_in_comments() ! {
 		exec_mode:         .compile_and_run
 		build_environment: build_constraint.new_environment(['macos'], [])
 	}
-	assert ts.test_units(paths) == [paths[..4].join('\n'), paths[4], paths[5]]
+	assert ts.test_units(paths) == [paths[..4].join('\n'), paths[4], paths[5], paths[6]]
 }
 
 fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
@@ -258,6 +260,9 @@ fn test_text_blanks_comments_and_keeps_what_it_is_asked_to() {
 	assert test_text(source, keep_comments: true) == test_code_text(source)
 	assert test_text(source, keep_strings: true, keep_comments: true) == source
 	assert test_text('x / y') == 'x / y'
+	// `//*/` closes a block comment, as in the scanner; the code after it stays.
+	assert test_text('/*\nfn old() {}\n//*/\nexit(0)\n') == '  \n           \n    \nexit(0)\n'
+	assert test_text('/* a /*/ exit(0)') == '         exit(0)'
 }
 
 fn test_only_code_and_strings_and_vflags_choose_the_own_cache() {
