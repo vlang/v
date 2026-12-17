@@ -83,6 +83,7 @@ fn integer_callback(x i64) i64 { return x }
 fn pointer_callback(x voidptr) voidptr { return x }
 fn float_callback(x f64) f64 { return x }
 fn narrow_callback(x int) int { return x }
+fn sign_callback(x int) int { if x < 0 { return 1 } return 2 }
 fn aggregate_callback(x C.Pair) C.Pair { return x }
 fn variadic_callback(x ...i64) i64 { return x.len }
 fn nested_callback(x fn (f64) f64) i64 { return 0 }
@@ -188,6 +189,7 @@ fn test_c_callback_parameters_preserve_their_declared_signatures() {
 fn test_unsupported_c_callbacks_are_rejected_at_calls_and_addresses() {
 	for name, callback in {
 		'apply_float':           'float_callback, 1.0'
+		'apply_narrow':          'narrow_callback, 1'
 		'apply_aggregate':       'aggregate_callback'
 		'apply_variadic':        'variadic_callback'
 		'apply_nested':          'nested_callback'
@@ -221,6 +223,29 @@ fn test_c_function_addresses_called_from_v_keep_rejecting_narrow_returns() {
 			continue
 		}
 		assert false, 'a narrow C return called from V must produce a diagnostic: ${body}'
+	}
+}
+
+fn test_narrow_v_callbacks_passed_to_c_are_rejected() {
+	// V functions keep the V convention: a C caller only sets edi for an `int`,
+	// and the callee would read the unextended rdi.
+	g := c_reference_fixture('_ = C.apply_narrow(sign_callback, -13)')
+	g.validate_c_extern_calls() or {
+		assert err.msg().contains('unsupported C callback'), err.msg()
+		assert err.msg().contains('apply_narrow'), err.msg()
+		return
+	}
+	assert false, 'a narrow-integer V callback passed to C must produce a diagnostic'
+}
+
+fn test_c_function_addresses_spawned_from_v_are_validated() {
+	for body in ["spawn C.strcmp(c'a', c'b')", "go C.strcmp(c'a', c'b')"] {
+		g := c_reference_fixture(body)
+		g.validate_c_extern_calls() or {
+			assert err.msg().contains('strcmp'), err.msg()
+			continue
+		}
+		assert false, 'a narrow C return spawned from V must produce a diagnostic: ${body}'
 	}
 }
 
@@ -277,9 +302,8 @@ fn test_supported_callbacks_cross_the_c_boundary_in_both_directions() {
 			mut g := c_reference_fixture('if C.apply_integer(integer_callback, 13) != 13 { C.exit(1) }
 	p := voidptr(u64(23))
 	if C.apply_pointer(pointer_callback, p) != p { C.exit(2) }
-	if C.apply_narrow(narrow_callback, -13) != -13 { C.exit(3) }
 	callback := C.make_integer_callback()
-	if callback(-13) != 13 { C.exit(4) }')
+	if callback(-13) != 13 { C.exit(3) }')
 			g.optimize_runtime = optimize
 			g.validate_c_extern_calls()!
 			g.gen()
@@ -294,7 +318,6 @@ fn test_supported_callbacks_cross_the_c_boundary_in_both_directions() {
 			g.write_file(object)
 			os.write_file(c_source, 'long apply_integer(long (*callback)(long), long x) { return callback(x); }
 	void *apply_pointer(void *(*callback)(void *), void *x) { return callback(x); }
-	int apply_narrow(int (*callback)(int), int x) { return callback(x); }
 	static long callback_abs(long x) { return x < 0 ? -x : x; }
 	long (*make_integer_callback(void))(long) { return callback_abs; }
 	')!
