@@ -9,7 +9,8 @@ $if !nofloat ? {
 // str returns a string representation of the given `f64` in a suitable notation.
 @[inline]
 pub fn (x f64) str() string {
-			f := strconv.Float64u{
+	unsafe {
+		f := strconv.Float64u{
 			f: x
 		}
 		if f.u == strconv.double_minus_zero {
@@ -18,7 +19,7 @@ pub fn (x f64) str() string {
 		if f.u == strconv.double_plus_zero {
 			return '0.0'
 		}
-	
+	}
 	abs_x := f64_abs(x)
 	if abs_x >= 0.0001 && abs_x < 1.0e6 {
 		return strconv.f64_to_str_l(x)
@@ -30,13 +31,14 @@ pub fn (x f64) str() string {
 // strg return a `f64` as `string` in "g" printf format.
 @[inline]
 pub fn (x f64) strg() string {
-			f := strconv.Float64u{
+	unsafe {
+		f := strconv.Float64u{
 			f: x
 		}
 		if f.u == strconv.double_minus_zero || f.u == strconv.double_plus_zero {
 			return '0.0'
 		}
-	
+	}
 	abs_x := f64_abs(x)
 	if abs_x >= 0.0001 && abs_x < 1.0e6 {
 		return strconv.f64_to_str_l_with_dot(x)
@@ -78,7 +80,8 @@ pub fn (x f64) strlong() string {
 // str returns a `f32` as `string` in suitable notation.
 @[inline]
 pub fn (x f32) str() string {
-			f := strconv.Float32u{
+	unsafe {
+		f := strconv.Float32u{
 			f: x
 		}
 		if f.u == strconv.single_minus_zero {
@@ -87,7 +90,7 @@ pub fn (x f32) str() string {
 		if f.u == strconv.single_plus_zero {
 			return '0.0'
 		}
-	
+	}
 	abs_x := f32_abs(x)
 	if abs_x >= 0.0001 && abs_x < 1.0e6 {
 		return strconv.f32_to_str_l(x)
@@ -99,13 +102,14 @@ pub fn (x f32) str() string {
 // strg return a `f32` as `string` in "g" printf format
 @[inline]
 pub fn (x f32) strg() string {
-			f := strconv.Float32u{
+	unsafe {
+		f := strconv.Float32u{
 			f: x
 		}
 		if f.u == strconv.single_minus_zero || f.u == strconv.single_plus_zero {
 			return '0.0'
 		}
-	
+	}
 	abs_x := f32_abs(x)
 	if abs_x >= 0.0001 && abs_x < 1.0e6 {
 		return strconv.f32_to_str_l_with_dot(x)

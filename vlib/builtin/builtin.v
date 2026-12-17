@@ -17,7 +17,7 @@ pub fn isnil(v voidptr) bool {
 @[inline]
 fn is_null_page_ptr(p voidptr) bool {
 	$if wasm32 {
-		return p ==  nil 
+		return p == unsafe { nil }
 	} $else {
 		return uint(p) <= 0xFFFF
 	}

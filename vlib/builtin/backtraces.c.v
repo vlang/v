@@ -143,7 +143,7 @@ fn eprint_backtrace_frame(symbol string, file_line string) {
 	buf[n + 1] = `)`
 	n += 2
 	// buf holds n initialized bytes of the demangled name.
-	eprintln( tos(&buf[0], n) )
+	eprintln(unsafe { tos(&buf[0], n) })
 	if file_line.len > 0 {
 		eprint('\t')
 		eprintln(file_line)

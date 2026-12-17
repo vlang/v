@@ -27,7 +27,7 @@ pub fn prealloc_discard_pages(start voidptr, size uint) {
 		if prealloc_heap_active() {
 			return
 		}
-		if size < 65_536 || start ==  nil  {
+		if size < 65_536 || start == unsafe { nil } {
 			return
 		}
 		page_bytes := C.sysconf(C._SC_PAGESIZE)
@@ -174,9 +174,10 @@ fn prealloc_block_pool_put(start voidptr, size int) bool {
 		return false
 	}
 	idx := bin * prealloc_pool_bin_slots + count
-			g_prealloc_block_pool.starts[idx] = start
+	unsafe {
+		g_prealloc_block_pool.starts[idx] = start
 		g_prealloc_block_pool.sizes[idx] = size
-	
+	}
 	g_prealloc_block_pool.bytes += i64(size)
 	g_prealloc_block_pool.counts[bin] = count + 1
 	prealloc_block_pool_unlock()
@@ -199,7 +200,7 @@ fn prealloc_block_pool_take(size int) (voidptr, int) {
 		count := g_prealloc_block_pool.counts[bin]
 		for slot := 0; slot < count; slot++ {
 			idx := bin * prealloc_pool_bin_slots + slot
-			sz :=  g_prealloc_block_pool.sizes[idx] 
+			sz := unsafe { g_prealloc_block_pool.sizes[idx] }
 			if sz < size {
 				continue
 			}
@@ -218,18 +219,19 @@ fn prealloc_block_pool_take(size int) (voidptr, int) {
 	}
 	if best_bin < 0 {
 		prealloc_block_pool_unlock()
-		return  nil , 0
+		return unsafe { nil }, 0
 	}
 	base := best_bin * prealloc_pool_bin_slots
-	mut start :=  nil 
-			start = g_prealloc_block_pool.starts[base + best_slot]
+	mut start := unsafe { nil }
+	unsafe {
+		start = g_prealloc_block_pool.starts[base + best_slot]
 		last := g_prealloc_block_pool.counts[best_bin] - 1
 		if best_slot != last {
 			g_prealloc_block_pool.starts[base + best_slot] = g_prealloc_block_pool.starts[base + last]
 			g_prealloc_block_pool.sizes[base + best_slot] = g_prealloc_block_pool.sizes[base + last]
 		}
 		g_prealloc_block_pool.counts[best_bin] = last
-	
+	}
 	g_prealloc_block_pool.bytes -= i64(best_size)
 	prealloc_block_pool_unlock()
 	return start, best_size
@@ -241,7 +243,7 @@ fn prealloc_block_pool_take(size int) (voidptr, int) {
 fn prealloc_block_pool_release(keep i64) {
 	$if !windows && !freestanding && !vinix {
 		for {
-			mut start :=  nil 
+			mut start := unsafe { nil }
 			mut size := 0
 			prealloc_block_pool_lock()
 			if g_prealloc_block_pool.bytes > keep {
@@ -252,20 +254,21 @@ fn prealloc_block_pool_release(keep i64) {
 					}
 					base := bin * prealloc_pool_bin_slots
 					last := count - 1
-											start = g_prealloc_block_pool.starts[base + last]
+					unsafe {
+						start = g_prealloc_block_pool.starts[base + last]
 						size = g_prealloc_block_pool.sizes[base + last]
 						g_prealloc_block_pool.counts[bin] = last
-					
+					}
 					g_prealloc_block_pool.bytes -= i64(size)
 					break
 				}
 			}
 			prealloc_block_pool_unlock()
-			if start ==  nil  {
+			if start == unsafe { nil } {
 				break
 			}
 			// Unmapped outside the lock: other threads keep taking and putting blocks.
-			 C.munmap(start, uint(size)) 
+			unsafe { C.munmap(start, uint(size)) }
 			// The block stayed counted as mapped while pooled, so returning it
 			// to the OS must drop it from the live mapped total, like every
 			// other unmap path (see vmemory_block_free).
@@ -288,7 +291,7 @@ pub fn prealloc_block_pool_set_limit(bytes i64) {
 		g_prealloc_block_pool.max_bytes = limit
 		g_prealloc_block_pool.has_max_bytes = true
 		prealloc_block_pool_unlock()
-		 prealloc_block_pool_release(limit) 
+		unsafe { prealloc_block_pool_release(limit) }
 	}
 }
 
@@ -309,13 +312,14 @@ pub fn prealloc_block_pool_idle_bytes() i64 {
 fn prealloc_block_pool_free() {
 	$if !windows && !freestanding && !vinix {
 		prealloc_block_pool_lock()
-					for bin := 0; bin < prealloc_pool_bins; bin++ {
+		unsafe {
+			for bin := 0; bin < prealloc_pool_bins; bin++ {
 				base := bin * prealloc_pool_bin_slots
 				for slot := 0; slot < g_prealloc_block_pool.counts[bin]; slot++ {
 					C.munmap(g_prealloc_block_pool.starts[base + slot], uint(g_prealloc_block_pool.sizes[base + slot]))
 				}
 			}
-		
+		}
 		prealloc_stats_add_mapped(-g_prealloc_block_pool.bytes)
 		for bin := 0; bin < prealloc_pool_bins; bin++ {
 			g_prealloc_block_pool.counts[bin] = 0
@@ -489,10 +493,11 @@ mut:
 
 @[unsafe]
 fn prealloc_scope_add_block(scope &VPreallocScope, block &VMemoryBlock) {
-	if scope ==  nil  || block ==  nil  {
+	if scope == unsafe { nil } || block == unsafe { nil } {
 		return
 	}
-			if scope.ranges_len == scope.ranges_cap {
+	unsafe {
+		if scope.ranges_len == scope.ranges_cap {
 			new_cap := if scope.ranges_cap == 0 { 8 } else { scope.ranges_cap * 2 }
 			ranges := &VPreallocRange(C.realloc(scope.ranges, uint(new_cap) * sizeof(VPreallocRange)))
 			vmemory_abort_on_nil(ranges, int(new_cap) * int(sizeof(VPreallocRange)))
@@ -517,17 +522,18 @@ fn prealloc_scope_add_block(scope &VPreallocScope, block &VMemoryBlock) {
 		if stop > scope.max_address {
 			scope.max_address = stop
 		}
-	
+	}
 }
 
 // prealloc_scope_remove_block forgets `block`'s address range, before the
 // block is freed while its scope lives on.
 @[unsafe]
 fn prealloc_scope_remove_block(scope &VPreallocScope, block &VMemoryBlock) {
-	if scope ==  nil  || block ==  nil  {
+	if scope == unsafe { nil } || block == unsafe { nil } {
 		return
 	}
-			start := uint(block.start)
+	unsafe {
+		start := uint(block.start)
 		for i in 0 .. scope.ranges_len {
 			if scope.ranges[i].start == start {
 				for j := i; j + 1 < scope.ranges_len; j++ {
@@ -542,11 +548,11 @@ fn prealloc_scope_remove_block(scope &VPreallocScope, block &VMemoryBlock) {
 			scope.min_address = scope.ranges[0].start
 			scope.max_address = scope.ranges[scope.ranges_len - 1].stop
 		}
-	
+	}
 }
 
 fn vmemory_abort_on_nil(p voidptr, bytes int) {
-	if  p == 0  {
+	if unsafe { p == 0 } {
 		$if freestanding {
 			// This path must not allocate or depend on libc's stdio buffers.
 			v_memory_panic = true
@@ -587,31 +593,32 @@ fn vmemory_align_up(ptr &u8, align int) &u8 {
 	addr := u64(ptr)
 	alignment := u64(align)
 	if alignment & (alignment - 1) == 0 {
-		return  &u8((addr + alignment - 1) & ~(alignment - 1)) 
+		return unsafe { &u8((addr + alignment - 1) & ~(alignment - 1)) }
 	}
 	offset := addr % alignment
 	if offset == 0 {
 		return ptr
 	}
-	return  &u8(i64(addr + alignment - offset)) 
+	return unsafe { &u8(i64(addr + alignment - offset)) }
 }
 
 fn vmemory_block_used(mb &VMemoryBlock) i64 {
-	return  i64(mb.current) - i64(mb.start) 
+	return unsafe { i64(mb.current) - i64(mb.start) }
 }
 
 fn vmemory_block_size(mb &VMemoryBlock) i64 {
-	return  i64(mb.stop) - i64(mb.start) 
+	return unsafe { i64(mb.stop) - i64(mb.start) }
 }
 
 @[unsafe]
 fn prealloc_trace_scope(action &char, scope &VPreallocScope) {
 	$if trace_prealloc ? {
-		if scope ==  nil  {
+		if scope == unsafe { nil } {
 			C.fprintf(C.stderr, c'[trace_prealloc] scope %s scope=%p\n', action, scope)
 			return
 		}
-					mut blocks := 0
+		unsafe {
+			mut blocks := 0
 			mut used := i64(0)
 			mut size := i64(0)
 			mut mallocs := 0
@@ -624,14 +631,14 @@ fn prealloc_trace_scope(action &char, scope &VPreallocScope) {
 				mb = mb.next
 			}
 			C.fprintf(C.stderr, c'[trace_prealloc] scope %s scope=%p previous=%p first=%p blocks=%d used=%lld size=%lld mallocs=%d\n', action, scope, scope.previous, scope.first, blocks, used, size, mallocs)
-		
+		}
 	}
 }
 
 @[unsafe]
 fn vmemory_block_new(prev &VMemoryBlock, at_least int, align int) &VMemoryBlock {
-	mb :=  vmemory_block_new_sized(prev, at_least, align, int(prealloc_block_size)) 
-	if mb ==  nil  {
+	mb := unsafe { vmemory_block_new_sized(prev, at_least, align, int(prealloc_block_size)) }
+	if mb == unsafe { nil } {
 		panic('prealloc allocation limit exceeded')
 	}
 	return mb
@@ -640,14 +647,14 @@ fn vmemory_block_new(prev &VMemoryBlock, at_least int, align int) &VMemoryBlock 
 @[unsafe]
 fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_block_size int) &VMemoryBlock {
 	vmem_block_size := sizeof(VMemoryBlock)
-	mut v :=  &VMemoryBlock(C.calloc(1, vmem_block_size)) 
+	mut v := unsafe { &VMemoryBlock(C.calloc(1, vmem_block_size)) }
 	vmemory_abort_on_nil(v, vmem_block_size)
-	if  prev != 0  {
+	if unsafe { prev != 0 } {
 		v.id = prev.id + 1
 	}
 
 	v.previous = prev
-	if  prev != 0  {
+	if unsafe { prev != 0 } {
 		prev.next = v
 		v.is_scope = prev.is_scope
 	}
@@ -683,41 +690,43 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 	$if windows {
 		if !prealloc_limit_allows(i64(block_size)) {
 			C.free(v)
-			return  nil 
+			return unsafe { nil }
 		}
-		v.start =  C._aligned_malloc(block_size, fixed_align) 
+		v.start = unsafe { C._aligned_malloc(block_size, fixed_align) }
 	} $else {
 		$if !freestanding && !vinix {
 			if fixed_align <= int(prealloc_default_align) {
 				$if !prealloc_no_recycle ? {
-					pooled, pooled_size :=  prealloc_block_pool_take(block_size) 
-					if pooled !=  nil  {
+					pooled, pooled_size := unsafe { prealloc_block_pool_take(block_size) }
+					if pooled != unsafe { nil } {
 						// A larger pooled block is already resident; the extra bytes
 						// cost nothing and the block returns to the pool whole.
-						v.start =  &u8(pooled) 
+						v.start = unsafe { &u8(pooled) }
 						v.mmap_allocated = true
 						from_pool = true
 						block_size = pooled_size
 						$if prealloc_memset ? {
-							 C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) 
+							unsafe { C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) }
 						}
 					}
 				}
-				if  v.start == 0  {
+				if unsafe { v.start == 0 } {
 					if !prealloc_limit_allows(i64(block_size)) {
 						C.free(v)
-						return  nil 
+						return unsafe { nil }
 					}
-					mut mmap_ptr := 						C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
-					
+					mut mmap_ptr := unsafe {
+						C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
+					}
 					$if !prealloc_no_recycle ? {
 						if mmap_ptr == C.MAP_FAILED && C.errno == C.ENOMEM {
 							// Cached blocks still count against process memory limits.
 							// Release them when none is large enough for this request,
 							// then retry before falling back to libc allocation.
-							 prealloc_block_pool_free() 
-							mmap_ptr = 								C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
-							
+							unsafe { prealloc_block_pool_free() }
+							mmap_ptr = unsafe {
+								C.mmap(0, uint(block_size), C.PROT_READ | C.PROT_WRITE, C.MAP_ANONYMOUS | C.MAP_PRIVATE, -1, 0)
+							}
 						}
 					}
 					if mmap_ptr != C.MAP_FAILED {
@@ -735,15 +744,15 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 				}
 			}
 		}
-		if  v.start == 0  {
+		if unsafe { v.start == 0 } {
 			if !prealloc_limit_allows(i64(block_size)) {
 				C.free(v)
-				return  nil 
+				return unsafe { nil }
 			}
 			if fixed_align == 1 {
-				v.start =  C.malloc(block_size) 
+				v.start = unsafe { C.malloc(block_size) }
 			} else {
-				v.start =  C.aligned_alloc(fixed_align, block_size) 
+				v.start = unsafe { C.aligned_alloc(fixed_align, block_size) }
 			}
 		}
 	}
@@ -752,9 +761,9 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 	// a no-op when the flag is off.
 	_ht_alloc(v.start, block_size)
 	$if prealloc_memset ? {
-		 C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) 
+		unsafe { C.memset(v.start, int($d('prealloc_memset_value', 0)), block_size) }
 	}
-	v.stop =  &u8(i64(v.start) + block_size) 
+	v.stop = unsafe { &u8(i64(v.start) + block_size) }
 	v.current = v.start
 	v.zero_until = if fresh_mmap { v.stop } else { v.start }
 	$if prealloc_memset ? {
@@ -775,14 +784,15 @@ fn vmemory_block_new_sized(prev &VMemoryBlock, at_least int, align int, min_bloc
 
 @[inline; unsafe]
 fn vmemory_block_current_or_new() &VMemoryBlock {
-			// The current block is thread-local. Fresh workers need a base arena
+	unsafe {
+		// The current block is thread-local. Fresh workers need a base arena
 		// even when their first operation is a scoped allocation.
 		mut mb := g_memory_block
 		if _unlikely_(mb == nil) {
 			mb = vmemory_block_init_thread()
 		}
 		return mb
-	
+	}
 }
 
 // prealloc_heap_begin selects ordinary heap allocation for runtime bookkeeping
@@ -791,42 +801,46 @@ fn vmemory_block_current_or_new() &VMemoryBlock {
 // this scope must also belong to the ordinary heap, not a preallocated arena.
 @[inline; unsafe]
 pub fn prealloc_heap_begin() voidptr {
-			mut block := vmemory_block_current_or_new()
+	unsafe {
+		mut block := vmemory_block_current_or_new()
 		block.heap_scope_depth++
 		return block
-	
+	}
 }
 
 // prealloc_heap_end restores the allocation policy saved by prealloc_heap_begin.
 // The token is valid only on the same thread while its arena remains current.
 @[inline; unsafe]
 pub fn prealloc_heap_end(token voidptr) {
-			mut block := g_memory_block
+	unsafe {
+		mut block := g_memory_block
 		if block == nil || voidptr(block) != token || block.heap_scope_depth == 0 {
 			panic('invalid prealloc heap scope')
 		}
 		block.heap_scope_depth--
-	
+	}
 }
 
 @[inline]
 fn prealloc_heap_active() bool {
 	block := g_memory_block
-	return block !=  nil  && block.heap_scope_depth != 0
+	return block != unsafe { nil } && block.heap_scope_depth != 0
 }
 
 // Keep thread initialization and block growth out of the allocation fast path.
 @[noinline; unsafe]
 fn vmemory_block_init_thread() &VMemoryBlock {
-			mut mb := vmemory_block_new(nil, int(prealloc_block_size), 0)
+	unsafe {
+		mut mb := vmemory_block_new(nil, int(prealloc_block_size), 0)
 		g_memory_block = mb
 		return mb
-	
+	}
 }
 
 @[noinline; unsafe]
 fn vmemory_block_grow(previous &VMemoryBlock, n int, align int) ?&VMemoryBlock {
-			was_scope := previous.is_scope
+	unsafe {
+		was_scope := previous.is_scope
 		scope := previous.scope
 		// A scope reentered by prealloc_scope_reenter keeps the blocks it grew into
 		// before, rewound. Continue in the next one that fits instead of mapping and
@@ -855,7 +869,7 @@ fn vmemory_block_grow(previous &VMemoryBlock, n int, align int) ?&VMemoryBlock {
 			min_block_size *= 2
 		}
 		mut mb := vmemory_block_new_sized(previous, n, align, min_block_size)
-		if mb ==  nil  {
+		if mb == unsafe { nil } {
 			return none
 		}
 		mb.is_scope = was_scope
@@ -870,18 +884,19 @@ fn vmemory_block_grow(previous &VMemoryBlock, n int, align int) ?&VMemoryBlock {
 		}
 		g_memory_block = mb
 		return mb
-	
+	}
 }
 
 @[inline; unsafe]
 fn vmemory_block_malloc(n int, align int) &u8 {
-	return  vmemory_block_malloc_aligned(n, vmemory_effective_align(align)) 
+	return unsafe { vmemory_block_malloc_aligned(n, vmemory_effective_align(align)) }
 }
 
 // Byte buffers can use alignment 1; general allocations retain the default alignment.
 @[inline; unsafe]
 fn vmemory_block_malloc_aligned(n int, align int) &u8 {
-			// Read the thread-local block pointer ONCE per call: it only stores
+	unsafe {
+		// Read the thread-local block pointer ONCE per call: it only stores
 		// which block is current, and the bump updates go through the block
 		// itself. Thread-local access can be a library call (cc -O0 TLS,
 		// pthread-key emulation), so the fast path must not repeat it.
@@ -898,7 +913,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		if _unlikely_(remaining < n) {
 			mb = vmemory_block_grow(mb, n, align) or {
 				panic('prealloc allocation limit exceeded')
-				return  nil 
+				return unsafe { nil }
 			}
 			current = vmemory_align_up(mb.current, align)
 		}
@@ -923,7 +938,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 			}
 		}
 		return res
-	
+	}
 }
 
 @[unsafe]
@@ -950,7 +965,7 @@ fn vmemory_block_free(mb &VMemoryBlock) {
 				size := vmemory_block_size(mb)
 				mut recycled := false
 				$if !prealloc_no_recycle ? {
-					recycled =  prealloc_block_pool_put(mb.start, int(size)) 
+					recycled = unsafe { prealloc_block_pool_put(mb.start, int(size)) }
 				}
 				if !recycled {
 					$if prealloc_trace_recycle ? {
@@ -981,36 +996,39 @@ fn vmemory_block_free(mb &VMemoryBlock) {
 
 @[unsafe]
 fn vmemory_block_free_after(marker &VMemoryBlock) {
-	if marker ==  nil  {
+	if marker == unsafe { nil } {
 		return
 	}
-			mut mb := marker.next
+	unsafe {
+		mut mb := marker.next
 		marker.next = nil
 		vmemory_block_free_chain(mb)
-	
+	}
 }
 
 @[unsafe]
 fn vmemory_block_free_chain(first &VMemoryBlock) {
-			mut mb := first
+	unsafe {
+		mut mb := first
 		for mb != 0 {
 			next := mb.next
 			vmemory_block_free(mb)
 			mb = next
 		}
-	
+	}
 }
 
 // prealloc_thread_cleanup releases the current thread's arena. Generated
 // wrappers call it after void-returning spawned work.
 @[unsafe]
 pub fn prealloc_thread_cleanup() {
-			for g_memory_block != nil {
+	unsafe {
+		for g_memory_block != nil {
 			block := g_memory_block
 			g_memory_block = g_memory_block.previous
 			vmemory_block_free(block)
 		}
-	
+	}
 }
 
 /////////////////////////////////////////////////
@@ -1020,11 +1038,12 @@ fn prealloc_vinit() {
 	$if prealloc_trace_vinit ? {
 		C.fprintf(C.stderr, c'prealloc_vinit started\n')
 	}
-			// Global initializers can allocate before builtin_init. Keep their root
+	unsafe {
+		// Global initializers can allocate before builtin_init. Keep their root
 		// attached so thread/process cleanup also releases those early blocks.
 		vmemory_block_current_or_new()
 		at_exit(prealloc_vcleanup) or {}
-	
+	}
 }
 
 @[unsafe]
@@ -1039,7 +1058,7 @@ fn prealloc_vcleanup() {
 		mut nr_mallocs := i64(0)
 		mut total_used := i64(0)
 		mut mb := g_memory_block
-		for  mb != 0  {
+		for unsafe { mb != 0 } {
 			nr_mallocs += mb.mallocs
 			used := i64(mb.current) - i64(mb.start)
 			total_used += used
@@ -1053,7 +1072,8 @@ fn prealloc_vcleanup() {
 	$if prealloc_dump ? {
 		C.fprintf(C.stderr, c'prealloc_vcleanup dumping memory contents ...\n')
 		mut start := g_memory_block
-					for start.previous != 0 {
+		unsafe {
+			for start.previous != 0 {
 				start = start.previous
 			}
 			C.fprintf(C.stderr, c'prealloc_vcleanup      start: %p\n', start)
@@ -1086,14 +1106,15 @@ fn prealloc_vcleanup() {
 			}
 			C.fclose(stream)
 			C.fprintf(C.stderr, c'prealloc_vcleanup total dump size in bytes: %lld\n', total_used)
-		
+		}
 	}
 	if g_prealloc_keep_at_exit {
 		return
 	}
-			prealloc_thread_cleanup()
+	unsafe {
+		prealloc_thread_cleanup()
 		prealloc_block_pool_free()
-	
+	}
 }
 
 // prealloc_keep_memory_at_exit makes the exit handler leave the arenas of the
@@ -1125,12 +1146,13 @@ pub fn prealloc_keep_freed_memory() {
 // the request handler thread.
 @[unsafe]
 pub fn prealloc_scope_begin() voidptr {
-			scope := &VPreallocScope(C.calloc(1, sizeof(VPreallocScope)))
+	unsafe {
+		scope := &VPreallocScope(C.calloc(1, sizeof(VPreallocScope)))
 		vmemory_abort_on_nil(scope, sizeof(VPreallocScope))
 		scope.previous = vmemory_block_current_or_new()
 		scope.saved_next = scope.previous.next
 		scope.first = vmemory_block_new_sized(scope.previous, int(prealloc_scope_block_size), 0, int(prealloc_scope_block_size))
-		if scope.first ==  nil  {
+		if scope.first == unsafe { nil } {
 			C.free(scope)
 			panic('prealloc allocation limit exceeded')
 		}
@@ -1142,13 +1164,14 @@ pub fn prealloc_scope_begin() voidptr {
 		g_memory_block = scope.first
 		prealloc_trace_scope(c'begin', scope)
 		return scope
-	
+	}
 }
 
 @[unsafe]
 pub fn prealloc_scope_checkpoint(label &char) {
 	$if trace_prealloc ? {
-					if g_memory_block == 0 || !g_memory_block.is_scope {
+		unsafe {
+			if g_memory_block == 0 || !g_memory_block.is_scope {
 				return
 			}
 			mut blocks := 0
@@ -1168,7 +1191,7 @@ pub fn prealloc_scope_checkpoint(label &char) {
 				mb = mb.next
 			}
 			C.fprintf(C.stderr, c'[trace_prealloc] checkpoint label=%s first=%p current=%p blocks=%d used=%lld size=%lld mallocs=%d\n', label, first, g_memory_block, blocks, used, size, mallocs)
-		
+		}
 	}
 }
 
@@ -1182,25 +1205,26 @@ pub fn prealloc_scope_checkpoint(label &char) {
 @[if prealloc_cleanup ?]
 pub fn prealloc_scope_on_cleanup(scope_ptr voidptr, cb fn (voidptr), arg voidptr) {
 	$if prealloc {
-		if scope_ptr ==  nil  {
+		if scope_ptr == unsafe { nil } {
 			return
 		}
-					scope := &VPreallocScope(scope_ptr)
+		unsafe {
+			scope := &VPreallocScope(scope_ptr)
 			entry := &VCleanupEntry(C.malloc(sizeof(VCleanupEntry)))
 			vmemory_abort_on_nil(entry, sizeof(VCleanupEntry))
 			entry.cb = cb
 			entry.arg = arg
 			entry.next = scope.cleanup_head
 			scope.cleanup_head = entry
-		
+		}
 	}
 }
 
 @[unsafe]
 fn prealloc_scope_run_cleanup(scope &VPreallocScope) {
 	mut entry := scope.cleanup_head
-	scope.cleanup_head =  nil 
-	for entry !=  nil  {
+	scope.cleanup_head = unsafe { nil }
+	for entry != unsafe { nil } {
 		next := entry.next
 		entry.cb(entry.arg)
 		C.free(entry)
@@ -1214,8 +1238,8 @@ fn prealloc_scope_run_cleanup(scope &VPreallocScope) {
 @[unsafe]
 fn prealloc_scope_clear_cleanup(scope &VPreallocScope) {
 	mut entry := scope.cleanup_head
-	scope.cleanup_head =  nil 
-	for entry !=  nil  {
+	scope.cleanup_head = unsafe { nil }
+	for entry != unsafe { nil } {
 		next := entry.next
 		C.free(entry)
 		entry = next
@@ -1224,36 +1248,39 @@ fn prealloc_scope_clear_cleanup(scope &VPreallocScope) {
 
 @[unsafe]
 fn prealloc_scope_free_blocks(scope &VPreallocScope) {
-	if scope ==  nil  {
+	if scope == unsafe { nil } {
 		return
 	}
-			prealloc_scope_run_cleanup(scope)
+	unsafe {
+		prealloc_scope_run_cleanup(scope)
 		if scope.previous != 0 {
 			prealloc_scope_unlink(scope)
 		}
 		vmemory_block_free_chain(scope.first)
-	
+	}
 }
 
 @[unsafe]
 fn prealloc_scope_request_free(scope &VPreallocScope, abandoned bool) {
-	if scope ==  nil  {
+	if scope == unsafe { nil } {
 		return
 	}
-			if abandoned {
+	unsafe {
+		if abandoned {
 			C.v_prealloc_atomic_store_i32(&scope.abandoned, 1)
 		}
 		C.v_prealloc_atomic_store_i32(&scope.free_requested, 1)
 		prealloc_scope_finish_if_ready(scope)
-	
+	}
 }
 
 @[unsafe]
 fn prealloc_scope_finish_if_ready(scope &VPreallocScope) {
-	if scope ==  nil  {
+	if scope == unsafe { nil } {
 		return
 	}
-			if C.v_prealloc_atomic_load_i32(&scope.free_requested) == 0 {
+	unsafe {
+		if C.v_prealloc_atomic_load_i32(&scope.free_requested) == 0 {
 			return
 		}
 		if C.v_prealloc_atomic_load_i32(&scope.refs) != 0 {
@@ -1271,29 +1298,31 @@ fn prealloc_scope_finish_if_ready(scope &VPreallocScope) {
 		}
 		C.free(scope.ranges)
 		C.free(scope)
-	
+	}
 }
 
 // prealloc_scope_unlink detaches the scope's blocks from the block it was
 // linked after, and reattaches the blocks that followed that block before.
 @[unsafe]
 fn prealloc_scope_unlink(scope &VPreallocScope) {
-			previous := scope.previous
+	unsafe {
+		previous := scope.previous
 		saved_next := scope.saved_next
 		previous.next = saved_next
 		if saved_next != 0 {
 			saved_next.previous = previous
 		}
 		scope.saved_next = nil
-	
+	}
 }
 
 @[unsafe]
 fn prealloc_scope_detach_current(scope &VPreallocScope) {
-	if scope ==  nil  {
+	if scope == unsafe { nil } {
 		return
 	}
-			previous := scope.previous
+	unsafe {
+		previous := scope.previous
 		if previous != 0 {
 			prealloc_scope_unlink(scope)
 		}
@@ -1301,7 +1330,7 @@ fn prealloc_scope_detach_current(scope &VPreallocScope) {
 			g_memory_block = previous
 		}
 		scope.previous = nil
-	
+	}
 }
 
 // prealloc_scope_retain_current keeps the current scoped arena alive after the
@@ -1311,7 +1340,8 @@ fn prealloc_scope_detach_current(scope &VPreallocScope) {
 @[unsafe]
 pub fn prealloc_scope_retain_current() voidptr {
 	$if prealloc {
-					if g_memory_block == 0 || !g_memory_block.is_scope || g_memory_block.scope == 0 {
+		unsafe {
+			if g_memory_block == 0 || !g_memory_block.is_scope || g_memory_block.scope == 0 {
 				return nil
 			}
 			scope := g_memory_block.scope
@@ -1320,25 +1350,26 @@ pub fn prealloc_scope_retain_current() voidptr {
 				prealloc_trace_scope(c'retain', scope)
 			}
 			return scope
-		
+		}
 	} $else {
-		return  nil 
+		return unsafe { nil }
 	}
 }
 
 @[unsafe]
 pub fn prealloc_scope_release(scope_ptr voidptr) {
 	$if prealloc {
-		if scope_ptr ==  nil  {
+		if scope_ptr == unsafe { nil } {
 			return
 		}
-					scope := &VPreallocScope(scope_ptr)
+		unsafe {
+			scope := &VPreallocScope(scope_ptr)
 			C.v_prealloc_atomic_add_i32(&scope.refs, -1)
 			$if trace_prealloc ? {
 				prealloc_trace_scope(c'release', scope)
 			}
 			prealloc_scope_finish_if_ready(scope)
-		
+		}
 	}
 }
 
@@ -1346,27 +1377,29 @@ pub fn prealloc_scope_release(scope_ptr voidptr) {
 // to the state before `prealloc_scope_begin`.
 @[unsafe]
 pub fn prealloc_scope_end(scope_ptr voidptr) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		prealloc_trace_scope(c'end', scope)
 		prealloc_scope_detach_current(scope)
 		prealloc_scope_request_free(scope, false)
-	
+	}
 }
 
 // prealloc_scope_leave restores the current thread arena without freeing the
 // scoped blocks. Call this before another thread takes ownership of the scope.
 @[unsafe]
 pub fn prealloc_scope_leave(scope_ptr voidptr) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		prealloc_trace_scope(c'leave', scope)
 		prealloc_scope_detach_current(scope)
-	
+	}
 }
 
 // prealloc_scope_reenter makes a scope that was left (see
@@ -1382,10 +1415,11 @@ pub fn prealloc_scope_leave(scope_ptr voidptr) {
 @[unsafe]
 pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 	$if prealloc {
-		if scope_ptr ==  nil  {
+		if scope_ptr == unsafe { nil } {
 			return false
 		}
-					mut scope := &VPreallocScope(scope_ptr)
+		unsafe {
+			mut scope := &VPreallocScope(scope_ptr)
 			if scope.previous != 0 || scope.first == 0
 				|| C.v_prealloc_atomic_load_i32(&scope.refs) != 0
 				|| C.v_prealloc_atomic_load_i32(&scope.free_requested) != 0
@@ -1431,7 +1465,7 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 			g_memory_block = scope.first
 			prealloc_trace_scope(c'reenter', scope)
 			return true
-		
+		}
 	}
 	return false
 }
@@ -1444,10 +1478,11 @@ pub fn prealloc_scope_reenter(scope_ptr voidptr, keep_bytes int) bool {
 @[unsafe]
 fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
 	$if prealloc {
-		if scope_ptr ==  nil  {
+		if scope_ptr == unsafe { nil } {
 			return false
 		}
-					mut scope := &VPreallocScope(scope_ptr)
+		unsafe {
+			mut scope := &VPreallocScope(scope_ptr)
 			if scope.previous != 0 || scope.first == 0
 				|| C.v_prealloc_atomic_load_i32(&scope.free_requested) != 0
 				|| C.v_prealloc_atomic_load_i32(&scope.abandoned) != 0
@@ -1462,7 +1497,7 @@ fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
 			g_memory_block = prealloc_scope_tail(scope)
 			prealloc_trace_scope(c'rejoin', scope)
 			return true
-		
+		}
 	}
 	return false
 }
@@ -1472,7 +1507,8 @@ fn prealloc_scope_rejoin(scope_ptr voidptr) bool {
 // continues to allocate when it is not the current one.
 @[unsafe]
 fn prealloc_scope_tail(scope &VPreallocScope) &VMemoryBlock {
-			mut tail := scope.first
+	unsafe {
+		mut tail := scope.first
 		mut mb := scope.first
 		for mb != 0 && mb.is_scope && mb.scope == scope {
 			if mb.current != mb.start {
@@ -1481,7 +1517,7 @@ fn prealloc_scope_tail(scope &VPreallocScope) &VMemoryBlock {
 			mb = mb.next
 		}
 		return tail
-	
+	}
 }
 
 // prealloc_scope_rewind_to releases the memory that `scope` allocated after
@@ -1489,7 +1525,8 @@ fn prealloc_scope_tail(scope &VPreallocScope) &VMemoryBlock {
 // whole scope. When the scope is current, allocation continues at the mark.
 @[unsafe]
 fn prealloc_scope_rewind_to(scope &VPreallocScope, block &VMemoryBlock, cursor &u8) {
-			mut mb := scope.first
+	unsafe {
+		mut mb := scope.first
 		if block != 0 {
 			if !block.is_scope || block.scope != scope || i64(cursor) < i64(block.start)
 				|| i64(cursor) > i64(block.current) {
@@ -1517,7 +1554,7 @@ fn prealloc_scope_rewind_to(scope &VPreallocScope, block &VMemoryBlock, cursor &
 		if cur != 0 && cur.is_scope && cur.scope == scope {
 			g_memory_block = if block != 0 { block } else { scope.first }
 		}
-	
+	}
 }
 
 // prealloc_scope_suspend temporarily makes the parent of the active nested
@@ -1525,10 +1562,11 @@ fn prealloc_scope_rewind_to(scope &VPreallocScope, block &VMemoryBlock, cursor &
 // `prealloc_scope_resume` before the nested arena is left or freed.
 @[unsafe]
 pub fn prealloc_scope_suspend(scope_ptr voidptr) voidptr {
-	if scope_ptr ==  nil  {
-		return  nil 
+	if scope_ptr == unsafe { nil } {
+		return unsafe { nil }
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		current := g_memory_block
 		if current == nil || current.scope != scope || scope.previous == nil {
 			return nil
@@ -1539,7 +1577,7 @@ pub fn prealloc_scope_suspend(scope_ptr voidptr) voidptr {
 		scope.previous = nil
 		g_memory_block = parent
 		return current
-	
+	}
 }
 
 // prealloc_scope_resume restores a nested arena suspended with
@@ -1547,10 +1585,11 @@ pub fn prealloc_scope_suspend(scope_ptr voidptr) voidptr {
 // while it was suspended.
 @[unsafe]
 pub fn prealloc_scope_resume(scope_ptr voidptr, state voidptr) {
-	if scope_ptr ==  nil  || state ==  nil  {
+	if scope_ptr == unsafe { nil } || state == unsafe { nil } {
 		return
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		current := &VMemoryBlock(state)
 		parent := g_memory_block
 		if current.scope != scope || scope.previous != nil || parent == nil {
@@ -1560,7 +1599,7 @@ pub fn prealloc_scope_resume(scope_ptr voidptr, state voidptr) {
 		scope.first.previous = parent
 		scope.previous = parent
 		g_memory_block = current
-	
+	}
 }
 
 // prealloc_scope_owns reports whether ptr points into an allocation block owned
@@ -1568,10 +1607,11 @@ pub fn prealloc_scope_resume(scope_ptr voidptr, state voidptr) {
 // deep-cloning every object reachable from a scoped operation.
 @[inline; unsafe]
 pub fn prealloc_scope_owns(scope_ptr voidptr, ptr voidptr) bool {
-	if scope_ptr ==  nil  || ptr ==  nil  {
+	if scope_ptr == unsafe { nil } || ptr == unsafe { nil } {
 		return false
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		address := uint(ptr)
 		if address < scope.min_address || address >= scope.max_address {
 			return false
@@ -1592,7 +1632,7 @@ pub fn prealloc_scope_owns(scope_ptr voidptr, ptr voidptr) bool {
 		// Read the field in place: copying the @[heap] range struct into a local
 		// would heap-allocate on every probe, and callers probe once per AST node.
 		return address < scope.ranges[lo - 1].stop
-	
+	}
 }
 
 // prealloc_scope_unowned_interval returns the bounds `lo` and `hi` of the widest
@@ -1601,10 +1641,11 @@ pub fn prealloc_scope_owns(scope_ptr voidptr, ptr voidptr) bool {
 // can skip prealloc_scope_owns for every one that falls in `[lo, hi)`.
 @[unsafe]
 pub fn prealloc_scope_unowned_interval(scope_ptr voidptr, ptr voidptr) (uint, uint) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return 0, ~uint(0)
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		address := uint(ptr)
 		mut lo := 0
 		mut hi := scope.ranges_len
@@ -1622,7 +1663,7 @@ pub fn prealloc_scope_unowned_interval(scope_ptr voidptr, ptr voidptr) (uint, ui
 		gap_lo := if lo > 0 { scope.ranges[lo - 1].stop } else { uint(0) }
 		gap_hi := if lo < scope.ranges_len { scope.ranges[lo].start } else { ~uint(0) }
 		return gap_lo, gap_hi
-	
+	}
 }
 
 // prealloc_scope_address_range returns the lowest and one-past-highest
@@ -1630,12 +1671,13 @@ pub fn prealloc_scope_unowned_interval(scope_ptr voidptr, ptr voidptr) (uint, ui
 // can reject most of them before the per-block search in prealloc_scope_owns.
 @[inline; unsafe]
 pub fn prealloc_scope_address_range(scope_ptr voidptr) (uint, uint) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return 0, 0
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		return scope.min_address, scope.max_address
-	
+	}
 }
 
 // prealloc_scope_allocated_size returns the total bytes in the allocation blocks
@@ -1643,10 +1685,11 @@ pub fn prealloc_scope_address_range(scope_ptr voidptr) (uint, uint) {
 // during the query. A nil scope returns zero; size overflow saturates at uint's max.
 @[unsafe]
 pub fn prealloc_scope_allocated_size(scope_ptr voidptr) uint {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return 0
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		mut total := uint(0)
 		for i in 0 .. scope.ranges_len {
 			bytes := scope.ranges[i].stop - scope.ranges[i].start
@@ -1656,7 +1699,7 @@ pub fn prealloc_scope_allocated_size(scope_ptr voidptr) uint {
 			total += bytes
 		}
 		return total
-	
+	}
 }
 
 // prealloc_scope_abandon restores the current thread arena and intentionally
@@ -1664,14 +1707,15 @@ pub fn prealloc_scope_allocated_size(scope_ptr voidptr) uint {
 // user code without providing a close hook yet.
 @[unsafe]
 pub fn prealloc_scope_abandon(scope_ptr voidptr) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		prealloc_trace_scope(c'abandon', scope)
 		prealloc_scope_leave(scope_ptr)
 		prealloc_scope_request_free(scope, true)
-	
+	}
 }
 
 // prealloc_scope_free_after frees a nested arena from a marker without touching
@@ -1679,13 +1723,14 @@ pub fn prealloc_scope_abandon(scope_ptr voidptr) {
 // sending data that was allocated in the request thread.
 @[unsafe]
 pub fn prealloc_scope_free_after(scope_ptr voidptr) {
-	if scope_ptr ==  nil  {
+	if scope_ptr == unsafe { nil } {
 		return
 	}
-			scope := &VPreallocScope(scope_ptr)
+	unsafe {
+		scope := &VPreallocScope(scope_ptr)
 		prealloc_trace_scope(c'free-after', scope)
 		prealloc_scope_request_free(scope, false)
-	
+	}
 }
 
 // prealloc_block_available returns the bytes from `ptr` to the end of the
@@ -1693,25 +1738,27 @@ pub fn prealloc_scope_free_after(scope_ptr voidptr) {
 // block holds it. It bounds copies when the caller does not know the old size.
 @[unsafe]
 fn prealloc_block_available(ptr &u8) int {
-			mut mb := g_memory_block
+	unsafe {
+		mut mb := g_memory_block
 		for mb != nil {
 			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
 				return int(i64(mb.stop) - i64(ptr))
 			}
 			mb = mb.previous
 		}
-	
+	}
 	return -1
 }
 
 @[inline; unsafe]
 fn prealloc_malloc(n int) &u8 {
-	return  vmemory_block_malloc(n, 0) 
+	return unsafe { vmemory_block_malloc(n, 0) }
 }
 
 @[unsafe]
 fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
-			mut mb := g_memory_block
+	unsafe {
+		mut mb := g_memory_block
 		if mb != nil && old_data != nil && old_size >= 0 && new_size >= 0
 			&& old_data + old_size == mb.current && old_data >= mb.floor {
 			new_end := old_data + new_size
@@ -1737,44 +1784,46 @@ fn prealloc_realloc(old_data &u8, old_size int, new_size int) &u8 {
 				return old_data
 			}
 		}
-	
-	new_ptr :=  vmemory_block_malloc(new_size, 0) 
+	}
+	new_ptr := unsafe { vmemory_block_malloc(new_size, 0) }
 	min_size := if old_size < new_size { old_size } else { new_size }
 	// Growing an empty buffer passes a nil `old_data`; memcpy requires a valid
 	// pointer even for a zero-length copy.
-	if old_data !=  nil  && min_size > 0 {
-		 C.memcpy(new_ptr, old_data, min_size) 
+	if old_data != unsafe { nil } && min_size > 0 {
+		unsafe { C.memcpy(new_ptr, old_data, min_size) }
 	}
 	// realloc invalidates the old buffer once its contents have been copied.
 	if old_size > 0 {
-		 prealloc_discard_pages(old_data, uint(old_size)) 
+		unsafe { prealloc_discard_pages(old_data, uint(old_size)) }
 	}
 	return new_ptr
 }
 
 @[inline; unsafe]
 fn prealloc_calloc(n int) &u8 {
-	new_ptr :=  vmemory_block_malloc(n, 0) 
-			mb := g_memory_block
+	new_ptr := unsafe { vmemory_block_malloc(n, 0) }
+	unsafe {
+		mb := g_memory_block
 		// Fresh mmap pages are already zero; only recycled or rewound storage
 		// needs a memset.
 		if i64(new_ptr) + i64(n) > i64(mb.zero_until) {
 			C.memset(new_ptr, 0, n)
 		}
-	
+	}
 	return new_ptr
 }
 
 @[unsafe]
 fn prealloc_malloc_align(n int, align int) &u8 {
-	return  vmemory_block_malloc(n, align) 
+	return unsafe { vmemory_block_malloc(n, align) }
 }
 
 // vmemory_block_try_malloc_aligned mirrors the bump fast path but returns
 // none instead of aborting when the limit prevents a new block.
 @[inline; unsafe]
 fn vmemory_block_try_malloc_aligned(n int, align int) ?&u8 {
-			mut mb := vmemory_block_current_or_new()
+	unsafe {
+		mut mb := vmemory_block_current_or_new()
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_try_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
@@ -1798,7 +1847,7 @@ fn vmemory_block_try_malloc_aligned(n int, align int) ?&u8 {
 			}
 		}
 		return res
-	
+	}
 }
 
 // prealloc_try_malloc allocates `n` bytes from the current arena, or returns
@@ -1811,7 +1860,7 @@ pub fn prealloc_try_malloc(n int) ?&u8 {
 		if n <= 0 {
 			return none
 		}
-		return  vmemory_block_try_malloc_aligned(n, vmemory_effective_align(0)) 
+		return unsafe { vmemory_block_try_malloc_aligned(n, vmemory_effective_align(0)) }
 	} $else {
 		return none
 	}
@@ -1820,12 +1869,13 @@ pub fn prealloc_try_malloc(n int) ?&u8 {
 // prealloc_try_calloc is the zeroing variant of prealloc_try_malloc.
 @[unsafe]
 pub fn prealloc_try_calloc(n int) ?&u8 {
-	ptr :=  prealloc_try_malloc(n)  or { return none }
-			mb := g_memory_block
+	ptr := unsafe { prealloc_try_malloc(n) } or { return none }
+	unsafe {
+		mb := g_memory_block
 		if i64(ptr) + i64(n) > i64(mb.zero_until) {
 			C.memset(ptr, 0, n)
 		}
-	
+	}
 	return ptr
 }
 
@@ -1850,15 +1900,16 @@ mut:
 @[unsafe]
 pub fn prealloc_scope_chunk_iter(scope_ptr voidptr) PreallocChunkIter {
 	$if prealloc {
-		if scope_ptr ==  nil  {
+		if scope_ptr == unsafe { nil } {
 			return PreallocChunkIter{}
 		}
-					scope := &VPreallocScope(scope_ptr)
+		unsafe {
+			scope := &VPreallocScope(scope_ptr)
 			return PreallocChunkIter{
 				scope:   scope_ptr
 				current: scope.first
 			}
-		
+		}
 	} $else {
 		return PreallocChunkIter{}
 	}
@@ -1868,16 +1919,17 @@ pub fn prealloc_scope_chunk_iter(scope_ptr voidptr) PreallocChunkIter {
 @[unsafe]
 pub fn (mut it PreallocChunkIter) next() ?PreallocChunk {
 	$if prealloc {
-		if it.current ==  nil  {
+		if it.current == unsafe { nil } {
 			return none
 		}
-					scope := &VPreallocScope(it.scope)
+		unsafe {
+			scope := &VPreallocScope(it.scope)
 			mut mb := &VMemoryBlock(it.current)
 			for mb != 0 && (!mb.is_scope || mb.scope != scope) {
 				mb = mb.next
 			}
 			if mb == 0 {
-				it.current =  nil 
+				it.current = unsafe { nil }
 				return none
 			}
 			chunk := PreallocChunk{
@@ -1887,7 +1939,7 @@ pub fn (mut it PreallocChunkIter) next() ?PreallocChunk {
 			}
 			it.current = mb.next
 			return chunk
-		
+		}
 	} $else {
 		return none
 	}
@@ -1897,12 +1949,13 @@ pub fn (mut it PreallocChunkIter) next() ?PreallocChunk {
 // thread's current allocation block, or zero when no block is initialized.
 pub fn prealloc_current_chunk_capacity() u64 {
 	$if prealloc {
-					mb := g_memory_block
-			if mb ==  nil  {
+		unsafe {
+			mb := g_memory_block
+			if mb == unsafe { nil } {
 				return 0
 			}
 			return u64(i64(mb.stop) - i64(mb.current))
-		
+		}
 	} $else {
 		return 0
 	}

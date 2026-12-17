@@ -81,7 +81,8 @@ pub const max_u64 = u64(18446744073709551615)
 @[direct_array_access; inline]
 fn (nn int) str_l(max int) string {
 	// This implementation is the quickest with gcc -O2
-			mut n := i64(nn)
+	unsafe {
+		mut n := i64(nn)
 		mut d := 0
 		if n == 0 {
 			return '0'
@@ -132,7 +133,7 @@ fn (nn int) str_l(max int) string {
 		diff := max - index
 		vmemmove(buf, voidptr(buf + index), diff + 1)
 		return tos(buf, diff)
-	
+	}
 }
 
 // str returns the value of the `i8` as a `string`.
@@ -183,7 +184,8 @@ pub fn (n int) str() string {
 // Example: assert u32(20000).str() == '20000'
 @[direct_array_access; inline]
 pub fn (nn u32) str() string {
-			mut n := nn
+	unsafe {
+		mut n := nn
 		mut d := u32(0)
 		if n == 0 {
 			return '0'
@@ -211,7 +213,7 @@ pub fn (nn u32) str() string {
 		diff := max - index
 		vmemmove(buf, voidptr(buf + index), diff + 1)
 		return tos(buf, diff)
-	
+	}
 }
 
 // str returns the value of the `int_literal` as a `string`.
@@ -229,7 +231,8 @@ pub fn (nn i64) str() string {
 
 @[direct_array_access]
 fn impl_i64_to_string(nn i64) string {
-			mut n := nn
+	unsafe {
+		mut n := nn
 		mut d := i64(0)
 		if n == 0 {
 			return '0'
@@ -269,14 +272,15 @@ fn impl_i64_to_string(nn i64) string {
 		diff := max - index
 		vmemmove(buf, voidptr(buf + index), diff + 1)
 		return tos(buf, diff)
-	
+	}
 }
 
 // str returns the value of the `u64` as a `string`.
 // Example: assert u64(2000000).str() == '2000000'
 @[direct_array_access; inline]
 pub fn (nn u64) str() string {
-			mut n := nn
+	unsafe {
+		mut n := nn
 		mut d := u64(0)
 		if n == 0 {
 			return '0'
@@ -304,7 +308,7 @@ pub fn (nn u64) str() string {
 		diff := max - index
 		vmemmove(buf, voidptr(buf + index), diff + 1)
 		return tos(buf, diff)
-	
+	}
 }
 
 // str returns the value of the `bool` as a `string`.
@@ -328,7 +332,7 @@ fn u64_to_hex(nn u64, len u8) string {
 		buf[i] = if d < 10 { d + `0` } else { d + 87 }
 		n = n >> 4
 	}
-	return  tos(memdup(&buf[0], len + 1), len) 
+	return unsafe { tos(memdup(&buf[0], len + 1), len) }
 }
 
 // u64_to_hex_no_leading_zeros converts the number `nn` to hexadecimal `string`.
@@ -347,7 +351,7 @@ fn u64_to_hex_no_leading_zeros(nn u64, len u8) string {
 		}
 	}
 	res_len := len - i
-	return  tos(memdup(&buf[i], res_len + 1), res_len) 
+	return unsafe { tos(memdup(&buf[i], res_len + 1), res_len) }
 }
 
 // hex returns the value of the `u8` as a hexadecimal `string`.
@@ -549,12 +553,13 @@ pub fn (b u8) str() string {
 // Example: assert u8(97).ascii_str() == 'a'
 pub fn (b u8) ascii_str() string {
 	mut str := string{
-		str:  malloc_noscan(2) 
+		str: unsafe { malloc_noscan(2) }
 		len: 1
 	}
-			str.str[0] = b
+	unsafe {
+		str.str[0] = b
 		str.str[1] = 0
-	
+	}
 	return str
 }
 
@@ -596,7 +601,7 @@ pub fn (b u8) str_escaped() string {
 		else {
 			xx := b.hex()
 			yy := '0x' + xx
-			 xx.free() 
+			unsafe { xx.free() }
 			yy
 		}
 	}
@@ -618,11 +623,12 @@ pub fn (c u8) is_capital() bool {
 // If you want to get a V string, that contains only the bytes till
 // the first `0` byte, use `tos_clone(&u8(array.data))` instead.
 pub fn (b []u8) bytestr() string {
-			buf := malloc_noscan(b.len + 1)
+	unsafe {
+		buf := malloc_noscan(b.len + 1)
 		vmemcpy(buf, b.data, b.len)
 		buf[b.len] = 0
 		return tos(buf, b.len)
-	
+	}
 }
 
 // byterune attempts to decode a sequence of bytes, from utf8 to utf32.
@@ -640,11 +646,12 @@ pub fn (b u8) repeat(count int) string {
 	} else if count == 1 {
 		return b.ascii_str()
 	}
-	mut bytes :=  malloc_noscan(count + 1) 
-			vmemset(bytes, b, count)
+	mut bytes := unsafe { malloc_noscan(count + 1) }
+	unsafe {
+		vmemset(bytes, b, count)
 		bytes[count] = 0
-	
-	return  bytes.vstring_with_len(count) 
+	}
+	return unsafe { bytes.vstring_with_len(count) }
 }
 
 // for atomic ints, internal

@@ -38,16 +38,16 @@ fn C.GC_call_with_alloc_lock(callback fn (voidptr) voidptr, data voidptr) voidpt
 @[unsafe]
 pub fn gc_weak_reference(target voidptr) ?GCWeakReference {
 	$if gcboehm ?&& !gcboehm_leak ? {
-		if target ==  nil  { return none }
+		if target == unsafe { nil } { return none }
 		mut find_leak := false
 		C.GC_call_with_alloc_lock(gc_weak_read_find_leak, &find_leak)
 		if find_leak || C.GC_base(target) != target { return none }
 		// vcalloc_noscan still scans under plain Boehm. This cell must always
 		// be atomic and must bypass the current arena/preallocation scope.
-		mut cell :=  &GCWeakCell(C.GC_MALLOC_ATOMIC(uint(sizeof(GCWeakCell)))) 
-		if cell ==  nil  { return none }
-		_ht_alloc( &u8(cell) , int(sizeof(GCWeakCell)))
-		 *cell = GCWeakCell{ target: target } 
+		mut cell := unsafe { &GCWeakCell(C.GC_MALLOC_ATOMIC(uint(sizeof(GCWeakCell)))) }
+		if cell == unsafe { nil } { return none }
+		_ht_alloc(unsafe { &u8(cell) }, int(sizeof(GCWeakCell)))
+		unsafe { *cell = GCWeakCell{ target: target } }
 		if C.GC_general_register_disappearing_link(&cell.target, target) != 0 {
 			// Never explicitly free a link container. Even failure leaves its
 			// storage to the collector; no failed handle is published.
@@ -65,20 +65,20 @@ pub fn gc_weak_reference(target voidptr) ?GCWeakReference {
 // the collector's reclamation decision and clearing the disappearing link.
 pub fn (reference GCWeakReference) get() voidptr {
 	$if gcboehm ?&& !gcboehm_leak ? {
-		if reference.cell ==  nil  { return  nil  }
+		if reference.cell == unsafe { nil } { return unsafe { nil } }
 		return C.GC_call_with_alloc_lock(gc_weak_load, reference.cell)
 	} $else {
-		return  nil 
+		return unsafe { nil }
 	}
 }
 
 fn gc_weak_read_find_leak(data voidptr) voidptr {
 	$if gcboehm ? {
-		 *(&bool(data)) = C.GC_get_find_leak() != 0 
+		unsafe { *(&bool(data)) = C.GC_get_find_leak() != 0 }
 	}
-	return  nil 
+	return unsafe { nil }
 }
 
 fn gc_weak_load(data voidptr) voidptr {
-	return  (&GCWeakCell(data)).target 
+	return unsafe { (&GCWeakCell(data)).target }
 }

@@ -20,7 +20,8 @@ pub:
 // the code, that V's test framework generates, after all other callbacks have been called.
 @[manualfree; unsafe]
 pub fn (ami &VAssertMetaInfo) free() {
-			ami.fpath.free()
+	unsafe {
+		ami.fpath.free()
 		ami.fn_name.free()
 		ami.src.free()
 		ami.op.free()
@@ -29,7 +30,7 @@ pub fn (ami &VAssertMetaInfo) free() {
 		ami.lvalue.free()
 		ami.rvalue.free()
 		ami.message.free()
-	
+	}
 }
 
 fn __print_assert_failure(i &VAssertMetaInfo) {

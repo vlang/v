@@ -33,12 +33,13 @@ pub fn reuse_data_as_string(buffer []u8) string {
 // and avoid calling the fn with a complex expression (prefer using a temporary variable as an argument).
 @[unsafe]
 pub fn reuse_string_as_data(s string) []u8 {
-	mut res := 		array{
+	mut res := unsafe {
+		array{
 			data:         s.str
 			len:          s.len
 			element_size: 1
 			flags:        .nogrow | .noshrink | .nofree // prevent freeing/resizing the array, since its memory is owned by the input string
 		}
-	
+	}
 	return res
 }

@@ -15,11 +15,11 @@ module builtin
 // `defer`; the rest of it holds the `jmp_buf` of the landing pad.
 struct PanicFrame {
 mut:
-	prev &PanicFrame =  nil 
+	prev &PanicFrame = unsafe { nil }
 	// owner identifies the function call that deferred the block.
 	owner voidptr
 	// jump longjmp()s to the landing pad of the frame; it does not return.
-	jump fn (voidptr) =  nil 
+	jump fn (voidptr) = unsafe { nil }
 }
 
 struct PanicRecord {
@@ -30,9 +30,9 @@ mut:
 	// debug holds what panic_debug() prints for the panic, when it raised it.
 	debug PanicDebugInfo
 	// frame is the frame whose deferred block runs because of this panic.
-	frame &PanicFrame =  nil 
+	frame &PanicFrame = unsafe { nil }
 	// resume is where the unwinding goes on once that block is done.
-	resume    &PanicFrame =  nil 
+	resume    &PanicFrame = unsafe { nil }
 	recovered bool
 	// aborted is set when a newer panic left the block that ran for this one.
 	aborted bool
@@ -48,9 +48,9 @@ struct PanicDebugInfo {
 
 struct PanicState {
 mut:
-	top &PanicFrame =  nil 
+	top &PanicFrame = unsafe { nil }
 	// records are the panics in flight, oldest first, on the C heap.
-	records &PanicRecord =  nil 
+	records &PanicRecord = unsafe { nil }
 	len     int
 	cap     int
 	// The control record and message for an allocation failure must be available
@@ -88,7 +88,7 @@ pub fn recover() ?string {
 // panic_frame_push links the frame of a `defer` that was just reached.
 @[markused]
 fn panic_frame_push(frame voidptr) {
-	mut f :=  &PanicFrame(frame) 
+	mut f := unsafe { &PanicFrame(frame) }
 	f.prev = g_panic_state.top
 	g_panic_state.top = f
 }
@@ -99,13 +99,13 @@ fn panic_frame_push(frame voidptr) {
 // a loop can be unlinked from below it.
 @[markused]
 fn panic_frame_pop(frame voidptr) {
-	f :=  &PanicFrame(frame) 
+	f := unsafe { &PanicFrame(frame) }
 	if g_panic_state.top == f {
 		g_panic_state.top = f.prev
 		return
 	}
 	mut cur := g_panic_state.top
-	for cur !=  nil  {
+	for cur != unsafe { nil } {
 		if cur.prev == f {
 			cur.prev = f.prev
 			return
@@ -123,7 +123,7 @@ fn panic_frame_relink(frame voidptr) {
 	if g_panic_state.len > 0 {
 		mut rec := panic_record(g_panic_state.len - 1)
 		if voidptr(rec.frame) == frame {
-			rec.resume =  &PanicFrame(frame) 
+			rec.resume = unsafe { &PanicFrame(frame) }
 		}
 	}
 }
@@ -134,9 +134,9 @@ fn panic_record(i int) &PanicRecord {
 		if i == g_panic_state.memory_record_index {
 			return &g_panic_state.memory_record
 		}
-		return  &g_panic_state.records[i - 1] 
+		return unsafe { &g_panic_state.records[i - 1] }
 	}
-	return  &g_panic_state.records[i] 
+	return unsafe { &g_panic_state.records[i] }
 }
 
 // panic_recover_frame is what `recover()` in the deferred block of `frame`
@@ -162,13 +162,13 @@ fn panic_recover_frame(frame voidptr) ?string {
 // the same function call is left; the landing pad then returns the zero value.
 @[markused]
 fn panic_frame_done(frame voidptr) {
-	f :=  &PanicFrame(frame) 
+	f := unsafe { &PanicFrame(frame) }
 	mut rec := panic_record(g_panic_state.len - 1)
 	if !rec.recovered {
 		panic_jump_next()
 	}
 	next := g_panic_state.top
-	if next !=  nil  && next.owner == f.owner {
+	if next != unsafe { nil } && next.owner == f.owner {
 		g_panic_state.top = next.prev
 		rec.frame = next
 		rec.resume = next.prev
@@ -187,14 +187,14 @@ fn panic_record_drop() {
 	if g_panic_state.memory_record_active && g_panic_state.memory_record_index == g_panic_state.len {
 		g_panic_state.memory_record_active = false
 	} else {
-		 C.free(rec.msg.str) 
+		unsafe { C.free(rec.msg.str) }
 	}
-	 *rec = PanicRecord{} 
+	unsafe { *rec = PanicRecord{} }
 	// Nothing frees the records when their thread ends, so they go with the
 	// last panic in flight.
 	if g_panic_state.len == 0 {
-		 C.free(g_panic_state.records) 
-		g_panic_state.records =  nil 
+		unsafe { C.free(g_panic_state.records) }
+		g_panic_state.records = unsafe { nil }
 		g_panic_state.cap = 0
 	}
 }
@@ -204,7 +204,7 @@ fn panic_record_drop() {
 // without running its deferred blocks.
 @[markused]
 fn panic_frames_reset() {
-	g_panic_state.top =  nil 
+	g_panic_state.top = unsafe { nil }
 	for g_panic_state.len > 0 {
 		panic_record_drop()
 	}
@@ -214,7 +214,7 @@ fn panic_frames_reset() {
 // per-thread record. Other panics from cleanup can still nest normally.
 @[noreturn]
 fn panic_allocation_failure(message string) {
-	if g_panic_state.top ==  nil  || g_panic_state.memory_record_active {
+	if g_panic_state.top == unsafe { nil } || g_panic_state.memory_record_active {
 		panic(message)
 	}
 	g_panic_state.memory_record = PanicRecord{ msg: message }
@@ -229,25 +229,28 @@ fn panic_allocation_failure(message string) {
 fn panic_unwind(msg string, debug PanicDebugInfo) {
 	if g_panic_state.len - int(g_panic_state.memory_record_active) == g_panic_state.cap {
 		new_cap := if g_panic_state.cap == 0 { 4 } else { g_panic_state.cap * 2 }
-		records := 			&PanicRecord(C.realloc(g_panic_state.records, uint(new_cap) * uint(sizeof(PanicRecord))))
-		
-		if records ==  nil  {
+		records := unsafe {
+			&PanicRecord(C.realloc(g_panic_state.records, uint(new_cap) * uint(sizeof(PanicRecord))))
+		}
+		if records == unsafe { nil } {
 			panic_frames_reset()
 			panic(msg)
 		}
 		g_panic_state.records = records
 		g_panic_state.cap = new_cap
 	}
-	msg_copy :=  &u8(C.malloc(uint(msg.len + 1))) 
-	if msg_copy ==  nil  {
+	msg_copy := unsafe { &u8(C.malloc(uint(msg.len + 1))) }
+	if msg_copy == unsafe { nil } {
 		panic_frames_reset()
 		panic(msg)
 	}
-			C.memcpy(msg_copy, msg.str, uint(msg.len))
+	unsafe {
+		C.memcpy(msg_copy, msg.str, uint(msg.len))
 		msg_copy[msg.len] = 0
-	
+	}
 	mut rec := panic_record(g_panic_state.len)
-			*rec = PanicRecord{
+	unsafe {
+		*rec = PanicRecord{
 			msg:   string{
 				str:    msg_copy
 				len:    msg.len
@@ -255,7 +258,7 @@ fn panic_unwind(msg string, debug PanicDebugInfo) {
 			}
 			debug: debug
 		}
-	
+	}
 	g_panic_state.len++
 	panic_jump_next()
 }
@@ -270,7 +273,7 @@ fn panic_jump_next() {
 		panic_record(i).aborted = true
 		i--
 	}
-	if frame ==  nil  {
+	if frame == unsafe { nil } {
 		panic_fatal()
 	}
 	g_panic_state.top = frame.prev
