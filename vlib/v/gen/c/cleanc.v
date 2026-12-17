@@ -29295,7 +29295,7 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 			// binary I/O helpers, so they need addressable storage rather than a macro.
 			g.writeln('static const ${ct} ${qname} = ${expr_str};')
 		} else {
-			g.writeln('#define ${qname} (${expr_str})')
+			g.writeln('#define ${qname} ${const_macro_value(ct, expr_str)}')
 		}
 	} else if fixed := array_fixed_type(unalias_type(v_type)) {
 		// An alias whose underlying type is a fixed array still declares a C
@@ -29322,6 +29322,16 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 
 // name_collides_with_struct_field reports whether a name is the C name of any struct
 // field, building the set lazily on first use.
+// const_macro_value returns the C macro body for a scalar constant of C type `ct`.
+// C evaluates `i8`, `i16` and `u16` operands as `int`, so `u16(1) - u16(3)` is -2 there;
+// the cast keeps the value that V gives the constant (65534) wherever the macro is used.
+fn const_macro_value(ct string, expr string) string {
+	if ct in ['i8', 'i16', 'u16'] {
+		return '((${ct})(${expr}))'
+	}
+	return '(${expr})'
+}
+
 fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	if g.field_name_set.len == 0 {
 		for _, fields in g.tc.structs {
