@@ -27,6 +27,10 @@ const sigbreak = unsafe { os.Signal(21) }
 // status_control_c_exit is the exit code of a program that Ctrl-C or Ctrl-Break ended on Windows.
 const status_control_c_exit = -1073741510
 
+// command is the command that runs under the limit. It is a constant, so that
+// exit_on_failed_start can see it; main is the only one that changes it.
+const command = os.new_process('')
+
 // note_signal notes a signal for the main loop. A forked child has this handler too, until it
 // executes the command. There it ends the child: a signal that is only noted would be lost with
 // the child's copy of received_signal, and the command would start after all.
@@ -99,11 +103,56 @@ fn end_command(mut p os.Process) {
 	p.wait()
 }
 
+// failed_start_code returns the exit code for a command that cannot be started, the same as
+// `timeout` in coreutils: 126 when there is something with that name, and 127 when there is not.
+fn failed_start_code(name string) int {
+	if name == '' {
+		return 127
+	}
+	mut paths := [name]
+	in_path := !name.contains(os.path_separator)
+	if in_path {
+		$if !windows {
+			paths.clear() // a shell does not look in the current folder either
+		}
+		for folder in os.getenv('PATH').split(os.path_delimiter) {
+			paths << os.join_path_single(folder, name)
+		}
+	}
+	for path in paths {
+		if _ := os.stat(path) {
+			return 126
+		} else {
+			// Any other error, like that of a folder that may not be searched, is no proof that
+			// nothing is there. In PATH a file in the place of a folder is passed over.
+			if err.code() != C.ENOENT && !(in_path && err.code() == C.ENOTDIR) {
+				return 126
+			}
+		}
+	}
+	return 127
+}
+
+// can_be_executed reports whether `name` is a file that may be executed, or stands for one in
+// PATH. Whether the system then takes it for a program shows only when it is started.
+fn can_be_executed(name string) bool {
+	path := os.find_abs_path_of_executable(name) or { return false }
+	return os.is_file(path) && os.is_executable(path)
+}
+
+// exit_on_failed_start replaces the exit code 1 of os.Process.run, which on Windows ends this
+// process itself when the command cannot be started, after it has printed the reason.
+fn exit_on_failed_start() {
+	if command.status == .not_started {
+		C._exit(failed_start_code(command.filename))
+	}
+}
+
 fn main() {
 	mut fp := flag.new_flag_parser(os.args[1..])
 	fp.application('v timeout')
 	fp.version('0.0.2')
-	fp.description('Run a command with a time limit. When it passes, the command and everything it started (on Unix: everything in its process group) are ended, and the exit code is 124. Example: `v timeout 0.3 v run examples/hello_world.v`')
+	fp.description('Run a command with a time limit. When it passes, the command and everything it started (on Unix: everything in its process group) are ended, and the exit code is 124. It is 127 when the command is not found, and 126 when it is not executable. Example: `v timeout 0.3 v run examples/hello_world.v`')
 	fp.arguments_description('timeout_in_seconds CMD [ARGS]')
 	fp.limit_free_args_to_at_least(2)!
 
@@ -131,7 +180,18 @@ fn main() {
 		cmd = os.find_abs_path_of_executable(cmd) or { cmd }
 	}
 
-	mut p := os.new_process(cmd)
+	$if windows {
+		at_exit(exit_on_failed_start) or {}
+	} $else {
+		// Here a failed start looks like a command that ends with exit code 1.
+		if !can_be_executed(ctx.cmd_args[0]) {
+			eprintln('Cannot execute: ${ctx.cmd_args.join(' ')}')
+			exit(failed_start_code(ctx.cmd_args[0]))
+		}
+	}
+
+	mut p := unsafe { command } // set up and run only here
+	p.filename = cmd
 	p.set_args(ctx.cmd_args[1..])
 	// A group of its own on Unix, a job on Windows, so that the command can be ended together
 	// with everything it started.
@@ -140,10 +200,6 @@ fn main() {
 		note_signals()
 	}
 	p.run()
-	if p.err != '' {
-		eprintln('Cannot execute: ${ctx.cmd_args.join(' ')}')
-		exit(if os.exists(ctx.cmd_args[0]) { 126 } else { 127 })
-	}
 
 	limit := i64(ctx.timeout * time.second)
 	started := time.new_stopwatch()

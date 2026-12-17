@@ -278,10 +278,152 @@ fn test_invalid_arguments_exit_with_125() {
 	}
 }
 
+// new_command writes a file for the tests of commands that cannot be started. On Unix
+// everybody can execute it when `executable` is set, and nobody otherwise.
+fn new_command(path string, text string, executable bool) string {
+	os.write_file(path, text) or { panic(err) }
+	$if !windows {
+		os.chmod(path, if executable { 0o755 } else { 0o644 }) or { panic(err) }
+	}
+	return path
+}
+
+// with_path calls `run` while `folders` are the first ones in PATH.
+fn with_path(folders []string, run fn ()) {
+	old_path := os.getenv('PATH')
+	mut all := folders.clone()
+	all << old_path
+	os.setenv('PATH', all.join(os.path_delimiter), true)
+	defer {
+		os.setenv('PATH', old_path, true)
+	}
+	run()
+}
+
+// check_exit_code runs `cmd` under a limit, with the tool itself and with --foreground.
+fn check_exit_code(cmd []string, expected int) {
+	for start in [[tool_exe], [tool_exe, '--foreground']] {
+		mut args := start.clone()
+		args << ['60', '--']
+		args << cmd
+		res := os.exec(args)
+		assert res.exit_code == expected, '${args}: ${res.output}'
+		if expected in [126, 127] {
+			assert res.output.contains(os.file_name(cmd[0])), '${args}: the output does not name the command: ${res.output}'
+		}
+	}
+}
+
+fn test_a_missing_command_exits_with_127() {
+	dir := new_run_dir('missing')
+	file := new_command(os.join_path(dir, 'file'), 'text', false)
+	check_exit_code(['no_such_command_for_vtimeout'], 127)
+	check_exit_code([os.join_path(dir, 'missing')], 127)
+	check_exit_code([os.join_path(dir, 'missing.exe')], 127)
+	check_exit_code([os.join_path('.', 'no_such_folder', 'missing')], 127)
+	check_exit_code([''], 127)
+	// a file among the folders of PATH is passed over
+	with_path([file], fn () {
+		check_exit_code(['no_such_command_for_vtimeout'], 127)
+	})
+}
+
+fn test_a_command_that_cannot_be_executed_exits_with_126() {
+	dir := new_run_dir('not_executable')
+	name := 'vtimeout_not_executable.txt'
+	file := new_command(os.join_path(dir, name), 'exit 0', false)
+	check_exit_code([file], 126)
+	check_exit_code([dir], 126)
+	with_path([dir], fn [name] () {
+		check_exit_code([name], 126)
+	})
+	$if windows {
+		// the system looks in the current folder too
+		old_dir := os.getwd()
+		os.chdir(dir)!
+		defer(fn) {
+			os.chdir(old_dir) or {}
+		}
+		check_exit_code([name], 126)
+	} $else {
+		// not a missing file, but a path that cannot be followed
+		check_exit_code([os.join_path(file, 'below')], 126)
+	}
+}
+
+// On Windows the suffix does not tell whether a file is a program: a text file can end in .exe, and
+// a renamed program still runs.
+fn test_a_file_that_is_no_program_exits_with_126_on_windows() {
+	$if !windows {
+		return
+	}
+	dir := new_run_dir('no_program')
+	new_command(os.join_path(dir, 'vtimeout_garbage.exe'), 'garbage', true)
+	check_exit_code([os.join_path(dir, 'vtimeout_garbage.exe')], 126)
+	check_exit_code([os.join_path(dir, 'vtimeout_garbage')], 126)
+	with_path([dir], fn () {
+		check_exit_code(['vtimeout_garbage'], 126)
+	})
+	renamed := os.join_path(dir, 'renamed.bin')
+	os.cp(tool_exe, renamed)!
+	check_exit_code([renamed, '60', 'cmd', '/c', 'exit 7'], 7)
+}
+
+// A command is searched for as a shell does it: what cannot be executed is passed over, and the
+// current folder counts only when it is in PATH.
+fn test_the_search_for_a_command_on_unix() {
+	$if windows {
+		return
+	}
+	dir := new_run_dir('search')
+	for folder in ['first', 'second', 'current'] {
+		os.mkdir(os.join_path(dir, folder))!
+	}
+	new_command(os.join_path(dir, 'first', 'vtimeout_both'), '#!/bin/sh\nexit 8\n', false)
+	new_command(os.join_path(dir, 'second', 'vtimeout_both'), '#!/bin/sh\nexit 7\n', true)
+	new_command(os.join_path(dir, 'current', 'vtimeout_here'), '#!/bin/sh\nexit 7\n', true)
+	// a folder with the name of a command does not hide the command
+	os.mkdir(os.join_path(dir, 'current', 'vtimeout_both'))!
+	old_dir := os.getwd()
+	os.chdir(os.join_path(dir, 'current'))!
+	defer {
+		os.chdir(old_dir) or {}
+	}
+	with_path([os.join_path(dir, 'first'), os.join_path(dir, 'second')], fn () {
+		check_exit_code(['vtimeout_both'], 7)
+		check_exit_code(['vtimeout_here'], 127)
+		check_exit_code(['./vtimeout_here'], 7)
+	})
+}
+
+// These are the command's own, whatever they mean for `v timeout` itself.
+fn test_the_exit_code_of_the_command_is_kept() {
+	for code in [0, 1, 124, 125, 126, 127] {
+		cmd := $if windows { ['cmd', '/c', 'exit ${code}'] } $else { ['sh', '-c', 'exit ${code}'] }
+		mut args := [tool_exe, '60', '--']
+		args << cmd
+		res := os.exec(args)
+		assert res.exit_code == code, '${args}: ${res.output}'
+		assert res.output == ''
+	}
+}
+
+fn test_v_timeout_passes_the_exit_code_on() {
+	dir := new_run_dir('v_timeout')
+	for cmd, code in {
+		'no_such_command_for_vtimeout': 127
+		dir:                            126
+	} {
+		res := os.exec([vexe, 'timeout', '60', cmd])
+		assert res.exit_code == code, res.output
+	}
+}
+
 fn test_the_help_lists_the_options() {
 	res := os.exec([vexe, 'timeout', '--help'])
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('--foreground'), res.output
+	assert res.output.contains('127'), res.output
 }
 
 // The command is in a process group of its own, which a signal for `v timeout` does not reach:
