@@ -29,7 +29,7 @@ fn C.close(int) int
 fn C.write(int, voidptr, uint) C.ptrdiff_t
 fn C.read(int, voidptr, uint) C.ptrdiff_t
 fn C.unlink(&char) int
-fn C.v3_bench_peak_rss_kb() i64
+fn C.v_bench_peak_rss_kb() i64
 fn C.exit(int)
 fn main() {
 	path := "${data_file}"
@@ -48,7 +48,7 @@ fn main() {
 	if C.errno != C.ENOENT { C.exit(6) }
 	C.errno = 123
 	if C.errno != 123 { C.exit(7) }
-	if C.v3_bench_peak_rss_kb() <= 0 { C.exit(8) }
+	if C.v_bench_peak_rss_kb() <= 0 { C.exit(8) }
 	permissions_fd := C.open(c"${permissions_file}", C.O_WRONLY | C.O_CREAT | C.O_TRUNC, C.S_IRUSR | C.S_IWUSR)
 	if permissions_fd < 0 { C.exit(9) }
 	C.close(permissions_fd)

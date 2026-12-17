@@ -8,7 +8,7 @@ fn qualified_init_write_project_file(root string, rel string, src string) {
 }
 
 fn test_qualified_positional_struct_init_keeps_later_imported_fn() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_qualified_positional_struct_init_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_qualified_positional_struct_init_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

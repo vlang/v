@@ -2,17 +2,17 @@ module ssa
 
 fn (mut b Builder) register_native_map_format_helpers() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	for name in ['v3_map_signed', 'v3_map_unsigned'] {
+	for name in ['v_map_signed', 'v_map_unsigned'] {
 		id := b.register_synthetic_function(name, b.i64_type, [ptr_i8, b.i32_type])
-		b.generate_native_map_integer_body(id, name == 'v3_map_signed')
+		b.generate_native_map_integer_body(id, name == 'v_map_signed')
 	}
 	array_id := b.register_synthetic_function('_native_float_array_str', b.str_type,
 		[ptr_i8, b.i32_type, b.i1_type])
 	b.generate_native_float_array_string_body(array_id)
-	piece_id := b.register_synthetic_function('v3_map_str_piece', b.str_type,
+	piece_id := b.register_synthetic_function('v_map_str_piece', b.str_type,
 		[ptr_i8, b.i32_type, b.i32_type, b.i32_type])
 	b.generate_native_map_string_piece_body(piece_id)
-	map_id := b.register_synthetic_function('v3_map_str', b.str_type,
+	map_id := b.register_synthetic_function('v_map_str', b.str_type,
 		[b.map_type, b.i32_type, b.i32_type, b.i32_type])
 	b.generate_native_map_string_body(map_id)
 }
@@ -151,7 +151,7 @@ fn (mut b Builder) generate_native_map_string_piece_body(func_id int) {
 				b.block_instr1(.ret, format, b.void_type, result)
 			}
 			2, 3, 4 {
-				name := if k == 2 { 'v3_map_signed' } else { 'v3_map_unsigned' }
+				name := if k == 2 { 'v_map_signed' } else { 'v_map_unsigned' }
 				ref := b.m.add_value(.func_ref, b.i64_type, name, b.fn_ids[name])
 				value := b.block_instr3(.call, format, b.i64_type, ref, p, bytes)
 				mut result := ValueID(0)
@@ -165,7 +165,7 @@ fn (mut b Builder) generate_native_map_string_piece_body(func_id int) {
 					result = b.block_instr3(.call, format, b.str_type, uint_ref, value, base)
 				} else {
 					rune32 := b.block_instr1(.trunc, format, b.i32_type, value)
-					char_ref := b.m.add_value(.func_ref, b.str_type, 'v3_char_string', b.fn_ids['v3_char_string'])
+					char_ref := b.m.add_value(.func_ref, b.str_type, 'v_char_string', b.fn_ids['v_char_string'])
 					text := b.block_instr2(.call, format, b.str_type, char_ref, rune32)
 					result = b.native_format_quoted_string(format, text, '`')
 				}
@@ -334,7 +334,7 @@ fn (mut b Builder) generate_native_map_string_body(func_id int) {
 	val_offset := b.block_instr2(.mul, append, b.i64_type, i, val_size)
 	key_ptr := b.block_instr2(.add, append, ptr_i8, keys, key_offset)
 	val_ptr := b.block_instr2(.add, append, ptr_i8, vals, val_offset)
-	piece_ref := b.m.add_value(.func_ref, b.str_type, 'v3_map_str_piece', b.fn_ids['v3_map_str_piece'])
+	piece_ref := b.m.add_value(.func_ref, b.str_type, 'v_map_str_piece', b.fn_ids['v_map_str_piece'])
 	key_text := b.m.add_instr(.call, append, b.str_type,
 		[piece_ref, key_ptr, key_kind, key_size32, zero32])
 	val_text := b.m.add_instr(.call, append, b.str_type,

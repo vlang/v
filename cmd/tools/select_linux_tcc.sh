@@ -101,7 +101,7 @@ int main(void) {
 EOF
 
 # Mirror the TinyCC defines that V adds for Linux UAPI headers (see
-# v3_tcc_linux_uapi_flags in vlib/v/driver/driver.v): arm64 kernel headers use
+# v_tcc_linux_uapi_flags in vlib/v/driver/driver.v): arm64 kernel headers use
 # `__u128` in <asm/sigcontext.h>, which <signal.h> includes through <gc/gc.h>.
 probe_defines=()
 case "$tcc_arch" in

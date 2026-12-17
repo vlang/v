@@ -31,3 +31,17 @@ fn test_address_of_an_alias_of_a_value_type() {
 	s := &SS('hi')
 	assert *s == 'hi'
 }
+
+@[noinline]
+fn make_string_alias_pointer(value string) &SS {
+	return &SS(value)
+}
+
+fn test_address_of_string_alias_returned_from_function() {
+	p := make_string_alias_pointer('hello world')
+	q := make_string_alias_pointer('second')
+	assert *p == 'hello world'
+	assert p.len == 11
+	assert *q == 'second'
+	assert q.len == 6
+}

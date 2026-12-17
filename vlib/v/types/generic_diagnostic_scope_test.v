@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn generic_diagnostic_scope_fixture(calls string) !&flat.FlatAst {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_diagnostic_scope_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_diagnostic_scope_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := os.join_path(root, 'main.v')

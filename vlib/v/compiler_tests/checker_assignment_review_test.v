@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn checker_assignment_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_checker_assignment_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_checker_assignment_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -10,9 +10,9 @@ fn checker_assignment_fixture_dir() string {
 fn checker_assignment_run_bad(name string, source string, expected string) {
 	root := checker_assignment_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_${name}.v')
+	src := os.join_path(root, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(root, 'v3_${name}')
+	bin := os.join_path(root, 'v_${name}')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains(expected), compile.output
@@ -37,7 +37,7 @@ fn checker_assignment_run_good_batch(entry CheckerAssignmentCase, cases []Checke
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise(); return }"
 		fixture := 'module ${module_name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), fixture.replace_once('\nfn main()',
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
 	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch os.args[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")

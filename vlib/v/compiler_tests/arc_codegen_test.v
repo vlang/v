@@ -4,30 +4,30 @@ import v.tempname
 
 const arc_codegen_vexe = @VEXE
 const arc_codegen_tests_dir = os.dir(@FILE)
-const arc_codegen_v3_dir = os.dir(arc_codegen_tests_dir)
-const arc_codegen_vlib_dir = os.dir(arc_codegen_v3_dir)
-const arc_codegen_v3_src = os.join_path(arc_codegen_v3_dir, 'v.v')
+const arc_codegen_v_dir = os.dir(arc_codegen_tests_dir)
+const arc_codegen_vlib_dir = os.dir(arc_codegen_v_dir)
+const arc_codegen_v_src = os.join_path(arc_codegen_v_dir, 'v.v')
 
 fn arc_codegen_compiler(root string) string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(arc_codegen_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(arc_codegen_v_src) {
 		return os.real_path(shared)
 	}
 	bin := os.join_path(root, 'ownership_compiler') + $if windows { '.exe' } $else { '' }
 	build := os.exec([arc_codegen_vexe, '-gc', 'none', '-d', 'ownership', '-path',
-		'${arc_codegen_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, arc_codegen_v3_src])
+		'${arc_codegen_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, arc_codegen_v_src])
 	assert build.exit_code == 0, build.output
 	return bin
 }
 
 fn test_arc_clone_shares_payload_and_drops_it_once() {
-	root := os.join_path(os.vtmp_dir(), 'v3_arc_codegen_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_arc_codegen_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	v3_bin := arc_codegen_compiler(root)
+	v_bin := arc_codegen_compiler(root)
 	src := os.join_path(root, 'arc.v')
 	out := os.join_path(root, 'arc_program')
 	nonownership_src := os.join_path(root, 'nonownership.v')
@@ -233,7 +233,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	compile := os.exec([v3_bin, '${src}', '-d', 'ownership', '-b', 'c', '-o', '${out}'])
+	compile := os.exec([v_bin, '${src}', '-d', 'ownership', '-b', 'c', '-o', '${out}'])
 	assert compile.exit_code == 0, compile.output
 	c_source := os.read_file(out + '.c') or { panic(err) }
 	assert c_source.contains('arc__Arc_')
@@ -261,7 +261,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	nonownership_compile := os.exec([v3_bin, '${nonownership_src}', '-b', 'c', '-o',
+	nonownership_compile := os.exec([v_bin, '${nonownership_src}', '-b', 'c', '-o',
 		'${nonownership_out}'])
 	assert nonownership_compile.exit_code != 0, nonownership_compile.output
 	assert nonownership_compile.output.contains('sync.arc requires ownership mode (`-d ownership`) so Arc handles are released at scope exit'), nonownership_compile.output

@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn enum_from_arity_compile_bad(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_enum_from_arity_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
@@ -22,12 +22,12 @@ fn enum_from_arity_run_bad(name string, source string, expected string) {
 }
 
 fn enum_from_arity_run_good(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_enum_from_arity_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
@@ -44,7 +44,7 @@ struct EnumFromRuntimeCase {
 }
 
 fn enum_from_arity_run_good_batch(cases []EnumFromRuntimeCase) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_enum_from_arity_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_enum_from_arity_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}

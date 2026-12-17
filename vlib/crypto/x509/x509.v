@@ -11,15 +11,23 @@ import encoding.utf8
 // store design of #28405); check_host covers the hostname step.
 pub struct Certificate {
 pub:
-	version    int
-	serial     []u8
-	issuer     map[string]string // OID string -> value, e.g. '2.5.4.3'
-	subject    map[string]string
-	not_before time.Time
-	not_after  time.Time
-	dns_names  []string
-	raw        []u8
-	has_san    bool
+	version      int
+	serial       []u8
+	issuer       map[string]string // OID string -> value, e.g. '2.5.4.3'
+	subject      map[string]string
+	not_before   time.Time
+	not_after    time.Time
+	dns_names    []string
+	ip_addresses []string
+	raw          []u8
+	has_san      bool
+}
+
+// SanNames holds the subject alternative names decoded from a SAN extension.
+struct SanNames {
+mut:
+	dns []string
+	ips []string
 }
 
 // Well-known attribute OIDs.
@@ -75,7 +83,7 @@ pub fn parse_der(der []u8) !Certificate {
 	tbs := expect_tag(cert_body, 0, tag_seq, 'TBSCertificate')!
 	outer_pos := skip_tlv(cert_body, 0)!
 	outer_algorithm := expect_tag(cert_body, outer_pos, tag_seq, 'signature algorithm')!
-	parse_algorithm(outer_algorithm)!
+	_ := parse_algorithm(outer_algorithm)!
 	signature_pos := skip_tlv(cert_body, outer_pos)!
 	signature := expect_tag(cert_body, signature_pos, tag_bitstring, 'signature')!
 	validate_bitstring(signature)!
@@ -100,7 +108,7 @@ pub fn parse_der(der []u8) !Certificate {
 	}
 	pos = skip_tlv(tbs, pos)!
 	algorithm := expect_tag(tbs, pos, tag_seq, 'TBS signature algorithm')!
-	parse_algorithm(algorithm)!
+	_ := parse_algorithm(algorithm)!
 	if algorithm != outer_algorithm {
 		return error('x509: signature algorithms differ')
 	}
@@ -112,7 +120,7 @@ pub fn parse_der(der []u8) !Certificate {
 	subject := parse_name(expect_tag(tbs, pos, tag_seq, 'subject')!)!
 	pos = skip_tlv(tbs, pos)!
 	spki := expect_tag(tbs, pos, tag_seq, 'subjectPublicKeyInfo')!
-	parse_algorithm(expect_tag(spki, 0, tag_seq, 'public key algorithm')!)!
+	_ := parse_algorithm(expect_tag(spki, 0, tag_seq, 'public key algorithm')!)!
 	key_pos := skip_tlv(spki, 0)!
 	validate_bitstring(expect_tag(spki, key_pos, tag_bitstring, 'public key')!)!
 	if skip_tlv(spki, key_pos)! != spki.len {
@@ -130,6 +138,7 @@ pub fn parse_der(der []u8) !Certificate {
 		}
 	}
 	mut dns_names := []string{}
+	mut ip_addresses := []string{}
 	mut has_san := false
 	if pos < tbs.len && tbs[pos] == tag_ctx3 {
 		if version != 3 {
@@ -140,27 +149,31 @@ pub fn parse_der(der []u8) !Certificate {
 		if skip_tlv(ext_outer, 0)! != ext_outer.len {
 			return error('x509: trailing extensions data')
 		}
-		dns_names, has_san = parse_extensions(exts)!
+		san, san_present := parse_extensions(exts)!
+		dns_names = san.dns
+		ip_addresses = san.ips
+		has_san = san_present
 		pos = skip_tlv(tbs, pos)!
 	}
 	if pos != tbs.len {
 		return error('x509: unexpected TBSCertificate field')
 	}
 	return Certificate{
-		version:    version
-		serial:     serial
-		issuer:     issuer
-		subject:    subject
-		not_before: not_before
-		not_after:  not_after
-		dns_names:  dns_names
-		raw:        der.clone()
-		has_san:    has_san
+		version:      version
+		serial:       serial
+		issuer:       issuer
+		subject:      subject
+		not_before:   not_before
+		not_after:    not_after
+		dns_names:    dns_names
+		ip_addresses: ip_addresses
+		raw:          der.clone()
+		has_san:      has_san
 	}
 }
 
-fn parse_algorithm(body []u8) ! {
-	_ := oid_string(expect_tag(body, 0, tag_oid, 'algorithm OID')!)!
+fn parse_algorithm(body []u8) !string {
+	oid := oid_string(expect_tag(body, 0, tag_oid, 'algorithm OID')!)!
 	mut pos := skip_tlv(body, 0)!
 	if pos < body.len {
 		pos = skip_tlv(body, pos)!
@@ -168,6 +181,7 @@ fn parse_algorithm(body []u8) ! {
 	if pos != body.len {
 		return error('x509: trailing algorithm data')
 	}
+	return oid
 }
 
 fn validate_bitstring(body []u8) ! {
@@ -495,9 +509,9 @@ fn parse_time(tlv []u8) !time.Time {
 	return time.new(time.Time{ year: year, month: month, day: day, hour: hour, minute: minute, second: second })
 }
 
-// parse_extensions collects DNS names and tracks SAN presence to avoid CN fallback.
-fn parse_extensions(body []u8) !([]string, bool) {
-	mut dns := []string{}
+// parse_extensions collects SAN names and tracks SAN presence to avoid CN fallback.
+fn parse_extensions(body []u8) !(SanNames, bool) {
+	mut san := SanNames{}
 	mut seen := map[string]bool{}
 	mut pos := 0
 	for pos < body.len {
@@ -521,18 +535,18 @@ fn parse_extensions(body []u8) !([]string, bool) {
 			return error('x509: trailing extension data')
 		}
 		if oid == oid_san {
-			dns = parse_san(octets)!
+			san = parse_san(octets)!
 		}
 	}
-	return dns, oid_san in seen
+	return san, oid_san in seen
 }
 
-fn parse_san(body []u8) ![]string {
+fn parse_san(body []u8) !SanNames {
 	names_body := expect_tag(body, 0, tag_seq, 'SAN list')!
 	if skip_tlv(body, 0)! != body.len || names_body.len == 0 {
 		return error('x509: invalid SAN list')
 	}
-	mut dns := []string{}
+	mut san := SanNames{}
 	mut pos := 0
 	for pos < names_body.len {
 		gn, next := split_tlv(names_body, pos)!
@@ -546,8 +560,11 @@ fn parse_san(body []u8) ![]string {
 			if !valid_dns_name(name, true) {
 				return error('x509: invalid dNSName')
 			}
-			dns << name
+			san.dns << name
+		} else if gn[0] == tag_ipaddress {
+			content := expect_tag(gn, 0, tag_ipaddress, 'iPAddress')!
+			san.ips << ip_from_bytes(content)!
 		}
 	}
-	return dns
+	return san
 }
