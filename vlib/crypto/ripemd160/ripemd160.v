@@ -118,7 +118,9 @@ pub fn (mut d Digest) write(p_ []u8) !int {
 	}
 }
 
-// sum returns the RIPEMD-160 sum of the bytes in `inp`.
+// sum returns the RIPEMD-160 checksum of the data written so far, appended to
+// `inp`, as the hash.Hash interface requires. Pass an empty `inp` for the
+// checksum alone.
 pub fn (d0 &Digest) sum(inp []u8) []u8 {
 	mut d := d0.clone()
 	mut tc := d.tc
@@ -148,5 +150,7 @@ pub fn (d0 &Digest) sum(inp []u8) []u8 {
 		digest[i * 4 + 2] = u8(s >> 16)
 		digest[i * 4 + 3] = u8(s >> 24)
 	}
-	return digest
+	mut out := inp.clone()
+	out << digest
+	return out
 }

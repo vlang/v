@@ -78,6 +78,29 @@ fn test_encoding_to_vstring() {
 	}
 }
 
+fn test_utf16_utf32_surrogate_pairs() {
+	// A code point outside the BMP is one UTF-32 unit but a pair of UTF-16
+	// units, so the conversions must read and write both halves.
+	for cp in [0x10000, 0x1F600, 0xEFFFF, 0x10FFFF] {
+		s := rune(cp).str()
+		utf16le := iconv.vstring_to_encoding(s, 'UTF-16LE')!
+		utf32le := iconv.vstring_to_encoding(s, 'UTF-32LE')!
+		assert utf32le.len == 4
+		assert iconv.encoding_to_vstring(utf16le, 'UTF-16LE')! == s
+		assert iconv.encoding_to_vstring(utf32le, 'UTF-32LE')! == s
+	}
+}
+
+fn test_utf32_range() {
+	// U+10FFFF is the last valid code point, U+110000 is not.
+	valid := [u8(0xFF), 0xFF, 0x10, 0x00]
+	assert iconv.encoding_to_vstring(valid, 'UTF-32LE')! == rune(0x10FFFF).str()
+	invalid := [u8(0x00), 0x00, 0x11, 0x00]
+	if _ := iconv.encoding_to_vstring(invalid, 'UTF-32LE') {
+		assert false, 'U+110000 must be rejected'
+	}
+}
+
 fn test_create_utf_string_with_bom() {
 	// bug ? vfmt create strange format here
 	// vfmt off

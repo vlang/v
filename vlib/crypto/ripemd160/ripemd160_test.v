@@ -97,3 +97,21 @@ fn test_million_a() {
 	expected := unsafe { (&expected_bytes[0]).vbytes(expected_bytes.len) }
 	assert million_a() == expected
 }
+
+fn test_sum_appends_to_input() {
+	mut md := ripemd160.new()
+	md.write('abc'.bytes()) or { panic(err) }
+	digest := md.sum([])
+	// sum appends the checksum to its argument, like the other hash digests.
+	assert md.sum([]) == digest
+	prefix := [u8(`x`), `y`]
+	mut prefixed := prefix.clone()
+	prefixed << digest
+	assert md.sum(prefix) == prefixed
+	// An argument does not change the checksum: the digest still covers only
+	// the written data.
+	assert md.sum('ignored'.bytes())[7..] == digest
+	mut one_shot := 'abc'.bytes()
+	one_shot << ripemd160.new().sum([])
+	assert ripemd160.new().sum('abc'.bytes()) == one_shot
+}
