@@ -11425,6 +11425,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,

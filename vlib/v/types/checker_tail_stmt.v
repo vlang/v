@@ -8884,7 +8884,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if value := tc.index_literal_value(index_id) {
 				translated_pointer := base_type_raw is Pointer && !implicit_mut_param_pointer
 					&& tc.node_is_in_translated_file(id)
-				if value < 0 && !translated_pointer {
+				unsafe_pointer_offset := base_type_raw is Pointer && !implicit_mut_param_pointer
+					&& !outside_unsafe && base_type !is Array && base_type !is ArrayFixed
+					&& base_type !is String && base_type !is Map
+				if value < 0 && !translated_pointer && !unsafe_pointer_offset {
 					tc.record_error(.cannot_index, 'negative index `${value}`', index_id)
 				} else if base_type is ArrayFixed {
 					if length := tc.fixed_array_len_value(base_type) {
