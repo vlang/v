@@ -23,7 +23,7 @@ fn (mut w Worker) st_open(mut c Conn) {
 	// a Connection: close, or HTTP/1.0's end of body, waits for the end of the stream
 	c.st_close = c.close_after
 	c.close_after = false
-	c.st_data = unsafe { nil }
+	c.st_data = nil
 	c.st_serial++
 	c.st_last = time.ticks()
 	c.reading = false
@@ -100,7 +100,7 @@ pub fn (mut w Worker) st_end(mut c Conn) {
 		}
 	}
 	c.st = unsafe { nil }
-	c.st_data = unsafe { nil }
+	c.st_data = nil
 	for c.subs.len > 0 {
 		w.leave_topic(mut c, 0, mut c.subs, c.subs.len - 1)
 	}

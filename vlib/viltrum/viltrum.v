@@ -64,12 +64,12 @@ pub type WsMessage = http1.WsMessage
 pub struct WsHandler {
 pub:
 	// on_open runs after the 101 is sent; c is the upgrade request (params, headers).
-	on_open fn (mut s Ws, mut c Ctx) = unsafe { nil }
+	on_open fn (mut s Ws, mut c Ctx) = nil
 	// on_message gets each message whole, fragments joined, text checked to be UTF-8.
-	on_message fn (mut s Ws, m WsMessage) = unsafe { nil }
+	on_message fn (mut s Ws, m WsMessage) = nil
 	// on_close runs once however the connection ends, with the Close code (1005 when
 	// the Close had none, 1006 when there was no Close). Sends are dropped by then.
-	on_close fn (mut s Ws, code int) = unsafe { nil }
+	on_close fn (mut s Ws, code int) = nil
 	// max_message caps a message, fragments included; larger ones close with 1009.
 	max_message int = 1024 * 1024
 	// idle_timeout closes a connection that sent nothing for this long; 0 never does.
@@ -78,7 +78,7 @@ pub:
 	protocols []string
 	// check_origin, when set, refuses upgrades whose Origin it rejects with 403.
 	// Browsers send Origin: set this for a browser-facing endpoint.
-	check_origin fn (origin string) bool = unsafe { nil }
+	check_origin fn (origin string) bool = nil
 }
 
 // Stream is one streaming response inside its callbacks: write, write_string, end,

@@ -19,7 +19,7 @@ const ws_held_max = 64 * 1024 * 1024
 fn (mut w Worker) ws_open(mut c Conn) {
 	c.ws = w.ctx.ws
 	c.ws_proto = w.ctx.ws_proto
-	c.ws_data = unsafe { nil }
+	c.ws_data = nil
 	c.ws_frag = 0
 	c.ws_closing = false
 	c.ws_code = 1006 // until a Close says otherwise
@@ -217,7 +217,7 @@ pub fn (mut w Worker) ws_end(mut c Conn) {
 		w.leave_topic(mut c, 0, mut c.subs, c.subs.len - 1)
 	}
 	c.ws = unsafe { nil }
-	c.ws_data = unsafe { nil }
+	c.ws_data = nil
 }
 
 // ws_lend points the worker's Ws at c for one callback.

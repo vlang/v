@@ -52,7 +52,7 @@ pub mut:
 	// deferred response (after): the engine reads these once the chain returns
 	deferred    bool
 	defer_ms    int
-	defer_cb    Resume = unsafe { nil }
+	defer_cb    Resume = nil
 	defer_arg   u64
 	defer_token u64 // App.wake resumes this request; 0 is after() with only its timer
 	// fetch: a deferred response that the upstream's reply ends, not a timer
@@ -231,7 +231,7 @@ mut:
 // header_values iterates every request field named name (repeated fields are not joined).
 pub fn (c &Context) header_values(name string) HeaderValues {
 	return HeaderValues{
-		c:    unsafe { c }
+		c:    c
 		name: name
 	}
 }
@@ -749,9 +749,8 @@ pub fn (mut c Context) text_int(status int, n i64) {
 }
 
 pub fn (mut c Context) json[T](status int, val T) {
-	unsafe {
-		c.jbuf.len = 0
-	}
+	c.jbuf.len = 0
+
 	// `_ =` keeps V from pinning val around these calls (see jsonenc.encode_into)
 	_ = jsonenc.encode_into(mut c.jbuf, val)
 	_ = c.respond(status, ct_json, c.jbuf.data, c.jbuf.len)
@@ -762,7 +761,7 @@ pub fn (mut c Context) bytes(status int, content_type string, data []u8) {
 }
 
 pub fn (mut c Context) no_content(status int) {
-	c.respond(status, '', unsafe { nil }, 0)
+	c.respond(status, '', nil, 0)
 }
 
 // captured_body is what a handler wrote while capture was on.

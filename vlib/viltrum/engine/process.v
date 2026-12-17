@@ -79,7 +79,7 @@ pub mut:
 // Pending is what survives of a request whose response was deferred (Ctx.after).
 struct Pending {
 mut:
-	cb         http1.Resume = unsafe { nil }
+	cb         http1.Resume = nil
 	arg        u64
 	token      u64  // App.wake; 0 when this wait is only a timer
 	parking    bool // Ctx.park: a driver's resume or the timer answers it
@@ -120,9 +120,9 @@ pub fn (mut c Conn) reset(fd int) {
 	c.h2_ok = false
 	c.h2_only = false
 	c.st = unsafe { nil }
-	c.st_data = unsafe { nil }
+	c.st_data = nil
 	c.ws = unsafe { nil }
-	c.ws_data = unsafe { nil }
+	c.ws_data = nil
 	unsafe {
 		c.ws_msg.len = 0
 	}
@@ -594,7 +594,7 @@ pub fn (mut w Worker) process_waiting(mut c Conn) {
 fn (mut w Worker) inline_file(mut c Conn) {
 	n := c.file_left
 	if c.wbuf.cap - c.wbuf.len < n {
-		unsafe { c.wbuf.grow_cap(int(n)) } // cold: tests only
+		c.wbuf.grow_cap(int(n)) // cold: tests only
 	}
 	got := http1.read_at(c.file_fd, unsafe { &u8(c.wbuf.data) + c.wbuf.len }, n, c.file_off)
 	if got > 0 {
