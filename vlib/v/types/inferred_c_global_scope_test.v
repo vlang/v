@@ -7,9 +7,9 @@ import v.parser
 import v.pref
 
 fn test_header_only_c_global_is_inferred_and_kept_across_scoped_batches() {
-	header_name := 'v3_inferred_c_global_${os.getpid()}.h'
+	header_name := 'v_inferred_c_global_${os.getpid()}.h'
 	header := os.join_path(os.vtmp_dir(), header_name)
-	path := os.join_path(os.vtmp_dir(), 'v3_inferred_c_global_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_inferred_c_global_${os.getpid()}.c.v')
 	os.write_file(header, 'static double v_inferred_assignment_value = 0.0;\n')!
 	defer {
 		os.rm(path) or {}

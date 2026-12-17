@@ -2,7 +2,6 @@ module mbedtls
 
 import io
 import net
-import os
 import sync
 import time
 
@@ -157,6 +156,7 @@ pub mut:
 	opened        bool
 	ip            string
 	read_timeout  time.Duration
+	write_timeout time.Duration = net.tcp_default_write_timeout
 	read_deadline time.Time
 
 	owns_socket bool
@@ -412,16 +412,21 @@ pub fn (mut l SSLListener) accept() !&SSLConn {
 	C.mbedtls_ssl_set_bio(&conn.ssl, &conn.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
 		C.mbedtls_net_recv_timeout)
 	conn.server_handshake(net.infinite_timeout)!
+	net.set_blocking(conn.handle, false) or {
+		conn.shutdown() or {}
+		return err
+	}
 	return conn
 }
 
 fn (mut l SSLListener) accept_tcp_connection() !&SSLConn {
 	mut conn := &SSLConn{
-		config:       l.config
-		owns_config:  false
-		duration:     ssl_listener_read_timeout(l.config)
-		read_timeout: ssl_listener_read_timeout(l.config)
-		opened:       true
+		config:        l.config
+		owns_config:   false
+		duration:      ssl_listener_read_timeout(l.config)
+		read_timeout:  ssl_listener_read_timeout(l.config)
+		write_timeout: l.config.write_timeout
+		opened:        true
 	}
 	ip := [16]u8{}
 	iplen := uint(0)
@@ -508,13 +513,12 @@ pub fn (mut l SSLListener) accept_raw_with_timeout(accept_timeout time.Duration)
 }
 
 // complete_handshake finishes the TLS server handshake on a conn returned by
-// accept_raw_with_timeout, waiting up to `timeout`, then restores blocking mode
-// and the blocking bio. It never calls shutdown: on any error it returns and the
-// caller owns cleanup (so the conn is shut down exactly once, by the caller).
+// accept_raw_with_timeout, waiting up to `timeout`, then restores the timed-read
+// bio while keeping the socket nonblocking for bounded writes. It never calls
+// shutdown: on an error the caller owns cleanup, so the connection is closed once.
 pub fn (mut conn SSLConn) complete_handshake(timeout time.Duration) ! {
 	deadline := ssl_timeout_deadline(timeout)
 	conn.do_handshake_loop(deadline)!
-	net.set_blocking(conn.handle, true)!
 	C.mbedtls_ssl_set_bio(&conn.ssl, &conn.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
 		C.mbedtls_net_recv_timeout)
 }
@@ -542,7 +546,8 @@ pub:
 
 	get_certificate ?fn (mut SSLListener, string) !&SSLCerts
 
-	read_timeout time.Duration = default_mbedtls_client_read_timeout // the SSL client read timeout
+	read_timeout  time.Duration = default_mbedtls_client_read_timeout // the SSL client read timeout
+	write_timeout time.Duration = net.tcp_default_write_timeout       // the SSL write timeout
 
 	alpn_protocols []string // the list of ALPN protocols to advertise, e.g. ['h2', 'http/1.1']; empty means no ALPN extension is sent
 }
@@ -609,6 +614,17 @@ pub fn (mut s SSLConn) set_read_timeout(timeout time.Duration) {
 	C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(timeout))
 }
 
+// write_timeout returns the current SSL write timeout.
+pub fn (s &SSLConn) write_timeout() time.Duration {
+	return s.write_timeout
+}
+
+// set_write_timeout sets the timeout for subsequent SSL writes, independently of reads.
+// A value of 0, or net.infinite_timeout means "wait forever".
+pub fn (mut s SSLConn) set_write_timeout(timeout time.Duration) {
+	s.write_timeout = timeout
+}
+
 // set_read_deadline sets an absolute deadline for subsequent reads.
 pub fn (mut s SSLConn) set_read_deadline(deadline time.Time) {
 	s.read_deadline = deadline
@@ -620,9 +636,10 @@ pub fn new_ssl_conn(config SSLConnectConfig) !&SSLConn {
 		eprintln(@METHOD)
 	}
 	mut conn := &SSLConn{
-		config:       config
-		duration:     config.read_timeout
-		read_timeout: config.read_timeout
+		config:        config
+		duration:      config.read_timeout
+		read_timeout:  config.read_timeout
+		write_timeout: config.write_timeout
 	}
 	conn.init() or {
 		conn.shutdown() or {}
@@ -695,29 +712,6 @@ pub fn (s &SSLConn) negotiated_alpn() string {
 	return unsafe { cstring_to_vstring(p) }
 }
 
-const system_ca_files = [
-	'/etc/ssl/certs/ca-certificates.crt', // Debian, Ubuntu, Arch, Gentoo
-	'/etc/pki/tls/certs/ca-bundle.crt', // Fedora, RHEL
-	'/etc/ssl/ca-bundle.pem', // openSUSE
-	'/etc/pki/ca-trust/extracted/pem/tls-ca-bundle.pem', // CentOS, RHEL 7
-	'/etc/ssl/cert.pem', // Alpine, macOS, OpenBSD, FreeBSD
-	'/usr/local/etc/ssl/cert.pem', // FreeBSD with ca_root_nss
-]
-
-// system_ca_file returns $SSL_CERT_FILE, or the first system CA bundle that exists, or ''.
-fn system_ca_file() string {
-	env_file := os.getenv('SSL_CERT_FILE')
-	if env_file != '' && os.is_file(env_file) {
-		return env_file
-	}
-	for f in system_ca_files {
-		if os.is_file(f) {
-			return f
-		}
-	}
-	return ''
-}
-
 // connect to server using mbedtls
 fn (mut s SSLConn) init() ! {
 	$if trace_ssl ? {
@@ -768,60 +762,81 @@ fn (mut s SSLConn) init() ! {
 				ret)
 		}
 	}
-	// validate without verify uses the system trust store, like the OpenSSL backend
-	system_ca := if s.config.validate && s.config.verify == '' { system_ca_file() } else { '' }
-	if s.config.validate && s.config.verify == '' && system_ca == '' {
-		return error('net.mbedtls SSLConn.init, validate is set, but no verify was given and no system CA bundle was found')
+	// validate without verify uses the OS trust store; an application
+	// fallback is only consulted when the OS has no store at all.
+	mut default_ca_pem := ''
+	if s.config.validate && s.config.verify == '' {
+		trust := default_ca_store()!
+		default_ca_pem = trust.pem
 	}
-	if s.config.verify != '' || s.config.cert != '' || s.config.cert_key != '' || system_ca != '' {
+	if s.config.verify != '' || s.config.cert != '' || s.config.cert_key != ''
+		|| default_ca_pem != '' {
 		s.certs = &SSLCerts{}
 		C.mbedtls_x509_crt_init(&s.certs.cacert)
 		C.mbedtls_x509_crt_init(&s.certs.client_cert)
 		C.mbedtls_pk_init(&s.certs.client_key)
 	}
-	if system_ca != '' {
-		ret = C.mbedtls_x509_crt_parse_file(&s.certs.cacert, &char(system_ca.str))
-		if ret < 0 {
-			return error_with_code('net.mbedtls SSLConn.init, failed to load the system CA bundle ${system_ca}, ret: ${ret}',
-				ret)
+	if default_ca_pem != '' {
+		ret = C.mbedtls_x509_crt_parse(&s.certs.cacert, default_ca_pem.str,
+			uint(default_ca_pem.len + 1))
+		if ret != 0 {
+			return error_with_code('net.mbedtls SSLConn.init, failed to parse the default CA bundle, ret: ${ret}',
+				net.err_tls_certificate_invalid_code)
 		}
 	}
 
 	if s.config.in_memory_verification {
 		if s.config.verify != '' {
-			ret = C.mbedtls_x509_crt_parse(&s.certs.cacert, s.config.verify.str,
-
+			parse_ret := C.mbedtls_x509_crt_parse(&s.certs.cacert, s.config.verify.str,
 				s.config.verify.len + 1)
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the verify CA bundle, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
+			}
 		}
 		if s.config.cert != '' {
-			ret = C.mbedtls_x509_crt_parse(&s.certs.client_cert, s.config.cert.str,
-
+			parse_ret := C.mbedtls_x509_crt_parse(&s.certs.client_cert, s.config.cert.str,
 				s.config.cert.len + 1)
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client certificate, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
+			}
 		}
 		if s.config.cert_key != '' {
 			unsafe {
-				ret = C.mbedtls_pk_parse_key(&s.certs.client_key, s.config.cert_key.str,
-
+				parse_ret := C.mbedtls_pk_parse_key(&s.certs.client_key, s.config.cert_key.str,
 					s.config.cert_key.len + 1, 0, 0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
+				if parse_ret != 0 {
+					return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
+						net.err_tls_certificate_invalid_code)
+				}
 			}
 		}
 	} else {
 		if s.config.verify != '' {
-			ret = C.mbedtls_x509_crt_parse_file(&s.certs.cacert, &char(s.config.verify.str))
+			parse_ret := C.mbedtls_x509_crt_parse_file(&s.certs.cacert, &char(s.config.verify.str))
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the verify CA bundle, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
+			}
 		}
 		if s.config.cert != '' {
-			ret = C.mbedtls_x509_crt_parse_file(&s.certs.client_cert, &char(s.config.cert.str))
+			parse_ret := C.mbedtls_x509_crt_parse_file(&s.certs.client_cert, &char(s.config.cert.str))
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client certificate, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
+			}
 		}
 		if s.config.cert_key != '' {
 			unsafe {
-				ret = C.mbedtls_pk_parse_keyfile(&s.certs.client_key, &char(s.config.cert_key.str),
+				parse_ret := C.mbedtls_pk_parse_keyfile(&s.certs.client_key, &char(s.config.cert_key.str),
 					0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
+				if parse_ret != 0 {
+					return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
+						net.err_tls_certificate_invalid_code)
+				}
 			}
 		}
-	}
-	if ret < 0 {
-		return error_with_code('net.mbedtls SSLConn.init, failed to set certificates, ret: ${ret}',
-			ret)
 	}
 
 	if unsafe { s.certs != nil } {
@@ -844,6 +859,19 @@ fn (mut s SSLConn) init() ! {
 	}
 }
 
+// tls_handshake_error keeps the mbedTLS diagnostic in the message, while
+// mapping deterministic certificate-verification failures to net's portable
+// non-retryable code so HTTP retry logic stops instead of repeating them.
+fn tls_handshake_error(context string, ret int) IError {
+	if ret == C.MBEDTLS_ERR_X509_CERT_VERIFY_FAILED || ret == C.MBEDTLS_ERR_SSL_BAD_CERTIFICATE
+		|| ret == C.MBEDTLS_ERR_SSL_CA_CHAIN_REQUIRED {
+		return error_with_code('net.mbedtls ${context}, certificate validation failed; ret: ${ret}',
+			net.err_tls_certificate_invalid_code)
+	}
+	return error_with_code('net.mbedtls ${context}, mbedtls_ssl_handshake failed; ret: ${ret}',
+		ret)
+}
+
 // connect sets up an ssl connection on an existing TCP connection
 pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	$if trace_ssl ? {
@@ -861,6 +889,7 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	}
 	s.handle = tcp_conn.sock.handle
 	s.set_read_timeout(tcp_conn.read_timeout())
+	s.set_write_timeout(tcp_conn.write_timeout())
 	mut ret := C.mbedtls_ssl_set_hostname(&s.ssl, &char(hostname.str))
 	if ret != 0 {
 		return error_with_code('net.mbedtls SSLConn.connect, mbedtls_ssl_set_hostname failed to set hostname',
@@ -879,9 +908,10 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 		ret = C.mbedtls_ssl_handshake(&s.ssl)
 	}
 	if ret != 0 {
-		return error_with_code('net.mbedtls SSLConn.connect, mbedtls_ssl_handshake failed 2; ret: ${ret}',
-			ret)
+		return tls_handshake_error('SSLConn.connect', ret)
 	}
+	net.set_blocking(s.handle, false)!
+	tcp_conn.is_blocking = false
 	s.opened = true
 	connected = true
 }
@@ -926,9 +956,9 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 		ret = C.mbedtls_ssl_handshake(&s.ssl)
 	}
 	if ret != 0 {
-		return error_with_code('net.mbedtls SSLConn.dial, mbedtls_ssl_handshake failed 3; ret: ${ret}',
-			ret)
+		return tls_handshake_error('SSLConn.dial', ret)
 	}
+	net.set_blocking(s.handle, false)!
 	s.opened = true
 	connected = true
 }
@@ -943,7 +973,8 @@ pub fn (s &SSLConn) peer_addr() !net.Addr {
 	return net.peer_addr_from_socket_handle(s.handle)
 }
 
-// socket_read_into_ptr reads `len` bytes into `buf`
+// socket_read_into_ptr reads `len` bytes into `buf`.
+// A read timeout or expired deadline returns net.err_timed_out_code.
 pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	mut res := 0
 	$if trace_ssl ? {
@@ -965,8 +996,8 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 		if deadline.unix() != 0 {
 			remaining := deadline - time.now()
 			if remaining <= 0 {
-				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded',
-					C.MBEDTLS_ERR_SSL_TIMEOUT)
+				return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, read deadline exceeded (TLS code ${int(C.MBEDTLS_ERR_SSL_TIMEOUT)})',
+					net.err_timed_out_code)
 			}
 			C.mbedtls_ssl_conf_read_timeout(&s.conf, ssl_read_timeout_ms(remaining))
 		} else {
@@ -1013,8 +1044,8 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 					$if trace_ssl ? {
 						eprintln('${@METHOD} ---> res: C.MBEDTLS_ERR_SSL_TIMEOUT')
 					}
-					return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, did not receive any data within ${s.read_timeout.milliseconds()}ms. Use conn.set_read_timeout(...) to increase the timeout',
-						res)
+					return error_with_code('net.mbedtls SSLConn.socket_read_into_ptr, did not receive any data within ${s.read_timeout.milliseconds()}ms (TLS code ${res}). Use conn.set_read_timeout(...) to increase the timeout',
+						net.err_timed_out_code)
 				}
 				else {
 					$if trace_ssl ? {
@@ -1049,10 +1080,20 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	}
 
 	s.last_write_sent = 0
-	deadline := ssl_timeout_deadline(s.duration)
+	deadline := ssl_timeout_deadline(s.write_timeout)
+	// A TLS write can need to read as well as send. Use nonblocking callbacks
+	// in both directions so every retry uses this write's remaining budget.
+	C.v_mbedtls_ssl_set_bio_nonblocking(&s.ssl, &s.server_fd)
+	defer {
+		C.mbedtls_ssl_set_bio(&s.ssl, &s.server_fd, C.v_mbedtls_net_send, C.mbedtls_net_recv,
+			C.mbedtls_net_recv_timeout)
+	}
 	unsafe {
 		ptr_base := bytes
 		for total_sent < len {
+			if deadline.unix() != 0 && time.now() >= deadline {
+				return error_with_code(net.err_timed_out.msg(), net.err_timed_out_code)
+			}
 			ptr := ptr_base + total_sent
 			remaining := len - total_sent
 			mut sent := C.mbedtls_ssl_write(&s.ssl, ptr, remaining)

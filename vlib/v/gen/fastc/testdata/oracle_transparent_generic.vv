@@ -1,0 +1,22 @@
+module main
+@[export: "native_guard_bitmap"]
+__global guards [8]u64
+fn load[T](value &T) T { return unsafe { *value } }
+fn read_guard(slot u64) bool {
+	return load(unsafe { &guards[slot / 64] }) & (u64(1) << (slot % 64)) != 0
+}
+fn read_grouped_guard(slot u64) bool {
+	return load((unsafe { &guards[slot / 64] })) & (u64(1) << (slot % 64)) != 0
+}
+fn main() {
+	guards[1] = u64(1) << 63
+	assert load(&guards[1]) == u64(1) << 63
+	assert read_guard(127)
+	assert !read_guard(126)
+	assert read_grouped_guard(127)
+	assert !read_grouped_guard(64)
+	value := u64(1) << 60
+	assert load(unsafe { &value }) == value
+	assert load((unsafe { &value })) == value
+	println("transparent generic arguments work")
+}

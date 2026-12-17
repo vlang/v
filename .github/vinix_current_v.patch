@@ -1,0 +1,13 @@
+--- a/kernel/lib/stack_diagnostics_amd64.v
++++ b/kernel/lib/stack_diagnostics_amd64.v
+@@ -2,8 +2,8 @@
+ // Copyright (c) 2026 Alexander Medvednikov
+ module lib
+
+-fn C.serial__panic_out(value u8)
++fn C.dev__serial__panic_out(value u8)
+
+ fn stack_guard_byte(value u8) {
+-	C.serial__panic_out(value)
++	C.dev__serial__panic_out(value)
+ }

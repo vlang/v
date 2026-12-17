@@ -61,7 +61,7 @@ fn test_expected_string_interpolation_and_lowered_join_keep_child_context() {
 		mut a := flat.FlatAst.new()
 		left := a.add_node(flat.Node{ kind: .string_literal, value: 'hello', typ: flat.source_type_id('raw:string') })
 		right := a.add_val(.string_literal, 'world')
-		id := expected_string_node(mut a, .string_interp, if join { '__v3_string_join' } else { '' }, [
+		id := expected_string_node(mut a, .string_interp, if join { '__v_string_join' } else { '' }, [
 			left,
 			right,
 		])
