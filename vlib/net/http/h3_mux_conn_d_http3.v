@@ -225,7 +225,7 @@ mut:
 // from this point on. The caller must not use `transport`/`h3` directly
 // afterwards. `on_retired` is called once by fail_conn if this connection
 // ever tears itself down on its own initiative -- see the field's own doc
-// comment; pass ` nil ` to opt out (safe for e.g. tests that only
+// comment; pass `nil` to opt out (safe for e.g. tests that only
 // exercise driver_loop directly, never through Transport's pool).
 pub fn new_h3_mux_conn(transport H3UdpTransport, h3 &quic.H3Conn, on_retired fn ()) &H3MuxConn {
 	mut c := &H3MuxConn{
