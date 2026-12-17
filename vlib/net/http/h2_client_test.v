@@ -372,7 +372,8 @@ fn start_h2c_listener(mut server Server, observer ?fn (string)) !thread {
 	select {
 		_ := <-ready {
 		}
-		time.second {
+		10 * time.second {
+			// A loaded CI runner can take more than a second to start the listener.
 			// Stop a late listener before it enters the accept loop.
 			cancel <- true
 			t.wait()
