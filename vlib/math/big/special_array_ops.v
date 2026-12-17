@@ -175,7 +175,7 @@ fn toom3_multiply_digit_array(operand_a []u64, operand_b []u64, mut storage []u6
 
 	// Slices of a and b
 	a0 := Integer{
-		digits: unsafe { operand_a[..k] }
+		digits: operand_a[..k]
 		signum: if operand_a[..k].all(it == 0) {
 			0
 		} else {
@@ -184,7 +184,7 @@ fn toom3_multiply_digit_array(operand_a []u64, operand_b []u64, mut storage []u6
 	}
 	a0.shrink_tail_zeros()
 	a1 := Integer{
-		digits: unsafe { operand_a[k..k2] }
+		digits: operand_a[k..k2]
 		signum: if operand_a[k..k2].all(it == 0) {
 			0
 		} else {
@@ -193,7 +193,7 @@ fn toom3_multiply_digit_array(operand_a []u64, operand_b []u64, mut storage []u6
 	}
 	a1.shrink_tail_zeros()
 	a2 := Integer{
-		digits: unsafe { operand_a[k2..] }
+		digits: operand_a[k2..]
 		signum: 1
 	}
 
