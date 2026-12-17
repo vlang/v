@@ -114,8 +114,8 @@ fn test_portable_windows_helpers_link_without_checkout_objects() ! {
 	assert !code.contains('#include "core_windows.h"')
 	assert code.contains('struct ExceptionPointers;')
 	for name in ['v_builtin_windows_stream', 'v_builtin_windows_debugbreak',
-		'v_set_unhandled_exception_filter', 'v_time_ticks_ms', 'v3_win_thread_create',
-		'v3_win_thread_join', 'v3_win_thread_is_current', 'v_toolcache_move_file_ex_w',
+		'v_set_unhandled_exception_filter', 'v_time_ticks_ms', 'v_win_thread_create',
+		'v_win_thread_join', 'v_win_thread_is_current', 'v_toolcache_move_file_ex_w',
 		'v_toolcache_create_file_w', 'v_toolcache_get_file_information', 'v_toolcache_close_handle',
 		'v_toolcache_file_is_disk', 'v_toolcache_read_file', 'v_toolcache_root_is_private'] {
 		assert g.inlined_c_declared_fns[name], name
@@ -159,4 +159,16 @@ fn test_windows_error_macros_match_sdk() {
 	os.write_file(source, lines)!
 	result := os.exec([cc, '-std=gnu11', '-fsyntax-only', source])
 	assert result.exit_code == 0, result.output
+}
+
+fn test_windows_spawn_wrapper_reserves_stack_before_the_user_call() {
+	mut g := FlatGen.new()
+	g.set_target(pref.target_from('windows', 'amd64') or { panic(err) })
+	g.has_builtins = true
+	body := g.spawn_wrapper_body('recurse()', 'void', '')
+	assert body.starts_with('v_windows_set_stack_guarantee(); recurse();'), body
+	g.compile_defines << 'no_backtrace'
+	assert g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
+	g.compile_defines << 'no_segfault_handler'
+	assert !g.spawn_wrapper_body('recurse()', 'void', '').contains('v_windows_set_stack_guarantee();')
 }

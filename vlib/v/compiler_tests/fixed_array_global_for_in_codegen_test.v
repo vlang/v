@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_fixed_array_global_indexing_and_imported_initialization() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_global_for_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_global_for_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'm'))!

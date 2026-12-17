@@ -26,8 +26,13 @@ println(stack)
 - [x] Stack (LIFO)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
+- [x] Indexed priority queue
 - [x] Set
+- [x] Trie (prefix tree)
+- [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] BiMap (bidirectional map)
+- [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
@@ -39,6 +44,17 @@ smallest of the item and heap contents; an empty heap returns the item unchanged
 heap. `nlargest(n, items)` and `nsmallest(n, items)` return sorted copies with at most `n`
 elements; nonpositive counts return an empty array.
 
+## Indexed priority queue
+
+`new_indexed_priority_queue[K, P]()` creates an empty minimum-priority queue with unique
+keys. Keys must be valid V map keys, and priorities must support `<` with a consistent
+total order; floating-point NaN priorities are unsupported. `push(key, priority)` inserts
+a new key and errors if it already exists. `priority(key) ?P` returns the current priority,
+and `update(key, priority)` changes it while restoring heap order and errors if the key is
+missing. `peek() !K` and `pop() !K` return the key with the smallest priority; `remove(key)`
+deletes a key and returns whether it was present. `contains(key)`, `len()`, `is_empty()`,
+and `clear()` complete the container API.
+
 ## Directed graphs
 
 `new_graph[T]()` creates a directed graph with V map keys as nodes.
@@ -47,6 +63,69 @@ Parallel edges are accepted. `successors(node)` returns an independent array.
 `topo_sort()` returns a result containing an ordering where each edge's source precedes its target.
 `has_cycle()` detects cycles, including self-loops. An empty graph has an empty ordering.
 Cycle errors list nodes that could not be ordered, including nodes downstream of a cycle.
+
+## Trie
+
+`new_trie[V]()` creates an empty prefix tree mapping string keys to values of type `V`.
+`set(key, value)` inserts or replaces a key, `get(key)` returns an optional value, and
+`contains(key)`/`len()`/`is_empty()` inspect the trie. `delete(key)` removes a key,
+prunes nodes that no longer lead to any key, and reports whether the key was present.
+`keys()` returns all keys in lexicographic byte order; `keys_with_prefix(prefix)` returns
+matching keys in the same order, `has_prefix(prefix)` reports whether any key matches,
+and `longest_prefix(key)` returns the longest stored key that prefixes `key`. Keys are
+walked byte by byte, so prefix queries follow UTF-8 byte order. `clear()` resets the trie.
+
+## Union-find
+
+`new_union_find[T]()` creates an empty disjoint-set structure over V map keys.
+`add(element)` inserts a singleton set, `contains(element)`, `len()`, and `is_empty()`
+inspect membership, and `components()` returns the number of disjoint sets.
+`union(a, b)` merges the sets containing `a` and `b`, inserting missing elements as
+singletons first; it returns `true` only when two distinct sets were merged.
+`connected(a, b)` reports whether both present elements share a set and does not add
+missing elements. `find(element)` returns an optional representative and compresses
+the path to it. `clear()` removes all elements while keeping the structure usable.
+
+## Set
+
+`Set[T]` is a hash set backed by V's built-in map. Elements must be valid V map
+keys and are unique. `add(element)`, `add_all(elements)`, `remove(element)`,
+`exists(element)`, `len()`/`size()`, `is_empty()`, `clear()`, and `array()` cover
+basic membership and iteration; `array()` returns elements in insertion order.
+`pick() !T` returns an arbitrary element, `pop() !T` removes and returns one,
+and `rest() ![]T` returns all elements except the one returned by `pick()`; all
+three return an error on an empty set. `copy()` returns an independent copy
+(assigning a `Set` shares its backing map), and `==` compares membership.
+
+`@union(other)`, `intersection(other)`, and `- other` return new sets without
+mutating their operands. `is_subset_of(other)` reports whether the receiver is
+a subset of `other`, and `is_superset_of(other)` reports whether `other` is a
+subset of the receiver; both include equality. The legacy `subset(other)` method
+is kept for compatibility and reports whether `other` is a subset of the
+receiver (equivalent to `is_superset_of(other)`).
+
+## BiMap
+
+`new_bimap[K, V]()` creates an empty bidirectional map. Both keys and values must be valid
+V map keys and must be unique. `set(key, value)` preserves the bijection: rebinding an
+existing key to an unused value releases its old value, setting the same pair is a no-op,
+and a value already mapped to another key returns an error and leaves the map unchanged.
+`get(key) ?V` and `get_key(value) ?K` look up either direction, while `contains_key`,
+`contains_value`, `len`, and `is_empty` inspect the map. `delete(key) bool` and
+`delete_value(value) bool` remove both sides of the mapping, and `clear()` resets the map.
+`keys()` returns keys in insertion order, `values()` returns values in the corresponding
+key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
+
+## SlotMap
+
+`new_slot_map[V]()` creates an empty generational arena storing values of type `V`.
+`insert(value) SlotKey` returns a stable handle; `get(key) ?V`, `contains(key)`,
+and `set(key, value) bool` access live entries. Removing an entry with
+`remove(key) ?V` returns its value and invalidates the handle; freed slots are
+reused by later inserts with an incremented generation, so stale handles never
+resolve to new values. `clear()` invalidates every existing handle while keeping
+the map reusable. `keys()` and `values()` return live entries in slot order, and
+`len()`/`is_empty()` inspect the size.
 
 ## Ordered B-trees
 

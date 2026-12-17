@@ -7,8 +7,8 @@ struct ConstOrPanicCase {
 	expected string
 }
 
-fn run_v3_const_or_panic_programs(cases []ConstOrPanicCase) {
-	root := os.join_path(os.vtmp_dir(), 'v3_const_or_panic_${tempname.unique_token()}')
+fn run_v_const_or_panic_programs(cases []ConstOrPanicCase) {
+	root := os.join_path(os.vtmp_dir(), 'v_const_or_panic_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
@@ -19,7 +19,7 @@ fn run_v3_const_or_panic_programs(cases []ConstOrPanicCase) {
 		imports << 'import ${case.name}'
 		calls << "\t\t'${case.name}' { ${case.name}.exercise() }"
 		fixture := 'module ${case.name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), fixture.replace_once('\nfn main()',
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
 	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
@@ -44,7 +44,7 @@ fn run_v3_const_or_panic_programs(cases []ConstOrPanicCase) {
 // gen_node could not render (it printed `unsupported node kind: call`). The
 // noreturn call must instead be emitted as an expression statement.
 fn test_const_or_panic_tail_and_related_positions() {
-	run_v3_const_or_panic_programs([
+	run_v_const_or_panic_programs([
 		ConstOrPanicCase{
 			name:     'const_or_panic'
 			source:   "fn decode(x int) !int {\n\tif x == 0 {\n\t\treturn error('zero')\n\t}\n\treturn x * 2\n}\n\nconst decoded = decode(3) or { panic('bad: \${err}') }\n\nfn main() {\n\tprintln(int_str(decoded))\n}\n"

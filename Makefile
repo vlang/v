@@ -1,5 +1,6 @@
 CC ?= cc
 VEXE ?= ./v
+BOOTSTRAP_STAGES ?=
 VFLAGS ?=
 CFLAGS ?=
 LDFLAGS ?=
@@ -132,18 +133,23 @@ v:
 	fi; \
 	set -- "$$@" cmd/v; \
 	"$$@"; \
-	set -- ./v2 -o v $$bootstrap_gcflags $(VFLAGS); \
-	if [ -n "$$bootstrap_ccompiler" ]; then \
-		set -- "$$@" -cc "$$bootstrap_ccompiler"; \
+	stages="$(BOOTSTRAP_STAGES)"; \
+	if [ "$$stages" = 2 ] || { [ -z "$$stages" ] && [ "$$bootstrap_ccflags" = "$$ccflags" ]; }; then \
+		mv v2 v; \
+	else \
+		set -- ./v2 -o v $$bootstrap_gcflags $(VFLAGS); \
+		if [ -n "$$bootstrap_ccompiler" ]; then \
+			set -- "$$@" -cc "$$bootstrap_ccompiler"; \
+		fi; \
+		if [ -n "$$ccflags" ]; then \
+			set -- "$$@" -cflags "$$ccflags"; \
+		fi; \
+		if [ -n "$$ldflags" ]; then \
+			set -- "$$@" -ldflags "$$ldflags"; \
+		fi; \
+		set -- "$$@" cmd/v; \
+		"$$@"; \
 	fi; \
-	if [ -n "$$ccflags" ]; then \
-		set -- "$$@" -cflags "$$ccflags"; \
-	fi; \
-	if [ -n "$$ldflags" ]; then \
-		set -- "$$@" -ldflags "$$ldflags"; \
-	fi; \
-	set -- "$$@" cmd/v; \
-	"$$@"; \
 	rm -rf v1 v2; \
 	./v run ./cmd/tools/detect_tcc.v; \
 	echo "V has been successfully built"; \

@@ -10,7 +10,7 @@ struct FastcFloatFormat {
 }
 
 // fastc_float_interpolation_format reads the float formats the C backend renders through
-// v3_f64_trimmed (trailing zeros removed) or, with an `f`, v3_f64_fixed: an optional `-`,
+// v_f64_trimmed (trailing zeros removed) or, with an `f`, v_f64_fixed: an optional `-`,
 // an optional width and a `.precision`. none for anything else.
 fn fastc_float_interpolation_format(spec string) ?FastcFloatFormat {
 	mut s := spec
@@ -60,11 +60,35 @@ fn (mut g Parser) fastc_float_format_helper(fixed bool) string {
 	return if fixed { 'v_fastc_f64_fixed' } else { 'v_fastc_f64_trimmed' }
 }
 
-// The C backend's v3_f64_fixed, v3_f64_exp (with v3_float_normalize_exponent, which strips
-// the third exponent digit some CRTs print) and v3_f64_trimmed, so a FastC build prints
+// The C backend's v_f64_fixed, v_f64_exp (with v_float_normalize_exponent, which strips
+// the third exponent digit some CRTs print) and v_f64_trimmed, so a FastC build prints
 // formatted floats exactly as the C backend does. Character codes are numeric: 45 `-`,
 // 43 `+`, 46 `.`, 48 `0`, 57 `9`, 69 `E`, 101 `e`.
 const fastc_float_format_c = r'double (pow)(double, double);
+// The rounding term is added only when the shortest digits go past the precision: adding it to
+// a value that needs no rounding can move it by one ulp and change the last printed digit.
+static int v_fastc_float_fraction_digits(string s) {
+	int fraction = 0, zeros = 0, dot = 0, exponent = 0, sign = 1;
+	for (int i = 0; i < s.len; ++i) {
+		u8 c = s.str[i];
+		if (c == 46) {
+			dot = 1;
+		} else if (c >= 48 && c <= 57) {
+			if (dot) {
+				fraction++;
+				zeros = c == 48 ? zeros + 1 : 0;
+			}
+		} else if (c == 101 || c == 69) {
+			if (++i < s.len && (s.str[i] == 45 || s.str[i] == 43)) {
+				sign = s.str[i] == 45 ? -1 : 1;
+				++i;
+			}
+			for (; i < s.len; ++i) exponent = exponent * 10 + s.str[i] - 48;
+			break;
+		}
+	}
+	return fraction - zeros - sign * exponent;
+}
 string v_fastc_f64_fixed(double x, int precision) {
 	u64 v_bits;
 	memcpy(&v_bits, &x, sizeof(v_bits));
@@ -73,7 +97,10 @@ string v_fastc_f64_fixed(double x, int precision) {
 	int clamped_precision = precision > 35 ? 35 : precision;
 	double rounder = 0.5 * pow(10.0, -clamped_precision);
 	int negative = (int)(v_bits >> 63);
-	string decimal = builtin__f64_str((negative ? -x : x) + rounder);
+	string decimal = builtin__f64_str(negative ? -x : x);
+	if (v_fastc_float_fraction_digits(decimal) > precision) {
+		decimal = builtin__f64_str((negative ? -x : x) + rounder);
+	}
 	u8 digits[32];
 	int digit_count = 0;
 	int decimal_pos = -1;

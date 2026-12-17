@@ -8,14 +8,28 @@ import time
 pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.QueryData) ![][]orm.Primitive {
 	where_with_tenant := orm.apply_tenant_filter(config.table, where)
 	query := orm.orm_select_gen(config, '`', false, '?', 0, where_with_tenant)
+	return db.select_query(config, query, where_with_tenant, data)
+}
+
+// select_plan executes a full SQL plan with subqueries and set operations.
+pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
+	filtered := orm.apply_tenant_filter_to_plan(config.table, plan)!
+	query, bound := orm.orm_select_gen_plan(.mysql, '`', false, '?', 0, filtered)
+	return db.select_query(config, query, bound, orm.QueryData{})
+}
+
+// select_query runs a rendered SELECT, binding the two QueryData groups and
+// converting rows. Shared by select() and select_plan() so both paths use the
+// same C-ABI result handling.
+fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryData, data orm.QueryData) ![][]orm.Primitive {
 	mut result := [][]orm.Primitive{}
 	mut stmt := db.init_stmt(query)
 	stmt.prepare()!
 
-	mysql_stmt_bind_query_data(mut stmt, where_with_tenant)!
+	mysql_stmt_bind_query_data(mut stmt, where)!
 	mysql_stmt_bind_query_data(mut stmt, data)!
 
-	if data.data.len > 0 || where_with_tenant.data.len > 0 {
+	if data.data.len > 0 || where.data.len > 0 {
 		stmt.bind_params()!
 	}
 
@@ -541,8 +555,11 @@ fn mysql_type_from_v(typ int) !string {
 				'INT'
 			}
 		}
-		orm.type_idx['u32'], orm.time_ {
+		orm.type_idx['u32'] {
 			'INT'
+		}
+		orm.time_ {
+			'DATETIME'
 		}
 		orm.type_idx['i64'], orm.type_idx['u64'], orm.enum_ {
 			'BIGINT'
@@ -582,7 +599,7 @@ fn (db DB) convert_query_data_to_primitives(table string, data orm.QueryData) ![
 	for i, primitive in data.data {
 		field := data.fields[i % data.fields.len]
 		if primitive is time.Time {
-			if column_type_map[field] in ['datetime', 'timestamp'] {
+			if column_type_map[field.to_lower()] in ['datetime', 'timestamp'] {
 				converted_data << orm.Primitive(primitive.str())
 			} else {
 				converted_data << primitive
@@ -597,13 +614,17 @@ fn (db DB) convert_query_data_to_primitives(table string, data orm.QueryData) ![
 
 // get_table_column_type_map returns a map where the key represents the column name,
 // and the value represents its data type.
+// Column names and data types are normalized to lowercase so temporal detection
+// does not depend on server casing. The table name itself is matched exactly:
+// on case-sensitive installations (lower_case_table_names=0) `Events` and
+// `events` can coexist, and LOWER(TABLE_NAME) would collapse both into one entry.
 fn (db DB) get_table_column_type_map(table string) !map[string]string {
 	data_type_query := "SELECT COLUMN_NAME, DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = '${table}'"
 	mut column_type_map := map[string]string{}
 	results := db.query(data_type_query)!
 
 	for row in results.rows() {
-		column_type_map[row.vals[0]] = row.vals[1]
+		column_type_map[row.vals[0].to_lower()] = row.vals[1].to_lower()
 	}
 
 	unsafe { results.free() }

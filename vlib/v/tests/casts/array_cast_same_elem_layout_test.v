@@ -103,3 +103,14 @@ fn test_pointer_element_casts() {
 	assert raw.len == 2
 	assert unsafe { *(&int(raw[1])) } == 2
 }
+
+fn test_fixed_array_literal_numeric_casts() {
+	narrow := [2]u8([u32(1), u32(2)]!)
+	assert narrow == [u8(1), 2]!
+	signed := [2]i8([i32(-1), i32(-2)]!)
+	assert signed == [i8(-1), -2]!
+	wide := [3]u64([u8(1), 2, 3]!)
+	assert wide == [u64(1), 2, 3]!
+	floats := [2]f64([f32(1.5), f32(-2.25)]!)
+	assert floats == [f64(1.5), -2.25]!
+}

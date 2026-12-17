@@ -238,11 +238,13 @@ struct vs_out
 vs_out main(vs_in inp)
 {
     vs_out outp;
+    // vs_params holds column-major matrices (as GLSL expects), and the
+    // constructor fills the matrix row by row, so multiply from the left.
     column_major float4x4 mvp = float4x4(vs_params[0], vs_params[1], vs_params[2], vs_params[3]);
     column_major float4x4 tm = float4x4(vs_params[4], vs_params[5], vs_params[6], vs_params[7]);
-    outp.gl_Position = mul(mvp, float4(inp.position, 1.0));
+    outp.gl_Position = mul(float4(inp.position, 1.0), mvp);
     outp.gl_PointSize = inp.psize;
-    outp.uv = mul(tm, float4(inp.texcoord0, 0.0, 1.0));
+    outp.uv = mul(float4(inp.texcoord0, 0.0, 1.0), tm);
     outp.color = inp.color0;
     return outp;
 }
@@ -273,8 +275,8 @@ fs_out main(fs_in inp)
 // The font atlas is a single-channel (r8) texture whose red channel holds the
 // glyph coverage. Sampling it with the generic shader above yields (r,0,0,1) —
 // white glyphs turn red and empty texels draw black. The font shader follows
-// sokol_fontstash: the red channel becomes the alpha coverage and rgb stays
-// white, so the vertex color survives the multiply unchanged.
+// the gg/text glyph atlas: the red channel becomes the alpha coverage and rgb
+// stays white, so the vertex color survives the multiply unchanged.
 
 const font_glsl330_fs = r"#version 330
 

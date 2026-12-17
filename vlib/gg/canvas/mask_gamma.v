@@ -1,5 +1,7 @@
 module canvas
 
+import math
+
 // A port of SkMaskGamma (SkTMaskGamma<3, 3, 3>): tables that adjust glyph
 // coverage for the luminance of the text color, so blending in non-linear
 // space approximates a perceptually correct result.
@@ -15,12 +17,12 @@ fn to_luma(gamma f32, luminance f32) f32 {
 			return luminance / f32(12.92)
 		}
 		shifted := luminance + f32(0.055)
-		return C.powf(shifted / f32(1.055), f32(2.4))
+		return f32(math.pow(f64(shifted / f32(1.055)), 2.4))
 	}
 	if gamma == 1 {
 		return luminance
 	}
-	return C.powf(luminance, gamma)
+	return f32(math.pow(f64(luminance), f64(gamma)))
 }
 
 fn from_luma(gamma f32, luma f32) f32 {
@@ -28,14 +30,14 @@ fn from_luma(gamma f32, luma f32) f32 {
 		if luma <= f32(0.0031308) {
 			return luma * f32(12.92)
 		}
-		p := C.powf(luma, f32(1) / f32(2.4))
+		p := f32(math.pow(f64(luma), f64(f32(1) / f32(2.4))))
 		scaled := f32(1.055) * p
 		return scaled - f32(0.055)
 	}
 	if gamma == 1 {
 		return luma
 	}
-	return C.powf(luma, f32(1) / gamma)
+	return f32(math.pow(f64(luma), f64(f32(1) / gamma)))
 }
 
 fn apply_contrast(srca f32, contrast f32) f32 {
@@ -47,7 +49,7 @@ fn apply_contrast(srca f32, contrast f32) f32 {
 
 // sk_float_round2int mirrors sk_float_round2int: floor(x + 0.5) saturated to int.
 fn float_round2int(x f32) int {
-	return int(C.floor(f64(x) + 0.5))
+	return int(math.floor(f64(x) + 0.5))
 }
 
 // build_correcting_lut mirrors SkTMaskGamma_build_correcting_lut().
@@ -87,7 +89,7 @@ fn build_correcting_lut(mut table []u8, offset int, src_i int, contrast f32, gam
 @[inline]
 fn math_fabs(x f32) f64 {
 	// `fabs(src - dst)` in Skia promotes to double.
-	return C.fabs(f64(x))
+	return math.abs(f64(x))
 }
 
 // MaskGamma holds the eight correcting tables of SkTMaskGamma<3, 3, 3>, or
@@ -143,7 +145,3 @@ fn scale255_3(v u32) u32 {
 fn compute_luminance(r u32, g u32, b u32) u32 {
 	return (r * 54 + g * 183 + b * 19) >> 8
 }
-
-fn C.powf(x f32, y f32) f32
-fn C.floor(x f64) f64
-fn C.fabs(x f64) f64
