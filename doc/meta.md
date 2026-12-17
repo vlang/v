@@ -209,8 +209,8 @@ fn main() {
 
 Compile-time functions can build arrays, maps, and structs using normal V statements. The result
 must be a value the compiler can represent in the generated program.
-Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
-promotion and narrowing at typed boundaries.
+Numeric evaluation follows V's runtime operator and conversion rules: arithmetic on `i8`, `u8`,
+`i16` and `u16` values wraps in that type.
 
 This example computes a CRC32 table using fixed-width integer operations and nested loops:
 
