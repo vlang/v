@@ -16616,7 +16616,11 @@ pub fn run(args []string) {
 				script_args << run_args
 				runner.set_script_args(script_args)
 				runner.run_files(a) or {
-					eprintln('error: ${err.msg()}')
+					if message := runner.panic_message() {
+						eprintln('V panic: ${message}')
+					} else {
+						eprintln('error: ${err.msg()}')
+					}
 					exit(1)
 				}
 				b.step('eval')
