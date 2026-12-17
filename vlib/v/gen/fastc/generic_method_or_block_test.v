@@ -1,79 +1,91 @@
-module main
+module fastc
 
 import os
 import v.cmdexec
 
-// A generic method call is rendered as its specialization (`d.check_mono_string(...)`).
-// Its `or` block must still see the result type, so `err` is bound and `return err`
-// propagates the error, as json2's `decode_sumtype` does.
-fn test_fastc_generic_method_or_block_binds_err() {
+// An `or` block of a specialized generic method call that returns `!` binds `err`, because
+// the call is typed by the instance signature.
+fn test_fastc_or_blocks_of_generic_method_calls() {
 	$if !macos && !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_generic_method_or_block_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
+	root := os.join_path(os.vtmp_dir(), 'fastc_or_blocks_of_generic_method_calls_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'dec')) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	os.write_file(os.join_path(root, 'main.v'), r'module main
+	os.write_file(os.join_path(root, 'dec', 'dec.v'), "module dec
 
-struct Decoder {
-mut:
-	depth int
+pub struct Reader {
+pub mut:
+	left int
 }
 
-fn (mut d Decoder) check[T](mut val T, n int) ! {
-	if n > 2 {
-		return error("too deep: ${n}")
+pub struct Decoder {
+pub mut:
+	state int
+}
+
+fn (mut d Decoder) fill[R](mut input R) ! {
+	if input.left == 0 {
+		return error('EndOfStream')
+	}
+	input.left--
+}
+
+fn (mut d Decoder) fill_plain(mut input Reader) ! {
+	if input.left == 0 {
+		return error('EndOfStream')
+	}
+	input.left--
+}
+
+pub fn drain(mut d Decoder, mut input Reader) ! {
+	for {
+		d.fill(mut input) or {
+			if err.msg() == 'EndOfStream' && d.state == 0 {
+				return
+			}
+			return error('ReadFailed')
+		}
 	}
 }
 
-fn (mut d Decoder) read[T](mut val T, n int) !int {
-	d.check(mut val, n)!
-	return n * 2
+pub fn drain_plain(mut d Decoder, mut input Reader) ! {
+	for {
+		d.fill_plain(mut input) or {
+			if err.msg() == 'EndOfStream' {
+				return
+			}
+			return error('ReadFailed')
+		}
+	}
 }
 
-fn (mut d Decoder) nested[T](mut val T, n int) ! {
-	d.depth++
-	d.check(mut val, n) or {
-		d.depth--
-		return err
-	}
-	d.check[T](mut val, n) or {
-		d.depth--
-		return error("explicit: ${err}")
-	}
-	d.depth--
-}
+") or { panic(err) }
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+import dec
 
 fn main() {
-	mut d := Decoder{}
-	mut val := "x"
-	d.nested(mut val, 1) or { panic(err) }
-	d.nested(mut val, 5) or { println("${err.msg()} ${d.depth}") }
-	d.check(mut val, 7) or { println(err.msg()) }
-	d.check[string](mut val, 8) or { println(err.msg()) }
-	println(d.read(mut val, 2) or { -1 })
-	println(d.read(mut val, 3) or { -1 })
-	value := d.read(mut val, 4) or {
-		println(err.msg())
-		0
-	}
-	println(value)
+	mut d := dec.Decoder{}
+	mut r := dec.Reader{3}
+	dec.drain(mut d, mut r) or { panic(err) }
+	mut r2 := dec.Reader{2}
+	dec.drain_plain(mut d, mut r2) or { panic(err) }
+	println('\${r.left} \${r2.left}')
 }
-') or {
-		panic(err)
-	}
+") or { panic(err) }
 	program := os.join_path(root, 'program')
-	// VFLAGS from a parent GCC/UBSan shard must not select an unsupported FastC C compiler.
-	mut clean_env := map[string]string{}
-	clean_env['VFLAGS'] = ''
-	clean_env['VOSARGS'] = ''
-	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-o', program, root],
-		@VEXEROOT, clean_env)
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
+		program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
+		'VEXE':                   @VEXE
+		'VFLAGS':                 ''
+		'VOSARGS':                ''
+		'V_MACOS_V3_NO_FALLBACK': '1'
+	})
 	assert build.exit_code == 0, build.output
 	run := cmdexec.run(program, [])
 	assert run.exit_code == 0, run.output
-	assert run.output.trim_space().split_into_lines() == ['too deep: 5 0', 'too deep: 7', 'too deep: 8',
-		'4', '-1', 'too deep: 4', '0'], run.output
+	assert run.output.trim_space() == '0 0', run.output
 }

@@ -1,9 +1,6 @@
 // These tests intentionally borrow mutable fixed buffers with unsafe vstring().
 // Mutating the buffers after interpolation proves that the result copied the text.
 
-import os
-import time
-
 @['literal_interpolation_flag']
 struct LiteralInterpolationMarker {
 	value int
@@ -196,14 +193,7 @@ fn test_literal_interpolation_survives_promoted_default_clone() {
 }
 
 fn test_pseudo_file_interpolation_text_remains_literal() {
-	root := os.join_path(os.vtmp_dir(), 'literal_interpolation_pseudo_${os.getpid()}_${time.sys_mono_now()}')
-	os.mkdir_all(root)!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := os.join_path(root, 'main.v')
-	binary := os.join_path(root, 'literal_interpolation_pseudo')
-	os.write_file(source, r'#line 1 "${if true {"' + '\n' + r"fn main() {
+	#line 1 "${if true {"
 	mut first := [u8(`A`), u8(0)]!
 	mut second := [u8(`B`), u8(0)]!
 	left := unsafe { (&first[0]).vstring() }
@@ -212,10 +202,4 @@ fn test_pseudo_file_interpolation_text_remains_literal() {
 	first[0] = `C`
 	second[0] = `D`
 	assert out == r'${if true {A} else {B}}'
-}")!
-	compile := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-gc', 'none', '-cc', @CCOMPILER,
-		'-o', binary, source])
-	assert compile.exit_code == 0, compile.output
-	run := os.exec([binary])
-	assert run.exit_code == 0, run.output
 }

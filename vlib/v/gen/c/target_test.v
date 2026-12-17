@@ -245,7 +245,7 @@ fn test_c_directive_arch_aliases_use_canonical_targets() {
 }
 
 fn test_split_relative_c_flag_paths_resolve_from_source_directory() {
-	source_dir := os.join_path(os.vtmp_dir(), 'v3_split_c_flag_paths', 'source')
+	source_dir := os.join_path(os.vtmp_dir(), 'v_split_c_flag_paths', 'source')
 	source_file := os.join_path(source_dir, 'main.v')
 	include_dir := os.real_path(os.join_path(source_dir, 'include dir'))
 	lib_dir := os.real_path(os.join_path(source_dir, 'lib'))
@@ -286,15 +286,43 @@ fn test_c_flag_existing_path_macros() {
 	]
 }
 
+fn test_cross_c_flag_keeps_the_target_path_of_missing_first_existing_paths() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_c_flag_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	missing := os.join_path(dir, 'missing', 'libfoo.a')
+	other := os.join_path(dir, 'other', 'libfoo.a')
+	present := os.join_path(dir, 'libbar.a')
+	os.write_file(present, '') or { panic(err) }
+	host := pref.host_target()
+	// Paths that exist only on the target: the first one is kept for the target's link.
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${other}')", '', ''),
+		'', '', host) == [missing]
+	assert c_flag_args(c_cross_flag_text("-L/x \$first_existing('${missing}') -lm", '', ''),
+		'', '', host) == ['-L/x', missing, '-lm']
+	// A path that exists here is still chosen the usual way.
+	assert c_cross_flag_text("\$first_existing('${missing}', '${present}')", '', '') == "\$first_existing('${missing}', '${present}')"
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${present}')",
+		'', ''), '', '', host) == [present]
+	// `\$when_first_existing` still drops a flag whose paths are all missing.
+	assert c_cross_flag_text("\$when_first_existing('${missing}')", '', '') == "\$when_first_existing('${missing}')"
+	assert c_flag_args(c_cross_flag_text("\$when_first_existing('${missing}')", '', ''),
+		'', '', host).len == 0
+	assert c_cross_flag_text('-lgc', '', '') == '-lgc'
+}
+
 fn test_disabled_c_flag_does_not_expand_existing_path_macros() {
 	target := pref.target_from('macos', 'arm64') or { panic(err) }
-	missing := os.join_path(os.vtmp_dir(), 'v3_disabled_c_flag_missing_${os.getpid()}')
+	missing := os.join_path(os.vtmp_dir(), 'v_disabled_c_flag_missing_${os.getpid()}')
 	os.rmdir_all(missing) or {}
 	assert c_flag_args("linux \$first_existing('${missing}')", '', '', target).len == 0
 }
 
 fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_objective_c_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_objective_c_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -313,23 +341,18 @@ fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
 	// Header language is selected by the consuming C compiler, without reading it in V.
 	assert !cache_native_input_path_needs_objective_c(objective_c_header, []string{}, false, prefs.target)
 	assert !cache_native_input_path_needs_objective_c(plain_header, []string{}, false, prefs.target)
-	for include, expected in {
-		'"implementation.m"': true
-		'"implementation.h"': true
-		'"plain.h"':          true
-	} {
-		source := os.join_path(dir, 'sample_${expected}_${include.len}.v')
-		os.write_file(source, 'module sample\n#include ${include}\n')!
+	source := os.join_path(dir, 'sample.v')
+	for include in ['implementation.m', 'implementation.h', 'plain.h'] {
 		mut p := parser.Parser.new(prefs)
-		a := p.parse_file(source)
-		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target) == expected
-		linux_expected := include == '"implementation.m"'
+		a := p.parse_text(source, 'module sample\n#include "${include}"\n')
+		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target)
+		linux_expected := include == 'implementation.m'
 		assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', linux) == linux_expected
 	}
 }
 
 fn test_cache_native_input_language_reports_source_language() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -357,9 +380,8 @@ fn test_cache_native_input_language_reports_source_language() {
 	// An .mm source is Objective-C++, so the shared probe language must carry both
 	// __OBJC__ and __cplusplus rather than a plain Objective-C choice.
 	mm_program := os.join_path(dir, 'mm_program.v')
-	os.write_file(mm_program, 'module sample\n#include "impl.mm"\n')!
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(mm_program)
+	a := p.parse_text(mm_program, 'module sample\n#include "impl.mm"\n')
 	assert cache_native_inputs_language(a, '', []string{}, false, 'clang', prefs.target) == 'objective-c++'
 	assert cache_native_inputs_need_objective_c(a, '', []string{}, false, 'clang', prefs.target)
 	assert !generated_c_unit_needs_objective_c(a, '', []string{}, false, 'clang', prefs.target)
@@ -367,17 +389,15 @@ fn test_cache_native_input_language_reports_source_language() {
 	// contributes the source language to the generated translation unit.
 	for directive in ['insert', 'preinclude', 'postinclude'] {
 		program := os.join_path(dir, '${directive}_program.v')
-		os.write_file(program, 'module sample\n#${directive} "impl.mm"\n')!
 		mut explicit_parser := parser.Parser.new(prefs)
-		explicit_ast := explicit_parser.parse_file(program)
+		explicit_ast := explicit_parser.parse_text(program, 'module sample\n#${directive} "impl.mm"\n')
 		assert generated_c_unit_needs_objective_c(explicit_ast, '', []string{}, false,
 			'clang', prefs.target), directive
 	}
 	// An active .m include still lives in the generated unit, even beside .mm.
 	mixed_program := os.join_path(dir, 'mixed_program.v')
-	os.write_file(mixed_program, 'module sample\n#include "impl.mm"\n#include "impl.m"\n')!
 	mut mixed_parser := parser.Parser.new(prefs)
-	mixed_ast := mixed_parser.parse_file(mixed_program)
+	mixed_ast := mixed_parser.parse_text(mixed_program, 'module sample\n#include "impl.mm"\n#include "impl.m"\n')
 	assert generated_c_unit_needs_objective_c(mixed_ast, '', []string{}, false, 'clang',
 		prefs.target)
 }
@@ -385,7 +405,7 @@ fn test_cache_native_input_language_reports_source_language() {
 // Darwin header directives select Objective-C without opening the headers, while
 // other targets keep using C. This keeps the cache probe and final compile aligned.
 fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_header_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_header_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -430,7 +450,7 @@ fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
 }
 
 fn test_termux_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_termux_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_termux_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -448,7 +468,7 @@ fn test_termux_comptime_branch_uses_canonical_target() {
 }
 
 fn test_emscripten_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_emscripten_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_emscripten_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -491,7 +511,7 @@ fn test_cross_directive_target_prefix_conditions() {
 }
 
 fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_headers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_headers_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	header := os.join_path(dir, 'outer.h')
@@ -509,7 +529,7 @@ fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
 // Windows. The include scan never sees those, so they need their own collection or a cached
 // build keeps running against a stale amalgamation.
 fn test_native_flag_inputs_are_collected() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_inputs_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_inputs_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -521,13 +541,10 @@ fn test_native_flag_inputs_are_collected() {
 	os.write_file(prebuilt, 'not really an object, only its path matters\n') or { panic(err) }
 
 	source := os.join_path(dir, 'sample.v')
-	os.write_file(source, 'module sample\n#flag ${native_source}\n#flag ${prebuilt}\n#flag -lm\n#flag -I${dir}\n') or {
-		panic(err)
-	}
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(source)
+	a := p.parse_text(source, 'module sample\n#flag ${native_source}\n#flag ${prebuilt}\n#flag -lm\n#flag -I${dir}\n')
 
 	collected := cache_native_flag_input_files(a, '', prefs.target)
 	assert collected == [os.real_path(native_source), os.real_path(prebuilt)], collected.str()
@@ -536,20 +553,17 @@ fn test_native_flag_inputs_are_collected() {
 // Only files are inputs: a library name, an option, and a path that does not exist must not
 // be reported, or every lookup would stat something that is never there and count it changed.
 fn test_native_flag_inputs_ignore_options_and_missing_paths() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_skips_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_skips_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
 	source := os.join_path(dir, 'sample.v')
-	os.write_file(source, 'module sample\n#flag -lsqlite3\n#flag -L/usr/local/lib\n#flag -DSOME_MACRO\n#flag ${dir}/absent.c\n') or {
-		panic(err)
-	}
 	mut prefs := pref.new_preferences()
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
-	a := p.parse_file(source)
+	a := p.parse_text(source, 'module sample\n#flag -lsqlite3\n#flag -L/usr/local/lib\n#flag -DSOME_MACRO\n#flag ${dir}/absent.c\n')
 
 	assert cache_native_flag_input_files(a, '', prefs.target) == []
 }
@@ -568,7 +582,7 @@ fn test_c_flag_start_markers_are_stripped() {
 	assert !commented_at_start
 	assert c_flag_args('-DFIRST@START_DEFINES', '', '', target) == ['-DFIRST']
 	assert c_flag_args('-I/opt/include@START_OTHERS', '', '', target) == ['-I/opt/include']
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_path_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_path_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -608,7 +622,7 @@ fn test_c_flag_start_markers_promote_unmarked_duplicates() {
 // A start marker must not hide a linked object file, which ships no header, so its
 // `fn C.` declarations still need their generated prototypes.
 fn test_c_flag_start_markers_keep_linked_object_files() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_object_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_object_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -627,7 +641,7 @@ fn test_c_flag_start_markers_keep_linked_object_files() {
 }
 
 fn test_c_flag_linkage_uses_resolved_target_arguments() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_linkage_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_linkage_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -670,7 +684,7 @@ fn test_c_flag_library_options_ignore_path_and_macro_operands() {
 }
 
 fn assert_c_flag_directive_order(main_flags string, sys_flags string, expected []string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_markers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_markers_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'sys')) or { panic(err) }
 	defer {

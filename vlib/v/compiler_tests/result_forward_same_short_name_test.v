@@ -3,7 +3,7 @@ import os
 const vexe = @VEXE
 
 fn test_result_payloads_sharing_a_short_name_are_not_forwarded() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_result_forward_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_result_forward_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}

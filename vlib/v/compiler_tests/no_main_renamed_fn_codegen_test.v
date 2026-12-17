@@ -7,12 +7,12 @@ import v.tempname
 // forward-declared, so the C compiler saw an implicit declaration of `main`
 // emitted before its definition.
 fn test_no_main_renamed_main_is_declared_and_called_by_symbol() {
-	root := os.join_path(os.vtmp_dir(), 'v3_no_main_renamed_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_no_main_renamed_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_no_main_prog.v')
-	out_c := os.join_path(root, 'v3_no_main_prog.c')
-	obj := os.join_path(root, 'v3_no_main_prog.o')
+	src := os.join_path(root, 'v_no_main_prog.v')
+	out_c := os.join_path(root, 'v_no_main_prog.c')
+	obj := os.join_path(root, 'v_no_main_prog.o')
 	os.write_file(src, "@[export: 'invoke']
 fn invoke() {
 	main()

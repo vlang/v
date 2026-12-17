@@ -1,6 +1,5 @@
 module types
 
-import os
 import v.flat
 import v.parser
 import v.pref
@@ -17,12 +16,12 @@ fn test_mutable_pointer_lookup_guard_keeps_value_and_slot_arguments() {
 	mut slot_count := 0
 	mut immutable_count := 0
 	for index, source in cases {
+		path := 'call_mut_pointer_${index}.v'
+		input := 'module main\n' + source + '\n'
 		for scoped in [false, true] {
 			for trusted in [false, true] {
-				path := os.join_path(os.vtmp_dir(), 'call_mut_pointer_${index}.v')
-				os.write_file(path, 'module main\n' + source + '\n')!
 				mut p := parser.Parser.new(pref.new_preferences())
-				a := p.parse_file(path)
+				a := p.parse_text(path, input)
 				assert p.diagnostics.len == 0, '${index}: ${p.diagnostics}'
 				mut tc := TypeChecker.new(a)
 				tc.scope_parallel_check_workers = scoped
@@ -30,7 +29,6 @@ fn test_mutable_pointer_lookup_guard_keeps_value_and_slot_arguments() {
 				_ = tc.check_semantics_opt(false)
 				tc.trust_checked_expr_types = trusted
 				tc.annotate_types()
-				os.rm(path) or {}
 				assert tc.errors.len == 0, '${index}: ${tc.errors}'
 				for id, node in a.nodes {
 					if node.kind != .call { continue }

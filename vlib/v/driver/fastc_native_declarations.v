@@ -16,25 +16,25 @@ $if !skip_fastc ? {
 	}
 
 	@[inline]
-	fn v3_fastc_native_name_start(c u8) bool {
+	fn v_fastc_native_name_start(c u8) bool {
 		return (c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`) || c == `_`
 	}
 
 	@[inline]
-	fn v3_fastc_native_name_part(c u8) bool {
-		return v3_fastc_native_name_start(c) || (c >= `0` && c <= `9`)
+	fn v_fastc_native_name_part(c u8) bool {
+		return v_fastc_native_name_start(c) || (c >= `0` && c <= `9`)
 	}
 
-	// v3_fastc_native_identifiers lists the identifiers of generated C, also those
+	// v_fastc_native_identifiers lists the identifiers of generated C, also those
 	// inside its comments and literals: a caller only looks them up among declared names.
-	fn v3_fastc_native_identifiers(text string) []string {
+	fn v_fastc_native_identifiers(text string) []string {
 		mut names := []string{cap: text.len / 12 + 1}
 		mut pos := 0
 		for pos < text.len {
-			if !v3_fastc_native_name_start(text[pos]) {
+			if !v_fastc_native_name_start(text[pos]) {
 				// A number such as `0x1f` is not a name.
 				if text[pos] >= `0` && text[pos] <= `9` {
-					for pos < text.len && v3_fastc_native_name_part(text[pos]) {
+					for pos < text.len && v_fastc_native_name_part(text[pos]) {
 						pos++
 					}
 					continue
@@ -43,7 +43,7 @@ $if !skip_fastc ? {
 				continue
 			}
 			start := pos
-			for pos < text.len && v3_fastc_native_name_part(text[pos]) {
+			for pos < text.len && v_fastc_native_name_part(text[pos]) {
 				pos++
 			}
 			names << text[start..pos]
@@ -51,9 +51,9 @@ $if !skip_fastc ? {
 		return names
 	}
 
-	// v3_fastc_native_skip_literal returns the position after the string or character
+	// v_fastc_native_skip_literal returns the position after the string or character
 	// literal, or the comment, that starts at `pos`; `pos` itself when none starts there.
-	fn v3_fastc_native_skip_literal(text string, pos int) int {
+	fn v_fastc_native_skip_literal(text string, pos int) int {
 		c := text[pos]
 		if c == `"` || c == `'` {
 			mut end := pos + 1
@@ -80,10 +80,10 @@ $if !skip_fastc ? {
 		return pos
 	}
 
-	// v3_fastc_native_split_declarations splits generated C declarations (constants as
+	// v_fastc_native_split_declarations splits generated C declarations (constants as
 	// macros, types, objects, prototypes) at the top level. A preprocessor directive is
 	// a declaration of its own; one inside a declaration stays in it.
-	fn v3_fastc_native_split_declarations(text string) []V3FastcNativeDeclaration {
+	fn v_fastc_native_split_declarations(text string) []V3FastcNativeDeclaration {
 		mut declarations := []V3FastcNativeDeclaration{cap: text.len / 64 + 1}
 		mut pos := 0
 		for pos < text.len {
@@ -103,13 +103,13 @@ $if !skip_fastc ? {
 					pos = if end < text.len { end + 1 } else { end }
 					if !continued { break }
 				}
-				declarations << V3FastcNativeDeclaration{ start: start, end: pos, names: v3_fastc_native_macro_names(text[start..pos]) }
+				declarations << V3FastcNativeDeclaration{ start: start, end: pos, names: v_fastc_native_macro_names(text[start..pos]) }
 				continue
 			}
 			mut depth := 0
 			mut after_body := false
 			for pos < text.len {
-				skipped := v3_fastc_native_skip_literal(text, pos)
+				skipped := v_fastc_native_skip_literal(text, pos)
 				if skipped != pos {
 					pos = skipped
 					continue
@@ -136,14 +136,14 @@ $if !skip_fastc ? {
 			if pos < text.len && text[pos] == `\n` {
 				pos++
 			}
-			declarations << V3FastcNativeDeclaration{ start: start, end: pos, names: v3_fastc_native_declared_names(text[start..pos]) }
+			declarations << V3FastcNativeDeclaration{ start: start, end: pos, names: v_fastc_native_declared_names(text[start..pos]) }
 		}
 		return declarations
 	}
 
-	// v3_fastc_native_macro_names names the macro a `#define` line declares. Every
+	// v_fastc_native_macro_names names the macro a `#define` line declares. Every
 	// other directive is unnamed.
-	fn v3_fastc_native_macro_names(directive string) []string {
+	fn v_fastc_native_macro_names(directive string) []string {
 		mut pos := 1
 		for pos < directive.len && directive[pos] in [` `, `\t`] {
 			pos++
@@ -155,16 +155,16 @@ $if !skip_fastc ? {
 			pos++
 		}
 		start := pos
-		for pos < directive.len && v3_fastc_native_name_part(directive[pos]) {
+		for pos < directive.len && v_fastc_native_name_part(directive[pos]) {
 			pos++
 		}
 		return if pos > start { [directive[start..pos]] } else { [] }
 	}
 
-	// v3_fastc_native_declared_names names what one declaration introduces: a typedef,
+	// v_fastc_native_declared_names names what one declaration introduces: a typedef,
 	// a struct, union or enum tag with its enumerators, a function or an object. An
 	// empty result marks a declaration this does not recognize.
-	fn v3_fastc_native_declared_names(declaration string) []string {
+	fn v_fastc_native_declared_names(declaration string) []string {
 		mut names := []string{}
 		// The words outside braces, with the nesting of parentheses and brackets.
 		mut words := []string{cap: 8}
@@ -179,7 +179,7 @@ $if !skip_fastc ? {
 		mut initializer := -1
 		mut pos := 0
 		for pos < declaration.len {
-			skipped := v3_fastc_native_skip_literal(declaration, pos)
+			skipped := v_fastc_native_skip_literal(declaration, pos)
 			if skipped != pos {
 				pos = skipped
 				continue
@@ -209,9 +209,9 @@ $if !skip_fastc ? {
 					brackets--
 				} else if c == `=` && parens == 0 && initializer < 0 {
 					initializer = pos
-				} else if v3_fastc_native_name_start(c) && initializer < 0 && brackets == 0 {
+				} else if v_fastc_native_name_start(c) && initializer < 0 && brackets == 0 {
 					start := pos
-					for pos < declaration.len && v3_fastc_native_name_part(declaration[pos]) {
+					for pos < declaration.len && v_fastc_native_name_part(declaration[pos]) {
 						pos++
 					}
 					words << declaration[start..pos]
@@ -219,7 +219,7 @@ $if !skip_fastc ? {
 					word_ends << pos
 					continue
 				} else if c >= `0` && c <= `9` {
-					for pos < declaration.len && v3_fastc_native_name_part(declaration[pos]) {
+					for pos < declaration.len && v_fastc_native_name_part(declaration[pos]) {
 						pos++
 					}
 					continue
@@ -240,7 +240,7 @@ $if !skip_fastc ? {
 		}
 		if is_aggregate && words[kind_index] == 'enum' && body_start >= 0 && body_end > body_start {
 			for item in declaration[body_start + 1..body_end].split(',') {
-				enumerators := v3_fastc_native_identifiers(item.all_before('='))
+				enumerators := v_fastc_native_identifiers(item.all_before('='))
 				if enumerators.len > 0 {
 					names << enumerators[0]
 				}
@@ -254,9 +254,9 @@ $if !skip_fastc ? {
 					inner++
 				}
 				if inner > first_paren + 1 && inner < declaration.len
-					&& v3_fastc_native_name_start(declaration[inner]) {
+					&& v_fastc_native_name_start(declaration[inner]) {
 					mut end := inner
-					for end < declaration.len && v3_fastc_native_name_part(declaration[end]) {
+					for end < declaration.len && v_fastc_native_name_part(declaration[end]) {
 						end++
 					}
 					names << declaration[inner..end]
@@ -290,14 +290,14 @@ $if !skip_fastc ? {
 		return names
 	}
 
-	// v3_fastc_native_lean_declarations keeps the declarations of `text` that the seed
+	// v_fastc_native_lean_declarations keeps the declarations of `text` that the seed
 	// texts and names mention, with everything those declarations mention in turn, in
 	// their original order. Every macro stays: a native source can test one with
 	// `#ifdef` and compile either way, so only its presence keeps that choice. A
 	// macro is no seed, since its body is text until something expands it. Other
 	// directives and unrecognized declarations stay as well.
-	fn v3_fastc_native_lean_declarations(text string, seed_texts []string, seed_names []string) string {
-		declarations := v3_fastc_native_split_declarations(text)
+	fn v_fastc_native_lean_declarations(text string, seed_texts []string, seed_names []string) string {
+		declarations := v_fastc_native_split_declarations(text)
 		mut by_name := map[string][]int{}
 		mut kept := []bool{len: declarations.len}
 		for i, declaration in declarations {
@@ -314,7 +314,7 @@ $if !skip_fastc ? {
 		for i, declaration in declarations {
 			if kept[i] || declaration.names.len > 0 { continue }
 			kept[i] = true
-			for name in v3_fastc_native_identifiers(text[declaration.start..declaration.end]) {
+			for name in v_fastc_native_identifiers(text[declaration.start..declaration.end]) {
 				if name in by_name && !queued[name] {
 					queued[name] = true
 					queue << name
@@ -322,7 +322,7 @@ $if !skip_fastc ? {
 			}
 		}
 		for seed in seed_texts {
-			for name in v3_fastc_native_identifiers(seed) {
+			for name in v_fastc_native_identifiers(seed) {
 				if name in by_name && !queued[name] {
 					queued[name] = true
 					queue << name
@@ -341,7 +341,7 @@ $if !skip_fastc ? {
 				if kept[index] { continue }
 				kept[index] = true
 				declaration := declarations[index]
-				for mentioned in v3_fastc_native_identifiers(text[declaration.start..declaration.end]) {
+				for mentioned in v_fastc_native_identifiers(text[declaration.start..declaration.end]) {
 					if mentioned in by_name && !queued[mentioned] {
 						queued[mentioned] = true
 						queue << mentioned
@@ -360,11 +360,11 @@ $if !skip_fastc ? {
 		return out.str()
 	}
 
-	// v3_fastc_native_missing_declarations lists the names quoted by a failed native
+	// v_fastc_native_missing_declarations lists the names quoted by a failed native
 	// compilation that `text` declares and `known` lacks.
-	fn v3_fastc_native_missing_declarations(message string, text string, known []string) []string {
+	fn v_fastc_native_missing_declarations(message string, text string, known []string) []string {
 		mut declared := map[string]bool{}
-		for declaration in v3_fastc_native_split_declarations(text) {
+		for declaration in v_fastc_native_split_declarations(text) {
 			// Macros are never left out.
 			if text[declaration.start] == `#` { continue }
 			for name in declaration.names {
@@ -380,7 +380,7 @@ $if !skip_fastc ? {
 			}
 			start := pos + 1
 			mut end := start
-			for end < message.len && v3_fastc_native_name_part(message[end]) {
+			for end < message.len && v_fastc_native_name_part(message[end]) {
 				end++
 			}
 			if end > start && end < message.len && message[end] == `'` {

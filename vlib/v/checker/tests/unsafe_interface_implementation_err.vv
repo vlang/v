@@ -1,0 +1,16 @@
+interface Reader {
+	read() int
+}
+
+struct Device {}
+
+@[unsafe]
+fn (d &Device) read() int {
+	return 7
+}
+
+fn main() {
+	device := &Device{}
+	reader := Reader(device)
+	println(reader.read())
+}

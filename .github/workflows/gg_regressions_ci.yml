@@ -60,6 +60,11 @@ jobs:
           ./v retry -- sudo apt install imagemagick openimageio-tools libgl1-mesa-dev libgl1-mesa-dri xvfb libxcursor-dev libxi-dev libxrandr-dev freeglut3-dev xsel xclip libx11-dev libx11-xcb-dev libegl-dev libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev wayland-protocols
           ./v retry -- ./v download https://raw.githubusercontent.com/tremby/imgur.sh/c98345d/imgur.sh
           ./v retry -- git clone https://github.com/Larpon/gg-regression-images gg-regression-images
+          # Use the text.shape rendering until the upstream fontstash reference is updated.
+          raven=gg-regression-images/examples/gg/raven_text_rendering_5.png
+          if [ "$(git hash-object "$raven")" = "77d77f464b3a916a3cb538755b90cf547553fa16" ]; then
+            cp .github/gg/raven_text_rendering_5.png "$raven"
+          fi
           chmod +x ./imgur.sh
 
       - name: Check Wayland pipe descriptor ABI

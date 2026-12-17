@@ -414,8 +414,10 @@ The largest, highest-risk phase. Sub-phases, in build order:
       `initial_secrets_test.v` (duplicated locally since V compiles each
       `_test.v` file as its own independent unit — top-level consts aren't
       shared across sibling test files in the same module).
-      `encrypt_packet_payload`/`decrypt_packet_payload` wrap
-      `crypto.aes.AesGcm`; the AEAD nonce XORs the packet's FULL,
+      `encrypt_packet_payload`/`decrypt_packet_payload` originally wrapped
+      `crypto.aes.AesGcm`; they now use one-shot mbedTLS contexts
+      (`packet_crypto.c.v`), about 1000x faster with `-prod`, byte-for-byte
+      equivalent and checked against the same RFC vectors. The AEAD nonce XORs the packet's FULL,
       RECONSTRUCTED packet number (never the truncated wire bytes) into the
       low 8 bytes of the 12-byte IV. `protect_packet`/`unprotect_packet`
       combine packet + header protection in the one correct order (encrypt
@@ -483,7 +485,10 @@ The largest, highest-risk phase. Sub-phases, in build order:
       exact expected wire bytes hardcoded. Every other frame type (STREAM,
       MAX_DATA, ...) reports "not yet implemented" rather than a
       wire-format error, since they're real, valid QUIC frames just
-      deferred to later phases.
+      deferred to later phases. (Since track A2, 2026-10-31, every RFC 9000
+      frame type is parsed, NEW_TOKEN, NEW_CONNECTION_ID,
+      RETIRE_CONNECTION_ID, PATH_CHALLENGE and PATH_RESPONSE included, and an
+      unknown type is FRAME_ENCODING_ERROR per §12.4.)
 - [x] `crypto_stream.v` — per-encryption-level CRYPTO frame reassembly,
       tolerating out-of-order arrival and overlapping retransmissions (RFC
       9000 §19.6); a content mismatch on any overlap — including between
@@ -1137,16 +1142,14 @@ next:
   branch h2 needs and h3 doesn't). `Version` gained a `v3_0` case
   (`version.v`/`response.v`) so `resp.version()` reports something
   meaningful for an h3 response instead of `.unknown`.
-  **Known v1 limitation, discovered and documented during `/vreview`**:
-  `net.quic`'s TLS 1.3 stack has no OS/default trust-store fallback at
-  all (unlike the h1/h2 `ssl.SSLConn` path) -- `req.verify` is therefore
-  effectively REQUIRED for HTTP/3 today; leaving it unset means every h3
-  request fails certificate verification against every real server. This
-  is documented prominently on `enable_http3`'s own doc comment
-  (`request.v`/`http.v`), not silently left as a surprise. Likewise,
-  `req.validate` (skip-verification) and `req.cert`/`req.cert_key`
-  (mutual TLS) are not honorable on the h3 path in v1, both also
-  documented there.
+  **Known v1 limitations, documented during `/vreview`**: `net.quic`'s
+  TLS 1.3 stack has no skip-verification mode, so `req.validate` is not
+  honorable on the h3 path; `req.cert`/`req.cert_key` (mutual TLS) are not
+  supported either. Both are documented on `enable_http3`'s own doc
+  comment (`request.v`/`http.v`). `req.verify` is optional: when it is
+  empty, `verify_certificate_chain` resolves the OS trust store, with the
+  opt-in `net.mbedtls.fallback` bundle used only when the OS has no store
+  at all. An explicitly configured but empty CA file is rejected.
 
 **Phase A adversarial-verification pass (done)**: a multi-agent Workflow (5
 independent finder lenses — rfc/concurrency/pool-lifecycle/error-edges/

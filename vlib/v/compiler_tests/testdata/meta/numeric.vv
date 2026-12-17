@@ -1,0 +1,131 @@
+module main
+
+type MetaWide = u64
+
+struct MetaNumeric {
+	wide u64
+	aliased MetaWide
+	narrow u8
+	fixed [2]u64
+}
+
+fn meta_numeric_record() MetaNumeric {
+	return MetaNumeric{
+		wide: u64(0xffffffffffffffff)
+		aliased: MetaWide(0xffffffffffffffff)
+		narrow: u8(250)
+		fixed: [u64(0xffffffffffffffff), 7]!
+	}
+}
+
+fn meta_aliased_wide() MetaWide {
+	return MetaWide(0xffffffffffffffff)
+}
+
+const numeric_record = $comptime(meta_numeric_record())
+const aliased_wide = $comptime(meta_aliased_wide())
+
+fn narrow_add(a u8, b u8) u8 {
+	return a + b
+}
+
+fn narrow_intermediate(a u8) int {
+	mut n := a
+	n += 10
+	return int(n) + 1
+}
+
+fn signed_narrow(a int) i8 {
+	return i8(a)
+}
+
+fn unsigned_shift(a u32) u32 {
+	return (a << 5) ^ (a >> 3)
+}
+
+fn unsigned_compare(a u64, b u64) bool {
+	return a > b
+}
+
+fn unsigned_divide(a u64, b u64) u64 {
+	return a / b
+}
+
+fn single_precision(a f32, b f32) f32 {
+	return a + b
+}
+
+fn absent_u8() ?u8 {
+	return none
+}
+
+// Regression for #33527: typed expressions must narrow before later arithmetic.
+fn narrow_u8_boundaries() []int {
+	a := u8(200)
+	b := u8(100)
+	big := a > b
+	direct := a + b
+	from_if := if big { a + b } else { a }
+	from_match := match big {
+		true { a + b }
+		else { a }
+	}
+	from_or := absent_u8() or { a + b }
+	subject := match a + b {
+		44 { 1 }
+		else { 2 }
+	}
+	in_list := (a + b) in [u8(44)]
+	return [int(direct), int(from_if), int(from_match), int(from_or), subject,
+		int(in_list), int(from_if / 2)]
+}
+
+fn absent_i16() ?i16 {
+	return none
+}
+
+fn narrow_i16_product_boundaries() []int {
+	a := i16(300)
+	b := i16(300)
+	positive := a > 0
+	direct := a * b
+	from_if := if positive { a * b } else { a }
+	from_match := match positive {
+		true { a * b }
+		else { a }
+	}
+	from_or := absent_i16() or { a * b }
+	subject := match a * b {
+		24464 { 1 }
+		else { 2 }
+	}
+	in_list := (a * b) in [i16(24464)]
+	return [int(direct), int(from_if), int(from_match), int(from_or), subject,
+		int(in_list), int(from_if / 2)]
+}
+
+const narrow_u8_values = $comptime(narrow_u8_boundaries())
+const narrow_i16_product_values = $comptime(narrow_i16_product_boundaries())
+
+fn main() {
+	assert numeric_record.wide == u64(0xffffffffffffffff)
+	assert numeric_record.aliased == MetaWide(0xffffffffffffffff)
+	assert numeric_record.narrow == 250
+	assert numeric_record.fixed == [u64(0xffffffffffffffff), 7]!
+	assert aliased_wide == MetaWide(0xffffffffffffffff)
+	assert $comptime(narrow_add(250, 10)) == narrow_add(250, 10)
+	assert $comptime(narrow_add(250, 10)) == 4
+	assert $comptime(narrow_intermediate(250)) == narrow_intermediate(250)
+	assert $comptime(narrow_intermediate(250)) == 5
+	assert $comptime(signed_narrow(255)) == signed_narrow(255)
+	assert $comptime(signed_narrow(255)) == -1
+	assert $comptime(unsigned_shift(0xf0000000)) == unsigned_shift(0xf0000000)
+	assert $comptime(unsigned_compare(0xffffffffffffffff, 1))
+	assert $comptime(unsigned_divide(0xffffffffffffffff, 3)) == unsigned_divide(0xffffffffffffffff, 3)
+	assert $comptime(single_precision(16777216.0, 1.0)) == single_precision(16777216.0, 1.0)
+	assert narrow_u8_values == [44, 44, 44, 44, 1, 1, 22]
+	assert narrow_u8_values == narrow_u8_boundaries()
+	assert narrow_i16_product_values == [24464, 24464, 24464, 24464, 1, 1, 12232]
+	assert narrow_i16_product_values == narrow_i16_product_boundaries()
+	println('meta numeric ok')
+}
