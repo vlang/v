@@ -15,7 +15,7 @@ fn drop_migration_api_users(mut ctx migrations.Context) ! {
 	migrations.drop_orm_table[MigrationApiUser](mut ctx)!
 }
 
-fn test_v3_migrations_public_api_import_and_orm_helpers() {
+fn test_v_migrations_public_api_import_and_orm_helpers() {
 	mut db := sqlite.connect(':memory:')!
 	defer {
 		db.close() or {}

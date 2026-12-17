@@ -7,8 +7,8 @@ struct ConstMapRangeCase {
 	expected string
 }
 
-fn run_v3_const_map_range_programs(cases []ConstMapRangeCase) {
-	root := os.join_path(os.vtmp_dir(), 'v3_const_map_range_${tempname.unique_token()}')
+fn run_v_const_map_range_programs(cases []ConstMapRangeCase) {
+	root := os.join_path(os.vtmp_dir(), 'v_const_map_range_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
@@ -20,7 +20,7 @@ fn run_v3_const_map_range_programs(cases []ConstMapRangeCase) {
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 		source := 'module ${module_name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), source.replace_once('\nfn main()',
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), source.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
 	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
@@ -38,7 +38,7 @@ fn run_v3_const_map_range_programs(cases []ConstMapRangeCase) {
 }
 
 fn test_const_map_initializer_and_range_high_bound_review_fixes() {
-	run_v3_const_map_range_programs([
+	run_v_const_map_range_programs([
 		ConstMapRangeCase{
 			name:     'const_map_initializer'
 			source:   "const m = map[string]int{\n\t'a': 1\n}\n\nfn main() {\n\tprintln(int_str(m['a']))\n}\n"

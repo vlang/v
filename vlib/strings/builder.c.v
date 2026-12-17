@@ -137,6 +137,52 @@ pub fn (mut b Builder) drain_builder(mut other Builder, other_new_cap int) {
 	other = new_builder(other_new_cap)
 }
 
+// swap exchanges the contents, capacity and storage metadata of two builders
+// without allocating or copying bytes. Both builders remain usable.
+// Swapping a builder with itself does nothing.
+@[inline; manualfree]
+pub fn (mut b Builder) swap(mut other Builder) {
+	// Use a raw stack header so autofree does not clone either allocation.
+	mut tmp := array{}
+	unsafe {
+		vmemcpy(&tmp, &b, int(sizeof(Builder)))
+		vmemmove(&b, &other, int(sizeof(Builder)))
+		vmemcpy(&other, &tmp, int(sizeof(Builder)))
+	}
+}
+
+// transfer_to appends all of b's contents to target, leaving b empty and reusable.
+// An independent empty target exchanges storage with b without copying bytes.
+// Otherwise, target appends the bytes and b is cleared, retaining its capacity
+// unless it shares storage with slices. Aliased buffers detach before transfer.
+// Transferring a builder to itself does nothing.
+@[manualfree]
+pub fn (mut b Builder) transfer_to(mut target Builder) {
+	if voidptr(&b) == voidptr(&target) || b.len == 0 {
+		return
+	}
+	// Compare allocation starts, including slices and buffers advanced by drop().
+	shared_storage := target.data != unsafe { nil }
+		&& unsafe { &u8(b.data) - b.offset == &u8(target.data) - target.offset }
+	if target.len == 0 {
+		if shared_storage {
+			// Do not give b an empty alias that could overwrite the transferred bytes.
+			target = new_builder(0)
+		}
+		b.swap(mut target)
+		return
+	}
+	// Detach the target before growth can invalidate an aliased source.
+	if shared_storage {
+		target = target.clone()
+		// The clone owns independent storage, so growth can free its old buffer.
+		unsafe { target.flags.set(.noslices) }
+	}
+	// The source stays alive until the synchronous append has finished.
+	unsafe { target.write_ptr(b.data, b.len) }
+	b.clear()
+}
+
 // byte_at returns a byte, located at a given index `i`.
 // Note: it can panic, if there are not enough bytes in the strings builder yet.
 @[inline]
@@ -148,6 +194,42 @@ pub fn (b &Builder) byte_at(n int) u8 {
 @[inline]
 pub fn (mut b Builder) write_string(s string) {
 	unsafe { b.write_ptr(s.str, s.len) }
+}
+
+// try_write_string appends the string `s` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `s` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write_string(s string) bool {
+	return b.try_write_ptr(s.str, s.len)
+}
+
+// try_write appends the bytes of `data` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `data` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write(data []u8) bool {
+	return b.try_write_ptr(data.data, data.len)
+}
+
+// try_write_ptr appends `len` bytes from `ptr`, but only within the existing
+// capacity of the buffer. It never grows the buffer.
+@[inline]
+fn (mut b Builder) try_write_ptr(ptr &u8, len int) bool {
+	if len <= 0 {
+		return true
+	}
+	if ptr == unsafe { nil } || len > b.cap - b.len || b.flags.has(.is_slice) {
+		return false
+	}
+	// The source may borrow the builder's buffer, including unused capacity.
+	unsafe {
+		vmemmove(&u8(b.data) + b.len, ptr, len)
+		b.len += len
+	}
+	return true
 }
 
 // write_string_borrowed is an immediate compiler-only consumer of a checked view.

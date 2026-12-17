@@ -41,7 +41,7 @@ fn pe_fixture(machine u16, optional_size int) []u8 {
 	section_offset := 88 + optional_size
 	for i, name in ['.text', 'fullname'] {
 		offset := section_offset + i * 40
-		for j, b in name.bytes() {
+		for j, b in name {
 			data[offset + j] = b
 		}
 		binary.little_endian_put_u32_at(mut data, u32(16 + i), offset + 8)

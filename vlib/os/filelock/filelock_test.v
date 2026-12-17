@@ -81,17 +81,18 @@ fn new_helper_process(path string, lock_mode filelock.LockMode, start u64, len u
 
 fn wait_for_lock(mut p os.Process) {
 	mut output := ''
-	for _ in 0 .. 50 {
+	timer := time.new_stopwatch()
+	for {
 		if p.is_pending(.stdout) {
 			output += p.stdout_read()
 			if output.contains('locked') {
 				return
 			}
 		}
-		if !p.is_alive() {
+		if !p.is_alive() || timer.elapsed() >= 500 * time.millisecond {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	if p.is_alive() {
 		p.signal_kill()

@@ -10,7 +10,7 @@ import v.pref
 // cache, while the transform's disposable arena was current: a map of that cache that grew there
 // was left pointing into freed memory (issue #30211).
 fn test_resolution_views_made_before_the_transform_use_its_type_cache() {
-	path := os.join_path(os.vtmp_dir(), 'v3_transform_resolution_views_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_transform_resolution_views_${os.getpid()}.v')
 	os.write_file(path, 'module shapes
 pub struct Circle {
 	r int
