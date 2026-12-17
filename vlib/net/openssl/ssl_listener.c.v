@@ -11,8 +11,8 @@ pub struct SSLListener {
 mut:
 	context_mu   &sync.Mutex      = sync.new_mutex()
 	reload_mu    &sync.Mutex      = sync.new_mutex()
-	tcp_listener &net.TcpListener = unsafe { nil }
-	sslctx       &C.SSL_CTX       = unsafe { nil }
+	tcp_listener &net.TcpListener = nil
+	sslctx       &C.SSL_CTX       = nil
 }
 
 // SSLListenerOptions configures the TCP listener used by an SSLListener.
@@ -79,7 +79,7 @@ fn new_server_ssl_context(config SSLConnectConfig) !&C.SSL_CTX {
 		return error('net.openssl SSLListener.init, no root CA provided')
 	}
 
-	ctx := unsafe { C.SSL_CTX_new(C.v_net_openssl_TLS_server_method()) }
+	ctx := C.SSL_CTX_new(C.v_net_openssl_TLS_server_method())
 	if ctx == 0 {
 		return error('net.openssl SSLListener.init, could not get ssl context')
 	}
@@ -127,7 +127,7 @@ fn new_server_ssl_context(config SSLConnectConfig) !&C.SSL_CTX {
 	if config.validate {
 		if !config.in_memory_verification {
 			res = C.SSL_CTX_load_verify_locations(voidptr(ctx), &char(config.verify.str),
-				unsafe { nil })
+				nil)
 			if res != 1 {
 				return error('net.openssl SSLListener.init, SSL_CTX_load_verify_locations failed')
 			}
@@ -137,7 +137,7 @@ fn new_server_ssl_context(config SSLConnectConfig) !&C.SSL_CTX {
 			}
 		}
 		C.SSL_CTX_set_verify(voidptr(ctx),
-			C.SSL_VERIFY_PEER | C.SSL_VERIFY_FAIL_IF_NO_PEER_CERT, unsafe { nil })
+			C.SSL_VERIFY_PEER | C.SSL_VERIFY_FAIL_IF_NO_PEER_CERT, nil)
 	}
 
 	if config.alpn_protocols.len > 0 {
@@ -149,7 +149,7 @@ fn new_server_ssl_context(config SSLConnectConfig) !&C.SSL_CTX {
 			wire << u8(proto.len)
 			wire << proto.bytes()
 		}
-		if C.v_net_openssl_SSL_CTX_set_alpn_select_protos(ctx, wire.data, u32(wire.len)) == unsafe { nil } {
+		if C.v_net_openssl_SSL_CTX_set_alpn_select_protos(ctx, wire.data, u32(wire.len)) == nil {
 			return error('net.openssl SSLListener.init, failed to configure ALPN protocols (requires OpenSSL >= 1.0.2)')
 		}
 	}
@@ -169,7 +169,7 @@ pub fn (mut l SSLListener) reload_certificate() ! {
 	candidate := new_server_ssl_context(l.config)!
 	l.context_mu.@lock()
 	previous := l.sslctx
-	if previous == unsafe { nil } {
+	if previous == nil {
 		l.context_mu.unlock()
 		C.SSL_CTX_free(candidate)
 		return error('net.openssl SSLListener.reload_certificate: listener is closed')
@@ -182,10 +182,10 @@ pub fn (mut l SSLListener) reload_certificate() ! {
 fn (mut l SSLListener) new_ssl() &C.SSL {
 	l.context_mu.@lock()
 	defer { l.context_mu.unlock() }
-	if l.sslctx == unsafe { nil } {
-		return unsafe { nil }
+	if l.sslctx == nil {
+		return nil
 	}
-	return unsafe { &C.SSL(C.SSL_new(l.sslctx)) }
+	return &C.SSL(C.SSL_new(l.sslctx))
 }
 
 // accept accepts a new TCP connection and performs the SSL handshake.
@@ -223,7 +223,7 @@ pub fn (mut l SSLListener) accept_without_handshake() !&SSLConn {
 
 	mut conn := &SSLConn{
 		config:        l.config
-		sslctx:        unsafe { nil } // Accepted connections must not free the listener's shared SSL context.
+		sslctx:        nil  // Accepted connections must not free the listener's shared SSL context.
 		ssl:           ssl
 		handle:        tcp_conn.sock.handle
 		duration:      tcp_conn.read_timeout()
@@ -270,13 +270,13 @@ pub fn (mut conn SSLConn) accept_handshake() ! {
 pub fn (mut l SSLListener) shutdown() ! {
 	l.context_mu.@lock()
 	ctx := l.sslctx
-	l.sslctx = unsafe { nil }
+	l.sslctx = nil
 	l.context_mu.unlock()
-	if ctx != unsafe { nil } {
+	if ctx != nil {
 		C.SSL_CTX_free(ctx)
 	}
-	if l.tcp_listener != unsafe { nil } {
+	if l.tcp_listener != nil {
 		l.tcp_listener.close()!
-		l.tcp_listener = unsafe { nil }
+		l.tcp_listener = nil
 	}
 }

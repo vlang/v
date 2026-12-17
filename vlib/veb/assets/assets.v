@@ -299,8 +299,60 @@ pub fn minify_css(css string) string {
 	return sb.str()
 }
 
+// js_before_line_comment returns the code part of one JS line: a `//` comment
+// marker outside a quoted string or a `/* ... */` block comment ends it, so a
+// joined line cannot be swallowed by the comment of the line before it.
+// `in_block_start` and `in_template_start` say whether a block comment or a
+// template literal is open at the start of the line; the second and third
+// return values say whether one is still open at its end. Block comments
+// themselves are kept. Regex literals and `${}` inside template literals are
+// not distinguished.
+fn js_before_line_comment(line string, in_block_start bool, in_template_start bool) (string, bool, bool) {
+	mut in_block := in_block_start
+	mut quote := if in_template_start { u8(`\``) } else { u8(0) }
+	mut i := 0
+	for i < line.len {
+		c := line[i]
+		if in_block {
+			if c == `*` && i + 1 < line.len && line[i + 1] == `/` {
+				in_block = false
+				i += 2
+				continue
+			}
+		} else if quote != 0 {
+			if c == `\\` {
+				// Skip the escaped character, which may be the closing quote.
+				i += 2
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+		} else if c == `\\` {
+			// Skip an escaped character outside a string too, e.g. `\/` in a
+			// regex literal, so `/^https?:\/\//` does not start a comment.
+			i += 2
+			continue
+		} else if c == `'` || c == `"` || c == `\`` {
+			quote = c
+		} else if c == `/` && i + 1 < line.len && line[i + 1] == `*` {
+			// A `//` inside a block comment, e.g. a URL in a licence banner,
+			// must not cut the line before the closing `*/`.
+			in_block = true
+			i += 2
+			continue
+		} else if c == `/` && i + 1 < line.len && line[i + 1] == `/` {
+			return line[..i], false, false
+		}
+		i++
+	}
+	return line, in_block, quote == `\``
+}
+
 // TODO: implement proper minification
 // minify_js joins non-empty trimmed lines without trailing whitespace.
+// Line comments are dropped before joining so they cannot comment out the
+// next line of code.
 @[manualfree]
 pub fn minify_js(js string) string {
 	mut lines := js.split('\n')
@@ -310,8 +362,14 @@ pub fn minify_js(js string) string {
 		unsafe { sb.free() }
 	}
 
+	mut in_block_comment := false
+	mut in_template := false
 	for line in lines {
-		trimmed := line.trim_space()
+		code, still_in_block, still_in_template := js_before_line_comment(line, in_block_comment,
+			in_template)
+		in_block_comment = still_in_block
+		in_template = still_in_template
+		trimmed := code.trim_space()
 		if trimmed != '' {
 			if sb.len > 0 {
 				sb.write_u8(` `)

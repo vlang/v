@@ -21,6 +21,9 @@ const arm64_hinted_budget = 200
 const arm64_inline_struct_limit = 48
 const inline_call_cost = 12
 const inline_caller_growth_limit = 4000
+// A callee this cheap costs about as much as the call it replaces, so the
+// caller growth limit does not apply to it.
+const arm64_inline_tiny_cost = 75
 
 fn inline_functions(mut m ssa.Module) {
 	mut state := []u8{len: m.funcs.len}
@@ -139,8 +142,14 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 					returned = true
 					cost++
 				}
-				.inline_asm, .call_sret, .switch_ {
+				.inline_asm, .call_sret {
 					return -1
+				}
+				.switch_ {
+					if m.target.arch != 'arm64' {
+						return -1
+					}
+					cost++
 				}
 				.alloca {
 					if instr.operands.len > 0 && m.values[instr.operands[0]].kind != .constant {
@@ -183,7 +192,8 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 				at++
 				continue
 			}
-			if callee == caller || costs[callee] < 0 || grown > inline_caller_growth_limit
+			tiny := m.target.arch == 'arm64' && costs[callee] <= arm64_inline_tiny_cost
+			if callee == caller || costs[callee] < 0 || (grown > inline_caller_growth_limit && !tiny)
 				|| !inline_arguments_match(m, val_id, callee) {
 				at++
 				continue

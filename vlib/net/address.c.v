@@ -264,7 +264,7 @@ pub fn resolve_ipaddrs(addr string, family AddrFamily, typ SocketType) ![]Addr {
 	hints.ai_socktype = int(typ)
 	hints.ai_flags = C.AI_PASSIVE
 
-	results := &C.addrinfo(unsafe { nil })
+	results := &C.addrinfo(nil)
 
 	sport := '${port}'
 	defer {

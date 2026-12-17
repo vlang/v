@@ -2,6 +2,7 @@ module bcrypt
 
 import crypto.rand
 import crypto.blowfish
+import crypto.subtle
 
 pub const min_cost = 4
 pub const max_cost = 31
@@ -66,7 +67,11 @@ pub fn compare_hash_and_password(password []u8, hashed_password []u8) ! {
 		minor: p.minor
 	}
 
-	if p.hash_u8() != other_p.hash_u8() {
+	// Compare in constant time, so that the position of a mismatch is not
+	// observable through timing.
+	computed := p.hash_u8()
+	expected := other_p.hash_u8()
+	if subtle.constant_time_compare(computed, expected) != 1 {
 		return error('mismatched hash and password')
 	}
 }
