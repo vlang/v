@@ -158,7 +158,7 @@ fn Boolean.decode_with_rule(src []u8, loc int, rule EncodingRule) !(Boolean, int
 	if content_pos >= src.len || content_pos + length > src.len {
 		return error('Boolean: truncated payload bytes')
 	}
-	payload := unsafe { src[content_pos..content_pos + length] }
+	payload := src[content_pos..content_pos + length]
 
 	// boolean value should be encoded in single byte
 	res := Boolean.from_bytes_with_rule(payload, rule)!

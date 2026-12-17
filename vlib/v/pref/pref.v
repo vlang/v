@@ -622,7 +622,7 @@ pub fn (p &Preferences) get_module_path(mod string, importing_file_path string) 
 	if sibling_path != '' {
 		return sibling_path
 	}
-	// 5. ~/.vmodules (or $VMODULES)
+	// 5. the platform module directory (or $VMODULES)
 	if vmodules_path := module_path_from_search_root(mod, mod_path, vmodules_dir()) {
 		return vmodules_path
 	}
@@ -999,13 +999,13 @@ pub fn (p &Preferences) installed_module_roots() []string {
 	return roots
 }
 
-// vmodules_dir returns the user's global modules directory ($VMODULES or ~/.vmodules).
+// vmodules_dir preserves an explicit module search list and uses the OS default otherwise.
 fn vmodules_dir() string {
 	env_dir := os.getenv('VMODULES')
 	if env_dir.len > 0 {
 		return env_dir
 	}
-	return os.join_path_single(os.home_dir(), '.vmodules')
+	return os.vmodules_dir()
 }
 
 // file_has_incompatible_os_suffix converts file has incompatible os suffix data for pref.

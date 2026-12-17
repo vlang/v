@@ -6,10 +6,12 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
-	m                   &ssa.Module  = unsafe { nil }
-	macho               &MachOObject = unsafe { nil }
-	text_words          []u32
-	fallthrough_block   int = -1
+	m                 &ssa.Module  = unsafe { nil }
+	macho             &MachOObject = unsafe { nil }
+	text_words        []u32
+	fallthrough_block int = -1
+	// The loop-continuing successor of each rotated loop test.
+	rotated_body        map[int]int
 	stack_offsets       []i32
 	alloca_offsets      []i32
 	alloca_sizes        []i32
@@ -952,38 +954,127 @@ fn (g &Gen) ends_in_trap(block int) bool {
 	return g.m.instrs[g.m.values[last].index].op == .unreachable
 }
 
-fn (mut g Gen) gen_blocks(func &ssa.Function) {
-	chain := g.can_chain_blocks(func)
+// block_emission_order lays blocks out along control flow when every block
+// ends explicitly, and keeps the SSA order otherwise.
+fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
+	mut order := []int{cap: func.blocks.len}
+	if !g.can_chain_blocks(func) {
+		for b in func.blocks {
+			order << int(b)
+		}
+		return order
+	}
+	mut placed := map[int]bool{}
 	mut cursor := 0
 	mut next := -1
-	for bi in 0 .. func.blocks.len {
+	for _ in 0 .. func.blocks.len {
 		if next < 0 {
-			for (g.block_offset(func.blocks[cursor]) or { -1 }) >= 0 { cursor++ }
+			for int(func.blocks[cursor]) in placed { cursor++ }
 			next = int(func.blocks[cursor])
 		}
 		blk_id := next
-		g.set_block_offset(blk_id, g.text_offset())
-		if chain {
-			// Follow an unplaced successor so jumps disappear and conditional
-			// branches need only one target. Restart at the first gap on a join.
-			left, right := g.regalloc_successors(blk_id)
-			left_free := left >= 0 && (g.block_offset(left) or { -1 }) < 0
-			right_free := right >= 0 && (g.block_offset(right) or { -1 }) < 0
-			// Prefer the continuation of a conditional guard over its body.
-			// Keep a trapping successor out of line on either edge.
-			next = if left_free && right_free && !g.ends_in_trap(right) {
-				right
-			} else if left_free {
-				left
-			} else if right_free {
-				right
-			} else {
-				-1
-			}
+		placed[blk_id] = true
+		order << blk_id
+		// Follow an unplaced successor so jumps disappear and conditional
+		// branches need only one target. Restart at the first gap on a join.
+		left, right := g.regalloc_successors(blk_id)
+		left_free := left >= 0 && left !in placed
+		right_free := right >= 0 && right !in placed
+		// Prefer the continuation of a conditional guard over its body.
+		// Keep a trapping successor out of line on either edge.
+		next = if left_free && right_free && !g.ends_in_trap(right) {
+			right
+		} else if left_free {
+			left
+		} else if right_free {
+			right
 		} else {
-			next = int(func.blocks[bi + 1] or { -1 })
+			-1
 		}
-		g.fallthrough_block = next
+	}
+	g.rotate_loops(mut order)
+	return order
+}
+
+// rotate_loops moves a loop header that tests the loop condition after the
+// last block that jumps back to it, as LLVM's block placement rotates loops.
+// The latch then falls into the test and the test branches back into the
+// body: one taken branch per iteration instead of a test and a jump.
+fn (mut g Gen) rotate_loops(mut order []int) {
+	g.rotated_body.clear()
+	mut pos := map[int]int{}
+	for i in 1 .. order.len {
+		header := order[i]
+		pos.clear()
+		for j, b in order {
+			pos[b] = j
+		}
+		h := pos[header]
+		// A moved header comes up again later in the order.
+		if h == 0 || h + 1 >= order.len || header in g.rotated_body {
+			continue
+		}
+		left, right := g.regalloc_successors(header)
+		if right < 0 || left == right {
+			continue
+		}
+		// Codegen does not keep predecessor lists: scan the later blocks.
+		mut latch := -1
+		// The first latch in layout order ends the chain that follows the
+		// body; later ones are usually `continue` paths.
+		for p in h + 1 .. order.len {
+			l, r := g.regalloc_successors(order[p])
+			if l == header && r < 0 {
+				latch = order[p]
+				break
+			}
+		}
+		if latch < 0 {
+			continue
+		}
+		// Exactly one successor must continue the loop.
+		left_loops := g.reaches_without(left, latch, header)
+		if left_loops == g.reaches_without(right, latch, header) {
+			continue
+		}
+		g.rotated_body[header] = if left_loops { left } else { right }
+		l := pos[latch]
+		for j in h .. l {
+			order[j] = order[j + 1]
+		}
+		order[l] = header
+	}
+}
+
+// reaches_without reports whether `to` is reachable from `from` on paths
+// that avoid `avoid`.
+fn (g &Gen) reaches_without(from int, to int, avoid int) bool {
+	if from == avoid {
+		return false
+	}
+	mut seen := map[int]bool{}
+	mut work := [from]
+	for work.len > 0 {
+		b := work.pop()
+		if b == to {
+			return true
+		}
+		if b in seen || b == avoid {
+			continue
+		}
+		seen[b] = true
+		l, r := g.regalloc_successors(b)
+		if l >= 0 { work << l }
+		if r >= 0 { work << r }
+	}
+	return false
+}
+
+fn (mut g Gen) gen_blocks(func &ssa.Function) {
+	order := g.block_emission_order(func)
+	for bi, blk_id in order {
+		g.set_block_offset(blk_id, g.text_offset())
+		g.fallthrough_block = order[bi + 1] or { -1 }
 		blk := g.m.blocks[blk_id]
 		block_start := g.text_words.len
 		g.last_spill_end = 0
@@ -2522,7 +2613,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			then_blk := int(instr.operands[1])
 			else_blk := int(instr.operands[2])
-			branch_true := else_blk == g.fallthrough_block
+			// With neither successor next, branch conditionally to a block
+			// already placed (a loop's back edge) and jump to the other.
+			// A rotated loop test branches back into the body and jumps out.
+			backward_then := then_blk != g.fallthrough_block && else_blk != g.fallthrough_block
+				&& (g.rotated_body[int(instr.block)] or { -1 }) == then_blk
+			branch_true := else_blk == g.fallthrough_block || backward_then
 			target := if branch_true { then_blk } else { else_blk }
 			// In the long form, invert the condition to skip the unconditional B.
 			test_true := branch_true != g.long_branches
@@ -2586,6 +2682,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			if !branch_true && then_blk != g.fallthrough_block {
 				g.emit_branch_to_block(then_blk)
+			} else if backward_then {
+				g.emit_branch_to_block(else_blk)
 			}
 		}
 		.jmp {

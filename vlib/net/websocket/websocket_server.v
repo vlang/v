@@ -205,7 +205,7 @@ fn (mut s Server) handle_accepted_connection(conn &net.TcpConn, transport ?Serve
 	mut server_client := &ServerClient{
 		resource_name: 'GET'
 		client_key:    key
-		client:        unsafe { c }
+		client:        c
 		server:        unsafe { &s }
 	}
 	digest := create_key_challenge_response(key)!

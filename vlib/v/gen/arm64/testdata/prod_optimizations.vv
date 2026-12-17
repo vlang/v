@@ -1,5 +1,84 @@
 module main
 
+struct Big {
+mut:
+	a int
+	b int
+	c int
+}
+
+// `item` is read only before anything is written, so it is read in place.
+@[noinline]
+fn big_sum(item Big) int {
+	return item.a + item.b + item.c
+}
+
+// Writing through `items` changes the caller's element, which `item` must
+// not observe: this parameter keeps its copy.
+@[noinline]
+fn big_after_write(mut items []Big, item Big) int {
+	items[0].a = 100
+	return item.a + item.b
+}
+
+struct Owner {
+	index int
+	gen   int
+	name  string
+	key   string
+}
+
+// The literal is written straight into the option's payload.
+@[noinline]
+fn owner_at(names []string, i int) ?Owner {
+	if i < 0 || i >= names.len {
+		return none
+	}
+	return Owner{
+		index: i
+		gen:   i * 2
+		name:  names[i]
+		key:   names[names.len - 1 - i]
+	}
+}
+
+// Many-arm matches become a binary search over the case values.
+@[noinline]
+fn sparse_code(x int) int {
+	return match x {
+		-100 { 1 }
+		-7 { 2 }
+		0 { 3 }
+		3 { 4 }
+		9 { 5 }
+		1000 { 6 }
+		1 << 40 { 7 }
+		else { 0 }
+	}
+}
+
+struct PassInfo {
+	name string
+	a    int
+	b    int
+	pad  [6]u64
+}
+
+@[noinline]
+fn pass_inner(x int, info PassInfo, y int, other PassInfo) int {
+	return info.a + other.b * 10 + x + y * 100
+}
+
+// Both records are passed on in place, with argument registers shuffled
+// around the incoming pointers.
+@[noinline]
+fn pass_outer(first PassInfo, second PassInfo) int {
+	if first.a == 99 {
+		return -1
+	}
+	return pass_inner(5, second, 7, first)
+}
+
 struct Prim {
 	name string
 }
@@ -115,6 +194,69 @@ fn stale_copies(mut arr []Wide) string {
 	return '${z.a} ${z.b} ${z2.a} ${z3.a} ${z4.a} ${z4.b} ${s}'
 }
 
+struct Lexer {
+mut:
+	lit string
+}
+
+// lex merges string literals and a slice in one value and stores it into a
+// receiver field: the store must stay even though `lex` reads only `len`.
+@[noinline]
+fn (mut l Lexer) lex(src string, c u8) int {
+	l.lit = if c == `a` {
+		'alpha'
+	} else if c == `b` {
+		src[1..]
+	} else {
+		''
+	}
+	return l.lit.len
+}
+
+struct ChainNode {
+	next &ChainNode = unsafe { nil }
+	v    int
+}
+
+// walk_chain and nest_loops have loops whose test is laid out after the
+// latch, with `continue` and `break` edges back to the test and out.
+@[noinline]
+fn walk_chain(h &ChainNode, stop &ChainNode) int {
+	mut s := 0
+	mut p := unsafe { h }
+	for p != unsafe { nil } && voidptr(p) != voidptr(stop) {
+		if p.v % 7 == 3 {
+			p = p.next
+			continue
+		}
+		s += p.v
+		p = p.next
+	}
+	return s
+}
+
+@[noinline]
+fn nest_loops(n int) int {
+	mut t := 0
+	for i in 0 .. n {
+		mut j := i
+		for j > 0 {
+			t += j & 3
+			j >>= 1
+			if t > 1000000 {
+				break
+			}
+		}
+		for k := 0; k < 3; k++ {
+			if k == i % 3 {
+				continue
+			}
+			t++
+		}
+	}
+	return t
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -163,4 +305,46 @@ fn main() {
 	println(elem_name(arr))
 	println(elem_name(Ty(Ptr{ base_type: &arr })))
 	println(elem_name(elem))
+	mut bigs := [Big{
+		a: 1
+		b: 2
+		c: 3
+	}]
+	println('${big_sum(bigs[0])} ${big_after_write(mut bigs, bigs[0])} ${bigs[0].a}')
+	owner := owner_at(['x', 'y', 'z'], 0) or { Owner{} }
+	missing := owner_at(['x'], 3) or { Owner{
+		name: 'none'
+	} }
+	println('${owner.index} ${owner.gen} ${owner.name} ${owner.key} ${missing.name}')
+	mut codes := []int{}
+	for x in [-101, -100, -8, -7, -1, 0, 1, 3, 9, 10, 1000, 1 << 40, (1 << 40) + 1] {
+		codes << sparse_code(x)
+	}
+	println(codes.str())
+	pa := PassInfo{
+		name: 'a'
+		a:    1
+		b:    2
+	}
+	pb := PassInfo{
+		name: 'b'
+		a:    3
+		b:    4
+	}
+	println('${pass_outer(pa, pb)} ${pass_outer(pb, pa)}')
+	mut lx := Lexer{}
+	n := lx.lex('xyz', `b`)
+	println('${n} ${lx.lit} ${lx.lex('q', `a`)} ${lx.lit} ${lx.lex('q', `c`)}|${lx.lit}|')
+	mut chain := &ChainNode(unsafe { nil })
+	mut stop := &ChainNode(unsafe { nil })
+	for i in 0 .. 100 {
+		chain = &ChainNode{
+			next: chain
+			v:    i
+		}
+		if i == 10 {
+			stop = chain
+		}
+	}
+	println('${walk_chain(chain, unsafe { nil })} ${walk_chain(chain, stop)} ${nest_loops(1000)}')
 }

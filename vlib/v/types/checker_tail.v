@@ -2479,7 +2479,7 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 				value_id := tc.a.child(&node, i)
 				if !tc.record_null_constant_reference_error(.return_mismatch, value_id,
 					multi.types[i]) {
-					tc.warn_null_return_from_safe_fn(value_id, multi.types[i])
+					tc.record_null_return_from_safe_fn_error(value_id, multi.types[i])
 				}
 			}
 		}
@@ -2493,26 +2493,28 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 	if tc.record_null_constant_reference_error(.return_mismatch, child_id, payload) {
 		return true
 	}
-	tc.warn_null_return_from_safe_fn(child_id, payload)
+	tc.record_null_return_from_safe_fn_error(child_id, payload)
 	return false
 }
 
-// warn_null_return_from_safe_fn warns when a function that is not `@[unsafe]` returns a
-// null pointer as the non-option reference `expected`, including `unsafe { nil }` and a
-// `return nil` inside an `unsafe` block. Callers of a safe function expect a valid
-// reference; a missing value is `?&T`. `voidptr` and C string (`&u8`, `&char`) results,
-// raw buffers rather than references to a V value, are left alone, and so are `.c.v`
-// and translated files, as they are by the null constant rule.
-fn (mut tc TypeChecker) warn_null_return_from_safe_fn(expr_id flat.NodeId, expected Type) {
+// record_null_return_from_safe_fn_error rejects a null pointer returned as the non-option
+// reference `expected` by a function that is not `@[unsafe]`, including `unsafe { nil }`
+// and a `return nil` inside an `unsafe` block. Callers of a safe function expect a valid
+// reference; a missing value is `?&T`. `voidptr`, C string (`&u8`, `&char`) and C struct
+// (`&C.T`) results, raw buffers and C-owned handles rather than references to a V value,
+// are left alone, and so are `.c.v` and translated files, as they are by the null
+// constant rule.
+fn (mut tc TypeChecker) record_null_return_from_safe_fn_error(expr_id flat.NodeId, expected Type) {
 	depth, base := type_pointer_depth_and_base(expected)
 	if depth == 0 || unalias_type(expected) !is Pointer || fn_param_is_voidptr_type(expected)
 		|| (depth == 1 && is_c_char_type(unalias_type(base)))
 		|| tc.translated_files[tc.cur_file] || tc.cur_file.ends_with('.c.v')
-		|| !tc.expr_is_null_pointer_value(expr_id) || tc.current_fn_declared_unsafe() {
+		|| !tc.expr_is_null_pointer_value(expr_id) || tc.current_fn_declared_unsafe()
+		|| unalias_type(base).name().starts_with('C.') {
 		return
 	}
 	type_name := call_argument_type_name(expected)
-	tc.record_warning_at(.return_mismatch, 'a function that is not `@[unsafe]` should not return a null `${type_name}`; return `?${type_name}` or mark the function `@[unsafe]`',
+	tc.record_error_at(.return_mismatch, 'a function that is not `@[unsafe]` cannot return a null `${type_name}`; return `?${type_name}` or mark the function `@[unsafe]`',
 		expr_id, tc.a.node(expr_id).pos)
 }
 

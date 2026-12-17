@@ -1052,7 +1052,7 @@ fn (mut s Scalar) signed_radix16() []i8 {
 		mut carry := (digits[i] + 8) >> 4
 
 		// digits[i] -= unsafe { carry * 16 } // original one
-		digits[i] -= unsafe { carry * 16 } // carry * 16 == carry *
+		digits[i] -= carry * 16 // carry * 16 == carry *
 
 		digits[i + 1] += carry
 	}

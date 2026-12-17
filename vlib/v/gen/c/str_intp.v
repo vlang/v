@@ -678,9 +678,12 @@ fn (mut g FlatGen) merge_string_literal_usage(w &FlatGen, common_len int, remap 
 
 // fixed_float_buffer_helper preserves v_f64_fixed's shortest-decimal rounding without
 // materializing its intermediate decimal string. The caller reserves precision + 312 bytes.
-// The rounding term is added only when the shortest digits go past the requested precision:
-// adding it to a value that needs no rounding can move it by one ulp, which then shows up
-// as a wrong last digit (`${8068285150000.0:.3f}` printed `8068285150000.001`).
+// When the shortest digits go past the requested precision, they are rounded as an integer;
+// the exact value is on the same side of the halfway point as the shortest digits, unless the
+// shortest digits are exactly halfway. Only then is the rounding term added to the f64, as the
+// exact value may be just below halfway (`${2.675:.2f}` is `2.67`). Adding it in other cases
+// can move the value by one ulp, which then shows up as a wrong last digit
+// (`${406764.17720767204:.10f}` printed `406764.1772076721`, and `${0.0065:.3f}` `0.006`).
 fn (mut g FlatGen) fixed_float_buffer_helper() {
 	if !g.can_use_fixed_float_buffer() {
 		return
@@ -690,14 +693,21 @@ fn (mut g FlatGen) fixed_float_buffer_helper() {
 	g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out) {')
 	g.writeln(' if (!isfinite(x)) return f64__str(x);')
 	g.writeln(' union { double f; u64 u; } bits; bits.f = fabs(x);')
-	g.writeln(' strconv__Dec64 d;')
-	g.writeln(' for (int pass = 0;; ++pass) {')
-	g.writeln('  u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
-	g.writeln('  multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
-	g.writeln('  d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
-	g.writeln('  while (d.e < 0 && d.m % 10 == 0) { d.m /= 10; d.e++; }')
-	g.writeln('  if (pass > 0 || -d.e <= precision) break;')
-	g.writeln('  bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
+	g.writeln(' u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
+	g.writeln(' multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
+	g.writeln(' strconv__Dec64 d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln(' while (d.e < 0 && d.m % 10 == 0) { d.m /= 10; d.e++; }')
+	g.writeln(' if (-d.e > precision) {')
+	g.writeln('  int drop = -d.e - precision; u64 p = 1, r = d.m;')
+	g.writeln('  if (drop <= 18) { for (int i = 0; i < drop; ++i) p *= 10; r = d.m % p; }')
+	g.writeln('  if (drop > 18) { d.m = 0; d.e = -precision; }')
+	g.writeln('  else if (r != p - r) { d.m = d.m / p + (r > p - r ? 1 : 0); d.e = -precision; }')
+	g.writeln('  else {')
+	g.writeln('   bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
+	g.writeln('   mant = bits.u & 0x000fffffffffffffull; exp = (bits.u >> 52) & 0x7ff;')
+	g.writeln('   exact = strconv__f64_to_decimal_exact_int(mant, exp);')
+	g.writeln('   d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln('  }')
 	g.writeln(' }')
 	g.writeln(' u8 digits[32]; int count = 0; u64 m = d.m;')
 	g.writeln(" do { digits[count++] = (u8)('0' + m % 10); m /= 10; } while (m != 0);")

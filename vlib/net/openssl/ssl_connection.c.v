@@ -13,8 +13,8 @@ mut:
 pub:
 	config SSLConnectConfig
 pub mut:
-	sslctx        &C.SSL_CTX = unsafe { nil }
-	ssl           &C.SSL     = unsafe { nil }
+	sslctx        &C.SSL_CTX = nil
+	ssl           &C.SSL     = nil
 	handle        int
 	duration      time.Duration
 	write_timeout time.Duration = net.tcp_default_write_timeout
@@ -52,8 +52,8 @@ pub fn new_ssl_conn(config SSLConnectConfig) !&SSLConn {
 	mut conn := &SSLConn{
 		config:        config
 		write_timeout: config.write_timeout
-		sslctx:        unsafe { nil }
-		ssl:           unsafe { nil }
+		sslctx:        nil
+		ssl:           nil
 		handle:        0
 	}
 	conn.init() or { return err }
@@ -107,10 +107,10 @@ pub fn (mut s SSLConn) close() ! {
 // handshake (e.g. 'h2' or 'http/1.1'), or an empty string if no protocol
 // was negotiated.
 pub fn (s &SSLConn) negotiated_alpn() string {
-	mut data := &u8(unsafe { nil })
+	mut data := &u8(nil)
 	mut length := u32(0)
 	C.v_net_openssl_get0_alpn_selected(voidptr(s.ssl), voidptr(&data), &length)
-	if length == 0 || data == unsafe { nil } {
+	if length == 0 || data == nil {
 		return ''
 	}
 	// data points into OpenSSL-owned memory and is not NUL-terminated; copy it.
@@ -123,7 +123,7 @@ pub fn (mut s SSLConn) shutdown() ! {
 		eprintln(@METHOD)
 	}
 
-	if s.ssl != unsafe { nil } {
+	if s.ssl != nil {
 		deadline := ssl_timeout_deadline(s.duration)
 		mut shutdown_done := false
 
@@ -164,15 +164,15 @@ pub fn (mut s SSLConn) shutdown() ! {
 		}
 
 		// Always free SSL object first.
-		if s.ssl != unsafe { nil } {
-			unsafe { C.SSL_free(voidptr(s.ssl)) }
-			s.ssl = unsafe { nil }
+		if s.ssl != nil {
+			C.SSL_free(voidptr(s.ssl))
+			s.ssl = nil
 		}
 	}
 
-	if s.sslctx != unsafe { nil } {
+	if s.sslctx != nil {
 		C.SSL_CTX_free(s.sslctx)
-		s.sslctx = unsafe { nil }
+		s.sslctx = nil
 	}
 
 	if s.owns_socket {
@@ -189,24 +189,24 @@ fn (mut s SSLConn) init() ! {
 	if s.config.validate && C.v_net_openssl_has_x509_identity_checks() != 1 {
 		return error('net.openssl SSLConn.init, certificate identity validation requires OpenSSL 1.0.2 or newer')
 	}
-	s.sslctx = unsafe { C.SSL_CTX_new(C.SSLv23_client_method()) }
+	s.sslctx = C.SSL_CTX_new(C.SSLv23_client_method())
 	if s.sslctx == 0 {
 		return error('net.openssl Could not get ssl context')
 	}
 	mut initialized := false
 	defer {
 		if !initialized {
-			if s.ssl != unsafe { nil } {
+			if s.ssl != nil {
 				C.SSL_free(voidptr(s.ssl))
-				s.ssl = unsafe { nil }
+				s.ssl = nil
 			}
 			C.SSL_CTX_free(s.sslctx)
-			s.sslctx = unsafe { nil }
+			s.sslctx = nil
 		}
 	}
 
 	if s.config.validate {
-		C.SSL_CTX_set_verify(s.sslctx, C.SSL_VERIFY_PEER, unsafe { nil })
+		C.SSL_CTX_set_verify(s.sslctx, C.SSL_VERIFY_PEER, nil)
 		C.SSL_CTX_set_verify_depth(s.sslctx, 4)
 		C.SSL_CTX_set_options(s.sslctx, C.SSL_OP_NO_COMPRESSION)
 		res := if s.config.verify == '' {
@@ -215,7 +215,7 @@ fn (mut s SSLConn) init() ! {
 			C.v_net_openssl_SSL_CTX_load_verify_memory(s.sslctx, s.config.verify.str,
 				uint(s.config.verify.len))
 		} else {
-			C.SSL_CTX_load_verify_locations(s.sslctx, &char(s.config.verify.str), unsafe { nil })
+			C.SSL_CTX_load_verify_locations(s.sslctx, &char(s.config.verify.str), nil)
 		}
 		if res != 1 {
 			return error('net.openssl SSLConn.init, could not load root CA')
@@ -250,7 +250,7 @@ fn (mut s SSLConn) init() ! {
 		}
 	}
 
-	s.ssl = unsafe { &C.SSL(C.SSL_new(s.sslctx)) }
+	s.ssl = &C.SSL(C.SSL_new(s.sslctx))
 	if s.ssl == 0 {
 		return error('net.openssl Could not create OpenSSL instance')
 	}
@@ -299,12 +299,12 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	defer {
 		if !connected {
 			if s.ssl != 0 {
-				unsafe { C.SSL_free(voidptr(s.ssl)) }
-				s.ssl = unsafe { nil }
+				C.SSL_free(voidptr(s.ssl))
+				s.ssl = nil
 			}
 			if s.sslctx != 0 {
 				C.SSL_CTX_free(s.sslctx)
-				s.sslctx = unsafe { nil }
+				s.sslctx = nil
 			}
 			s.handle = 0
 		}
@@ -331,7 +331,7 @@ fn (s &SSLConn) verify_hostname(hostname string) ! {
 		return
 	}
 	cert := C.v_net_openssl_get1_peer_certificate(s.ssl)
-	if cert == unsafe { nil } {
+	if cert == nil {
 		return error('net.openssl SSLConn.verify_hostname, the peer sent no certificate')
 	}
 	defer {
@@ -340,7 +340,7 @@ fn (s &SSLConn) verify_hostname(hostname string) ! {
 	ip_result := C.v_net_openssl_x509_check_ip_asc(cert, &char(hostname.str), 0)
 	verified := if ip_result == -2 {
 		C.v_net_openssl_x509_check_host(cert, &char(hostname.str), uint(hostname.len), 0,
-			unsafe { nil }) == 1
+			nil) == 1
 	} else {
 		ip_result == 1
 	}
@@ -364,12 +364,12 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 		if !connected {
 			tcp_conn.close() or {}
 			if s.ssl != 0 {
-				unsafe { C.SSL_free(voidptr(s.ssl)) }
-				s.ssl = unsafe { nil }
+				C.SSL_free(voidptr(s.ssl))
+				s.ssl = nil
 			}
 			if s.sslctx != 0 {
 				C.SSL_CTX_free(s.sslctx)
-				s.sslctx = unsafe { nil }
+				s.sslctx = nil
 			}
 			s.handle = 0
 			s.owns_socket = false
@@ -407,7 +407,7 @@ fn (mut s SSLConn) complete_connect() ! {
 	}
 
 	if s.config.validate {
-		mut pcert := &C.X509(unsafe { nil })
+		mut pcert := &C.X509(nil)
 		for {
 			// Clear the error queue so SSL_get_error() reflects only this call.
 			C.ERR_clear_error()
@@ -481,7 +481,7 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	$if trace_ssl ? {
 		defer(fn) {
 			if len > 0 {
-				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len).hex() }} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
+				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len) }.hex()} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
 			}
 		}
 	}
@@ -553,7 +553,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	mut total_sent := 0
 	$if trace_ssl ? {
 		defer(fn) {
-			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len).hex() }}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
+			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len) }.hex()}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
 		}
 	}
 
@@ -648,7 +648,7 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 			tv_usec: u64(microseconds)
 		}
 		timeval_timeout := if is_infinite {
-			&C.timeval(unsafe { nil })
+			&C.timeval(nil)
 		} else {
 			&tt
 		}
@@ -664,13 +664,13 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 		mut res := -1
 		match test {
 			.read {
-				res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+				res = C.select(handle + 1, &set, nil, nil, timeval_timeout)
 			}
 			.write {
-				res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
+				res = C.select(handle + 1, nil, &set, nil, timeval_timeout)
 			}
 			.except {
-				res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
+				res = C.select(handle + 1, nil, nil, &set, timeval_timeout)
 			}
 		}
 

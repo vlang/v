@@ -142,7 +142,7 @@ pub fn (mut pv PrivateKey) free() {
 		return
 	}
 	subtle.secure_zero(mut pv.key)
-	unsafe { pv.key.free() }
+	pv.key.free()
 	// sets flag to finish
 	pv.done = true
 }

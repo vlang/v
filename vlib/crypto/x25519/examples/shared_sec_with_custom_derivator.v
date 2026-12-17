@@ -13,7 +13,7 @@ struct Sha384Derivator {
 }
 
 // derives a new shared secret by hashing the sec bytes with sha384 hash
-fn (sd Sha384Derivator) derive(sec []u8, opt x25519.DeriveOpts) ![]u8 {
+fn (sd Sha384Derivator) derive(sec []u8, _ x25519.DeriveOpts) ![]u8 {
 	return sha512.sum384(sec)
 }
 

@@ -160,7 +160,7 @@ fn (mut ctx Context) preserve_for_response_writer(mut user_context Context) {
 	}
 	// The retained owner keeps this exact GC buffer alive during the handler.
 	// A direct body replacement therefore cannot match a recycled allocation.
-	share_body := user_context.owned_response_body != unsafe { nil }
+	share_body := user_context.owned_response_body != nil
 		&& user_context.owned_response_body == user_context.res.body.str
 	unsafe { *ctx = user_context }
 	if share_body {
@@ -426,7 +426,7 @@ pub fn (mut ctx Context) send_response_to_client(mimetype string, response strin
 	if ctx.res.status_code == 0 {
 		ctx.res.set_status(.ok)
 	}
-	if ctx.takeover_mode != .none && ctx.conn != unsafe { nil } {
+	if ctx.takeover_mode != .none && ctx.conn != nil {
 		fast_send_resp(mut ctx.conn, ctx.res) or {}
 		ctx.release_response_body()
 	}
@@ -470,7 +470,7 @@ fn (ctx &Context) custom_mime_type(ext string) ?string {
 	if ct := ctx.custom_mime_types[ext] {
 		return ct
 	}
-	if unsafe { ctx.custom_mime_types_ref != nil } {
+	if ctx.custom_mime_types_ref != nil {
 		custom_mime_types := unsafe { *ctx.custom_mime_types_ref }
 		return custom_mime_types[ext]
 	}
@@ -964,7 +964,7 @@ pub fn (mut ctx Context) takeover_conn() {
 }
 
 fn (mut ctx Context) prepare_takeover_conn() {
-	if ctx.conn == unsafe { nil } && ctx.client_fd >= 0 {
+	if ctx.conn == nil && ctx.client_fd >= 0 {
 		// For the fasthttp backend: create a TcpConn from the raw fd on demand.
 		// Keep the fd non-blocking: TcpConn.write() only applies the write
 		// timeout when send() reports it would block (vlang/v#32329), which
@@ -984,7 +984,7 @@ fn (mut ctx Context) prepare_takeover_conn() {
 			read_timeout:  30 * time.second
 			write_timeout: 30 * time.second
 		}
-	} else if ctx.conn != unsafe { nil } {
+	} else if ctx.conn != nil {
 		// The connection exists: make sure it uses non-blocking I/O, so the
 		// write timeout below actually bounds TcpConn.write() (see above).
 		ctx.conn.set_blocking(false) or {}
@@ -1061,7 +1061,7 @@ fn resolved_client_ip(peer string, forwarded_for string, trusted_proxies []strin
 // or remove these single-address headers received from untrusted clients.
 pub fn (ctx &Context) ip() string {
 	mut peer := ''
-	if ctx.conn != unsafe { nil } {
+	if ctx.conn != nil {
 		peer = ctx.conn.peer_ip() or { '' }
 	}
 	if peer == '' && ctx.client_fd >= 0 {
