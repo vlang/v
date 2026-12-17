@@ -32,6 +32,7 @@ println(stack)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Segment tree (range queries and point updates)
+- [x] Fenwick tree (binary indexed tree)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -153,6 +154,17 @@ order, so both commutative operations (`+`, min, max) and non-commutative ones
 `[left, right)` and errors on empty or out-of-range intervals; `update(index,
 value)` replaces one element and recomputes ancestors, erroring on an invalid
 index. Construction is O(n), queries and updates are O(log n).
+
+## Fenwick tree
+
+`new_fenwick_tree[T](values)` builds a binary indexed tree over `values` in O(n)
+using O(n) storage; `T` must support `+`, `-`, and a zero value (signed integers
+and floats work). `len()` and `is_empty()` inspect the tree. `prefix_sum(end)`
+returns the sum of the half-open range `[0, end)`, `range_sum(left, right)`
+returns the sum over `[left, right)` (an empty range returns zero), and
+`point(index)` returns one element. `add(index, delta)` adds to an element and
+`update(index, value)` replaces it; all queries and updates are O(log n) and
+invalid bounds return errors.
 
 ## Ordered B-trees
 
