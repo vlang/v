@@ -655,6 +655,9 @@ pub fn getpid() int {
 		return bf_getpid()
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ?&& !i386 {
+			return int(vlibc_sys_getpid())
+		}
 		return C.getpid()
 	}
 }
@@ -665,18 +668,27 @@ pub fn getppid() int {
 	$if freestanding || syscalls {
 		return bf_getppid()
 	}
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getppid())
+	}
 	return C.getppid()
 }
 
 // getuid returns the real user ID of the calling process.
 @[inline]
 pub fn getuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getuid())
+	}
 	return C.getuid()
 }
 
 // geteuid returns the effective user ID of the calling process.
 @[inline]
 pub fn geteuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_geteuid())
+	}
 	return C.geteuid()
 }
 
