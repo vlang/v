@@ -281,7 +281,7 @@ fn test_optimize_runs_dead_code_elimination_pass() {
 	assert ret_id in m.blocks[entry].instrs
 }
 
-fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_pipeline_checkpoints() {
 	with_env('V3_VERIFY', '1', fn () {
 		mut m := ssa.Module.new()
 		i64_t := m.type_store.get_int(64)
@@ -301,7 +301,7 @@ fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
 	})
 }
 
-fn test_public_optimize_uses_v3_verify_strict_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_strict_pipeline_checkpoints() {
 	with_env('V3_VERIFY', none, fn () {
 		with_env('V3_VERIFY_STRICT', '1', fn () {
 			mut m, entry, ret_id := new_main_returning_zero()
@@ -554,4 +554,35 @@ fn test_dce_preserves_cmpxchg_side_effect() {
 	dead_code_elimination(mut m)
 
 	assert m.blocks[entry].instrs == [cmpxchg_id, ret_id]
+}
+
+fn test_arm64_promotes_only_unaliased_pointer_slots_initialized_once() {
+	for mode in ['direct', 'escape', 'overwrite', 'other_backend'] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{ arch: if mode == 'other_backend' { 'amd64' } else { 'arm64' } }
+		ptr := m.type_store.get_ptr(m.type_store.get_int(64))
+		slot_type := m.type_store.get_ptr(ptr)
+		f := m.new_function('main', ptr)
+		p := m.add_value(.argument, ptr, 'p', 0)
+		m.func_add_param(f, p)
+		entry := m.add_block(f, 'entry')
+		done := m.add_block(f, 'done')
+		slot := m.add_instr(.alloca, entry, slot_type, [])
+		m.add_instr(.store, entry, 0, [p, slot])
+		m.add_instr(.jmp, entry, 0, [ssa.ValueID(done)])
+		if mode == 'overwrite' {
+			m.add_instr(.store, done, 0, [m.get_or_add_const(ptr, '0'), slot])
+		} else if mode == 'escape' {
+			m.add_instr(.bitcast, done, ptr, [slot])
+		}
+		v := m.add_instr(.load, done, ptr, [slot])
+		ret := m.add_instr(.ret, done, 0, [v])
+		rebuild_use_lists(mut m)
+		assert is_promotable(m, slot, true, 0) == (mode == 'direct')
+		if mode == 'direct' {
+			optimize_strict(mut m)
+			assert m.instrs[m.values[ret].index].operands[0] == p
+			assert slot !in m.blocks[entry].instrs
+		}
+	}
 }

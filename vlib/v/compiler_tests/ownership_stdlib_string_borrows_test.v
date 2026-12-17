@@ -188,3 +188,63 @@ fn main() {
 		assert run.output.trim_space() == name, run.output
 	}
 }
+
+fn test_autofree_string_slice_receivers_are_released_after_split() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_string_slice_receiver_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, r"fn slice_receiver(text string) int {
+ parts := text[1..text.len - 1].split(',')
+ assert parts.len == 3
+ assert parts[0] == 'a' && parts[1] == 'b' && parts[2] == 'c'
+ return parts.len
+}
+fn named_slice_receiver(text string) int {
+ slice := text[1..text.len - 1]
+ parts := slice.split(',')
+ assert slice == 'a,b,c'
+ assert parts.len == 3
+ assert parts[0] == 'a' && parts[1] == 'b' && parts[2] == 'c'
+ return parts.len
+}
+fn borrowed_view(text string) {
+ view := text.clone().substr_unsafe(0, text.len)
+ assert view == text
+ eprintln('VIEW LIVE')
+ // The full-length view starts at the original allocation and can free it.
+ unsafe { view.free() }
+}
+fn main() {
+ text := '(a,b,c)'.repeat(1)
+ eprintln('BEGIN slice')
+ assert slice_receiver(text) == 3
+ eprintln('END slice')
+ eprintln('BEGIN named_slice')
+ assert named_slice_receiver(text) == 3
+ eprintln('END named_slice')
+ eprintln('BEGIN borrowed_view')
+ borrowed_view(text)
+ eprintln('END borrowed_view')
+ assert text == '(a,b,c)'
+}
+")!
+	for mode in [['-no-parallel'], []string{}] {
+		out := os.exec([@VEXE, '-b', 'c', '-no-retry-compilation', '-nocache', '-autofree', '-gc',
+			'none', '-d', 'trace_free', ...mode, 'run', source])
+		assert out.exit_code == 0, '${mode}: ${out.output}'
+		// The named receiver is the lifetime control. Buffer growth inside split
+		// can add frees beyond the slice, result array, and three result strings.
+		slice := autofree_string_receiver_trace(out.output, 'slice')
+		named_slice := autofree_string_receiver_trace(out.output, 'named_slice')
+		assert named_slice.count('free ptr:') >= 5, '${mode}: ${out.output}'
+		assert slice.count('free ptr:') == named_slice.count('free ptr:'), '${mode}: ${out.output}'
+		view := autofree_string_receiver_trace(out.output, 'borrowed_view')
+		assert !view.all_before('VIEW LIVE').contains('free ptr:'), '${mode}: ${out.output}'
+		assert view.all_after('VIEW LIVE').count('free ptr:') == 1, '${mode}: ${out.output}'
+	}
+}
+
+fn autofree_string_receiver_trace(output string, region string) string {
+	return output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
+}

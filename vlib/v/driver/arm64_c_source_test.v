@@ -323,7 +323,7 @@ fn test_arm64_object_is_not_published_when_a_header_moved_during_the_compile() {
 		defer { os.rm(first) or {} }
 		assert os.readlink(header)! == two
 		assert first.contains('.tmp.'), first
-		assert inputs.unknown == v3_native_header_cache_bypass
+		assert inputs.unknown == v_native_header_cache_bypass
 		assert arm64_cached_object_with(wrapper, args, text, pref.host_target(), mut stats) == none
 	}
 }
@@ -344,7 +344,7 @@ fn test_arm64_object_declines_reuse_with_a_time_macro_in_a_header() {
 			mut inputs)!
 		defer { os.rm(object) or {} }
 		assert object.contains('.tmp.'), object
-		assert inputs.unknown == v3_native_header_cache_bypass
+		assert inputs.unknown == v_native_header_cache_bypass
 		assert arm64_cache_hit(args, text) == none
 	}
 }

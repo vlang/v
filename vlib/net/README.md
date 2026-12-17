@@ -62,6 +62,32 @@ bracketed IPv6, and results omit brackets and ports. Pass only a host name: `hos
 malformed brackets, empty names, and names containing NUL bytes return errors. DNS results depend
 on the host's resolver configuration and can contain more than one address.
 
+## TLS trust stores
+
+TLS clients that do not receive an explicit CA bundle use the operating system
+trust store: `SSL_CERT_FILE` when set, otherwise the well-known bundle paths on
+Unix-like systems. An existing but empty or unreadable store is an error; it is
+never replaced with public roots. An explicitly configured CA bundle always
+replaces the default store, and a bundle containing any unparseable certificate
+is rejected rather than partially trusted.
+
+Applications that need roots on a system with no trust store can opt in to the
+embedded Mozilla snapshot. Only binaries that import this module contain the
+embedded bundle:
+
+```v
+import net.mbedtls.fallback
+
+fn main() {
+	fallback.install()
+}
+```
+
+On Windows, the mbedTLS/HTTP-3 path does not read the Windows certificate store
+yet: HTTP/1.1 and HTTP/2 use SChannel there, while HTTP/3 needs
+`SSL_CERT_FILE` or the opt-in fallback. Native CryptoAPI and macOS Keychain
+integration is follow-up work.
+
 ## IPv4 subnets
 
 `parse_cidr('192.168.1.77/24')!` creates an `IPNet` retaining the original address and

@@ -37,7 +37,7 @@ fn test_cuid2() {
 	// successive calls
 	// default prng(wyrand), default id length = 24
 	mut g := new()
-	mut ids := []string{}
+	mut ids := []string{cap: 5}
 	for id in g {
 		eprintln(id)
 		// id length should be default length(24)

@@ -11,6 +11,7 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <fcntl.h>
+#include <linux/filter.h>
 #include <netinet/in.h>
 #include <netinet/udp.h>
 #include <sys/socket.h>
@@ -173,6 +174,37 @@ static int viltrum_quic_random(mbedtls_ctr_drbg_context *drbg, uint8_t *p, size_
 	return mbedtls_ctr_drbg_random(drbg, p, n);
 }
 
+// The Retry Integrity Tag's fixed key and nonce for QUIC v1 (RFC 9001 5.8).
+static const uint8_t viltrum_quic_retry_key[16] = {0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d,
+	0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e};
+static const uint8_t viltrum_quic_retry_nonce[12] = {0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2,
+	0x23, 0x98, 0x25, 0xbb};
+
+// viltrum_quic_retry_tag writes the Retry Integrity Tag of the Retry packet pkt (len
+// bytes, without the tag) that answers a client whose first Destination Connection ID
+// was odcid: AES-128-GCM over nothing, with the pseudo-packet as associated data.
+static int viltrum_quic_retry_tag(const uint8_t *odcid, size_t odcid_len, const uint8_t *pkt, size_t len, uint8_t tag[16]) {
+	uint8_t aad[1 + 20 + 256];
+	if (odcid_len > 20 || len > 256) {
+		return -1;
+	}
+	aad[0] = (uint8_t)odcid_len;
+	memcpy(aad + 1, odcid, odcid_len);
+	memcpy(aad + 1 + odcid_len, pkt, len);
+	viltrum_gcm *g = viltrum_gcm_new();
+	if (g == NULL) {
+		return -1;
+	}
+	uint8_t none[16];
+	int ret = viltrum_gcm_init(g, viltrum_quic_retry_key, 16);
+	if (ret == 0) {
+		viltrum_gcm_seal(g, viltrum_quic_retry_nonce, aad, 1 + odcid_len + len, none, none, 0, tag);
+	}
+	viltrum_gcm_wipe(g);
+	free(g);
+	return ret;
+}
+
 // UDP in batches: recvmmsg and sendmmsg over VILTRUM_UDP_BATCH datagrams at a time.
 #define VILTRUM_UDP_BATCH 64
 
@@ -201,6 +233,30 @@ static int viltrum_udp_gso(int fd) {
 
 static viltrum_udp_batch *viltrum_udp_batch_new(void) {
 	return (viltrum_udp_batch *)calloc(1, sizeof(viltrum_udp_batch));
+}
+
+#ifndef SO_ATTACH_REUSEPORT_CBPF
+#define SO_ATTACH_REUSEPORT_CBPF 51
+#endif
+
+// viltrum_udp_steer gives fd's SO_REUSEPORT group (one socket per worker, bound in
+// worker order) a program that picks the socket by the first byte of a datagram's
+// Destination Connection ID, modulo n: our connection IDs start with their worker's
+// index, so a connection's packets reach the worker that holds it whatever the
+// client's address. The program sees the UDP payload. 0, or -1 when the kernel refuses
+// it (before Linux 4.5).
+static int viltrum_udp_steer(int fd, uint32_t n) {
+	struct sock_filter code[] = {
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 0),            // the first byte
+		BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x80, 0, 2), // long header?
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 6),            // long: past version and DCID length
+		BPF_STMT(BPF_JMP | BPF_JA, 1),
+		BPF_STMT(BPF_LD | BPF_B | BPF_ABS, 1), // short: right after the first byte
+		BPF_STMT(BPF_ALU | BPF_MOD | BPF_K, n),
+		BPF_STMT(BPF_RET | BPF_A, 0),
+	};
+	struct sock_fprog prog = {(unsigned short)(sizeof code / sizeof code[0]), code};
+	return setsockopt(fd, SOL_SOCKET, SO_ATTACH_REUSEPORT_CBPF, &prog, sizeof prog);
 }
 
 // viltrum_udp_open binds a non-blocking UDP socket with SO_REUSEPORT to host:port

@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_join_path_lowering_roots_join_path_single() {
-	root := os.join_path(os.vtmp_dir(), 'v3_join_path_markused_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_join_path_markused_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

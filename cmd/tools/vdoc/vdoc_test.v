@@ -78,6 +78,103 @@ fn test_the_search_has_no_results_without_a_section() {
 	}
 }
 
+fn test_html_shell_has_navigation_and_admonitions() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_shell_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(os.join_path(dir, 'src', 'a'))!
+	os.mkdir_all(os.join_path(dir, 'src', 'b'))!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	// A manifest fixes the module root independently of the test runner's temporary path.
+	os.write_file(os.join_path(dir, 'v.mod'), 'Module { name: "shell" }\n')!
+	a_source := '// A module.\n//\n// ::: tip Remember\n// Use `v doc`.\n// :::\nmodule a\n\n// run runs.\npub fn run() {}\n'
+	os.write_file(os.join_path(dir, 'src', 'a', 'a.v'), a_source)!
+	description := 'b'.repeat(159) + '界'
+	os.write_file(os.join_path(dir, 'src', 'b', 'b.v'), '// ${description}extra\nmodule b\n\n// stop stops.\npub fn stop() {}\n')!
+	out := os.join_path(dir, 'html')
+	mut args := [vdoc_exe, 'doc', '-f', 'html', '-m', '-o', out, os.join_path(dir, 'src')]
+	if theme := os.getenv_opt('VDOCTHEME') {
+		args << ['-theme-dir', theme]
+	}
+	res := os.exec_opt(args)!
+	assert res.exit_code == 0, res.output
+	a_html := os.read_file(os.join_path(out, 'a.html'))!
+	assert a_html.contains('<nav class="doc-pager"'), a_html
+	assert a_html.contains('<meta name="description" content="A module.'), a_html
+	assert a_html.contains('<div class="admonition tip">'), a_html
+	assert a_html.contains('<p class="admonition-title">Remember</p>'), a_html
+	assert a_html.contains('href="./b.html"'), a_html
+	b_html := os.read_file(os.join_path(out, 'b.html'))!
+	assert b_html.contains('<meta name="description" content="${description}"')
+	assert utf8.validate_str(b_html)
+	assert b_html.contains('href="./a.html"'), b_html
+}
+
+fn test_a_page_links_to_each_module_once() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_module_links_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	src := os.join_path(dir, 'src')
+	os.mkdir_all(src)!
+	os.write_file(os.join_path(dir, 'v.mod'), 'Module { name: "links" }\n')!
+	// The two programs have the same module name, and so the same page.
+	for folder, mod in {
+		'alib':  'alib'
+		'prog1': 'main'
+		'prog2': 'main'
+		'zlib':  'zlib'
+	} {
+		os.mkdir_all(os.join_path(src, folder))!
+		os.write_file(os.join_path(src, folder, '${folder}.v'), '// ${folder} is documented.\nmodule ${mod}\n\n// run runs.\npub fn run() {}\n')!
+	}
+	out := os.join_path(dir, 'html')
+	res := os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-m', '-o', out, src])!
+	assert res.exit_code == 0, res.output
+	alib := os.read_file(os.join_path(out, 'alib.html'))!
+	// One link in the menu, and one to the next module.
+	assert alib.count('href="./main.html"') == 2, alib
+	assert alib.count('href="./zlib.html"') == 1, alib
+	main_page := os.read_file(os.join_path(out, 'main.html'))!
+	pager := main_page.all_after('<nav class="doc-pager"').all_before('</nav>')
+	assert pager.contains('href="./alib.html"') && pager.contains('href="./zlib.html"'), pager
+	assert !pager.contains('main.html'), pager
+}
+
+fn test_the_fonts_are_in_the_output() {
+	dir := os.join_path(os.vtmp_dir(), 'vdoc_fonts_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	os.write_file(os.join_path(dir, 'a.v'), '// A module.\nmodule a\n')!
+	out := os.join_path(dir, 'out')
+	inlined := os.join_path(dir, 'inlined')
+	os.mkdir_all(out)!
+	os.mkdir_all(inlined)!
+	res := os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-o', out, dir])!
+	assert res.exit_code == 0, res.output
+	css := os.read_file(os.join_path(out, 'doc.css'))!
+	links := css.split("url('")[1..].map(it.all_before("'"))
+	assert links.len > 0
+	for link in links {
+		assert os.read_bytes(os.join_path(out, link))!.bytestr().starts_with('wOF2'), link
+	}
+	assert os.exists(os.join_path(out, 'fonts', 'OFL.txt'))
+	assert !os.read_file(os.join_path(out, 'a.html'))!.contains('fonts.googleapis.com')
+
+	inline_res := os.exec_opt([vdoc_exe, 'doc', '-f', 'html', '-inline-assets', '-o', inlined,
+		dir])!
+	assert inline_res.exit_code == 0, inline_res.output
+	page := os.read_file(os.join_path(inlined, 'a.html'))!
+	assert page.count('url(data:font/woff2;base64,') == links.len
+	assert !page.contains("url('fonts/")
+	assert !os.exists(os.join_path(inlined, 'fonts'))
+}
+
 fn test_ignore_rules() {
 	os.write_file('.vdocignore', ['pattern1', 'pattern2', '/path1'].join_lines())!
 	os.mkdir('subdir')!

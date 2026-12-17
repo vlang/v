@@ -2,9 +2,9 @@ import os
 import v.tempname
 
 fn pointer_voidptr_run_good(dir string, name string, source string) string {
-	src := os.join_path(dir, 'v3_${name}.v')
+	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin])
@@ -29,7 +29,7 @@ fn pointer_voidptr_run_good_batch(dir string, entry PointerReturnCase, cases []P
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise(); return }"
 		fixture := 'module ${module_name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), fixture.replace_once('\nfn main()',
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
 	main := entry.source.replace_once('\nfn main() {\n', "\nfn main() {\n\tmatch os.args[1] {\n\t\t'${entry.name}' {}\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n")
@@ -48,9 +48,9 @@ fn pointer_voidptr_run_good_batch(dir string, entry PointerReturnCase, cases []P
 }
 
 fn pointer_voidptr_run_bad(dir string, name string, source string, expected string) {
-	src := os.join_path(dir, 'v3_${name}.v')
+	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
 	assert compile.exit_code != 0, compile.output
 	assert compile.output.contains(expected), compile.output
@@ -58,7 +58,7 @@ fn pointer_voidptr_run_bad(dir string, name string, source string, expected stri
 }
 
 fn test_pointer_return_lowering() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_pointer_voidptr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -245,14 +245,14 @@ fn main() {}
 }
 
 fn test_c_voidptr_arguments_accept_struct_and_allocated_buffer() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_pointer_voidptr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_pointer_voidptr_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	header := os.join_path(dir, 'v3_c_voidptr_arguments.h')
-	os.write_file(header, 'static int v3_read_cfg(void *ptr) { return *((int *)ptr); }
-static int v3_read_byte(void *ptr) { return *((unsigned char *)ptr); }
+	header := os.join_path(dir, 'v_c_voidptr_arguments.h')
+	os.write_file(header, 'static int v_read_cfg(void *ptr) { return *((int *)ptr); }
+static int v_read_byte(void *ptr) { return *((unsigned char *)ptr); }
 ')!
 	source := '#insert "${header}"
 
@@ -260,20 +260,20 @@ struct Cfg {
 	value int
 }
 
-fn C.v3_read_cfg(voidptr) int
-fn C.v3_read_byte(&voidptr) int
+fn C.v_read_cfg(voidptr) int
+fn C.v_read_byte(&voidptr) int
 
 fn main() {
 	cfg := Cfg{
 		value: 17
 	}
-	println(int_str(C.v3_read_cfg(cfg)))
+	println(int_str(C.v_read_cfg(cfg)))
 
 	buffer := vcalloc(1)
 	unsafe {
 		buffer[0] = 19
 	}
-	println(int_str(C.v3_read_byte(buffer)))
+	println(int_str(C.v_read_byte(buffer)))
 	unsafe {
 		free(buffer)
 	}

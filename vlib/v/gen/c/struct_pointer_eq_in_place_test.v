@@ -96,7 +96,7 @@ fn test_struct_pointer_eq_reads_pointees_without_copies() {
 	assert same_locals.contains('((*a).id == (*b).id)'), same_locals
 	same_outer := struct_pointer_eq_test_body(generated, 'same_outer')
 	assert !same_outer.contains('main__Outer __'), same_outer
-	assert same_outer.contains('__v3_struct_eq_'), same_outer
+	assert same_outer.contains('__v_struct_eq_'), same_outer
 	same_value := struct_pointer_eq_test_body(generated, 'same_value')
 	assert !same_value.contains('main__Node __'), same_value
 }

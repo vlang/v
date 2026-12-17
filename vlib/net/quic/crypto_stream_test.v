@@ -1,11 +1,16 @@
 module quic
 
-const crypto_hello = 'hello'.bytes()
-const crypto_world = 'world'.bytes()
-const crypto_hello_world = 'helloworld'.bytes()
-const crypto_hello_space_world = 'hello world'.bytes()
+const crypto_hello = crypto_test_bytes('hello')
+const crypto_world = crypto_test_bytes('world')
+const crypto_hello_world = crypto_test_bytes('helloworld')
+const crypto_hello_space_world = crypto_test_bytes('hello world')
 const crypto_fragment_a = []u8{len: 4, init: 0x41}
 const zero_block = []u8{len: 100}
+
+fn crypto_test_bytes(text string) []u8 {
+	// The reassembler copies input data. Assertions only read these literal views.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn test_crypto_stream_reassembler_in_order() {
 	mut r := new_crypto_stream_reassembler()
@@ -50,7 +55,7 @@ fn test_crypto_stream_reassembler_tolerates_identical_overlap() {
 fn test_crypto_stream_reassembler_rejects_mismatched_overlap() {
 	mut r := new_crypto_stream_reassembler()
 	r.add(0, crypto_hello)!
-	r.add(3, 'XX world'.bytes()) or {
+	r.add(3, crypto_test_bytes('XX world')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -180,7 +185,7 @@ fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() 
 	// test_crypto_stream_reassembler_rejects_too_many_pending_fragments,
 	// which uses DISTINCT offsets and must still hit the cap.
 	mut r := new_crypto_stream_reassembler()
-	retransmission := 'retransmitted'.bytes()
+	retransmission := crypto_test_bytes('retransmitted')
 	for _ in 0 .. max_crypto_stream_pending_fragments + 10 {
 		r.add(100, retransmission)!
 	}
@@ -193,7 +198,7 @@ fn test_crypto_stream_reassembler_deduplicates_retransmitted_pending_fragment() 
 
 fn test_crypto_stream_reassembler_three_way_out_of_order() {
 	mut r := new_crypto_stream_reassembler()
-	message := 'Hello, World!'.bytes()
+	message := crypto_test_bytes('Hello, World!')
 	r.add(7, message[7..])! // 'Hello'(5) + ', '(2) = offset 7
 	r.add(5, message[5..7])!
 	assert r.consumed_len() == 0 // still a gap before offset 5

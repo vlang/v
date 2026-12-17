@@ -9,6 +9,7 @@ import os.filelock
 import time
 import v.cmdexec
 import v.util
+import v.util.vprocessguard
 
 // The tests use the target's full errno definitions.
 $if !windows {
@@ -224,14 +225,20 @@ fn testsuite_begin() {
 // an optimized binary, and falls back to a plain build when production
 // compilation fails for the selected toolchain.
 fn test_prod_tool_build_args_appends_prod_once() {
-	plain := prod_tool_build_args(['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
+	plain := prod_tool_build_args('vfmt', ['-o', 'vfmt', 'cmd/tools/vfmt.v']) or {
 		assert false, 'a plain build should gain a production attempt'
 		return
 	}
 	assert plain.last() == '-prod', 'production is attempted first'
 	assert plain.count(it == '-prod') == 1, 'the flag is added exactly once'
-	with_prod := prod_tool_build_args(['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
+	with_prod := prod_tool_build_args('vfmt', ['-o', 'vfmt', '-prod', 'cmd/tools/vfmt.v'])
 	assert with_prod == none, 'an explicit -prod is not duplicated'
+}
+
+fn test_self_helper_skips_implicit_production_build() {
+	args := external_tool_build_args('vself', [])
+	assert prod_tool_build_args('vself', args) == none
+	assert '-prod' in external_tool_build_args('vself', ['-prod'])
 }
 
 fn test_cached_tool_publishes_and_tracks_its_application_manifest() ! {
@@ -593,7 +600,7 @@ fn test_the_cache_key_covers_vflags() {
 		optional_compiler: true
 	}
 	compiler_baseline := tool_cache_key(vexe, 'v3_full', [source], ['-all-backends'], optional)
-	assert tool_build_environment(true)['VFLAGS'] == ''
+	assert tool_build_environment('v3_full', true)['VFLAGS'] == ''
 	os.setenv('VFLAGS', '-cc clang -prod', true)
 	assert tool_cache_key(vexe, 'vdemo', [source], []) != baseline, 'VFLAGS must be part of the key'
 	// The optional compilers are built without VFLAGS: one build serves all of its values.
@@ -1406,11 +1413,42 @@ fn test_the_cache_key_covers_ambient_native_flags() {
 		os.setenv('ldflags', 'target-only.o', true)
 		assert os.getenv('CFLAGS') == '-DOPTIONAL_TARGET=1'
 		assert os.getenv('LDFLAGS') == 'target-only.o'
-		assert tool_build_environment(true).keys().all(it.to_upper_ascii() !in [
+		assert tool_build_environment('v3_full', true).keys().all(it.to_upper_ascii() !in [
 			'CFLAGS',
 			'LDFLAGS',
 		])
 	}
+}
+
+// The test runners get `VCOVDIR` at runtime and pass it to the tests they compile. Their own
+// build is the same for every folder, which therefore is not part of their key.
+fn test_the_test_runner_is_built_without_the_coverage_folder() {
+	directory := toolcache_test_dir('coverage')
+	defer {
+		os.rmdir_all(directory) or {}
+	}
+	vexe := os.join_path(directory, 'v')
+	os.write_file(vexe, 'a pretend V executable')!
+	source := os.join_path(directory, 'vtest.v')
+	os.write_file(source, 'module main\n')!
+	previous := os.getenv_opt('VCOVDIR') or { '' }
+	defer {
+		if previous == '' {
+			os.unsetenv('VCOVDIR')
+		} else {
+			os.setenv('VCOVDIR', previous, true)
+		}
+	}
+	folder := os.join_path(directory, 'coverage')
+	for tool in ['vtest', 'vtest-self', 'vdemo'] {
+		os.setenv('VCOVDIR', '', true)
+		baseline := tool_cache_key(vexe, tool, [source], [])
+		os.setenv('VCOVDIR', folder, true)
+		runner := tool in tools_built_without_coverage
+		assert (tool_cache_key(vexe, tool, [source], []) == baseline) == runner, tool
+		assert (tool_build_environment(tool, false)['VCOVDIR'] or { '' } == '') == runner, tool
+	}
+	assert tools_built_without_coverage == ['vtest', 'vtest-self']
 }
 
 // A tool that compiles local C sources or includes local headers has to be rebuilt when any
@@ -2595,11 +2633,11 @@ fn test_wipe_cache_options_and_selective_cleanup() {
 		assert os.is_file(os.join_path(v3cache_dir, 'mod.o'))
 		assert os.is_file(os.join_path(vtmp_dir, 'keep.txt'))
 
-		// 3. `--v3cache` with `V3CACHE` unset wipes only `v3_*` directories inside `VTMP`.
+		// 3. `--v3cache` with `V3CACHE` unset wipes only `v_*` directories inside `VTMP`.
 		os.unsetenv('V3CACHE')
-		v3_opts := parse_wipe_cache_options([], ['--v3cache'])!
-		v3_output := wipe_caches(v3_opts)!.join('\n')
-		assert v3_output.contains('V3 cache folder ${os.join_path(vtmp_dir, 'v3_module_cache_deadbeef')} was wiped.'), v3_output
+		v_opts := parse_wipe_cache_options([], ['--v3cache'])!
+		v_output := wipe_caches(v_opts)!.join('\n')
+		assert v_output.contains('V3 cache folder ${os.join_path(vtmp_dir, 'v3_module_cache_deadbeef')} was wiped.'), v_output
 		assert !os.exists(os.join_path(vtmp_dir, 'v3_module_cache_deadbeef'))
 		assert os.is_file(os.join_path(vtmp_dir, 'keep.txt'))
 
@@ -4474,17 +4512,17 @@ fn test_what_another_account_owns_in_a_cache_folder_stays_and_does_not_fail_the_
 		// another name is none, whoever owns it, and one with a V3 name that is a link goes as a link.
 		v3 := os.join_path(vtmp, 'v3_crun_cache')
 		not_v3 := os.join_path(vtmp, 'not_v3')
-		v3_link := os.join_path(vtmp, 'v3_fastc_unit_cache')
+		v_link := os.join_path(vtmp, 'v3_fastc_unit_cache')
 		os.mkdir_all(v3)!
 		os.write_file(os.join_path(v3, 'object'), 'x')!
 		os.mkdir_all(not_v3)!
 		os.write_file(os.join_path(not_v3, 'kept'), 'made by the V3 case')!
-		os.symlink(os.join_path(directory, 'nowhere'), v3_link)!
+		os.symlink(os.join_path(directory, 'nowhere'), v_link)!
 		for user in [i64(os.getuid()) + 1, 0] {
 			mut run := new_tool_cache_wipe_run()
 			run.user = user
 			mut lines := []string{}
-			run.wipe_v3_folders_in(vtmp, parse_wipe_cache_options([], ['--v3cache'])!, mut lines)!
+			run.wipe_v_folders_in(vtmp, parse_wipe_cache_options([], ['--v3cache'])!, mut lines)!
 			output := '${user}\n' + lines.join('\n')
 			assert os.read_file(os.join_path(not_v3, 'kept'))! == 'made by the V3 case', output
 			assert !output.contains('not_v3'), output
@@ -4493,10 +4531,10 @@ fn test_what_another_account_owns_in_a_cache_folder_stays_and_does_not_fail_the_
 			assert !output.contains('V3 cache folders in'), output
 			if user == 0 {
 				assert !os.exists(v3), output
-				assert !os.is_link(v3_link), output
+				assert !os.is_link(v_link), output
 			} else {
 				assert os.is_file(os.join_path(v3, 'object')), output
-				assert os.is_link(v3_link), output
+				assert os.is_link(v_link), output
 				assert output.contains('V3 cache folder ${v3} was left as it is: it belongs to another account, in a folder others can write to.'), output
 			}
 		}
@@ -9103,8 +9141,8 @@ fn test_a_moved_aside_folder_whose_lock_files_the_wipe_made_goes() ! {
 
 // Without a V3CACHE of its own, `--v3cache` wipes every V3 cache folder in VTMP, wherever it is in
 // the listing, and nothing else.
-fn test_a_v3cache_wipe_goes_through_every_v3_cache_folder_in_vtmp() ! {
-	directory := toolcache_test_dir('wipe_cache_v3_folders')
+fn test_a_v3cache_wipe_goes_through_every_v_cache_folder_in_vtmp() ! {
+	directory := toolcache_test_dir('wipe_cache_v_folders')
 	defer {
 		os.rmdir_all(directory) or {}
 	}
@@ -9232,14 +9270,14 @@ fn test_a_cache_folder_made_anew_during_its_pass_is_left_for_the_rest_of_the_wip
 			os.setenv('V3CACHE', v3cache, true)
 			os.setenv(tool_cache_dir_env, tools, true)
 			marker := os.join_path(vcache, 'made_by_a_build')
-			v3_marker := os.join_path(v3cache, 'made_by_a_build_too')
+			v_marker := os.join_path(v3cache, 'made_by_a_build_too')
 			// What lies elsewhere in `VTMP` goes as ever.
 			junk := os.join_path(vtmp, 'junk')
 			os.write_file(junk, 'x')!
 			mut run := new_tool_cache_wipe_run()
 			// A build makes the folder, with its work in it, as the pass of `VCACHE` removes what it
 			// found there, which is nothing.
-			run.before_acting = fn [vcache, tools, marker, v3cache, v3_marker] (path string, step string) {
+			run.before_acting = fn [vcache, tools, marker, v3cache, v_marker] (path string, step string) {
 				if path != vcache || step != 'remove' || os.exists(vcache) {
 					return
 				}
@@ -9247,7 +9285,7 @@ fn test_a_cache_folder_made_anew_during_its_pass_is_left_for_the_rest_of_the_wip
 				tool_cache_test_entry(tools, 'vfmt', 'd') or { panic(err) }
 				os.write_file(marker, 'x') or { panic(err) }
 				os.mkdir_all(v3cache) or { panic(err) }
-				os.write_file(v3_marker, 'x') or { panic(err) }
+				os.write_file(v_marker, 'x') or { panic(err) }
 			}
 			lines := run.wipe_passes(parse_wipe_cache_options([], [])!)!
 			output := 'nested ${nested}:\n' + lines.join('\n')
@@ -9255,7 +9293,7 @@ fn test_a_cache_folder_made_anew_during_its_pass_is_left_for_the_rest_of_the_wip
 			assert os.is_dir(os.join_path(tools, 'vfmt-${'d'.repeat(64)}.${os.getuid()}')), output
 			assert !output.contains('V tool cache folder ${tools} was wiped'), output
 			assert os.is_file(marker), output
-			assert os.is_file(v3_marker), output
+			assert os.is_file(v_marker), output
 			assert output.contains('V3 cache folder ${v3cache} was left as it is: it lies in a folder that a build made anew during the wipe, which the wipe leaves to it.'), output
 			assert !os.exists(junk), output
 			os.rmdir_all(vcache)!
@@ -9307,12 +9345,12 @@ fn test_a_setting_that_spells_a_folder_in_another_case_names_the_same_folder() !
 // When `VTMP` is a link, the V3 cache folders behind it are judged by who owns them as anywhere
 // else: what another account owns in a folder others can write to stays. The wipe acts as another
 // account here, since a test cannot make files of one.
-fn test_v3_cache_folders_behind_a_vtmp_link_are_left_to_their_owner() ! {
+fn test_v_cache_folders_behind_a_vtmp_link_are_left_to_their_owner() ! {
 	$if windows {
 		// Nothing counts as another account's there.
 		return
 	}
-	directory := toolcache_test_dir('wipe_cache_v3_behind_link')
+	directory := toolcache_test_dir('wipe_cache_v_behind_link')
 	defer {
 		os.rmdir_all(directory) or {}
 	}
@@ -9328,7 +9366,7 @@ fn test_v3_cache_folders_behind_a_vtmp_link_are_left_to_their_owner() ! {
 		mut run := new_tool_cache_wipe_run()
 		run.user = i64(os.getuid()) + 1
 		mut lines := []string{}
-		run.wipe_v3_folders_in(link, parse_wipe_cache_options([], ['--v3cache'])!, mut lines)!
+		run.wipe_v_folders_in(link, parse_wipe_cache_options([], ['--v3cache'])!, mut lines)!
 		output := lines.join('\n')
 		assert os.is_file(os.join_path(v3, 'owned_by_the_other_account')), output
 		assert output.contains('V3 cache folder ${os.join_path(link, 'v3_module_cache_ab')} was left as it is: it belongs to another account, in a folder others can write to.'), output
@@ -9337,7 +9375,7 @@ fn test_v3_cache_folders_behind_a_vtmp_link_are_left_to_their_owner() ! {
 
 // Every V3 cache folder in `VTMP` is attempted: one that cannot be removed fails the wipe, and the
 // ones after it are wiped all the same.
-fn test_a_v3_cache_folder_that_cannot_be_removed_does_not_stop_the_others() ! {
+fn test_a_v_cache_folder_that_cannot_be_removed_does_not_stop_the_others() ! {
 	$if windows {
 		// A folder's mode does not keep its owner from removing what is in it there.
 		return
@@ -9346,7 +9384,7 @@ fn test_a_v3_cache_folder_that_cannot_be_removed_does_not_stop_the_others() ! {
 		// The superuser removes what is in a folder whatever its mode.
 		return
 	}
-	directory := toolcache_test_dir('wipe_cache_v3_all_attempted')
+	directory := toolcache_test_dir('wipe_cache_v_all_attempted')
 	stuck := os.join_path(directory, 'vtmp', 'v3_module_cache_aa', 'sub')
 	defer {
 		os.chmod(stuck, 0o700) or {}
@@ -9363,7 +9401,7 @@ fn test_a_v3_cache_folder_that_cannot_be_removed_does_not_stop_the_others() ! {
 		mut run := new_tool_cache_wipe_run()
 		mut lines := []string{}
 		mut failure := ''
-		run.wipe_v3_folders_in(vtmp, parse_wipe_cache_options([], ['--v3cache'])!, mut lines) or {
+		run.wipe_v_folders_in(vtmp, parse_wipe_cache_options([], ['--v3cache'])!, mut lines) or {
 			failure = err.msg()
 		}
 		output := '${failure}\n' + lines.join('\n')
@@ -9485,4 +9523,55 @@ fn test_a_file_that_appears_at_a_cache_folder_before_its_removal_goes_with_it() 
 		assert output.contains('V cache folder ${vcache} was wiped.'), output
 		assert os.is_dir(vcache), output
 	})!
+}
+
+fn test_split_guard_options_strips_flags_from_either_slice() {
+	guard, prefix_rest, command_rest := split_guard_options(['-v'], ['--tools', '--kill-mcp'])!
+	assert guard.auto_kill && !guard.skip_check
+	assert prefix_rest == ['-v']
+	assert command_rest == ['--tools']
+}
+
+fn test_split_guard_options_rejects_conflicting_flags_across_slices() {
+	if _, _, _ := split_guard_options(['--no-mcp'], ['--kill-mcp']) {
+		assert false, 'expected conflict error'
+	} else {
+		assert err.msg().contains('cannot be used together'), err.msg()
+	}
+}
+
+fn test_split_guard_options_keeps_delimiter_remainder() {
+	guard, _, command_rest := split_guard_options([], ['--', '--kill-mcp'])!
+	assert !guard.auto_kill
+	assert !guard.skip_check
+	assert command_rest == ['--', '--kill-mcp']
+}
+
+fn test_rebuild_marker_lives_outside_wipe_targets() {
+	// The deferred wipe recreates vtmp_dir, so a marker inside it would not
+	// survive for the post-wipe pending_rebuild check.
+	assert !vprocessguard.path_in_roots(rebuild_marker_path(), [os.vtmp_dir()])
+}
+
+fn test_rebuild_request_round_trip_through_marker_file() {
+	previous := os.getenv_opt(vprocessguard.rebuild_marker_env)
+	defer {
+		if v := previous {
+			os.setenv(vprocessguard.rebuild_marker_env, v, true)
+		} else {
+			os.unsetenv(vprocessguard.rebuild_marker_env)
+		}
+	}
+	marker := os.join_path(os.temp_dir(), 'v-mcp-rebuild-test-${os.getpid()}')
+	os.rm(marker) or {}
+	defer {
+		os.rm(marker) or {}
+	}
+	os.setenv(vprocessguard.rebuild_marker_env, marker, true)
+	assert !vprocessguard.pending_rebuild()
+	vprocessguard.request_rebuild()
+	assert vprocessguard.pending_rebuild()
+	vprocessguard.clear_rebuild()
+	assert !vprocessguard.pending_rebuild()
+	assert !os.is_file(marker)
 }

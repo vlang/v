@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_windows_c_alias_cast_generates_a_c_cast() {
-	root := os.join_path(os.vtmp_dir(), 'v3_windows_c_alias_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_windows_c_alias_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')

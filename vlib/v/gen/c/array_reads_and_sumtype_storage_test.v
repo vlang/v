@@ -687,6 +687,10 @@ fn lazy_bump() i32 {
 
 @[export: '${name}_next']
 fn next() i32 {
+	// Without autofree helpers, IError.free can be the first use of the
+	// sentinels. Both objects need their own internally linked definitions.
+	e := error('probe')
+	unsafe { e.free() }
 	return bump() + other_bump() + lazy_bump() + private_bias + exported_value +
 		i32(private_message.len) + private_values[0] + private_runtime
 }
@@ -718,7 +722,8 @@ fn next() i32 {
 		}
 		symbol := fields.last().trim_left('_')
 		assert symbol !in ['private_bias', 'private_message', 'private_values', 'private_runtime',
-			'seed', 'bump', 'other_bump', 'lazy_bump', 'next'], symbols.output
+			'seed', 'bump', 'other_bump', 'lazy_bump', 'next', 'builtin__none__',
+			'builtin__error_sentinel'], symbols.output
 	}
 }
 
@@ -775,8 +780,8 @@ int main(void) { return entry_total() == 13 ? 0 : 1; }
 	generated := os.exec([...base_args, '-o', c_output, source])
 	assert generated.exit_code == 0, generated.output
 	code := os.read_file(c_output)!
-	prototype := 'static void __v3_ownership_drop_Entry(main__Entry* _value);'
-	helpers := code.split_into_lines().filter(it.starts_with('static void __v3_ownership_drop_'))
+	prototype := 'static void __v_ownership_drop_Entry(main__Entry* _value);'
+	helpers := code.split_into_lines().filter(it.starts_with('static void __v_ownership_drop_'))
 	assert code.contains(prototype), helpers.str()
 	scope := code.all_before(prototype).all_after_last('#pragma clang attribute ')
 	assert scope.starts_with('push('), scope.all_before('\n')
@@ -930,7 +935,7 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	generated := os.read_file('${binary}.c')!
 	local := sumtype_test_function_body(generated, 'from_local')
-	assert local.contains('v3_aligned_memdup('), local
+	assert local.contains('v_aligned_memdup('), local
 	assert local.contains(', 64)') || local.contains('V_ALIGNOF('), local
 	for name in ['from_mut', 'from_borrowed'] {
 		body := sumtype_test_function_body(generated, name)

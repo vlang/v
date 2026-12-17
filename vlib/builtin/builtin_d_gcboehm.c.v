@@ -1,8 +1,21 @@
 module builtin
 
+$if windows && !msvc {
+	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+	// world is stopped, which can deadlock with the C heap (#31518).
+	#flag -DNO_WRAP_MARK_SOME=1
+}
+
 $if musl ?|| (linux && no_system_libc ?) {
 	// Save registers through the collector's portable backend on these runtimes.
 	#flag -DNO_GETCONTEXT=1
+}
+
+$if gc_proportional_growth ? {
+	// Opt-in mitigation for #32272: grow the Boehm heap in proportion to its
+	// size when free space runs low, instead of one full collection per 8 MiB
+	// increment. Costs up to ~2x the live heap.
+	#flag -DV_GC_PROPORTIONAL_GROWTH=1
 }
 
 $if macos || linux {
@@ -500,5 +513,16 @@ fn gc_restore_roots_after_debugger_init(use_manual_roots bool) {
 	$if linux {
 		C.v__gc_register_main_data_roots_linux()
 		C.GC_set_no_dls(0)
+	}
+}
+
+$if gc_proportional_growth ? {
+	fn C.v_gc_expansion_count() u64
+
+	// v_gc_expansion_count_report returns how many proportional heap
+	// expansions the Boehm helper has performed. Only present with
+	// `-d gc_proportional_growth`; used by the regression test.
+	fn v_gc_expansion_count_report() u64 {
+		return C.v_gc_expansion_count()
 	}
 }

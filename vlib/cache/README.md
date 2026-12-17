@@ -4,7 +4,8 @@
 `put` inserts or replaces a value; `get` returns an option and promotes a hit.
 `get_or_compute` calls its factory only on a miss. `contains` does not change recency.
 `delete` reports whether a key was present, and `len` counts stored entries.
-Recency maintenance is linear in the number of cached entries.
+Recency is maintained in O(1) with a map plus a doubly linked list, so lookup,
+insertion, update, and deletion are constant time on average.
 
 `new_ttl[K, V](ttl)` creates a cache whose entries expire after the given duration.
 `set` restarts an entry's TTL; `get` removes an expired entry and returns none.

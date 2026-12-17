@@ -105,7 +105,7 @@ mut:
 
 fn verify_one(name string, src string, mut rep SpanReport) {
 	mut p := Parser.new(pref.new_preferences())
-	ast := p.parse_text('v3_span_verify_${name}.v', src)
+	ast := p.parse_text('v_span_verify_${name}.v', src)
 	for node in ast.nodes {
 		if node.kind == .empty {
 			continue

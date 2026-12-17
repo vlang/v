@@ -581,7 +581,7 @@ fn test_void_pointer_predicate_preserves_alias_and_named_type_rules() {
 }
 
 fn test_enum_autostr_emission_follows_used_function_filter() {
-	test_dir := os.join_path(os.vtmp_dir(), 'v3_enum_autostr_used_${os.getpid()}')
+	test_dir := os.join_path(os.vtmp_dir(), 'v_enum_autostr_used_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {
@@ -1237,7 +1237,7 @@ fn test_array_equality_depth_follows_the_resolved_element_type() {
 }
 
 fn test_enum_decls_resets_checker_module_at_file_boundary() {
-	test_dir := os.join_path(os.vtmp_dir(), 'v3_enum_decls_module_reset_${os.getpid()}')
+	test_dir := os.join_path(os.vtmp_dir(), 'v_enum_decls_module_reset_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {
