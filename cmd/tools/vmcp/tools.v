@@ -37,6 +37,12 @@ pub fn (spec ToolSpec) read_only() bool {
 // Read-only tools come first and the tools that change files come last, so the
 // listing an agent reads starts with the safe ones.
 pub fn tool_specs() []ToolSpec {
+	return tool_specs_for(find_vls_binary() != none)
+}
+
+// tool_specs_for returns the catalogue with or without the optional VLS tool,
+// so tests can measure both shapes whether or not `vls` is installed.
+pub fn tool_specs_for(with_vls bool) []ToolSpec {
 	mut specs := []ToolSpec{}
 	// Project shape.
 	specs << spec_project_info()
@@ -63,14 +69,8 @@ pub fn tool_specs() []ToolSpec {
 	specs << spec_veb_routes()
 	specs << spec_skills()
 	// VLS delegation, only when vls is installed.
-	if find_vls_binary() != none {
-		specs << spec_vls_check()
-		specs << spec_vls_hover()
-		specs << spec_vls_definition()
-		specs << spec_vls_references()
-		specs << spec_vls_rename()
-		specs << spec_vls_symbols()
-		specs << spec_vls_completion()
+	if with_vls {
+		specs << spec_vls()
 	}
 	// Running code.
 	specs << spec_run()

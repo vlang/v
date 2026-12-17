@@ -37,13 +37,109 @@ fn test_vls_env_respects_an_explicit_override() {
 	}
 }
 
-fn test_vls_rename_is_a_read_only_plan() {
-	spec := spec_vls_rename()
-	assert spec.read_only(), 'v_vls_rename must be read-only: it returns a plan without modifying files'
-	assert spec.tool.name == 'v_vls_rename'
+fn test_vls_tool_is_one_read_only_tool() {
+	spec := spec_vls()
+	assert spec.read_only(), 'v_vls must be read-only: rename returns a plan without modifying files'
+	assert spec.tool.name == 'v_vls'
 	desc := spec.tool.description.to_lower()
 	assert desc.contains('plan'), spec.tool.description
-	assert desc.contains('read-only') || desc.contains('no file'), spec.tool.description
+	assert desc.contains('no file'), spec.tool.description
+	with_vls := tool_specs_for(true).map(it.tool.name)
+	without_vls := tool_specs_for(false).map(it.tool.name)
+	assert with_vls.len == without_vls.len + 1
+	assert with_vls.filter(it.contains('vls')) == ['v_vls']
+	assert 'v_vls' !in without_vls
+}
+
+fn test_vls_command_args_maps_every_action() {
+	for action in vls_file_actions {
+		assert vls_command_args([action, 'a.v'], '/w/a.v')! == [action, '/w/a.v']
+	}
+	for action in ['hover', 'definition', 'references', 'completion'] {
+		assert vls_command_args([action, 'a.v', '3', '4'], '/w/a.v')! == [action, '/w/a.v', '3',
+			'4']
+	}
+	assert vls_command_args(['rename', 'a.v', '3', '4', 'b'], '/w/a.v')! == ['rename', '/w/a.v',
+		'3', '4', 'b']
+}
+
+fn expect_vls_args_error(args []string, fragment string) {
+	if command := vls_command_args(args, '/w/a.v') {
+		assert false, '${args} must be rejected, got ${command}'
+	} else {
+		assert err.msg().contains(fragment), err.msg()
+	}
+}
+
+fn test_vls_command_args_rejects_bad_input() {
+	expect_vls_args_error(['format', 'a.v'], 'unknown action `format`')
+	expect_vls_args_error([], 'unknown action ``')
+	expect_vls_args_error(['check', 'a.v', '1'], '`check` takes FILE')
+	expect_vls_args_error(['hover', 'a.v', '1'], '`hover` takes FILE LINE COL')
+	expect_vls_args_error(['rename', 'a.v', '1', '2'], '`rename` takes FILE LINE COL NEW_NAME')
+	expect_vls_args_error(['rename', 'a.v', '1', '2', ''], '`rename` takes FILE LINE COL NEW_NAME')
+	expect_vls_args_error(['hover', 'a.v', '-1', '0'], 'zero-based integers, not `-1`')
+	expect_vls_args_error(['hover', 'a.v', '1', '--mcp'], 'zero-based integers, not `--mcp`')
+}
+
+fn test_vls_tool_reports_bad_arguments_without_running_vls() {
+	ws := Workspace{
+		root: os.real_path(os.vtmp_dir())
+	}
+	assert tool_vls(ws, '{}').contains('args must start with an action and a file')
+	assert tool_vls(ws, '{"args":["hover","/outside/a.v",1,2]}').contains('outside the workspace')
+	// Numbers in the array are accepted as well as strings.
+	missing := tool_vls(ws, '{"args":["hover","vmcp_no_such_file.v",1,2]}')
+	assert missing.contains('is not a file'), missing
+}
+
+// with_vls_lookup runs `f` with VLS_PATH and PATH replaced, restoring both.
+fn with_vls_lookup(vls_path string, path string, f fn ()) {
+	old_vls_path := os.getenv('VLS_PATH')
+	old_path := os.getenv('PATH')
+	os.setenv('VLS_PATH', vls_path, true)
+	os.setenv('PATH', path, true)
+	f()
+	os.setenv('VLS_PATH', old_vls_path, true)
+	os.setenv('PATH', old_path, true)
+}
+
+fn test_find_vls_binary_skips_directories_and_plain_files() {
+	root := os.join_path(os.vtmp_dir(), 'vmcp_find_vls_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	name := $if windows { 'vls.exe' } $else { 'vls' }
+	// A VLS source checkout on PATH is a directory named `vls`.
+	checkout := os.join_path(root, 'src')
+	os.mkdir_all(os.join_path(checkout, name)) or { panic(err) }
+	plain := os.join_path(root, 'plain')
+	os.mkdir_all(plain) or { panic(err) }
+	os.write_file(os.join_path(plain, name), 'not a program') or { panic(err) }
+	os.chmod(os.join_path(plain, name), 0o644) or { panic(err) }
+	bin := os.join_path(root, 'bin')
+	os.mkdir_all(bin) or { panic(err) }
+	real_vls := os.join_path(bin, name)
+	os.write_file(real_vls, '#!/bin/sh\n') or { panic(err) }
+	os.chmod(real_vls, 0o755) or { panic(err) }
+
+	with_vls_lookup(os.join_path(checkout, name), checkout, fn () {
+		found := find_vls_binary()
+		assert found == none, 'a directory named vls was taken for the binary: ${found}'
+	})
+	$if !windows {
+		with_vls_lookup('', plain, fn () {
+			assert find_vls_binary() == none, 'a non-executable vls file was taken for the binary'
+		})
+	}
+	with_vls_lookup(os.join_path(checkout, name), [checkout, plain, bin].join(os.path_delimiter),
+		fn [real_vls] () {
+			assert find_vls_binary() or { '' } == real_vls
+		})
+	with_vls_lookup(real_vls, checkout, fn [real_vls] () {
+		assert find_vls_binary() or { '' } == real_vls
+	})
 }
 
 // The mock process is this test binary, run again with a probe argument. Its

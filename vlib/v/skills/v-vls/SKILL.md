@@ -1,6 +1,6 @@
 ---
 name: v-vls
-description: Using VLS, the V Language Server, for IDE-grade features on V code - completion, hover, go-to-definition, references, rename, signature help, diagnostics, workspace symbols, code actions, and refactors. Use when an agent needs semantic information beyond what the compiler alone provides, when working in a VLS-equipped editor, or when the user asks about VLS setup, configuration, performance, or troubleshooting. Does not cover the V language rules (see v-lang), the build loop (see v-workflow), or the V MCP server (see v-mcp).
+description: Use VLS, the V language server, for hover, definition, references, completion, rename.
 license: MIT
 ---
 
@@ -72,14 +72,19 @@ MCP tools exposed:
 
 ## V MCP delegation
 
-When `vls` is on PATH, V MCP exposes:
-- `v_vls_check`: compile-check a file via VLS.
-- `v_vls_hover`: hover info at a position via VLS.
-- `v_vls_definition`: go to definition via VLS.
-- `v_vls_references`: find references via VLS.
-- `v_vls_rename`: return a rename plan (WorkspaceEdit JSON) via VLS. Read-only:
-  no file is modified; apply the returned edits with the editing tools after
-  reviewing them.
+When a `vls` executable is found (`VLS_PATH`, or else `vls` on PATH; a directory
+named `vls` does not count), V MCP registers one extra read-only tool, `v_vls`.
+Its `args` array mirrors the `vls` command line:
+
+- `["check", FILE]` and `["symbols", FILE]`.
+- `["hover"|"definition"|"references"|"completion", FILE, LINE, COL]`, with a
+  zero-based LINE and COL.
+- `["rename", FILE, LINE, COL, NEW_NAME]` returns a rename plan (WorkspaceEdit
+  JSON). No file is modified; review the edits, then apply them with the
+  editing tools.
+
+FILE must be inside the workspace root. Successful calls return `vls` stdout
+unchanged; a failing call reports stdout and stderr together.
 
 VLS is usually launched by the editor (VS Code, etc.), not by hand. For agent
 use, invoke `vls` over stdio with LSP framing, or use the editor's LSP client.
@@ -92,28 +97,17 @@ diagnostics fingerprint.
 
 Key settings:
 - `vls.inlayHints.variableTypes` / `.parameterNames` (default on)
-- diagnostics enabled (fast 150 ms / slow 800 ms debounce tiers)
 - compiler path via `VLS_V_COMMAND` or `VFLAGS`
 
 V MCP passes its workspace compiler as `VLS_V_COMMAND` to every `vls`
 subprocess unless `VLS_V_COMMAND` is already set, so a checkout launch
 without a global `v` still analyzes with the right compiler.
 
-## Performance and diagnostics
+## Performance and troubleshooting
 
-- Set `VLS_PERF_LOG=1` to get per-request and per-diagnostics timing.
-- Fast tier answers from the index (unknown-import checks) within ~150 ms.
-- Slow tier runs the full compiler check after ~800 ms idle.
-- A persistent diagnostics fingerprint cache serves unchanged programs in ~15 ms.
-- Index limits: 20 000 files, 2 MiB/file, 48 MiB aggregate (Windows) / 256 MiB
-  (other platforms).
-
-## Troubleshooting
-
-- `v ls --update` compiles VLS from source; needs a working V compiler.
-- Missing compat compiler: VLS probes `unknown/direct/compat/missing` modes.
-- `make` is required for the V1 compatibility compiler on some hosts.
-- For large projects, watch `VLS_PERF_LOG` output for compiler-dominated time.
+- Set `VLS_PERF_LOG=1` to get per-request and per-diagnostics timing; for large
+  projects, check it for compiler-dominated time.
+- `v ls --update` compiles VLS from source; it needs a working V compiler.
 
 ## Related skills
 

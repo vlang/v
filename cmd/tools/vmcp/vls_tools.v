@@ -1,245 +1,81 @@
 // Optional delegation to VLS, the V Language Server.
 //
-// These tools are only registered when a `vls` binary is found on PATH (or
-// pointed at by VLS_PATH). They give an agent access to VLS's project-aware
-// diagnostics without leaving the V MCP session.
+// The `v_vls` tool is only registered when a `vls` binary is found on PATH (or
+// pointed at by VLS_PATH). It gives an agent access to VLS's project-aware
+// answers without leaving the V MCP session. All VLS subcommands share one tool
+// with an `action` argument, so an installed VLS adds little to the catalogue.
 module main
 
 import os
 import time
 
-fn spec_vls_check() ToolSpec {
-	return read_only_spec('v_vls_check',
-		'Compile-check a V source file using VLS and return its diagnostics as JSON. Only available when `vls` is installed.',
-		input_schema(['path'], {
-			'path': SchemaProperty{
-				kind:        'string'
-				description: 'The .v file to check.'
+// vls_file_actions take only a file; vls_position_actions also take a
+// zero-based line and column. Each action is the `vls` CLI subcommand.
+const vls_file_actions = ['check', 'symbols']
+const vls_position_actions = ['hover', 'definition', 'references', 'completion', 'rename']
+
+// spec_vls declares one tool for every VLS subcommand. Its single `args` array
+// mirrors the `vls` command line, which keeps the optional tool small in the
+// catalogue every agent session reads.
+fn spec_vls() ToolSpec {
+	return read_only_spec('v_vls',
+		'Ask VLS, the V language server. rename returns a plan; no file is modified.',
+		input_schema(['args'], {
+			'args': SchemaProperty{
+				kind:        'array'
+				description: 'check|symbols FILE, or hover|definition|references|completion FILE LINE COL, or rename FILE LINE COL NEW_NAME; 0-based'
 			}
-		}), tool_vls_check)
+		}), tool_vls)
 }
 
-fn spec_vls_hover() ToolSpec {
-	return read_only_spec('v_vls_hover',
-		'Hover information at a position in a V source file using VLS. Only available when `vls` is installed.',
-		input_schema(['path', 'line', 'character'], {
-			'path':      SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-			'line':      SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based line number.'
-			}
-			'character': SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based character offset.'
-			}
-		}), tool_vls_hover)
+// vls_command_args validates the tool's `args` and returns the `vls` command
+// line, with the file replaced by `path`, its workspace-resolved form.
+fn vls_command_args(args []string, path string) ![]string {
+	action := if args.len > 0 { args[0] } else { '' }
+	if action in vls_file_actions {
+		if args.len != 2 {
+			return error('`${action}` takes FILE')
+		}
+		return [action, path]
+	}
+	if action !in vls_position_actions {
+		expected := '${vls_file_actions.join(', ')}, ${vls_position_actions.join(', ')}'
+		return error('unknown action `${action}`; expected one of ${expected}')
+	}
+	if action == 'rename' {
+		if args.len != 5 || args[4] == '' {
+			return error('`rename` takes FILE LINE COL NEW_NAME')
+		}
+	} else if args.len != 4 {
+		return error('`${action}` takes FILE LINE COL')
+	}
+	for value in args[2..4] {
+		if value.len == 0 || !value.bytes().all(it.is_digit()) {
+			return error('LINE and COL must be zero-based integers, not `${value}`')
+		}
+	}
+	mut command := [action, path, args[2], args[3]]
+	if action == 'rename' {
+		// The `vls rename` CLI prints a WorkspaceEdit; it does not modify files.
+		command << args[4]
+	}
+	return command
 }
 
-fn tool_vls_check(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
+fn tool_vls(ws &Workspace, arguments string) string {
+	args := decode_args(arguments).list('args')
+	if args.len < 2 {
+		return error_json('args must start with an action and a file')
+	}
+	path := ws.resolve(args[1]) or { return error_json(err.msg()) }
+	command := vls_command_args(args, path) or { return error_json(err.msg()) }
+	if !os.is_file(path) {
+		return error_json('`${path}` is not a file')
 	}
 	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['check', path])
+	run := run_vls_command(ws, vls, command)
 	if run.exit_code != 0 {
-		return error_json('vls check failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn tool_vls_hover(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	line := args.int('line', 0)
-	col := args.int('character', 0)
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['hover', path, line.str(), col.str()])
-	if run.exit_code != 0 {
-		return error_json('vls hover failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn spec_vls_definition() ToolSpec {
-	return read_only_spec('v_vls_definition',
-		'Go to definition at a position using VLS.',
-		input_schema(['path', 'line', 'character'], {
-			'path':      SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-			'line':      SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based line number.'
-			}
-			'character': SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based character offset.'
-			}
-		}), tool_vls_definition)
-}
-
-fn tool_vls_definition(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	line := args.int('line', 0)
-	col := args.int('character', 0)
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['definition', path, line.str(), col.str()])
-	if run.exit_code != 0 {
-		return error_json('vls definition failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn spec_vls_references() ToolSpec {
-	return read_only_spec('v_vls_references',
-		'Find references at a position using VLS.',
-		input_schema(['path', 'line', 'character'], {
-			'path':      SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-			'line':      SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based line number.'
-			}
-			'character': SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based character offset.'
-			}
-		}), tool_vls_references)
-}
-
-fn tool_vls_references(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	line := args.int('line', 0)
-	col := args.int('character', 0)
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['references', path, line.str(), col.str()])
-	if run.exit_code != 0 {
-		return error_json('vls references failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn spec_vls_rename() ToolSpec {
-	return read_only_spec('v_vls_rename',
-		'Return a rename plan (WorkspaceEdit JSON) for a symbol using VLS. Read-only: no file is modified. Apply the returned edits with v_edit_replace, or review them first.',
-		input_schema(['path', 'line', 'character', 'newName'], {
-			'path':      SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-			'line':      SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based line number.'
-			}
-			'character': SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based character offset.'
-			}
-			'newName':   SchemaProperty{
-				kind:        'string'
-				description: 'The new name.'
-			}
-		}), tool_vls_rename)
-}
-
-fn tool_vls_rename(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	line := args.int('line', 0)
-	col := args.int('character', 0)
-	new_name := args.text('newName', '')
-	if new_name == '' {
-		return error_json('missing newName')
-	}
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	// The `vls rename` CLI prints a WorkspaceEdit; it does not modify files.
-	// This tool returns that plan unchanged so the caller can review it and
-	// apply it with the editing tools.
-	run := run_vls_command(ws, vls, ['rename', path, line.str(), col.str(), new_name])
-	if run.exit_code != 0 {
-		return error_json('vls rename failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn spec_vls_symbols() ToolSpec {
-	return read_only_spec('v_vls_symbols',
-		'List document symbols in a V source file using VLS.',
-		input_schema(['path'], {
-			'path': SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-		}), tool_vls_symbols)
-}
-
-fn tool_vls_symbols(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['symbols', path])
-	if run.exit_code != 0 {
-		return error_json('vls symbols failed: ${run.output}')
-	}
-	return run.output
-}
-
-fn spec_vls_completion() ToolSpec {
-	return read_only_spec('v_vls_completion',
-		'Completion candidates at a position using VLS.',
-		input_schema(['path', 'line', 'character'], {
-			'path':      SchemaProperty{
-				kind:        'string'
-				description: 'The .v file.'
-			}
-			'line':      SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based line number.'
-			}
-			'character': SchemaProperty{
-				kind:        'integer'
-				description: 'Zero-based character offset.'
-			}
-		}), tool_vls_completion)
-}
-
-fn tool_vls_completion(ws &Workspace, arguments string) string {
-	args := decode_args(arguments)
-	path := ws.resolve_arg(args, 'path') or { return error_json(err.msg()) }
-	if !os.exists(path) {
-		return error_json('`${path}` does not exist')
-	}
-	line := args.int('line', 0)
-	col := args.int('character', 0)
-	vls := find_vls_binary() or { return error_json('vls not found on PATH') }
-	run := run_vls_command(ws, vls, ['completion', path, line.str(), col.str()])
-	if run.exit_code != 0 {
-		return error_json('vls completion failed: ${run.output}')
+		return error_json('vls ${command[0]} failed: ${run.output}')
 	}
 	return run.output
 }
@@ -328,20 +164,29 @@ fn vls_env(ws &Workspace) map[string]string {
 	return env
 }
 
+// is_vls_binary reports whether `path` can be run as `vls`: a directory named
+// `vls` (for example a VLS source checkout on PATH) or a non-executable file
+// does not count.
+fn is_vls_binary(path string) bool {
+	return os.is_file(path) && os.is_executable(path)
+}
+
+// find_vls_binary returns the `vls` executable from VLS_PATH, or else the first
+// one on PATH.
 fn find_vls_binary() ?string {
 	p := os.getenv('VLS_PATH')
-	if p != '' && os.exists(p) {
+	if p != '' && is_vls_binary(p) {
 		return p
 	}
-	// Search PATH.
 	for dir in os.getenv('PATH').split(os.path_delimiter) {
-		candidate := os.join_path(dir, 'vls')
-		if os.exists(candidate) {
-			return candidate
+		if dir == '' {
+			continue
 		}
-		candidate_exe := os.join_path(dir, 'vls.exe')
-		if os.exists(candidate_exe) {
-			return candidate_exe
+		for name in ['vls', 'vls.exe'] {
+			candidate := os.join_path(dir, name)
+			if is_vls_binary(candidate) {
+				return candidate
+			}
 		}
 	}
 	return none
