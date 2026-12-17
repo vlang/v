@@ -2152,6 +2152,7 @@ Elements that contain references can still share the data they point to.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
+Fixed size arrays support `first()` and `last()` to read their first and last elements.
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
