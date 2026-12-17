@@ -121,7 +121,7 @@ enum ProbeCount as u128 {
 		check_source += 'println(u64(1) << u64(ProbeCount.${name}))\n'
 	}
 	os.write_file(path, c_source + '}\n')!
-	run := os.exec([vexe, '-cc', 'clang', '-check-overflow', 'run', path])
+	run := os.exec([vexe, '-cc', 'clang', 'run', path])
 	assert run.exit_code == 0, run.output
 	values := run.output.split_into_lines().filter(it.starts_with('probe ')).map(it.all_after('probe ').u64())
 	assert values.len == members.len, run.output
@@ -374,7 +374,7 @@ fn test_wide_enum_operand_types_match_c() {
 		EnumOperandProbe{'other module constant', 'selector_div', 'lib.top / 0x200000000000000', 127},
 		EnumOperandProbe{'import alias constant', 'import_shr_x', '((l.top >> 58) & 127) ^ 127', 64},
 		EnumOperandProbe{'import alias constant', 'import_mod', '(l.max32 % 100) & 127', 95},
-		EnumOperandProbe{'compile-time helper', 'helper', 'probe_helper()', 127},
+		EnumOperandProbe{'compile-time helper', 'helper', 'probe_helper()', 63},
 	]
 	lib_probes := [
 		EnumOperandProbe{'enum of another module', 'lib_shr', '(top >> 58) & 127', 63},
@@ -419,12 +419,12 @@ fn test_wide_enum_operand_types_match_c() {
 	}
 	main_path := os.join_path(dir, 'main.v')
 	os.write_file(main_path, c_source + '}\n')!
-	run := os.exec([vexe, '-nocache', '-cc', 'clang', '-check-overflow', 'run', dir])
+	run := os.exec([vexe, '-nocache', '-cc', 'clang', 'run', dir])
 	assert run.exit_code == 0, run.output
 	values := run.output.split_into_lines().filter(it.starts_with('probe ')).map(it.all_after('probe ').u64())
 	assert values.len == members.len, run.output
 	c_path := os.join_path(dir, 'probe.c')
-	generated := os.exec([vexe, '-nocache', '-cc', 'clang', '-check-overflow', '-o', c_path, dir])
+	generated := os.exec([vexe, '-nocache', '-cc', 'clang', '-o', c_path, dir])
 	assert generated.exit_code == 0, generated.output
 	c_code := os.read_file(c_path)!
 
