@@ -11726,6 +11726,9 @@ fn (mut g FlatGen) gen_decl_or_expr(lhs flat.Node, or_node flat.Node) {
 		g.write('${val_ct} ${lhs_name} = ')
 		g.gen_expr_with_expected_type(expr_id, expr_type)
 		g.writeln(';')
+		// The or block is elided (a preceding none check proved the value
+		// present), but the checker still recorded its scope-drop slot.
+		g.take_scope_ownership_drop_count(1)
 		return
 	}
 	opt_ct := g.optional_type_name_for_expr(expr_id, expr_type)
