@@ -4493,10 +4493,14 @@ fn (mut tc TypeChecker) ownership_register_fn_param_mut_alias(name string, param
 // ownership_prescan_round_fork returns the checker that runs one prescan round in
 // a disposable arena. A round registers fn literals in the item index maps, so the
 // fork gets private copies: shared map buffers would receive keys from the round
-// arena, or grow into storage that this checker never sees.
+// arena, or grow into storage that this checker never sees. The fork also starts
+// from this checker's diagnostics, so a round reports what the scans reject
+// (e.g. a sum pointer to a branch-local) without repeating earlier diagnostics.
 fn (mut tc TypeChecker) ownership_prescan_round_fork() &TypeChecker {
 	mut r := tc.fork_for_parallel_check()
 	r.verbose = tc.verbose
+	r.errors = tc.errors.clone()
+	r.notices = tc.notices.clone()
 	r.ownership_return_item_by_name = tc.ownership_return_item_by_name.clone()
 	r.ownership_param_item_by_name = tc.ownership_param_item_by_name.clone()
 	return r
@@ -4504,8 +4508,11 @@ fn (mut tc TypeChecker) ownership_prescan_round_fork() &TypeChecker {
 
 // ownership_prescan_round_promote copies the item index entries that the round `r`
 // added back into this checker. Call it after leaving the round arena: inserting a
-// new key clones the key into the current arena.
+// new key clones the key into the current arena. The round's diagnostics replace
+// this checker's, which stayed unchanged while the round ran on the fork.
 fn (mut tc TypeChecker) ownership_prescan_round_promote(r &TypeChecker) {
+	tc.errors = merged_scoped_diagnostics(r.errors, tc.errors, tc.errors.len)
+	tc.notices = merged_scoped_diagnostics(r.notices, tc.notices, tc.notices.len)
 	ownership_promote_item_indexes(mut tc.ownership_return_item_by_name, r.ownership_return_item_by_name)
 	ownership_promote_item_indexes(mut tc.ownership_param_item_by_name, r.ownership_param_item_by_name)
 }
