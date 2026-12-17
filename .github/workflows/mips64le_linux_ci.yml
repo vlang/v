@@ -52,6 +52,21 @@ jobs:
             # V3 is the default compiler on Linux. Keep bootstrap fallback-compatible,
             # then make ordinary test compilation fail instead of silently retrying V1.
             export V_MACOS_V3_NO_FALLBACK=1
-            ./v test vlib/builtin vlib/os vlib/encoding/binary
-            # Capturing closures are rejected on mips64le until MIPS thunk bytes exist.
-            ./v test vlib/v/compiler_tests/mips64le_closure_target_test.v
+            # Capturing closures are rejected on mips64le until MIPS thunk bytes exist. The
+            # `v test` runner (cmd/tools/vtest.v and the `testing` module) creates closures,
+            # so build and run each program and test file directly instead.
+            ./v run examples/hello_world.v
+            failed=0
+            for f in vlib/builtin/*_test.v vlib/os/*_test.v vlib/encoding/binary/*_test.v \
+              vlib/v/compiler_tests/mips64le_closure_target_test.v; do
+              case "$f" in
+                # GC internals need their own -gc flags; Windows tests need Windows.
+                vlib/builtin/gc_*|*_vgc_test.v|*_windows_test.v) continue ;;
+                # These tests create capturing closures.
+                vlib/os/directory_paths_and_temp_files_test.v|vlib/os/fifo_test.v) continue ;;
+                vlib/os/ls_order_test.v|vlib/os/walk_dir_test.v|vlib/os/walk_links_test.v) continue ;;
+              esac
+              echo "=== $f"
+              ./v "$f" || { echo "FAILED: $f"; failed=1; }
+            done
+            exit $failed

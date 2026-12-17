@@ -65,6 +65,39 @@ fn main() {
 	assert res.output.contains('capturing closures are not supported'), res.output
 }
 
+// test_mips64le_library_closure_names_function checks that a closure created in library code
+// (here the mbedtls SNI callback that `net.http` pulls in) is reported with the module-qualified
+// function name, since there is no user source position to point at.
+fn test_mips64le_library_closure_names_function() {
+	res := compile_closure_probe_for_arch('library', 'mips64le', 'module main
+
+import net.http
+
+fn main() {
+	_ := http.Request{}
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('capturing closures are not supported'), res.output
+	assert res.output.contains('(in mbedtls.SSLListener.'), res.output
+}
+
+fn test_mips64le_user_closure_keeps_location_without_function_name() {
+	res := compile_closure_probe_for_arch('user_location', 'mips64le', 'module main
+
+fn main() {
+	value := 12
+	callback := fn [value] () int {
+		return value
+	}
+	println(callback())
+}
+')
+	assert res.exit_code != 0, res.output
+	assert res.output.contains('probe.v:'), res.output
+	assert !res.output.contains('(in '), res.output
+}
+
 fn test_mips64le_generates_c_without_ppc_thunk_bytes_without_closures() {
 	res := compile_closure_probe_for_arch('plain', 'mips64le', 'module main
 

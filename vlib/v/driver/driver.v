@@ -25534,9 +25534,24 @@ fn unsupported_closure_target_error(a &flat.FlatAst, tc &types.TypeChecker, used
 		if location.len == 0 && user_source_file(a, node.pos.id, user_files) {
 			location = backend_node_location(a, node)
 		}
+		if location.len == 0 {
+			// The closure comes from library code: name the function that creates it, so the
+			// user can tell which import is responsible.
+			return 'error: ${target_closure_unsupported_message(target)} (in ${closure_fn_display_name(node.value, module_name)})'
+		}
 		return '${location}error: ${target_closure_unsupported_message(target)}'
 	}
 	return none
+}
+
+// closure_fn_display_name returns the module-qualified V name of a function declaration,
+// e.g. `mbedtls.SSLListener.init`, for diagnostics about library code.
+fn closure_fn_display_name(name string, module_name string) string {
+	display := name.replace('__', '.')
+	if module_name.len == 0 || module_name == 'main' || display.starts_with('${module_name}.') {
+		return display
+	}
+	return '${module_name}.${display}'
 }
 
 // closure_creation_call finds a call of the closure runtime constructor at or below `id`.
