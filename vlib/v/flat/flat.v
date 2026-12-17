@@ -469,6 +469,10 @@ pub const node_flag_deferred_generic_init = u8(64)
 // node_flag_variadic_call preserves the checker's V variadic call selection,
 // including function values whose packed array type does not carry that metadata.
 pub const node_flag_variadic_call = u8(128)
+// node_flag_deprecated marks a declaration carrying `@[deprecated]` (see
+// Node.is_deprecated()). The bit is free on declaration kinds such as
+// `fn_decl`, whose other flags are skip_ownership_drops and static_type_method.
+pub const node_flag_deprecated = u8(4)
 
 // top_level_scope_block is the value of a `{ ... }` block written at file level.
 // The parser also stores a compile-time-selected top-level branch as a block, but
@@ -646,6 +650,22 @@ pub fn (mut n Node) set_skip_ownership_drops(value bool) {
 @[inline]
 pub fn (n &Node) is_static_type_method() bool {
 	return (n.flags & node_flag_static_type_method) != 0
+}
+
+// is_deprecated reports whether this declaration carries `@[deprecated]`.
+@[inline]
+pub fn (n &Node) is_deprecated() bool {
+	return (n.flags & node_flag_deprecated) != 0
+}
+
+// set_deprecated records (or clears) `@[deprecated]` on a declaration node.
+@[inline]
+pub fn (mut n Node) set_deprecated(value bool) {
+	if value {
+		n.flags |= node_flag_deprecated
+	} else {
+		n.flags &= ~node_flag_deprecated
+	}
 }
 
 // is_embed_payload reports whether this string literal holds the bytes that

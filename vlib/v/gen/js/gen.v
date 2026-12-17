@@ -67,10 +67,6 @@ mut:
 	// modules holds every non-main module key seen during collection, for
 	// module-qualified value resolution (`mymod__Color`).
 	modules map[string]bool
-	// decl_attrs maps a declaration's node index to the attributes the parser
-	// recorded in its `@attributes:` directive, so JSDoc can report e.g.
-	// `@deprecated`.
-	decl_attrs map[int][]string
 	// emitted marks reachable JS names before emission so forward calls
 	// resolve; done tracks names already written to skip duplicates.
 	emitted  map[string]bool
@@ -408,16 +404,6 @@ fn (mut g Gen) collect_candidates() {
 					g.cand_order << key
 				}
 			}
-			.directive {
-				// The parser records declaration attributes in a directive
-				// naming the declaration it belongs to.
-				if node.value.starts_with('@attributes:') {
-					attrs := node.generic_params()
-					if attrs.len > 0 {
-						g.decl_attrs[node.value['@attributes:'.len..].int()] = attrs
-					}
-				}
-			}
 			.struct_decl {
 				if node.value == '' {
 					continue
@@ -712,15 +698,9 @@ fn (mut g Gen) emit_fn(idx int, node flat.Node, module_ string) {
 }
 
 // decl_is_deprecated reports whether the declaration at `idx` carries a
-// `@[deprecated]` attribute, recorded by the parser in an `@attributes:`
-// directive node.
+// `@[deprecated]` attribute, which the parser mirrors onto the node.
 fn (g &Gen) decl_is_deprecated(idx int) bool {
-	for attr in g.decl_attrs[idx] {
-		if attr.all_before(':').trim_space() == 'deprecated' {
-			return true
-		}
-	}
-	return false
+	return g.a.nodes[idx].is_deprecated()
 }
 
 // fn_js_name mangles a candidate to its JavaScript name: plain for main,
