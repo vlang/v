@@ -17650,6 +17650,9 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 	node := tc.a.nodes[int(id)]
 	if node.kind == .index && node.value != 'range' && tc.ownership_expr_ident_name(id) == name
 		&& tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		if tc.autofree_mode && tc.ownership_autofree_clone_index_read(id) {
+			return
+		}
 		tc.ownership_state().index_move_reads[int(id)] = true
 		if tc.autofree_mode {
 			mut seen := map[u32]bool{}
@@ -17664,6 +17667,33 @@ fn (mut tc TypeChecker) ownership_mark_index_move_read_in(id flat.NodeId, name s
 	for i in 0 .. node.children_count {
 		tc.ownership_mark_index_move_read_in(tc.a.child(&node, i), name)
 	}
+}
+
+// ownership_autofree_clone_index_read gives the reader of a container element a clone
+// under -autofree, instead of moving the element out and clearing its slot. Autofree
+// keeps V1's aliasing semantics (see ownership_report_moved): the container is still
+// used after the read, so it must keep its element. A pointer sum, or a type with its
+// own `free()` but no `clone()`, keeps moving: a structural copy would release the same
+// resource twice (see ownership_type_drop_without_clone for the diagnostic). A
+// `@[manualfree]` body gets no implicit cleanup, so its reads keep their move semantics.
+fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool {
+	if tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	typ := tc.resolve_type(id)
+	mut seen := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+		return false
+	}
+	mut resources := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut resources) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return false
+	}
+	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
+	return true
 }
 
 // ownership_note_moved_assoc_base records that the struct update with base `base_id`
