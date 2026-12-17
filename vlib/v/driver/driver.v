@@ -20624,8 +20624,11 @@ Please install the corresponding development package/libraries and make sure the
 		}
 		if is_c_debug {
 			// From here until the directory that was set aside is let go, a signal waits:
-			// which sources belong to the executable in place changes with this move (or
-			// has changed already, when the C compiler wrote the output where it stays).
+			// which sources belong to the executable in place changes with this move.
+			// Not covered: when the C compiler wrote the output where it stays (a DLL on
+			// Windows whose name fits in no shorter directory, and only when no file had
+			// that name), the output was in place before this line, and a signal between
+			// the C compile and here still gives back what was set aside.
 			v3_begin_c_debug_dir_publication()
 		}
 		if !(cc_out_is_final && staged_binary == cc_out) {
