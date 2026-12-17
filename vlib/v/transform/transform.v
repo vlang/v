@@ -54,6 +54,10 @@ pub const option_unwrap_marker = '?opt'
 const option_unwrap_marker_id = source_type_id(option_unwrap_marker)
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+// Keep in sync with vlib/v/gen/c/stmt.v: an `or` body carrying the scope-drop slots
+// the checker recorded for it, and an empty block that only consumes such slots.
+const or_scope_slots_block_prefix = '__v_or_scope_slots:'
+const consume_scope_drops_block_prefix = '__v_consume_scope_drops:'
 
 const generated_variant_access_marker = '__v_generated_variant_access'
 const optional_wrapper_access_marker = '__v_optional_wrapper_access'
@@ -26292,6 +26296,9 @@ fn (mut t Transformer) transform_or_expr(id NodeId, node Node) NodeId {
 	if t.is_array_index_or_expr(node) { return t.transform_array_index_or_expr(id, node) }
 	if t.is_string_slice_or_expr(node) { return t.transform_string_slice_or_expr(id, node) }
 	if !t.is_optional_type_name(expr_type_source_id_4) {
+		if elided := t.elide_proven_owned_or_expr(node, expr_id, value_type) {
+			return elided
+		}
 		return t.preserve_or_expr_for_codegen(id, node)
 	}
 	return t.lower_or_expr_to_temp(id, node)
