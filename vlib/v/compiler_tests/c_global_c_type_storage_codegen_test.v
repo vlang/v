@@ -73,7 +73,7 @@ fn raw_object(logger &C.log__Logger) voidptr {
 }
 
 fn main() {
-	logger := &C.log__Logger(voidptr(0))
+	logger := &C.log__Logger(unsafe { nil })
 	_ := raw_object(logger)
 }
 ')
