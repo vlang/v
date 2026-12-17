@@ -142,25 +142,39 @@ comptime fn enum_negate16(a u16) int {
 	return int(-a) / 2
 }
 
-enum UnaryPromotionComptime {
-	byte_negated  = enum_negate8(255)
-	byte_inverted = enum_invert8(128)
-	short_negated = enum_negate16(65535)
+comptime fn enum_add8(a u8, b u8) int {
+	return int(a + b) + 1000
 }
 
-fn test_comptime_enum_unary_arithmetic_preserves_integer_promotion() {
-	assert int(UnaryPromotionComptime.byte_negated) == enum_negate8(255)
-	assert int(UnaryPromotionComptime.byte_inverted) == enum_invert8(128)
-	assert int(UnaryPromotionComptime.short_negated) == enum_negate16(65535)
-	$for member in UnaryPromotionComptime.values {
+// Operations on i8, u8, i16 and u16 values have that type, so their results wrap.
+enum UnaryWrapComptime {
+	byte_negated  = enum_negate8(200)
+	byte_inverted = enum_invert8(128)
+	short_negated = enum_negate16(1000)
+	byte_sum      = enum_add8(255, 1)
+}
+
+fn test_comptime_enum_narrow_arithmetic_wraps_in_its_own_type() {
+	assert int(UnaryWrapComptime.byte_negated) == 28
+	assert int(UnaryWrapComptime.byte_inverted) == 63
+	assert int(UnaryWrapComptime.short_negated) == 32268
+	assert int(UnaryWrapComptime.byte_sum) == 1000
+	assert int(UnaryWrapComptime.byte_negated) == enum_negate8(200)
+	assert int(UnaryWrapComptime.byte_inverted) == enum_invert8(128)
+	assert int(UnaryWrapComptime.short_negated) == enum_negate16(1000)
+	assert int(UnaryWrapComptime.byte_sum) == enum_add8(255, 1)
+	$for member in UnaryWrapComptime.values {
 		$if member.name == 'byte_negated' {
-			assert member.value == enum_negate8(255)
+			assert member.value == enum_negate8(200)
 		}
 		$if member.name == 'byte_inverted' {
 			assert member.value == enum_invert8(128)
 		}
 		$if member.name == 'short_negated' {
-			assert member.value == enum_negate16(65535)
+			assert member.value == enum_negate16(1000)
+		}
+		$if member.name == 'byte_sum' {
+			assert member.value == enum_add8(255, 1)
 		}
 	}
 }

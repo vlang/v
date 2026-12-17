@@ -1,4 +1,4 @@
-vlib/v/checker/tests/reference_fixed_array_alias_raw_pointer_err.vv:4:9: warning: a function that is not `@[unsafe]` should not return a null `&FA`; return `?&FA` or mark the function `@[unsafe]`
+vlib/v/checker/tests/reference_fixed_array_alias_raw_pointer_err.vv:4:9: error: a function that is not `@[unsafe]` cannot return a null `&FA`; return `?&FA` or mark the function `@[unsafe]`
     2 | 
     3 | fn get_ptr() &FA {
     4 |     return unsafe { nil }

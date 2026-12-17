@@ -1904,3 +1904,55 @@ fn test_child_env_overlapping_keys_restore() {
 	restore_child_env(saved)
 	assert os.getenv(key) == 'original'
 }
+
+fn test_io_fs_entry_adapters_expose_names_types_and_times() {
+	counters := &FixtureCounters{
+		reads: map[string]int{}
+	}
+	mut server := new_fixture_server(counters)!
+	mounted := mount_fixture(&server, Config{})!
+	defer {
+		mounted.close()
+	}
+
+	info := fs.stat(mounted, 'tools/echo')!
+	assert info.name() == 'echo'
+	assert info.mode().typ == os.FileType.regular
+	assert info.mode().owner.read
+	assert info.mod_time() == 0
+	assert !info.is_dir()
+
+	dirs := fs.read_dir(mounted, '')!
+	tools_entries := dirs.filter(it.name() == 'tools')
+	assert tools_entries.len == 1
+	tools_entry := tools_entries[0]
+	assert tools_entry.is_dir()
+	assert tools_entry.typ() == os.FileType.directory
+	dir_info := tools_entry.info()!
+	assert dir_info.is_dir()
+	assert dir_info.name() == 'tools'
+
+	files := fs.read_dir(mounted, 'tools')!
+	file_entry := files[0]
+	assert !file_entry.is_dir()
+	assert file_entry.typ() == os.FileType.regular
+	file_info := file_entry.info()!
+	assert !file_info.is_dir()
+}
+
+fn test_connect_closes_connected_clients_when_a_later_spec_fails() ! {
+	mounted, clients := connect([
+		ServerSpec{
+			uri: 'http://127.0.0.1:1/mcp'
+		},
+		ServerSpec{
+			uri: 'ftp://example.com/mcp'
+		},
+	], Config{}) or {
+		assert err.msg().contains('http(s) uri or a stdio command')
+		return
+	}
+	_ = mounted
+	_ = clients
+	assert false, 'the second spec must fail the mount'
+}

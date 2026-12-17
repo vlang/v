@@ -310,3 +310,16 @@ fn test_set_larger_operations() {
 	assert set.@union(evens).len() == 500
 	assert set.intersection(evens).is_empty()
 }
+
+fn test_set_equality_compares_contents() {
+	mut a := Set[int]{}
+	mut b := Set[int]{}
+	a.add_all([1, 2])
+	b.add(1)
+	assert (a == b) == false, 'different sizes are not equal'
+	b.add(2)
+	assert a == b
+	b.remove(2)
+	b.add(3)
+	assert (a == b) == false, 'same size, different elements are not equal'
+}

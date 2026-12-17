@@ -33,10 +33,8 @@ pub fn (mut h Hashed) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		h.salt.free()
-		h.hash.free()
-	}
+	h.salt.free()
+	h.hash.free()
 }
 
 const magic_cipher_data = [u8(0x4f), 0x72, 0x70, 0x68, 0x65, 0x61, 0x6e, 0x42, 0x65, 0x68, 0x6f,
