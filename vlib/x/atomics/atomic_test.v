@@ -33,3 +33,20 @@ fn test_atomic_wrapper_concurrent() {
 	}
 	assert a.load(.seq_cst) == 40_000
 }
+
+fn test_atomic_wrapper_pointer_sized() {
+	u := new_atomic(uint(1))
+	u.store(uint(5), .release)
+	assert u.load(.acquire) == 5
+	assert u.add(uint(2), .seq_cst) == 7
+	assert u.swap(~uint(0), .seq_cst) == 7
+	assert u.cas(~uint(0), uint(3), .seq_cst)
+	assert u.and(uint(1), .seq_cst) == 3
+	assert u.or_(uint(4), .seq_cst) == 1
+	assert u.load(.seq_cst) == 5
+	i := new_atomic(int(-1))
+	assert i.add(int(-2), .relaxed) == -3
+	assert i.swap(min_int, .seq_cst) == -3
+	assert !i.cas(int(0), int(1), .seq_cst)
+	assert i.load(.seq_cst) == min_int
+}

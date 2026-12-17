@@ -49,8 +49,8 @@ always use sequential consistency.
 
 Narrow types (`i8`, `i16`, `u8`, `u16`) use sequentially consistent byte and halfword
 operations from the bundled C atomic helpers. These operations access only the addressed
-value, including on big-endian targets. `isize` and `usize` are also accepted as
-pointer-sized types; V marks them deprecated, so prefer the explicit widths.
+value, including on big-endian targets. The platform-width `int` and `uint` are also accepted
+and use the pointer-sized word operations. The deprecated `isize` and `usize` are accepted too.
 
 `Atomic[T]` provides the same operations as methods:
 
