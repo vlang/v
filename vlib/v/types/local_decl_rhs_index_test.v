@@ -61,7 +61,7 @@ fn test_local_decl_rhs_index_matches_fallback_lookup() {
 	// Exercise the fallback, the tree index, and the contiguous work-item index.
 	for mode in 0 .. 3 {
 		mut tc := TypeChecker.new(&a)
-		tc.build_direct_parent_index(&a)
+		tc.build_node_indexes(&a)
 		tc.fn_context.node_id = int(fn_id)
 		if mode == 2 {
 			tc.check_range_lo = 0
@@ -81,7 +81,7 @@ fn test_local_decl_rhs_index_matches_fallback_lookup() {
 }
 
 fn test_self_host_full_resolution_checks_dynamic_method_local() {
-	path := os.join_path(os.vtmp_dir(), 'v3_local_rhs_full_resolution_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_local_rhs_full_resolution_${os.getpid()}.v')
 	os.write_file(path, 'struct Target {}
 fn (t Target) run() {}
 fn main() {

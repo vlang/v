@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_in_fixed_enum_literal_uses_left_operand_context() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_fixed_enum_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_fixed_enum_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

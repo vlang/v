@@ -13,7 +13,7 @@ fn testsuite_end() {
 }
 
 fn test_cached_source_signatures_revalidate_changed_inputs() {
-	root := os.join_path(os.temp_dir(), 'v3_source_signature_cache_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_source_signature_cache_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -132,12 +132,15 @@ fn test_cached_object_accepts_recorded_dependency_superset() {
 	manager := modulecache.new_manager(root, 'dependency-superset', true, '', '')
 	assert manager.ensure_dir()
 	compile_signature := 'flags'
-	entry := manager.object_entry('foo', [source], compile_signature)
-	os.write_file(entry.object, '') or { panic(err) }
-	manager.write_stamp('foo', [source], {
+	recorded_inputs := {
 		first_dependency: modulecache.file_signature(first_dependency)
 		extra_dependency: modulecache.file_signature(extra_dependency)
-	}, compile_signature) or { panic(err) }
+	}
+	entry := manager.object_publish_entry('foo', [source], compile_signature, recorded_inputs)
+	os.write_file(entry.object, '') or { panic(err) }
+	manager.write_object_stamp(entry, 'foo', [source], recorded_inputs, compile_signature) or {
+		panic(err)
+	}
 	_ := manager.valid_object_for_compile_signature('foo', [source], compile_signature, {
 		first_dependency: modulecache.file_signature(first_dependency)
 	}) or {
@@ -367,7 +370,7 @@ int cached_apply(int (*cb)(int), int value)
 }
 
 fn test_cached_cgen_dependency_inputs_restore_only_allowed_groups() {
-	root := os.join_path(os.temp_dir(), 'v3_cgen_dependency_restore_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_cgen_dependency_restore_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -511,7 +514,7 @@ fn module_cache_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn test_module_cache_materializes_cached_body_string_definitions() {
@@ -589,7 +592,7 @@ fn test_module_cache_string_symbol_rewrite_rejects_partially_changed_duplicates(
 }
 
 fn test_cached_module_body_recreates_cross_module_generic_specializations() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_cross_module_generics_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -629,7 +632,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	wrapper_header_path := module_cache_artifact(cache_dir, 'wrapper_', '.vh')
 	assert wrapper_header_path.len > 0
@@ -639,13 +642,13 @@ fn main() {
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_cached_generic_receiver_method_keeps_its_body() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_generic_receiver_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -677,7 +680,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	first_hashes := module_cache_object_hashes(cache_dir)
 	header_path := module_cache_artifact(cache_dir, 'genericbox_', '.vh')
@@ -689,7 +692,7 @@ fn main() {
 	assert header.contains('pub fn (box Box[T]) get() T {'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
@@ -745,7 +748,7 @@ fn test_cached_header_preserves_comptime_struct_fields() {
 }
 
 fn test_cached_struct_default_reads_typed_constant_storage() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_struct_default_index_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -783,7 +786,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41\n41\n41'
 	header_path := module_cache_artifact(cache_dir, 'defaulted_', '.vh')
 	assert header_path.len > 0
@@ -798,13 +801,13 @@ fn main() {
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '41\n41\n41'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_cached_scalar_const_keeps_stored_array_dependency() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_const_index_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -832,7 +835,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41\n41'
 	header_path := module_cache_artifact(cache_dir, 'indexed_', '.vh')
 	assert header_path.len > 0
@@ -845,12 +848,12 @@ fn main() {
 	assert header.contains('pub const first = values[0]'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '41\n41'
 }
 
 fn test_cached_global_with_unsupported_initializer_is_embedded() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_global_index_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -883,7 +886,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41'
 	header_path := module_cache_artifact(cache_dir, 'initialized_', '.vh')
 	assert header_path.len > 0
@@ -895,7 +898,7 @@ fn main() {
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '41'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
@@ -916,7 +919,7 @@ fn module_object_names(cache_dir string, module_name string) []string {
 // show in that C: neither in the names of the functions that its closures become, nor in those of
 // the panic frames that a program with `recover()` links in every `defer`.
 fn test_the_c_of_a_module_does_not_depend_on_the_rest_of_the_program() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_stable_names_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -1005,7 +1008,7 @@ fn main() {
 		name := os.file_name(source).all_before('.')
 		cache_dir := os.join_path(root, 'cache_' + name)
 		output := os.join_path(root, name)
-		compile_module_cache_project(v3_bin, cache_dir, source, output)
+		compile_module_cache_project(v_bin, cache_dir, source, output)
 		outputs << run_module_cache_binary(output)
 		objects << module_object_names(cache_dir, 'shared_part')
 	}
@@ -1017,7 +1020,7 @@ fn main() {
 // Other implementers of an interface can need another object of a module that uses it. A build
 // knows those after its check, and starts over then, before it generates the C of the program.
 fn test_builds_start_over_for_a_missing_object_before_they_generate_c() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_early_misses_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
@@ -1067,7 +1070,7 @@ fn main() {
 		write_module_cache_file(root, 'program_${i}/v.mod', "Module { name: 'program' }\n")
 		output := os.join_path(root, 'output_${i}')
 		built := os.exec(['env', 'V3CACHE=' + os.join_path(root, 'cache'), 'V3_CACHE_TRACE=1',
-			v3_bin, '-cc', 'cc', '-path', '${root}|@vlib|@vmodules', '-o', output, main_file])
+			v_bin, '-cc', 'cc', '-path', '${root}|@vlib|@vmodules', '-o', output, main_file])
 		assert built.exit_code == 0, built.output
 		assert built.output.contains('module=checks reason=${early}') == (i == 1), '${i}: ${built.output}'
 		assert !built.output.contains(late), '${i}: ${built.output}'
@@ -1079,7 +1082,7 @@ fn main() {
 // The C flags of a program are in the order in which it imports its modules. That must not give
 // its modules other objects.
 fn test_the_order_of_imports_does_not_change_the_objects_of_modules() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_flag_order_${os.getpid()}')
 	defer {
 		os.rmdir_all(root) or {}
@@ -1117,7 +1120,7 @@ fn main() {
 }
 ')
 		output := os.join_path(root, 'output${i}')
-		built := os.exec(['env', 'V3CACHE=' + cache_dir, 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+		built := os.exec(['env', 'V3CACHE=' + cache_dir, 'V3_CACHE_TRACE=1', v_bin, '-cc', 'cc',
 			'-path', '${root}|@vlib|@vmodules', '-o', output, os.join_path(root, 'main${i}.v')])
 		assert built.exit_code == 0, built.output
 		assert i == 0 || !built.output.contains('object miss'), built.output
@@ -1127,4 +1130,81 @@ fn main() {
 	assert outputs == ['firstsecond2', 'firstsecond4']
 	assert objects[0].len == 1
 	assert objects[1] == objects[0]
+}
+
+fn test_cached_objects_of_conflicting_dependency_inputs_coexist() {
+	root := os.join_path(os.temp_dir(), 'v3_module_cache_dependency_variants_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	old_cache := os.getenv_opt('V3CACHE')
+	os.setenv('V3CACHE', root, true)
+	defer {
+		if value := old_cache {
+			os.setenv('V3CACHE', value, true)
+		} else {
+			os.unsetenv('V3CACHE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'foo.v')
+	write_module_cache_file(root, 'foo.v', 'module foo')
+	write_module_cache_file(root, 'shared.h', '#define SHARED 1')
+	write_module_cache_file(root, 'first.h', '#define FIRST 1')
+	write_module_cache_file(root, 'second.h', '#define SECOND 1')
+	shared := os.join_path(root, 'shared.h')
+	first := {
+		shared:                        modulecache.file_signature(shared)
+		os.join_path(root, 'first.h'): modulecache.file_signature(os.join_path(root, 'first.h'))
+	}
+	second := {
+		shared:                         modulecache.file_signature(shared)
+		os.join_path(root, 'second.h'): modulecache.file_signature(os.join_path(root, 'second.h'))
+	}
+	manager := modulecache.new_manager(root, 'dependency-variants', true, '', '')
+	assert manager.ensure_dir()
+	compile_signature := 'flags'
+	// Two programs generate the same C for the module, but include other native
+	// headers. The second must not replace the object of the first one.
+	first_entry := manager.object_publish_entry('foo', [source], compile_signature, first)
+	// Both builds choose their paths while the cache is cold, before either
+	// has published its object or stamp.
+	second_entry := manager.object_publish_entry('foo', [source], compile_signature, second)
+	assert second_entry.object != first_entry.object
+	os.write_file(first_entry.object, 'first') or { panic(err) }
+	manager.write_object_stamp(first_entry, 'foo', [source], first, compile_signature) or {
+		panic(err)
+	}
+	os.write_file(second_entry.object, 'second') or { panic(err) }
+	manager.write_object_stamp(second_entry, 'foo', [source], second, compile_signature) or {
+		panic(err)
+	}
+	for _ in 0 .. 2 {
+		found_first := manager.valid_object_for_compile_signature('foo', [source], compile_signature,
+			first) or {
+			assert false, 'the first program must keep its object'
+			return
+		}
+		assert found_first.object == first_entry.object
+		found_second := manager.valid_object_for_compile_signature('foo', [source],
+			compile_signature, second) or {
+			assert false, 'the second program must keep its object'
+			return
+		}
+		assert found_second.object == second_entry.object
+	}
+	// A build that reuses an object records its inputs without narrowing the stamp.
+	manager.write_reused_stamp('foo', [source], {
+		shared: modulecache.file_signature(shared)
+	}, compile_signature) or { panic(err) }
+	_ := manager.valid_object_for_compile_signature('foo', [source], compile_signature, first) or {
+		assert false, 'a reusing build must keep the stamp of the object it reused'
+		return
+	}
+	// An edited dependency cannot overwrite the old object used by a running build.
+	write_module_cache_file(root, 'first.h', '#define FIRST 2')
+	edited := {
+		shared:                        modulecache.file_signature(shared)
+		os.join_path(root, 'first.h'): modulecache.file_signature(os.join_path(root, 'first.h'))
+	}
+	assert manager.object_publish_entry('foo', [source], compile_signature, edited).object != first_entry.object
 }

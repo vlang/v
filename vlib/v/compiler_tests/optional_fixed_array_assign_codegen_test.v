@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_optional_array_and_map_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_array_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_array_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_optional_array_and_map_input')
+	bin := os.join_path(dir, 'v_optional_array_and_map_input')
 	src := bin + '.v'
 	os.write_file(src, 'struct ArrayHolder {
 mut:

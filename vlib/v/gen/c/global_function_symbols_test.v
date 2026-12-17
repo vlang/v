@@ -7,6 +7,19 @@ import v.cmdexec
 // programs with, so use the MinGW gcc there.
 const global_symbol_cc = $if windows { 'gcc' } $else { 'clang' }
 
+fn run_global_symbol_fixture(source string) os.Result {
+	mut args := ['-b', 'c', '-cc', global_symbol_cc, '-enable-globals']
+	$if linux {
+		if os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang'] {
+			args << ['-gc', 'none']
+			$if glibc ? {
+				args << '-glibc'
+			}
+		}
+	}
+	return cmdexec.run(@VEXE, [...args, 'run', source])
+}
+
 fn run_global_symbol_project(name string, sources map[string]string) {
 	root := os.join_path(os.vtmp_dir(), 'global_symbol_${name}_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
@@ -16,8 +29,7 @@ fn run_global_symbol_project(name string, sources map[string]string) {
 		os.mkdir_all(os.dir(path)) or { panic(err) }
 		os.write_file(path, source) or { panic(err) }
 	}
-	result := cmdexec.run(@VEXE, ['-b', 'c', '-cc', global_symbol_cc, '-enable-globals', 'run',
-		os.join_path(root, 'main.v')])
+	result := run_global_symbol_fixture(os.join_path(root, 'main.v'))
 	assert result.exit_code == 0, '${name}: ${result.output}'
 }
 
@@ -86,16 +98,16 @@ fn test_global_storage_is_disjoint_from_source_suffixes_and_internal_names() {
 		'main.v': 'module main
 __global callback = 17
 __global callback__v_global = 23
-__global __v3_internal_symbol_global_callback = 31
+__global __internal_symbol_global_callback = 31
 fn callback(value int) int { return value * 2 }
 fn main() {
 	assert callback == 17
 	assert callback__v_global == 23
-	assert __v3_internal_symbol_global_callback == 31
+	assert __internal_symbol_global_callback == 31
 	callback += 1
 	assert callback == 18
 	assert callback__v_global == 23
-	assert __v3_internal_symbol_global_callback == 31
+	assert __internal_symbol_global_callback == 31
 }
 '
 	})
@@ -151,8 +163,7 @@ pub __global counter int
 pub fn result() int { return local.counter }
 ') or { panic(err) }
 		}
-		result := cmdexec.run(@VEXE, ['-b', 'c', '-cc', global_symbol_cc, '-enable-globals', 'run',
-			main_file])
+		result := run_global_symbol_fixture(main_file)
 		assert result.exit_code == 0, '${fixture}: ${result.output}'
 	}
 }
