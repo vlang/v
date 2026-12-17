@@ -151,7 +151,7 @@ fn test_interface_init_typ_id_uses_canonical_source_value() {
 }
 
 fn test_incremental_cgen_collects_interface_type_ids() {
-	source_path := os.join_path(os.temp_dir(), 'v3_incremental_cgen_interface_ids.v')
+	source_path := os.join_path(os.temp_dir(), 'v_incremental_cgen_interface_ids.v')
 	os.write_file(source_path, 'module main
 
 interface Speaker {
@@ -203,7 +203,7 @@ fn main() {
 }
 
 fn test_incremental_cgen_populates_shared_parameter_index() {
-	source_path := os.join_path(os.temp_dir(), 'v3_incremental_cgen_shared_params.v')
+	source_path := os.join_path(os.temp_dir(), 'v_incremental_cgen_shared_params.v')
 	os.write_file(source_path, 'module main
 
 struct State {
@@ -254,7 +254,7 @@ fn main() {
 }
 
 fn test_shared_library_exports_its_interface_dispatchers() {
-	source_path := os.join_path(os.temp_dir(), 'v3_shared_interface_exports.v')
+	source_path := os.join_path(os.temp_dir(), 'v_shared_interface_exports.v')
 	os.write_file(source_path, 'module main
 
 interface Speaker {
@@ -1102,7 +1102,7 @@ fn main() {
 
 fn test_character_interpolation_uses_rune_text() {
 	assert formatted_u8_interp_c_expr('1c') == 'rune__str((u32)(102))'
-	assert formatted_u8_interp_c_expr('3c') == 'v3_string_pad(rune__str((u32)(102)), 3, 0)'
+	assert formatted_u8_interp_c_expr('3c') == 'v_string_pad(rune__str((u32)(102)), 3, 0)'
 }
 
 fn test_character_interpolation_unwraps_integer_alias() {
@@ -1120,10 +1120,10 @@ fn test_character_interpolation_unwraps_integer_alias() {
 }
 
 fn test_width_only_enum_interpolation_uses_enum_text() {
-	assert formatted_enum_interp_c_expr('8') == 'v3_string_pad(Color__autostr(5), 8, 0)'
-	assert formatted_enum_interp_c_expr('-8') == 'v3_string_pad(Color__autostr(5), 8, 1)'
-	assert formatted_enum_interp_c_expr('08') == 'v3_string_zpad(Color__autostr(5), 8)'
-	assert formatted_enum_interp_c_expr('8d') == 'v3_string_pad(i64__str((i64)(5)), 8, 0)'
+	assert formatted_enum_interp_c_expr('8') == 'v_string_pad(Color__autostr(5), 8, 0)'
+	assert formatted_enum_interp_c_expr('-8') == 'v_string_pad(Color__autostr(5), 8, 1)'
+	assert formatted_enum_interp_c_expr('08') == 'v_string_zpad(Color__autostr(5), 8)'
+	assert formatted_enum_interp_c_expr('8d') == 'v_string_pad(i64__str((i64)(5)), 8, 0)'
 }
 
 fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
@@ -1152,7 +1152,7 @@ fn test_ierror_interpolation_uses_dynamic_message_dispatch() {
 
 fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namespace() {
 	mut a := flat.FlatAst.new()
-	name := '__v3_internal_symbol_join_0'
+	name := '__internal_symbol_join_0'
 	part := a.add_node(flat.Node{
 		kind:  .ident
 		value: name
@@ -1167,7 +1167,7 @@ fn test_lowered_string_join_keeps_source_identifiers_out_of_its_temporary_namesp
 	g.tc = &tc
 	g.gen_string_interp(flat.Node{
 		kind:           .string_interp
-		value:          '__v3_string_join'
+		value:          '__v_string_join'
 		typ:            flat.source_type_string
 		children_count: 2
 	})

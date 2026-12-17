@@ -40,7 +40,7 @@ fn testsuite_begin() {
 
 // write_project writes `files` into a new directory and returns its path.
 fn write_project(name string, files map[string]string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_json_errors_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_json_errors_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	for path, source in files {
 		full_path := os.join_path(dir, path)

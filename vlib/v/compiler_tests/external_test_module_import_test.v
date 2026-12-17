@@ -7,7 +7,7 @@ import v.cmdexec
 // `foo_test`, and the checker then rejected the import as naming the current
 // module.
 fn test_external_test_module_can_import_the_module_it_tests() {
-	root := os.join_path(os.vtmp_dir(), 'v3_external_test_module_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_external_test_module_${os.getpid()}')
 	module_dir := os.join_path(root, 'foo')
 	os.mkdir_all(module_dir)!
 	defer {
@@ -24,7 +24,7 @@ fn test_external_test_module_can_import_the_module_it_tests() {
 // The fix above must not weaken the diagnostic for a module that really does
 // import itself.
 fn test_a_module_importing_itself_is_still_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v3_self_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_self_import_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

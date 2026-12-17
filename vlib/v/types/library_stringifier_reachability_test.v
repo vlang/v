@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_library_stringifiers_defer_concrete_methods_and_keep_required_roots() {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_stringifiers_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_stringifiers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := os.join_path(root, 'main.v')
@@ -70,7 +70,7 @@ fn cleanup() {}
 }
 
 fn test_library_stringifier_late_hint_keeps_existing_implicit_roots() {
-	path := os.join_path(os.vtmp_dir(), 'v3_library_stringifier_late_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_library_stringifier_late_${os.getpid()}.v')
 	os.write_file(path, 'module dependency
 struct Hidden {}
 fn (value Hidden) str() string { return "hidden" }
@@ -88,7 +88,7 @@ fn (value Hidden) str() string { return "hidden" }
 }
 
 fn test_library_frontier_node_snapshot_preserves_ranges_order_and_fallback() {
-	path := os.join_path(os.vtmp_dir(), 'v3_library_frontier_nodes_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_library_frontier_nodes_${os.getpid()}.v')
 	os.write_file(path, 'module dependency
 fn first() int {
 	value := 11

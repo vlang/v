@@ -734,21 +734,21 @@ fn clang_links_with_lld(compiler string, plan &V3CCompilerFlagPlan, build_dir st
 // clang_linker_record returns the path of the record of which linker the clang at `path` runs
 // with `flags`; see `clang_links_with_lld` for what its name covers.
 fn clang_linker_record(path string, flags []string) string {
-	mut key := ['v3-clang-linker-1', path, v3_cache_file_identity(path),
-		v3_link_environment_signature(), os.getenv('PATH')]
+	mut key := ['v3-clang-linker-1', path, v_cache_file_identity(path), v_link_environment_signature(),
+		os.getenv('PATH')]
 	mut configs := os.glob(os.join_path(os.dir(path), '*.cfg')) or { []string{} }
 	configs.sort()
 	for config in configs {
 		key << config
-		key << v3_cache_file_identity(config)
+		key << v_cache_file_identity(config)
 	}
 	for flag in flags {
 		key << flag
 		if flag.len > 0 && flag[0] != `-` && os.is_file(flag) {
-			key << v3_cache_file_identity(flag)
+			key << v_cache_file_identity(flag)
 		}
 	}
-	return os.join_path(os.vtmp_dir(), 'v3_clang_linker', sha256.hexhash(key.join('\x00')))
+	return os.join_path(os.vtmp_dir(), 'v_clang_linker', sha256.hexhash(key.join('\x00')))
 }
 
 // clang_dry_run_linker returns the file name of the program in the last command that clang

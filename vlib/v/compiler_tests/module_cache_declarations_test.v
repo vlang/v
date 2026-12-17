@@ -10,7 +10,7 @@ fn testsuite_end() {
 }
 
 fn test_cached_generic_body_preserves_vmod_pseudo_variables() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_generic_vmod_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -38,7 +38,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	first_run := run_module_cache_binary(first_output)
 	assert first_run == '${os.real_path(root)}\ntrue', first_run
 	header_path := module_cache_artifact(cache_dir, 'origin_', '.vh')
@@ -50,12 +50,12 @@ fn main() {
 	assert !header.contains('@VMOD_FILE'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == first_run
 }
 
 fn test_cached_generic_body_preserves_vmodroot_source_dir_fallback() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_generic_vmod_fallback_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -81,7 +81,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	first_run := run_module_cache_binary(first_output)
 	assert first_run == os.real_path(source_dir), first_run
 	header_path := module_cache_artifact(cache_dir, 'origin_', '.vh')
@@ -91,7 +91,7 @@ fn main() {
 	assert !header.contains('@VMODROOT'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == first_run
 }
 
@@ -99,7 +99,7 @@ fn test_comptime_body_resolves_opaque_relative_insert() {
 	$if windows {
 		return
 	}
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_comptime_insert_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -135,17 +135,17 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'wrapper_', '.vh') == ''
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_cached_header_preserves_immutable_reference_receiver() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_reference_receiver_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -177,7 +177,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '37'
 	header_path := module_cache_artifact(cache_dir, 'refbox_', '.vh')
 	assert header_path.len > 0
@@ -186,12 +186,12 @@ fn main() {
 	assert !header.contains('fn (mut item Item) read() int'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '37'
 }
 
 fn test_cached_header_preserves_immutable_interface_parameter() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_interface_reference_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -228,7 +228,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '43'
 	header_path := module_cache_artifact(cache_dir, 'contract_', '.vh')
 	assert header_path.len > 0
@@ -238,13 +238,13 @@ fn main() {
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '43'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_cached_header_preserves_mutable_interface_method_and_parameter() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_interface_mut_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -293,7 +293,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '7'
 	header_path := module_cache_artifact(cache_dir, 'contract_', '.vh')
 	assert header_path.len > 0
@@ -302,12 +302,12 @@ fn main() {
 	assert header.contains('\twrite_byte(mut arg0 &u8) !int'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '7'
 }
 
 fn test_cold_module_cache_preserves_parallel_interface_indexes() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_parallel_interfaces_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -384,12 +384,12 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'app')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == 'null\n28'
 }
 
 fn test_cold_module_cache_preserves_parallel_monomorph_specs() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_parallel_monomorph_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -414,12 +414,12 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'app')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == 'true\nA,B'
 }
 
 fn test_cached_interface_implementer_with_embedded_body_has_forward_declaration() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_interface_embedded_body_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -464,7 +464,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '44'
 	header_path := module_cache_artifact(cache_dir, 'writer_', '.vh')
 	assert header_path.len > 0
@@ -472,12 +472,12 @@ fn main() {
 	assert header.contains('fn (mut sink NumberWriter) write(value int) int {'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '44'
 }
 
 fn test_cached_const_preserves_positional_struct_initializers() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_positional_struct_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -514,7 +514,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41\n42'
 	header_path := module_cache_artifact(cache_dir, 'records_', '.vh')
 	assert header_path.len > 0
@@ -524,12 +524,12 @@ fn main() {
 	assert !header.contains('Pair{:'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '41\n42'
 }
 
 fn test_cached_const_preserves_escaped_char_literals() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_escaped_chars_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -570,18 +570,18 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '92\n10\n9\n42'
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '92\n10\n9\n42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_cached_dynamic_const_array_keeps_object_abi() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_dynamic_const_array_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -625,7 +625,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'ok'
 	header_path := module_cache_artifact(cache_dir, 'validators_', '.vh')
 	assert header_path.len > 0
@@ -634,12 +634,12 @@ fn main() {
 	assert !header.contains('entries ='), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == 'ok'
 }
 
 fn test_cached_string_array_const_keeps_inferred_element_type_across_programs() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_string_const_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -686,7 +686,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, first_main, first_output)
+	compile_module_cache_project(v_bin, cache_dir, first_main, first_output)
 	first_result := run_module_cache_binary(first_output)
 	assert first_result.starts_with('alpha\n'), first_result
 	assert first_result.contains('alpha'), first_result
@@ -707,14 +707,14 @@ fn main() {
 }
 ')
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, second_main, second_output)
+	compile_module_cache_project(v_bin, cache_dir, second_main, second_output)
 	second_result := run_module_cache_binary(second_output)
 	assert second_result.starts_with('beta\n'), second_result
 	assert second_result.contains('alpha'), second_result
 }
 
 fn test_cached_module_keeps_generic_specializations() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_generic_specialization_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -742,7 +742,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'ok'
 	// Exercise the generic-program cache independently of the exact Cgen plan.
 	// A large program can legitimately miss that plan on its first header-only
@@ -756,7 +756,7 @@ fn main() {
 	second_output := os.join_path(root, 'second')
 	second :=
 		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_INCREMENTAL=1',
-			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin, '-cc', 'cc', '-show-timings',
+			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	$if macos {
@@ -769,8 +769,8 @@ fn main() {
 }
 
 fn test_cached_zero_arg_static_generic_call_materializes_body() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_zero_arg_static_generic_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_zero_arg_static_generic_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -801,17 +801,17 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '0'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '0'
 }
 
 fn test_cached_module_preserves_static_declaration_marker_distinction() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_static_marker_distinction_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_static_marker_distinction_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -848,17 +848,17 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'static\nordinary\nreversible'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == 'static\nordinary\nreversible'
 }
 
 fn test_cached_static_method_keeps_matching_first_parameter() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_static_matching_param_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_static_matching_param_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -891,16 +891,16 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_cached_module_shared_global_lock_uses_qualified_storage() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_shared_global_lock_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -951,16 +951,16 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '1\n2:41:42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '1\n2:41:42'
 }
 
 fn test_cached_header_preserves_noreturn_attribute() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_noreturn_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -993,7 +993,7 @@ fn main() {}
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	header_path := module_cache_artifact(cache_dir, 'terminator_', '.vh')
 	assert header_path.len > 0
 	header := os.read_file(header_path) or { panic(err) }
@@ -1003,12 +1003,12 @@ fn main() {}
 	first_hashes := module_cache_object_hashes(cache_dir)
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_module_cache_rebuilds_modules_when_builtin_layout_changes() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_builtin_layout_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -1040,7 +1040,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	first_sizes := run_module_cache_binary(first_output).split(':')
 	assert first_sizes.len == 2
 	assert first_sizes[0] == first_sizes[1]
@@ -1058,7 +1058,7 @@ pub:
 }
 ')
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	second_sizes := run_module_cache_binary(second_output).split(':')
 	assert second_sizes.len == 2
 	assert second_sizes[0] == second_sizes[1]
@@ -1066,7 +1066,7 @@ pub:
 }
 
 fn test_module_cache_reuses_headers_and_rebuilds_only_changed_module() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_project_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -1141,7 +1141,7 @@ fn main() {
 
 	cache_dir := os.join_path(root, 'cache')
 	first_bin := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_bin)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_bin)
 	assert run_module_cache_binary(first_bin) == '42\n8\n17\n23\ntrue'
 
 	first_hashes := module_cache_object_hashes(cache_dir)
@@ -1182,7 +1182,7 @@ pub fn unused_but_cached() int {
 }
 ')
 	second_bin := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_bin)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_bin)
 	assert run_module_cache_binary(second_bin) == '44\n8\n17\n23\ntrue'
 	second_hashes := module_cache_object_hashes(cache_dir)
 	changed_after_foo := changed_module_cache_objects(first_hashes, second_hashes)
@@ -1208,7 +1208,7 @@ pub fn unused_but_cached() int {
 }
 ')
 	layout_bin := os.join_path(root, 'layout')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, layout_bin)
+	compile_module_cache_project(v_bin, cache_dir, main_file, layout_bin)
 	assert run_module_cache_binary(layout_bin) == '44\n16\n17\n23\ntrue'
 	layout_hashes := module_cache_object_hashes(cache_dir)
 	changed_after_layout := changed_module_cache_objects(second_hashes, layout_hashes)
@@ -1224,7 +1224,7 @@ pub fn unused_but_cached() int {
 		panic(err)
 	}
 	signature_bin := os.join_path(root, 'signature')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, signature_bin)
+	compile_module_cache_project(v_bin, cache_dir, main_file, signature_bin)
 	assert run_module_cache_binary(signature_bin) == '44\n16\n17\n23\ntrue'
 	assert module_cache_object_hash(bar_stamp_path) != bar_stamp_before
 	signature_hashes := module_cache_object_hashes(cache_dir)
@@ -1247,7 +1247,7 @@ fn main() {
 }
 ')
 	alternate_bin := os.join_path(root, 'alternate')
-	compile_module_cache_project(v3_bin, cache_dir, alternate_main_file, alternate_bin)
+	compile_module_cache_project(v_bin, cache_dir, alternate_main_file, alternate_bin)
 	assert run_module_cache_binary(alternate_bin) == '900\n6\na-b'
 	alternate_hashes := module_cache_object_hashes(cache_dir)
 	assert changed_module_cache_objects(signature_hashes, alternate_hashes).len == 0
@@ -1263,14 +1263,14 @@ fn main() {
 }
 ")
 	third_bin := os.join_path(root, 'third')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, third_bin)
+	compile_module_cache_project(v_bin, cache_dir, main_file, third_bin)
 	assert run_module_cache_binary(third_bin) == '900\nnew'
 	third_hashes := module_cache_object_hashes(cache_dir)
 	assert changed_module_cache_objects(alternate_hashes, third_hashes).len == 0
 }
 
 fn test_cached_bundle_imports_do_not_leak_into_user_scope() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_import_scope_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -1287,15 +1287,15 @@ fn main() {
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'out')
 	result :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', output, main_file])
 	assert result.exit_code != 0, result.output
 	assert result.output.contains('strings'), result.output
 }
 
 fn test_interface_type_id_hash_collision_is_resolved() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_interface_type_id_collision_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_interface_type_id_collision_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1338,11 +1338,11 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'out')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '1\n2\ntrue\nfalse\nfalse\ntrue'
 	cached_output := os.join_path(root, 'cached_out')
 	cached :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', cached_output, main_file])
 	assert cached.exit_code == 0, cached.output
 	assert cached.output.contains('monomorphize (cached)'), cached.output
@@ -1354,8 +1354,8 @@ fn test_generic_program_cache_rehydrates_body_string_literals() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_generic_body_strings_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_generic_body_strings_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1375,7 +1375,7 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'seed\ninitial'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -1390,7 +1390,7 @@ fn main() {
 }
 ")
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'stable\nbefore'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -1408,7 +1408,7 @@ fn main() {
 ")
 	comment_output := os.join_path(root, 'comment')
 	comment :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', comment_output, main_file])
 	assert comment.exit_code == 0, comment.output
 	assert comment.output.contains('cgen (cached)'), comment.output
@@ -1427,7 +1427,7 @@ fn main() {
 ")
 	changed_output := os.join_path(root, 'changed')
 	changed :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', changed_output, main_file])
 	assert changed.exit_code == 0, changed.output
 	assert run_module_cache_binary(changed_output) == 'stable\nafter'
@@ -1437,8 +1437,8 @@ fn test_generic_program_cache_invalidates_function_metadata() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_generic_function_metadata_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_generic_function_metadata_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1451,7 +1451,7 @@ fn identity[T](value T) T {
 	return value
 }
 
-@[export: 'v3_cache_export_before']
+@[export: 'v_cache_export_before']
 fn exported_value() int {
 	return identity(42)
 }
@@ -1462,14 +1462,14 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	first_symbols := os.exec(['nm', '-gU', first_output])
 	assert first_symbols.exit_code == 0, first_symbols.output
-	assert first_symbols.output.contains('_v3_cache_export_before'), first_symbols.output
+	assert first_symbols.output.contains('_v_cache_export_before'), first_symbols.output
 	warm_output := os.join_path(root, 'warm')
 	warm :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', warm_output, main_file])
 	assert warm.exit_code == 0, warm.output
 	assert warm.output.contains('monomorphize (cached)'), warm.output
@@ -1481,7 +1481,7 @@ fn identity[T](value T) T {
 	return value
 }
 
-@[export: 'v3_cache_export_after']
+@[export: 'v_cache_export_after']
 fn exported_value() int {
 	return identity(42)
 }
@@ -1492,7 +1492,7 @@ fn main() {
 ")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('monomorphize (cached)'), second.output
@@ -1500,6 +1500,6 @@ fn main() {
 	assert run_module_cache_binary(second_output) == '42'
 	second_symbols := os.exec(['nm', '-gU', second_output])
 	assert second_symbols.exit_code == 0, second_symbols.output
-	assert second_symbols.output.contains('_v3_cache_export_after'), second_symbols.output
-	assert !second_symbols.output.contains('_v3_cache_export_before'), second_symbols.output
+	assert second_symbols.output.contains('_v_cache_export_after'), second_symbols.output
+	assert !second_symbols.output.contains('_v_cache_export_before'), second_symbols.output
 }

@@ -37,19 +37,19 @@ fn test_staging_map_skips_default_allocation_and_keeps_ordinary_defaults() {
 		key_type:   types.Type(types.String{})
 		value_type: types.Type(types.int_)
 	})
-	assert staging_container_decl_source(.map_init, typ, '__v3_zeroed_stack_value_decl', false) == 'map staged = {0};\n'
+	assert staging_container_decl_source(.map_init, typ, '__v_zeroed_stack_value_decl', false) == 'map staged = {0};\n'
 	ordinary := staging_container_decl_source(.map_init, typ, '', false)
 	assert ordinary.contains('map staged = new_map'), ordinary
-	captured := staging_container_decl_source(.map_init, typ, '__v3_zeroed_stack_value_decl', true)
+	captured := staging_container_decl_source(.map_init, typ, '__v_zeroed_stack_value_decl', true)
 	assert captured.starts_with('staged = new_map'), captured
 }
 
 fn test_staging_array_skips_default_allocation_and_keeps_ordinary_defaults() {
 	typ := types.Type(types.Array{ elem_type: types.Type(types.int_) })
-	assert staging_container_decl_source(.array_init, typ, '__v3_zeroed_stack_value_decl', false) == 'Array staged = {0};\n'
+	assert staging_container_decl_source(.array_init, typ, '__v_zeroed_stack_value_decl', false) == 'Array staged = {0};\n'
 	ordinary := staging_container_decl_source(.array_init, typ, '', false)
 	assert ordinary.contains('Array staged = __new_array_noscan('), ordinary
-	captured := staging_container_decl_source(.array_init, typ, '__v3_zeroed_stack_value_decl', true)
+	captured := staging_container_decl_source(.array_init, typ, '__v_zeroed_stack_value_decl', true)
 	assert captured.starts_with('staged = __new_array_noscan('), captured
 }
 

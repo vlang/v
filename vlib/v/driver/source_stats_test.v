@@ -20,7 +20,7 @@ fn test_source_line_counts_use_parsed_buffers_and_preserve_final_newline_rules()
 }
 
 fn test_source_line_counts_read_files_without_a_parser_index() {
-	path := os.join_path(os.temp_dir(), 'v3_source_stats_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_source_stats_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}

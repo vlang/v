@@ -966,6 +966,8 @@ struct FastcFunctionSignature {
 	is_c_extern                   bool
 	is_markused                   bool
 	is_global                     bool
+	// A static method (`fn Type.new()`) shares the method key format, but has no receiver.
+	is_static_method bool
 	// Leading array dimensions before a stored function value's signature.
 	callable_index_depth int
 	export_name          string
@@ -1356,6 +1358,15 @@ pub mut:
 	// native sources that may name some of them.
 	native_decl_start int
 	native_decl_end   int
+	// native_bridges_reachable is set when the reachability prune ran: the native owner then
+	// binds only native_reachable_bridges, the C functions kept code calls through a bridge.
+	native_bridges_reachable bool
+	native_reachable_bridges []string
+	// The pieces from startup_parts_start up to startup_parts_end define the parts of a split
+	// startup initializer. A unit planner weighs them: constant tables cost TinyCC more per
+	// byte than ordinary code.
+	startup_parts_start int
+	startup_parts_end   int
 }
 
 // c_source joins the generated C pieces into one string.
@@ -1435,6 +1446,8 @@ struct FastcConstantDeclarations {
 	compile_time_values map[string]string
 	composite_types     map[string]bool
 	fixed_array_types   flat.TypeTextBindings
+	// Generic instances called by runtime initializers (see FastcConstantFileResult).
+	mono_requests []FastcMonoRequest
 
 mut:
 	// The struct fields with their defaults rendered, and their by-name index:
@@ -1461,6 +1474,10 @@ struct FastcConstantValue {
 	// fastc_constant_call_dependencies).
 	call_dependencies []string
 	is_runtime        bool
+	// callable_type keeps the signature of a function value stored in the constant
+	// (directly or in arrays), which the constant's C type erases to voidptr.
+	callable_type        u32
+	callable_index_depth int
 }
 
 struct FastcComptimeCondition {
@@ -1759,9 +1776,14 @@ mut:
 	last_expression             []FastcExpressionToken
 	// Conditional expressions have no flat token list after their branches are
 	// parsed. Preserve an Option payload type for their consuming declaration.
-	last_option_value_type  u32
-	last_multi_return_types flat.TypeTextList
-	member_smartcasts       map[string]FastcMemberSmartcast
+	last_option_value_type u32
+	// option_value_from_erased_generic is set when option_value_type_for_expression found the
+	// value type of an erased generic method, whose value is boxed twice.
+	option_value_from_erased_generic bool
+	constant_callables_checked       bool
+	constant_callables_present       bool
+	last_multi_return_types          flat.TypeTextList
+	member_smartcasts                map[string]FastcMemberSmartcast
 	// Set by `parse_type` to the wrapped value type when it parses an option type
 	// (`?T`), so the caller can record it on the declared local.
 	pending_option_value_type u32
@@ -1834,6 +1856,13 @@ mut:
 	generated_mono   map[string]bool
 	mono_functions   map[string]FastcFunctionSignature
 	mono_definitions map[string]string
+	// fixed_array_alias_state caches whether any alias names a fixed array: 0 unknown, 1 no,
+	// 2 yes (see has_fixed_array_alias).
+	fixed_array_alias_state u8
+	// The prototypes of hoisted function literals. They follow the file's functions rather
+	// than the enclosing function's prototype, which the reachability prune may drop while
+	// the hoisted definition is always emitted.
+	anon_prototypes []string
 	// True while the drain re-parses a mono instance, so parse_function skips the
 	// reachability prune (the instance is used by definition — that is why it was queued).
 	in_mono_drain          bool
@@ -1901,6 +1930,90 @@ mut:
 	enabled bool
 	sw      time.StopWatch
 	last_us i64
+}
+
+const fastc_startup_initializer_part_bytes = 96 * 1024
+
+// fastc_split_startup_initializers splits the body of v_fastc_init_globals into parts of about
+// `part_bytes` at its top-level statement lines, keeping their order. It returns the body
+// whole when a line is not a lone statement it can move: a preprocessor line, a local
+// declaration a later line could use, or a line that leaves a brace or parenthesis open.
+fn fastc_split_startup_initializers(body string, part_bytes int) []string {
+	if body.len <= part_bytes {
+		return [body]
+	}
+	mut parts := []string{}
+	mut part_start := 0
+	mut line_start := 0
+	for line_start < body.len {
+		mut line_end := body.index_after_('\n', line_start)
+		if line_end < 0 {
+			line_end = body.len
+		}
+		line := body[line_start..line_end]
+		if line.trim_space() != '' && !fastc_startup_line_is_movable(line) {
+			return [body]
+		}
+		next := line_end + 1
+		if next - part_start >= part_bytes && next < body.len {
+			parts << body[part_start..next]
+			part_start = next
+		}
+		line_start = next
+	}
+	if part_start < body.len {
+		parts << body[part_start..]
+	}
+	return parts
+}
+
+// fastc_startup_line_is_movable reports whether one initializer line is a complete statement
+// (`name = ...;` or a call) that declares nothing.
+fn fastc_startup_line_is_movable(line string) bool {
+	text := line.trim_space()
+	if text.starts_with('#') || !text.ends_with(';') {
+		return false
+	}
+	mut depth := 0
+	mut in_string := false
+	mut in_char := false
+	mut i := 0
+	for i < text.len {
+		c := text[i]
+		if in_string || in_char {
+			if c == `\\` {
+				i += 2
+				continue
+			}
+			if (in_string && c == `"`) || (in_char && c == `'`) {
+				in_string = false
+				in_char = false
+			}
+			i++
+			continue
+		}
+		match c {
+			`"` { in_string = true }
+			`'` { in_char = true }
+			`(`, `{`, `[` { depth++ }
+			`)`, `}`, `]` { depth-- }
+			else {}
+		}
+		i++
+	}
+	if depth != 0 {
+		return false
+	}
+	// A declaration starts with a type and a name: `T name = ...;`, `T *name;`.
+	mut j := 0
+	for j < text.len && fastc_identifier_byte(text[j]) {
+		j++
+	}
+	mut k := j
+	for k < text.len && text[k] in [` `, `*`] {
+		k++
+	}
+	return !(j > 0 && k > j && k < text.len && fastc_identifier_byte(text[k]))
 }
 
 fn fastc_new_phase_timer() FastcPhaseTimer {
@@ -2013,6 +2126,9 @@ struct FastcFileGenContext {
 	prune_unreachable    bool
 	generic_method_names map[string]bool
 	module_aliases       map[string]string
+	// The generic instances that runtime constant initializers call, by the path of the
+	// file declaring the generic: that file's parser generates them.
+	constant_mono_requests map[string][]FastcMonoRequest
 }
 
 // FastcFileGenOutput is one source file's generation result. The sequential
@@ -2073,6 +2189,23 @@ mut:
 	preinclude_lines  []string
 	failed            bool
 	error_message     string
+}
+
+// fastc_constant_mono_requests_by_path groups the generic instances that constant
+// initializers call by the file that declares each generic.
+fn fastc_constant_mono_requests_by_path(requests []FastcMonoRequest, generic_method_sources map[string]FastcGenericMethodSource) map[string][]FastcMonoRequest {
+	mut by_path := map[string][]FastcMonoRequest{}
+	mut seen := map[string]bool{}
+	for request in requests {
+		source := generic_method_sources[request.source_key] or { continue }
+		key := '${request.source_key}|${request.concrete}'
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		by_path[source.path] << request
+	}
+	return by_path
 }
 
 fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceFile) FastcFileGenOutput {
@@ -2181,6 +2314,9 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 	gen.declared_type_key_memo.reserve(128)
 	gen.comparison_memo.reserve(64)
 	gen.s.init(file, source_file.source)
+	for request in ctx.constant_mono_requests[source_file.path] {
+		gen.queue_mono_function(request.source_key, request.concrete)
+	}
 	generated := gen.run() or {
 		return FastcFileGenOutput{
 			failed:        true
@@ -2252,11 +2388,11 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// The `int` C spelling is fixed before any source is generated, so the
 	// generation workers below all read the same width.
 	fastc_set_platform_int_bits(prefs.target.pointer_bits)
-	fastc_set_compact_v3_type_names(prefs.building_v)
+	fastc_set_compact_v_type_names(prefs.building_v)
 	defer {
 		// The compact spellings are private to a V3 self-host. Keep the module
 		// generator's global target state from leaking into a later generation.
-		fastc_set_compact_v3_type_names(false)
+		fastc_set_compact_v_type_names(false)
 	}
 	// Source-level generic monomorphization runs first; it is a no-op when the
 	// program has no generic function definitions (so the self-host is untouched).
@@ -2319,12 +2455,12 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		if native_context.needs_bridge {
 			for name, declaration in fastc_native_bridge_declarations(functions, native_context, prefs.vroot) {
 				native_declarations[name] = declaration
-				function_c_names['C.' + name] = 'v3_native_bridge_' + name
+				function_c_names['C.' + name] = fastc_native_bridge_prefix + name
 			}
 		}
 	}
 	for name in native_aliases {
-		function_c_names['C.' + name] = 'v3_native_bridge_' + name
+		function_c_names['C.' + name] = fastc_native_bridge_prefix + name
 	}
 	if prefs.target_libc_headers {
 		for key, signature in functions {
@@ -2516,6 +2652,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 			public_constants:          public_constants
 			globals:                   globals
 			public_globals:            public_globals
+			generic_method_sources:    generic_method_sources
+			generic_method_names:      fastc_generic_method_names(generic_method_sources)
 		}
 		parallel_constant_results = fastc_parse_constant_files_parallel(&seed_ctx, constant_candidates, constant_types)
 		seeded_constant_files = fastc_seed_constant_types(&seed_ctx, constant_candidates,
@@ -2524,7 +2662,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// The struct field defaults render on a worker while the constants are
 	// pre-parsed; a constant file that consulted them is re-parsed after.
 	mut pending_defaults := fastc_start_field_defaults(source_imports, prefs, declared_types, declared_type_c_names, fastc_prefixed_c_names, declared_kinds, enum_flags, enum_field_types, type_output.enum_field_names, type_output.alias_base_types, struct_fields, struct_field_info, functions, function_c_names, constants, public_constants, constant_types, globals, public_globals, global_types, type_output.sum_types)
-	mut constant_output := fastc_generate_constant_declarations(constant_candidates, prefs, declared_types, declared_type_c_names, fastc_prefixed_c_names, declared_kinds, enum_flags, enum_field_types, type_output.alias_base_types, struct_fields, struct_field_info, type_output.sum_types, type_output.sum_type_variants, mut pending_defaults, functions, function_c_names, constants, public_constants, globals, public_globals, parallel_constant_results, seeded_constant_files, mut constant_types)!
+	mut constant_output := fastc_generate_constant_declarations(constant_candidates, prefs, declared_types, declared_type_c_names, fastc_prefixed_c_names, declared_kinds, enum_flags, enum_field_types, type_output.alias_base_types, struct_fields, struct_field_info, type_output.sum_types, type_output.sum_type_variants, mut pending_defaults, functions, function_c_names, constants, public_constants, globals, public_globals, parallel_constant_results, seeded_constant_files, mut constant_types, generic_method_sources)!
 	struct_field_info = constant_output.struct_field_info.move()
 	timer.mark('constant_declarations')
 	for name, _ in constant_output.composite_types {
@@ -2631,6 +2769,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		generic_method_sources:    generic_method_sources
 		generic_method_names:      fastc_generic_method_names(generic_method_sources)
 		module_aliases:            module_aliases
+		constant_mono_requests:    fastc_constant_mono_requests_by_path(constant_output.mono_requests,
+			generic_method_sources)
 		interface_fields:          interface_fields
 		interface_method_names:    fastc_interface_method_names(functions, declared_kinds)
 		constants:                 constants
@@ -2963,7 +3103,15 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 		walk_body_offsets << body_len
 		mut walk_proto_offsets := output_proto_offsets.clone()
 		walk_proto_offsets << proto_len
-		dead_body_ranges, dead_proto_ranges := fastc_unreachable_function_ranges(walk_outputs, walk_body_offsets, walk_proto_offsets, function_ids.len, root_ids)
+		dead_body_ranges, dead_proto_ranges, reachable := fastc_unreachable_function_ranges(walk_outputs, walk_body_offsets, walk_proto_offsets, function_ids.len, root_ids)
+		if prefs.fastc_native_bridge {
+			units.native_bridges_reachable = true
+			for name, id in function_ids {
+				if reachable[id] && name.starts_with(fastc_native_bridge_prefix) {
+					units.native_reachable_bridges << name[fastc_native_bridge_prefix.len..]
+				}
+			}
+		}
 		mut dead_file_ranges := []int{cap: dead_body_ranges.len}
 		mut dead_helper_ranges := []int{}
 		mut dead_dispatch_ranges := []int{}
@@ -3119,17 +3267,24 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	}
 	units.native_decl_start = pieces.len
 	pieces << fastc_piece(constant_output.macros)
-	pieces << fastc_piece(type_output.declarations_head)
+	// An alias of a fixed array of structs (`type Table = [256]Row`) names a typedef that can
+	// only follow the struct bodies.
+	declarations_head, late_head_aliases := fastc_split_aggregate_fixed_array_aliases(type_output.declarations_head,
+		fixed_array_declarations)
+	body_declarations, late_body_aliases := fastc_split_aggregate_fixed_array_aliases(type_declarations,
+		fixed_array_declarations)
+	pieces << fastc_piece(declarations_head)
 	pieces << fastc_piece(composite_typedefs)
 	pieces << scalar_fixed_array_declarations
 	callable_typedefs := fastc_callable_typedefs(composite_types)
 	pieces << if callable_typedefs == '' {
-		fastc_piece(type_declarations)
+		fastc_piece(body_declarations)
 	} else {
-		fastc_hoist_c_type_aliases(callable_typedefs + type_declarations)
+		fastc_hoist_c_type_aliases(callable_typedefs + body_declarations)
 	}
 	pieces << late_composite_declarations.str()
 	pieces << fastc_piece(fixed_array_declarations)
+	pieces << late_head_aliases + late_body_aliases
 	// Function signatures can refer to aliases, composite types, and fixed arrays.
 	mut function_type_names := spawn_typedefs.keys().filter(it.starts_with('__vf_fn_type_'))
 	function_type_names.sort()
@@ -3209,9 +3364,18 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	prototype_start := pieces.len
 	fastc_collect_c_piece_ranges(mut pieces, prototype_pieces, kept_proto_ranges)
 	prototype_end := pieces.len
+	// The initializer of a program with large constant tables is split into parts, so
+	// that the units compile it in parallel; one function capped TinyCC's critical path.
+	startup_parts := fastc_split_startup_initializers(startup_initializers,
+		fastc_startup_initializer_part_bytes)
 	if startup_initializers.len > 0 {
 		pieces << 'void v_fastc_init_globals(void);'
 		pieces << '\n'
+		if startup_parts.len > 1 {
+			for i in 0 .. startup_parts.len {
+				pieces << 'void v_fastc_init_globals_part${i}(void);\n'
+			}
+		}
 	}
 	if module_cleanup_calls.len > 0 {
 		pieces << 'void v_fastc_cleanup_modules(void);'
@@ -3244,7 +3408,22 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	pieces << fastc_piece(interface_dispatches)
 	// The initializer, the cleanup hook and the entry are one function each.
 	solo_starts << pieces.len
-	if startup_initializers.len > 0 {
+	startup_parts_start := pieces.len
+	mut startup_parts_end := pieces.len
+	if startup_parts.len > 1 {
+		mut calls := strings.new_builder(startup_parts.len * 40)
+		for i, part in startup_parts {
+			pieces << 'void v_fastc_init_globals_part${i}(void) {\n'
+			pieces << part
+			pieces << '}\n\n'
+			solo_starts << pieces.len
+			calls.writeln('\tv_fastc_init_globals_part${i}();')
+		}
+		startup_parts_end = pieces.len
+		pieces << 'void v_fastc_init_globals(void) {\n'
+		pieces << calls.str()
+		pieces << '}\n\n'
+	} else if startup_initializers.len > 0 {
 		pieces << 'void v_fastc_init_globals(void) {'
 		pieces << '\n'
 		pieces << fastc_piece(startup_initializers)
@@ -3322,6 +3501,8 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	units.extern_texts = extern_texts
 	units.define_texts = define_texts
 	units.solo_starts = solo_starts
+	units.startup_parts_start = startup_parts_start
+	units.startup_parts_end = startup_parts_end
 	if prune_unreachable {
 		units.prototype_start = prototype_start
 		units.prototype_end = prototype_end
@@ -3591,15 +3772,25 @@ fn fastc_c_declaration_has_native_input(path string, inputs []string) bool {
 	return false
 }
 
+// fastc_compiler_native_helper_name mirrors cgen's compiler_native_helper_c_name: the
+// private helpers exported by the compiler's own shipped native objects.
+fn fastc_compiler_native_helper_name(name string) bool {
+	return name.starts_with('v_bench_') || name.starts_with('v_run_signals_')
+		|| name.starts_with('v_modulecache_') || name.starts_with('v_win_thread_')
+		|| name in ['v_linux_parent_death_signal', 'v_linux_memory_file', 'v_linux_name_worker',
+			'v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current']
+}
+
 // fastc_vlib_native_helper_has_input mirrors cgen: vlib's shipped native objects
-// export private facades (`v3_`, `v_runtime_`, ...) whose declaring file may include
+// export private facades (`v_bench_`, `v_runtime_`, ...) whose declaring file may include
 // an unrelated header and need not share the object's stem
 // (builtin_d_gcboehm.c.v links gc_boehm_helpers.o). The declaring vlib file must
 // itself link a native source or object.
 fn fastc_vlib_native_helper_has_input(name string, paths []string, inputs []string, context FastcNativeSourceContext, vroot string) bool {
-	if !(name.starts_with('v3_') || name.starts_with('v_runtime_') || name.starts_with('v_time_')
+	if !(fastc_compiler_native_helper_name(name) || name.starts_with('v_runtime_')
+		|| name.starts_with('v_time_')
 		|| name.starts_with('v_builtin_') || name.starts_with('v_set_')
-		|| name.starts_with('v__gc_') || name.starts_with('v_gc_')) {
+		|| name.starts_with('v__gc_') || name.starts_with('v_gc_') || name.starts_with('v_sync_')) {
 		return false
 	}
 	// fastc_gc_thread_redirects declares the thread and dlopen helpers with their
@@ -3700,6 +3891,7 @@ fn fastc_native_bridge_declarations(functions map[string]FastcFunctionSignature,
 				resolved_in_vlib
 			}
 			if !path_in_vlib || path.contains('/vlib/macos/')
+				|| (path.contains('/vlib/gg/canvas/') && path.ends_with('_darwin.c.v'))
 				|| (context.local_headers[path] or { []string{} }).any(it.ends_with('.m') || it.ends_with('.mm')) {
 				declarations[name] = fastc_native_function_declaration(name, signature)
 				break
@@ -3746,15 +3938,22 @@ fn fastc_c_extern_prototypes_for_source_inputs(functions map[string]FastcFunctio
 			continue
 		}
 		paths := context.declaration_paths[name] or { [signature.path] }
-		if !signature.is_c_extern && !paths.any(!context.files_with_headers[it]
+		// The C backend gets the Boehm GC API from `gc.h`, which FastC does not include; its
+		// preamble declares only GC_malloc and GC_free.
+		is_gc_api := name.starts_with('GC_') && name !in ['GC_malloc', 'GC_free']
+		if !signature.is_c_extern && !is_gc_api && !paths.any(!context.files_with_headers[it]
 			&& fastc_c_declaration_has_native_input(it, inputs))
 			&& !fastc_vlib_native_helper_has_input(name, paths, inputs, context, vroot) {
 			continue
 		}
 		// The selected pthread helper header owns these native callback signatures.
 		// Keep explicit declarations available when that header is absent.
-		if name in ['v3_pthread_zero', 'v3_pthread_create', 'v3_pthread_is_current'] {
+		if name in ['v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current'] {
 			out.writeln('#if !defined(${name}) && !defined(V3_PTHREAD_HELPER_H)')
+		} else if is_gc_api {
+			// Native code that includes `gc.h` gets the collector's own declarations, whose
+			// types (`struct GC_stack_base *`) differ from V's `voidptr` spelling.
+			out.writeln('#if !defined(${name}) && !defined(GC_H)')
 		} else {
 			out.writeln('#ifndef ${name}')
 		}
@@ -5173,11 +5372,20 @@ fn fastc_partition_c_directive_ranges(total_len int, lines []FastcCDirectiveLine
 // fastc_function_id_table numbers the C names of the indexed functions and
 // methods (the keys of the signature index), as the emitted definitions and
 // calls spell them.
+const fastc_native_bridge_prefix = 'v_native_bridge_'
+
 fn fastc_function_id_table(functions map[string]FastcFunctionSignature, function_c_names map[string]string, declared_kinds map[u32]FastcDeclaredTypeKind) map[string]int {
 	mut ids := map[string]int{}
 	ids.reserve(u32(functions.len))
 	for key, signature in functions {
 		if key.starts_with('C.') {
+			// A C function called through the native bridge is reached like a function, so
+			// the owner binds only the bridges that kept code calls.
+			if bridge := function_c_names[key] {
+				if bridge.starts_with(fastc_native_bridge_prefix) && bridge !in ids {
+					ids[bridge] = ids.len
+				}
+			}
 			continue
 		}
 		c_name := if compact_name := function_c_names[key] {
@@ -5241,7 +5449,7 @@ fn fastc_c_identifier_start_byte(value u8) bool {
 
 // fastc_collect_c_name_ids appends the ids of the indexed functions named in
 // text[start..end]. Every indexed C name carries a module or type separator
-// (`__`), `v_fastc_`, or compact `v_f` prefix, so only underscores can begin a candidate.
+// (`__`), a compact `v_f` prefix or a native bridge prefix, so scan underscores.
 // Expanding from those markers avoids classifying every ordinary identifier.
 @[direct_array_access]
 fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int, mut out []int) {
@@ -5253,15 +5461,13 @@ fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int,
 		}
 		mut word_start := i
 		mut indexed := i + 1 < end && text[i + 1] == `_`
-		if !indexed && i > start && text[i - 1] == `v` && i + 6 < end && text[i + 1] == `f`
-			&& text[i + 2] == `a` && text[i + 3] == `s` && text[i + 4] == `t`
-			&& text[i + 5] == `c` && text[i + 6] == `_` {
+		if !indexed && i > start && text[i - 1] == `v` && i + 1 < end {
 			word_start = i - 1
-			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
-		} else if !indexed && i > start && text[i - 1] == `v` && i + 1 < end
-			&& text[i + 1] == `f` {
-			word_start = i - 1
-			indexed = word_start == start || !fastc_identifier_byte(text[word_start - 1])
+			// The bounds check keeps the prefix comparison inside the scanned range.
+			indexed = (word_start == start || !fastc_identifier_byte(text[word_start - 1]))
+				&& (text[i + 1] == `f` || (text[i + 1] == `n`
+					&& word_start + fastc_native_bridge_prefix.len <= end
+					&& unsafe { vmemcmp(text.str + word_start, fastc_native_bridge_prefix.str, fastc_native_bridge_prefix.len) } == 0))
 		}
 		if !indexed {
 			i++
@@ -5285,7 +5491,7 @@ fn fastc_collect_c_name_ids(text string, start int, end int, ids map[string]int,
 // fastc_unreachable_function_ranges walks the references from `root_ids`
 // through the file outputs and returns the body and prototype ranges (in
 // the outputs' virtual concatenations) of the indexed functions never reached.
-fn fastc_unreachable_function_ranges(outputs []FastcFileGenOutput, body_offsets []int, proto_offsets []int, function_count int, root_ids []int) ([]int, []int) {
+fn fastc_unreachable_function_ranges(outputs []FastcFileGenOutput, body_offsets []int, proto_offsets []int, function_count int, root_ids []int) ([]int, []int, []bool) {
 	mut reachable := []bool{len: function_count}
 	mut def_output := []int{len: function_count}
 	mut def_index := []int{len: function_count}
@@ -5345,7 +5551,7 @@ fn fastc_unreachable_function_ranges(outputs []FastcFileGenOutput, body_offsets 
 			dead_proto << proto_offsets[oi] + output.proto_spans[2 * fi + 1]
 		}
 	}
-	return dead_body, dead_proto
+	return dead_body, dead_proto, reachable
 }
 
 // fastc_subtract_ranges returns the parts of the ascending [start, end)
@@ -5649,4 +5855,26 @@ fn (value &FastcMonoRequest) concrete_text() string {
 @[inline]
 fn (info &FastcEnumInfo) name_text() string {
 	return flat.source_type_name(info.name)
+}
+
+// fastc_split_aggregate_fixed_array_aliases moves `typedef FixedArray_... Alias;` lines out of
+// `head` when `fixed_array_declarations`, emitted after the struct bodies, defines the fixed
+// array.
+fn fastc_split_aggregate_fixed_array_aliases(head string, fixed_array_declarations string) (string, string) {
+	if !head.contains('typedef FixedArray_') || fixed_array_declarations == '' {
+		return head, ''
+	}
+	mut kept := strings.new_builder(head.len)
+	mut moved := strings.new_builder(256)
+	for line in head.split_into_lines() {
+		if line.starts_with('typedef FixedArray_') && line.ends_with(';') {
+			fixed_array := line['typedef '.len..].all_before(' ')
+			if fixed_array_declarations.contains('} ${fixed_array};') {
+				moved.writeln(line)
+				continue
+			}
+		}
+		kept.writeln(line)
+	}
+	return kept.str(), moved.str()
 }

@@ -4,9 +4,9 @@ import os
 import v.tempname
 
 const ownership_tests_dir = os.dir(@FILE)
-const ownership_v3_dir = os.dir(os.dir(ownership_tests_dir))
-const ownership_vlib_dir = os.dir(ownership_v3_dir)
-const ownership_v3_src = os.join_path(ownership_v3_dir, 'v.v')
+const ownership_v_dir = os.dir(os.dir(ownership_tests_dir))
+const ownership_vlib_dir = os.dir(ownership_v_dir)
+const ownership_v_src = os.join_path(ownership_v_dir, 'v.v')
 const ownership_vexe = @VEXE
 const ownership_work_dir = os.join_path(os.temp_dir(), 'v3_ownership_test_${tempname.unique_token()}')
 const ownership_shared_v3 = find_ownership_shared_v3()
@@ -19,7 +19,7 @@ const ownership_compiler = if ownership_shared_v3 != '' {
 fn find_ownership_shared_v3() string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(ownership_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(ownership_v_src) {
 		return os.real_path(shared)
 	}
 	return ''
@@ -32,7 +32,7 @@ fn testsuite_begin() {
 	}
 	build :=
 		os.exec([ownership_vexe, '-gc', 'none', '-d', 'ownership', '-path', ownership_vlib_dir,
-			'-o', ownership_compiler, ownership_v3_src])
+			'-o', ownership_compiler, ownership_v_src])
 	assert build.exit_code == 0, build.output
 }
 
@@ -40,51 +40,51 @@ fn testsuite_end() {
 	os.rmdir_all(ownership_work_dir) or {}
 }
 
-fn run_ownership_check(v3_bin string, name string, code string) os.Result {
-	return run_ownership_check_with_flags(v3_bin, name, code, ['-ownership'])
+fn run_ownership_check(v_bin string, name string, code string) os.Result {
+	return run_ownership_check_with_flags(v_bin, name, code, ['-ownership'])
 }
 
-fn run_ownership_check_with_flags(v3_bin string, name string, code string, flags []string) os.Result {
+fn run_ownership_check_with_flags(v_bin string, name string, code string, flags []string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v3_bin, ...flags, '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, ...flags, '-b', 'c', '-o', '${out}', '${src}'])
 }
 
-fn run_autofree_check(v3_bin string, name string, code string) os.Result {
+fn run_autofree_check(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v3_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
-fn run_ownership_check_c_only(v3_bin string, name string, code string) os.Result {
+fn run_ownership_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out.c')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v3_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
-fn run_autofree_check_c_only(v3_bin string, name string, code string) os.Result {
+fn run_autofree_check_c_only(v_bin string, name string, code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
 	src := os.join_path(tmp_dir, 'main.v')
 	out := os.join_path(tmp_dir, 'out.c')
 	os.write_file(src, code) or { panic(err) }
-	return os.exec([v3_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', '-autofree', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
-fn run_ownership_check_with_module(v3_bin string, name string, main_code string, module_name string, module_code string) os.Result {
+fn run_ownership_check_with_module(v_bin string, name string, main_code string, module_name string, module_code string) os.Result {
 	tmp_dir := os.join_path(ownership_work_dir, name)
 	os.rmdir_all(tmp_dir) or {}
 	os.mkdir_all(tmp_dir) or { panic(err) }
@@ -95,12 +95,12 @@ fn run_ownership_check_with_module(v3_bin string, name string, main_code string,
 	out := os.join_path(tmp_dir, 'out')
 	os.write_file(src, main_code) or { panic(err) }
 	os.write_file(mod_src, module_code) or { panic(err) }
-	return os.exec([v3_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
+	return os.exec([v_bin, '-ownership', '-b', 'c', '-o', '${out}', '${src}'])
 }
 
 fn test_ownership_build_define_is_isolated_and_mode_defines_target() {
-	v3_bin := ownership_compiler
-	plain := run_ownership_check_with_flags(v3_bin, 'build_define_not_forwarded', r'
+	v_bin := ownership_compiler
+	plain := run_ownership_check_with_flags(v_bin, 'build_define_not_forwarded', r'
 $if ownership ? {
 	$compile_error("compiler build define leaked into target")
 }
@@ -109,7 +109,7 @@ fn main() {}
 ', [])
 	assert plain.exit_code == 0, plain.output
 
-	ownership := run_ownership_check(v3_bin, 'mode_defines_target', r'
+	ownership := run_ownership_check(v_bin, 'mode_defines_target', r'
 $if !ownership ? {
 	$compile_error("ownership mode did not define the target option")
 }
@@ -120,7 +120,7 @@ fn main() {}
 }
 
 fn test_ownership_prescan_converges_for_long_acyclic_call_chains() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	for reverse in [false, true] {
 		mut declarations := ['struct ChainNode { name string }',
 			'fn link_0(p &ChainNode) &ChainNode { return p }']
@@ -131,16 +131,16 @@ fn test_ownership_prescan_converges_for_long_acyclic_call_chains() {
 			declarations.reverse_in_place()
 		}
 		declarations << 'fn main() { n := ChainNode{name: "node"}; assert link_89(&n).name == "node" }'
-		result := run_ownership_check(v3_bin, 'long_acyclic_chain_${reverse}',
+		result := run_ownership_check(v_bin, 'long_acyclic_chain_${reverse}',
 			declarations.join('\n'))
 		assert result.exit_code == 0, result.output
 	}
 }
 
 fn test_autofree_main_enum_symbols_are_namespaced() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	name := 'main_enum_namespace'
-	result := run_autofree_check_c_only(v3_bin, name, '
+	result := run_autofree_check_c_only(v_bin, name, '
 enum Cursor {
 	block
 	beam
@@ -160,9 +160,9 @@ fn main() {
 }
 
 fn test_ownership_move_on_assign_and_clone_escape() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
-	fail_user_string_receiver := run_ownership_check(v3_bin, 'user_string_receiver_moves', '
+	fail_user_string_receiver := run_ownership_check(v_bin, 'user_string_receiver_moves', '
 fn (s string) consume() {
 	_ = s
 }
@@ -176,7 +176,7 @@ fn main() {
 	assert fail_user_string_receiver.exit_code != 0
 	assert fail_user_string_receiver.output.contains('use of moved value: `s`'), fail_user_string_receiver.output
 
-	fail_owned_global_value_receiver := run_ownership_check(v3_bin, 'owned_global_value_receiver', '
+	fail_owned_global_value_receiver := run_ownership_check(v_bin, 'owned_global_value_receiver', '
 struct Resource implements Owned {
 	id int
 }
@@ -194,7 +194,7 @@ fn main() {
 	assert fail_owned_global_value_receiver.exit_code != 0
 	assert fail_owned_global_value_receiver.output.contains('cannot move owned global `g`'), fail_owned_global_value_receiver.output
 
-	fail_module_owned_return_global := run_ownership_check_with_module(v3_bin, 'module_owned_return_global', '
+	fail_module_owned_return_global := run_ownership_check_with_module(v_bin, 'module_owned_return_global', '
 import foo
 
 fn main() {
@@ -215,7 +215,7 @@ fn make_owned() string {
 	assert fail_module_owned_return_global.exit_code != 0
 	assert fail_module_owned_return_global.output.contains('cannot move owned global `foo.s`'), fail_module_owned_return_global.output
 
-	fail_module_global_assoc_base := run_ownership_check_with_module(v3_bin, 'module_global_assoc_base_owned_descendant', '
+	fail_module_global_assoc_base := run_ownership_check_with_module(v_bin, 'module_global_assoc_base_owned_descendant', '
 import foo
 
 fn main() {
@@ -238,7 +238,7 @@ pub __global copy = Holder{...base}
 	assert fail_module_global_assoc_base.exit_code != 0
 	assert fail_module_global_assoc_base.output.contains('cannot move owned global `foo.copy.value`'), fail_module_global_assoc_base.output
 
-	fail_qualified_owned_global := run_ownership_check_with_module(v3_bin, 'qualified_owned_global', '
+	fail_qualified_owned_global := run_ownership_check_with_module(v_bin, 'qualified_owned_global', '
 import foo
 
 fn main() {
@@ -259,7 +259,7 @@ pub __global g = Resource{id: 1}
 	assert fail_qualified_owned_global.exit_code != 0
 	assert fail_qualified_owned_global.output.contains('cannot move owned global `foo.g`'), fail_qualified_owned_global.output
 
-	fail_aliased_owned_global := run_ownership_check_with_module(v3_bin, 'aliased_qualified_owned_global', '
+	fail_aliased_owned_global := run_ownership_check_with_module(v_bin, 'aliased_qualified_owned_global', '
 import foo as f
 
 fn main() {
@@ -378,9 +378,9 @@ fn test_ownership_loop_defer_and_assignment_move_rejections() {
 }
 
 fn test_ownership_fn_literal_uses_isolated_frame() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
-	ok_lambda_shadow_param := run_ownership_check_c_only(v3_bin, 'lambda_shadow_param_call', "
+	ok_lambda_shadow_param := run_ownership_check_c_only(v_bin, 'lambda_shadow_param_call', "
 fn take(s string) {
 	_ = s
 }
@@ -397,7 +397,7 @@ fn main() {
 ")
 	assert ok_lambda_shadow_param.exit_code == 0, ok_lambda_shadow_param.output
 
-	ok_lambda_if_guard_local := run_ownership_check_c_only(v3_bin, 'lambda_if_guard_local', "
+	ok_lambda_if_guard_local := run_ownership_check_c_only(v_bin, 'lambda_if_guard_local', "
 fn take(s string) {
 	_ = s
 }
@@ -420,7 +420,7 @@ fn main() {
 ")
 	assert ok_lambda_if_guard_local.exit_code == 0, ok_lambda_if_guard_local.output
 
-	ok_lambda_match_branch_local := run_ownership_check_c_only(v3_bin, 'lambda_match_branch_local', "
+	ok_lambda_match_branch_local := run_ownership_check_c_only(v_bin, 'lambda_match_branch_local', "
 fn keep(f fn ()) {
 	_ = f
 }
@@ -443,13 +443,13 @@ fn main() {
 }
 
 fn test_ownership_rejects_local_shadowing() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	for i, body in [
 		'if true { s := "inner".to_owned(); _ = s }',
 		'if s := maybe_string() { _ = s }',
 		'keep(|_| if s := maybe_string() { _ = s })',
 	] {
-		fail := run_ownership_check_c_only(v3_bin, 'local_shadow_${i}', '
+		fail := run_ownership_check_c_only(v_bin, 'local_shadow_${i}', '
 fn maybe_string() ?string { return "inner" }
 fn keep(f fn (int)) { _ = f }
 fn main() {
@@ -846,9 +846,9 @@ fn main() {
 }
 
 fn test_ownership_move_on_call_and_borrowed_call_ok() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
-	fail_imported_mut_receiver := run_ownership_check_with_module(v3_bin, 'imported_method_mut_receiver', '
+	fail_imported_mut_receiver := run_ownership_check_with_module(v_bin, 'imported_method_mut_receiver', '
 import foo
 
 fn main() {
@@ -1130,11 +1130,11 @@ fn main() {
 }
 
 fn test_ownership_returning_owned_value_and_param() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
 	// Owning calls copy literals, so their returned copies keep move tracking.
 
-	fail_module_return := run_ownership_check_with_module(v3_bin, 'module_return_owned', '
+	fail_module_return := run_ownership_check_with_module(v_bin, 'module_return_owned', '
 import foo
 
 fn main() {
@@ -1153,7 +1153,7 @@ pub fn make() string {
 	assert fail_module_return.exit_code != 0
 	assert fail_module_return.output.contains('use of moved value: `s1`'), fail_module_return.output
 
-	fail_module_param := run_ownership_check_with_module(v3_bin, 'module_return_param', "
+	fail_module_param := run_ownership_check_with_module(v_bin, 'module_return_param', "
 import foo
 
 fn main() {
@@ -2296,9 +2296,9 @@ fn check_${method}_consecutive() {
 }
 
 fn test_ownership_array_pop_call_arguments_update_storage() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	name := 'array_pop_call_arguments'
-	compiled := run_ownership_check(v3_bin, name, ownership_array_pop_runtime_fixture())
+	compiled := run_ownership_check(v_bin, name, ownership_array_pop_runtime_fixture())
 	assert compiled.exit_code == 0, compiled.output
 	binary := os.join_path(ownership_work_dir, name, 'out')
 	generated := os.read_file(binary + '.c') or { panic(err) }
@@ -2309,10 +2309,10 @@ fn test_ownership_array_pop_call_arguments_update_storage() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == '', run.output
 
-	check_ownership_array_pop_rejections(v3_bin)
+	check_ownership_array_pop_rejections(v_bin)
 }
 
-fn check_ownership_array_pop_rejections(v3_bin string) {
+fn check_ownership_array_pop_rejections(v_bin string) {
 	mut source := ''
 	mut calls := []string{cap: 3}
 	mut rejected_lines := map[int]string{}
@@ -2343,7 +2343,7 @@ ${setup}
 		calls << '\treject_${case}()'
 	}
 	source += '\nfn main() {\n${calls.join('\n')}\n}\n'
-	result := run_ownership_check(v3_bin, 'array_pop_rejections', source)
+	result := run_ownership_check(v_bin, 'array_pop_rejections', source)
 	assert result.exit_code != 0, result.output
 	diagnostics := result.output.split_into_lines().filter(it.contains(': error: use of moved value: `x`'))
 	for line, case in rejected_lines {
@@ -2352,8 +2352,8 @@ ${setup}
 }
 
 fn test_ownership_defer_in_unsafe_block_stays_unsafe_at_scope_exits() {
-	v3_bin := ownership_compiler
-	ok := run_ownership_check(v3_bin, 'defer_in_unsafe_block', '
+	v_bin := ownership_compiler
+	ok := run_ownership_check(v_bin, 'defer_in_unsafe_block', '
 fn fill(n int) u8 {
 	mut last := u8(0)
 	unsafe {
@@ -2568,8 +2568,8 @@ fn main() {
 }
 
 fn test_ownership_branch_field_moves_skip_sibling_drops_without_double_drop() {
-	v3_bin := ownership_compiler
-	distinct_field_moves := run_ownership_check(v3_bin, 'branch_distinct_field_moves', '
+	v_bin := ownership_compiler
+	distinct_field_moves := run_ownership_check(v_bin, 'branch_distinct_field_moves', '
 interface Drop {
 mut:
 	drop()
@@ -2780,8 +2780,8 @@ fn main() {
 }
 
 fn test_ownership_veb_implicit_context_arg_moves() {
-	v3_bin := ownership_compiler
-	fail := run_ownership_check_with_module(v3_bin, 'veb_implicit_ctx_arg_move', '
+	v_bin := ownership_compiler
+	fail := run_ownership_check_with_module(v_bin, 'veb_implicit_ctx_arg_move', '
 import veb
 
 pub struct Context {
@@ -2819,9 +2819,9 @@ pub struct Result {}
 }
 
 fn test_ownership_struct_marker_and_copy_marker() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
-	fail_qualified_marker := run_ownership_check_with_module(v3_bin, 'qualified_owned_marker_ignores_main_copy', '
+	fail_qualified_marker := run_ownership_check_with_module(v_bin, 'qualified_owned_marker_ignores_main_copy', '
 import foo
 
 struct Resource implements Copy {
@@ -2847,8 +2847,8 @@ pub:
 }
 
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
-	v3_bin := ownership_compiler
-	ok_multi := run_autofree_check(v3_bin, 'literal_only_mixed_output', "
+	v_bin := ownership_compiler
+	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
 fn main() {
 	print('a')
 	eprintln('b')
@@ -2871,11 +2871,11 @@ const shape_coverage_programs = {
 }
 
 fn test_ownership_and_autofree_build_every_program_shape() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	for name, code in shape_coverage_programs {
-		dropped := run_ownership_check(v3_bin, 'shape_drop_${name}', code)
+		dropped := run_ownership_check(v_bin, 'shape_drop_${name}', code)
 		assert dropped.exit_code == 0, '${name} under -ownership:\n${dropped.output}'
-		freed := run_autofree_check(v3_bin, 'shape_free_${name}', code)
+		freed := run_autofree_check(v_bin, 'shape_free_${name}', code)
 		assert freed.exit_code == 0, '${name} under -autofree:\n${freed.output}'
 	}
 }
@@ -4295,9 +4295,9 @@ fn main() {
 }
 
 fn test_ownership_drops_generic_with_qualified_argument_in_option() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	name := 'qualified_generic_option_drop'
-	result := run_ownership_check_with_module(v3_bin, name, r'
+	result := run_ownership_check_with_module(v_bin, name, r'
 import owner
 
 type Filter = owner.Slot[&owner.Label, bool]
@@ -4347,9 +4347,9 @@ pub fn (mut slot Slot[A, R]) drop() {
 }
 
 fn test_ownership_retains_destructors_for_explicit_generic_drops() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 	name := 'explicit_generic_drop'
-	res := run_ownership_check(v3_bin, name, r'
+	res := run_ownership_check(v_bin, name, r'
 struct Tracked implements Drop {
 	text string
 	released chan int
@@ -4388,9 +4388,9 @@ fn main() {
 // The autofree cleanup of clone and filter results must not change what plain
 // `-ownership` accepts: neither result makes the parameter it is passed to an owner.
 fn test_ownership_ignores_autofree_clone_and_filter_results() {
-	v3_bin := ownership_compiler
+	v_bin := ownership_compiler
 
-	clone_arg := run_ownership_check(v3_bin, 'clone_arg_keeps_param_borrowed', '
+	clone_arg := run_ownership_check(v_bin, 'clone_arg_keeps_param_borrowed', '
 fn decimal_end(text string, start int) int {
 	return start + text.len
 }
@@ -4407,7 +4407,7 @@ fn main() {
 ')
 	assert clone_arg.exit_code == 0, clone_arg.output
 
-	filter_result := run_ownership_check(v3_bin, 'filter_result_is_not_moved', '
+	filter_result := run_ownership_check(v_bin, 'filter_result_is_not_moved', '
 fn count(ids ?[]u64) int {
 	values := ids or { return 0 }
 	return values.len

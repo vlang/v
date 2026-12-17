@@ -25,3 +25,28 @@ fn test_map_literal_for_optional_map_parameter() {
 		'x': 3
 	})
 }
+
+fn result_map_value(n int, s string) !map[string]OptMapValue {
+	return {
+		'n': n
+		'x': s
+	}
+}
+
+fn test_mixed_map_literal_for_wrapped_map_parameters() {
+	n := 3
+	s := 'y'
+	expected := plain_map_value({
+		'x': s
+		'n': n
+	})
+	assert optional_map_value({
+		'x': s
+		'n': n
+	}) == expected
+	assert optional_map_value({
+		'n': n
+		'x': s
+	}) == expected
+	assert plain_map_value(result_map_value(n, s)!) == expected
+}

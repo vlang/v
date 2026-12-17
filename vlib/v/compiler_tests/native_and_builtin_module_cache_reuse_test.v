@@ -170,7 +170,7 @@ fn build_native_cache_program_twice(name string, source string, expected_output 
 			return
 		}
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_native_module_cache_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_native_module_cache_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

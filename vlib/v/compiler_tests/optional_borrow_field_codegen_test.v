@@ -2,11 +2,11 @@ import os
 import v.tempname
 
 fn test_optional_field_payload_can_be_borrowed() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_borrow_field_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_borrow_field_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	src := os.join_path(dir, 'v3_optional_borrow_field_input.v')
-	out := os.join_path(dir, 'v3_optional_borrow_field_program')
+	src := os.join_path(dir, 'v_optional_borrow_field_input.v')
+	out := os.join_path(dir, 'v_optional_borrow_field_program')
 	os.write_file(src, "struct Holder {
 	value ?string
 }

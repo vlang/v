@@ -1260,7 +1260,7 @@ fn (tc &TypeChecker) pass2_visible_mutations_from_preps(preps []Pass2FnPrep, mut
 			}
 			.fn_decl {
 				prep := &preps[pi]
-				cache.register_fn_decl_keys(tl_idx, cur_module, prep.qname, node.value,
+				cache.register_fn_decl_keys(tc.a, tl_idx, cur_module, prep.qname, node.value,
 					prep.lowered_qname, prep.lowered_source_name)
 			}
 			.c_fn_decl {
@@ -1269,7 +1269,7 @@ fn (tc &TypeChecker) pass2_visible_mutations_from_preps(preps []Pass2FnPrep, mut
 					continue
 				}
 				// The C names of a `C.` declaration are no keys of the index.
-				cache.register_fn_decl_keys(tl_idx, cur_module, c_name, c_name, '', '')
+				cache.register_fn_decl_keys(tc.a, tl_idx, cur_module, c_name, c_name, '', '')
 			}
 			else {}
 		}
@@ -1631,7 +1631,7 @@ fn promote_pass2_fn_prep_range(mut preps []Pass2FnPrep, start int, end int, mut 
 struct UnusedAliveScanArgs {
 	tc         voidptr // &TypeChecker
 	fn_keys    map[string][]int
-	const_keys map[string][]int
+	const_keys map[string][]PrivateConstCandidate
 	start      int
 	end        int
 mut:
@@ -1763,7 +1763,8 @@ fn (mut tc TypeChecker) check_scoped_batches(items []CheckWorkItem, batch_limit 
 			end++
 		}
 		scratch_scope := tc.begin_check_batch_scope()
-		mut batch := tc.fork_for_parallel_check()
+		// This checker stays idle until the batch is merged.
+		mut batch := tc.fork_for_parallel_check_sharing_summaries()
 		batch.check_fn_items_serial(items[start..end])
 		check_worker_scope_leave(scratch_scope)
 		tc.clone_parallel_worker_node_caches(items[start..end])
@@ -1988,7 +1989,15 @@ fn (mut tc TypeChecker) check_semantics_scoped_serial() {
 	if tc.incremental_skipping() {
 		tc.check_incremental_items(items)
 	} else {
-		tc.check_scoped_batches(items, scoped_check_serial_batches)
+		mut batch_limit := scoped_check_serial_batches
+		$if ownership ? {
+			// Each ownership fork copies the return and parameter summaries.
+			// Amortize those copies on ordinary applications while retaining
+			// the existing scratch bound for larger compiler inputs.
+			batch_limit = int_min(scoped_check_serial_batches,
+				int_max(16, (tc.a.nodes.len + 24_575) / 24_576))
+		}
+		tc.check_scoped_batches(items, batch_limit)
 	}
 	tc.capture_items = false
 	tc.finish_semantic_checks(final_file, final_module)
@@ -2099,23 +2108,30 @@ pub fn (mut tc TypeChecker) check_semantics_reachable(selected map[string]bool) 
 	tc.resolution_type_mode = true
 }
 
+// Use source positions because a parallel shard may start inside a file.
+fn (tc &TypeChecker) mark_private_const_hits(file_id int, hits []PrivateConstCandidate, mut alive []bool) {
+	file := tc.a.source_files[file_id] or { return }
+	file_module := tc.file_modules[file.name] or { 'main' }
+	for hit in hits {
+		if hit.file_module == file_module {
+			alive[hit.index] = true
+		}
+	}
+}
+
 // scan_unused_alive_range probes one node range against the candidate-key maps.
 @[direct_array_access]
-fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]int, start int, end int, mut alive []bool) {
+fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, start int, end int, mut alive []bool) {
 	for i in start .. end {
 		node := tc.a.nodes[i]
 		if node.kind in [.ident, .selector] && node.value.len > 0 {
 			if hits := const_keys[node.value] {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
+				tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 			}
 			short_name := short_name_view(node.value)
 			if short_name.len != node.value.len {
 				if hits := const_keys[short_name] {
-					for cand_idx in hits {
-						alive[cand_idx] = true
-					}
+					tc.mark_private_const_hits(node.pos.id, hits, mut alive)
 				}
 			}
 			if resolved := tc.resolved_fn_value_name(flat.NodeId(i)) {
@@ -2158,19 +2174,14 @@ fn (tc &TypeChecker) scan_unused_alive_range(fn_keys map[string][]int, const_key
 // scan_unused_candidate_references dispatches the reference scan over the
 // worker pool when available; hit-flag OR-merging keeps the result identical
 // to the serial scan regardless of shard boundaries.
-fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]int, mut alive []bool) {
+fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]int, const_keys map[string][]PrivateConstCandidate, mut alive []bool) {
 	n_nodes := tc.a.nodes.len
 	start := tc.prepared_names_start()
 	if start > 0 {
 		// The prepared nodes were scanned once, before the first check.
 		prepared := tc.prepared_collect
-		for key, hits in const_keys {
-			if key in prepared.named {
-				for cand_idx in hits {
-					alive[cand_idx] = true
-				}
-			}
-		}
+		// Prepared modules are disjoint from the checked ones, so their
+		// identifiers cannot reference a checked module's private constants.
 		for key, hits in fn_keys {
 			if key in prepared.called || key in prepared.function_named {
 				for cand_idx in hits {
@@ -3752,7 +3763,9 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // `if x := a` guard whose `a` is declared neither as an option nor as a result,
 // as when `h(User{})` guards its `a T` (see is_concrete_if_guard_error). Assignments,
 // array literals and match values are retained when their operands are reliable
-// before lowering (see concrete_value_error_is_reliable). Every
+// before lowering (see concrete_value_error_is_reliable). Ordering errors also
+// retain explicit aggregate comparisons and implicit sort comparators. Keep thread-safety
+// errors too, since a generic forwarder can leave the type open until this check. Every
 // other error of the clone is dropped, as are notices except for calls that
 // require an unsafe block: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
@@ -3770,8 +3783,10 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	tc.checking_concrete_members = false
 	mut kept := []TypeError{}
 	for err in tc.errors[errors_start..] {
-		if (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
+		if err.kind == .thread_safety
+			|| (is_concrete_member_error(err.msg) && !tc.member_of_an_alias_argument(err.msg, args))
 			|| (is_concrete_operator_error(err.msg) && tc.operator_operands_are_plain(err.node))
+			|| tc.is_concrete_ordering_error(err, fn_idx)
 			|| (is_concrete_return_error(err) && tc.operand_is_plain(err.node)
 				&& !tc.value_is_type_tested(err.node, fn_idx)
 				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0))
@@ -3842,6 +3857,10 @@ fn concrete_member_error_parts(msg string) ?(string, string) {
 	if quoted.len < 4 {
 		return none
 	}
+	if msg.starts_with('field `')
+		&& msg.contains(' does not exist or have the same type in these sumtype `') {
+		return quoted[3], quoted[1]
+	}
 	return quoted[1], quoted[3]
 }
 
@@ -3855,6 +3874,8 @@ fn is_concrete_member_error(msg string) bool {
 	return msg.contains(' has no property `') || msg.contains(' has no field named `')
 		|| msg.contains(' has no field or method `')
 		|| msg.starts_with('unknown method or field: `')
+		|| (msg.starts_with('field `')
+			&& msg.contains(' does not exist or have the same type in these sumtype `'))
 }
 
 // is_concrete_operator_error reports whether `msg` says that a concrete type
@@ -3877,6 +3898,34 @@ fn is_concrete_operator_error(msg string) bool {
 fn is_concrete_return_error(err TypeError) bool {
 	return err.kind == .return_mismatch && err.msg.starts_with('cannot use `')
 		&& err.msg.ends_with('` in return argument') && !err.msg.contains('`voidptr`')
+}
+
+// is_concrete_ordering_error retains implicit sort comparators and comparisons
+// on concrete aggregates, which have no builtin ordering. Type-tested operands
+// remain with their narrowed branch instead of the clone's declared type.
+fn (tc &TypeChecker) is_concrete_ordering_error(err TypeError, fn_idx int) bool {
+	if err.kind == .call_arg_mismatch
+		&& err.msg.starts_with('custom sorting condition must be supplied for type `') {
+		return true
+	}
+	if err.msg != 'only `==` and `!=` are defined on arrays'
+		&& err.msg != 'only `==` and `!=` are defined on maps'
+		&& !err.msg.starts_with('cannot use operator `<` with `')
+		&& !err.msg.starts_with('cannot use operator `>` with `')
+		&& !err.msg.starts_with('cannot use operator `<=` with `')
+		&& !err.msg.starts_with('cannot use operator `>=` with `') {
+		return false
+	}
+	if !tc.operator_operands_are_plain(err.node) {
+		return false
+	}
+	node := tc.a.node(err.node)
+	for i in 0 .. node.children_count {
+		if tc.ordering_operand_is_narrowed(tc.a.child(node, i), fn_idx) {
+			return false
+		}
+	}
+	return true
 }
 
 // is_concrete_call_arg_error reports whether `err` says that an argument of a
@@ -5422,7 +5471,7 @@ fn (tc &TypeChecker) fn_body_read_names(node flat.Node, candidate_names map[stri
 		if current.kind in [.sql_expr, .comptime_if, .array_init] {
 			if current.kind == .comptime_if {
 				metadata := current.generic_params()
-				if metadata.len > 1 && metadata[0] == '__v3_comptime_match'
+				if metadata.len > 1 && metadata[0] == '__v_comptime_match'
 					&& candidate_names[metadata[1]] && shadow_depth[metadata[1]] == 0 {
 					used_names[metadata[1]] = true
 				}
@@ -5885,9 +5934,9 @@ fn (mut tc TypeChecker) prewarm_shared_type_cache() {
 		return
 	}
 	tc.prepare_tail_decl_ids()
-	_ = tc.local_fn_decl_exists('__v3_prewarm__')
-	_ = tc.unique_qualified_type_name(checker_source_v3_prewarm) or { u32(0) }
-	_ = tc.source_struct_has_non_builtin_error_embed(checker_source_v3_prewarm, '', '')
+	_ = tc.local_fn_decl_exists('__v_prewarm__')
+	_ = tc.unique_qualified_type_name(checker_source_v_prewarm) or { u32(0) }
+	_ = tc.source_struct_has_non_builtin_error_embed(checker_source_v_prewarm, '', '')
 }
 
 // install_type_cache_overlay freezes the master's warm type cache as the
@@ -5973,6 +6022,17 @@ fn (mut tc TypeChecker) restore_type_cache_base() {
 }
 
 fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(false)
+}
+
+// fork_for_parallel_check_sharing_summaries is fork_for_parallel_check for a
+// fork that runs while its owner stays idle: the fork reads the owner's
+// program-wide ownership summaries and copies them only before it writes one.
+fn (tc &TypeChecker) fork_for_parallel_check_sharing_summaries() &TypeChecker {
+	return tc.fork_for_parallel_check_impl(true)
+}
+
+fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChecker {
 	mut w := tc.fork_program_view(tc.a, map[int][]SymbolId{})
 	// Semantic forks need their live ancestors' visited instances for recursive
 	// forwarding. Completed declaration summaries remain read-only in each fork.
@@ -6021,7 +6081,7 @@ fn (tc &TypeChecker) fork_for_parallel_check() &TypeChecker {
 		w.qualify_name_cache = &QualifyNameCache{}
 	}
 	$if ownership ? {
-		w.ownership_fork_for_parallel_check(tc)
+		w.ownership_fork_for_parallel_check(tc, share_summaries)
 	}
 	// The master's frozen pre-region cache (the overlay's base) is shared
 	// read-only across all forks; each fork writes to its own maps.

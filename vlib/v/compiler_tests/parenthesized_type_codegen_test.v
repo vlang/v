@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn paren_type_run_good(name string, source string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_${name}')
+	bin := os.join_path(root, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])

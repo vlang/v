@@ -379,7 +379,7 @@ fn check_operator_types(dir string, constrained bool) map[string]CheckedOperator
 }
 
 fn test_an_operator_on_a_constrained_value_follows_the_checker_for_every_type() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_constraint_operators_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_constraint_operators_${os.getpid()}')
 	defer {
 		os.rmdir_all(dir) or {}
 	}

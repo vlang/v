@@ -33,7 +33,7 @@ fn test_no_parallel_build_keeps_checker_work_off_a_live_pool() {
 		source.writeln('fn caller_${i}(flag bool) int { value := if flag { dependency_${i}() } else { ${i} }; return value }')
 	}
 	source.writeln('fn main() { println(caller_0(true)) }')
-	path := os.join_path(os.vtmp_dir(), 'v3_serial_build_checker_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_serial_build_checker_${os.getpid()}.v')
 	os.write_file(path, source.str()) or { panic(err) }
 	defer {
 		os.rm(path) or {}

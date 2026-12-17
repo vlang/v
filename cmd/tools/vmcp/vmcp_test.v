@@ -127,9 +127,9 @@ fn test_every_tool_is_named_and_described() {
 	// Every documented tool is present. A name here that no tool implements is a
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
-		'v_references', 'v_stdlib_doc', 'v_check', 'v_build', 'v_fmt_check', 'v_vet', 'v_affected',
-		'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run', 'v_eval',
-		'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_references', 'v_stdlib_doc', 'v_check', 'v_verify', 'v_build', 'v_fmt_check', 'v_vet',
+		'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run',
+		'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
@@ -138,8 +138,6 @@ fn test_every_tool_is_named_and_described() {
 // These are UTF-8 byte budgets, not model-specific token counts.
 const max_catalogue_content_bytes = 14000
 
-// The current writable response is 15,619 bytes including LF. A 17,000-byte
-// ceiling leaves about 1,400 bytes of headroom for serialized metadata.
 const max_tools_list_response_bytes = 17000
 
 fn test_tool_catalogue_stays_within_content_byte_budget() {
@@ -167,8 +165,8 @@ fn test_read_only_keeps_only_the_safe_tools() {
 		assert name !in kept, '${name} is a writing tool'
 	}
 	// Every read-only tool survives.
-	for name in ['v_project_info', 'v_symbols', 'v_ast', 'v_references', 'v_check', 'v_skills',
-		'v_eval'] {
+	for name in ['v_project_info', 'v_symbols', 'v_ast', 'v_references', 'v_check', 'v_verify',
+		'v_skills', 'v_eval'] {
 		assert name in kept, '${name} should be available in read-only mode'
 	}
 }
@@ -1371,6 +1369,14 @@ struct WireToolListResponse {
 	result WireToolList
 }
 
+// Exercise the real launcher and server without spending the wire tests'
+// timeout on optimizing and linking a cold tool build.
+fn wire_server_args(root string, read_only bool) []string {
+	mut args := ['-no-prod-options', 'mcp', 'serve', '--root', root]
+	if read_only { args << '--read-only' }
+	return args
+}
+
 fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 	root := probe_root()!
 	input := os.join_path(root, 'mcp_requests.jsonl')
@@ -1378,10 +1384,8 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 		'{"jsonrpc":"2.0","method":"notifications/initialized"}\n' +
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')!
 	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
 		mut process := os.new_process(@VEXE)
-		process.set_args(args)
+		process.set_args(wire_server_args(root, read_only))
 		process.set_redirect_stdio()
 		process.set_stdin_path(input)
 		process.run()
@@ -1405,7 +1409,7 @@ fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 				properties := raw_tool.as_map()
 				assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
 			}
-			expected := if read_only { 20 } else { 23 }
+			expected := if read_only { 21 } else { 24 }
 			assert response.result.tools.len == expected, line
 			for tool in response.result.tools {
 				schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
@@ -1478,10 +1482,8 @@ fn test_oversized_ast_wire_result_is_bounded_valid_json_in_both_modes() {
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' +
 		'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"v_ast","arguments":{"path":"large.v"}}}\n')!
 	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
 		mut process := os.new_process(@VEXE)
-		process.set_args(args)
+		process.set_args(wire_server_args(root, read_only))
 		process.set_redirect_stdio()
 		process.set_stdin_path(input)
 		process.run()
@@ -2717,4 +2719,113 @@ fn test_affected_tracks_deleted_modules_by_exact_directory() {
 	assert answer.contains('bar_test.v'), answer
 	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
 	assert bad.contains('Could not determine changes'), bad
+}
+
+// verify_spec returns the catalogue entry for `v_verify`.
+fn verify_spec() ToolSpec {
+	for spec in tool_specs() {
+		if spec.tool.name == 'v_verify' {
+			return spec
+		}
+	}
+	panic('v_verify is not in the catalogue')
+}
+
+// solver_path returns an installed Z3, or an empty string.
+//
+// A proof needs a real solver, so the proof test is skipped rather than failed
+// on a machine that has none. The environment override comes first, matching the
+// verifier's own lookup.
+fn solver_path() string {
+	if solver := os.getenv_opt('Z3_EXE') {
+		if os.is_file(solver) {
+			return solver
+		}
+	}
+	return os.find_abs_path_of_executable('z3') or { '' }
+}
+
+fn test_v_verify_is_read_only() {
+	assert verify_spec().read_only()
+}
+
+fn test_v_verify_requires_a_path() {
+	answer := call_tool('v_verify', '{}')
+	assert answer.contains('`path` is required'), answer
+}
+
+fn test_v_verify_rejects_a_missing_path() {
+	answer := call_tool('v_verify', '{"path": "missing.v"}')
+	assert answer.contains('does not exist'), answer
+}
+
+fn test_v_verify_rejects_client_executables() {
+	ws := probe_workspace()
+	os.write_file(probe_path('contract.v'), 'module main\n\nfn add(a int, b int) int {\n\treturn a + b\n}\n')!
+	answer := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver": "no-such-solver"}')
+	assert answer.contains('solver executables must be configured on the server'), answer
+	invalid := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver_kind": "other"}')
+	assert invalid.contains('solver_kind must be z3 or cvc5'), invalid
+}
+
+fn test_v_verify_proves_a_contract_with_a_solver() {
+	solver := solver_path()
+	if solver == '' {
+		eprintln('skipping v_verify proof: no Z3 (set Z3_EXE or put z3 on PATH)')
+		return
+	}
+	ws := probe_workspace()
+	contract := 'module main\n\n' + 'fn successor(x int) int\n' + '\trequires\n\t\tx >= 0\n\t\tx < 100\n' +
+		'\tensures\n\t\tresult == x + 1\n' + '{\n\treturn x + 1\n}\n'
+	os.write_file(probe_path('proved.v'), contract)!
+	answer := call_tool_on(ws, 'v_verify', '{"path": "proved.v", "solver_kind": "z3"}')
+	assert field(answer, 'started') == 'true', answer
+	assert field(answer, 'exit_code') == '0', answer
+	assert field(answer, 'result') == 'proved', answer
+	assert field(answer, 'proved') != '0', answer
+	assert field(answer, 'skipped') == '0', answer
+}
+
+fn test_verify_result_names_each_exit_code() {
+	assert verify_result(0) == 'proved'
+	assert verify_result(1) == 'unproved'
+	assert verify_result(2) == 'invalid'
+	assert verify_result(3) == 'incomplete'
+	assert verify_result(4) == 'error'
+}
+
+fn test_parse_verify_summary_reads_the_counts() {
+	summary := parse_verify_summary('note\n4 proved, 0 disproved, 1 unknown; 2 functions checked; 3 skipped; 5 cached\n') or {
+		panic('the summary line was not read')
+	}
+	assert summary.proved == 4
+	assert summary.disproved == 0
+	assert summary.unknown == 1
+	assert summary.checked == 2
+	assert summary.skipped == 3
+	assert summary.cached == 5
+}
+
+fn test_parse_verify_summary_reports_absence() {
+	if _ := parse_verify_summary('v verify: cannot find Z3 executable') {
+		assert false, 'a run with no summary must not report zero counts'
+	}
+}
+
+fn test_v_verify_reports_empty_selection_counts() {
+	ws := probe_workspace()
+	answer := verify_json(ws, probe_path('empty.v'), CompilerRun{
+		exit_code: 3
+		output:    '0 functions checked from the selection; 2 skipped; verification is incomplete\n'
+	})
+	assert field(answer, 'result') == 'incomplete', answer
+	assert field(answer, 'functions_checked') == '0', answer
+	assert field(answer, 'skipped') == '2', answer
+	assert field(answer, 'proved') == '0', answer
+}
+
+fn test_parse_verify_summary_rejects_malformed_count() {
+	if _ := parse_verify_summary('0 functions checked from the selection; x skipped; verification is incomplete') {
+		assert false
+	}
 }

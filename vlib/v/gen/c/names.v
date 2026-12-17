@@ -449,6 +449,7 @@ struct ScratchLookupCaches {
 	generic_struct_context_ct_cache &TypeNameLookupCache
 	struct_cname_cache              &TypeNameLookupCache
 	unique_struct_ct_cache          &TypeNameLookupCache
+	generic_init_ct_cache           &TypeNameLookupCache
 	alias_method_cache              &AliasMethodLookupCache
 	import_alias_cache              &ContextStringLookupCache
 	enum_selector_cache             &ContextSourceTypeLookupCache
@@ -478,6 +479,7 @@ fn (mut g FlatGen) begin_scratch_lookup_caches() ScratchLookupCaches {
 		generic_struct_context_ct_cache: g.generic_struct_context_ct_cache
 		struct_cname_cache:              g.struct_cname_cache
 		unique_struct_ct_cache:          g.unique_struct_ct_cache
+		generic_init_ct_cache:           g.generic_init_ct_cache
 		alias_method_cache:              g.alias_method_cache
 		import_alias_cache:              g.import_alias_cache
 		enum_selector_cache:             g.enum_selector_cache
@@ -502,6 +504,7 @@ fn (mut g FlatGen) begin_scratch_lookup_caches() ScratchLookupCaches {
 	g.generic_struct_context_ct_cache = scratch_type_name_lookup_cache(saved.generic_struct_context_ct_cache)
 	g.struct_cname_cache = scratch_type_name_lookup_cache(saved.struct_cname_cache)
 	g.unique_struct_ct_cache = scratch_type_name_lookup_cache(saved.unique_struct_ct_cache)
+	g.generic_init_ct_cache = scratch_type_name_lookup_cache(saved.generic_init_ct_cache)
 	g.alias_method_cache = scratch_alias_method_lookup_cache(saved.alias_method_cache)
 	g.import_alias_cache = scratch_context_string_lookup_cache(saved.import_alias_cache)
 	g.enum_selector_cache = scratch_context_source_type_lookup_cache(saved.enum_selector_cache)
@@ -529,6 +532,7 @@ fn (mut g FlatGen) restore_scratch_lookup_caches(saved ScratchLookupCaches) {
 	g.generic_struct_context_ct_cache = saved.generic_struct_context_ct_cache
 	g.struct_cname_cache = saved.struct_cname_cache
 	g.unique_struct_ct_cache = saved.unique_struct_ct_cache
+	g.generic_init_ct_cache = saved.generic_init_ct_cache
 	g.alias_method_cache = saved.alias_method_cache
 	g.import_alias_cache = saved.import_alias_cache
 	g.enum_selector_cache = saved.enum_selector_cache
@@ -697,12 +701,12 @@ fn (g &FlatGen) cname_uncached(name string) string {
 	if shape == c_name_shape_unknown {
 		shape = c_name_shape(name)
 	}
-	// A plain spelling without `__` cannot contain the internal prefix, a static
-	// marker, or an operator method. Preserve those rewrites for other names.
+	// A plain identifier without `__` cannot contain a reserved spelling.
+	// Dotted names may acquire the static separator when sanitized.
 	needs_internal_namespace := if shape == 0 {
 		naming.c_name_needs_internal_namespace(name)
 	} else {
-		shape & 2 != 0 && naming.word_name_needs_internal_namespace(name)
+		shape & 6 != 0 && naming.word_name_needs_internal_namespace(name)
 	}
 	if !needs_internal_namespace && shape == 3 {
 		cache.entries[name] = name
@@ -774,6 +778,7 @@ fn c_escape_into(mut out strings.Builder, s string) {
 
 // c_escape_bytes_into can restrict literal bodies to ASCII without changing
 // the filename spelling used by C include and line directives.
+@[direct_array_access]
 fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 	// Copy runs of bytes that need no escape in one write; literal tables are
 	// mostly plain text, and a per-byte write dominated emitting them.
@@ -814,7 +819,11 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 			}
 		}
 	}
-	out.write_string(s[run_start..])
+	if run_start == 0 {
+		out.write_string(s)
+	} else if run_start < s.len {
+		out.write_string(s[run_start..])
+	}
 }
 
 // c_literal_escape_into splits escaped literal bodies between complete escapes.
@@ -822,6 +831,10 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 // UTF-8 that MSVC cannot preprocess. Each escape fits within the source-line bound.
 fn c_literal_escape_into(mut out strings.Builder, s string) {
 	max_bytes := c_string_literal_chunk_len / 4
+	if s.len <= max_bytes {
+		c_escape_bytes_into(mut out, s, true)
+		return
+	}
 	mut start := 0
 	for start < s.len {
 		if start > 0 {

@@ -324,3 +324,39 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		assert openbsd.output.contains('not supported for an openbsd target'), openbsd.output
 	}
 }
+
+// test_syscalls_linux_i386_uses_i386_syscall_numbers checks the C generated for
+// a linux i386 -syscalls build: its bf_* wrappers must use the int 0x80 syscall
+// table and sign extend the 32-bit kernel result, since the x86_64 numbers mean
+// other syscalls there (79 is settimeofday, not getcwd). An explicit
+// -freestanding is still refused, as the i386 bare runtime has no TLS or threads.
+fn test_syscalls_linux_i386_uses_i386_syscall_numbers() {
+	root := os.join_path(os.vtmp_dir(), 'syscalls_i386_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import os\n\nfn main() {\n\tprintln(os.getwd())\n\tmut f := os.open(os.args[0]) or { return }\n\tf.seek(3, .start) or {}\n\tos.rm(os.args[0]) or {}\n}\n')!
+	i386_freestanding := os.exec([vexe, '-nocache', '-freestanding', '-os', 'linux', '-arch', 'i386',
+		'-o', os.join_path(root, 'main'), source])
+	assert i386_freestanding.exit_code != 0
+	assert i386_freestanding.output.contains('not supported for a linux i386 target'), i386_freestanding.output
+	c_file := os.join_path(root, 'i386_syscalls.c')
+	i386_syscalls := os.exec([vexe, '-nocache', '-syscalls', '-os', 'linux', '-arch', 'i386', '-o',
+		c_file, source])
+	assert i386_syscalls.exit_code == 0, i386_syscalls.output
+	c := os.read_file(c_file)!
+	for name, nr in {
+		'getcwd':   183
+		'thr_self': 224
+		'openat':   295
+		'llseek':   140
+		'unlink':   10
+		'close':    6
+	} {
+		assert c.contains('bf_nr_${name} (((u64)(${nr})))'), 'bf_nr_${name} is not ${nr}'
+	}
+	assert !c.contains('bf_nr_getcwd (((u64)(79)))')
+	assert c.contains('(i64)((i32)((u32)(rc)))'), 'bf_signed must sign extend on i386'
+}

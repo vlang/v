@@ -168,7 +168,7 @@ const target_libc_errno_vexe = @VEXE
 // Restating them as `&i32` conflicts where int32_t is `long`, as with newlib's
 // `int *__errno(void)` on arm-none-eabi. The bare runtime's own export remains.
 fn test_target_libc_headers_leave_the_errno_accessor_to_the_target() {
-	root := os.join_path(os.temp_dir(), 'v3_target_libc_errno_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_target_libc_errno_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

@@ -281,7 +281,7 @@ fn test_optimize_runs_dead_code_elimination_pass() {
 	assert ret_id in m.blocks[entry].instrs
 }
 
-fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_pipeline_checkpoints() {
 	with_env('V3_VERIFY', '1', fn () {
 		mut m := ssa.Module.new()
 		i64_t := m.type_store.get_int(64)
@@ -301,7 +301,7 @@ fn test_public_optimize_uses_v3_verify_pipeline_checkpoints() {
 	})
 }
 
-fn test_public_optimize_uses_v3_verify_strict_pipeline_checkpoints() {
+fn test_public_optimize_uses_v_verify_strict_pipeline_checkpoints() {
 	with_env('V3_VERIFY', none, fn () {
 		with_env('V3_VERIFY_STRICT', '1', fn () {
 			mut m, entry, ret_id := new_main_returning_zero()

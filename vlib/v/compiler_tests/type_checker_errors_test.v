@@ -4,8 +4,8 @@ import rand
 import strings
 import v.cmdexec
 
-const v3_bin = @VEXE
-const type_checker_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_type_checker_errors_${rand.ulid()}')
+const v_bin = @VEXE
+const type_checker_fixture_dir = os.join_path(os.vtmp_dir(), 'v_type_checker_errors_${rand.ulid()}')
 
 fn testsuite_begin() {
 	os.mkdir(type_checker_fixture_dir) or { panic(err) }
@@ -23,7 +23,7 @@ fn run_type_checker_compiler(compiler string, args []string) os.Result {
 }
 
 fn unique_temp_path(name string) string {
-	return os.join_path(type_checker_fixture_dir, 'v3_${name}_${rand.ulid()}')
+	return os.join_path(type_checker_fixture_dir, 'v_${name}_${rand.ulid()}')
 }
 
 fn error_index(output string, needle string) int {
@@ -219,7 +219,7 @@ fn run_good_batch_cases(compiler string, name string, cases []TypeCheckerRuntime
 }
 
 fn test_main_module_qualification() {
-	good_bin := run_good_main_batch(v3_bin, 'main_module_qualification', [
+	good_bin := run_good_main_batch(v_bin, 'main_module_qualification', [
 		TypeCheckerRuntimeCase{'qualified_import_calls', 'module main
 
 import moda
@@ -322,7 +322,7 @@ pub fn trace(x int) {}
 }
 
 fn test_main_module_storage_and_symbols() {
-	good_bin := run_good_main_batch(v3_bin, 'main_module_storage_and_symbols', [
+	good_bin := run_good_main_batch(v_bin, 'main_module_storage_and_symbols', [
 		TypeCheckerRuntimeCase{'c_extern_suffix_does_not_hide_v_fn', 'fn C.answer() int
 
 fn answer() int {
@@ -355,10 +355,10 @@ fn main() {
 	// Returning a pointer alias of an aligned local must use the aligned heap-copy helper, matching
 	// the free path for `&Aligned` values.
 	aligned_c := c_source.all_after('main__Aligned* make(void) {\n').all_before('\n}')
-	assert aligned_c.contains('v3_aligned_memdup('), aligned_c
+	assert aligned_c.contains('v_aligned_memdup('), aligned_c
 	assert !c_source.contains('memdup(p, sizeof(Aligned))'), c_source
 	aligned_run := c_source.all_after('void good_aligned_pointer_alias_heap_copy_run(void) {\n').all_before('\n}')
-	assert aligned_run.contains('v3_aligned_free(p)'), aligned_run
+	assert aligned_run.contains('v_aligned_free(p)'), aligned_run
 }
 
 fn test_parallel_checker_preserves_diagnostic_order() {
@@ -381,7 +381,7 @@ fn test_parallel_checker_preserves_diagnostic_order() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	result := run_type_checker_compiler(v3_bin, ['-nocache', src_path, '-b', 'c', '-o', '${out}'])
+	result := run_type_checker_compiler(v_bin, ['-nocache', src_path, '-b', 'c', '-o', '${out}'])
 	assert result.exit_code != 0, result.output
 	first := error_index(result.output, 'undefined ident: `missing_0`')
 	second := error_index(result.output, 'undefined ident: `missing_1`')
@@ -392,7 +392,7 @@ fn test_parallel_checker_preserves_diagnostic_order() {
 
 // test_type_checker_reports_core_semantic_errors validates this v3 regression case.
 fn test_type_checker_reports_core_semantic_errors() {
-	run_bad_module_batch(v3_bin, [
+	run_bad_module_batch(v_bin, [
 		TypeCheckerRejection{'bad_assignment', "fn main() {\n\tmut x := 1\n\tx = 'bad'\n}\n", 'cannot assign to `x`: expected `int`, not `string`'},
 		TypeCheckerRejection{'bad_return', "fn f() int {\n\treturn 'bad'\n}\nfn main() {}\n", 'cannot use `string` as type `int` in return argument'},
 		TypeCheckerRejection{'bad_call_arg', "fn takes_int(x int) {}\nfn main() {\n\ttakes_int('bad')\n}\n", 'cannot use `string` as `int` in argument 1 to `bad_call_arg.takes_int`'},
@@ -727,7 +727,7 @@ fn main() {
 		TypeCheckerRejection{'bad_sum_constructor_extra_arg', 'struct Empty {}\nstruct Node[T] {\n\tvalue T\n}\ntype Tree[T] = Empty | Node[T]\nfn side_effect() Node[int] {\n\treturn Node[int]{\n\t\tvalue: 1\n\t}\n}\nfn main() {\n\t_ := Tree[int](Empty{}, side_effect())\n}\n', 'unexpected `,`'},
 		TypeCheckerRejection{'bad_nonempty_interface_as_array_pattern', 'interface Speaker {\n\tspeak()\n}\nfn check(x Speaker) []int {\n\treturn x as []int\n}\nfn main() {}\n', '`[]int` is not compatible with interface `bad_nonempty_interface_as_array_pattern.Speaker`'},
 	])
-	run_good_module_batch(v3_bin, 'interface_variadics_and_core_semantics', [
+	run_good_module_batch(v_bin, 'interface_variadics_and_core_semantics', [
 		TypeCheckerRuntimeCase{'v_array_and_interface_mut_compatibility', 'interface Writer {
 	write(mut dst []u8)
 }
@@ -868,28 +868,28 @@ fn main() {
 }
 ', '1.5\n2\n-2.0\n-1.0'},
 	])
-	run_bad_project(v3_bin, 'bad_imported_sum_constructor_extra_arg', {
+	run_bad_project(v_bin, 'bad_imported_sum_constructor_extra_arg', {
 		'trees/trees.v': 'module trees\n\npub struct Empty {}\n\npub struct Node[T] {\n\tpub:\n\tvalue T\n}\n\npub type Tree[T] = Empty | Node[T]\n\npub fn side_effect() Node[int] {\n\treturn Node[int]{\n\t\tvalue: 1\n\t}\n}\n'
 		'main.v':        'import trees { Empty, Tree, side_effect }\n\nfn main() {\n\t_ := Tree[int](Empty{}, side_effect())\n}\n'
 	}, 'main.v', 'unexpected `,`')
-	run_bad_project(v3_bin, 'bad_aliased_sum_constructor_extra_arg', {
+	run_bad_project(v_bin, 'bad_aliased_sum_constructor_extra_arg', {
 		'trees/trees.v': 'module trees\n\npub struct Empty {}\n\npub struct Node[T] {\n\tpub:\n\tvalue T\n}\n\npub type Tree[T] = Empty | Node[T]\n\npub fn side_effect() Node[int] {\n\treturn Node[int]{\n\t\tvalue: 1\n\t}\n}\n'
 		'main.v':        'import trees as tr\n\nfn main() {\n\t_ := tr.Tree[int](tr.Empty{}, tr.side_effect())\n}\n'
 	}, 'main.v', 'unexpected `,`')
-	run_bad_module_batch(v3_bin, [
+	run_bad_module_batch(v_bin, [
 		TypeCheckerRejection{'bad_generic_param', 'fn id[T](x T) T {\n\treturn x\n}\nfn main() {\n\t_ := id(1)\n}\n', 'unsupported generic type parameter `T`'},
 		TypeCheckerRejection{'bad_generic_type_application', 'fn takes_box(x Box[int]) {}\nfn main() {}\n', 'unsupported generic type application `Box[int]`'},
 	], '-selfhost')
-	run_bad_project(v3_bin, 'bad_bare_imported_call', {
+	run_bad_project(v_bin, 'bad_bare_imported_call', {
 		'main.v':      'module main\n\nimport moda\n\nfn main() {\n\t_ := answer()\n}\n'
 		'moda/moda.v': 'module moda\n\nfn answer() int {\n\treturn 7\n}\n'
 	}, 'main.v', 'unknown function: answer')
-	run_bad_project(v3_bin, 'bad_import_leak', {
+	run_bad_project(v_bin, 'bad_import_leak', {
 		'main.v':      'module main\n\nimport moda\n\nfn main() {}\n'
 		'other.v':     'module main\n\nfn use_it() int {\n\treturn moda.answer()\n}\n'
 		'moda/moda.v': 'module moda\n\nfn answer() int {\n\treturn 7\n}\n'
 	}, '', 'undefined ident: `moda`')
-	init_order_out := run_good_project(v3_bin, 'module_init_order', {
+	init_order_out := run_good_project(v_bin, 'module_init_order', {
 		'main.v':               'module main
 
 import moda
@@ -941,7 +941,7 @@ pub fn value() int {
 		'modb/modb.v':          'module modb\n\n__global flag int\n\nfn init() {\n\tflag = 41\n}\n\npub fn value() int {\n\treturn flag\n}\n'
 	}, 'main.v')
 	assert init_order_out == '41\n41\n41\n41\n41\n3\n41\n41'
-	run_bad_project(v3_bin, 'array_append_distinct_module_types', {
+	run_bad_project(v_bin, 'array_append_distinct_module_types', {
 		'main.v':      'module main\n\nimport moda\nimport modb\n\nfn main() {\n\tmut xs := []moda.Foo{}\n\tys := []modb.Foo{}\n\txs << ys\n}\n'
 		'moda/moda.v': 'module moda\n\npub struct Foo {\n\ta int\n}\n'
 		'modb/modb.v': 'module modb\n\npub struct Foo {\n\tb int\n}\n'
@@ -957,7 +957,7 @@ fn test_vv_input_with_comma_in_decl_assign_is_rejected_without_overwrite() {
 		os.rm(source_path) or {}
 		os.rm(default_output) or {}
 	}
-	result := run_type_checker_compiler(v3_bin, ['-nocache', source_path])
+	result := run_type_checker_compiler(v_bin, ['-nocache', source_path])
 	assert result.exit_code != 0, 'expected compile failure, got success: ${result.output}'
 	assert result.output.contains('unexpected `,` in expression, use `;` or a new line to separate statements'), result.output
 
@@ -989,7 +989,7 @@ fn main() {
 	}
 }
 "
-	run_runtime_bad_cases(v3_bin, 'bad_interface_container_casts', bad_casts, {
+	run_runtime_bad_cases(v_bin, 'bad_interface_container_casts', bad_casts, {
 		'empty_interface_as_array_non_array_payload':     'as cast: cannot cast interface value to `[]int`'
 		'empty_interface_as_array_wrong_element_payload': 'as cast: cannot cast interface value to `[]int`'
 		'empty_interface_as_map_wrong_value_payload':     'as cast: cannot cast interface value to `map[string]int`'
@@ -998,7 +998,7 @@ fn main() {
 
 fn test_review_generic_call_diagnostics() {
 	// Earlier errors stop compilation before the concrete generic calls are checked.
-	run_bad_module_batch(v3_bin, [
+	run_bad_module_batch(v_bin, [
 		TypeCheckerRejection{'bad_generic_missing_receiver_method', 'fn invoke[T](value T) {
 	value.no_such()
 }
@@ -1107,7 +1107,7 @@ fn check_generic_instantiation_rejections(cases []TypeCheckerRejection) {
 		write_project_file(root, '${name}/${name}.v', source)
 	}
 	write_project_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n')
-	result := run_type_checker_compiler(v3_bin, ['-nocache', root, '-json-errors', '-b', 'c', '-o',
+	result := run_type_checker_compiler(v_bin, ['-nocache', root, '-json-errors', '-b', 'c', '-o',
 		unique_temp_path('rejected_program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -1387,7 +1387,7 @@ fn main() {
 }
 
 fn test_conditional_values_and_result_paths() {
-	run_good_module_batch(v3_bin, 'conditional_values_and_result_paths', [
+	run_good_module_batch(v_bin, 'conditional_values_and_result_paths', [
 		TypeCheckerRuntimeCase{'statement_if_mixed_tail_exprs', "fn main() {\n\tmut n := 0\n\tmut errors := []string{}\n\tif true {\n\t\tn++\n\t} else {\n\t\terrors << 'bad'\n\t}\n\tprintln(int_str(n + errors.len))\n}\n", '1'},
 		TypeCheckerRuntimeCase{'good_bool_match_single_branch_exhaustive', 'fn f(b bool) int {\n\tmatch b {\n\t\ttrue, false {\n\t\t\treturn 1\n\t\t}\n\t}\n}\n\nfn main() {\n\tprintln(int_str(f(true) + f(false)))\n}\n', '2'},
 		TypeCheckerRuntimeCase{'good_bool_alias_match_single_branch_exhaustive', 'type Flag = bool\nfn f(b Flag) int {\n\tmatch b {\n\t\ttrue, false {\n\t\t\treturn 1\n\t\t}\n\t}\n}\n\nfn main() {\n\tprintln(int_str(f(true) + f(false)))\n}\n', '2'},
@@ -1474,11 +1474,11 @@ fn main() {
 }
 
 fn test_multi_return_if_tail_infers_common_type() {
-	run_bad(v3_bin, 'bad_multi_return_if_call_mixed_tuple_tail_decl_assign', 'fn pair(n int) (int, int) {\n\treturn n, n + 1\n}\nfn main() {\n\tflag := true\n\ta, b := if flag {\n\t\tpair(1)\n\t} else {\n\t\t3\n\t\t4\n\t}\n\tprintln(int_str(a + b))\n}\n', 'expression evaluated but not used')
+	run_bad(v_bin, 'bad_multi_return_if_call_mixed_tuple_tail_decl_assign', 'fn pair(n int) (int, int) {\n\treturn n, n + 1\n}\nfn main() {\n\tflag := true\n\ta, b := if flag {\n\t\tpair(1)\n\t} else {\n\t\t3\n\t\t4\n\t}\n\tprintln(int_str(a + b))\n}\n', 'expression evaluated but not used')
 }
 
 fn test_match_multi_return_tails_require_explicit_tuple() {
-	run_bad_module_batch(v3_bin, [
+	run_bad_module_batch(v_bin, [
 		TypeCheckerRejection{'bad_multi_return_match_tail_decl_assign', 'fn main() {\n\tflag := true\n\ta, b := match flag {\n\t\ttrue {\n\t\t\t1\n\t\t\t2\n\t\t}\n\t\tfalse {\n\t\t\t3\n\t\t\t4\n\t\t}\n\t}\n\tprintln(int_str(a + b))\n}\n', 'match expression branches cannot produce multiple assignment values'},
 		TypeCheckerRejection{'bad_multi_return_match_call_mixed_tuple_tail_decl_assign', 'fn pair(n int) (int, int) {\n\treturn n, n + 1\n}\nfn main() {\n\tflag := true\n\ta, b := match flag {\n\t\ttrue {\n\t\t\tpair(1)\n\t\t}\n\t\tfalse {\n\t\t\t3\n\t\t\t4\n\t\t}\n\t}\n\tprintln(int_str(a + b))\n}\n', 'match expression branches cannot produce multiple assignment values'},
 		TypeCheckerRejection{'bad_multi_return_match_tail_return', 'fn pair(flag bool) (int, int) {\n\treturn match flag {\n\t\ttrue {\n\t\t\t1\n\t\t\t2\n\t\t}\n\t\tfalse {\n\t\t\t3\n\t\t\t4\n\t\t}\n\t}\n}\nfn main() {\n\ta, b := pair(true)\n\tprintln(int_str(a + b))\n}\n', 'match expression branches cannot produce multiple return values'},
@@ -1487,7 +1487,7 @@ fn test_match_multi_return_tails_require_explicit_tuple() {
 }
 
 fn test_pr_review_struct_sum_scope_and_gated_regressions() {
-	run_bad_project(v3_bin, 'bad_module_type_does_not_bind_main_type', {
+	run_bad_project(v_bin, 'bad_module_type_does_not_bind_main_type', {
 		'v.mod':  "Module { name: 'module_unknown_scope' }\n"
 		'main.v': 'module main\n\nimport m\n\nstruct Foo {}\n\nfn main() {\n\t_ = m.consume(Foo{})\n}\n'
 		'm/m.v':  'module m\n\npub const value = 1\n\npub fn consume(x Foo) int {\n\treturn value\n}\n'
@@ -1515,12 +1515,12 @@ fn main() {
 	interface_src_path := interface_out + '.v'
 	os.write_file(interface_src_path, interface_src) or { panic(err) }
 	interface_result :=
-		run_type_checker_compiler(v3_bin, ['-nocache', interface_src_path, '-b', 'c', '-o',
+		run_type_checker_compiler(v_bin, ['-nocache', interface_src_path, '-b', 'c', '-o',
 			'${interface_out}'])
 	assert interface_result.exit_code != 0, interface_result.output
 	assert interface_result.output.contains(':14:14: error: cannot instantiate interface `Runnable`'), interface_result.output
 
-	run_bad_project(v3_bin, 'bad_collapsed_private_target_field', {
+	run_bad_project(v_bin, 'bad_collapsed_private_target_field', {
 		'v.mod':             "Module { name: 'collapsed_private_target' }\n"
 		'main.v':            'module main\n\nimport fixture\n\nfn main() {\n\tfixture.use(secret: 1)\n}\n'
 		'fixture/fixture.v': 'module fixture\n\n@[params]\npub struct Config {\n\tsecret int\npub:\n\tcount int\n}\n\npub fn use(config Config) {\n\t_ = config\n}\n'
@@ -1528,7 +1528,7 @@ fn main() {
 }
 
 fn test_static_method_values_and_local_type_scope() {
-	run_good_module_batch(v3_bin, 'static_method_values_and_local_type_scope', [
+	run_good_module_batch(v_bin, 'static_method_values_and_local_type_scope', [
 		// A bound method value returning an option, passed to a V `fn () ?string`
 		// parameter, must emit a wrapper with the `__v_option_string` ABI return and a
 		// function-pointer (not `(void*)`) cast.
@@ -1607,14 +1607,14 @@ fn test_pr_review_codegen_batch_five() {
 	// `segs / 2` = 4, `segs % 3` = 2, `segs * 2 + 1` = 17, `segs / 2 * 2` = 8.
 	// A bare `[]thread` (threads with no return value) joins to `void`: `.wait()` is a
 	// valid statement that runs every spawned thread to completion.
-	void_wait := run_good(v3_bin, 'good_bare_thread_void_wait', "fn work() {\n\tprintln('w')\n}\nfn main() {\n\tmut threads := []thread{}\n\tthreads << spawn work()\n\tthreads << spawn work()\n\tthreads.wait()\n\tprintln('done')\n}\n")
+	void_wait := run_good(v_bin, 'good_bare_thread_void_wait', "fn work() {\n\tprintln('w')\n}\nfn main() {\n\tmut threads := []thread{}\n\tthreads << spawn work()\n\tthreads << spawn work()\n\tthreads.wait()\n\tprintln('done')\n}\n")
 	assert void_wait.contains('done')
 }
 
 fn test_local_and_stored_method_value_runtime() {
 	mv := 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\n'
 	iface_mv := 'interface Runner {\n\trun() int\n}\n\nstruct Job {\n\tid int\n}\n\nfn (j Job) run() int {\n\treturn j.id\n}\n\nstruct Holder {\nmut:\n\tcb fn () int\n}\n'
-	run_good_module_batch(v3_bin, 'generic_calls_and_method_callbacks', [
+	run_good_module_batch(v_bin, 'generic_calls_and_method_callbacks', [
 		TypeCheckerRuntimeCase{'generic_cgen_array_method_arguments', 'fn invoke[T](mut value T) {
 	value.trim(1)
 	value.pop()
@@ -1883,7 +1883,7 @@ fn main() {
 
 fn test_pointer_assignments_and_escaping_aliases() {
 	mv := 'struct Counter {\n\tid int\n}\nfn (c Counter) report() int {\n\treturn c.id\n}\nfn plain() int {\n\treturn 0\n}\n'
-	run_good_module_batch(v3_bin, 'fixed_array_deferred_returns_and_pointer_aliases', [
+	run_good_module_batch(v_bin, 'fixed_array_deferred_returns_and_pointer_aliases', [
 		// Correct fixed-array length is accepted and round-trips.
 		TypeCheckerRuntimeCase{'good_fixed_array_arg_len', 'fn take4(a [4]int) int {\n\treturn a[0] + a[1] + a[2] + a[3]\n}\nfn main() {\n\tprintln(int_str(take4([10, 20, 30, 40])))\n}\n', '100'},
 		// Bare array literals are dynamic `[]T`, so different-length branches are fine.
@@ -2051,7 +2051,7 @@ fn test_pointer_assignments_and_escaping_aliases() {
 		// pointer (`*v += 1`, `(*v)++`), not perform pointer arithmetic; the returned pointer reflects
 		// the mutated value.
 		TypeCheckerRuntimeCase{'good_heaped_local_compound_mutation', "fn compound() int {\n\tmut v := 1\n\tp := &v\n\tv += 1\n\treturn *p\n}\nfn postfix() int {\n\tmut v := 5\n\tp := &v\n\tv++\n\tv++\n\treturn *p\n}\nfn main() {\n\tprintln(int_str(compound()) + ',' + int_str(postfix()))\n}\n", '2,7'},
-		TypeCheckerRuntimeCase{'good_defer_result_prefixed_local', 'fn f() int {\n\t__v3_defer_result := 7\n\t__v3_defer_result_value := 8\n\treturn __v3_defer_result + __v3_defer_result_value\n}\nfn main() {\n\tprintln(int_str(f()))\n}\n', '15'},
+		TypeCheckerRuntimeCase{'good_defer_result_prefixed_local', 'fn f() int {\n\t__v_defer_result := 7\n\t__v_defer_result_value := 8\n\treturn __v_defer_result + __v_defer_result_value\n}\nfn main() {\n\tprintln(int_str(f()))\n}\n', '15'},
 		TypeCheckerRuntimeCase{'good_defer_result_value', 'fn f() int {\n\tdefer {\n\t\tprintln(int_str($res()))\n\t}\n\treturn 9\n}\nfn main() {\n\tprintln(int_str(f()))\n}\n', '9\n9'},
 		TypeCheckerRuntimeCase{'good_indexed_defer_result_value', 'fn f() (int, int) {\n\tdefer {\n\t\tprintln(int_str($res(1)))\n\t}\n\treturn 4, 5\n}\nfn main() {\n\ta, b := f()\n\tprintln(int_str(a) + "," + int_str(b))\n}\n', '5\n4,5'},
 		// A value local whose address escapes (`p := &v` with `p` returned) is moved to the heap at
@@ -2105,13 +2105,13 @@ fn test_pointer_assignments_and_escaping_aliases() {
 fn test_pr_review_codegen_batch_twentynine() {
 	// A capitalized field followed by a const-sized fixed array is a named field whose type is
 	// `[n]int`, not a failed generic embedded-field probe that skips `[n]` and leaves `int`.
-	fixed_field := run_good(v3_bin, 'good_capitalized_fixed_array_field', '@[translated]\nmodule main\n\nconst n = 2\nstruct S {\n\tFoo [n]int\n}\nfn main() {\n\ts := S{\n\t\tFoo: [1, 2]!\n\t}\n\tprintln(int_str(s.Foo.len) + ":" + int_str(s.Foo[1]))\n}\n')
+	fixed_field := run_good(v_bin, 'good_capitalized_fixed_array_field', '@[translated]\nmodule main\n\nconst n = 2\nstruct S {\n\tFoo [n]int\n}\nfn main() {\n\ts := S{\n\t\tFoo: [1, 2]!\n\t}\n\tprintln(int_str(s.Foo.len) + ":" + int_str(s.Foo[1]))\n}\n')
 	assert fixed_field == '2:2'
 }
 
 fn test_defer_result_review_regressions() {
 	// Keep parser errors in their own build so the checker can report its diagnostics.
-	run_bad_module_batch(v3_bin, [
+	run_bad_module_batch(v_bin, [
 		TypeCheckerRejection{'bad_defer_result_trailing_argument_tokens', 'fn f() (int, int) {\n\tdefer {\n\t\t_ := $res(0 + 1)\n\t}\n\treturn 1, 2\n}\nfn main() {\n\t_, _ := f()\n}\n', 'expected `)` immediately after the `$res` index'},
 		TypeCheckerRejection{'bad_bare_defer_result', 'fn f() int {\n\tdefer {\n\t\t_ := $res\n\t}\n\treturn 1\n}\nfn main() {\n\t_ := f()\n}\n', 'expected `(` after `$res`'},
 		TypeCheckerRejection{'bad_nested_block_defer_result', 'fn f() int {\n\t{\n\t\tdefer {\n\t\t\tprintln(int_str($res()))\n\t\t}\n\t}\n\treturn 7\n}\nfn main() {\n\tprintln(int_str(f()))\n}\n', '`res` can only be used in function-exit defer blocks'},
@@ -2126,7 +2126,7 @@ fn test_recursive_alias_review_regressions() {
 }
 
 fn test_module_qualified_type_chaining_only_allows_enums() {
-	run_bad_project(v3_bin, 'bad_module_qualified_struct_field_selector', {
+	run_bad_project(v_bin, 'bad_module_qualified_struct_field_selector', {
 		'main.v':        'module main\n\nimport model\n\nfn main() {\n\tprintln(model.Item.value)\n}\n'
 		'model/model.v': 'module model\n\npub struct Item {\npub:\n\tvalue int\n}\n'
 	}, 'main.v', '`model.Item` must be initialized')
@@ -2135,7 +2135,7 @@ fn test_module_qualified_type_chaining_only_allows_enums() {
 fn test_for_loop_smartcast_survives_until_write() {
 	// Uses that precede the write stay narrowed, so the fallback must still apply there.
 	good := 'struct Foo {\n\tfoo int\n}\n\nstruct Bar {\n\tbar int\n}\n\ntype FB = Foo | Bar\n\nfn main() {\n\tmut x := FB(Foo{\n\t\tfoo: 7\n\t})\n\tfor x is Foo {\n\t\tprintln(x.foo)\n\t\tx = Bar{}\n\t\tbreak\n\t}\n}\n'
-	output := run_good(v3_bin, 'good_for_loop_smartcast_before_write', good)
+	output := run_good(v_bin, 'good_for_loop_smartcast_before_write', good)
 	assert output == '7'
 }
 
@@ -2151,38 +2151,38 @@ fn generic_array_return_error(actual string, expected string) string {
 // unlisted value would otherwise run whichever branch the generated code reaches.
 fn test_plain_enum_match_must_be_exhaustive() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n}\n'
-	run_bad(v3_bin, 'bad_enum_match_expr_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
-	run_bad(v3_bin, 'bad_enum_match_stmt_missing_fields', enum_kind + "fn main() {\n\tk := Kind.c\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t}\n}\n", 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)')
-	run_bad(v3_bin, 'bad_enum_match_qualified_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\tKind.a, Kind.c { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
-	run_bad(v3_bin, 'bad_enum_alias_match_missing_field', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
-	run_bad(v3_bin, 'bad_enum_match_many_missing_fields', 'enum Big {\n\tf0\n\tf1\n\tf2\n\tf3\n\tf4\n\tf5\n\tf6\n\tf7\n\tf8\n\tf9\n\tf10\n\tf11\n\tf12\n}\nfn f(k Big) int {\n\treturn match k {\n\t\t.f0 { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.f1)))\n}\n', 'match must be exhaustive (add match branches for: `.f1`, `.f2`, `.f3`, `.f4`, `.f5`, `.f6`, `.f7`, `.f8`, `.f9`, `.f10`, and 2 others ... or `else {}` at the end)')
-	all := run_good(v3_bin, 'good_enum_match_all_fields', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
+	run_bad(v_bin, 'bad_enum_match_expr_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_stmt_missing_fields', enum_kind + "fn main() {\n\tk := Kind.c\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t}\n}\n", 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_qualified_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\tKind.a, Kind.c { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_alias_match_missing_field', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.b)))\n}\n', 'match must be exhaustive (add match branches for: `.b` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_many_missing_fields', 'enum Big {\n\tf0\n\tf1\n\tf2\n\tf3\n\tf4\n\tf5\n\tf6\n\tf7\n\tf8\n\tf9\n\tf10\n\tf11\n\tf12\n}\nfn f(k Big) int {\n\treturn match k {\n\t\t.f0 { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.f1)))\n}\n', 'match must be exhaustive (add match branches for: `.f1`, `.f2`, `.f3`, `.f4`, `.f5`, `.f6`, `.f7`, `.f8`, `.f9`, `.f10`, and 2 others ... or `else {}` at the end)')
+	all := run_good(v_bin, 'good_enum_match_all_fields', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
 	assert all == '6'
-	multi := run_good(v3_bin, 'good_enum_match_several_per_branch', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a, Kind.b { 1 }\n\t\tKind.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
+	multi := run_good(v_bin, 'good_enum_match_several_per_branch', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a, Kind.b { 1 }\n\t\tKind.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
 	assert multi == '5'
-	with_else := run_good(v3_bin, 'good_enum_match_else', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\telse { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
+	with_else := run_good(v_bin, 'good_enum_match_else', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\telse { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
 	assert with_else == '10'
-	alias_all := run_good(v3_bin, 'good_enum_alias_match_all_fields', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
+	alias_all := run_good(v_bin, 'good_enum_alias_match_all_fields', enum_kind + 'type Kind2 = Kind\nfn f(k Kind2) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
 	assert alias_all == '3'
-	stmt_all := run_good(v3_bin, 'good_enum_match_stmt_all_fields', enum_kind + "fn main() {\n\tk := Kind.b\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t\t.b, .c {\n\t\t\tprintln('bc')\n\t\t}\n\t}\n}\n")
+	stmt_all := run_good(v_bin, 'good_enum_match_stmt_all_fields', enum_kind + "fn main() {\n\tk := Kind.b\n\tmatch k {\n\t\t.a {\n\t\t\tprintln('a')\n\t\t}\n\t\t.b, .c {\n\t\t\tprintln('bc')\n\t\t}\n\t}\n}\n")
 	assert stmt_all == 'bc'
 	// A constant condition leaves the covered fields unknown, so it is not diagnosed.
-	by_const := run_good(v3_bin, 'good_enum_match_const_condition', enum_kind + 'const first = Kind.a\nfn f(k Kind) int {\n\treturn match k {\n\t\tfirst { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
+	by_const := run_good(v_bin, 'good_enum_match_const_condition', enum_kind + 'const first = Kind.a\nfn f(k Kind) int {\n\treturn match k {\n\t\tfirst { 1 }\n\t\t.b, .c { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.c)))\n}\n')
 	assert by_const == '3'
 	// Under @[_allow_multiple_values] naming one field covers every field of its value.
 	multi_enum := '@[_allow_multiple_values]\nenum Mv {\n\ta\n\tb = 9\n\tc = 9\n\td\n}\n'
-	shared := run_good(v3_bin, 'good_enum_match_shared_value', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 9 }\n\t\t.d { 4 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.d)))\n}\n')
+	shared := run_good(v_bin, 'good_enum_match_shared_value', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.c { 9 }\n\t\t.d { 4 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.d)))\n}\n')
 	assert shared == '14'
-	run_bad(v3_bin, 'bad_enum_match_shared_value_missing_field', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_shared_value_missing_field', multi_enum + 'fn f(k Mv) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 9 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
 }
 
 // A match nested in a branch of another match on the same immutable enum value
 // only has to list the fields that branch named (vsl and vtl quantile methods).
 fn test_nested_enum_match_is_narrowed_by_outer_branch() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n\td\n}\n'
-	nested := run_good(v3_bin, 'good_enum_match_nested_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut x := 0\n\tmatch k {\n\t\t.a { x = 1 }\n\t\t.b, .c, .d {\n\t\t\tx = match k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n\treturn x\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c) + f(.d)))\n}\n')
+	nested := run_good(v_bin, 'good_enum_match_nested_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut x := 0\n\tmatch k {\n\t\t.a { x = 1 }\n\t\t.b, .c, .d {\n\t\t\tx = match k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n\treturn x\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c) + f(.d)))\n}\n')
 	assert nested == '10'
-	run_bad(v3_bin, 'bad_enum_match_nested_narrowed_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tmatch k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_nested_narrowed_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tmatch k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.d` or `else {}` at the end)')
 	// A mutable binding can change inside the branch, so it is not narrowed.
-	run_bad(v3_bin, 'bad_enum_match_nested_mut_not_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut m := k\n\treturn match m {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tm = .a\n\t\t\tmatch m {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.a` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_nested_mut_not_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut m := k\n\treturn match m {\n\t\t.a { 1 }\n\t\t.b, .c, .d {\n\t\t\tm = .a\n\t\t\tmatch m {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.d)))\n}\n', 'match must be exhaustive (add match branches for: `.a` or `else {}` at the end)')
 }

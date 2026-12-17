@@ -9,7 +9,7 @@ fn test_meta_expressions_keep_the_source_expression_for_later_evaluation() {
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut found := false
 	for node in a.nodes {
-		if node.kind == .paren && node.value == '__v3_comptime' {
+		if node.kind == .paren && node.value == '__v_comptime' {
 			assert node.children_count == 1
 			assert a.child_node(&node, 0).kind == .call
 			found = true
@@ -34,7 +34,7 @@ fn test_meta_statement_is_kept_at_the_top_level() {
 	for node in a.nodes {
 		if node.kind == .expr_stmt && node.children_count == 1 {
 			child := a.child_node(&node, 0)
-			if child.kind == .paren && child.value == '__v3_comptime' {
+			if child.kind == .paren && child.value == '__v_comptime' {
 				found = true
 			}
 		}

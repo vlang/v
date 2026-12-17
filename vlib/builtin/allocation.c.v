@@ -1,6 +1,14 @@
 @[has_globals]
 module builtin
 
+// The hook prototypes are only needed by `-d track_heap` builds. The header
+// includes <stdint.h>, and any C header switches the whole translation unit from
+// the headerless preamble to system libc headers, which drops the prototypes of
+// the program's own `fn C.` bindings to objects linked through `-cflags`.
+$if track_heap ? {
+	#insert "@VEXEROOT/vlib/builtin/track_heap_decls.h"
+}
+
 const memory_failure_message = 'memory allocation failure'
 
 // v_memory_panic will be true, *only* when a call to malloc/realloc/vcalloc etc could not succeed.
@@ -45,21 +53,23 @@ __global total_m = i64(0)
 // them to observe live allocations at runtime. The `@[if track_heap ?]` attribute
 // compiles the hooks to no-ops (zero cost) when the flag is off.
 //
-// track_heap models *manual* memory management (`-gc none`): the free hook only
-// fires on the manual-free path, so under a GC the collector reclaims blocks with
-// no matching hook and they would be reported as permanently live. Reject that
-// combination at C compile time rather than emit misleading stats. The guard is
-// emitted as C preprocessor code so `-cross` can still preserve conditional C.
+// With -prealloc the hooks are reported at *block* granularity instead:
+// vheap_alloc fires when an arena block is mapped (or taken from the recycle
+// pool) and vheap_free when it is returned or recycled. Individual bump
+// allocations inside the block are not reported, so trackers should treat a
+// block as one live allocation.
+//
+// The free hook only fires on the manual-free path, so under a GC the
+// collector reclaims blocks with no matching hook and they would be reported
+// as permanently live. Reject that combination at C compile time rather than
+// emit misleading stats. The guard is emitted as C preprocessor code so
+// `-cross` can still preserve conditional C.
 #if defined(CUSTOM_DEFINE_track_heap) && (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm))
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
 #endif
 
 #if defined(CUSTOM_DEFINE_track_heap) && defined(CUSTOM_DEFINE_vgc)
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
-#endif
-
-#if defined(CUSTOM_DEFINE_track_heap) && (defined(_VPREALLOC) || defined(CUSTOM_DEFINE_prealloc))
-#error "-d track_heap requires manual memory management; rebuild with -gc none (not -prealloc)"
 #endif
 
 fn C.vheap_alloc(p voidptr, n u64)
@@ -105,6 +115,9 @@ pub fn malloc(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -162,6 +175,9 @@ pub fn malloc_noscan(n int) &u8 {
 				return res
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
 	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
@@ -276,6 +292,9 @@ pub fn malloc_uncollectable(n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_alloc(n)
+	}
 	$if prealloc {
 		return unsafe { prealloc_malloc(n) }
 	} $else $if vgc ? {
@@ -330,11 +349,25 @@ pub fn v_realloc(b &u8, n int) &u8 {
 			}
 		}
 	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_realloc(b, n)
+	}
 	$if prealloc {
 		if !prealloc_heap_active() {
-			unsafe {
-				new_ptr = malloc(n)
-				C.memcpy(new_ptr, b, n)
+			if b == unsafe { nil } {
+				return unsafe { malloc(n) }
+			}
+			// The old size is unknown here (unlike realloc_data). Copy at most the
+			// bytes up to the end of the prealloc block that holds `b`, so growing
+			// never reads past mapped memory; they include the whole old buffer.
+			mut copy_len := n
+			available := unsafe { prealloc_block_available(b) }
+			if available >= 0 && available < copy_len {
+				copy_len = available
+			}
+			new_ptr = unsafe { malloc(n) }
+			if copy_len > 0 {
+				unsafe { C.memcpy(new_ptr, b, copy_len) }
 			}
 			return new_ptr
 		}
@@ -393,6 +426,9 @@ pub fn realloc_data(old_data &u8, old_size int, new_size int) &u8 {
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc && !freestanding && !v_bare_libc ? {
+		return cu_realloc(old_data, new_size)
 	}
 	$if debug_realloc ? {
 		// Note: this is slower, but helps debugging memory problems.
@@ -503,6 +539,9 @@ fn vcalloc_scoped_impl(n int, use_arena bool, use_prealloc bool, can_fail bool) 
 				return arena_ptr
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return cu_calloc(n, can_fail)
 	}
 	$if prealloc {
 		if use_prealloc {
@@ -664,7 +703,9 @@ fn free_impl(ptr voidptr, use_prealloc bool) {
 		// the block to the C allocator, and it mirrors where _ht_alloc fires, so
 		// report the free here (after the nil / none__ / nop / GC guards above).
 		_ht_free(ptr)
-		$if freestanding {
+		$if checked_unsafe && !prealloc ? {
+			cu_free(ptr)
+		} $else $if freestanding {
 			unsafe { __free(ptr) }
 		} $else $if windows {
 			// Warning! On windows, we always use _aligned_free to free memory.
@@ -783,6 +824,9 @@ pub fn memdup_align(src voidptr, sz int, align int) voidptr {
 				return C.memcpy(arena_ptr, src, sz)
 			}
 		}
+	}
+	$if checked_unsafe && !gcboehm && !vgc && !prealloc ? {
+		return C.memcpy(cu_alloc_aligned(n, align, false), src, sz)
 	}
 	mut res := &u8(unsafe { nil })
 	$if prealloc {

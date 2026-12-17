@@ -404,6 +404,12 @@ pub fn rename(src string, dst string) ! {
 			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
 				code)
 		}
+	} $else $if vlibc ? {
+		e := vlibc_rename(src, dst)
+		if e != .enoerror {
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(int(e))}', int(e))
+		}
+		return
 	} $else {
 		if C.rename(&char(src.str), &char(dst.str)) != 0 {
 			code := C.errno
@@ -605,7 +611,9 @@ pub fn posix_get_error_msg(code int) string {
 		if ptr_text == 0 {
 			return ''
 		}
-		return unsafe { tos3(ptr_text) }
+		// strerror() returns a static buffer that a later call can overwrite, and that
+		// must not be freed with the error that keeps the message.
+		return unsafe { cstring_to_vstring(ptr_text) }
 	}
 }
 
@@ -803,15 +811,33 @@ pub fn is_readable(path string) bool {
 // its other attributes. If deletion fails, it attempts to restore the original attributes.
 // A directory symlink or junction is removed itself, without touching its target.
 pub fn rm(path string) ! {
-	$if freestanding || syscalls {
-		// C.remove() unlinks both files and empty directories; try both
-		e := bf_unlink(path)
-		if e == 21 { // EISDIR
-			e2 := bf_rmdir(path)
-			if e2 != 0 {
-				return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e2), e2)
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			// Darwin reports EPERM for directories. Preserve the original error
+			// when a file or symlink cannot be unlinked.
+			mut e := vlibc_unlink(path)
+			if e == .eisdir || e == .eperm {
+				dir_err := vlibc_rmdir(path)
+				if dir_err != .enotdir {
+					e = dir_err
+				}
+			}
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
 			}
 			return
+		}
+	}
+	$if freestanding || syscalls {
+		// bf_unlink translates errors to Linux numbers, including Darwin's EPERM.
+		mut e := bf_unlink(path)
+		if e == 21 || e == 1 { // EISDIR or EPERM
+			dir_err := bf_rmdir(path)
+			if dir_err != 20 { // ENOTDIR
+				e = dir_err
+			}
 		}
 		if e != 0 {
 			return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e), e)
@@ -891,6 +917,17 @@ pub fn rm(path string) ! {
 // or junction at `path` is removed itself there, without touching its target; on Linux,
 // rmdir refuses a symlink.
 pub fn rmdir(path string) ! {
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_rmdir(path)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
+			}
+			return
+		}
+	}
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
 		if e != 0 {
@@ -1296,6 +1333,14 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_chdir(path)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('chdir "${path}": ' + posix_get_error_msg(code), code)
+			}
+			return
+		}
 		$if windows {
 			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
 			w_path := path.to_wide()
@@ -1316,10 +1361,8 @@ pub fn chdir(path string) ! {
 @[manualfree]
 pub fn getwd() string {
 	$if vlibc ? {
-		$if linux && freestanding {
-			wd, e := vlibc_getcwd()
-			return if e == .enoerror { wd } else { '' }
-		}
+		wd, e := vlibc_getcwd()
+		return if e == .enoerror { wd } else { '' }
 	}
 	unsafe {
 		$if freestanding || syscalls {
