@@ -17905,6 +17905,9 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	p.next() // skip 'dump'
 	p.check(.lpar)
 	inner := p.expr(.lowest)
+	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
+		p.next()
+	}
 	p.check(.rpar)
 	inner_node := p.a.node(inner)
 	value := if inner_node.pos.is_valid() && inner_node.pos.offset >= 0
