@@ -101,33 +101,36 @@ fn main() {
 	h := log.new_text_handler(os.stderr(), log.HandlerOptions{})
 
 	// Derived loggers share the handler, so they stay thread safe.
-	req_log := log.new_logger(h).with(log.str('service', 'api'))
+	req_log := log.new_logger(h).with(log.str_attr('service', 'api'))
 
-	req_log.info('request started', log.int('port', 8080))
-	req_log.warn('slow response', log.float('seconds', 1.5))
+	req_log.info('request started', log.int_attr('port', 8080))
+	req_log.warn('slow response', log.float_attr('seconds', 1.5))
 
 	// a JSON handler writes newline delimited JSON with stable field order.
 	jh := log.new_json_handler(os.stderr(), log.HandlerOptions{})
-	log.new_logger(jh).info('done', log.bool('ok', true))
+	log.new_logger(jh).info('done', log.bool_attr('ok', true))
 }
 ```
 
-`set_level` controls both the legacy logger and the structured package-level
-calls; `set_record_level`/`set_record_logger` are available when the two need
+`set_level` controls both the legacy logger and the global `RecordLogger`;
+`set_record_level`/`set_record_logger` are available when the two need
 different configuration.
 
-Package level calls accept attributes too, using the global JSON logger:
+The package-level `log.info`, `log.warn`, ... functions keep their plain
+`fn (string)` signatures. For structured package-level logging, use the global
+`RecordLogger` returned by `get_record_logger` (JSON lines on stderr by default,
+created on first use; replace it with `set_record_logger`):
 
 ```v
 import log
 
 fn main() {
-	log.info('user signed in', log.str('user', 'alice'))
+	log.get_record_logger().info('user signed in', log.str_attr('user', 'alice'))
 }
 ```
 
-Available attribute constructors: `str`, `int`, `float`, `bool`, `time_attr`,
-`group` and `err`. User fields named `time`, `level` or `msg` are ignored so a
+Available attribute constructors: `str_attr`, `int_attr`, `float_attr`,
+`bool_attr`, `time_attr`, `group` and `err`. User fields named `time`, `level` or `msg` are ignored so a
 record cannot spoof its metadata. Non-finite floats (NaN, infinity) are written
 as JSON `null`. For hot paths there are two slice-free options: reuse an `Attrs`
 builder with `log_attrs` (it starts with room for eight fields and grows if

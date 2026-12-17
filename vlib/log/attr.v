@@ -1,7 +1,7 @@
 // Structured logging attributes.
 //
 // An Attr is a typed key/value pair. It is a plain value type: building one does
-// not allocate. Use the constructors below (`str`, `int`, `bool`, ...) to create
+// not allocate. Use the constructors below (`str_attr`, `int_attr`, `bool_attr`, ...) to create
 // attributes, and pass them to a RecordLogger's logging methods.
 module log
 
@@ -17,23 +17,23 @@ pub:
 	value Value
 }
 
-// str returns an Attr holding a string value.
-pub fn str(key string, value string) Attr {
+// str_attr returns an Attr holding a string value.
+pub fn str_attr(key string, value string) Attr {
 	return Attr{ key: key, value: value }
 }
 
-// int returns an Attr holding an integer value.
-pub fn int(key string, value i64) Attr {
+// int_attr returns an Attr holding an integer value.
+pub fn int_attr(key string, value i64) Attr {
 	return Attr{ key: key, value: value }
 }
 
-// float returns an Attr holding a floating point value.
-pub fn float(key string, value f64) Attr {
+// float_attr returns an Attr holding a floating point value.
+pub fn float_attr(key string, value f64) Attr {
 	return Attr{ key: key, value: value }
 }
 
-// bool returns an Attr holding a boolean value.
-pub fn bool(key string, value bool) Attr {
+// bool_attr returns an Attr holding a boolean value.
+pub fn bool_attr(key string, value bool) Attr {
 	return Attr{ key: key, value: value }
 }
 

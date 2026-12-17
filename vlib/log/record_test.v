@@ -231,8 +231,17 @@ fn test_global_structured_logger() {
 	mut cap := &Capture{}
 	h := new_json_handler(io.Writer(cap), HandlerOptions{})
 	set_record_logger(new_logger(h))
-	info('global', sattr('k', 'v'))
+	get_record_logger().info('global', sattr('k', 'v'))
 	assert cap.text().contains('"k":"v"')
+}
+
+fn test_attr_constructors() {
+	assert str_attr('a', 'b') == Attr{ key: 'a', value: 'b' }
+	assert int_attr('a', 5) == Attr{ key: 'a', value: i64(5) }
+	assert float_attr('a', 1.5) == Attr{ key: 'a', value: f64(1.5) }
+	assert bool_attr('a', true) == Attr{ key: 'a', value: true }
+	// the module's own casts still resolve to the builtin types
+	assert int(Level.warn) == 3
 }
 
 fn test_time_format_custom() {
