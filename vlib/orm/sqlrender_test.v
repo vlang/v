@@ -126,3 +126,18 @@ fn test_tenant_filter_rejects_union_without_metadata() ! {
 	}
 	assert false
 }
+
+fn test_render_mysql_in_subquery_with_limit_uses_a_derived_table() {
+	mut inner := orm.new_sql_query('items')
+	inner.items = [orm.SqlSelectItem{ field: 'id' }]
+	inner.order_by = [orm.SqlOrderItem{ expr: 'random()' }]
+	inner.limit = 1
+
+	mut outer := orm.new_sql_query('items')
+	outer.items = [orm.SqlSelectItem{ field: 'title' }]
+	outer.where = orm.sql_in_query('id', &inner)
+
+	sql, params := orm.render_sql_query(.mysql, '`', false, '?', 1, outer)
+	assert sql == 'SELECT `title` FROM `items` WHERE `id` IN (SELECT * FROM (SELECT `id` FROM `items` ORDER BY RAND() LIMIT ?) AS `v_orm_in_subquery`)', sql
+	assert params.len == 1, '${params}'
+}

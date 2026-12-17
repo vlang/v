@@ -89,12 +89,14 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 		}
 		.in_query, .not_in_query {
 			field := render_qname(e.field, q)
-			inner := if sub := e.query {
-				render_query_inner(dialect, q, num, qm, mut c, sub)
-			} else {
-				'SELECT NULL'
-			}
 			op := if e.kind == .in_query { 'IN' } else { 'NOT IN' }
+			sub := e.query or { return '${field} ${op} (SELECT NULL)' }
+			inner := render_query_inner(dialect, q, num, qm, mut c, sub)
+			if dialect == .mysql && (sub.limit >= 0 || sub.offset >= 0) {
+				// MySQL and MariaDB reject LIMIT in an IN subquery, but accept it in a
+				// derived table.
+				return '${field} ${op} (SELECT * FROM (${inner}) AS ${q}v_orm_in_subquery${q})'
+			}
 			return '${field} ${op} (${inner})'
 		}
 		.field_eq {
@@ -127,6 +129,15 @@ fn render_expr(dialect SQLDialect, q string, num bool, qm string, mut c RowRende
 		}
 	}
 	return '1 = 1'
+}
+
+// render_order_expr spells an ORDER BY function for the dialect: MySQL and MariaDB
+// have no `random()`, only `RAND()`.
+fn render_order_expr(dialect SQLDialect, expr string) string {
+	if dialect == .mysql && expr.to_lower() == 'random()' {
+		return 'RAND()'
+	}
+	return expr
 }
 
 fn render_from(dialect SQLDialect, q string, num bool, qm string, mut c RowRenderState, item SqlFromItem) string {
@@ -241,7 +252,7 @@ fn render_query_inner(dialect SQLDialect, q string, num bool, qm string, mut c R
 	if query.order_by.len > 0 {
 		mut parts := []string{cap: query.order_by.len}
 		for item in query.order_by {
-			parts << '${item.expr}${if item.desc { ' DESC' } else { '' }}'
+			parts << '${render_order_expr(dialect, item.expr)}${if item.desc { ' DESC' } else { '' }}'
 		}
 		out += ' ORDER BY ${parts.join(', ')}'
 	}

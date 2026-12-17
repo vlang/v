@@ -38,8 +38,10 @@ Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, no-arg func
 in `ORDER BY` (e.g. `random()`), nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`,
 `UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`, and derived tables in `JOIN`. Subqueries can
 nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnection`
-interface; `db.sqlite` and `db.pg` do so. The plan types live in `vlib/orm/sqlplan.v`,
-the renderer in `vlib/orm/sqlrender.v`.
+interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `random()`
+is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
+in a derived table, since they reject `LIMIT` there. The plan types live in
+`vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
 
 With a current tenant and global tenant filtering enabled, these drivers apply the filter
 to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
