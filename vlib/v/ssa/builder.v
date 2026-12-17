@@ -15656,6 +15656,10 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 
 	val := b.build_expr(id)
 	val_type := b.value_type(val)
+	if b.is_pointer_type(val_type) && b.is_fixed_array_type_name(b.checked_expr_type_name(id)) {
+		// Fixed-array rvalues already point to their element storage.
+		return val
+	}
 	tmp := b.emit0(.alloca, b.m.type_store.get_ptr(val_type))
 	b.emit2(.store, b.void_type, val, tmp)
 	return tmp
