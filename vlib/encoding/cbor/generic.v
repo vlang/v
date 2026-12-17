@@ -433,7 +433,7 @@ fn unpack_struct_key[T](mut u Unpacker, val T, key_ptr &u8, key_len int) !Struct
 				if strategy != '' { cbor_rename(field.name, strategy) } else { field.name }
 			}
 			if key_len == name.len
-				&& unsafe { C.memcmp(key_ptr, name.str, key_len) } == 0 {
+				&& C.memcmp(key_ptr, name.str, key_len) == 0 {
 				$if field.typ is $option {
 					if u.pos < u.data.len && u.data[u.pos] == 0xf6 {
 						u.pos++
