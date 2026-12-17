@@ -83,6 +83,9 @@ mut:
 	deletes         u32 // count
 	key_alignment   u8
 	value_alignment u8
+	// Set by the noscan map constructors; they share the padding before `all_deleted`.
+	key_noscan   bool // keys contain no GC pointers: skip them in mark
+	value_noscan bool // values contain no GC pointers: skip them in mark
 	// array allocated (with `cap` bytes) on first deletion
 	// has non-zero element when key deleted
 	all_deleted &u8 = unsafe { nil }
