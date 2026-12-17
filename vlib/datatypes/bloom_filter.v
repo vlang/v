@@ -5,7 +5,7 @@ module datatypes
 @[heap]
 struct BloomFilter[T] {
 	// TODO: V bug
-	hash_func fn (T) u32 = unsafe { nil } // hash function, input [T] , output u32
+	hash_func fn (T) u32 = nil // hash function, input [T] , output u32
 	// hash_func     fn (T) u32 = empty_cb // hash function, input [T] , output u32
 	table_size    int // every entry is one-bit, packed into `table`
 	num_functions int // 1~16
@@ -31,9 +31,7 @@ const salts = [
 ]
 
 fn (b &BloomFilter[T]) free() {
-	unsafe {
-		free(b.table)
-	}
+	free(b.table)
 }
 
 // new_bloom_filter_fast creates a new bloom_filter. `table_size` is 16384, and `num_functions` is 4.

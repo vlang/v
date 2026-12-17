@@ -86,19 +86,19 @@ pub fn (mut list LinkedList[T]) pop() !T {
 		return error('Linked list is empty')
 	}
 	mut node := list.head
-	mut to_return := unsafe { node.data }
+	mut to_return := node.data
 	if isnil(node.next) {
 		// first node case
 		// set to null
-		list.head = unsafe { nil }
-		list.tail = unsafe { nil }
+		list.head = nil
+		list.tail = nil
 	} else {
 		for !isnil(node.next.next) {
 			node = node.next
 		}
-		to_return = unsafe { node.next.data }
+		to_return = node.next.data
 		// set to null
-		node.next = unsafe { nil }
+		node.next = nil
 		list.tail = node
 	}
 	list.len -= 1
@@ -114,7 +114,7 @@ pub fn (mut list LinkedList[T]) shift() !T {
 		node := list.head
 		list.head = node.next
 		if list.is_empty() {
-			list.tail = unsafe { nil }
+			list.tail = nil
 		}
 		return node.data
 	}
@@ -188,7 +188,7 @@ pub fn (mut list LinkedList[T]) next() ?T {
 		return list.next()
 	}
 	if isnil(list.iter.node) {
-		list.iter = unsafe { nil }
+		list.iter = nil
 		return none
 	}
 	defer {
@@ -219,7 +219,7 @@ pub fn (mut iter ListIter[T]) next() ?T {
 	if isnil(iter.node) {
 		return none
 	}
-	res := unsafe { iter.node.data }
+	res := iter.node.data
 	iter.node = iter.node.next
 	return res
 }
