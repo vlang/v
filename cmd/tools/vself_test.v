@@ -645,7 +645,8 @@ fn test_track_heap_guards_need_no_header() {
 	assert checked.exit_code == 0, checked.output
 
 	// Keep the generated C from each failed native build to check both stages.
-	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc'], ['-gc', 'none', '-prealloc']] {
+	// `-gc none -prealloc` is accepted: track_heap reports prealloc blocks (#32653).
+	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc']] {
 		name := 'invalid_${i}'
 		rejected := os.exec(['env', 'VTMP=${root}', vexe, '-nocache', '-no-retry-compilation',
 			'-keepc', '-cc', clang, ...mode, '-d', 'track_heap', '-o', os.join_path(root, name),
