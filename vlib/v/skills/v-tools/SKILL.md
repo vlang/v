@@ -29,6 +29,19 @@ code that needed it.
 Through the MCP server the same ground is covered with less shell work; see
 v-mcp.
 
+## Audit the unsafe surface
+
+```sh
+v unsafe-report vlib/v       # per-file counts, worst files first
+v unsafe-report -j vlib/v    # the same report as JSON
+v unsafe-report -f vlib/v    # exit 1 when anything is reported
+```
+
+It counts tokens, not types: `unsafe`, `C.` calls, `asm`,
+`@[direct_array_access]`, and `#include`/`#flag`/`#pkgconfig`. That means it
+also runs on code that does not compile, and the counts point at the files to
+review; they are not a safety proof.
+
 ## Shrink a compiler error
 
 ```sh

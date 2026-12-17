@@ -118,6 +118,7 @@ const auto_complete_commands = [
 	'test-self',
 	'test',
 	'tool',
+	'unsafe-report',
 	'up',
 	'verify',
 	'watch',
