@@ -13938,8 +13938,9 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
 				}
 				// amd64 divides unsigned 128-bit values inline on 64-bit limbs; the
-				// other native targets keep the faster __udivti3/__umodti3 call.
-				if !signed && b.m.target.arch in ['amd64', 'x64'] {
+				// other native targets keep the faster __udivti3/__umodti3 call. An empty
+				// target arch is the compiler host.
+				if !signed && b.m.target.is_amd64() {
 					lhs := b.wide_integer_operand(lhs_id)
 					rhs := b.wide_integer_operand(rhs_id)
 					quotient, remainder := b.build_wide_unsigned_divrem(lhs, rhs)
