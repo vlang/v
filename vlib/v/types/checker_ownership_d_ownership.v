@@ -4880,7 +4880,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		}
 		expr_id := tc.a.child(&node, 0)
 		if tc.ownership_expr_is_fresh_string(expr_id)
-			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id) {
+			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
+			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id) {
 			return true, true, false
 		}
 		wraps_buffer := tc.ownership_string_wraps_fresh_local_buffer(fn_node, expr_id)
@@ -4927,6 +4928,40 @@ fn (mut tc TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.No
 	}
 	typ := tc.ownership_prescan_param_value_type(fn_node, part_id, 0) or { return false }
 	return tc.ownership_interp_part_str_is_new(typ, 0)
+}
+
+// ownership_prescan_returns_value_param_field reports a return of a field of a by-value
+// struct parameter or receiver of `fn_node`, as in `fn (b Borrowed) str() string { return
+// b.name }`. Under -autofree such a parameter borrows the caller's storage, so the checker
+// clones the returned field (ownership_mark_returned_value_param_projection) and the caller
+// receives a new string.
+fn (mut tc TypeChecker) ownership_prescan_returns_value_param_field(fn_node flat.Node, id flat.NodeId) bool {
+	if !tc.autofree_mode || fn_node.skip_ownership_drops() {
+		return false
+	}
+	mut cur := id
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .paren && tc.a.node(cur).children_count > 0 {
+		cur = tc.a.child(tc.a.node(cur), 0)
+	}
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind != .selector || node.value.len == 0 || node.children_count != 1 {
+		return false
+	}
+	base := tc.a.child_node(node, 0)
+	if base.kind != .ident || base.value.len == 0 {
+		return false
+	}
+	for i in 0 .. fn_node.children_count {
+		param := tc.a.child_node(&fn_node, i)
+		if param.kind == .param && param.value == base.value {
+			return !param.is_mut && param.op != .amp
+				&& unalias_type(tc.parse_type(param.typ)) is Struct
+		}
+	}
+	return false
 }
 
 // ownership_prescan_param_value_type returns the type of a parameter of `fn_node` read by
