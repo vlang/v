@@ -170,15 +170,17 @@ struct SslRequestParams {
 // X must embed veb.Context. Context, route, and controller configuration errors
 // are returned to the caller.
 pub fn render_request[A, X](mut app A, req http.Request) !&Context {
-	$for field in X.fields {
-		$if field.name == 'Context' && field.is_embed {
-			routes := generate_routes[A, X](app)!
-			controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes)!
-			params := RequestParams{
-				controllers_sorted: controllers_sorted
-				routes:             &routes
+	$if X !is veb.Context {
+		$for field in X.fields {
+			$if field.name == 'Context' && field.is_embed {
+				routes := generate_routes[A, X](app)!
+				controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes)!
+				params := RequestParams{
+					controllers_sorted: controllers_sorted
+					routes:             &routes
+				}
+				return handle_request_and_route[A, X](mut app, req, -1, params)
 			}
-			return handle_request_and_route[A, X](mut app, req, -1, params)
 		}
 	}
 	return error('the application context type must embed veb.Context')
@@ -402,7 +404,7 @@ fn read_exact_bytes(mut reader io.Reader, mut buf []u8) ! {
 	}
 }
 
-fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams) ?&Context {
+fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams, takeover ?&TlsTakeover) ?&Context {
 	mut global_app := unsafe { &A(params.global_app) }
 	$if A is RequestActivityApp {
 		global_app.before_handle_request(req)
@@ -431,6 +433,7 @@ fn handle_ssl_request[A, X](req http.Request, params &SslRequestParams) ?&Contex
 		query:          query
 		form:           form
 		files:          files
+		tls_takeover:   takeover
 	}
 	ctx.client_wants_to_close = request_has_connection_close(req)
 	mut user_context := X{
@@ -542,6 +545,11 @@ mut:
 	before_request()
 }
 
+interface HasTeardownOnContext {
+mut:
+	teardown_request()
+}
+
 // Providers read live app configuration, including middleware added by a handler.
 // Only these small adapters depend on the controller type.
 struct RouteDispatch {
@@ -609,7 +617,18 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	mut route := Route{}
 	mut middleware_has_sent_response := false
 	mut not_found := false
+	// Set once the request enters the routed pipeline: veb's own livereload
+	// endpoints answer before that and must not run the application's teardown.
+	mut routed := false
 
+	// Defers run in reverse order, so the teardown below runs last: after the
+	// response is prepared and even when finalizing it panics. It is called by
+	// name, not from a lease or callback list: it is static and typed by context.
+	defer {
+		if routed {
+			teardown_route[X](mut user_context, url.path)
+		}
+	}
 	defer {
 		// A panicking handler must not take the server down with it. Nothing between
 		// here and the accept loop recovers, so without this the process exits.
@@ -650,6 +669,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	}
 
 	// first execute before_request
+	routed = true
 	$if X is HasBeforeRequestOnContext {
 		user_context.before_request()
 	}
@@ -753,7 +773,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	return
 }
 
-// handle_route_panic builds the fallback response after a route handler panics.
+// handle_route_panic builds the fallback response after a handler or middleware panics.
 // It is specialized by context type, so this reset is emitted once per context
 // type instead of once per controller type.
 fn handle_route_panic[X](mut user_context X, path string, msg string) {
@@ -778,6 +798,14 @@ fn handle_route_panic[X](mut user_context X, path string, msg string) {
 
 // finish_route runs after-handlers once per request, shared by context type.
 fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path string, not_found bool, middleware_has_sent_response bool) {
+	// This runs inside dispatch_route's recovery defer, so that defer cannot
+	// recover a new panic from an after-middleware. Recover here instead, then
+	// let dispatch_route finish releasing this request's throttle leases.
+	defer {
+		if msg := recover() {
+			handle_route_panic[X](mut user_context, path, msg)
+		}
+	}
 	// execute middleware functions after veb is done and before the response is send
 	mut was_done := true
 	if dispatch.global_handlers_after != unsafe { nil } {
@@ -825,6 +853,19 @@ struct RouteMatch {
 	route     Route
 	params    []string
 	from_data bool
+}
+
+// teardown_route runs `teardown_request` as the last step of `dispatch_route`;
+// its panic is logged, since nothing up to the accept loop recovers.
+fn teardown_route[X](mut user_context X, path string) {
+	defer {
+		if msg := recover() {
+			eprintln('[veb] teardown for route "${path}" panicked: ${msg}')
+		}
+	}
+	$if X is HasTeardownOnContext {
+		user_context.teardown_request()
+	}
 }
 
 // route_param_error checks one request value against the kind of handler
@@ -1127,6 +1168,14 @@ fn serve_if_static[X](app StaticHandler, mut user_context X, url urllib.URL, hos
 		return false
 	}
 
+	// Static files are only served for retrieval methods. RFC 9110 section
+	// 13.2.1 gives the method check precedence over conditional evaluation,
+	// so conditional headers never admit a non-retrieval method.
+	if user_context.req.method != .get && user_context.req.method != .head {
+		user_context.method_not_allowed([http.Method.get, http.Method.head])
+		return true
+	}
+
 	// Configure static file compression settings
 	user_context.set_static_compression_config(static_handler.enable_static_gzip,
 		static_handler.enable_static_zstd, static_handler.enable_static_compression, if static_handler.static_compression_max_size >= 0 {
@@ -1145,7 +1194,10 @@ fn (sh StaticHandler) may_contain_static_path(path string) bool {
 	}
 	for prefix in sh.static_prefixes {
 		if prefix.ends_with('/') {
-			if path.starts_with(prefix) {
+			// Also accept the prefix without its trailing slash: the
+			// slash-appending logic in serve_if_static resolves it to
+			// the directory index (e.g. `/sub` serves `/sub/index.html`).
+			if path.starts_with(prefix) || path == prefix.trim_right('/') {
 				return true
 			}
 		} else if path == prefix {
@@ -1192,6 +1244,7 @@ pub fn (mut ctx Context) error(s string) {
 
 fn fast_send_resp_header(mut conn net.TcpConn, resp http.Response) ! {
 	mut sb := strings.new_builder(resp.body.len + 200)
+	defer { unsafe { sb.free() } }
 	sb.write_string('HTTP/')
 	sb.write_string(resp.http_version)
 	sb.write_string(' ')
@@ -1204,7 +1257,8 @@ fn fast_send_resp_header(mut conn net.TcpConn, resp http.Response) ! {
 		version: resp.version()
 	)
 	sb.write_string('\r\n')
-	send_string(mut conn, sb.str())!
+	// send_string finishes writing and tracing before the builder is freed.
+	send_string(mut conn, unsafe { tos(sb.data, sb.len) })!
 }
 
 // Formats resp to a string suitable for HTTP response transmission

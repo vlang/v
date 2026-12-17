@@ -37,6 +37,7 @@ fn merge_comment_lines(comments []DocComment) string {
 	mut comment := ''
 	mut next_on_newline := true
 	mut is_codeblock := false
+	mut is_admonition := false
 	mut trimmed_indent := ''
 	for cmt in comments.map(it.text) {
 		line_loop: for line in cmt.split_into_lines() {
@@ -49,11 +50,28 @@ fn merge_comment_lines(comments []DocComment) string {
 				continue
 			}
 			has_codeblock_quote := l.starts_with('```')
+			has_admonition_quote := l.starts_with(':::')
 			if is_codeblock {
 				comment += l_normalized.trim_string_left(trimmed_indent) + '\n'
 				if has_codeblock_quote {
 					is_codeblock = false
 				}
+				continue
+			}
+			if is_admonition {
+				comment += l + '\n'
+				if has_admonition_quote {
+					is_admonition = false
+				}
+				continue
+			}
+			if has_admonition_quote {
+				if !last_ends_with_lb {
+					comment += '\n'
+				}
+				comment += l + '\n'
+				is_admonition = true
+				next_on_newline = true
 				continue
 			}
 			if has_codeblock_quote {

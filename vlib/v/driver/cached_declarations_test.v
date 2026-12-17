@@ -64,7 +64,7 @@ fn main() {
 '
 
 fn parse_cached_interface(name string, extra_declarations ...string) (&flat.FlatAst, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	header := os.join_path(root, 'cachedmod.vh')
@@ -150,6 +150,9 @@ fn test_synthesized_trace_hooks_keep_cached_declarations() {
 	mut a, root := parse_cached_interface('trace_hooks', '
 pub fn before_call_hook(name string)
 pub fn after_call_hook(name string)
+pub fn callstack(depth int)
+pub fn callstack_push()
+pub fn callstack_restore()
 pub fn irrelevant_hook(name string)
 ')
 	defer {
@@ -161,6 +164,9 @@ pub fn irrelevant_hook(name string)
 	kinds := function_kinds(a, header)
 	assert kinds['before_call_hook'] == .fn_decl
 	assert kinds['after_call_hook'] == .fn_decl
+	assert kinds['callstack'] == .fn_decl
+	assert kinds['callstack_push'] == .fn_decl
+	assert kinds['callstack_restore'] == .fn_decl
 	assert kinds['irrelevant_hook'] == .empty
 }
 
@@ -181,29 +187,29 @@ fn test_messages_that_spell_a_function_that_left_are_found() {
 	}
 	pruned.short['helper'] = true
 	pruned.short['tos2'] = true
-	assert v3_pruned_functions_named_in('unknown function: helper', &pruned) == ['helper']
-	assert v3_pruned_functions_named_in("src.c:3: error: implicit declaration of function 'mymod__helper'",
+	assert v_pruned_functions_named_in('unknown function: helper', &pruned) == ['helper']
+	assert v_pruned_functions_named_in("src.c:3: error: implicit declaration of function 'mymod__helper'",
 		&pruned) == ['helper']
-	assert v3_pruned_functions_named_in('call to undeclared function `tos2`; and helper too', &pruned) == [
+	assert v_pruned_functions_named_in('call to undeclared function `tos2`; and helper too', &pruned) == [
 		'tos2',
 		'helper',
 	]
-	assert v3_pruned_functions_named_in('helpers and helper2 are other names', &pruned) == []
-	assert v3_pruned_functions_named_in('helper', &V3PrunedDeclarations{}) == []
+	assert v_pruned_functions_named_in('helpers and helper2 are other names', &pruned) == []
+	assert v_pruned_functions_named_in('helper', &V3PrunedDeclarations{}) == []
 }
 
 fn test_errors_of_a_source_are_told_from_errors_of_the_link() {
-	assert v3_c_output_reports_source_error("src.c:3118: error: '{' expected (got ';')")
-	assert v3_c_output_reports_source_error("main.c:3353:2: error: call to undeclared function 'tos2'")
-	assert v3_c_output_reports_source_error("warning: x\n/tmp/a.c:1: error: implicit declaration of function 'f'")
-	assert !v3_c_output_reports_source_error("tcc: error: unresolved reference to '_closure__closure_try_destroy'")
-	assert !v3_c_output_reports_source_error('clang: error: linker command failed with exit code 1')
-	assert !v3_c_output_reports_source_error('ld: library not found for -lfoo')
-	assert !v3_c_output_reports_source_error('')
+	assert v_c_output_reports_source_error("src.c:3118: error: '{' expected (got ';')")
+	assert v_c_output_reports_source_error("main.c:3353:2: error: call to undeclared function 'tos2'")
+	assert v_c_output_reports_source_error("warning: x\n/tmp/a.c:1: error: implicit declaration of function 'f'")
+	assert !v_c_output_reports_source_error("tcc: error: unresolved reference to '_closure__closure_try_destroy'")
+	assert !v_c_output_reports_source_error('clang: error: linker command failed with exit code 1')
+	assert !v_c_output_reports_source_error('ld: library not found for -lfoo')
+	assert !v_c_output_reports_source_error('')
 }
 
 fn test_functions_that_a_build_missed_are_kept_by_the_next_one() {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_kept_cached_functions_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_kept_cached_functions_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	saved := os.getenv_opt('V3CACHE')
 	os.setenv('V3CACHE', root, true)
@@ -216,10 +222,10 @@ fn test_functions_that_a_build_missed_are_kept_by_the_next_one() {
 		os.rmdir_all(root) or {}
 	}
 	manager := modulecache.new_manager(root, 'salt', true, '', '')
-	assert v3_kept_cached_functions(&manager) == []
-	v3_remember_kept_cached_functions(&manager, ['second', 'first'])
-	v3_remember_kept_cached_functions(&manager, ['first', 'third', 'not a name'])
-	assert v3_kept_cached_functions(&manager) == ['first', 'second', 'third']
+	assert v_kept_cached_functions(&manager) == []
+	v_remember_kept_cached_functions(&manager, ['second', 'first'])
+	v_remember_kept_cached_functions(&manager, ['first', 'third', 'not a name'])
+	assert v_kept_cached_functions(&manager) == ['first', 'second', 'third']
 }
 
 // Keep offsets and literals intact while excluding quotes in comments and runes.
@@ -380,8 +386,7 @@ struct V3LibraryFunctions {
 
 // library_plain_functions returns the plain functions of every module of vlib
 // that a program can link, a directory at a time.
-fn library_plain_functions() []V3LibraryFunctions {
-	vlib := os.join_path(@VMODROOT, 'vlib')
+fn library_plain_functions(vlib string) []V3LibraryFunctions {
 	mut dirs := map[string]bool{}
 	for file in os.walk_ext(vlib, '.v') {
 		dirs[os.dir(file)] = true
@@ -402,6 +407,25 @@ fn library_plain_functions() []V3LibraryFunctions {
 		}
 	}
 	return modules
+}
+
+fn test_library_inventory_distinguishes_temporary_test_modules() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_library_inventory_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for name in ['ordinary_module', 'tests_o_123', 'testdata_cache_embed_123'] {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'source.v'), 'module ${name}\npub fn value() int { return 1 }\n')!
+	}
+	libraries := library_plain_functions(root)
+	assert libraries.len == 1
+	assert libraries[0].module_name == 'ordinary_module'
+	assert libraries[0].names == ['value']
+	assert stage_built_function_name_patterns(['*.value'], libraries) == ['*.value']
+	assert !built_pattern_is_covered_by_named_functions('*.value', libraries)
 }
 
 // module_functions_that_stages_name returns the plain functions of the other
@@ -616,7 +640,7 @@ fn stage_function_names() (map[string]bool, map[string]bool, []string) {
 fn stage_built_function_name_patterns(built []string, libraries []V3LibraryFunctions) []string {
 	mut fitting := []string{}
 	for text in built {
-		pattern := v3_name_pattern(text)
+		pattern := v_name_pattern(text)
 		for library in libraries {
 			module_name := library.module_name.all_after_last('.')
 			if library.names.any(pattern.fits(module_name, it)) {
@@ -629,7 +653,7 @@ fn stage_built_function_name_patterns(built []string, libraries []V3LibraryFunct
 }
 
 fn built_pattern_is_covered_by_named_functions(text string, libraries []V3LibraryFunctions) bool {
-	pattern := v3_name_pattern(text)
+	pattern := v_name_pattern(text)
 	mut matched := false
 	for library in libraries {
 		module_name := library.module_name.all_after_last('.')
@@ -666,7 +690,7 @@ fn test_built_patterns_still_require_every_matching_function_to_be_kept() {
 
 fn test_cached_function_names_cover_what_the_compiler_stages_generate() {
 	words, names, built := stage_function_names()
-	libraries := library_plain_functions()
+	libraries := library_plain_functions(os.join_path(@VMODROOT, 'vlib'))
 	check_runtime_function_names_cover_what_the_stages_spell(words)
 	check_module_function_names_cover_what_the_stages_spell(words, names, libraries)
 	check_function_name_patterns_cover_what_the_stages_build(built, libraries)
@@ -704,9 +728,9 @@ fn check_function_name_patterns_cover_what_the_stages_build(built []string, libr
 
 fn test_name_patterns_fit_the_names_that_they_stand_for() {
 	patterns := ['*_str', 'map_hash_int_*', 'new_*_noscan', '*_key_*', 'overflow.*_i8', '*.free',
-		'sync__*_st', 'exact_name*', 'builtin__overflow__*_u8', '__new_*', '*__clone'].map(v3_name_pattern(it))
+		'sync__*_st', 'exact_name*', 'builtin__overflow__*_u8', '__new_*', '*__clone'].map(v_name_pattern(it))
 	fits := fn [patterns] (module_name string, name string) bool {
-		return v3_name_fits_a_pattern(patterns, module_name, name)
+		return v_name_fits_a_pattern(patterns, module_name, name)
 	}
 	for function in [
 		['builtin', 'ptr_str'],
@@ -741,26 +765,26 @@ fn test_name_patterns_fit_the_names_that_they_stand_for() {
 		assert !fits(function[0], function[1]), function.str()
 	}
 	// The module of a pattern is the last part of its name, or any.
-	assert v3_name_pattern('builtin.overflow.add_*').module_name == 'overflow'
-	assert v3_name_pattern('*.len').module_name == ''
-	assert v3_name_pattern('*_str').module_name == ''
-	assert v3_name_pattern('__new_array*').module_name == ''
+	assert v_name_pattern('builtin.overflow.add_*').module_name == 'overflow'
+	assert v_name_pattern('*.len').module_name == ''
+	assert v_name_pattern('*_str').module_name == ''
+	assert v_name_pattern('__new_array*').module_name == ''
 	// The name of a function can start with `__` after the name of its module.
 	for text in ['builtin.__new_*', 'builtin____new_*', 'builtin__overflow____new_*'] {
-		pattern := v3_name_pattern(text)
+		pattern := v_name_pattern(text)
 		assert pattern.module_name in ['builtin', 'overflow'], text
 		assert pattern.parts == ['__new_'], text
 		assert pattern.fits(pattern.module_name, '__new_array'), text
 		assert !pattern.fits(pattern.module_name, 'new_array'), text
 	}
 	// A pattern of one part with nothing to fill in is the whole name.
-	assert v3_name_pattern('abc').fits('m', 'abc')
-	assert !v3_name_pattern('abc').fits('m', 'abcd')
-	assert v3_name_pattern('abc*').fits('m', 'abcdef')
-	assert !v3_name_pattern('abc*').fits('m', 'xabc')
+	assert v_name_pattern('abc').fits('m', 'abc')
+	assert !v_name_pattern('abc').fits('m', 'abcd')
+	assert v_name_pattern('abc*').fits('m', 'abcdef')
+	assert !v_name_pattern('abc*').fits('m', 'xabc')
 	// Parts in a row do not share letters of the name.
-	assert v3_name_pattern('ab*bc').fits('m', 'abbc')
-	assert !v3_name_pattern('ab*bc').fits('m', 'abc')
+	assert v_name_pattern('ab*bc').fits('m', 'abbc')
+	assert !v_name_pattern('ab*bc').fits('m', 'abc')
 }
 
 fn test_functions_that_a_built_name_stands_for_stay() {

@@ -1,0 +1,45 @@
+module main
+
+fn meta_identity[T](value T) T {
+	return value
+}
+
+fn meta_last[T](values []T) T {
+	return values[values.len - 1]
+}
+
+fn meta_unselected_type_branch() int {
+	panic('unselected meta generic branch')
+}
+
+fn meta_generic_selected[T]() int {
+	$if T is int {
+		return $comptime(meta_identity[int](42))
+	} $else {
+		return $comptime(meta_unselected_type_branch())
+	}
+}
+
+fn meta_generic_branches[T]() int {
+	$if T is int {
+		return $comptime(meta_identity[int](42))
+	} $else {
+		return $comptime(meta_identity[int](7))
+	}
+}
+
+fn meta_generic_width[T]() int {
+	return $comptime(int(sizeof(T)))
+}
+
+fn main() {
+	assert $comptime(meta_identity[int](41)) == 41
+	assert $comptime(meta_identity[string]('generic value')) == 'generic value'
+	assert $comptime(meta_last[int]([2, 3, 5])) == 5
+	assert meta_generic_selected[int]() == 42
+	assert meta_generic_branches[int]() == 42
+	assert meta_generic_branches[string]() == 7
+	assert meta_generic_width[u16]() == 2
+	assert meta_generic_width[u64]() == 8
+	println('meta generics ok')
+}

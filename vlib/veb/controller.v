@@ -16,17 +16,24 @@ mut:
 }
 
 interface ControllerInterface {
-	controllers []&ControllerPath
+	controllers        []&ControllerPath
+	openapi_tag_groups []OpenApiTagGroup
 }
 
 pub struct Controller {
 pub mut:
-	controllers []&ControllerPath
+	controllers        []&ControllerPath
+	openapi_tag_groups []OpenApiTagGroup
 }
 
 // register_controller adds a new Controller to your app
 pub fn (mut c Controller) register_controller[A, X](path string, mut global_app A) ! {
 	c.controllers << controller[A, X](path, mut global_app)!
+}
+
+// register_openapi_tag_group registers a parent tag declaration for automatic OpenAPI collection.
+pub fn (mut c Controller) register_openapi_tag_group(group OpenApiTagGroup) {
+	c.openapi_tag_groups << group
 }
 
 // controller generates a new Controller for the main app
@@ -53,7 +60,11 @@ pub fn controller[A, X](path string, mut global_app A) !&ControllerPath {
 		handler:           fn [mut global_app, path, routes, controllers_sorted] [A, X](ctx &Context, mut url urllib.URL, host string) &Context {
 			// transform the url
 			url.path = url.path.all_after_first(path)
-			if url.path != '' && !url.path.starts_with('/') {
+			if url.path == '' {
+				// A controller on `/` leaves no remainder for the root path;
+				// keep it rooted so static and route matching see `/`.
+				url.path = '/'
+			} else if !url.path.starts_with('/') {
 				url.path = '/' + url.path
 			}
 

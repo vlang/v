@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn promoted_method_return_fixture() !string {
-	root := os.join_path(os.vtmp_dir(), 'v3_promoted_method_return_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_promoted_method_return_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'model'))!
 	os.mkdir_all(os.join_path(root, 'dimensions'))!
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'promoted_return' }")!
@@ -62,7 +62,7 @@ fn test_promoted_method_result_is_resolved_before_body_checking() {
 		'b': 'GenericApp'
 		'c': 'DirectApp'
 	} {
-		tc.cur_scope.insert(name, *tc.parse_type(flat.source_type_id(typ)))
+		tc.cur_scope.insert_id(flat.source_type_id(name), name, *tc.parse_type(flat.source_type_id(typ)))
 	}
 	mut fields := 0
 	for idx, node in a.nodes {

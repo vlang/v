@@ -2,13 +2,13 @@ import os
 import v.cmdexec
 import v.tempname
 
-const root_repros_v3_dir = os.dir(os.dir(@FILE))
+const root_repros_v_dir = os.dir(os.dir(@FILE))
 
 fn test_root_has_no_temporary_v_programs_and_repros_compile() {
-	entries := os.ls(root_repros_v3_dir) or { panic(err) }
+	entries := os.ls(root_repros_v_dir) or { panic(err) }
 	assert !entries.any(it.starts_with('_tmp') && it.ends_with('.v'))
 
-	root := os.join_path(os.vtmp_dir(), 'v3_root_repros_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_root_repros_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

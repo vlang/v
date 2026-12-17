@@ -7,7 +7,7 @@ import v.types
 
 // parse_transform_source reads parse transform source input for v3 tests.
 fn parse_transform_source(source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_transformer_parity_input.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_parity_input.v')
 	return parse_transform_file(src, source)
 }
 
@@ -26,7 +26,7 @@ fn parse_transform_file(src string, source string) &flat.FlatAst {
 
 // parse_checked_transform_source reads parse checked transform source input for v3 tests.
 fn parse_checked_transform_source(source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_input.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_input.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -45,8 +45,8 @@ fn parse_checked_transform_source(source string) &flat.FlatAst {
 // builtin collection types such as `array` (7d98ceea18), so a fixture that declares one of
 // the builtin methods itself has to declare it there.
 fn parse_checked_transform_source_with_builtin(builtin_source string, source string) &flat.FlatAst {
-	builtin_src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_builtin.v')
-	src := os.join_path(os.temp_dir(), 'v3_transformer_checked_parity_input.v')
+	builtin_src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_builtin.v')
+	src := os.join_path(os.temp_dir(), 'v_transformer_checked_parity_input.v')
 	os.write_file(builtin_src, 'module builtin\n' + builtin_source) or { panic(err) }
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
@@ -239,7 +239,7 @@ fn main() {
 
 // test_vmodroot_lowers_to_nearest_vmod_dir validates this v3 regression case.
 fn test_vmodroot_lowers_to_nearest_vmod_dir() {
-	root := os.join_path(os.temp_dir(), 'v3_vmodroot_transformer_parity')
+	root := os.join_path(os.temp_dir(), 'v_vmodroot_transformer_parity')
 	os.mkdir_all(root) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "parity" }') or { panic(err) }
 	src := os.join_path(root, 'main.v')
@@ -1034,7 +1034,7 @@ fn main() {
 	mut selector_count := 0
 	for i in 0 .. main_fn.children_count {
 		child_id := a.child(&main_fn, i)
-		direct_count += count_call_name(a, child_id, '__v3_fixed_array_pointers')
+		direct_count += count_call_name(a, child_id, '__v_fixed_array_pointers')
 		copy_count += count_call_name(a, child_id, 'new_array_from_c_array')
 		selector_count += count_selector_value(a, child_id, 'pointers')
 	}

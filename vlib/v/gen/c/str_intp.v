@@ -5,14 +5,14 @@ import v.types
 
 // gen_string_interp emits string interp output for c.
 fn (mut g FlatGen) gen_string_interp(node flat.Node) {
-	if node.value == '__v3_string_join' {
+	if node.value == '__v_string_join' {
 		g.gen_string_join(node)
 		return
 	}
 	n := node.children_count
 	if n == 0 {
 		sid := g.intern_string('')
-		g.write('_str_${sid}')
+		g.write_string_literal_ref(sid)
 		return
 	}
 	g.write('string_plus_many(${n}, ${g.cpp_copy_source_prefix()}(string[${n}]){')
@@ -32,7 +32,7 @@ fn (mut g FlatGen) gen_string_interp(node flat.Node) {
 		}
 		if child.kind == .string_literal {
 			sid := g.intern_string(child.value)
-			g.write('_str_${sid}')
+			g.write_string_literal_ref(sid)
 		} else {
 			typ := g.string_interp_child_type(expr_id, child)
 			typ_name_id := types.Type(typ).source_type_id()
@@ -72,7 +72,7 @@ fn (mut g FlatGen) gen_string_interp(node flat.Node) {
 					g.write(')')
 				} else {
 					sid := g.intern_string('${typ.name().all_after_last('.')}{}')
-					g.write('_str_${sid}')
+					g.write_string_literal_ref(sid)
 				}
 			} else if typ is types.Struct {
 				g.write('${g.cname(typ.name())}__str(')
@@ -99,11 +99,51 @@ fn (mut g FlatGen) gen_string_join(node flat.Node) {
 }
 
 fn (mut g FlatGen) gen_string_join_parts(parts []flat.NodeId, interpolation bool) {
-	name := '__v3_internal_symbol_join_${g.tmp_count}'
+	name := '__internal_symbol_join_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ string ${name}[${parts.len}]; ')
 	g.gen_interpolation_part_assignments(parts, name, interpolation)
-	g.write('string_plus_many(${parts.len}, ${name}); })')
+	if !g.autofree_string_join_parts() {
+		g.write('string_plus_many(${parts.len}, ${name}); })')
+		return
+	}
+	// The join copies every part. Keep the result alive while releasing only
+	// independent temporaries; named storage and borrowed call results survive.
+	g.write('string ${name}_result = string_plus_many(${parts.len}, ${name}); ')
+	for i, part in parts {
+		if g.string_join_part_is_owned(part) {
+			// Numeric conversions can use stack buffers marked as literals.
+			g.write('if (!${name}[${i}].is_lit) v_free(${name}[${i}].str); ')
+		}
+	}
+	g.write('${name}_result; })')
+}
+
+fn (g &FlatGen) autofree_string_join_parts() bool {
+	return !isnil(g.tc) && g.tc.autofree_enabled() && !g.cur_fn_manualfree
+}
+
+fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
+	mut current := id
+	for int(current) >= 0 && int(current) < g.a.nodes.len {
+		node := g.a.nodes[int(current)]
+		if node.kind in [.paren, .cast_expr] && node.children_count == 1 {
+			current = g.a.child(&node, 0)
+			continue
+		}
+		if node.kind == .string_interp || g.is_string_plus_call(node) {
+			return true
+		}
+		if node.kind != .call {
+			return false
+		}
+		// A function value can shadow a declaration with a fresh-return summary.
+		// Only the resolved callee can establish ownership of the returned buffer.
+		name := g.resolved_call_name(current) or { return false }
+		return g.tc.ownership_fn_returns_fresh_owned(name)
+			|| g.tc.ownership_fn_returns_fresh_string(name)
+	}
+	return false
 }
 
 fn (g &FlatGen) can_use_fixed_float_buffer() bool {
@@ -132,7 +172,7 @@ fn (g &FlatGen) string_interp_child_type(child_id flat.NodeId, child flat.Node) 
 	// locals introduced during generation (e.g. the `err` of an or-body lowered here,
 	// or for-loop vars) that resolve_type may stale-cache as `int`.
 	if child.kind == .ident {
-		if scope_typ := g.tc.cur_scope.lookup(child.value) {
+		if scope_typ := g.tc.cur_scope.lookup_id(child.name_id()) {
 			if scope_typ !is types.Void {
 				typ = scope_typ
 			}
@@ -221,7 +261,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_char_code_type(type_name) && f.verb == `c` {
 		if f.width > 1 {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		g.write('rune__str((u32)(')
 		g.gen_string_interp_child_expr(child_id)
@@ -242,12 +282,12 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		zero_pad := f.zero && f.width > 0
 		space_pad := !zero_pad && f.width > 0
 		if zero_pad {
-			g.write('v3_string_zpad(')
+			g.write('v_string_zpad(')
 		} else if space_pad {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		if f.verb == `X` {
-			g.write('v3_string_upper_ascii(')
+			g.write('v_string_upper_ascii(')
 		}
 		if is_string_interp_unsigned_int_type(type_name) || enum_unsigned {
 			g.write('strconv__format_uint((u64)(')
@@ -268,9 +308,9 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if typ is types.Enum && f.verb == 0 {
 		if f.zero && f.width > 0 {
-			g.write('v3_string_zpad(')
+			g.write('v_string_zpad(')
 		} else if f.width > 0 {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 		}
 		g.write('${g.enum_autostr_c_name(typ.source_type_id())}__autostr(')
 		g.gen_string_interp_child_expr(child_id)
@@ -283,7 +323,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		return true
 	}
 	if typ is types.Enum && f.verb == `d` {
-		zpad_fn := if enum_unsigned { 'v3_u64_zpad' } else { 'v3_i64_zpad' }
+		zpad_fn := if enum_unsigned { 'v_u64_zpad' } else { 'v_i64_zpad' }
 		cast := if enum_unsigned { 'u64' } else { 'i64' }
 		str_fn := if enum_unsigned { 'u64__str' } else { 'i64__str' }
 		if f.zero && f.width > 0 {
@@ -293,7 +333,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(${str_fn}((${cast})(')
+			g.write('v_string_pad(${str_fn}((${cast})(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -308,15 +348,15 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		return true
 	}
 	if is_string_interp_float_type(type_name) && (f.verb == `f` || f.verb == 0) && f.has_precision {
-		fixed_fn := if f.verb == `f` { 'v3_f64_fixed' } else { 'v3_f64_trimmed' }
-		g.write('v3_string_pad(${fixed_fn}((double)(')
+		fixed_fn := if f.verb == `f` { 'v_f64_fixed' } else { 'v_f64_trimmed' }
+		g.write('v_string_pad(${fixed_fn}((double)(')
 		g.gen_string_interp_child_expr(child_id)
 		g.write('), ${f.precision}), ${f.width}, ${left})')
 		return true
 	}
 	if typ is types.String || type_name == flat.source_type_string {
 		if f.width > 0 && (f.verb == `s` || f.verb == 0) {
-			g.write('v3_string_pad(')
+			g.write('v_string_pad(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(', ${f.width}, ${left})')
 			return true
@@ -326,13 +366,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_signed_int_type(type_name) && (f.verb == `d` || f.verb == 0) {
 		if f.zero && f.width > 0 {
-			g.write('v3_i64_zpad((i64)(')
+			g.write('v_i64_zpad((i64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write('), ${f.width})')
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(i64__str((i64)(')
+			g.write('v_string_pad(i64__str((i64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -340,13 +380,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 	}
 	if is_string_interp_unsigned_int_type(type_name) && (f.verb == `d` || f.verb == 0) {
 		if f.zero && f.width > 0 {
-			g.write('v3_u64_zpad((u64)(')
+			g.write('v_u64_zpad((u64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write('), ${f.width})')
 			return true
 		}
 		if f.width > 0 {
-			g.write('v3_string_pad(u64__str((u64)(')
+			g.write('v_string_pad(u64__str((u64)(')
 			g.gen_string_interp_child_expr(child_id)
 			g.write(')), ${f.width}, ${left})')
 			return true
@@ -365,12 +405,12 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 			zero_pad := f.zero && f.width > 0
 			space_pad := !zero_pad && f.width > 0
 			if zero_pad {
-				g.write('v3_string_zpad(')
+				g.write('v_string_zpad(')
 			} else if space_pad {
-				g.write('v3_string_pad(')
+				g.write('v_string_pad(')
 			}
 			if f.verb == `X` {
-				g.write('v3_string_upper_ascii(')
+				g.write('v_string_upper_ascii(')
 			}
 			// Both signednesses format from the bit pattern, which is what a signed
 			// 64-bit value prints as in this position too.
@@ -389,7 +429,7 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		}
 		if f.verb == `c` {
 			if f.width > 1 {
-				g.write('v3_string_pad(')
+				g.write('v_string_pad(')
 			}
 			g.write('rune__str((u32)(')
 			g.gen_string_interp_child_expr(child_id)
@@ -402,13 +442,13 @@ fn (mut g FlatGen) gen_formatted_string_interp_child_expr(child_id flat.NodeId, 
 		if f.verb == 0 || f.verb == `d` || f.verb == `u` {
 			str_fn := if signed { 'i128__str' } else { 'u128__str' }
 			if f.zero && f.width > 0 {
-				g.write('v3_string_zpad(${str_fn}(')
+				g.write('v_string_zpad(${str_fn}(')
 				g.gen_string_interp_child_expr(child_id)
 				g.write('), ${f.width})')
 				return true
 			}
 			if f.width > 0 {
-				g.write('v3_string_pad(${str_fn}(')
+				g.write('v_string_pad(${str_fn}(')
 				g.gen_string_interp_child_expr(child_id)
 				g.write('), ${f.width}, ${left})')
 				return true
@@ -460,20 +500,40 @@ fn (mut g FlatGen) string_literals_from(start int) {
 		mut literals := g.str_lits[start..].clone()
 		literals.sort()
 		for s in literals {
-			g.write_string_literal_def(g.str_lit_ids[s], s)
+			id := g.str_lit_ids[s]
+			if g.string_literal_used(id) {
+				g.write_string_literal_def(id, s)
+			}
 		}
 	} else {
 		mut first := start
 		if start == 0 && g.parallel_string_literal_count > 0 {
-			// The declaration task already emitted the literals that were numbered
-			// before it finished; the table only grows after that.
-			g.sb.write_string(g.parallel_string_literal_defs)
+			// The declaration task escaped this prefix before body demand was known.
+			// Keep its stable IDs, but publish only entries used by emitted code.
+			mut i := 0
+			for i < g.parallel_string_literal_count {
+				if !g.string_literal_used(i) {
+					i++
+					continue
+				}
+				begin := g.parallel_str_lit_offsets[i]
+				i++
+				for i < g.parallel_string_literal_count && g.string_literal_used(i) {
+					i++
+				}
+				end := g.parallel_str_lit_offsets[i]
+				// The builder copies each used run before the source is freed.
+				g.sb.write_string(unsafe { g.parallel_string_literal_defs.substr_unsafe(begin, end) })
+			}
 			unsafe { g.parallel_string_literal_defs.free() }
 			g.parallel_string_literal_defs = ''
 			first = g.parallel_string_literal_count
+			g.parallel_str_lit_offsets = []int{}
 		}
 		for i := first; i < g.str_lits.len; i++ {
-			g.write_string_literal_def(i, g.str_lits[i])
+			if g.string_literal_used(i) {
+				g.write_string_literal_def(i, g.str_lits[i])
+			}
 		}
 	}
 	if use_declaration_macro {
@@ -483,6 +543,46 @@ fn (mut g FlatGen) string_literals_from(start int) {
 	if g.str_lits.len > start {
 		g.writeln('')
 	}
+}
+
+// strip_batch_file_suffixes removes from `s` the marks of the names that the driver gives
+// declarations of the files of a test batch: the suffixes `__batch_file_N` of test
+// functions and `VbatchN` of types, and the prefix `vbatchN_` of functions and globals.
+fn strip_batch_file_suffixes(s string) string {
+	if !s.contains('__batch_file_') && !s.contains('Vbatch') && !s.contains('vbatch') {
+		return s
+	}
+	mut out := []u8{cap: s.len}
+	mut i := 0
+	for i < s.len {
+		marker := if s[i] == `_` && s[i..].starts_with('__batch_file_') {
+			'__batch_file_'
+		} else if s[i] == `V` && i > 0 && s[i..].starts_with('Vbatch') {
+			'Vbatch'
+		} else if s[i] == `v` && (i == 0 || !is_batch_name_byte(s[i - 1]))
+			&& s[i..].starts_with('vbatch') {
+			'vbatch'
+		} else {
+			''
+		}
+		if marker.len > 0 {
+			mut end := i + marker.len
+			for end < s.len && s[end].is_digit() {
+				end++
+			}
+			if end > i + marker.len && (marker != 'vbatch' || (end < s.len && s[end] == `_`)) {
+				i = if marker == 'vbatch' { end + 1 } else { end }
+				continue
+			}
+		}
+		out << s[i]
+		i++
+	}
+	return out.bytestr()
+}
+
+fn is_batch_name_byte(c u8) bool {
+	return c.is_letter() || c.is_digit() || c == `_`
 }
 
 // write_string_literal_def emits one literal table entry straight into the
@@ -510,8 +610,22 @@ fn (mut g FlatGen) write_string_literal_def(id int, s string) {
 	g.writeln(', 1};')
 }
 
-// intern_string supports intern string handling for FlatGen.
-fn (mut g FlatGen) intern_string(s string) int {
+// Write the stable ID directly without allocating an interpolated string.
+fn (mut g FlatGen) write_string_literal_ref(id int) {
+	g.write('_str_')
+	g.sb.write_decimal(i64(id))
+}
+
+// intern_string reserves a stable ID and marks the literal as needed by emitted C.
+fn (mut g FlatGen) intern_string(value string) int {
+	id := g.reserve_string(value)
+	g.mark_string_literal_used(id)
+	return id
+}
+
+// reserve_string numbers a literal without making unused source bodies emit data.
+fn (mut g FlatGen) reserve_string(value string) int {
+	s := if g.strip_batch_file_suffixes { strip_batch_file_suffixes(value) } else { value }
 	if id := g.str_lit_ids[s] {
 		return id
 	}
@@ -526,21 +640,61 @@ fn (mut g FlatGen) intern_string(s string) int {
 	return id
 }
 
-// fixed_float_buffer_helper preserves v3_f64_fixed's shortest-decimal rounding without
+@[direct_array_access; inline]
+fn (mut g FlatGen) mark_string_literal_used(id int) {
+	word := id >> 6
+	for g.str_lit_used.len <= word {
+		g.str_lit_used << u64(0)
+	}
+	g.str_lit_used[word] |= u64(1) << (id & 63)
+}
+
+@[direct_array_access; inline]
+fn (g &FlatGen) string_literal_used(id int) bool {
+	word := id >> 6
+	return word < g.str_lit_used.len && g.str_lit_used[word] & (u64(1) << (id & 63)) != 0
+}
+
+// merge_string_literal_usage unions private worker demand after its IDs are reconciled.
+fn (mut g FlatGen) merge_string_literal_usage(w &FlatGen, common_len int, remap map[int]int) {
+	common_words := int_min(common_len >> 6, w.str_lit_used.len)
+	for g.str_lit_used.len < common_words {
+		g.str_lit_used << u64(0)
+	}
+	for i in 0 .. common_words {
+		g.str_lit_used[i] |= w.str_lit_used[i]
+	}
+	used_end := int_min(w.str_lits.len, w.str_lit_used.len * 64)
+	for id in common_words * 64 .. used_end {
+		if w.string_literal_used(id) {
+			g.mark_string_literal_used(remap[id] or { id })
+		}
+	}
+}
+
+// fixed_float_buffer_helper preserves v_f64_fixed's shortest-decimal rounding without
 // materializing its intermediate decimal string. The caller reserves precision + 312 bytes.
+// The rounding term is added only when the shortest digits go past the requested precision:
+// adding it to a value that needs no rounding can move it by one ulp, which then shows up
+// as a wrong last digit (`${8068285150000.0:.3f}` printed `8068285150000.001`).
 fn (mut g FlatGen) fixed_float_buffer_helper() {
 	if !g.can_use_fixed_float_buffer() {
 		return
 	}
 	g.writeln('multi_return_strconv__Dec64_bool strconv__f64_to_decimal_exact_int(u64 mant, u64 exp);')
 	g.writeln('strconv__Dec64 strconv__f64_to_decimal(u64 mant, u64 exp);')
-	g.writeln('static inline string v3_f64_fixed_buf(double x, int precision, u8* out) {')
+	g.writeln('static inline string v_f64_fixed_buf(double x, int precision, u8* out) {')
 	g.writeln(' if (!isfinite(x)) return f64__str(x);')
-	g.writeln(' double y = fabs(x) + 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
-	g.writeln(' union { double f; u64 u; } bits; bits.f = y;')
-	g.writeln(' u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
-	g.writeln(' multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
-	g.writeln(' strconv__Dec64 d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln(' union { double f; u64 u; } bits; bits.f = fabs(x);')
+	g.writeln(' strconv__Dec64 d;')
+	g.writeln(' for (int pass = 0;; ++pass) {')
+	g.writeln('  u64 mant = bits.u & 0x000fffffffffffffull; u64 exp = (bits.u >> 52) & 0x7ff;')
+	g.writeln('  multi_return_strconv__Dec64_bool exact = strconv__f64_to_decimal_exact_int(mant, exp);')
+	g.writeln('  d = exact.arg1 ? exact.arg0 : strconv__f64_to_decimal(mant, exp);')
+	g.writeln('  while (d.e < 0 && d.m % 10 == 0) { d.m /= 10; d.e++; }')
+	g.writeln('  if (pass > 0 || -d.e <= precision) break;')
+	g.writeln('  bits.f += 0.5 * pow(10.0, -(precision > 35 ? 35 : precision));')
+	g.writeln(' }')
 	g.writeln(' u8 digits[32]; int count = 0; u64 m = d.m;')
 	g.writeln(" do { digits[count++] = (u8)('0' + m % 10); m /= 10; } while (m != 0);")
 	g.writeln(' int decimal_pos = count + d.e; int whole = decimal_pos > 0 ? decimal_pos : 1;')
