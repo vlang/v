@@ -18703,7 +18703,10 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 
 // Autofree releases an owned local array together with all of its elements, so a value
 // read from one of them cannot be moved out. Copy it, so that a returned or stored
-// element outlives the array. A type without a clone keeps the previous behavior.
+// element outlives the array. A type without a clone keeps the previous behavior, and
+// so does a type with its own `free()` that may hold a resource handle but has no
+// `clone()` (see ownership_type_has_handle_drop): a default copy would share the handle,
+// so the element moves out and is released once.
 fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode {
 		return false
@@ -18735,8 +18738,12 @@ fn (tc &TypeChecker) ownership_autofree_owned_array_element_read(id flat.NodeId,
 				current = base
 			}
 			.ident {
-				return has_index && node.value in tc.ownership.owned_vars
-					&& tc.ownership_default_clone_missing_method(typ) == none
+				if !has_index || node.value !in tc.ownership.owned_vars
+					|| tc.ownership_default_clone_missing_method(typ) != none {
+					return false
+				}
+				mut seen := map[u32]bool{}
+				return !tc.ownership_type_has_handle_drop(typ, mut seen)
 			}
 			else {
 				return false
