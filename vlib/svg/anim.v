@@ -269,6 +269,7 @@ pub:
 	style  Style
 }
 
+// parse_keyframes parses the `@keyframes` rules in a CSS string into keyframe lists by name.
 pub fn parse_keyframes(css string) map[string][]Keyframe {
 	mut out := map[string][]Keyframe{}
 	mut i := 0

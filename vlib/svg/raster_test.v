@@ -218,3 +218,43 @@ fn test_viewbox_none_fills_viewport() {
 	assert img.pix[i] == 255
 	assert img.pix[i + 3] > 250
 }
+
+fn test_tiny_dash_period_strokes_solid() {
+	// A sub-pixel dash period used to take one step per dash and hang.
+	doc := parse_svg('<svg width="10" height="10"><path d="M0 0 L10000 10000" stroke="red" stroke-dasharray="0.0000001"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{}) or {
+		assert false
+		return
+	}
+	i := 5 * img.stride + 5 * 4
+	assert img.pix[i] == 255
+	assert img.pix[i + 3] > 0
+}
+
+fn test_dense_dashes_on_long_path_are_bounded() {
+	doc := parse_svg('<svg width="10" height="10"><path d="M0 5 L100000000 5" stroke="red" stroke-width="2" stroke-dasharray="0.5"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{}) or {
+		assert false
+		return
+	}
+	assert img.pix[5 * img.stride + 5 * 4 + 3] > 0
+}
+
+fn test_regular_dashes_still_gap() {
+	doc := parse_svg('<svg width="40" height="10"><path d="M0 5 L40 5" stroke="red" stroke-width="2" stroke-dasharray="10"/></svg>') or {
+		assert false
+		return
+	}
+	img := doc.rasterize(RasterOptions{}) or {
+		assert false
+		return
+	}
+	assert img.pix[4 * img.stride + 5 * 4 + 3] > 200
+	assert img.pix[4 * img.stride + 15 * 4 + 3] == 0
+}

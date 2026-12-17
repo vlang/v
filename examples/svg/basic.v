@@ -16,7 +16,7 @@ fn main() {
 	doc.polygon([
 		svg.vec2(360, 40)
 		svg.vec2(430, 40)
-		svg.vec2(395, 95),
+		svg.vec2(395, 95)
 	], svg.fill('#f7d794'))
 	doc.text(20, 28, 'SVG IN PURE V', svg.fill('#ffffff'), svg.font_size(18))
 

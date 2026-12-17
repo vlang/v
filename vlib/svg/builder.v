@@ -223,35 +223,42 @@ pub:
 	value string
 }
 
-// Convenience constructors for fluent style properties.
+// fill returns a `fill` style property.
 pub fn fill(value string) StyleProp {
 	return StyleProp{ name: 'fill', value: value }
 }
 
+// stroke returns a `stroke` style property.
 pub fn stroke(value string) StyleProp {
 	return StyleProp{ name: 'stroke', value: value }
 }
 
+// stroke_width returns a `stroke-width` style property.
 pub fn stroke_width(value f64) StyleProp {
 	return StyleProp{ name: 'stroke-width', value: fmt_num(value) }
 }
 
+// opacity returns an `opacity` style property.
 pub fn opacity(value f64) StyleProp {
 	return StyleProp{ name: 'opacity', value: fmt_num(value) }
 }
 
+// font_size returns a `font-size` style property.
 pub fn font_size(value f64) StyleProp {
 	return StyleProp{ name: 'font-size', value: fmt_num(value) }
 }
 
+// class returns a `class` attribute property.
 pub fn class(value string) StyleProp {
 	return StyleProp{ name: 'class', value: value }
 }
 
+// id returns an `id` attribute property.
 pub fn id(value string) StyleProp {
 	return StyleProp{ name: 'id', value: value }
 }
 
+// transform returns a `transform` attribute property.
 pub fn transform(value string) StyleProp {
 	return StyleProp{ name: 'transform', value: value }
 }

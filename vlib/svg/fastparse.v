@@ -9,7 +9,7 @@ import strings
 // back to encoding.xml when this scanner rejects an input, so unusual or
 // malformed markup keeps the general parser's behavior.
 fn fast_parse_svg(input string) ?Element {
-	if input.len == 0 {
+	if input == '' {
 		return none
 	}
 	mut p := FastParser{ s: input, i: 0 }

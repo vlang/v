@@ -477,6 +477,7 @@ fn arc_cmd(rx f64, ry f64, rot f64, x f64, y f64) PathCmd {
 	return PathCmd{ kind: .a_arc, vals: [rx, ry, rot, 1, 1, x, y] }
 }
 
+// parse_points parses an SVG `points` attribute into a list of points.
 pub fn parse_points(s string) []Vec2 {
 	mut out := []Vec2{}
 	mut i := 0

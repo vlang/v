@@ -493,6 +493,11 @@ fn accumulate_span(xa f64, xb f64, py int, w int, samples int, mut cov []f32) {
 	}
 }
 
+// min_dash_period is the shortest dash pattern period, in device pixels, that is dashed.
+const min_dash_period = 0.1
+// max_dashes_per_subpath bounds the dash pieces generated for one subpath.
+const max_dashes_per_subpath = 200000.0
+
 fn add_stroke_polys(polys [][]Vec2, half f32, dashes []f64, w int, h int, samples int, mut cov []f32, mut scan ScanBuffers) {
 	mut pattern := []f64{}
 	for d in dashes {
@@ -507,8 +512,26 @@ fn add_stroke_polys(polys [][]Vec2, half f32, dashes []f64, w int, h int, sample
 	for d in pattern {
 		period += d
 	}
+	// A dash period below a tenth of a device pixel is visually solid, and
+	// dashing it would take one step per dash (a DoS on untrusted input).
+	if period < min_dash_period {
+		pattern.clear()
+		period = 0
+	}
 	for sub in polys {
 		mut travelled := 0.0
+		mut solid := pattern.len == 0
+		if !solid {
+			// Cap the number of dashes per subpath; stroke denser patterns solid.
+			mut sub_len := 0.0
+			for i in 1 .. sub.len {
+				sub_len += math.sqrt(f64(sub[i].x - sub[i - 1].x) * f64(sub[i].x - sub[i - 1].x) +
+					f64(sub[i].y - sub[i - 1].y) * f64(sub[i].y - sub[i - 1].y))
+			}
+			if sub_len / period * f64(pattern.len) > max_dashes_per_subpath {
+				solid = true
+			}
+		}
 		for i in 1 .. sub.len {
 			a := sub[i - 1]
 			b := sub[i]
@@ -518,7 +541,7 @@ fn add_stroke_polys(polys [][]Vec2, half f32, dashes []f64, w int, h int, sample
 			if seg < 1e-9 {
 				continue
 			}
-			if pattern.len == 0 || period <= 0 {
+			if solid || period <= 0 {
 				add_stroke_segment(a, b, half, w, h, samples, mut cov, mut scan)
 				travelled += seg
 				continue

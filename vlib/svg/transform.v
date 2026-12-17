@@ -13,22 +13,22 @@ pub:
 	f f64 = 0
 }
 
-// identity returns the identity transform.
+// Transform.identity returns the identity transform.
 pub fn Transform.identity() Transform {
 	return Transform{}
 }
 
-// translate returns a translation transform.
+// Transform.translate returns a translation transform.
 pub fn Transform.translate(x f64, y f64) Transform {
 	return Transform{ e: x, f: y }
 }
 
-// scale returns a scaling transform.
+// Transform.scale returns a scaling transform.
 pub fn Transform.scale(x f64, y f64) Transform {
 	return Transform{ a: x, d: y }
 }
 
-// rotate returns a rotation about the origin, in degrees.
+// Transform.rotate returns a rotation about the origin, in degrees.
 pub fn Transform.rotate(deg f64) Transform {
 	r := deg * math.pi / 180
 	co := math.cos(r)
@@ -36,7 +36,7 @@ pub fn Transform.rotate(deg f64) Transform {
 	return Transform{ a: co, b: si, c: -si, d: co }
 }
 
-// shear returns a skew transform in degrees (x around y axis, y around x axis).
+// Transform.shear returns a skew transform in degrees (x around y axis, y around x axis).
 pub fn Transform.shear(x_deg f64, y_deg f64) Transform {
 	return Transform{
 		// SVG skewX changes x by tan(a)*y (matrix c); skewY changes y by tan(a)*x (matrix b).
@@ -45,7 +45,7 @@ pub fn Transform.shear(x_deg f64, y_deg f64) Transform {
 	}
 }
 
-// from_matrix builds a transform from SVG matrix(a,b,c,d,e,f) components.
+// Transform.from_matrix builds a transform from SVG matrix(a,b,c,d,e,f) components.
 pub fn Transform.from_matrix(a f64, b f64, c f64, d f64, e f64, f f64) Transform {
 	return Transform{ a: a, b: b, c: c, d: d, e: e, f: f }
 }
@@ -86,7 +86,7 @@ pub fn (t Transform) apply_rect(r Rect) Rect {
 		t.apply(Vec2{ x: r.x, y: r.y })
 		t.apply(Vec2{ x: r.x + r.w, y: r.y })
 		t.apply(Vec2{ x: r.x, y: r.y + r.h })
-		t.apply(Vec2{ x: r.x + r.w, y: r.y + r.h }),
+		t.apply(Vec2{ x: r.x + r.w, y: r.y + r.h })
 	]
 	mut x0 := pts[0].x
 	mut y0 := pts[0].y
