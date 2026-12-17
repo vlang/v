@@ -400,6 +400,22 @@ fn test_attribute_without_a_value_is_an_error() {
 	assert parse_error('<?xml version="1.0" standalone?><r/>').starts_with('Attribute "standalone" has no value')
 }
 
+fn test_whitespace_in_attribute_values_is_normalized() ! {
+	// XML 1.0 3.3.3: literal tab, CR, LF and CRLF become one space each;
+	// character references keep the character they refer to.
+	assert attributes_of('<a k="x\ty\nz\r\nw\rv" j="&#9;&#10;&#13;" m="\t&amp;\n" e="\u00e9\t"/>')! == {
+		'k': 'x y z w v'
+		'j': '\t\n\r'
+		'm': ' & '
+		'e': '\u00e9 '
+	}
+	doc, _ := XMLDocument.from_string_with_consumed('<a k="x\ty" j="v"/>', borrow_text: true)!
+	assert doc.root.attributes == {
+		'k': 'x y'
+		'j': 'v'
+	}
+}
+
 fn test_whitespace_around_attributes() ! {
 	expected := {
 		'k': 'v'
