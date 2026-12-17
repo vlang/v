@@ -54,6 +54,17 @@ pub:
 	pts  []f64
 }
 
+// free_outline_ops releases ops and the points of each op. Call it once the
+// fill or the box is done with a list the caller built; without a garbage
+// collector nothing else would.
+@[manualfree]
+pub fn free_outline_ops(mut ops []OutlineOp) {
+	for mut op in ops {
+		unsafe { op.pts.free() }
+	}
+	unsafe { ops.free() }
+}
+
 // fill_default_tolerance is the flattening error cap in pixels: the same
 // 0.05 the CFF2 fill uses, an order of magnitude below one coverage step at
 // the sizes a glyph is drawn.
@@ -142,16 +153,25 @@ fn fill_flatten_cubic(p0 FPoint, p1 FPoint, p2 FPoint, p3 FPoint, tol f64, depth
 // flatten_ops walks the commands into closed polygons of flattened points.
 // Contours under three points enclose no area and are dropped; an unclosed
 // final contour is closed implicitly, because an outline contour always is.
+@[manualfree]
 fn flatten_ops(ops []OutlineOp, tol f64) [][]FPoint {
+	// Both lists grow by an unknown count, and neither is sliced: marking
+	// them unshared lets a grown buffer be released without a garbage
+	// collector.
 	mut polys := [][]FPoint{}
-	mut cur := []FPoint{}
-	for op in ops {
+	mut cur := new_fill_contour()
+	unsafe { polys.flags.set(.noslices) }
+	// Indexed: under -ownership `for op in ops` deep-copies every op.
+	for oi in 0 .. ops.len {
+		op := ops[oi]
 		match op.kind {
 			.move_to {
 				if cur.len >= 3 {
 					polys << cur
+				} else {
+					unsafe { cur.free() }
 				}
-				cur = []FPoint{}
+				cur = new_fill_contour()
 				if op.pts.len >= 2 {
 					cur << FPoint{ x: op.pts[0], y: op.pts[1] }
 				}
@@ -181,15 +201,27 @@ fn flatten_ops(ops []OutlineOp, tol f64) [][]FPoint {
 			.close_path {
 				if cur.len >= 3 {
 					polys << cur
+				} else {
+					unsafe { cur.free() }
 				}
-				cur = []FPoint{}
+				cur = new_fill_contour()
 			}
 		}
 	}
 	if cur.len >= 3 {
 		polys << cur
+	} else {
+		unsafe { cur.free() }
 	}
 	return polys
+}
+
+// new_fill_contour answers an empty contour whose buffer may be released
+// when it grows.
+fn new_fill_contour() []FPoint {
+	mut cur := []FPoint{cap: 16}
+	unsafe { cur.flags.set(.noslices) }
+	return cur
 }
 
 // box_of_polys answers the ink box of flattened polygons in the module's
@@ -202,8 +234,8 @@ fn box_of_polys(polys [][]FPoint) GlyphBitmap {
 	mut xmax := 0.0
 	mut ymin := 0.0
 	mut ymax := 0.0
-	for poly in polys {
-		for p in poly {
+	for pi in 0 .. polys.len {
+		for p in polys[pi] {
 			if !fill_finite(p.x) || !fill_finite(p.y) {
 				continue
 			}
@@ -255,9 +287,23 @@ fn box_of_polys(polys [][]FPoint) GlyphBitmap {
 // flattening and the same floor/ceil the fill uses, so the two never
 // disagree on where the ink starts. tolerance at or below zero takes
 // fill_default_tolerance.
+@[manualfree]
 pub fn outline_box(ops []OutlineOp, tolerance f64) GlyphBitmap {
 	tol := if tolerance > 0 { tolerance } else { fill_default_tolerance }
-	return box_of_polys(flatten_ops(ops, tol))
+	mut polys := flatten_ops(ops, tol)
+	box := box_of_polys(polys)
+	free_polys(mut polys)
+	return box
+}
+
+// free_polys releases the polygons flatten_ops answered. The fill keeps no
+// reference to them, and a build without a garbage collector would leak them.
+@[manualfree]
+fn free_polys(mut polys [][]FPoint) {
+	for mut poly in polys {
+		unsafe { poly.free() }
+	}
+	unsafe { polys.free() }
 }
 
 // FillEdge is one non-horizontal contour segment, top to bottom in bitmap
@@ -298,18 +344,20 @@ struct FillCross {
 	dir int
 }
 
-// fill_push_break appends where the line a..b equals x, when that happens
-// strictly inside the span. Endpoints are already in the list and duplicates
-// only cost a zero-length piece.
-fn fill_push_break(mut ts []f64, a f64, b f64, x f64) {
+// fill_push_break records where the line a..b equals x, when that happens
+// strictly inside the span, and answers the new count. Endpoints are already
+// in the list and duplicates only cost a zero-length piece.
+fn fill_push_break(mut ts [6]f64, n int, a f64, b f64, x f64) int {
 	d := b - a
 	if math.abs(d) < 1e-12 {
-		return
+		return n
 	}
 	t := (x - a) / d
 	if t > 1e-9 && t < 1.0 - 1e-9 {
-		ts << t
+		ts[n] = t
+		return n + 1
 	}
+	return n
 }
 
 // fill_span adds one scanline slice's exact per-column areas. The slice runs
@@ -343,14 +391,26 @@ fn fill_span(mut area []f64, la f64, lb f64, ra f64, rb f64, ya f64, yb f64) {
 	for c in c0 .. c1 + 1 {
 		cl := f64(c)
 		cr := f64(c + 1)
-		mut ts := [0.0, 1.0]
-		fill_push_break(mut ts, la, lb, cl)
-		fill_push_break(mut ts, la, lb, cr)
-		fill_push_break(mut ts, ra, rb, cl)
-		fill_push_break(mut ts, ra, rb, cr)
-		ts.sort()
+		// Two endpoints and at most four breaks: a fixed array keeps the per
+		// column work free of heap allocations.
+		mut ts := [6]f64{}
+		ts[1] = 1.0
+		mut n := 2
+		n = fill_push_break(mut ts, n, la, lb, cl)
+		n = fill_push_break(mut ts, n, la, lb, cr)
+		n = fill_push_break(mut ts, n, ra, rb, cl)
+		n = fill_push_break(mut ts, n, ra, rb, cr)
+		for i in 1 .. n {
+			v := ts[i]
+			mut j := i - 1
+			for j >= 0 && ts[j] > v {
+				ts[j + 1] = ts[j]
+				j--
+			}
+			ts[j + 1] = v
+		}
 		mut acc := 0.0
-		for k in 0 .. ts.len - 1 {
+		for k in 0 .. n - 1 {
 			t0 := ts[k]
 			t1 := ts[k + 1]
 			if t1 - t0 < 1e-12 {
@@ -394,11 +454,15 @@ fn fill_cross_sort(mut cs []FillCross) {
 // caps the splitting so coincident or numerically noisy edges terminate.
 // Even-odd needs no split: its total span width is invariant under swapping
 // adjacent crossings.
+@[manualfree]
 fn fill_slice(mut area []f64, pieces []FillPiece, rule FillRule, u0 f64, u1 f64, depth int) {
 	if u1 - u0 < 1e-12 {
 		return
 	}
 	mut cs := []FillCross{cap: pieces.len}
+	defer {
+		unsafe { cs.free() }
+	}
 	for p in pieces {
 		if p.ya <= u0 + 1e-9 && p.yb >= u1 - 1e-9 {
 			cs << FillCross{
@@ -462,6 +526,7 @@ fn fill_slice(mut area []f64, pieces []FillPiece, rule FillRule, u0 f64, u1 f64,
 // the caller has zeroed. The row splits at every y where a piece starts or
 // ends, so each slice sees a constant active set; fill_slice then does the
 // per-slice winding work.
+@[manualfree]
 fn fill_pieces_row(mut area []f64, pieces []FillPiece, rule FillRule) {
 	if pieces.len == 0 {
 		return
@@ -483,6 +548,10 @@ fn fill_pieces_row(mut area []f64, pieces []FillPiece, rule FillRule) {
 	for k in 0 .. ev.len - 1 {
 		fill_slice(mut area, pieces, rule, ev[k], ev[k + 1], 0)
 	}
+	unsafe {
+		ys.free()
+		ev.free()
+	}
 }
 
 // fill_outline rasterizes closed contours into an 8-bit coverage bitmap.
@@ -492,17 +561,24 @@ fn fill_pieces_row(mut area []f64, pieces []FillPiece, rule FillRule) {
 // coverage plus the pen-relative box: left is how far the ink reaches left of
 // the origin, top how far above it. An outline with no area answers an empty
 // bitmap.
+@[manualfree]
 pub fn fill_outline(ops []OutlineOp, rule FillRule, tolerance f64) GlyphBitmap {
 	tol := if tolerance > 0 { tolerance } else { fill_default_tolerance }
-	polys := flatten_ops(ops, tol)
+	mut polys := flatten_ops(ops, tol)
 	box := box_of_polys(polys)
 	if box.is_empty() {
+		free_polys(mut polys)
 		return GlyphBitmap{}
 	}
 	ox := f64(-box.left)
 	oy := f64(-box.top)
-	mut edges := []FillEdge{}
-	for poly in polys {
+	mut n_edges := 0
+	for pi in 0 .. polys.len {
+		n_edges += polys[pi].len
+	}
+	mut edges := []FillEdge{cap: n_edges}
+	for pi in 0 .. polys.len {
+		poly := polys[pi]
 		n := poly.len
 		for i in 0 .. n {
 			a := poly[i]
@@ -533,10 +609,12 @@ pub fn fill_outline(ops []OutlineOp, rule FillRule, tolerance f64) GlyphBitmap {
 			}
 		}
 	}
+	free_polys(mut polys)
 	mut cov := []u8{len: box.width * box.height}
 	if edges.len > 0 {
 		mut area := []f64{len: box.width}
-		mut pieces := []FillPiece{cap: 16}
+		// A row holds at most one piece per edge, so pieces never grows.
+		mut pieces := []FillPiece{cap: edges.len}
 		for row in 0 .. box.height {
 			y0 := f64(row)
 			y1 := y0 + 1.0
@@ -580,7 +658,12 @@ pub fn fill_outline(ops []OutlineOp, rule FillRule, tolerance f64) GlyphBitmap {
 				area[x] = 0.0
 			}
 		}
+		unsafe {
+			area.free()
+			pieces.free()
+		}
 	}
+	unsafe { edges.free() }
 	return GlyphBitmap{
 		coverage: cov
 		width:    box.width

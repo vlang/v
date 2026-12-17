@@ -63,6 +63,7 @@ pub fn mark_indices_by_cluster(glyphs []shape.Glyph) []int {
 // unaffected either way.
 // A `mut` value receiver for the reason given on measure_line: `mut line &Line` as a
 // parameter is a pair V 0.5.2 will not accept at a `position_marks(mut line, ...)` call.
+@[manualfree]
 pub fn position_marks(mut line Line, em_px f64, ctx &shape.Context, vertical bool, cps []rune, lang string) {
 	// Two passes, and the order matters. The line is in visual order, and in a right-to-left
 	// line a mark comes before the letter it belongs to, so collecting the letters and then
@@ -88,6 +89,16 @@ pub fn position_marks(mut line Line, em_px f64, ctx &shape.Context, vertical boo
 	// marks has nothing to place, and every pass below answers the
 	// marks loop alone, so it returns with the line untouched.
 	mut marks := mark_indices_by_cluster(line.glyphs)
+	defer {
+		for _, mut indices in bases {
+			unsafe { indices.free() }
+		}
+		unsafe {
+			bases.free()
+			gids.free()
+			marks.free()
+		}
+	}
 	if marks.len == 0 {
 		return
 	}
