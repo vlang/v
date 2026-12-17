@@ -2710,7 +2710,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
-					tc.ownership_consume_expr(elem_id, 'array element', elem_id)
+					tc.ownership_consume_array_literal_element(elem_id)
 				}
 			} else if node.kind == .map_init {
 				for j := 0; j < node.children_count; j += 2 {
