@@ -6611,7 +6611,7 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 		object_is_nil := t.make_infix(.eq, t.make_selector(value, '_object', flat.source_type_voidptr), t.make_int_literal(0))
 		tag_is_zero := t.make_infix(.eq, tag, t.make_int_literal(0))
 		nil_cond := t.make_infix(.logical_and, tag_is_zero, object_is_nil)
-		t.pending_stmts << t.make_if(nil_cond, t.make_block([
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(nil_cond, t.make_block([
 			t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 		]), t.make_empty())
 	}
@@ -6716,15 +6716,15 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 				seen_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('<circular>')),
 				])
-				seen_guard := t.make_if(seen, seen_body, t.make_block(live_body))
+				seen_guard := t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))
 				is_nil := t.make_infix(.eq, object_addr, t.make_int_literal(0))
 				nil_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 				])
-				then_body = [t.make_if(is_nil, nil_body, t.make_block([seen_guard]))]
+				then_body = [t.make_if_with_skip_ownership_drops(is_nil, nil_body, t.make_block([seen_guard]))]
 			}
 			cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-			t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 		}
 	}
 	result := t.make_ident(result_name)
