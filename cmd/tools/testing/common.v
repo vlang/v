@@ -1106,6 +1106,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	if os.is_link(shared_objects) {
 		os.rm(shared_objects) or {}
 	}
+	os.rm(os.join_path(ts.vtmp_dir, testsession.shared_object_cache_pointer)) or {}
 	// A failed session is left for the test artifacts in it, but not for what the tests, or the
 	// compiler, built there. `v build-tools` installs its executables from the session later.
 	ts.remove_session_binaries()
