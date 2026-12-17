@@ -126,8 +126,8 @@ fn assert_typed_c_reference(g &Gen, name string) {
 	assert false, 'source C function address must retain its signature: ${name}'
 }
 
-fn test_scalar_pointer_and_narrow_c_function_addresses_are_allowed() {
-	for name in ['scalar', 'pointer', 'strcmp'] {
+fn test_scalar_and_pointer_c_function_addresses_are_allowed() {
+	for name in ['scalar', 'pointer'] {
 		g := c_reference_fixture('callback := C.${name}\n_ = callback')
 		assert_typed_c_reference(g, name)
 		g.validate_c_extern_calls()!
@@ -148,7 +148,7 @@ fn test_c_aggregate_function_addresses_are_rejected_before_indirect_calls() {
 }
 
 fn test_unsupported_scalar_c_function_addresses_are_rejected() {
-	for name in ['pow', 'printf'] {
+	for name in ['pow', 'strcmp', 'printf'] {
 		g := c_reference_fixture('callback := C.${name}\n_ = callback')
 		assert_typed_c_reference(g, name)
 		g.validate_c_extern_calls() or {
@@ -201,15 +201,30 @@ fn test_unsupported_c_callbacks_are_rejected_at_calls_and_addresses() {
 				assert err.msg().contains(name)
 				continue
 			}
-			if body.starts_with('callback :=') {
-				continue
-			}
 			assert false, 'unsupported C callback convention must produce a diagnostic: ${name}'
 		}
 	}
 }
 
-fn test_c_callback_results_can_be_stored() {
+fn test_c_function_addresses_passed_back_to_c_keep_their_convention() {
+	for body in ["_ = C.apply_narrow_callback(C.strcmp, c'a', c'b')", '_ = C.apply_float(C.exp, 1.0)'] {
+		c_reference_fixture(body).validate_c_extern_calls()!
+	}
+}
+
+fn test_c_function_addresses_called_from_v_keep_rejecting_narrow_returns() {
+	for body in ["cmp := C.strcmp\n_ = cmp(c'a', c'b')",
+		"callbacks := [C.strcmp]\n_ = callbacks[0](c'a', c'b')"] {
+		g := c_reference_fixture(body)
+		g.validate_c_extern_calls() or {
+			assert err.msg().contains('strcmp'), err.msg()
+			continue
+		}
+		assert false, 'a narrow C return called from V must produce a diagnostic: ${body}'
+	}
+}
+
+fn test_unsupported_c_callback_results_are_rejected() {
 	for body in ['_ = C.make_callback()', 'callback := C.make_callback\n_ = callback'] {
 		g := c_reference_fixture(body)
 		mut found := false
@@ -220,8 +235,23 @@ fn test_c_callback_results_can_be_stored() {
 			}
 		}
 		assert found
-		g.validate_c_extern_calls()!
+		g.validate_c_extern_calls() or {
+			assert err.msg().contains('C callback')
+			assert err.msg().contains('make_callback')
+			continue
+		}
+		assert false, 'unsupported returned C callback must produce a diagnostic'
 	}
+}
+
+fn test_called_c_callback_results_are_rejected() {
+	g := c_reference_fixture('cb := C.make_callback()\n_ = cb(2.0)')
+	g.validate_c_extern_calls() or {
+		assert err.msg().contains('unsupported C callback return convention: C.make_callback')
+			|| err.msg().contains('unsupported C callback return convention: make_callback'), err.msg()
+		return
+	}
+	assert false, 'a returned C float callback must produce a diagnostic'
 }
 
 fn test_supported_c_function_addresses_can_be_stored_and_called() {

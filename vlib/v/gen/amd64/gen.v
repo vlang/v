@@ -87,34 +87,39 @@ pub fn Gen.new_with_options(m &ssa.Module, opts GenOptions) &Gen {
 pub fn (g &Gen) validate_c_extern_calls() ! {
 	// Reject unsupported signatures before a function address is stored or passed
 	// elsewhere and its C provenance is lost by an indirect call.
-	mut escaped_func_refs := map[int]bool{}
-	for instr in g.m.instrs {
-		call_like := instr.op in [.call, .call_sret, .call_indirect, .go_call, .spawn_call]
-		for operand_idx, operand in instr.operands {
-			if operand <= 0 || operand >= g.m.values.len
-				|| g.m.values[operand].kind != .func_ref {
+	mut instr_values := map[int]int{}
+	for value in g.m.values {
+		if value.kind == .instruction {
+			instr_values[value.index] = value.id
+		}
+	}
+	// users maps function addresses and their bitcasts to the instructions using them.
+	mut users := map[int][]int{}
+	for instr_idx, instr in g.m.instrs {
+		for operand in instr.operands {
+			if operand <= 0 || operand >= g.m.values.len {
 				continue
 			}
-			if call_like && operand_idx == 0 {
-				continue
+			operand_value := g.m.values[operand]
+			if operand_value.kind == .func_ref || (operand_value.kind == .instruction
+				&& operand_value.index >= 0 && operand_value.index < g.m.instrs.len
+				&& g.m.instrs[operand_value.index].op == .bitcast) {
+				users[operand] << instr_idx
 			}
-			escaped_func_refs[operand] = true
 		}
 	}
 	for value in g.m.values {
 		if value.kind != .func_ref || value.index < 0 || value.index >= g.m.funcs.len {
 			continue
 		}
-		if !escaped_func_refs[value.id] {
-			continue
-		}
 		function := g.m.funcs[value.index]
-		if !function.is_c_extern {
+		if !function.is_c_extern || !g.c_function_address_reaches_v(value.id, instr_values, users) {
 			continue
 		}
 		if g.is_aggregate_type(function.typ) {
 			return error('amd64: C aggregate return values are not supported yet: ${function.name}')
 		}
+		g.validate_c_callback_type(function.typ, function.name, false)!
 		for param in function.params {
 			if g.is_aggregate_type(g.m.values[param].typ) {
 				return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
@@ -124,10 +129,12 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 			signature := g.m.type_store.types[value.typ]
 			if signature.kind == .func_t {
 				return_type := g.m.type_store.types[signature.ret_type]
-				if function.is_variadic || return_type.kind == .float_t {
-					return error('amd64: C function addresses with variadic or floating-point return conventions are not supported yet: ${function.name}')
+				if function.is_variadic || return_type.kind == .float_t
+					|| (return_type.kind == .int_t && return_type.width < 64) {
+					return error('amd64: C function addresses with variadic, floating-point or narrow integer return conventions are not supported yet: ${function.name}')
 				}
 				for param_type in signature.params {
+					g.validate_c_callback_type(param_type, function.name, false)!
 					if g.is_aggregate_type(param_type) {
 						return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
 					}
@@ -144,13 +151,16 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 			continue
 		}
 		callee := g.m.values[instr.operands[0]]
+		// A callback returned by C is called from V without C provenance.
+		g.validate_c_callback_type(instr.typ, callee.name, false)!
 		if g.is_aggregate_type(instr.typ) {
 			return error('amd64: C aggregate return values are not supported yet: ${callee.name}')
 		}
 		for arg_index in 1 .. instr.operands.len {
 			param_type := g.call_param_type(instr, arg_index - 1)
 			if !g.is_c_function_address_value(instr.operands[arg_index]) {
-				g.validate_c_callback_type(param_type, callee.name)!
+				// V callbacks go through a thunk that extends narrow integers.
+				g.validate_c_callback_type(param_type, callee.name, true)!
 			}
 			if g.is_aggregate_type(param_type) {
 				return error('amd64: C aggregate arguments are not supported yet: ${callee.name}')
@@ -190,30 +200,77 @@ fn (g &Gen) is_c_function_address_value(value_id int) bool {
 	return false
 }
 
-fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string) ! {
+// validate_c_callback_type rejects callback signatures whose C convention cannot be
+// lowered. `v_callback` is true only for the top level of a V function passed to C,
+// whose thunk extends narrow integers; values that C hands to V are called through
+// the V-internal convention, so narrow integers are rejected for them.
+fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string, v_callback bool) ! {
 	if typ_id <= 0 || typ_id >= g.m.type_store.types.len {
 		return
 	}
 	typ := g.m.type_store.types[typ_id]
 	if typ.kind == .ptr_t {
-		g.validate_c_callback_type(typ.elem_type, name)!
+		g.validate_c_callback_type(typ.elem_type, name, v_callback)!
 		return
 	}
 	if typ.kind != .func_t {
 		return
 	}
 	return_type := g.m.type_store.types[typ.ret_type]
-	if g.is_aggregate_type(typ.ret_type) || return_type.kind == .float_t {
+	if g.is_aggregate_type(typ.ret_type) || return_type.kind == .float_t
+		|| (!v_callback && return_type.kind == .int_t && return_type.width < 64) {
 		return error('amd64: unsupported C callback return convention: ${name}')
 	}
-	g.validate_c_callback_type(typ.ret_type, name)!
+	g.validate_c_callback_type(typ.ret_type, name, false)!
 	for param_type in typ.params {
 		param := g.m.type_store.types[param_type]
-		if g.is_aggregate_type(param_type) || param.kind == .float_t {
+		if g.is_aggregate_type(param_type) || param.kind == .float_t
+			|| (!v_callback && param.kind == .int_t && param.width < 64) {
 			return error('amd64: unsupported C callback argument convention: ${name}')
 		}
-		g.validate_c_callback_type(param_type, name)!
+		g.validate_c_callback_type(param_type, name, false)!
 	}
+}
+
+// c_function_address_reaches_v reports whether a C function address may be called
+// from V. Direct calls and addresses passed straight back to C keep their C
+// convention; any other use may end in an indirect call with the V convention.
+fn (g &Gen) c_function_address_reaches_v(value_id int, instr_values map[int]int, users map[int][]int) bool {
+	mut pending := [value_id]
+	mut seen := map[int]bool{}
+	for pending.len > 0 {
+		current := pending.pop()
+		if current in seen {
+			continue
+		}
+		seen[current] = true
+		if seen.len > 64 {
+			return true
+		}
+		for instr_idx in users[current] {
+			instr := g.m.instrs[instr_idx]
+			for operand_idx, operand in instr.operands {
+				if operand != current {
+					continue
+				}
+				if operand_idx == 0
+					&& instr.op in [.call, .call_sret, .call_indirect, .go_call, .spawn_call] {
+					continue
+				}
+				if operand_idx > 0 && instr.op in [.call, .call_sret] && g.call_is_c_extern(instr) {
+					continue
+				}
+				if instr.op == .bitcast {
+					if result := instr_values[instr_idx] {
+						pending << result
+						continue
+					}
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gen emits all functions, data, and relocations for the module.
