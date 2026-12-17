@@ -1,14 +1,28 @@
-vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:3:33: error: sort_with_compare callback function parameter `a` with type `&string` should be `&int`
-    1 | fn main() {
-    2 |     mut values := [3, 2, 1]
-    3 |     values.sort_with_compare(fn (a &string, b &string) int {
+vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:7:33: error: sort_with_compare callback function parameter `a` with type `&string` should be `&int`
+    5 | fn main() {
+    6 |     mut values := [3, 2, 1]
+    7 |     values.sort_with_compare(fn (a &string, b &string) int {
       |                                    ~~~~~~~
-    4 |         return a.len - b.len
-    5 |     })
-vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:3:44: error: sort_with_compare callback function parameter `b` with type `&string` should be `&int`
-    1 | fn main() {
-    2 |     mut values := [3, 2, 1]
-    3 |     values.sort_with_compare(fn (a &string, b &string) int {
+    8 |         return a.len - b.len
+    9 |     })
+vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:7:44: error: sort_with_compare callback function parameter `b` with type `&string` should be `&int`
+    5 | fn main() {
+    6 |     mut values := [3, 2, 1]
+    7 |     values.sort_with_compare(fn (a &string, b &string) int {
       |                                               ~~~~~~~
-    4 |         return a.len - b.len
-    5 |     })
+    8 |         return a.len - b.len
+    9 |     })
+vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:11:35: error: sort_with_compare callback function parameter `a` with type `&Other` should be `&&Item`
+    9 |     })
+   10 |     mut refs := []&Item{}
+   11 |     refs.sort_with_compare(fn (mut a &Other, mut b &Other) int {
+      |                                      ~~~~~~
+   12 |         return 0
+   13 |     })
+vlib/v/checker/tests/sort_with_compare_inline_wrong_param_err.vv:11:49: error: sort_with_compare callback function parameter `b` with type `&Other` should be `&&Item`
+    9 |     })
+   10 |     mut refs := []&Item{}
+   11 |     refs.sort_with_compare(fn (mut a &Other, mut b &Other) int {
+      |                                                    ~~~~~~
+   12 |         return 0
+   13 |     })

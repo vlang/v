@@ -16539,6 +16539,7 @@ fn (tc &TypeChecker) array_map_result_propagation_pos(id flat.NodeId) ?token.Pos
 fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string, arg_id flat.NodeId, elem_type Type) {
 	arg := tc.a.nodes[int(arg_id)]
 	expected := tc.pointer_to(elem_type)
+	clean_elem := unalias_type(elem_type)
 	fn_node := if arg.kind == .fn_literal {
 		arg
 	} else if arg.kind == .ident {
@@ -16575,7 +16576,11 @@ fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string
 		param := tc.node_of_kind(param_id, .param) or { break }
 		if param_index < 2 {
 			actual := tc.parse_type(param.typ)
-			if !tc.method_param_signature_compatible(actual, expected) {
+			// Lowering passes a pointer element directly when the inline comparator
+			// takes that same pointer type as a mutable argument.
+			direct_mut_ref := arg.kind == .fn_literal && param.is_mut && clean_elem is Pointer
+				&& unalias_type(actual).source_type_id() == clean_elem.source_type_id()
+			if !direct_mut_ref && !tc.method_param_signature_compatible(actual, expected) {
 				tc.record_error_at(.call_arg_mismatch, '${method} callback function parameter `${param.value}` with type `${actual.name()}` should be `${expected.name()}`', param_id, tc.type_diagnostic_pos_id(param_id, param.typ))
 			}
 		}

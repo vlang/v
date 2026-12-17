@@ -1,6 +1,14 @@
+struct Item {}
+
+struct Other {}
+
 fn main() {
 	mut values := [3, 2, 1]
 	values.sort_with_compare(fn (a &string, b &string) int {
 		return a.len - b.len
+	})
+	mut refs := []&Item{}
+	refs.sort_with_compare(fn (mut a &Other, mut b &Other) int {
+		return 0
 	})
 }
