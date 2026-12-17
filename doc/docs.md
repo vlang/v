@@ -2207,6 +2207,7 @@ You can only modify their elements in place.
 Assigning a fixed size array to a new variable copies its elements. For example, given an
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
+Equality compares floating-point elements by value, so positive and negative zero compare equal.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
