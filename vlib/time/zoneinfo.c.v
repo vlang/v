@@ -15,7 +15,7 @@ const max_posix_transition_seconds = 167 * seconds_per_hour + 59 * seconds_per_m
 struct ZoneinfoLoaderNode {
 mut:
 	loader ZoneinfoLoaderFn @[required]
-	next   &ZoneinfoLoaderNode = unsafe { nil }
+	next   &ZoneinfoLoaderNode = nil
 }
 
 __global zoneinfo_loaders_head &ZoneinfoLoaderNode
@@ -31,7 +31,7 @@ pub fn register_zoneinfo_loader(loader ZoneinfoLoaderFn) {
 	// Scanned heap storage also keeps captured GC pointers in function values live.
 	mut node := unsafe { &ZoneinfoLoaderNode(vcalloc_heap(int(sizeof(ZoneinfoLoaderNode)))) }
 	node.loader = loader
-	if zoneinfo_loaders_tail == unsafe { nil } {
+	if zoneinfo_loaders_tail == nil {
 		zoneinfo_loaders_head = node
 	} else {
 		zoneinfo_loaders_tail.next = node
@@ -196,7 +196,7 @@ fn zoneinfo_loaders_snapshot() []ZoneinfoLoaderFn {
 	zoneinfo_loaders_lock()
 	mut loaders := []ZoneinfoLoaderFn{cap: zoneinfo_loaders_count}
 	mut cursor := zoneinfo_loaders_head
-	for cursor != unsafe { nil } {
+	for cursor != nil {
 		loaders << cursor.loader
 		cursor = cursor.next
 	}

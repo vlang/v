@@ -14,13 +14,13 @@ pub enum Ordering {
 // T must be i8, i16, i32, i64, u8, u16, u32 or u64.
 pub fn load[T](ptr &T, order Ordering) T {
 	$if T is i8 || T is u8 {
-		return T(narrow_load_u8(unsafe { &u8(ptr) }, order))
+		return T(narrow_load_u8(&u8(ptr), order))
 	} $else $if T is i16 || T is u16 {
-		return T(narrow_load_u16(unsafe { &u16(ptr) }, order))
+		return T(narrow_load_u16(&u16(ptr), order))
 	} $else $if T is i32 || T is u32 {
-		return T(load_u32o(unsafe { &u32(ptr) }, order))
+		return T(load_u32o(&u32(ptr), order))
 	} $else $if T is i64 || T is u64 {
-		return T(load_u64o(unsafe { &u64(ptr) }, order))
+		return T(load_u64o(&u64(ptr), order))
 	} $else {
 		return unsupported_atomic_type()
 	}
@@ -30,13 +30,13 @@ pub fn load[T](ptr &T, order Ordering) T {
 // T must be i8, i16, i32, i64, u8, u16, u32 or u64.
 pub fn store[T](ptr &T, val T, order Ordering) {
 	$if T is i8 || T is u8 {
-		narrow_store_u8(unsafe { &u8(ptr) }, u8(val), order)
+		narrow_store_u8(&u8(ptr), u8(val), order)
 	} $else $if T is i16 || T is u16 {
-		narrow_store_u16(unsafe { &u16(ptr) }, u16(val), order)
+		narrow_store_u16(&u16(ptr), u16(val), order)
 	} $else $if T is i32 || T is u32 {
-		store_u32o(unsafe { &u32(ptr) }, u32(val), order)
+		store_u32o(&u32(ptr), u32(val), order)
 	} $else $if T is i64 || T is u64 {
-		store_u64o(unsafe { &u64(ptr) }, u64(val), order)
+		store_u64o(&u64(ptr), u64(val), order)
 	} $else {
 		unsupported_atomic_type()
 	}
@@ -46,13 +46,13 @@ pub fn store[T](ptr &T, val T, order Ordering) {
 // It returns true when the store happened. Both orderings use order.
 pub fn cas[T](ptr &T, old T, new T, order Ordering) bool {
 	$if T is i8 || T is u8 {
-		return narrow_cas_u8(unsafe { &u8(ptr) }, u8(old), u8(new), order)
+		return narrow_cas_u8(&u8(ptr), u8(old), u8(new), order)
 	} $else $if T is i16 || T is u16 {
-		return narrow_cas_u16(unsafe { &u16(ptr) }, u16(old), u16(new), order)
+		return narrow_cas_u16(&u16(ptr), u16(old), u16(new), order)
 	} $else $if T is i32 || T is u32 {
-		return cas_u32o(unsafe { &u32(ptr) }, u32(old), u32(new), order)
+		return cas_u32o(&u32(ptr), u32(old), u32(new), order)
 	} $else $if T is i64 || T is u64 {
-		return cas_u64o(unsafe { &u64(ptr) }, u64(old), u64(new), order)
+		return cas_u64o(&u64(ptr), u64(old), u64(new), order)
 	} $else {
 		return unsupported_atomic_type()
 	}

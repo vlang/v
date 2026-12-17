@@ -405,6 +405,37 @@ fn read_numbered_rows(mut reader csv.RandomAccessReader, start int, end int) !Nu
 	return result
 }
 
+fn test_random_access_quote_remove_only_strips_quoted_cells() {
+	data := 'plain,"quoted",mix\n'
+	mut cr := csv.csv_reader(
+		scr_buf:      data.str
+		scr_buf_len:  data.len
+		quote_remove: true
+	)!
+	assert cr.get_cell(x: 0, y: 0)! == 'plain'
+	assert cr.get_cell(x: 1, y: 0)! == 'quoted'
+	assert cr.get_cell(x: 2, y: 0)! == 'mix'
+	cr.dispose_csv_reader()
+}
+
+fn test_random_access_reader_closes_file_when_map_fails() {
+	dir := os.join_path(os.vtmp_dir(), 'csv_map_failure_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	path := os.join_path(dir, 'bad.csv')
+	// The unterminated quote makes map_csv fail after the file was opened.
+	os.write_file(path, 'a,b\n"unterminated\n')!
+	if _ := csv.csv_reader(file_path: path) {
+		assert false, 'csv_reader accepted an unterminated quoted field'
+	} else {
+		assert err.msg().contains('quote not closed')
+	}
+	// Without the close, the open handle keeps the file locked on Windows.
+	os.rm(path)!
+}
+
 fn test_coherence() {
 	parts := csv_test_workers
 	rows := 1000

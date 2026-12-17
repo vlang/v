@@ -39,24 +39,24 @@ const iface_oper_status_up = 1
 // code. It fails only when the function itself cannot be reached.
 fn get_adapters_addresses(family u32, flags u32, addresses voidptr, size voidptr) !u32 {
 	$if i386 {
-		return C.GetAdaptersAddresses(family, flags, unsafe { nil }, addresses, size)
+		return C.GetAdaptersAddresses(family, flags, nil, addresses, size)
 	} $else {
 		library_name := 'iphlpapi.dll'.to_wide()
 		// to_wide allocates a buffer that nothing else holds, so it is freed here.
 		defer { unsafe { free(library_name) } }
 		library := C.LoadLibraryW(library_name)
-		if library == unsafe { nil } {
+		if library == nil {
 			return error('net: cannot load iphlpapi.dll')
 		}
 		defer {
 			C.FreeLibrary(library)
 		}
 		symbol := C.GetProcAddress(library, &u8(c'GetAdaptersAddresses'))
-		if symbol == unsafe { nil } {
+		if symbol == nil {
 			return error('net: iphlpapi.dll has no GetAdaptersAddresses')
 		}
 		call := GetAdaptersAddressesFn(symbol)
-		return call(family, flags, unsafe { nil }, addresses, size)
+		return call(family, flags, nil, addresses, size)
 	}
 }
 
@@ -74,7 +74,7 @@ pub fn interfaces() ![]Interface {
 	mut size := u32(0)
 	// The sizing call is expected to fail with
 	// ERROR_BUFFER_OVERFLOW (111) and report the size.
-	sizing_rc := get_adapters_addresses(family, 0, unsafe { nil }, voidptr(&size))!
+	sizing_rc := get_adapters_addresses(family, 0, nil, voidptr(&size))!
 	if sizing_rc != 0 && sizing_rc != 111 {
 		return error('net: GetAdaptersAddresses sizing failed with code ${sizing_rc}')
 	}
@@ -129,19 +129,17 @@ fn wide_to_string(w u64) string {
 	if w == 0 {
 		return ''
 	}
-	unsafe {
-		n := C.lstrlenW(voidptr(w))
-		if n <= 0 {
-			return ''
-		}
-		mut buf := []u8{len: n * 4 + 1}
-		m := C.WideCharToMultiByte(65001, 0, voidptr(w), n, voidptr(buf.data), buf.len,
-			voidptr(unsafe { nil }), voidptr(unsafe { nil }))
-		if m <= 0 {
-			return ''
-		}
-		return buf[..m].bytestr()
+	n := C.lstrlenW(voidptr(w))
+	if n <= 0 {
+		return ''
 	}
+	mut buf := []u8{len: n * 4 + 1}
+	m := C.WideCharToMultiByte(65001, 0, voidptr(w), n, voidptr(buf.data), buf.len,
+		voidptr(nil), voidptr(nil))
+	if m <= 0 {
+		return ''
+	}
+	return unsafe { buf[..m] }.bytestr()
 }
 
 fn sockaddr_to_string(sa u64) string {

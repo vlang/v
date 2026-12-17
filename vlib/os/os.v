@@ -71,9 +71,10 @@ fn executable_fallback() string {
 // On Unix, symbolic links encountered inside a directory are copied with their original
 // target text. A link passed as src is resolved before copying.
 // If the source is missing, the error includes its path.
+// On Windows, a name after `\\?\` is taken as it is: `\\?\C:\a.` is `a.`, where `C:\a.` is `a`.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
-	source_path := real_path(src)
-	dest_path := real_path(dst)
+	source_path := real_path_keep_prefix(src)
+	dest_path := real_path_keep_prefix(dst)
 	if !exists(source_path) {
 		return error("Source path doesn't exist: ${src}")
 	}
@@ -145,11 +146,13 @@ pub:
 // It may be used when the paths are not on the same mount/partition.
 pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	cp_all(source, target, opts.overwrite)!
-	if is_dir(source) {
-		rmdir_all(source)!
+	// What is deleted has to be what cp_all read.
+	copied := full_path_keep_prefix(source)
+	if is_dir(copied) {
+		rmdir_all(copied)!
 		return
 	}
-	rm(source)!
+	rm(copied)!
 }
 
 // mv moves `source` into an existing directory or renames it to `target`.
@@ -1393,6 +1396,9 @@ pub:
 }
 
 // mkdir_all creates all directories in `path`, allowing concurrent creation of the same directories.
+// On Windows, the drive, share or volume that `path` starts with must exist, also after a `\\?\` or
+// `\\.\` prefix. See mkdir for what `\\?\` changes. In a path that starts with a server or a prefix,
+// several separators in a row count as one, also where mkdir gives an error for them.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
 	if exists(opath) {
 		if is_dir(opath) {
@@ -1401,8 +1407,9 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 		return error('path `${opath}` already exists, and is not a folder')
 	}
 	other_separator := $if windows { '/' } $else { '\\' }
-	path := opath.replace(other_separator, path_separator)
-	mut p := if path.starts_with(path_separator) { path_separator } else { '' }
+	root, path := split_network_root(opath.replace(other_separator, path_separator))
+	mut p := if path.starts_with(path_separator) { root + path_separator } else { root }
+	// A path that is only a root has one empty part, which is tried, so a missing root is an error.
 	path_parts := path.trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
 		p += subdir + path_separator
@@ -1416,6 +1423,25 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 			return error_with_code('folder: ${p}, error: ${err.msg()}', err.code())
 		}
 	}
+}
+
+// split_network_root splits a Windows path that starts with two separators into the part that
+// mkdir_all does not make and the rest. The first is `\\server\share`, or the prefix and the drive,
+// share or volume after it, such as `\\?\C:` and `\\?\UNC\server\share`. It is the whole path when
+// there is no such part, as in `\\server`. After the first two, separators in a row are returned as
+// one, and none is left at the end. Every other path, and every path outside Windows, where
+// `//server` is a plain folder, is returned as it is, after an empty root.
+fn split_network_root(path string) (string, string) {
+	$if windows {
+		if path.len > 2 && starts_w_slash_slash(path) && !is_slash(path[2]) {
+			tidy := r'\\' + path.split(path_separator).filter(it != '').join(path_separator)
+			root_len := win_root_len(tidy)
+			end := if root_len > 0 { root_len } else { tidy.len }
+			return tidy[..end], tidy[end..]
+		}
+	}
+	// Without the clone, code that calls this does not compile with -autofree.
+	return '', path.clone()
 }
 
 fn create_folder_when_it_does_not_exist(path string) {

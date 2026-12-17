@@ -41,6 +41,15 @@ fn main() {
 Subcommands can set `alias` to accept a shorter invocation token, for example
 `example-app s`.
 
+## Flag parsing
+
+Flag values are validated against their `FlagType` while parsing: `int` and
+`float` flags reject text that is not a number, and a `bool` flag given with
+`=` accepts only `true` or `false`. A flag that expects a value does not
+consume a following flag as that value; negative numbers stay valid values
+for numeric flags. Invalid values are reported as errors instead of silently
+becoming zero.
+
 ## Help layout
 
 `--help` is generated automatically. Beyond `Usage:`, `Flags:` and `Commands:`

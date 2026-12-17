@@ -555,6 +555,18 @@ fn test_decompress_bad_offset() {
 	panic('expected decompress to fail on out-of-range offset')
 }
 
+fn test_decompress_rejects_impossible_declared_length() {
+	// A 5-byte header declaring 0xFFFFFFFF uncompressed bytes and no body:
+	// that length is impossible for this input, so it must be rejected before
+	// the output buffer is allocated.
+	bad := [u8(0xff), 0xff, 0xff, 0xff, 0x0f]
+	if _ := decompress(bad) {
+		assert false, 'decompress accepted an impossible declared length'
+	} else {
+		assert err.msg().contains('maximum expansion')
+	}
+}
+
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
 const alice_sample = read_sample('alice29.txt') or { panic(err) }
 const alice_sample_text = normalize_alice_text(alice_sample)

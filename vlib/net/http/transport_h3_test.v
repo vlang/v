@@ -319,8 +319,8 @@ fn test_to_h3_request_authority_from_host_header() {
 }
 
 fn h3_test_body(text string) []u8 {
-	// Response conversion and gzip only read this view while the caller owns the text.
-	return unsafe { text.str.vbytes(text.len) }
+	// Response conversion and gzip only read these bytes.
+	return text.bytes()
 }
 
 fn test_h3_response_to_http() {

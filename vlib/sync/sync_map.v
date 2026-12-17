@@ -24,7 +24,7 @@ pub fn (m &Map[K, V]) load(key K) (V, bool) {
 		return v, true
 	}
 	$if V is $pointer {
-		return unsafe { V(nil) }, false
+		return V(nil), false
 	} $else {
 		return V{}, false
 	}

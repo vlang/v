@@ -678,14 +678,14 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 	}
 
 	// then execute global middleware functions
-	if dispatch.global_handlers != unsafe { nil } {
+	if dispatch.global_handlers != nil {
 		if validate_middleware[X](mut user_context, dispatch.global_handlers(dispatch.app)) == false {
 			middleware_has_sent_response = true
 			return
 		}
 	}
 
-	if dispatch.serve_static != unsafe { nil }
+	if dispatch.serve_static != nil
 		&& dispatch.serve_static(dispatch.app, voidptr(&user_context), url, host) {
 		return
 	}
@@ -698,7 +698,7 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 
 	if matched := select_route(routes, url.path, host, user_context.Context.req.method) {
 		route = matched.route
-		if dispatch.global_handlers != unsafe { nil } {
+		if dispatch.global_handlers != nil {
 			if !validate_middleware[X](mut user_context, get_handlers_for_method(route.middlewares,
 				user_context.Context.req.method)) {
 				middleware_has_sent_response = true
@@ -707,10 +707,13 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 		}
 		mut args := matched.params
 		if matched.from_data {
-			data := if user_context.Context.req.method == .get {
-				user_context.Context.query
-			} else {
+			// The query is parsed for every method, the body only for methods
+			// that can carry a form. Bind each method from what was parsed for
+			// it, so PUT/PATCH/DELETE handlers run like GET/POST ones.
+			data := if user_context.Context.req.method in methods_with_form {
 				user_context.Context.form
+			} else {
+				user_context.Context.query
 			}
 			for i, name in route.parameter_names {
 				value := data[name]
@@ -738,9 +741,6 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 			}
 		}
 		if route.parameter_names.len > 0 {
-			if matched.from_data && user_context.Context.req.method !in [.get, .post] {
-				return
-			}
 			if !matched.from_data && args.len != route.parameter_names.len {
 				eprintln('[veb] warning: uneven parameters count (${route.parameter_names.len + 1}) in `${matched.name}`, compared to the veb route `${route.attrs}` (${args.len})')
 			}
@@ -804,7 +804,7 @@ fn finish_route[X](dispatch RouteDispatch, mut user_context X, route Route, path
 	}
 	// execute middleware functions after veb is done and before the response is send
 	mut was_done := true
-	if dispatch.global_handlers_after != unsafe { nil } {
+	if dispatch.global_handlers_after != nil {
 		// A deferred (`after`) response does not exist yet: the timer
 		// thread writes it later, so framing middleware (compression,
 		// ...) must not touch this context now. Throttle leases in the
@@ -1265,7 +1265,7 @@ fn send_string(mut conn net.TcpConn, s string) ! {
 	$if trace_response ? {
 		eprintln('> send_string:\n${s}\n')
 	}
-	if voidptr(conn) == unsafe { nil } {
+	if voidptr(conn) == nil {
 		return error('connection was closed before send_string')
 	}
 	conn.write_string(s)!

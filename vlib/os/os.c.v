@@ -732,7 +732,7 @@ pub fn is_executable(path string) bool {
 		if win_has_executable_extension(path) {
 			return exists(path)
 		}
-		p := real_path(path)
+		p := real_path_keep_prefix(path)
 		return exists(p) && win_has_executable_extension(p)
 	}
 	$if solaris {
@@ -1459,6 +1459,102 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 	}
 }
 
+// win_final_path returns the name that Windows has for the existing file or directory at `wpath`,
+// with every link followed, and whether it could be opened. The name starts with `\\?\`. It is
+// empty when Windows has none, as for a device. `buf` is scratch space for `buf_len` UTF-16 units;
+// a longer name gets a buffer of its own.
+// It and the two functions below are in this file, and not in os_windows.c.v, because the C that V
+// writes for `-os cross` has the Windows code of this file only.
+@[manualfree]
+fn win_final_path(wpath &u16, buf &u16, buf_len int) (string, bool) {
+	$if windows {
+		// GENERIC_READ, FILE_SHARE_READ, OPEN_EXISTING. FILE_FLAG_BACKUP_SEMANTICS (0x02000000) is
+		// needed to open directories and to resolve links to them.
+		file := C.CreateFile(wpath, 0x80000000, 1, 0, 3, 0x02000000, 0)
+		if file == voidptr(-1) {
+			return '', false
+		}
+		defer { C.CloseHandle(file) }
+		// https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew
+		len := C.GetFinalPathNameByHandleW(file, buf, u32(buf_len), 0)
+		if len < u32(buf_len) {
+			return unsafe { string_from_wide2(buf, int(len)) }, true
+		}
+		// The name did not fit, and `len` is the size that it needs, with its terminator.
+		long_buf := unsafe { &u16(malloc_noscan(int(len) * 2)) }
+		// Nothing else holds this buffer, so it is freed here.
+		defer { unsafe { free(long_buf) } }
+		long_len := C.GetFinalPathNameByHandleW(file, long_buf, len, 0)
+		if long_len >= len {
+			// It was renamed to a longer name in between.
+			return '', true
+		}
+		return unsafe { string_from_wide2(long_buf, int(long_len)) }, true
+	}
+	return '', false
+}
+
+// win_device_full_path returns the one spelling of a `path` with a device prefix that every Windows
+// function takes for the same file. Some of them read `//?/` as `\\.\`, and others as `\\?\`. The
+// result starts with `\\?\`, unless `path` is too long for win_full_path. Links are not followed.
+fn win_device_full_path(path string) string {
+	$if windows {
+		native_path := path.replace('/', '\\')
+		mut clean := ''
+		if native_path[2] == `?` {
+			// Windows does not resolve `.`, `..` and doubled separators after `\\?\`. No file has
+			// such a name, so they are resolved here, as real_path does.
+			clean = norm_path(native_path)
+			if native_path.ends_with('\\') && !clean.ends_with('\\') {
+				clean += '\\'
+			}
+		} else {
+			// After `\\.\` Windows resolves them, and drops dots and spaces at the end. It does not
+			// drop them once a separator follows, so that is settled here, and `\\?\` keeps it so.
+			clean = win_full_path(native_path)
+			if has_device_prefix(clean) {
+				clean = '\\\\?\\' + clean[4..]
+			}
+		}
+		// `clean` has no prefix for `\\?\` alone, or for a path too long for win_full_path.
+		return if has_device_prefix(clean) { clean } else { native_path }
+	}
+	return path
+}
+
+// win_device_real_path is real_path for a `path` with a device prefix, and its result keeps one.
+// The name after `\\?\` can't be written without it when it ends in a dot or a space. A path that
+// can't be opened, such as one that does not exist yet, keeps its links.
+fn win_device_real_path(path string) string {
+	$if windows {
+		native_path := win_device_full_path(path)
+		wpath := native_path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
+		mut buf := [max_path_len]u16{}
+		final_path, _ := win_final_path(wpath, &buf[0], max_path_len)
+		return if final_path == '' { native_path } else { final_path }
+	}
+	return path
+}
+
+// win_full_path returns what the Windows functions that take a path make of `path`: an absolute
+// path, without the dots and spaces that they drop. It is empty for a path over 4096 characters.
+fn win_full_path(path string) string {
+	$if windows {
+		wpath := path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
+		mut buf := [max_path_len]u16{}
+		len := C.GetFullPathName(wpath, max_path_len, &buf[0], 0)
+		if len >= u32(max_path_len) {
+			return ''
+		}
+		return unsafe { string_from_wide2(&buf[0], int(len)) }
+	}
+	return path
+}
+
 // real_path returns the full absolute path for fpath, with all relative ../../, symlinks and so on resolved.
 // See http://pubs.opengroup.org/onlinepubs/9699919799/functions/realpath.html
 // Also https://insanecoding.blogspot.com/2007/11/pathmax-simply-isnt.html
@@ -1476,34 +1572,21 @@ pub fn real_path(fpath string) string {
 		mut res := ''
 		$if windows {
 			pu16_fullpath := unsafe { &u16(&fullpath[0]) }
-			// gets handle with GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING,
-			// FILE_FLAG_BACKUP_SEMANTICS, 0
-			// FILE_FLAG_BACKUP_SEMANTICS (0x02000000) is needed to open directories
-			// and resolve directory symlinks properly.
-			// try to open the file to get symbolic link path
 			fpath_wide := fpath.to_wide()
 			defer {
 				unsafe { free(voidptr(fpath_wide)) }
 			}
-			file := C.CreateFile(fpath_wide, 0x80000000, 1, 0, 3, 0x02000000, 0)
-			if file != voidptr(-1) {
-				defer { C.CloseHandle(file) }
-				// https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-getfinalpathnamebyhandlew
-				final_len := C.GetFinalPathNameByHandleW(file, pu16_fullpath, max_path_buffer_size, 0)
-				if final_len < u32(max_path_buffer_size) && final_len != 0 {
-					rt := unsafe { string_from_wide2(pu16_fullpath, int(final_len)) }
-					defer {
-						unsafe { rt.free() }
-					}
-					unsafe { res.free() }
-					res = normalize_windows_extended_path_prefix(rt)
-				} else {
-					if final_len != 0 {
-						eprintln('os.real_path() saw that the file path was too long')
-					}
-					unsafe { res.free() }
+			// try to open the file to get symbolic link path
+			rt, opened := win_final_path(fpath_wide, pu16_fullpath, max_path_len)
+			if opened {
+				defer {
+					unsafe { rt.free() }
+				}
+				unsafe { res.free() }
+				if rt == '' {
 					return fpath.clone()
 				}
+				res = normalize_windows_extended_path_prefix(rt)
 			} else {
 				// if it is not a file C.CreateFile doesn't gets a file handle, use GetFullPath instead
 				ret := C.GetFullPathName(fpath_wide, max_path_len, pu16_fullpath, 0)

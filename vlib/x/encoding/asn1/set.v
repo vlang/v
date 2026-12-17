@@ -82,7 +82,7 @@ fn (mut s Set) payload_with_rule(rule EncodingRule) ![]u8 {
 
 	mut out := []u8{}
 	for field in s.fields {
-		item := unsafe { field }
+		item := field
 		obj := encode_with_rule(item, rule)!
 		out << obj
 	}
@@ -114,7 +114,7 @@ fn Set.decode_with_rule(bytes []u8, loc int, rule EncodingRule) !(Set, int) {
 		if content_pos + length > bytes.len {
 			return error('Not enought bytes to read on')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 	next := content_pos + length
 	set := Set.from_bytes(payload, 1)!
@@ -286,7 +286,7 @@ fn (mut so SetOf[T]) payload_with_rule(rule EncodingRule) ![]u8 {
 	for el in so.fields {
 		// we encounter issues above at here
 		// we can not directly pass el to encode routine
-		elem := unsafe { el }
+		elem := el
 		obj := encode_with_rule(elem, rule)!
 		out << obj
 	}

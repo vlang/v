@@ -26,7 +26,7 @@ pub fn (mut c Cipher) free() {
 	$if prealloc {
 		return
 	}
-	unsafe { c.s.free() }
+	c.s.free()
 }
 
 // new_cipher creates and returns a new Cipher. The key argument should be the
