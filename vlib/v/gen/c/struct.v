@@ -4575,7 +4575,7 @@ fn (mut g FlatGen) index_shared_field_names() {
 // file, so the body memo keeps it per module and file.
 @[direct_array_access]
 fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
-	memo := g.body_context_type_memo()
+	memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.shared_absent.len == 0 {
 		return false
 	}
@@ -4586,7 +4586,7 @@ fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
 
 @[direct_array_access]
 fn (g &FlatGen) note_shared_storage_absent(type_id u32, field string) {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.shared_absent.len == 0 {
 		return
 	}
@@ -5109,7 +5109,7 @@ fn (g &FlatGen) generic_struct_init_instance_type(type_name_id u32) ?types.Type 
 // generic name, which take the C type of the expected or returned value, the
 // answer only depends on the spelling within one body: the body memo keeps it.
 fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.struct_init_names.len == 0 {
 		return g.struct_init_c_type_name_uncached(type_name_id)
 	}
@@ -5274,7 +5274,7 @@ fn cgen_compact_generic_type_id(base u32, args []u32) u32 {
 fn (g &FlatGen) struct_init_import_alias_type_name(type_name_id u32) u32 {
 	// The rewrite depends on the spelling and the current file's imports, which a
 	// body memo keeps fixed.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.alias_type_names.len == 0 {
 		return g.struct_init_import_alias_type_name_uncached(type_name_id)
 	}
@@ -5510,7 +5510,7 @@ fn (g &FlatGen) flattened_generic_struct_c_type_short_name(ct string) string {
 fn (g &FlatGen) find_struct_decl(type_name_id u32) ?StructDeclInfo {
 	// The declaration of a spelling depends on the current file's imports and the
 	// current module, which a body memo keeps fixed.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.struct_decls.len == 0 {
 		return g.find_struct_decl_uncached(type_name_id)
 	}
@@ -6583,7 +6583,7 @@ fn (g &FlatGen) embedded_field_path_for_promoted_selector(base_type types.Type, 
 	// For a struct base the answer depends on its name, the field and the current
 	// file's imports. Most selectors have no promoted path; remember those misses
 	// for the rest of the body.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.promoted_misses.len == 0 {
 		return g.embedded_field_path_for_promoted_selector_uncached(base_type, field_name)
 	}

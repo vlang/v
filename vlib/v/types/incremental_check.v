@@ -434,7 +434,7 @@ fn incremental_write_node(mut b strings.Builder, node &flat.Node, children int) 
 	b.write_string(node.value_text())
 	b.write_u8(0)
 	if node.payload != 0 {
-		payload := flat.node_payload_at(node.payload)
+		payload := unsafe { flat.node_payload_at(node.payload) }
 		// Call type arguments previously occupied value; a payload with only those
 		// arguments must not introduce an empty metadata section in the signature.
 		call_args_only := node.call_type_args().len > 0 && !isnil(payload)
@@ -1040,7 +1040,7 @@ fn (tc &TypeChecker) incremental_touches_generics(f IncrementalFunction, generic
 				return true
 			}
 		}
-		cached_type_ref0 := tc.cached_expr_type_ref(id)
+		cached_type_ref0 := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(cached_type_ref0) && type_mentions_generic_application(cached_type_ref0) {
 			return true
 		}

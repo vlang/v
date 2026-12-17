@@ -3678,11 +3678,19 @@ mut:
 fn enqueue_ownership_drop_roots(tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
 	for type_name_id in tc.ownership_drop_type_names() {
 		type_name := flat.source_type_name(type_name_id)
-		method := if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
-		enqueue(method, mut used, mut queue)
-		lowered := markused_c_name(method)
-		if lowered != method {
-			enqueue(lowered, mut used, mut queue)
+		mut methods := [if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }]
+		if tc.autofree_mode
+			&& tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+			// Autofree prefers free(), but the Drop marker's drop() is the fallback
+			// destructor (see ownership_struct_destructor_method).
+			methods << '${type_name}.drop'
+		}
+		for method in methods {
+			enqueue(method, mut used, mut queue)
+			lowered := markused_c_name(method)
+			if lowered != method {
+				enqueue(lowered, mut used, mut queue)
+			}
 		}
 	}
 }

@@ -4,6 +4,7 @@ import os
 import v.pref
 import v.util.recompilation
 import v.util.vflags
+import v.util.winpath
 
 const args_ = arguments()
 const is_debug = args_.contains('-debug')
@@ -661,7 +662,13 @@ fn compose_v_cmd(vexe string, args []string, source string) string {
 }
 
 fn run_cmd(cmd string) ! {
-	result := exec_cmd(cmd)
+	run_args(os.split_args(cmd) or { panic(err) })!
+}
+
+// run_args takes a list because os.split_args drops one of the two backslashes that start a
+// quoted Windows network path.
+fn run_args(args []string) ! {
+	result := os.exec(args)
 	if result.exit_code != 0 {
 		return error(result.output)
 	}
@@ -873,7 +880,9 @@ fn bootstrap_self_build(vroot string, args []string, final_binary string) ! {
 	}
 	if os.user_os() == 'windows' {
 		filter := os.join_path(vroot, 'cmd', 'tools', 'vc_compat_uint.ps1')
-		run_cmd('powershell -NoProfile -ExecutionPolicy Bypass -File ${os.quoted_path(filter)} -Source ${os.quoted_path(vc_source)} -Destination ${os.quoted_path(compat_source)}')!
+		powershell := winpath.find_powershell()!
+		run_args([powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', filter, '-Source',
+			vc_source, '-Destination', compat_source])!
 		vc_source = compat_source
 	}
 	cc := os.getenv_opt('CC') or {

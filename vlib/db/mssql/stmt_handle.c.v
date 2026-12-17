@@ -26,7 +26,7 @@ fn new_hstmt(hdbc C.SQLHDBC) !HStmt {
 	mut hstmt := C.SQLHSTMT(C.SQL_NULL_HSTMT)
 	// Allocate statement handle
 	retcode = C.SQLAllocHandle(C.SQLSMALLINT(C.SQL_HANDLE_STMT), C.SQLHANDLE(hdbc),
-		unsafe { &C.SQLHANDLE(&hstmt) })
+		&C.SQLHANDLE(&hstmt))
 	check_error(retcode, 'SQLAllocHandle(SQL_HANDLE_STMT)', C.SQLHANDLE(hstmt),
 		C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
 
@@ -220,7 +220,7 @@ fn (mut h HStmt) prepare_read() ! {
 
 		// bind the buffer
 		retcode = C.SQLBindCol(h.hstmt, C.SQLUSMALLINT(i_col), C.SQLSMALLINT(C.SQL_C_CHAR),
-			C.SQLPOINTER(&buff[0]), allocate_size, unsafe { &C.SQLLEN(&h.indicators[i]) })
+			C.SQLPOINTER(&buff[0]), allocate_size, &C.SQLLEN(&h.indicators[i]))
 		check_error(retcode, 'SQLBindCol()', C.SQLHANDLE(h.hstmt), C.SQLSMALLINT(C.SQL_HANDLE_STMT))!
 
 		// record the buffer in HStmt

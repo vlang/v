@@ -4002,7 +4002,7 @@ fn (mut a Arena) push_block(block []u8) {
 			unsafe { np[i] = a.blocks[i] }
 		}
 		unsafe { a.blocks.free() }
-		unsafe { a.blocks = np }
+		a.blocks = np
 	}
 	unsafe { a.blocks[a.n] = block }
 	a.n++
@@ -4011,11 +4011,11 @@ fn (mut a Arena) push_block(block []u8) {
 // track registers an owned array so its backing block is freed in free_all().
 // Retain the header without copying the elements. Never call this on a slice view.
 fn (mut a Arena) track[T](arr []T) {
-	if arr.data == unsafe { nil } {
+	if arr.data == nil {
 		return
 	}
 	// Generic arrays share the builtin header layout; the arena owns this copy.
-	a.push_block(unsafe { *(&[]u8(voidptr(&arr))) })
+	a.push_block(*(&[]u8(voidptr(&arr))))
 }
 
 // push appends `val` to `arr`, growing it by allocating a fresh backing block and

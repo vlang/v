@@ -1661,6 +1661,7 @@ fn (mut index UsedNameIndex) add_used_name(name string) {
 
 // used_name_index returns the index of the used set, building it on first use, or
 // nil for a transformer that also reads the used set of another one.
+@[unsafe]
 fn (mut t Transformer) used_name_index() &UsedNameIndex {
 	if !isnil(t.used_fns_parent) || !isnil(t.used_fns_root) {
 		return unsafe { nil }
@@ -1694,7 +1695,7 @@ fn (mut t Transformer) specialize_generic_struct_methods(specs map[u32]u32, decl
 	if specs.len == 0 {
 		return false
 	}
-	index := t.used_name_index()
+	index := unsafe { t.used_name_index() }
 	fallback_method_names := if isnil(index) {
 		t.used_generic_method_names()
 	} else {

@@ -518,6 +518,19 @@ pub fn (t TargetData) is_linux() bool {
 	}
 }
 
+// is_amd64 reports whether the target architecture is amd64. An empty arch means
+// the compiler host, like an empty os in is_linux.
+pub fn (t TargetData) is_amd64() bool {
+	if t.arch.len > 0 {
+		return t.arch in ['amd64', 'x64']
+	}
+	$if amd64 {
+		return true
+	} $else {
+		return false
+	}
+}
+
 // Module represents module data used by ssa.
 @[heap]
 pub struct Module {

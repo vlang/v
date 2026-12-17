@@ -281,11 +281,10 @@ pub fn (mut conn Connection) exec(query string, params []Param) !Result {
 			sz = 4096
 		}
 		cols[i].buf = []u8{len: sz}
-		unsafe {
-			rc = C.OCIDefineByPos(stmt, &cols[i].define, conn.err, u32(i + 1),
-				voidptr(cols[i].buf.data), i32(cols[i].buf.len), u16(sqlt_str),
-				voidptr(&cols[i].ind), voidptr(&cols[i].rlen), voidptr(&cols[i].rcode), u32(oci_default))
-		}
+		rc = C.OCIDefineByPos(stmt, &cols[i].define, conn.err, u32(i + 1),
+			voidptr(cols[i].buf.data), i32(cols[i].buf.len), u16(sqlt_str),
+			voidptr(&cols[i].ind), voidptr(&cols[i].rlen), voidptr(&cols[i].rcode), u32(oci_default))
+
 		conn.check(rc, 'OCIDefineByPos')!
 
 		name := if name_len > 0 && name_ptr != &char(0) {

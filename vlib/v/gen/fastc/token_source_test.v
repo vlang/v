@@ -15,13 +15,13 @@ fn test_token_source45_actual_layout_default_and_empty_sources() {
 	assert isnil(empty.source)
 	assert !empty.has_source()
 	assert empty.source_text() == ''
-	assert isnil(fastc_token_source(''))
-	assert empty == FastcExpressionToken{ source: fastc_token_source('') }
-	assert [empty] == [FastcExpressionToken{ source: fastc_token_source('') }]
+	assert isnil(unsafe { fastc_token_source('') })
+	assert empty == FastcExpressionToken{ source: unsafe { fastc_token_source('') } }
+	assert [empty] == [FastcExpressionToken{ source: unsafe { fastc_token_source('') } }]
 }
 
 fn token_source45_returned(text string) FastcExpressionToken {
-	return FastcExpressionToken{ tok: .name, lit: 'logical_name', source: fastc_token_source(text), typ: flat.source_type_int }
+	return FastcExpressionToken{ tok: .name, lit: 'logical_name', source: unsafe { fastc_token_source(text) }, typ: flat.source_type_int }
 }
 
 fn test_token_source45_preserves_headers_contents_and_shared_copy_lifetimes() {
@@ -50,14 +50,14 @@ fn test_token_source45_preserves_headers_contents_and_shared_copy_lifetimes() {
 }
 
 fn test_token_source45_content_equality_ignores_payload_identity_and_compares_every_logical_field() {
-	left := FastcExpressionToken{ tok: .name, lit: 'value', source: fastc_token_source('rendered'), typ: flat.source_type_int }
-	right := FastcExpressionToken{ tok: .name, lit: 'value', source: fastc_token_source('rendered'.clone()), typ: flat.source_type_int }
+	left := FastcExpressionToken{ tok: .name, lit: 'value', source: unsafe { fastc_token_source('rendered') }, typ: flat.source_type_int }
+	right := FastcExpressionToken{ tok: .name, lit: 'value', source: unsafe { fastc_token_source('rendered'.clone()) }, typ: flat.source_type_int }
 	assert voidptr(left.source) != voidptr(right.source)
 	assert left == right
 	assert [left] == [right]
 	assert [left].clone() == [right]
 	for changed in [
-		FastcExpressionToken{ ...right, source: fastc_token_source('different') },
+		FastcExpressionToken{ ...right, source: unsafe { fastc_token_source('different') } },
 		FastcExpressionToken{ ...right, unsafe_depth: 1 },
 		FastcExpressionToken{ ...right, tok: .number },
 		FastcExpressionToken{ ...right, chan_element_type: flat.source_type_int },
@@ -78,7 +78,7 @@ fn test_token_source45_renderer_and_debug_keep_synthetic_text_and_original_spell
 	prefs := pref.new_preferences()
 	g := Parser{ prefs: prefs, s: scanner.new_scanner(prefs, .normal), selfhost: true }
 	for kind in [token.Token.name, .string] {
-		atom := FastcExpressionToken{ tok: kind, lit: 'original', source: fastc_token_source('synthetic_value'), typ: flat.source_type_int }
+		atom := FastcExpressionToken{ tok: kind, lit: 'original', source: unsafe { fastc_token_source('synthetic_value') }, typ: flat.source_type_int }
 		assert g.render_raw_expression_tokens([atom]) or { panic('missing source') } == 'synthetic_value'
 		assert g.render_call_argument_expression([atom], flat.source_type_int) or { panic('missing argument source') } == 'synthetic_value'
 		assert fastc_expression_tokens_debug([atom]) == '${kind.str()}:original'
@@ -100,8 +100,8 @@ struct TokenSourceAliases53 {
 }
 
 fn test_token_source_aliases_preserve_token_content_and_pointer_identity() {
-	left := FastcExpressionToken{ tok: .name, lit: 'value', source: fastc_token_source('rendered'), typ: flat.source_type_int }
-	right := FastcExpressionToken{ tok: .name, lit: 'value', source: fastc_token_source('rendered'.clone()), typ: flat.source_type_int }
+	left := FastcExpressionToken{ tok: .name, lit: 'value', source: unsafe { fastc_token_source('rendered') }, typ: flat.source_type_int }
+	right := FastcExpressionToken{ tok: .name, lit: 'value', source: unsafe { fastc_token_source('rendered'.clone()) }, typ: flat.source_type_int }
 	assert voidptr(left.source) != voidptr(right.source)
 	alias_left := TokenSourceAlias53(left)
 	alias_right := TokenSourceAlias53(right)

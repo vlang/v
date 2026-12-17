@@ -538,7 +538,7 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 	$if !net_nonblocking_sockets ? {
 		socket_error_message(res,
 			'listening on ${saddr} with maximum backlog pending queue of ${options.backlog}, failed')!
-		return &TcpListener(unsafe { nil }) // for compiler passed
+		return &TcpListener(nil) // for compiler passed
 	} $else {
 		// non-blocking sockets may also not succeed immediately when they listen() and need to check the status and take action accordingly.
 		for {
@@ -795,7 +795,7 @@ fn tcp_connect_ready(handle int) !bool {
 		timeout := C.timeval{
 			tv_sec: u64(connect_timeout / time.second)
 		}
-		count := socket_error(C.select(0, unsafe { nil }, &writable, &failed, &timeout))!
+		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
 		return count > 0
 	} $else {
 		return select(handle, .write, connect_timeout)

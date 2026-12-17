@@ -91,6 +91,7 @@ struct ReceiverSuffixIndexBuild {}
 
 // start_receiver_suffix_index builds the receiver-method suffix index at once
 // when v3 is built with the internal `v3_no_parallel` define.
+@[unsafe]
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	t.rebuild_receiver_method_suffix_index()
 	return unsafe { nil }
