@@ -17765,6 +17765,18 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 			// and wrap (`1 << 51`); widen the lhs so the shift happens in 64 bits.
 			if node.op == .power {
 				g.power_expr_string(lhs, rhs, g.usable_expr_type(id))
+			} else if node.op in [.left_shift, .right_shift] && !g.expr_is_in_translated_file(id)
+				&& g.value_c_type(g.usable_expr_type(id)) in ['i64', 'u64'] {
+				// `-1 << 40`, `(1 << 20) << 20` and `65536 >> 40` are 64-bit shifts in V, but C
+				// shifts an unsuffixed literal operand at its 32-bit `int` width. Shift in the
+				// result type, as runtime code does; a left shift is done on `u64`, so a result
+				// in the sign bit is not undefined.
+				ct := g.value_c_type(g.usable_expr_type(id))
+				if node.op == .left_shift {
+					'((${ct})((u64)(${lhs}) << (${rhs})))'
+				} else {
+					'(((${ct})(${lhs})) >> (${rhs}))'
+				}
 			} else if node.op == .left_shift && g.shift_needs_64bit_widening(&node) {
 				'((u64)(${lhs})) << (${rhs})'
 			} else if g.int_literal_arith_needs_64bit_widening(&node) {
@@ -18938,8 +18950,39 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
-		else { g.gen_operator_expr(id, node) }
+		else {
+			narrow_ct := g.narrow_int_operation_c_type(id, node)
+			if narrow_ct != '' {
+				// C computes `u8(255) + u8(1)` as the `int` 256; V gives the `u8` 0. Wrap
+				// the result in its own type, so every use sees the V value.
+				g.write('(${narrow_ct})(')
+				g.gen_operator_expr(id, node)
+				g.write(')')
+			} else {
+				g.gen_operator_expr(id, node)
+			}
+		}
 	}
+}
+
+// narrow_int_operation_c_type returns the C type of an operation whose V type is `i8`,
+// `u8`, `i16` or `u16` and whose C value may lie outside that type, because C promotes
+// the operands to `int`: `+`, `-`, `*`, `<<`, a negation or a complement. For any other
+// expression it returns ''.
+fn (mut g FlatGen) narrow_int_operation_c_type(id flat.NodeId, node &flat.Node) string {
+	if node.kind == .infix {
+		if node.op !in [.plus, .minus, .mul, .left_shift] {
+			return ''
+		}
+	} else if node.kind == .prefix {
+		if node.op !in [.minus, .bit_not] {
+			return ''
+		}
+	} else {
+		return ''
+	}
+	ct := g.value_c_type(g.usable_expr_type(id))
+	return if ct in ['i8', 'u8', 'i16', 'u16'] { ct } else { '' }
 }
 
 fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
@@ -29295,7 +29338,7 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 			// binary I/O helpers, so they need addressable storage rather than a macro.
 			g.writeln('static const ${ct} ${qname} = ${expr_str};')
 		} else {
-			g.writeln('#define ${qname} (${expr_str})')
+			g.writeln('#define ${qname} ${const_macro_value(ct, expr_str)}')
 		}
 	} else if fixed := array_fixed_type(unalias_type(v_type)) {
 		// An alias whose underlying type is a fixed array still declares a C
@@ -29322,6 +29365,16 @@ fn (mut g FlatGen) emit_const(name string, val_id flat.NodeId) {
 
 // name_collides_with_struct_field reports whether a name is the C name of any struct
 // field, building the set lazily on first use.
+// const_macro_value returns the C macro body for a scalar constant of C type `ct`.
+// C evaluates `i8`, `i16` and `u16` operands as `int`, so `u16(1) - u16(3)` is -2 there;
+// the cast keeps the value that V gives the constant (65534) wherever the macro is used.
+fn const_macro_value(ct string, expr string) string {
+	if ct in ['i8', 'i16', 'u16'] {
+		return '((${ct})(${expr}))'
+	}
+	return '(${expr})'
+}
+
 fn (mut g FlatGen) name_collides_with_struct_field(name string) bool {
 	if g.field_name_set.len == 0 {
 		for _, fields in g.tc.structs {
@@ -30234,9 +30287,16 @@ fn (g &FlatGen) int_literal_arith_operand(id flat.NodeId) bool {
 		.int_literal { !g.expr_is_in_translated_file(id) }
 		.paren { node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0)) }
 		.prefix {
-			node.op == .minus && node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0))
+			node.op in [.minus, .bit_not] && node.children_count == 1
+				&& g.int_literal_arith_operand(g.a.child(&node, 0))
 		}
-		.infix { g.int_literal_arith_needs_64bit_widening(&node) }
+		// Any operation on literals alone has the literal type, so its operands count too:
+		// `(65536 ^ 6) * ~2147483647` is a 64-bit product.
+		.infix {
+			node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift]
+				&& node.children_count == 2 && g.int_literal_arith_operand(g.a.child(&node, 0))
+				&& g.int_literal_arith_operand(g.a.child(&node, 1))
+		}
 		else { false }
 	}
 }

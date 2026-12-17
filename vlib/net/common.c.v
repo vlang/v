@@ -123,13 +123,13 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 	if timeout == infinite_timeout {
 		match test {
 			.read {
-				socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &C.timeval(unsafe { nil })))!
+				socket_error(C.select(handle + 1, &set, nil, nil, &C.timeval(nil)))!
 			}
 			.write {
-				socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &C.timeval(unsafe { nil })))!
+				socket_error(C.select(handle + 1, nil, &set, nil, &C.timeval(nil)))!
 			}
 			.except {
-				socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &C.timeval(unsafe { nil })))!
+				socket_error(C.select(handle + 1, nil, nil, &set, &C.timeval(nil)))!
 			}
 		}
 	} else {
@@ -141,13 +141,13 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 		}
 		match test {
 			.read {
-				socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, &tt))!
+				socket_error(C.select(handle + 1, &set, nil, nil, &tt))!
 			}
 			.write {
-				socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, &tt))!
+				socket_error(C.select(handle + 1, nil, &set, nil, &tt))!
 			}
 			.except {
-				socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, &tt))!
+				socket_error(C.select(handle + 1, nil, nil, &set, &tt))!
 			}
 		}
 	}

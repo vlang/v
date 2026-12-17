@@ -56,7 +56,7 @@ pub fn (mut ctx Context) after(ms int, cb AfterCallback, arg u64) Result {
 // here only costs performance, never correctness: the inline fallback answers
 // with the same response and timing, on the caller's thread.
 fn (ctx &Context) has_live_transport() bool {
-	if ctx.conn != unsafe { nil } {
+	if ctx.conn != nil {
 		return true
 	}
 	return ctx.client_fd > 2
@@ -80,7 +80,7 @@ fn after_timer(mut ctx Context, arena voidptr) {
 		if msg := recover() {
 			eprintln('[veb] deferred response for "${ctx.req.url}" panicked: ${msg}')
 		}
-		if ctx.conn != unsafe { nil } {
+		if ctx.conn != nil {
 			ctx.conn.close() or {}
 		}
 		// The append worker left this arena before starting the timer. Free it

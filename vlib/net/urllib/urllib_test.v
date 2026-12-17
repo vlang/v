@@ -328,6 +328,23 @@ fn test_path_backslash_is_escaped_on_output() {
 	assert quoted.str() == "http://example.com/a'b"
 }
 
+fn test_escaped_path_requires_raw_path_to_decode_to_path() {
+	// raw_path is only trusted when it decodes back to path, like Go's EscapedPath.
+	u := urllib.URL{
+		path:     '/foo'
+		raw_path: '/bar'
+	}
+	assert u.escaped_path() == '/foo'
+	assert urllib.URL{
+		path:     '/foo/bar'
+		raw_path: '/foo%2fbar'
+	}.escaped_path() == '/foo%2fbar'
+	assert urllib.URL{
+		path:     '/a b'
+		raw_path: '/a%zz'
+	}.escaped_path() == '/a%20b'
+}
+
 const test_query_round_trips = ['', '?', '??', '?a=1?', 'mailto:user@example.com?a=1?',
 	'/p?a=1?#fragment?']!
 

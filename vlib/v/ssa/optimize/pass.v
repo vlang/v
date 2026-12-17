@@ -195,6 +195,7 @@ fn (p Mem2regPass) run(mut m ssa.Module, mut ctx PassContext) {
 	pass_large_params_by_reference(mut m)
 	propagate_copy_destinations(mut m)
 	duplicate_phi_returns(mut m)
+	split_string_phis(mut m)
 }
 
 // SimplifyPhiPass simplifies phi nodes after SSA construction.
