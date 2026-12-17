@@ -18263,6 +18263,20 @@ fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node
 			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
 			|| rhs_type.source_type_id() == flat.source_type_unknown
 		if invalid_return_count {
+			// A generic receiver's method may only have a return type after
+			// specialization. Do not mark the declared values as invalid here.
+			if tc.cur_fn_is_generic_template() && rhs.kind == .call {
+				if callee := tc.nonempty_child_of_kind(&rhs, 0, .selector) {
+					receiver_type := tc.resolve_type(tc.a.child(callee, 0))
+					if receiver_type is Unknown && receiver_type.generic
+						&& tc.active_generic_param_id(receiver_type.placeholder) {
+						for lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, unknown_type('generic method return'), tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
+					}
+				}
+			}
 			if call_name := tc.assignment_rhs_call_name(rhs_id) {
 				if tc.should_diagnose(id) {
 					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
