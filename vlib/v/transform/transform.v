@@ -26248,6 +26248,9 @@ fn (mut t Transformer) transform_or_expr(id NodeId, node Node) NodeId {
 	if t.is_array_index_or_expr(node) { return t.transform_array_index_or_expr(id, node) }
 	if t.is_string_slice_or_expr(node) { return t.transform_string_slice_or_expr(id, node) }
 	if !t.is_optional_type_name(expr_type_source_id_4) {
+		if elided := t.elide_proven_owned_or_expr(node, expr_id, value_type) {
+			return elided
+		}
 		return t.preserve_or_expr_for_codegen(id, node)
 	}
 	return t.lower_or_expr_to_temp(id, node)

@@ -112,7 +112,69 @@ fn main() {
 }
 "
 
+// The program from issue #34359: an elided `or` whose payload owns heap storage
+// must be cloned into the new local, or the local and the smartcast source both
+// free it.
+const elided_or_heap_payload_smartcast_source = r"struct Val {
+	s string
+}
+struct Restart {
+	value ?Val
+}
+struct Other {}
+type SeqOption = Other | Restart
+fn use_val(v Val) !int {
+	if v.s == 'bad' {
+		return error('bad')
+	}
+	return v.s.len
+}
+fn run(options []SeqOption) !int {
+	mut n := 0
+	for option in options {
+		match option {
+			Restart {
+				if option.value != none {
+					given := option.value or { Val{} }
+					n = use_val(given)!
+				}
+			}
+			Other {}
+		}
+	}
+	return n
+}
+fn main() {
+	println(run([SeqOption(Restart{
+		value: Val{'abc'.repeat(2)}
+	})]) or { 0 })
+}
+"
+
+// The same heap payload without a smartcast, where the transformer elides the `or`.
+const elided_or_heap_payload_source = r"struct Val {
+	s string
+}
+struct Restart {
+	value ?Val
+}
+fn main() {
+	r := Restart{
+		value: Val{'abc'.repeat(2)}
+	}
+	if r.value != none {
+		given := r.value or { Val{} }
+		println(given.s)
+	}
+	println(r.value or { Val{} }.s.len)
+}
+"
+
 fn run_autofree_source(name string, source string) ! {
+	run_autofree_source_output(name, source)!
+}
+
+fn run_autofree_source_output(name string, source string) !string {
 	root := os.join_path(os.vtmp_dir(), 'autofree_scope_drop_${name}_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
@@ -123,6 +185,7 @@ fn run_autofree_source(name string, source string) ! {
 	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
 		'-gc', 'none', 'run', source_file])
 	assert out.exit_code == 0, '${name}: ${out.output}'
+	return out.output
 }
 
 fn test_struct_pointer_eq_helper_keeps_scope_drops() {
@@ -139,6 +202,16 @@ fn test_elided_or_block_with_nested_scope_keeps_scope_drop_slots() {
 
 fn test_elided_smartcast_or_block_with_nested_scope_keeps_scope_drop_slots() {
 	run_autofree_source('elided_or_nested_smartcast', elided_or_block_nested_scope_smartcast_source)!
+}
+
+fn test_elided_smartcast_or_clones_heap_payload() {
+	out := run_autofree_source_output('elided_or_heap_smartcast', elided_or_heap_payload_smartcast_source)!
+	assert out.trim_space() == '6'
+}
+
+fn test_elided_or_clones_heap_payload() {
+	out := run_autofree_source_output('elided_or_heap', elided_or_heap_payload_source)!
+	assert out.trim_space() == 'abcabc\n6'
 }
 
 // A local initialized from a call whose return summary proves a fresh string

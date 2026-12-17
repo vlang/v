@@ -1571,7 +1571,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		t.pending_stmts = outer_pending
 		t.pending_stmts << prelude
 		t.skip_elided_or_body_scope_slots(body_id)
-		return new_expr
+		return t.clone_elided_or_payload(expr_id, new_expr, value_type)
 	}
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id)
 	new_expr_type = t.node_type(new_expr)
@@ -1582,7 +1582,7 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 			t.pending_stmts = outer_pending
 			t.pending_stmts << prelude
 			t.skip_elided_or_body_scope_slots(body_id)
-			return new_expr
+			return t.clone_elided_or_payload(expr_id, new_expr, value_type)
 		}
 	}
 
@@ -1775,6 +1775,39 @@ fn (mut t Transformer) skip_elided_or_body_scope_slots(body_id NodeId) {
 	marker := t.make_block([]NodeId{})
 	t.a.nodes[marker].value = '${consume_scope_drops_block_prefix}${slots}'
 	t.pending_stmts << marker
+}
+
+// clone_elided_or_payload clones the payload of an `or` whose body was elided,
+// exactly like the success branch of a lowered `or` does: the result owns its
+// storage, so it must not share it with the optional source it was read from.
+fn (mut t Transformer) clone_elided_or_payload(expr_id NodeId, value NodeId, value_type u32) NodeId {
+	if t.borrowed_projection_clone_required(expr_id, value_type)
+		&& !t.is_builtin_ierror_interface_name(value_type)
+		&& types.unalias_type(t.tc.parse_type(value_type)) is types.Interface {
+		return t.clone_unwrapped_interface(value, t.resolve_interface_type_name(value_type))
+	}
+	return t.clone_borrowed_storage_projection(expr_id, value, value_type)
+}
+
+// elide_proven_owned_or_expr drops the `or` body of a source that a preceding check
+// already proved present (`if x.value != none { y := x.value or { ... } }`), when the
+// payload borrows storage that ownership must clone. Codegen would otherwise elide the
+// body itself and copy the payload without the clone, so the new local and the source
+// would both free the same storage.
+fn (mut t Transformer) elide_proven_owned_or_expr(node Node, expr_id NodeId, value_type u32) ?NodeId {
+	if node.children_count < 2 || node.value in ['!', '?'] || !is_nonvoid_type(value_type)
+		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
+		return none
+	}
+	expr_type := t.node_type(expr_id)
+	if t.is_optional_type_name(expr_type)
+		|| t.normalize_type_alias(expr_type) != t.normalize_type_alias(value_type) {
+		return none
+	}
+	_, body_id := t.operands(node)
+	new_expr := t.transform_expr(expr_id)
+	t.skip_elided_or_body_scope_slots(body_id)
+	return t.clone_elided_or_payload(expr_id, new_expr, value_type)
 }
 
 fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId {
