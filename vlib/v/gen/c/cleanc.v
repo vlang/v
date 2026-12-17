@@ -18950,8 +18950,39 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 		.select_stmt {
 			g.gen_select(id, node, true)
 		}
-		else { g.gen_operator_expr(id, node) }
+		else {
+			narrow_ct := g.narrow_int_operation_c_type(id, node)
+			if narrow_ct != '' {
+				// C computes `u8(255) + u8(1)` as the `int` 256; V gives the `u8` 0. Wrap
+				// the result in its own type, so every use sees the V value.
+				g.write('(${narrow_ct})(')
+				g.gen_operator_expr(id, node)
+				g.write(')')
+			} else {
+				g.gen_operator_expr(id, node)
+			}
+		}
 	}
+}
+
+// narrow_int_operation_c_type returns the C type of an operation whose V type is `i8`,
+// `u8`, `i16` or `u16` and whose C value may lie outside that type, because C promotes
+// the operands to `int`: `+`, `-`, `*`, `<<`, a negation or a complement. For any other
+// expression it returns ''.
+fn (mut g FlatGen) narrow_int_operation_c_type(id flat.NodeId, node &flat.Node) string {
+	if node.kind == .infix {
+		if node.op !in [.plus, .minus, .mul, .left_shift] {
+			return ''
+		}
+	} else if node.kind == .prefix {
+		if node.op !in [.minus, .bit_not] {
+			return ''
+		}
+	} else {
+		return ''
+	}
+	ct := g.value_c_type(g.usable_expr_type(id))
+	return if ct in ['i8', 'u8', 'i16', 'u16'] { ct } else { '' }
 }
 
 fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
