@@ -1,0 +1,32 @@
+module main
+
+import os
+import v.util.vtest.native_fixture
+
+const native_test_compiler = os.join_path(os.vtmp_dir(), 'arm64_prod_opt_compiler_${os.getpid()}')
+
+fn testsuite_end() {
+	os.rm(native_test_compiler) or {}
+}
+
+// Reassigned pointer locals, loop reads of by-value string and array fields,
+// and inline memcpy/memmove of every small size must give the same results
+// as the C backend under -prod.
+fn test_native_prod_optimizations_match_expected_output() {
+	$if macos && arm64 {
+		root := os.join_path(os.vtmp_dir(), 'arm64_prod_opt_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer { os.rmdir_all(root) or {} }
+		path := os.join_path(root, 'prog.v')
+		os.cp(os.join_path(@VEXEROOT, 'vlib', 'v', 'gen', 'arm64', 'testdata',
+			'prod_optimizations.vv'), path)!
+		output := os.join_path(root, 'prog')
+		build := native_fixture.run('arm64', @VEXE, native_test_compiler, ['env', 'VFLAGS=', @VEXE,
+			'-prod', '-b', 'arm64', '-gc', 'none', '-prealloc', '-nocache', '-o', output, path])
+		assert build.exit_code == 0, build.output
+		run := os.execute(output)
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space().split_into_lines() == ['15', '15204265544333524439',
+			'12728163220216855018', '2420']
+	}
+}

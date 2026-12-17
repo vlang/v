@@ -1,0 +1,67 @@
+module main
+
+struct Node {
+	next  &Node = unsafe { nil }
+	value int
+}
+
+// A reassigned pointer local walks the list.
+@[noinline]
+fn list_sum(head &Node) int {
+	mut sum := 0
+	mut node := unsafe { head }
+	for node != unsafe { nil } {
+		sum += node.value
+		node = node.next
+	}
+	return sum
+}
+
+// Fields of by-value parameters are read inside loops.
+@[noinline]
+fn mix(seed u64, parts []u32, text string) u64 {
+	mut hash := seed
+	for i in 0 .. parts.len {
+		hash = (hash ^ u64(parts[i])) * 1_099_511_628_211
+	}
+	for i in 0 .. text.len {
+		hash = (hash ^ u64(text[i])) * 1_099_511_628_211
+	}
+	return hash
+}
+
+fn main() {
+	mut head := &Node{value: 1}
+	for i in 2 .. 6 {
+		head = &Node{next: head, value: i}
+	}
+	println(list_sum(head))
+	println(mix(7, [u32(1), 2, 3], 'abc'))
+	// Variable-length copies of every small size, overlapping or not.
+	mut sum := u64(0)
+	for n in 0 .. 70 {
+		for d in [-3, -1, 1, 5, 17] {
+			mut buf := []u8{len: 128, init: u8(index * 7 + 1)}
+			unsafe { C.memmove(&buf[40 + d], &buf[40], n) }
+			for i, b in buf {
+				sum = sum * 31 + u64(b) * u64(i + 1)
+			}
+			mut dst := []u8{len: 128}
+			unsafe { C.memcpy(&dst[3], &buf[11], n) }
+			for i, b in dst {
+				sum = sum * 31 + u64(b) * u64(i + 1)
+			}
+		}
+	}
+	println(sum)
+	src := 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+	mut joined := 0
+	for n in 0 .. 40 {
+		a := src[n % 7..n % 7 + n]
+		s := '${a}-${a}+${a}'
+		if s == a + '-' + a + '+' + a {
+			joined += s.len
+		}
+	}
+	println(joined)
+}
