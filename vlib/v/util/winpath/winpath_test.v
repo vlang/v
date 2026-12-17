@@ -27,6 +27,40 @@ fn test_a_full_path_is_the_one_windows_makes() {
 	}
 }
 
+fn test_find_powershell_prefers_powershell_and_falls_back_to_pwsh() ! {
+	root := os.join_path(os.abs_path(os.vtmp_dir()), 'find powershell ${os.getpid()}')
+	old_path := os.getenv('PATH')
+	defer {
+		os.setenv('PATH', old_path, true)
+		os.rmdir_all(root) or {}
+	}
+	powershell := os.join_path(root, 'windows powershell', 'powershell.exe')
+	pwsh := os.join_path(root, 'powershell 7', 'pwsh.exe')
+	empty := os.join_path(root, 'empty')
+	os.mkdir_all(empty)!
+	for program in [powershell, pwsh] {
+		os.mkdir_all(os.dir(program))!
+		os.write_file(program, '')!
+		os.chmod(program, 0o755)!
+	}
+	for folders, expected in {
+		os.dir(powershell):                                         powershell
+		os.dir(pwsh):                                               pwsh
+		[os.dir(powershell), os.dir(pwsh)].join(os.path_delimiter): powershell
+		[os.dir(pwsh), os.dir(powershell)].join(os.path_delimiter): powershell
+	} {
+		os.setenv('PATH', folders, true)
+		assert winpath.find_powershell()! == expected, folders
+	}
+	os.setenv('PATH', empty, true)
+	if found := winpath.find_powershell() {
+		assert false, 'found ${found}'
+	} else {
+		assert err.msg().contains('powershell.exe'), err.msg()
+		assert err.msg().contains('pwsh.exe'), err.msg()
+	}
+}
+
 // A path that is no whole one is taken from the folder that is current, also when that is a link,
 // which is not followed, with `..` as text.
 fn test_a_path_is_taken_from_the_current_folder_and_not_from_where_it_leads() ! {

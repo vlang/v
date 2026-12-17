@@ -40,3 +40,18 @@ fn test_a_narrow_operation_in_a_wider_context() {
 	values := [u32(u8(200) + u8(100)), u32(200) + u32(100)]
 	assert values == [u32(44), 300]
 }
+
+// An explicit cast is typed, so `u8 + int(1)` is an `int` operation and does not wrap
+// like an untyped literal would.
+fn test_an_explicit_cast_operand_widens_a_narrow_operation() {
+	a := u8(255)
+	b := i16(32767)
+	sum := a + int(1)
+	assert sizeof(sum) == sizeof(int)
+	assert sizeof(a + int(1)) == sizeof(int)
+	assert sum == 256
+	assert a + (int(1)) == 256
+	assert int(1) + a == 256
+	assert b + int(1) == 32768
+	assert a + 1 == 0
+}

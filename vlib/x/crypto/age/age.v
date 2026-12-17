@@ -12,9 +12,9 @@ import crypto.rand
 import crypto.scrypt
 import crypto.sha256
 import crypto.subtle
+import crypto.x25519
 import x.crypto.chacha20
 import x.crypto.chacha20poly1305
-import x.crypto.curve25519
 
 // file_key_size is the size of the symmetric age file key in bytes.
 const file_key_size = 16
@@ -116,7 +116,7 @@ pub fn generate_identity() !string {
 // identity_to_recipient returns the X25519 recipient string for an identity.
 pub fn identity_to_recipient(identity string) !string {
 	seed := decode_identity(identity)!
-	mut private_key := curve25519.PrivateKey.new_from_seed(seed)!
+	private_key := x25519.PrivateKey.new_from_seed(seed)!
 	public_key := private_key.public_key()!.bytes()!
 	return bech32_encode(bech32_hrp_recipient, convert_bits(public_key, 8, 5, true)!)
 }
@@ -150,7 +150,7 @@ fn decode_recipient(recipient string) ![]u8 {
 
 // wrap_x25519 wraps file_key for an X25519 recipient public key.
 fn wrap_x25519(file_key []u8, recipient []u8) !Stanza {
-	mut ephemeral := curve25519.PrivateKey.new()!
+	ephemeral := x25519.PrivateKey.new()!
 	ephemeral_share := ephemeral.public_key()!.bytes()!
 	shared_secret := ephemeral.x25519(recipient)!
 	mut salt := ephemeral_share.clone()
@@ -179,7 +179,7 @@ fn unwrap_x25519(stanza Stanza, seed []u8) !UnwrapResult {
 	if stanza.body.len != file_key_size + stream_tag_size {
 		return header_error('X25519 stanza body must be ${file_key_size + stream_tag_size} bytes')
 	}
-	mut private_key := curve25519.PrivateKey.new_from_seed(seed)!
+	private_key := x25519.PrivateKey.new_from_seed(seed)!
 	shared_secret := private_key.x25519(share) or {
 		return header_error('invalid X25519 share: ${err.msg()}')
 	}

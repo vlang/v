@@ -60,7 +60,7 @@ fn on_terminating_signal(sig os.Signal) {
 fn hook_signal(sig os.Signal) {
 	$if windows {
 		prev := os.signal_opt(sig, on_terminating_signal) or { return }
-		if voidptr(prev) != unsafe { nil } {
+		if voidptr(prev) != nil {
 			os.signal_opt(sig, prev) or {}
 		}
 	} $else {

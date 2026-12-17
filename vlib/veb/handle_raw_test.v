@@ -286,3 +286,24 @@ fn test_handle_raw_static_conditional_non_retrieval_is_405() {
 		assert resp.body != '<h1>index</h1>', cases[i]
 	}
 }
+
+// BrokenRawApp has a handler with two path attributes, which the route
+// generator rejects.
+struct BrokenRawApp {}
+
+@['/one'; '/two']
+fn (mut app BrokenRawApp) broken(mut ctx RawContext) Result {
+	return ctx.text('unreachable')
+}
+
+fn test_handle_raw_route_configuration_error_is_a_complete_500() {
+	// A route configuration error is logged and answered with a framed 500,
+	// not an empty response or a panic.
+	mut app := BrokenRawApp{}
+	resp := http.parse_response(handle_raw[BrokenRawApp, RawContext](mut app,
+		'GET /one HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()) or {
+		panic(err)
+	}
+	assert resp.status_code == int(http.Status.internal_server_error)
+	assert resp.body == '500 Internal Server Error'
+}

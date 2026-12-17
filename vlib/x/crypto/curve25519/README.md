@@ -1,53 +1,37 @@
 # curve25519
-------------
-This module implement Diffie-Hellman key exchange mechanism (ECDHA) based on elliptic curve 
-known as Curve25519 in pure V.
 
-## About curve25519
+This module moved to `crypto.x25519`. The old path is deprecated: it still works, but the compiler
+prints a notice for it. Switch before 2027-06-30.
 
-From wikipedia, Curve25519 is an elliptic curve used in elliptic-curve cryptography (ECC) 
-offering 128 bits of security (256-bit key size) and designed for use with the elliptic 
-curve Diffie–Hellman (ECDH) key agreement scheme. 
-It is one of the fastest curves in ECC, and is not covered by any known patents. 
-The reference implementation is public domain software. The original Curve25519 paper defined it as 
-a Diffie–Hellman (DH) function. 
-Daniel J. Bernstein has since proposed that the name "Curve25519" be used for the underlying curve,
-and the name "X25519" for the DH function Curve25519 is an elliptic curve 
-that offers 128 security bits 
-and is designed for use in the Elliptic Curve Diffie-Hellman (ECDH) key agreement key design scheme.
+The types, methods and functions here are the same as before the move. Only the curve arithmetic
+now comes from `crypto.x25519`.
 
-Examples
---------
-```v
-import x.crypto.curve25519
+The types of the two modules are separate. To pass a key from one to the other, use its bytes:
+`x25519.PrivateKey.new_from_seed(old_key.bytes()!)!` for a private key and
+`x25519.PublicKey.new_from_bytes(old_key.bytes()!)!` for a public key.
 
-fn main() {
-	// For example, two peers, Alice and Bob, want to create a shared secret together
-	//
-	// Alice generates a private key
-	mut alice_pvkey := curve25519.PrivateKey.new()!
-	// Alice's PublicKey to be shared with Bob
-	alice_pbkey := alice_pvkey.public_key()!
+To switch, change the import and remove `mut` from the arguments:
 
-	// The other peer, Bob, has a different private key
-	mut bob_pvkey := curve25519.PrivateKey.new()!
-	// Bob's public key to be shared with Alice
-	bob_pbkey := bob_pvkey.public_key()!
-
-	// Let the two peers exchange their respective public keys
-	//
-	// Alice derives the shared secret, using her own private key, and the public key that Bob shared
-	alice_shared_sec := curve25519.derive_shared_secret(mut alice_pvkey, bob_pbkey)!
-
-	// Bob derives the shared secret, using his own private key, and the public key that Alice shared
-	bob_shared_sec := curve25519.derive_shared_secret(mut bob_pvkey, alice_pbkey)!
-
-	// the two shared secrets (derived by Alice, and derived by Bob), should be the same
-	//
-	println(alice_shared_sec.hex()) // 49fd4a4d0637d2413cd501b20111fc50a592dc21460e45f451c03d1fd3cef900
-	println(bob_shared_sec.hex()) // 49fd4a4d0637d2413cd501b20111fc50a592dc21460e45f451c03d1fd3cef900
-	dump(alice_shared_sec == bob_shared_sec) // alice_shared_sec == bob_shared_sec: true
-
-	assert alice_shared_sec == bob_shared_sec
-}
 ```
+import x.crypto.curve25519                                  // before
+curve25519.x25519(mut scalar, point)!
+curve25519.derive_shared_secret(mut private_key, public_key)!
+
+import crypto.x25519                                        // after
+x25519.x25519(scalar, point)!
+x25519.derive_shared_secret(private_key, public_key)!
+```
+
+The new module has the same name as its function `x25519`. If your program has a function or a
+variable of that name, the compiler reports a duplicate of an import symbol. Import the module under
+another name then, for example `import crypto.x25519 as curve25519`.
+
+In `crypto.x25519` the methods `public_key` and `x25519` of `PrivateKey` do not take the key as
+`mut` either. Code that uses them, or the functions, as values changes too:
+
+| Before | After |
+|---|---|
+| `f := key.public_key` | `f := unsafe { key.public_key }` |
+| `f := PrivateKey.public_key`, then `f(mut key)` | `f(key)` |
+| `fn (mut curve25519.PrivateKey) !&curve25519.PublicKey` | `fn (&x25519.PrivateKey) !&x25519.PublicKey` |
+| `fn (mut []u8, []u8) ![]u8` for the function `x25519` | `fn ([]u8, []u8) ![]u8` |
