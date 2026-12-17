@@ -24541,6 +24541,18 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 
 			if t.is_lowered_optional_struct_init(node) { return id }
 			payload_type := t.optional_base_type(optional_target_id)
+			array_type := t.normalize_type_alias(payload_type)
+			if is_array_type(array_type) {
+				if node.children_count == 0 {
+					return t.make_optional_none(optional_target_id)
+				}
+				mut payload_node := node
+				payload_node.kind = .array_init
+				payload_node.set_source_value_id(raw_base(array_type))
+				payload_node.typ = array_type
+				payload := t.lower_array_init_to_runtime(id, payload_node)
+				return t.make_optional_some(payload, optional_target_id)
+			}
 			if t.is_fixed_array_type(payload_type) {
 				if node.children_count == 0 {
 					return t.make_optional_none(optional_target_id)
