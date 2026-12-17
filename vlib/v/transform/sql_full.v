@@ -229,18 +229,22 @@ fn sql_full_field_value_expr(mut t Transformer, table_raw string, field_raw stri
 	return t.sql_primitive_from_token(tok)
 }
 
-// sql_full_parse_select parses one SELECT from `tokens` (starting at the token
-// after `select`) and returns an expression building an *orm.SqlQuery.
 struct FullCTE {
 	name  string
 	query flat.NodeId
 }
 
+// sql_full_parse_select parses one SELECT from `tokens` (starting at the token
+// after `select`) and returns an expression building an *orm.SqlQuery.
+// A nested (`IN (...)`) subquery without a field list selects `id`.
 fn sql_full_parse_select(mut t Transformer, tokens []string, nested bool, depth int) ?flat.NodeId {
-	return sql_full_parse_select_ctes(mut t, tokens, nested, [], depth)
+	default_fields := if nested { ['id'] } else { []string{} }
+	return sql_full_parse_select_ctes(mut t, tokens, default_fields, [], depth)
 }
 
-fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, ctes []FullCTE, depth int) ?flat.NodeId {
+// sql_full_parse_select_ctes parses one SELECT; `default_fields` is used when
+// the SELECT names no fields (empty means `SELECT *`).
+fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, default_fields []string, ctes []FullCTE, depth int) ?flat.NodeId {
 	if depth > sql_full_max_depth {
 		return none
 	}
@@ -261,8 +265,8 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 	if i >= tokens.len || tokens[i] != 'from' || i + 1 >= tokens.len {
 		return none
 	}
-	if fields.len == 0 && nested {
-		fields << 'id'
+	if fields.len == 0 {
+		fields << default_fields
 	}
 	table_name := tokens[i + 1]
 	i += 2
@@ -430,7 +434,11 @@ fn sql_full_parse_select_ctes(mut t Transformer, tokens []string, nested bool, c
 		plan = sql_full_method(mut t, plan, 'skip', [t.sql_int_expr_from_token(offset_token)])
 	}
 	if set_op != '' && set_tokens.len > 2 && set_tokens[0] == 'select' {
-		right := sql_full_parse_select(mut t, set_tokens[1..], true, depth + 1) or { return none }
+		// The right side of a set operation defaults to the left side's
+		// field list, so both sides produce the same columns.
+		right := sql_full_parse_select_ctes(mut t, set_tokens[1..], fields, [], depth + 1) or {
+			return none
+		}
 		method := match set_op {
 			'union' { 'union' }
 			'intersect' { 'intersect' }
@@ -731,7 +739,7 @@ fn (mut t Transformer) try_full_sql_select(tokens []string, stmt SqlTransformStm
 	if select_idx >= tokens.len {
 		return none
 	}
-	plan := sql_full_parse_select_ctes(mut t, tokens[select_idx + 1..], false, ctes, 0) or { return none }
+	plan := sql_full_parse_select_ctes(mut t, tokens[select_idx + 1..], [], ctes, 0) or { return none }
 	mut qb := t.sql_new_query_call(stmt.table.name, db_expr)
 	// Preserve the result type metadata used by map_row.
 	qb = t.sql_query_builder_method_call(qb, 'v_sql_select_fields', [

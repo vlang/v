@@ -481,3 +481,44 @@ fn test_group_by_after_plain_select_in_block() {
 	assert rows[0].title == 'gamma'
 	assert rows[1].title == 'beta'
 }
+
+fn test_set_operations_without_field_lists() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+
+	union_rows := sql db {
+		select from FullSqlItem where id == 1 union select from FullSqlItem where id == 2
+	}!
+	assert union_rows.len == 2, 'UNION without field lists should yield 2 rows, got ${union_rows.len}'
+	assert union_rows.map(it.title).sorted() == ['alpha', 'beta']
+
+	intersect_rows := sql db {
+		select from FullSqlItem where id < 3 intersect select from FullSqlItem where id > 1
+	}!
+	assert intersect_rows.len == 1, 'INTERSECT should yield 1 row, got ${intersect_rows.len}'
+	assert intersect_rows[0].title == 'beta'
+
+	except_rows := sql db {
+		select from FullSqlItem where id < 3 except select from FullSqlItem where id == 1
+	}!
+	assert except_rows.len == 1, 'EXCEPT should yield 1 row, got ${except_rows.len}'
+	assert except_rows[0].id == 2
+	assert except_rows[0].title == 'beta'
+}
+
+fn test_set_operation_right_side_uses_left_field_list() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+
+	rows := sql db {
+		select title from FullSqlItem where id == 1 union select from FullSqlItem where id == 3
+	}!
+	assert rows.len == 2, 'expected 2 rows, got ${rows.len}'
+	assert rows.map(it.title).sorted() == ['alpha', 'gamma']
+}
