@@ -65,7 +65,7 @@ fn (mut r Request) phr_parse_request_path(buf_start &u8, buf_end &u8, mut pret P
 }
 
 fn (mut r Request) phr_parse_request_path_pipeline(buf_start &u8, buf_end &u8, mut pret Pret) {
-	mut buf := buf_start
+	mut buf := unsafe { buf_start }
 	method := advance_token2(buf, buf_end, mut pret)
 	if pret.ret < 0 {
 		return
@@ -107,7 +107,7 @@ fn (mut r Request) phr_parse_request_path_pipeline(buf_start &u8, buf_end &u8, m
 
 fn (mut r Request) phr_parse_request(buf_start &u8, buf_end &u8, mut pret Pret) &u8 {
 	// make copy of `buf_start` that can be mutated
-	mut buf := buf_start
+	mut buf := unsafe { buf_start }
 
 	// skip first empty line (some clients add CRLF after POST content)
 	// CHECK_EOF
@@ -183,7 +183,7 @@ fn (mut r Request) phr_parse_request(buf_start &u8, buf_end &u8, mut pret Pret) 
 
 @[direct_array_access]
 fn (mut r Request) parse_headers(buf_start &u8, buf_end &u8, mut pret Pret) &u8 {
-	mut buf := buf_start
+	mut buf := unsafe { buf_start }
 
 	mut i := 0
 
@@ -382,7 +382,7 @@ fn has_byte_u64(x u64, b u8) u64 {
 }
 
 fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
-	mut buf := buf_start
+	mut buf := unsafe { buf_start }
 	mut token_len := 0
 
 	// Fast path: scan 8 bytes at a time while none of them can end the value.
@@ -449,7 +449,7 @@ fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 
 @[inline]
 fn advance_token(tok_start &u8, tok_end &u8, mut pret Pret) string {
-	mut buf := tok_start
+	mut buf := unsafe { tok_start }
 	for *buf != ` ` {
 		if _unlikely_(!is_printable_ascii(*buf)) {
 			if *buf < ` ` || *buf == 127 {
