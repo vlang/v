@@ -342,9 +342,9 @@ fn borrowed_map_guard() {
 	}
 }
 
-// A borrowed copy of an error constant is never copied field by field, and a union in an
-// error payload cannot be: the active member is unknown.
-fn test_error_field_clone_rejects_constants_and_unions() {
+// A borrowed copy of an error constant is never copied field by field. A union in an error
+// payload needs no destruction (#33054), so such an error is copied field by field.
+fn test_error_field_clone_rejects_constants_and_copies_unions() {
 	source := ownership_ierror_const_source('field_clone_rejections', 'struct ListError {
 	Error
 	items []string
@@ -400,6 +400,6 @@ fn main() {
 		out := ownership_ierror_const_compile(flags, source)
 		assert out.exit_code != 0, '${flags}: ${out.output}'
 		assert out.output.contains('main.v:19:9: error: cannot copy borrowed `IError` value: `ListError` requires ownership destruction but has no compatible `clone()` method'), '${flags}: ${out.output}'
-		assert out.output.contains('main.v:43:11: error: cannot clone array elements: `UnionError` requires ownership destruction but has no `clone()` method'), '${flags}: ${out.output}'
+		assert !out.output.contains('main.v:43:'), '${flags}: ${out.output}'
 	}
 }
