@@ -103,7 +103,7 @@ pub fn request_id(mut c Ctx) {
 			return
 		}
 	}
-	mut count := unsafe { rid_count }
+	mut count := rid_count
 	n := count.add(1)
 	p := unsafe { malloc_noscan(33) }
 	put_hex(p, rid_prefix)
