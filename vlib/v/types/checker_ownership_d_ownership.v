@@ -12537,12 +12537,30 @@ fn (mut tc TypeChecker) ownership_clone_autofree_owned_array_append(elem_id flat
 		return false
 	}
 	name := tc.ownership_expr_ident_name(elem_id)
-	if name.len == 0 || tc.a.node(tc.ownership_unwrap_expr(elem_id)).kind != .ident
-		|| name !in tc.ownership.owned_vars {
+	clean_id := tc.ownership_unwrap_expr(elem_id)
+	if name.len == 0 || !tc.valid_node_id(clean_id) {
 		return false
 	}
 	array_type := rhs_type as Array
 	if !tc.ownership_type_requires_destruction(array_type.elem_type) {
+		return false
+	}
+	if tc.a.node(clean_id).kind == .selector {
+		// `a << local.field` appends the elements of a field that the local still
+		// owns and drops, so the elements are cloned (as for a borrowed read).
+		root := name.all_before('.')
+		if !name.contains('.') || name.contains('[') || root !in tc.ownership.owned_vars {
+			return false
+		}
+		if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, rhs_type) {
+			return false
+		}
+		mut st := tc.ownership_state()
+		st.borrowed_projection_actions[int(elem_id)] = .clone_value
+		st.borrowed_projection_actions[int(clean_id)] = .clone_value
+		return true
+	}
+	if tc.a.node(clean_id).kind != .ident || name !in tc.ownership.owned_vars {
 		return false
 	}
 	return tc.ownership_clone_autofree_aggregate_alias(elem_id, rhs_type, true)
