@@ -64,11 +64,11 @@ mut:
 	seen []string
 }
 
-fn (h &CtxCapture) enabled(level Level) bool {
+fn (h &CtxCapture) enabled(_ Level) bool {
 	return true
 }
 
-fn (h &CtxCapture) handle(ctx context.Context, r Record) ! {
+fn (h &CtxCapture) handle(ctx context.Context, _ Record) ! {
 	mut self := unsafe { h }
 	if v := ctx.value('trace') {
 		if v is string {
@@ -81,15 +81,15 @@ fn (h &CtxCapture) handle(ctx context.Context, r Record) ! {
 	}
 }
 
-fn (h &CtxCapture) with_attrs(attrs []Attr) Handler {
+fn (h &CtxCapture) with_attrs(_ []Attr) Handler {
 	return h
 }
 
-fn (h &CtxCapture) with_group(name string) Handler {
+fn (h &CtxCapture) with_group(_ string) Handler {
 	return h
 }
 
-fn (h &CtxCapture) set_level(level Level) {}
+fn (h &CtxCapture) set_level(_ Level) {}
 
 fn test_async_handler_preserves_context() {
 	mut cap := &CtxCapture{}
@@ -158,7 +158,7 @@ mut:
 	seen  []string
 }
 
-fn (h &ReentrantInner) enabled(level Level) bool {
+fn (h &ReentrantInner) enabled(_ Level) bool {
 	return true
 }
 
@@ -170,15 +170,15 @@ fn (h &ReentrantInner) handle(ctx context.Context, r Record) ! {
 	}
 }
 
-fn (h &ReentrantInner) with_attrs(attrs []Attr) Handler {
+fn (h &ReentrantInner) with_attrs(_ []Attr) Handler {
 	return h
 }
 
-fn (h &ReentrantInner) with_group(name string) Handler {
+fn (h &ReentrantInner) with_group(_ string) Handler {
 	return h
 }
 
-fn (h &ReentrantInner) set_level(level Level) {}
+fn (h &ReentrantInner) set_level(_ Level) {}
 
 fn test_sampled_handler_reentrant_inner_handle() {
 	mut inner := &ReentrantInner{
