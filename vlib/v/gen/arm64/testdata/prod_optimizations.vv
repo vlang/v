@@ -1,5 +1,26 @@
 module main
 
+struct Big {
+mut:
+	a int
+	b int
+	c int
+}
+
+// `item` is read only before anything is written, so it is read in place.
+@[noinline]
+fn big_sum(item Big) int {
+	return item.a + item.b + item.c
+}
+
+// Writing through `items` changes the caller's element, which `item` must
+// not observe: this parameter keeps its copy.
+@[noinline]
+fn big_after_write(mut items []Big, item Big) int {
+	items[0].a = 100
+	return item.a + item.b
+}
+
 struct Prim {
 	name string
 }
@@ -163,4 +184,10 @@ fn main() {
 	println(elem_name(arr))
 	println(elem_name(Ty(Ptr{ base_type: &arr })))
 	println(elem_name(elem))
+	mut bigs := [Big{
+		a: 1
+		b: 2
+		c: 3
+	}]
+	println('${big_sum(bigs[0])} ${big_after_write(mut bigs, bigs[0])} ${bigs[0].a}')
 }
