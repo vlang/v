@@ -30,6 +30,6 @@ fn test_native_prod_optimizations_match_expected_output() {
 		assert run.output.trim_space().split_into_lines() == ['15', '15204265544333524439',
 			'12728163220216855018', '2420', '1 2 99 1099 77 2 141', 'int', 'int', 'none', '6 3 100',
 			'0 0 x z none', '[0, 1, 0, 2, 0, 3, 0, 4, 5, 0, 6, 7, 0]', '728 746', '2 yz 5 alpha 0||',
-			'4271 4229 15796']
+			'4271 4229 15796', '30000 200 65 94 1']
 	}
 }
