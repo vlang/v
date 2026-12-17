@@ -28,16 +28,16 @@ fn ct_mask(bit u64) u64 {
 }
 
 // value_barrier returns `x`, through an empty assembly statement that the C
-// compiler must assume reads and changes it. Without inline assembly (TCC,
-// other architectures), it returns `x` unchanged.
+// compiler must assume reads and changes it. Without GNU inline assembly (TCC,
+// MSVC, other architectures), it returns `x` unchanged.
 @[inline]
 fn value_barrier(x u64) u64 {
 	mut r := x
-	$if amd64 && !tinyc {
+	$if amd64 && !tinyc && !msvc {
 		asm volatile amd64 {
 			; +r (r)
 		}
-	} $else $if arm64 && !tinyc {
+	} $else $if arm64 && !tinyc && !msvc {
 		asm volatile arm64 {
 			; +r (r)
 		}
