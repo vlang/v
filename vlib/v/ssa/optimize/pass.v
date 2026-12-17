@@ -230,6 +230,8 @@ fn (p MemoryPass) label() string {
 
 fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
+	// Once CSE and forwarding leave one tested value per chain block.
+	balance_equality_chains(mut m)
 }
 
 // SimplifyPhi2Pass simplifies phi nodes once more after memory
