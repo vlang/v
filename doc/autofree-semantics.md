@@ -59,6 +59,11 @@ can reject the read if the element or a nested struct defines `free()` without
 Structs with an integer, pointer or function field may hold a resource handle
 and retain their move semantics. A borrowed read leaves the slot intact.
 
+A closure that captures a cloneable owning value by value receives its own copy.
+Reclaiming the closure leaves the original value usable. A capture from a
+`@[manualfree]` function keeps its explicit transfer, as does a resource with a
+custom destructor and no compatible `clone()` method.
+
 ## Borrows and last use
 
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
