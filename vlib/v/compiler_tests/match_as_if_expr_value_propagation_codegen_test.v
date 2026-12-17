@@ -6,12 +6,12 @@ import os
 import v.tempname
 
 fn test_match_as_if_expr_value_with_propagation() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_match_as_if_expr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_match_as_if_expr_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	src := os.join_path(dir, 'v3_match_as_if_expr_value_propagation_input.v')
+	src := os.join_path(dir, 'v_match_as_if_expr_value_propagation_input.v')
 	os.write_file(src, 'module main
 
 struct First {}

@@ -40,7 +40,7 @@ fn test_native_closure_context_uses_registered_runtime_getter() {
 			'closure.g_closure': global
 		}
 	}
-	callee := a.add_node(flat.Node{ kind: .ident, value: '__v3_closure_current_data' })
+	callee := a.add_node(flat.Node{ kind: .ident, value: '__v_closure_current_data' })
 	start := a.children.len
 	a.children << callee
 	call := a.add_node(flat.Node{ kind: .call, children_start: start, children_count: 1 })

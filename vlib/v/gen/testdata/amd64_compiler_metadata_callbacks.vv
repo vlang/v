@@ -1,0 +1,11 @@
+module callbacks
+pub struct ModuleTask {
+pub:
+    run fn (voidptr) voidptr = unsafe { nil }
+    arg voidptr
+    force_sync bool
+    stop bool
+    queued_at_ns u64
+    done voidptr
+    pushes_in_flight &u32 = unsafe { nil }
+}

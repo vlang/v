@@ -67,7 +67,7 @@ fn test_resolved_call_callees_preserve_selected_function_reachability() {
 			expected: ['dep.callback', 'dep.direct']
 		},
 	]
-	root := os.join_path(os.vtmp_dir(), 'v3_reachability_callee_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_reachability_callee_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dep := os.join_path(root, 'dep.v')

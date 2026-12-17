@@ -30,7 +30,7 @@ fn test_fastc_host_support_preserves_owned_include_and_link_input_order() {
 		args << tail
 		flags := ['-std=gnu11', '-I', '/sdk/usr/include', '-I/tcc/lib/include', '-B', '/tcc/lib',
 			'-DCUSTOM_DEFINE_no_backtrace', '-Werror=implicit-function-declaration']
-		aggregated := v3_fastc_aggregate_host_support_args(root, root, flags, args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include')
+		aggregated := v_fastc_aggregate_host_support_args(root, root, flags, args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include')
 		wrapper := os.join_path(root, 'host_support_darwin.c')
 		assert aggregated == [wrapper, ...tail]
 		source := os.read_file(wrapper)!
@@ -61,7 +61,7 @@ fn test_fastc_host_support_keeps_unknown_incomplete_and_interleaved_inputs_separ
 		mut reordered := expected.clone()
 		reordered[0], reordered[1] = reordered[1], reordered[0]
 		for args in [unknown, duplicate, interleaved, reordered, expected[..6]] {
-			assert v3_fastc_aggregate_host_support_args(root, root, ['-std=gnu11'], args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
+			assert v_fastc_aggregate_host_support_args(root, root, ['-std=gnu11'], args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
 		}
 		assert !os.exists(os.join_path(root, 'host_support_darwin.c'))
 	}
@@ -87,10 +87,10 @@ fn test_fastc_host_support_keeps_custom_preprocessing_flags_and_write_failures_s
 			['-B', '/custom'],
 			['-I', '-DCUSTOM_DEFINE_no_backtrace'],
 		] {
-			assert v3_fastc_aggregate_host_support_args(root, root, flags, args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
+			assert v_fastc_aggregate_host_support_args(root, root, flags, args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
 		}
 		assert !os.exists(os.join_path(root, 'host_support_darwin.c'))
-		assert v3_fastc_aggregate_host_support_args(root, os.join_path(root, 'missing'),
+		assert v_fastc_aggregate_host_support_args(root, os.join_path(root, 'missing'),
 			['-std=gnu11'], args, '/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
 		assert !os.exists(os.join_path(root, 'host_support_darwin.c'))
 	}
@@ -103,7 +103,7 @@ fn test_fastc_host_support_keeps_paths_that_cannot_be_quoted_separate() {
 		for suffix in ['"', '\\', '\r', '\n'] {
 			unsafe_root := root + suffix
 			args := fastc_host_support_test_native_args(unsafe_root)
-			assert v3_fastc_aggregate_host_support_args(unsafe_root, root, ['-std=gnu11'], args,
+			assert v_fastc_aggregate_host_support_args(unsafe_root, root, ['-std=gnu11'], args,
 				'/sdk', '-B/tcc/lib', '-I/tcc/lib/include') == args
 		}
 		assert !os.exists(os.join_path(root, 'host_support_darwin.c'))

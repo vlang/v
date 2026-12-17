@@ -102,7 +102,15 @@ fn build_gc_abort_child(dir string) ?string {
 	$if windows {
 		exe += '.exe'
 	}
-	build := os.exec([vexe, '-gc', 'boehm_leak', '-o', exe, source])
+	mut args := [vexe, '-gc', 'boehm_leak']
+	$if linux {
+		if os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' {
+			// Reuse the Ubuntu shard's libc with the host module cache key.
+			args << '-glibc'
+		}
+	}
+	args << ['-o', exe, source]
+	build := os.exec(args)
 	if build.exit_code != 0 && build.output.contains('libgc') {
 		eprintln('skipping: no Boehm GC library available\n${build.output}')
 		return none

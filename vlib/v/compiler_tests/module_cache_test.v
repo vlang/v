@@ -20,8 +20,8 @@ fn create_isolated_module_cache_shipped_project(name string) string {
 }
 
 fn test_program_module_owns_synthetic_helpers_and_native_sources() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_program_module_inputs_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_program_module_inputs_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -51,13 +51,13 @@ fn test_program_support() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'sample_test')
-	compile_module_cache_project(v3_bin, cache_dir, test_file, output)
+	compile_module_cache_project(v_bin, cache_dir, test_file, output)
 	assert run_module_cache_binary(output) == ''
 }
 
 fn test_inferred_anonymous_struct_stays_in_its_source_module() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_anonymous_struct_owner_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_anonymous_struct_owner_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -84,13 +84,13 @@ fn main() {
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == 'owned'
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == 'owned'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == 'owned'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == 'owned'
 }
 
 fn test_print_v_files_includes_warm_cached_module_sources() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_print_cached_v_files_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_print_cached_v_files_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -114,11 +114,11 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert os.walk_ext(cache_dir, '.vh').any(os.file_name(it).starts_with('wrapper_'))
 
 	printed :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-silent', '-no-memory-limit', '-print-v-files', main_file])
 	assert printed.exit_code == 0, printed.output
 	printed_files := printed.output.split_into_lines().filter(it.len > 0).map(os.real_path(it))
@@ -127,8 +127,8 @@ fn main() {
 }
 
 fn test_whole_program_cache_replays_checker_notices() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_checker_notices_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_checker_notices_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -143,15 +143,15 @@ fn main() {}
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'app')
-	command := 'V3CACHE=${os.quoted_path(cache_dir)} ${os.quoted_path(v3_bin)} -no-memory-limit -o ${os.quoted_path(output)} ${os.quoted_path(main_file)}'
-	first := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+	command := 'V3CACHE=${os.quoted_path(cache_dir)} ${os.quoted_path(v_bin)} -no-memory-limit -o ${os.quoted_path(output)} ${os.quoted_path(main_file)}'
+	first := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 		'-enable-globals', '-no-memory-limit', '-o', output, main_file])
 	assert first.exit_code == 0, first.output
 	assert first.output.count('unused function: `unused_helper`') == 1, first.output
 	assert first.output.contains(':3:4: notice: unused function: `unused_helper`'), first.output
 	assert !first.output.contains('check (cached)'), first.output
 
-	second := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+	second := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 		'-enable-globals', '-no-memory-limit', '-o', output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('check (cached)'), second.output
@@ -160,7 +160,7 @@ fn main() {}
 }
 
 fn test_cached_sync_module_uses_preamble_pthread_declarations() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_sync_pthread_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -183,7 +183,7 @@ fn main() {
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin,
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v_bin,
 			'-cc', 'cc', '-show-timings', '-enable-globals', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert !first.output.contains('check (cached)'), first.output
@@ -191,7 +191,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin,
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v_bin,
 			'-cc', 'cc', '-show-timings', '-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('check (cached)'), second.output
@@ -201,8 +201,8 @@ fn main() {
 }
 
 fn test_warm_cached_module_preserves_runtime_const_dependency_order() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_runtime_const_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_runtime_const_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -239,11 +239,11 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
@@ -251,8 +251,8 @@ fn test_warm_cached_empty_interface_str_without_boxes_compiles() {
 	// With builtin cached, this test program boxes nothing into an interface, and
 	// every struct of the cached headers implements the empty interface, C structs
 	// such as `C.GC_stack_base` too. Their auto-str branches did not compile.
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_empty_interface_str_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_empty_interface_str_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -272,14 +272,14 @@ fn test_unset_interface_field_is_nil() {
 	cache_dir := os.join_path(root, 'cache')
 	for name in ['cold', 'warm'] {
 		output := os.join_path(root, name)
-		compile_module_cache_project(v3_bin, cache_dir, test_file, output)
+		compile_module_cache_project(v_bin, cache_dir, test_file, output)
 		run_module_cache_binary(output)
 	}
 }
 
 fn test_cached_program_preserves_selective_import_call_target() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_selective_import_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_selective_import_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -302,17 +302,17 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_cached_generic_operator_through_alias_retains_body() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_generic_alias_op_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_generic_alias_op_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -364,7 +364,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	calc_headers := os.walk_ext(cache_dir, '.vh').filter(os.file_name(it).starts_with('calc_'))
@@ -378,13 +378,13 @@ fn main() {
 	assert retained_body, 'calc header dropped the aliased generic operator body: ${calc_headers.str()}'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_cached_header_preserves_mutable_pointer_parameters() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_mut_pointer_param_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_mut_pointer_param_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -417,7 +417,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'ok'
 	header_path := module_cache_artifact(cache_dir, 'wrapper_', '.vh')
 	assert header_path.len > 0
@@ -426,7 +426,7 @@ fn main() {
 	assert header.contains('pub fn terminate(mut bytes &u8)'), header
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == 'ok'
 }
 
@@ -434,8 +434,8 @@ fn main() {
 // through `Sink` happens inside the cached `sinks` module, after an earlier
 // program warmed that module's object without ever reaching the dispatch.
 fn check_warm_cached_interface_dispatch(name string, sink_type string, sink_decl string) {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_iface_dispatch_${name}_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_iface_dispatch_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	old_vmodules := os.getenv_opt('VMODULES')
@@ -503,12 +503,12 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, os.join_path(root, 'p1', 'main.v'),
+	compile_module_cache_project(v_bin, cache_dir, os.join_path(root, 'p1', 'main.v'),
 		first_output)
 	assert run_module_cache_binary(first_output) == 'true'
 	// `sinks` is now header-only, so `MySink.put` has no caller in the warm AST.
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, os.join_path(root, 'p2', 'main.v'),
+	compile_module_cache_project(v_bin, cache_dir, os.join_path(root, 'p2', 'main.v'),
 		second_output)
 	assert run_module_cache_binary(second_output) == 'got 42'
 }
@@ -548,7 +548,7 @@ fn module_cache_metric_paths(line string) []string {
 }
 
 fn test_module_cache_reuses_and_invalidates_whole_program_cgen_plan() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_cgen_plan_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -577,7 +577,7 @@ fn main() {
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert !first.output.contains('check (cached)'), first.output
@@ -587,7 +587,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-showcc', '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-showcc', '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('check (cached)'), second.output
@@ -615,7 +615,7 @@ fn main() {
 ')
 	changed_output := os.join_path(root, 'changed')
 	changed :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', changed_output, main_file])
 	assert changed.exit_code == 0, changed.output
 	assert !changed.output.contains('check (cached)'), changed.output
@@ -631,7 +631,7 @@ pub fn value() int {
 ')
 	changed_module_output := os.join_path(root, 'changed_module')
 	changed_module :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', changed_module_output, main_file])
 	assert changed_module.exit_code == 0, changed_module.output
 	assert !changed_module.output.contains('check (cached)'), changed_module.output
@@ -641,8 +641,8 @@ pub fn value() int {
 }
 
 fn test_native_callback_definition_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_callback_definition_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_callback_definition_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -669,11 +669,11 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	// Function-pointer syntax does not make an ungated external definition safe to
 	// localize. Keep the module monolithic instead of changing its C linkage.
@@ -684,8 +684,8 @@ fn test_cached_capturing_callbacks_keep_their_own_adapters() {
 	$if !linux && !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := create_isolated_module_cache_shipped_project('v3_cached_callback_adapters_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_isolated_module_cache_shipped_project('v_cached_callback_adapters_${os.getpid()}')
 	defer { os.rmdir_all(os.dir(os.dir(root))) or {} }
 	// libc supplies the C caller, so there are no custom native inputs that
 	// could disable module caching before the callback adapters are generated.
@@ -716,8 +716,9 @@ pub fn result(offset int) int {
 			''
 		}
 		base := if phase == 'edited' { 4 } else { 3 }
-		source := os.join_path(root, if phase == 'cold' { 'cold.c.v' } else { 'warm.c.v' })
-		os.write_file(source, 'import callbackprobe
+		name := if phase == 'cold' { 'cold.c.v' } else { 'warm.c.v' }
+		source := os.join_path(root, name)
+		write_module_cache_file(root, name, 'import callbackprobe
 
 fn main() {
 	${extra}
@@ -732,11 +733,11 @@ fn main() {
 	assert callbackprobe.result(3) == 45
 	println("ok")
 }
-')!
+')
 		output := os.join_path(root, phase)
 		compiled := os.exec(['env', 'V3CACHE=${cache_dir}', 'VFLAGS=', 'VOSARGS=', 'CFLAGS=', 'LDFLAGS=',
 			'V3_INTERNAL_CACHE_FORCE_SOURCE=', 'V3_CACHE_FORCE_SOURCE=',
-			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin, '-no-retry-compilation', '-cc', 'cc',
+			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v_bin, '-no-retry-compilation', '-cc', 'cc',
 			'-gc', 'none', '-show-timings', '-o', output, source])
 		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
 		object := module_cache_artifact(cache_dir, 'callbackprobe_', '.o')
@@ -764,8 +765,8 @@ fn test_warm_build_through_symlinked_vroot_reuses_cached_modules() {
 	$if !linux && !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	project := create_isolated_module_cache_shipped_project('v3_symlinked_vroot_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	project := create_isolated_module_cache_shipped_project('v_symlinked_vroot_${os.getpid()}')
 	vroot := os.dir(os.dir(project))
 	link := vroot + '_link'
 	os.rm(link) or {}
@@ -786,18 +787,16 @@ pub fn value() int {
 		// A different program needs the module objects again. Rebuilding an
 		// identical one would reuse the whole program and never look them up.
 		source := os.join_path(link, 'vlib', 'cachefixture', '${phase}.v')
-		os.write_file(source, 'import symlinkprobe
+		write_module_cache_file(os.dir(source), os.file_name(source), 'import symlinkprobe
 
 fn main() {
 	println(symlinkprobe.value() + ${if phase == 'cold' { 0 } else { 1 }})
 }
-') or {
-			panic(err)
-		}
+')
 		output := os.join_path(project, phase)
 		compiled := os.exec(['env', 'V3CACHE=${cache_dir}', 'VFLAGS=', 'VOSARGS=', 'CFLAGS=', 'LDFLAGS=',
 			'V3_INTERNAL_CACHE_FORCE_SOURCE=', 'V3_CACHE_FORCE_SOURCE=',
-			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v3_bin, '-no-retry-compilation', '-cc', 'cc',
+			'V3_CACHE_DISABLE_PROGRAM_EXECUTABLE=1', v_bin, '-no-retry-compilation', '-cc', 'cc',
 			'-gc', 'none', '-show-timings', '-o', output, source])
 		assert compiled.exit_code == 0, '${phase}: ${compiled.output}'
 		object := module_cache_artifact(cache_dir, 'symlinkprobe_', '.o')
@@ -816,7 +815,7 @@ fn main() {
 }
 
 fn test_opaque_headers_preserve_include_search_names_without_cache() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_include_search_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -842,19 +841,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	// The native compiler resolves the original include through -I. V cannot
 	// infer ownership from that header, so no cached V interface is published.
 	assert module_cache_artifact(cache_dir, 'wrapper_', '.vh') == ''
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_cached_unused_callback_declaration_emits_fn_pointer_typedef() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_unused_callback_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -882,16 +881,16 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_program_wrappers_do_not_contaminate_shared_module_objects() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_program_wrappers_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -915,7 +914,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, first_main, first_output)
+	compile_module_cache_project(v_bin, cache_dir, first_main, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	first_builtin_objects :=
 		module_cache_object_hashes(cache_dir).keys().filter(it.starts_with('builtin_'))
@@ -929,7 +928,7 @@ fn main() {
 }
 ')
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, second_main, second_output)
+	compile_module_cache_project(v_bin, cache_dir, second_main, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	// The object of `builtin` was compiled without the method-value wrapper of the
 	// first program, which calls a function of that program, so the second program
@@ -948,7 +947,7 @@ fn main() {
 }
 
 fn test_stateful_native_module_bypasses_module_cache() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_stateful_native_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -990,7 +989,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'cached_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
@@ -999,7 +998,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert run_module_cache_binary(second_output) == '42'
@@ -1014,8 +1013,8 @@ fn main() {
 }
 ')
 	metrics_output := os.join_path(root, 'metrics')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, metrics_output)
-	metrics := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-v', '-cc', 'cc', '-show-timings',
+	compile_module_cache_project(v_bin, cache_dir, main_file, metrics_output)
+	metrics := os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-v', '-cc', 'cc', '-show-timings',
 		'-enable-globals', '-o', metrics_output, main_file])
 	assert metrics.exit_code == 0, metrics.output
 	assert run_module_cache_binary(metrics_output) == '2'
@@ -1063,7 +1062,7 @@ fn main() {
 }
 
 fn test_static_storage_header_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_static_header_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1071,10 +1070,10 @@ fn test_static_storage_header_disables_module_cache_split() {
 	write_module_cache_file(root, 'state.h', '#ifndef V3_STATIC_HEADER_STATE_H
 #define V3_STATIC_HEADER_STATE_H
 
-static int v3_static_header_state = 40;
+static int v_static_header_state = 40;
 
-static __attribute__((noinline)) int v3_static_header_next(void) {
-	return ++v3_static_header_state;
+static __attribute__((noinline)) int v_static_header_next(void) {
+	return ++v_static_header_state;
 }
 
 #endif
@@ -1083,10 +1082,10 @@ static __attribute__((noinline)) int v3_static_header_next(void) {
 
 #include "@DIR/../state.h"
 
-fn C.v3_static_header_next() int
+fn C.v_static_header_next() int
 
 pub fn next() int {
-	return C.v3_static_header_next()
+	return C.v_static_header_next()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1094,21 +1093,21 @@ pub fn next() int {
 
 import native
 
-fn C.v3_static_header_next() int
+fn C.v_static_header_next() int
 
 fn main() {
-	println(native.next() + C.v3_static_header_next())
+	println(native.next() + C.v_static_header_next())
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '83'
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
 }
 
 fn test_private_static_storage_header_bypasses_module_cache() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_private_static_header_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1116,10 +1115,10 @@ fn test_private_static_storage_header_bypasses_module_cache() {
 	write_module_cache_file(root, 'native/state.h', '#ifndef V3_PRIVATE_STATIC_HEADER_STATE_H
 #define V3_PRIVATE_STATIC_HEADER_STATE_H
 
-static int v3_private_static_header_state = 40;
+static int v_private_static_header_state = 40;
 
-static __attribute__((noinline)) int v3_private_static_header_next(void) {
-	return ++v3_private_static_header_state;
+static __attribute__((noinline)) int v_private_static_header_next(void) {
+	return ++v_private_static_header_state;
 }
 
 #endif
@@ -1128,10 +1127,10 @@ static __attribute__((noinline)) int v3_private_static_header_next(void) {
 
 #include "@DIR/state.h"
 
-fn C.v3_private_static_header_next() int
+fn C.v_private_static_header_next() int
 
 pub fn next() int {
-	return C.v3_private_static_header_next()
+	return C.v_private_static_header_next()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1145,23 +1144,23 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '83'
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '83'
 }
 
 fn test_static_storage_variable_used_by_sibling_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_shared_static_variable_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/state.h', 'static int v3_sibling_static_state; // retained storage
+	write_module_cache_file(root, 'owner/state.h', 'static int v_sibling_static_state; // retained storage
 
-static int v3_unrelated_static_function(void) {
+static int v_unrelated_static_function(void) {
 	return 1;
 }
 ')
@@ -1175,11 +1174,11 @@ pub fn marker() {}
 
 import owner
 
-__global C.v3_sibling_static_state int
+__global C.v_sibling_static_state int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_sibling_static_state
+	return C.v_sibling_static_state
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1193,19 +1192,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '0'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_incomplete_static_variable_scan_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_incomplete_static_variable_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/state.h', 'static int v3_recognized_static_state;
-static int __attribute__((unused)) v3_unclassified_static_state;
+	write_module_cache_file(root, 'owner/state.h', 'static int v_recognized_static_state;
+static int __attribute__((unused)) v_unclassified_static_state;
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
 
@@ -1217,11 +1216,11 @@ pub fn marker() {}
 
 import owner
 
-__global C.v3_unclassified_static_state int
+__global C.v_unclassified_static_state int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_unclassified_static_state
+	return C.v_unclassified_static_state
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1235,7 +1234,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '0'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
@@ -1244,7 +1243,7 @@ fn test_objective_c_native_source_bypasses_cache_and_tracks_header_changes() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_objective_c_macros_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1255,7 +1254,7 @@ fn test_objective_c_native_source_bypasses_cache_and_tracks_header_changes() {
 #include "value.h"
 #endif
 
-int v3_objc_cache_value(void) {
+int v_objc_cache_value(void) {
 	return V3_OBJC_CACHE_VALUE;
 }
 ')
@@ -1263,10 +1262,10 @@ int v3_objc_cache_value(void) {
 
 #include "@DIR/implementation.m"
 
-fn C.v3_objc_cache_value() int
+fn C.v_objc_cache_value() int
 
 pub fn value() int {
-	return C.v3_objc_cache_value()
+	return C.v_objc_cache_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1280,24 +1279,24 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 
 	os.write_file(value_header, '#define V3_OBJC_CACHE_VALUE 42\n')!
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_macro_declared_static_helper_used_by_sibling_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_macro_static_helper_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
 	write_module_cache_file(root, 'owner/native.h', '#define V3_LOCAL_FN(name) static int name(void)
-V3_LOCAL_FN(v3_macro_helper) {
+V3_LOCAL_FN(v_macro_helper) {
 	return 42;
 }
 ')
@@ -1311,11 +1310,11 @@ pub fn marker() {}
 
 import owner
 
-fn C.v3_macro_helper() int
+fn C.v_macro_helper() int
 
 pub fn value() int {
 	owner.marker()
-	return C /* selector comment */ . v3_macro_helper()
+	return C /* selector comment */ . v_macro_helper()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1329,19 +1328,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_macro_declared_static_variable_used_by_sibling_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_macro_static_variable_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
 	write_module_cache_file(root, 'owner/native.h', '#define V3_LOCAL_STATE(name) static int name = 41;
-V3_LOCAL_STATE(v3_macro_state)
+V3_LOCAL_STATE(v_macro_state)
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
 
@@ -1349,8 +1348,8 @@ V3_LOCAL_STATE(v3_macro_state)
 
 pub fn marker() {}
 ')
-	write_module_cache_file(root, 'sibling/native.h', 'static int v3_read_macro_state(void) {
-	return v3_macro_state + 1;
+	write_module_cache_file(root, 'sibling/native.h', 'static int v_read_macro_state(void) {
+	return v_macro_state + 1;
 }
 ')
 	write_module_cache_file(root, 'sibling/sibling.v', 'module sibling
@@ -1359,11 +1358,11 @@ import owner
 
 #insert "@DIR/native.h"
 
-fn C.v3_read_macro_state() int
+fn C.v_read_macro_state() int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_read_macro_state()
+	return C.v_read_macro_state()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1377,20 +1376,20 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_nonconventional_native_implementation_macro_bypasses_module_cache() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_external_implementation_macro_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
 	write_module_cache_file(root, 'owner/native.h', 'typedef struct { int value; } V3LibType;
 #ifdef LIB_IMPL
-int v3_lib_value(void) { return 42; }
+int v_lib_value(void) { return 42; }
 #endif
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
@@ -1398,10 +1397,10 @@ int v3_lib_value(void) { return 42; }
 #define LIB_IMPL
 #insert "@DIR/native.h"
 
-fn C.v3_lib_value() int
+fn C.v_lib_value() int
 
 pub fn value() int {
-	return C.v3_lib_value()
+	return C.v_lib_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1415,19 +1414,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_conventional_native_implementation_macro_bypasses_module_cache() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_conventional_impl_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
 	write_module_cache_file(root, 'owner/native.h', '#ifdef SOKOL_TEST_IMPL
-int v3_conventional_impl_value(void) { return 42; }
+int v_conventional_impl_value(void) { return 42; }
 #endif
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
@@ -1435,10 +1434,10 @@ int v3_conventional_impl_value(void) { return 42; }
 #define SOKOL_TEST_IMPL
 #insert "@DIR/native.h"
 
-fn C.v3_conventional_impl_value() int
+fn C.v_conventional_impl_value() int
 
 pub fn value() int {
-	return C.v3_conventional_impl_value()
+	return C.v_conventional_impl_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1452,32 +1451,32 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_unconditional_native_definition_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_unconditional_native_definition_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
 	write_module_cache_file(root, 'owner/native.h', 'typedef struct { int value; } V3LibType;
-int v3_unconditional_value(void) { return 42; }
+int v_unconditional_value(void) { return 42; }
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
 
 #insert "@DIR/native.h"
 
-fn C.v3_unconditional_value() int
+fn C.v_unconditional_value() int
 
 pub fn value() int {
-	return C.v3_unconditional_value()
+	return C.v_unconditional_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1491,14 +1490,14 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	// The warm rebuild links the cached objects. If the header were split, its
 	// public replay in the program unit and the full include in the owner object
-	// would both define v3_unconditional_value, failing the link with a duplicate
+	// would both define v_unconditional_value, failing the link with a duplicate
 	// symbol. Failing closed keeps the build monolithic and correct.
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	// The header defines an external symbol with no implementation switch to gate
 	// it, so the cache falls back to a monolithic build instead of splitting it.
@@ -1506,28 +1505,28 @@ fn main() {
 }
 
 fn test_transitive_unconditional_native_definition_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_transitive_unconditional_native_definition_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/implementation.h', 'int v3_transitive_external_value(void) {
+	write_module_cache_file(root, 'owner/implementation.h', 'int v_transitive_external_value(void) {
 	return 42;
 }
 ')
 	write_module_cache_file(root, 'owner/api.h', '#include "implementation.h"
-static inline int v3_transitive_api_value(void) {
-	return v3_transitive_external_value();
+static inline int v_transitive_api_value(void) {
+	return v_transitive_external_value();
 }
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
 
 #insert "@DIR/api.h"
 
-fn C.v3_transitive_api_value() int
+fn C.v_transitive_api_value() int
 
 pub fn value() int {
-	return C.v3_transitive_api_value()
+	return C.v_transitive_api_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1541,16 +1540,16 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_flag_defined_native_implementation_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_flag_defined_native_implementation_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1582,7 +1581,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	// LIB_IMPL is supplied on the command line, so the implementation is active but
 	// no context define gates it and the name is not a conventional switch. The
@@ -1590,22 +1589,22 @@ fn main() {
 	// the owner object and the program unit's replay. The warm rebuild links the
 	// cached objects, so a duplicate would only surface there.
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 }
 
 fn test_static_helper_exposed_by_owner_macro_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_owner_macro_static_helper_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/native.h', 'static int v3_owner_macro_helper(void) {
+	write_module_cache_file(root, 'owner/native.h', 'static int v_owner_macro_helper(void) {
 	return 42;
 }
 
-#define v3_call_owner_macro_helper() v3_owner_macro_helper()
+#define v_call_owner_macro_helper() v_owner_macro_helper()
 ')
 	write_module_cache_file(root, 'owner/owner.v', 'module owner
 
@@ -1617,11 +1616,11 @@ pub fn marker() {}
 
 import owner
 
-fn C.v3_call_owner_macro_helper() int
+fn C.v_call_owner_macro_helper() int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_call_owner_macro_helper()
+	return C.v_call_owner_macro_helper()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1635,19 +1634,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'sibling_', '.o').len == 0
 }
 
 fn test_static_helper_used_by_sibling_native_input_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_sibling_native_static_helper_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/native.h', 'static int v3_owner_local_helper(void) {
+	write_module_cache_file(root, 'owner/native.h', 'static int v_owner_local_helper(void) {
 	return 42;
 }
 ')
@@ -1657,8 +1656,8 @@ fn test_static_helper_used_by_sibling_native_input_disables_module_cache_split()
 
 pub fn marker() {}
 ')
-	write_module_cache_file(root, 'sibling/native.c', 'int v3_sibling_native_value(void) {
-	return v3_owner_local_helper();
+	write_module_cache_file(root, 'sibling/native.c', 'int v_sibling_native_value(void) {
+	return v_owner_local_helper();
 }
 ')
 	write_module_cache_file(root, 'sibling/sibling.v', 'module sibling
@@ -1667,11 +1666,11 @@ import owner
 
 #insert "@DIR/native.c"
 
-fn C.v3_sibling_native_value() int
+fn C.v_sibling_native_value() int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_sibling_native_value()
+	return C.v_sibling_native_value()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1685,19 +1684,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'sibling_', '.o').len == 0
 }
 
 fn test_static_helper_in_c_root_used_by_sibling_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_c_root_static_helper_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
-	write_module_cache_file(root, 'owner/native.c', 'static int v3_c_root_local_helper(void) {
+	write_module_cache_file(root, 'owner/native.c', 'static int v_c_root_local_helper(void) {
 	return 42;
 }
 ')
@@ -1711,11 +1710,11 @@ pub fn marker() {}
 
 import owner
 
-fn C.v3_c_root_local_helper() int
+fn C.v_c_root_local_helper() int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_c_root_local_helper()
+	return C.v_c_root_local_helper()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1729,14 +1728,14 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'sibling_', '.o').len == 0
 }
 
 fn test_mixed_native_root_and_static_header_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_mixed_static_header_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1744,15 +1743,15 @@ fn test_mixed_native_root_and_static_header_disables_module_cache_split() {
 	write_module_cache_file(root, 'state.h', '#ifndef V3_MIXED_STATIC_HEADER_STATE_H
 #define V3_MIXED_STATIC_HEADER_STATE_H
 
-static int v3_mixed_static_header_state = 40;
+static int v_mixed_static_header_state = 40;
 
-static int v3_mixed_static_header_next(void) {
-	return ++v3_mixed_static_header_state;
+static int v_mixed_static_header_next(void) {
+	return ++v_mixed_static_header_state;
 }
 
 #endif
 ')
-	write_module_cache_file(root, 'native/root.c', 'int v3_mixed_native_root_value(void) {
+	write_module_cache_file(root, 'native/root.c', 'int v_mixed_native_root_value(void) {
 	return 0;
 }
 ')
@@ -1761,11 +1760,11 @@ static int v3_mixed_static_header_next(void) {
 #include "@DIR/root.c"
 #include "@DIR/../state.h"
 
-fn C.v3_mixed_native_root_value() int
-fn C.v3_mixed_static_header_next() int
+fn C.v_mixed_native_root_value() int
+fn C.v_mixed_static_header_next() int
 
 pub fn next() int {
-	return C.v3_mixed_native_root_value() + C.v3_mixed_static_header_next()
+	return C.v_mixed_native_root_value() + C.v_mixed_static_header_next()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1773,21 +1772,21 @@ pub fn next() int {
 
 import native
 
-fn C.v3_mixed_static_header_next() int
+fn C.v_mixed_static_header_next() int
 
 fn main() {
-	println(native.next() + C.v3_mixed_static_header_next())
+	println(native.next() + C.v_mixed_static_header_next())
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '83'
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
 }
 
 fn test_shared_static_storage_header_disables_module_cache_split() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := create_module_cache_shipped_project('v3_module_cache_shared_static_header_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
@@ -1795,10 +1794,10 @@ fn test_shared_static_storage_header_disables_module_cache_split() {
 	write_module_cache_file(root, 'state.h', '#ifndef V3_SHARED_STATIC_HEADER_STATE_H
 #define V3_SHARED_STATIC_HEADER_STATE_H
 
-static int v3_shared_static_header_state = 40;
+static int v_shared_static_header_state = 40;
 
-static int v3_shared_static_header_next(void) {
-	return ++v3_shared_static_header_state;
+static int v_shared_static_header_next(void) {
+	return ++v_shared_static_header_state;
 }
 
 #endif
@@ -1808,10 +1807,10 @@ static int v3_shared_static_header_next(void) {
 
 #include "@DIR/../state.h"
 
-fn C.v3_shared_static_header_next() int
+fn C.v_shared_static_header_next() int
 
 pub fn next() int {
-	return C.v3_shared_static_header_next()
+	return C.v_shared_static_header_next()
 }
 ')
 	}
@@ -1827,7 +1826,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'program')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '83'
 	assert module_cache_artifact(cache_dir, 'leftmod_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'rightmod_', '.o').len == 0

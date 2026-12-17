@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn test_mut_array_param_clone_reassigns_value_array() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_mut_param_array_clone_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_array_clone_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_mut_param_array_clone_input')
+	bin := os.join_path(dir, 'v_mut_param_array_clone_input')
 	src := bin + '.v'
 	os.write_file(src, "fn update(mut xs []int) {
 	mut ys := xs.clone()
@@ -37,12 +37,12 @@ fn main() {
 }
 
 fn test_mut_array_param_assignment_still_rejects_non_array() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_mut_param_array_clone_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_mut_param_array_clone_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_mut_array_param_bad_assign')
+	bin := os.join_path(dir, 'v_mut_array_param_bad_assign')
 	src := bin + '.v'
 	os.write_file(src, 'fn update(mut xs []int) {
 	xs = 1

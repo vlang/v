@@ -1,0 +1,99 @@
+module verify
+
+import v.flat
+
+// The target is a binding identity, never a snapshot of the current SSA
+// term. Rebinding references and storing them in aggregates are forbidden.
+fn (mut g Generator) address_of(node &flat.Node, mut state State) !Value {
+	operand := g.a.child_node(node, 0)
+	if operand.kind == .struct_init {
+		object := g.struct_literal(operand, mut state)!
+		// A hidden binding gives each allocation its own lifetime, branch
+		// merges and deferred accesses under the existing scope rules.
+		name := '@heap${g.next_symbol}'
+		g.next_symbol++
+		state.bindings[name] = Binding{ is_mut: true, value: object }
+		return Value{ typ: .reference, target: name }
+	}
+	if operand.kind != .ident || operand.children_count != 0 {
+		return g.failure(node, 'address requires a local or a plain struct literal')
+	}
+	binding := state.bindings[operand.value] or { return g.failure(node, 'unknown reference target') }
+	if binding.value.typ != .record && !binding.value.typ.is_scalar() {
+		return g.failure(node, 'expected an integer, Boolean or struct reference target')
+	}
+	return Value{ typ: .reference, target: operand.value }
+}
+
+fn (g &Generator) dereference(node &flat.Node, ref Value, state State) !Value {
+	binding := state.bindings[ref.target] or { return g.failure(node, 'reference target is out of scope') }
+	return binding.value
+}
+
+// Restrict stateful operations to statements with a known evaluation order.
+// Conditional loop induction only tracks direct scalar and field writes.
+fn (g &Generator) check_local_effect(node &flat.Node) ! {
+	if g.in_induction || g.in_value_branch || g.in_contract || g.constant_stack.len > 0 {
+		return g.failure(node, 'unsupported reference, thread or channel effect in this context')
+	}
+}
+
+fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
+	id := g.a.child(node, 1)
+	expr := g.a.node(id)
+	if node.kind == .decl_assign {
+		if expr.kind == .prefix && expr.op == .amp && expr.children_count == 1 {
+			return g.address_of(expr, mut state)
+		}
+		if expr.kind == .struct_init && expr.value_text().starts_with('chan ') {
+			return g.new_channel(expr)
+		}
+		if expr.kind == .spawn_expr {
+			return g.spawn_worker(expr, mut state)
+		}
+	}
+	if node.op == .assign {
+		if expr.kind == .prefix && expr.op == .arrow && expr.children_count == 1 {
+			return g.channel_receive(expr, mut state)
+		}
+		if expr.kind == .call && expr.children_count == 1 {
+			callee := g.a.child_node(expr, 0)
+			if callee.kind == .selector && callee.value == 'wait' && callee.children_count == 1
+				&& int(g.a.child(expr, 0)) !in g.method_targets {
+				return g.wait_worker(callee, mut state)
+			}
+		}
+	}
+	value := if node.kind == .decl_assign {
+		g.size_or_value(id, mut state)!
+	} else {
+		g.expression(id, mut state)!
+	}
+	if value.typ in [.channel, .worker] {
+		return g.failure(node, 'channel and thread aliases are unsupported')
+	}
+	return value
+}
+
+// Each parameter describes a live read-only object. Checking independent
+// symbolic values also covers the case where two parameters alias.
+fn bind_reference(parameter Parameter, value Value, mut bindings map[string]Binding) Value {
+	name := '@arg.${parameter.name}'
+	bindings[name] = Binding{ value: value }
+	return Value{ typ: .reference, target: name }
+}
+
+fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut state State, mut bindings map[string]Binding) !Value {
+	node := g.a.node(id)
+	ref := if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
+		g.address_of(node, mut state)!
+	} else {
+		g.expression(id, mut state)!
+	}
+	if ref.typ != .reference { return g.failure(node, 'expected an explicit reference') }
+	value := g.dereference(node, ref, state)!
+	if value.typ != parameter.element_type || value.record_name != parameter.record_name {
+		return g.failure(node, 'incompatible reference argument')
+	}
+	return bind_reference(parameter, value, mut bindings)
+}

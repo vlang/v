@@ -498,20 +498,6 @@ $if !i386 {
 		return i64(rc)
 	}
 
-	$if freestanding {
-		asm amd64 {
-			.pushsection .text
-			.globl _start
-			_start:
-			xor rbp, rbp
-			mov rdi, [rsp]
-			lea rsi, [rsp + 8]
-			and rsp, -16
-			call main
-			mov rdi, rax
-			mov rax, 1
-			syscall
-			.popsection
-		}
-	}
+	// The process entry point for freestanding Solaris executables is generated
+	// by the C backend (see vlib/v/gen/c/startup.v).
 }
