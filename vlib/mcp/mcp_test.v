@@ -169,6 +169,28 @@ fn test_stdio_messages_skip_blank_lines() {
 	assert framer.next()! == ''
 }
 
+fn test_stdio_messages_flush_a_final_frame_without_a_delimiter() {
+	payload := new_notification('ping', empty).encode()
+	mut framer := new_stdio_framer(0)
+	framer.chunk = payload[..10].bytes()
+	assert framer.next()! == ''
+	framer.chunk = payload[10..].bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == payload
+	assert framer.flush() == ''
+	// a frame that holds only whitespace is not a message
+	framer.chunk = ' \t\r'.bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == ''
+}
+
+fn test_stdio_messages_flush_discards_an_oversized_frame() {
+	mut framer := new_stdio_framer(4)
+	framer.chunk = 'xxxxx'.bytes()
+	framer.next() or { assert err.code() == invalid_request.code }
+	assert framer.flush() == ''
+}
+
 fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
 	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
 	data := payload.bytes()
@@ -222,6 +244,29 @@ fn test_stdio_process_rejects_an_oversized_frame_and_reads_the_next_frame() {
 	}
 	assert message == ''
 	assert decode_notification(client.transport.receive()!)!.method == 'ping'
+}
+
+fn test_stdio_stdin_stays_readable_past_a_control_sub_byte() {
+	$if !windows {
+		return
+	}
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'server'], 0)!
+	defer {
+		transport.close()
+	}
+	// In text mode the CRT treats 0x1A as end of file: everything after it,
+	// including this initialize, would never reach the server.
+	transport.process.stdin_write('x\x1a\n')
+	transport.send('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}')!
+	mut answered := false
+	for _ in 0 .. 50 {
+		message := transport.receive() or { break }
+		if message.contains('"id":1') {
+			answered = true
+			break
+		}
+	}
+	assert answered, 'the server stopped reading stdin at the 0x1A byte'
 }
 
 fn test_close_delegates_to_the_transport() {
