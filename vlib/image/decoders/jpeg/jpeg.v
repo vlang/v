@@ -1397,7 +1397,7 @@ fn (mut d JpegDecoder) huff_decode(table &HuffTable) !int {
 	// taken when 9 bits are already buffered, so end-of-scan short
 	// buffers fall through to the exact per-length loop below.
 	if d.bit_count >= 9 {
-		e := table.lookup[int((d.bit_buff >> 55) & 511)]
+		e := unsafe { table.lookup[int((d.bit_buff >> 55) & 511)] }
 		if e != 0 {
 			d.drop_bits(e >> 8)
 			return e & 0xFF
@@ -1414,7 +1414,7 @@ fn (mut d JpegDecoder) huff_decode(table &HuffTable) !int {
 		if int(code) <= table.max_code[length] {
 			d.drop_bits(length + 1)
 			idx := table.val_ptr[length] + (int(code) - table.min_code[length])
-			return table.vals[idx]
+			return unsafe { table.vals[idx] }
 		}
 	}
 	return error('Invalid Huffman code - no match found')
@@ -1443,7 +1443,7 @@ fn (mut d JpegDecoder) decode_block(ci int, bx int, by int, ss int, se int, ah i
 	// 512-byte write-back out. pred/eob are cached in locals and flushed
 	// to the component at every exit.
 	base := (by * comp.blocks_w + bx) * 64
-	mut coeff := &comp.coeff[0]
+	mut coeff := unsafe { &comp.coeff[0] }
 	mut pred := comp.pred
 	mut eob := comp.eob_run
 	if ss == 0 {

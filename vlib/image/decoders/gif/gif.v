@@ -699,18 +699,20 @@ fn (mut d GifDecoder) free_scratch() {
 // copy_sub_blocks copies the length-prefixed sub-block stream at `start`
 // into `dst` (which was sized to the precomputed total).
 fn copy_sub_blocks(data []u8, start int, mut dst []u8) {
-	mut sp := start
-	mut dp := 0
-	for {
-		count := int(data[sp])
-		sp++
-		if count == 0 {
-			break
-		}
-		for _ in 0 .. count {
-			dst[dp] = data[sp]
-			dp++
+	unsafe {
+		mut sp := start
+		mut dp := 0
+		for {
+			count := int(data[sp])
 			sp++
+			if count == 0 {
+				break
+			}
+			for _ in 0 .. count {
+				dst[dp] = data[sp]
+				dp++
+				sp++
+			}
 		}
 	}
 }
@@ -747,14 +749,15 @@ fn frame_rect(frame &GifFrameRec, width int, height int) Rect {
 fn copy_rect_into(canvas []u8, width int, rect Rect, mut dst []u8) int {
 	rw := rect.x1 - rect.x0
 	mut dp := 0
-	for y in rect.y0 .. rect.y1 {
-		start := (y * width + rect.x0) * 4
-		for k in 0 .. rw * 4 {
-			dst[dp] = canvas[start + k]
-			dp++
+	unsafe {
+		for y in rect.y0 .. rect.y1 {
+			start := (y * width + rect.x0) * 4
+			for k in 0 .. rw * 4 {
+				dst[dp] = canvas[start + k]
+				dp++
+			}
 		}
 	}
-
 	return dp
 }
 

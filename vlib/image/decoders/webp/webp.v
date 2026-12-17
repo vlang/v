@@ -3999,12 +3999,12 @@ fn (mut a Arena) push_block(block []u8) {
 		}
 		mut np := [][]u8{len: newcap}
 		for i in 0 .. a.n {
-			np[i] = a.blocks[i]
+			unsafe { np[i] = a.blocks[i] }
 		}
 		unsafe { a.blocks.free() }
 		a.blocks = np
 	}
-	a.blocks[a.n] = block
+	unsafe { a.blocks[a.n] = block }
 	a.n++
 }
 
@@ -6083,11 +6083,15 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 			}
 		}
 		first = 1
-		ac_proba = bands_ptr[0]
+		unsafe {
+			ac_proba = bands_ptr[0]
+		}
 	} else {
 		nz_dc = 0
 		first = 0
-		ac_proba = bands_ptr[3]
+		unsafe {
+			ac_proba = bands_ptr[3]
+		}
 	}
 	mut tnz := above_nz[mb_x] & 0x0f
 	mut lnz := left_nz & 0x0f
