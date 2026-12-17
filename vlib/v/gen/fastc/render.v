@@ -4181,7 +4181,11 @@ fn (g &Parser) render_option_value_comparison(tokens []FastcExpressionToken) ?Fa
 	}
 	c_type := fastc_output_c_type(flat.source_type_name(payload))
 	// Fixed arrays in option payloads use the wrapper, unlike raw struct fields.
-	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none { '.data' } else { '' }
+	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none {
+		'.data'
+	} else {
+		''
+	}
 	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)${storage}', '(*(${c_type} *)__vf_opt_right.data)${storage}', payload, []u32{}, 0)
 	equal := '(__vf_opt_left.state == __vf_opt_right.state && (__vf_opt_left.state != 0 || (${value_equal})))'
 	return FastcRenderedExpression{
