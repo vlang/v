@@ -11637,12 +11637,13 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-compile-backend',
-		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
-		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
-		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch',
+		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
+		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
+		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
+		'-exclude', '-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions',
+		'-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -18019,7 +18020,7 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
-		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
+		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
 			eprintln('error writing ${output_file}')
@@ -18059,7 +18060,7 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
-		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
+		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
 			eprintln('error writing ${output_file}')

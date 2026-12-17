@@ -1217,7 +1217,7 @@ fn (mut ts TestSession) prepare_worker_args() {
 // file-driven `*.js.v` handling alone must not opt whole sessions (including
 // `v test-self`) into compiling JS tests.
 fn session_vargs_select_js_backend(vargs string) bool {
-	args := vflags.tokenize_to_args(vargs)
+	args := os.split_args(vargs) or { return false }
 	for i, opt in args {
 		clean := opt.trim_space()
 		if clean in ['-b', '-backend'] && i + 1 < args.len {

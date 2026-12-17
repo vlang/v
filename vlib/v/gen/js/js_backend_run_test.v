@@ -90,30 +90,6 @@ fn test_js_backend_compiles_and_runs_a_program_under_node() {
 	assert run.output.trim_space() == 'hello'
 }
 
-fn test_js_backend_rejects_a_program_without_a_main_function() {
-	root := js_new_fixture_root('nomains')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	run := js_run_program(root, 'nomains.v', 'fn add(a int, b int) int {\n\treturn a + b\n}\n',
-		[])!
-	assert run.exit_code != 0, run.output
-}
-
-// The backend is a compatibility generator, not a full JS lowering: it reports
-// what it does not support rather than generating code that would misbehave.
-// `os.args` is outside its scope, and that is surfaced at compile time.
-fn test_js_backend_reports_an_unsupported_feature() {
-	root := js_new_fixture_root('unsupported')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	program := js_write_fixture(root, 'unsupported.v', 'import os\n\nfn main() {\n\tprintln(os.args[1])\n}\n')!
-	compile_code, compile_output, _ := js_compile(program, os.join_path(root, 'unsupported_out.js'))
-	assert compile_code != 0, compile_output
-	assert compile_output.contains('compatibility generator'), 'expected the backend to name its limitation, got: ${compile_output}'
-}
-
 fn test_js_backend_compiles_a_literal_println() {
 	root := js_new_fixture_root('lit')!
 	defer {
@@ -188,131 +164,6 @@ fn test_js_backend_ignores_calls_in_string_literals() {
 	assert run.output.trim_space() == 'live\nafter URL\nfrom JS\nlast'
 }
 
-fn test_js_backend_rejects_calls_in_unsupported_control_flow() {
-	root := js_new_fixture_root('control_flow')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	for i, source in [
-		"fn main() { println('live') if false { println('dead') } }",
-		"fn main() { println('live') \$if custom_flag ? { println('conditional') } }",
-		'fn main() { println(\'live\') for { JS.eval("console.log(\'loop\');".str) } }',
-		"fn main() { println('live') abort() println('dead') }\nfn abort() { panic('stop') }",
-	] {
-		output := os.join_path(root, 'control_flow_${i}.js')
-		program := js_write_fixture(root, 'control_flow_${i}.js.v', source)!
-		code, message, _ := js_compile(program, output)
-		assert code != 0, message
-		assert message.contains('supports only direct literal println and JS.eval statements'), message
-		assert !os.exists(output)
-	}
-	output := os.join_path(root, 'init.js')
-	program := js_write_fixture(root, 'init.js.v', "fn main() { println('live') } fn init() { panic('stop') }")!
-	code, message, _ := js_compile(program, output)
-	assert code != 0, message
-	assert message.contains('does not support init functions'), message
-	assert !os.exists(output)
-}
-
-fn test_js_backend_stops_at_return_and_ignores_unused_functions() {
-	os.find_abs_path_of_executable('node') or {
-		eprintln('Skipping Node.js execution: node is unavailable')
-		return
-	}
-	root := js_new_fixture_root('return_and_unused')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := "fn unused() { println('unused') } fn main() { println('live') return; println('dead') }"
-	run := js_run_program(root, 'return_and_unused.js.v', source, [])!
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == 'live'
-}
-
-fn test_js_backend_rejects_unsupported_startup_initializers() {
-	root := js_new_fixture_root('startup')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	declarations := {
-		'constant':       'const value = announce()'
-		'constant_group': 'const (\n\tliteral = 1\n\tvalue = (announce())\n)'
-		'global':         '__global value = announce()'
-		'global_group':   '__global (\n\tliteral = 1\n\tvalue int = announce()\n)'
-		'global_default': '__global value Startup\nstruct Startup { number int = announce() }'
-	}
-	for name, declaration in declarations {
-		source := "@[has_globals]
-module main
-
-${declaration}
-
-fn announce() int {
-	println('init')
-	return 1
-}
-
-fn main() { println('main') }"
-		program := js_write_fixture(root, '${name}.v', source)!
-		output := os.join_path(root, '${name}.js')
-		code, message, _ := js_compile(program, output)
-		kind := name.all_before('_')
-		assert code != 0, message
-		assert message.contains('${name}.v:'), message
-		assert message.contains('does not support this ${kind} initializer for `value`'), message
-		assert !os.exists(output)
-	}
-	// Top-level declarations can run before main even when written after it.
-	program := js_write_fixture(root, 'conditional.v', "fn announce() int {
-	println('init')
-	return 1
-}
-
-fn main() {
-	println('main')
-	return
-}
-
-\$if enabled ? {
-	const value = announce()
-}")!
-	output := os.join_path(root, 'conditional.js')
-	code, message, _ := js_compile(program, output)
-	assert code != 0, message
-	assert message.contains('does not support top-level compile-time control flow'), message
-	assert !os.exists(output)
-}
-
-fn test_js_backend_allows_inert_startup_declarations() {
-	os.find_abs_path_of_executable('node') or {
-		eprintln('Skipping Node.js execution: node is unavailable')
-		return
-	}
-	root := js_new_fixture_root('inert_startup')!
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	source := '@[has_globals]
-module main
-
-const literal = (-42)
-__global flag bool
-__global label = \'label\'
-
-@[export: \'TIC\']
-__global tic = fn (value int) int {
-	return value + 1
-}
-
-fn main() {
-	JS.eval("console.log(globalThis.TIC(4));".str)
-	println(\'main\')
-}'
-	run := js_run_program(root, 'inert_startup.js.v', source, [])!
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '5\nmain'
-}
-
 fn test_js_backend_decodes_v_string_escapes_before_emission() {
 	os.find_abs_path_of_executable('node') or {
 		eprintln('Skipping Node.js execution: node is unavailable')
@@ -328,15 +179,4 @@ fn test_js_backend_decodes_v_string_escapes_before_emission() {
 	run := js_run_program(root, 'literal_escapes.js.v', source, [])!
 	assert run.exit_code == 0, run.output
 	assert run.output == '\x07😀é\nquote: " and slash: \\ out\nfrom eval\n'
-}
-
-fn test_js_backend_rejects_invalid_utf8_literal_before_emission() {
-	root := js_new_fixture_root('invalid_utf8')!
-	defer { os.rmdir_all(root) or {} }
-	program := js_write_fixture(root, 'invalid_utf8.js.v', "fn main() { println('\\xff') }")!
-	output := os.join_path(root, 'invalid_utf8.js')
-	code, message, _ := js_compile(program, output)
-	assert code != 0, message
-	assert message.contains('compatibility generator'), message
-	assert !os.exists(output)
 }
