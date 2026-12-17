@@ -194,6 +194,71 @@ fn fastc_scan_selected_comptime_branch(mut scan scanner.Scanner, first token.Tok
 	return FastcComptimeBlock{}
 }
 
+// fastc_inactive_comptime_blocks returns the offsets just after the `{` of the compile-time
+// branches in `source` that the target does not select. Text scans that find generic
+// instances skip these blocks, so `$if macos { timers Heap[KqueueTimer] }` declares no
+// instance on Linux, where `KqueueTimer` does not exist. A chain whose conditions the
+// scanner cannot evaluate, such as `$if T is int`, keeps all of its branches.
+fn fastc_inactive_comptime_blocks(source string, path string, prefs &pref.Preferences) map[int]bool {
+	mut inactive := map[int]bool{}
+	if !source.contains('\$if') {
+		return inactive
+	}
+	file := token.File.unindexed(path, source.len)
+	mut scan := scanner.new_scanner(prefs, .normal)
+	scan.init(file, source)
+	mut tok := scan.scan()
+	for tok != .eof {
+		if tok == .dollar {
+			mut look := scan
+			if look.scan() == .key_if {
+				starts := fastc_scan_comptime_chain_starts(mut look, path, prefs) or { []int{} }
+				for start in starts {
+					inactive[start] = true
+				}
+			}
+		}
+		tok = scan.scan()
+	}
+	return inactive
+}
+
+// fastc_scan_comptime_chain_starts reads the `$if ... $else ...` chain whose `if` the scanner
+// just returned, and returns the block starts of its unselected branches.
+fn fastc_scan_comptime_chain_starts(mut scan scanner.Scanner, path string, prefs &pref.Preferences) ![]int {
+	mut unselected := []int{}
+	mut branch_selected := false
+	for {
+		condition := fastc_scan_comptime_or(mut scan, scan.scan(), path, prefs)!
+		block := fastc_scan_comptime_block(mut scan, condition.tok, path)!
+		if condition.value && !branch_selected {
+			branch_selected = true
+		} else {
+			unselected << block.offset
+		}
+		tok := fastc_scan_skip_semicolons(mut scan, block.tok)
+		if tok != .dollar {
+			return unselected
+		}
+		if scan.scan() != .key_else {
+			return unselected
+		}
+		next := scan.scan()
+		if next == .dollar {
+			if scan.scan() != .key_if {
+				return error('fastc parser does not support compile-time branch in ${path}')
+			}
+			continue
+		}
+		else_block := fastc_scan_comptime_block(mut scan, next, path)!
+		if branch_selected {
+			unselected << else_block.offset
+		}
+		return unselected
+	}
+	return unselected
+}
+
 fn fastc_collect_selected_comptime_function_signatures(source string, source_offset int, path string, header FastcSourceHeader, prefs &pref.Preferences, skips []int, declared_types map[u32]bool, declared_type_c_names flat.TypeTextBindings, params_structs map[string]bool, mut functions map[string]FastcFunctionSignature) ! {
 	file := token.File.unindexed(path, source.len)
 	mut scan := scanner.new_scanner(prefs, .normal)
@@ -2180,7 +2245,7 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 }
 
 // read_comptime_new_expression lowers `$new(T)` to a heap-allocated, freshly initialised `&T`.
-// The value keeps the struct's field defaults, like a `T{}` literal would.
+// A struct keeps its field defaults, like a `T{}` literal would; a union starts zeroed.
 fn (mut g Parser) read_comptime_new_expression() !string {
 	g.expect(.name)! // consume `new`
 	g.expect(.lpar)!
@@ -2190,7 +2255,8 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	layout_key := g.semantic_type_key(layout)
 	init := if fastc_is_numeric_expression_type(layout) {
 		g.comptime_zero_value(typ)!
-	} else if layout_key in g.declared_kinds && g.declared_kinds[layout_key] == .struct_ {
+	} else if layout_key in g.declared_kinds && g.declared_kinds[layout_key] in [.struct_, .union_] {
+		// Union fields have no defaults, so a union starts zeroed, like `T{}`.
 		fastc_register_composite_type(typ, mut g.composite_types)
 		g.render_empty_struct_initializer(layout)
 	} else {

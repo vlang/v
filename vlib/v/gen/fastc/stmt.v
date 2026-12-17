@@ -2173,7 +2173,7 @@ fn (mut g Parser) parse_simple_statement() ! {
 		g.end_assigned_member_narrowing(g.last_expression)
 		return
 	}
-	starts_with_spawn := g.tok == .key_spawn
+	starts_with_spawn := g.tok in [.key_spawn, .key_go]
 	expression := g.read_statement_expression([token.Token.semicolon, token.Token.rcbr,
 		token.Token.attribute])!
 	g.skip_statement_attributes()!
