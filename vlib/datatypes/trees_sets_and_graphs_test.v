@@ -1395,3 +1395,10 @@ fn test_btree_set_existing_key_promoted_by_split() {
 	assert m.len() == 47
 	assert is_sorted(m.keys())
 }
+
+fn test_bloom_filter_free() {
+	mut b := new_bloom_filter_fast[string](hash_func)
+	b.add('hello')
+	assert b.exists('hello')
+	b.free()
+}

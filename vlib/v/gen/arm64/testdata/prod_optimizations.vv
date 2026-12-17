@@ -347,4 +347,23 @@ fn main() {
 		}
 	}
 	println('${walk_chain(chain, unsafe { nil })} ${walk_chain(chain, stop)} ${nest_loops(1000)}')
+	// Integer keys hash and compare inline, without the builtin callbacks.
+	mut ints := map[int]int{}
+	mut runes := map[rune]int{}
+	for i in 0 .. 300 {
+		ints[i * 7 - 100] = i
+		runes[rune(i + 32)] = i
+	}
+	for i in 0 .. 300 {
+		if i % 3 == 0 {
+			ints.delete(i * 7 - 100)
+		}
+	}
+	mut found := 0
+	for i in -200 .. 2200 {
+		if i in ints {
+			found += ints[i]
+		}
+	}
+	println('${found} ${ints.len} ${runes[`a`]} ${runes[`~`]} ${ints.clone()[-93]}')
 }

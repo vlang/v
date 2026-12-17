@@ -1390,15 +1390,23 @@ fn (g &FlatGen) ownership_destructor_method_name() string {
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
 // Detached spawn results retain their separate conventional drop() policy.
 fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
-	if !g.tc.autofree_mode && !g.detached_spawn_drop
-		&& !g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+	implements_drop := g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop'))
+	if !g.tc.autofree_mode && !g.detached_spawn_drop && !implements_drop {
 		return ''
 	}
 	method := g.ownership_destructor_method_name()
 	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
 		return resolved
 	}
-	resolved := g.resolve_method_name(type_name_id, method)
+	mut resolved := g.resolve_method_name(type_name_id, method)
+	if resolved == '' && method != 'drop' && implements_drop {
+		// Autofree prefers `free()`, but a type that documents its destructor
+		// with the Drop marker's `drop()` must still be destroyed.
+		if generic := g.resolve_qualified_generic_method_name(type_name_id, 'drop') {
+			return generic
+		}
+		resolved = g.resolve_method_name(type_name_id, 'drop')
+	}
 	// A V struct named C must not acquire the native C.free declaration as
 	// its destructor. Real V methods retain their semantic declaration marker.
 	if resolved.starts_with('C.') && resolved !in g.tc.v_fn_semantic_names {
@@ -5001,7 +5009,7 @@ fn c_inline_asm_goto_branch_label_operand_index(instruction string, arch string,
 		|| name.starts_with('b.') || name.starts_with('cb') || name.starts_with('tb')) {
 		return operand_count - 1
 	}
-	if arch in ['rv64', 'riscv64'] {
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		// Far jumps put the target before their optional scratch register.
 		if name in ['tail', 'jump'] {
 			return 0
@@ -5473,7 +5481,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 		}
 	}
 	// RISC-V's floating-point registers overlap V's forward-label spelling (`f1`).
-	if arch in ['rv64', 'riscv64'] && operand.len > 1 && operand[0] == `f`
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] && operand.len > 1 && operand[0] == `f`
 		&& operand[1..].bytes().all(it.is_digit()) && operand[1..].int() < 32 {
 		return lower_c_inline_asm_atoms(operand, arch, aliases, is_extended)
 	}
@@ -5564,7 +5572,7 @@ fn lower_c_inline_asm_address(source string, arch string, aliases map[string]boo
 		return if arch == 'loongarch64' { '${base}, ${offset}' } else { '${offset}(${base})' }
 	}
 	if !is_c_inline_asm_x86_arch(arch)
-		&& arch !in ['rv64', 'riscv64'] {
+		&& arch !in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')
@@ -8284,7 +8292,8 @@ fn (g &FlatGen) array_method_call_return_type(fn_node &flat.Node) ?types.Type {
 		'first', 'last', 'pop', 'pop_left' {
 			return *receiver_arr.elem_type
 		}
-		'filter', 'clone', 'reverse', 'sort', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sort', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth' {
 			return types.Type(receiver_arr)
 		}
 		else {

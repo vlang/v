@@ -863,6 +863,27 @@ fn test_expm1_signed_zero() {
 	assert is_nan(expm1(nan()))
 }
 
+fn test_log1p_signed_zero_and_tiny() {
+	for value in [f64(0), f64_from_bits(u64(0x8000000000000000))]! {
+		got := log1p(value)
+		assert got == 0.0
+		assert f64_bits(got) == f64_bits(value)
+	}
+	for value in [1e-20, -1e-20, 1e-300, -1e-300, f64_from_bits(u64(1)),
+		f64_from_bits(u64(0x8000000000000001))]! {
+		assert f64_bits(log1p(value)) == f64_bits(value)
+	}
+}
+
+fn test_exp2_subnormal_underflow_boundary() {
+	min_subnormal := f64_from_bits(u64(1))
+	for x in [-1074.0, -1074.4, -1074.5, -1074.6, -1074.9]! {
+		assert exp2(x) == min_subnormal
+	}
+	assert exp2(-1075.0) == 0.0
+	assert exp2(-1075.5) == 0.0
+}
+
 const floorf_inputs = [f32(0.0), 1.5, -1.5, 3.0, -3.0, 0.25, 100.75, -100.75, 1e10, -1e10]!
 
 // Check the f32 variants against f64 references at representative inputs.

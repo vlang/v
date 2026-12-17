@@ -12,9 +12,8 @@ pub fn (t &Template) render[T](mut out []u8, data T) {
 
 // render answers with the page the template makes of data, as text/html.
 pub fn (mut c Context) render[T](status int, t &Template, data T) {
-	unsafe {
-		c.jbuf.len = 0
-	}
+	c.jbuf.len = 0
+
 	_ = t.run(mut c.jbuf, 0, t.ops.len, data)
 	_ = c.respond(status, ct_html, c.jbuf.data, c.jbuf.len)
 }
