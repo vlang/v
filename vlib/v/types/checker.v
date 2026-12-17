@@ -4849,7 +4849,7 @@ fn (mut tc TypeChecker) collect_after_index(a &flat.FlatAst) {
 	}
 	// The registrations above copied what they keep of the preparations.
 	unsafe { pass2_preps.free() }
-	free_check_worker_scopes(checker_worker_pool(tc.a), pass2_scopes)
+	free_check_worker_scopes(unsafe { checker_worker_pool(tc.a) }, pass2_scopes)
 	if !parallel_pass2_ancillary {
 		tc.collect_deprecated_symbols()
 	}
@@ -8920,6 +8920,7 @@ fn (tc &TypeChecker) selective_import_fallback_files(name_id u32) []string {
 	return index.files_by_name[name_id] or { []string{} }
 }
 
+@[unsafe]
 fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 	mut cache := tc.import_info_cache
 	if isnil(cache) {
@@ -8936,7 +8937,7 @@ fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 
 // resolve_import_alias resolves resolve import alias information for types.
 fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9113,7 +9114,7 @@ fn (tc &TypeChecker) vsh_script_file() bool {
 // selective_import_candidates returns the spelling IDs of the declarations that
 // the current file can name with the selected `name_id`.
 fn (tc &TypeChecker) selective_import_candidates(name_id u32) ?[]u32 {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9342,7 +9343,7 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 // has_active_import reports whether `alias` names a module in the current file:
 // an import, or the file's own dotted module by its short name.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) || (info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0) {
 		return false
 	}
@@ -9356,7 +9357,7 @@ fn (tc &TypeChecker) has_active_import(alias string) bool {
 // is_own_module_alias reports whether `alias` is the short name by which the
 // current file names its own dotted module (register_own_module_short_name).
 fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -9368,7 +9369,7 @@ fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
 // `alias`. Unlike has_active_import, a file's own short module name is not one:
 // declarations can reuse it, as in a module whose identity is not dotted.
 fn (tc &TypeChecker) has_explicit_import(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) || (info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0) {
 		return false
 	}
@@ -12015,7 +12016,7 @@ pub fn (tc &TypeChecker) expr_type(id flat.NodeId) ?Type {
 pub fn (tc &TypeChecker) expr_type_reference(id flat.NodeId) ?&Type {
 	idx := int(id)
 	if idx < 0 || tc.a.nodes[idx].kind != .call {
-		typ := tc.cached_expr_type_ref(id)
+		typ := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(typ) {
 			return typ
 		}
@@ -12056,7 +12057,7 @@ fn (tc &TypeChecker) call_annotation_or_cache(id flat.NodeId) ?&Type {
 	if typ != 0 && !call_type_annotation_is_placeholder(typ) {
 		return tc.parse_type(typ)
 	}
-	cached := tc.cached_expr_type_ref(id)
+	cached := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached) {
 		return cached
 	}
@@ -12088,7 +12089,7 @@ fn (tc &TypeChecker) call_result_reference(id flat.NodeId) ?&Type {
 			}
 		}
 	}
-	cached := tc.cached_expr_type_ref(id)
+	cached := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached) && cached !is Void {
 		return cached
 	}
@@ -12146,7 +12147,7 @@ pub fn (tc &TypeChecker) invalidate_checked_expr_type(idx int) {
 
 @[inline]
 fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
-	cached_type_ref2 := tc.cached_expr_type_ref(id)
+	cached_type_ref2 := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached_type_ref2) {
 		return *cached_type_ref2
 	}
@@ -12156,7 +12157,7 @@ fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
 // Dense slots point at immutable canonical types. Sparse map values need stable
 // copies because later insertions can move the map backing storage. A nil pointer
 // represents a cache miss without an optional-result wrapper on this hot path.
-@[direct_array_access; inline]
+@[direct_array_access; inline; unsafe]
 fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	idx := int(id)
 	if idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
@@ -12170,18 +12171,18 @@ fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	}
 	// The vc bootstrap compiler heap-copies a non-literal `&Type` return, which crashes on
 	// nil, so a miss is returned as the literal nil instead of the propagated pointer.
-	sparse := tc.cached_expr_type_ref_sparse(id)
+	sparse := unsafe { tc.cached_expr_type_ref_sparse(id) }
 	if isnil(sparse) {
 		return unsafe { nil }
 	}
 	return sparse
 }
 
-@[direct_array_access]
+@[direct_array_access; unsafe]
 fn (tc &TypeChecker) cached_expr_type_ref_sparse(id flat.NodeId) &Type {
 	if typ := tc.sparse_expr_type_values[int(id)] { return new_type_reference(typ) }
 	if !isnil(tc.storage_query_probe) && !isnil(tc.storage_query_probe.read_base) {
-		base := tc.storage_query_probe.read_base.cached_expr_type_ref(id)
+		base := unsafe { tc.storage_query_probe.read_base.cached_expr_type_ref(id) }
 		if isnil(base) {
 			return unsafe { nil }
 		}
@@ -13420,7 +13421,7 @@ fn (tc &TypeChecker) repeated_fn_declaration_groups() map[string][]int {
 fn (mut tc TypeChecker) check_duplicate_fn_declarations() {
 	// A parallel check of a large program has the pool find the repeated names
 	// ahead; their arena is released once they are reported.
-	prepared := tc.take_prepared_fn_groups()
+	prepared := unsafe { tc.take_prepared_fn_groups() }
 	groups := if isnil(prepared) {
 		tc.repeated_fn_declaration_groups()
 	} else {
@@ -14657,7 +14658,7 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns() {
 	mut cfsw := time.new_stopwatch()
 	scope := check_worker_scope_begin(true)
 	mut body_scopes := []voidptr{}
-	decls := tc.arm_walk_fn_short_names_listing_decls(mut body_scopes)
+	decls := unsafe { tc.arm_walk_fn_short_names_listing_decls(mut body_scopes) }
 	arm_us := cfsw.elapsed().microseconds()
 	mut walker := tc.fork_for_parallel_check()
 	// Reachability reads prior diagnostics when resolving erroneous receivers.
@@ -14688,7 +14689,7 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns() {
 	tc.selected_file_called_fns = called.move()
 	set_us := cfsw.elapsed().microseconds()
 	tc.disarm_walk_fn_short_names()
-	free_check_worker_scopes(checker_worker_pool(tc.a), body_scopes)
+	free_check_worker_scopes(unsafe { checker_worker_pool(tc.a) }, body_scopes)
 	check_worker_scope_free(scope)
 	tc.timing_profile('  [ttime]     ck cf names    ${f64(arm_us) / 1000.0:7.2f} ms, walk ${f64(walk_us - arm_us) / 1000.0:.2f} ms, set ${f64(set_us - walk_us) / 1000.0:.2f} ms, free ${f64(cfsw.elapsed().microseconds() - set_us) / 1000.0:.2f} ms')
 }
@@ -16563,7 +16564,7 @@ fn (tc &TypeChecker) fixed_array_map_alias_generic_params(typ_id u32) []u32 {
 }
 
 fn (tc &TypeChecker) selective_imported_builtin_in_type(type_id u32) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
