@@ -413,6 +413,19 @@ fn get_present_sqlite() bool {
 		&& os.exec(['${get_pkgcmd()}', 'sqlite3', '--libs']).exit_code == 0
 }
 
+// oracle_client_present reports whether `client_dir` holds the Oracle Instant Client
+// library that db.oracle links against on the `target_os` platform.
+fn oracle_client_present(client_dir string, target_os string) bool {
+	if client_dir == '' || !os.is_dir(client_dir) {
+		return false
+	}
+	if target_os == 'windows' {
+		return os.is_file(os.join_path(client_dir, 'sdk', 'lib', 'msvc', 'oci.lib'))
+	}
+	entries := os.ls(client_dir) or { return false }
+	return entries.any(it.starts_with('libclntsh.'))
+}
+
 fn get_all_processes() []string {
 	$if windows {
 		// TODO
@@ -1106,6 +1119,7 @@ pub fn (mut ts TestSession) test_with_sources(sources map[string]string) {
 	if os.is_link(shared_objects) {
 		os.rm(shared_objects) or {}
 	}
+	os.rm(os.join_path(ts.vtmp_dir, testsession.shared_object_cache_pointer)) or {}
 	// A failed session is left for the test artifacts in it, but not for what the tests, or the
 	// compiler, built there. `v build-tools` installs its executables from the session later.
 	ts.remove_session_binaries()
@@ -2393,6 +2407,10 @@ fn (mut ts TestSession) setup_build_environment_from_constraints(constraints []s
 		if started('sqlservr') {
 			defines << 'started_mssql'
 		}
+		if started('tnslsnr') {
+			// The Oracle Net listener runs with every Oracle Database server.
+			defines << 'started_oracle'
+		}
 		if _ := find_started_redis_on_default_port(processes) {
 			defines << 'started_redis'
 		}
@@ -2408,6 +2426,9 @@ fn (mut ts TestSession) setup_build_environment_from_constraints(constraints []s
 	}
 	if needs('present_go') && is_go_present() {
 		defines << 'present_go'
+	}
+	if needs('present_oracle') && oracle_client_present(os.getenv('ORACLE_CLIENT_DIR'), os.user_os()) {
+		defines << 'present_oracle'
 	}
 	if needs('present_sqlite3') && get_present_sqlite() {
 		defines << 'present_sqlite3'

@@ -424,7 +424,7 @@ fn tcc_atomic_arg(prefs &pref.Preferences, tcc_path string, tcc_includes string)
 		return ''
 	}
 	wrapv_flag := c_wrapv_flag(prefs.normalized_target_os())
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := native_object_cache_dir()
 	signature := modulecache.file_signature(atomic_s)
 	if signature.len == 0 {
 		return atomic_s
@@ -916,7 +916,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		primary_compiler_flags: primary_compiler_flags
 		common_flags:           user_common_compile_flags
 	}
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v_c_link_plan_has_overrides(flags, false)
@@ -2509,7 +2509,7 @@ fn compile_c_object_with_manifest(obj_path string, source_file string, compiler 
 	cache_dir := if resolved_cache_dir != '' {
 		resolved_cache_dir
 	} else {
-		path := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+		path := native_object_cache_dir()
 		ensure_native_object_cache_dir(path)!
 		os.real_path(path)
 	}
@@ -16640,7 +16640,8 @@ pub fn run(args []string) {
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}
-		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+			|| pre_tc.has_nosuspend_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v_cache_fallback('allocation contracts need the original function bodies')
@@ -16651,6 +16652,7 @@ pub fn run(args []string) {
 				pre_tc.check_required_allocators(false, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(false)
+			pre_tc.check_nosuspend_contracts(false, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -16686,11 +16688,16 @@ pub fn run(args []string) {
 					pre_tc.monomorphize_for_diagnostics = false
 				}
 			}
+			// The check-only tree is never lowered, but both contract scanners
+			// resolve the calls a lowering would introduce (overloaded
+			// operators, string interpolation) themselves, so this scan
+			// agrees with the lowered one a build runs.
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 			if require_allocator {
 				pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(true)
+			pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -17751,12 +17758,14 @@ pub fn run(args []string) {
 	// Function-local smartcasts are not backend metadata. Their empty backing
 	// map may have been replaced inside a transform or specialization arena.
 	pre_tc.reset_codegen_smartcasts()
-	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+		|| pre_tc.has_nosuspend_contracts() {
 		pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 		if require_allocator {
 			pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 		}
 		pre_tc.check_ffi_lifetime_contracts(true)
+		pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 		if pre_tc.errors.len > 0 {
 			restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 				&pruned_declarations, checker_notices_printed)
@@ -20334,8 +20343,8 @@ Please install the corresponding development package/libraries and make sure the
 			v_record_unchanged_build(unchanged_build_cache_dir, unchanged_build_cache_key, staged_binary, mut
 				unchanged_build_preparation, v_unchanged_build_native_inputs(&program_link_inputs,
 					&receipt_headers, !cache_state.manager.enabled || native_inputs.user_supplied.len > 0,
-					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
-						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
+					&c_object_cache_stats, [cc_dir, cache_state.manager.dir, native_object_cache_dir(),
+						unchanged_build_cache_dir]))
 		}
 		if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
 			publish_emscripten_companions(staged_binary, bin_file, verbose || show_cc) or {
@@ -20584,6 +20593,13 @@ fn v_is_tcc_compilation_failure(c_compiler string, output string) bool {
 	return false
 }
 
+// native_object_cache_dir returns the folder of cached third-party and native helper
+// objects: `<VTMP>/v3_thirdparty_objs`, or the shared folder a test session names there when
+// it cannot link it.
+fn native_object_cache_dir() string {
+	return testsession.object_cache_dir(os.vtmp_dir())
+}
+
 // v_cache_artifact_dir_names are the fixed-name persistent caches a build links
 // artifacts out of. Module caches have a hexadecimal root key suffix.
 const v_cache_artifact_dir_names = ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache',
@@ -20669,6 +20685,16 @@ fn v_cache_artifact_directories() []string {
 				&& canonical !in directories {
 				directories << canonical
 			}
+		}
+	}
+	// A test session that could not link its object cache names the shared one instead,
+	// which the driver accepts like the link.
+	objects := native_object_cache_dir()
+	if objects != os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs') && os.is_dir(objects) {
+		canonical := os.real_path(objects)
+		if roots.any(canonical != it && v_path_is_within(canonical, it))
+			&& canonical !in directories {
+			directories << canonical
 		}
 	}
 	return directories
