@@ -368,3 +368,19 @@ fn test_run_timeout_kills_a_test_program_that_does_not_finish() {
 	assert result.output.starts_with('started\n'), result.output
 	assert !result.output.contains('finished'), result.output
 }
+
+fn test_oracle_client_present_requires_the_client_library() {
+	root := os.join_path(os.vtmp_dir(), 'oracle_client_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	assert !oracle_client_present('', 'macos')
+	assert !oracle_client_present(os.join_path(root, 'missing'), 'linux')
+	assert !oracle_client_present(root, 'linux')
+	os.write_file(os.join_path(root, 'libclntsh.so.23.1'), '')!
+	assert oracle_client_present(root, 'linux')
+	assert !oracle_client_present(root, 'windows')
+	msvc_dir := os.join_path(root, 'sdk', 'lib', 'msvc')
+	os.mkdir_all(msvc_dir)!
+	os.write_file(os.join_path(msvc_dir, 'oci.lib'), '')!
+	assert oracle_client_present(root, 'windows')
+}

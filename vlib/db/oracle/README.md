@@ -8,7 +8,7 @@ implementing `orm.Connection` / `orm.TransactionalConnection`.
 Experimental. The module compiles and links against Oracle Instant Client
 23ai (23.26) on Windows x64. Connection and query execution have **not** been
 verified against a live database; the live test is gated behind
-`started_oracle`.
+`started_oracle` and `present_oracle`.
 
 ## Installing the client
 
@@ -35,9 +35,15 @@ uses the full OCI handle chain with `OCISessionBegin` instead of the simpler
 `v test` needs the client directory on `PATH` as well, because the generated
 test executables load `OCI.dll` at process start.
 
+The module's tests link against the client, so `v test` runs them only when
+`ORACLE_CLIENT_DIR` contains `sdk/lib/msvc/oci.lib` (Windows) or a
+`libclntsh.*` library (other systems); otherwise they are skipped
+(`present_oracle`). The live test also needs a running Oracle listener
+(`tnslsnr`, `started_oracle`).
+
 ## Usage
 
-```v
+```v oksyntax
 import db.oracle
 
 struct User {
@@ -75,7 +81,7 @@ fn main() {
 
 Raw SQL uses positional binds (`:1`, `:2`, ...):
 
-```v
+```v oksyntax
 import db.oracle
 
 fn main() {

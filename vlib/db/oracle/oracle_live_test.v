@@ -1,4 +1,4 @@
-// vtest build: started_oracle?
+// vtest build: started_oracle? && present_oracle?
 module oracle
 
 import orm
@@ -33,7 +33,7 @@ fn test_live_exec_and_orm() {
 
 	conn.create(orm.new_table('v_oracle_users', []), [
 		orm.TableField{ name: 'id', typ: orm.serial }
-		orm.TableField{ name: 'name', typ: typeof[string]().idx },
+		orm.TableField{ name: 'name', typ: typeof[string]().idx }
 	]) or {}
 
 	conn.exec('INSERT INTO "v_oracle_users" ("name") VALUES (:1)', [

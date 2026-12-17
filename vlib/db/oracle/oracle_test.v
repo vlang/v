@@ -1,3 +1,4 @@
+// vtest build: present_oracle?
 module oracle
 
 import orm
