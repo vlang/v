@@ -30,6 +30,54 @@ fn mix(seed u64, parts []u32, text string) u64 {
 	return hash
 }
 
+struct Wide {
+mut:
+	a int
+	b int
+	c int
+	d int
+	e int
+	f int
+	g int
+	h int
+	i int
+	j int
+}
+
+@[noinline]
+fn bump(mut arr []Wide) {
+	arr[0].a += 1000
+}
+
+// Copies of an earlier copy keep the bytes it had before later writes.
+@[noinline]
+fn stale_copies(mut arr []Wide) string {
+	y := arr[0]
+	arr[0].a = 99
+	z := y
+	y2 := arr[0]
+	bump(mut arr)
+	z2 := y2
+	p := unsafe { &arr[0] }
+	y3 := *p
+	arr[0].a = 77
+	z3 := y3
+	y4 := arr[0]
+	arr[0] = Wide{
+		a: 42
+		b: 43
+	}
+	z4 := y4
+	mut s := 0
+	for _ in 0 .. 3 {
+		y5 := arr[0]
+		arr[0].a += 5
+		w := y5
+		s += w.a
+	}
+	return '${z.a} ${z.b} ${z2.a} ${z3.a} ${z4.a} ${z4.b} ${s}'
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -64,4 +112,9 @@ fn main() {
 		}
 	}
 	println(joined)
+	mut wide := [Wide{
+		a: 1
+		b: 2
+	}]
+	println(stale_copies(mut wide))
 }

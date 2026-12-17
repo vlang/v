@@ -11,7 +11,8 @@ fn testsuite_end() {
 
 // Reassigned pointer locals, loop reads of by-value string and array fields,
 // and inline memcpy/memmove of every small size must give the same results
-// as the C backend under -prod.
+// as the C backend under -prod, and so must copies of struct values read
+// before later writes to their source.
 fn test_native_prod_optimizations_match_expected_output() {
 	$if macos && arm64 {
 		root := os.join_path(os.vtmp_dir(), 'arm64_prod_opt_${os.getpid()}')
@@ -27,6 +28,6 @@ fn test_native_prod_optimizations_match_expected_output() {
 		run := os.execute(output)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space().split_into_lines() == ['15', '15204265544333524439',
-			'12728163220216855018', '2420']
+			'12728163220216855018', '2420', '1 2 99 1099 77 2 141']
 	}
 }

@@ -106,3 +106,47 @@ fn test_arm64_reads_fields_of_a_copy_from_its_source() {
 		assert id !in m.blocks[next].instrs
 	}
 }
+
+// A copy whose source was written after `load *src` must keep its own bytes.
+fn test_arm64_copy_of_a_stale_load_keeps_its_slot() {
+	for between in ['store', 'call', 'other_block'] {
+		mut m := ssa.Module.new()
+		m.target = ssa.TargetData{
+			arch: 'arm64'
+		}
+		word := m.type_store.get_int(64)
+		node := m.type_store.register(ssa.Type{
+			kind:        .struct_t
+			fields:      [word, word]
+			field_names: ['a', 'b']
+		})
+		f := m.new_function('stale_copy', word)
+		src := m.add_value(.argument, m.type_store.get_ptr(node), 'src', 0)
+		m.func_add_param(f, src)
+		entry := m.add_block(f, 'entry')
+		next := m.add_block(f, 'next')
+		// `y := *src; src.a = 99; z := y; return z.a`
+		whole := m.add_instr(.load, entry, node, [src])
+		if between == 'store' {
+			m.add_instr(.store, entry, 0, [m.get_or_add_const(word, '99'), src])
+		} else if between == 'call' {
+			m.add_instr(.call, entry, 0, [src])
+		}
+		m.add_instr(.jmp, entry, 0, [ssa.ValueID(next)])
+		slot := m.add_instr(.alloca, next, m.type_store.get_ptr(node), [])
+		m.add_instr(.store, next, 0, [whole, slot])
+		addr := m.add_instr(.get_element_ptr, next, m.type_store.get_ptr(word), [slot,
+			m.get_or_add_const(word, '0')])
+		field := m.add_instr(.load, next, word, [addr])
+		ret := m.add_instr(.ret, next, 0, [field])
+		build_cfg(mut m)
+		cfg := cfg_data_from_module(m)
+		compute_dominators(mut m, &cfg)
+		rebuild_use_lists(mut m)
+		hoist_immutable_struct_fields(mut m)
+		assert slot in m.blocks[next].instrs, between
+		read := m.instrs[m.values[ret].index].operands[0]
+		read_addr := m.instrs[m.values[read].index].operands[0]
+		assert m.instrs[m.values[read_addr].index].operands[0] == slot, between
+	}
+}

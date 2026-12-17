@@ -92,7 +92,8 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 			mut src := ssa.ValueID(0)
 			copied := m.values[m.instrs[m.values[init].index].operands[0]]
 			if copied.kind == .instruction && m.instrs[copied.index].op == .load
-				&& m.instrs[copied.index].operands.len == 1 {
+				&& m.instrs[copied.index].operands.len == 1
+				&& memory_unchanged_between(m, init_block, m.instrs[m.values[init].index].operands[0], init) {
 				src = m.instrs[copied.index].operands[0]
 			}
 			groups.clear()
@@ -191,6 +192,8 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 			}
 		}
 		if dead.len > 0 {
+			// Use lists still name the removed instructions.
+			changed = true
 			for blk in func.blocks {
 				m.blocks[blk].instrs = m.blocks[blk].instrs.filter(it !in dead)
 			}
@@ -310,6 +313,37 @@ fn instruction_readers(m &ssa.Module, id ssa.ValueID) []ssa.ValueID {
 		return []
 	}
 	return m.values[id].uses
+}
+
+// memory_unchanged_between reports whether `first` precedes `later` in
+// `block` with no instruction between them that may write memory, so a
+// load from the address `first` read returns the same bytes at `later`.
+fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later ssa.ValueID) bool {
+	if m.values[first].kind != .instruction || m.instrs[m.values[first].index].block != block {
+		return false
+	}
+	mut seen := false
+	for id in m.blocks[block].instrs {
+		if id == later {
+			return seen
+		}
+		if id == first {
+			seen = true
+			continue
+		}
+		if !seen {
+			continue
+		}
+		v := m.values[id]
+		if v.kind != .instruction {
+			continue
+		}
+		op := m.instrs[v.index].op
+		if op == .store || memory_operation_may_write(op) {
+			return false
+		}
+	}
+	return false
 }
 
 // comes_after reports whether `later` follows `first` in `block`.
