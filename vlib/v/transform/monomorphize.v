@@ -1849,7 +1849,11 @@ fn (mut t Transformer) generic_struct_method_needed_for_interface(spec_id u32, m
 	if isnil(t.tc) || spec_id == 0 || method == '' { return false }
 	for iface_id in interfaces_by_method[method] or { return false } {
 		dispatch_used := t.interface_dispatch_method_used(iface_id, method)
-		boxed_used := t.interface_boxed_type_used(iface_id, spec_id)
+		// A `!T` function boxes its errors into IError in more forms than the box
+		// scan follows (a returned local, an if-guard value), so a generic error
+		// type's IError methods do not wait for a recorded box.
+		boxed_used := t.is_builtin_ierror_interface_name(iface_id)
+			|| t.interface_boxed_type_used(iface_id, spec_id)
 		if t.has_used_fn_filter() && (!dispatch_used || !boxed_used) { continue }
 		mut does_implement := false
 		for semantic_iface_source_id in t.interface_boxed_semantic_candidates(iface_id, spec_id) {
