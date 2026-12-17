@@ -896,11 +896,12 @@ fn (g &FlatGen) ierror_direct_method_name(concrete_id u32, method string) ?strin
 			return qdirect
 		}
 	}
-	if g.tc.type_aliases.contains(concrete_id) {
-		if inherited := g.tc.concrete_method_signature_key(concrete_id, method) {
-			if g.ierror_method_signature_matches(inherited, concrete_id, method) {
-				return inherited
-			}
+	// The signature index also knows aliases and the spellings a generic
+	// specialization registers (`GFail[Array_int].msg` for `GFail[[]int]`). It
+	// can return a promoted method; the receiver check rejects that one.
+	if key := g.tc.concrete_method_signature_key(concrete_id, method) {
+		if g.ierror_method_signature_matches(key, concrete_id, method) {
+			return key
 		}
 	}
 	return none

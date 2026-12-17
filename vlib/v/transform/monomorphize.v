@@ -2225,6 +2225,14 @@ fn (mut t Transformer) collect_interface_boxed_types_range(start int, end int) {
 				}
 			}
 		}
+		// A `!T` function boxes each error it returns into IError. Record
+		// those boxes so a generic error type's msg() and code() are specialized.
+		if node.kind == .fn_decl && source_type_shape(node.typ).has(.result_type)
+			&& t.has_ierror_interface() {
+			for i in 0 .. node.children_count {
+				t.collect_ierror_return_boxes(t.child(node, i))
+			}
+		}
 		if node.kind in [.fn_literal, .lambda_expr] {
 			return_type := t.interface_box_fn_literal_return_type(NodeId(idx), node) or { continue }
 			if interface_box_expected_type(return_type) {
@@ -2561,6 +2569,26 @@ fn (mut t Transformer) collect_interface_struct_default_boxes(struct_type_id u32
 		if interface_box_expected_type(field_type) {
 			t.collect_interface_boxed_value(field.default_expr, field_type)
 		}
+	}
+}
+
+// collect_ierror_return_boxes marks the IError-compatible types returned by a
+// `!T` function's return statements as boxed into IError. Nested functions
+// are skipped; their own declarations are scanned on their own.
+fn (mut t Transformer) collect_ierror_return_boxes(id NodeId) {
+	node := t.checked_node(id) or { return }
+	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { return }
+	if node.kind == .return_stmt {
+		if node.children_count == 1 {
+			typ := t.return_ierror_expr_type(t.first_child(node))
+			if typ != 0 && !t.is_builtin_ierror_interface_name(typ) {
+				t.mark_interface_boxed_type(transform_identity_ierror, t.trim_pointer_type(typ))
+			}
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		t.collect_ierror_return_boxes(t.child(node, i))
 	}
 }
 
