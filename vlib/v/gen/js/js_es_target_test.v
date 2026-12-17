@@ -77,7 +77,7 @@ fn es_compile(vexe string, program string, output string, extra []string) os.Res
 	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
 	os.setenv('V_C_ERROR_BUG_REPORT_DISABLED', '1', true)
 	cc := $if windows { 'gcc' } $else { 'cc' }
-	mut args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', cc, '-b', 'js']
+	mut args := ['-no-retry-compilation', '-nocache', '-cc', cc, '-b', 'js']
 	args << extra
 	args << ['-o', output, program]
 	return cmdexec.run_with_timeout(vexe, args, 120_000)

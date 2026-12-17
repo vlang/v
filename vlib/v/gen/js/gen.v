@@ -387,7 +387,7 @@ fn (mut g Gen) collect_candidates() {
 						}
 						fields << DocField{
 							name: js_name(field.value)
-							typ:  field.typ
+							typ:  flat.source_type_name(field.typ)
 						}
 					}
 					g.structs[key] = fields
@@ -627,16 +627,17 @@ fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
 			continue
 		}
 		pname := js_name(p.value)
-		ptyp := js_type(p.typ)
+		ptyp_name := flat.source_type_name(p.typ)
+		ptyp := js_type(ptyp_name)
 		params << DocParam{
 			name: pname
 			typ:  ptyp
 		}
 		if g.is_typescript {
-			if p.typ == '' {
+			if ptyp_name == '' {
 				js_params << pname
 			} else {
-				js_params << '${pname}: ${g.ts_spelling(p.typ)}'
+				js_params << '${pname}: ${g.ts_spelling(ptyp_name)}'
 			}
 		} else {
 			js_params << pname
@@ -647,11 +648,11 @@ fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
 		// exposed there; V1 read it off `ast.FnDecl.is_deprecated`.
 		// TODO: emit preceding V doc comments verbatim above the synthesized
 		// block; `FlatAst.comments` retains them for vfmt (see `v.gen.v`).
-		g.doc.gen_fn(name, params, js_type(node.typ), false)
+		g.doc.gen_fn(name, params, js_type(flat.source_type_name(node.typ)), false)
 		g.sync_doc_lines()
 	}
 	if g.is_typescript {
-		g.writeln('function ${name}(${js_params.join(', ')}): ${g.ts_spelling(node.typ)} {')
+		g.writeln('function ${name}(${js_params.join(', ')}): ${g.ts_spelling(flat.source_type_name(node.typ))} {')
 	} else {
 		g.writeln('function ${name}(${js_params.join(', ')}) {')
 	}
@@ -1760,8 +1761,13 @@ fn (mut g Gen) gen_selector_call(node flat.Node, callee &flat.Node) string {
 		}
 		if base.value in ['JS', 'TS'] {
 			// Verbatim `JS.eval('...')` / `TS.eval('...')` payloads, as in V1.
+			// The payload is commonly spelled `'...'.str`; unwrap it so the
+			// code is emitted as written instead of as a `.str` call.
 			if callee.value == 'eval' && node.children_count > 1 {
-				arg := g.a.nodes[int(g.a.child(&node, 1))]
+				mut arg := g.a.nodes[int(g.a.child(&node, 1))]
+				if arg.kind == .selector && arg.value == 'str' && arg.children_count == 1 {
+					arg = g.a.nodes[int(g.a.child(&arg, 0))]
+				}
 				if arg.kind == .string_literal {
 					return arg.value
 				}
@@ -1844,7 +1850,8 @@ fn (mut g Gen) import_tc_struct(tname string, cur_mod string) ?string {
 	mut fallback_key := ''
 	// Map iteration order is random: prefer the caller's own module (or an
 	// unqualified match) over a foreign module with the same type name.
-	for qname in g.tc.structs.keys() {
+	for qid, _ in g.tc.structs {
+		qname := flat.source_type_name(qid)
 		if qname != clean && !qname.ends_with('.${clean}') {
 			continue
 		}
@@ -1852,7 +1859,7 @@ fn (mut g Gen) import_tc_struct(tname string, cur_mod string) ?string {
 		mod := norm_mod_key(qname.all_before_last('.'))
 		key := fn_key(mod, short)
 		if mod == cur_mod || mod == '' || cur_mod == '' {
-			g.store_tc_struct(key, qname)
+			g.store_tc_struct(key, qid)
 			return key
 		}
 		if fallback_key == '' {
@@ -1861,11 +1868,12 @@ fn (mut g Gen) import_tc_struct(tname string, cur_mod string) ?string {
 		continue
 	}
 	if fallback_key != '' {
-		for qname in g.tc.structs.keys() {
+		for qid, _ in g.tc.structs {
+			qname := flat.source_type_name(qid)
 			short := qname.all_after_last('.')
 			mod := norm_mod_key(qname.all_before_last('.'))
 			if fn_key(mod, short) == fallback_key {
-				g.store_tc_struct(fallback_key, qname)
+				g.store_tc_struct(fallback_key, qid)
 				return fallback_key
 			}
 		}
@@ -1874,12 +1882,12 @@ fn (mut g Gen) import_tc_struct(tname string, cur_mod string) ?string {
 }
 
 // store_tc_struct copies one checker struct entry into the registry.
-fn (mut g Gen) store_tc_struct(key string, qname string) {
+fn (mut g Gen) store_tc_struct(key string, qid u32) {
 	if key in g.structs {
 		return
 	}
 	mut fields := []DocField{}
-	for sf in g.tc.structs[qname] {
+	for sf in g.tc.structs[qid] {
 		fields << DocField{
 			name: js_name(sf.name)
 			typ:  sf.typ.name()

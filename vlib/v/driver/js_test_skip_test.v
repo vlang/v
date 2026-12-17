@@ -40,22 +40,22 @@ fn test_js_test_selection_matches_backend() {
 					target) == [native_test]
 			}
 			for is_test_command in [false, true] {
-				assert v3_direct_test_input_is_incompatible(is_test_command, js_test, backend,
+				assert v_direct_test_input_is_incompatible(is_test_command, js_test, backend,
 					target, 'clang', false, []) == (backend != 'js')
 			}
-			assert !v3_direct_test_input_is_incompatible(false, native_test, backend, target,
+			assert !v_direct_test_input_is_incompatible(false, native_test, backend, target,
 				'clang', false, [])
-			assert !v3_direct_test_input_is_incompatible(false, js_source, backend, target,
+			assert !v_direct_test_input_is_incompatible(false, js_source, backend, target,
 				'clang', false, [])
 		}
 	}
 	// Other backend-qualified tests keep their existing selection rules.
 	assert pref.is_test_file_for_backend('native_test.c.v', 'c')
 	assert pref.is_test_file_for_backend('native_test.wasm.v', 'wasm')
-	assert !v3_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
+	assert !v_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
 		'js', pref.host_target(), 'clang', false, [])
 	// A missing file is never incompatible, whatever the backend.
-	assert !v3_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
+	assert !v_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
 		'c', pref.host_target(), 'clang', false, [])
 }
 
@@ -95,7 +95,7 @@ fn test_direct_js_test_commands_flow_by_backend() {
 	// Non-JS backends skip JS tests before parsing them.
 	// `test` is covered by vtest_test.v, since the launcher dispatches it to vtest.
 	for command in ['', 'run'] {
-		mut args := ['-new-compiler', '-no-retry-compilation', '-nocache', '-cc', cc, '-b', 'c']
+		mut args := ['-no-retry-compilation', '-nocache', '-cc', cc, '-b', 'c']
 		if command.len > 0 {
 			args << command
 		}
@@ -104,15 +104,15 @@ fn test_direct_js_test_commands_flow_by_backend() {
 		assert result.exit_code == 0, result.output
 		assert result.output.trim_space() == 'SKIP ${source}', result.output
 	}
-	quiet := cmdexec.run_with_timeout(vexe, ['-new-compiler', '-no-retry-compilation', '-silent',
-		'-cc', cc, '-b', 'c', source], 120_000)
+	quiet := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-silent', '-cc', cc, '-b',
+		'c', source], 120_000)
 	assert quiet.exit_code == 0, quiet.output
 	assert quiet.output == '', quiet.output
 	// The JS backend parses JS tests instead of skipping them, so invalid
 	// source is a compile error and produces no output file.
 	output := os.join_path(root, 'unexpected.js')
-	bad := cmdexec.run_with_timeout(vexe, ['-new-compiler', '-no-retry-compilation', '-skip-running',
-		'-b', 'js', '-o', output, source], 120_000)
+	bad := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-skip-running', '-b', 'js',
+		'-o', output, source], 120_000)
 	assert bad.exit_code != 0, bad.output
 	assert !os.exists(output)
 	assert !os.exists(source[..source.len - 2])
@@ -120,8 +120,8 @@ fn test_direct_js_test_commands_flow_by_backend() {
 	// A plain program still compiles, with JSDoc and a console.log call.
 	program := os.join_path(root, 'literal.v')
 	os.write_file(program, "fn main() { println('still supported') }\n")!
-	compiled := cmdexec.run_with_timeout(vexe, ['-new-compiler', '-no-retry-compilation', '-b',
-		'js', '-o', output, program], 120_000)
+	compiled := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-b', 'js', '-o', output,
+		program], 120_000)
 	assert compiled.exit_code == 0, compiled.output
 	compiled_source := os.read_file(output)!
 	assert compiled_source.contains('console.log('), compiled_source
