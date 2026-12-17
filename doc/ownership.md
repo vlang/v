@@ -517,9 +517,11 @@ println(*r)
 ```
 
 A local reference can stop borrowing after its last read. This also applies to a reference
-stored in a local struct with no cleanup. The checker considers the current branch and
-the code after the branches join. It keeps the borrow active when it cannot rule out a
-later read, for example through an alias, a deferred statement or a loop back edge.
+stored in a local struct with no cleanup. When a local pointer is copied directly with
+`t := s`, the owner can move or be reassigned after the last read of both references.
+The checker considers the current branch and the code after the branches join. It keeps
+the borrow active when it cannot rule out a later read, for example through an alias,
+a deferred statement or a loop back edge.
 
 ```v
 fn main() {

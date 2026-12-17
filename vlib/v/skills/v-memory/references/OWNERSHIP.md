@@ -137,14 +137,17 @@ fn main() {
 Taking `s` rather than `&s` would move it into the function, and the caller would
 be unable to use it afterwards.
 
-A local reference can stop borrowing after its last read. Here the move is valid because
-`println(*r)` is the final use of `r`.
+A local reference can stop borrowing after its last read. A direct copy of the reference
+has its own last read. Here the move is valid because both `r` and `t` have been read
+for the last time.
 
 ```v
 fn main() {
 	text := 'hello'.clone()
 	r := &text
+	t := r
 	println(*r)
+	println(*t)
 	moved := text
 	println(moved)
 }

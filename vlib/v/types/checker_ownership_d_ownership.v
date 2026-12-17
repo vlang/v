@@ -19570,7 +19570,7 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 	st := tc.ownership_state()
 	if borrows := st.borrowed_vars[name] {
 		for borrow in borrows {
-			if !tc.ownership_loan_ends_before(borrow, pos) {
+			if !tc.ownership_loan_ends_before(borrow, borrows, pos) {
 				return OwnershipBorrowConflict{
 					name:   name
 					borrow: borrow
@@ -19583,7 +19583,7 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 			continue
 		}
 		for borrow in borrows {
-			if !tc.ownership_loan_ends_before(borrow, pos) {
+			if !tc.ownership_loan_ends_before(borrow, borrows, pos) {
 				return OwnershipBorrowConflict{
 					name:   borrowed_name
 					borrow: borrow
@@ -19597,7 +19597,7 @@ fn (mut tc TypeChecker) ownership_borrow_conflict(name string, pos flat.NodeId) 
 // Only inspect lifetimes when a move or write would otherwise conflict. Keep the
 // loan in the branch snapshot: a sibling path may still use the same borrower.
 // A mutable loan ends the same way: its earlier uses may only read through it.
-fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.NodeId) bool {
+fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, loans []BorrowInfo, pos flat.NodeId) bool {
 	if !tc.valid_node_id(borrow.pos) || !tc.valid_node_id(pos) {
 		return false
 	}
@@ -19649,6 +19649,9 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 					} else if child == borrow.pos {
 						if passed { return false }
 						declared = true
+					} else if declared && !passed && !borrow.is_mut && typ is Pointer
+						&& tc.ownership_tracked_pointer_copy(child, lhs.value, loans, mut budget) {
+						continue
 					} else if !tc.ownership_loan_uses_safe(child, lhs.value, !passed, true, scan, 0, mut budget) {
 						return false
 					}
@@ -19690,6 +19693,30 @@ fn (tc &TypeChecker) ownership_loan_ends_before(borrow BorrowInfo, pos flat.Node
 			}
 		}
 		current = parent_id
+	}
+	return false
+}
+
+// A direct copy t := s is checked independently only when the same owner
+// still has a loan for t at this exact declaration. Any escape of t keeps
+// that loan live, even when the original pointer s has no later reads.
+fn (tc &TypeChecker) ownership_tracked_pointer_copy(id flat.NodeId, name string, loans []BorrowInfo, mut budget int) bool {
+	if !tc.valid_node_id(id) { return false }
+	node := tc.a.node(id)
+	if node.kind != .decl_assign || node.children_count != 2 || node.value == 'static' {
+		return false
+	}
+	lhs := tc.a.child_node(node, 0)
+	rhs := tc.a.child_node(node, 1)
+	if lhs.kind != .ident || lhs.value in ['_', name] || rhs.kind != .ident || rhs.value != name {
+		return false
+	}
+	for loan in loans {
+		budget--
+		if budget < 0 { return false }
+		if loan.pos == id && loan.borrower == lhs.value && !loan.is_mut {
+			return true
+		}
 	}
 	return false
 }
