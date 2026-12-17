@@ -18716,7 +18716,11 @@ fn (tc &TypeChecker) ownership_generated_projection_is_borrowed(id flat.NodeId) 
 // note_generated_borrowed_projection_copy preserves a checked clone decision when transform
 // copies an expression. The overlay belongs to this worker, not the shared ownership state.
 pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(source flat.NodeId, generated flat.NodeId) {
-	if isnil(tc.type_cache) || !tc.ownership_expr_is_borrowed_projection(source) {
+	if isnil(tc.type_cache) {
+		return
+	}
+	if !tc.ownership_expr_is_borrowed_projection(source)
+		&& !tc.generated_projection_index_needs_clone(generated) {
 		return
 	}
 	mut cache := tc.type_cache
@@ -18724,6 +18728,24 @@ pub fn (tc &TypeChecker) note_generated_borrowed_projection_copy(source flat.Nod
 		cache.borrowed_projection_clone_copies = &BorrowedProjectionCloneCopies{}
 	}
 	cache.borrowed_projection_clone_copies.reads[int(generated)] = true
+}
+
+// generated_projection_index_needs_clone covers generic template clones whose map or
+// array index read lost its checked borrowed-projection action when node types were
+// substituted. Such a read must acquire independent container storage under autofree.
+fn (tc &TypeChecker) generated_projection_index_needs_clone(generated flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(generated) {
+		return false
+	}
+	node := tc.a.node(generated)
+	if node.kind != .index || node.value == 'range' || node.children_count == 0 {
+		return false
+	}
+	if unalias_type(tc.resolve_type(generated)) !is Array {
+		return false
+	}
+	base_type := unalias_type(tc.resolve_type(tc.a.child(node, 0)))
+	return base_type is Map || base_type is Array || base_type is ArrayFixed
 }
 
 // ownership_borrowed_projection_action records how a read from retained storage is handled.
