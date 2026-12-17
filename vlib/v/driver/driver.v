@@ -7811,7 +7811,11 @@ fn v3_set_aside_c_debug_dir(cc_dir string) string {
 		return ''
 	}
 	if os.exists(cc_dir) {
-		os.rename(cc_dir, set_aside) or {}
+		// The name is asked for before the rename: on Windows os.rename replaces a file that
+		// has the new name, and what is in the way is not this build's to remove.
+		if !os.exists(set_aside) {
+			os.rename(cc_dir, set_aside) or {}
+		}
 		if os.exists(cc_dir) || !os.is_dir(set_aside) {
 			// It could not be moved (a file in it is open, or the name it would take is
 			// taken). Removing it instead would lose what a failure has to give back.
