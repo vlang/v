@@ -17033,7 +17033,11 @@ fn (mut t Transformer) stabilize_autofree_index_destination(id flat.NodeId) flat
 		ptr_type := flat.source_type_composition_one(.pointer, base_type)
 		addr := t.make_prefix(.amp, stable_base)
 		t.set_node_typ(int(addr), ptr_type)
-		saved_base = t.spill_transformed_lvalue_component(addr, 'drop_lvalue_base')
+		// Index through `*tmp`, not `tmp`: a later annotation pass re-checks this
+		// lowered body, and indexing the pointer itself needs `unsafe` there.
+		saved_base = t.make_prefix(.mul, t.spill_transformed_lvalue_component(addr,
+			'drop_lvalue_base'))
+		t.set_node_typ(int(saved_base), base_type)
 	} else {
 		saved_base = t.stabilize_transformed_lvalue_for_reuse(base)
 	}

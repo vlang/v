@@ -11749,6 +11749,12 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
+	// A field of a by-value parameter that is stored in a field (or a global) is
+	// copied too: the caller still owns and frees the parameter.
+	if lhs_name != rhs_name && tc.ownership_clone_value_param_field_store(lhs_name, rhs_id) {
+		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
+		return
+	}
 	// A global outlives the call, so like a field it needs its own copy of a parameter.
 	if lhs_name != rhs_name && (tc.ownership_clone_autofree_aggregate_alias(rhs_id, lhs_type,
 		lhs_name.contains_any('.[') || (tc.autofree_mode
@@ -13534,6 +13540,13 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	if tc.ownership_mark_aggregate_literal_storage(target_name, id, pos, clear_unowned) {
 		return true
 	}
+	// A field of a by-value parameter in a struct literal (also a returned one)
+	// is copied, because the caller still owns and frees the parameter.
+	if target_name != tc.ownership_expr_ident_name(id)
+		&& tc.ownership_clone_value_param_field_store(target_name, expr_id) {
+		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
+		return true
+	}
 	if tc.ownership_mark_sum_borrow(target_name, id, target_type, pos) {
 		return tc.ownership_sum_name_has_owner(target_name)
 	}
@@ -14275,10 +14288,11 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			ownership_add_conditional_move_source(mut moved_sources, name, '')
 			return true
 		}
-		// Under `-autofree` a branch that yields a parameter or another name the function
-		// doesn't own gives the result its own copy, so dropping the result doesn't free
-		// the caller's value.
-		if tc.autofree_mode && node.kind == .ident
+		// Under `-autofree` a branch that yields a parameter (or a field of a by-value
+		// parameter) or another name the function doesn't own gives the result its own
+		// copy, so dropping the result doesn't free the caller's value.
+		if tc.autofree_mode && (node.kind == .ident
+			|| (node.kind == .selector && tc.ownership_expr_projects_value_param(id)))
 			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
 			tc.ownership_mark_owned(lhs_name, source_type, pos)
 			return true
@@ -19012,6 +19026,44 @@ fn (mut tc TypeChecker) ownership_clone_autofree_outer_scope_string(target_name 
 	source_frame := tc.ownership_decl_frame_index(node.value)
 	target_frame := tc.ownership_decl_frame_index(target_root)
 	if source_frame < 0 || target_frame <= source_frame {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	st.borrowed_projection_actions[int(clean_id)] = .clone_value
+	return true
+}
+
+// ownership_clone_value_param_field_store makes `x.f = param.g` (or a store in a
+// global) copy `param.g` under -autofree, when param is a by-value parameter. The
+// caller still owns the parameter and frees the field, but the stored value lives
+// on after the call. A store in an `unsafe` block shares the value, as written.
+fn (mut tc TypeChecker) ownership_clone_value_param_field_store(target_name string, id flat.NodeId) bool {
+	if !tc.autofree_mode || target_name == '' || !tc.valid_node_id(id)
+		|| tc.ownership_cur_fn_is_manualfree() || tc.unsafe_depth > 0 {
+		return false
+	}
+	if !target_name.contains_any('.[') && !tc.ownership_autofree_name_outlives_fn(target_name) {
+		return false
+	}
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) || tc.a.node(clean_id).kind != .selector
+		|| !tc.ownership_expr_projects_value_param(clean_id) {
+		return false
+	}
+	typ := tc.resolve_type(clean_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(clean_id, typ) {
+		return false
+	}
+	mut clone_seen := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, false, mut clone_seen) {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	if tc.ownership_type_has_handle_drop(typ, mut seen) {
 		return false
 	}
 	mut st := tc.ownership_state()
