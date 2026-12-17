@@ -6,7 +6,7 @@ import v.cmdexec
 import v.tempname
 
 fn test_selfhost_parallel_workers_grow_for_struct_defaults() {
-	root := os.join_path(os.vtmp_dir(), 'v3_selfhost_parallel_expansion_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_selfhost_parallel_expansion_${tempname.unique_token()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}

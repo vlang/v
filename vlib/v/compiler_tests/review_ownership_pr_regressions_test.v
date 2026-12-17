@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 import v.tempname
 
-const review_pr_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_review_pr_fixtures_${tempname.unique_token()}')
+const review_pr_fixture_dir = os.join_path(os.vtmp_dir(), 'v_review_pr_fixtures_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir_all(review_pr_fixture_dir) or { panic(err) }
@@ -20,7 +20,7 @@ fn review_pr_write_file(root string, rel string, source string) {
 
 fn test_review_pr_type_resolution() {
 	name := 'review_pr_type_resolution'
-	root := os.join_path(review_pr_fixture_dir, 'v3_${name}_project')
+	root := os.join_path(review_pr_fixture_dir, 'v_${name}_project')
 	os.mkdir_all(root) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
 	files := {
@@ -140,7 +140,7 @@ fn main() {
 	for rel, source in files {
 		review_pr_write_file(root, rel, source)
 	}
-	bin := os.join_path(review_pr_fixture_dir, 'v3_${name}')
+	bin := os.join_path(review_pr_fixture_dir, 'v_${name}')
 	compile := cmdexec.run_in_merged_with_env(@VEXE, [root, '-b', 'c', '-o', bin], '', {
 		'VFLAGS': ''
 	})

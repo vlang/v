@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_const_string_array_membership_compiles_on_c_backend() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_const_string_membership_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_const_string_membership_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

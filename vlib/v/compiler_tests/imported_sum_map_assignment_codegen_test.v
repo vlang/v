@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_imported_sum_map_assignment_wraps_concrete_struct_value() {
-	root := os.join_path(os.vtmp_dir(), 'v3_imported_sum_map_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_imported_sum_map_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'store'))!

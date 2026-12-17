@@ -1,0 +1,46 @@
+module main
+
+enum Kind {
+	one
+	two
+}
+
+type Value = Kind | int
+
+fn is_one(value Value) bool {
+	return value is Kind && value == .one
+}
+
+fn is_two(value Value) bool {
+	return value is Kind && .two == value
+}
+
+fn is_not_one(value Value) bool {
+	if value is Kind {
+		return value != .one
+	}
+	return false
+}
+
+fn bump(mut k Kind) bool {
+	if k == .one {
+		k = .two
+		return true
+	}
+	return false
+}
+
+fn main() {
+	assert is_one(Value(Kind.one))
+	assert !is_one(Value(Kind.two))
+	assert !is_one(Value(0))
+	assert is_two(Value(Kind.two))
+	assert !is_two(Value(Kind.one))
+	assert is_not_one(Value(Kind.two))
+	assert !is_not_one(Value(Kind.one))
+	mut k := Kind.one
+	assert bump(mut k)
+	assert k == .two
+	assert !bump(mut k)
+	println("ok")
+}

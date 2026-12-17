@@ -58,7 +58,7 @@ pub fn read_cookies(h Header, filter string) []&Cookie {
 		for line.len > 0 {
 			mut semicolon_position :=
 				line.index_any(';') // Store the position of the next semicolon
-			if semicolon_position > 0 { // So, there is a semicolon, let's parse until that position
+			if semicolon_position >= 0 { // So, there is a semicolon, let's parse until that position
 				line_parts :=
 					line[..semicolon_position].split(';') // split the line only until that semicolon
 				line = line[(semicolon_position + 1)..] // and then skip everything before the semicolon
@@ -215,7 +215,7 @@ fn valid_cookie_value_byte(b u8) bool {
 }
 
 fn valid_cookie_path_byte(b u8) bool {
-	return 0x20 <= b && b < 0x7f && b != `!`
+	return 0x20 <= b && b < 0x7f && b != `;`
 }
 
 fn valid_cookie_domain(v string) bool {

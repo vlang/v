@@ -1,0 +1,4 @@
+import x.crypto.curve25519
+
+mut key := curve25519.PrivateKey.new()!
+unsafe { key.free() }

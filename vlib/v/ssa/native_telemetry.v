@@ -4,7 +4,7 @@ module ssa
 fn (mut b Builder) register_native_telemetry_helpers() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	b.register_extern('getrusage', b.i32_type, [b.i32_type, ptr_i8])
-	id := b.register_synthetic_c_function('v3_bench_peak_rss_kb', b.i64_type, [])
+	id := b.register_synthetic_c_function('v_bench_peak_rss_kb', b.i64_type, [])
 	entry := b.m.add_block(id, 'peak_rss_entry')
 	// Darwin rusage contains two timevals followed by fourteen 64-bit longs.
 	usage_type := b.m.type_store.get_array(b.u64_type, 18)
