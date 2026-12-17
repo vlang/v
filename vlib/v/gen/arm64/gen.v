@@ -3322,6 +3322,69 @@ fn (mut g Gen) gen_small_memory_call(val_id int, instr ssa.Instruction, zero_fil
 	return true
 }
 
+// emit_small_copy_prefix copies up to 32 bytes inline, with the destination
+// in x0, the source in x1 and the byte count in x2, as set up for memcpy or
+// memmove. Each size class loads the first and last bytes before it stores,
+// so overlapping ranges work too. Larger counts fall through to the call.
+// It returns the branches that must skip the call.
+fn (mut g Gen) emit_small_copy_prefix() []int {
+	mut done := []int{cap: 6}
+	g.emit32(asm_cmp_imm(Reg(2), 32))
+	to_call := g.text_words.len
+	g.emit32(0)
+	g.emit32(asm_cmp_imm(Reg(2), 16))
+	small := g.text_words.len
+	g.emit32(0)
+	g.emit32(asm_sub_imm(Reg(5), Reg(2), 16))
+	g.emit32(asm_ldr_q_imm(16, Reg(1), 0))
+	g.emit32(0x3ce06800 | (5 << 16) | (1 << 5) | 17) // ldr q17, [x1, x5]
+	g.emit32(asm_str_q_imm(16, Reg(0), 0))
+	g.emit32(0x3ca06800 | (5 << 16) | 17) // str q17, [x0, x5]
+	done << g.text_words.len
+	g.emit32(0)
+	g.text_words[small] = asm_b_cond(cond_ls, i32(g.text_words.len - small))
+	for width in [8, 4, 2] {
+		g.emit32(asm_cmp_imm(Reg(2), u32(width)))
+		smaller := g.text_words.len
+		g.emit32(0)
+		load, store := match width {
+			8 { u32(0xf8606800), u32(0xf8206800) }
+			4 { u32(0xb8606800), u32(0xb8206800) }
+			else { u32(0x78606800), u32(0x78206800) }
+		}
+		g.emit_integer_load(3, 1, width, 0, false)
+		g.emit32(asm_sub_imm(Reg(5), Reg(2), u32(width)))
+		g.emit32(load | (5 << 16) | (1 << 5) | 4) // [x1, x5]
+		g.emit_integer_store(3, 0, width, 0)
+		g.emit32(store | (5 << 16) | 4) // [x0, x5]
+		done << g.text_words.len
+		g.emit32(0)
+		g.text_words[smaller] = asm_b_cond(cond_lo, i32(g.text_words.len - smaller))
+	}
+	empty := g.text_words.len
+	g.emit32(0)
+	g.emit32(asm_ldr_b(Reg(3), Reg(1)))
+	g.emit32(asm_str_b(Reg(3), Reg(0)))
+	done << g.text_words.len
+	g.emit32(0)
+	g.text_words[to_call] = asm_b_cond(cond_hi, i32(g.text_words.len - to_call))
+	// The zero-byte test is a CBZ; mark it for patch_small_copy_exits.
+	done << -empty - 1
+	return done
+}
+
+// patch_small_copy_exits points the inline copy paths past the call.
+fn (mut g Gen) patch_small_copy_exits(exits []int) {
+	for pos in exits {
+		if pos < 0 {
+			at := -pos - 1
+			g.text_words[at] = asm_cbz(Reg(2), i32(g.text_words.len - at))
+		} else {
+			g.text_words[pos] = asm_b(i32(g.text_words.len - pos))
+		}
+	}
+}
+
 // Deferred literals are rebuilt at each call. Only descriptors used by
 // the same call need distinct slots. Stores and returns write directly to
 // their destinations. Use the same layout when sizing and emitting the call.
@@ -3646,6 +3709,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		g.macho.add_reloc(g.text_offset(), sym, arm64_reloc_branch26, true)
 		g.emit32(asm_bl(0))
 	} else {
+		// Short variable-length copies skip the libc call, as compilers inline
+		// memcpy for small sizes. The arguments are already in x0-x2.
+		mut copied := []int{}
+		if is_c_extern && fn_name in ['memcpy', 'memmove'] && !g.freestanding
+			&& instr.operands.len == 4 && out_stack_size == 0 && fn_name !in g.m.export_c_names {
+			copied = g.emit_small_copy_prefix()
+		}
 		target := if is_c_extern { -1 } else { g.fn_offsets[fn_name] or { -1 } }
 		if target >= 0 {
 			offset := (target - g.text_offset()) / 4
@@ -3655,6 +3725,7 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			g.macho.add_reloc(g.text_offset(), sym_idx, arm64_reloc_branch26, true)
 			g.emit32(asm_bl(0))
 		}
+		g.patch_small_copy_exits(copied)
 	}
 
 	if out_stack_size > 0 {
