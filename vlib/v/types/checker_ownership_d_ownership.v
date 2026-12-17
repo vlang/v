@@ -12824,7 +12824,13 @@ fn (mut tc TypeChecker) ownership_mark_assoc_literal_fields_with_mode(lhs_name s
 	base_id := tc.a.child(&node, 0)
 	base_name := tc.ownership_expr_ident_name(base_id)
 	mut marked := false
-	if base_name.len > 0 {
+	if tc.ownership_autofree_clone_elem_copy(base_id, base_name) {
+		// Autofree keeps V1's aliasing semantics (see ownership_report_moved): the
+		// update leaves the container element in its container, as with
+		// `x := values[i]`, and copies a clone of it.
+		tc.ownership_mark_owned(lhs_name, init_type, pos)
+		marked = true
+	} else if base_name.len > 0 {
 		tc.ownership_reject_global_move(base_name, pos, lhs_name, false)
 		mut st := tc.ownership_state()
 		// Under -autofree the fields the literal doesn't set are copied from the
@@ -13142,6 +13148,9 @@ fn (mut tc TypeChecker) ownership_mark_storage_from_expr_with_mode(target_name s
 	}
 	if tc.ownership_mark_sum_borrow(target_name, id, target_type, pos) {
 		return tc.ownership_sum_name_has_owner(target_name)
+	}
+	if tc.ownership_mark_autofree_elem_storage(target_name, expr_id, id, pos) {
+		return true
 	}
 	tc.ownership_clone_escaping_string_view(expr_id)
 	if target_name != tc.ownership_expr_ident_name(id)
@@ -14435,8 +14444,20 @@ fn (mut tc TypeChecker) ownership_mark_return_assoc_base_descendants(fn_name str
 		}
 		return tc.ownership_add_return_descendant_from_expr(fn_name, slot_idx, base_suffix, base_id, pos)
 	}
-	mut marked := false
 	mut st := tc.ownership_state()
+	if tc.ownership_autofree_clone_elem_copy(base_id, base_name) {
+		// The returned update gets its own clone of the container element, which
+		// stays in its container (see ownership_mark_assoc_literal_fields_with_mode).
+		if base_suffix == '' {
+			st.mark_fn_return_owned(fn_name)
+			tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+		} else {
+			tc.ownership_add_fn_return_descendant(fn_name, slot_idx, base_suffix,
+				tc.resolve_type(base_id).source_type_id())
+		}
+		return true
+	}
+	mut marked := false
 	if base_name in st.owned_vars {
 		tc.ownership_reject_global_move(base_name, pos, fn_name, true)
 		type_name := tc.ownership_type_name_for_var(base_name)
@@ -18020,6 +18041,53 @@ fn (mut tc TypeChecker) ownership_autofree_clone_index_read(id flat.NodeId) bool
 	}
 	tc.ownership_state().borrowed_projection_actions[int(id)] = .clone_value
 	return true
+}
+
+// ownership_autofree_clone_elem_copy marks the container element read `id` (whose
+// storage name is `name`) to be cloned under -autofree when it is copied into a struct
+// literal, so the element stays in its container. It reports false for values that keep
+// moving (see ownership_autofree_clone_index_read).
+fn (mut tc TypeChecker) ownership_autofree_clone_elem_copy(id flat.NodeId, name string) bool {
+	if !tc.autofree_mode || !name.contains('[') || !tc.valid_node_id(id)
+		|| !tc.ownership_type_requires_destruction(tc.resolve_type(id)) {
+		return false
+	}
+	return tc.ownership_autofree_clone_index_read(id)
+}
+
+// ownership_mark_autofree_elem_storage handles storage `target_name` (a struct field)
+// set from the container element read `id` under -autofree. Autofree keeps V1's aliasing
+// semantics (see ownership_report_moved): the element stays in its container and the
+// struct, which is destroyed as a whole, gets its own clone. An element that can't be
+// cloned (see ownership_autofree_clone_index_read) moves out of its container instead,
+// so only the struct frees it.
+fn (mut tc TypeChecker) ownership_mark_autofree_elem_storage(target_name string, expr_id flat.NodeId, id flat.NodeId, pos flat.NodeId) bool {
+	if !tc.autofree_mode || !tc.valid_node_id(id) || tc.a.node(id).kind != .index
+		|| tc.ownership_cur_fn_is_manualfree() {
+		return false
+	}
+	name := tc.ownership_expr_ident_name(id)
+	if tc.ownership_autofree_clone_elem_copy(id, name) {
+		tc.ownership_state().borrowed_projection_actions[int(expr_id)] = .clone_value
+		tc.ownership_mark_owned(target_name, tc.resolve_type(id), pos)
+		return true
+	}
+	typ := tc.resolve_type(id)
+	if !name.contains('[') || !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	// A type that `x := values[i]` rejects (see ownership_type_drop_without_clone) is
+	// left to the existing field-copy rules.
+	mut seen := map[u32]bool{}
+	if _ := tc.ownership_type_drop_without_clone(typ, mut seen) {
+		return false
+	}
+	tc.ownership_mark_index_move_read_in(id, name)
+	if tc.ownership_index_read_moves_value(id) {
+		tc.ownership_mark_owned(target_name, typ, pos)
+		return true
+	}
+	return false
 }
 
 // ownership_note_moved_assoc_base records that the struct update with base `base_id`
