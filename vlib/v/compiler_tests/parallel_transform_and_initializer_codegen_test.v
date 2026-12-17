@@ -12,7 +12,7 @@ fn test_reflection_data_is_not_in_one_function() {
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, 'import v.reflection
 
-@[marked]
+@["marked"]
 fn marked(a int, b string) !string { return b + a.str() }
 
 struct Part { x int @[json: "y"] }

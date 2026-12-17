@@ -10421,6 +10421,12 @@ fn main() {
 You can read [Enum](#enums) values and their attributes.
 
 ```v
+@[attribute: 'value']
+struct RED {}
+
+@[attribute: 'value']
+struct BLUE {}
+
 enum Color {
 	red   @[RED]  // first attribute
 	blue  @[BLUE] // second attribute
@@ -10465,6 +10471,9 @@ Generic calls inside an attribute `$if` branch are instantiated only for matchin
 Fields without attributes do not instantiate calls in that loop.
 
 ```v
+@[attribute]
+struct COLOR {}
+
 @[COLOR]
 struct Foo {
 	a int
@@ -10477,7 +10486,7 @@ fn main() {
 }
 
 // Output:
-// StructAttribute{
+// VAttribute{
 //    name: 'COLOR'
 //    has_arg: false
 //    arg: ''

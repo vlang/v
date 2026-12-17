@@ -1126,7 +1126,7 @@ fn test_incremental_program_cache_invalidates_for_reflected_declaration_attribut
 	main_file := os.join_path(root, 'main.v')
 	write_module_cache_file(root, 'main.v', 'module main
 
-@[first]
+@["first"]
 struct Tagged {}
 
 fn main() {
@@ -1142,7 +1142,7 @@ fn main() {
 
 	write_module_cache_file(root, 'main.v', 'module main
 
-@[second]
+@["second"]
 struct Tagged {}
 
 fn main() {
