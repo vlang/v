@@ -507,7 +507,9 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	}
 	defer {
 		buffer.values_info = unsafe { decoder.values_info }
-		unsafe { decoder.source_values_info.free() }
+		unsafe {
+			decoder.source_values_info.free()
+		}
 	}
 	decoder.values_info.clear()
 	decoder.check_root_json_format()!
@@ -586,9 +588,9 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 
 fn create_decoded_ptr[T](_ &T) &T {
 	$if T is $interface {
-		return unsafe { nil }
+		return nil
 	} $else $if T.unaliased_typ is voidptr {
-		return unsafe { nil }
+		return nil
 	} $else {
 		// Typed initialization retains struct defaults and container element metadata.
 		return $new(T)
