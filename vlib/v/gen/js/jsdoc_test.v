@@ -134,9 +134,9 @@ fn test_is_str_call() {
 }
 
 fn test_builtin_method_table() {
-	assert builtin_method_by_name('string', 'to_upper', "'a'", '') or { '' } == "'a'.toUpperCase()"
-	assert builtin_method_by_name('[]', 'join', 'arr', "'-'") or { '' } == "arr.join('-')"
-	assert builtin_method_by_name('string', 'nope', 's', '') == none
+	assert builtin_method_by_name('string', 'to_upper', "'a'", '', .latest) or { '' } == "'a'.toUpperCase()"
+	assert builtin_method_by_name('[]', 'join', 'arr', "'-'", .latest) or { '' } == "arr.join('-')"
+	assert builtin_method_by_name('string', 'nope', 's', '', .latest) == none
 }
 
 fn test_fn_js_name_mangling() {

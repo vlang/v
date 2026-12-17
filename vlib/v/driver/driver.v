@@ -11637,7 +11637,7 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-compile-backend',
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-es', '--es', '-os', '-arch', '-compile-backend',
 		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
 		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
 		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
@@ -12555,6 +12555,7 @@ pub fn run(args []string) {
 	mut backend := 'c'
 	mut backend_explicit := false
 	mut backend_from_project := false
+	mut es_version := jsgen.EsVersion.latest
 	mut target_os := os.user_os()
 	mut cross_output := false
 	mut target_os_explicit := false
@@ -12765,6 +12766,12 @@ pub fn run(args []string) {
 			backend = normalize_backend_name(args[i].all_after('='))
 			backend_explicit = !backend_from_project
 			i++
+		} else if args[i] in ['-es', '--es'] && i + 1 < args.len {
+			es_version = jsgen.parse_es_version(args[i + 1]) or {
+				eprintln('invalid value for `${args[i]}`: ${args[i + 1]} (expected ${jsgen.es_version_values})')
+				exit(1)
+			}
+			i += 2
 		} else if args[i] == '-cross' {
 			// A modifier, not a target: it combines with `-os`/`-cc`, as in
 			// `v -cross -os windows -cc msvc`. See `v help build-c`.
@@ -13410,6 +13417,10 @@ pub fn run(args []string) {
 			eprintln('native backend is not supported on ${target_arch}')
 			exit(1)
 		}
+	}
+	if es_version == .es5 && 'es5' !in user_defines {
+		// `-es 5` turns on the `$if es5` branches, like V1's `-es5` option.
+		user_defines << 'es5'
 	}
 	if compiler_errors.json_output() {
 		// The details of a diagnostic are text, whatever `-color` asked for.
@@ -18007,6 +18018,7 @@ pub fn run(args []string) {
 		mut g := jsgen.Gen.new(a, pre_tc, used_fns)
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.es_version = es_version
 		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
@@ -18046,6 +18058,7 @@ pub fn run(args []string) {
 		mut g := tsgen.new_gen(a, pre_tc, used_fns)
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
+		g.es_version = es_version
 		g.is_test = is_test_command || is_v3_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
@@ -26252,10 +26265,15 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			}
 		}
 	}
-	op := match node.op {
+	mut op := match node.op {
 		.power { '**' }
 		.power_assign { '**=' }
 		else { '' }
+	}
+	if op == '**' && backend in ['js', 'ts'] {
+		// The JS/TS emitter lowers `**`: native syntax, or Math.pow for
+		// ES targets older than 2016.
+		op = ''
 	}
 
 	if op.len > 0 {
