@@ -1390,15 +1390,23 @@ fn (g &FlatGen) ownership_destructor_method_name() string {
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
 // Detached spawn results retain their separate conventional drop() policy.
 fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
-	if !g.tc.autofree_mode && !g.detached_spawn_drop
-		&& !g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+	implements_drop := g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop'))
+	if !g.tc.autofree_mode && !g.detached_spawn_drop && !implements_drop {
 		return ''
 	}
 	method := g.ownership_destructor_method_name()
 	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
 		return resolved
 	}
-	resolved := g.resolve_method_name(type_name_id, method)
+	mut resolved := g.resolve_method_name(type_name_id, method)
+	if resolved == '' && method != 'drop' && implements_drop {
+		// Autofree prefers `free()`, but a type that documents its destructor
+		// with the Drop marker's `drop()` must still be destroyed.
+		if generic := g.resolve_qualified_generic_method_name(type_name_id, 'drop') {
+			return generic
+		}
+		resolved = g.resolve_method_name(type_name_id, 'drop')
+	}
 	// A V struct named C must not acquire the native C.free declaration as
 	// its destructor. Real V methods retain their semantic declaration marker.
 	if resolved.starts_with('C.') && resolved !in g.tc.v_fn_semantic_names {
