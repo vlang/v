@@ -117,8 +117,30 @@ fn try_propagate_copy(mut m ssa.Module, src ssa.ValueID, dest ssa.ValueID, load_
 		i64(0)
 	}
 	copy_end := copy_start + m.type_size(m.type_store.types[sv.typ].elem_type)
+	// A whole store before a copy that overwrites the entire destination,
+	// such as the zero value an `or` result starts with, is dead when every
+	// read of the destination comes after the copy.
+	mut dead_inits := []ssa.ValueID{}
+	if offset == 0 {
+		mut reads_follow := true
+		for use in m.values[root].uses {
+			u := m.instrs[m.values[use].index]
+			if use == store_id || instr_precedes(m, store_id, use) {
+				continue
+			}
+			if u.op == .store && u.operands.len == 2 && u.operands[1] == root
+				&& u.operands[0] != root {
+				dead_inits << use
+			} else {
+				reads_follow = false
+			}
+		}
+		if !reads_follow {
+			dead_inits.clear()
+		}
+	}
 	for use in m.values[root].uses {
-		if use == store_id || (offset != 0 && use == dest) {
+		if use == store_id || (offset != 0 && use == dest) || use in dead_inits {
 			continue
 		}
 		// The local moves to the source's allocation, which must come first.
@@ -147,6 +169,11 @@ fn try_propagate_copy(mut m ssa.Module, src ssa.ValueID, dest ssa.ValueID, load_
 				return false
 			}
 		}
+	}
+	for init in dead_inits {
+		init_block := m.instrs[m.values[init].index].block
+		m.detach_instruction_uses(init)
+		m.blocks[init_block].instrs = m.blocks[init_block].instrs.filter(it != init)
 	}
 	// Move the destination local where the source was allocated, then give
 	// the source's accesses its address.
@@ -230,4 +257,63 @@ fn instr_precedes(m &ssa.Module, first ssa.ValueID, later ssa.ValueID) bool {
 		return block_dominates(m, fb, lb) && !block_dominates(m, lb, fb)
 	}
 	return comes_after(m, fb, first, later)
+}
+
+// duplicate_phi_returns returns from each predecessor of a block that only
+// returns a phi, as tail duplication does in GCC and LLVM. Phi elimination
+// would otherwise copy every incoming value into the phi's home first, a
+// whole struct copy for an aggregate result, before the return copied it
+// again.
+fn duplicate_phi_returns(mut m ssa.Module) {
+	if m.target.arch != 'arm64' {
+		return
+	}
+	mut changed := false
+	for fi in 0 .. m.funcs.len {
+		for blk in m.funcs[fi].blocks {
+			ids := m.blocks[blk].instrs
+			if ids.len != 2 {
+				continue
+			}
+			pv := m.values[ids[0]]
+			rv := m.values[ids[1]]
+			if pv.kind != .instruction || rv.kind != .instruction {
+				continue
+			}
+			phi := m.instrs[pv.index]
+			ret := m.instrs[rv.index]
+			if phi.op != .phi || ret.op != .ret || ret.operands.len != 1 || ret.operands[0] != ids[0] {
+				continue
+			}
+			mut kept := []ssa.ValueID{}
+			for i := 0; i + 1 < phi.operands.len; i += 2 {
+				value := phi.operands[i]
+				pred := int(phi.operands[i + 1])
+				pred_ids := m.blocks[pred].instrs
+				if pred_ids.len > 0 {
+					last := m.values[pred_ids.last()]
+					if last.kind == .instruction {
+						term := m.instrs[last.index]
+						if term.op == .jmp && term.operands.len == 1 && int(term.operands[0]) == blk {
+							m.rewrite_instruction(pred_ids.last(), .ret, [value])
+							changed = true
+							continue
+						}
+					}
+				}
+				kept << value
+				kept << phi.operands[i + 1]
+			}
+			if kept.len != phi.operands.len {
+				m.rewrite_instruction(ids[0], .phi, kept)
+			}
+		}
+	}
+	if changed {
+		build_cfg(mut m)
+		// Keep the dominator tree the verifier reads in step with the edges.
+		cfg := cfg_data_from_module(m)
+		compute_dominators(mut m, &cfg)
+		rebuild_use_lists(mut m)
+	}
 }
