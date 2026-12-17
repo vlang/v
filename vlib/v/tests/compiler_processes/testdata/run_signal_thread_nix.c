@@ -41,11 +41,11 @@ static int fixture_sigprocmask(int how, const sigset_t *set, sigset_t *old) {
 static void delayed_handler(int signo) {
     atomic_store(&worker_seen, 1);
     while (!atomic_load(&release_worker)) {}
-    v3_run_forward_signal(signo);
+    v_run_forward_signal(signo);
     atomic_store(&worker_done, 1);
 }
 static void forwarding_handler(int signo) {
-    v3_run_forward_signal(signo);
+    v_run_forward_signal(signo);
     atomic_store(&worker_done, 1);
 }
 /* The owner's SIGCONT discards a stop that the worker forwarded to the stopped
@@ -65,8 +65,8 @@ static int late_forwarded_stop(void) {
     }
     int status = 0;
     if (waitpid(app, &status, WUNTRACED) != app || !WIFSTOPPED(status)) return 21;
-    v3_run_child_pid = app;
-    if (v3_run_suspend_owner(SIGTTIN, SIGTTIN)) return 22;
+    v_run_child_pid = app;
+    if (v_run_suspend_owner(SIGTTIN, SIGTTIN)) return 22;
     pthread_join(worker_thread, 0);
     int stopped = 0;
     for (int i = 0; i < 200 && !stopped; i++) {
@@ -101,16 +101,16 @@ int main(int argc, char **argv) {
     pthread_sigmask(SIG_BLOCK, &set, 0);
     if (pthread_create(&worker_thread, 0, worker, 0)) return 12;
     while (!atomic_load(&worker_ready)) sched_yield();
-    v3_run_owner_pid = getpid();
-    v3_run_owner_group = getpgrp();
+    v_run_owner_pid = getpid();
+    v_run_owner_group = getpgrp();
     if (selected_signal == SIGTTIN) return late_forwarded_stop();
     if (selected_signal == SIGTSTP) {
-        v3_run_terminal_fd = 0;
-        if (v3_run_suspend_owner(SIGTSTP, 0)) return 13;
-    } else if (v3_run_observer_exit((128 + selected_signal) << 8)) return 13;
+        v_run_terminal_fd = 0;
+        if (v_run_suspend_owner(SIGTSTP, 0)) return 13;
+    } else if (v_run_observer_exit((128 + selected_signal) << 8)) return 13;
     atomic_store(&release_worker, 1);
     pthread_join(worker_thread, 0);
-    printf("received=%d bridging=%d\n", (int)v3_run_received_signal, (int)v3_run_bridging_interrupt);
-    return v3_run_received_signal != 0 || v3_run_bridging_interrupt != 0
-        || v3_run_bridging_stop != 0;
+    printf("received=%d bridging=%d\n", (int)v_run_received_signal, (int)v_run_bridging_interrupt);
+    return v_run_received_signal != 0 || v_run_bridging_interrupt != 0
+        || v_run_bridging_stop != 0;
 }

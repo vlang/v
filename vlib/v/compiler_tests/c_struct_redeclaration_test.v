@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn c_struct_redecl_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -15,7 +15,7 @@ fn c_struct_redecl_compile_project(name string, files map[string]string) os.Resu
 		os.mkdir_all(os.dir(path)) or { panic(err) }
 		os.write_file(path, src) or { panic(err) }
 	}
-	out := os.join_path(root, 'v3_${name}')
+	out := os.join_path(root, 'v_${name}')
 	return os.exec([@VEXE, root, '-b', 'c', '-o', '${out}'])
 }
 

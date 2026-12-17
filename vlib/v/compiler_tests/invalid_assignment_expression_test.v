@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_invalid_assignment_expression_is_rejected() {
-	root := os.join_path(os.vtmp_dir(), 'v3_invalid_assignment_expression_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_invalid_assignment_expression_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	cases := [

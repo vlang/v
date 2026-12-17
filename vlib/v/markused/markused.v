@@ -14,7 +14,7 @@ const markused_source_type_builtin_ierror = flat.source_type_id('builtin.IError'
 const markused_source_type_i128 = flat.source_type_id('i128')
 const markused_source_type_u128 = flat.source_type_id('u128')
 const markused_source_type_float_literal = flat.source_type_id('float literal')
-const markused_source_type_closure_runtime = flat.source_type_id('__v3_builtin_closure_runtime')
+const markused_source_type_closure_runtime = flat.source_type_id('__v_builtin_closure_runtime')
 const markused_source_type_veb_result = flat.source_type_id('veb.Result')
 
 // library_seeds are the functions that every program keeps, whatever it calls.
@@ -578,6 +578,10 @@ fn markused_cache_roots(a &flat.FlatAst, tc &types.TypeChecker, scan &MarkusedDe
 @[heap]
 pub struct MarkusedDeclCache {
 mut:
+	// unscoped caches index in the caller's arena and never free it: their
+	// passes do not copy results out of a disposable arena (see
+	// new_unscoped_markused_decl_cache).
+	unscoped            bool
 	scope               voidptr
 	ready               bool
 	ast                 voidptr
@@ -589,11 +593,35 @@ mut:
 	fn_type_modules_len int
 	top_level           []i32
 	scan                MarkusedDeclScan
+	// Indexes of the AST alone that an unscoped cache keeps for the next pass
+	// (see keeps_ast_indexes); the flags say which were built.
+	generic_type_bases       map[u32]bool
+	generic_type_bases_ready bool
+	body_mask                []bool
+	body_mask_ready          bool
+	direct_call_callees      []bool
+	assignment_targets       []bool
+	call_targets_ready       bool
 }
 
 // new_markused_decl_cache returns an empty declaration-scan cache.
 pub fn new_markused_decl_cache() &MarkusedDeclCache {
 	return &MarkusedDeclCache{}
+}
+
+// new_unscoped_markused_decl_cache returns an empty declaration-scan cache for
+// passes that run in the caller's arena and keep their results there: the
+// indexes are built in that arena too, so `release` frees nothing that a
+// result can still name.
+pub fn new_unscoped_markused_decl_cache() &MarkusedDeclCache {
+	return &MarkusedDeclCache{
+		unscoped: true
+	}
+}
+
+// is_unscoped reports whether the cache was made by new_unscoped_markused_decl_cache.
+pub fn (cache &MarkusedDeclCache) is_unscoped() bool {
+	return cache.unscoped
 }
 
 // release frees the cached declaration indexes. The caller must have copied
@@ -603,6 +631,9 @@ pub fn (mut cache MarkusedDeclCache) release() {
 	cache.scope = unsafe { nil }
 	// `matches` checks this first; the stale index headers are never read.
 	cache.ready = false
+	cache.generic_type_bases_ready = false
+	cache.body_mask_ready = false
+	cache.call_targets_ready = false
 	markused_worker_scope_free(scope)
 }
 
@@ -625,6 +656,14 @@ fn (cache &MarkusedDeclCache) matches(a &flat.FlatAst, tc &types.TypeChecker) bo
 		}
 	}
 	return true
+}
+
+// keeps_ast_indexes reports whether this pass can reuse, and fill, the whole-AST
+// indexes of the cache: its declarations still match and it is unscoped, so the
+// indexes built in the caller's arena outlive the pass, as its scan does. They
+// only read the nodes and children, which semantic checks never rewrite.
+fn (cache &MarkusedDeclCache) keeps_ast_indexes(a &flat.FlatAst, tc &types.TypeChecker) bool {
+	return cache.unscoped && cache.matches(a, tc)
 }
 
 // markused_decl_scan returns the declaration indexes for this pass, reusing or
@@ -651,7 +690,7 @@ fn markused_shared_decl_scan(a &flat.FlatAst, tc &types.TypeChecker, decl_cache 
 		// already copied out of the cache arena; index this pass afresh.
 		cache.release()
 	}
-	scope := markused_worker_scope_begin(true)
+	scope := markused_worker_scope_begin(!cache.unscoped)
 	cache.scan = build_markused_decl_scan(a, tc)
 	cache.top_level = tc.top_level_idx.clone()
 	markused_worker_scope_leave(scope)
@@ -714,15 +753,6 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	mut fn_name_suffixes := map[string]bool{}
 	mut const_name_suffixes := map[string]bool{}
 	mut generic_type_bases := map[u32]bool{}
-	if detect_reachable_generics {
-		for node_idx in 0 .. a.nodes.len {
-			// Read the node in place: the loop copies only the few declarations.
-			node := unsafe { &a.nodes[node_idx] }
-			if node.kind in [.struct_decl, .type_decl] && node.generic_params().len > 0 {
-				generic_type_bases[node.source_value_id()] = true
-			}
-		}
-	}
 
 	// Reverse index: short name (after last '.') -> list of full qualified names
 	mut suffix_map := map[string][]string{}
@@ -784,6 +814,27 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		fn_count = scan.fn_count
 		fn_with_dot = scan.fn_with_dot
 		contains2_total = scan.contains2_total
+	}
+	// Whole-AST indexes that a later pass over the same declarations reuses
+	// from an unscoped declaration cache (see MarkusedDeclCache.keeps_ast_indexes).
+	keeps_ast_indexes := !isnil(decl_cache) && decl_cache.keeps_ast_indexes(a, tc)
+	if detect_reachable_generics {
+		if keeps_ast_indexes && decl_cache.generic_type_bases_ready {
+			generic_type_bases = decl_cache.generic_type_bases
+		} else {
+			for node_idx in 0 .. a.nodes.len {
+				// Read the node in place: the loop copies only the few declarations.
+				node := unsafe { &a.nodes[node_idx] }
+				if node.kind in [.struct_decl, .type_decl] && node.generic_params().len > 0 {
+					generic_type_bases[node.source_value_id()] = true
+				}
+			}
+			if keeps_ast_indexes {
+				mut cache := unsafe { decl_cache }
+				cache.generic_type_bases = generic_type_bases
+				cache.generic_type_bases_ready = true
+			}
+		}
 	}
 
 	has_entry_main := markused_has_entry_main_indexed(a, tc)
@@ -926,7 +977,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		// their callers have no body in the warm AST. Cgen emits these methods,
 		// so retain their transformations and the helpers their bodies call.
 		for impl_source_id in seed_tc.ierror_impl_names() {
-			for method in ['msg', 'code'] {
+			for method in ['msg', 'code', 'free'] {
 				for alias in interface_implementer_method_aliases(impl_source_id, method, seed_tc) {
 					enqueue(alias, mut used, mut queue)
 				}
@@ -1076,14 +1127,8 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			}
 			enqueue(helper, mut used, mut queue)
 		}
-		for type_name_id in seed_tc.ownership_drop_type_names() {
-			type_name := flat.source_type_name(type_name_id)
-			method := if seed_tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
-			enqueue(method, mut used, mut queue)
-			lowered := markused_c_name(method)
-			if lowered != method {
-				enqueue(lowered, mut used, mut queue)
-			}
+		$if ownership ? {
+			enqueue_ownership_drop_roots(seed_tc, mut used, mut queue)
 		}
 		for seed in int_str_runtime_seeds {
 			queue << seed
@@ -1176,8 +1221,30 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				}
 			}
 		}
-		body_nodes := runtime_helper_body_mask(a, body_ids)
+		mut body_nodes := []bool{}
+		if keeps_ast_indexes && decl_cache.body_mask_ready {
+			body_nodes = decl_cache.body_mask
+		} else {
+			body_nodes = runtime_helper_body_mask(a, body_ids)
+		}
+		if keeps_ast_indexes && decl_cache.call_targets_ready {
+			reachable_helper_scan.direct_call_callees = decl_cache.direct_call_callees
+			reachable_helper_scan.assignment_targets = decl_cache.assignment_targets
+			reachable_helper_scan.call_targets_ready = true
+		}
 		reachable_helper_scan.enqueue_nodes(a, seed_tc, []int{}, body_nodes, '', map[string]string{}, mut used, mut queue)
+		if keeps_ast_indexes {
+			mut cache := unsafe { decl_cache }
+			if !cache.body_mask_ready {
+				cache.body_mask = body_nodes
+				cache.body_mask_ready = true
+			}
+			if !cache.call_targets_ready && reachable_helper_scan.call_targets_ready {
+				cache.direct_call_callees = reachable_helper_scan.direct_call_callees
+				cache.assignment_targets = reachable_helper_scan.assignment_targets
+				cache.call_targets_ready = true
+			}
+		}
 		runtime_helper_seen = []bool{len: a.nodes.len}
 	} else if !rt_scan_parallel && !trivial_literal_output {
 		enqueue_detected_runtime_helpers(a, seed_tc, mut used, mut queue)
@@ -1185,6 +1252,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	if !trivial_literal_output && needs_closure_runtime {
 		enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 	}
 	if !trivial_literal_output {
@@ -1197,6 +1265,14 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	// otherwise-unused specialization to be transformed/emitted.
 	mut uses_generics := enqueue_initializer_calls(a, seed_collector, fn_decls, fn_decl_lists, mut used, mut
 		queue, false)
+	// `closure_runtime_state` constructs `Closure{}`, whose map fields cgen initializes
+	// with map runtime calls that no source call names. A trivial-literal program skips
+	// ordinary runtime detection, so keep the map runtime the state needs whenever its
+	// initializer is retained.
+	closure_state_name := seed_tc.closure_runtime_name('closure.closure_runtime_state')
+	if closure_state_name in used || markused_c_name(closure_state_name) in used {
+		enqueue_map_runtime_roots(fn_decls, fn_decl_lists, a, mut used, mut queue)
+	}
 	uses_generics = enqueue_top_level_calls(a, seed_collector, fn_decls, fn_decl_lists, has_entry_main, mut
 		used, mut queue, uses_generics)
 	// Interface method values and other roots can enter the queue as abstract
@@ -1370,6 +1446,13 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				check_library_frontiers = false
 			}
 			queue << pending_library_names
+			$if ownership ? {
+				// Cleanup lowering adds call sites after markused. Keep destructors
+				// discovered while checking a newly reached body in this same walk.
+				if reached > 0 {
+					enqueue_ownership_drop_roots(checker, mut used, mut queue)
+				}
+			}
 			for id in pending_library_ids {
 				pending_library_nodes[id] = false
 			}
@@ -1413,6 +1496,12 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 				if recheck_reachability || a.nodes.len != node_count
 					|| tc.top_level_idx.len != top_level_size || checker.errors.len > 0 {
 					return mark_used_with_generic_usage(a, checker)
+				}
+				$if ownership ? {
+					enqueue_ownership_drop_roots(checker, mut used, mut queue)
+					if qi < queue.len {
+						continue
+					}
 				}
 			}
 			checker.library_body_convergence_complete = true
@@ -1496,6 +1585,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			if mvs := tc.method_values_by_fn[node_key] {
 				enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 				for mkey in mvs {
 					enqueue(mkey, mut used, mut queue)
@@ -1911,7 +2001,10 @@ fn (mut scan InterfaceDispatchScan) build(tc &types.TypeChecker) {
 				scan.ierror_keys << markused_c_name(dispatch_key)
 			}
 		}
-		methods := tc.interface_abstract_method_names(iface_name_id)
+		mut methods := tc.interface_abstract_method_names(iface_name_id)
+		if is_ierror {
+			methods << 'free'
+		}
 		if methods.len == 0 {
 			continue
 		}
@@ -1999,6 +2092,13 @@ fn enqueue_used_interface_dispatch_implementers(tc &types.TypeChecker, mut used 
 		}
 		for i in used_methods {
 			method_name := group.methods[i].name
+			if group.is_ierror && method_name == 'free' {
+				for seed in ['builtin.none__', 'builtin.error_sentinel'] {
+					if enqueue(seed, mut used, mut queue) {
+						added = true
+					}
+				}
+			}
 			mut implicit_str_seen := map[u32]bool{}
 			for impl in impls {
 				for alias in interface_implementer_method_aliases(impl, method_name, tc) {
@@ -2368,11 +2468,11 @@ fn valid_symbol_name(name string) bool {
 }
 
 fn markused_generated_c_helper_name(name string) bool {
-	return name in ['string__plus', 'v3_c_lit', 'array__get', 'sum_type_index',
-		'sum_type_index_resolved', 'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved',
-		'c.FlatGen.sum_type_index', 'c.FlatGen.sum_type_index_resolved',
-		'v.gen.c.FlatGen.sum_type_index', 'v.gen.c.FlatGen.sum_type_index_resolved',
-		'c__FlatGen__sum_type_index', 'c__FlatGen__sum_type_index_resolved']
+	return name in ['string__plus', 'v_c_lit', 'array__get', 'sum_type_index', 'sum_type_index_resolved',
+		'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved', 'c.FlatGen.sum_type_index',
+		'c.FlatGen.sum_type_index_resolved', 'v.gen.c.FlatGen.sum_type_index',
+		'v.gen.c.FlatGen.sum_type_index_resolved', 'c__FlatGen__sum_type_index',
+		'c__FlatGen__sum_type_index_resolved']
 }
 
 fn markused_generated_c_helper_aliases(name string) []string {
@@ -2540,14 +2640,22 @@ fn enqueue_implicit_global_container_roots(a &flat.FlatAst, tc &types.TypeChecke
 			queue)
 	}
 	if needs_map {
-		for helper in ['new_map', 'map_hash_string', 'map_eq_string', 'map_clone_string',
-			'map_free_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
-			'map_hash_int_16', 'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8',
-			'map_eq_int_16', 'map_clone_int_1', 'map_clone_int_2', 'map_clone_int_4', 'map_clone_int_8',
-			'map_clone_int_16', 'map_free_nop'] {
-			enqueue_initializer_callee(helper, 'builtin', fn_decls, fn_decl_lists, a, mut used, mut
-				queue)
-		}
+		enqueue_map_runtime_roots(fn_decls, fn_decl_lists, a, mut used, mut queue)
+	}
+}
+
+// map_runtime_global_seeds is the map runtime that a map field default initializer can
+// name: the constructor, every integer hash/equality/clone width (int_w is 4 or 8
+// bytes by architecture), string helpers, and the no-op free of a non-reference value.
+const map_runtime_global_seeds = ['new_map', 'map_hash_string', 'map_eq_string', 'map_clone_string',
+	'map_free_string', 'map_hash_int_1', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
+	'map_hash_int_16', 'map_eq_int_1', 'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8', 'map_eq_int_16',
+	'map_clone_int_1', 'map_clone_int_2', 'map_clone_int_4', 'map_clone_int_8', 'map_clone_int_16',
+	'map_free_nop']
+
+fn enqueue_map_runtime_roots(fn_decls map[string]FnDeclInfo, fn_decl_lists map[string][]FnDeclInfo, a &flat.FlatAst, mut used map[string]bool, mut queue []string) {
+	for helper in map_runtime_global_seeds {
+		enqueue_initializer_callee(helper, 'builtin', fn_decls, fn_decl_lists, a, mut used, mut queue)
 	}
 }
 
@@ -3553,6 +3661,8 @@ mut:
 	deferred_closure_nodes          []int
 	direct_call_callees             []bool
 	assignment_targets              []bool
+	// call_targets_ready is set once the two arrays above index the AST.
+	call_targets_ready bool
 
 	channel_stringify_cache    map[string]&MarkusedTypeResults
 	ierror_equality_cache      map[u32]int
@@ -3563,6 +3673,18 @@ mut:
 	stringification_node_count int
 	stringification_fn_count   int
 	initialized                bool
+}
+
+fn enqueue_ownership_drop_roots(tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
+	for type_name_id in tc.ownership_drop_type_names() {
+		type_name := flat.source_type_name(type_name_id)
+		method := if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
+		enqueue(method, mut used, mut queue)
+		lowered := markused_c_name(method)
+		if lowered != method {
+			enqueue(lowered, mut used, mut queue)
+		}
+	}
 }
 
 fn enqueue_detected_runtime_helpers(a &flat.FlatAst, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
@@ -3680,7 +3802,8 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 	mut imports_owned := false
 	if !scan.initialized {
 		scan.initialized = true
-		if scan.select_closure_runtime {
+		if scan.select_closure_runtime && !scan.call_targets_ready {
+			scan.call_targets_ready = true
 			scan.direct_call_callees = []bool{len: a.nodes.len}
 			scan.assignment_targets = []bool{len: a.nodes.len}
 			for call_idx in 0 .. a.nodes.len {
@@ -3790,7 +3913,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			if needs_closure {
 				scan.closure_runtime_enqueued = true
 				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
-					'closure.closure_try_destroy'] {
+					'closure.closure_create_in_pool', 'closure.closure_try_destroy'] {
 					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 				}
 			}
@@ -5268,7 +5391,7 @@ fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imp
 		return true
 	}
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := c.a.child_node(node, 0)
 		return c.type_text_uses_generics(target.source_value_id(), cur_module, imports)
 			|| c.type_text_uses_generics(target.typ, cur_module, imports)

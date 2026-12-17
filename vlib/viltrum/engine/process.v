@@ -6,6 +6,10 @@ import viltrum.http2
 import viltrum.router
 import viltrum.driver
 
+fn C.GC_expand_hp(n uint) int
+fn C.GC_get_heap_size() uint
+fn C.GC_get_free_bytes() uint
+
 pub const read_buf_size = 8 * 1024
 pub const write_buf_size = 16 * 1024
 
@@ -404,7 +408,8 @@ pub fn (mut w Worker) process(mut c Conn) {
 			}
 		}
 		msg := http1.view(c.rbuf, off, c.rbuf.len - off)
-		n := http1.frame(msg, mut c.frame, w.opts.limits) or {
+		resumed := c.frame.head_end != 0
+		n := http1.frame_fast(msg, mut c.frame, mut w.ctx.head, w.opts.limits) or {
 			w.refuse(mut c, err)
 			off = c.rbuf.len
 			break
@@ -415,6 +420,13 @@ pub fn (mut w Worker) process(mut c Conn) {
 				c.frame.continue_sent = true
 			}
 			break
+		}
+		if resumed {
+			http1.parse_head(msg, c.frame.head_end, mut w.ctx.head) or {
+				w.refuse(mut c, err)
+				off = c.rbuf.len
+				break
+			}
 		}
 		w.serve(mut c, http1.view(msg, 0, n))
 		off += n
@@ -442,10 +454,7 @@ pub fn (mut w Worker) process(mut c Conn) {
 fn (mut w Worker) serve(mut c Conn, msg []u8) {
 	mut x := &w.ctx
 	w.park_names(mut c)
-	http1.parse_head(msg, c.frame.head_end, mut x.head) or {
-		w.refuse(mut c, err)
-		return
-	}
+	// head already parsed by frame_fast in the caller, do not re-parse
 	if x.head.nfields > w.opts.limits.max_headers {
 		w.refuse(mut c, http1.HttpError{
 			status: 431
@@ -542,6 +551,7 @@ fn (mut w Worker) park_names(mut c Conn) {
 	w.ctx.fd = c.fd
 	w.ctx.gen = c.gen
 	w.ctx.stream_id = 0
+	w.ctx.proto = 0
 	w.ctx.park_serial = next_serial(c.pending.serial)
 }
 
@@ -705,4 +715,19 @@ fn (mut w Worker) refuse(mut c Conn, err IError) {
 	c.wbuf = x.out
 	c.close_after = true
 	c.linger = true // the rest of the request may still be on its way
+}
+
+// gc_headroom grows the GC heap by half when it is three quarters full. Boehm grows it
+// 8 MiB at a time and, with nothing to free, marks the whole heap before each step:
+// pooled connections are all live, so at hundreds of thousands of them every few
+// thousand connects stopped every worker for a mark that grew with the heap, and at
+// ~250K TLS connections (2.6 KB each) it gave up ("Too many retries in GC_allocobj").
+// Grown by half, the collections stay logarithmic in the connection count.
+fn gc_headroom() {
+	$if gcboehm ? {
+		heap := C.GC_get_heap_size()
+		if C.GC_get_free_bytes() < heap / 4 {
+			_ = C.GC_expand_hp(heap / 2)
+		}
+	}
 }

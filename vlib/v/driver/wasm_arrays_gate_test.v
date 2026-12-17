@@ -101,16 +101,16 @@ fn test_backend_gate_rejects_power_in_reachable_initializers_and_assignments() {
 	for backend in ['wasm', 'arm64'] {
 		const_use := if backend == 'wasm' { 'mut value := n\n\tvalue += 1' } else { 'println(n)' }
 		global_use := if backend == 'wasm' {
-			'mut value := v3_power_global\n\tvalue += 1'
+			'mut value := v_power_global\n\tvalue += 1'
 		} else {
-			'println(v3_power_global)'
+			'println(v_power_global)'
 		}
 		for fixture, source in {
 			'assignment':          'fn main() {\n\tmut value := 2\n\tvalue **= 3\n}\n'
 			'enum':                'enum Powered {\n\ta = 2 ** 3\n}\n\nfn main() {\n\tprintln(Powered.a)\n}\n'
 			'constant':            'const n = 2 ** 3\n\nfn main() {\n\t${const_use}\n}\n'
 			'constant_dependency': 'const base = 2 ** 3\nconst n = base\n\nfn main() {\n\t${const_use}\n}\n'
-			'global_dependency':   'const v3_power_base = 2 ** 3\nconst v3_power_const = v3_power_base\n__global v3_power_global int = v3_power_const\n\nfn main() {\n\t${global_use}\n}\n'
+			'global_dependency':   'const v_power_base = 2 ** 3\nconst v_power_const = v_power_base\n__global v_power_global int = v_power_const\n\nfn main() {\n\t${global_use}\n}\n'
 		} {
 			path := '${fixture}.v'
 			mut preferences := pref.new_preferences()

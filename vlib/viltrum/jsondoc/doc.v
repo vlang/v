@@ -1,6 +1,7 @@
 module jsondoc
 
 import math
+import math.bits
 
 #include <stdlib.h>
 
@@ -23,8 +24,10 @@ pub const max_depth = 512
 
 // Node is one value. For a string, off and n are where its bytes are (in the source when
 // raw, else in strs); for an array or object, where its children are in kids (an
-// object's members as key node, value node pairs) and how many items or members it has.
+// object's members as key node, value node pairs), how many items or members it has, and
+// in num its room in kids once changed (0 from parse: just its children; edit.v).
 struct Node {
+mut:
 	kind Kind
 	raw  bool
 	n    u32
@@ -278,6 +281,17 @@ fn (mut d Doc) string_node() u32 {
 	start := d.pos + 1
 	mut i := start
 	for i < d.src.len {
+		for i + 8 <= d.src.len {
+			m := special8(unsafe { &u8(d.src.data) + i })
+			if m != 0 {
+				i += bits.trailing_zeros_64(m) >> 3 // the first special byte
+				break
+			}
+			i += 8
+		}
+		if i >= d.src.len {
+			break
+		}
 		c := d.src[i]
 		if c == `"` {
 			d.pos = i + 1
@@ -312,6 +326,17 @@ fn (mut d Doc) string_node() u32 {
 	mut o := off
 	mut run := start // the unescaped bytes from run to i go out in one copy
 	for i < d.src.len {
+		for i + 8 <= d.src.len {
+			m := special8(unsafe { &u8(d.src.data) + i })
+			if m != 0 {
+				i += bits.trailing_zeros_64(m) >> 3 // the first special byte
+				break
+			}
+			i += 8
+		}
+		if i >= d.src.len {
+			break
+		}
 		c := d.src[i]
 		if c != `"` && c != `\\` && c >= 0x20 {
 			i++
@@ -392,6 +417,23 @@ fn (mut d Doc) string_node() u32 {
 	}
 	d.bad = true
 	return 0
+}
+
+// special8 flags (bit 7 of each byte) which of the eight bytes at p are a quote, a
+// backslash or below 0x20: the has-less and has-zero word tests. Bytes above a flagged
+// one may be flagged wrongly, never the lowest, so the lowest set bit finds the first
+// special byte. string_node skips plain text eight bytes a turn with it.
+@[inline]
+fn special8(p &u8) u64 {
+	mut w := u64(0)
+	// Callers ensure eight readable bytes. The lowest byte must come first.
+	unsafe { vmemcpy(&w, p, 8) }
+	$if big_endian {
+		w = bits.reverse_bytes_64(w)
+	}
+	q := w ^ 0x2222222222222222
+	b := w ^ 0x5c5c5c5c5c5c5c5c
+	return ((w - 0x2020202020202020) & ~w | (q - 0x0101010101010101) & ~q | (b - 0x0101010101010101) & ~b) & 0x8080808080808080
 }
 
 // hex4 reads the four hex digits at i; -1 when they are not.

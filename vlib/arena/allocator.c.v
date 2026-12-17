@@ -57,6 +57,17 @@ pub fn (allocator Allocator) try_calloc(size int) ?&u8 {
 	return unsafe { v_arena_try_calloc_in(allocator.handle, size) }
 }
 
+// enter selects this allocator for implicit V allocations on the current thread.
+// Pair the returned token with a deferred selection.leave() on the same thread.
+// The compiler uses this operation for @[allocator] function contexts. Keep the
+// selected arena and every suspended arena alive until the scope is restored.
+// Nested allocator selections and pushed arenas must be restored in reverse order.
+@[unsafe]
+pub fn (allocator Allocator) enter() VArenaSelection {
+	check_supported()
+	return unsafe { v_arena_scope_enter(allocator.handle) }
+}
+
 // run calls work synchronously with this allocator serving implicit V allocations,
 // then restores the caller's allocator, including when a panic unwinds the call.
 // The arena may be inactive, current, or an ancestor in the current allocator stack.

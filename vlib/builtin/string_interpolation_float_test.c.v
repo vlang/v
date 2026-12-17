@@ -18,6 +18,25 @@ fn test_fixed_precision_float_interpolation() {
 	assert '${exact:.20f}' == '0.10000000000000000000'
 }
 
+fn test_fixed_precision_float_interpolation_without_rounding() {
+	// These values already fit in the precision, so no digit may change.
+	whole := 8068285150000.0
+	assert '${whole:.3f}' == '8068285150000.000'
+	assert '${whole:20.3f}|${whole:-20.3f}|' == '   8068285150000.000|8068285150000.000   |'
+	odd := 6157934977475107.0 // an odd integer above 2^52
+	assert '${odd:.0f}' == '6157934977475107'
+	tenth := -330494.9
+	assert '${tenth:.10f}' == '-330494.9000000000'
+	assert '${tenth:.10}' == '-330494.9'
+	width, precision := 0, 6
+	runtime := -8532780058.99
+	assert '${runtime:(width).(precision)f}' == '-8532780058.990000'
+	tiny := 9.595207219134285e-86
+	assert '${tiny:.130f}' == '0.' + '0'.repeat(85) + '9595207219134285' + '0'.repeat(29)
+	// Values that need rounding still round half away from zero.
+	assert '${2.675:.2f}|${0.125:.2f}|${-2.5:.0f}|${whole + 0.0625:.1f}' == '2.67|0.13|-3|8068285150000.1'
+}
+
 fn test_fixed_precision_interpolation_allocation_budget() {
 	$if vgc ? {
 		a := 10.3

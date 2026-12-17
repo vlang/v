@@ -6,6 +6,9 @@ handling processes etc.
 
 See [Named pipes](fifo.md) for client/server FIFO endpoints.
 
+On Windows, when `Process.is_alive()` detects that the child has exited, it records the
+exit code in `Process.code`. Still call `wait()` to release process resources.
+
 On Windows, `os.data_dir()` uses `%LocalAppData%` for user-specific
 application data.
 
@@ -18,6 +21,9 @@ with `os.signal_opt` and values passed back to a handler. The unsupported `.stkf
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
 values. If the operating system cannot provide an environment block, it returns an empty map.
 
+Windows process output preserves NUL delimiters in UTF-8 even when the output includes CRLF.
+Output that looks like UTF-16 is still decoded automatically.
+
 With the C backend, freestanding Linux AMD64/ARM64 and macOS AMD64 support live
 `setenv`, `unsetenv`, `clearenv`, `getenv_opt` and `environ` operations without libc.
 Empty inherited values remain distinct from absent variables. Updates use process-owned
@@ -25,6 +31,12 @@ storage, even inside a scoped arena; getter results and environment maps belong 
 caller's allocator and survive later updates. These syscall-only environment operations are
 serialized across V threads. Ignored or unchanged updates do not allocate, and a failed
 allocation leaves the old value intact. macOS ARM64 uses libSystem's environment services.
+
+### Temporary files
+
+`os.create_temp_file(dir)!` creates a new file exclusively and returns its path and open
+read/write handle. Pass an empty string to use `os.temp_dir()`. The requested Unix mode
+is `0600`. Close the handle and remove the file when you finish using it.
 
 ### Console input
 
@@ -45,6 +57,11 @@ Extending a file preserves its contents and fills the added bytes with zeros.
 Passing its current size leaves its contents unchanged; a missing file returns an error.
 
 ### Path helpers
+
+On Unix, `os.cp_all(src, dst, overwrite)` preserves symbolic links inside a directory tree.
+It copies each link's original target text, including relative paths and dangling targets.
+A symbolic link passed as `src` itself is resolved before copying. Windows keeps its existing
+behavior of following links during the copy.
 
 Windows short-path expansion counts output capacity in UTF-16 characters and reports an
 insufficient output buffer as an error.
@@ -459,8 +476,12 @@ fall back to `~/.cache` and `~/.config`. Variables from the other platform are i
 With `-d vlibc`, Unix C builds use the experimental raw syscall runtime for `read_file`,
 `read_bytes`, `write_file`, `write_bytes`, and `exists`. This applies to hosted builds and
 `-freestanding` builds. Hosted builds retain the normal C runtime startup.
+Hosted `-d vlibc` also uses the syscall runtime for `ls`, `mkdir`, `rmdir`, `rm`, and `rename`.
+The destination passed to `rename` is an exact path. `rm` removes empty directories
+and removes symlinks without following them.
 New files use mode `0666` filtered by the process umask. Read and write errors retain their
 POSIX error codes; interrupted operations retry. `exists` follows symbolic links.
+Hosted builds also use the syscall runtime for `chdir` and `getwd` with `-d vlibc`.
 See [the vlibc runtime notes](../builtin/README.vlibc.md) for supported platforms and limitations.
 
 ### `-freestanding` backend

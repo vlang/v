@@ -13,6 +13,9 @@ const keep_lock_suffix = '.keep.lock'
 // A lock file younger than this may belong to a session that has not locked it yet.
 const min_stale_age_seconds = 10
 const shared_object_cache = 'v3_thirdparty_objs'
+// shared_object_cache_pointer names the file that stands in for the link to the shared object
+// cache, where links cannot be made (Windows without the privilege to create them).
+pub const shared_object_cache_pointer = shared_object_cache + '.shared'
 const binary_extensions = ['.o', '.obj', '.a', '.lib', '.exe', '.dll', '.dylib', '.so', '.pdb',
 	'.ilk', '.exp', '.wasm']
 
@@ -31,17 +34,48 @@ pub fn create(parent string, name string, cache_root string, isolate_cache bool)
 	// The C objects of thirdparty code and native helpers are cached in VTMP too. Link the
 	// session's cache folder to one in the module cache root, which the driver accepts, so
 	// that each session does not compile them again (mbedtls alone is ~100 objects). Where
-	// links cannot be made, the session keeps its own folder.
+	// links cannot be made, a pointer file names the shared folder instead.
 	if !isolate_cache {
-		shared_objects := os.join_path(cache_root, shared_object_cache)
-		os.mkdir_all(shared_objects) or {}
-		os.symlink(shared_objects, os.join_path(dir, shared_object_cache)) or {}
+		share_object_cache(dir, os.join_path(cache_root, shared_object_cache), true)
 	}
 	// A test session must not inherit an unrelated `v.mod` from the shared temp
 	// directory, or from whatever contains it. The explicit project-boundary
 	// marker ends the upward search there.
 	os.write_file(os.join_path(dir, '.v.mod.stop'), '')!
 	return dir
+}
+
+// share_object_cache makes the session folder `dir` use the object cache `shared_objects`,
+// through a link when `use_link` is set and the link can be made, otherwise through a
+// pointer file that `object_cache_dir` follows.
+fn share_object_cache(dir string, shared_objects string, use_link bool) {
+	os.mkdir_all(shared_objects) or { return }
+	if use_link {
+		os.symlink(shared_objects, os.join_path(dir, shared_object_cache)) or {}
+		if os.is_link(os.join_path(dir, shared_object_cache)) {
+			return
+		}
+	}
+	os.write_file(os.join_path(dir, shared_object_cache_pointer), os.real_path(shared_objects)) or {}
+}
+
+// object_cache_dir returns the folder of cached native objects for builds in `vtmp`. It is
+// `<vtmp>/v3_thirdparty_objs`, unless that does not exist and a test session that could not
+// link it to the shared cache named the shared folder in a pointer file.
+pub fn object_cache_dir(vtmp string) string {
+	own := os.join_path(vtmp, shared_object_cache)
+	if os.exists(own) {
+		return own
+	}
+	pointer := os.join_path(vtmp, shared_object_cache_pointer)
+	if !os.is_file(pointer) {
+		return own
+	}
+	shared := (os.read_file(pointer) or { return own }).trim_space()
+	if shared == '' || os.base(shared) != shared_object_cache || !os.is_dir(shared) {
+		return own
+	}
+	return shared
 }
 
 // acquire locks the session folder `dir`. The lock file records in its name the owner and

@@ -3,7 +3,7 @@ module transform
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
-const propagation_return_value = '__v3_propagation_return'
+const propagation_return_value = '__v_propagation_return'
 
 // ArrayIndexInfo stores array index info metadata used by transform.
 struct ArrayIndexInfo {
@@ -1661,7 +1661,13 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 	opt_ident := t.make_ident(opt_tmp)
 	ok_cond := t.make_selector(opt_ident, 'ok', flat.source_type_bool)
 	value_expr := t.make_named_selector(opt_tmp, 'value', storage_value_type)
-	payload := t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	payload := if t.borrowed_projection_clone_required(expr_id, storage_value_type)
+		&& !t.is_builtin_ierror_interface_name(storage_value_type)
+		&& types.unalias_type(t.tc.parse_type(storage_value_type)) is types.Interface {
+		t.clone_unwrapped_interface(value_expr, t.resolve_interface_type_name(storage_value_type))
+	} else {
+		t.clone_borrowed_storage_projection(expr_id, value_expr, storage_value_type)
+	}
 	then_value := if result_type != storage_value_type {
 		t.make_optional_some(payload, result_type)
 	} else {
@@ -1683,9 +1689,14 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 	}
 	then_stmts << t.make_named_assign(val_tmp, then_value)
 	then_block := t.make_block_skip_scope_drops(then_stmts)
-	else_stmts := if multi_types := t.multi_return_types_for_expr(expr_id, 0) {
-		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type, multi_types,
-			node.value, opt_tmp)
+	storage_type := if !isnil(t.tc) {
+		t.tc.parse_type(result_type)
+	} else {
+		types.empty_type
+	}
+	else_stmts := if storage_type is types.MultiReturn {
+		t.lower_or_body_to_multi_return_stmts(body_id, val_tmp, result_type,
+			storage_type.types, node.value, opt_tmp)
 	} else {
 		t.lower_or_body_to_stmts(body_id, val_tmp, result_type, node.value, opt_tmp)
 	}
@@ -2156,6 +2167,165 @@ fn (mut t Transformer) append_implicit_err_decl(mut stmts []NodeId, err_expr Nod
 	}
 }
 
+fn (t &Transformer) or_builtin_call(id NodeId, name string) bool {
+	resolved := t.tc.resolved_call_name(id) or { name }
+	if resolved != name && resolved != 'builtin.' + name { return false }
+	file := t.tc.fn_type_files[resolved] or { return false }
+	source := (t.a.cached_header_sources[file] or { file }).replace('\\', '/')
+	return source.starts_with('vlib/builtin/') || source.contains('/vlib/builtin/')
+}
+
+// returns_fresh_errors accepts only direct error constructors with literal messages.
+// A propagated error, field, global, or IError parameter can still belong to the caller.
+// Check the original body before return lowering obscures those distinctions.
+fn (t &Transformer) returns_fresh_errors(decl Node, node Node) bool {
+	if (node.kind == .param && node.op == .dot) || (node.kind in [.ident, .param] && node.value == 'error') {
+		return false
+	}
+	if node.kind in [.or_expr, .fn_literal, .comptime_if, .comptime_for] {
+		return false
+	}
+	if node.kind == .return_stmt {
+		if node.children_count == 0 { return true }
+		if node.children_count != 1 { return false }
+		value := t.first_child_node(node)
+		if value.kind in [.int_literal, .string_literal, .bool_literal] { return true }
+		if value.kind == .ident {
+			for i in 0 .. decl.children_count {
+				param := t.a.child_node(&decl, i)
+				if param.kind == .param && param.value == value.value {
+					return param.typ in [flat.source_type_int, flat.source_type_bool,
+						flat.source_type_string]
+				}
+			}
+			return false
+		}
+		if value.kind != .call || value.children_count != 2 { return false }
+		callee := t.a.child_node(value, 0)
+		return callee.kind == .ident && callee.value == 'error'
+			&& t.a.child_node(value, 1).kind == .string_literal
+			&& t.or_builtin_call(t.first_child(node), 'error')
+	}
+	for i in 0 .. node.children_count {
+		child := t.a.child_node(&node, i)
+		if !t.returns_fresh_errors(decl, *child) { return false }
+	}
+	return true
+}
+
+// or_body_drops_err reports whether an or block frees the error it handles under
+// -autofree. Nothing else frees it. The block must only read `err` in ways that don't
+// keep its storage: `err is T`, `err.code()`, and `err`, `err.msg()`, `err.str()` or a
+// field of `err` printed or put in an interpolation with other parts. Any other use
+// keeps the error alive, as before.
+fn (t &Transformer) or_body_drops_err(body_id flat.NodeId) bool {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.has_ierror_interface() {
+		return false
+	}
+	if int(body_id) < 0 || int(body_id) >= t.source_parent_ids.len { return false }
+	parent := t.source_parent_id(int(body_id))
+	if parent < 0 { return false }
+	or_node := t.a.nodes[parent]
+	if or_node.kind != .or_expr || or_node.children_count < 2 { return false }
+	call := t.first_child_node(or_node)
+	if call.kind != .call || call.children_count == 0 { return false }
+	callee := t.a.child_node(call, 0)
+	if callee.kind != .ident || t.var_type(callee.value) != 0
+		|| !t.fresh_error_fns[callee.pos.id][callee.value] {
+		return false
+	}
+	return t.or_err_reads_only(body_id, false)
+}
+
+fn (t &Transformer) or_err_reads_only(id flat.NodeId, printed bool) bool {
+	if int(id) < 0 || int(id) >= t.a.nodes.len {
+		return true
+	}
+	node := t.a.nodes[int(id)]
+	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr] {
+		return false
+	}
+	match node.kind {
+		.ident {
+			// A block-local binding can shadow a builtin print function before
+			// the transformer installs its type. Verified callees are skipped below.
+			if node.value in ['println', 'eprintln', 'print', 'eprint'] { return false }
+			return node.value != 'err' || printed
+		}
+		.is_expr {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), i == 0) {
+					return false
+				}
+			}
+			return true
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), node.children_count > 1) {
+					return false
+				}
+			}
+			return true
+		}
+		.selector {
+			if node.children_count > 0 {
+				return t.or_err_reads_only(t.a.child(&node, 0), printed)
+			}
+			return true
+		}
+		.call {
+			if node.children_count == 0 {
+				return true
+			}
+			callee := t.a.nodes[int(t.a.child(&node, 0))]
+			if callee.kind == .selector && callee.children_count > 0 {
+				receiver := t.a.nodes[int(t.a.child(&callee, 0))]
+				if receiver.kind == .ident && receiver.value == 'err' {
+					return node.children_count == 1
+						&& (callee.value == 'code' || (printed && callee.value in [
+							'msg',
+							'str',
+						]))
+				}
+			}
+			prints := callee.kind == .ident
+				&& callee.value in ['println', 'eprintln', 'print', 'eprint']
+				&& t.var_type(callee.value) == 0 && t.or_builtin_call(id, callee.value)
+			for i in 0 .. node.children_count {
+				if prints && i == 0 { continue }
+				if !t.or_err_reads_only(t.a.child(&node, i), prints && i > 0) {
+					return false
+				}
+			}
+			return true
+		}
+		else {
+			for i in 0 .. node.children_count {
+				if !t.or_err_reads_only(t.a.child(&node, i), false) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+}
+
+// make_err_drop_defer frees `err` on every exit of the or block, after a return
+// value that reads it has been built.
+fn (mut t Transformer) make_err_drop_defer() flat.NodeId {
+	drop_stmt := t.make_expr_stmt(t.make_call_typed('drop_owned', [t.make_ident('err')],
+		flat.source_type_void))
+	defer_body := t.make_block([drop_stmt])
+	defer_start := t.a.children.len
+	t.a.children << defer_body
+	return t.a.add_node(flat.Node{
+		kind:           .defer_stmt
+		children_start: defer_start
+		children_count: 1
+	})
+}
+
 // lower_or_body_to_stmts converts lower or body to stmts data for transform.
 fn (mut t Transformer) lower_or_body_to_stmts(body_id NodeId, target_name string, target_type_id u32, mode string, err_source string) []NodeId {
 	err_expr := if err_source != '' {
@@ -2390,13 +2560,17 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 		return result
 	}
 	mut result := []NodeId{}
-	if body.children_count == 0 { return result }
+	drop_err := err_expr >= 0 && t.or_body_drops_err(body_id)
+	if body.children_count == 0 && !drop_err { return result }
 	// The or-body is its own scope: `err` (and any locals it declares) are bound only
 	// for its lowering and restored afterwards, so the previous binding (e.g. an outer
 	// `err := 1`) survives and a subsequent `${err}` is not mis-typed as `IError`.
 	// Mirrors transform_if_guard_else_block.
 	err_scope := t.enter_implicit_err_scope(err_expr >= 0)
 	t.append_implicit_err_decl(mut result, err_expr)
+	if drop_err {
+		result << t.make_err_drop_defer()
+	}
 	mut i := 0
 	for i < body.children_count {
 		child_id := t.child(body, i)
@@ -2574,4 +2748,48 @@ fn noreturn_candidate_matches(candidate string, resolved string, short_name stri
 @[inline]
 fn (value &EnumFromInfo) enum_type_text() string {
 	return source_type_name(value.enum_type)
+}
+
+// Rebox the cloned concrete value so both method dispatch and cached interface
+// fields refer to independent storage. The caller already tested the option.
+fn (mut t Transformer) clone_unwrapped_interface(value flat.NodeId, iface u32) flat.NodeId {
+	result := t.new_temp('cloned_iface')
+	// A typed nil has no object to clone, but keeps its dispatch tag.
+	t.pending_stmts << t.make_stack_value_decl_assign_typed(result, value, iface)
+	tag := t.make_selector(value, '_typ', flat.source_type_int)
+	object := t.make_selector(value, '_object', flat.source_type_voidptr)
+	index := t.interface_impl_index_for_transform(iface)
+	for impl in index.names.ids {
+		type_id := index.ids[impl]
+		ptr := flat.source_type_composition_one(.pointer, impl)
+		payload := t.make_prefix(.mul, t.make_cast(ptr, object, ptr))
+		t.set_node_typ(int(payload), impl)
+		start := t.pending_stmts.len
+		cloned := t.make_compiler_default_borrowed_clone_value(payload, impl, true)
+		tmp := t.new_temp('cloned_impl')
+		t.pending_stmts << t.make_stack_value_decl_assign_typed(tmp, cloned, impl)
+		dup := t.make_memdup_call_for_type(t.make_prefix(.amp, t.make_ident(tmp)), impl)
+		mut fields := [
+			t.make_sum_literal_field('_typ', tag, flat.source_type_int),
+			t.make_sum_literal_field('_object', dup, flat.source_type_voidptr),
+			t.make_sum_literal_field('_object_is_boxed', t.make_bool_literal(true), flat.source_type_bool),
+		]
+		for field in t.interface_runtime_field_list(iface) {
+			field_type := t.normalize_type_alias(field.typ.source_type_id())
+			fields << t.make_sum_literal_field(field.name, t.make_selector(t.make_ident(tmp), field.name, field_type), field_type)
+		}
+		box := t.make_interface_conversion_init(iface, fields)
+		mut body := t.take_pending_since(start)
+		body << t.make_assign_without_ownership_drop(t.make_ident(result), box)
+		cond := t.make_infix(.logical_and, t.make_infix(.eq, tag, t.make_int_literal(type_id)),
+			t.make_infix(.ne, object, t.make_int_literal(0)))
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops(body), t.make_empty())
+	}
+	// Never transfer a borrowed box if a late specialization added an unknown tag.
+	cloned_object := t.make_selector(t.make_ident(result), '_object', flat.source_type_voidptr)
+	unmatched := t.make_infix(.logical_and, t.make_infix(.ne, object, t.make_int_literal(0)),
+		t.make_infix(.eq, cloned_object, object))
+	fail := t.make_expr_stmt(t.make_call('panic', [t.make_string_literal('unknown borrowed interface implementation')]))
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched, t.make_block_skip_scope_drops([fail]), t.make_empty())
+	return t.make_ident(result)
 }

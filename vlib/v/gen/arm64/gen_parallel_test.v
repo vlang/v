@@ -133,3 +133,27 @@ fn test_value_stays_live_through_a_loop_after_its_last_use_in_layout() {
 	assert interval.end == 7
 	_ = counted
 }
+
+fn test_volatile_registers_at_call_boundaries() {
+	mut m := ssa.Module.new()
+	typ := m.type_store.get_int(64)
+	callee := m.new_function('consume', typ)
+	target := m.add_value(.func_ref, ssa.TypeID(0), 'consume', callee)
+	func_id := m.new_function('caller', typ)
+	entry := m.add_block(func_id, 'entry')
+	one := m.add_value(.constant, typ, '1', 0)
+	preserved := m.add_instr(.add, entry, typ, [one, one])
+	arg := m.add_instr(.add, entry, typ, [one, preserved])
+	result := m.add_instr(.call, entry, typ, [target, arg])
+	sum := m.add_instr(.add, entry, typ, [preserved, result])
+	m.add_instr(.ret, entry, ssa.TypeID(0), [sum])
+	mut g := Gen.new(m)
+	func := m.funcs[func_id]
+	g.reset_value_slots(&func)
+	g.reset_block_offsets(&func)
+	g.regalloc_function(&func)
+	// The call consumes the argument and returns the result in x0 (encoded as 1).
+	assert g.value_home_reg(arg) == 1
+	assert g.value_home_reg(result) == 1
+	assert g.value_home_reg(preserved) >= first_allocatable_reg
+}

@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn for_multi_init_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_for_multi_init_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_for_multi_init_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -10,9 +10,9 @@ fn for_multi_init_fixture_dir() string {
 fn for_multi_init_run_bad(name string, source string) string {
 	root := for_multi_init_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_for_multi_init_${name}.v')
+	src := os.join_path(root, 'v_for_multi_init_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	bin := os.join_path(root, 'v3_for_multi_init_${name}')
+	bin := os.join_path(root, 'v_for_multi_init_${name}')
 	result := os.exec([@VEXE, src, '-b', 'c', '-nocolor', '-o', bin])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -22,9 +22,9 @@ fn for_multi_init_run_bad(name string, source string) string {
 fn for_multi_init_gen_c(name string, source string) string {
 	root := for_multi_init_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_for_multi_init_${name}.v')
+	src := os.join_path(root, 'v_for_multi_init_${name}.v')
 	os.write_file(src, source) or { panic(err) }
-	c_path := os.join_path(root, 'v3_for_multi_init_${name}.c')
+	c_path := os.join_path(root, 'v_for_multi_init_${name}.c')
 	result := os.exec([@VEXE, '${src}', '-b', 'c', '-o', c_path])
 	assert result.exit_code == 0, result.output
 	assert os.exists(c_path), result.output
@@ -35,7 +35,7 @@ fn for_multi_init_gen_c(name string, source string) string {
 fn test_c_style_for_runtime_fixtures() {
 	root := for_multi_init_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_for_loop_runtime.v')
+	src := os.join_path(root, 'v_for_loop_runtime.v')
 	os.write_file(src, 'struct Iter {
 	label string
 }
@@ -337,7 +337,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_for_loop_runtime')
+	bin := os.join_path(root, 'v_for_loop_runtime')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -427,7 +427,7 @@ fn main() {
 	for header, message in expected {
 		line := lines.index('\t${header}') + 1
 		assert line > 0, header
-		location := 'v3_for_multi_init_header_rejections.v:${line}:'
+		location := 'v_for_multi_init_header_rejections.v:${line}:'
 		assert diagnostics.any(it.contains(location) && it.contains(message)), 'expected ${message} at ${location}\n${output}'
 	}
 }

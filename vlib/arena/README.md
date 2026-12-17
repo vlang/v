@@ -38,6 +38,105 @@ fn main() {
 Use `arena.try_new()` to handle allocation failure when creating an arena. It returns
 `?arena.Arena`. The first chunk is allocated separately on first use.
 
+## Temporary scopes
+
+`temp_begin()` marks a position in an arena without allocating, `temp_end(mark)` rewinds to
+it and reclaims every allocation made since (including chunks added after the mark), and
+`temp_keep(mark)` keeps that memory and spends the mark instead. Marks of one arena nest and
+must be ended in LIFO order. Ending a mark out of order, using one twice, or using one after
+`reset()` or `free()` panics. Use temporary scopes only while the arena is idle or
+active on the current thread. Resizing an earlier allocation inside a scope copies it
+into temporary storage. Keep the original pointer if you intend to rewind the scope.
+
+```v
+import arena
+
+fn main() {
+	mut a := arena.new()
+	defer { a.free() }
+	a.push()
+	defer { a.pop() }
+	scratch := a.temp_begin()
+	temporary := 'temporary ${1}'
+	assert a.owns(temporary.str)
+	a.temp_end(scratch)
+	assert a.used() == 0
+	kept := a.temp_begin()
+	message := 'kept ${2}'
+	a.temp_keep(kept)
+	assert a.owns(message.str)
+	assert message == 'kept 2'
+}
+```
+
+## Stable arrays
+
+`arena.StableArray[T]{}` starts empty and creates its own bump arena on the first push.
+`push(value)` writes a copy into the next slot of the current page and returns its address.
+When the page fills, the next push allocates a page and adds its address to the page table.
+Growth never moves an element. Each push has a distinct address, including for zero-sized
+values. An element larger than the usual 4 KiB page gets a page large enough to hold it.
+
+`get(index)` uses the page table to return the same reference in constant time, or `none`
+for an out-of-range index. Use `len()` for the element count.
+
+`push_ref(&value)` copies from an existing value and returns a reference to the new element.
+Use it for structs aligned to more than 16 bytes when compiling with TinyCC on Linux amd64.
+On that target, `push(value)` panics before appending such a struct. Fixed arrays can use
+either method.
+
+```v
+import arena
+
+fn main() {
+	mut values := arena.StableArray[int]{}
+	defer { values.free() }
+	first := values.push(42)
+	for i in 0 .. 10_000 {
+		values.push(i)
+	}
+	assert *first == 42
+	assert values.len() == 10_001
+	copy := values.push_ref(first)
+	assert *copy == 42
+}
+```
+
+Keep a single owner and pass the array by reference. `free()` releases the arena in bulk,
+invalidates all element references, and leaves the array empty for reuse. Pushing a value
+preserves the original lifetimes of any memory it references. Synchronize shared access,
+and wait for all uses of element references to finish before freeing the array.
+
+### Borrowed slices
+
+`slice(start, end)` returns a borrowed view of the half-open range, or `none` for invalid
+bounds. The range stays fixed as the array grows. You can index it with `get(index)` or
+iterate with `chunks()`, which yields the contiguous portion of the range in each page.
+Slice and chunk indices start at zero. Creating a slice or iterating its chunks copies no
+elements. Slices, chunks, and their references are valid until the originating array is freed.
+
+```v
+import arena
+
+fn main() {
+	mut values := arena.StableArray[int]{}
+	defer { values.free() }
+	for i in 0 .. 2048 {
+		values.push(i)
+	}
+	view := values.slice(100, 1500) or { panic('invalid range') }
+	mut count := 0
+	for chunk in view.chunks() {
+		for i in 0 .. chunk.len() {
+			value := chunk.get(i) or { panic('invalid chunk index') }
+			assert *value == 100 + count
+			count++
+		}
+	}
+	assert count == view.len()
+}
+```
+
 ## Chunk limits
 
 Pass `limits: arena.ChunkLimits{max_live_bytes: ..., max_total_bytes: ...}` when
@@ -147,6 +246,11 @@ retain their existing failure behavior. Callers must check this optional result 
 its storage; this API provides no automatic OOM unwinding or container transaction.
 
 ## Running code with an explicit allocator
+
+Use `@[allocator]` on a V function to require a caller-provided allocator and forward it
+implicitly to other annotated functions. `-explicit-alloc` also checks that application
+functions cannot allocate without a context. See
+[mandatory allocator contexts](../../doc/allocator-contexts.md) for syntax and supported builds.
 
 `unsafe { allocator.run(mut context, work) }` selects the allocator for a synchronous
 callback's implicit V allocations and restores the caller's allocator afterward, including

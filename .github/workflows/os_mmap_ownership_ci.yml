@@ -81,7 +81,7 @@ jobs:
             Write-Host "Native build directory: $($_.FullName)"
             Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Select-Object FullName, Length
             Get-ChildItem -LiteralPath $_.FullName -Recurse -File -Include '*.c', '*.rsp', '*.json', '*.txt' | ForEach-Object {
-              Select-String -LiteralPath $_.FullName -Pattern 'file_metadata|v3_modulecache_file_metadata' | Select-Object -First 20
+              Select-String -LiteralPath $_.FullName -Pattern 'file_metadata|v_modulecache_file_metadata' | Select-Object -First 20
             }
           }
       - name: Build V
