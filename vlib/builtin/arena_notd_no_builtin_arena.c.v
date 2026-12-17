@@ -562,21 +562,6 @@ fn arena_alloc_current(n int, align int) &u8 {
 	}
 }
 
-// arena_prealloc_available returns the bytes readable from `ptr` to the end
-// of its prealloc block. It bounds copies when the caller has no old size.
-$if prealloc {
-	fn arena_prealloc_available(ptr &u8) int {
-		mut mb := g_memory_block
-		for mb != unsafe { nil } {
-			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
-				return int(i64(mb.stop) - i64(ptr))
-			}
-			mb = mb.previous
-		}
-		return 0
-	}
-}
-
 // arena_realloc resizes `old_data` when it is arena memory, and returns nil
 // otherwise. `old_size` is negative when unknown. The most recent allocation
 // of the current arena grows in place; other arena memory is copied to the
@@ -593,7 +578,13 @@ fn arena_realloc(old_data &u8, old_size int, new_size int) &u8 {
 		if old_data == unsafe { nil } {
 			return unsafe { vmemory_block_malloc(new_size, 0) }
 		}
-		known_size := if old_size < 0 { arena_prealloc_available(old_data) } else { old_size }
+		// Without the old size, copy what its prealloc block holds.
+		known_size := if old_size < 0 {
+			available := unsafe { prealloc_block_available(old_data) }
+			if available < 0 { 0 } else { available }
+		} else {
+			old_size
+		}
 		return unsafe { prealloc_realloc(old_data, known_size, new_size) }
 	} $else {
 		unsafe {

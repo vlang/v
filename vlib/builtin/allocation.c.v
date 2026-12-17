@@ -351,11 +351,19 @@ pub fn v_realloc(b &u8, n int) &u8 {
 			if b == unsafe { nil } {
 				return unsafe { malloc(n) }
 			}
-			// The old block size is unknown here (unlike realloc_data), so copying
-			// `n` bytes would over-read the old block when growing. The only
-			// in-tree users rebuild contents anyway and no longer use this path.
-			// Fail loudly instead of silent UB, so callers migrate to realloc_data.
-			panic('v_realloc with -prealloc requires known old size; use realloc_data')
+			// The old size is unknown here (unlike realloc_data). Copy at most the
+			// bytes up to the end of the prealloc block that holds `b`, so growing
+			// never reads past mapped memory; they include the whole old buffer.
+			mut copy_len := n
+			available := unsafe { prealloc_block_available(b) }
+			if available >= 0 && available < copy_len {
+				copy_len = available
+			}
+			new_ptr = unsafe { malloc(n) }
+			if copy_len > 0 {
+				unsafe { C.memcpy(new_ptr, b, copy_len) }
+			}
+			return new_ptr
 		}
 	}
 	$if vgc ? {

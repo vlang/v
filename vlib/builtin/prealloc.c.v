@@ -1641,6 +1641,23 @@ pub fn prealloc_scope_free_after(scope_ptr voidptr) {
 	}
 }
 
+// prealloc_block_available returns the bytes from `ptr` to the end of the
+// block of this thread's current block chain that holds it, or -1 when no such
+// block holds it. It bounds copies when the caller does not know the old size.
+@[unsafe]
+fn prealloc_block_available(ptr &u8) int {
+	unsafe {
+		mut mb := g_memory_block
+		for mb != nil {
+			if uint(ptr) >= uint(mb.start) && uint(ptr) < uint(mb.stop) {
+				return int(i64(mb.stop) - i64(ptr))
+			}
+			mb = mb.previous
+		}
+	}
+	return -1
+}
+
 @[inline; unsafe]
 fn prealloc_malloc(n int) &u8 {
 	return unsafe { vmemory_block_malloc(n, 0) }
