@@ -77,7 +77,7 @@ pub fn exp(x f64) f64 {
 // special cases are the same as exp.
 pub fn exp2(x f64) f64 {
 	overflow := 1.0239999999999999e+03
-	underflow := -1.0740e+03
+	underflow := -1.0750e+03
 	if is_nan(x) || is_inf(x, 1) {
 		return x
 	}
