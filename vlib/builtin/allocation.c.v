@@ -374,8 +374,14 @@ pub fn v_realloc(b &u8, n int) &u8 {
 				copy_len = available
 			}
 			new_ptr = unsafe { malloc(n) }
+			// The new buffer can follow `b` in the same block, inside the copied range.
+			// The old buffer ends before it, so stop there and let the ranges overlap.
+			gap := u64(new_ptr) - u64(b)
+			if u64(new_ptr) > u64(b) && gap < u64(copy_len) {
+				copy_len = int(gap)
+			}
 			if copy_len > 0 {
-				unsafe { C.memcpy(new_ptr, b, copy_len) }
+				unsafe { C.memmove(new_ptr, b, copy_len) }
 			}
 			return new_ptr
 		}
