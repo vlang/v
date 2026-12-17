@@ -3,7 +3,7 @@ import v.cmdexec
 
 fn test_subdir_test_files_include_root_and_sibling_sources() {
 	for base_url in ['', 'src'] {
-		root := os.join_path(os.vtmp_dir(), 'v3_subdir_test_sources_${os.getpid()}_${base_url}')
+		root := os.join_path(os.vtmp_dir(), 'v_subdir_test_sources_${os.getpid()}_${base_url}')
 		source_root := if base_url == '' { root } else { os.join_path(root, base_url) }
 		os.mkdir_all(os.join_path(source_root, 'tests'))!
 		os.mkdir_all(os.join_path(source_root, 'parts'))!

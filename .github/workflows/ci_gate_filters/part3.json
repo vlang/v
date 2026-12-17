@@ -127,6 +127,7 @@
       ".github/workflows/ci_gate_paths.py",
       ".github/workflows/ci_gate_filters/part3.json",
       ".github/actions/cache-msan-apt/**",
+      ".github/actions/save-msan-library-cache/**",
       ".github/workflows/build_msan_freetype.sh",
       ".github/workflows/build_msan_libraries.mk",
       ".github/workflows/build_msan_libpq.sh",

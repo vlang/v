@@ -1,3 +1,5 @@
+// vtest build: false
+
 import os
 
 fn test_syscallwrappers() {

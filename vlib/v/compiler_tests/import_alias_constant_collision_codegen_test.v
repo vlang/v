@@ -3,7 +3,7 @@ import v.cmdexec
 import v.tempname
 
 fn test_import_alias_wins_over_same_named_exported_constant_in_call_selector() {
-	root := os.join_path(os.vtmp_dir(), 'v3_import_alias_collision_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_import_alias_collision_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	// A const named like its own module is rejected for a top-level module

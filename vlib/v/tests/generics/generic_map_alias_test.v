@@ -1,4 +1,4 @@
-import json2
+import v.tests.testdata.generic_method_values
 
 pub struct AppJsonValue {
 pub:
@@ -9,12 +9,15 @@ pub:
 
 pub type AppJson = map[string]AppJsonValue
 
-fn test_main() {
-	app_json1 := map[string]AppJsonValue{}
-	res1 := json2.encode(app_json1)
-	assert '${res1}' == '{}'
+fn test_generic_map_alias_matches_plain_map() {
+	mut plain := map[string]AppJsonValue{}
+	mut alias := AppJson{}
+	assert generic_method_values.file_entries(plain).len == 0
+	assert generic_method_values.file_entries(alias).len == 0
 
-	app_json2 := AppJson{}
-	res2 := json2.encode(app_json2)
-	assert '${res2}' == '{}'
+	entry := AppJsonValue{ file: 'fixture.txt' }
+	plain['file'] = entry
+	alias['file'] = entry
+	assert generic_method_values.file_entries(plain) == ['file:fixture.txt']
+	assert generic_method_values.file_entries(alias) == ['file:fixture.txt']
 }

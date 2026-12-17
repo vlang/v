@@ -9,18 +9,18 @@ import v.tempname
 // (already specialized) initializer, not the undeclared `AtomicVal_T`.
 fn test_generic_const_global_uses_concrete_storage_type() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_const_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_const_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_generic_const.v')
-	out := os.join_path(root, 'v3_generic_const_program')
+	src := os.join_path(root, 'v_generic_const.v')
+	out := os.join_path(root, 'v_generic_const_program')
 	os.write_file(src, 'module main
 
 import sync.stdatomic

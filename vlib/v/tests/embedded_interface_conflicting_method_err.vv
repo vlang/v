@@ -1,0 +1,16 @@
+interface IntReader {
+	read() int
+}
+
+interface TextReader {
+	read() string
+}
+
+interface EmbeddedIntReader {
+	IntReader
+}
+
+interface Reader {
+	EmbeddedIntReader
+	TextReader
+}

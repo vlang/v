@@ -97,7 +97,7 @@ pub fn (s &LWWESet[T]) len() int {
 }
 
 // == checks whether two LWWESets have identical state and configuration.
-pub fn (l LWWESet[T]) == (r LWWESet[T]) bool {
+pub fn (l &LWWESet[T]) == (r &LWWESet[T]) bool {
 	if l.bias != r.bias || l.add_map.len != r.add_map.len || l.rm_map.len != r.rm_map.len {
 		return false
 	}

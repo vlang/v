@@ -1,0 +1,14 @@
+module util
+
+pub struct Node {
+pub:
+	x int
+}
+
+pub fn is_null(p voidptr) bool {
+	return isnil(p)
+}
+
+pub fn take(n &Node) int {
+	return n.x
+}

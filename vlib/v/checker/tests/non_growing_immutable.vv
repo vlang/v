@@ -1,0 +1,7 @@
+fn main() {
+	a := []int{cap: 3}
+	a.try_push(3)
+	a.try_insert(0, 4)
+	m := {'a': 1}
+	m.try_put('a', 2)
+}

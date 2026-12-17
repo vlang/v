@@ -51,7 +51,7 @@ pub fn macos_sdk_root() string {
 		return env_root
 	}
 	marker := macos_sdk_selection_marker()
-	cache_path := os.join_path_single(os.vtmp_dir(), 'v3_macos_sdk_root')
+	cache_path := os.join_path_single(os.vtmp_dir(), 'v_macos_sdk_root')
 	cached_root := macos_sdk_read_cache(cache_path, marker)
 	if cached_root != '' {
 		return cached_root

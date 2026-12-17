@@ -11,7 +11,7 @@ fn struct_alias_write_project(root string) {
 	os.mkdir_all(common_dir) or { panic(err) }
 	os.mkdir_all(data_dir) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module {
-	name: "v3_struct_alias_fixture"
+	name: "v_struct_alias_fixture"
 }
 ') or {
 		panic(err)
@@ -145,7 +145,7 @@ fn main() {
 }
 
 fn test_struct_init_uses_local_alias_authority_before_short_name_fallback() {
-	root := os.join_path(os.vtmp_dir(), 'v3_struct_alias_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_struct_alias_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
