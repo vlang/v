@@ -1677,6 +1677,7 @@ struct Parser {
 	// word (see fastc_source_scan_flags), so block pre-scans for channel
 	// select statements can be skipped.
 	source_has_select bool = true
+	source_has_packed bool
 	// Every builtin numeric receiver lacks a source-defined arithmetic method.
 	numeric_ops_are_builtin bool
 	primitive_cmps_builtin  bool
@@ -2283,6 +2284,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		}
 		translated:                    source_file.header.translated
 		source_has_select:             source_file.header.has_select
+		source_has_packed:             fastc_has_packed_attribute(source_file.source)
 		has_startup_inits:             ctx.has_startup_inits
 		has_cleanup_hooks:             ctx.has_cleanup_hooks
 		s:                             scanner.new_scanner(prefs, .normal)
@@ -2974,7 +2976,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	} else if prefs.building_v {
 		gc_heap + c_selfhost_preamble
 	} else {
-		c_preamble + c_collection_runtime
+		c_preamble + c_collection_runtime + fastc_packed_runtime(input_sources, prefs)
 	}
 	hoisted_body := fastc_partition_c_directive_ranges(body_len, body_directive_lines)
 	timer.mark('partition_directives')

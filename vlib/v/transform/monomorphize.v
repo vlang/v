@@ -14606,11 +14606,17 @@ fn (t &Transformer) comptime_type_layout(raw_id u32, seen_ids []u32) ?ComptimeTy
 	typ := t.tc.parse_type(raw_id)
 	return match typ {
 		types.Primitive {
-			size := int(typ.size) / 8
+			size := typ.storage_bytes()
 			if size <= 0 {
 				none
 			} else {
-				ComptimeTypeLayout{size, size}
+				ComptimeTypeLayout{size, if types.is_packed_integer(typ) {
+					1
+				} else if typ.is_custom_integer() && typ.size > 64 {
+					8
+				} else {
+					size
+				}}
 			}
 		}
 		types.Char {
@@ -14624,7 +14630,11 @@ fn (t &Transformer) comptime_type_layout(raw_id u32, seen_ids []u32) ?ComptimeTy
 		}
 		types.ArrayFixed {
 			elem := t.comptime_type_layout(typ.elem_type.source_type_id(), seen_ids) or { return none }
-			ComptimeTypeLayout{elem.size * typ.len, elem.align}
+			if typ.is_packed {
+				ComptimeTypeLayout{typ.packed_bytes(), 1}
+			} else {
+				ComptimeTypeLayout{elem.size * typ.len, elem.align}
+			}
 		}
 		types.Alias {
 			t.comptime_type_layout(typ.base_type.source_type_id(), seen_ids)

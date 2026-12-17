@@ -20516,7 +20516,7 @@ fn enum_backing_value_bounds(typ Type) ?EnumBackingValueBounds {
 
 // Only record bounds representable by the checker's signed int. The default
 // integer size (0) uses the same signed range as i32.
-fn enum_integer_bounds(size u8, unsigned bool) EnumBackingValueBounds {
+fn enum_integer_bounds(size u16, unsigned bool) EnumBackingValueBounds {
 	bits := if size in [8, 16, 64] { int(size) } else { 32 }
 	has_max := size in [8, 16] || (!unsigned && size in [0, 32])
 	value_bits := if unsigned { bits } else { bits - 1 }

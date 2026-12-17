@@ -5995,6 +5995,9 @@ fn v_js_compat_call(a &flat.FlatAst, node &flat.Node, source string) ?string {
 	callee := a.child_node(node, 0)
 	arg := a.child_node(node, 1)
 	if callee.kind == .ident && callee.value == 'println' {
+		if integer := js_integer_expr(a, arg) {
+			return 'console.log((${integer.code}).toString());'
+		}
 		_ = v_js_compat_quoted_literal(source, arg) or { return none }
 		if !utf8.validate_str(arg.value) {
 			return none
@@ -6129,6 +6132,13 @@ fn emit_v_js_compat_program(input_file string, output_file string) ! {
 	emitted_global := has_globals
 		&& emit_v_js_exported_global_aliases(v_js_compat_source_without_comments(source, input_file), mut output)
 	mut emitted_statement := false
+	has_packed := a.nodes.any(it.kind in [.array_init, .field_decl, .param, .sizeof_expr]
+		&& flat.packed_array(if it.typ != 0 { it.typ } else { it.source_value_id() }) != none)
+	mut packed := JsPackedGen{ a: a }
+	if has_packed {
+		output.writeln(js_packed_runtime)
+		output.writeln(packed.functions_for_file(file))
+	}
 	// The global export fixture only needs the aliases. Its assertions are
 	// evaluated by the full JS backend.
 	if !emitted_global || !statements.all(a.node(it).kind == .assert_stmt) {
@@ -6140,6 +6150,13 @@ fn emit_v_js_compat_program(input_file string, output_file string) ! {
 			}
 			if stmt.kind == .expr_stmt && stmt.children_count == 1 {
 				if code := v_js_compat_call(a, a.child_node(stmt, 0), source) {
+					output.writeln(code)
+					emitted_statement = true
+					continue
+				}
+			}
+			if has_packed {
+				if code := packed.statement(stmt) {
 					output.writeln(code)
 					emitted_statement = true
 					continue
@@ -25498,8 +25515,8 @@ fn unsupported_arm64_c_source_error(a &flat.FlatAst) ?string {
 }
 
 fn unsupported_backend_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, backend string) ?string {
-	// Outside wasm the reachable walk below only rejects `**`, `**=` and `$res()`.
-	// Most programs contain neither, so one read of the node array answers without
+	// Outside wasm the reachable walk checks unsupported operators.
+	// Most programs contain none, so one read of the node array answers without
 	// walking every reachable body and collecting the constants they mention.
 	if backend != 'wasm' && !ast_has_backend_rejected_operator(a) {
 		return none
@@ -25865,7 +25882,10 @@ const wasm_supported_array_types = [flat.source_type_id('[]int'), flat.source_ty
 // primitive elements the wasm backend lowers today. Single dimension only:
 // nested arrays need inner-header handling that does not exist yet.
 fn wasm_supported_array_elem(type_id u32) bool {
-	return type_id in wasm_supported_array_types
+	if type_id in wasm_supported_array_types { return true }
+	name := flat.source_type_name(type_id)
+	return name.starts_with('[]') && flat.is_custom_integer_name(name[2..])
+		&& flat.integer_width(name[2..]) < 64
 }
 
 // wasm_supported_struct reports whether every field of the named struct has a
@@ -25926,6 +25946,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		types.String {
 			return true
 		}
+		types.ArrayFixed {
+			return typ.is_packed
+		}
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
 		}
@@ -25978,7 +26001,7 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			// lowering yet, and a silent miscompile would be worse than this
 			// error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type) || flat.packed_array(unsupported_type) != none) {
 				unsupported_type = 0
 			}
 			// Struct literals lower too, when every field has a lowering: the

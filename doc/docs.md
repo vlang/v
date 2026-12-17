@@ -985,9 +985,76 @@ Pointer subtraction returns `int`, including in translated C code.
 An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
 and `true` for every other value.
 
+### Arbitrary-width integers
+
+Write `uN` for an unsigned integer with exactly `N` bits of precision and `iN` for a signed
+two's-complement integer. Replace `N` with a decimal width from 1 to 65535, without leading
+zeroes. For example, `u24` holds 0 through 16777215, and `i7` holds -64 through 63.
+`i1` holds -1 and 0. The standard integer types keep their existing representations.
+
+```v
+fn main() {
+	mut color := u24(0xff_ffff)
+	color++
+	assert color == 0
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+
+	flag := u257(1) << 256
+	assert flag >> 256 == 1
+	assert i7(-1) >>> 1 == u7(63)
+}
+```
+
+`bitsof` takes a fixed-width integer type name and returns the precision as a compile-time
+constant. On the C backend an integer occupies the smallest whole number of bytes that can
+hold it. For example, `u24` uses three bytes and `u129` uses seventeen. Arithmetic uses a
+scalar or fixed 64-bit words and needs no heap allocation.
+
+Ordinary arrays give each element its own bytes. Use `[N]T{packed: true}` to store
+fixed-width integers back to back across byte boundaries. `[]T{len: N, packed: true}`
+makes the same fixed-size array. Both forms require a positive decimal literal for `N`.
+Use the bracketed length in field declarations and function signatures.
+
+The first element begins at the low bit of the first byte. Padding occurs only after
+the final element. You can read and write elements by index, but you cannot take the
+address of a packed element or slice a packed array.
+
+```v
+fn main() {
+	mut samples := [8]u7{packed: true}
+	samples[1] = 100
+	samples[2] = 17
+	assert samples[1] == 100
+	assert samples[2] == 17
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
+	assert sizeof([8]u7) == 8
+}
+```
+
+Arithmetic wraps at the declared width. Signed division truncates toward zero.
+`>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
+type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
+trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
+Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+
+The C, native AMD64 and native ARM64 backends support the full range of integer widths.
+On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
+multiword integers uses temporary storage on the stack.
+
+Bit-packed fixed arrays support indexing, updates and iteration on C, native AMD64,
+native ARM64, WebAssembly, the evaluator, JavaScript and FastC. The byte layout is the
+same on each backend, including for elements wider than 64 bits. WebAssembly's restrictions
+on ordinary fixed arrays still apply. The JavaScript compatibility generator uses
+`Uint8Array` storage and `BigInt` arithmetic. FastC generates byte arrays and uses
+temporary words for arithmetic. Both support packed arrays within their existing subsets
+of V.
+
 ### 128-bit integers
 
-The native ARM64 backend compares `i128` and `u128` using both 64-bit limbs.
+The native AMD64 and ARM64 backends compare `i128` and `u128` using both 64-bit limbs.
 Signed ordering uses the high limb's sign; equality compares every bit.
 Ordering follows the signedness of the leftmost 128-bit operand, as in the C backend.
 

@@ -1765,6 +1765,69 @@ fn (mut g Parser) parse_simple_statement() ! {
 		if g.tok.is_assignment() || g.tok in [.inc, .dec] {
 			written_name = name
 		}
+		if g.source_has_packed && name in ['print', 'println'] && g.tok == .lpar {
+			mut probe := g.s
+			if probe.scan() == .name {
+				if array := g.packed_local(probe.lit) {
+					mut end := probe
+					next := end.scan()
+					if next == .rpar || (next == .dot && end.scan() == .name && end.lit == 'str'
+						&& end.scan() == .lpar && end.scan() == .rpar && end.scan() == .rpar) {
+						base := g.packed_base(probe.lit)
+						signed := flat.source_type_name(array.elem)[0] == `i`
+						g.s = end
+						g.next()
+						g.consume_statement_end()
+						g.write_line('vfp_print_array(${base}.data, ${array.len}, ${array.bits}, ${int(signed)}, ${int(name == 'println')});')
+						return
+					}
+				}
+				if info := g.packed_wide_operand(probe.lit, probe) {
+					g.next()
+					value, comparison := g.packed_wide_value(info)!
+					g.expect(.rpar)!
+					g.consume_statement_end()
+					signed := flat.source_type_name(info.elem)[0] == `i`
+					if comparison {
+						g.write_line('fputs(${value} ? "true" : "false", stdout);')
+						if name == 'println' { g.write_line('fputc(10, stdout);') }
+					} else {
+						g.write_line('vfp_print(${value}, ${info.bits}, ${int(signed)}, ${int(name == 'println')});')
+					}
+					return
+				}
+			}
+		}
+		if g.source_has_packed && g.tok == .lsbr {
+			if info := g.packed_local(name) { return g.packed_update(name, c_target, info) }
+		}
+		if g.source_has_packed && g.tok == .dot && is_known_local {
+			mut probe := g.s
+			if probe.scan() == .name {
+				field := probe.lit
+				if info := g.packed_field(name, field) {
+					if probe.scan() == .lsbr {
+						g.next()
+						g.next()
+						return g.packed_update(name, c_target + '.' + fastc_c_value_identifier(field), info)
+					}
+				} else if probe.scan() == .assign && !g.selfhost {
+					fields := g.struct_fields[flat.source_type_name(fastc_trim_pointer_type(statement_local.typ))] or { flat.TypeTextBindings{} }
+					if fields.contains(field) && fields.values().any(it.starts_with('VfpArray_')) {
+						if !statement_local.is_mut {
+							return g.unsupported('assignment to an immutable record')
+						}
+						g.next()
+						g.next()
+						g.expect(.assign)!
+						value := g.read_expression([token.Token.semicolon, token.Token.rcbr])!
+						g.write_line('${c_target}.${fastc_c_value_identifier(field)} = ${value};')
+						g.consume_statement_end()
+						return
+					}
+				}
+			}
+		}
 		if name == 'panic' && g.tok == .lpar {
 			g.next()
 			previous_expected_type_source_id := g.expected_expression_type
@@ -3480,6 +3543,23 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 		return g.unsupported('redeclaration of `${name}`')
 	}
 	g.next()
+	if g.source_has_packed && g.tok == .lsbr {
+		if info := fastc_scan_packed_type(mut g.s) {
+			g.packed_declaration(name, is_mut, info)
+			return
+		}
+	}
+	if g.source_has_packed && g.tok == .name {
+		if info := g.packed_wide_operand(g.lit, g.s) {
+			value, comparison := g.packed_wide_value(info)!
+			typ := if comparison { flat.source_type_bool } else { info.elem }
+			ctype := if comparison { 'bool' } else { 'VfpValue' }
+			g.set_scoped_local(name, FastcLocal{ typ: typ, is_mut: is_mut })
+			g.write_line('${ctype} ${fastc_c_value_identifier(name)} = ${value};')
+			g.consume_statement_end()
+			return
+		}
+	}
 	if g.tok == .name && g.lit == 'sql' && 'sql' !in g.locals {
 		mut lookahead := g.s
 		if lookahead.scan() == .name {

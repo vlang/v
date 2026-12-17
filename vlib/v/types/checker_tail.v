@@ -9664,14 +9664,29 @@ fn (tc &TypeChecker) is_builtin_hex_receiver(typ &Type) bool {
 		else {}
 	}
 	if clean is Primitive {
-		return prim_c_source_type_id(clean.props, clean.size) in [flat.source_type_u8,
-			flat.source_type_i8, flat.source_type_u16, flat.source_type_i16, flat.source_type_u32,
-			flat.source_type_int, flat.source_type_u64, flat.source_type_i64]
+		return is_custom_integer(clean) || prim_c_source_type_id(clean.props, clean.size) in [
+			flat.source_type_u8,
+			flat.source_type_i8,
+			flat.source_type_u16,
+			flat.source_type_i16,
+			flat.source_type_u32,
+			flat.source_type_int,
+			flat.source_type_u64,
+			flat.source_type_i64,
+		]
 	}
 	return clean is Rune || clean is Char
 }
 
 fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method string) ?CallInfo {
+	if method in ['hex', 'bin', 'str_base'] && is_custom_integer(base_type) {
+		params := if method == 'str_base' {
+			tarr2(base_type, builtin_int_type)
+		} else {
+			tarr1(base_type)
+		}
+		return known_method_call('${unalias_type(base_type).name()}.${method}', params, builtin_string_type)
+	}
 	if !tc.is_builtin_hex_receiver(base_type) || method !in ['hex', 'hex_full'] {
 		return none
 	}

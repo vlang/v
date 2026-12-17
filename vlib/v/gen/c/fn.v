@@ -8730,6 +8730,33 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	}
 	mut fn_node := g.a.child_node(node, 0)
 	callee_name := g.call_target_name(g.a.child(node, 0))
+	if callee_name == '__v3_packed_array_str' && node.children_count == 2 {
+		arg := g.a.child(node, 1)
+		if arr := array_fixed_type(g.usable_expr_type(arg)) {
+			mut visits := []InterfaceStringifyVisit{}
+			if result := g.interface_fixed_array_str_expr(arr, g.expr_to_string(arg), mut visits) {
+				g.write(result)
+				return
+			}
+		}
+	}
+	if fn_node.kind == .ident && node.children_count in [2, 3]
+		&& callee_name.len > 6 && callee_name[0] in [`i`, `u`]
+		&& callee_name[1].is_digit() && callee_name.contains('__') {
+		// Width-specific printers are generated with the carrier types. Their
+		// receivers have no ordinary V method declaration to infer arguments from.
+		if flat.is_custom_integer_name(callee_name.all_before('__'))
+			&& callee_name.all_after('__') in ['str', 'str_base', 'hex', 'bin'] {
+			g.write(callee_name + '(')
+			g.gen_expr(g.a.child(node, 1))
+			if node.children_count == 3 {
+				g.write(', ')
+				g.gen_expr(g.a.child(node, 2))
+			}
+			g.write(')')
+			return
+		}
+	}
 	mut target_name := callee_name
 	checker_resolved_name := g.resolved_call_name(id)
 	mut resolved_target_name := checker_resolved_name or { '' }
