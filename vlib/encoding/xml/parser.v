@@ -871,22 +871,44 @@ fn parse_node_with_entities(
 	}
 }
 
+// read_tag_contents reads an opening tag up to its closing `>`. A `>` inside a quoted
+// attribute value does not close the tag: XML allows it there, unescaped.
 fn read_tag_contents(first_char u8, mut reader XMLInput) !string {
 	if first_char == `>` {
 		return ''
 	}
+	mut quote := u8(0)
 	if reader.stream == unsafe { nil } {
 		start := reader.position - 1
-		_, terminated := reader.advance_until(`>`)
-		if !terminated {
-			return error('XML tag not closed. Expected ">".')
+		mut ch := first_char
+		for {
+			if quote != 0 {
+				if ch == quote {
+					quote = 0
+				}
+			} else if ch == `"` || ch == `'` {
+				quote = ch
+			} else if ch == `>` {
+				return reader.source.substr_unsafe(start, reader.position - 1)
+			}
+			if reader.position >= reader.source.len {
+				return error('XML tag not closed. Expected ">".')
+			}
+			ch = reader.source[reader.position]
+			reader.position++
 		}
-		return reader.source.substr_unsafe(start, reader.position - 1)
 	}
 	mut contents := strings.new_builder(default_string_builder_cap)
 	mut local_buf := [u8(0)]
 	mut ch := first_char
-	for ch != `>` {
+	for quote != 0 || ch != `>` {
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+		} else if ch == `"` || ch == `'` {
+			quote = ch
+		}
 		contents.write_u8(ch)
 		ch = next_input_byte(mut reader, mut local_buf) or {
 			return eof_error(err, 'XML tag not closed. Expected ">".')
