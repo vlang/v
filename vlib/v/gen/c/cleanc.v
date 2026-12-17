@@ -23661,7 +23661,12 @@ fn (mut g FlatGen) headerless_sockaddr_structs() {
 fn (mut g FlatGen) headerless_epoll_structs() {
 	g.writeln('#if defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('typedef union epoll_data { void* ptr; int fd; u32 u32; u64 u64; } epoll_data_t;')
+	g.writeln('#if defined(__mips__)')
+	// The kernel packs epoll_event only on x86_64; MIPS keeps the natural 16-byte layout.
+	g.writeln('struct epoll_event { u32 events; epoll_data_t data; };')
+	g.writeln('#else')
 	g.writeln('struct epoll_event { u32 events; epoll_data_t data; } __attribute__((packed));')
+	g.writeln('#endif')
 	g.writeln('#endif')
 }
 
@@ -23796,6 +23801,9 @@ fn (mut g FlatGen) headerless_tm_struct() {
 fn (mut g FlatGen) headerless_termios_struct() {
 	g.writeln('#if defined(__APPLE__)')
 	g.writeln('struct termios { size_t c_iflag; size_t c_oflag; size_t c_cflag; size_t c_lflag; u8 c_cc[20]; size_t c_ispeed; size_t c_ospeed; };')
+	g.writeln('#elif defined(__linux__) && defined(__mips__)')
+	// MIPS Linux has no c_ispeed/c_ospeed fields.
+	g.writeln('struct termios { int c_iflag; int c_oflag; int c_cflag; int c_lflag; u8 c_line; u8 c_cc[32]; };')
 	g.writeln('#elif defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('struct termios { int c_iflag; int c_oflag; int c_cflag; int c_lflag; u8 c_line; u8 c_cc[32]; int c_ispeed; int c_ospeed; };')
 	g.writeln('#elif defined(__sun)')
@@ -23900,6 +23908,9 @@ fn (mut g FlatGen) headerless_linux_stat_struct() {
 	g.writeln('struct stat { u64 st_dev; u64 st_ino; u64 st_nlink; u32 st_mode; u32 st_uid; u32 st_gid; int __glibc_reserved0; u64 st_rdev; i64 st_size; i64 st_atime; unsigned long st_atimensec; i64 st_mtime; unsigned long st_mtimensec; i64 st_ctime; unsigned long st_ctimensec; i64 st_blksize; i64 st_blocks; i64 __glibc_reserved[3]; };')
 	g.writeln('#elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch_lp64)')
 	g.writeln('struct stat { u64 st_dev; u64 st_ino; u32 st_mode; u32 st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; unsigned long __pad1; i64 st_size; int st_blksize; int __pad2; i64 st_blocks; i64 st_atime; i64 st_atimensec; i64 st_mtime; i64 st_mtimensec; i64 st_ctime; i64 st_ctimensec; unsigned int __glibc_reserved[2]; };')
+	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
+	// glibc's n64 layout keeps SVR4 padding around st_dev, st_rdev, st_size and st_blksize.
+	g.writeln('struct stat { u64 st_dev; int __pad1[3]; u64 st_ino; u32 st_mode; u64 st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; u32 __pad2[2]; i64 st_size; int __pad3; i64 st_atime; i64 st_atimensec; i64 st_mtime; i64 st_mtimensec; i64 st_ctime; i64 st_ctimensec; i64 st_blksize; u32 __pad4; i64 st_blocks; int __pad5[14]; };')
 	g.writeln('#elif defined(__i386__) || defined(__arm__)')
 	g.writeln('struct stat { u64 st_dev; unsigned short __pad1; unsigned long st_ino; u32 st_mode; unsigned long st_nlink; u32 st_uid; u32 st_gid; u64 st_rdev; unsigned short __pad2; long st_size; long st_blksize; long st_blocks; long st_atime; unsigned long st_atimensec; long st_mtime; unsigned long st_mtimensec; long st_ctime; unsigned long st_ctimensec; unsigned long __glibc_reserved4; unsigned long __glibc_reserved5; };')
 	g.writeln('#else')
@@ -23992,7 +24003,13 @@ fn (mut g FlatGen) headerless_signal_constants() {
 	g.writeln('#define SIGTTOU 22')
 	g.writeln('#define SIG_DFL ((void*)0)')
 	g.writeln('#define SIG_IGN ((void*)1)')
-	g.writeln('#if defined(__linux__) || defined(__ANDROID__)')
+	g.writeln('#if defined(__linux__) && defined(__mips__)')
+	g.writeln('#define SIGSTOP 23')
+	g.writeln('#define SIGCONT 25')
+	g.writeln('#define SIG_BLOCK 1')
+	g.writeln('#undef SIGTTOU')
+	g.writeln('#define SIGTTOU 27')
+	g.writeln('#elif defined(__linux__) || defined(__ANDROID__)')
 	g.writeln('#define SIGSTOP 19')
 	g.writeln('#define SIGCONT 18')
 	g.writeln('#define SIG_BLOCK 0')
@@ -24059,6 +24076,8 @@ fn (mut g FlatGen) headerless_linux_syscall_constants() {
 	g.writeln('#define SYS_getrandom 384')
 	g.writeln('#elif defined(__aarch64__) || (defined(__riscv) && __riscv_xlen == 64) || defined(__loongarch_lp64)')
 	g.writeln('#define SYS_getrandom 278')
+	g.writeln('#elif defined(__mips64) && defined(__LP64__)')
+	g.writeln('#define SYS_getrandom 5313')
 	g.writeln('#else')
 	g.writeln('#define SYS_getrandom 278')
 	g.writeln('#endif')
@@ -24820,8 +24839,62 @@ fn (mut g FlatGen) headerless_linux_constants() {
 	g.writeln('#define S_ISSOCK(m) (((m) & S_IFMT) == S_IFSOCK)')
 	g.writeln('#endif')
 	g.headerless_linux_net_constants()
+	g.headerless_linux_mips_constants()
 	g.writeln('#define SIG_ERR ((void (*)(int))-1)')
 	g.writeln('struct flock { short l_type; short l_whence; off_t l_start; off_t l_len; pid_t l_pid; };')
+}
+
+// headerless_linux_mips_constants overrides the generic Linux values that the MIPS kernel ABI
+// numbers differently (it inherits IRIX errno, open flag, socket option and termios values).
+fn (mut g FlatGen) headerless_linux_mips_constants() {
+	g.writeln('#if defined(__mips__)')
+	for name, value in {
+		'EDEADLK':         '45'
+		'EOVERFLOW':       '79'
+		'EPROTONOSUPPORT': '120'
+		'EAFNOSUPPORT':    '124'
+		'EADDRNOTAVAIL':   '126'
+		'ETIMEDOUT':       '145'
+		'EINPROGRESS':     '150'
+		'O_APPEND':        '0x0008'
+		'O_SYNC':          '0x4010'
+		'O_NONBLOCK':      '0x0080'
+		'O_CREAT':         '0x0100'
+		'O_EXCL':          '0x0400'
+		'O_NOCTTY':        '0x0800'
+		'MAP_ANONYMOUS':   '0x800'
+		'FIONREAD':        '0x467f'
+		'TIOCGWINSZ':      '0x40087468'
+		'TCSANOW':         '0x540e'
+		'TCSADRAIN':       '0x540f'
+		'TCSAFLUSH':       '0x5410'
+		'IEXTEN':          '0000400'
+		'TOSTOP':          '0100000'
+		'VMIN':            '4'
+		'SOCK_DGRAM':      '1'
+		'SOCK_STREAM':     '2'
+		'SOCK_NONBLOCK':   '0x0080'
+		'SOL_SOCKET':      '0xffff'
+		'SO_REUSEADDR':    '0x0004'
+		'SO_KEEPALIVE':    '0x0008'
+		'SO_DONTROUTE':    '0x0010'
+		'SO_BROADCAST':    '0x0020'
+		'SO_LINGER':       '0x0080'
+		'SO_OOBINLINE':    '0x0100'
+		'SO_REUSEPORT':    '0x0200'
+		'SO_SNDBUF':       '0x1001'
+		'SO_RCVBUF':       '0x1002'
+		'SO_SNDLOWAT':     '0x1003'
+		'SO_RCVLOWAT':     '0x1004'
+		'SO_SNDTIMEO':     '0x1005'
+		'SO_RCVTIMEO':     '0x1006'
+		'SO_ERROR':        '0x1007'
+		'SO_TYPE':         '0x1008'
+	} {
+		g.writeln('#undef ${name}')
+		g.writeln('#define ${name} ${value}')
+	}
+	g.writeln('#endif')
 }
 
 fn (mut g FlatGen) headerless_darwin_net_constants() {
@@ -25205,6 +25278,11 @@ fn (mut g FlatGen) write_arch_macros() {
 	g.writeln('#undef __V_architecture')
 	g.writeln('#define __V_architecture 9')
 	g.writeln('#endif')
+	g.writeln('#if defined(__mips64)')
+	g.writeln('#define __V_mips64le 1')
+	g.writeln('#undef __V_architecture')
+	g.writeln('#define __V_architecture 13')
+	g.writeln('#endif')
 	g.writeln('#if defined(__sparc__)')
 	g.writeln('#define __V_sparc64 1')
 	g.writeln('#undef __V_architecture')
@@ -25264,6 +25342,18 @@ fn (mut g FlatGen) libc_compat_decls() {
 		g.writeln('#define SYS_gettid 178')
 		g.writeln('#elif defined(__s390x__)')
 		g.writeln('#define SYS_gettid 236')
+		g.writeln('#elif defined(__mips64)')
+		g.writeln('// Linux MIPS has o32/n32/n64 ABIs with different syscall bases.')
+		g.writeln('// V mips64le uses the n64 ABI. _MIPS_SIM is predefined by the')
+		g.writeln('// compiler (1=o32, 2=n32, 3=n64); compare numerically so no')
+		g.writeln('// <sgidefs.h> include is needed for the headerless preamble.')
+		g.writeln('# if defined(_MIPS_SIM) && (_MIPS_SIM == 2)')
+		g.writeln('#  define SYS_gettid 6178')
+		g.writeln('# elif defined(_MIPS_SIM) && (_MIPS_SIM == 1)')
+		g.writeln('#  define SYS_gettid 4222')
+		g.writeln('# else')
+		g.writeln('#  define SYS_gettid 5178')
+		g.writeln('# endif')
 		g.writeln('#else')
 		g.writeln('#error unsupported Linux gettid syscall number for this architecture')
 		g.writeln('#endif')

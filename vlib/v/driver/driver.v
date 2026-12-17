@@ -10394,7 +10394,7 @@ fn v_test_build_fact_name(name string) bool {
 		'termux', 'solaris', 'haiku', 'qnx', 'serenity', 'vinix', 'wasm32_emscripten', 'tinyc',
 		'tcc', 'clang', 'gcc', 'mingw', 'msvc', 'cplusplus', 'amd64', 'arm64', 'arm32', 'x86',
 		'i386', 'rv32', 'riscv32', 'rv64', 'riscv64', 'ppc', 'ppc64', 'ppc64le', 's390x', 'loongarch64',
-		'sparc64', 'wasm32', 'prod']
+		'mips64le', 'sparc64', 'wasm32', 'prod']
 }
 
 fn v_test_build_facts(target pref.Target, ccompiler string, is_prod bool) []string {
@@ -10414,6 +10414,9 @@ fn v_test_build_facts(target pref.Target, ccompiler string, is_prod bool) []stri
 		facts['rv32'] = true
 	} else if target.arch == 'riscv64' {
 		facts['rv64'] = true
+	} else if target.arch == 'mips64le' {
+		facts['mips64'] = true
+		facts['mips64el'] = true
 	}
 	if is_prod {
 		facts['prod'] = true
@@ -11096,9 +11099,9 @@ fn v_source_is_pure_v(path string) bool {
 	actual_language := if language == before_dot_v { language_with_underscore } else { language }
 	return actual_language !in ['c', 'js', 'amd64', 'x86_64', 'x64', 'x86', 'aarch64', 'arm64',
 		'aarch32', 'arm32', 'arm', 'rv64', 'riscv64', 'risc-v64', 'riscv', 'risc-v', 'rv32', 'riscv32',
-		'x86_32', 'x32', 'i386', 'IA-32', 'ia-32', 'ia32', 's390x', 'loongarch64', 'ppc64le', 'sparc64',
-		'ppc64', 'ppc', 'ppc32', 'powerpc', 'js_node', 'js_browser', 'js_freestanding', 'wasm32',
-		'wasm']
+		'x86_32', 'x32', 'i386', 'IA-32', 'ia-32', 'ia32', 's390x', 'loongarch64', 'mips64le',
+		'mips64', 'mips64el', 'ppc64le', 'sparc64', 'ppc64', 'ppc', 'ppc32', 'powerpc', 'js_node',
+		'js_browser', 'js_freestanding', 'wasm32', 'wasm']
 }
 
 fn v_type_text_uses_interop_namespace(type_id u32, namespace string) bool {
@@ -18394,6 +18397,10 @@ pub fn run(args []string) {
 		}
 	} else {
 		// C backend (default)
+		if msg := unsupported_closure_target_error(a, &pre_tc, used_fns, user_files, prefs.target) {
+			eprintln(msg)
+			exit(1)
+		}
 		if msg := cgen.manual_stdlib_c_headers_error() {
 			if cgen.uses_manual_stdlib_c_headers(a, &pre_tc, prefs, user_c_flags, is_o) {
 				eprintln(msg)
@@ -25540,6 +25547,110 @@ fn backend_fn_location(a &flat.FlatAst, node flat.Node) string {
 		return '${source_pos}: '
 	}
 	return ''
+}
+
+// target_closure_unsupported_message is the shared diagnostic for a target that still lacks
+// closure thunk bytes. Keep it recognizable so the cross-target regression test can assert it.
+fn target_closure_unsupported_message(target pref.Target) string {
+	return 'capturing closures are not supported for the `${target.arch}` target yet; the runtime has no thunk bytes for it, so generated C would copy foreign instructions into executable memory - use plain function pointers instead'
+}
+
+// unsupported_closure_target_error rejects a C build that creates a runtime closure for a
+// target whose closure module has no thunk instruction sequence. Only real closure creations
+// in used functions count: a capturing fn literal, which transform lowers to a
+// `closure_create_with_data` call, or a bound method value. markused keeps the closure helpers
+// for every fn literal, so their presence in `used_fns` alone does not mean a closure is made.
+fn unsupported_closure_target_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, user_files []string, target pref.Target) ?string {
+	if pref.target_supports_capturing_closures(target) {
+		return none
+	}
+	if !('closure.closure_create_with_data' in used_fns
+		|| 'closure__closure_create_with_data' in used_fns) {
+		return none
+	}
+	mut visited := []bool{len: a.nodes.len}
+	mut cur_module := ''
+	for idx, node in a.nodes {
+		if node.kind == .file {
+			cur_module = ''
+			continue
+		}
+		if node.kind == .module_decl {
+			cur_module = node.value
+			continue
+		}
+		if node.kind != .fn_decl || (node.generic_params().len > 0 && !a.specialized_fn_nodes[idx]) {
+			continue
+		}
+		module_name := a.specialized_fn_modules[idx] or { cur_module }
+		// The closure runtime calls its own constructors; that is not a closure creation.
+		if module_name == 'closure' || module_name.ends_with('.closure') {
+			continue
+		}
+		if !transformed_fn_is_used(node.value, module_name, used_fns) {
+			continue
+		}
+		mut location := ''
+		if call_id := closure_creation_call(a, flat.NodeId(idx), mut visited) {
+			call := a.nodes[int(call_id)]
+			// Lowered closure creations carry a synthetic position; report the enclosing
+			// function then.
+			if user_source_file(a, call.pos.id, user_files) {
+				location = backend_node_location(a, call)
+			}
+		} else if (tc.method_values_by_fn[idx] or { []string{} }).len == 0 {
+			continue
+		}
+		if location.len == 0 && user_source_file(a, node.pos.id, user_files) {
+			location = backend_node_location(a, node)
+		}
+		if location.len == 0 {
+			// The closure comes from library code: name the function that creates it, so the
+			// user can tell which import is responsible.
+			return 'error: ${target_closure_unsupported_message(target)} (in ${closure_fn_display_name(node.value, module_name)})'
+		}
+		return '${location}error: ${target_closure_unsupported_message(target)}'
+	}
+	return none
+}
+
+// closure_fn_display_name returns the module-qualified V name of a function declaration,
+// e.g. `mbedtls.SSLListener.init`, for diagnostics about library code.
+fn closure_fn_display_name(name string, module_name string) string {
+	display := name.replace('__', '.')
+	if module_name.len == 0 || module_name == 'main' || display.starts_with('${module_name}.') {
+		return display
+	}
+	return '${module_name}.${display}'
+}
+
+// closure_creation_call finds a call of the closure runtime constructor at or below `id`.
+fn closure_creation_call(a &flat.FlatAst, id flat.NodeId, mut visited []bool) ?flat.NodeId {
+	idx := int(id)
+	if idx < 0 || idx >= a.nodes.len || visited[idx] {
+		return none
+	}
+	visited[idx] = true
+	node := a.nodes[idx]
+	if node.kind == .call && node.children_count > 0 {
+		callee := a.node(a.child(&node, 0)).value_text()
+		if callee.ends_with('closure_create_with_data')
+			|| callee.ends_with('closure_create_with_data_and_drop')
+			|| callee.ends_with('closure_create_in_pool') {
+			return id
+		}
+	}
+	for i in 0 .. node.children_count {
+		if found := closure_creation_call(a, a.child(&node, i), mut visited) {
+			return found
+		}
+	}
+	return none
+}
+
+fn user_source_file(a &flat.FlatAst, pos_id int, user_files []string) bool {
+	file := a.source_files[pos_id] or { return false }
+	return file.name in user_files
 }
 
 // msvc_inline_asm_error returns a located diagnostic for the first inline assembly block
