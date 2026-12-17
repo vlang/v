@@ -716,15 +716,15 @@ fn test_seeker_with_os_file() {
 	assert buf == [u8(`e`)]
 }
 
-struct StringReader {
+struct TestStringReader {
 	data []u8
 mut:
 	place int
 }
 
-fn (mut s StringReader) read(mut buf []u8) !int {
+fn (mut s TestStringReader) read(mut buf []u8) !int {
 	$if debug {
-		eprintln('>>>> StringReader.read output buf.len: ${buf.len}')
+		eprintln('>>>> TestStringReader.read output buf.len: ${buf.len}')
 	}
 	// An exhausted input returns zero bytes to exercise the buffered reader's retries.
 	read := copy_bytes(mut buf, s.data[s.place..])
@@ -733,7 +733,7 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 }
 
 fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
-	mut stream := new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
+	mut stream := new_buffered_reader(reader: TestStringReader{ data: data }, cap: capacity)
 
 	mut i := 0
 	for {
@@ -764,7 +764,7 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() }, cap: 32)
+	mut stream := new_buffered_reader(reader: TestStringReader{ data: text.bytes() }, cap: 32)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
@@ -2352,4 +2352,35 @@ fn test_pipe_empty_operations_are_noops() {
 	w.close()
 	assert r.read(mut empty)! == 0
 	assert w.write(empty)! == 0
+}
+
+fn test_string_reader() {
+	mut r := new_string_reader('hello')
+	mut buf := []u8{len: 3}
+	n := r.read(mut buf) or { 0 }
+	assert n == 3
+	assert buf.bytestr() == 'hel'
+	assert r.len() == 2
+	r.reset('world')
+	assert r.len() == 5
+}
+
+fn test_string_reader_returns_eof_when_exhausted() {
+	mut r := new_string_reader('ab')
+	mut buf := []u8{len: 1}
+	assert r.read(mut buf)! == 1
+	assert buf[0] == `a`
+	assert r.read(mut buf)! == 1
+	assert buf[0] == `b`
+	r.read(mut buf) or {
+		assert err is Eof
+		return
+	}
+	assert false, 'expected Eof after StringReader is exhausted'
+}
+
+fn test_string_reader_composes_with_multi_reader_and_read_all() {
+	mut m := multi_reader([Reader(new_string_reader('a')), Reader(new_string_reader('b'))])
+	data := read_all(ReadAllConfig{ reader: m })!
+	assert data.bytestr() == 'ab'
 }
