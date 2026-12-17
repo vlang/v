@@ -31,6 +31,7 @@ println(stack)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] BiMap (bidirectional map)
+- [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
@@ -84,6 +85,17 @@ and a value already mapped to another key returns an error and leaves the map un
 `delete_value(value) bool` remove both sides of the mapping, and `clear()` resets the map.
 `keys()` returns keys in insertion order, `values()` returns values in the corresponding
 key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
+
+## SlotMap
+
+`new_slot_map[V]()` creates an empty generational arena storing values of type `V`.
+`insert(value) SlotKey` returns a stable handle; `get(key) ?V`, `contains(key)`,
+and `set(key, value) bool` access live entries. Removing an entry with
+`remove(key) ?V` returns its value and invalidates the handle; freed slots are
+reused by later inserts with an incremented generation, so stale handles never
+resolve to new values. `clear()` invalidates every existing handle while keeping
+the map reusable. `keys()` and `values()` return live entries in slot order, and
+`len()`/`is_empty()` inspect the size.
 
 ## Ordered B-trees
 
