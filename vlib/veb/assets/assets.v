@@ -300,14 +300,24 @@ pub fn minify_css(css string) string {
 }
 
 // js_before_line_comment returns the code part of one JS line: a `//` comment
-// marker outside a quoted string ends it, so a joined line cannot be swallowed
-// by the comment of the line before it. Regex literals are not distinguished.
-fn js_before_line_comment(line string) string {
+// marker outside a quoted string or a `/* ... */` block comment ends it, so a
+// joined line cannot be swallowed by the comment of the line before it.
+// `in_block_start` says whether a block comment is open at the start of the line;
+// the second return value says whether one is still open at its end. Block
+// comments themselves are kept. Regex literals are not distinguished.
+fn js_before_line_comment(line string, in_block_start bool) (string, bool) {
+	mut in_block := in_block_start
 	mut quote := u8(0)
 	mut i := 0
 	for i < line.len {
 		c := line[i]
-		if quote != 0 {
+		if in_block {
+			if c == `*` && i + 1 < line.len && line[i + 1] == `/` {
+				in_block = false
+				i += 2
+				continue
+			}
+		} else if quote != 0 {
 			if c == `\\` {
 				// Skip the escaped character, which may be the closing quote.
 				i += 2
@@ -323,12 +333,18 @@ fn js_before_line_comment(line string) string {
 			continue
 		} else if c == `'` || c == `"` || c == `\`` {
 			quote = c
+		} else if c == `/` && i + 1 < line.len && line[i + 1] == `*` {
+			// A `//` inside a block comment, e.g. a URL in a licence banner,
+			// must not cut the line before the closing `*/`.
+			in_block = true
+			i += 2
+			continue
 		} else if c == `/` && i + 1 < line.len && line[i + 1] == `/` {
-			return line[..i]
+			return line[..i], false
 		}
 		i++
 	}
-	return line
+	return line, in_block
 }
 
 // TODO: implement proper minification
@@ -344,8 +360,11 @@ pub fn minify_js(js string) string {
 		unsafe { sb.free() }
 	}
 
+	mut in_block_comment := false
 	for line in lines {
-		trimmed := js_before_line_comment(line).trim_space()
+		code, still_in_block := js_before_line_comment(line, in_block_comment)
+		in_block_comment = still_in_block
+		trimmed := code.trim_space()
 		if trimmed != '' {
 			if sb.len > 0 {
 				sb.write_u8(` `)
