@@ -47,6 +47,27 @@ fn test_max() {
 	assert rb == u8(3)
 }
 
+fn test_min_max_f64() {
+	values := [f64(5.5), -1.25, 9.0, 0.0]
+	assert min(values)! == f64(-1.25)
+	assert max(values)! == f64(9.0)
+	assert min([f64(-3.5)])! == f64(-3.5)
+	assert max([f64(-3.5)])! == f64(-3.5)
+}
+
+fn test_min_max_empty() {
+	if _ := min[int]([]int{}) {
+		assert false, 'min of an empty array must fail'
+	} else {
+		assert err.msg() == '.min called on an empty array'
+	}
+	if _ := max[int]([]int{}) {
+		assert false, 'max of an empty array must fail'
+	} else {
+		assert err.msg() == '.max called on an empty array'
+	}
+}
+
 fn test_idx_min() {
 	ri := idx_min(extrema_ints)!
 	assert ri == 1
@@ -146,6 +167,12 @@ fn test_group() {
 	assert group[int](four_to_six, []int{}) == [][]int{}
 }
 
+fn test_group_single_array() {
+	assert group[int]([1, 2, 3]) == [[1], [2], [3]]
+	assert group[int]([]int{}) == [][]int{}
+	assert group[int]([]int{}, [1, 2]) == [][]int{}
+}
+
 fn test_chunk() {
 	y := ['a', 'b', 'c', 'd', 'e', 'f']
 
@@ -158,6 +185,13 @@ fn test_chunk() {
 	assert chunk[int](one_to_five, 0) == [][]int{}
 	assert chunk[int](one_to_five, -1) == [][]int{}
 	assert chunk[int]([]int{}, 0) == [][]int{}
+}
+
+fn test_chunk_edges() {
+	// a size larger than the input still yields the whole array once
+	assert chunk(one_to_two, 5) == [one_to_two]
+	assert chunk(single_one, 1) == [single_one]
+	assert chunk(one_to_six, 6) == [one_to_six]
 }
 
 fn test_chunk_while() {
@@ -176,6 +210,12 @@ fn test_chunk_while() {
 	}).str() == '[{`a`: 4}, {`b`: 3}, {`c`: 2}, {`a`: 1}]'
 }
 
+fn test_chunk_while_empty() {
+	assert chunk_while([]int{}, fn (x int, y int) bool {
+		return x == y
+	}) == [][]int{}
+}
+
 fn test_window_with_large_step() {
 	assert window(one_to_three, size: 2, step: max_int) == [one_to_two]
 	assert window(one_to_six, size: 2, step: 4) == [one_to_two, [5, 6]]
@@ -189,6 +229,13 @@ fn test_window() {
 	assert window(one_to_three, size: 2, step: -1) == [][]int{}
 	assert window(one_to_three, size: 0) == [][]int{}
 	assert window(one_to_three, size: 4) == [][]int{}
+}
+
+fn test_window_single_and_full_size() {
+	assert window(one_to_three, size: 3) == [one_to_three]
+	assert window(single_one, size: 1) == [single_one]
+	// a step larger than the remaining elements yields just the first window
+	assert window(one_to_two, size: 1, step: 2) == [single_one]
 }
 
 /////////////////////////////
@@ -316,6 +363,25 @@ fn test_binary_search() {
 	}
 }
 
+fn test_binary_search_edges() {
+	if _ := binary_search([]int{}, 1) {
+		assert false, 'binary_search on an empty array must fail'
+	} else {
+		assert err.msg() == '.binary_search: target 1 not found'
+	}
+	assert binary_search(single_one, 1)! == 0
+	if _ := binary_search(single_one, 2) {
+		assert false, 'binary_search must fail for a missing target'
+	}
+	assert binary_search(one_to_five, 1)! == 0
+	assert binary_search(one_to_five, 5)! == 4
+}
+
+fn test_bounds_single_element() {
+	assert lower_bound(single_one, 1)! == 1
+	assert upper_bound(single_one, 1)! == 1
+}
+
 fn test_lower_bound() {
 	b := []int{}
 	assert lower_bound(sorted_with_duplicates, 2)! == 3
@@ -406,6 +472,41 @@ fn test_rotate_left_string() {
 	mut x := ['x1', 'x2', 'x3', 'x4', 'x5', 'x6']
 	rotate_left(mut x, 2)
 	assert x == ['x3', 'x4', 'x5', 'x6', 'x1', 'x2']
+}
+
+// The rotations below are longer than raw_array_cap, so ptr_rotate has to go
+// through swap_nonoverlapping instead of only the final memmove block.
+fn test_rotate_right_long_int() {
+	mut x := []int{len: 130, init: index}
+	rotate_right(mut x, 65)
+	assert x[0] == 65
+	assert x[64] == 129
+	assert x[65] == 0
+	assert x[129] == 64
+}
+
+fn test_rotate_left_long_string() {
+	mut x := []string{cap: 40}
+	for i in 0 .. 40 {
+		x << 's${i}'
+	}
+	rotate_left(mut x, 20)
+	assert x[0] == 's20'
+	assert x[19] == 's39'
+	assert x[20] == 's0'
+	assert x[39] == 's19'
+}
+
+fn test_rotate_right_long_struct() {
+	mut x := []Abc{cap: 24}
+	for i in 0 .. 24 {
+		x << Abc{u64(i), u64(i + 1), u64(i + 2)}
+	}
+	rotate_right(mut x, 12)
+	assert x[0] == Abc{12, 13, 14}
+	assert x[11] == Abc{23, 24, 25}
+	assert x[12] == Abc{0, 1, 2}
+	assert x[23] == Abc{11, 12, 13}
 }
 
 fn test_copy() {
@@ -562,6 +663,19 @@ fn test_find_last() {
 		assert false
 	} else {
 		assert true
+	}
+}
+
+fn test_find_first_last_empty() {
+	if _ := find_first[int]([]int{}, fn (x int) bool {
+		return true
+	}) {
+		assert false, 'find_first on an empty array must return none'
+	}
+	if _ := find_last[int]([]int{}, fn (x int) bool {
+		return true
+	}) {
+		assert false, 'find_last on an empty array must return none'
 	}
 }
 

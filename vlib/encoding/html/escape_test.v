@@ -155,3 +155,11 @@ fn test_unescape_all_decodes_every_single_character_named_reference() {
 	assert html.unescape('&sqcap;&sqcup;', all: true) == '⊓⊔'
 	assert html.unescape('&NotLeftTriangle;&NotRightTriangle;', all: true) == '⋪⋫'
 }
+
+fn test_unescape_numeric_c1_references_use_windows_1252() {
+	assert html.unescape('&#128;&#x80;&#150;&#x97;&#153;&#x9F;', all: true) == '€€–—™Ÿ'
+	assert html.unescape('price: &#128;5 &#8364;5', all: true) == 'price: €5 €5'
+	// Windows-1252 leaves these five codes undefined, so they keep their code point.
+	assert html.unescape('&#x81;&#x8D;&#x8F;&#x90;&#x9D;', all: true) == '\u0081\u008d\u008f\u0090\u009d'
+	assert html.unescape('&#127;&#160;', all: true) == '\x7f\u00a0'
+}

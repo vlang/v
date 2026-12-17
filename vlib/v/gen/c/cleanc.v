@@ -17765,6 +17765,18 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 			// and wrap (`1 << 51`); widen the lhs so the shift happens in 64 bits.
 			if node.op == .power {
 				g.power_expr_string(lhs, rhs, g.usable_expr_type(id))
+			} else if node.op in [.left_shift, .right_shift] && !g.expr_is_in_translated_file(id)
+				&& g.value_c_type(g.usable_expr_type(id)) in ['i64', 'u64'] {
+				// `-1 << 40`, `(1 << 20) << 20` and `65536 >> 40` are 64-bit shifts in V, but C
+				// shifts an unsuffixed literal operand at its 32-bit `int` width. Shift in the
+				// result type, as runtime code does; a left shift is done on `u64`, so a result
+				// in the sign bit is not undefined.
+				ct := g.value_c_type(g.usable_expr_type(id))
+				if node.op == .left_shift {
+					'((${ct})((u64)(${lhs}) << (${rhs})))'
+				} else {
+					'(((${ct})(${lhs})) >> (${rhs}))'
+				}
 			} else if node.op == .left_shift && g.shift_needs_64bit_widening(&node) {
 				'((u64)(${lhs})) << (${rhs})'
 			} else if g.int_literal_arith_needs_64bit_widening(&node) {
@@ -30234,9 +30246,16 @@ fn (g &FlatGen) int_literal_arith_operand(id flat.NodeId) bool {
 		.int_literal { !g.expr_is_in_translated_file(id) }
 		.paren { node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0)) }
 		.prefix {
-			node.op == .minus && node.children_count == 1 && g.int_literal_arith_operand(g.a.child(&node, 0))
+			node.op in [.minus, .bit_not] && node.children_count == 1
+				&& g.int_literal_arith_operand(g.a.child(&node, 0))
 		}
-		.infix { g.int_literal_arith_needs_64bit_widening(&node) }
+		// Any operation on literals alone has the literal type, so its operands count too:
+		// `(65536 ^ 6) * ~2147483647` is a 64-bit product.
+		.infix {
+			node.op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor, .left_shift, .right_shift]
+				&& node.children_count == 2 && g.int_literal_arith_operand(g.a.child(&node, 0))
+				&& g.int_literal_arith_operand(g.a.child(&node, 1))
+		}
 		else { false }
 	}
 }
