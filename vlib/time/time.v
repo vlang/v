@@ -60,7 +60,7 @@ mut:
 @[inline]
 fn (t Time) has_location() bool {
 	// V requires unsafe to construct the nil reference used by loc's sentinel.
-	return t.loc != unsafe { nil }
+	return t.loc != nil
 }
 
 // FormatDelimiter contains different time formats.

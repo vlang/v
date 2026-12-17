@@ -1,5 +1,7 @@
 module cli
 
+import strconv
+
 pub enum FlagType {
 	bool
 	int
@@ -61,7 +63,8 @@ pub fn (flags []Flag) get_bool(name string) !bool {
 }
 
 // get_int returns the `int` value argument of the flag.
-// get_int returns an error if the `FlagType` is not integer.
+// get_int returns an error if the `FlagType` is not integer or if the value
+// cannot be parsed as an integer.
 pub fn (flag &Flag) get_int() !int {
 	if flag.flag != .int {
 		return error('${flag.name}: Invalid flag type `${flag.flag}`, expected `int`')
@@ -72,7 +75,7 @@ pub fn (flag &Flag) get_int() !int {
 	if val.len == 0 {
 		return 0
 	} else {
-		return val[0].int()
+		return flag.int_from(val[0])
 	}
 }
 
@@ -91,7 +94,7 @@ pub fn (flag &Flag) get_ints() ![]int {
 		mut values := []int{}
 
 		for f in val {
-			values << f.int()
+			values << flag.int_from(f)!
 		}
 
 		return values
@@ -113,7 +116,8 @@ pub fn (flags []Flag) get_ints(name string) ![]int {
 }
 
 // get_float returns the `f64` value argument of the flag.
-// get_float returns an error if the `FlagType` is not floating point.
+// get_float returns an error if the `FlagType` is not floating point or if
+// the value cannot be parsed as a float.
 pub fn (flag &Flag) get_float() !f64 {
 	if flag.flag != .float {
 		return error('${flag.name}: Invalid flag type `${flag.flag}`, expected `float`')
@@ -124,7 +128,7 @@ pub fn (flag &Flag) get_float() !f64 {
 	if val.len == 0 {
 		return 0.0
 	} else {
-		return val[0].f64()
+		return flag.float_from(val[0])
 	}
 }
 
@@ -143,7 +147,7 @@ pub fn (flag &Flag) get_floats() ![]f64 {
 		mut values := []f64{}
 
 		for f in val {
-			values << f.f64()
+			values << flag.float_from(f)!
 		}
 
 		return values
@@ -238,10 +242,16 @@ fn (mut flag Flag) matches(arg string, posix_mode bool) bool {
 }
 
 fn (mut flag Flag) parse_raw(args []string) ![]string {
-	if args[0].len > flag.name.len && args[0].contains('=') {
-		flag.value << args[0].split('=')[1]
+	if args[0].contains('=') {
+		value := args[0].split('=')[1]
+		flag.validate_value(value)!
+		flag.value << value
 		return args[1..]
 	} else if args.len >= 2 {
+		if flag.next_arg_is_flag(args[1]) {
+			return error('Missing argument for `${flag.name}`')
+		}
+		flag.validate_value(args[1])!
 		flag.value << args[1]
 		return args[2..]
 	}
@@ -249,8 +259,10 @@ fn (mut flag Flag) parse_raw(args []string) ![]string {
 }
 
 fn (mut flag Flag) parse_bool(args []string) ![]string {
-	if args[0].len > flag.name.len && args[0].contains('=') {
-		flag.value = [args[0].split('=')[1]]
+	if args[0].contains('=') {
+		value := args[0].split('=')[1]
+		flag.validate_value(value)!
+		flag.value = [value]
 		return args[1..]
 	} else if args.len >= 2 {
 		if args[1] in ['true', 'false'] {
@@ -261,6 +273,63 @@ fn (mut flag Flag) parse_bool(args []string) ![]string {
 	// In fact bool cannot be multiple
 	flag.value = ['true']
 	return args[1..]
+}
+
+// next_arg_is_flag reports whether `arg` is another flag rather than a value
+// for this one. Negative numbers stay valid values for numeric flags.
+fn (flag &Flag) next_arg_is_flag(arg string) bool {
+	if !arg.starts_with('-') || arg == '-' {
+		return false
+	}
+	match flag.flag {
+		.int, .int_array {
+			flag.int_from(arg) or { return true }
+			return false
+		}
+		.float, .float_array {
+			strconv.atof64(arg) or { return true }
+			return false
+		}
+		else {
+			return true
+		}
+	}
+}
+
+// validate_value checks that `value` can be converted to the flag's type.
+fn (flag &Flag) validate_value(value string) ! {
+	match flag.flag {
+		.int, .int_array {
+			flag.int_from(value)!
+		}
+		.float, .float_array {
+			flag.float_from(value)!
+		}
+		.bool {
+			if value !in ['true', 'false'] {
+				return error('${flag.name}: Invalid value `${value}`, expected `bool`')
+			}
+		}
+		else {}
+	}
+}
+
+// int_from parses `value` as a base 10 `int`, using the full width of `int`
+// on the target (64 bits on 64-bit targets).
+fn (flag &Flag) int_from(value string) !int {
+	n := strconv.atoi64(value) or {
+		return error('${flag.name}: Invalid value `${value}`, expected `int`')
+	}
+	if n < i64(min_int) || n > i64(max_int) {
+		return error('${flag.name}: Invalid value `${value}`, expected `int`')
+	}
+	return int(n)
+}
+
+fn (flag &Flag) float_from(value string) !f64 {
+	return strconv.atof64(value) or {
+		return error('${flag.name}: Invalid value `${value}`, expected `float`')
+	}
 }
 
 // get returns the `Flag` matching `name` or an error

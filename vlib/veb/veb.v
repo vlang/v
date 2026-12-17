@@ -707,10 +707,13 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 		}
 		mut args := matched.params
 		if matched.from_data {
-			data := if user_context.Context.req.method == .get {
-				user_context.Context.query
-			} else {
+			// The query is parsed for every method, the body only for methods
+			// that can carry a form. Bind each method from what was parsed for
+			// it, so PUT/PATCH/DELETE handlers run like GET/POST ones.
+			data := if user_context.Context.req.method in methods_with_form {
 				user_context.Context.form
+			} else {
+				user_context.Context.query
 			}
 			for i, name in route.parameter_names {
 				value := data[name]
@@ -738,9 +741,6 @@ fn dispatch_route[X](mut user_context X, url urllib.URL, host string, routes &ma
 			}
 		}
 		if route.parameter_names.len > 0 {
-			if matched.from_data && user_context.Context.req.method !in [.get, .post] {
-				return
-			}
 			if !matched.from_data && args.len != route.parameter_names.len {
 				eprintln('[veb] warning: uneven parameters count (${route.parameter_names.len + 1}) in `${matched.name}`, compared to the veb route `${route.attrs}` (${args.len})')
 			}
