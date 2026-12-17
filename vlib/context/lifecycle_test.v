@@ -208,7 +208,7 @@ fn test_concurrent_cancellation_keeps_one_winning_cause() {
 		mut parent, cancel_parent := with_cancel_cause(mut bg)
 		mut child, cancel_child := with_cancel_cause(mut parent)
 		start := chan bool{}
-		mut tasks := []thread{}
+		mut tasks := []thread{cap: 3}
 		tasks << spawn lifecycle_cancel_racer(start, cancel_parent, 'parent')
 		tasks << spawn lifecycle_cancel_racer(start, cancel_child, 'child one')
 		tasks << spawn lifecycle_cancel_racer(start, cancel_child, 'child two')
@@ -240,7 +240,7 @@ fn test_parent_registration_and_removal_are_safe_during_parent_cancellation() {
 	mut parent, cancel_parent := with_cancel_cause(mut bg)
 	start := chan bool{}
 	finished := chan bool{cap: 4}
-	mut tasks := []thread{}
+	mut tasks := []thread{cap: 4}
 	for _ in 0 .. 4 { tasks << spawn lifecycle_register_children(parent, start, finished) }
 	start.close()
 	cancel_parent(error('parent finished'))

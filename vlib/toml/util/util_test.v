@@ -12,7 +12,7 @@ fn test_is_ascii_control_character() {
 		assert is_ascii_control_character(b)
 	}
 	assert is_ascii_control_character(0x7f)
-	for b in [u8(0x20), 0x21, 0x41, 0x7e, 0x80, 0xff] {
+	for b in [u8(0x20), 0x21, 0x41, 0x7e, 0x80, 0xff]! {
 		assert !is_ascii_control_character(b)
 	}
 }
@@ -27,7 +27,7 @@ fn test_is_illegal_ascii_control_character() {
 		assert is_illegal_ascii_control_character(b)
 	}
 	assert is_illegal_ascii_control_character(0x7f)
-	for b in [u8(0x20), 0x41, 0x7e, 0x80, 0xff] {
+	for b in [u8(0x20), 0x41, 0x7e, 0x80, 0xff]! {
 		assert !is_illegal_ascii_control_character(b)
 	}
 }

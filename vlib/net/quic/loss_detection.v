@@ -452,16 +452,25 @@ pub fn (mut ld QuicLossDetectionTimer) pto_time_and_space(handshake_confirmed bo
 // this keys on ack-eliciting packets, not bytes in flight: a padded
 // ACK-only packet is in flight but gives the PTO nothing to probe for.
 pub fn (mut ld QuicLossDetectionTimer) next_timeout(handshake_confirmed bool, max_ack_delay time.Duration, unvalidated_probe_space ?QuicPacketNumberSpace) ?(u64, QuicPacketNumberSpace) {
+	deadline, space, _ := ld.next_timer(handshake_confirmed, max_ack_delay, unvalidated_probe_space) or {
+		return none
+	}
+	return deadline, space
+}
+
+// Return the deadline, packet number space and whether the timer is a PTO.
+// Keep selection and expiry on the same snapshot of the packets in flight.
+fn (mut ld QuicLossDetectionTimer) next_timer(handshake_confirmed bool, max_ack_delay time.Duration, unvalidated_probe_space ?QuicPacketNumberSpace) ?(u64, QuicPacketNumberSpace, bool) {
 	if loss_time, loss_space := ld.loss_time_and_space() {
-		return loss_time, loss_space
+		return loss_time, loss_space, false
 	}
 	if !ld.has_ack_eliciting_in_flight() {
 		probe_space := unvalidated_probe_space or { return none }
 		backoff := u64(1) << u32(ld.pto_count)
-		return ld.timer_set_at + u64(ld.rtt.pto_period()) * backoff, probe_space
+		return ld.timer_set_at + u64(ld.rtt.pto_period()) * backoff, probe_space, true
 	}
 	t, sp := ld.pto_time_and_space(handshake_confirmed, max_ack_delay) or { return none }
-	return t, sp
+	return t, sp, true
 }
 
 // acks_a_sent_packet reports whether `ack` covers a packet of `space` that
@@ -512,30 +521,26 @@ pub:
 // validated, the probe goes in `unvalidated_probe_space` (RFC 9002 §6.2.2.1,
 // see next_timeout).
 pub fn (mut ld QuicLossDetectionTimer) on_loss_detection_timeout(now u64, handshake_confirmed bool, max_ack_delay time.Duration, unvalidated_probe_space ?QuicPacketNumberSpace) LossTimeoutResult {
+	_, space, is_pto := ld.next_timer(handshake_confirmed, max_ack_delay, unvalidated_probe_space) or {
+		ld.timer_set_at = now
+		return LossTimeoutResult{}
+	}
+	return ld.fire_timer(now, space, is_pto)
+}
+
+fn (mut ld QuicLossDetectionTimer) fire_timer(now u64, space QuicPacketNumberSpace, is_pto bool) LossTimeoutResult {
 	ld.timer_set_at = now
-	if _, loss_space := ld.loss_time_and_space() {
-		lost := ld.detect_and_remove_lost_packets(loss_space, now)
+	if !is_pto {
+		lost := ld.detect_and_remove_lost_packets(space, now)
 		return LossTimeoutResult{
 			lost:       lost
-			loss_space: loss_space
-		}
-	}
-
-	mut pto_space := QuicPacketNumberSpace.initial
-	if !ld.has_ack_eliciting_in_flight() {
-		// A.9 probes only before address validation here; after it, A.7
-		// set no timer, so this firing has nothing to probe.
-		pto_space = unvalidated_probe_space or { return LossTimeoutResult{} }
-	} else {
-		// none is the RFC's infinite timeout: no timer was armed.
-		_, pto_space = ld.pto_time_and_space(handshake_confirmed, max_ack_delay) or {
-			return LossTimeoutResult{}
+			loss_space: space
 		}
 	}
 	ld.pto_count++
 	return LossTimeoutResult{
 		pto_fired: true
-		pto_space: pto_space
+		pto_space: space
 	}
 }
 

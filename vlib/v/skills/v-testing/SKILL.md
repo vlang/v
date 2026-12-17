@@ -30,6 +30,7 @@ builtin.
 | Test a result | `assert f() == none` — it fails with the error text |
 | A temporary file | `os.join_path(os.vtmp_dir(), 'name_${stamp}')` |
 | Cleanup | `defer { os.rm(path) or {} }` |
+| Random inputs for a property | `quick.check` with a generator |
 | Only some files | `VTEST_ONLY='http' v test dir/` |
 | Only some functions | `VTEST_ONLY_FN='test_login' v test dir/` |
 | Hide passing tests | `v -silent test dir/` |
@@ -114,6 +115,38 @@ assert got == 1
 An operand read only for its type (`typeof(x)`, `sizeof(x)`) is never evaluated and
 gets no notice; do not bind it first, since that would run it.
 
+## Property tests with `quick`
+
+An example test names its inputs. `quick` generates them instead, from a seeded
+generator, and reports the first value that breaks the property:
+
+```v
+import quick
+
+fn abs(n int) int {
+	return if n < 0 { -n } else { n }
+}
+
+fn main() {
+	mut gen := quick.IntGenerator{
+		lo: -1000
+		hi: 1000
+	}
+	quick.check(mut gen, fn (n int) bool {
+		return abs(n) >= 0
+	}, max_count: 100) or {
+		assert false, err.msg()
+		return
+	}
+}
+```
+
+`check` returns how many cases passed and fails with the rendered
+counterexample. Generators exist for `bool`, `int`, `f64` and `string`;
+`new_rng(seed)` makes a run reproducible, and `Config{ seed: ..., max_count: ... }`
+pins both. Shrinking is not implemented, so the reported value is the first
+failing one, not the smallest.
+
 ## Running a subset
 
 The full suite is slow. Filter it rather than paying for all of it:
@@ -136,6 +169,12 @@ v run scripts/run-tests.vsh dir/ --file http --fn 'test_login*'
 ```
 
 See `references/TROUBLESHOOTING.md` for other causes of tests not running.
+
+## Nested builds
+
+`v test` clears `VFLAGS` before running a test. To reuse the session's compiler flags
+in a nested build, add `os.split_args(os.getenv('VTEST_VFLAGS'))!` to the arguments
+after `@VEXE` and before the source path.
 
 ## Measuring coverage
 

@@ -87,13 +87,18 @@ unusable:
 ```v ignore
 fn main() {
 	s1 := 'hello'.to_owned()
-	s2 := s1        // moved
-	println(s1)     // error: use of moved value: `s1`
+	s2 := s1        // moved under -ownership
+	println(s1)     // error under -ownership: use of moved value: `s1`
+	println(s2)
 }
 ```
 
 The compiler catches this at compile time, which is the entire point: a class of
 bug that in most languages shows up as a corrupted read.
+
+With `-autofree`, the ownership checker allows both reads in this example. Combining
+`-ownership` and `-autofree` also selects this compatibility policy. The flag comparison
+runs in `vlib/v/skills/ownership_autofree_policy_test.v`.
 
 ## Borrowing
 
@@ -291,9 +296,9 @@ fn main() {
 ## Autofree map results
 
 With `-autofree`, the builtin array `.map()` also creates an owned result that is released
-at scope exit or transferred by a return. A fresh mapped value, such as `it.str()`, is
-stored without a copy; a borrowed value, such as `it` or a field of `it`, is cloned. The
-source array remains usable.
+at scope exit or transferred by a return. Fresh values from `it.str()` on integers and
+`it.bytes()` on strings are stored without another copy. Borrowed values, including
+a single interpolated string, are cloned into the result. The source array remains usable.
 
 ```v
 fn labels(values []int) []string {
@@ -306,6 +311,12 @@ fn main() {
 		names := labels(source)
 		copies := names.map(it)
 		assert copies == ['3', '11']
+		bytes := names.map(it.bytes())
+		assert bytes[1] == [u8(49), 49]
+		word := 'hello'.clone()
+		repeated := names.map('${word}')
+		assert repeated == ['hello', 'hello']
+		assert word == 'hello'
 	}
 	assert source == [3, 11]
 }
@@ -375,6 +386,43 @@ fn main() {
 }
 ```
 
+## Autofree temporary method receivers
+
+With `-autofree`, a fresh temporary receiver is released after a method call
+when the compiler proves that its storage does not escape. The final owned
+result retains its normal cleanup at scope exit. A named receiver remains
+usable, and `@[manualfree]` suppresses automatic receiver cleanup.
+
+```v
+struct Num {
+	digits []u64
+}
+
+fn new_num(x u64) Num {
+	return Num{
+		digits: [x]
+	}
+}
+
+fn (n Num) twice() Num {
+	return Num{
+		digits: [n.digits[0] * 2]
+	}
+}
+
+fn main() {
+	value := new_num(10).twice().twice()
+	assert value.digits[0] == 40
+}
+```
+
+The same rule releases an allocating string slice used by builtin `.split()`.
+Do not apply it to returned receiver storage, references into that storage
+(including optional pointers inside containers or structs), or borrowed views
+such as `.substr_unsafe()`. The runtime lifetime checks are in
+`vlib/v/compiler_tests/autofree_temporary_receiver_test.v` and
+`vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v`.
+
 ## Autofree array replacement
 
 With `-autofree`, replacing an owned array element with a fresh value releases its
@@ -408,6 +456,41 @@ Indexed replacements involving custom destructors, including nested custom resou
 their existing conservative behavior. This change does not fix their replacement leaks or make
 arbitrary indexed custom-resource moves safe. Functions marked `@[manualfree]` remain responsible
 for their own cleanup.
+
+## Autofree array growth
+
+With `-autofree` and no garbage collector, an array that outgrows its buffer keeps the old
+buffer until the array itself is released, and then releases both. A copy of the array taken
+before the growth, such as a by-value argument, stays readable until then. This applies to
+struct fields and arrays grown through `mut` parameters as well as to locals. A local array
+that is never copied, sliced or borrowed releases each outgrown buffer at once.
+
+Copying a field out of an owned local struct copies the field's storage, because the local
+still releases that field when it leaves scope.
+
+```v
+struct Bag {
+mut:
+	items []int
+}
+
+fn read_while_growing(view []int, mut bag Bag) int {
+	for i in 0 .. 100 {
+		bag.items << i
+	}
+	return view[0] + view.len
+}
+
+fn main() {
+	mut bag := Bag{}
+	bag.items << 7
+	assert read_while_growing(bag.items, mut bag) == 8
+	assert bag.items.len == 101
+}
+```
+
+`vlib/v/compiler_tests/autofree_array_grow_chain_test.v` checks that these buffers are
+released.
 
 ## Enabling the check in your own build
 
@@ -452,3 +535,15 @@ fn main() {
 
 Read `doc/ownership.md` for the current scope before promising more than the
 checker delivers.
+
+## Thread boundaries
+
+With `-ownership`, check `spawn` arguments, receivers, captures, results and channel sends for
+Send, including values forwarded through generic functions. A pointer nested in a struct can
+prevent transfer. An `rlock` requires Sync, including automatic read locks on shared maps.
+Use `lock` for a Send-only value. An `arc.Arc[T]` also requires Sync
+for its payload. Use `@[no_send]` or `@[no_sync]` to restrict a struct. The positive overrides
+`@[send]` and `@[sync]` are author guarantees. See `ownership_threads_test.v` in `vlib/v/skills/`.
+
+Sending `unsafe { &value }` through a channel still requires Send and Sync for the pointee.
+The same checks apply to an immutable local initialized with that expression.

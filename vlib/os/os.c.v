@@ -22,7 +22,31 @@ const openbsd_kern_proc_args = i32(55)
 const openbsd_kern_proc_argv = i32(1)
 
 @[markused]
-pub const args = arguments()
+pub const args = startup_arguments()
+
+fn startup_arguments() []string {
+	$if !gcboehm ?&& !vgc ?&& !prealloc && !freestanding && !syscalls {
+		// Register before dependent modules install their own exit callbacks.
+		at_exit(free_startup_values) or {}
+	}
+	return arguments()
+}
+
+$if !gcboehm ?&& !vgc ?&& !prealloc {
+	fn free_startup_values() {
+		// Free only the array buffers. The suffixes and environment names are literals,
+		// and the argument strings are released separately.
+		unsafe {
+			wd_at_startup.free()
+			(&array(&windows_temp_env_names)).free()
+			(&array(&executable_suffixes)).free()
+			for arg in args {
+				arg.free()
+			}
+			(&array(&args)).free()
+		}
+	}
+}
 
 fn C.readdir(voidptr) &C.dirent
 
@@ -581,7 +605,9 @@ pub fn posix_get_error_msg(code int) string {
 		if ptr_text == 0 {
 			return ''
 		}
-		return unsafe { tos3(ptr_text) }
+		// strerror() returns a static buffer that a later call can overwrite, and that
+		// must not be freed with the error that keeps the message.
+		return unsafe { cstring_to_vstring(ptr_text) }
 	}
 }
 

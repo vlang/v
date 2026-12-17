@@ -8,7 +8,7 @@ import v.flat
 // parse_source parses `src` on its own and returns the flat AST plus the id of
 // its trailing `.file` node (the one carrying the top-level declarations).
 fn parse_source(name string, src string) (&flat.FlatAst, flat.NodeId) {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
@@ -50,7 +50,7 @@ fn vfmt_file_with_json_migration(path string) string {
 }
 
 fn vfmt_with_json_migration(name string, source string) string {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_json_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_json_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -60,7 +60,7 @@ fn vfmt_with_json_migration(name string, source string) string {
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
 fn reparse_diagnostics(name string, src string, user_defines ...string) int {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.user_defines << user_defines
@@ -283,6 +283,12 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 	inline_named := "value := encode(Payload{\n\tname: 'item'\n}, escape_unicode: true)\n"
 	assert vfmt_with_options('inline_named_after_multiline_struct', inline_named,
 		FormatOptions{}) == inline_named
+}
+
+fn test_formatter_keeps_generic_anonymous_return_layout() {
+	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	out := vfmt('anon_struct_return', source)
+	assert out == source, out
 }
 
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {
@@ -980,6 +986,27 @@ fn test_formatter_does_not_import_lexical_binders() {
 	assert vfmt('lexical_binder_imports_twice', out) == out
 }
 
+fn test_formatter_uses_relocated_vlib_for_implied_imports() ! {
+	root := os.join_path(os.vtmp_dir(), 'vfmt_relocated_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'vlib', 'relocatedmod'))!
+	previous := os.getenv_opt('VEXE')
+	defer {
+		if old := previous {
+			os.setenv('VEXE', old, true)
+		} else {
+			os.unsetenv('VEXE')
+		}
+		os.rmdir_all(root) or {}
+	}
+	os.setenv('VEXE', os.join_path(root, 'v'), true)
+	source := 'fn main() {\n\trelocatedmod.run()\n\tprintln(time.now())\n}\n'
+	out := vfmt('relocated_import', source)
+	assert out.contains('import relocatedmod'), out
+	assert !out.contains('import time'), out
+	os.mkdir(os.join_path(root, 'vlib', 'time'))!
+	assert vfmt('relocated_time', source).contains('import time')
+}
+
 fn test_formatter_resolves_implied_imports_in_selector_scope() {
 	source := 'struct Clock {\n\tnow int\n}\n\nfn shadow(time Clock) {\n\tprintln(time.now)\n}\n\nfn use_module() {\n\tprintln(time.now())\n}\n'
 	out := vfmt('scope_aware_implied_import', source)
@@ -1015,7 +1042,7 @@ fn test_formatter_does_not_duplicate_a_conditional_import() {
 fn test_formatter_preserves_isreftype_spelling() {
 	source := 'fn check[T](value T) {\n\t_ = isreftype(T)\n\t_ = isreftype[T]()\n\t_ = isreftype(value)\n\t_ = isreftype(sizeof(T))\n}\n'
 	out := vfmt('isreftype_spelling', source)
-	assert !out.contains('__v3_isreftype'), out
+	assert !out.contains('__v_isreftype'), out
 	assert out.contains('isreftype(T)'), out
 	assert out.contains('isreftype[T]()'), out
 	assert out.contains('isreftype(value)'), out
@@ -1553,6 +1580,70 @@ fn test_formatter_preserves_lifetime_annotations() {
 	assert out.contains("return Borrowed['a, T]{"), out
 	assert out.contains("fn (borrowed &'a Borrowed['a, T]) get['a]() &'a T"), out
 	assert vfmt('lifetime_annotations_twice', out) == out
+}
+
+fn test_formatter_distinguishes_logical_and_from_double_reference_lifetimes() {
+	source := "fn yes() bool {
+	return true
+}
+
+fn deref['a](p &&'a int) int {
+	return unsafe { **p }
+}
+
+interface Reader {
+	first() int
+	second['a](p &'a int) &'a int
+}
+
+const enabled_by_default = true
+
+struct Holder['a] {
+	active bool =
+		enabled_by_default && 'a b'.contains('b')
+	grouped bool = (yes()
+		&& 'grouped value'.contains('value'))
+	nested []bool = [(yes()
+		&& 'nested value'.contains('value'))]
+	value && 'a int
+	label string = '+'
+}
+
+fn main() {
+	p := ['a b', 'c d']
+	assert 'a b' in p && 'c d' in p
+	assert p.len > 0 && 'c d' in p
+	println('+')
+}
+"
+	assert reparse_diagnostics('logical_and_lifetime_source', source, 'ownership') == 0
+	out := vfmt('logical_and_lifetime', source)
+	assert out.contains("'a b' in p && 'c d' in p"), out
+	assert out.contains("p.len > 0 && 'c d' in p"), out
+	assert out.contains("enabled_by_default && 'a b'.contains('b')"), out
+	assert out.contains("'grouped value'.contains('value')"), out
+	assert out.contains("'nested value'.contains('value')"), out
+	assert out.contains("second['a](p &'a int) &'a int"), out
+	assert out.replace(' ', '').contains("value&&'aint"), out
+	assert out.replace(' ', '').contains("p&&'aint"), out
+	assert reparse_diagnostics('logical_and_lifetime_formatted', out, 'ownership') == 0, out
+	assert vfmt('logical_and_lifetime_twice', out) == out
+}
+
+fn test_formatter_preserves_modified_and_grouped_double_reference_fields() {
+	fields := ['pub value', 'mut value', 'pub mut value', 'pub module_mut value', 'x, y', 'pub mut x, y',
+		'pub: x, y']
+	for i, field in fields {
+		source := "struct Holder['a] {\n\t${field} &&'a int\n\tlabel string = '+'\n}\n"
+		name := 'modified_double_reference_${i}'
+		assert reparse_diagnostics(name, source, 'ownership') == 0, source
+		out := vfmt(name, source)
+		last_field := if field.contains(',') { 'y' } else { 'value' }
+		assert out.replace(' ', '').replace('\t', '').contains("${last_field}&&'aint"), out
+		assert out.contains("'+'"), out
+		assert reparse_diagnostics(name + '_formatted', out, 'ownership') == 0, out
+		assert vfmt(name + '_twice', out) == out
+	}
 }
 
 fn test_formatter_preserves_lifetimes_inside_interpolation() {
@@ -2471,7 +2562,7 @@ fn test_formatter_does_not_imply_an_import_from_a_type_named_like_a_module() {
 // `thread` embed, which no longer compiles. A user attribute must not be mistaken for that parser
 // metadata either.
 fn test_formatter_keeps_a_field_named_like_its_type() {
-	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v3_embedded_field]\n}\n'
+	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v_embedded_field]\n}\n'
 	out := vfmt('field_named_like_type', source)
 	assert out == source, out
 	assert vfmt('field_named_like_type_twice', out) == out
@@ -2800,11 +2891,35 @@ fn test_formatter_preserves_attribute_groups_for_semicolon_fields() {
 fn test_formatter_keeps_nested_default_comments_inside_calls() {
 	for tail in ['', ' // tail'] {
 		source := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */)) /* after */ @[x]${tail}\n}\n'
-		want := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */\n\t)) @[x] /* after */${tail}\n}\n'
+		want := 'struct Comments {\n\tvalue int = make(inner(1 /* unit */)) @[x] /* after */${tail}\n}\n'
 		out := vfmt('struct_field_nested_default_comments', source)
 		assert out == want, out
 		assert vfmt('struct_field_nested_default_comments_twice', out) == out
 	}
+}
+
+fn test_formatter_keeps_consecutive_and_multiline_block_comments_inline_before_comma() {
+	consecutive := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* a */ /* b */, 2)\n}\n'
+	out1 := vfmt('consecutive_inline_block_comments', consecutive)
+	assert out1 == consecutive, out1
+	assert vfmt('consecutive_inline_block_comments_twice', out1) == out1
+
+	multiline := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* line1\n\tline2 */, 2)\n}\n'
+	want_multiline := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* line1\n\tline2 */,\n\t\t2)\n}\n'
+	out2 := vfmt('multiline_inline_block_comment', multiline)
+	assert out2 == want_multiline, out2
+	assert vfmt('multiline_inline_block_comment_twice', out2) == out2
+
+	nested_slash := 'fn f(a int, b int) int {\n\treturn a + b\n}\n\nfn main() {\n\t_ = f(1 /* outer */ /* a /*/, 2)\n}\n'
+	out3 := vfmt('nested_slash_inline_block_comment', nested_slash)
+	assert out3 == nested_slash, out3
+	assert vfmt('nested_slash_inline_block_comment_twice', out3) == out3
+
+	stmt_end := 'fn main() {\n\tfor {\n\t\tbreak /* done */ }\n}\n'
+	want_stmt_end := 'fn main() {\n\tfor {\n\t\tbreak /* done */\n\t}\n}\n'
+	out4 := vfmt('stmt_end_block_comment_before_brace', stmt_end)
+	assert out4 == want_stmt_end, out4
+	assert vfmt('stmt_end_block_comment_before_brace_twice', out4) == out4
 }
 
 fn test_formatter_defers_comments_after_the_last_default_operand() {
@@ -3170,4 +3285,16 @@ fn test_json_migration_expands_long_encode_calls() {
 	empty := 'import json\n\nfn reply() string {\n\treturn json.encode_pretty()\n}\n'
 	empty_out := vfmt_with_json_migration('encode_pretty_no_args', empty)
 	assert vfmt('encode_pretty_no_args_twice', empty_out) == empty_out, empty_out
+}
+
+fn test_formatter_preserves_comptime_block() {
+	source := 'fn main() {
+	text := $comptime {
+		n := 10
+		n.str()
+	}
+	assert text == $comptime { 10.str() }
+}
+'
+	assert vfmt('comptime_block', source) == source
 }

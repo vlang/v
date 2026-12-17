@@ -1,6 +1,6 @@
 module builtin
 
-$if (freestanding || syscalls) && !i386 && !windows && !openbsd {
+$if (freestanding || syscalls) && (linux || !i386) && !windows && !openbsd {
 	// bf_set_last_errno records a normalized syscall error for os.last_error().
 	@[inline]
 	pub fn bf_set_last_errno(code int) {
@@ -64,7 +64,8 @@ $if (freestanding || syscalls) && !i386 && !windows && !openbsd {
 		}
 	}
 
-	// The supported 64-bit Linux ABIs use two signed 64-bit timespec fields.
+	// Linux fills two signed 64-bit fields: the native timespec on 64-bit ABIs
+	// and __kernel_timespec (clock_gettime64) on i386.
 	struct FSysTaiTimespec {
 	mut:
 		seconds     i64

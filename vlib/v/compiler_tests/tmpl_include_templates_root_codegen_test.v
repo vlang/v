@@ -13,7 +13,7 @@ fn tir_write_file(root string, rel string, source string) {
 // `templates/pages/header.html`). This mirrors v1's include resolver; without the fallback such
 // shared-partial templates fail to compile under v.
 fn test_nested_template_includes_shared_root_partial() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_include_templates_root_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_include_templates_root_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tir' }\n") or { panic(err) }

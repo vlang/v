@@ -6,11 +6,11 @@ import time
 import v.cmdexec
 import v.vmod
 
-const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
-const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
-const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
-const macos_v3_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
-const macos_v3_private_environment_names = [
+const macos_v_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
+const macos_v_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
+const macos_v_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
+const macos_v_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
+const macos_v_private_environment_names = [
 	'V_MACOS_V3_VHASH',
 	'V_MACOS_V3_VCURRENT_HASH',
 	'V_MACOS_V3_EMBEDDED',
@@ -19,10 +19,10 @@ const macos_v3_private_environment_names = [
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
 	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
-	macos_v3_caller_vexe_env,
-	macos_v3_caller_vexe_present_env,
-	macos_v3_caller_vchild_env,
-	macos_v3_caller_vchild_present_env,
+	macos_v_caller_vexe_env,
+	macos_v_caller_vexe_present_env,
+	macos_v_caller_vchild_env,
+	macos_v_caller_vchild_present_env,
 ]
 
 // Subsystem selects the Windows executable subsystem.
@@ -35,13 +35,16 @@ pub enum Subsystem {
 // Preferences represents preferences data used by pref.
 pub struct Preferences {
 pub mut:
-	verbose        bool
-	no_parallel    bool
-	output_file    string
-	target         Target = host_target()
-	user_defines   []string
-	compile_values map[string]string
-	backend        string = 'c'
+	verbose bool
+	// show_regalloc_stats asks the native backends to report register
+	// allocation statistics after code generation.
+	show_regalloc_stats bool
+	no_parallel         bool
+	output_file         string
+	target              Target = host_target()
+	user_defines        []string
+	compile_values      map[string]string
+	backend             string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	ccompiler           string = 'gcc'
@@ -59,28 +62,31 @@ pub mut:
 	// no_std suppresses V's language-standard switch for C and C++ units.
 	no_std                bool
 	force_bounds_checking bool
-	check_overflow        bool // require panic-on-overflow semantics for integer arithmetic
-	enable_globals        bool
-	vroot                 string = detect_vroot()
-	vexe                  string = detect_vexe()
-	vhash                 string
-	vcurrent_hash         string
-	selfhost              bool
-	building_v            bool // compiling the V compiler itself: no generics, skip monomorphization
-	is_prod               bool
-	warn_about_allocs     bool
-	is_debug              bool
-	is_test               bool // at least one compatible user test file is being compiled
-	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	meta_limit            u64 = 1_000_000 // maximum interpreter steps per compile-time expression
-	migrate_json2         bool // rewrite supported legacy json calls while formatting
-	is_livemain           bool
-	is_liveshared         bool
-	is_shared             bool
-	subsystem             Subsystem
-	no_builtin            bool
-	no_preludes           bool
-	module_search_paths   []string
+	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+	// `[direct_array_access]` functions, for auditing and hardening builds.
+	checked_unsafe      bool
+	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	enable_globals      bool
+	vroot               string = detect_vroot()
+	vexe                string = detect_vexe()
+	vhash               string
+	vcurrent_hash       string
+	selfhost            bool
+	building_v          bool // compiling the V compiler itself: no generics, skip monomorphization
+	is_prod             bool
+	warn_about_allocs   bool
+	is_debug            bool
+	is_test             bool // at least one compatible user test file is being compiled
+	is_fmt              bool // preserve source-only syntax needed by the V formatter
+	meta_limit          u64 = 1_000_000 // maximum interpreter steps per compile-time expression
+	migrate_json2       bool // rewrite supported legacy json calls while formatting
+	is_livemain         bool
+	is_liveshared       bool
+	is_shared           bool
+	subsystem           Subsystem
+	no_builtin          bool
+	no_preludes         bool
+	module_search_paths []string
 	// module_resolution_root is the directory that owns the entry sources. It
 	// distinguishes a project's retired `modules/` lookup level from a project
 	// whose own root happens to carry that name.
@@ -112,6 +118,9 @@ pub mut:
 	// raw_vsh_file is the real path of an input without the `.vsh` extension that
 	// is still compiled as a V script (`-raw-vsh-tmp-prefix`).
 	raw_vsh_file string
+	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
+	// When set, ORM statements are checked against the columns of that snapshot.
+	orm_schema_file string
 pub:
 	build_date      string
 	build_time      string
@@ -384,7 +393,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit']
+		'--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
@@ -394,31 +403,31 @@ fn two_digits(value int) string {
 	return value.str()
 }
 
-// has_macos_v3_caller_environment reports whether the macOS driver transported
+// has_macos_v_caller_environment reports whether the macOS driver transported
 // the environment that should remain visible to compiled programs.
-pub fn has_macos_v3_caller_environment() bool {
-	return os.getenv(macos_v3_caller_vexe_present_env) in ['0', '1']
-		&& os.getenv(macos_v3_caller_vchild_present_env) in ['0', '1']
+pub fn has_macos_v_caller_environment() bool {
+	return os.getenv(macos_v_caller_vexe_present_env) in ['0', '1']
+		&& os.getenv(macos_v_caller_vchild_present_env) in ['0', '1']
 }
 
-// macos_v3_caller_env_value returns the caller-visible value for compile-time `$env`.
-pub fn macos_v3_caller_env_value(name string) string {
-	if name in macos_v3_private_environment_names {
+// macos_v_caller_env_value returns the caller-visible value for compile-time `$env`.
+pub fn macos_v_caller_env_value(name string) string {
+	if name in macos_v_private_environment_names {
 		return ''
 	}
-	if !has_macos_v3_caller_environment() {
+	if !has_macos_v_caller_environment() {
 		return os.getenv(name)
 	}
 	if name == 'VEXE' {
-		return if os.getenv(macos_v3_caller_vexe_present_env) == '1' {
-			os.getenv(macos_v3_caller_vexe_env)
+		return if os.getenv(macos_v_caller_vexe_present_env) == '1' {
+			os.getenv(macos_v_caller_vexe_env)
 		} else {
 			''
 		}
 	}
 	if name == 'VCHILD' {
-		return if os.getenv(macos_v3_caller_vchild_present_env) == '1' {
-			os.getenv(macos_v3_caller_vchild_env)
+		return if os.getenv(macos_v_caller_vchild_present_env) == '1' {
+			os.getenv(macos_v_caller_vchild_env)
 		} else {
 			''
 		}
@@ -426,20 +435,20 @@ pub fn macos_v3_caller_env_value(name string) string {
 	return os.getenv(name)
 }
 
-// macos_v3_caller_environment returns the environment that delegated run children should see.
-pub fn macos_v3_caller_environment() map[string]string {
+// macos_v_caller_environment returns the environment that delegated run children should see.
+pub fn macos_v_caller_environment() map[string]string {
 	mut environment := os.environ()
-	if has_macos_v3_caller_environment() {
-		restore_macos_v3_caller_environment_value(mut environment, 'VEXE', macos_v3_caller_vexe_env, macos_v3_caller_vexe_present_env)
-		restore_macos_v3_caller_environment_value(mut environment, 'VCHILD', macos_v3_caller_vchild_env, macos_v3_caller_vchild_present_env)
+	if has_macos_v_caller_environment() {
+		restore_macos_v_caller_environment_value(mut environment, 'VEXE', macos_v_caller_vexe_env, macos_v_caller_vexe_present_env)
+		restore_macos_v_caller_environment_value(mut environment, 'VCHILD', macos_v_caller_vchild_env, macos_v_caller_vchild_present_env)
 	}
-	for name in macos_v3_private_environment_names {
+	for name in macos_v_private_environment_names {
 		environment.delete(name)
 	}
 	return environment
 }
 
-fn restore_macos_v3_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
+fn restore_macos_v_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
 	if os.getenv(present_name) == '1' {
 		environment[name] = os.getenv(value_name)
 	} else {
@@ -718,6 +727,71 @@ fn module_path_from_search_root(mod string, mod_path string, search_root string)
 	path := os.join_path_single(search_root, mod_path)
 	if dir_is_module(path) {
 		return path
+	}
+	// A `base_url` manifest moves the module's sources (submodules included)
+	// under its source folder, so `foo.bar` lives at `foo/src/bar`.
+	redirected := base_url_redirected_module_candidate(search_root, mod)
+	if redirected != '' {
+		if dir_is_module(redirected) {
+			return redirected
+		}
+	}
+	return none
+}
+
+// base_url_redirected_module_candidate maps `mod` to the directory its submodule
+// would live in when the top-level module below `search_root` redirects its
+// sources with `base_url` in its `v.mod`. It returns '' when no manifest below
+// `search_root` owns a prefix of `mod`. The longest prefix wins, so a dotted
+// manifest name resolves before a shorter one.
+pub fn base_url_redirected_module_candidate(search_root string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	parts := mod.split('.')
+	for prefix_len := parts.len - 1; prefix_len >= 1; prefix_len-- {
+		top_dir := os.join_path_single(search_root, parts[..prefix_len].join(os.path_separator))
+		candidate := base_url_submodule_candidate(top_dir, mod)
+		if candidate != '' {
+			if os.is_dir(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ''
+}
+
+// base_url_submodule_candidate maps `mod` into the `base_url` source folder of
+// the module in `top_dir`. It returns '' when `top_dir` holds no `v.mod` with a
+// `base_url` that owns a prefix of `mod`.
+pub fn base_url_submodule_candidate(top_dir string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	vmod_path := os.join_path_single(top_dir, 'v.mod')
+	if !os.is_file(vmod_path) {
+		return ''
+	}
+	manifest := vmod.from_file(vmod_path) or { return '' }
+	if manifest.base_url == '' || manifest.name == '' {
+		return ''
+	}
+	tail := mod_tail_after_manifest_name(mod, manifest.name) or { return '' }
+	if tail == '' {
+		return ''
+	}
+	return os.join_path_single(manifest.source_root(top_dir), tail.replace('.', os.path_separator))
+}
+
+// mod_tail_after_manifest_name strips the owning manifest name from `mod`:
+// `foo.bar` under manifest `foo` leaves `bar`. Anything else is not owned by
+// that manifest.
+fn mod_tail_after_manifest_name(mod string, manifest_name string) ?string {
+	if mod == manifest_name {
+		return ''
+	}
+	if mod.starts_with(manifest_name + '.') {
+		return mod[manifest_name.len + 1..]
 	}
 	return none
 }
@@ -1965,12 +2039,10 @@ pub fn comptime_flag_is_target_dependent(name string) bool {
 // comptime_optional_flag_value supports comptime optional flag value handling for pref.
 pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'new_int' {
-		// SSA currently lowers `int` to i32, including array and string headers.
-		// Its builtin limits must use that width even on a 64-bit target.
+		// SSA lowers `int` to the target pointer width, just like the C backend.
 		if p.backend in ['arm64', 'amd64', 'x64'] {
-			return false
+			return p.target.pointer_bits == 64
 		}
-		// The C backend lowers `int` to the target pointer width.
 		return p.target.pointer_bits == 64 || name in p.user_defines
 	}
 	// Test mode is added internally to `user_defines`, but `$if test ?` only asks

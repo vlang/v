@@ -6,17 +6,17 @@ mut:
 }
 
 // is_empty checks if the stack is empty
-pub fn (stack Stack[T]) is_empty() bool {
+pub fn (stack &Stack[T]) is_empty() bool {
 	return stack.elements.len == 0
 }
 
 // len returns the length of the stack
-pub fn (stack Stack[T]) len() int {
+pub fn (stack &Stack[T]) len() int {
 	return stack.elements.len
 }
 
 // peek returns the top of the stack
-pub fn (stack Stack[T]) peek() !T {
+pub fn (stack &Stack[T]) peek() !T {
 	return if !stack.is_empty() { stack.elements.last() } else { error('Stack is empty') }
 }
 
@@ -31,11 +31,11 @@ pub fn (mut stack Stack[T]) pop() !T {
 }
 
 // str returns a string representation of the stack
-pub fn (stack Stack[T]) str() string {
+pub fn (stack &Stack[T]) str() string {
 	return stack.elements.str()
 }
 
 // array returns a array representation of the stack
-pub fn (stack Stack[T]) array() []T {
+pub fn (stack &Stack[T]) array() []T {
 	return stack.elements
 }
