@@ -355,7 +355,7 @@ fn (integer Integer) add(addend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, addend.digits.len) + 1}
 	}
 	// Initialize the new result's private buffer before returning its immutable value.
-	unsafe { add_digit_array(integer.digits, addend.digits, mut result.digits) }
+	add_digit_array(integer.digits, addend.digits, mut result.digits)
 	return result
 }
 
@@ -369,12 +369,10 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 		digits: []u64{len: imax(integer.digits.len, subtrahend.digits.len)}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe {
-		if cmp > 0 {
-			subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
-		} else {
-			subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
-		}
+	if cmp > 0 {
+		subtract_digit_array(integer.digits, subtrahend.digits, mut result.digits)
+	} else {
+		subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
 	}
 	return result
 }
@@ -397,7 +395,7 @@ pub fn (multiplicand Integer) * (multiplier Integer) Integer {
 		digits: []u64{len: multiplicand.digits.len + multiplier.digits.len}
 	}
 	// Only the newly allocated result buffer is mutated here.
-	unsafe { multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits) }
+	multiply_digit_array(multiplicand.digits, multiplier.digits, mut result.digits)
 	return result
 }
 
