@@ -193,7 +193,6 @@ pub fn (mut c Cipher) free() {
 pub fn (mut c Cipher) reset() {
 	c.Stream.reset()
 	c.block.reset()
-
 	c.length = 0
 }
 

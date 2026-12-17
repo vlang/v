@@ -92,7 +92,6 @@ pub fn (mut h Hash256) free() {
 		return
 	}
 	h.Digest.buf.free()
-
 	// Mark it as unusable
 	h.Digest.done = true
 }

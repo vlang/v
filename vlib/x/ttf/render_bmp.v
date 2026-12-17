@@ -206,8 +206,9 @@ pub fn (mut bmp BitMap) plot(x int, y int, c u32) bool {
 	}
 	/*
 	for count in 0..(bmp.bp) {
-					bmp.buf[index + count] = u8((c >> (bmp.bp - count - 1) * 8) & 0x0000_00FF)
-		
+		unsafe{
+			bmp.buf[index + count] = u8((c >> (bmp.bp - count - 1) * 8) & 0x0000_00FF)
+		}
 	}
 	*/
 	return true

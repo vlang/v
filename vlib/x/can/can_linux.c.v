@@ -66,7 +66,7 @@ mut:
 // can_last_error wraps the last libc error with a can-specific context.
 fn can_last_error(context string) IError {
 	code := C.errno
-	msg := cstring_to_vstring(C.strerror(code))
+	msg := unsafe { cstring_to_vstring(C.strerror(code)) }
 	return error_with_code('can: ${context}: ${msg}', code)
 }
 

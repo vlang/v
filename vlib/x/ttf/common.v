@@ -168,15 +168,17 @@ fn rfpart(x f32) f32 {
 // 		return 0,0,0,0
 // 	}
 // 	mut i := (x + y * dev.width)*dev.bp
-// 	// 		return dev.buf[i], dev.buf[i+1], dev.buf[i+2], dev.buf[i+3]
-// 	
+// 	unsafe{
+// 		return dev.buf[i], dev.buf[i+1], dev.buf[i+2], dev.buf[i+3]
+// 	}
 // }
 
 // @[inline]
 // pub fn (mut dev BitMap) get_color_u32(x int, y int) u32{
 // 	r, g, b, a := dev.get_color(x, y)
-// 	// 		return u32(r<<24) | u32(g<<16) | u32(b<<8) | u32(a)
-// 	
+// 	unsafe{
+// 		return u32(r<<24) | u32(g<<16) | u32(b<<8) | u32(a)
+// 	}
 // }
 
 /******************************************************************************

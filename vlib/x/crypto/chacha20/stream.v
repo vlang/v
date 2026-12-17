@@ -118,7 +118,6 @@ fn (mut s Stream) reset() {
 	// we dont reset s.mode and s.extended
 	_ := vmemset(&s.key, 0, 32)
 	_ := vmemset(&s.nonce, 0, 16)
-
 	s.precomp = false
 	s.p1, s.p5, s.p9, s.p13 = u32(0), u32(0), u32(0), u32(0)
 	s.p2, s.p6, s.p10, s.p14 = u32(0), u32(0), u32(0), u32(0)

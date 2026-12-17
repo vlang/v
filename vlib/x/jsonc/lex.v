@@ -139,7 +139,7 @@ fn (mut r LexResult) record(message string, start Pos, end int) {
 // stops it rather than raising an error, because the underlying JSON5 parser
 // reports malformed input with better positions than this pass could.
 fn lex(text string) LexResult {
-	// A reference field has to be initialized explicitly, and ` nil `
+	// A reference field has to be initialized explicitly, and `unsafe { nil }`
 	// is the idiom for "no violation yet".
 	mut res := LexResult{
 		violation: unsafe { nil }

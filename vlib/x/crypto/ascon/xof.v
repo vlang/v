@@ -150,7 +150,6 @@ pub fn (mut x Xof128) free() {
 		return
 	}
 	x.Digest.buf.free()
-
 	// Mark it as unusable
 	x.Digest.done = true
 }
@@ -309,7 +308,6 @@ pub fn (mut x CXof128) free() {
 		return
 	}
 	x.Digest.buf.free()
-
 	// Mark it as unusable
 	x.Digest.done = true
 }
