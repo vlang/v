@@ -1616,6 +1616,25 @@ fn test_cache_split_uses_system_sigaction_declaration() {
 	assert g.skip_builtin_struct('C.sigaction')
 }
 
+fn test_headerless_preamble_owns_the_libc_sigaction_layout() {
+	// V's own C.sigaction fields once gave headerless builds a 32-byte struct, which
+	// the real sigaction() wrote with the libc layout instead.
+	for system_libc in [false, true] {
+		g := posix_declaration_filter_gen('macos', system_libc)
+		assert g.skip_builtin_struct('C.sigaction'), 'system_libc=${system_libc}'
+	}
+	mut g := FlatGen.new()
+	g.headerless_sigaction_struct()
+	c_code := g.sb.str()
+	handler := 'union { void* sa_handler; void* sa_sigaction; };'
+	assert c_code.contains('#if defined(__APPLE__) || defined(__OpenBSD__)\nstruct sigaction { ${handler} u32 sa_mask; int sa_flags; };'), c_code
+	assert c_code.contains('#elif defined(__FreeBSD__) || defined(__DragonFly__)\nstruct sigaction { ${handler} int sa_flags; u32 sa_mask[4]; };'), c_code
+	assert c_code.contains('#else\nstruct sigaction { ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; int sa_flags; void (*sa_restorer)(void); };'), c_code
+	g = FlatGen.new()
+	g.headerless_libc_preamble()
+	assert g.sb.str().count('struct sigaction { ') == 7
+}
+
 fn test_cache_split_omits_only_non_windows_stat64_compatibility_stub() {
 	for target_os in ['macos', 'linux'] {
 		mut cached := posix_declaration_filter_gen(target_os, false)

@@ -23304,6 +23304,7 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	}
 	g.headerless_epoll_structs()
 	g.headerless_kevent_struct()
+	g.headerless_sigaction_struct()
 	g.headerless_dirent_struct()
 	g.headerless_statvfs_struct()
 	g.headerless_timeval_struct()
@@ -23669,6 +23670,30 @@ fn (mut g FlatGen) headerless_kevent_struct() {
 	g.writeln('struct kevent { uintptr_t ident; u32 filter; u32 flags; u32 fflags; i64 data; void* udata; u64 ext[4]; };')
 	g.writeln('#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__DragonFly__)')
 	g.writeln('struct kevent { uintptr_t ident; i16 filter; u16 flags; u32 fflags; intptr_t data; void* udata; };')
+	g.writeln('#endif')
+}
+
+// headerless_sigaction_struct lays out `struct sigaction` as each libc does, so a
+// `C.sigaction` passed to the real sigaction() is read and written in place. The
+// handler union keeps the `sa_handler` and `sa_sigaction` member names its macros give;
+// its members are untyped pointers, since V callbacks take a 64-bit `int`.
+fn (mut g FlatGen) headerless_sigaction_struct() {
+	handler := 'union { void* sa_handler; void* sa_sigaction; };'
+	g.writeln('#if defined(__APPLE__) || defined(__OpenBSD__)')
+	g.writeln('struct sigaction { ${handler} u32 sa_mask; int sa_flags; };')
+	g.writeln('#elif defined(__FreeBSD__) || defined(__DragonFly__)')
+	g.writeln('struct sigaction { ${handler} int sa_flags; u32 sa_mask[4]; };')
+	g.writeln('#elif defined(__NetBSD__)')
+	g.writeln('struct sigaction { ${handler} u32 sa_mask[4]; int sa_flags; };')
+	g.writeln('#elif defined(__ANDROID__) && defined(__LP64__)')
+	g.writeln('struct sigaction { int sa_flags; ${handler} unsigned long sa_mask; void (*sa_restorer)(void); };')
+	g.writeln('#elif defined(__ANDROID__)')
+	g.writeln('struct sigaction { ${handler} unsigned long sa_mask; int sa_flags; void (*sa_restorer)(void); };')
+	g.writeln('#elif defined(__mips__)')
+	g.writeln('struct sigaction { int sa_flags; ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; };')
+	g.writeln('#else')
+	// glibc and musl: a 1024-bit sigset_t, then the flags and the restorer.
+	g.writeln('struct sigaction { ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; int sa_flags; void (*sa_restorer)(void); };')
 	g.writeln('#endif')
 }
 

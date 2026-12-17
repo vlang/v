@@ -7425,6 +7425,7 @@ const c_preamble_defined_structs = {
 	'C.rusage':                     true
 	'C.sem_t':                      true
 	'C.SECURITY_ATTRIBUTES':        true
+	'C.sigaction':                  true
 	'C.sigset_t':                   true
 	'C.SMALL_RECT':                 true
 	'C.OVERLAPPED':                 true
