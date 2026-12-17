@@ -35,15 +35,31 @@ fn balance_equality_chains(mut m ssa.Module) {
 				continue
 			}
 			x, cases, default, chain := equality_chain(m, int(blk)) or { continue }
-			if cases.len < switch_tree_min_cases || !switch_targets_take_new_edges(m, cases, default) {
+			if cases.len < switch_tree_min_cases || !switch_phis_can_follow(m, cases, default, chain) {
 				continue
 			}
 			for b in chain {
 				in_chain[b] = true
 			}
-			mut sorted := cases.clone()
-			sorted.sort(a.value < b.value)
-			root := build_switch_tree(mut m, fi, x, sorted, default)
+			mut by_value := []SwitchOrder{cap: cases.len}
+			for i, c in cases {
+				by_value << SwitchOrder{
+					value: c.value
+					index: i
+				}
+			}
+			by_value.sort(a.value < b.value)
+			sorted := by_value.map(it.index)
+			mut tree := SwitchTree{
+				leaf_of: []ssa.BlockID{len: cases.len}
+			}
+			root := build_switch_tree(mut m, fi, x, cases, sorted, default, mut tree)
+			// The phis of the targets and the default now see the leaves as
+			// predecessors instead of the chain blocks.
+			for i, c in cases {
+				rekey_phi_incoming(mut m, int(c.target), chain[i], [tree.leaf_of[i]])
+			}
+			rekey_phi_incoming(mut m, int(default), chain.last(), tree.default_preds)
 			// The head jumps into the tree; the rest of the chain is now
 			// unreachable and goes with the cleanup pass.
 			head := chain[0]
@@ -123,47 +139,104 @@ fn equality_chain(m &ssa.Module, head int) ?(ssa.ValueID, []SwitchCase, ssa.Bloc
 	return x, cases, ssa.BlockID(blk), chain
 }
 
-// switch_targets_take_new_edges reports whether the case targets and the
-// default can be reached from new blocks: without phis, no incoming value
-// is keyed by the old chain blocks.
-fn switch_targets_take_new_edges(m &ssa.Module, cases []SwitchCase, default ssa.BlockID) bool {
+// switch_phis_can_follow reports whether the phis of the case targets and
+// the default can take their incoming values from the new leaf blocks: no
+// value may come from a chain block other than the head, which dominates
+// the whole tree, and the default must not also be a case target.
+fn switch_phis_can_follow(m &ssa.Module, cases []SwitchCase, default ssa.BlockID, chain []int) bool {
+	mut targets := []int{cap: cases.len + 1}
 	for c in cases {
-		if block_has_phi(m, int(c.target)) {
+		if c.target == default {
 			return false
 		}
+		targets << int(c.target)
 	}
-	return !block_has_phi(m, int(default))
-}
-
-fn block_has_phi(m &ssa.Module, blk int) bool {
-	for id in m.blocks[blk].instrs {
-		v := m.values[id]
-		if v.kind == .instruction && m.instrs[v.index].op == .phi {
-			return true
+	targets << int(default)
+	for t in targets {
+		for id in m.blocks[t].instrs {
+			v := m.values[id]
+			if v.kind != .instruction || m.instrs[v.index].op != .phi {
+				continue
+			}
+			phi := m.instrs[v.index]
+			for i := 0; i + 1 < phi.operands.len; i += 2 {
+				if int(phi.operands[i + 1]) !in chain {
+					continue
+				}
+				incoming := m.values[phi.operands[i]]
+				if incoming.kind == .instruction
+					&& m.instrs[incoming.index].block in chain[1..] {
+					return false
+				}
+			}
 		}
 	}
-	return false
+	return true
 }
 
-// build_switch_tree returns the root of a search over the sorted cases.
-fn build_switch_tree(mut m ssa.Module, fi int, x ssa.ValueID, cases []SwitchCase, default ssa.BlockID) ssa.BlockID {
+// rekey_phi_incoming makes the phis of `block` take the value they took from
+// `old_pred` from each of `new_preds` instead.
+fn rekey_phi_incoming(mut m ssa.Module, block int, old_pred int, new_preds []ssa.BlockID) {
+	for id in m.blocks[block].instrs {
+		v := m.values[id]
+		if v.kind != .instruction || m.instrs[v.index].op != .phi {
+			continue
+		}
+		phi := m.instrs[v.index]
+		mut ops := []ssa.ValueID{cap: phi.operands.len + 2 * new_preds.len}
+		for i := 0; i + 1 < phi.operands.len; i += 2 {
+			if int(phi.operands[i + 1]) == old_pred {
+				for p in new_preds {
+					ops << phi.operands[i]
+					ops << ssa.ValueID(p)
+				}
+				continue
+			}
+			ops << phi.operands[i]
+			ops << phi.operands[i + 1]
+		}
+		m.rewrite_instruction(id, .phi, ops)
+	}
+}
+
+// SwitchOrder pairs a case value with its position in the chain.
+struct SwitchOrder {
+	value i64
+	index int
+}
+
+// SwitchTree records which new blocks branch to each case and to the default.
+struct SwitchTree {
+mut:
+	leaf_of       []ssa.BlockID
+	default_preds []ssa.BlockID
+}
+
+// build_switch_tree returns the root of a search over the cases listed by
+// `order`, sorted by value, and records the new edges in `tree`.
+fn build_switch_tree(mut m ssa.Module, fi int, x ssa.ValueID, cases []SwitchCase, order []int, default ssa.BlockID, mut tree SwitchTree) ssa.BlockID {
 	bit := m.type_store.get_int(1)
-	if cases.len <= switch_tree_leaf_cases {
+	if order.len <= switch_tree_leaf_cases {
 		// Test the remaining cases in order; the last miss is the default.
 		mut next := default
-		for i := cases.len - 1; i >= 0; i-- {
+		for i := order.len - 1; i >= 0; i-- {
+			c := cases[order[i]]
 			leaf := m.add_block(fi, 'switch_leaf')
-			hit := m.add_instr(.eq, leaf, bit, [x, cases[i].konst])
-			m.add_instr(.br, leaf, 0, [hit, ssa.ValueID(cases[i].target), ssa.ValueID(next)])
+			hit := m.add_instr(.eq, leaf, bit, [x, c.konst])
+			m.add_instr(.br, leaf, 0, [hit, ssa.ValueID(c.target), ssa.ValueID(next)])
+			tree.leaf_of[order[i]] = leaf
+			if next == default {
+				tree.default_preds << leaf
+			}
 			next = leaf
 		}
 		return next
 	}
-	mid := cases.len / 2
+	mid := order.len / 2
 	node := m.add_block(fi, 'switch_split')
-	left := build_switch_tree(mut m, fi, x, cases[..mid], default)
-	right := build_switch_tree(mut m, fi, x, cases[mid..], default)
-	below := m.add_instr(.lt, node, bit, [x, cases[mid].konst])
+	left := build_switch_tree(mut m, fi, x, cases, order[..mid], default, mut tree)
+	right := build_switch_tree(mut m, fi, x, cases, order[mid..], default, mut tree)
+	below := m.add_instr(.lt, node, bit, [x, cases[order[mid]].konst])
 	m.add_instr(.br, node, 0, [below, ssa.ValueID(left), ssa.ValueID(right)])
 	return node
 }

@@ -56,3 +56,63 @@ fn test_short_equality_chain_stays_linear() {
 	balance_equality_chains(mut m)
 	assert m.instrs[m.values[m.blocks[head].instrs.last()].index].op == .br
 }
+
+// `x in [..]` sends every hit to one block whose phi takes `true` from each
+// test; the leaves of the search take over those incoming edges.
+fn test_arm64_chain_into_a_phi_keeps_every_incoming_value() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{
+		arch: 'arm64'
+	}
+	word := m.type_store.get_int(64)
+	bit := m.type_store.get_int(1)
+	f := m.new_function('member', bit)
+	x := m.add_value(.argument, word, 'x', 0)
+	m.func_add_param(f, x)
+	values := [i64(4), 8, 15, 16, 23, 42]
+	mut tests := []ssa.BlockID{}
+	for _ in values {
+		tests << m.add_block(f, 'test')
+	}
+	join := m.add_block(f, 'join')
+	yes := m.get_or_add_const(bit, '1')
+	no := m.get_or_add_const(bit, '0')
+	mut incoming := []ssa.ValueID{}
+	for i, v in values {
+		hit := m.add_instr(.eq, tests[i], bit, [x, m.get_or_add_const(word, '${v}')])
+		miss := if i + 1 < values.len { tests[i + 1] } else { join }
+		m.add_instr(.br, tests[i], 0, [hit, ssa.ValueID(join), ssa.ValueID(miss)])
+		incoming << yes
+		incoming << ssa.ValueID(tests[i])
+	}
+	incoming << no
+	incoming << ssa.ValueID(tests.last())
+	// The default is the join itself here, which the pass leaves alone; use a
+	// separate miss block instead.
+	miss_block := m.add_block(f, 'miss')
+	m.add_instr(.jmp, miss_block, 0, [ssa.ValueID(join)])
+	last := m.blocks[tests.last()].instrs.last()
+	m.rewrite_instruction(last, .br, [m.instrs[m.values[last].index].operands[0], ssa.ValueID(join),
+		ssa.ValueID(miss_block)])
+	incoming[incoming.len - 1] = ssa.ValueID(miss_block)
+	phi := m.add_instr(.phi, join, bit, incoming)
+	m.add_instr(.ret, join, 0, [phi])
+	build_cfg(mut m)
+	rebuild_use_lists(mut m)
+	balance_equality_chains(mut m)
+	remove_unreachable_blocks(mut m)
+	build_cfg(mut m)
+	prune_phi_operands(mut m)
+	ops := m.instrs[m.values[phi].index].operands
+	// One `true` per case, from its leaf, and the `false` from the miss block.
+	mut trues := 0
+	for i := 0; i + 1 < ops.len; i += 2 {
+		pred := int(ops[i + 1])
+		assert ssa.BlockID(pred) in m.blocks[join].preds
+		if ops[i] == yes {
+			trues++
+		}
+	}
+	assert trues == values.len
+	assert ops.len == 2 * (values.len + 1)
+}
