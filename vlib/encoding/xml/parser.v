@@ -122,7 +122,7 @@ fn valueless_attribute_error(names string, contents string) IError {
 }
 
 fn parse_comment(mut reader XMLInput) !XMLComment {
-	if reader.stream == unsafe { nil } {
+	if reader.stream == nil {
 		start := reader.position
 		end := reader.source.index_after('--', start) or { return io.Eof{} }
 		if end + 2 == reader.source.len {
@@ -731,7 +731,7 @@ fn parse_children(
 	mut local_buf := [u8(0)]
 
 	for {
-		if reader.stream == unsafe { nil } && reader.position < reader.source.len && reader.source[reader.position] != `<` {
+		if reader.stream == nil && reader.position < reader.source.len && reader.source[reader.position] != `<` {
 			text, terminated := reader.advance_until(`<`)
 			if !terminated {
 				return error('XML node <${name}> not closed.')
@@ -787,7 +787,7 @@ fn parse_children(
 }
 
 fn read_node_end(name string, mut reader XMLInput) ! {
-	if reader.stream == unsafe { nil } {
+	if reader.stream == nil {
 		start := reader.position
 		if start == reader.source.len {
 			return io.Eof{}
@@ -889,7 +889,7 @@ fn read_tag_contents(first_char u8, mut reader XMLInput) !string {
 		return ''
 	}
 	mut quote := u8(0)
-	if reader.stream == unsafe { nil } {
+	if reader.stream == nil {
 		start := reader.position - 1
 		mut ch := first_char
 		for {

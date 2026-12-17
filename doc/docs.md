@@ -10051,13 +10051,13 @@ fn main() {
 
 ### Compile-time numeric behavior
 
-Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
-integer promotion, narrowing at typed boundaries, mixed widths and signs, typed shifts,
+Numeric evaluation follows V's runtime operator and conversion rules, including wrapping of
+`i8`, `u8`, `i16` and `u16` arithmetic in its own type, mixed widths and signs, typed shifts,
 unsigned division and comparisons, and `f32` rounding:
 
 ```v
 fn wide(a u8, b u8) int {
-	return int(a + b)
+	return int(a) + int(b)
 }
 
 fn narrow(a u8, b u8) u8 {

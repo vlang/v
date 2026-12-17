@@ -394,8 +394,8 @@ const complete_get_on_stream_3 = H2Frame(H2HeadersFrame{
 }).encode()
 
 fn h2_server_test_bytes(text string) []u8 {
-	// Frame encoding and buffer appends copy these read-only literal views.
-	return unsafe { text.str.vbytes(text.len) }
+	// Frame encoding and buffer appends only read these bytes.
+	return text.bytes()
 }
 
 const data_before_trailers_on_stream_1 = H2Frame(H2DataFrame{
