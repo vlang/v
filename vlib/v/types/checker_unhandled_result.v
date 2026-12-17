@@ -1,5 +1,6 @@
 module types
 
+import math.bits
 import v.flat
 
 // warn_unhandled_result_calls warns about the calls that return a Result whose
@@ -11,32 +12,55 @@ import v.flat
 // block handles it, as does `if x := call() {`.
 pub fn (mut tc TypeChecker) warn_unhandled_result_calls() {
 	saved_file := tc.cur_file
-	for idx in tc.a.user_code_start .. tc.a.nodes.len {
-		node := tc.a.nodes[idx]
-		if node.kind != .call {
-			continue
+	prepared := tc.prepared_result_calls()
+	if !isnil(prepared) {
+		// A parallel check has marked the nodes that can be such a call: the
+		// others have a type that is no Result, or none.
+		for word_idx, word in prepared.result_calls {
+			mut rest := word
+			for rest != 0 {
+				idx := word_idx * 64 + bits.trailing_zeros_64(rest)
+				rest &= rest - 1
+				if idx >= tc.a.user_code_start {
+					tc.warn_unhandled_result_call(idx)
+				}
+			}
 		}
-		id := flat.NodeId(idx)
-		typ := tc.expr_type(id) or { continue }
-		if unalias_type(typ) !is ResultType {
-			continue
+	} else {
+		for idx in tc.a.user_code_start .. tc.a.nodes.len {
+			tc.warn_unhandled_result_call(idx)
 		}
-		unhandled, deferred := tc.unhandled_result_spot(id, node)
-		if !unhandled || tc.declaration_contains_error(node) {
-			continue
-		}
-		file := tc.a.source_files[node.pos.id] or { continue }
-		tc.cur_file = file.name
-		hint := if deferred {
-			// `!` cannot pass an error out of a `defer`
-			'so it should have an `or {}` block at the end'
-		} else {
-			'so it should have either an `or {}` block, or `!` at the end'
-		}
-		tc.record_warning_at(.call_arg_mismatch, '${tc.call_display_name(node)}() returns `${typ.name()}`, ${hint}',
-			id, tc.wrapped_operand_diagnostic_pos(id))
 	}
+	tc.release_check_tail()
 	tc.cur_file = saved_file
+}
+
+// warn_unhandled_result_call warns about the node `idx` when it is a call that
+// returns a Result whose error nothing handles (see warn_unhandled_result_calls).
+fn (mut tc TypeChecker) warn_unhandled_result_call(idx int) {
+	node := tc.a.node(flat.NodeId(idx))
+	if node.kind != .call {
+		return
+	}
+	id := flat.NodeId(idx)
+	typ := tc.expr_type(id) or { return }
+	if unalias_type(typ) !is ResultType {
+		return
+	}
+	unhandled, deferred := tc.unhandled_result_spot(id, node)
+	if !unhandled || tc.declaration_contains_error(node) {
+		return
+	}
+	file := tc.a.source_files[node.pos.id] or { return }
+	tc.cur_file = file.name
+	hint := if deferred {
+		// `!` cannot pass an error out of a `defer`
+		'so it should have an `or {}` block at the end'
+	} else {
+		'so it should have either an `or {}` block, or `!` at the end'
+	}
+	tc.record_warning_at(.call_arg_mismatch, '${tc.call_display_name(node)}() returns `${typ.name()}`, ${hint}',
+		id, tc.wrapped_operand_diagnostic_pos(id))
 }
 
 // unhandled_result_spot tells whether the call `id`, which returns a Result, is
@@ -58,7 +82,7 @@ fn (tc &TypeChecker) unhandled_result_spot(id flat.NodeId, call flat.Node) (bool
 	parent := tc.a.node(parent_id)
 	match parent.kind {
 		.expr_stmt {
-			if tc.or_tail_result_is_returned(parent_id) {
+			if tc.branch_tail_result_is_handled(parent_id) {
 				return false, false
 			}
 			return true, tc.is_in_defer(parent_id)
@@ -88,29 +112,39 @@ fn (tc &TypeChecker) unhandled_result_spot(id flat.NodeId, call flat.Node) (bool
 	}
 }
 
-// or_tail_result_is_returned reports whether the statement `stmt_id` ends the
-// `or {}` block of `return a() or { b() }` in a function that returns a Result:
-// the Result of `b()` is returned as it is, error included.
-fn (tc &TypeChecker) or_tail_result_is_returned(stmt_id flat.NodeId) bool {
-	block_id := tc.direct_parent_id(stmt_id)
-	if !tc.valid_node_id(block_id) {
+// branch_tail_result_is_handled reports whether a branch tail reaches an `or {}`
+// or propagation operator, or an explicit return in a Result-returning function.
+// Earlier statements in those branches still drop their Results.
+fn (tc &TypeChecker) branch_tail_result_is_handled(stmt_id flat.NodeId) bool {
+	mut returned := flat.empty_node
+	mut child := stmt_id
+	for _ in 0 .. 256 {
+		parent_id := tc.direct_parent_id(child)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind == .or_expr && parent.children_count > 0
+			&& tc.a.child(parent, 0) == child {
+			return true
+		}
+		if parent.kind == .return_stmt {
+			if parent.children_count != 1 || tc.a.child(parent, 0) != child {
+				return false
+			}
+			returned = parent_id
+			break
+		}
+		if parent.kind !in [.paren, .expr_stmt, .block, .match_branch, .if_expr, .match_stmt, .or_expr]
+			|| !tc.expr_is_value_tail_of(parent_id, child) {
+			return false
+		}
+		child = parent_id
+	}
+	if !tc.valid_node_id(returned) {
 		return false
 	}
-	block := tc.a.node(block_id)
-	if block.kind != .block || block.children_count == 0
-		|| tc.a.child(block, block.children_count - 1) != stmt_id {
-		return false
-	}
-	or_id := tc.direct_parent_id(block_id)
-	if !tc.valid_node_id(or_id) {
-		return false
-	}
-	or_node := tc.a.node(or_id)
-	if or_node.kind != .or_expr || or_node.children_count != 2 || or_node.value in ['!', '?']
-		|| tc.a.child(or_node, 1) != block_id || tc.direct_parent_kind(or_id) != .return_stmt {
-		return false
-	}
-	mut current := tc.direct_parent_id(or_id)
+	mut current := returned
 	for _ in 0 .. 256 {
 		current = tc.direct_parent_id(current)
 		if !tc.valid_node_id(current) {

@@ -58,7 +58,7 @@ pub fn read_cookies(h Header, filter string) []&Cookie {
 		for line.len > 0 {
 			mut semicolon_position :=
 				line.index_any(';') // Store the position of the next semicolon
-			if semicolon_position > 0 { // So, there is a semicolon, let's parse until that position
+			if semicolon_position >= 0 { // So, there is a semicolon, let's parse until that position
 				line_parts :=
 					line[..semicolon_position].split(';') // split the line only until that semicolon
 				line = line[(semicolon_position + 1)..] // and then skip everything before the semicolon
@@ -187,11 +187,13 @@ fn sanitize_cookie_name(name string) string {
 // sanitize_cookie_value removes invalid cookie bytes and quotes the sanitized value
 // when it contains a space or comma.
 // https://tools.ietf.org/html/rfc6265#section-4.1.1
+// ```
 // cookie-value      = *cookie-octet / ( DQUOTE *cookie-octet DQUOTE )
 // cookie-octet      = %x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E
 //           ; US-ASCII characters excluding CTLs,
 //           ; whitespace DQUOTE, comma, semicolon,
 //           ; and backslash
+// ```
 // We loosen this as spaces and commas are common in cookie values
 // but we produce a quoted cookie-value when value contains
 // a comma or space.
@@ -213,7 +215,7 @@ fn valid_cookie_value_byte(b u8) bool {
 }
 
 fn valid_cookie_path_byte(b u8) bool {
-	return 0x20 <= b && b < 0x7f && b != `!`
+	return 0x20 <= b && b < 0x7f && b != `;`
 }
 
 fn valid_cookie_domain(v string) bool {

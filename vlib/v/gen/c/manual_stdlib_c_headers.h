@@ -277,15 +277,16 @@ V_CRT_LINKAGE int V_CRT_CALL scanf(const char *format, ...);
 V_CRT_LINKAGE int V_CRT_CALL puts(const char *str);
 V_CRT_LINKAGE void V_CRT_CALL perror(const char *str);
 V_CRT_LINKAGE int V_CRT_CALL fputs(const char *str, FILE *stream);
-V_CRT_LINKAGE int V_CRT_CALL getchar(void);
-V_CRT_LINKAGE int V_CRT_CALL putchar(int ch);
-V_CRT_LINKAGE int V_CRT_CALL getc(FILE *stream);
+// BSD stdio.h can define function-like macros before these declarations.
+V_CRT_LINKAGE int V_CRT_CALL (getchar)(void);
+V_CRT_LINKAGE int V_CRT_CALL (putchar)(int ch);
+V_CRT_LINKAGE int V_CRT_CALL (getc)(FILE *stream);
 V_CRT_LINKAGE int V_CRT_CALL fgetc(FILE *stream);
 V_CRT_LINKAGE int V_CRT_CALL ungetc(int ch, FILE *stream);
 V_CRT_LINKAGE int V_CRT_CALL fflush(FILE *stream);
-V_CRT_LINKAGE int V_CRT_CALL feof(FILE *stream);
-V_CRT_LINKAGE int V_CRT_CALL ferror(FILE *stream);
-V_CRT_LINKAGE void V_CRT_CALL clearerr(FILE *stream);
+V_CRT_LINKAGE int V_CRT_CALL (feof)(FILE *stream);
+V_CRT_LINKAGE int V_CRT_CALL (ferror)(FILE *stream);
+V_CRT_LINKAGE void V_CRT_CALL (clearerr)(FILE *stream);
 V_CRT_LINKAGE int V_CRT_CALL setvbuf(FILE *stream, char *buf, int mode, size_t size);
 V_CRT_LINKAGE long V_CRT_CALL ftell(FILE *stream);
 V_CRT_LINKAGE void V_CRT_CALL rewind(FILE *stream);
@@ -405,6 +406,21 @@ V_CRT_LINKAGE int V_CRT_CALL _vscprintf(const char *format, va_list ap);
 V_CRT_LINKAGE int V_CRT_CALL _vsnprintf_s(char *buffer, size_t size, size_t count, const char *format, va_list ap);
 #endif
 #endif
+// The Microsoft C runtimes (UCRT and msvcrt) use different values from glibc
+// and the BSDs. setvbuf rejects any others as an invalid parameter, which ends
+// the program unless an invalid parameter handler is installed (a MinGW
+// executable has one, a DLL doesn't).
+#if defined(_WIN32)
+#ifndef _IOFBF
+	#define _IOFBF 0x0000
+#endif
+#ifndef _IOLBF
+	#define _IOLBF 0x0040
+#endif
+#ifndef _IONBF
+	#define _IONBF 0x0004
+#endif
+#else
 #ifndef _IOFBF
 	#define _IOFBF 0
 #endif
@@ -413,6 +429,7 @@ V_CRT_LINKAGE int V_CRT_CALL _vsnprintf_s(char *buffer, size_t size, size_t coun
 #endif
 #ifndef _IONBF
 	#define _IONBF 2
+#endif
 #endif
 #ifndef EOF
 	#define EOF (-1)

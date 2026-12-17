@@ -27,14 +27,31 @@ fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
 // stat returns metadata for the given file/folder.
 // It will return a POSIX error message, if it can not do so.
 // Pre-1970 timestamps are read from the target's Win32 file information.
+// Trailing directory separators are supported with both legacy and current CRTs.
 // C._wstat64() can be used on 32- and 64-bit Windows per
 // https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/stat-functions?view=msvc-170
 pub fn stat(path string) !Stat {
 	mut s := C.__stat64{}
+	w_path := path.to_wide()
+	defer {
+		unsafe { free(w_path) }
+	}
 	unsafe {
-		res := C._wstat64(path.to_wide(), &s)
+		res := C._wstat64(w_path, &s)
 		if res != 0 {
-			return error_posix()
+			original_error := error_posix()
+			path_end := windows_stat_path_end(path)
+			if original_error.code() != int(C.ENOENT) || path_end == path.len {
+				return original_error
+			}
+			// Legacy msvcrt rejects a trailing separator even on a directory.
+			// Retry without it, but keep the original error for files and missing paths.
+			trimmed_path := path[..path_end].to_wide()
+			retry_res := C._wstat64(trimmed_path, &s)
+			free(trimmed_path)
+			if retry_res != 0 || u32(s.st_mode) & u32(s_ifdir) == 0 {
+				return original_error
+			}
 		}
 		mut st := Stat{
 			dev:   s.st_dev
@@ -49,9 +66,19 @@ pub fn stat(path string) !Stat {
 			mtime: s.st_mtime
 			ctime: s.st_ctime
 		}
-		// The CRT clamps timestamps before its local epoch to -1. Query a handle
-		// to the same target; directory entries would describe a symlink itself.
-		if st.atime < 0 || st.mtime < 0 || st.ctime < 0 {
+		// The CRT clamps timestamps before its local epoch to -1. Legacy CRTs
+		// also report a reparse point's own timestamps, which can be positive.
+		// Legacy CRT directory timestamps can remain stale after removing a child.
+		// Read the target's current timestamps from a handle, as for reparse points.
+		mut needs_file_information := st.atime < 0 || st.mtime < 0 || st.ctime < 0
+			|| st.mode & u32(s_ifmt) == u32(s_ifdir)
+		if !needs_file_information {
+			attributes := C.GetFileAttributesW(w_path)
+			needs_file_information = attributes != u32(C.INVALID_FILE_ATTRIBUTES)
+				&& attributes & windows_file_attribute_reparse_point != 0
+		}
+		// Query a handle to the target; directory entries describe the link itself.
+		if needs_file_information {
 			if information := windows_stat_file_information(path) {
 				st.atime = windows_filetime_to_unix_seconds(information.access_time)
 				st.mtime = windows_filetime_to_unix_seconds(information.write_time)
@@ -64,11 +91,7 @@ pub fn stat(path string) !Stat {
 
 fn windows_stat_file_information(path string) ?WindowsFileInformation {
 	normalized_path := path.replace('/', '\\')
-	root_len := win_root_len(normalized_path)
-	mut path_end := normalized_path.len
-	for path_end > root_len + 1 && normalized_path[path_end - 1] == `\\` {
-		path_end--
-	}
+	path_end := windows_stat_path_end(normalized_path)
 	w_path := normalized_path[..path_end].to_wide()
 	defer {
 		// to_wide allocates the UTF-16 buffer passed to CreateFileW.
@@ -91,11 +114,20 @@ fn windows_stat_file_information(path string) ?WindowsFileInformation {
 	return information
 }
 
-// lstat is the same as stat() for Windows, including reporting symbolic links as regular files.
-// Unlike stat(), it can also report a dangling symbolic link.
+fn windows_stat_path_end(path string) int {
+	root_len := win_root_len(path)
+	mut path_end := path.len
+	for path_end > root_len + 1 && is_slash(path[path_end - 1]) {
+		path_end--
+	}
+	return path_end
+}
+
+// lstat reports the hard link count for regular files and can also report a dangling symlink.
+// Like stat(), it follows symbolic links when the target exists.
 @[inline]
 pub fn lstat(path string) !Stat {
-	return stat(path) or {
+	st := stat(path) or {
 		if !windows_should_try_dangling_symlink_stat(err.code()) {
 			return err
 		}
@@ -104,6 +136,16 @@ pub fn lstat(path string) !Stat {
 		}
 		return err
 	}
+	// The Windows CRT reports one link even when a file has multiple names.
+	if st.get_filetype() == .regular {
+		if info := windows_stat_file_information(path) {
+			return Stat{
+				...st
+				nlink: info.number_of_links
+			}
+		}
+	}
+	return st
 }
 
 fn windows_should_try_dangling_symlink_stat(error_code int) bool {
@@ -202,8 +244,21 @@ pub fn (st Stat) get_mode() FileMode {
 
 // is_dir returns a `bool` indicating whether the given `path` is a directory.
 pub fn is_dir(path string) bool {
-	w_path := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(w_path.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, which plain Win32 calls
+		// cannot resolve past MAX_PATH when long paths are disabled in the OS.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	if attr == u32(C.INVALID_FILE_ATTRIBUTES) {
 		return false
 	}
@@ -215,17 +270,34 @@ pub fn is_dir(path string) bool {
 
 // is_link returns a boolean indicating whether `path` is a link.
 // Warning: `is_link()` is known to cause a TOCTOU vulnerability when used incorrectly
-// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md)
+// (for more information: https://github.com/vlang/v/blob/master/vlib/os/README.md).
 pub fn is_link(path string) bool {
-	path_ := path.replace('/', '\\')
-	attr := C.GetFileAttributesW(path_.to_wide())
+	w_path := path.replace('/', '\\').to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	mut attr := C.GetFileAttributesW(w_path)
+	if attr == u32(C.INVALID_FILE_ATTRIBUTES) && windows_needs_extended_path(path) {
+		// Retry through the extended-length form, see `is_dir` above.
+		wext := windows_extended_path(path).to_wide()
+		defer {
+			unsafe { free(wext) }
+		}
+		attr = C.GetFileAttributesW(wext)
+	}
 	return int(attr) != int(C.INVALID_FILE_ATTRIBUTES) && (attr & 0x400) != 0
 }
 
 // kind_of_existing_path identifies whether path is a file, directory, or link.
 fn kind_of_existing_path(path string) PathKind {
 	mut res := PathKind{}
-	attr := C.GetFileAttributesW(path.to_wide())
+	w_path := path.to_wide()
+	defer {
+		// to_wide allocates the UTF-16 buffer passed to GetFileAttributesW.
+		unsafe { free(w_path) }
+	}
+	attr := C.GetFileAttributesW(w_path)
 	if attr != u32(C.INVALID_FILE_ATTRIBUTES) {
 		if (int(attr) & C.FILE_ATTRIBUTE_NORMAL) != 0 {
 			res.is_file = true

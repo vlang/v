@@ -151,7 +151,7 @@ fn join_names(platforms []Platform, emphasize fn (string) string) string {
 
 // child_key returns what tells a child of a symbol apart from its other children: its name, or
 // for a constant, which has no name of its own in the docs, the name that it declares.
-fn child_key(node DocNode) string {
+pub fn child_key(node DocNode) string {
 	if node.kind != .const_group {
 		return node.name
 	}
@@ -306,14 +306,13 @@ fn (mut d Doc) add_node(mut node DocNode) {
 		}
 		// A child that is declared for several platforms, like a method in `_nix.c.v` and
 		// `_windows.c.v`, is documented once, for all of them. A constant whose value differs,
-		// like `rtld_now = C.RTLD_NOW` on Unix and `rtld_now = 0` on Windows, is documented
-		// once for each value instead.
+		// like `rtld_now = C.RTLD_NOW` on Unix and `rtld_now = 0` on Windows, is documented with
+		// each of its values, like the variants of a function.
 		index_key := parent_name + '\n' + child_key(node)
 		children := d.contents[parent_name].children
 		for i in d.child_indices[index_key] {
 			child := children[i]
-			if child.kind == node.kind && (node.kind != .const_group
-				|| declaration_shape(child.content) == declaration_shape(node.content)) {
+			if child.kind == node.kind {
 				d.contents[parent_name].children[i] = merge_declaration(child, node)
 				return
 			}
@@ -340,7 +339,7 @@ fn (mut d Doc) add_node(mut node DocNode) {
 
 // merge_declaration returns `main`, a documented symbol, with another declaration of it,
 // `node`, added. With `-os cross`, a symbol can be declared for several platforms, and is
-// documented once for each different declaration, as `variants` of the first one.
+// documented once for each different declaration, or doc comment, as `variants` of the first one.
 fn merge_declaration(main DocNode, node DocNode) DocNode {
 	mut merged := main
 	// Without platforms, like for a single platform, the first declaration is documented.
@@ -350,7 +349,7 @@ fn merge_declaration(main DocNode, node DocNode) DocNode {
 		return merged
 	}
 	shape := declaration_shape(node.content)
-	if declaration_shape(main.content) == shape {
+	if declaration_shape(main.content) == shape && same_doc(main, node) {
 		merged.platforms = merge_platforms(main.platforms, node.platforms)
 		merged.host_example_source = merged_host_example_source(main, node)
 		// The doc comment can be written on only one of the platforms.
@@ -360,7 +359,7 @@ fn merge_declaration(main DocNode, node DocNode) DocNode {
 		return merged
 	}
 	for i, variant in main.variants {
-		if declaration_shape(variant.content) == shape {
+		if declaration_shape(variant.content) == shape && same_doc(variant, node) {
 			merged.variants[i].platforms = merge_platforms(variant.platforms, node.platforms)
 			merged.variants[i].host_example_source = merged_host_example_source(variant, node)
 			if variant.comments.len == 0 {
@@ -374,6 +373,15 @@ fn merge_declaration(main DocNode, node DocNode) DocNode {
 		children: []
 	}
 	return merged
+}
+
+// same_doc reports whether the declarations `a` and `b` of a symbol have the same doc comment
+// and examples, or one of them has none, so that they can be documented together. Otherwise, a
+// platform would show the comment of another one.
+fn same_doc(a DocNode, b DocNode) bool {
+	return a.comments.len == 0 || b.comments.len == 0
+		|| (a.merge_comments_without_examples() == b.merge_comments_without_examples()
+			&& a.examples() == b.examples())
 }
 
 fn host_example_source(node DocNode) ?HostExampleSource {
@@ -432,7 +440,15 @@ pub fn declarations_on_host(node DocNode) []DocNode {
 }
 
 // all_platforms returns the platforms that a symbol is available on, with all its variants.
-fn all_platforms(node DocNode) []Platform {
+// The group of all the constants of a module is available wherever one of them is.
+pub fn all_platforms(node DocNode) []Platform {
+	if node.kind == .const_group && node.children.len > 0 {
+		mut platforms := all_platforms(node.children[0])
+		for child in node.children[1..] {
+			platforms = merge_platforms(platforms, all_platforms(child))
+		}
+		return platforms
+	}
 	mut platforms := node.platforms.clone()
 	for variant in node.variants {
 		platforms = merge_platforms(platforms, variant.platforms)
@@ -605,8 +621,9 @@ fn (mut d Doc) parse_file(path string) ! {
 	// generated helper when its private replacement is declared in a later file.
 	for id in a.children_of(file_node) {
 		node := a.node(id)
-		if node.kind == .fn_decl {
-			if receiver, method := flat.decode_static_type_method_name(node.value) {
+		if node.kind == .fn_decl || (node.kind == .c_fn_decl && node.value.starts_with('V:')) {
+			raw_name := if node.kind == .c_fn_decl { node.value[2..] } else { node.value }
+			if receiver, method := flat.decode_static_type_method_name(raw_name) {
 				name := '${receiver}.${method}'
 				d.declared_static_names[name] = true
 				if name in d.generated_names {
@@ -655,7 +672,14 @@ fn (mut d Doc) parse_file(path string) ! {
 		if anchor_line < first_declaration_line {
 			first_declaration_line = anchor_line
 		}
-		mut doc_node := d.node_from_flat(a, source, id, path) or { continue }
+		mut doc_node := d.node_from_flat(a, source, id, path) or {
+			// The comments of a symbol that is not documented, like a private one, or one that
+			// a symbol filter leaves out, are about it, not about the module.
+			if d.with_comments {
+				comments_before(a, source, end_lines, anchor_line, mut assigned_comments)
+			}
+			continue
+		}
 		if d.with_comments {
 			doc_node.comments = comments_before(a, source, end_lines, anchor_line, mut assigned_comments)
 		}
@@ -984,7 +1008,17 @@ fn (mut d Doc) populate_scoped_contents(paths []string) {
 }
 
 fn is_documentable(kind flat.NodeKind) bool {
-	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl]
+	return kind in [.const_decl, .enum_decl, .interface_decl, .struct_decl, .type_decl, .fn_decl,
+		.c_fn_decl]
+}
+
+// qualified_symbol_name is the name a symbol filter can use for a child declaration,
+// like `File.read` for the method `read` of the struct `File`.
+fn qualified_symbol_name(parent_name string, name string, kind SymbolKind) string {
+	if parent_name == '' || kind == .const_group {
+		return name
+	}
+	return '${parent_name}.${name}'
 }
 
 fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path string) !DocNode {
@@ -1006,8 +1040,15 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		.interface_decl { kind = .interface }
 		.struct_decl { kind = .struct }
 		.type_decl { kind = .typedef }
-		.fn_decl {
+		.fn_decl, .c_fn_decl {
 			kind = .function
+			// Formatter mode tags bodyless V declarations and foreign bindings separately.
+			if node.kind == .c_fn_decl {
+				if !name.starts_with('V:') {
+					return error('foreign declaration')
+				}
+				name = name[2..]
+			}
 			if receiver, method := flat.decode_static_type_method_name(name) {
 				name = '${receiver}.${method}'
 				kind = .method
@@ -1019,11 +1060,22 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 		}
 		else { return error('invalid node') }
 	}
-	included := name in d.filter_symbol_names || parent_name in d.filter_symbol_names
+	attributes := declaration_attributes(a, source, node)
+	content := declaration_content(a, source, id, attributes)
+	// A constant has no name of its own in the docs: the name it declares is in its content.
+	declared_name := if kind == .const_group {
+		child_key(DocNode{
+			kind:    .const_group
+			content: content
+		})
+	} else {
+		name
+	}
+	included := declared_name in d.filter_symbol_names || parent_name in d.filter_symbol_names
+		|| qualified_symbol_name(parent_name, declared_name, kind) in d.filter_symbol_names
 	if d.filter_symbol_names.len > 0 && !included {
 		return error('filtered')
 	}
-	attributes := declaration_attributes(a, source, node)
 	mut attrs := map[string]string{}
 	mut tags := []string{}
 	for attribute in attributes {
@@ -1033,13 +1085,13 @@ fn (d &Doc) node_from_flat(a &flat.FlatAst, source string, id flat.NodeId, path 
 	}
 	return DocNode{
 		name:        name
-		content:     declaration_content(a, source, id, attributes)
+		content:     content
 		pos:         doc_position(a, node.pos)
 		file_path:   path
 		kind:        kind
 		tags:        tags
 		parent_name: parent_name
-		return_type: if node.kind == .fn_decl { node.typ_text() } else { '' }
+		return_type: if node.kind in [.fn_decl, .c_fn_decl] { node.typ_text() } else { '' }
 		attrs:       attrs
 		is_pub:      is_pub
 		platform:    platform_from_filename(path)
@@ -1116,7 +1168,7 @@ fn (d &Doc) enum_helper_node(enum_node DocNode, helper EnumHelper, name string) 
 
 fn declaration_content(a &flat.FlatAst, source string, id flat.NodeId, attributes []string) string {
 	node := a.node(id)
-	mut content := if node.kind == .fn_decl {
+	mut content := if node.kind in [.fn_decl, .c_fn_decl] {
 		function_signature(a, source, node)
 	} else {
 		declaration_source(a, source, id)
@@ -1185,8 +1237,14 @@ fn function_signature(a &flat.FlatAst, source string, node &flat.Node) string {
 		} else if ch == `=` && i + 1 < source.len && source[i + 1] == `>`
 			&& paren_depth == 0 && bracket_depth == 0 {
 			return source[start..i].trim_space()
+		} else if node.kind == .c_fn_decl && paren_depth == 0 && bracket_depth == 0
+			&& (ch in [`\n`, `;`] || (ch == `/` && i + 1 < source.len && source[i + 1] == `/`)) {
+			return source[start..i].trim_space()
 		}
 		i++
+	}
+	if node.kind == .c_fn_decl {
+		return source[start..].trim_space()
 	}
 	return source[start..int(node.pos.end)].trim_space()
 }
@@ -1403,9 +1461,11 @@ fn (mut d Doc) group_platform_constants() {
 	consts := d.contents['Constants'] or { return }
 	mut grouped := []DocNode{cap: consts.children.len}
 	for child in consts.children {
-		if grouped.len > 0 && child.platforms.len > 0 && child.comments.len == 0 {
+		// A constant with a value for each platform is documented with all its values.
+		if grouped.len > 0 && child.platforms.len > 0 && child.comments.len == 0
+			&& child.variants.len == 0 {
 			last := grouped.last()
-			if last.platforms == child.platforms {
+			if last.platforms == child.platforms && last.variants.len == 0 {
 				grouped[grouped.len - 1].content += '\n' + child.content
 				continue
 			}
@@ -1529,16 +1589,41 @@ pub fn (mut d Doc) generate() ! {
 			d.contents[name].platforms = all_platforms(enum_node)
 		}
 	}
-	d.group_platform_constants()
-	d.populate_scoped_contents(paths)
-	if d.filter_symbol_names.len > 0 && d.contents.len > 0 {
+	// Validate while each platform constant still has its own declaration.
+	if d.filter_symbol_names.len > 0 {
+		available := d.filterable_symbol_names()
 		for filter_name in d.filter_symbol_names {
-			if filter_name !in d.contents {
+			if filter_name !in available {
 				return error('vdoc: `${filter_name}` symbol in module `${d.orig_mod_name}` not found')
 			}
 		}
 	}
+	d.group_platform_constants()
+	d.populate_scoped_contents(paths)
 	d.time_generated = time.now()
+}
+
+// filterable_symbol_names lists the names a symbol filter can select: the name of a
+// top level declaration, and the short and qualified names of its children, like
+// `read` and `File.read` for a method of `File`.
+fn (d &Doc) filterable_symbol_names() []string {
+	mut names := []string{}
+	for name, node in d.contents {
+		if name !in names {
+			names << name
+		}
+		for child in node.children {
+			child_name := if child.kind == .const_group { child_key(child) } else { child.name }
+			if child_name !in names {
+				names << child_name
+			}
+			qualified := qualified_symbol_name(name, child_name, child.kind)
+			if qualified !in names {
+				names << qualified
+			}
+		}
+	}
+	return names
 }
 
 // generate documents a file or directory.

@@ -473,13 +473,16 @@ fn (g &Parser) infer_expression_type_range(tokens []FastcExpressionToken, expres
 	memo_key := fastc_comparison_memo_range_key(tokens, expression_start, expression_end, 2)
 	if memo_key != 0 {
 		if cached := g.type_memo[memo_key] {
-			return cached
+			return cached.typ
 		}
 	}
 	inferred := g.infer_expression_type_range_impl(tokens, expression_start, expression_end)!
 	if memo_key != 0 {
 		mut w := unsafe { &Parser(g) }
-		w.type_memo[memo_key] = inferred
+		w.type_memo[memo_key] = FastcTypeMemoEntry{
+			tokens: tokens.data
+			typ:    inferred
+		}
 	}
 	return inferred
 }
@@ -559,7 +562,9 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 						smartcast.typ
 					}
 				} else if local := g.locals[item.lit] {
-					if local.is_reference && local.smartcast_origin_type != 0 {
+					if local.is_heap_value {
+						fastc_trim_pointer_type(local.typ)
+					} else if local.is_reference && local.smartcast_origin_type != 0 {
 						g.narrowed_numeric_operand_type(tokens[start..end], local.typ)
 					} else {
 						local.typ
@@ -619,10 +624,20 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 			}
 		}
 	}
-	if end - start >= 4 && tokens[start].tok == .key_sizeof && tokens[start + 1].tok == .lpar && tokens[end - 1].tok == .rpar {
+	if end - start >= 4 && tokens[start].tok == .key_sizeof && tokens[start + 1].tok == .lpar
+		&& tokens[end - 1].tok == .rpar
+		&& (fastc_matching_rpar(tokens, start + 1) or { -1 }) == end - 1 {
+		// Only a whole `sizeof(...)`; `sizeof(a) == sizeof(b)` is a comparison.
 		return flat.source_type_int
 	}
-	if end - start >= 8 && tokens[start].lit == 'typeof' {
+	if end - start >= 6 && tokens[start].lit == 'typeof' {
+		if tokens[start + 1].tok == .lpar && tokens[end - 2].tok == .dot && tokens[end - 1].lit == 'name' {
+			if close := fastc_matching_delimiter_before(tokens, start + 1, end, .lpar, .rpar) {
+				if close == end - 3 {
+					return flat.source_type_string
+				}
+			}
+		}
 		if reflection_type := fastc_typeof_generic_field_type(tokens, start, end) {
 			return reflection_type
 		}
@@ -694,7 +709,9 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				cast_type := cast_type_source_id
 
 				close := fastc_matching_rpar_before(tokens, open, end) or { break }
-				if flat.source_type_query(cast_type).has(.c_array_prefix) && close == end - 1 {
+				if close == end - 1 && (flat.source_type_query(cast_type).has(.c_array_prefix)
+					|| (fastc_is_pointer_type(cast_type)
+						&& fastc_typed_option_payload(fastc_trim_pointer_type(cast_type)) != none)) {
 					return cast_type
 				}
 			}
@@ -727,12 +744,32 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 			}
 		}
 	}
+	if end - start in [3, 5] && tokens[end - 1].tok == .name
+		&& g.static_function_key_for_call(tokens[start..end], end - start - 1) != none {
+		// A static method used as a value (`Codec.new`) is a function address, as a
+		// function name is.
+		return flat.source_type_voidptr
+	}
 	for init_open in start + 1 .. end {
 		if tokens[init_open].tok == .lcbr {
 			if array_type_source_id := g.array_initializer_type(tokens[start..init_open]) {
 				array_type := array_type_source_id
 
 				return array_type
+			}
+			if init_open == start + 1 && init_open + 2 == end && tokens[init_open + 1].tok == .rcbr
+				&& fastc_scalar_zero_literal_type(tokens[start].lit) != none {
+				return flat.source_type_id(fastc_primitive_c_type(tokens[start].lit) or { tokens[start].lit })
+			}
+			if tokens[start].tok == .name && tokens[start].lit == 'map' {
+				// `map[K]V{...}`, with or without entries.
+				if close := fastc_matching_delimiter_before(tokens, init_open, end, .lcbr, .rcbr) {
+					if close == end - 1 {
+						if map_type := g.map_initializer_type(tokens[start..init_open]) {
+							return map_type
+						}
+					}
+				}
 			}
 			break
 		}
@@ -845,9 +882,7 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 					}
 				}
 				function_key := g.function_key_for_call(tokens, call_name_index)
-				signature := if function_key in g.functions {
-					g.functions[function_key]
-				} else {
+				signature := g.functions[function_key] or {
 					g.mono_functions[function_key] or { FastcFunctionSignature{} }
 				}
 				if signature.return_type != 0 {
@@ -858,8 +893,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 							&& g.generic_type_source_uses_parameter(source.return_type_source, source.type_param) {
 							arguments := fastc_call_arguments(tokens, call_open_index, close) or { [][]FastcExpressionToken{} }
 							if parameter < arguments.len {
-								actual := g.infer_expression_type(arguments[parameter]) or { u32(0) }
-								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], fastc_normalize_inferred_type(actual))
+								argument := arguments[parameter]
+								inferred := g.infer_expression_type(argument) or { u32(0) }
+								actual := g.generic_argument_type_for_expression(argument, inferred)
+								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], actual)
 								if concrete != 0 {
 									return fastc_specialized_generic_result_type(signature.return_type, concrete)
 								}
@@ -882,6 +919,11 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 							return ret
 						}
 					}
+					if callable := g.constant_callable_signature(g.module_name, name) {
+						if callable.callable_index_depth == 0 && callable.return_type != 0 {
+							return callable.return_type
+						}
+					}
 					if primitive := fastc_primitive_c_type(name) {
 						return flat.source_type_id(primitive)
 					}
@@ -891,6 +933,11 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				}
 				if call_name_index == start + 2 && tokens[start].lit in g.imports {
 					module_name := g.imports[tokens[start].lit]
+					if callable := g.constant_callable_signature(module_name, name) {
+						if callable.callable_index_depth == 0 && callable.return_type != 0 {
+							return callable.return_type
+						}
+					}
 					type_key := fastc_type_key(module_name, name)
 					if fastc_source_type_key_exists(g.declared_types, type_key) {
 						return flat.source_type_id(fastc_c_declared_type_name(type_key))
@@ -927,12 +974,15 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		if receiver_type == u32(0) {
 			continue
 		}
-		if tokens[i].lit in ['map', 'filter', 'any', 'all', 'count'] && flat.source_type_query(fastc_normalize_inferred_type(g.underlying_alias_type(receiver_type))).has(.c_array_prefix) {
+		if tokens[i].lit in ['map', 'filter', 'any', 'all', 'count'] && (flat.source_type_query(fastc_normalize_inferred_type(g.underlying_alias_type(receiver_type))).has(.c_array_prefix) || flat.source_type_query(fastc_trim_pointer_type(g.underlying_alias_type(receiver_type))).has(.c_fixed_array_prefix)) {
 			// The magic closure methods change the result type: `filter` keeps the array,
 			// `count` is an int, `any`/`all` are bools, and `map` yields an array of the
 			// closure's element type (inferred with `it` bound to the element).
 			method := tokens[i].lit
 			if method == 'filter' {
+				if flat.source_type_query(fastc_trim_pointer_type(g.underlying_alias_type(receiver_type))).has(.c_fixed_array_prefix) {
+					return fastc_array_c_type_id(g.array_element_type(receiver_type) or { return u32(0) })
+				}
 				return fastc_trim_pointer_type(fastc_normalize_inferred_type(g.underlying_alias_type(receiver_type)))
 			}
 			if method == 'count' {
@@ -1015,6 +1065,12 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		if signature := g.functions[function_key] {
 			return g.specialized_method_return_type(method_receiver_type, function_key, signature)
 		}
+		// A specialized generic method (`d.fill_mono_Reader(...)`) is registered on demand.
+		if signature := g.mono_functions[function_key] {
+			if signature.return_type != 0 {
+				return signature.return_type
+			}
+		}
 		if field := g.struct_field_metadata(receiver_type, tokens[i].lit) {
 			if field.is_function && field.fn_return_type != 0 {
 				return field.fn_return_type
@@ -1035,6 +1091,9 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		}
 		if tokens[i].lit == 'type_name' && g.is_boxed_type(fastc_normalize_inferred_type(receiver_type)) {
 			return flat.source_type_string
+		}
+		if tokens[i].lit == 'type_idx' && g.is_boxed_type(fastc_normalize_inferred_type(receiver_type)) {
+			return flat.source_type_int
 		}
 	}
 	if end - start >= 3 && tokens[end - 2].tok == .dot && tokens[end - 1].tok == .name {
@@ -1157,6 +1216,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 					&& g.is_reference_local_base(tokens[start..open_index], base_type) {
 					// Slicing a `mut` string local copies bytes of the string it refers to.
 					return flat.source_type_syntax(base_type).c_pointer_base()
+				}
+				if flat.source_type_query(base_layout_id).has(.c_array_prefix) {
+					// Slicing an array behind a pointer (a `mut` parameter) yields an array value.
+					return fastc_trim_pointer_type(base_type)
 				}
 				return base_type
 			}
@@ -1632,6 +1695,9 @@ fn (g &Parser) infer_member_access_type(tokens []FastcExpressionToken, start int
 
 						current_type = fastc_array_c_type_id(fastc_normalize_inferred_type(element))
 					}
+				} else if flat.source_type_query(current_layout_id).has(.c_array_prefix) {
+					// Slicing an array behind a pointer yields an array value.
+					current_type = fastc_trim_pointer_type(current_type)
 				}
 			} else if current_layout_id == flat.source_type_string || g.is_string_layout(current_type) {
 				current_type = g.indexed_string_type(current_type, tokens[start..index])
@@ -2195,6 +2261,26 @@ fn fastc_clean_decimal_literal_is_type_sensitive(clean string) bool {
 	return false
 }
 
+// fastc_clean_decimal_literal_fits_i64 reports whether the decimal digits `clean`
+// are at most the largest i64.
+fn fastc_clean_decimal_literal_fits_i64(clean string) bool {
+	mut first_digit := 0
+	for first_digit < clean.len && clean[first_digit] == `0` {
+		first_digit++
+	}
+	digits_len := clean.len - first_digit
+	i64_max_literal := '9223372036854775807'
+	if digits_len != i64_max_literal.len {
+		return digits_len < i64_max_literal.len
+	}
+	for i in 0 .. digits_len {
+		if clean[first_digit + i] != i64_max_literal[i] {
+			return clean[first_digit + i] < i64_max_literal[i]
+		}
+	}
+	return true
+}
+
 @[inline]
 fn fastc_number_without_separators(literal string) string {
 	if literal.index_u8(`_`) < 0 {
@@ -2241,7 +2327,7 @@ fn fastc_number_is_float(number string) bool {
 // A V integer literal is an `int`, the platform's width; a bare C literal is a 32-bit
 // `int`, so `1 << 51` would overflow.
 fn fastc_shift_operand_number(number string) string {
-	if number.ends_with('ULL') || fastc_number_is_float(number) {
+	if number.ends_with('LL') || fastc_number_is_float(number) {
 		return number
 	}
 	return '((${fastc_output_c_type('int')})${number})'
@@ -2256,7 +2342,12 @@ fn fastc_c_selfhost_number(literal string) string {
 			''
 		}}'
 	}
-	if fastc_clean_decimal_literal_is_type_sensitive(clean) || fastc_clean_nondecimal_literal_is_type_sensitive(clean) {
+	if fastc_clean_decimal_literal_is_type_sensitive(clean) {
+		// A V decimal literal is signed: `-2147483648` must not negate an unsigned
+		// value. Only one beyond the i64 range is a u64.
+		return clean + if fastc_clean_decimal_literal_fits_i64(clean) { 'LL' } else { 'ULL' }
+	}
+	if fastc_clean_nondecimal_literal_is_type_sensitive(clean) {
 		return clean + 'ULL'
 	}
 	if clean.len < 2 || clean[0] != `0` || !clean[1].is_digit() || clean.contains_any('.eE') {

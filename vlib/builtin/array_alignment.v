@@ -1,6 +1,7 @@
 module builtin
 
-const array_alignment_shift = sizeof(ArrayFlags) * 8 - 8
+// Alignment metadata uses u32 even when a backend stores flag enums in a wider type.
+const array_alignment_shift = sizeof(u32) * 8 - 8
 const array_alignment_mask = u32(63) << array_alignment_shift
 
 @[inline]
@@ -39,7 +40,7 @@ fn (a &array) storage_flags(noscan bool) ArrayFlags {
 }
 
 fn alloc_array_data_aligned(total_size u64, alignment uint, zero bool) voidptr {
-	size := u64(array_data_header_size()) + u64(alignment - 1)
+	size := u64(array_data_header_size()) + u64(array_grow_link_size()) + u64(alignment - 1)
 	allocation_size := size + __at_least_one(total_size)
 	raw := if zero {
 		vcalloc(allocation_size)
@@ -47,13 +48,15 @@ fn alloc_array_data_aligned(total_size u64, alignment uint, zero bool) voidptr {
 		unsafe { malloc_uninit(allocation_size) }
 	}
 	header_size := uint(array_data_header_size())
-	padding := (alignment - (uint(raw) + header_size) % alignment) % alignment
+	prefix := header_size + uint(array_grow_link_size())
+	padding := (alignment - (uint(raw) + prefix) % alignment) % alignment
 	unsafe {
-		data := &u8(raw) + header_size + padding
+		data := &u8(raw) + prefix + padding
 		header := &ArrayDataHeader(data - header_size)
 		header.allocation = raw
 		header.has_slices = false
 		header.retained_fixed_views = false
+		init_array_grow_link(header)
 		return data
 	}
 }

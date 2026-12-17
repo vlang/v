@@ -37,13 +37,46 @@ pub fn (db DB) select(config orm.SelectConfig, data orm.QueryData, where orm.Que
 		if step == sqlite_done {
 			break
 		}
-		if step != sqlite_ok && step != sqlite_row {
-			break
+		if is_error(step) {
+			return db.error_message(step, query)
 		}
 		mut row := []orm.Primitive{}
 		for i, typ in config.types {
 			primitive := stmt.sqlite_select_column(i, typ)!
 			row << primitive
+		}
+		ret << row
+	}
+	return ret
+}
+
+// select_plan executes a full SQL plan, including subqueries, CTEs and set
+// operations. Bind parameters are rendered in SQL order by the ORM renderer.
+pub fn (mut db DB) select_plan(config orm.SelectConfig, plan &orm.SqlQuery) ![][]orm.Primitive {
+	filtered := orm.apply_tenant_filter_to_plan(config.table, plan)!
+	query, bound := orm.orm_select_gen_plan(.sqlite, '`', false, '?', 1, filtered)
+	$if trace_sqlite ? {
+		eprintln('> select_plan query: "${query}"')
+	}
+	stmt := db.new_init_stmt(query)!
+	defer {
+		stmt.finalize()
+	}
+	mut c := StmtBindCounter{ position: 1 }
+	sqlite_stmt_binder(stmt, bound, query, mut c)!
+
+	mut ret := [][]orm.Primitive{}
+	for {
+		step := stmt.step()
+		if step == sqlite_done {
+			break
+		}
+		if is_error(step) {
+			return db.error_message(step, query)
+		}
+		mut row := []orm.Primitive{}
+		for i, typ in config.types {
+			row << stmt.sqlite_select_column(i, typ)!
 		}
 		ret << row
 	}

@@ -311,7 +311,8 @@ fn builtin_init() {
 				set_stream_unbuffered(C.stderr)
 			}
 		}
-		$if !no_backtrace ? {
+		$if !no_backtrace ?|| windows_tcc_unhandled_filter ? {
+			// Keep executable fault diagnostics when TCC's traces are unavailable.
 			add_unhandled_exception_handler()
 		}
 		// On windows, the default buffering is block based (~4096bytes), which interferes badly with non cmd shells
@@ -347,9 +348,12 @@ pub:
 type TopLevelExceptionFilter = fn (&ExceptionPointers) C.LONG
 
 fn C.SetUnhandledExceptionFilter(TopLevelExceptionFilter) voidptr
-fn C.v_set_unhandled_exception_filter(TopLevelExceptionFilter) voidptr
 
-@[callconv: stdcall]
+// The WINAPI thunk in core_windows.c calls the V handler with the ordinary C ABI.
+type WindowsExceptionCallback = fn (&ExceptionPointers) C.LONG
+
+fn C.v_set_unhandled_exception_filter(WindowsExceptionCallback) voidptr
+
 fn unhandled_exception_handler(e &ExceptionPointers) C.LONG {
 	match e.exception_record.code {
 		// These are 'used' by the backtrace printer
@@ -363,11 +367,13 @@ fn unhandled_exception_handler(e &ExceptionPointers) C.LONG {
 			return 0
 		}
 		else {
-			eprintln('Unhandled Exception 0x' + ptr_str(e.exception_record.code) + ' at ' +
+			eprintln('Unhandled Exception 0x' + e.exception_record.code.hex() + ' at ' +
 				ptr_str(e.exception_record.address))
 			flush_stdout()
 			flush_stderr()
-			print_backtrace_skipping_top_frames(5)
+			$if !no_backtrace ? {
+				print_backtrace_skipping_top_frames(5)
+			}
 			flush_stdout()
 			flush_stderr()
 		}

@@ -5,9 +5,9 @@ module builtin
 @[inline; markused]
 fn gc_runtime_init() {
 	$if gcboehm ? {
-		v3_gcboehm_runtime_init()
+		v_gcboehm_runtime_init()
 	}
 	$if vgc ? {
-		v3_vgc_runtime_init()
+		v_vgc_runtime_init()
 	}
 }

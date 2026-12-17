@@ -7,6 +7,7 @@ import v.pref
 import v.scanner
 import v.token
 import v.util
+import v.vmod
 
 fn fastc_vmod_root_for_file(source_file string) string {
 	mut dir := if source_file.len > 0 { os.dir(source_file) } else { os.getwd() }
@@ -33,7 +34,7 @@ fn fastc_preferences_for_entry_paths(paths []string, prefs &pref.Preferences) pr
 fn fastc_builtin_file_excluded(path string, prefs &pref.Preferences) bool {
 	name := os.file_name(path)
 	// V3 uses the pointer-sized map implementation selected by `v3_backend`.
-	// The legacy layout in map.v belongs to the compatibility compiler.
+	// The portable bootstrap still uses the layout in map.v.
 	if name == 'map.v' && 'v3_backend' in prefs.user_defines {
 		return true
 	}
@@ -47,11 +48,11 @@ fn fastc_builtin_file_excluded(path string, prefs &pref.Preferences) bool {
 }
 
 // fastc_sources_with_self_module_qualifiers adds the current module's short
-// qualifier after source resolution, without loading it as a new import.
+// qualifier after source resolution, without loading it as a new import, so a module can
+// name its own declarations (`terminal.tabstop_interval` inside `module terminal`). An
+// import or a global (`__global storage`) of that name keeps it.
 fn fastc_sources_with_self_module_qualifiers(sources []FastcSourceFile, prefs &pref.Preferences) ![]FastcSourceFile {
-	if !prefs.target_libc_headers {
-		return sources
-	}
+	vlib_prefix := os.join_path_single(prefs.vroot, 'vlib') + os.path_separator
 	mut globals := map[string]string{}
 	mut public_globals := map[string]bool{}
 	mut global_paths := map[string]string{}
@@ -59,6 +60,11 @@ fn fastc_sources_with_self_module_qualifiers(sources []FastcSourceFile, prefs &p
 		// Declaration flags are filled by the next collection phase, so use a
 		// cheap superset check before scanning globals at this earlier point.
 		if !source.source.contains('__global') {
+			continue
+		}
+		// Outside libc-header targets only project modules qualify themselves, so only their
+		// own globals can shadow the qualifier.
+		if !prefs.target_libc_headers && source.path.starts_with(vlib_prefix) {
 			continue
 		}
 		mut declarations := strings.new_builder(64)
@@ -73,7 +79,11 @@ fn fastc_sources_with_self_module_qualifiers(sources []FastcSourceFile, prefs &p
 	for source in sources {
 		module_name := source.header.module_name
 		qualifier := module_name.all_after_last('.')
+		// Outside libc-header targets only project modules (witty's `terminal.x` in module
+		// `terminal`) qualify themselves; vlib keeps its locals such as `c` in `v.gen.c`.
 		mut shadowed := qualifier == '' || qualifier in source.header.imports
+			|| (!prefs.target_libc_headers && (module_name in ['', 'main', 'builtin']
+				|| source.path.starts_with(vlib_prefix)))
 		if !shadowed {
 			for key, _ in globals {
 				if key == qualifier || key.ends_with('.${qualifier}') {
@@ -140,7 +150,6 @@ fn fastc_expand_entry_paths(paths []string, prefs &pref.Preferences) ![]FastcEnt
 
 fn fastc_resolve_c_pseudo_paths(raw string, vroot string, source_file string) string {
 	mut result := raw
-	origin_file := if source_file.len > 0 { os.real_path(source_file) } else { source_file }
 	if result.contains('@VEXEROOT') && vroot.len > 0 {
 		result = result.replace('@VEXEROOT', vroot)
 	}
@@ -150,28 +159,55 @@ fn fastc_resolve_c_pseudo_paths(raw string, vroot string, source_file string) st
 	if result.contains('@VMODROOT') {
 		result = result.replace('@VMODROOT', fastc_vmod_root_for_file(source_file))
 	}
-	if result.contains('@DIR') {
-		dir := if origin_file.len > 0 { os.dir(origin_file) } else { os.getwd() }
-		result = result.replace('@DIR', os.real_path(dir))
-	}
 	// A quoted C include is relative to the V file that declared it. FastC hoists
 	// directives into one generated C file, so preserve that original include base
 	// by making the path absolute before hoisting.
-	if result.starts_with('include "') || result.starts_with('insert "') {
+	if result.starts_with('include ') || result.starts_with('insert ')
+		|| result.starts_with('preinclude ') {
 		quote_start := result.index_u8(`"`)
 		quote_end := result.last_index_u8(`"`)
 		if quote_start >= 0 && quote_end > quote_start {
 			include_path := result[quote_start + 1..quote_end]
-			if !os.is_abs_path(include_path) {
-				dir := if origin_file.len > 0 { os.dir(origin_file) } else { os.getwd() }
-				resolved := os.join_path(os.real_path(dir), include_path)
-				if os.exists(resolved) {
-					result = result[..quote_start + 1] + resolved + result[quote_end..]
+			if include_path != '' && !os.is_abs_path(include_path) {
+				resolved := fastc_local_c_include_path(include_path, source_file)
+				if include_path.starts_with('@DIR/') || os.exists(resolved) {
+					return result[..quote_start + 1] + resolved + result[quote_end..]
 				}
 			}
 		}
 	}
+	if result.contains('@DIR') {
+		dir := if source_file.len > 0 { os.dir(os.real_path(source_file)) } else { os.getwd() }
+		result = result.replace('@DIR', os.real_path(dir))
+	}
 	return result
+}
+
+// fastc_local_c_include_path prefers companion headers staged beside a symlinked
+// V source, while still finding headers beside its original file.
+fn fastc_local_c_include_path(path string, source_file string) string {
+	if os.is_abs_path(path) {
+		return path
+	}
+	name := path.trim_string_left('@DIR/')
+	if source_file == '' {
+		return os.join_path(os.getwd(), name)
+	}
+	source := if os.is_abs_path(source_file) { source_file } else { os.abs_path(source_file) }
+	source_dir := os.dir(source)
+	origin_file := os.real_path(source)
+	if source == origin_file {
+		// The single-source API also accepts paths to files that do not exist.
+		return os.join_path(os.real_path(source_dir), name)
+	}
+	origin_dir := os.dir(origin_file)
+	if source_dir != origin_dir {
+		staged := os.join_path(os.real_path(source_dir), name)
+		if os.exists(staged) {
+			return staged
+		}
+	}
+	return os.join_path(origin_dir, name)
 }
 
 fn fastc_load_source(path string, prefs &pref.Preferences) FastcLoadedSource {
@@ -674,7 +710,7 @@ fn fastc_resolve_memo_path_of_real(real_paths []string, prefs &pref.Preferences)
 	}
 	mut hash := u64(14695981039346656037)
 	// The resolver version separates memo layouts and implicit dependencies.
-	hash = fastc_fnv_hash(hash, 'fastc-resolve-memo-5')
+	hash = fastc_fnv_hash(hash, 'fastc-resolve-memo-6')
 	hash = fastc_fnv_hash(hash, prefs.vroot)
 	hash = fastc_fnv_hash(hash, prefs.target.os)
 	hash = fastc_fnv_hash(hash, prefs.target.arch)
@@ -993,7 +1029,7 @@ fn fastc_run_memo_task(task FastcMemoTask, index int, prefs &pref.Preferences, c
 		}
 	}
 	if task.kind == 1 {
-		if task.stamps.len == 1 {
+		if task.stamps.len == 1 && !os.is_file(os.join_path_single(task.dir, 'v.mod')) {
 			// The memoized listing stands while the directory's own stamp is
 			// unchanged (adding, removing or renaming an entry updates it) and
 			// old enough to trust.
@@ -1172,7 +1208,6 @@ fn fastc_store_resolve_memo(memo_path string, previous_text string, sources []Fa
 	}
 	// The stamps and the blob layout: the previous memo's token and time are
 	// not part of the comparison, so an unchanged program rewrites nothing.
-	mut stamp_lines := strings.new_builder(8192)
 	mut blob_size := fastc_memo_token_width + 1
 	mut stamps := []FastcFileStamp{cap: sources.len}
 	for source_file in sources {
@@ -1184,10 +1219,9 @@ fn fastc_store_resolve_memo(memo_path string, previous_text string, sources []Fa
 			stamp = fastc_file_stamp(source_file.path) or { FastcFileStamp{} }
 		}
 		stamps << stamp
-		stamp_lines.writeln('F\t' + source_file.path + '\t${stamp.size}\t${stamp.mtime}\t${stamp.ctime}\t${stamp.inode}\t${blob_size}')
+		out.writeln('F\t' + source_file.path + '\t${stamp.size}\t${stamp.mtime}\t${stamp.ctime}\t${stamp.inode}\t${blob_size}')
 		blob_size += source_file.source.len + 1
 	}
-	out.write_string(stamp_lines.str())
 	// One lookup per cache key: the walk resolves a module once per key too.
 	mut seen_lookups := map[string]bool{}
 	for i, module_name in lookup_modules {
@@ -1227,6 +1261,53 @@ fn fastc_store_resolve_memo(memo_path string, previous_text string, sources []Fa
 		os.rm(staged) or {}
 		return
 	}
+	fastc_prune_resolve_memos(memo_path, fastc_resolve_memo_limit)
+}
+
+// fastc_resolve_memo_limit is how many resolve memos a VTMP keeps. Each one names an entry set and
+// a build configuration, and its source blob is as large as the program's sources (~23 MB for the
+// compiler), so memos of builds that are not repeated would otherwise fill the disk.
+const fastc_resolve_memo_limit = 16
+
+struct FastcMemoFile {
+	path  string
+	mtime i64
+}
+
+// fastc_prune_resolve_memos removes the least recently written resolve memos beside `keep`, and
+// their source blobs, so that at most `limit` remain. A build that loses its memo meanwhile finds
+// no matching blob and resolves its sources again.
+fn fastc_prune_resolve_memos(keep string, limit int) {
+	dir := os.dir(keep)
+	mut memos := []FastcMemoFile{}
+	for name in os.ls(dir) or { return } {
+		if !name.starts_with('fastc_resolve_') || !name.ends_with('.memo') {
+			continue
+		}
+		path := os.join_path_single(dir, name)
+		if path != keep {
+			memos << FastcMemoFile{
+				path:  path
+				mtime: os.file_last_mod_unix(path)
+			}
+		}
+	}
+	if memos.len < limit {
+		return
+	}
+	memos.sort_with_compare(fn (a &FastcMemoFile, b &FastcMemoFile) int {
+		return if a.mtime > b.mtime {
+			-1
+		} else if a.mtime < b.mtime {
+			1
+		} else {
+			0
+		}
+	})
+	for memo in memos[int_max(limit - 1, 0)..] {
+		os.rm(memo.path) or {}
+		os.rm(fastc_memo_blob_path(memo.path)) or {}
+	}
 }
 
 // fastc_write_memo_entry_line records an entry module's file list with the
@@ -1254,6 +1335,11 @@ fn fastc_write_memo_entry_line(mut out strings.Builder, path string, real_path_c
 // stamp and the listing it had, so a later run reuses the listing while the
 // directory is unchanged.
 fn fastc_write_memo_dir_line(mut out strings.Builder, dir string, module_dir_files map[string][]string) {
+	// A manifest can select sources in other directories, whose additions do
+	// not change the root directory's stamp. Resolve those listings afresh.
+	if os.is_file(os.join_path_single(dir, 'v.mod')) {
+		return
+	}
 	out.write_string('D\t' + dir)
 	if files := module_dir_files[dir] {
 		stamp := fastc_file_stamp(dir) or { FastcFileStamp{} }
@@ -1315,12 +1401,44 @@ fn fastc_resolve_module_dir(module_cache_key string, imported_module string, sou
 		}
 	} else {
 		module_dir = prefs.get_module_path(imported_module, source_path)
+		if project_dir := fastc_project_module_shadowing_vlib(module_dir, imported_module, source_path, prefs) {
+			module_dir = project_dir
+		}
 	}
 	if prefs.building_v && !canonical && !prefs.target_libc_headers {
 		module_dir = os.real_path(module_dir)
 	}
 	module_path_cache[module_cache_key] = module_dir
 	return module_dir
+}
+
+// fastc_project_module_shadowing_vlib returns the project module that shadows the vlib
+// module `module_dir` for an import from a source of the project: a project module named
+// like a vlib module (Vox's `clipboard`) is preferred to vlib, as by the C backend's
+// resolver, from every project directory. Explicit `-path` search roots keep their order,
+// and imports from sources outside the project keep their own resolution.
+fn fastc_project_module_shadowing_vlib(module_dir string, imported_module string, source_path string, prefs &pref.Preferences) ?string {
+	root := prefs.module_resolution_root
+	if root == '' || prefs.module_search_paths.len > 0
+		|| !module_dir.starts_with(os.join_path_single(prefs.vroot, 'vlib') + os.path_separator) {
+		return none
+	}
+	top_name := imported_module.all_before('.')
+	if !os.is_dir(os.join_path_single(root, top_name))
+		|| !os.real_path(source_path).starts_with(root + os.path_separator) {
+		return none
+	}
+	if alias_path := pref.resolve_module_alias_path(root, imported_module) {
+		return alias_path
+	}
+	path := os.join_path_single(root, imported_module.replace('.', os.path_separator))
+	entries := os.ls(path) or { return none }
+	for entry in entries {
+		if entry.ends_with('.v') {
+			return path
+		}
+	}
+	return none
 }
 
 fn fastc_target_module_from_root(root string, module_name string) string {
@@ -1386,9 +1504,19 @@ fn fastc_module_source_files(module_dir string, prefs &pref.Preferences, mut mod
 // fastc_list_module_sources lists the backend-relevant .v files of `dir`.
 fn fastc_list_module_sources(dir string, prefs &pref.Preferences) []string {
 	mut module_files := []string{}
-	for module_file in prefs.without_excluded(pref.get_v_files_from_dir_for_target(dir, prefs.user_defines, prefs.target)) {
-		if fastc_source_file_matches_backend(module_file) {
-			module_files << module_file
+	mut source_dirs := [dir]
+	if manifest := vmod.from_file(os.join_path_single(dir, 'v.mod')) {
+		source_root := manifest.source_root(dir)
+		source_dirs = [source_root]
+		for subdir in manifest.unknown['subdirs'] or { []string{} } {
+			source_dirs << os.join_path_single(source_root, subdir)
+		}
+	}
+	for source_dir in source_dirs {
+		for module_file in prefs.without_excluded(pref.get_v_files_from_dir_for_target(source_dir, prefs.user_defines, prefs.target)) {
+			if fastc_source_file_matches_backend(module_file) && module_file !in module_files {
+				module_files << module_file
+			}
 		}
 	}
 	return module_files
@@ -1562,7 +1690,9 @@ fn fastc_module_lifecycle_calls(ordered_sources []FastcSourceFile, functions map
 				continue
 			}
 			if signature.parameter_types.ids.len > 0 {
-				return error('fastc parser does not support module `${hook_name}` with parameters in ${signature.path}')
+				// Only a parameterless `init`/`cleanup` is a lifecycle hook; a module API
+				// can still use the name for an ordinary function (`oniguruma.init(...)`).
+				continue
 			}
 			calls << if c_name := function_c_names[function_key] {
 				c_name
@@ -1574,7 +1704,7 @@ fn fastc_module_lifecycle_calls(ordered_sources []FastcSourceFile, functions map
 	return calls
 }
 
-fn fastc_generate_startup_initializers(ordered_sources []FastcSourceFile, constant_initializers map[string]string, global_initializers map[string]string, module_init_calls []string, function_c_names map[string]string) !string {
+fn fastc_generate_startup_initializers(ordered_sources []FastcSourceFile, constant_initializers map[string]string, global_initializers map[string]string, early_initializers map[string]string, module_init_calls []string, function_c_names map[string]string) !string {
 	mut seen_modules := map[string]bool{}
 	mut out := strings.new_builder(1024)
 	for source_file in ordered_sources {
@@ -1585,6 +1715,7 @@ fn fastc_generate_startup_initializers(ordered_sources []FastcSourceFile, consta
 		seen_modules[module_name] = true
 		constant_initializer := constant_initializers[module_name] or { '' }
 		global_initializer := global_initializers[module_name] or { '' }
+		out.write_string(early_initializers[module_name] or { '' })
 		out.write_string(constant_initializer)
 		out.write_string(global_initializer)
 		function_key := fastc_function_key(module_name, 'init')
@@ -1999,7 +2130,7 @@ fn fastc_source_contains_word(source string, word string) bool {
 	if word.len == 0 { return false }
 	mut start := 0
 	for {
-		index := source.index_after_(word, start)
+		index := fastc_source_text_index(source, word, start)
 		if index < 0 { return false }
 		if fastc_source_word_at(source, index, word) { return true }
 		start = index + word.len
@@ -2012,10 +2143,15 @@ fn fastc_source_contains_word(source string, word string) bool {
 @[direct_array_access]
 fn fastc_source_last_word_index(source string, word string) int {
 	if word.len == 0 { return -1 }
-	for i := source.len - word.len; i >= 0; i-- {
-		if source[i] == word[0] && fastc_source_word_at(source, i, word) { return i }
+	mut last := -1
+	mut start := 0
+	for {
+		index := fastc_source_text_index(source, word, start)
+		if index < 0 { break }
+		if fastc_source_word_at(source, index, word) { last = index }
+		start = index + word.len
 	}
-	return -1
+	return last
 }
 
 @[direct_array_access]

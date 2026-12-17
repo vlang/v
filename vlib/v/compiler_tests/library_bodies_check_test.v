@@ -4,7 +4,7 @@ import v.cmdexec
 const vexe = os.join_path(@VMODROOT, 'v' + $if windows { '.exe' } $else { '' })
 
 fn library_bodies_test_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_bodies_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_bodies_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
@@ -31,7 +31,7 @@ fn build_program_with_flags(source string, output string, mode string, flags []s
 	} else {
 		os.setenv('V_CHECK_LIBRARY_BODIES', mode, true)
 	}
-	mut args := ['-new-compiler', '-no-retry-compilation', '-v', '-nocache']
+	mut args := ['-no-retry-compilation', '-v', '-nocache']
 	args << flags
 	args << ['-o', output, source]
 	return cmdexec.run_with_timeout(vexe, args, 120_000)

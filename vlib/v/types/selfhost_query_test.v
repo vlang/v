@@ -163,7 +163,7 @@ fn test_scalar_loop_post_preserves_body_pointer_aliases_with_and_without_cached_
 	})
 	mut tc := TypeChecker.new(&a)
 	tc.disable_explicit_mutability = true
-	tc.cur_scope.insert('counter', Type(int_))
+	tc.cur_scope.insert_id(flat.source_type_id('counter'), 'counter', Type(int_))
 	base := {
 		'pointer': ['before']
 	}
@@ -310,9 +310,15 @@ fn test_branch_snapshots_keep_map_and_array_storage_independent() {
 		'key': [owner]
 	}
 	mut owner_snapshot := clone_scope_binding_owner_map(owners)
-	owner_snapshot['key'][0] = ScopeBindingOwner{ index: 2, name: 'changed' }
-	owner_snapshot['key'] << owner
-	assert owners['key'] == [owner]
+	// The map is unchanged while this checked pointer borrows its array header.
+	mut snapshot_owners := unsafe { &owner_snapshot['key'] or { panic('missing owner snapshot') } }
+	(*snapshot_owners)[0] = ScopeBindingOwner{ index: 2, name: 'changed' }
+	(*snapshot_owners) << owner
+	assert (owner_snapshot['key'] or { panic('missing owner snapshot') }) == [
+		ScopeBindingOwner{ index: 2, name: 'changed' },
+		owner,
+	]
+	assert (owners['key'] or { panic('missing owner') }) == [owner]
 }
 
 fn test_pointer_binding_merge_preserves_order_fallbacks_and_independent_values() {
@@ -386,7 +392,7 @@ fn test_empty_lexical_smartcast_filter_preserves_dynamic_types_and_range() {
 	mut a := flat.FlatAst.new()
 	id := selfhost_smartcast_index(mut a)
 	mut tc := TypeChecker.new(&a)
-	tc.build_direct_parent_index(&a)
+	tc.build_node_indexes(&a)
 	tc.smartcast_key_filter = &SmartcastKeyFilter{}
 	tc.smartcast_key_filter.arm(0, a.nodes.len - 1)
 	assert tc.smartcast_type(id) == none
@@ -420,7 +426,7 @@ fn test_empty_lexical_smartcast_filter_avoids_composite_key_allocations() {
 		mut a := flat.FlatAst.new()
 		id := selfhost_smartcast_index(mut a)
 		mut tc := TypeChecker.new(&a)
-		tc.build_direct_parent_index(&a)
+		tc.build_node_indexes(&a)
 		tc.lexical_smartcast_misses = []bool{len: a.nodes.len}
 		tc.smartcast_key_filter = &SmartcastKeyFilter{}
 		tc.smartcast_key_filter.arm(0, a.nodes.len - 1)
@@ -468,7 +474,7 @@ fn test_small_lexical_smartcast_filter_avoids_unrelated_index_key_allocations() 
 		mut a := flat.FlatAst.new()
 		id := selfhost_smartcast_index(mut a)
 		mut tc := TypeChecker.new(&a)
-		tc.build_direct_parent_index(&a)
+		tc.build_node_indexes(&a)
 		tc.lexical_smartcast_misses = []bool{len: a.nodes.len}
 		tc.smartcast_key_filter = &SmartcastKeyFilter{
 			lo:    0

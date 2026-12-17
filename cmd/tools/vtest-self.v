@@ -40,6 +40,149 @@ fn self_test_shard_for_file(path string, count int) int {
 	return int(hash % u64(count))
 }
 
+struct SelfTestChunk {
+	key            string
+	files          []SelfTestShardFile
+	weight         int
+	needs_autofree bool
+}
+
+struct SelfTestShardFile {
+	path           string
+	source         string
+	weight         int
+	needs_autofree bool
+}
+
+struct SelfTestShardPlan {
+	assignments map[string]int
+	sources     map[string]string
+}
+
+// self_test_shards assigns `files`, every test file of the checkout below the tested
+// folders, to `count` shards. The runner batches internal tests by module
+// and directory. Tests with no module clause or an explicit `module main` use the
+// smaller program batch limit by default. Shards get whole chunks in
+// decreasing order of weight. The weight is normally the file count and includes
+// estimated runtime for instrumented tests. When sharing the autofree compiler, pin
+// its probes together and reserve the cost of building it once. All runners compute
+// the same assignment and keep the sources for their shard so the test session can reuse them.
+fn self_test_shards(files []string, shard SelfTestShard, estimate_cost bool, share_autofree bool) SelfTestShardPlan {
+	main_chunk_size := if testing.test_batch_size() > 1 { testing.test_batch_size() } else { 1 }
+	module_chunk_size := if testing.test_module_batch_size() > 1 {
+		testing.test_module_batch_size()
+	} else {
+		1
+	}
+	mut sorted := files.clone()
+	sorted.sort()
+	mut groups := map[string][]SelfTestShardFile{}
+	mut group_keys := []string{}
+	for file in sorted {
+		source := os.read_file(file) or { '' }
+		module_name := self_test_source_module(source)
+		group := if module_name in ['', 'main'] {
+			vtest.test_import_group(source)
+		} else {
+			''
+		}
+		key := os.dir(file[vroot.len + 1..]).replace('\\', '/') + '\n' + group + '\n' + module_name
+		if key !in groups {
+			group_keys << key
+		}
+		groups[key] << SelfTestShardFile{
+			path:           file
+			source:         source
+			weight:         if estimate_cost { testing.test_file_weight(source) } else { 1 }
+			needs_autofree: share_autofree && testing.test_file_starts_autofree_compiler(source)
+		}
+	}
+	mut chunks := []SelfTestChunk{}
+	for key in group_keys {
+		group := groups[key]
+		// The key ends with the declared module, which is empty for standalone tests.
+		key_module := key.all_after_last('\n')
+		chunk_size := if key_module in ['', 'main'] { main_chunk_size } else { module_chunk_size }
+		for start := 0; start < group.len; start += chunk_size {
+			end := if start + chunk_size < group.len { start + chunk_size } else { group.len }
+			files_in_chunk := group[start..end]
+			mut weight := 0
+			for file in files_in_chunk {
+				weight += file.weight
+			}
+			chunks << SelfTestChunk{
+				key:            '${key}#${start / chunk_size}'
+				files:          files_in_chunk
+				weight:         weight
+				needs_autofree: files_in_chunk.any(it.needs_autofree)
+			}
+		}
+	}
+	chunks.sort_with_compare(fn (a &SelfTestChunk, b &SelfTestChunk) int {
+		if a.needs_autofree != b.needs_autofree {
+			return if a.needs_autofree { -1 } else { 1 }
+		}
+		if a.weight != b.weight {
+			return b.weight - a.weight
+		}
+		return compare_strings(a.key, b.key)
+	})
+	mut loads := []int{len: shard.count}
+	if chunks.len > 0 && chunks[0].needs_autofree {
+		loads[0] = testing.test_unit_compiler_build_weight
+	}
+	mut assignments := map[string]int{}
+	mut sources := map[string]string{}
+	for chunk in chunks {
+		mut target := 0
+		if !chunk.needs_autofree {
+			for index in 1 .. shard.count {
+				if loads[index] < loads[target] {
+					target = index
+				}
+			}
+		}
+		loads[target] += chunk.weight
+		for file in chunk.files {
+			assignments[file.path] = target
+			if target == shard.index && file.source != '' {
+				sources[file.path] = file.source
+			}
+		}
+	}
+	return SelfTestShardPlan{
+		assignments: assignments
+		sources:     sources
+	}
+}
+
+// self_test_source_module returns the module declared in the test source, or '' if absent.
+fn self_test_source_module(source string) string {
+	// The clause comes before any code: read lines only up to the first other one.
+	mut start := 0
+	for start < source.len {
+		end := source.index_after_('\n', start)
+		line_end := if end < 0 { source.len } else { end }
+		clean := source[start..line_end].trim_space()
+		start = line_end + 1
+		if clean.len == 0 || clean.starts_with('//') || clean.starts_with('@[') {
+			continue
+		}
+		if clean.starts_with('module ') {
+			return clean.all_after('module ').all_before('//').trim_space()
+		}
+		break
+	}
+	return ''
+}
+
+// self_test_may_select reports whether a runner can select the file at `path` as a test
+// (see self_test_matches_filename) on some host.
+fn self_test_may_select(path string) bool {
+	name := os.file_name(path)
+	return name.ends_with('.v') && name.contains('_test.')
+}
+
 struct Config {
 	run_just_essential     bool   = '${os.getenv('VTEST_JUST_ESSENTIAL')}${os.getenv('VTEST_SANDBOXED_PACKAGING')}' != ''
 	is_musl_ci             bool   = os.getenv('V_CI_MUSL') != ''
@@ -134,10 +277,17 @@ const skip_with_fsanitize_memory = [
 	'cmd/tools/vpm/install_version_input_test.v', // known flaky, for fsanitize_memory, due to using mbedtls
 	'cmd/tools/vpm/install_version_test.v', // known flaky, for fsanitize_memory, due to using mbedtls
 	'cmd/tools/vpm/update_test.v', // known flaky, for fsanitize_memory, due to using mbedtls
+	// These integration tests enter uninstrumented EGL/Mesa drivers, whose internal
+	// allocations MSan cannot track (libEGL fails in scandir64 during initialization).
+	// Keep CPU canvas tests instrumented; canvas CI, ASan and UBSan still run these.
+	'vlib/gg/canvas/gpu_context_linux_test.c.v',
+	'vlib/gg/canvas/gpu_surface_linux_test.v',
+	'vlib/gg/canvas/gpu_surface_test.v',
 	'vlib/net/tcp_simple_client_server_test.v',
 	'vlib/net/http/cookie_test.v',
 	'vlib/net/http/http_test.v',
 	'vlib/net/http/http_proxy_test.v',
+	'vlib/net/http/http_proxy_origin_form_test.v', // -d use_openssl: uninstrumented libcrypto trips MSan in OPENSSL_init_ssl
 	'vlib/net/http/status_test.v',
 	'vlib/net/http/header_test.v',
 	'vlib/net/http/server_test.v',
@@ -149,26 +299,17 @@ const skip_with_fsanitize_memory = [
 	'vlib/context/onecontext/onecontext_test.v', // spawn + channels + IError default field; tripped by MSan padding tracking
 	'vlib/orm/orm_test.v',
 	'vlib/orm/orm_sql_or_blocks_test.v',
-	'vlib/orm/orm_create_and_drop_test.v',
-	'vlib/orm/orm_dynamic_test.v',
+	'vlib/orm/orm_create_drop_and_references_test.v',
+	'vlib/orm/orm_dynamic_and_custom_operators_test.v',
 	'vlib/orm/orm_insert_test.v',
-	'vlib/orm/orm_insert_reserved_name_test.v',
 	'vlib/orm/orm_sum_type_insert_test.v',
-	'vlib/orm/orm_fn_calls_test.v',
-	'vlib/orm/orm_last_id_test.v',
-	'vlib/orm/orm_string_interpolation_in_where_test.v',
-	'vlib/orm/orm_interface_test.v',
-	'vlib/orm/orm_mut_db_test.v',
+	'vlib/orm/orm_interface_and_option_array_test.v',
 	'vlib/orm/orm_null_test.v',
-	'vlib/orm/orm_result_test.v',
-	'vlib/orm/orm_custom_operators_test.v',
-	'vlib/orm/orm_fk_test.v',
-	'vlib/orm/orm_nested_struct_test.v',
-	'vlib/orm/orm_references_test.v',
-	'vlib/orm/orm_option_array_test.v',
-	'vlib/orm/orm_option_time_test.v',
-	'vlib/orm/orm_order_by_custom_field_test.v',
-	'vlib/orm/orm_serial_attribute_test.v',
+	'vlib/orm/orm_result_and_string_interpolation_test.v',
+	'vlib/orm/orm_fk_and_last_id_test.v',
+	'vlib/orm/orm_nested_struct_and_mut_db_test.v',
+	'vlib/orm/orm_option_time_and_fn_calls_test.v',
+	'vlib/orm/orm_serial_and_custom_fields_test.v',
 	'vlib/orm/orm_option_subselect_test.v',
 	'vlib/orm/orm_save_test.v',
 	'vlib/orm/orm_upsert_test.v',
@@ -213,11 +354,9 @@ const skip_with_fsanitize_address = [
 	'vlib/gg/text_rendering_test.v', // depends on freetype/font assets not available under sanitize CI
 	'vlib/net/mbedtls/mbedtls_read_timeout_test.v', // network timing test, ASan-incompatible
 	'vlib/net/websocket/websocket_test.v',
-	'vlib/orm/orm_create_and_drop_test.v',
+	'vlib/orm/orm_create_drop_and_references_test.v',
 	'vlib/orm/orm_insert_test.v',
-	'vlib/orm/orm_insert_reserved_name_test.v',
 	'vlib/orm/orm_sum_type_insert_test.v',
-	'vlib/orm/orm_references_test.v',
 	'vlib/v/tests/websocket_client_default_read_timeout_test.v', // network timing
 	'vlib/v/tests/websocket_logger_interface_should_compile_test.v',
 	'vlib/v/tests/orm_enum_test.v',
@@ -232,11 +371,9 @@ const skip_with_fsanitize_address = [
 const skip_with_fsanitize_undefined = [
 	'do_not_remove',
 	'vlib/crypto/argon2/argon2_test.v', // UBSan flags shift in argon2 reference impl
-	'vlib/orm/orm_create_and_drop_test.v',
+	'vlib/orm/orm_create_drop_and_references_test.v',
 	'vlib/orm/orm_insert_test.v',
-	'vlib/orm/orm_insert_reserved_name_test.v',
 	'vlib/orm/orm_sum_type_insert_test.v',
-	'vlib/orm/orm_references_test.v',
 	'vlib/v/tests/orm_enum_test.v',
 	'vlib/v/tests/orm_sub_array_struct_test.v',
 	'vlib/v/tests/orm_handle_error_for_select_from_not_created_table_test.v',
@@ -249,7 +386,6 @@ const skip_with_fsanitize_undefined = [
 ]
 const skip_on_ubuntu_musl = [
 	'do_not_remove',
-	'cmd/tools/fast/bench_test.v', // parsing-only test compiles fast's main package, pulling db.sqlite and the host glibc .pc/header (sys/cdefs.h)
 	'vlib/arrays/parallel/parallel_test.v',
 	'vlib/builtin/js/array_test.js.v',
 	// crypto.ecdsa (and net.quic, which imports it -- added for
@@ -272,17 +408,13 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/crypto_stream_test.v',
 	'vlib/net/quic/frame_test.v',
 	'vlib/net/quic/handshake_confirm_test.v',
-	'vlib/net/quic/header_protection_test.v',
 	'vlib/net/quic/header_test.v',
 	'vlib/net/quic/initial_exchange_test.v',
 	'vlib/net/quic/initial_secrets_test.v',
-	'vlib/net/quic/key_update_test.v',
-	'vlib/net/quic/packet_number_space_test.v',
 	'vlib/net/quic/packet_number_test.v',
 	'vlib/net/quic/packet_protection_test.v',
 	'vlib/net/quic/retry_test.v',
 	'vlib/net/quic/tls13_certificate_chain_test.v',
-	'vlib/net/quic/tls13_certificate_test.v',
 	'vlib/net/quic/tls13_client_hello_test.v',
 	'vlib/net/quic/tls13_handshake_test.v',
 	'vlib/net/quic/tls13_keyschedule_test.v',
@@ -291,7 +423,6 @@ const skip_on_ubuntu_musl = [
 	'vlib/net/quic/tls13_server_hello_test.v',
 	'vlib/net/quic/transport_parameters_test.v',
 	'vlib/net/quic/varint_test.v', // pure V, no OpenSSL of its own -- but V compiles net.quic as one package, so a sibling file's #include failure still fails this file's build
-	'vlib/net/quic/version_negotiation_test.v',
 	'vlib/db/pg_sqlite_consistency_test.v', // pg + sqlite dev headers pull in glibc-only sys/cdefs.h on musl-gcc
 	'vlib/db/sqlite/sqlite_test.v',
 	'vlib/db/sqlite/sqlite_orm_test.v',
@@ -306,34 +437,23 @@ const skip_on_ubuntu_musl = [
 	'vlib/gg/multiwindow_gl_readback_helpers_d_gg_multiwindow_test.v',
 	'vlib/gg/multiwindow_wayland_services_d_gg_multiwindow_test.v',
 	'vlib/x/multiwindow/service_native_win32_no_flag_test.v',
-	'vlib/sokol/gfx/metal_private_hook_contract_test.v',
 	'vlib/orm/orm_test.v',
 	'vlib/orm/orm_sql_or_blocks_test.v',
-	'vlib/orm/orm_create_and_drop_test.v',
-	'vlib/orm/orm_dynamic_test.v',
+	'vlib/orm/orm_create_drop_and_references_test.v',
+	'vlib/orm/orm_dynamic_and_custom_operators_test.v',
 	'vlib/orm/orm_insert_test.v',
-	'vlib/orm/orm_insert_reserved_name_test.v',
 	'vlib/orm/orm_sum_type_insert_test.v',
-	'vlib/orm/orm_fn_calls_test.v',
 	'vlib/orm/orm_null_test.v',
-	'vlib/orm/orm_last_id_test.v',
-	'vlib/orm/orm_string_interpolation_in_where_test.v',
-	'vlib/orm/orm_interface_test.v',
-	'vlib/orm/orm_mut_db_test.v',
-	'vlib/orm/orm_result_test.v',
-	'vlib/orm/orm_custom_operators_test.v',
-	'vlib/orm/orm_fk_test.v',
-	'vlib/orm/orm_nested_struct_test.v',
-	'vlib/orm/orm_references_test.v',
-	'vlib/orm/orm_option_array_test.v',
-	'vlib/orm/orm_option_time_test.v',
-	'vlib/orm/orm_order_by_custom_field_test.v',
-	'vlib/orm/orm_serial_attribute_test.v',
+	'vlib/orm/orm_interface_and_option_array_test.v',
+	'vlib/orm/orm_result_and_string_interpolation_test.v',
+	'vlib/orm/orm_fk_and_last_id_test.v',
+	'vlib/orm/orm_nested_struct_and_mut_db_test.v',
+	'vlib/orm/orm_option_time_and_fn_calls_test.v',
+	'vlib/orm/orm_serial_and_custom_fields_test.v',
 	'vlib/orm/orm_option_subselect_test.v',
 	'vlib/orm/orm_func_test.v',
 	'vlib/orm/orm_module_table_prefix/orm_module_table_prefix_test.v',
 	'vlib/orm/orm_where_in_test.v',
-	'vlib/sokol/gfx/gfx_test.v', // sokol_app.h needs GL/gl.h, not installed in the musl Docker image
 	'vlib/v/tests/concurrency/shared_nested_lock_runtime_test.v', // nested shared lock times out on the musl image
 	'vlib/v/tests/orm_bulk_insert_update_test.v',
 	'vlib/v/tests/orm_enum_test.v',
@@ -367,6 +487,22 @@ const skip_on_ubuntu_musl = [
 	'vlib/ncurses/ncurses_test.v',
 	'vlib/v/tests/fixed_array_update_c_struct_alias_test.v',
 ]
+
+// On Linux, every file of gg.canvas includes EGL/OpenGL headers. The musl
+// Docker image has neither for musl-gcc (`EGL/egl.h: No such file or directory`), so
+// none of the module's tests can compile there.
+const skip_dirs_on_ubuntu_musl = [
+	'vlib/sokol/audio', // requires musl-native ALSA headers
+	'vlib/sokol/gfx', // sokol_app.h requires musl-native OpenGL and X11 headers
+	'vlib/sokol/sapp', // the sapp module includes sokol_app.h, which needs X11/Xlib.h
+	'vlib/gg/canvas',
+]
+
+// FastC's tests compile and link its C output with direct `cc`/`clang` calls and
+// POSIX-only assumptions (no `-municode` for its `wmain`, `/` paths, ...). Until they
+// are ported, they are not run on Windows; fastc_ci.yml still checks that FastC builds
+// and runs a program there.
+const skip_dirs_on_windows = ['v/gen/fastc']
 
 fn Config.init(vargs []string, targs []string) !Config {
 	mut cfg := Config{}
@@ -431,9 +567,9 @@ fn Config.init(vargs []string, targs []string) !Config {
 	return cfg
 }
 
-fn self_test_matches_filename(path string) bool {
+fn self_test_matches_filename(path string, node_present bool) bool {
 	if path.ends_with('_test.v') || path.ends_with('_test.c.v')
-		|| (testing.is_node_present && path.ends_with('_test.js.v')) {
+		|| (node_present && path.ends_with('_test.js.v')) {
 		return true
 	}
 	name := os.file_name(path)
@@ -468,19 +604,15 @@ fn main() {
 	}
 	mut vargs := os.args[1..args_idx].clone()
 	requested_args := os.split_args(os.getenv('VFLAGS')) or { panic(err) }
-	mut all_requested_args := requested_args.clone()
-	all_requested_args << vargs
-	strict_v3 := ('-new-compiler' in all_requested_args && '-old-compiler' !in all_requested_args)
-		|| os.getenv('V_MACOS_V3_NO_FALLBACK') == '1'
-	if strict_v3 {
-		// Apply environment flags to test compilation, without leaking a host C
-		// compiler choice into nested compiler invocations (for example FastC).
-		if vargs.len < requested_args.len || vargs[..requested_args.len] != requested_args {
-			vargs = requested_args.clone()
-			vargs << os.args[1..args_idx]
-		}
-		os.unsetenv('VFLAGS')
+	// Apply environment flags to test compilation without leaking them into nested builds.
+	if vargs.len < requested_args.len || vargs[..requested_args.len] != requested_args {
+		vargs = requested_args.clone()
+		vargs << os.args[1..args_idx]
 	}
+	os.unsetenv('VFLAGS')
+	// Nested builds a test drives itself can pass the session flags explicitly.
+	session_vargs := vtest.session_flags(vargs)
+	os.setenv('VTEST_VFLAGS', session_vargs, true)
 	targs := os.args#[args_idx + 1..]
 	cfg := Config.init(vargs, targs) or {
 		eprintln(err)
@@ -493,27 +625,52 @@ fn main() {
 	}
 	mut tpaths := map[string]bool{}
 	mut tpaths_ref := &tpaths
+	// Every test file of the checkout, whichever this host selects: what the shards
+	// are computed from (see self_test_shards).
+	mut shard_paths := []string{}
+	mut shard_paths_ref := &shard_paths
+	node_present := testing.is_node_present()
 	for dir in cfg.test_dirs {
-		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref] (p string) {
-			if self_test_matches_filename(p) {
+		os.walk(os.join_path(vroot, dir), fn [mut tpaths_ref, mut shard_paths_ref, node_present] (p string) {
+			if self_test_matches_filename(p, node_present) {
 				unsafe {
 					tpaths_ref[p] = true
 				}
 			}
+			if self_test_may_select(p) && !p.contains('testdata' + os.path_separator) {
+				unsafe {
+					shard_paths_ref << p
+				}
+			}
 		})
+	}
+	shard_plan := if shard.count > 1 {
+		self_test_shards(shard_paths, shard, cfg.sanitize_memory || cfg.is_msan_compiler,
+			cfg.is_msan_compiler && !cfg.sanitize_memory)
+	} else {
+		SelfTestShardPlan{}
 	}
 	mut all_test_files := tpaths.keys()
 	if cfg.run_just_essential {
 		all_test_files = essential_list.map(os.join_path(vroot, it))
 	}
-	mut tsession := testing.new_test_session(vargs.map(self_test_argument(it)).join(' '), true)
+	mut tsession := testing.new_test_session(session_vargs, true)
 	tsession.exec_mode = .compile_and_run
 	tsession.files << all_test_files.filter(!it.contains('testdata' + os.path_separator)
-		&& (shard.count == 1 || self_test_shard_for_file(it, shard.count) == shard.index))
+		&& (shard.count == 1 || (shard_plan.assignments[it] or { self_test_shard_for_file(it, shard.count) }) == shard.index))
 	// The compiler tests have their own driver, so they are excluded from `v test-self`.
 	for test_dir in temporarily_disabled_self_test_vlib_dirs {
-		dir_fragment := '${os.path_separator}vlib${os.path_separator}${test_dir}${os.path_separator}'
+		// `test_dir` is written with `/`; the test paths use the platform separator.
+		test_path := test_dir.replace('/', os.path_separator)
+		dir_fragment := '${os.path_separator}vlib${os.path_separator}${test_path}${os.path_separator}'
 		tsession.skip_files << tsession.files.filter(it.contains(dir_fragment))
+	}
+	$if windows {
+		for test_dir in skip_dirs_on_windows {
+			test_path := test_dir.replace('/', os.path_separator)
+			dir_fragment := '${os.path_separator}vlib${os.path_separator}${test_path}${os.path_separator}'
+			tsession.skip_files << tsession.files.filter(it.contains(dir_fragment))
+		}
 	}
 	if vtest.skip_ownership_autofree_tests() {
 		tsession.skip_files << tsession.files.filter(vtest.is_ownership_autofree_test(it))
@@ -547,6 +704,10 @@ fn main() {
 	}
 	if cfg.is_ubuntu_musl_ci {
 		tsession.skip_files << skip_on_ubuntu_musl
+		for dir in skip_dirs_on_ubuntu_musl {
+			dir_prefix := os.join_path(vroot, dir) + os.path_separator
+			tsession.skip_files << tsession.files.filter(it.starts_with(dir_prefix))
+		}
 		tsession.custom_defines << 'self_ubuntu_musl_ci'
 	}
 	// dump(tsession.skip_files)
@@ -560,18 +721,11 @@ fn main() {
 	}
 	tsession.skip_files = tsession.skip_files.map(os.abs_path)
 	tsession.session_start(title)
-	tsession.test()
+	tsession.test_with_sources(shard_plan.sources)
 	tsession.session_stop(title)
 	flush_stdout()
 	if tsession.benchmark.nfail > 0 {
 		eprintln('\nError: failed ${tsession.benchmark.nfail} times.\n')
 		exit(1)
 	}
-}
-
-fn self_test_argument(arg string) string {
-	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
-		return arg
-	}
-	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
 }

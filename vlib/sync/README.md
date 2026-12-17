@@ -2,15 +2,59 @@
 
 `sync` provides cross platform handling of concurrency primitives.
 
+Linux amd64 and arm64 C builds with `-freestanding` use process-private futexes for
+`Mutex`, `RwMutex`, and `Semaphore`, including without `-d vlibc`. Their zero values
+are usable. Contended waits park in the kernel; semaphore timed waits retain a
+monotonic deadline across signals and spurious wakes. Reader/writer locks give
+queued writers priority over new readers. Semaphore counts range from zero through
+`u32`'s maximum; posting beyond that maximum panics without wrapping the count.
+`sync.thread_id()` uses the kernel thread ID on these targets. Other targets keep
+their existing native synchronization backends.
+
 On FreeBSD, mutexes store native `pthread_mutex_t` and `pthread_rwlock_t` values.
 
 On macOS and default pthread platforms, zero-value `RwMutex` try locks initialize the native lock
 and wait for concurrent first-use initialization to finish before acquiring it.
 
+`WaitGroup.go` keeps callbacks and captured data visible to Boehm while Windows worker threads
+are waiting to start.
+
 Channels can carry function values, including aliases such as `type Task = fn ()`.
 Function channels support explicit capacities and default initialization in structs
 and globals. Arrays of channels can use an explicit `init` expression to initialize
 each channel. A received function value can be called normally.
+
+## Task groups
+
+Use `with_task_group[T](body)` for a scope that joins every spawned task before
+returning, including when `body` returns early or propagates an error:
+
+```v
+import sync
+
+results := sync.with_task_group[int](fn (mut group sync.TaskGroup[int]) ! {
+	for i in 0 .. 4 {
+		id := i
+		group.spawn(fn [id] () !int {
+			return id * 10
+		})!
+	}
+})!
+assert results == [0, 10, 20, 30]
+```
+
+Results follow submission order. A child error cancels the group; the first child
+error is returned after all tasks finish. If the body returns an error, the helper
+cancels and joins the tasks before returning the body error, which takes precedence
+over child errors. The helper owns waiting, so `wait()` on its group returns an error.
+
+Tasks can use `ctx := group.context()` and `ctx.check_cancelled()!` to cooperate
+with cancellation. A task that ignores cancellation must still finish before the
+helper returns. Neither cancellation nor normal scope completion forcibly stops it.
+
+`new_task_group[T]()` exposes manual lifetime management: spawn tasks and call `wait()`
+once, including on early and error return paths. Dropping the group or calling `cancel()`
+does not join its tasks. Spawning after `wait()` starts or calling it twice returns an error.
 
 ## Barrier
 
@@ -51,6 +95,14 @@ builtin maps; pointer keys use pointer identity even when their pointed-to data 
 `range` snapshots each shard before calling the callback, so callbacks can mutate the map.
 It visits each snapshot entry until the callback returns `false`; concurrent additions and
 removals may or may not be reflected. Locks protect map operations, not objects stored as values.
+
+`sync.new_map[K, V]()` creates a simpler map guarded by a single mutex. `sync.Map[K, V]{}`
+is also ready to use. Share the same instance by reference between workers; do not copy it.
+`load(key)` returns `(value, found)`, with the value type's default when the key is absent
+(`nil` for pointer values). A stored `nil` is still present and returns `found == true`.
+`store`, `delete`, `has`, `len`, and `clear` each run under the mutex. `keys()` and `values()`
+return snapshots in unspecified order. Separate snapshot calls can observe different changes;
+the returned values are shallow copies, so shared referenced data needs its own synchronization.
 
 ## Phaser and StampedLock
 
@@ -103,3 +155,20 @@ initialization. The initializer must not reenter `get()` on the same LazyLock.
 Construct these cells with their factory functions and share the returned pointers.
 The locks protect initialization and retrieval; a returned pointer, map, or array may
 alias the stored data. Synchronize any later mutation of shared returned data separately.
+
+## Freestanding synchronization
+
+AMD64 macOS C freestanding uses the same zero-value mutex, semaphore and reader-writer
+lock algorithms as Linux freestanding, parking with XNU ULock word waits instead
+of pthreads. Timed waits retain their original monotonic deadline across signals
+and spurious wakes. Hosted builds and ARM64 macOS retain their native synchronization backend.
+
+## Reference-counted atomics
+
+With ownership checking enabled, `sync.arc.new_atomic(value)` creates an
+`arc.Atomic[T]` whose clones share the same atomic storage. Move a clone to
+each worker. Each owner releases its reference when it is dropped.
+
+The methods support the same operations and value types as
+`stdatomic.AtomicVal[T]`. Ownership checking validates the type of the stored
+value at thread boundaries.

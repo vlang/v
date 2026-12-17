@@ -1,28 +1,30 @@
 module ssa
 
+import v.flat
+
 fn (mut b Builder) register_native_string_format_helpers() {
-	for name in ['v3_string_zpad', 'v3_f64_zpad'] {
+	for name in ['v_string_zpad', 'v_f64_zpad'] {
 		id := b.register_synthetic_function(name, b.str_type, [b.str_type, b.i32_type])
-		b.generate_native_string_zpad_body(id, name == 'v3_f64_zpad')
+		b.generate_native_string_zpad_body(id, name == 'v_f64_zpad')
 	}
 	for name, value_type in {
-		'v3_int_zpad': b.i32_type
-		'v3_i64_zpad': b.i64_type
-		'v3_u64_zpad': b.u64_type
+		'v_int_zpad': b.resolve_type(flat.source_type_int)
+		'v_i64_zpad': b.i64_type
+		'v_u64_zpad': b.u64_type
 	} {
 		id := b.register_synthetic_function(name, b.str_type, [value_type, b.i32_type])
-		b.generate_native_int_zpad_body(id, value_type, name == 'v3_u64_zpad')
+		b.generate_native_int_zpad_body(id, value_type, name == 'v_u64_zpad')
 	}
-	upper_id := b.register_synthetic_function('v3_string_upper_ascii', b.str_type, [b.str_type])
+	upper_id := b.register_synthetic_function('v_string_upper_ascii', b.str_type, [b.str_type])
 	b.generate_native_upper_ascii_body(upper_id)
-	plus_id := b.register_synthetic_function('v3_string_plus_sign', b.str_type, [b.str_type])
+	plus_id := b.register_synthetic_function('v_string_plus_sign', b.str_type, [b.str_type])
 	b.generate_native_plus_sign_body(plus_id)
-	rpad_id := b.register_synthetic_function('v3_string_rpad_zero', b.str_type, [
+	rpad_id := b.register_synthetic_function('v_string_rpad_zero', b.str_type, [
 		b.str_type,
 		b.i32_type,
 	])
 	b.generate_native_rpad_zero_body(rpad_id)
-	char_id := b.register_synthetic_function('v3_char_string', b.str_type, [b.i32_type])
+	char_id := b.register_synthetic_function('v_char_string', b.str_type, [b.i32_type])
 	b.generate_char_string_body(char_id)
 	b.register_native_float_format_helpers()
 }
@@ -42,7 +44,7 @@ fn (mut b Builder) generate_native_string_zpad_body(func_id int, is_float bool) 
 	data_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 0)
 	len_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 1)
 	data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
-	len32 := b.block_instr1(.load, entry, b.i32_type, len_ptr)
+	len32 := b.block_load_native_int(entry, len_ptr)
 	len := b.block_instr1(.zext, entry, b.i64_type, len32)
 	already_wide := b.block_instr2(.ge, entry, b.i1_type, len32, width)
 	original := b.m.add_block(func_id, 'zpad_original')
@@ -84,7 +86,7 @@ fn (mut b Builder) generate_native_string_zpad_body(func_id int, is_float bool) 
 		is_digit := b.block_instr2(.and_, check_digit, b.i1_type, at_least_zero, at_most_nine)
 		b.block_instr3(.br, check_digit, b.void_type, is_digit, ValueID(check_width), ValueID(space_pad))
 		b.block_instr3(.br, check_width, b.void_type, already_wide, ValueID(original), ValueID(pad))
-		pad_ref := b.m.add_value(.func_ref, b.str_type, 'v3_string_pad', b.fn_ids['v3_string_pad'])
+		pad_ref := b.m.add_value(.func_ref, b.str_type, 'v_string_pad', b.fn_ids['v_string_pad'])
 		zero32 := b.m.get_or_add_const(b.i32_type, '0')
 		space_result := b.block_instr4(.call, space_pad, b.str_type, pad_ref, s, width, zero32)
 		b.block_instr1(.ret, space_pad, b.void_type, space_result)
@@ -131,7 +133,7 @@ fn (mut b Builder) generate_native_int_zpad_body(func_id int, value_type TypeID,
 		convert_ref := b.m.add_value(.func_ref, b.str_type, 'int_str', b.fn_ids['int_str'])
 		b.block_instr2(.call, entry, b.str_type, convert_ref, widened)
 	}
-	pad_ref := b.m.add_value(.func_ref, b.str_type, 'v3_string_zpad', b.fn_ids['v3_string_zpad'])
+	pad_ref := b.m.add_value(.func_ref, b.str_type, 'v_string_zpad', b.fn_ids['v_string_zpad'])
 	result := b.block_instr3(.call, entry, b.str_type, pad_ref, text, width)
 	b.block_instr1(.ret, entry, b.void_type, result)
 }
@@ -146,7 +148,7 @@ fn (mut b Builder) generate_native_upper_ascii_body(func_id int) {
 	data_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 0)
 	len_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 1)
 	data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
-	len32 := b.block_instr1(.load, entry, b.i32_type, len_ptr)
+	len32 := b.block_load_native_int(entry, len_ptr)
 	len := b.block_instr1(.zext, entry, b.i64_type, len32)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	one := b.m.get_or_add_const(b.i64_type, '1')
@@ -196,7 +198,7 @@ fn (mut b Builder) generate_native_plus_sign_body(func_id int) {
 	s_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.str_type))
 	b.block_instr2(.store, entry, b.void_type, s, s_slot)
 	len_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 1)
-	len := b.block_instr1(.load, entry, b.i32_type, len_ptr)
+	len := b.block_load_native_int(entry, len_ptr)
 	zero := b.m.get_or_add_const(b.i32_type, '0')
 	nonempty := b.block_instr2(.gt, entry, b.i1_type, len, zero)
 	check_sign := b.m.add_block(func_id, 'plus_sign_check')
@@ -227,13 +229,13 @@ fn (mut b Builder) generate_native_rpad_zero_body(func_id int) {
 	s_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.str_type))
 	b.block_instr2(.store, entry, b.void_type, s, s_slot)
 	len_ptr := b.block_struct_field_ptr(entry, s_slot, b.str_type, 1)
-	len32 := b.block_instr1(.load, entry, b.i32_type, len_ptr)
+	len32 := b.block_load_native_int(entry, len_ptr)
 	already_wide := b.block_instr2(.ge, entry, b.i1_type, len32, width)
 	original := b.m.add_block(func_id, 'rpad_original')
 	pad := b.m.add_block(func_id, 'rpad_fill')
 	b.block_instr3(.br, entry, b.void_type, already_wide, ValueID(original), ValueID(pad))
 	b.block_instr1(.ret, original, b.void_type, s)
-	pad_ref := b.m.add_value(.func_ref, b.str_type, 'v3_string_pad', b.fn_ids['v3_string_pad'])
+	pad_ref := b.m.add_value(.func_ref, b.str_type, 'v_string_pad', b.fn_ids['v_string_pad'])
 	left := b.m.get_or_add_const(b.i32_type, '1')
 	result := b.block_instr4(.call, pad, b.str_type, pad_ref, s, width, left)
 	b.block_instr2(.store, pad, b.void_type, result, s_slot)

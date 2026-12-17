@@ -17,13 +17,12 @@ mut:
 // several fields of one type do not evict each other.
 @[inline]
 fn type_recent_slot(id u32, field string) int {
-	if field.len == 0 {
-		return int(id & 1023)
-	}
+	if field.len == 0 { return int(id & 1023) }
 	mix := id ^ (u32(field.len) << 3) ^ (u32(unsafe { field.str[0] }) << 5) ^ (u32(unsafe { field.str[field.len - 1] }) << 1)
 	return int((mix ^ (mix >> 10)) & 1023)
 }
 
+@[direct_array_access]
 fn (mut cache TypeRecentCache) get(module_name string, id u32, field string) (i8, u32) {
 	slot := type_recent_slot(id, field)
 	if cache.states[slot] != 0 && cache.types[slot] == id
@@ -33,6 +32,7 @@ fn (mut cache TypeRecentCache) get(module_name string, id u32, field string) (i8
 	return 0, 0
 }
 
+@[direct_array_access]
 fn (mut cache TypeRecentCache) put(module_name string, id u32, field string, state i8, result u32) {
 	slot := type_recent_slot(id, field)
 	// Keep the owned spellings when the slot already holds equal ones.

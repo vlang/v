@@ -20,9 +20,13 @@ retain their prototypes. Native backends retain C declarations without rooting s
 V functions.
 Mark C functions supplied by linked objects with `@[c_extern]` so their prototypes remain
 available even when the same V file includes an unrelated system header.
+Android's `android_print` runtime helper retains its prototype with system headers too.
+The helper comes from a linked builtin object, rather than an Android SDK header.
 With `-target-libc-headers`, `<errno.h>` owns the errno accessor declarations.
 This avoids conflicting `i32*` prototypes on targets whose `int32_t` is `long`,
 such as ARM newlib.
+V still supplies its internal `qsort_callback_func` alias for the native C callback type,
+including in freestanding builds that use target libc headers.
 Explicit headers for other C libraries remain included. Core SDK headers are also
 restored when another binding requests headers, so native declarations stay authoritative
 regardless of source collection order.
@@ -43,6 +47,10 @@ An explicit Mach SDK header remains authoritative when supplied by the applicati
 On FreeBSD and OpenBSD, builds with system headers include `<sys/sysctl.h>` for
 `os.executable()` and retain its native `sysctl` declaration. Headerless builds supply
 the sysctl constants and prototype directly.
+
+On Linux, Android, Termux, FreeBSD and OpenBSD, builds with system headers use the native
+`sem_*` declarations from `<semaphore.h>`, including when compiling cached modules.
+Headerless builds retain V's semaphore prototypes.
 
 Win32 API names in headerless C declarations receive `WINAPI` and their wide export
 names only for Windows targets. On other targets, names such as `Sleep` and `CreateFile`
@@ -76,6 +84,8 @@ On macOS, existing or external object inputs still select the platform C compile
 Wrappers that expand Boehm allocation macros include the collector header explicitly.
 Warm incremental builds share the cached declaration prefix's string storage and retain
 new program literals and cleanup hooks after source edits.
+Top-level assembly definitions stay with their declaring module or program, outside the shared
+declaration prefix used by cached and parallel C builds.
 Warm builds using `os` also retain system-header ownership, so platform stat macros do not
 conflict with compatibility declarations. Windows standalone and custom-libc builds keep
 their required native layouts.
@@ -110,18 +120,36 @@ The BSD constants used by `os.executable()` are defined in V. The current compil
 supplies an internal capability define and omits the compatibility headers.
 FreeBSD resident memory lookup also uses V-owned sysctl identifiers without `libprocstat`.
 
-Portable `-os cross` snapshots and `-is_o` objects embed their V-owned native runtime helpers,
-so standalone C consumers do not need helper paths from the compiler checkout. These modes
+Portable `-os cross` snapshots and `-is_o` objects embed the definitions of their V-owned native
+runtime helpers. Portable output still includes helper headers, such as `vlib/os/fd_poll.h` or
+`vlib/builtin/core_windows.h`, by their absolute path in the generating checkout, so a C
+consumer on another machine needs a V checkout at that path. These modes
 and `-no-builtin` use compatibility headers when complete V bindings are unavailable.
 On Linux, these system headers supply the `syscall` declaration for the thread ID helper.
 Headerless output retains its own declaration, so object builds avoid redeclaring it with
 different linkage attributes.
 
+Portable C program output (`-cross` or `-os cross`) omits Boehm GC by default.
+To keep it, specify `-gc boehm` and supply the headers and library on the target.
+An explicit Boehm mode also applies to C source output for a specific foreign target.
+
+When portable C output includes a `#flag` whose `$first_existing` paths are all missing
+on the host, V keeps the first path as a link input for the target. With
+`$when_first_existing`, V still drops the flag if none of the paths exist locally.
+
 Portable compiler snapshots generated with `-cross cmd/v` or `-os cross cmd/v` supply
-their runtime declarations and helper definitions from V without include directives on
-the supported hosted targets, except explicit Windows targets. Windows compiler snapshots
-use the Windows SDK and embed the native stream, clock, thread, tool-cache, and atomic helpers,
-so they can be compiled and linked without native objects from the generating checkout.
+most of their runtime declarations and helper definitions from V. With 8-byte pointers, the
+snapshot defaults to its own libc declarations (`__V_HEADERLESS_LIBC=1`). With 4-byte pointers,
+it uses system headers and reads additional checkout headers such as `vlib/os/fd_poll.h` and
+`vlib/v/driver/native_object_cache.h`. Platform-specific includes have separate guards. On
+64-bit Linux, the snapshot compiles without a V checkout.
+
+Windows compiler snapshots use the Windows SDK
+and embed the native stream, clock, thread, tool-cache, and atomic helpers, so they can be linked
+without native objects from the generating checkout; they still include headers such as
+`vlib/builtin/core_windows.h`, and for TinyCC and MSVC `thirdparty/stdatomic/win/atomic.h`,
+from it. `cmd/tools/gen_vc` rewrites these includes to paths
+relative to a V checkout for the published `vc/v.c` and `vc/v_win.c`.
 They retain the complete compiler runtime and disable the platform signal handler.
 The text of includes inside compiler string literals is still present for other generated programs.
 

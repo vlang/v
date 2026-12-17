@@ -1,16 +1,10 @@
 name: TCC bundle automation contract
 
 on:
-  push:
-    branches:
-      - master
+  workflow_call:
 
 permissions:
   contents: read
-
-concurrency:
-  group: tccbin-automation-contract-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
 
 jobs:
   contract-worker:
@@ -61,8 +55,11 @@ jobs:
       - name: Build the local compiler
         run: |
           make local=1
-          ./v -o ./vnew cmd/v
+          VFLAGS= sh cmd/tools/build_vprod.sh ./v ./vnew clang
       - name: Validate schemas, fixtures, and pure control-plane models
+        env:
+          # bootstrap_contract_test.v builds V from the pinned VC snapshot three times.
+          VTEST_TIMEOUT: '600'
         run: |
           ./vnew -silent test thirdparty/tccbin_automation/tests/
           ./vnew run thirdparty/tccbin_automation/bin/cmd contract
@@ -91,7 +88,7 @@ jobs:
       - name: Build the local compiler
         run: |
           make
-          ./v -o ./vnew cmd/v
+          VFLAGS= sh cmd/tools/build_vprod.sh ./v ./vnew clang
       - name: Exercise the no-write execution path
         run: ./vnew run thirdparty/tccbin_automation/bin/cmd dry-run
 

@@ -557,7 +557,7 @@ fn main() {
 	assert c_source.contains('Map_string_int* values;'), c_source
 	assert c_source.contains('*(copy.values)'), c_source
 	assert c_source.contains('*(registry.values)'), c_source
-	assert c_source.contains('(Map_string_int*)v_fastc_interface_box'), c_source
+	assert c_source.contains('(Map_string_int*)v_fastc_heap_copy'), c_source
 }
 
 fn test_fastc_chunk_bounds_reserve_files_for_later_workers() {
@@ -1296,7 +1296,7 @@ fn main() {
 	assert c_source.contains('args->result = configured(args->arg0, args->arg1);'), c_source
 	assert c_source.contains('__vf_sd.value=(default_value());'), c_source
 	assert c_source.contains('.value=(__vf_sf_0)'), c_source
-	assert c_source.contains('v_fastc_interface_box(&(PointerConfig){0}, sizeof(PointerConfig))'), c_source
+	assert c_source.contains('v_fastc_heap_copy(&(PointerConfig){0}, sizeof(PointerConfig))'), c_source
 }
 
 fn test_selfhost_spawn_accepts_shared_named_params_field() {
@@ -1355,7 +1355,7 @@ fn twice(value int) int {
 	assert c_source.contains('setvbuf(stdout, NULL, _IONBF, 0);')
 	assert !c_source.contains('v.flat')
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1383,7 +1383,7 @@ pub fn answer() int {
 	assert c_source.contains('int ${fastc_c_main_name(prefs)}(void) {'), c_source
 	assert c_source.contains('\tsetvbuf(stdout, NULL, _IONBF, 0);\n\treturn 0;'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_declaration_only_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_declaration_only_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1416,7 +1416,7 @@ fn main() {
 	assert c_source.contains('v_fastc_string_pad(name, 10, false)'), c_source
 	assert c_source.contains('v_fastc_string_pad(name, 10, true)'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_interpolation_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_interpolation_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1464,7 +1464,7 @@ fn main() {
 	assert c_source.contains('alias_combined=builtin__string_plus_many(2, (string[]){alias_combined,((Str)("y"))});'), c_source
 	assert c_source.count('builtin__string_eq(__v') >= 2, c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_string_concat_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_string_concat_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1496,7 +1496,7 @@ fn main() {
 
 fn test_c_directives_preserve_order_and_resolve_source_paths() {
 	prefs := pref.new_preferences()
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_directives_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_directives_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'src')) or { panic(err) }
 	defer {
@@ -1572,7 +1572,7 @@ fn main() {
 	assert definition_index > if_index
 	assert endif_index > definition_index
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_conditional_scope_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_conditional_scope_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1591,7 +1591,7 @@ fn main() {
 
 fn test_c_directive_vmodroot_falls_back_to_source_directory() {
 	prefs := pref.new_preferences()
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_manifestless_directive_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_manifestless_directive_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1618,7 +1618,7 @@ fn main() {}
 }
 
 fn test_selfhost_module_pseudo_values_use_the_source_manifest() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_module_pseudo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_module_pseudo_${os.getpid()}')
 	compiler_root := os.join_path(root, 'compiler')
 	module_root := os.join_path(root, 'modules', 'dep')
 	os.rmdir_all(root) or {}
@@ -1708,7 +1708,7 @@ fn main() {
 	assert c_source.contains('bool valid_codepoint = magnitude <= 1114111;'), c_source
 	assert !c_source.contains('magnitude <= 1114111 ? (unsigned)magnitude : 65533'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_primitive_interpolation_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_primitive_interpolation_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1747,7 +1747,7 @@ fn main() {
 	assert c_source.contains('v_fastc_string_pad(((Text)("x")), 3, false)'), c_source
 	assert c_source.contains('Custom_str(((Custom)(2)))'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_alias_interpolation_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_alias_interpolation_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2043,7 +2043,7 @@ fn main() {
 	assert c_source.contains('fputs(value ? value : "", stdout)'), c_source
 	assert c_source.contains('puts(value ? value : "")'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_zero_string_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_zero_string_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2128,7 +2128,7 @@ fn test_c_build_directives_are_rejected_instead_of_discarded() {
 		assert !skipped.contains('ws2_32'), skipped
 	}
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_imported_c_flag_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_imported_c_flag_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'dependency')) or { panic(err) }
 	defer {
@@ -2179,7 +2179,7 @@ fn test_separate_library_operand_flag_is_skipped() {
 	// targets, so look for the flag/operand pair rather than an exact list. The
 	// define-mixing path skips `-I`/`-L` separate operands the same way, and
 	// those operands are resolved against the source directory.
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_separate_lib_operand_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_separate_lib_operand_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2237,7 +2237,7 @@ fn test_bare_keyword_module_names_resolve_without_escapes() {
 	assert header.imports['bar'] == 'type.bar'
 	assert header.imports['type'] == 'foo.type'
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_bare_keyword_module_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_bare_keyword_module_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'type')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'if')) or { panic(err) }
@@ -2281,7 +2281,7 @@ fn test_module_paths_reject_at_escapes() {
 }
 
 fn test_generate_files_resolves_modules_without_an_ast() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_modules_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_modules_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'mathutil')) or { panic(err) }
 	defer {
@@ -2311,7 +2311,7 @@ fn test_generate_files_resolves_modules_without_an_ast() {
 }
 
 fn test_source_resolver_skips_a_manifestless_modules_namespace_from_a_nested_entry() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_nested_modules_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_nested_modules_${os.getpid()}')
 	entry_dir := os.join_path(root, 'src')
 	legacy_dir := os.join_path(root, 'modules', 'legacy_user_28575')
 	neighbour_dir := os.join_path(root, 'modules', 'legacy_peer_28575')
@@ -2341,7 +2341,7 @@ fn test_source_resolver_skips_a_manifestless_modules_namespace_from_a_nested_ent
 }
 
 fn test_source_resolver_preserves_aliases_for_scheduled_files() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_scheduled_alias_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_scheduled_alias_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	canonical_dir := os.join_path(root, 'canonical')
 	os.mkdir_all(canonical_dir) or { panic(err) }
@@ -2367,7 +2367,7 @@ fn test_source_resolver_preserves_aliases_for_scheduled_files() {
 }
 
 fn test_source_resolver_preserves_aliases_for_symlinked_module_dirs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_symlinked_alias_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_symlinked_alias_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	canonical_dir := os.join_path(root, 'canonical')
 	legacy_dir := os.join_path(root, 'legacy')
@@ -2410,7 +2410,7 @@ fn test_source_resolver_canonicalizes_building_v_entry_path() {
 }
 
 fn test_header_discovers_imports_only_from_selected_comptime_branches() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_comptime_imports_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_comptime_imports_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'alpha')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'beta')) or { panic(err) }
@@ -2488,7 +2488,7 @@ pub fn ping() {}
 }
 
 fn test_generate_files_rejects_mismatched_imported_module_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_module_mismatch_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_module_mismatch_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'foo')) or { panic(err) }
 	defer {
@@ -2708,7 +2708,7 @@ fn main() {
 }
 
 fn test_generate_files_preserves_all_blank_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_blank_imports_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_blank_imports_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'alpha')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'beta')) or { panic(err) }
@@ -2767,7 +2767,7 @@ fn init() {
 }
 
 fn test_generate_files_rejects_private_imported_functions() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_private_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_private_import_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'secrets')) or { panic(err) }
 	defer {
@@ -2794,7 +2794,7 @@ fn test_generate_files_rejects_private_imported_functions() {
 }
 
 fn test_generate_files_rejects_private_imported_constants() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_private_constant_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_private_constant_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'secrets')) or { panic(err) }
 	defer {
@@ -3445,7 +3445,7 @@ fn test_duplicate_global_declarations_are_rejected() {
 }
 
 fn test_generate_files_rejects_private_imported_globals() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_private_global_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_private_global_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'secrets')) or { panic(err) }
 	defer {
@@ -3485,7 +3485,7 @@ fn test_generate_files_rejects_private_imported_globals() {
 }
 
 fn test_generate_files_rejects_private_imported_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_private_types_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_private_types_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'secrets')) or { panic(err) }
 	defer {
@@ -3526,7 +3526,7 @@ type SecretAlias = int
 }
 
 fn test_generate_files_restricts_unqualified_imported_type_lookup() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_type_scope_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_type_scope_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'widgets')) or { panic(err) }
 	defer {
@@ -3628,7 +3628,7 @@ fn main() {
 }
 
 fn test_generate_files_rejects_private_imported_struct_fields() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_private_fields_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_private_fields_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'records')) or { panic(err) }
 	defer {
@@ -3694,7 +3694,7 @@ pub fn make() Settings {
 }
 
 fn test_imported_public_field_mutability_is_preserved() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_field_mutability_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_field_mutability_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'settings')) or { panic(err) }
 	defer {
@@ -3831,7 +3831,7 @@ fn main() {
 }
 ', 'valid_pointer_struct_update.v', prefs) or { panic(err) }
 	assert pointer_update_source.contains('Config __vf_struct_update = *(base);'), pointer_update_source
-	assert pointer_update_source.contains('v_fastc_interface_box(&__vf_struct_update, sizeof(Config))'), pointer_update_source
+	assert pointer_update_source.contains('v_fastc_heap_copy(&__vf_struct_update, sizeof(Config))'), pointer_update_source
 }
 
 fn test_selfhost_struct_field_initializers_preserve_source_order() {
@@ -4260,7 +4260,7 @@ fn main() {
 	assert !c_source.contains('traced(side_effect())')
 	assert c_source.contains('((void)0);')
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_disabled_call_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_disabled_call_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -4565,7 +4565,7 @@ println(answer)
 }
 
 fn test_runtime_constants_are_materialized_exactly_once() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_runtime_constants_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_runtime_constants_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -4609,7 +4609,7 @@ fn main() {
 }
 
 fn test_runtime_constant_initializers_follow_module_dependencies() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_constant_order_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_constant_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'dep')) or { panic(err) }
 	defer {
@@ -4649,7 +4649,7 @@ pub fn next() int {
 }
 
 fn test_imported_global_initializers_run_before_importer_globals() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_global_order_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_global_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'dep')) or { panic(err) }
 	defer {
@@ -4700,7 +4700,7 @@ pub fn current() int {
 }
 
 fn test_module_initializers_run_in_dependency_order_before_main() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_module_init_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_module_init_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'dep')) or { panic(err) }
 	defer {
@@ -4773,7 +4773,7 @@ pub fn value() int {
 }
 
 fn test_module_cleanup_hooks_run_in_reverse_order_on_main_return() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_module_cleanup_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_module_cleanup_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'dep')) or { panic(err) }
 	defer {
@@ -4872,7 +4872,7 @@ fn main() {
 	assert registration >= 0, c_source
 	assert exit_call > registration, c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_cleanup_exit_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_cleanup_exit_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -4890,7 +4890,7 @@ fn main() {
 }
 
 fn test_module_lifecycle_preserves_source_import_order() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_import_order_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_import_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'zed')) or { panic(err) }
 	os.mkdir_all(os.join_path(root, 'alpha')) or { panic(err) }
@@ -4968,25 +4968,9 @@ pub fn ping() {}
 	assert run_result.output.trim_space() == 'zed init\nalpha init\nmain\nalpha cleanup\nzed cleanup'
 }
 
-fn test_module_initializer_arity_is_validated_but_return_type_is_not() {
+fn test_module_lifecycle_hooks_may_return_values() {
 	prefs := pref.new_preferences()
-	mut message := ''
-	_ := generate('module main\nfn init(value int) {}\nfn main() {}\n', 'invalid_module_init.v', prefs) or {
-		message = err.msg()
-		''
-	}
-	assert message.contains('module `init` with parameters'), message
 	generate('module main\nfn init() int { return 1 }\nfn main() {}\n', 'value_returning_module_init.v', prefs) or { panic(err) }
-}
-
-fn test_module_cleanup_arity_is_validated_but_return_type_is_not() {
-	prefs := pref.new_preferences()
-	mut message := ''
-	_ := generate('module main\nfn cleanup(value int) {}\nfn main() {}\n', 'invalid_module_cleanup.v', prefs) or {
-		message = err.msg()
-		''
-	}
-	assert message.contains('module `cleanup` with parameters'), message
 	generate('module main\nfn cleanup() int { return 1 }\nfn main() {}\n', 'value_returning_module_cleanup.v', prefs) or { panic(err) }
 }
 
@@ -5169,7 +5153,7 @@ fn main() {
 	assert c_source.contains('#define PawnsBoard__h1 ((PawnsBoard)(((u64)1) << (63)))'), c_source
 	assert c_source.contains('v_fastc_unsigned_format((unsigned long long)(PawnsBoard__h1), "020x")'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_flag_enum_64_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_flag_enum_64_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -5243,7 +5227,7 @@ fn main() {
 	assert c_source.contains('v_fastc_print_enum_Color(Color__green, false);'), c_source
 	assert c_source.contains('v_fastc_print_enum_Color(Color__red, true);'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_symbolic_enum_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_symbolic_enum_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -5362,7 +5346,7 @@ fn main() {
 	assert c_source.contains('else fputs("unknown enum value", stdout);'), c_source
 	assert c_source.contains('return _S("unknown enum value");'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_invalid_enum_print_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_invalid_enum_print_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -5406,7 +5390,7 @@ fn main() {
 	assert !c_source.contains('MyEnumAlias__another'), c_source
 	assert c_source.count('v_fastc_print_enum_MyEnum') == 3, c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_enum_alias_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_enum_alias_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -5771,7 +5755,7 @@ fn main() {
 	assert c_source.contains('builtin__string_eq(first,second)'), c_source
 	assert c_source.contains('builtin__string_lt("alpha","beta")'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_boolean_operands_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_boolean_operands_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -5836,7 +5820,7 @@ fn parenthesized(left Pair, right Pair) bool {
 	assert c_source.contains('builtin__string_eq((__vf_eq_left).label, (__vf_eq_right).label)'), c_source
 	assert c_source.contains('!('), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_struct_equality_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_struct_equality_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -6032,7 +6016,7 @@ fn main() {
 	assert c_source.contains('v_fastc_us_gt('), c_source
 	assert c_source.contains('v_fastc_us_ne('), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_mixed_integer_comparisons_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_mixed_integer_comparisons_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -6341,7 +6325,7 @@ fn main() {
 	assert c_source.contains('void update(int* value)'), c_source
 	assert c_source.contains('update(&state);'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_mut_global_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_mut_global_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -6359,7 +6343,7 @@ fn main() {
 }
 
 fn test_mutable_arguments_require_mutable_imported_fields() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_mut_argument_field_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_mut_argument_field_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'settings')) or { panic(err) }
 	defer {
@@ -6528,7 +6512,7 @@ fn main() {
 	assert c_source.contains(' __vf_keyword_auto = (result);'), c_source
 	assert c_source.contains(' v_auto = (v_result);'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_reserved_names_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_reserved_names_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -6577,7 +6561,7 @@ fn main() {
 	assert c_source.contains('return main__open();'), c_source
 	assert c_source.contains('println(main__close());'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_libc_names_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_libc_names_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -6613,7 +6597,7 @@ fn main() {
 	assert c_source.contains('string main__v_fastc_bool_str(bool value)'), c_source
 	assert c_source.contains('println(main__v_fastc_bool_str(((bool)true)))'), c_source
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_runtime_names_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_runtime_names_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -8694,7 +8678,7 @@ fn main() {
 	assert c_source.contains('if (__vf_op.state) {'), c_source
 	assert c_source.count('println(_S("cleanup"));') == 2, c_source
 	assert !c_source.contains('if (__vf_op.state) { return 1; }'), c_source
-	used := fastc_collect_referenced_function_names([], prefs, map[string]FastcFunctionSignature{})
+	used := fastc_collect_referenced_function_names([], prefs, map[string]bool{})
 	assert used['panic_result_not_set']
 }
 
@@ -8718,7 +8702,7 @@ fn main() {
 	assert ordinary_c.contains('strlen(__v'), ordinary_c
 	assert ordinary_c.contains('((const unsigned char *)__v'), ordinary_c
 
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_string_alias_iteration_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_string_alias_iteration_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -9229,7 +9213,7 @@ fn boxed_pointer() &Value {
 
 fn main() {}
 ', 'boxed_interface_pointer.v', prefs) or { panic(err) }
-	assert c_source.contains('(Value *)v_fastc_interface_box(&__vf_iface_ref, sizeof(Value))'), c_source
+	assert c_source.contains('(Value *)v_fastc_heap_copy(&__vf_iface_ref, sizeof(Value))'), c_source
 	assert !c_source.contains('&__vf_iface_ref;'), c_source
 }
 
@@ -9991,7 +9975,7 @@ fn test_selfhost_spawn_qualified_function_named_shared() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_spawn_qualified_shared_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_spawn_qualified_shared_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'worker')) or { panic(err) }
 	defer {
@@ -10063,7 +10047,7 @@ fn main() {
 }
 
 fn test_veb_template_compiles_to_builder() {
-	dir := os.join_path(os.temp_dir(), 'v3_veb_tmpl_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_veb_tmpl_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -10084,7 +10068,7 @@ fn test_veb_template_compiles_to_builder() {
 }
 
 fn test_selected_comptime_branch_collects_veb_template_references() {
-	dir := os.join_path(os.temp_dir(), 'v3_veb_references_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_veb_references_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -10146,7 +10130,7 @@ fn main() {
 }
 
 fn test_veb_template_html_shorthands_and_dotted() {
-	dir := os.join_path(os.temp_dir(), 'v3_veb_tmpl_html_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_veb_tmpl_html_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -13104,7 +13088,7 @@ fn main() {
 	run(Params{})
 }
 ', 'selfhost_pointer_struct_or_call.v', prefs) or { panic(err) }
-	assert c_source.contains('(Conn*)v_fastc_interface_box'), c_source
+	assert c_source.contains('(Conn*)v_fastc_heap_copy'), c_source
 	assert c_source.contains('Conn_use(c)'), c_source
 	assert c_source.contains('take(({ Option __v'), c_source
 }

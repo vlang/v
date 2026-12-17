@@ -26,13 +26,16 @@ fn option_payload_tag[P](_ ?P) string {
 fn (mut decoder Decoder) decode_selected_sumtype[T](mut value T) ! {
 	type_idx := value.type_idx()
 	$for variant in T.variants {
-		if mut value is variant && type_idx == variant.typ {
-			$if variant.typ !is $option && variant.typ is time.Time {
-				decoder.decode_sumtype_time(mut value)!
-			} $else {
-				decoder.decode_value(mut value)!
+		// Keep the narrowing in its own condition for generic variant inference.
+		if mut value is variant {
+			if type_idx == variant.typ {
+				$if variant.typ !is $option && variant.typ is time.Time {
+					decoder.decode_sumtype_time(mut value)!
+				} $else {
+					decoder.decode_value(mut value)!
+				}
+				return
 			}
-			return
 		}
 	}
 	decoder.decode_error('could not decode resolved sumtype (should not happen)')!
@@ -115,7 +118,7 @@ fn (mut decoder Decoder) check_element_type_valid[T](element T, value_idx int) b
 }
 
 fn (mut decoder Decoder) check_option_element_valid[P](_ ?P, value_idx int) bool {
-	return decoder.check_element_type_valid(P{}, value_idx)
+	return decoder.check_element_type_valid(default_value[P](), value_idx)
 }
 
 // is_empty_object reports whether the value at `value_idx` is an object without
@@ -130,7 +133,7 @@ fn (decoder &Decoder) is_empty_object(value_idx int) bool {
 }
 
 fn get_array_element_type[T](_arr []T) T {
-	return T{}
+	return default_value[T]()
 }
 
 fn (mut decoder Decoder) check_array_type_valid[T](arr []T, value_idx int) bool {
@@ -139,7 +142,7 @@ fn (mut decoder Decoder) check_array_type_valid[T](arr []T, value_idx int) bool 
 }
 
 fn get_map_element_type[U, V](_m map[U]V) V {
-	return V{}
+	return default_value[V]()
 }
 
 fn (mut decoder Decoder) check_map_type_valid[T](m T, value_idx int) bool {
@@ -447,8 +450,32 @@ fn option_payload_fit[P](_ ?P, kind ValueKind) int {
 
 fn (mut decoder Decoder) decode_sumtype[T](mut val T) ! {
 	value_info := decoder.current_value()
-
-	decoder.init_sumtype_by_value_kind(mut val, value_info)!
-
-	decoder.decode_selected_sumtype(mut val)!
+	$if T.unaliased_typ is Any {
+		mut count_any_container := false
+		if value_info.value_kind == .array || value_info.value_kind == .object {
+			if decoder.any_container_depth >= max_any_nesting_depth {
+				decoder.decode_error('exceeded the maximum nesting depth for dynamic Any values')!
+			}
+			decoder.any_container_depth++
+			count_any_container = true
+		}
+		decoder.init_sumtype_by_value_kind(mut val, value_info) or {
+			if count_any_container {
+				decoder.any_container_depth--
+			}
+			return err
+		}
+		decoder.decode_selected_sumtype(mut val) or {
+			if count_any_container {
+				decoder.any_container_depth--
+			}
+			return err
+		}
+		if count_any_container {
+			decoder.any_container_depth--
+		}
+	} $else {
+		decoder.init_sumtype_by_value_kind(mut val, value_info)!
+		decoder.decode_selected_sumtype(mut val)!
+	}
 }

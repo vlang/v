@@ -15,16 +15,16 @@ fn (mut b Builder) register_native_array_growth() {
 	flags_ptr := b.block_struct_field_ptr(entry, arr, b.array_type, 4)
 	stride_ptr := b.block_struct_field_ptr(entry, arr, b.array_type, 5)
 	old_data := b.block_instr1(.load, entry, ptr_i8, data_ptr)
-	len32 := b.block_instr1(.load, entry, b.i32_type, len_ptr)
+	len32 := b.block_load_native_int(entry, len_ptr)
 	len := b.block_instr1(.zext, entry, b.i64_type, len32)
-	stride32 := b.block_instr1(.load, entry, b.i32_type, stride_ptr)
+	stride32 := b.block_load_native_int(entry, stride_ptr)
 	stride := b.block_instr1(.zext, entry, b.i64_type, stride32)
 	flags := b.block_instr1(.load, entry, b.u32_type, flags_ptr)
 	size := b.block_instr2(.mul, entry, b.i64_type, cap, stride)
 	// Match ArrayDataHeader's 16-byte reservation and the builtin data alignment.
 	allocation_size := b.block_instr2(.add, entry, b.i64_type, size,
 		b.m.get_or_add_const(b.i64_type, '31'))
-	malloc_ref := b.m.add_value(.func_ref, b.void_type, 'malloc', b.fn_ids['malloc'])
+	malloc_ref := b.allocation_ref(b.void_type, 'malloc')
 	raw := b.block_instr2(.call, entry, ptr_i8, malloc_ref, allocation_size)
 	raw_integer := b.block_instr1(.bitcast, entry, b.u64_type, raw)
 	biased := b.block_instr2(.add, entry, b.u64_type, raw_integer,

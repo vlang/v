@@ -924,7 +924,7 @@ fn test_free_generic_map_suffix_preserves_qualified_value_type() {
 // stopped with `unknown type name 'main__Context'` (RuoQi's veb middleware). A
 // spelling that carries its own module, or that is only a builtin, stays valid.
 fn test_contextless_generic_struct_spec_spelling_is_skipped() {
-	ctx_file := os.join_path(os.temp_dir(), 'v3_ctx', 'main.v')
+	ctx_file := os.join_path(os.temp_dir(), 'v_ctx', 'main.v')
 	mut a := flat.FlatAst.new()
 	a.add_node(flat.Node{
 		kind:  .file

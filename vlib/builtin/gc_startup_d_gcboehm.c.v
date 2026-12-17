@@ -7,7 +7,11 @@ fn C.GC_INIT()
 @[c_extern; markused]
 fn C.GC_allow_register_threads()
 
-@[c_extern]
+@[c_extern; markused]
+fn C.GC_set_markers_count(u32)
+
+// Shared-library constructors query this even without a V runtime initializer.
+@[c_extern; markused]
 fn C.GC_is_init_called() int
 
 @[c_extern]
@@ -25,10 +29,10 @@ fn C.GC_set_free_space_divisor(uint)
 @[c_extern]
 fn C.GC_enable_incremental()
 
-// v3_gcboehm_runtime_init mirrors the Boehm startup sequence emitted by the V1 C backend.
+// v_gcboehm_runtime_init mirrors the Boehm startup sequence emitted by the V1 C backend.
 // V3 selects the collector through compile-time defines, so perform the runtime setup
 // from builtin before the rest of the V3 module initializers run.
-fn v3_gcboehm_runtime_init() {
+fn v_gcboehm_runtime_init() {
 	$if gcboehm_leak ? {
 		C.GC_set_find_leak(1)
 	}

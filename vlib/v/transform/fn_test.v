@@ -4,6 +4,38 @@ import v.flat
 import v.token
 import v.types
 
+fn test_heap_channel_argument_validation_preserves_smartcasts() {
+	for narrowed in [false, true] {
+		mut a := flat.FlatAst.new()
+		mut tc := types.TypeChecker.new(&a)
+		choice := flat.source_type_id('Choice')
+		tc.sum_types.set_ids(choice, [flat.source_type_int, flat.source_type_string])
+		mut t := new_transformer(mut a, &tc, map[string]bool{})
+		t.cur_module = 'main'
+		t.validating_generic_spec = true
+		t.set_var_type('ch', flat.source_type_composition_one(.channel, flat.source_type_int))
+		storage := flat.source_type_composition_one(.pointer, choice)
+		t.set_var_type_with_raw('value', storage, storage)
+		index := t.var_type_index('value')
+		t.var_types[index] = VarTypeBinding{
+			...t.var_types[index]
+			heap_value_typ: choice
+		}
+		t.heaped_amp_locals['value'] = true
+		if narrowed {
+			t.push_smartcast('value', flat.source_type_int, choice)
+		}
+		call := t.make_method_call(t.make_ident('ch'), 'try_push', [t.make_ident('value')])
+		_ := t.try_lower_receiver_method_call(call, a.nodes[int(call)]) or { flat.empty_node }
+		if narrowed {
+			assert t.monomorph_errors.len == 0, t.monomorph_errors.str()
+		} else {
+			assert t.monomorph_errors.len == 1, t.monomorph_errors.str()
+			assert t.monomorph_errors[0].contains('cannot use `Choice`'), t.monomorph_errors.str()
+		}
+	}
+}
+
 fn literal_binding_test_node(mut a flat.FlatAst, kind flat.NodeKind, children []flat.NodeId) flat.NodeId {
 	start := a.children.len
 	for child in children {
@@ -118,9 +150,18 @@ fn test_nested_fn_literal_restores_outer_binding_containers_after_growth() {
 	t.fn_value_locals['outer_callback'] = 'known_callback'
 	t.mut_param_values['outer_0'] = true
 	t.fixed_array_param_values['outer_array'] = true
+	t.escaping_amp_ptrs['outer_ptr'] = true
+	t.escaping_amp_sources['outer_0'] = true
+	t.escape_decl_depths['outer_0'] = 3
+	t.escape_scope_depth = 4
+	t.escaping_fixed_array_view_sources['outer_array'] = true
+	t.escaping_interface_box_locals['outer_interface'] = true
+	t.mut_fixed_array_capture_sources['outer_array'] = true
 	t.heaped_amp_locals['outer_0'] = true
 	t.pointer_value_lvalues['outer_0'] = true
 	t.pointer_value_rvalues['outer_0'] = true
+	t.fixed_array_value_rvalues['outer_array'] = true
+	t.addr_lvalue_pointer_locals['outer_ptr'] = true
 	t.local_closure_cleanup_decls[71] = 'outer_callback'
 	t.local_closure_cleanup_assigns[72] = 'outer_callback'
 	t.local_closure_field_cleanups[73] = true
@@ -166,9 +207,18 @@ fn test_nested_fn_literal_restores_outer_binding_containers_after_growth() {
 	assert t.fn_value_locals['outer_callback'] == 'known_callback'
 	assert t.mut_param_values['outer_0']
 	assert t.fixed_array_param_values['outer_array']
+	assert t.escaping_amp_ptrs['outer_ptr']
+	assert t.escaping_amp_sources['outer_0']
+	assert t.escape_decl_depths['outer_0'] == 3
+	assert t.escape_scope_depth == 4
+	assert t.escaping_fixed_array_view_sources['outer_array']
+	assert t.escaping_interface_box_locals['outer_interface']
+	assert t.mut_fixed_array_capture_sources['outer_array']
 	assert t.heaped_amp_locals['outer_0']
 	assert t.pointer_value_lvalues['outer_0']
 	assert t.pointer_value_rvalues['outer_0']
+	assert t.fixed_array_value_rvalues['outer_array']
+	assert t.addr_lvalue_pointer_locals['outer_ptr']
 	assert t.local_closure_cleanup_decls[71] == 'outer_callback'
 	assert t.local_closure_cleanup_assigns[72] == 'outer_callback'
 	assert t.local_closure_field_cleanups[73]
@@ -814,7 +864,7 @@ fn test_generic_specialized_type_matching_preserves_name_spellings() {
 	for spelling in ['Box[int]', 'Box_int', 'main.Box_v_int', 'main__Box_v_int'] {
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(spelling), 'main.Box', flat.TypeTextList.from_names(['int']).ids)
 	}
-	for base in ['Box_Name', 'pkg.Box__Name', 'C.Box', '__v3_internal_symbol_Box'] {
+	for base in ['Box_Name', 'pkg.Box__Name', 'C.Box', '__internal_symbol_Box'] {
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id('${base}[int]'), base, flat.TypeTextList.from_names(['int']).ids)
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(c_name('${base}[int]')), base, flat.TypeTextList.from_names(['int']).ids)
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(c_name('${base}[int]').replace('__', '.')), base, flat.TypeTextList.from_names(['int']).ids)
@@ -844,12 +894,12 @@ fn test_auto_str_helper_call_uses_type_owner_module() {
 	call := t.request_auto_str_helper(value, flat.source_type_id('v.token.Pos'))
 	callee := a.child_node(a.node(call), 0)
 
-	assert callee.value == '__v3_autostr_v__token__Pos'
+	assert callee.value == '__v_autostr_v__token__Pos'
 	assert t.auto_str_types[flat.source_type_id('v.token.Pos')].helper_module == 'token'
 	t.synthesize_auto_str_helpers()
 	mut helper_idx := -1
 	for i, node in a.nodes {
-		if node.kind == .fn_decl && node.value == '__v3_autostr_v__token__Pos' {
+		if node.kind == .fn_decl && node.value == '__v_autostr_v__token__Pos' {
 			helper_idx = i
 			break
 		}
@@ -922,7 +972,7 @@ fn test_default_clone_helper_drops_owned_rvalue_after_saving_clone() {
 	assert clone_decl.kind == .decl_assign
 	clone_call := a.child_node(clone_decl, 1)
 	assert clone_call.kind == .call
-	assert a.child_node(clone_call, 0).value == '__v3_default_clone_Entry'
+	assert a.child_node(clone_call, 0).value == '__v_default_clone_Entry'
 
 	drop_stmt := a.node(t.pending_stmts[2])
 	assert drop_stmt.kind == .expr_stmt
@@ -964,7 +1014,7 @@ fn test_program_sum_equality_helper_does_not_collide_with_cached_module_helper()
 	t.make_sum_semantic_eq_expr(lhs, rhs, flat.source_type_id('orm.Primitive'), []EqualityTypeVisit{})
 
 	module_helper := sum_eq_helper_name('orm.Primitive')
-	program_helper := '${module_helper}__v3_program'
+	program_helper := '${module_helper}__v_program'
 	assert module_helper in t.sum_eq_types
 	assert program_helper in t.sum_eq_types
 	assert t.sum_eq_types[module_helper].helper_module == 'orm'
@@ -1102,7 +1152,7 @@ fn test_lowered_generic_operator_call_records_operator_use() {
 	}
 	mut indexer := Transformer{}
 	lowered_operator_uses := indexer.lowered_generic_struct_operator_uses_for_specs(specs, decls)
-	operator_c_name := '__v3_internal_symbol_op_Box_int__plus'
+	operator_c_name := '__internal_symbol_op_Box_int__plus'
 	assert operator_c_name in lowered_operator_uses
 	assert lowered_operator_uses[operator_c_name] == ['Box[int].+']
 	// `Box_int__plus` is the C name of an ordinary method `plus`, not of the operator.
@@ -1474,7 +1524,7 @@ fn test_absorb_scoped_batch_replays_overlay_into_master_checker() {
 	tc.begin_sparse_transform_node_caches(0)
 	mut master := new_transformer(mut a, &tc, map[string]bool{})
 	mut batch_tc := tc.fork_for_parallel_transform(&a)
-	batch_tc.fork_overlay.resolved_call_names[10] = 'main.resolved_call'
+	batch_tc.fork_overlay.resolved_calls[10] = flat.source_type_id('main.resolved_call')
 	batch_tc.fork_overlay.resolved_fn_values[11] = 'main.resolved_fn_value'
 	batch_tc.ensure_private_transform_signatures()
 	batch_tc.fn_ret_types['main.generated'] = types.Type(types.bool_)
@@ -1486,7 +1536,7 @@ fn test_absorb_scoped_batch_replays_overlay_into_master_checker() {
 	assert 'main.generated' !in tc.fn_ret_types
 
 	master.absorb_scoped_batch(batch, unsafe { nil }, batch.a.nodes.len)
-	assert tc.sparse_resolved_call_names[10] == 'main.resolved_call'
+	assert flat.source_type_name(tc.sparse_resolved_calls[10]) == 'main.resolved_call'
 	assert tc.sparse_resolved_fn_values[11] == 'main.resolved_fn_value'
 	assert master.fn_ret_types.value_id('main.generated') == flat.source_type_bool
 	generated_ret := tc.fn_ret_types['main.generated'] or { types.Type(types.void_) }
@@ -1680,14 +1730,14 @@ fn test_merged_resolution_cache_initializes_gaps_and_preserves_entries() {
 	t.set_resolved_fn_value_entry(2, 'main.callback')
 	t.set_resolved_call_entry(4096, 'main.last')
 	t.set_resolved_fn_value_entry(8192, 'main.final_callback')
-	assert tc.resolved_call_names[1].value == 'main.first'
+	assert flat.source_type_name(tc.resolved_calls[1]) == 'main.first'
 	assert tc.resolved_call_set[1]
-	assert tc.resolved_call_names[4096].value == 'main.last'
+	assert flat.source_type_name(tc.resolved_calls[4096]) == 'main.last'
 	assert tc.resolved_call_set[4096]
 	assert tc.resolved_fn_value_name(2)? == 'main.callback'
 	assert tc.resolved_fn_value_name(8192)? == 'main.final_callback'
 	for i in 3 .. 4096 {
-		assert isnil(tc.resolved_call_names[i])
+		assert tc.resolved_calls[i] == 0
 		assert !tc.resolved_call_set[i]
 		assert tc.resolved_fn_value_name(i) == none
 	}
@@ -2073,4 +2123,20 @@ fn test_receiver_method_guard_preserves_direct_and_alias_candidates() {
 	assert t.receiver_method_matches_type_name('Thing.run', flat.source_type_id('main.AliasAgain'))
 	assert !t.receiver_method_matches_type_name('other.Thing.run', flat.source_type_id('Thing'))
 	assert !t.receiver_method_matches_type_name('Different.run', flat.source_type_id('AliasAgain'))
+}
+
+fn test_decimal_format_accepts_only_complete_precision_and_supported_suffixes() {
+	trimmed := decimal_format('.3') or { panic('missing trimmed format') }
+	assert trimmed.precision == 3
+	assert trimmed.suffix == 0
+	for suffix in ['f', 'e', 'E', 'g', 'G'] {
+		spec := decimal_format('-012.04' + suffix) or { panic(suffix) }
+		assert spec.width == 12
+		assert spec.precision == 4
+		assert spec.zero && spec.left
+		assert spec.suffix == suffix[0]
+	}
+	for invalid in ['', '.', 'g', '12f', '2.e', '.3F', '1.2fg', '3.2x'] {
+		assert decimal_format(invalid) == none
+	}
 }

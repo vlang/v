@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn test_numeric_nominal_registries_collect_resolve_and_detach_worker_metadata() {
-	path := os.join_path(os.vtmp_dir(), 'v3_numeric_registries_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_numeric_registries_${os.getpid()}.v')
 	os.write_file(path, 'module registryfixture
 struct Item {
 	value int

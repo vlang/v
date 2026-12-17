@@ -33,6 +33,29 @@ pub mut:
 	config                SelectConfig
 	data                  QueryData
 	where                 QueryData
+	plan                  ?&SqlQuery
+}
+
+// v_sql_plan installs a full SQL plan. When set, query execution goes through
+// PlanConnection instead of the legacy SelectConfig/QueryData path.
+fn (qb_ &QueryBuilder[T]) v_sql_plan(p &SqlQuery) &QueryBuilder[T] {
+	mut qb := unsafe { qb_ }
+	qb.plan = p
+	return qb
+}
+
+// select_rows runs the current query, preferring the full-SQL plan path when a
+// plan is installed and the connection supports it.
+fn (qb_ &QueryBuilder[T]) select_rows() ![][]Primitive {
+	qb := unsafe { qb_ }
+	if plan := qb.plan {
+		if qb.conn is PlanConnection {
+			mut pc := qb.conn as PlanConnection
+			return pc.select_plan(qb.config, plan)
+		}
+		return error('orm: full-SQL plan requires a PlanConnection (connection does not support select_plan)')
+	}
+	return qb.conn.select(qb.config, qb.data, qb.where)
 }
 
 // include loads a direct relationship when query runs. Unrequested relationships remain unloaded.
@@ -841,16 +864,21 @@ pub fn (qb_ &QueryBuilder[T]) set(assign string, values ...Primitive) !&QueryBui
 
 // table_from_struct get table from struct
 fn table_from_struct[T](meta []TableField) Table {
-	mut table_name := T.name
+	mut attrs := []VAttribute{}
+	$for a in T.attributes {
+		attrs << a
+	}
+	return table_from_struct_meta(T.name, meta, attrs)
+}
+
+// table_from_struct_meta does the runtime part of table resolution once for all models.
+fn table_from_struct_meta(type_name string, meta []TableField, attrs []VAttribute) Table {
+	mut table_name := type_name
 	// Strip generic parameters from type name (e.g., Message[Payload] -> Message)
 	if bracket_pos := table_name.index('[') {
 		table_name = table_name[..bracket_pos]
 	}
 	mut has_custom_table_name := false
-	mut attrs := []VAttribute{}
-	$for a in T.attributes {
-		attrs << a
-	}
 	for attr in attrs {
 		if attr_name_matches(attr.name, 'table') && attr.has_arg {
 			table_name = trim_attr_arg(attr.arg)
@@ -1218,7 +1246,7 @@ fn row_field_for_mapping(meta []TableField, fields []string, hydration_fields []
 
 // map_row map a row result into a struct
 fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
-	mut instance := T{}
+	mut instance := $zero(T)
 
 	$for field in T.fields {
 		$if field.is_embed {
@@ -1317,48 +1345,50 @@ fn (qb &QueryBuilder[T]) map_row(row []Primitive) !T {
 	parent_key := qb.selected_primary_value(row) or { Primitive(Null{}) }
 	mut conn := qb.conn
 	$for field in T.fields {
-		field_type_name := typeof(field).name
-		if relation_should_load(qb.relation_load_mode, qb.include_paths, field.name) {
-			child_paths := include_child_paths(qb.include_paths, field.name)
-			$if field.unaliased_typ is $array {
-				fkey := orm_field_fkey(field.attrs)
-				if fkey.len > 0 && parent_key != Primitive(Null{}) {
-					instance.$(field.name) = query_relation_array_like(mut conn, parent_key, fkey,
-						qb.relation_load_mode, child_paths, instance.$(field.name))!
-				}
-			} $else $if field.typ is $option {
-				if orm_type_name_is_optional_array(field_type_name) {
+		// Scalar fields must not specialize unreachable relationship queries and metadata lookups.
+		$if field.unaliased_typ is time.Time || field.unaliased_typ is ?time.Time {
+		} $else $if field.is_array || field.is_struct {
+			field_type_name := typeof(field).name
+			if relation_should_load(qb.relation_load_mode, qb.include_paths, field.name) {
+				child_paths := include_child_paths(qb.include_paths, field.name)
+				$if field.unaliased_typ is $array {
 					fkey := orm_field_fkey(field.attrs)
 					if fkey.len > 0 && parent_key != Primitive(Null{}) {
-						instance.$(field.name) = query_relation_optional_array_like(mut conn,
-							parent_key, fkey, qb.relation_load_mode, child_paths,
-							instance.$(field.name))!
+						instance.$(field.name) = query_relation_array_like(mut conn, parent_key, fkey,
+							qb.relation_load_mode, child_paths, instance.$(field.name))!
 					}
-				} else if field.is_struct && !orm_type_name_is_time(field_type_name) {
-					mm := qb.meta.filter(it.name == field.name)
-					if mm.len != 0 {
-						index := qb.config.fields.index(sql_field_name(mm[0]))
-						if index >= 0 && index < row.len
-							&& orm_relation_lookup_key_has_value(row[index]) {
-							related := query_relation_one_optional_like(mut conn, row[index],
-								qb.relation_load_mode, child_paths, instance.$(field.name))!
-							if related.len > 0 {
-								instance.$(field.name) = related[0]
+				} $else $if field.typ is $option {
+					if orm_type_name_is_optional_array(field_type_name) {
+						fkey := orm_field_fkey(field.attrs)
+						if fkey.len > 0 && parent_key != Primitive(Null{}) {
+							instance.$(field.name) = query_relation_optional_array_like(mut conn,
+								parent_key, fkey, qb.relation_load_mode, child_paths,
+								instance.$(field.name))!
+						}
+					} else if field.is_struct && !orm_type_name_is_time(field_type_name) {
+						mm := qb.meta.filter(it.name == field.name)
+						if mm.len != 0 {
+							index := qb.config.fields.index(sql_field_name(mm[0]))
+							if index >= 0 && index < row.len
+								&& orm_relation_lookup_key_has_value(row[index]) {
+								related := query_relation_one_optional_like(mut conn, row[index],
+									qb.relation_load_mode, child_paths, instance.$(field.name))!
+								if related.len > 0 {
+									instance.$(field.name) = related[0]
+								}
 							}
 						}
 					}
-				}
-			} $else $if field.unaliased_typ is time.Time {
-			} $else $if field.unaliased_typ is ?time.Time {
-			} $else $if field.unaliased_typ is $struct {
-				if !orm_type_name_is_time(field_type_name) {
-					mm := qb.meta.filter(it.name == field.name)
-					if mm.len != 0 {
-						index := qb.config.fields.index(sql_field_name(mm[0]))
-						if index >= 0 && index < row.len
-							&& orm_relation_lookup_key_has_value(row[index]) {
-							instance.$(field.name) = query_relation_one_like(mut conn, row[index],
-								qb.relation_load_mode, child_paths, instance.$(field.name))!
+				} $else $if field.unaliased_typ is $struct {
+					if !orm_type_name_is_time(field_type_name) {
+						mm := qb.meta.filter(it.name == field.name)
+						if mm.len != 0 {
+							index := qb.config.fields.index(sql_field_name(mm[0]))
+							if index >= 0 && index < row.len
+								&& orm_relation_lookup_key_has_value(row[index]) {
+								instance.$(field.name) = query_relation_one_like(mut conn, row[index],
+									qb.relation_load_mode, child_paths, instance.$(field.name))!
+							}
 						}
 					}
 				}
@@ -1579,7 +1609,7 @@ pub fn (qb_ &QueryBuilder[T]) query() ![]T {
 	}
 	qb.ensure_keys_for_includes()!
 	qb.prepare()!
-	rows := qb.conn.select(qb.config, qb.data, qb.where)!
+	rows := qb.select_rows()!
 	mut result := []T{cap: rows.len}
 	for row in rows {
 		result << qb.map_row[T](row)!
@@ -1685,20 +1715,34 @@ pub fn (qb_ &QueryBuilder[T]) insert[T](value T) !&QueryBuilder[T] {
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_and_last_id(value T) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_fields(value, []string{})!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_fields(value, []string{})!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_with_fields_and_last_id(value T, initialized_fields []string) !int {
 	mut qb := unsafe { qb_ }
-	_ = qb.insert_value_with_sql_fields(value, initialized_fields)!
-	return qb.conn.last_id()
+	key := qb.insert_value_with_sql_fields(value, initialized_fields)!
+	return qb.inserted_last_id(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_insert_many_and_last_id(values []T) !int {
 	mut qb := unsafe { qb_ }
-	qb.insert_many(values)!
-	return qb.conn.last_id()
+	key := qb.insert_many_values(values)!
+	return qb.inserted_last_id(key)
+}
+
+// inserted_last_id returns the id for `sql db { insert ... }`. When the primary
+// key is serial (or missing), `inserted_primary_value` has already read it from
+// `last_id()`, so that value is reused instead of asking the connection again:
+// pooled connections like `db.pg.DB` hand the stashed id out only once.
+fn (qb &QueryBuilder[T]) inserted_last_id(key Primitive) int {
+	if primary := find_save_primary_field_name(qb.meta) {
+		if !primary_field_is_serial(qb.meta, primary) {
+			mut conn := qb.conn
+			return conn.last_id()
+		}
+	}
+	return primitive_to_int(key)
 }
 
 fn (qb_ &QueryBuilder[T]) v_sql_create_and_zero() !int {
@@ -1796,20 +1840,28 @@ fn (qb &QueryBuilder[T]) v_sql_upsert_conflict_groups() [][]string {
 // Uses batch INSERT for efficiency when inserting multiple records.
 pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	_ = qb.insert_many_values(values)!
+	return qb
+}
+
+// insert_many_values inserts `values` and returns the primary key of the last one.
+fn (qb_ &QueryBuilder[T]) insert_many_values(values []T) !Primitive {
+	mut qb := unsafe { qb_ }
 	defer {
 		qb.reset()
 	}
 	qb.prepare()!
 	if values.len == 0 {
-		return error('${@FN}(): `insert` need at least one record')
+		return error('insert_many(): `insert` need at least one record')
 	}
 	mut batch := qb.fill_insert_data_with_fields(values[0], []string{})!
 	batch.batch_rows = values.len
+	mut key := Primitive(Null{})
 	if batch.auto_fields.len > 0 {
 		for value in values {
-			_ = qb.insert_value_with_fields(value, []string{})!
+			key = qb.insert_value_with_fields(value, []string{})!
 		}
-		return qb
+		return key
 	}
 	for i in 1 .. values.len {
 		next := qb.fill_insert_data_with_fields(values[i], []string{})!
@@ -1820,13 +1872,13 @@ pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	qb.conn.insert(qb.config.table, batch)!
 	for value in values {
 		data := fill_data_with_struct[T](value, qb.meta)
-		key := qb.inserted_primary_value(value, data)
+		key = qb.inserted_primary_value(value, data)
 		qb.insert_child_relations(value, key, []string{})!
 	}
-	return qb
+	return key
 }
 
-// save updates mapped fields except sql_insert_only fields, using the primary key or `id`.
+// save updates mapped fields except immutable fields, using the primary key or `id`.
 pub fn save[T](conn Connection, value T) ! {
 	mut qb := new_query_internal[T](conn)
 	data, where := build_save_query_data[T](qb.meta, qb.config.table.name, value)!
@@ -1851,7 +1903,7 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 			where_data.data << data.data[i]
 			continue
 		}
-		if orm_insert_only_field(meta, field_name) != none {
+		if orm_immutable_field(meta, field_name) != none {
 			continue
 		}
 		update_data.fields << field_name
@@ -1866,11 +1918,11 @@ fn build_save_query_data[T](meta []TableField, table_name string, value T) !(Que
 	return update_data, where_data
 }
 
-fn orm_insert_only_field(meta []TableField, name string) ?TableField {
+fn orm_immutable_field(meta []TableField, name string) ?TableField {
 	// Callers have already mapped V field names to their SQL column names.
 	for field in meta {
 		for attr in field.attrs {
-			if attr.name == 'sql_insert_only'
+			if attr.name in ['immutable', 'sql_insert_only']
 				&& sql_field_name(field).to_lower() == name.to_lower() {
 				return field
 			}
@@ -1881,8 +1933,8 @@ fn orm_insert_only_field(meta []TableField, name string) ?TableField {
 
 fn validate_update_fields[T](meta []TableField, fields []string) ! {
 	for name in fields {
-		if field := orm_insert_only_field(meta, name) {
-			return error('ORM: cannot update insert-only field `${T.name}.${field.name}` (@[sql_insert_only])')
+		if field := orm_immutable_field(meta, name) {
+			return error('ORM: cannot update insert-only field `${T.name}.${field.name}` (@[immutable])')
 		}
 	}
 }
@@ -1890,7 +1942,7 @@ fn validate_update_fields[T](meta []TableField, fields []string) ! {
 fn filter_insert_only_update_fields(data QueryData, meta []TableField) QueryData {
 	mut out := QueryData{}
 	for i, name in data.fields {
-		if orm_insert_only_field(meta, name) != none {
+		if orm_immutable_field(meta, name) != none {
 			continue
 		}
 		out.fields << name
@@ -2036,8 +2088,13 @@ fn filter_sql_insert_default_fields(data QueryData, meta []TableField, initializ
 }
 
 fn (qb &QueryBuilder[T]) selected_primary_value(row []Primitive) ?Primitive {
-	primary := find_save_primary_field_name(qb.meta) or { return none }
-	index := qb.config.fields.index(primary)
+	return primary_value_from_row(qb.meta, qb.config.fields, row)
+}
+
+// primary_value_from_row is shared by all models; only metadata and the row are needed.
+fn primary_value_from_row(meta []TableField, fields []string, row []Primitive) ?Primitive {
+	primary := find_save_primary_field_name(meta) or { return none }
+	index := fields.index(primary)
 	if index < 0 || index >= row.len {
 		return none
 	}
@@ -2332,12 +2389,7 @@ fn query_relation_one_optional_like[U](mut conn Connection, key Primitive, mode 
 		qb.relation_load_mode = mode
 		qb.include_paths = paths
 		primary := find_save_primary_field_name(qb.meta) or { return []U{} }
-		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query() or {
-			if mode == .implicit {
-				return []U{}
-			}
-			return err
-		}
+		return qb.v_sql_where_primitive(primary, .eq, primitive_for_field[U](key, primary)).query()
 	} $else {
 		return []U{}
 	}
@@ -2718,7 +2770,7 @@ fn fill_data_with_struct[T](value T, meta []TableField) QueryData {
 	return qb
 }
 
-// update updates records, rejecting assignments to sql_insert_only fields.
+// update updates records, rejecting assignments to immutable fields.
 pub fn (qb_ &QueryBuilder[T]) update() !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
 	defer {
@@ -2735,8 +2787,8 @@ pub fn (qb_ &QueryBuilder[T]) update() !&QueryBuilder[T] {
 
 // update_many updates multiple records by a key field, using batch CASE WHEN for efficiency.
 // key_field is the column used to match rows (e.g. 'id').
-// field_names selects columns to update; sql_insert_only fields are rejected.
-// If empty, all mapped fields except key_field and sql_insert_only fields are updated.
+// field_names selects columns to update; immutable fields are rejected.
+// If empty, all mapped fields except key_field and immutable fields are updated.
 pub fn update_many[T](mut conn Connection, values []T, key_field string, field_names ...string) ! {
 	if values.len == 0 {
 		return error('${@FN}(): need at least one record')
@@ -2756,7 +2808,7 @@ pub fn update_many[T](mut conn Connection, values []T, key_field string, field_n
 		if field == key_name {
 			key_index = i
 		} else if (selected_fields.len == 0 || field in selected_fields)
-			&& orm_insert_only_field(qb.meta, field) == none {
+			&& orm_immutable_field(qb.meta, field) == none {
 			value_fields << field
 			value_indexes << i
 		}
@@ -2883,7 +2935,7 @@ fn canonical_include_path[T](path []string) ![]string {
 	if !meta.any(it.name == relation) {
 		return error('include: field `${path[0]}` does not exist on `${table.name}`')
 	}
-	empty := T{}
+	empty := $zero(T)
 	$for field in T.fields {
 		if field.name == relation && !field.is_embed {
 			mut children := []string{}
@@ -2954,30 +3006,35 @@ fn canonical_include_optional[U](path []string, fkey string, _ ?U) ![]string {
 
 // Fetch lookup keys omitted by select without exposing them as selected scalar fields.
 fn (qb_ &QueryBuilder[T]) ensure_keys_for_includes() ! {
-	if qb_.include_paths.len == 0 || qb_.config.fields.len == 0 {
+	mut qb := unsafe { qb_ }
+	ensure_keys_for_includes_state(qb.include_paths, qb.meta, mut qb.config, mut qb.hydration_fields)!
+}
+
+// ensure_keys_for_includes_state is shared by all models; it only touches runtime state.
+fn ensure_keys_for_includes_state(include_paths [][]string, meta []TableField, mut config SelectConfig, mut hydration_fields []string) ! {
+	if include_paths.len == 0 || config.fields.len == 0 {
 		return
 	}
-	mut qb := unsafe { qb_ }
-	for path in qb.include_paths {
-		for field in qb.meta {
+	for path in include_paths {
+		for field in meta {
 			if field.name != path[0] {
 				continue
 			}
 			key := if field.is_arr {
-				find_save_primary_field_name(qb.meta) or {
+				find_save_primary_field_name(meta) or {
 					return error('include: missing primary key')
 				}
 			} else {
 				sql_field_name(field)
 			}
-			if key in qb.config.fields {
+			if key in config.fields {
 				continue
 			}
-			if qb.config.has_distinct {
+			if config.has_distinct {
 				return error('include with `distinct` requires selecting the relationship key `${key}`')
 			}
-			qb.config.fields << key
-			qb.hydration_fields << key
+			config.fields << key
+			hydration_fields << key
 		}
 	}
 }

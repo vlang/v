@@ -266,7 +266,7 @@ fn verify_instruction(m &ssa.Module, func_id int, blk_id int, val_id int, instr 
 		}
 	}
 	match instr.op {
-		.add, .sub, .mul, .sdiv, .udiv, .srem, .urem {
+		.add, .sub, .mul, .umulh, .sdiv, .udiv, .srem, .urem {
 			errors << verify_binary_op(m, func_id, blk_id, val_id, instr)
 		}
 		.fadd, .fsub, .fmul, .fdiv, .frem {
@@ -809,7 +809,7 @@ fn verify_use_def_chains(m &ssa.Module) []VerifyError {
 		}
 	}
 	for val_id, users in expected_uses {
-		if val_id >= m.values.len {
+		if val_id >= m.values.len || !m.values[val_id].has_use_list() {
 			continue
 		}
 		actual := m.values[val_id].uses

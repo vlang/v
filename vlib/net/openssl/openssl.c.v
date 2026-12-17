@@ -16,12 +16,12 @@ module openssl
 #flag freebsd -L/usr/local/lib
 
 // Installed through choco:
-#flag windows -IC:/Program Files/OpenSSL-Win64/include
-#flag windows -LC:/Program Files/OpenSSL-Win64/lib/VC/x64/MD
+#flag windows -I"C:/Program Files/OpenSSL-Win64/include"
+#flag windows -L"C:/Program Files/OpenSSL-Win64/lib/VC/x64/MD"
 
 // Installed on the CI:
-#flag windows -IC:/Program Files/OpenSSL/include
-#flag windows -LC:/Program Files/OpenSSL/lib/VC/x64/MD
+#flag windows -I"C:/Program Files/OpenSSL/include"
+#flag windows -L"C:/Program Files/OpenSSL/lib/VC/x64/MD"
 
 $if $pkgconfig('openssl') {
 	#pkgconfig --cflags --libs openssl
@@ -31,6 +31,7 @@ $if $pkgconfig('openssl') {
 		#flag -lssl -lcrypto
 	}
 	#flag linux -ldl -lpthread
+	#flag termux -ldl -lpthread
 	// Prefer a single matching macOS OpenSSL prefix to avoid mixing Intel and arm64 installs.
 	$if arm64 {
 		#flag darwin -I$when_first_existing('/opt/local/include','/opt/homebrew/opt/openssl/include','/opt/homebrew/opt/openssl@3/include','/opt/procursus/include','/usr/local/opt/openssl/include','/usr/local/opt/openssl@3/include')

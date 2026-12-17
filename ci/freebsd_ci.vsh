@@ -81,7 +81,7 @@ fn check_math() {
 	exec_args(['v', '-silent', 'test', 'vlib/math'])
 	println('Test the math module, using only the pure V versions,')
 	println('                          without the .c.v overrides.')
-	exec_args(['v', '-silent', '-exclude', '@vlib/math/*.c.v', 'test', 'vlib/math'])
+	exec_args(['v', '-silent', '-d', 'pure_v_math', '-exclude', '@vlib/math/*.c.v', 'test', 'vlib/math'])
 	if common.is_github_job {
 		println('::endgroup::')
 	}
@@ -114,7 +114,10 @@ fn check_compress() {
 fn run_essential_tests() {
 	if common.is_github_job {
 		println('::group::Run essential tests')
-		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'v', '-silent', 'test-self'])
+		// vlib/v/compiler_errors_test.v and vlib/v/slow_tests/inout/compiler_test.v start about
+		// 1,900 and 100 compilations. On this 2-CPU VM each took 2.5-5 minutes, around the 300 s
+		// default limit of one test, so give them more; a hang still fails.
+		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'VTEST_RUN_TIMEOUT=900', 'v', '-silent', 'test-self'])
 		println('::endgroup::')
 	} else {
 		println('### Run essential tests')
@@ -125,6 +128,8 @@ fn run_essential_tests() {
 fn build_examples() {
 	if common.is_github_job {
 		println('::group::Build examples')
+		// Two builds run at a time, one for each CPU of the 8 GiB FreeBSD VM. They need under 4 GiB
+		// with the compiler processes of the CI script; they exhausted swap before (#32267).
 		exec_args(['v', '-W', 'build-examples'])
 		println('::endgroup::')
 	} else {

@@ -34,9 +34,7 @@ fn snapshot_ast_buffer(data voidptr, len u64, capacity u64) ?AstBufferSnapshot {
 		copy_bytes := (len + offset + page_size - 1) / page_size * page_size
 		task := C.mach_task_self()
 		mut address := u64(0)
-		if C.mach_vm_allocate(task, &address, bytes, C.VM_FLAGS_ANYWHERE) != 0 {
-			return none
-		}
+		if C.mach_vm_allocate(task, &address, bytes, C.VM_FLAGS_ANYWHERE) != 0 { return none }
 		reservation := address
 		mut current_protection := 0
 		mut max_protection := 0

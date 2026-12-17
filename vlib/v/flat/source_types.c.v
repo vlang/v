@@ -12,6 +12,7 @@ const source_type_chunk_count = 16384
 const source_type_read_cache_size = 4096
 
 // Builtin spellings are interned once; hot paths carry their numeric identities.
+pub const source_type_meta = source_type_id('type')
 pub const source_type_void = source_type_id('void')
 pub const source_type_unknown = source_type_id('unknown')
 pub const source_type_generic = source_type_id('generic')
@@ -189,7 +190,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 	if text.contains('generic') { query.set(.generic_word) }
 	unknown := text.contains('unknown')
 	if unknown { query.set(.unknown_fragment) }
-	if unknown || text in ['array', 'map', 'struct']
+	if unknown || text in ['array', 'map', 'struct', 'union']
 		|| (text.starts_with('Option') && (text.len == 'Option'.len || text['Option'.len] == `_`))
 		|| (text.starts_with('__v_option') && (text.len == '__v_option'.len
 			|| text['__v_option'.len] == `_`))
@@ -248,7 +249,7 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 // Declaration fallback rejects these provisional spellings before alias resolution.
 // Only ASCII spaces are removed from wrapper names; raw-name checks stay exact.
 fn source_type_spelling_unusable_decl(text string, shape SourceTypeShape) bool {
-	if text in ['unknown', 'array', 'map', 'struct'] || text.contains('unknown')
+	if text in ['unknown', 'array', 'map', 'struct', 'union'] || text.contains('unknown')
 		|| shape.has(.typeof_expr) {
 		return true
 	}
@@ -351,16 +352,39 @@ struct SourceTypeTable {
 mut:
 	chunks [source_type_chunk_count]voidptr
 	count  u32
-	index  &SourceTypeIndex = unsafe { nil }
 }
 
 struct SourceTypeIndex {
 	slots    &u32 = unsafe { nil }
 	capacity u32
+	previous &SourceTypeIndex = unsafe { nil }
 }
 
 __global g_source_types &SourceTypeTable
 __global g_source_types_lock u32
+
+// The hash index is split into shards by the top bits of a spelling's hash,
+// each with its own writer lock, so threads that intern different spellings do
+// not wait for each other (the shards of Zig's InternPool, src/InternPool.zig,
+// and the striped locks of Odin's string interner, src/string_interner.cpp).
+// IDs still come from one dense table: a writer reserves the next one with an
+// atomic increment. Index headers and slots contain only C allocations; each
+// shard roots its own generation chain, independently of the GC-managed entry
+// table and worker arenas.
+const source_type_shard_bits = 6
+const source_type_shard_count = 1 << source_type_shard_bits
+
+// SourceTypeShard fills a cache line, so that the locks of neighbouring shards
+// do not share one.
+struct SourceTypeShard {
+mut:
+	lock  u32
+	count u32
+	index &SourceTypeIndex = unsafe { nil }
+	pad   [12]u32
+}
+
+__global g_source_type_shards [source_type_shard_count]SourceTypeShard
 
 // A whole program uses a few hundred thousand spellings; a small direct-mapped
 // cache keeps evicting entries that are about to be asked for again.
@@ -368,6 +392,38 @@ const source_type_recent_slots = 131072
 
 __global g_source_type_recent_entries [source_type_recent_slots]voidptr
 __global g_source_type_read_entries [source_type_read_cache_size]voidptr
+
+// Spelling flags travel with the ID: one dense word per ID holds the shape in
+// its low half and the query in its high half. Readers index it directly,
+// without a cache probe or an entry read. Both flag sets fill their 32 bits, so
+// a nonzero word marks a published ID; the rare spelling with no flags at all
+// reads its entry instead. The table covers the whole ID space of the chunked
+// entries, so a published ID never needs a bounds check; untouched pages stay
+// unmapped. Word zero is the empty spelling: no shape, and the `complete` query.
+// An ID beyond the ID space is a compiler bug: it indexes outside the table.
+// If the optional reservation fails, readers use the authoritative entries.
+__global g_source_type_flags &u64
+
+// source_type_flags_capacity is the largest ID the dense per-ID tables hold
+// (their slots run from 0 to this value inclusive). A 64-bit process reserves
+// the whole ID space, so published IDs skip the bounds check; a 32-bit one
+// keeps the reservation small and reads later IDs from their entries or pages.
+@[inline]
+fn source_type_flags_capacity() u32 {
+	$if x32 {
+		return u32(1) << 20
+	} $else {
+		return u32(source_type_chunk_count) * u32(source_type_chunk_size)
+	}
+}
+
+// source_type_dense_table_alloc returns zeroed process memory for one pointer
+// or word per ID up to source_type_flags_capacity. The slots hold no pointers a
+// collector must follow, so plain C memory serves every build mode, and only
+// the pages of IDs in use are ever touched.
+fn source_type_dense_table_alloc(slot_size u32) voidptr {
+	return unsafe { C.calloc(source_type_flags_capacity() + 1, slot_size) }
+}
 
 fn source_type_lock() {
 	for {
@@ -400,58 +456,110 @@ fn source_type_table_publish(table &SourceTypeTable) {
 }
 
 @[inline]
-fn source_type_index_load(table &SourceTypeTable) &SourceTypeIndex {
+fn source_type_shard_of(hashed u32) int {
+	return int(hashed >> (32 - source_type_shard_bits))
+}
+
+@[inline]
+fn source_type_index_load(shard int) &SourceTypeIndex {
 	$if x32 {
-		return unsafe { &SourceTypeIndex(voidptr(C.atomic_load_u32(voidptr(&table.index)))) }
+		return unsafe { &SourceTypeIndex(voidptr(C.atomic_load_u32(voidptr(&g_source_type_shards[shard].index)))) }
 	} $else {
-		return unsafe { &SourceTypeIndex(voidptr(C.atomic_load_u64(voidptr(&table.index)))) }
+		return unsafe { &SourceTypeIndex(voidptr(C.atomic_load_u64(voidptr(&g_source_type_shards[shard].index)))) }
 	}
 }
 
-fn source_type_index_publish(table &SourceTypeTable, index &SourceTypeIndex) {
+fn source_type_index_publish(shard int, index &SourceTypeIndex) {
 	$if x32 {
-		C.atomic_store_u32(voidptr(&table.index), u32(voidptr(index)))
+		C.atomic_store_u32(voidptr(&g_source_type_shards[shard].index), u32(voidptr(index)))
 	} $else {
-		C.atomic_store_u64(voidptr(&table.index), u64(voidptr(index)))
+		C.atomic_store_u64(voidptr(&g_source_type_shards[shard].index), u64(voidptr(index)))
+	}
+}
+
+fn source_type_shard_lock(shard int) {
+	for {
+		mut expected := u32(0)
+		if C.atomic_compare_exchange_strong_u32(&g_source_type_shards[shard].lock, &expected, 1) {
+			return
+		}
+		for C.atomic_load_u32(&g_source_type_shards[shard].lock) != 0 {
+			C.cpu_relax()
+		}
+	}
+}
+
+@[inline]
+fn source_type_shard_unlock(shard int) {
+	C.atomic_store_u32(&g_source_type_shards[shard].lock, 0)
+}
+
+@[inline]
+fn source_type_chunk_load(slot &voidptr) voidptr {
+	// Writers publish chunk pointers with compare-and-exchange.
+	$if x32 {
+		return voidptr(C.atomic_load_u32(voidptr(slot)))
+	} $else {
+		return voidptr(C.atomic_load_u64(voidptr(slot)))
 	}
 }
 
 @[inline]
 fn source_type_entry(table &SourceTypeTable, id u32) &SourceTypeEntry {
 	idx := id - 1
-	chunk := payload_ptr_get(voidptr(table), uint(idx >> source_type_chunk_bits))
+	chunk := source_type_chunk_load(unsafe { &table.chunks[idx >> source_type_chunk_bits] })
 	// Published IDs address immutable entries in nonmoving chunks.
 	return unsafe { &SourceTypeEntry(chunk) + (idx & (source_type_chunk_size - 1)) }
 }
 
-fn (mut table SourceTypeTable) grow() {
-	previous := source_type_index_load(table)
-	capacity := if isnil(previous) { u32(2048) } else { previous.capacity * 2 }
+// A compiler build interns about a hundred thousand spellings, spread over the
+// shards. Starting each shard's index at its share keeps rehashing, which runs
+// under the shard's lock, out of a build; untouched slots cost no physical memory.
+const source_type_initial_index_capacity = u32(1) << 12
+
+// source_type_grow_index doubles the index of a shard; its caller holds the
+// shard's lock. The slots of the previous index are rehashed, which visits only
+// that shard's IDs.
+fn source_type_grow_index(table &SourceTypeTable, shard int) &SourceTypeIndex {
+	previous := source_type_index_load(shard)
+	capacity := if isnil(previous) {
+		source_type_initial_index_capacity
+	} else {
+		previous.capacity * 2
+	}
 	// The hash index holds integers only; its storage belongs to the process,
 	// independently of the calling worker's disposable allocation arena.
 	slots := unsafe { &u32(C.calloc(capacity, sizeof(u32))) }
 	if isnil(slots) {
 		panic('could not allocate the source type index')
 	}
-	for id in u32(1) .. table.count + 1 {
-		entry := source_type_entry(table, id)
-		mut slot := entry.hash & (capacity - 1)
-		unsafe {
-			for slots[slot] != 0 {
-				slot = (slot + 1) & (capacity - 1)
+	if !isnil(previous) {
+		for old_slot in u32(0) .. previous.capacity {
+			id := unsafe { previous.slots[old_slot] }
+			if id == 0 {
+				continue
 			}
-			slots[slot] = id
+			entry := source_type_entry(table, id)
+			mut slot := entry.hash & (capacity - 1)
+			unsafe {
+				for slots[slot] != 0 {
+					slot = (slot + 1) & (capacity - 1)
+				}
+				slots[slot] = id
+			}
 		}
 	}
 	// A reader can still be probing any previous index. Keep old generations for
 	// the process lifetime; geometric growth retains less than twice the latest
-	// slot allocation. Neither the index nor its slots belong to a worker arena.
-	mut index := unsafe { &SourceTypeIndex(node_payload_alloc_zeroed(sizeof(SourceTypeIndex))) }
+	// slot allocation. The owning chain uses the same C heap as the slots, so it
+	// remains reachable independently of the GC and disposable worker arenas.
+	mut index := unsafe { &SourceTypeIndex(C.calloc(1, sizeof(SourceTypeIndex))) }
 	if isnil(index) {
 		panic('could not allocate the source type index')
 	}
-	unsafe { *index = SourceTypeIndex{ slots: slots, capacity: capacity } }
-	source_type_index_publish(table, index)
+	unsafe { *index = SourceTypeIndex{ slots: slots, capacity: capacity, previous: previous } }
+	source_type_index_publish(shard, index)
+	return index
 }
 
 fn source_type_find(table &SourceTypeTable, index &SourceTypeIndex, text string, hashed u32) u32 {
@@ -475,58 +583,108 @@ fn source_type_find(table &SourceTypeTable, index &SourceTypeIndex, text string,
 
 // source_type_existing_id returns an interned spelling ID without inserting it.
 // The empty spelling is always present as zero. Borrowed input bytes are not retained.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_existing_id(text string) ?u32 {
 	if text.len == 0 {
 		return u32(0)
 	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.id
+}
+
+// source_type_existing_name returns the process-owned spelling of an interned,
+// nonempty name without adding to the interner.
+@[inline]
+pub fn source_type_existing_name(text string) ?string {
+	if text.len == 0 {
+		return none
+	}
+	entry := source_type_lookup(text)
+	if isnil(entry) {
+		return none
+	}
+	return entry.text()
+}
+
+@[inline]
+fn source_type_lookup(text string) &SourceTypeEntry {
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_lookup_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_lookup_miss(text string, slot int) &SourceTypeEntry {
 	table := source_type_table_load()
 	if isnil(table) {
-		return none
+		return unsafe { nil }
 	}
-	id := source_type_find(table, source_type_index_load(table), text, u32(hash.sum64_string(text,
-		0)))
+	hashed := u32(hash.sum64_string(text, 0))
+	id := source_type_find(table, source_type_index_load(source_type_shard_of(hashed)), text,
+		hashed)
 	if id == 0 {
-		return none
+		return unsafe { nil }
 	}
 	entry := source_type_entry(table, id)
-	$if x32 {
-		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
-	} $else {
-		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
-	}
-	return id
+	source_type_store_recent_entry(slot, entry)
+	return entry
 }
 
 // source_type_id interns an owned source spelling and returns its stable u32 ID.
 // Zero denotes an empty spelling. IDs are spelling identities, not checked types:
 // resolving an unqualified name still requires its module and import context.
 // Existing spellings are read without taking the insertion lock.
-@[direct_array_access; inline]
+@[inline]
 pub fn source_type_id(text string) u32 {
 	if text.len == 0 {
 		return 0
 	}
+	return source_type_intern(text).id
+}
+
+// source_type_identity interns a spelling and returns its ID and process-owned text.
+@[inline]
+pub fn source_type_identity(text string) (u32, string) {
+	if text.len == 0 {
+		return 0, ''
+	}
+	entry := source_type_intern(text)
+	return entry.id, entry.text()
+}
+
+@[inline]
+fn source_type_intern(text string) &SourceTypeEntry {
 	// Only immutable process-owned entries are cached. Inputs can be borrowed from
 	// a disposable arena, so every hit still checks the canonical spelling.
 	slot := source_type_recent_slot(text)
 	cached := source_type_recent_entry(slot)
 	if !isnil(cached) && cached.text() == text {
-		return cached.id
+		return cached
 	}
+	return source_type_intern_miss(text, slot)
+}
+
+@[noinline]
+fn source_type_intern_miss(text string, slot int) &SourceTypeEntry {
 	id := source_type_id_uncached(text)
 	entry := source_type_entry(source_type_table_load(), id)
+	source_type_store_recent_entry(slot, entry)
+	return entry
+}
+
+@[direct_array_access; inline]
+fn source_type_store_recent_entry(slot int, entry &SourceTypeEntry) {
 	$if x32 {
 		C.atomic_store_u32(voidptr(&g_source_type_recent_entries[slot]), u32(voidptr(entry)))
 	} $else {
 		C.atomic_store_u64(voidptr(&g_source_type_recent_entries[slot]), u64(voidptr(entry)))
 	}
-	return id
 }
 
 @[direct_array_access; inline]
@@ -565,32 +723,30 @@ fn source_type_id_uncached(text string) u32 {
 	}
 	// The fingerprint filters candidates; complete spelling equality resolves collisions.
 	hashed := u32(hash.sum64_string(text, 0))
+	shard := source_type_shard_of(hashed)
 	mut table := source_type_table_load()
 	if !isnil(table) {
-		id := source_type_find(table, source_type_index_load(table), text, hashed)
+		id := source_type_find(table, source_type_index_load(shard), text, hashed)
 		if id != 0 {
 			return id
 		}
+	} else {
+		table = source_type_table_create()
 	}
-	// Spelling classification is independent of the shared table. Keep it out
-	// of the insertion critical section so other writers can publish meanwhile.
+	// Classifying the spelling and copying its bytes need no lock, so the
+	// shard's lock guards only the probe and the publication. A writer that
+	// loses a race for the same spelling frees its copy.
 	shape, query := source_type_spelling_flags(text)
-	source_type_lock()
-	defer { C.atomic_store_u32(&g_source_types_lock, 0) }
-	table = source_type_table_load()
-	if isnil(table) {
-		// Scanned, uncollectable storage keeps strings reachable with GC, and
-		// raw storage in prealloc builds survives all disposable worker arenas.
-		table = unsafe { &SourceTypeTable(node_payload_alloc_zeroed(sizeof(SourceTypeTable))) }
-		if isnil(table) {
-			panic('could not allocate the source type table')
-		}
-		source_type_table_publish(table)
+	bytes := node_payload_alloc_zeroed(uint(text.len) + 1)
+	if isnil(bytes) {
+		panic('could not allocate a source type spelling')
 	}
-	mut index := source_type_index_load(table)
-	if isnil(index) || (table.count + 1) * 4 >= index.capacity * 3 {
-		table.grow()
-		index = source_type_index_load(table)
+	unsafe { vmemcpy(bytes, text.str, text.len) }
+	source_type_shard_lock(shard)
+	defer { source_type_shard_unlock(shard) }
+	mut index := source_type_index_load(shard)
+	if isnil(index) || (g_source_type_shards[shard].count + 1) * 4 >= index.capacity * 3 {
+		index = source_type_grow_index(table, shard)
 	}
 	// Another writer may have inserted the spelling, or grown the index, while
 	// this caller waited for the lock. Probe the current generation again.
@@ -602,31 +758,18 @@ fn source_type_id_uncached(text string) u32 {
 		}
 		entry := source_type_entry(table, id)
 		if entry.hash == hashed && entry.text() == text {
+			unsafe { node_payload_free(bytes) }
 			return id
 		}
 		slot = (slot + 1) & (index.capacity - 1)
 	}
-	idx := table.count
-	chunk_idx := idx >> source_type_chunk_bits
-	if chunk_idx >= source_type_chunk_count {
-		panic('too many source type spellings')
-	}
-	mut chunk := payload_ptr_get(voidptr(table), uint(chunk_idx))
-	if isnil(chunk) {
-		chunk = node_payload_alloc_zeroed(source_type_chunk_size * sizeof(SourceTypeEntry))
-		if isnil(chunk) {
-			panic('could not allocate a source type chunk')
-		}
-		payload_ptr_set(voidptr(table), uint(chunk_idx), chunk)
-	}
-	bytes := node_payload_alloc_zeroed(uint(text.len) + 1)
-	if isnil(bytes) {
-		panic('could not allocate a source type spelling')
-	}
-	id := idx + 1
+	// The table's count is the number of reserved IDs; every published ID is
+	// below it. Writers of other shards reserve theirs concurrently.
+	id := C.atomic_fetch_add_u32(&table.count, 1) + 1
+	idx := id - 1
+	chunk := source_type_chunk_for(table, idx >> source_type_chunk_bits)
 	// The reserved entry is private until the release store publishes its ID.
 	unsafe {
-		vmemcpy(bytes, text.str, text.len)
 		entry := &SourceTypeEntry(chunk) + (idx & (source_type_chunk_size - 1))
 		*entry = SourceTypeEntry{
 			bytes: &u8(bytes)
@@ -636,10 +779,67 @@ fn source_type_id_uncached(text string) u32 {
 			id:    id
 			query: query
 		}
+		// The flags word is complete before the release store publishes the ID.
+		if !isnil(g_source_type_flags) && id <= source_type_flags_capacity() {
+			g_source_type_flags[id] = source_type_flags_word(shape, query)
+		}
 	}
-	C.atomic_store_u32(&table.count, id)
+	g_source_type_shards[shard].count++
 	unsafe { C.atomic_store_u32(&index.slots[slot], id) }
 	return id
+}
+
+// source_type_table_create publishes the table of spellings once; the global
+// writer lock orders the first writers.
+fn source_type_table_create() &SourceTypeTable {
+	source_type_lock()
+	defer { C.atomic_store_u32(&g_source_types_lock, 0) }
+	mut table := source_type_table_load()
+	if isnil(table) {
+		// Scanned, uncollectable storage keeps strings reachable with GC, and
+		// raw storage in prealloc builds survives all disposable worker arenas.
+		table = unsafe { &SourceTypeTable(node_payload_alloc_zeroed(sizeof(SourceTypeTable))) }
+		if isnil(table) {
+			panic('could not allocate the source type table')
+		}
+		source_type_flags_table_create()
+		source_type_table_publish(table)
+	}
+	return table
+}
+
+// source_type_chunk_for returns the entry chunk of a reserved index, adding
+// it when the index is the first of its chunk to be reserved. Writers of
+// different shards can race for a new chunk; the first published one wins,
+// and the others free theirs.
+fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
+	if chunk_idx >= source_type_chunk_count {
+		panic('too many source type spellings')
+	}
+	slot := unsafe { &table.chunks[chunk_idx] }
+	existing := source_type_chunk_load(slot)
+	if !isnil(existing) {
+		return existing
+	}
+	chunk := node_payload_alloc_zeroed(source_type_chunk_size * sizeof(SourceTypeEntry))
+	if isnil(chunk) {
+		panic('could not allocate a source type chunk')
+	}
+	$if x32 {
+		mut expected := u32(0)
+		if C.atomic_compare_exchange_strong_u32(voidptr(slot), &expected, u32(chunk)) {
+			return chunk
+		}
+		unsafe { node_payload_free(chunk) }
+		return voidptr(expected)
+	} $else {
+		mut expected := u64(0)
+		if C.atomic_compare_exchange_strong_u64(voidptr(slot), &expected, u64(chunk)) {
+			return chunk
+		}
+		unsafe { node_payload_free(chunk) }
+		return voidptr(expected)
+	}
 }
 
 // source_type_read_entry caches immutable process-owned entries by their published ID.
@@ -687,13 +887,74 @@ pub fn source_type_name(id u32) string {
 // source_type_shape returns syntax properties without resolving spelling bytes.
 @[inline]
 pub fn source_type_shape(id u32) SourceTypeShape {
-	if id == 0 { return unsafe { SourceTypeShape(0) } }
-	return source_type_read_entry(id).shape
+	return unsafe { SourceTypeShape(u32(source_type_flags(id))) }
 }
 
 // source_type_query returns context-free query results without decoding a spelling.
 @[inline]
 pub fn source_type_query(id u32) SourceTypeQuery {
-	if id == 0 { return .complete }
-	return source_type_read_entry(id).query
+	return unsafe { SourceTypeQuery(u32(source_type_flags(id) >> 32)) }
+}
+
+@[inline]
+fn source_type_flags_word(shape SourceTypeShape, query SourceTypeQuery) u64 {
+	return u64(u32(shape)) | (u64(u32(query)) << 32)
+}
+
+@[inline]
+fn source_type_flags_table_load() &u64 {
+	$if x32 {
+		return unsafe { &u64(voidptr(C.atomic_load_u32(voidptr(&g_source_type_flags)))) }
+	} $else {
+		return unsafe { &u64(voidptr(C.atomic_load_u64(voidptr(&g_source_type_flags)))) }
+	}
+}
+
+// source_type_flags_table_create allocates the flags table for the whole ID
+// space when address space permits. The caller holds the writer lock and tries
+// this once, before publishing the entry table. A refused reservation leaves
+// the dense pointer nil; flags remain available from the authoritative entries.
+fn source_type_flags_table_create() {
+	flags := unsafe { &u64(source_type_dense_table_alloc(sizeof(u64))) }
+	if isnil(flags) {
+		return
+	}
+	unsafe {
+		flags[0] = source_type_flags_word(SourceTypeShape(0), SourceTypeQuery.complete)
+	}
+	$if x32 {
+		C.atomic_store_u32(voidptr(&g_source_type_flags), u32(voidptr(flags)))
+	} $else {
+		C.atomic_store_u64(voidptr(&g_source_type_flags), u64(voidptr(flags)))
+	}
+}
+
+// source_type_flags reads the published flags word of a spelling ID.
+@[direct_array_access; inline]
+fn source_type_flags(id u32) u64 {
+	flags := source_type_flags_table_load()
+	$if x32 {
+		if id > source_type_flags_capacity() {
+			return source_type_flags_miss(id)
+		}
+	}
+	if !isnil(flags) {
+		word := unsafe { flags[id] }
+		if word != 0 {
+			return word
+		}
+	}
+	return source_type_flags_miss(id)
+}
+
+// The empty spelling before any interning, a spelling without any flag, IDs
+// beyond a small table, and invalid IDs reach this: a published ID's flags are
+// visible wherever the ID is, and its entry answers for an all-zero word.
+@[noinline]
+fn source_type_flags_miss(id u32) u64 {
+	if id == 0 {
+		return source_type_flags_word(unsafe { SourceTypeShape(0) }, SourceTypeQuery.complete)
+	}
+	entry := source_type_read_entry(id)
+	return source_type_flags_word(entry.shape, entry.query)
 }

@@ -5,15 +5,26 @@
 // scripted in-process HTTP/2 server over an in-memory blocking pipe.
 module http
 
+import io
 import sync
 import time
 
 // MuxPipeBuf is a one-way in-memory FIFO with blocking, socket-like reads.
 struct MuxPipeBuf {
 mut:
-	mu     &sync.Mutex = sync.new_mutex()
-	data   []u8
-	closed bool
+	mu       &sync.Mutex
+	readable &sync.Cond
+	data     []u8
+	offset   int
+	closed   bool
+}
+
+fn new_mux_pipe_buf() &MuxPipeBuf {
+	mu := sync.new_mutex()
+	return &MuxPipeBuf{
+		mu:       mu
+		readable: sync.new_cond(mu)
+	}
 }
 
 fn (mut p MuxPipeBuf) write(buf []u8) !int {
@@ -24,38 +35,40 @@ fn (mut p MuxPipeBuf) write(buf []u8) !int {
 	if p.closed {
 		return error('pipe: write to closed pipe')
 	}
+	// Compact only after consuming at least as many bytes as we must move.
+	if p.offset > 0 && p.offset >= p.data.len - p.offset {
+		p.data.delete_many(0, p.offset)
+		p.offset = 0
+	}
 	p.data << buf
+	p.readable.signal()
 	return buf.len
 }
 
 fn (mut p MuxPipeBuf) read(mut buf []u8) !int {
-	for {
-		p.mu.lock()
-		if p.data.len > 0 {
-			mut n := p.data.len
-			if n > buf.len {
-				n = buf.len
-			}
-			for i in 0 .. n {
-				buf[i] = p.data[i]
-			}
-			p.data = p.data[n..].clone()
-			p.mu.unlock()
-			return n
-		}
-		if p.closed {
-			p.mu.unlock()
-			return error('eof')
-		}
+	p.mu.lock()
+	defer {
 		p.mu.unlock()
-		time.sleep(time.millisecond)
 	}
-	return 0
+	for p.offset == p.data.len && !p.closed {
+		p.readable.wait()
+	}
+	if p.offset == p.data.len {
+		return error('eof')
+	}
+	n := copy(mut buf, p.data[p.offset..])
+	p.offset += n
+	if p.offset == p.data.len {
+		p.data.clear()
+		p.offset = 0
+	}
+	return n
 }
 
 fn (mut p MuxPipeBuf) close() {
 	p.mu.lock()
 	p.closed = true
+	p.readable.broadcast()
 	p.mu.unlock()
 }
 
@@ -81,8 +94,8 @@ fn (mut p MuxPipeEnd) close_both() {
 }
 
 fn new_mux_pipe() (&MuxPipeEnd, &MuxPipeEnd) {
-	mut a := &MuxPipeBuf{}
-	mut b := &MuxPipeBuf{}
+	a := new_mux_pipe_buf()
+	b := new_mux_pipe_buf()
 	client := &MuxPipeEnd{
 		incoming: b
 		outgoing: a
@@ -110,7 +123,6 @@ fn new_test_mux_conn(mut cend MuxPipeEnd) &H2MuxConn {
 struct MuxTestPeer {
 mut:
 	end     &MuxPipeEnd
-	rbuf    []u8
 	decoder H2HpackDecoder
 	encoder H2HpackEncoder
 	mu      &sync.Mutex = sync.new_mutex()
@@ -140,16 +152,8 @@ fn (mut p MuxTestPeer) failure_msg() string {
 }
 
 fn (mut p MuxTestPeer) read_exact(n int) ![]u8 {
-	for p.rbuf.len < n {
-		mut tmp := []u8{len: 4096}
-		got := p.end.read(mut tmp)!
-		if got <= 0 {
-			return error('peer: pipe closed')
-		}
-		p.rbuf << tmp[..got]
-	}
-	out := p.rbuf[..n].clone()
-	p.rbuf = p.rbuf[n..].clone()
+	mut out := []u8{len: n}
+	io.read_full(mut p.end, mut out)!
 	return out
 }
 
@@ -169,6 +173,16 @@ fn (mut p MuxTestPeer) next_frame() !H2Frame {
 
 fn (mut p MuxTestPeer) write_frame(f H2Frame) ! {
 	p.end.write(f.encode())!
+}
+
+fn (mut p MuxTestPeer) write_data(id u32, text string, end_stream bool) ! {
+	// write_frame encodes synchronously, copying the text into the frame buffer.
+	data := unsafe { text.str.vbytes(text.len) }
+	p.write_frame(H2DataFrame{
+		stream_id:  id
+		data:       data
+		end_stream: end_stream
+	})!
 }
 
 // pump consumes one client frame, updating the peer's records. HEADERS blocks
@@ -267,17 +281,19 @@ fn (mut p MuxTestPeer) respond_headers(stream_id u32, end_stream bool) ! {
 @[heap]
 struct MuxResults {
 mut:
-	mu       &sync.Mutex = sync.new_mutex()
-	bodies   map[string]string
-	statuses map[string]int
-	errs     map[string]string
-	codes    map[string]int
+	mu        &sync.Mutex = sync.new_mutex()
+	bodies    map[string]string
+	statuses  map[string]int
+	truncated map[string]bool
+	errs      map[string]string
+	codes     map[string]int
 }
 
 fn (mut r MuxResults) set_ok(path string, resp H2ClientResponse) {
 	r.mu.lock()
 	r.bodies[path] = resp.body.bytestr()
 	r.statuses[path] = resp.status
+	r.truncated[path] = resp.body_truncated
 	r.mu.unlock()
 }
 
@@ -307,7 +323,7 @@ fn test_mux_concurrent_interleaved_streams() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
+	mut workers := []thread{cap: 3}
 	for i in 0 .. 3 {
 		workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/w${i}' }, mut out)
 	}
@@ -332,11 +348,7 @@ fn test_mux_concurrent_interleaved_streams() {
 				peer.mu.lock()
 				path := peer.paths[id] or { '' }
 				peer.mu.unlock()
-				peer.write_frame(H2DataFrame{
-					stream_id:  id
-					data:       '${path}#${round};'.bytes()
-					end_stream: round == 1
-				}) or {
+				peer.write_data(id, '${path}#${round};', round == 1) or {
 					peer.fail('data: ${err.msg()}')
 					return
 				}
@@ -354,6 +366,8 @@ fn test_mux_concurrent_interleaved_streams() {
 	cend.close_both()
 }
 
+const mux_upload_body = []u8{len: 100_000, init: `B`}
+
 // A large request body must block on the 65535-byte connection/stream send
 // windows and resume when the peer grants WINDOW_UPDATEs.
 fn test_mux_flow_control_blocks_and_resumes() {
@@ -363,13 +377,12 @@ fn test_mux_flow_control_blocks_and_resumes() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	body_len := mux_upload_body.len
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
-		body:      []u8{len: body_len, init: `B`}
+		body:      mux_upload_body
 	}, mut out)
 	peer_thread := spawn fn [body_len] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
@@ -433,7 +446,7 @@ fn test_mux_flow_control_blocks_and_resumes() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs.len == 0, 'worker errors: ${out.errs}'
@@ -451,13 +464,11 @@ fn test_mux_rst_wakes_blocked_body_sender() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
-		body:      []u8{len: body_len, init: `B`}
+		body:      mux_upload_body
 	}, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
@@ -492,7 +503,7 @@ fn test_mux_rst_wakes_blocked_body_sender() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	upload_err := out.errs['/up'] or { '' }
@@ -512,13 +523,11 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
-		body:      []u8{len: body_len, init: `B`}
+		body:      mux_upload_body
 	}, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
@@ -557,11 +566,7 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 			peer.fail('resp headers: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'rejected'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'rejected', true) or {
 			peer.fail('resp data: ${err.msg()}')
 			return
 		}
@@ -574,7 +579,7 @@ fn test_mux_early_final_response_with_body_wakes_blocked_upload() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	upload_err := out.errs['/up'] or { '' }
@@ -598,8 +603,7 @@ fn test_mux_response_missing_status_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'GET'
 		authority: 't'
 		path:      '/get'
@@ -634,7 +638,7 @@ fn test_mux_response_missing_status_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	get_err := out.errs['/get'] or { '' }
@@ -656,8 +660,7 @@ fn test_mux_response_malformed_status_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'GET'
 		authority: 't'
 		path:      '/get'
@@ -691,7 +694,7 @@ fn test_mux_response_malformed_status_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	get_err := out.errs['/get'] or { '' }
@@ -713,8 +716,7 @@ fn test_mux_refused_stream_reset_is_retryable() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/refused'
@@ -737,7 +739,7 @@ fn test_mux_refused_stream_reset_is_retryable() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs['/refused'] or { '' } != '', 'expected the refused POST to fail'
@@ -759,8 +761,7 @@ fn test_mux_padded_data_credits_full_flow_control() {
 	data := 'hi'.bytes()
 	pad := []u8{len: 100}
 	payload_len := 1 + data.len + pad.len // pad-length byte + data + padding
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/p' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/p' }, mut out)
 	peer_thread := spawn fn [data, pad, payload_len] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -797,7 +798,7 @@ fn test_mux_padded_data_credits_full_flow_control() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/p'] == 200
@@ -817,8 +818,7 @@ fn test_mux_push_promise_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/pp' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/pp' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -840,7 +840,7 @@ fn test_mux_push_promise_fails_connection() {
 		}
 		peer.respond_headers(ids[0], true) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/pp'] or { 0 } != 200, 'a PUSH_PROMISE must fail the connection, not be ignored'
@@ -858,11 +858,16 @@ fn test_mux_invalid_enable_push_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ep' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ep' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
+			return
+		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		peer.write_frame(H2SettingsFrame{
@@ -876,13 +881,9 @@ fn test_mux_invalid_enable_push_fails_connection() {
 			peer.fail('settings: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
-			return
-		}
 		peer.respond_headers(ids[0], true) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/ep'] or { 0 } != 200, 'an invalid ENABLE_PUSH must fail the connection'
@@ -900,8 +901,8 @@ fn test_mux_zero_window_update_resets_only_that_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut wa := []thread{}
-	wa << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/a' }, mut out)
+	wa := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/a' }, mut out)
+	wb := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/b' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -935,18 +936,11 @@ fn test_mux_zero_window_update_resets_only_that_stream() {
 			peer.fail('respond b: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  b
-			data:       'b-ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(b, 'b-ok', true) or {
 			peer.fail('data b: ${err.msg()}')
 			return
 		}
 	}(mut peer)
-	time.sleep(50 * time.millisecond)
-	mut wb := []thread{}
-	wb << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/b' }, mut out)
 	wa.wait()
 	wb.wait()
 	peer_thread.wait()
@@ -960,61 +954,31 @@ fn test_mux_zero_window_update_resets_only_that_stream() {
 // GOAWAY with last_stream_id between two active streams: the lower id
 // completes, the higher fails with a retryable error, and new requests are
 // refused (also retryable).
-fn test_mux_goaway_mid_flight() {
+fn test_mux_goaway_mid_flight() ! {
 	mut cend, mut pend := new_mux_pipe()
+	defer {
+		cend.close_both()
+	}
 	mut conn := new_test_mux_conn(mut cend)
 	mut peer := &MuxTestPeer{
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut w1 := []thread{}
-	w1 << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g0' }, mut out)
-	peer_thread := spawn fn (mut peer MuxTestPeer) {
-		peer.read_preface() or {
-			peer.fail('preface: ${err.msg()}')
-			return
-		}
-		// First stream arrives, then wait for the second before answering, so
-		// both are unambiguously in flight when GOAWAY is sent.
-		ids := peer.wait_for_headers(2) or {
-			peer.fail('headers: ${err.msg()}')
-			return
-		}
-		mut sorted := ids.clone()
-		sorted.sort()
-		low := sorted[0]
-		high := sorted[1]
-		peer.write_frame(H2GoawayFrame{
-			last_stream_id: low
-			error_code:     u32(H2ErrorCode.no_error)
-		}) or {
-			peer.fail('goaway: ${err.msg()}')
-			return
-		}
-		// The processed stream still completes.
-		peer.respond_headers(low, false) or {
-			peer.fail('respond: ${err.msg()}')
-			return
-		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  low
-			data:       'survivor'.bytes()
-			end_stream: true
-		}) or {
-			peer.fail('data: ${err.msg()}')
-			return
-		}
-		_ = high
-	}(mut peer)
-	// Make sure the first stream is registered before starting the second, so
-	// the id order is deterministic.
-	time.sleep(50 * time.millisecond)
-	mut w2 := []thread{}
-	w2 << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g1' }, mut out)
+	w1 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g0' }, mut out)
+	peer.read_preface()!
+	first := peer.wait_for_headers(1)!
+	low := first[0]
+	// Admit the higher stream after the peer has seen the lower stream.
+	w2 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/g1' }, mut out)
+	peer.wait_for_headers(2)!
+	peer.write_frame(H2GoawayFrame{
+		last_stream_id: low
+		error_code:     u32(H2ErrorCode.no_error)
+	})!
+	peer.respond_headers(low, false)!
+	peer.write_data(low, 'survivor', true)!
 	w1.wait()
 	w2.wait()
-	peer_thread.wait()
-	assert peer.failure_msg() == ''
 	assert out.statuses['/g0'] == 200
 	assert out.bodies['/g0'] == 'survivor'
 	assert out.errs['/g1'] or { '' } != ''
@@ -1022,7 +986,6 @@ fn test_mux_goaway_mid_flight() {
 	// New requests on a GOAWAYed connection are refused as retryable.
 	conn.do(H2ClientRequest{ authority: 't', path: '/late' }) or {
 		assert err.code() == h2_err_retryable_code
-		cend.close_both()
 		return
 	}
 	assert false, 'a request on a GOAWAYed connection must fail'
@@ -1038,12 +1001,12 @@ fn test_mux_cancel_one_stream_other_lives() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut wa := []thread{}
-	wa << spawn mux_worker(mut conn, H2ClientRequest{
+	wa := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:            't'
 		path:                 '/cancelme'
 		stop_receiving_limit: 5
 	}, mut out)
+	wb := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/lives' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1069,10 +1032,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 			peer.fail('respond a: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id: a
-			data:      'aaaaaaaaaa'.bytes()
-		}) or {
+		peer.write_data(a, 'aaaaaaaaaa', false) or {
 			peer.fail('data a: ${err.msg()}')
 			return
 		}
@@ -1091,10 +1051,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 		}
 		// Late DATA for the cancelled stream: the client must absorb it and
 		// keep the connection healthy.
-		peer.write_frame(H2DataFrame{
-			stream_id: a
-			data:      'late-data!'.bytes()
-		}) or {
+		peer.write_data(a, 'late-data!', false) or {
 			peer.fail('late data: ${err.msg()}')
 			return
 		}
@@ -1103,18 +1060,11 @@ fn test_mux_cancel_one_stream_other_lives() {
 			peer.fail('respond b: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  b
-			data:       'b-survives'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(b, 'b-survives', true) or {
 			peer.fail('data b: ${err.msg()}')
 			return
 		}
 	}(mut peer)
-	time.sleep(50 * time.millisecond)
-	mut wb := []thread{}
-	wb << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/lives' }, mut out)
 	wa.wait()
 	wb.wait()
 	peer_thread.wait()
@@ -1122,6 +1072,7 @@ fn test_mux_cancel_one_stream_other_lives() {
 	// The cancelled stream returns its truncated body without an error.
 	assert out.errs['/cancelme'] or { '' } == ''
 	assert out.bodies['/cancelme'] == 'aaaaaaaaaa'
+	assert out.truncated['/cancelme']
 	// The other stream is unaffected — the connection was not poisoned. (This
 	// exercises the deregister-before-RST ordering in cancel_stream: the late
 	// DATA for the cancelled stream is absorbed by the unknown-stream backstop,
@@ -1145,8 +1096,7 @@ fn test_mux_cancel_credits_all_received_data() {
 	}
 	mut out := &MuxResults{}
 	total := 30
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:            't'
 		path:                 '/c'
 		stop_receiving_limit: 5
@@ -1165,10 +1115,7 @@ fn test_mux_cancel_credits_all_received_data() {
 			return
 		}
 		for _ in 0 .. 3 {
-			peer.write_frame(H2DataFrame{
-				stream_id: ids[0]
-				data:      'xxxxxxxxxx'.bytes()
-			}) or {
+			peer.write_data(ids[0], 'xxxxxxxxxx', false) or {
 				peer.fail('data: ${err.msg()}')
 				return
 			}
@@ -1190,7 +1137,7 @@ fn test_mux_cancel_credits_all_received_data() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert peer.conn_window_updates == u64(total), 'cancel must credit every received DATA byte'
@@ -1209,8 +1156,7 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/h' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/h' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1237,16 +1183,12 @@ fn test_mux_peer_header_table_size_keeps_decoder_limit() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'ok', true) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/h'] == 200
@@ -1266,13 +1208,11 @@ fn test_mux_goaway_preserves_retryable_for_blocked_upload() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	body_len := 100000
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:    'POST'
 		authority: 't'
 		path:      '/up'
-		body:      []u8{len: body_len, init: `B`}
+		body:      mux_upload_body
 	}, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
@@ -1309,7 +1249,7 @@ fn test_mux_goaway_preserves_retryable_for_blocked_upload() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs['/up'] or { '' } != '', 'expected the repudiated upload to fail, not hang'
@@ -1329,11 +1269,16 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
+			return
+		}
+		// Only after the request: a client that reads these SETTINGS before it has
+		// written its HEADERS fails the connection and never sends them.
+		ids := peer.wait_for_headers(1) or {
+			peer.fail('headers: ${err.msg()}')
 			return
 		}
 		peer.write_frame(H2SettingsFrame{
@@ -1347,20 +1292,12 @@ fn test_mux_invalid_max_frame_size_fails_connection() {
 			peer.fail('settings: ${err.msg()}')
 			return
 		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
-			return
-		}
 		// A perfectly valid response — the client must still have failed the
 		// connection on the illegal SETTINGS processed before it.
 		peer.respond_headers(ids[0], false) or {}
-		peer.write_frame(H2DataFrame{
-			stream_id:  ids[0]
-			data:       'nope'.bytes()
-			end_stream: true
-		}) or {}
+		peer.write_data(ids[0], 'nope', true) or {}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.statuses['/x'] or { 0 } != 200, 'request must not succeed on an illegal SETTINGS_MAX_FRAME_SIZE'
@@ -1378,8 +1315,7 @@ fn test_mux_continuation_assembly() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/cont' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/cont' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1409,16 +1345,12 @@ fn test_mux_continuation_assembly() {
 			peer.fail('cont: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'ok'.bytes()
-			end_stream: true
-		}) or {
+		peer.write_data(id, 'ok', true) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	assert out.errs.len == 0, 'worker errors: ${out.errs}'
@@ -1436,7 +1368,7 @@ fn test_mux_conn_death_wakes_all_waiters() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
+	mut workers := []thread{cap: 4}
 	for i in 0 .. 4 {
 		workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/d${i}' }, mut out)
 	}
@@ -1473,16 +1405,14 @@ fn test_mux_preface_write_failure_tears_down() {
 	cend.outgoing.close()
 	mut conn := new_test_mux_conn(mut cend)
 	mut out := &MuxResults{}
-	mut w1 := []thread{}
-	w1 << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	w1 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	w1.wait()
 	assert out.errs['/x'] or { '' } != '', 'request on broken transport must fail'
 	assert out.codes['/x'] or { 0 } == h2_err_retryable_code, 'preface write failure must be retryable'
 	// note_write_failure must have set shutting_down; the second request must
 	// fail retryably rather than be admitted to the dead connection.
 	mut out2 := &MuxResults{}
-	mut w2 := []thread{}
-	w2 << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/y' }, mut out2)
+	w2 := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/y' }, mut out2)
 	w2.wait()
 	assert out2.errs['/y'] or { '' } != '', 'second request on torn-down connection must fail'
 	assert out2.codes['/y'] or { 0 } == h2_err_retryable_code, 'second request must also be retryable'
@@ -1501,10 +1431,9 @@ fn test_mux_settings_initial_window_delta_overflow_fails_connection() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
 	// A simple GET keeps the stream registered in c.streams (waiting for a
 	// response that never arrives), so the SETTINGS delta has a stream to hit.
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ov' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/ov' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1533,7 +1462,7 @@ fn test_mux_settings_initial_window_delta_overflow_fails_connection() {
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/ov'] or { '' }
@@ -1561,8 +1490,7 @@ fn test_mux_peer_exceeding_recv_window_fails_connection() {
 	conn.recv_wmu.lock()
 	conn.conn_recv_window = 1
 	conn.recv_wmu.unlock()
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority: 't'
 		path:      '/flood'
 	}, mut out)
@@ -1586,7 +1514,7 @@ fn test_mux_peer_exceeding_recv_window_fails_connection() {
 			data:      [u8(0), 0]
 		}) or { peer.fail('data: ${err.msg()}') }
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/flood'] or { '' }
@@ -1610,8 +1538,7 @@ fn test_mux_stream_window_violation_resets_only_that_stream() {
 	conn.recv_wmu.lock()
 	conn.conn_recv_window = 10_000_000
 	conn.recv_wmu.unlock()
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority: 't'
 		path:      '/flood'
 	}, mut out)
@@ -1654,7 +1581,7 @@ fn test_mux_stream_window_violation_resets_only_that_stream() {
 			}
 		}
 	}(mut peer, mut conn)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/flood'] or { '' }
@@ -1750,15 +1677,16 @@ fn test_mux_data_after_end_stream_half_closed_resets_only_stream() {
 fn test_mux_preface_control_flood_fails_connection() {
 	mut cend, mut pend := new_mux_pipe()
 	mut conn := new_test_mux_conn(mut cend)
-	mut peer := &MuxTestPeer{
-		end: pend
-	}
 	// No request is made, so the lazy client preface is never sent; every PING
 	// is deferred. Send more than the cap allows.
-	for _ in 0 .. (h2_max_pending_preface_acks + 5) {
-		peer.write_frame(H2PingFrame{ data: [u8(1), 2, 3, 4, 5, 6, 7, 8] }) or {
-			assert false, 'write: ${err.msg()}'
-		}
+	ping := H2Frame(H2PingFrame{ data: [u8(1), 2, 3, 4, 5, 6, 7, 8] }).encode()
+	count := h2_max_pending_preface_acks + 5
+	mut frames := []u8{cap: ping.len * count}
+	for _ in 0 .. count {
+		frames << ping
+	}
+	pend.write(frames) or {
+		assert false, 'write: ${err.msg()}'
 	}
 	mut closed := false
 	for _ in 0 .. 2000 {
@@ -1783,8 +1711,7 @@ fn test_mux_malformed_content_length_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1812,7 +1739,7 @@ fn test_mux_malformed_content_length_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/x'] or { '' }
@@ -1830,8 +1757,7 @@ fn test_mux_data_before_headers_resets_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
+	worker := spawn mux_worker(mut conn, H2ClientRequest{ authority: 't', path: '/x' }, mut out)
 	peer_thread := spawn fn (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
@@ -1842,10 +1768,7 @@ fn test_mux_data_before_headers_resets_stream() {
 			return
 		}
 		// DATA with no preceding response HEADERS (malformed).
-		peer.write_frame(H2DataFrame{
-			stream_id: ids[0]
-			data:      'oops'.bytes()
-		}) or {
+		peer.write_data(ids[0], 'oops', false) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -1856,7 +1779,7 @@ fn test_mux_data_before_headers_resets_stream() {
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	peer_thread.wait()
 	assert peer.failure_msg() == ''
 	err_msg := out.errs['/x'] or { '' }
@@ -1923,11 +1846,7 @@ fn test_mux_response_trailers_preserved() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		peer.write_frame(H2DataFrame{
-			stream_id:  id
-			data:       'hi'.bytes()
-			end_stream: false
-		}) or {
+		peer.write_data(id, 'hi', false) or {
 			peer.fail('data: ${err.msg()}')
 			return
 		}
@@ -2206,15 +2125,15 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 	}
 	mut out := &MuxResults{}
 	body_len := int(h2_default_initial_window) + 1
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	read_timeout := 150 * time.millisecond
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		method:       'POST'
 		authority:    't'
 		path:         '/up'
-		body:         []u8{len: body_len, init: `B`}
-		read_timeout: 150 * time.millisecond
+		body:         mux_upload_body[..body_len]
+		read_timeout: read_timeout
 	}, mut out)
-	peer_thread := spawn fn [body_len] (mut peer MuxTestPeer) {
+	peer_thread := spawn fn [body_len, read_timeout] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
 			return
@@ -2237,10 +2156,10 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 				return
 			}
 		}
-		// Withhold credit well past read_timeout (150ms) to simulate a slow
+		// Withhold credit well past read_timeout to simulate a slow
 		// but healthy peer; the upload-blocked wait must not be charged
 		// against the response-read deadline.
-		time.sleep(400 * time.millisecond)
+		time.sleep(read_timeout + 100 * time.millisecond)
 		peer.write_frame(H2WindowUpdateFrame{
 			stream_id:             0
 			window_size_increment: u32(body_len)
@@ -2268,13 +2187,13 @@ fn test_mux_read_timeout_excludes_upload_blocked_phase() {
 			}
 		}
 		// Respond immediately once the body is fully received — well within
-		// a fresh 150ms window, but well past 150ms since the request began.
+		// a fresh read timeout, but past the deadline if measured from the start.
 		peer.respond_headers(id, true) or {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	// If the client already gave up on this stream (the bug under test:
 	// read_timeout firing during the upload-blocked wait), the peer's drain
 	// loop above is polling for bytes that will now never arrive — closing
@@ -2328,7 +2247,7 @@ fn test_mux_upload_permanently_stalled_eventually_times_out() {
 			method:       'POST'
 			authority:    't'
 			path:         '/stuck'
-			body:         []u8{len: body_len, init: `B`}
+			body:         mux_upload_body[..body_len]
 			read_timeout: 10 * time.second
 		}, mut out)
 		done <- true
@@ -2390,8 +2309,7 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:    't'
 		path:         '/slow-trickle'
 		read_timeout: 700 * time.millisecond
@@ -2410,8 +2328,8 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 			peer.fail('respond: ${err.msg()}')
 			return
 		}
-		// Four chunks, each gap (300ms) comfortably under read_timeout (700ms),
-		// but the total elapsed time (~1200ms) clearly exceeds it -- only a
+		// Four chunks with three 300ms gaps. Each gap is comfortably under
+		// read_timeout (700ms), but the full 900ms exceeds it -- only a
 		// progress-reset watchdog can survive this.
 		//
 		// The gap-vs-timeout margin here (400ms) is deliberately large, not just
@@ -2431,18 +2349,16 @@ fn test_mux_read_timeout_resets_on_response_progress() {
 		// the gap: 400ms here), not a tighter avoidance of exact alignment with
 		// h2_watchdog_poll_interval (the fixed 200ms production poll cadence).
 		for i in 0 .. 4 {
-			time.sleep(300 * time.millisecond)
-			peer.write_frame(H2DataFrame{
-				stream_id:  id
-				data:       'chunk${i};'.bytes()
-				end_stream: i == 3
-			}) or {
+			if i > 0 {
+				time.sleep(300 * time.millisecond)
+			}
+			peer.write_data(id, 'chunk${i};', i == 3) or {
 				peer.fail('data${i}: ${err.msg()}')
 				return
 			}
 		}
 	}(mut peer)
-	workers.wait()
+	worker.wait()
 	// Checked before peer.failure_msg(): on a premature client abort (the bug
 	// under test), closing the pipe below races the peer's still-sending loop,
 	// which fails its own in-flight write with an incidental "pipe closed"
@@ -2494,13 +2410,13 @@ fn test_mux_watchdog_timeout_sends_rst_stream() {
 		end: pend
 	}
 	mut out := &MuxResults{}
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:    't'
 		path:         '/never-responds'
 		read_timeout: 100 * time.millisecond
 	}, mut out)
-	peer_thread := spawn fn (mut peer MuxTestPeer) {
+	rst_seen := chan bool{cap: 1}
+	peer_thread := spawn fn [rst_seen] (mut peer MuxTestPeer) {
 		peer.read_preface() or {
 			peer.fail('preface: ${err.msg()}')
 			return
@@ -2512,30 +2428,21 @@ fn test_mux_watchdog_timeout_sends_rst_stream() {
 		// Never respond; keep pumping so a client-sent RST_STREAM after
 		// read_timeout is actually consumed off the pipe and recorded.
 		for {
-			peer.pump() or { return }
+			f := peer.pump() or { return }
+			if f is H2RstStreamFrame {
+				rst_seen <- true
+				return
+			}
 		}
 	}(mut peer)
-	workers.wait()
-	// mux_worker only waits for wait_response to return, which happens as soon
-	// as the watchdog's fail_with_code() signals the stream's cv -- BEFORE the
-	// watchdog goroutine (a separate thread) goes on to actually call
-	// wake_send()/rst_abandoned_stream() and put RST_STREAM on the wire. Closing
-	// the pipe immediately here races that send: on a slower-scheduled watchdog
-	// thread, close_both() can win, and the peer's pump() loop never gets to
-	// see the frame before EOF -- a CI flake (tcc-linux/clang-linux/clang-macos
-	// failed with `rst: []` while gcc-linux passed, on the identical commit).
-	// Poll (bounded, not a fixed sleep) until the peer has actually recorded
-	// the RST -- or the deadline elapses, in which case the assertion below
-	// still fails with a clear message instead of this becoming a silent flake.
-	deadline := time.now().add(2 * time.second)
-	for time.now() < deadline {
-		peer.mu.lock()
-		seen := peer.rst_streams.len > 0
-		peer.mu.unlock()
-		if seen {
-			break
+	worker.wait()
+	// The request can return before the watchdog writes the reset. Let the
+	// peer consume the frame before closing the pipe.
+	select {
+		_ := <-rst_seen {
 		}
-		time.sleep(5 * time.millisecond)
+		2 * time.second {
+		}
 	}
 	cend.close_both()
 	peer_thread.wait()
@@ -2555,59 +2462,43 @@ fn test_mux_watchdog_timeout_sends_rst_stream() {
 // full read_timeout and sends a SECOND, bogus RST_STREAM for a stream that was
 // already cleanly cancelled and deregistered (Codex P2, vlang/v#27643
 // pullrequestreview-4630174759).
-fn test_mux_cancel_stream_stops_pending_watchdog() {
+fn test_mux_cancel_stream_stops_pending_watchdog() ! {
 	mut cend, mut pend := new_mux_pipe()
+	defer {
+		cend.close_both()
+	}
 	mut conn := new_test_mux_conn(mut cend)
 	mut peer := &MuxTestPeer{
 		end: pend
 	}
 	mut out := &MuxResults{}
-	read_timeout := 300 * time.millisecond
-	mut workers := []thread{}
-	workers << spawn mux_worker(mut conn, H2ClientRequest{
+	worker := spawn mux_worker(mut conn, H2ClientRequest{
 		authority:            't'
 		path:                 '/partial'
-		read_timeout:         read_timeout
+		read_timeout:         5 * time.second
 		stop_receiving_limit: 4
 	}, mut out)
-	peer_thread := spawn fn (mut peer MuxTestPeer) {
-		peer.read_preface() or {
-			peer.fail('preface: ${err.msg()}')
-			return
-		}
-		ids := peer.wait_for_headers(1) or {
-			peer.fail('headers: ${err.msg()}')
-			return
-		}
-		id := ids[0]
-		peer.respond_headers(id, false) or {
-			peer.fail('respond: ${err.msg()}')
-			return
-		}
-		peer.write_frame(H2DataFrame{
-			stream_id: id
-			data:      'abcdefgh'.bytes()
-		}) or {
-			peer.fail('data: ${err.msg()}')
-			return
-		}
-		// Keep consuming frames (a lingering watchdog's bogus second
-		// RST_STREAM, if the bug is present) until the main goroutine closes
-		// the pipe.
-		for {
-			peer.pump() or { return }
-		}
-	}(mut peer)
-	workers.wait()
-	assert out.errs.len == 0, 'expected the stop_receiving_limit to cleanly stop the response, got: ${out.errs}'
-	// Outlive read_timeout so a still-alive watchdog (the bug) has time to
-	// fire and send its bogus second RST_STREAM before the pipe closes.
-	time.sleep(read_timeout + 400 * time.millisecond)
+	peer.read_preface()!
+	id := peer.wait_for_headers(1)![0]
+	conn.smu.lock()
+	mut stream := conn.streams[id] or {
+		conn.smu.unlock()
+		return error('stream ${id} disappeared before the peer responded')
+	}
+	conn.smu.unlock()
+	peer.respond_headers(id, false)!
+	peer.write_data(id, 'abcdefgh', false)!
+	worker.wait()
+	phase_done := h2_response_phase_done(stream)
+	// Exercise the expiry path if the watchdog races with cancellation.
+	h2_stream_timeout_watchdog(mut conn, mut stream, 0, 'waiting for a response',
+		h2_response_phase_done, h2_response_phase_since)
+	// Closing the pipe lets the peer drain the queued frames through EOF.
 	cend.close_both()
-	peer_thread.wait()
-	assert peer.failure_msg() == ''
-	peer.mu.lock()
-	rst := peer.rst_streams.clone()
-	peer.mu.unlock()
-	assert rst.len == 1, 'expected exactly one RST_STREAM (from cancel_stream itself); a lingering watchdog sent a second one: ${rst}'
+	for {
+		peer.pump() or { break }
+	}
+	assert out.errs.len == 0, 'expected the stop_receiving_limit to cleanly stop the response, got: ${out.errs}'
+	assert phase_done, 'the cancelled response still had an active watchdog phase'
+	assert peer.rst_streams == [id], 'expected only the cancellation reset, got: ${peer.rst_streams}'
 }

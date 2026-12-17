@@ -147,6 +147,12 @@ fn test_server_routes_initialize_and_registered_features() {
 	assert ping_result == empty_object
 }
 
+// Poll local servers every millisecond while keeping the two-second startup budget.
+const http_test_startup = http.WaitTillRunningParams{
+	max_retries:     2000
+	retry_period_ms: 1
+}
+
 fn test_server_http_sessions_and_delete() {
 	mut server_value := new_server(
 		name:    'http-server'
@@ -160,8 +166,7 @@ fn test_server_http_sessions_and_delete() {
 	})!
 
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	addr := server.http_server.addr
 	url := 'http://${addr}/mcp'
 
@@ -286,8 +291,7 @@ fn test_http_rejects_disallowed_origin() {
 	)
 	mut server := &server_value
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	mut header := http.new_header(http.HeaderConfig{
@@ -332,8 +336,7 @@ fn test_http_rejects_unsupported_protocol_version_header() {
 	})!
 
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -358,8 +361,7 @@ fn test_http_rejects_unacceptable_accept_header() {
 	)
 	mut server := &server_value
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	mut header := http.new_header(http.HeaderConfig{
@@ -728,8 +730,7 @@ fn test_http_get_streams_queued_notifications_with_event_ids() {
 	})!
 
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -888,8 +889,7 @@ fn test_http_get_resume_drains_queue_before_replay() {
 	mut server_value := new_server(name: 'resume', version: '0', enable_logging: true)
 	mut server := &server_value
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -940,8 +940,7 @@ fn test_http_returns_json_when_accept_lists_both() {
 	)
 	mut server := &server_value
 	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	server.wait_till_running(http_test_startup)!
 	url := 'http://${server.http_server.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -1164,7 +1163,7 @@ fn stateless_http_header(method string, name string) http.Header {
 	return build_stateless_header(protocol_version_2026_07_28, method, name)
 }
 
-fn spawn_stateless_server() !(&Server, string) {
+fn new_stateless_test_server() !&Server {
 	mut server_value := new_server(
 		name:           'stateless-server'
 		version:        '2.0.0'
@@ -1189,9 +1188,13 @@ fn spawn_stateless_server() !(&Server, string) {
 			]
 		}
 	})!
-	server_thread := spawn server.serve_http('127.0.0.1:0')
-	server.wait_till_running(max_retries: 200, retry_period_ms: 10)!
-	time.sleep(20 * time.millisecond)
+	return server
+}
+
+fn spawn_stateless_server() !(&Server, string) {
+	mut server := new_stateless_test_server()!
+	spawn server.serve_http('127.0.0.1:0')
+	server.wait_till_running(http_test_startup)!
 	return server, 'http://${server.http_server.addr}/mcp'
 }
 
@@ -1221,33 +1224,31 @@ fn test_http_stateless_tools_list_needs_no_session() {
 }
 
 fn test_http_stateless_rejects_version_mismatch() {
-	mut server, url := spawn_stateless_server()!
+	mut server := new_stateless_test_server()!
 
 	// `_meta` says 2026-07-28, the header says 2025-11-25.
-	mut response := http.fetch(
+	mut response := server.handle_http_request(http.Request{
 		method: .post
-		url:    url
+		url:    '/mcp'
 		data:   stateless_request(1, 'tools/list', '', '', '')
 		header: build_stateless_header(protocol_version_2025_11_25, 'tools/list', '')
-	)!
+	})
 	assert response.status_code == 400
 	assert decode_response(response.body)!.error.code == header_mismatch.code
 
 	// A missing header is a mismatch too.
-	response = http.fetch(
+	response = server.handle_http_request(http.Request{
 		method: .post
-		url:    url
+		url:    '/mcp'
 		data:   stateless_request(2, 'tools/list', '', '', '')
 		header: build_stateless_header('', 'tools/list', '')
-	)!
+	})
 	assert response.status_code == 400
 	assert decode_response(response.body)!.error.code == header_mismatch.code
-
-	server.close()
 }
 
 fn test_http_stateless_rejects_unsupported_version() {
-	mut server, url := spawn_stateless_server()!
+	mut server := new_stateless_test_server()!
 
 	mut header := stateless_http_header('tools/list', '')
 	header.set_custom(mcp_protocol_version_header, '1999-01-01')!
@@ -1256,14 +1257,12 @@ fn test_http_stateless_rejects_unsupported_version() {
 		method: 'tools/list'
 		params: '{"_meta":{"${meta_protocol_version_key}":"1999-01-01"}}'
 	}.encode()
-	response := http.fetch(method: .post, url: url, data: body, header: header)!
+	response := server.handle_http_request(http.Request{ method: .post, url: '/mcp', data: body, header: header })
 	assert response.status_code == 400
 	err := decode_response(response.body)!.error
 	assert err.code == unsupported_protocol_version.code
 	assert err.data.contains('"supported":["2025-11-25","2026-07-28"]')
 	assert err.data.contains('"requested":"1999-01-01"')
-
-	server.close()
 }
 
 fn test_http_stateless_requires_matching_mcp_headers() {
@@ -1313,31 +1312,29 @@ fn test_http_stateless_requires_matching_mcp_headers() {
 }
 
 fn test_http_stateless_rejects_removed_methods() {
-	mut server, url := spawn_stateless_server()!
+	mut server := new_stateless_test_server()!
 
 	for method in ['ping', 'resources/subscribe'] {
-		response := http.fetch(
+		response := server.handle_http_request(http.Request{
 			method: .post
-			url:    url
+			url:    '/mcp'
 			data:   stateless_request(1, method, '', '', '')
 			header: stateless_http_header(method, '')
-		)!
+		})
 		assert response.status_code == 200
 		assert decode_response(response.body)!.error.code == method_not_found.code
 	}
-
-	server.close()
 }
 
 fn test_http_stateless_tools_call_sees_request_state() {
-	mut server, url := spawn_stateless_server()!
+	mut server := new_stateless_test_server()!
 
-	response := http.fetch(
+	response := server.handle_http_request(http.Request{
 		method: .post
-		url:    url
+		url:    '/mcp'
 		data:   stateless_request(1, 'tools/call', 'shout', '', 'wire-client')
 		header: stateless_http_header('tools/call', 'shout')
-	)!
+	})
 	assert response.status_code == 200
 	assert response.body.contains('"resultType":"complete"')
 	// The handler sees the request's own version and `_meta` clientInfo.
@@ -1345,25 +1342,21 @@ fn test_http_stateless_tools_call_sees_request_state() {
 	// A non-cacheable method carries no cache hints.
 	assert !response.body.contains('"ttlMs"')
 	assert !response.body.contains('"cacheScope"')
-
-	server.close()
 }
 
 fn test_http_stateless_resources_read_is_cacheable() {
-	mut server, url := spawn_stateless_server()!
+	mut server := new_stateless_test_server()!
 
-	response := http.fetch(
+	response := server.handle_http_request(http.Request{
 		method: .post
-		url:    url
+		url:    '/mcp'
 		data:   stateless_request(1, 'resources/read', 'resource://note', '', '')
 		header: stateless_http_header('resources/read', 'resource://note')
-	)!
+	})
 	assert response.status_code == 200
 	assert response.body.contains('"resultType":"complete"')
 	assert response.body.contains('"ttlMs":300000')
 	assert response.body.contains('"cacheScope":"private"')
-
-	server.close()
 }
 
 fn test_http_stateless_logs_need_a_requested_log_level() {
@@ -1978,6 +1971,8 @@ fn test_http_handler_mounts_on_existing_server() {
 	})
 	assert not_found.status_code == 404
 
+	ready := chan bool{}
+	cancel := chan bool{cap: 1}
 	mut host := &http.Server{
 		addr:                 '127.0.0.1:0'
 		handler:              MountedHostHandler{
@@ -1985,9 +1980,32 @@ fn test_http_handler_mounts_on_existing_server() {
 		}
 		accept_timeout:       100 * time.millisecond
 		show_startup_message: false
+		on_running:           fn [ready, cancel] (mut srv http.Server) {
+			select {
+				ready <- true {
+				}
+				_ := <-cancel {
+					srv.stop()
+				}
+			}
+		}
 	}
 	host_thread := spawn host.listen_and_serve()
-	host.wait_till_running(max_retries: 200, retry_period_ms: 10)!
+	select {
+		_ := <-ready {
+		}
+		2 * time.second {
+			// Stop a late host before it enters the accept loop.
+			cancel <- true
+			host_thread.wait()
+			assert false, 'HTTP host did not start'
+			return
+		}
+	}
+	defer {
+		host.close()
+		host_thread.wait()
+	}
 	url := 'http://${host.addr}/mcp'
 
 	session_id, mut header := http_initialize(url)!
@@ -2017,9 +2035,6 @@ fn test_http_handler_mounts_on_existing_server() {
 		data:   '{}'
 	)!
 	assert missing.status_code == 404
-
-	host.close()
-	host_thread.wait()
 }
 
 // StdioLines feeds a stdio transport one line per read, and ends its input when
@@ -2073,6 +2088,26 @@ fn serve_stdio_lines(mut server Server, lines chan string, mut capture StdioCapt
 	server.serve_stdio_transport(mut reader, mut capture, stdio_session_id, .stdio) or {
 		panic(err)
 	}
+}
+
+fn test_stdio_server_reports_one_oversized_frame_and_resumes() {
+	mut server := new_server(name: 'bounded', version: '1', max_stdio_frame_bytes: 512)
+	lines := chan string{cap: 4}
+	lines <- 'x'.repeat(4096)
+	lines <- 'x'.repeat(4096)
+	lines <- 'x\r\n{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}\r\n'
+	lines.close()
+	mut capture := &StdioCapture{}
+	serve_stdio_lines(mut server, lines, mut capture)
+
+	replies := capture.output.split_into_lines()
+	assert replies.len == 2
+	rejected := decode_response(replies[0])!
+	assert rejected.id == 'null'
+	assert rejected.error.code == invalid_request.code
+	assert rejected.error.message == 'mcp.stdio: frame exceeds 512 bytes'
+	assert decode_response(replies[1])!.id == '1'
+	assert decode_response(replies[1])!.error.code == 0
 }
 
 fn test_stdio_notification_handler_asks_for_roots_without_waiting_for_the_client() {

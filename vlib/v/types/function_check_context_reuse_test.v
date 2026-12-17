@@ -7,7 +7,7 @@ import v.pref
 
 fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_state() {
 	mut scope := new_scope(unsafe { nil })
-	owner := scope.insert_with_owner('value', builtin_int_type)
+	owner := scope.insert_with_owner_id(flat.source_type_id('value'), 'value', builtin_int_type)
 	params := generic_param_ids(['T', 'U'])
 	unsafe_states := [[{
 		'value': true
@@ -49,6 +49,10 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 	ctx.closure_forbidden_captures['value'] = true
 	ctx.local_decl_rhs_by_name['value'] = [LocalDeclRhs{ rhs: flat.NodeId(1) }]
 	ctx.bool_condition_exprs['value'] = flat.NodeId(1)
+	ctx.preflight_option_layers[flat.NodeId(1)] = PreflightOptionLayer{
+		keys:                ['value']
+		restores_smartcasts: true
+	}
 	ctx.unsafe_alias_break_states = unsafe_states
 	ctx.pointer_alias_break_states = pointer_states
 	ctx.pointer_alias_continue_states = pointer_states
@@ -73,6 +77,8 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 		'value': ['target']
 	}]]
 	assert cloned.method_value_locals['value']
+	assert cloned.preflight_option_layers[flat.NodeId(1)].keys == ['value']
+	assert cloned.preflight_option_layers[flat.NodeId(1)].restores_smartcasts
 	assert (cloned.mut_param_base_types['value'] or { panic('lost cloned type') }) == builtin_int_type
 	assert (cloned.mut_local_owners['value'] or { panic('lost cloned owner') }).storage_key() == owner.storage_key()
 	// Reset retains a usable typed map, including maps that contain owners/arrays.
@@ -87,7 +93,7 @@ fn test_function_check_context_reset_detaches_shared_arrays_and_clears_semantic_
 }
 
 fn context_reuse_seed_outer(mut tc TypeChecker) string {
-	owner := tc.cur_scope.insert_with_owner('outer', builtin_int_type)
+	owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id('outer'), 'outer', builtin_int_type)
 	tc.fn_context.node_id = -1
 	tc.fn_context.generic_params = generic_param_ids(['Outer'])
 	tc.fn_context.return_type = builtin_string_type
@@ -108,7 +114,7 @@ fn context_reuse_assert_outer(tc &TypeChecker, key string) {
 }
 
 fn test_function_check_context_early_errors_restore_outer_before_reuse() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_early_errors_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_early_errors_${os.getpid()}.v')
 	os.write_file(path, 'module main
 fn public_builtin() {}
 fn (global_receiver int) method() {}
@@ -195,7 +201,7 @@ fn context_reuse_check(path string, fast bool, mode int) &TypeChecker {
 }
 
 fn test_function_check_context_reuse_matches_fresh_and_freed_scoped_batches() {
-	path := os.join_path(os.vtmp_dir(), 'v3_function_context_reuse_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_function_context_reuse_${os.getpid()}.v')
 	os.write_file(path, 'module main
 type Value = int | string
 fn identity[T](value T) T { return value }
@@ -233,7 +239,7 @@ fn main() { _ = choose(Value(1)); _ = guarded(1); _ = closure(2); _ = loop(Value
 			assert actual.expr_type_set == reference.expr_type_set
 			for index, set in reference.resolved_call_set {
 				if set {
-					assert actual.cached_resolved_call(flat.NodeId(index)) == reference.cached_resolved_call(flat.NodeId(index))
+					assert actual.resolved_call_name(flat.NodeId(index)) == reference.resolved_call_name(flat.NodeId(index))
 				}
 			}
 			for index, set in reference.expr_type_set {

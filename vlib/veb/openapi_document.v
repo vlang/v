@@ -5,6 +5,67 @@ import net.http
 import os
 import v.vmod
 
+// OpenApiTagConfig defines a public tag and maps reflected controller names to it.
+// A controller listed by multiple definitions receives all of those tags.
+pub struct OpenApiTagConfig {
+pub:
+	name          string
+	summary       string
+	parent        string
+	description   string
+	kind          string = 'nav'
+	external_docs map[string]json2.Any
+	controllers   []string
+}
+
+// OpenApiTagGroup declares a parent tag while its route domain is registered.
+// Parent groups provide documentation structure but do not tag operations.
+pub struct OpenApiTagGroup {
+pub:
+	name          string
+	summary       string
+	parent        string
+	description   string
+	kind          string = 'nav'
+	external_docs map[string]json2.Any
+}
+
+// OpenApiControllerTag maps one mounted controller to an automatic public OpenAPI tag.
+// Declare additional controller tags with an `OpenApiTagProvider` metadata method.
+@[attribute]
+pub struct OpenApiControllerTag {
+pub:
+	name    string
+	summary string
+	parent  string
+}
+
+// OpenApiSummary overrides the generated summary for a route handler.
+@[attribute]
+pub struct OpenApiSummary {
+pub:
+	value string
+}
+
+// OpenApiOperationId overrides the generated operationId for a route handler.
+@[attribute]
+pub struct OpenApiOperationId {
+pub:
+	value string
+}
+
+// OpenApiDataEnvelope marks a response DTO that is wrapped in a top-level data field.
+@[attribute]
+pub struct OpenApiDataEnvelope {}
+
+// OpenApiControllerMetadata marks the single shared typed metadata method on a controller.
+@[attribute]
+pub struct OpenApiControllerMetadata {}
+
+// OpenApiTagProvider marks a controller method that returns multiple public tags.
+@[attribute]
+pub struct OpenApiTagProvider {}
+
 // OpenApiConfig configures an additive, typed OpenAPI document.
 @[params]
 pub struct OpenApiConfig {
@@ -27,6 +88,7 @@ pub:
 	response_descriptions map[string]string
 	servers               []map[string]json2.Any
 	tags                  []map[string]json2.Any
+	tag_definitions       []OpenApiTagConfig
 	// Wrap successful typed responses in an object with this property, if nonempty.
 	success_field string
 }
@@ -49,7 +111,7 @@ pub:
 @[params]
 pub struct OpenApiRequest {
 pub:
-	// none selects query for GET/DELETE/HEAD and a body for other methods.
+	// none selects query for scalar-only GET/DELETE/HEAD DTOs and a body otherwise.
 	query       ?bool
 	media_type  string = 'application/json'
 	required    bool   = true
@@ -67,6 +129,52 @@ pub:
 	envelope ?string
 }
 
+// OpenApi links a route handler to a typed OpenAPI metadata method on its controller.
+@[attribute]
+pub struct OpenApi {
+pub:
+	handler string
+}
+
+// OpenApiHandler supplies the mounted operation to a handler's typed metadata method.
+// Link it with `@[veb.OpenApi('method_name')]` on one handler, or mark one controller-wide
+// metadata method with `@[veb.OpenApiControllerMetadata]`.
+pub struct OpenApiHandler {
+pub:
+	path         string
+	method       http.Method
+	handler_name string
+mut:
+	doc &OpenApiDocument = unsafe { nil }
+}
+
+// operation applies structured operation metadata to the mounted operation.
+pub fn (mut handler OpenApiHandler) operation(options OpenApiOperation) ! {
+	handler.doc.operation(handler.path, handler.method, options)!
+}
+
+// request documents a request DTO using the operation's mounted path and HTTP method.
+pub fn (mut handler OpenApiHandler) request[T](options OpenApiRequest) ! {
+	handler.doc.request[T](handler.path, handler.method, options)!
+}
+
+// response documents a response DTO using the operation's mounted path and HTTP method.
+pub fn (mut handler OpenApiHandler) response[T](options OpenApiResponse) ! {
+	handler.doc.response[T](handler.path, handler.method, options)!
+}
+
+// raw_response documents a complete response, including custom envelopes and headers.
+pub fn (mut handler OpenApiHandler) raw_response(status int, response map[string]json2.Any) ! {
+	handler.doc.raw_response(handler.path, handler.method, status, response)!
+}
+
+struct OpenApiAutomaticTag {
+mut:
+	config      OpenApiTagConfig
+	declaration bool
+	mapping     bool
+}
+
 // OpenApiDocument collects dispatcher routes and explicitly configured DTO metadata.
 pub struct OpenApiDocument {
 	config OpenApiConfig
@@ -74,6 +182,7 @@ mut:
 	paths             map[string]map[string]map[string]json2.Any
 	schemas           map[string]json2.Any
 	success_overrides map[string]bool
+	automatic_tags    map[string]OpenApiAutomaticTag
 }
 
 // new_openapi creates a document, optionally reading its API version from a v.mod file.
@@ -83,16 +192,37 @@ pub fn new_openapi(config OpenApiConfig) !OpenApiDocument {
 	} else {
 		config.version
 	}
-	patch := config.openapi_version.all_after('3.0.')
-	if !config.openapi_version.starts_with('3.0.') || patch == '' || patch.bytes().any(!it.is_digit()) {
-		return error('OpenAPI version must be 3.0.x')
+	modern := config.openapi_version.starts_with('3.2.')
+	prefix := if modern { '3.2.' } else { '3.0.' }
+	patch := config.openapi_version.all_after(prefix)
+	if !config.openapi_version.starts_with(prefix) || patch == '' || patch.bytes().any(!it.is_digit()) {
+		return error('OpenAPI version must be 3.0.x or 3.2.x')
 	}
-	return OpenApiDocument{ config: OpenApiConfig{ ...config, version: version } }
+	doc := OpenApiDocument{ config: OpenApiConfig{ ...config, version: version } }
+	_ = doc.configured_tags()!
+	return doc
 }
 
-// add_app includes root routes and all recursively mounted controllers.
+// add_app includes root routes and all recursively mounted controllers, with handler descriptions.
 pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
-	for route in route_info[A, X](app)! {
+	routes := route_info[A, X](app)!
+	$if A is ControllerInterface {
+		for group in app.openapi_tag_groups {
+			doc.collect_automatic_tag_group(group)!
+		}
+	}
+	for route in routes {
+		if route.openapi_tag_provider_method_count > 1 {
+			return error('controller ${route.controller} declares multiple OpenAPI tag provider methods')
+		}
+		for group in route.openapi_tag_groups {
+			doc.collect_automatic_tag_group(group)!
+		}
+		for tag in route.openapi_tags {
+			doc.collect_automatic_controller_tag(tag, route.controller)!
+		}
+	}
+	for route in routes {
 		path := openapi_path_of(route.path)
 		for method in route.methods {
 			verb := method.str().to_lower()
@@ -145,12 +275,21 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			responses['200'] = {
 				'description': json2.Any(doc.response_description(200))
 			}
+			summary := if route.openapi_summary != '' { route.openapi_summary } else { route.name }
+			operation_id := if route.openapi_operation_id != '' {
+				route.openapi_operation_id
+			} else {
+				openapi_id(route.controller + '_' + route.name + '_' + verb + '_' + path)
+			}
 			mut operation := map[string]json2.Any{
-				'summary':     json2.Any(route.name)
-				'operationId': json2.Any(openapi_id(route.controller + '_' + route.name + '_' + verb + '_' + path))
-				'tags':        json2.Any([json2.Any(route.controller)])
+				'summary':     json2.Any(summary)
+				'operationId': json2.Any(operation_id)
+				'tags':        json2.Any(doc.controller_tags(route.controller))
 				'parameters':  json2.Any(params)
 				'responses':   json2.Any(responses)
+			}
+			if route.description != '' {
+				operation['description'] = route.description
 			}
 			if path_index == 0 && method == .post && route.parameter_names.len > 0 {
 				mut properties := map[string]json2.Any{}
@@ -184,8 +323,83 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 			}
 			item[verb] = operation
 			doc.paths[path] = item
+			if route.openapi_controller_metadata_method_count > 1 {
+				return error('controller ${route.controller} declares multiple controller-level OpenAPI metadata methods')
+			}
+			if route.openapi_controller_metadata_name != '' {
+				if route.openapi_controller_metadata == unsafe { nil } {
+					return error('unknown shared OpenAPI metadata method `${route.openapi_controller_metadata_name}` for ${route.controller}; expected fn (app &Controller) metadata(mut handler veb.OpenApiHandler) !')
+				}
+				route.openapi_controller_metadata(mut doc, path, method, route.name)!
+			}
+			if route.openapi_handler_metadata_name != '' {
+				if route.openapi_handler_metadata == unsafe { nil } {
+					return error('unknown handler-level OpenAPI metadata method `${route.openapi_handler_metadata_name}` for ${route.controller}.${route.name}; expected fn (app &Controller) metadata(mut handler veb.OpenApiHandler) !')
+				}
+				route.openapi_handler_metadata(mut doc, path, method, route.name)!
+			}
 		}
 	}
+	_ = doc.configured_tags()!
+}
+
+fn (mut doc OpenApiDocument) collect_automatic_tag_group(group OpenApiTagGroup) ! {
+	doc.collect_automatic_tag(OpenApiTagConfig{
+		name:          group.name
+		summary:       group.summary
+		parent:        group.parent
+		description:   group.description
+		kind:          group.kind
+		external_docs: group.external_docs
+	}, true, false)!
+}
+
+fn (mut doc OpenApiDocument) collect_automatic_controller_tag(tag OpenApiTagConfig, controller string) ! {
+	mut controllers := tag.controllers.clone()
+	if controller !in controllers {
+		controllers << controller
+	}
+	config := OpenApiTagConfig{
+		...tag
+		controllers: controllers
+	}
+	doc.collect_automatic_tag(config, false, true)!
+}
+
+fn (mut doc OpenApiDocument) collect_automatic_tag(config OpenApiTagConfig, declaration bool, mapping bool) ! {
+	if config.name.trim_space() == '' {
+		return error('OpenAPI tag names must not be empty')
+	}
+	mut automatic := doc.automatic_tags[config.name] or {
+		OpenApiAutomaticTag{
+			config: config
+		}
+	}
+	if (automatic.declaration && mapping) || (automatic.mapping && declaration) {
+		return error('conflicting OpenAPI tag declarations for `${config.name}`')
+	}
+	if !openapi_tag_configs_match(automatic.config, config) {
+		return error('conflicting OpenAPI tag definitions for `${config.name}`')
+	}
+	mut controllers := automatic.config.controllers.clone()
+	for controller in config.controllers {
+		if controller !in controllers {
+			controllers << controller
+		}
+	}
+	automatic.config = OpenApiTagConfig{
+		...automatic.config
+		controllers: controllers
+	}
+	automatic.declaration = automatic.declaration || declaration
+	automatic.mapping = automatic.mapping || mapping
+	doc.automatic_tags[config.name] = automatic
+}
+
+fn openapi_tag_configs_match(left OpenApiTagConfig, right OpenApiTagConfig) bool {
+	return left.name == right.name && left.summary == right.summary
+		&& left.parent == right.parent && left.description == right.description
+		&& left.kind == right.kind && left.external_docs == right.external_docs
 }
 
 // operation applies structured metadata to an existing operation.
@@ -225,12 +439,22 @@ pub fn (mut doc OpenApiDocument) request[T](path string, method http.Method, opt
 	mut item := (doc.paths[key] or { return error('unknown OpenAPI path: ${key}') }).clone()
 	mut operation := (item[verb] or { return error('unknown OpenAPI method: ${verb} ${key}') }).clone()
 	schema := doc.schema[T]()
-	query := options.query or { method in [.get, .delete, .head] }
+	query := options.query or { openapi_query_request[T](method) }
 	if query {
 		mut parameters := (operation['parameters'] or { json2.Any([]json2.Any{}) }).as_array().clone()
 		$if T is $struct {
 			$for field in T.fields {
 				$if field.typ is string || field.typ is int || field.typ is bool {
+					// An explicit DTO replaces a reflected query field with the same name.
+					mut retained := []json2.Any{}
+					for existing in parameters {
+						parameter := existing.as_map()
+						if (parameter['in'] or { json2.Any('') }).str() != 'query'
+							|| (parameter['name'] or { json2.Any('') }).str() != field.name {
+							retained << existing
+						}
+					}
+					parameters = retained
 					parameters << map[string]json2.Any{
 						'name':     json2.Any(field.name)
 						'in':       json2.Any('query')
@@ -269,15 +493,38 @@ pub fn (mut doc OpenApiDocument) request[T](path string, method http.Method, opt
 	doc.paths[key] = item
 }
 
+fn openapi_query_request[T](method http.Method) bool {
+	mut result := method in [.get, .delete, .head]
+	$if T is $struct {
+		$for field in T.fields {
+			$if field.typ is string || field.typ is int || field.typ is bool {
+			} $else {
+				result = false
+			}
+		}
+	} $else {
+		result = false
+	}
+	return result
+}
+
 // response adds a typed response; only successful responses inherit success_field wrapping.
+// A 2xx response DTO marked with OpenApiDataEnvelope is automatically wrapped in data.
 pub fn (mut doc OpenApiDocument) response[T](path string, method http.Method, options OpenApiResponse) ! {
 	mut schema := doc.schema[T]()
-	field := options.envelope or {
-		if options.status >= 200 && options.status < 300 {
-			doc.config.success_field
-		} else {
-			''
+	successful := options.status >= 200 && options.status < 300
+	mut field := if successful { doc.config.success_field } else { '' }
+	$if T is $struct {
+		$for attr in T.attributes {
+			$if attr is OpenApiDataEnvelope {
+				if successful {
+					field = 'data'
+				}
+			}
 		}
+	}
+	if envelope := options.envelope {
+		field = envelope
 	}
 	if field != '' {
 		schema = {
@@ -332,8 +579,7 @@ pub fn (doc &OpenApiDocument) json(pretty bool) !string {
 	}
 	mut paths := map[string]json2.Any{}
 	mut ids := map[string]bool{}
-	mut tags := map[string]json2.Any{}
-	for tag in doc.config.tags { tags[(tag['name'] or { json2.Any(json2.null) }).str()] = tag }
+	mut tags := doc.configured_tags()!
 	for path, methods in doc.paths {
 		mut item := map[string]json2.Any{}
 		for method, stored_operation in methods {
@@ -381,10 +627,7 @@ pub fn (doc &OpenApiDocument) json(pretty bool) !string {
 	if doc.config.security_schemes.len > 0 {
 		components['securitySchemes'] = doc.config.security_schemes
 	}
-	mut names := tags.keys()
-	names.sort()
-	mut sorted_tags := []json2.Any{}
-	for name in names { sorted_tags << (tags[name] or { json2.Any(json2.null) }) }
+	sorted_tags := openapi_order_tags(tags)!
 	mut result := map[string]json2.Any{
 		'openapi':    json2.Any(doc.config.openapi_version)
 		'info':       json2.Any(info)
@@ -446,4 +689,102 @@ pub fn (doc &OpenApiDocument) serve(mut ctx Context, pretty bool) !Result {
 
 fn (doc &OpenApiDocument) response_description(status int) string {
 	return doc.config.response_descriptions[status.str()] or { http.status_from_int(status).str() }
+}
+
+fn (doc &OpenApiDocument) controller_tags(controller string) []json2.Any {
+	mut names := []string{}
+	for definition in doc.config.tag_definitions {
+		if controller in definition.controllers && definition.name !in names {
+			names << definition.name
+		}
+	}
+	mut automatic_names := doc.automatic_tags.keys()
+	automatic_names.sort()
+	for name in automatic_names {
+		automatic := doc.automatic_tags[name] or { continue }
+		if automatic.mapping && controller in automatic.config.controllers && name !in names {
+			names << name
+		}
+	}
+	if names.len == 0 {
+		names << controller
+	}
+	return names.map(json2.Any(it))
+}
+
+fn (doc &OpenApiDocument) configured_tags() !map[string]json2.Any {
+	mut tags := map[string]json2.Any{}
+	for tag in doc.config.tags {
+		name := (tag['name'] or { json2.Any('') }).str()
+		if name.trim_space() == '' { return error('OpenAPI tag names must not be empty') }
+		if name in tags { return error('duplicate OpenAPI tag: ${name}') }
+		tags[name] = tag
+	}
+	for definition in doc.config.tag_definitions {
+		if definition.name.trim_space() == '' {
+			return error('OpenAPI tag names must not be empty')
+		}
+		if definition.name in tags { return error('duplicate OpenAPI tag: ${definition.name}') }
+		tag := doc.tag_config_object(definition)
+		tags[definition.name] = tag
+	}
+	for name, automatic in doc.automatic_tags {
+		tag := doc.tag_config_object(automatic.config)
+		if name in tags {
+			existing := tags[name] or { json2.Any(json2.null) }
+			if existing != json2.Any(tag) {
+				return error('conflicting OpenAPI tag definitions for `${name}`')
+			}
+			continue
+		}
+		tags[name] = tag
+	}
+	for name, value in tags {
+		tag := value.as_map()
+		parent := (tag['parent'] or { json2.Any('') }).str()
+		if parent != '' {
+			if !doc.config.openapi_version.starts_with('3.2.') {
+				return error('OpenAPI tag parents require version 3.2.x: ${name}')
+			}
+			if parent !in tags { return error('undefined OpenAPI tag parent: ${parent}') }
+		}
+	}
+	_ = openapi_order_tags(tags)!
+	return tags
+}
+
+fn (doc &OpenApiDocument) tag_config_object(definition OpenApiTagConfig) map[string]json2.Any {
+	mut tag := map[string]json2.Any{
+		'name': json2.Any(definition.name)
+	}
+	if definition.description != '' { tag['description'] = definition.description }
+	if definition.external_docs.len > 0 { tag['externalDocs'] = definition.external_docs }
+	if definition.parent != '' { tag['parent'] = definition.parent }
+	if doc.config.openapi_version.starts_with('3.2.') {
+		if definition.summary != '' { tag['summary'] = definition.summary }
+		if definition.kind != '' { tag['kind'] = definition.kind }
+	}
+	return tag
+}
+
+fn openapi_order_tags(tags map[string]json2.Any) ![]json2.Any {
+	mut names := tags.keys()
+	names.sort()
+	mut result := []json2.Any{}
+	mut emitted := map[string]bool{}
+	for result.len < names.len {
+		mut progressed := false
+		for name in names {
+			if name in emitted { continue }
+			tag := (tags[name] or { json2.Any(json2.null) }).as_map()
+			parent := (tag['parent'] or { json2.Any('') }).str()
+			if parent == '' || parent in emitted {
+				result << json2.Any(tag)
+				emitted[name] = true
+				progressed = true
+			}
+		}
+		if !progressed { return error('OpenAPI tag parents must not contain cycles') }
+	}
+	return result
 }

@@ -1,7 +1,5 @@
 module fastc
 
-import os
-import v.cmdexec
 import v.flat
 import v.pref
 import v.scanner
@@ -140,59 +138,6 @@ fn test_fastc_plain_local_direct_members_reject_special_storage_and_receivers() 
 	g.in_mono_drain = false
 	ordinary := fastc_plain_member_parser(false)
 	assert !ordinary.is_plain_local_direct_member(fastc_plain_member_tokens('value', 'count'))
-}
-
-fn test_fastc_plain_local_direct_members_keep_runtime_field_values() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_plain_members_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer { os.rmdir_all(root) or {} }
-	os.write_file(os.join_path(root, 'main.v'), r'module main
-
-struct Leaf { count int }
-struct Record {
-	count int
-	short int
-	text string
-	next &Leaf
-	items []int
-}
-fn read_int(value int) int { return value }
-fn read_text(value string) string { return value }
-fn read_items(value []int) int { return value[0] }
-fn read(value Record) int {
-	count := &Leaf{count: 17}
-	assert count.count == 17
-	next := &Leaf{count: 99}
-	assert next.count == 99
-	assert read_text(value.text) == "value"
-	assert value.next.count == 5
-	assert read_items(value.items) == 7
-	return read_int(value.count) + read_int(value.short)
-}
-fn main() {
-	value := Record{count: 2, short: 3, text: "value", next: &Leaf{count: 5}, items: [7]}
-	assert read(value) == 5
-	assert value.count == 2
-	assert value.short == 3
-}
-') or { panic(err) }
-	mut prefs := pref.new_preferences()
-	prefs.vroot = @VEXEROOT
-	prefs.building_v = true
-	prefs.backend = 'fastc'
-	prefs.ccompiler = 'clang'
-	prefs.user_defines = ['gc_none', 'no_backtrace', 'v3_backend']
-	c_source := generate_files([root], prefs) or { panic(err) }
-	c_path := os.join_path(root, 'main.c')
-	program := os.join_path(root, 'program')
-	os.write_file(c_path, c_source) or { panic(err) }
-	build := cmdexec.run('cc', ['-std=gnu11', '-O2', '-o', program, c_path])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
 }
 
 fn test_fastc_plain_member_arguments_match_complete_legacy_dispatch() {

@@ -1,5 +1,6 @@
-// vtest vflags: -prod
-// vtest build: !windows // fasthttp.Server.run is not implemented on windows yet
+// vtest vflags: -prod -cflags -O1
+// vtest build: !windows && !tinyc // fasthttp.Server.run is not implemented on Windows; -prod rejects TinyCC
+// Keep production-mode coverage and LTO while reducing native compilation time.
 import veb
 import net.http
 import os
