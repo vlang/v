@@ -1,14 +1,6 @@
 @[has_globals]
 module builtin
 
-// The hook prototypes are only needed by `-d track_heap` builds. The header
-// includes <stdint.h>, and any C header switches the whole translation unit from
-// the headerless preamble to system libc headers, which drops the prototypes of
-// the program's own `fn C.` bindings to objects linked through `-cflags`.
-$if track_heap ? {
-	#insert "@VEXEROOT/vlib/builtin/track_heap_decls.h"
-}
-
 const memory_failure_message = 'memory allocation failure'
 
 // v_memory_panic will be true, *only* when a call to malloc/realloc/vcalloc etc could not succeed.
