@@ -502,6 +502,7 @@ mut:
 	value int
 }
 
+@[unsafe]
 fn missing_item() &Item {
 	return &Item(unsafe { nil })
 }
@@ -511,7 +512,7 @@ fn main() {
 	for mut item in items {
 		item.value++
 	}
-	mut item := missing_item()
+	mut item := unsafe { missing_item() }
 	if item == unsafe { nil } {
 		println("nil")
 	}
