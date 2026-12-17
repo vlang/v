@@ -441,3 +441,23 @@ const tests_data = [
 			0x62, 0xd0, 0x7f]!
 	},
 ]!
+
+fn test_aes_gcm_aead_contract() ! {
+	key_bytes := [16]u8{}
+	key := unsafe { (&key_bytes[0]).vbytes(key_bytes.len) }
+	nonce_bytes := [12]u8{}
+	nonce := unsafe { (&nonce_bytes[0]).vbytes(nonce_bytes.len) }
+	mut g := new_aes_gcm(key)!
+	assert g.nonce_size() == gcm_nonce_size
+	assert g.overhead() == gcm_tag_size
+	aad_array := [u8(0x01), 0x02, 0x03]!
+	aad := unsafe { (&aad_array[0]).vbytes(aad_array.len) }
+	// An empty plaintext still authenticates the additional data.
+	out := g.encrypt([]u8{}, nonce, aad)!
+	assert out.len == g.overhead()
+	assert g.decrypt(out, nonce, aad)! == []u8{}
+	// The same ciphertext must not authenticate without the additional data.
+	if _ := g.decrypt(out, nonce, []u8{}) {
+		assert false, 'missing additional data must fail authentication'
+	}
+}
