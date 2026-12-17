@@ -236,7 +236,7 @@ fn nosuspend_blocking_call(name string, display string) bool {
 			return true
 		}
 	}
-	if base in ['sleep'] && (clean.starts_with('time.') || display.starts_with('time.')) {
+	if base == 'sleep' && (clean.starts_with('time.') || display.starts_with('time.')) {
 		return true
 	}
 	return false
