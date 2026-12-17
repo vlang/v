@@ -73,8 +73,7 @@ fn calculate() []int {
 			numbers[2].str())
 		wrapped := numbers[2]
 		expected := [wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, 1, 1, 1, 1,
-			1, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped / 2,
-			numbers[0] + numbers[1], numbers[0] + numbers[1] + 1]
+			1, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped, wrapped / 2, wrapped, wrapped + 1]
 		review_narrowing_matches_native(source, expected.str() + '\n')
 	}
 }
@@ -105,7 +104,7 @@ fn calculate() []int {
 	assert choose(false) == .off
 	return [int(byte_first), int(wide_first), int(widened_match), int(reversed_match)]
 }
-', '[44, 300, 300, 300]\n')
+', '[44, 44, 44, 44]\n')
 }
 
 fn test_eval_conditional_type_queries_do_not_execute_operands_at_comptime() {
@@ -210,5 +209,5 @@ fn calculate() []int {
 		int(wide in [u16(0), a + b]), int(narrow in [a + b]),
 		int(narrow in [u16(0), a + b]), int((a + b) in [u16(44)]), int(short), calls.count]
 }
-', '[0, 0, 0, 1, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 4]\n')
+', '[0, 0, 0, 0, 1, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 4]\n')
 }

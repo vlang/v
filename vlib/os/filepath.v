@@ -493,6 +493,29 @@ fn has_device_prefix(path string) bool {
 		&& is_slash(path[3])
 }
 
+// real_path_keep_prefix is real_path, but a Windows `path` with a device prefix gives a path with
+// one. real_path drops it, and the rest can name another file.
+fn real_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_real_path(path)
+		}
+	}
+	return real_path(path)
+}
+
+// full_path_keep_prefix returns a spelling of a Windows `path` with a device prefix that names the
+// same file for every function in this module, without a separator at its end. It follows no links,
+// so a link can be deleted by it. Any other path is returned unchanged.
+fn full_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_full_path(path).trim_right('\\')
+		}
+	}
+	return path.clone()
+}
+
 // is_normal_path returns `true` if the given
 // `path` is NOT a network or Windows device path.
 fn is_normal_path(path string) bool {

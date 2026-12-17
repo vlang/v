@@ -349,3 +349,56 @@ another subcommand
 .Xr command-sub2 1
 '
 }
+
+fn test_resolve_sub_command_walks_parents() {
+	mut root := Command{
+		name: 'root'
+	}
+	root.add_command(Command{
+		name:    'target'
+		version: '2.0.0'
+	})
+	mut child := Command{
+		name: 'child'
+	}
+	child.parent = unsafe { &root }
+	mut grandchild := Command{
+		name: 'grandchild'
+	}
+	grandchild.parent = unsafe { &child }
+	if sub := grandchild.resolve_sub_command('target') {
+		assert sub.name == 'target'
+		assert sub.version == '2.0.0'
+	} else {
+		assert false
+	}
+	if _ := grandchild.resolve_sub_command('missing') {
+		assert false
+	}
+}
+
+fn test_resolve_sub_command_checks_own_commands_first() {
+	mut root := Command{
+		name: 'root'
+	}
+	root.add_command(Command{
+		name: 'sibling'
+	})
+	mut cmd := Command{
+		name: 'cmd'
+	}
+	cmd.add_command(Command{
+		name: 'own'
+	})
+	cmd.parent = unsafe { &root }
+	if sub := cmd.resolve_sub_command('own') {
+		assert sub.name == 'own'
+	} else {
+		assert false
+	}
+	if sub := cmd.resolve_sub_command('sibling') {
+		assert sub.name == 'sibling'
+	} else {
+		assert false
+	}
+}

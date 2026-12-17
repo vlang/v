@@ -1,12 +1,12 @@
 module csrf
 
 import crypto.hmac
+import crypto.rand as crypto_rand
 import crypto.sha256
 import crypto.subtle
 import encoding.base64
 import net.http
 import net.urllib
-import rand
 import time
 import veb
 
@@ -278,16 +278,16 @@ fn check_origin_and_referer(ctx veb.Context, config &CsrfConfig) bool {
 	// because lets say `allowed_host` = `['example.com']`.
 	// Attackers shouldn't be able to bypass this check with the domain `example.com.attacker.com`
 
-	origin := ctx.get_header(.origin) or { return false }
+	origin := ctx.get_header(.origin) or { '' }
 	origin_url := urllib.parse(origin) or { urllib.URL{} }
+	valid_origin := origin != '' && origin_url.hostname() in config.allowed_hosts
 
-	valid_origin := origin_url.hostname() in config.allowed_hosts
-
-	referer := ctx.get_header(.referer) or { return false }
+	referer := ctx.get_header(.referer) or { '' }
 	referer_url := urllib.parse(referer) or { urllib.URL{} }
+	valid_referer := referer != '' && referer_url.hostname() in config.allowed_hosts
 
-	valid_referer := referer_url.hostname() in config.allowed_hosts
-
+	// A missing header is just an invalid one: whether one valid header is
+	// enough is decided below by the option, not by an early return.
 	if config.check_origin_and_referer {
 		return valid_origin && valid_referer
 	} else {
@@ -301,12 +301,29 @@ fn request_is_invalid(mut ctx veb.Context) {
 	ctx.text('Forbidden: Invalid or missing CSRF token')
 }
 
+// nonce_charset is the alphabet of the random part of a CSRF token.
+const nonce_charset = '0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz'
+
 fn generate_token(expire_time i64, session_id string, nonce_length int) string {
-	nonce := rand.string_from_set('0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz',
-		nonce_length)
+	nonce := generate_nonce(nonce_length)
 	token := '${expire_time}.${session_id}.${nonce}'
 
 	return base64.url_encode_str(token)
+}
+
+// generate_nonce returns `length` characters sampled from `nonce_charset`
+// using the OS cryptographic random source, so a CSRF nonce does not depend
+// on the process-global PRNG.
+fn generate_nonce(length int) string {
+	if length <= 0 {
+		return ''
+	}
+	random_bytes := crypto_rand.bytes(length) or { panic(err) }
+	mut nonce := []u8{cap: length}
+	for b in random_bytes {
+		nonce << nonce_charset[int(b) % nonce_charset.len]
+	}
+	return nonce.bytestr()
 }
 
 // generate_cookie converts secret key based on the request context and a random

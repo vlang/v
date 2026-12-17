@@ -213,6 +213,50 @@ fn (mut l Lexer) lex(src string, c u8) int {
 	return l.lit.len
 }
 
+struct ChainNode {
+	next &ChainNode = unsafe { nil }
+	v    int
+}
+
+// walk_chain and nest_loops have loops whose test is laid out after the
+// latch, with `continue` and `break` edges back to the test and out.
+@[noinline]
+fn walk_chain(h &ChainNode, stop &ChainNode) int {
+	mut s := 0
+	mut p := unsafe { h }
+	for p != unsafe { nil } && voidptr(p) != voidptr(stop) {
+		if p.v % 7 == 3 {
+			p = p.next
+			continue
+		}
+		s += p.v
+		p = p.next
+	}
+	return s
+}
+
+@[noinline]
+fn nest_loops(n int) int {
+	mut t := 0
+	for i in 0 .. n {
+		mut j := i
+		for j > 0 {
+			t += j & 3
+			j >>= 1
+			if t > 1000000 {
+				break
+			}
+		}
+		for k := 0; k < 3; k++ {
+			if k == i % 3 {
+				continue
+			}
+			t++
+		}
+	}
+	return t
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -291,4 +335,35 @@ fn main() {
 	mut lx := Lexer{}
 	n := lx.lex('xyz', `b`)
 	println('${n} ${lx.lit} ${lx.lex('q', `a`)} ${lx.lit} ${lx.lex('q', `c`)}|${lx.lit}|')
+	mut chain := &ChainNode(unsafe { nil })
+	mut stop := &ChainNode(unsafe { nil })
+	for i in 0 .. 100 {
+		chain = &ChainNode{
+			next: chain
+			v:    i
+		}
+		if i == 10 {
+			stop = chain
+		}
+	}
+	println('${walk_chain(chain, unsafe { nil })} ${walk_chain(chain, stop)} ${nest_loops(1000)}')
+	// Integer keys hash and compare inline, without the builtin callbacks.
+	mut ints := map[int]int{}
+	mut runes := map[rune]int{}
+	for i in 0 .. 300 {
+		ints[i * 7 - 100] = i
+		runes[rune(i + 32)] = i
+	}
+	for i in 0 .. 300 {
+		if i % 3 == 0 {
+			ints.delete(i * 7 - 100)
+		}
+	}
+	mut found := 0
+	for i in -200 .. 2200 {
+		if i in ints {
+			found += ints[i]
+		}
+	}
+	println('${found} ${ints.len} ${runes[`a`]} ${runes[`~`]} ${ints.clone()[-93]}')
 }

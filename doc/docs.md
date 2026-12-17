@@ -10051,13 +10051,13 @@ fn main() {
 
 ### Compile-time numeric behavior
 
-Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
-integer promotion, narrowing at typed boundaries, mixed widths and signs, typed shifts,
+Numeric evaluation follows V's runtime operator and conversion rules, including wrapping of
+`i8`, `u8`, `i16` and `u16` arithmetic in its own type, mixed widths and signs, typed shifts,
 unsigned division and comparisons, and `f32` rounding:
 
 ```v
 fn wide(a u8, b u8) int {
-	return int(a + b)
+	return int(a) + int(b)
 }
 
 fn narrow(a u8, b u8) u8 {
@@ -11425,6 +11425,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,
@@ -12068,7 +12069,8 @@ Option and result globals can also be declared by type, such as `__global curren
 and `__global status !int`, and assigned or reassigned later.
 Global map references can be initialized with empty or populated map literals, such as
 `&map[string]bool{}` or `&{'enabled': true}`. The referenced map is allocated and initialized
-before the declaring module's `init()` function runs.
+before the declaring module's `init()` function runs. A global array initializer can
+use `index` in its `init:` expression, as in `[]int{len: 2, init: index + 10}`.
 Use `const` after `__global` (or inside the `__global ( ... )` block) when the symbol
 must stay a true C-level constant. Non-extern const globals currently require an explicit
 initializer that can be emitted directly in C global scope.

@@ -7734,8 +7734,21 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 		eq_ptr := b.map_state_field_ptr(entry, state, 10)
 		clone_ptr := b.map_state_field_ptr(entry, state, 11)
 		free_ptr := b.map_state_field_ptr(entry, state, 12)
-		b.block_instr2(.store, entry, b.void_type, hash_fn, hash_ptr)
-		b.block_instr2(.store, entry, b.void_type, eq_fn, eq_ptr)
+		// ARM64 hashes and compares 4- and 8-byte keys inline when the map has
+		// no callbacks. The builtin integer callbacks would only add an
+		// indirect call to every lookup and comparison.
+		stored_hash := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, hash_fn, ['map_hash_int_4', 'map_hash_int_8'])
+		} else {
+			hash_fn
+		}
+		stored_eq := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, eq_fn, ['map_eq_int_4', 'map_eq_int_8'])
+		} else {
+			eq_fn
+		}
+		b.block_instr2(.store, entry, b.void_type, stored_hash, hash_ptr)
+		b.block_instr2(.store, entry, b.void_type, stored_eq, eq_ptr)
 		b.block_instr2(.store, entry, b.void_type, clone_fn, clone_ptr)
 		b.block_instr2(.store, entry, b.void_type, free_fn, free_ptr)
 	}
@@ -7743,6 +7756,20 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 	b.block_instr2(.store, entry, b.void_type, state, state_ptr)
 	result := b.block_instr1(.load, entry, b.map_type, alloca_m)
 	b.block_instr1(.ret, entry, b.void_type, result)
+}
+
+// drop_builtin_map_callbacks returns 0 when `callback` is one of the named
+// builtins, and the callback otherwise.
+fn (mut b Builder) drop_builtin_map_callbacks(block BlockID, callback ValueID, names []string) ValueID {
+	mut result := callback
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	for name in names {
+		id := b.runtime_fn_ids[name] or { continue }
+		ref := b.m.add_value(.func_ref, b.i64_type, name, id)
+		builtin := b.block_instr2(.eq, block, b.i1_type, callback, ref)
+		result = b.block_instr3(.select, block, b.i64_type, builtin, zero, result)
+	}
+	return result
 }
 
 fn (mut b Builder) generate_new_map_aligned_body(func_id int) {

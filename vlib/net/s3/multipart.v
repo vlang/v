@@ -67,10 +67,9 @@ mut:
 pub fn (c &Client) start_multipart(key string, opts PutOptions) !MultipartUploader {
 	upload_id := c.initiate_multipart(key, opts)!
 	return MultipartUploader{
-		// `unsafe { c }` is required to store the receiver's pointer in the
-		// returned struct — V's borrow checker forbids this implicitly, even
-		// though `Client` is `@[heap]` so the lifetime is safe.
-		client:      unsafe { c }
+		// The receiver's pointer is stored in the returned struct; `Client` is
+		// `@[heap]`, so the lifetime is safe.
+		client:      c
 		key:         key
 		upload_id:   upload_id
 		opts:        opts

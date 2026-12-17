@@ -11,6 +11,7 @@ module vprocessguard
 
 import os
 import strconv
+import v.util.winpath
 
 pub const no_mcp_flag = '--no-mcp'
 
@@ -188,9 +189,13 @@ fn discover_in(roots []string) []Running {
 	$if !windows {
 		return []
 	} $else {
+		powershell := winpath.find_powershell() or {
+			eprintln('v process guard: could not list running processes: ${err.msg()}')
+			return []
+		}
 		os.setenv('VPROCESSGUARD_ROOTS', roots.join(';'), true)
 		script := '$ErrorActionPreference = "Stop"; $sep = [char]124; $roots = @($env:VPROCESSGUARD_ROOTS -split ";"); Get-CimInstance Win32_Process | Where-Object { $exe = $_.ExecutablePath; if (-not $exe) { return $false }; $lower = $exe.ToLowerInvariant(); @($roots | Where-Object { $r = $_.ToLowerInvariant().TrimEnd("\\", "/"); $lower -eq $r -or $lower.StartsWith($r + "\\", [System.StringComparison]::Ordinal) -or $lower.StartsWith($r + "/", [System.StringComparison]::Ordinal) }).Count -gt 0 } | ForEach-Object { $_.ProcessId.ToString() + $sep + $_.Name + $sep + $_.ExecutablePath }'
-		result := os.exec(['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script])
+		result := os.exec([powershell, '-NoProfile', '-NonInteractive', '-Command', script])
 		if result.exit_code != 0 {
 			eprintln('v process guard: could not list running processes: ${result.output.trim_space()}')
 			return []

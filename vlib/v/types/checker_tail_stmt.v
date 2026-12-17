@@ -8884,7 +8884,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if value := tc.index_literal_value(index_id) {
 				translated_pointer := base_type_raw is Pointer && !implicit_mut_param_pointer
 					&& tc.node_is_in_translated_file(id)
-				if value < 0 && !translated_pointer {
+				unsafe_pointer_offset := base_type_raw is Pointer && !implicit_mut_param_pointer
+					&& !outside_unsafe && base_type !is Array && base_type !is ArrayFixed
+					&& base_type !is String && base_type !is Map
+				if value < 0 && !translated_pointer && !unsafe_pointer_offset {
 					tc.record_error(.cannot_index, 'negative index `${value}`', index_id)
 				} else if base_type is ArrayFixed {
 					if length := tc.fixed_array_len_value(base_type) {
@@ -23294,6 +23297,10 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 	if !is_float && (!clean_type.is_integer() || tc.type_name(clean_type) == flat.source_type_int) {
 		return none
 	}
+	// An explicit cast such as `int(1)` is typed: `u8(x) + int(1)` is `int`.
+	if tc.int_constant_has_explicit_cast(lit_id) {
+		return none
+	}
 	value := tc.implicit_integer_constant_value(lit_id, lit_type)?
 	// Untyped integer constants also adopt a float operand, including aliases.
 	if is_float {
@@ -23412,6 +23419,29 @@ fn (tc &TypeChecker) int_literal_value(id flat.NodeId) ?int {
 		return if node.op == .minus { -value } else { value }
 	}
 	return none
+}
+
+// int_constant_has_explicit_cast reports whether the constant expression `id`
+// contains an explicit cast, which gives it a type instead of leaving it untyped.
+fn (tc &TypeChecker) int_constant_has_explicit_cast(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return false
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.cast_expr {
+			return true
+		}
+		.paren, .prefix, .infix {
+			for i in 0 .. node.children_count {
+				if tc.int_constant_has_explicit_cast(tc.a.child(node, i)) {
+					return true
+				}
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 // int_literal_fits_32_bit_type reports whether `value` is in the range of the

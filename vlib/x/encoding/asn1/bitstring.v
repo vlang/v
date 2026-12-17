@@ -102,7 +102,7 @@ fn BitString.decode_with_rule(bytes []u8, rule EncodingRule) !(BitString, int) {
 	if content_pos >= bytes.len || content_pos + length > bytes.len {
 		return error('BitString: truncated payload bytes')
 	}
-	payload := unsafe { bytes[content_pos..content_pos + length] }
+	payload := bytes[content_pos..content_pos + length]
 	bs := BitString.new_with_pad(payload[1..], payload[0])!
 	next := content_pos + length
 
