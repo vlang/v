@@ -8,9 +8,9 @@ The `sync` and `builtin` modules continue to use their existing C atomics.
 
 | Architecture | Implementation | Orderings |
 |--------------|----------------|-----------|
-| amd64 | native inline assembly (existing) | seq_cst instructions for all orderings |
-| i386 | native inline assembly (existing, MMX for 64-bit) | seq_cst instructions for all orderings |
-| arm64 | native LL/SC (`ldaxr`/`stlxr`) | acquire/release; `dmb ish` for seq_cst |
+| amd64 | native inline assembly (existing) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| i386 | native inline assembly (existing; `cmpxchg8b` for 64-bit, no MMX needed) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| arm64 | native LL/SC (`ldaxr`/`stlxr`) | relaxed uses `ldr`/`str`/`ldxr`/`stxr`; `dmb ish` for seq_cst |
 | rv64 | native `lr`/`sc` with `.aqrl` | fences per ordering |
 | ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit; C fallback for 64-bit | full barrier when non-relaxed |
 | arm32 | native `ldrex`/`strex` for 32-bit; C fallback for 64-bit | `dmb ish` when non-relaxed |
@@ -71,10 +71,11 @@ _ = atomics.or_(&value, 0x10, .relaxed) // `or` is a V keyword
 ```
 
 The values are `.relaxed`, `.acquire`, `.release`, `.acq_rel` and `.seq_cst`. Providing a stronger
-ordering than requested is permitted by the memory model: x86 and the C fallback use seq_cst
-instructions for every ordering, and the native non-x86 paths add full barriers for seq_cst while
-relaxed omits them. On RV64, every non-relaxed store includes a release fence or a stronger
-barrier, including stores using `.acq_rel`.
+ordering than requested is permitted by the memory model. On x86 a plain load is acquire and a plain
+store is release, so only seq_cst uses the locked instructions; the C fallback always uses seq_cst,
+and the native non-x86 paths add full barriers for seq_cst while relaxed omits them. On RV64,
+every non-relaxed store includes a release fence or a stronger barrier, including stores using
+`.acq_rel`.
 
 All pointers must be naturally aligned. The legacy amd64/i386 functions still panic on
 misalignment; the generic API documents the requirement.

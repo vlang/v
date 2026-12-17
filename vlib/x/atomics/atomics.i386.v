@@ -131,55 +131,67 @@ pub fn cas_i32(addr &i32, old i32, new i32) bool {
 	return swapped
 }
 
-// store_i64 atomically stores value at dest using MMX instructions.
+// store_i64 atomically stores value at dest using cmpxchg8b.
 // The operation is performed with sequential consistency.
-// Requires MMX support. Panics if dest is not 8-byte aligned.
+// Panics if dest is not 8-byte aligned.
 pub fn store_i64(dest &i64, value i64) {
+	mut lo := u32(u64(value) & 0xFFFF_FFFF)
+	mut hi := u32(u64(value) >> 32)
 	asm volatile i386 {
-		mov esi, dest
-		test esi, 7
+		test dest, 7
 		jz '1f'
 		call panicUnaligned
 		jmp '2f'
 		1:
-		movq mm0, value
-		movq [esi], mm0
-		emms
-		xor eax, eax
-		lock xaddl [esp], eax
+		mov eax, [dest]
+		mov edx, [dest + 4]
+		3:
+		mov ebx, lo
+		mov ecx, hi
+		lock cmpxchg8b [dest]
+		jnz '3b'
 		2:
 		; ; r (dest)
-		  m (value)
-		; esi
-		  eax
-		  mm0
+		  m (lo)
+		  m (hi)
+		; eax
+		  ebx
+		  ecx
+		  edx
+		  cc
 		  memory
 	}
 }
 
-// load_i64 atomically loads and returns the value at num using MMX instructions.
+// load_i64 atomically loads and returns the value at num using cmpxchg8b.
 // The operation is performed with sequential consistency.
-// Requires MMX support. Panics if num is not 8-byte aligned.
+// Panics if num is not 8-byte aligned.
 pub fn load_i64(num &i64) i64 {
-	mut out := i64(0)
+	mut lo := u32(0)
+	mut hi := u32(0)
 	asm volatile i386 {
-		mov esi, num
-		test esi, 7
+		test num, 7
 		jz '1f'
 		call panicUnaligned
 		jmp '2f'
 		1:
-		movq mm0, [esi]
-		movq out, mm0
-		emms
+		mov eax, [num]
+		mov edx, [num + 4]
+		3:
+		mov ebx, eax
+		mov ecx, edx
+		lock cmpxchg8b [num]
+		jnz '3b'
 		2:
-		; =m (out)
+		; =&a (lo)
+		  =&d (hi)
 		; r (num)
-		; esi
-		  mm0
+		; ebx
+		  ecx
+		  cc
 		  memory
 	}
-	return out
+	return i64(u64(lo) | (u64(hi) << 32))
 }
 
 // add_i64 atomically adds delta to the value at dest and returns the new value.
@@ -433,52 +445,65 @@ pub fn cas_u32(addr &u32, old u32, new u32) bool {
 	return swapped
 }
 
-// load_u64 atomically loads and returns the value at num using MMX instructions.
+// load_u64 atomically loads and returns the value at num using cmpxchg8b.
 // The operation is performed with sequential consistency.
-// Requires MMX support. Panics if num is not 8-byte aligned.
+// Panics if num is not 8-byte aligned.
 pub fn load_u64(num &u64) u64 {
-	mut out := u64(0)
+	mut lo := u32(0)
+	mut hi := u32(0)
 	asm volatile i386 {
-		mov esi, num
-		test esi, 7
+		test num, 7
 		jz '1f'
 		call panicUnaligned
 		jmp '2f'
 		1:
-		movq mm0, [esi]
-		movq out, mm0
-		emms
+		mov eax, [num]
+		mov edx, [num + 4]
+		3:
+		mov ebx, eax
+		mov ecx, edx
+		lock cmpxchg8b [num]
+		jnz '3b'
 		2:
-		; =m (out)
+		; =&a (lo)
+		  =&d (hi)
 		; r (num)
-		; esi
-		  mm0
+		; ebx
+		  ecx
+		  cc
 		  memory
 	}
-	return out
+	return u64(u64(lo) | (u64(hi) << 32))
 }
 
-// store_u64 atomically stores value at dest using MMX instructions.
+// store_u64 atomically stores value at dest using cmpxchg8b.
 // The operation is performed with sequential consistency.
-// Requires MMX support. Panics if dest is not 8-byte aligned.
+// Panics if dest is not 8-byte aligned.
 pub fn store_u64(dest &u64, value u64) {
+	mut lo := u32(u64(value) & 0xFFFF_FFFF)
+	mut hi := u32(u64(value) >> 32)
 	asm volatile i386 {
-		mov esi, dest
-		test esi, 7
+		test dest, 7
 		jz '1f'
 		call panicUnaligned
 		jmp '2f'
 		1:
-		movq mm0, value
-		movq [esi], mm0
-		emms
-		xor eax, eax
-		lock xaddl [esp], eax
+		mov eax, [dest]
+		mov edx, [dest + 4]
+		3:
+		mov ebx, lo
+		mov ecx, hi
+		lock cmpxchg8b [dest]
+		jnz '3b'
 		2:
 		; ; r (dest)
-		  m (value)
+		  m (lo)
+		  m (hi)
 		; eax
-		  mm0
+		  ebx
+		  ecx
+		  edx
+		  cc
 		  memory
 	}
 }
@@ -906,8 +931,9 @@ pub fn or_u32(addr &u32, mask u32) u32 {
 }
 
 // Ordered word primitives used by the generic API in ordering.v.
-// x86 has strong TSO memory ordering: the seq_cst instructions below also
-// satisfy relaxed, acquire, release and acq_rel, so all orderings use them.
+// x86 has strong TSO memory ordering: plain loads are acquire and plain
+// stores are release, so only .seq_cst needs the locked instructions.
+// The compare-and-swap keeps the locked form: it is the atomicity guarantee.
 
 fn load_u32o(ptr &u32, order Ordering) u32 {
 	_ = order
@@ -915,8 +941,26 @@ fn load_u32o(ptr &u32, order Ordering) u32 {
 }
 
 fn store_u32o(ptr &u32, val u32, order Ordering) {
-	_ = order
-	store_u32(ptr, val)
+	if order == .seq_cst {
+		store_u32(ptr, val)
+		return
+	}
+	asm volatile i386 {
+		mov edx, ptr
+		test edx, 3
+		jz '1f'
+		call panicUnaligned
+		jmp '2f'
+		1:
+		mov eax, val
+		mov [edx], eax
+		2:
+		; ; r (ptr)
+		  r (val)
+		; eax
+		  edx
+		  memory
+	}
 }
 
 fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
@@ -930,8 +974,38 @@ fn load_u64o(ptr &u64, order Ordering) u64 {
 }
 
 fn store_u64o(ptr &u64, val u64, order Ordering) {
-	_ = order
-	store_u64(ptr, val)
+	if order == .seq_cst {
+		store_u64(ptr, val)
+		return
+	}
+	mut lo := u32(val & 0xFFFF_FFFF)
+	mut hi := u32(val >> 32)
+	asm volatile i386 {
+		mov esi, ptr
+		test esi, 7
+		jz '1f'
+		call panicUnaligned
+		jmp '2f'
+		1:
+		mov eax, [esi]
+		mov edx, [esi + 4]
+		3:
+		mov ebx, lo
+		mov ecx, hi
+		lock cmpxchg8b [esi]
+		jnz '3b'
+		2:
+		; ; r (ptr)
+		  m (lo)
+		  m (hi)
+		; eax
+		  ebx
+		  ecx
+		  edx
+		  esi
+		  cc
+		  memory
+	}
 }
 
 fn cas_u64o(ptr &u64, old u64, new u64, order Ordering) bool {
