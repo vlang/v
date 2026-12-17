@@ -16130,14 +16130,13 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				}
 			}
 		}
-		// V1 autofree leaves field replacement shallow. Parser token rotations rely
-		// on moving `prev = current; current = peek` without destroying `current`.
-		// Custom destructors also retain the old indexed-replacement behavior: a moved
+		// Custom destructors retain the old aggregate-replacement behavior: a moved
 		// slot is zeroed, but a user destructor need not accept that empty value.
+		// Builtin-owned fields (string, array, map) release their previous value.
 		// Pointer sums carry an explicit runtime owner flag and release their allocation.
 		autofree_aggregate_lvalue := t.tc.autofree_enabled()
-			&& (node.kind == .selector_assign
-				|| (node.kind == .index_assign && t.autofree_index_has_custom_drop(lhs_type)))
+			&& node.kind in [.selector_assign, .index_assign]
+			&& t.autofree_index_has_custom_drop(lhs_type)
 			&& !pointer_sum_replacement
 		if !t.cur_fn_manualfree && !autofree_aggregate_lvalue
 			&& !(lhs_node.kind == .ident && lhs_node.value_text() == '_')
