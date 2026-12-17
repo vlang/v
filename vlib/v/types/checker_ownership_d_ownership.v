@@ -11825,6 +11825,11 @@ fn (mut tc TypeChecker) ownership_assign_to_name(lhs_id flat.NodeId, lhs_name st
 		}
 	}
 	if tc.ownership_sum_value_creates_owner(rhs_id, lhs_type) {
+		// An update wrapped in a sum also moves (or copies) the inherited fields of
+		// its base, as an update that is not wrapped does.
+		if tc.autofree_mode && tc.valid_node_id(payload) && tc.a.node(payload).kind == .assoc {
+			tc.ownership_mark_assoc_literal_fields_with_mode(lhs_name, payload, assign_id, true)
+		}
 		tc.ownership_mark_owned(lhs_name, lhs_type, assign_id)
 		return
 	}
