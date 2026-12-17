@@ -1394,7 +1394,8 @@ pub:
 
 // mkdir_all creates all directories in `path`, allowing concurrent creation of the same directories.
 // On Windows, the drive, share or volume that `path` starts with must exist, also after a `\\?\` or
-// `\\.\` prefix. See mkdir for what `\\?\` changes.
+// `\\.\` prefix. See mkdir for what `\\?\` changes. In a path that starts with a server or a prefix,
+// several separators in a row count as one, also where mkdir gives an error for them.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
 	if exists(opath) {
 		if is_dir(opath) {
@@ -1403,19 +1404,11 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 		return error('path `${opath}` already exists, and is not a folder')
 	}
 	other_separator := $if windows { '/' } $else { '\\' }
-	path := opath.replace(other_separator, path_separator)
-	root_len := network_root_len(path)
-	mut p := path[..root_len]
-	if path[root_len..].starts_with(path_separator) {
-		p += path_separator
-	}
-	path_parts := path[root_len..].trim_left(path_separator).split(path_separator)
+	root, path := split_network_root(opath.replace(other_separator, path_separator))
+	mut p := if path.starts_with(path_separator) { root + path_separator } else { root }
+	// A path that is only a root has one empty part, which is tried, so a missing root is an error.
+	path_parts := path.trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
-		// After `\\?\` Windows takes no doubled separator between names. A path that is only a root
-		// has one empty part, which is tried, so that a missing root is an error.
-		if subdir == '' && path_parts.len > 1 {
-			continue
-		}
 		p += subdir + path_separator
 		if exists(p) && is_dir(p) {
 			continue
@@ -1429,20 +1422,23 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 	}
 }
 
-// network_root_len returns the length of the part of a Windows path that starts with two separators
-// which mkdir_all can't make: `\\server\share`, or what `\\?\` or `\\.\` is followed by, such as
-// `\\?\C:` and `\\?\UNC\server\share`. A path without such a part, such as `\\server`, has nothing
-// that can be made, so all of it counts. It is 0 for every other path, and outside Windows, where
-// `//server` is a plain folder.
-fn network_root_len(path string) int {
+// split_network_root splits a Windows path that starts with two separators into the part that
+// mkdir_all does not make and the rest. The first is `\\server\share`, or the prefix and the drive,
+// share or volume after it, such as `\\?\C:` and `\\?\UNC\server\share`. It is the whole path when
+// there is no such part, as in `\\server`. After the first two, separators in a row are returned as
+// one, and none is left at the end. Every other path, and every path outside Windows, where
+// `//server` is a plain folder, is returned as it is, after an empty root.
+fn split_network_root(path string) (string, string) {
 	$if windows {
-		if path.len < 3 || !starts_w_slash_slash(path) || is_slash(path[2]) {
-			return 0
+		if path.len > 2 && starts_w_slash_slash(path) && !is_slash(path[2]) {
+			tidy := r'\\' + path.split(path_separator).filter(it != '').join(path_separator)
+			root_len := win_root_len(tidy)
+			end := if root_len > 0 { root_len } else { tidy.len }
+			return tidy[..end], tidy[end..]
 		}
-		root_len := win_root_len(path)
-		return if root_len > 0 { root_len } else { path.len }
 	}
-	return 0
+	// Without the clone, code that calls this does not compile with -autofree.
+	return '', path.clone()
 }
 
 fn create_folder_when_it_does_not_exist(path string) {

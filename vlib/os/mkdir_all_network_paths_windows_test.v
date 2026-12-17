@@ -46,6 +46,8 @@ fn test_every_spelling_of_a_network_path() {
 	check_makes('${share}\\plain\\a\\b', 'plain')
 	check_makes('${share}\\trailing\\a\\b\\', 'trailing')
 	check_makes('${share}\\\\doubled\\\\a\\b', 'doubled')
+	every := '\\\\' + share[2..].replace('\\', '\\\\')
+	check_makes('${every}\\\\every\\\\a\\\\b\\\\', 'every')
 	check_makes('${share}/forward/a/b'.replace('\\', '/'), 'forward')
 	check_makes('/\\${share[2..]}/mixed\\a/b', 'mixed')
 }
@@ -90,6 +92,7 @@ fn test_a_missing_share_is_an_error() {
 	os.chdir(root)!
 	share := 'v_mkdir_all_${os.getpid()}'
 	check_fails('\\\\${share_host}\\${share}\\a\\b', '\\${share_host}\\${share}')
+	check_fails('\\\\${share_host}\\\\${share}\\\\a\\b', '\\${share_host}\\${share}')
 	check_fails('\\\\${share_host}\\${share}', '\\${share_host}\\${share}')
 }
 

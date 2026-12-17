@@ -128,6 +128,23 @@ fn test_mkdir_all_makes_the_missing_parents() {
 	assert os.ls('\\\\?\\${folder}')!.len == places(folder).len
 }
 
+// Every separator after the first two is doubled, and the parent of `a` is missing.
+fn test_mkdir_all_reads_several_separators_as_one() {
+	folder := new_folder('doubled')!
+	for index, place in places(folder) {
+		separator := place.start[..1]
+		start := place.start[..2] + place.start[2..].replace(separator, separator.repeat(2))
+		for _ in 0 .. 2 {
+			os.mkdir_all('${start}p${index}${separator.repeat(3)}a${separator.repeat(2)}')!
+		}
+		assert os.is_dir(os.join_path(folder, 'p${index}', 'a')), start
+		// The folder that is there already, and the root alone, are no error.
+		os.mkdir_all(start)!
+	}
+	assert os.ls(folder)!.len == places(folder).len
+	os.mkdir_all('\\\\?\\\\${root[..2]}\\\\')!
+}
+
 // Windows does not tidy what follows `\\?\`, and mkdir doesn't either.
 fn test_mkdir_refuses_dots_and_doubled_separators_after_the_exact_prefix() {
 	folder := new_folder('untidy')!
