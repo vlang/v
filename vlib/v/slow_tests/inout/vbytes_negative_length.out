@@ -1,0 +1,4 @@
+================ V panic ================
+   module: builtin
+ function: panic_n()
+  message: vbytes: negative length: -1
