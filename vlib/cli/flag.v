@@ -283,7 +283,7 @@ fn (flag &Flag) next_arg_is_flag(arg string) bool {
 	}
 	match flag.flag {
 		.int, .int_array {
-			strconv.atoi(arg) or { return true }
+			flag.int_from(arg) or { return true }
 			return false
 		}
 		.float, .float_array {
@@ -314,10 +314,16 @@ fn (flag &Flag) validate_value(value string) ! {
 	}
 }
 
+// int_from parses `value` as a base 10 `int`, using the full width of `int`
+// on the target (64 bits on 64-bit targets).
 fn (flag &Flag) int_from(value string) !int {
-	return strconv.atoi(value) or {
+	n := strconv.atoi64(value) or {
 		return error('${flag.name}: Invalid value `${value}`, expected `int`')
 	}
+	if n < i64(min_int) || n > i64(max_int) {
+		return error('${flag.name}: Invalid value `${value}`, expected `int`')
+	}
+	return int(n)
 }
 
 fn (flag &Flag) float_from(value string) !f64 {

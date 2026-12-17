@@ -560,3 +560,29 @@ fn test_if_value_flag_does_not_consume_next_flag() {
 	assert rest == []
 	assert (int_flag.get_int() or { panic(err) }) == -5
 }
+
+fn test_if_int_flag_accepts_values_beyond_32_bits() {
+	$if x64 || arm64 {
+		mut int_flag := cli.Flag{
+			flag: .int
+			name: 'num'
+		}
+		int_flag.parse(['-num', '99999999999'], false) or { panic(err) }
+		assert (int_flag.get_int() or { panic(err) }) == 99999999999
+
+		mut neg_flag := cli.Flag{
+			flag: .int
+			name: 'num'
+		}
+		rest := neg_flag.parse(['-num', '-3000000000'], false) or { panic(err) }
+		assert rest == []
+		assert (neg_flag.get_int() or { panic(err) }) == -3000000000
+
+		mut ints_flag := cli.Flag{
+			flag: .int_array
+			name: 'nums'
+		}
+		ints_flag.parse(['-nums', '4294967296'], false) or { panic(err) }
+		assert (ints_flag.get_ints() or { panic(err) }) == [4294967296]
+	}
+}
