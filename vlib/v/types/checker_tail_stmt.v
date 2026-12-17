@@ -10456,7 +10456,7 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 		}
 	}
 	if value.kind == .cast_expr && value.source_value_id() == flat.source_type_voidptr && value.children_count == 1
-		&& tc.cast_operand_is_null_pointer(value_id) {
+		&& tc.cast_operand_is_null_pointer(tc.unwrap_paren_expr_id(id)) {
 		return 'voidptr(0)'
 	}
 	return ''
@@ -12197,8 +12197,11 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			}
 		}
 		.cast_expr {
-			if node.children_count == 0
-				|| !unalias_type(tc.parse_type(node.source_value_id())).is_integer() {
+			if node.children_count == 0 {
+				return none
+			}
+			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
+			if !cast_type.is_integer() {
 				return none
 			}
 			// The 64-bit evaluator cannot represent i128/u128 values: a wide

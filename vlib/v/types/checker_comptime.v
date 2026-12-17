@@ -6280,7 +6280,7 @@ fn (tc &TypeChecker) cast_null_expr_has_runtime_ident(id flat.NodeId) bool {
 			return false
 		}
 		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) {
-			if !tc.binding_owner_is_file_scope(owner) {
+			if !tc.binding_owner_is_global(owner) {
 				return true
 			}
 		}
