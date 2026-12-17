@@ -12167,7 +12167,8 @@ that happens to collide will not stop your build.
 
 V also supports *static variables*, which are like *global variables*, but
 available only *inside* a single unsafe function (you can look at them as
-namespaced globals).
+namespaced globals). Taking the address of a static variable preserves its storage
+across calls.
 
 Note: their use is discouraged too, for reasons similar to why globals
 are discouraged. The feature is supported to enable translating existing

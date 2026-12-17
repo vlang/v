@@ -1670,7 +1670,8 @@ struct VarTypeBinding {
 	heap_value_typ  u32
 	is_implicit_err bool
 mut:
-	is_ref_param bool
+	is_ref_param    bool
+	is_static_local bool
 	// is_immutable marks a source binding declared without `mut` (see set_var_immutable).
 	is_immutable bool
 	// mut_optional_storage is the value type (`?&T`) of a `mut a ?T` parameter whose body
@@ -8618,6 +8619,8 @@ fn (t &Transformer) try_heap_escaping_amp(node Node, rhs_id NodeId) bool {
 	amp_child := t.first_child(rhs)
 	amp_node := t.node_value(amp_child)
 	if amp_node.kind != .ident { return false }
+	// A static local lives for the whole program, so its address never needs a heap copy.
+	if t.local_is_static(amp_node.value_text()) { return false }
 	// The source local was moved to the heap at its declaration: the alias is now just that
 	// `&T` pointer (handled below), regardless of its rewritten pointer type. Under a
 	// smartcast `&v` is the address of the narrowed value inside `v`, not of `v` itself.
@@ -15411,8 +15414,7 @@ fn (mut t Transformer) heap_copy_local_address_return(child_id NodeId) ?NodeId {
 
 fn (mut t Transformer) local_address_return_type(inner_id NodeId, inner Node) ?u32 {
 	if inner.kind == .ident {
-		if inner.value_text().len == 0 { return none }
-		return t.var_type(inner.value_text())
+		return t.automatic_local_type(inner.value_text())
 	}
 	if inner.kind !in [.selector, .index] || !t.expr_can_take_address(inner_id)
 		|| !t.selector_root_is_local(inner_id) {
@@ -15441,8 +15443,19 @@ fn (t &Transformer) selector_root_is_local(id NodeId) bool {
 	if cur.kind != .ident || cur.value_text().len == 0 || t.mut_param_values[cur.value_text()] {
 		return false
 	}
-	root_type := t.var_type(cur.value_text())
+	root_type := t.automatic_local_type(cur.value_text()) or { return false }
 	return root_type != 0 && !address_expr_base_is_indirect_storage(root_type)
+}
+
+fn (t &Transformer) local_is_static(name string) bool {
+	i := t.var_type_index(name)
+	return i >= 0 && t.var_types[i].is_static_local
+}
+
+fn (t &Transformer) automatic_local_type(name string) ?u32 {
+	i := t.var_type_index(name)
+	if i < 0 || t.var_types[i].is_static_local { return none }
+	return t.var_types[i].typ
 }
 
 fn (mut t Transformer) rewrite_escaping_interface_box_return_expr(child_id NodeId) ?NodeId {
@@ -20009,7 +20022,7 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 	// A value local whose address escapes (`p := &v` with `p` returned) is moved to the heap
 	// at its own declaration so writes after the alias are visible to the caller. Must run
 	// before the `p := &v` alias is transformed (the source is declared first).
-	if node.children_count == 2 {
+	if node.children_count == 2 && node.value_text() != 'static' {
 		src := t.first_child_node(node)
 		if src.kind == .ident && src.value_text() in t.mut_fixed_array_capture_sources
 			&& (source_single_decl || src.value_text() !in t.heaped_amp_locals)
@@ -20180,6 +20193,12 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 			|| (t.is_sum_type_name(inferred_typ)
 				&& t.resolve_sum_name(lhs.typ) != t.resolve_sum_name(inferred_typ))) {
 			t.annotate(new_children[0], inferred_typ)
+		}
+	}
+	if node.value_text() == 'static' && source_lhs.kind == .ident {
+		binding := t.var_type_index(source_lhs.value_text())
+		if binding >= 0 {
+			t.var_types[binding].is_static_local = true
 		}
 	}
 	output_typ := if inferred_typ != 0 {

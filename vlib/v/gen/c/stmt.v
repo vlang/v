@@ -6267,6 +6267,9 @@ fn (g &FlatGen) local_address_source_name(id flat.NodeId, expected_base &types.T
 	if child.kind != .ident || child.value.len == 0 {
 		return none
 	}
+	if g.local_storage_is_static(child.value) {
+		return none
+	}
 	local_type := g.local_ident_type(child.value) or { return none }
 	if g.type_names_match(local_type, expected_base)
 		|| g.tc.c_type(local_type) == g.tc.c_type(expected_base) {
@@ -6457,6 +6460,9 @@ fn (mut g FlatGen) heap_local_address_expr(ret_id flat.NodeId, expected types.Ty
 			local_type = g.tc.resolve_type(child_id)
 		}
 	} else {
+		return none
+	}
+	if g.local_storage_is_static(root_name) {
 		return none
 	}
 	base_type := *ptr.base_type
@@ -8743,6 +8749,12 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 	g.current_decl_is_mut = node.is_mut
 	defer {
 		g.current_decl_is_mut = old_decl_is_mut
+		if node.value == 'static' && node.children_count == 2 {
+			lhs := g.a.child_node(&node, 0)
+			if owner := g.local_storage_owner(lhs.value_text()) {
+				g.local_static_by_owner[owner.storage_key()] = true
+			}
+		}
 	}
 	if node.value == '__v_zeroed_stack_value_decl'
 		&& g.a.node(g.a.child(&node, 0)).value !in g.defer_capture_types {
