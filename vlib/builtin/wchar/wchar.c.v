@@ -31,9 +31,9 @@ pub fn (a Character) == (b Character) bool {
 @[inline]
 pub fn (c Character) to_rune() rune {
 	$if windows {
-		return unsafe { *(&rune(&c)) } & 0xFFFF
+		return  *(&rune(&c))  & 0xFFFF
 	} $else {
-		return unsafe { *(&rune(&c)) }
+		return  *(&rune(&c)) 
 	}
 }
 
@@ -44,7 +44,7 @@ pub fn from_rune(r rune) Character {
 }
 
 // length_in_characters returns the length of the given wchar_t* wide C style L"" string.
-// Example: assert unsafe { wchar.length_in_characters(wchar.from_string('abc')) } == 3
+// Example: assert  wchar.length_in_characters(wchar.from_string('abc'))  == 3
 // See also `length_in_bytes` .
 @[unsafe]
 pub fn length_in_characters(p voidptr) int {
@@ -59,11 +59,11 @@ pub fn length_in_characters(p voidptr) int {
 // length_in_bytes returns the length of the given wchar_t* wide C style L"" string in bytes.
 // Note that the size of wchar_t is different on the different platforms, thus the length in
 // bytes for the same data converted from UTF-8 to a &Character buffer, will be different as well.
-// i.e. unsafe { wchar.length_in_bytes(wchar.from_string('abc')) } will be 12 on unix, but
+// i.e.  wchar.length_in_bytes(wchar.from_string('abc'))  will be 12 on unix, but
 // 6 on windows.
 @[unsafe]
 pub fn length_in_bytes(p voidptr) int {
-	return unsafe { length_in_characters(p) } * int(sizeof(Character))
+	return  length_in_characters(p)  * int(sizeof(Character))
 }
 
 // to_string creates a V string, encoded in UTF-8, given a wchar_t*
@@ -76,10 +76,9 @@ pub fn length_in_bytes(p voidptr) int {
 // data is in an UTF-16 encoding, no matter what the platform is.
 @[unsafe]
 pub fn to_string(p voidptr) string {
-	unsafe {
-		len := length_in_characters(p)
+			len := length_in_characters(p)
 		return to_string2(p, len)
-	}
+	
 }
 
 // to_string2 creates a V string, encoded in UTF-8, given a `C.wchar_t*`
@@ -98,10 +97,10 @@ pub fn to_string2(p voidptr, len int) string {
 		pc := &Character(p)
 		mut sb := strings.new_builder(len)
 		defer {
-			unsafe { sb.free() }
+			 sb.free() 
 		}
 		for i := 0; i < len; i++ {
-			u := unsafe { rune(pc[i]) }
+			u :=  rune(pc[i]) 
 			sb.write_rune(u)
 		}
 		res := sb.str()

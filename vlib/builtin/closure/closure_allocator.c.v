@@ -5,17 +5,17 @@ module closure
 @[inline]
 fn closure_allocator_begin() voidptr {
 	$if prealloc {
-		return unsafe { prealloc_heap_begin() }
+		return  prealloc_heap_begin() 
 	} $else $if !no_builtin_arena ? {
 		return unsafe { v_arena_suspend() }
 	}
-	return unsafe { nil }
+	return  nil 
 }
 
 @[inline]
 fn closure_allocator_end(previous voidptr) {
 	$if prealloc {
-		unsafe { prealloc_heap_end(previous) }
+		 prealloc_heap_end(previous) 
 	} $else $if !no_builtin_arena ? {
 		unsafe { v_arena_resume(previous) }
 	}
