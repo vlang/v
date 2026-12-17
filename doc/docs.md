@@ -1944,7 +1944,7 @@ users.sort(a.name > b.name) // reverse sort by User.name string field
 ```
 
 V also supports custom sorting, through the `sort_with_compare` array method.
-Which expects a comparing function which will define the sort order.
+The comparison function takes two pointers to the array element type and returns an `int`.
 Useful for sorting on multiple fields at the same time by custom sorting rules.
 The code below sorts the array ascending on `name` and descending `age`.
 

@@ -1,0 +1,6 @@
+fn main() {
+	mut values := [3, 2, 1]
+	values.sort_with_compare(fn (a &string, b &string) int {
+		return a.len - b.len
+	})
+}
