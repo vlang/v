@@ -338,3 +338,25 @@ fn test_preflight_refuses_out_of_allowlist_constructs() {
 		assert reasons.len > 0, 'expected bare .vsh refusal for ${bare_src}'
 	}
 }
+
+fn test_preflight_map_equality() {
+	src := 'struct Box {
+	items map[string]int
+}
+fn main() {
+	a := {"x": 1, "y": 0}
+	b := {"y": 0, "x": 1}
+	println(a == b)
+	println(a != b)
+	println(a == {"x": 1, "z": 0})
+	println(a == {"x": 1})
+	println(a != {"x": 2, "y": 0})
+	println([a] == [b])
+	println(Box{items: a} == Box{items: b})
+}'
+	reasons, program := check_snippet(locate_test_vroot(), src, 'map_eq.v', false, false)
+	assert reasons.len == 0, reasons.str()
+	outcome, stdout, _ := execute_captured(&program, eval.ExecutionContext{ capture_output: true })
+	assert outcome.kind == .ok, outcome.message
+	assert stdout == 'true\nfalse\nfalse\nfalse\ntrue\ntrue\ntrue\n'
+}
