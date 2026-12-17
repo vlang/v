@@ -10,6 +10,10 @@ methods are found in the `builtin` module.
 Use `Builder` to accumulate bytes. Its `str()` method returns an independent, NUL-terminated
 copy of the accumulated content and clears the builder for reuse.
 
+Use `builder.try_write_string(text)` or `builder.try_write(bytes)` to append without growing
+the buffer. Both return `true` on success, including for empty input. If the input does
+not fit, they return `false` and leave the builder unchanged.
+
 ```v
 import strings
 
@@ -49,8 +53,24 @@ an empty separator returns `''`, `s`, and `true`, even when `s` is empty.
 and return the remaining string plus the match boolean. An empty affix always matches
 without changing `s`. These helpers preserve UTF-8 and arbitrary byte content as supplied.
 
+`find_between_pair_string(input, start, end)` extracts text between the outermost pair of
+potentially nested markers. It returns an empty string if either marker is empty or no
+matching pair is found.
+
 Builder rune methods write U+FFFD for surrogate halves and values above U+10FFFF,
 including repeated writes. Valid Unicode scalar values retain their UTF-8 encoding.
+
+`levenshtein_pairs(words)!` computes byte edit distances for all pairs of positions in
+a list. Each position is paired with every later position in order, so repeated words
+still produce a distance of zero. Fewer than two words give an empty array.
+The function returns an error above 65,536 words, or 32,768 with a 32-bit `int`.
+
+```v
+import strings
+
+// The pairs are ('cat', 'cut'), ('cat', 'cats'), and ('cut', 'cats').
+assert strings.levenshtein_pairs(['cat', 'cut', 'cats'])! == [1, 1, 2]
+```
 
 `levenshtein_distance_percentage` returns 100 for identical strings, including two empty strings.
 An empty string compared with a nonempty string returns zero.

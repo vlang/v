@@ -37,11 +37,11 @@ fn timed_exec(args []string, go_at time.Time) i64 {
 }
 
 fn timed_process(args []string, go_at time.Time) i64 {
-	wait_for(go_at)
-	sw := time.new_stopwatch()
-	mut p := os.new_process(os.find_abs_path_of_executable(args[0]) or { panic(err) })
+	mut p := os.new_process(args[0])
 	p.set_args(args[1..])
 	p.set_redirect_stdio()
+	wait_for(go_at)
+	sw := time.new_stopwatch()
 	p.run()
 	output := p.stdout_slurp()
 	p.wait()
@@ -66,11 +66,15 @@ fn test_exec_calls_started_together_do_not_wait_for_each_other() {
 }
 
 fn test_process_started_beside_exec_does_not_wait_for_it() {
+	// Resolve the executable before synchronizing the launches so PATH searches
+	// cannot delay the race with the slow child.
+	mut args := fast_args()
+	args[0] = os.find_abs_path_of_executable('cmd.exe')!
 	go_at := time.now().add(200 * time.millisecond)
 	slow := spawn timed_exec(slow_args(), go_at)
 	mut fast := []thread i64{}
 	for _ in 0 .. fast_calls {
-		fast << spawn timed_process(fast_args(), go_at)
+		fast << spawn timed_process(args, go_at)
 	}
 	took := fast.wait()
 	slow_took := slow.wait()

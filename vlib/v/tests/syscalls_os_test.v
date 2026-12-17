@@ -136,7 +136,7 @@ fn test_syscalls_program_runs_os_on_raw_syscalls() {
 			}
 		}
 	}
-	inherited_clang := c_compiler_choices.inherits_asan_clang()
+	inherited_clang := c_compiler_choices.inherits_sanitizer_clang()
 	mut default_cc := ''
 	for cc in compilers {
 		if c_compiler_choices.matches_default(default_cc, cc)
@@ -198,17 +198,14 @@ fn test_syscalls_stdin_readers_share_the_bare_descriptor() {
 	}
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, syscalls_stdin_program)!
-	for index, flags in [['-d', 'vlibc'], ['-syscalls', '-d', 'vlibc']] {
-		exe := os.join_path(root, 'main_${index}')
-		mut command := [vexe, '-no-retry-compilation', '-nocache']
-		command << flags
-		command << ['-o', exe, source]
-		build := os.exec(command)
-		assert build.exit_code == 0, build.output
-		run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
-		assert run.exit_code == 0, run.output
-		assert run.output == '97\nbc\nde\n', run.output
-	}
+	// The hosted -d vlibc case uses the file-operation executable in vlibc_os_test.v.
+	exe := os.join_path(root, 'main')
+	build := os.exec([vexe, '-no-retry-compilation', '-nocache', '-syscalls', '-d', 'vlibc', '-o',
+		exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec(['sh', '-c', 'printf "abc\\nde\\nrest" | "$@"', 'sh', exe])
+	assert run.exit_code == 0, run.output
+	assert run.output == '97\nbc\nde\n', run.output
 }
 
 fn assert_syscall_probes(root string, exe string) ! {
@@ -218,9 +215,13 @@ fn assert_syscall_probes(root string, exe string) ! {
 	assert_syscall_probe([exe, '--probe', 'path', nested], 'true\n')
 	assert_syscall_probe([exe, '--probe', 'newline', probe_file], '3 ab 2 cd\n')
 	$if amd64 {
-		assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
-		assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
+		assert_process_probes(exe)
 	}
+}
+
+fn assert_process_probes(exe string) {
+	assert_syscall_probe([exe, '--probe', 'wait4'], 'true 3 true\n')
+	assert_syscall_probe([exe, '--probe', 'fork_execve'], 'reaped=true exit=7\nchild: 2\nexit2=3\n')
 }
 
 fn assert_syscall_probe(args []string, expected string) {
@@ -229,7 +230,18 @@ fn assert_syscall_probe(args []string, expected string) {
 	assert run.output == expected, '${args}: ${run.output}'
 }
 
-fn test_hosted_file_writes_respect_umask_and_preserve_existing_permissions() {
+const hosted_process_dispatch = "
+	if os.args[1] == '--probe' {
+		match os.args[2] {
+			'wait4' { check_wait4_rusage() }
+			'fork_execve' { check_fork_execve() }
+			else { panic('unexpected process case') }
+		}
+		return
+	}
+"
+
+fn test_hosted_file_permissions_and_process_calls() {
 	$if !linux {
 		return
 	}
@@ -239,12 +251,16 @@ fn test_hosted_file_writes_respect_umask_and_preserve_existing_permissions() {
 	root := os.join_path(os.vtmp_dir(), 'syscall_file_permissions_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
+	// The MemorySanitizer lane uses no GC for both hosted fixtures.
+	share_build := $if amd64 { os.getenv('GITHUB_JOB') == 'sanitize-memory-clang' } $else { false }
+	process_source := if share_build { linux_process_probes.to_string() } else { '' }
+	process_dispatch := if share_build { hosted_process_dispatch } else { '' }
 	source := os.join_path(root, 'main.v')
 	os.write_file(source, "import os
 
-${file_permission_probes.writer_source}
+${file_permission_probes.writer_source}${process_source}
 fn main() {
-	write_files(os.args[1], os.args[2..])!
+${process_dispatch}	write_files(os.args[1], os.args[2..])!
 }
 ")!
 
@@ -253,10 +269,26 @@ fn main() {
 		'-o', exe, source])
 	assert build.exit_code == 0, build.output
 	file_permission_probes.check(root, [exe], 'hosted')!
+	$if amd64 {
+		mut process_exe := exe
+		if !share_build {
+			// Exercise the default collector as well in regular builds.
+			process_main := os.join_path(root, 'process.v')
+			os.write_file(process_main, "import os
+${linux_process_probes.to_string()}
+fn main() {
+${hosted_process_dispatch}}
+")!
+			process_exe = os.join_path(root, 'hosted_process')
+			process_build := os.exec([vexe, '-nocache', '-o', process_exe, process_main])
+			assert process_build.exit_code == 0, process_build.output
+		}
+		assert_process_probes(process_exe)
+	}
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
-// have no runtime yet: native backends and OpenBSD. An explicit -freestanding
+// have no runtime yet: native backends, Windows and OpenBSD. An explicit -freestanding
 // instead disables the optional libc without changing the selected V runtime.
 fn test_syscalls_is_rejected_where_it_is_not_supported() {
 	$if !amd64 {
@@ -277,12 +309,54 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		assert native.output.contains('only supported by the C backend'), native.output
 	}
 	both := os.exec([vexe, '-nocache', '-syscalls', '-freestanding', '-o', exe, source])
-	assert both.exit_code == 0, both.output
-	ran := os.exec([exe])
-	assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	$if windows {
+		// Windows has no syscall runtime; the driver rejects -syscalls for it.
+		assert both.exit_code != 0
+		assert both.output.contains('not supported for a windows target'), both.output
+	} $else {
+		assert both.exit_code == 0, both.output
+		ran := os.exec([exe])
+		assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	}
 	for flag in ['-syscalls', '-freestanding'] {
 		openbsd := os.exec([vexe, '-nocache', flag, '-os', 'openbsd', '-o', exe, source])
 		assert openbsd.exit_code != 0
 		assert openbsd.output.contains('not supported for an openbsd target'), openbsd.output
 	}
+}
+
+// test_syscalls_linux_i386_uses_i386_syscall_numbers checks the C generated for
+// a linux i386 -syscalls build: its bf_* wrappers must use the int 0x80 syscall
+// table and sign extend the 32-bit kernel result, since the x86_64 numbers mean
+// other syscalls there (79 is settimeofday, not getcwd). An explicit
+// -freestanding is still refused, as the i386 bare runtime has no TLS or threads.
+fn test_syscalls_linux_i386_uses_i386_syscall_numbers() {
+	root := os.join_path(os.vtmp_dir(), 'syscalls_i386_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import os\n\nfn main() {\n\tprintln(os.getwd())\n\tmut f := os.open(os.args[0]) or { return }\n\tf.seek(3, .start) or {}\n\tos.rm(os.args[0]) or {}\n}\n')!
+	i386_freestanding := os.exec([vexe, '-nocache', '-freestanding', '-os', 'linux', '-arch', 'i386',
+		'-o', os.join_path(root, 'main'), source])
+	assert i386_freestanding.exit_code != 0
+	assert i386_freestanding.output.contains('not supported for a linux i386 target'), i386_freestanding.output
+	c_file := os.join_path(root, 'i386_syscalls.c')
+	i386_syscalls := os.exec([vexe, '-nocache', '-syscalls', '-os', 'linux', '-arch', 'i386', '-o',
+		c_file, source])
+	assert i386_syscalls.exit_code == 0, i386_syscalls.output
+	c := os.read_file(c_file)!
+	for name, nr in {
+		'getcwd':   183
+		'thr_self': 224
+		'openat':   295
+		'llseek':   140
+		'unlink':   10
+		'close':    6
+	} {
+		assert c.contains('bf_nr_${name} (((u64)(${nr})))'), 'bf_nr_${name} is not ${nr}'
+	}
+	assert !c.contains('bf_nr_getcwd (((u64)(79)))')
+	assert c.contains('(i64)((i32)((u32)(rc)))'), 'bf_signed must sign extend on i386'
 }

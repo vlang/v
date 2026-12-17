@@ -18,11 +18,11 @@ fn read_c_output_fifo(path string, result chan string) {
 
 // test_c_output_path_only_writes_c_file validates this v3 regression case.
 fn test_c_output_path_only_writes_c_file() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_output_only_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_output_only_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	hello_src := os.join_path(os.dir(@FILE), 'testdata', 'hello.v')
-	bin_out := os.join_path(root, 'v3_output_only')
+	bin_out := os.join_path(root, 'v_output_only')
 	c_out := bin_out + '.c'
 
 	mut compile := os.Result{}
@@ -50,7 +50,7 @@ fn test_c_output_path_only_writes_c_file() {
 	assert !verbose_compile.output.contains('cc -std=gnu11'), verbose_compile.output
 
 	$if !windows {
-		fifo_out := os.join_path(root, 'v3_output_fifo.c')
+		fifo_out := os.join_path(root, 'v_output_fifo.c')
 		mkfifo := os.exec(['mkfifo', fifo_out])
 		assert mkfifo.exit_code == 0, mkfifo.output
 		fifo_result := chan string{cap: 1}

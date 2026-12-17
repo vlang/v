@@ -1,0 +1,8 @@
+module main
+
+const value = 100
+
+fn main() {
+	value := 7
+	println($comptime(value + 1)) // meta-error
+}

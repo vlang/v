@@ -21,7 +21,7 @@ fn run_translated_scalar_compiler(args []string) os.Result {
 }
 
 fn test_translated_static_globals_use_c_int_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_static_globals_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_static_globals_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'translated_static_globals' }")!
@@ -116,7 +116,7 @@ fn write_scalar_diagnostic_cases(root string, file string, header string, cases 
 }
 
 fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_promotions_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_promotions_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	ordinary := [
@@ -127,8 +127,8 @@ fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 		['flag := false; _ = if flag { flag } else { 42 }', 'mismatched types'],
 		['value := 1; mut p := &value; p += true', 'invalid right operand'],
 		['callback := fn () {}; _ = callback == 0', 'infix expr:'],
-		['value := 0xffff_ffff; _ = value', 'overflow in implicit type'],
-		['value := 4294967295; _ = value', 'overflow in implicit type'],
+		['value := 0x8000_0000_0000_0000; _ = value', 'overflow in implicit type'],
+		['value := 9223372036854775808; _ = value', 'overflow in implicit type'],
 	]
 	translated := [
 		['values := [11,22]!; _ = values[1.5]', 'non-integer index'],
@@ -153,7 +153,7 @@ fn test_translated_and_ordinary_operands_keep_scalar_diagnostics() {
 }
 
 fn test_ordinary_int_casts_and_literal_shifts_keep_their_width() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ordinary_int_cast_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ordinary_int_cast_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'translated.v'), '@[translated]\nmodule main\nfn translated() {}\n')!
@@ -217,7 +217,7 @@ fn ordinary_postfix() {
 }
 
 fn test_translated_compound_and_postfix_arithmetic_respects_overflow_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_overflow_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_overflow_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	compound := [

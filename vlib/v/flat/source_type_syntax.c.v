@@ -3518,6 +3518,7 @@ fn source_type_syntax_miss(id u32) &SourceTypeSyntax {
 	// Another writer may have published this ID while the entry was packed.
 	cached := source_type_syntax_find(id)
 	if !isnil(cached) {
+		unsafe { node_payload_free(entry) }
 		return &cached.syntax
 	}
 	// source_type_syntax_layout shares its table under the writer lock.
@@ -4912,7 +4913,7 @@ fn source_type_syntax_parse_scoped(id u32, raw string, scoped bool) (SourceTypeS
 		decimal_value:                      if decimal { integer_value } else { 0 }
 		integer_value:                      integer_value
 		encoded_alnum_dotted:               source_type_syntax_encoded_alnum_dotted(raw)
-		internal_symbol_prefix:             raw.starts_with('__v3_internal_symbol_')
+		internal_symbol_prefix:             raw.starts_with('__internal_symbol_')
 		main_at_base:                       if raw.starts_with('main.@') {
 			source_type_syntax_child_range_id(id, raw, 6, raw.len)
 		} else {
@@ -5258,7 +5259,7 @@ fn source_type_syntax_name(id u32, raw string, first_dot int, last_dot int) Sour
 		}
 		integer_value:                  integer_value
 		encoded_alnum_dotted:           last_underscore < 0
-		internal_symbol_prefix:         raw.starts_with('__v3_internal_symbol_')
+		internal_symbol_prefix:         raw.starts_with('__internal_symbol_')
 		main_at_base:                   id
 		mangled_open_generic_marker:    mangled_generic_marker
 		c_shared_fragment:              raw.contains('__shared__')
