@@ -4099,26 +4099,38 @@ fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_
 	} else {
 		'-fkeep-inline-functions'
 	}
+	// Only force helpers that the native object calls. A module may declare a C
+	// helper whose callers are compiled out for this backend; emitting its body
+	// would pull in references to C sources that the native link omits.
+	undefined_symbols := amd64_native_undefined_symbols(compiler, native_object) or {
+		os.rm(support_source) or {}
+		return error('amd64 native object symbol check failed: ${err}')
+	}
+	referenced_bridge_symbols := bridge_symbols.filter(it in undefined_symbols)
 	discovery_object := support_object + '.symbols'
 	defer {
 		os.rm(discovery_object) or {}
 	}
-	mut discovery_args := args.clone()
-	discovery_args << [inline_emit_flag, '-O0', '-c', support_source, '-o', discovery_object]
-	for dir in include_dirs {
-		discovery_args << '-I${dir}'
-	}
-	discovery_args << compile_flags
-	discovery := cmdexec.run(compiler, discovery_args)
-	if discovery.exit_code != 0 {
-		os.rm(support_source) or {}
-		os.rm(support_object) or {}
-		return error('amd64 native C support discovery failed:\n${discovery.output}')
-	}
-	local_bridge_symbols := amd64_native_local_symbols(compiler, discovery_object, bridge_symbols) or {
-		os.rm(support_source) or {}
-		os.rm(support_object) or {}
-		return error('amd64 native C support symbol discovery failed: ${err}')
+	mut local_bridge_symbols := []string{}
+	if referenced_bridge_symbols.len > 0 {
+		mut discovery_args := args.clone()
+		discovery_args << [inline_emit_flag, '-O0', '-c', support_source, '-o', discovery_object]
+		for dir in include_dirs {
+			discovery_args << '-I${dir}'
+		}
+		discovery_args << compile_flags
+		discovery := cmdexec.run(compiler, discovery_args)
+		if discovery.exit_code != 0 {
+			os.rm(support_source) or {}
+			os.rm(support_object) or {}
+			return error('amd64 native C support discovery failed:\n${discovery.output}')
+		}
+		local_bridge_symbols = amd64_native_local_symbols(compiler, discovery_object,
+			referenced_bridge_symbols) or {
+			os.rm(support_source) or {}
+			os.rm(support_object) or {}
+			return error('amd64 native C support symbol discovery failed: ${err}')
+		}
 	}
 	if local_bridge_symbols.len > 0 {
 		os.write_file(support_source,
@@ -4135,11 +4147,6 @@ fn amd64_native_support_object(a &flat.FlatAst, prefs &pref.Preferences, user_c_
 		os.rm(support_source) or {}
 		os.rm(support_object) or {}
 		return error('amd64 native C support failed:\n${result.output}')
-	}
-	undefined_symbols := amd64_native_undefined_symbols(compiler, native_object) or {
-		os.rm(support_source) or {}
-		os.rm(support_object) or {}
-		return error('amd64 native object symbol check failed: ${err}')
 	}
 	local_symbols := amd64_native_local_symbols(compiler, support_object, local_bridge_symbols) or {
 		os.rm(support_source) or {}
