@@ -37,7 +37,7 @@ pub fn (mut r Request) parse_request(s string) !int {
 	mut pret := Pret{}
 	// if prev_len != 0, check if the request is complete
 	// (a fast countermeasure against slowloris)
-	if r.prev_len != 0 && unsafe { is_complete(buf, buf_end, r.prev_len, mut pret) == nil } {
+	if r.prev_len != 0 && is_complete(buf, buf_end, r.prev_len, mut pret) == nil {
 		if pret.ret == -1 {
 			return error(pret.err)
 		}
@@ -49,7 +49,7 @@ pub fn (mut r Request) parse_request(s string) !int {
 		return error(pret.err)
 	}
 
-	if unsafe { buf == nil } {
+	if buf == nil {
 		return pret.ret
 	}
 

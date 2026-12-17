@@ -20,7 +20,7 @@ const g_digits_lut = [
 // Note: `buf_start` should point to a memory buffer, that is *at least* 9 bytes long.
 @[direct_array_access; unsafe]
 pub fn u64toa(buf_start &u8, value u64) !int {
-	mut buf := unsafe { buf_start }
+	mut buf := buf_start
 	// set maximum length to 100MB
 	if value >= 100_000_000 {
 		return error('Maximum size of 100MB exceeded!')

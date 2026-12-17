@@ -699,20 +699,18 @@ fn (mut d GifDecoder) free_scratch() {
 // copy_sub_blocks copies the length-prefixed sub-block stream at `start`
 // into `dst` (which was sized to the precomputed total).
 fn copy_sub_blocks(data []u8, start int, mut dst []u8) {
-	unsafe {
-		mut sp := start
-		mut dp := 0
-		for {
-			count := int(data[sp])
+	mut sp := start
+	mut dp := 0
+	for {
+		count := int(data[sp])
+		sp++
+		if count == 0 {
+			break
+		}
+		for _ in 0 .. count {
+			dst[dp] = data[sp]
+			dp++
 			sp++
-			if count == 0 {
-				break
-			}
-			for _ in 0 .. count {
-				dst[dp] = data[sp]
-				dp++
-				sp++
-			}
 		}
 	}
 }
@@ -749,15 +747,14 @@ fn frame_rect(frame &GifFrameRec, width int, height int) Rect {
 fn copy_rect_into(canvas []u8, width int, rect Rect, mut dst []u8) int {
 	rw := rect.x1 - rect.x0
 	mut dp := 0
-	unsafe {
-		for y in rect.y0 .. rect.y1 {
-			start := (y * width + rect.x0) * 4
-			for k in 0 .. rw * 4 {
-				dst[dp] = canvas[start + k]
-				dp++
-			}
+	for y in rect.y0 .. rect.y1 {
+		start := (y * width + rect.x0) * 4
+		for k in 0 .. rw * 4 {
+			dst[dp] = canvas[start + k]
+			dp++
 		}
 	}
+
 	return dp
 }
 
@@ -869,7 +866,7 @@ fn (mut d GifDecoder) coalesce() ![]common.Frame {
 	// dispose_previous path never allocates per-frame.
 	mut max_snap := 0
 	for fi in 0 .. d.frames.len {
-		r := frame_rect(unsafe { &d.frames[fi] }, width, height)
+		r := frame_rect(&d.frames[fi], width, height)
 		area := (r.x1 - r.x0) * (r.y1 - r.y0) * 4
 		if area > max_snap {
 			max_snap = area
@@ -883,7 +880,7 @@ fn (mut d GifDecoder) coalesce() ![]common.Frame {
 
 	mut out := []common.Frame{len: 0, cap: d.frames.len}
 	for fi in 0 .. d.frames.len {
-		frame := unsafe { &d.frames[fi] }
+		frame := &d.frames[fi]
 		if has_pending {
 			if pmethod == dispose_background {
 				fill_rect(mut canvas, width, prect, d.bg_rgba(frame))
@@ -998,7 +995,7 @@ pub fn new_gif_player(data []u8) !&GifPlayer {
 	d.prepare_scratch()!
 	mut max_snap := 0
 	for fi in 0 .. d.frames.len {
-		r := frame_rect(unsafe { &d.frames[fi] }, d.width, d.height)
+		r := frame_rect(&d.frames[fi], d.width, d.height)
 		area := (r.x1 - r.x0) * (r.y1 - r.y0) * 4
 		if area > max_snap {
 			max_snap = area
@@ -1071,7 +1068,7 @@ pub fn (mut p GifPlayer) step() ![]u8 {
 		}
 	}
 	p.index++
-	frame := unsafe { &p.d.frames[p.index] }
+	frame := &p.d.frames[p.index]
 	rect := frame_rect(frame, p.width, p.height)
 	// Snapshot before compositing only when this frame disposes to
 	// previous; the next frame restores from the reusable buffer.

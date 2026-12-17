@@ -1397,7 +1397,7 @@ fn (mut d JpegDecoder) huff_decode(table &HuffTable) !int {
 	// taken when 9 bits are already buffered, so end-of-scan short
 	// buffers fall through to the exact per-length loop below.
 	if d.bit_count >= 9 {
-		e := unsafe { table.lookup[int((d.bit_buff >> 55) & 511)] }
+		e := table.lookup[int((d.bit_buff >> 55) & 511)]
 		if e != 0 {
 			d.drop_bits(e >> 8)
 			return e & 0xFF
@@ -1414,7 +1414,7 @@ fn (mut d JpegDecoder) huff_decode(table &HuffTable) !int {
 		if int(code) <= table.max_code[length] {
 			d.drop_bits(length + 1)
 			idx := table.val_ptr[length] + (int(code) - table.min_code[length])
-			return unsafe { table.vals[idx] }
+			return table.vals[idx]
 		}
 	}
 	return error('Invalid Huffman code - no match found')
@@ -1443,7 +1443,7 @@ fn (mut d JpegDecoder) decode_block(ci int, bx int, by int, ss int, se int, ah i
 	// 512-byte write-back out. pred/eob are cached in locals and flushed
 	// to the component at every exit.
 	base := (by * comp.blocks_w + bx) * 64
-	mut coeff := unsafe { &comp.coeff[0] }
+	mut coeff := &comp.coeff[0]
 	mut pred := comp.pred
 	mut eob := comp.eob_run
 	if ss == 0 {
@@ -2255,7 +2255,7 @@ $if windows {
 // `&stack_local` into a spawn makes V heap-escape it with no way to
 // free; the main thread frees it right after barrier_wait returns.
 fn new_barrier_counter() &u64 {
-	return &u64(unsafe { vcalloc_noscan(int(sizeof(u64))) })
+	return &u64(vcalloc_noscan(int(sizeof(u64))))
 }
 
 fn free_barrier_counter(cnt &u64) {
@@ -2824,7 +2824,7 @@ fn (mut d JpegDecoder) render() !common.Image {
 				if by1 > comp.blocks_h {
 					by1 = comp.blocks_h
 				}
-				spawn idct_worker(dptr, comp, unsafe { &planes[i][0] }, unsafe { &crops[i][0] },
+				spawn idct_worker(dptr, comp, &planes[i][0], &crops[i][0],
 					padded_ws[i], dims[2 * i], dims[2 * i + 1], by0, by1, done)
 				tasks++
 				by0 = by1
@@ -2835,7 +2835,7 @@ fn (mut d JpegDecoder) render() !common.Image {
 	} else {
 		for i in 0 .. d.ch_count {
 			comp := comps[i]
-			idct_band(dptr, comp, unsafe { &planes[i][0] }, unsafe { &crops[i][0] },
+			idct_band(dptr, comp, &planes[i][0], &crops[i][0],
 				padded_ws[i], dims[2 * i], dims[2 * i + 1], 0, comp.blocks_h)
 		}
 	}

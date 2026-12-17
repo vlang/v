@@ -3999,23 +3999,23 @@ fn (mut a Arena) push_block(block []u8) {
 		}
 		mut np := [][]u8{len: newcap}
 		for i in 0 .. a.n {
-			unsafe { np[i] = a.blocks[i] }
+			np[i] = a.blocks[i]
 		}
 		unsafe { a.blocks.free() }
-		unsafe { a.blocks = np }
+		a.blocks = np
 	}
-	unsafe { a.blocks[a.n] = block }
+	a.blocks[a.n] = block
 	a.n++
 }
 
 // track registers an owned array so its backing block is freed in free_all().
 // Retain the header without copying the elements. Never call this on a slice view.
 fn (mut a Arena) track[T](arr []T) {
-	if arr.data == unsafe { nil } {
+	if arr.data == nil {
 		return
 	}
 	// Generic arrays share the builtin header layout; the arena owns this copy.
-	a.push_block(unsafe { *(&[]u8(voidptr(&arr))) })
+	a.push_block(*(&[]u8(voidptr(&arr))))
 }
 
 // push appends `val` to `arr`, growing it by allocating a fresh backing block and
@@ -6083,15 +6083,11 @@ fn (mut d WebpDecoder) decode_vp8_residuals(mut br BooleanDecoder, block &MbBloc
 			}
 		}
 		first = 1
-		unsafe {
-			ac_proba = bands_ptr[0]
-		}
+		ac_proba = bands_ptr[0]
 	} else {
 		nz_dc = 0
 		first = 0
-		unsafe {
-			ac_proba = bands_ptr[3]
-		}
+		ac_proba = bands_ptr[3]
 	}
 	mut tnz := above_nz[mb_x] & 0x0f
 	mut lnz := left_nz & 0x0f
