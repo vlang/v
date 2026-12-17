@@ -18,7 +18,7 @@ pub fn Parser.new(data []u8) &Parser {
 
 // reset resets internal data of parser to empty buffer.
 pub fn (mut p Parser) reset() {
-	p.data = unsafe { p.data[..0] }
+	p.data = p.data[..0]
 }
 
 // peek_tag lookups the tag from the parser without updates internal parser data.
@@ -47,7 +47,7 @@ pub fn (mut p Parser) read_bytes(length int) ![]u8 {
 		return error('Parser: too short data to read ${length} bytes')
 	}
 	result := p.data[0..length]
-	rest := if length == p.data.len { []u8{} } else { unsafe { p.data[length..] } }
+	rest := if length == p.data.len { []u8{} } else { p.data[length..] }
 	p.data = rest
 	return result
 }

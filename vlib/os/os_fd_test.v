@@ -95,6 +95,21 @@ fn test_fd_helpers_treat_invalid_descriptors_as_no_ops() {
 	assert !os.fd_is_pending(-2)
 }
 
+fn test_create_sets_a_real_fd() {
+	path := os.join_path(fd_test_root, 'created.log')
+	mut f := os.create(path) or {
+		assert false, 'create: ${err}'
+		return
+	}
+	fd := f.fd
+	if fd > 2 {
+		os.fd_write(fd, 'through the fd')
+	}
+	f.close()
+	assert fd > 2, 'File.fd is ${fd}'
+	assert os.read_file(path) or { err.msg() } == 'through the fd'
+}
+
 fn test_open_append_and_open_set_a_real_fd() {
 	path := os.join_path(fd_test_root, 'append.log')
 	os.write_file(path, 'first\n')!

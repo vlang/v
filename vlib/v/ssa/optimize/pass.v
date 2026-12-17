@@ -195,6 +195,7 @@ fn (p Mem2regPass) run(mut m ssa.Module, mut ctx PassContext) {
 	pass_large_params_by_reference(mut m)
 	propagate_copy_destinations(mut m)
 	duplicate_phi_returns(mut m)
+	split_string_phis(mut m)
 }
 
 // SimplifyPhiPass simplifies phi nodes after SSA construction.
@@ -230,6 +231,8 @@ fn (p MemoryPass) label() string {
 
 fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
+	// Once CSE and forwarding leave one tested value per chain block.
+	balance_equality_chains(mut m)
 }
 
 // SimplifyPhi2Pass simplifies phi nodes once more after memory

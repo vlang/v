@@ -202,8 +202,8 @@ fn test_parse_response_with_weird_cookie() {
 }
 
 fn compression_input(body string) []u8 {
-	// The codecs only read this view while the caller keeps the string alive.
-	return unsafe { body.str.vbytes(body.len) }
+	// The codecs only read these bytes.
+	return body.bytes()
 }
 
 const response_json_body = '{"a": 1}'

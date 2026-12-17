@@ -70,7 +70,7 @@ mut:
 // H1StreamConnBox), the h1-pool counterpart of read_from_ssl_connection_cb/
 // read_from_tcp_connection_cb.
 fn read_from_h1stream_cb(con voidptr, buf &u8, bufsize int) !int {
-	mut box := unsafe { &H1StreamConnBox(con) }
+	mut box := &H1StreamConnBox(con)
 	mut bytes := unsafe { buf.vbytes(bufsize) }
 	return box.conn.read(mut bytes)
 }
@@ -94,7 +94,7 @@ fn (req &Request) h1_exchange_stream(mut conn H1StreamConn, raw string) !(Respon
 		eprint(response_text)
 		eprintln('')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	resp := parse_received_response(response_text, response_info)!
@@ -116,11 +116,11 @@ mut:
 
 // close_conn shuts the underlying connection down and clears it.
 fn (mut c H1PooledConn) close_conn() {
-	if c.ssl != unsafe { nil } {
+	if c.ssl != nil {
 		c.ssl.shutdown() or {}
 		c.ssl = unsafe { nil }
 	}
-	if c.tcp != unsafe { nil } {
+	if c.tcp != nil {
 		c.tcp.close() or {}
 		c.tcp = unsafe { nil }
 	}
@@ -133,10 +133,10 @@ fn (mut c H1PooledConn) close_conn() {
 // refresh_timeouts applies the current request's timeouts to a pooled
 // connection, which may have been dialled by a request with different ones.
 fn (mut c H1PooledConn) refresh_timeouts(req &Request) {
-	if c.tcp != unsafe { nil } {
+	if c.tcp != nil {
 		c.tcp.set_read_timeout(req.read_timeout)
 		c.tcp.set_write_timeout(req.write_timeout)
-	} else if c.ssl != unsafe { nil } {
+	} else if c.ssl != nil {
 		if req.read_timeout > 0 {
 			c.ssl.set_read_timeout(req.read_timeout)
 		}
@@ -157,7 +157,7 @@ fn (mut c H1PooledConn) refresh_timeouts(req &Request) {
 // open. The bool result reports whether the response was precisely framed, so
 // the connection can safely carry another request.
 fn (mut c H1PooledConn) exchange(req &Request, raw string) !(Response, bool) {
-	if c.ssl != unsafe { nil } {
+	if c.ssl != nil {
 		return req.h1_exchange_ssl(mut c.ssl, raw)
 	}
 	if mut v := c.vsc {
@@ -419,14 +419,14 @@ fn (mut t Transport) checkin(mut conn H1PooledConn) {
 	t.start_idle_reaper_locked()
 	mut evicted := t.evict_oldest_idle_locked('', '')
 	t.mu.unlock()
-	if evicted.h1 != unsafe { nil } {
+	if evicted.h1 != nil {
 		evicted.h1.close_conn()
 	}
-	if evicted.h3 != unsafe { nil } {
+	if evicted.h3 != nil {
 		evicted.h3.shutdown_when_idle()
 		evicted.h3.release()
 	}
-	if evicted.h2 != unsafe { nil } {
+	if evicted.h2 != nil {
 		evicted.h2.shutdown_when_idle()
 		evicted.h2.release()
 	}
@@ -764,7 +764,7 @@ fn (mut t Transport) round_trip(req &Request, method Method, scheme string, host
 	for _ in 0 .. t.max_idle_conns_per_host + 1 {
 		mut conn := t.checkout(key)
 		mut reused := true
-		if conn == unsafe { nil } {
+		if conn == nil {
 			reused = false
 			if scheme == 'https' {
 				return t.tls_fresh_round_trip(req, key, raw, method, host, port, path, data, header)

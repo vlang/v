@@ -692,9 +692,22 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		home := g.copy_home(iv.value, ids, iv.start - first, iv.end - first) or { continue }
 		if home == indirect_arg_home {
 			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
-			index := g.regalloc_interval_index(src)
-			if index < 0 { continue }
-			g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+			sv := g.m.values[src]
+			if sv.kind == .argument {
+				// Argument setup can overwrite the incoming register before
+				// the address is read: keep the pointer in a slot or a saved
+				// register instead.
+				if sv.index < 0 || sv.index >= func.params.len || func.params[sv.index] != src {
+					continue
+				}
+				if sv.index < g.param_uses.len {
+					g.param_uses[sv.index].needs_slot = true
+				}
+			} else {
+				index := g.regalloc_interval_index(src)
+				if index < 0 { continue }
+				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+			}
 		}
 		g.regalloc_assign_home(iv.value, home, 0)
 	}
@@ -1018,11 +1031,13 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
-	if src.kind != .instruction || g.ptr_elem_type(load.operands[0]) != load.typ
+	// A large parameter read in place arrives as a pointer argument; its
+	// bytes can be passed on the same way as any other unchanged source.
+	if src.kind !in [.instruction, .argument] || g.ptr_elem_type(load.operands[0]) != load.typ
 		|| g.m.type_align(load.typ) > 16 {
 		return none
 	}
-	local := g.m.instrs[src.index].op == .alloca
+	local := src.kind == .instruction && g.m.instrs[src.index].op == .alloca
 	if !local && (!g.is_large_struct_type(load.typ) || g.m.type_size(load.typ) % 8 != 0) {
 		return none
 	}

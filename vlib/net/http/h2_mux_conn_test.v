@@ -177,7 +177,7 @@ fn (mut p MuxTestPeer) write_frame(f H2Frame) ! {
 
 fn (mut p MuxTestPeer) write_data(id u32, text string, end_stream bool) ! {
 	// write_frame encodes synchronously, copying the text into the frame buffer.
-	data := unsafe { text.str.vbytes(text.len) }
+	data := text.bytes()
 	p.write_frame(H2DataFrame{
 		stream_id:  id
 		data:       data

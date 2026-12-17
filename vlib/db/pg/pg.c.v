@@ -644,6 +644,7 @@ pub fn (mut c Conn) exec_one(query string) !Row {
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
+		C.PQclear(res)
 		return error('pg exec error: "${e}"')
 	}
 	row := rows_first_or_empty(res_to_rows(res))!
@@ -834,6 +835,8 @@ fn (mut c Conn) handle_error(res voidptr, elabel string) ! {
 	if e != '' {
 		return c.result_error(res, elabel, e)
 	}
+	// The success path still owns `res`, so it must be cleared here.
+	C.PQclear(res)
 }
 
 // copy_expert executes COPY command
@@ -942,7 +945,10 @@ pub fn (mut c Conn) begin_on_conn(param PQTransactionParam) ! {
 		.serializable { sql_stmt += 'SERIALIZABLE' }
 	}
 
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -953,7 +959,10 @@ pub fn (mut c Conn) begin_on_conn(param PQTransactionParam) ! {
 // commit commits the current transaction on this connection.
 pub fn (mut c Conn) commit() ! {
 	c.ensure_active()!
-	_ := C.PQexec(c.conn, c'COMMIT;')
+	res := C.PQexec(c.conn, c'COMMIT;')
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -964,7 +973,10 @@ pub fn (mut c Conn) commit() ! {
 // rollback rolls back the current transaction on this connection.
 pub fn (mut c Conn) rollback() ! {
 	c.ensure_active()!
-	_ := C.PQexec(c.conn, c'ROLLBACK;')
+	res := C.PQexec(c.conn, c'ROLLBACK;')
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -979,7 +991,10 @@ pub fn (mut c Conn) rollback_to(savepoint string) ! {
 		return error('savepoint should be a identifier string')
 	}
 	sql_stmt := 'ROLLBACK TO SAVEPOINT ${savepoint};'
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -994,7 +1009,10 @@ pub fn (mut c Conn) savepoint(savepoint string) ! {
 		return error('savepoint should be a identifier string')
 	}
 	sql_stmt := 'SAVEPOINT ${savepoint};'
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -1009,7 +1027,10 @@ pub fn (mut c Conn) release_savepoint(savepoint string) ! {
 		return error('savepoint should be a identifier string')
 	}
 	sql_stmt := 'RELEASE SAVEPOINT ${savepoint};'
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -1045,7 +1066,10 @@ pub fn (mut c Conn) listen(channel string) ! {
 		return error('channel name should be a valid identifier')
 	}
 	sql_stmt := 'LISTEN ${channel};'
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -1061,7 +1085,10 @@ pub fn (mut c Conn) unlisten(channel string) ! {
 		return error('channel name should be a valid identifier')
 	}
 	sql_stmt := 'UNLISTEN ${channel};'
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -1072,7 +1099,10 @@ pub fn (mut c Conn) unlisten(channel string) ! {
 // unlisten_all unregisters the connection from all notification channels.
 pub fn (mut c Conn) unlisten_all() ! {
 	c.ensure_active()!
-	_ := C.PQexec(c.conn, c'UNLISTEN *;')
+	res := C.PQexec(c.conn, c'UNLISTEN *;')
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()
@@ -1108,7 +1138,10 @@ pub fn (mut c Conn) notify(channel string, payload string) ! {
 	} else {
 		sql_stmt = 'NOTIFY ${channel};'
 	}
-	_ := C.PQexec(c.conn, &char(sql_stmt.str))
+	res := C.PQexec(c.conn, &char(sql_stmt.str))
+	defer {
+		C.PQclear(res)
+	}
 	e := unsafe { C.PQerrorMessage(c.conn).vstring() }
 	if e != '' {
 		c.mark_bad_if_disconnected()

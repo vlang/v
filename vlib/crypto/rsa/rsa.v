@@ -85,6 +85,10 @@ pub fn PublicKey.new(modulus []u8, exponent int) !PublicKey {
 	if exponent < 3 || exponent & 1 == 0 {
 		return error('crypto.rsa: public exponent must be odd and at least 3')
 	}
+	// The exponent is encoded in four bytes, so it must fit in 32 bits.
+	if u64(exponent) > u64(max_u32) {
+		return error('crypto.rsa: public exponent too large')
+	}
 	return PublicKey{
 		n:       new_modulus(n)!
 		n_bytes: n
