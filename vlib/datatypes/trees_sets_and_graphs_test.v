@@ -1291,3 +1291,10 @@ fn test_array() {
 	stack.push(2)
 	assert stack.array() == [1, 2]
 }
+
+fn test_bloom_filter_free() {
+	mut b := new_bloom_filter_fast[string](hash_func)
+	b.add('hello')
+	assert b.exists('hello')
+	b.free()
+}

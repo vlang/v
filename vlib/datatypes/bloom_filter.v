@@ -31,7 +31,9 @@ const salts = [
 ]
 
 fn (b &BloomFilter[T]) free() {
-	free(b.table)
+	unsafe {
+		free(b.table)
+	}
 }
 
 // new_bloom_filter_fast creates a new bloom_filter. `table_size` is 16384, and `num_functions` is 4.

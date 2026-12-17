@@ -113,12 +113,12 @@ pub fn (mut list DoublyLinkedList[T]) pop_back() !T {
 	if list.len == 1 {
 		// head == tail
 		value := list.tail.data
-		list.head = nil
-		list.tail = nil
+		list.head = unsafe { nil }
+		list.tail = unsafe { nil }
 		return value
 	}
 	value := list.tail.data
-	list.tail.prev.next = nil // unlink tail
+	list.tail.prev.next = unsafe { nil } // unlink tail
 	list.tail = list.tail.prev
 	return value
 }
@@ -134,12 +134,12 @@ pub fn (mut list DoublyLinkedList[T]) pop_front() !T {
 	if list.len == 1 {
 		// head == tail
 		value := list.head.data
-		list.head = nil
-		list.tail = nil
+		list.head = unsafe { nil }
+		list.tail = unsafe { nil }
 		return value
 	}
 	value := list.head.data
-	list.head.next.prev = nil // unlink head
+	list.head.next.prev = unsafe { nil } // unlink head
 	list.head = list.head.next
 	return value
 }
@@ -298,7 +298,7 @@ pub fn (mut list DoublyLinkedList[T]) next() ?T {
 		return list.next()
 	}
 	if list.iter.node == nil {
-		list.iter = nil
+		list.iter = unsafe { nil }
 		return none
 	}
 	defer {
