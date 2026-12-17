@@ -34,4 +34,6 @@ fn test_minify_js_drops_line_comments_without_swallowing_the_next_line() {
 	// A `//` inside a quoted string is not a comment.
 	assert assets.minify_js("const url = 'http://example.com'") == "const url = 'http://example.com'"
 	assert assets.minify_js('const re = "a//b"') == 'const re = "a//b"'
+	// Escaped slashes in a regex literal do not start a comment.
+	assert assets.minify_js('if (/^https?:\\/\\//.test(u)) {\n  go(u)\n}') == 'if (/^https?:\\/\\//.test(u)) { go(u) }'
 }

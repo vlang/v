@@ -316,6 +316,11 @@ fn js_before_line_comment(line string) string {
 			if c == quote {
 				quote = 0
 			}
+		} else if c == `\\` {
+			// Skip an escaped character outside a string too, e.g. `\/` in a
+			// regex literal, so `/^https?:\/\//` does not start a comment.
+			i += 2
+			continue
 		} else if c == `'` || c == `"` || c == `\`` {
 			quote = c
 		} else if c == `/` && i + 1 < line.len && line[i + 1] == `/` {
