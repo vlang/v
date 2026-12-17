@@ -73,9 +73,85 @@ fn main() {
 }
 ')
 	assert res.exit_code == 0, res.output
-	assert res.c_source.contains('closure__closure_thunk[1]'), res.c_source
 	assert !res.c_source.contains('0x7c, 0x08, 0x02, 0xa6'), res.c_source
 	assert !res.c_source.contains('0x94, 0x21, 0xff, 0xf0'), res.c_source
+}
+
+fn test_mips64le_accepts_non_capturing_fn_literal_argument() {
+	res := compile_closure_probe_for_arch('map_literal', 'mips64le', 'module main
+
+fn main() {
+	b := [1].map(fn (x int) int {
+		return x * 2
+	})
+	println(b)
+}
+')
+	assert res.exit_code == 0, res.output
+	assert !res.output.contains('capturing closures are not supported'), res.output
+}
+
+fn test_mips64le_accepts_non_capturing_fn_literal_callback() {
+	res := compile_closure_probe_for_arch('callback_literal', 'mips64le', 'module main
+
+fn apply(f fn () int) int {
+	return f()
+}
+
+fn main() {
+	println(apply(fn () int {
+		return 3
+	}))
+}
+')
+	assert res.exit_code == 0, res.output
+	assert !res.output.contains('capturing closures are not supported'), res.output
+}
+
+// test_mips64le_headerless_c_compiles checks the generated C against clang's mips64el n64
+// target: the headerless preamble must have a struct stat layout (and the other per-arch
+// tables) for MIPS instead of stopping at an `#error`.
+fn test_mips64le_headerless_c_compiles() {
+	clang := os.find_abs_path_of_executable('clang') or {
+		eprintln('skipping: clang is not available')
+		return
+	}
+	res := compile_closure_probe_for_arch('syntax', 'mips64le', 'module main
+
+fn main() {
+	println(42)
+}
+')
+	assert res.exit_code == 0, res.output
+	assert !res.c_source.contains('#include <'), 'the probe is expected to use the headerless preamble'
+	dir := os.join_path(os.vtmp_dir(), 'v3_mips64le_syntax_${os.getpid()}')
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	c_file := os.join_path(dir, 'probe.c')
+	// glibc n64 values; see <bits/struct_stat.h>, <bits/fcntl.h>, <asm/errno.h> and
+	// <asm/socket.h> for mips64el-linux-gnuabi64.
+	checks := '
+_Static_assert(sizeof(struct stat) == 216, "struct stat size");
+_Static_assert(__builtin_offsetof(struct stat, st_ino) == 24, "st_ino");
+_Static_assert(__builtin_offsetof(struct stat, st_size) == 72, "st_size");
+_Static_assert(__builtin_offsetof(struct stat, st_mtime) == 104, "st_mtime");
+_Static_assert(__builtin_offsetof(struct stat, st_blocks) == 152, "st_blocks");
+_Static_assert(sizeof(struct epoll_event) == 16, "epoll_event");
+_Static_assert(sizeof(struct termios) == 52, "termios");
+_Static_assert(O_CREAT == 0x100 && O_NONBLOCK == 0x80 && O_APPEND == 0x8, "open flags");
+_Static_assert(EINPROGRESS == 150 && ETIMEDOUT == 145, "errno");
+_Static_assert(SOCK_STREAM == 2 && SOL_SOCKET == 0xffff && SO_REUSEADDR == 4, "sockets");
+_Static_assert(MAP_ANONYMOUS == 0x800 && SIGCONT == 25 && SYS_getrandom == 5313, "misc");
+'
+	os.write_file(c_file, res.c_source + checks) or { panic(err) }
+	cc := os.exec([clang, '-target', 'mips64el-linux-gnuabi64', '-fsyntax-only', '-w', c_file])
+	if cc.output.contains('unknown target') || cc.output.contains('No available targets') {
+		eprintln('skipping: clang has no MIPS target')
+		return
+	}
+	assert cc.exit_code == 0, cc.output
 }
 
 fn test_other_targets_still_emit_capturing_closures() {

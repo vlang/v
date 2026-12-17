@@ -18341,7 +18341,7 @@ pub fn run(args []string) {
 		}
 	} else {
 		// C backend (default)
-		if msg := unsupported_closure_target_error(a, used_fns, user_files, prefs.target) {
+		if msg := unsupported_closure_target_error(a, &pre_tc, used_fns, user_files, prefs.target) {
 			eprintln(msg)
 			exit(1)
 		}
@@ -25485,10 +25485,12 @@ fn target_closure_unsupported_message(target pref.Target) string {
 	return 'capturing closures are not supported for the `${target.arch}` target yet; the runtime has no thunk bytes for it, so generated C would copy foreign instructions into executable memory - use plain function pointers instead'
 }
 
-// unsupported_closure_target_error rejects a C build that needs the runtime closure thunk for
-// a target whose closure module has no instruction sequence. It gates on the closure helper
-// being used; an unused capturing closure cannot emit any thunk bytes.
-fn unsupported_closure_target_error(a &flat.FlatAst, used_fns map[string]bool, user_files []string, target pref.Target) ?string {
+// unsupported_closure_target_error rejects a C build that creates a runtime closure for a
+// target whose closure module has no thunk instruction sequence. Only real closure creations
+// in used functions count: a capturing fn literal, which transform lowers to a
+// `closure_create_with_data` call, or a bound method value. markused keeps the closure helpers
+// for every fn literal, so their presence in `used_fns` alone does not mean a closure is made.
+fn unsupported_closure_target_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, user_files []string, target pref.Target) ?string {
 	if pref.target_supports_capturing_closures(target) {
 		return none
 	}
@@ -25496,37 +25498,69 @@ fn unsupported_closure_target_error(a &flat.FlatAst, used_fns map[string]bool, u
 		|| 'closure__closure_create_with_data' in used_fns) {
 		return none
 	}
-	// Lowered closure creations carry a synthetic position, so first look for a call
-	// in user source, then fall back to the enclosing user function's position.
-	mut location := ''
-	for node in a.nodes {
-		if node.kind != .call || node.children_count == 0 {
+	mut visited := []bool{len: a.nodes.len}
+	mut cur_module := ''
+	for idx, node in a.nodes {
+		if node.kind == .file {
+			cur_module = ''
 			continue
 		}
-		if !user_source_file(a, node.pos.id, user_files) {
+		if node.kind == .module_decl {
+			cur_module = node.value
 			continue
 		}
-		callee := a.node(a.child(&node, 0)).value_text()
-		if callee.contains('closure_create_with_data') || callee.ends_with('closure_create') {
+		if node.kind != .fn_decl || (node.generic_params().len > 0 && !a.specialized_fn_nodes[idx]) {
+			continue
+		}
+		module_name := a.specialized_fn_modules[idx] or { cur_module }
+		// The closure runtime calls its own constructors; that is not a closure creation.
+		if module_name == 'closure' || module_name.ends_with('.closure') {
+			continue
+		}
+		if !transformed_fn_is_used(node.value, module_name, used_fns) {
+			continue
+		}
+		mut location := ''
+		if call_id := closure_creation_call(a, flat.NodeId(idx), mut visited) {
+			call := a.nodes[int(call_id)]
+			// Lowered closure creations carry a synthetic position; report the enclosing
+			// function then.
+			if user_source_file(a, call.pos.id, user_files) {
+				location = backend_node_location(a, call)
+			}
+		} else if (tc.method_values_by_fn[idx] or { []string{} }).len == 0 {
+			continue
+		}
+		if location.len == 0 && user_source_file(a, node.pos.id, user_files) {
 			location = backend_node_location(a, node)
-			break
 		}
-	}
-	if location.len == 0 {
-		for node in a.nodes {
-			if node.kind != .fn_decl || node.value != 'main' {
-				continue
-			}
-			if user_source_file(a, node.pos.id, user_files) {
-				location = backend_node_location(a, node)
-				break
-			}
-		}
-	}
-	if location.len > 0 {
 		return '${location}error: ${target_closure_unsupported_message(target)}'
 	}
-	return 'error: ${target_closure_unsupported_message(target)}'
+	return none
+}
+
+// closure_creation_call finds a call of the closure runtime constructor at or below `id`.
+fn closure_creation_call(a &flat.FlatAst, id flat.NodeId, mut visited []bool) ?flat.NodeId {
+	idx := int(id)
+	if idx < 0 || idx >= a.nodes.len || visited[idx] {
+		return none
+	}
+	visited[idx] = true
+	node := a.nodes[idx]
+	if node.kind == .call && node.children_count > 0 {
+		callee := a.node(a.child(&node, 0)).value_text()
+		if callee.ends_with('closure_create_with_data')
+			|| callee.ends_with('closure_create_with_data_and_drop')
+			|| callee.ends_with('closure_create_in_pool') {
+			return id
+		}
+	}
+	for i in 0 .. node.children_count {
+		if found := closure_creation_call(a, a.child(&node, i), mut visited) {
+			return found
+		}
+	}
+	return none
 }
 
 fn user_source_file(a &flat.FlatAst, pos_id int, user_files []string) bool {
