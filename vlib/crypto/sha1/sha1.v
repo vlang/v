@@ -35,10 +35,8 @@ pub fn (mut d Digest) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		d.x.free()
-		d.h.free()
-	}
+	d.x.free()
+	d.h.free()
 }
 
 fn (mut d Digest) init() {
@@ -85,8 +83,8 @@ pub fn new() &Digest {
 // write writes the contents of `p_` to the internal hash representation.
 @[manualfree]
 pub fn (mut d Digest) write(p_ []u8) !int {
-	nn := p_.len
 	unsafe {
+		nn := p_.len
 		mut p := p_
 		d.len += u64(nn)
 		if d.nx > 0 {
@@ -114,8 +112,9 @@ pub fn (mut d Digest) write(p_ []u8) !int {
 		if p.len > 0 {
 			d.nx = copy(mut d.x, p)
 		}
+
+		return nn
 	}
-	return nn
 }
 
 // sum returns a copy of the generated sum of the bytes in `b_in`.

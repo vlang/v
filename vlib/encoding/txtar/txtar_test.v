@@ -90,6 +90,25 @@ fn test_parse_file() {
 	assert a.str() == simple_archive_content
 }
 
+fn test_unpack_rejects_unsafe_entry_paths() {
+	root := os.join_path(os.vtmp_dir(), 'txtar_unsafe_${os.getpid()}')
+	base := os.join_path(root, 'base')
+	os.mkdir_all(base)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	unsafe_names := ['../escaped.txt', 'a/../b.txt', 'a//b.txt', '/absolute.txt', 'C:/drive.txt',
+		'C:drive.txt', 'a\\..\\b.txt']
+	for name in unsafe_names {
+		a := txtar.parse('-- ${name} --\ncontent\n')
+		assert a.files.len == 1
+		txtar.unpack(a, base) or { continue }
+		assert false, 'unpack accepted unsafe entry path "${name}"'
+	}
+	assert !os.exists(os.join_path(root, 'escaped.txt'))
+	assert !os.exists(os.join_path(base, 'b.txt'))
+}
+
 fn test_unpack_to_folder_then_pack_same_folder() {
 	dump(@LOCATION)
 	folder := os.join_path(os.vtmp_dir(), 'txtar_folder')

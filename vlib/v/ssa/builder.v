@@ -13938,8 +13938,9 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
 				}
 				// amd64 divides unsigned 128-bit values inline on 64-bit limbs; the
-				// other native targets keep the faster __udivti3/__umodti3 call.
-				if !signed && b.m.target.arch in ['amd64', 'x64'] {
+				// other native targets keep the faster __udivti3/__umodti3 call. An empty
+				// target arch is the compiler host.
+				if !signed && b.m.target.is_amd64() {
 					lhs := b.wide_integer_operand(lhs_id)
 					rhs := b.wide_integer_operand(rhs_id)
 					quotient, remainder := b.build_wide_unsigned_divrem(lhs, rhs)
@@ -15012,6 +15013,10 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		return b.emit1(.bitcast, target_type, value)
 	}
 	if b.is_int_type(from_type) && b.is_int_type(target_type) {
+		if target_type == b.i1_type {
+			zero := b.m.get_or_add_const(from_type, '0')
+			return b.emit2(.ne, target_type, value, zero)
+		}
 		from_width := b.scalar_type_width(from_type)
 		to_width := b.scalar_type_width(target_type)
 		if to_width > 0 && from_width > 0 && to_width < from_width {
@@ -15656,6 +15661,10 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 
 	val := b.build_expr(id)
 	val_type := b.value_type(val)
+	if b.is_pointer_type(val_type) && b.is_fixed_array_type_name(b.checked_expr_type_name(id)) {
+		// Fixed-array rvalues already point to their element storage.
+		return val
+	}
 	tmp := b.emit0(.alloca, b.m.type_store.get_ptr(val_type))
 	b.emit2(.store, b.void_type, val, tmp)
 	return tmp

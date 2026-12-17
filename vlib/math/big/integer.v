@@ -898,9 +898,13 @@ pub fn (integer Integer) hex() string {
 }
 
 // radix_str returns the string representation of the integer `a` in the specified radix.
+// A radix of 0 returns '0'. It panics if `radix` is 1 or greater than 36.
 pub fn (integer Integer) radix_str(radix u32) string {
 	if integer.signum == 0 || radix == 0 {
 		return '0'
+	}
+	if radix == 1 || radix > 36 {
+		panic('math.big: Radix must be between 2 and 36 (inclusive)')
 	}
 	if radix == 10 {
 		return integer.decimal_str()

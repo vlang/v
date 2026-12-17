@@ -1533,7 +1533,7 @@ fn (mut c H2MuxConn) dispatch_frame(frame H2Frame) ! {
 			c.on_response_data(frame)!
 		}
 		H2RstStreamFrame {
-			mut s := c.lookup_stream(frame.stream_id)
+			mut s := unsafe { c.lookup_stream(frame.stream_id) }
 			if s != nil {
 				// REFUSED_STREAM means the server did not process the request
 				// (RFC 7540 8.1.4), so it is safe to replay on a fresh connection
@@ -1688,7 +1688,7 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 		}
 	}
 	fields := c.decoder.decode(fragment)!
-	mut s := c.lookup_stream(frame.stream_id)
+	mut s := unsafe { c.lookup_stream(frame.stream_id) }
 	if s == nil {
 		return c.check_unknown_stream(frame.stream_id)
 	}
@@ -1843,7 +1843,7 @@ fn (mut c H2MuxConn) on_response_data(frame H2DataFrame) ! {
 	if !conn_ok {
 		return error('h2: peer exceeded connection-level receive window (RFC 7540 §6.9 FLOW_CONTROL_ERROR)')
 	}
-	mut s := c.lookup_stream(frame.stream_id)
+	mut s := unsafe { c.lookup_stream(frame.stream_id) }
 	if s == nil {
 		c.check_unknown_stream(frame.stream_id)!
 		// Stream is gone: credit the whole received payload to the connection.
@@ -2004,6 +2004,7 @@ fn (mut c H2MuxConn) reset_stream(stream_id u32, code H2ErrorCode, reason string
 	}
 }
 
+@[unsafe]
 fn (mut c H2MuxConn) lookup_stream(stream_id u32) &H2MuxStream {
 	c.smu.lock()
 	defer {

@@ -341,7 +341,7 @@ pub fn new(config Config) !&Picoev {
 	if pv.loop == unsafe { nil } {
 		elog('Failed to create loop')
 		close_socket(listening_socket_fd)
-		return unsafe { nil }
+		return error('Failed to create loop')
 	}
 	pv.init()
 	pv.add(listening_socket_fd, picoev_read, 0, accept_callback)

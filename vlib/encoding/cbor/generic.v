@@ -258,7 +258,7 @@ pub fn (mut u Unpacker) unpack[T]() !T {
 		return i16(v)
 	} $else $if T is int {
 		v := u.unpack_int()!
-		if v < i32_min_i64 || v > i32_max_i64 {
+		if v < i64(min_int) || v > i64(max_int) {
 			return int_range(u.pos, 'int', v.str())
 		}
 		return int(v)
