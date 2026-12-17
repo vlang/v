@@ -288,7 +288,7 @@ mut:
 	// can exit. It is required (non-nil): the H2Transport interface has no close()
 	// of its own, so this is the only way to unblock the reader. new_h2_mux_conn
 	// panics on a nil closer.
-	close_transport fn () = unsafe { nil }
+	close_transport fn () = nil
 	// --- guarded by wmu ---
 	wmu                       &sync.Mutex = sync.new_mutex()
 	encoder                   H2HpackEncoder
@@ -348,7 +348,7 @@ mut:
 // transport is wired up (see the HTTP connection-pooling Phase 3 work); until
 // then this type is exercised only over a full-duplex in-memory pipe in tests.
 pub fn new_h2_mux_conn(transport H2Transport, close_transport fn ()) &H2MuxConn {
-	if close_transport == unsafe { nil } {
+	if close_transport == nil {
 		// The reader thread spawned below blocks in transport.read(); the
 		// H2Transport interface has no close(), so this callback is the only way
 		// to interrupt that read at teardown. Without it an idle retirement or
@@ -431,7 +431,7 @@ fn (mut c H2MuxConn) teardown_transport() {
 	already := c.transport_torn_down
 	c.transport_torn_down = true
 	c.smu.unlock()
-	if !already && c.close_transport != unsafe { nil } {
+	if !already && c.close_transport != nil {
 		c.close_transport()
 	}
 }
@@ -1075,7 +1075,7 @@ fn (mut c H2MuxConn) wait_response(mut s H2MuxStream, req H2ClientRequest) !H2Cl
 					resp.body << chunk
 				}
 			}
-			if req.on_data != unsafe { nil } {
+			if req.on_data != nil {
 				// Run the user callback outside the stream lock so it can
 				// block without stalling the reader's delivery. in_callback
 				// tells the response watchdog to treat this stretch as active
@@ -1478,7 +1478,7 @@ fn (mut c H2MuxConn) dispatch_frame(frame H2Frame) ! {
 				c.smu.lock()
 				mut sref := c.streams[frame.stream_id] or { &H2MuxStream(unsafe { nil }) }
 				mut overflow := false
-				if sref != unsafe { nil } {
+				if sref != nil {
 					c.fmu.lock()
 					new_window := sref.send_window + i64(inc)
 					overflow = new_window > i64(0x7fff_ffff)
@@ -1534,7 +1534,7 @@ fn (mut c H2MuxConn) dispatch_frame(frame H2Frame) ! {
 		}
 		H2RstStreamFrame {
 			mut s := c.lookup_stream(frame.stream_id)
-			if s != unsafe { nil } {
+			if s != nil {
 				// REFUSED_STREAM means the server did not process the request
 				// (RFC 7540 8.1.4), so it is safe to replay on a fresh connection
 				// even for a non-idempotent method; any other reset code is not.
@@ -1689,7 +1689,7 @@ fn (mut c H2MuxConn) on_response_headers(frame H2HeadersFrame) ! {
 	}
 	fields := c.decoder.decode(fragment)!
 	mut s := c.lookup_stream(frame.stream_id)
-	if s == unsafe { nil } {
+	if s == nil {
 		return c.check_unknown_stream(frame.stream_id)
 	}
 	s.mu.lock()
@@ -1844,7 +1844,7 @@ fn (mut c H2MuxConn) on_response_data(frame H2DataFrame) ! {
 		return error('h2: peer exceeded connection-level receive window (RFC 7540 §6.9 FLOW_CONTROL_ERROR)')
 	}
 	mut s := c.lookup_stream(frame.stream_id)
-	if s == unsafe { nil } {
+	if s == nil {
 		c.check_unknown_stream(frame.stream_id)!
 		// Stream is gone: credit the whole received payload to the connection.
 		if frame.flow_size > 0 {
@@ -1978,14 +1978,14 @@ fn (mut c H2MuxConn) reset_stream(stream_id u32, code H2ErrorCode, reason string
 		c.note_write_failure()
 		// The stream was removed from c.streams above, so fail_conn() will not
 		// find it. Wake it directly so the requester does not block forever.
-		if s != unsafe { nil } {
+		if s != nil {
 			s.fail('h2: transport write failure', false)
 			c.wake_send(mut s)
 		}
 		return
 	}
 	c.wmu.unlock()
-	if s != unsafe { nil } {
+	if s != nil {
 		// Credit back any DATA bytes already queued but never drained,
 		// mirroring cancel_stream, so the connection receive window stays
 		// accurate after a per-stream reset.

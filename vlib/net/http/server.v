@@ -95,9 +95,9 @@ pub mut:
 	in_memory_verification bool
 	enable_http2           bool // opt in to HTTP/2. On the TLS listener, advertises ALPN `h2, http/1.1`; clients that select `h2` are served by the HTTP/2 driver, others keep the existing HTTP/1.1 path. On the plain listener, opts into prior-knowledge cleartext h2c (RFC 9113 §3.4): a connection whose first bytes are the HTTP/2 client preface is served by the HTTP/2 driver, others are parsed as HTTP/1.1 as before. A `Server` only ever runs one listener (see listen_and_serve), so one flag unambiguously covers both.
 
-	on_running fn (mut s Server) = unsafe { nil } // Blocking cb. If set, ran by the web server on transitions to its .running state.
-	on_stopped fn (mut s Server) = unsafe { nil } // Blocking cb. If set, ran by the web server on transitions to its .stopped state.
-	on_closed  fn (mut s Server) = unsafe { nil } // Blocking cb. If set, ran by the web server on transitions to its .closed state.
+	on_running fn (mut s Server) = nil // Blocking cb. If set, ran by the web server on transitions to its .running state.
+	on_stopped fn (mut s Server) = nil // Blocking cb. If set, ran by the web server on transitions to its .stopped state.
+	on_closed  fn (mut s Server) = nil // Blocking cb. If set, ran by the web server on transitions to its .closed state.
 
 	show_startup_message bool = true // set to false, to remove the default `Listening on ...` message.
 }
@@ -105,7 +105,7 @@ pub mut:
 // listen_and_serve listens on `s.addr`, or uses an explicitly supplied TCP listener, and
 // uses `s.parse_and_respond` to handle requests on incoming connections with `s.handler`.
 pub fn (mut s Server) listen_and_serve() {
-	s.listen_and_serve_with_head_observer(unsafe { nil })
+	s.listen_and_serve_with_head_observer(nil)
 }
 
 // The private observer is called only in test builds, after the worker installs
@@ -163,7 +163,7 @@ fn (mut s Server) listen_and_serve_with_head_observer(head_observer fn (string))
 	s.conn_mu.lock()
 	s.state = .running
 	s.conn_mu.unlock()
-	if s.on_running != unsafe { nil } {
+	if s.on_running != nil {
 		s.on_running(mut s)
 	}
 	for s.status() == .running {
@@ -217,7 +217,7 @@ pub fn (mut s Server) stop() {
 	s.conn_mu.lock()
 	s.state = .stopped
 	s.conn_mu.unlock()
-	if s.on_stopped != unsafe { nil } {
+	if s.on_stopped != nil {
 		s.on_stopped(mut s)
 	}
 }
@@ -234,7 +234,7 @@ pub fn (mut s Server) close() {
 		s.listener.sock.handle = -1
 		s.listener_opened = false
 	}
-	if s.on_closed != unsafe { nil } {
+	if s.on_closed != nil {
 		s.on_closed(mut s)
 	}
 }
@@ -352,7 +352,7 @@ struct HandlerWorker {
 	enable_http2                bool
 	max_http1_request_body_size int
 	read_header_timeout         time.Duration
-	head_observer               fn (string) = unsafe { nil }
+	head_observer               fn (string) = nil
 	server                      &Server
 pub mut:
 	handler Handler
@@ -403,9 +403,7 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 		io.new_buffered_reader(reader: &conn)
 	}
 	defer {
-		unsafe {
-			reader.free()
-		}
+		reader.free()
 	}
 
 	// The peer of a keep-alive connection never changes, so read it once here
@@ -417,7 +415,7 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 	if w.enable_http2 {
 		conn.set_read_deadline(deadline)
 		$if test {
-			if w.head_observer != unsafe { nil } {
+			if w.head_observer != nil {
 				w.head_observer(remote_addr)
 			}
 		}
@@ -459,7 +457,7 @@ fn (mut w HandlerWorker) handle_conn(mut conn net.TcpConn) {
 
 		mut resp := w.handler.handle(req)
 		normalize_server_response(mut resp, req)
-		if resp.stream != unsafe { nil } {
+		if resp.stream != nil {
 			// The connection is the stream's until it returns; `handle_conn` closes it.
 			stream_response(mut conn, mut resp, req.method)
 			return

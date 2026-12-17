@@ -217,7 +217,7 @@ mut:
 	// the ONLY way to interrupt its reader's blocking transport.read(),
 	// while driver_loop's UDP read is always bounded by h3_driver_poll_
 	// interval regardless of whether this is set.
-	on_retired fn () = unsafe { nil }
+	on_retired fn () = nil
 }
 
 // new_h3_mux_conn wraps an already-dialed `transport`/`h3` pair
@@ -225,7 +225,7 @@ mut:
 // from this point on. The caller must not use `transport`/`h3` directly
 // afterwards. `on_retired` is called once by fail_conn if this connection
 // ever tears itself down on its own initiative -- see the field's own doc
-// comment; pass `unsafe { nil }` to opt out (safe for e.g. tests that only
+// comment; pass ` nil ` to opt out (safe for e.g. tests that only
 // exercise driver_loop directly, never through Transport's pool).
 pub fn new_h3_mux_conn(transport H3UdpTransport, h3 &quic.H3Conn, on_retired fn ()) &H3MuxConn {
 	mut c := &H3MuxConn{
@@ -789,7 +789,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		.response_headers {
 			stream_id := ev.stream_id or { return }
 			mut s := c.lookup_stream(stream_id)
-			if s == unsafe { nil } {
+			if s == nil {
 				return
 			}
 			s.mu.lock()
@@ -803,7 +803,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		.response_trailers {
 			stream_id := ev.stream_id or { return }
 			mut s := c.lookup_stream(stream_id)
-			if s == unsafe { nil } {
+			if s == nil {
 				return
 			}
 			s.mu.lock()
@@ -816,7 +816,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		.response_data {
 			stream_id := ev.stream_id or { return }
 			mut s := c.lookup_stream(stream_id)
-			if s == unsafe { nil } {
+			if s == nil {
 				return
 			}
 			s.mu.lock()
@@ -829,7 +829,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		.response_ended {
 			stream_id := ev.stream_id or { return }
 			mut s := c.lookup_stream(stream_id)
-			if s == unsafe { nil } {
+			if s == nil {
 				return
 			}
 			s.mu.lock()
@@ -842,7 +842,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		.request_error {
 			stream_id := ev.stream_id or { return }
 			mut s := c.lookup_stream(stream_id)
-			if s == unsafe { nil } {
+			if s == nil {
 				return
 			}
 			code := ev.error_code or { u64(0) }
@@ -911,10 +911,10 @@ fn (mut c H3MuxConn) fail_conn(msg string) {
 	}
 	c.pending.clear()
 	c.qmu.unlock()
-	if c.on_retired != unsafe { nil } {
+	if c.on_retired != nil {
 		c.on_retired()
 	}
-	if c.h3 != unsafe { nil } {
+	if c.h3 != nil {
 		c.h3.free()
 	}
 	for mut s in open {
