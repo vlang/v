@@ -24797,6 +24797,22 @@ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
 	// `typ = node.value when empty` fixup the rebuild would) instead of copying the node.
 	mut index_typ := node.typ
 	elem_type := t.index_expr_type(id, node)
+	// Cgen emits wide string bounds helpers after markused, including for
+	// specialized generic functions. Keep their panic formatters only on demand.
+	if elem_type == flat.source_type_u8 && new_children.len == 2 {
+		idx_type := t.normalized_node_type(new_children[1])
+		if idx_type in [transform_source_type_i128, transform_source_type_u128]
+			&& t.unaliased_value_type(new_children[0]) == flat.source_type_string {
+			if idx_type == transform_source_type_i128 {
+				t.mark_fn_used('string.at_i128')
+				t.mark_fn_used('i128.str')
+			} else {
+				t.mark_fn_used('string.at_u128')
+			}
+			t.mark_fn_used('u128.str')
+			t.mark_fn_used('Array_u8__bytestr')
+		}
+	}
 	if elem_type == flat.source_type_u8 || (node.value_text() == 'range' && elem_type != 0)
 		|| (index_typ == 0 && elem_type != 0) {
 		index_typ = elem_type
