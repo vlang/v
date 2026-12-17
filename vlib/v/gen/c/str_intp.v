@@ -134,6 +134,10 @@ fn (g &FlatGen) string_join_part_is_owned(id flat.NodeId) bool {
 		if node.kind == .string_interp || g.is_string_plus_call(node) {
 			return true
 		}
+		if node.kind == .ident {
+			// A part hoisted to keep evaluation order is owned like its initializer.
+			return g.owned_interp_part_temps[node.value]
+		}
 		if node.kind != .call {
 			return false
 		}

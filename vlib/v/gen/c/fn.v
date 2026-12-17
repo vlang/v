@@ -6059,6 +6059,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.local_implicit_deref_by_owner.clear()
 	g.local_shared_storage_by_owner.clear()
 	g.shadowed_global_locals.clear()
+	g.owned_interp_part_temps.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.defers.clear()
 	g.scope_defer_starts.clear()

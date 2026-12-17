@@ -8762,6 +8762,15 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 		}
 		panic('internal error: odd decl_assign in ${g.cur_fn_name}: count=${node.children_count} typ=${node.typ_text()} value=${node.value} children=${parts.join('|')}')
 	}
+	if node.children_count == 2 && g.autofree_string_join_parts() {
+		lhs := g.a.child_node(&node, 0)
+		if lhs.kind == .ident && lhs.value.starts_with('__interp_part_') {
+			// The string join that reads this hoisted part frees it only when the
+			// initializer made a new string, as it would free the part inline.
+			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
+				1))
+		}
+	}
 	decl_prefix := if node.value == 'static' {
 		'static '
 	} else if node.value == 'volatile' || node.value.starts_with('volatile:') {

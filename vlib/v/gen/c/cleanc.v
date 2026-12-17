@@ -1317,6 +1317,7 @@ mut:
 	default_value_stack           map[u32]bool
 	shallow_default_value_depth   int
 	shadowed_global_locals        map[string]bool
+	owned_interp_part_temps       map[string]bool // hoisted `__interp_part_N` temps holding new strings
 	cur_param_names               []string
 	cur_param_type_values         []&types.Type
 	cur_param_types               map[string]&types.Type
@@ -2178,6 +2179,7 @@ pub fn FlatGen.new() FlatGen {
 		local_shared_storage_by_owner:      map[string]bool{}
 		local_fn_value_c_name_by_owner:     map[string]string{}
 		shadowed_global_locals:             map[string]bool{}
+		owned_interp_part_temps:            map[string]bool{}
 		sum_name_lookup:                    map[u32]u32{}
 		sum_variant_lookup:                 map[u32]map[u32]u32{}
 		sum_variant_actual_cache:           &SumVariantActualCache{}
@@ -4445,6 +4447,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_shared_storage_by_owner.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.shadowed_global_locals.clear()
+	g.owned_interp_part_temps.clear()
 	g.sum_name_lookup.clear()
 	g.sum_variant_lookup.clear()
 	g.sum_variant_actual_cache.by_sum.clear()
