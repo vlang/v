@@ -420,6 +420,22 @@ fn test_stdlib_image_gating_live_fallback_and_execution_parity() {
 	}, base_cfg)
 	assert r_bad_sel is InvalidProgram, stdlib_res_kind(r_bad_sel)
 
+	// Check diagnostics only. No command is executed.
+	legacy := SourceInput{
+		source:    "r := os.raw_execute('echo ok')\nprintln(r.output)\n"
+		is_inline: true
+		is_vsh:    true
+	}
+	img := prepare(legacy, base_cfg)
+	live := prepare(legacy, no_img_cfg)
+	assert img is CheckedProgram && live is CheckedProgram
+	if img is CheckedProgram && live is CheckedProgram {
+		assert img.used_stdlib_image && !live.used_stdlib_image
+		assert live.warnings.any(it.message.contains('unsafe'))
+		assert live.warnings.any(it.message.contains('deprecated'))
+		assert img.warnings == live.warnings
+	}
+
 	// Unused import warning parity between stdlib image and live vlib.
 	unused_in := SourceInput{
 		source:    'import os\nfn main() {\n\tprintln(1)\n}\n'

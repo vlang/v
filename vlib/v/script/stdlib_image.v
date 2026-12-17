@@ -212,9 +212,13 @@ pub fn exec_opt(args []string) !Result { return Result{} }
 pub fn exec_or_exit(args []string) Result { return Result{} }
 pub fn exec_or_panic(args []string) Result { return Result{} }
 pub fn executable() string { return "" }
+@[deprecated: "use os.exec with an argument array; command strings can allow shell injection"]
 pub fn execute(cmd string) Result { return Result{} }
+@[deprecated: "use os.exec_opt with an argument array; command strings can allow shell injection"]
 pub fn execute_opt(cmd string) !Result { return Result{} }
+@[deprecated: "use os.exec_or_exit with an argument array; command strings can allow shell injection"]
 pub fn execute_or_exit(cmd string) Result { return Result{} }
+@[deprecated: "use os.exec_or_panic with an argument array; command strings can allow shell injection"]
 pub fn execute_or_panic(cmd string) Result { return Result{} }
 pub fn exists(path string) bool { return false }
 pub fn exists_in_system_path(prog string) bool { return false }
@@ -254,6 +258,8 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {}
 pub fn mv(source string, target string, opts MvParams) ! {}
 pub fn norm_path(path string) string { return "" }
 pub fn quoted_path(path string) string { return "" }
+@[deprecated: "use os.exec with an argument array; command strings can allow shell injection"]
+@[unsafe]
 pub fn raw_execute(cmd string) Result { return Result{} }
 pub fn read_bytes(path string) ![]u8 { return []u8{} }
 pub fn read_file(path string) !string { return "" }
