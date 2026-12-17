@@ -26,3 +26,12 @@ fn test_minify_js_has_no_trailing_whitespace() {
 	assert assets.minify_js('const x = 1;') == 'const x = 1;'
 	assert assets.minify_js('\n\t \n') == ''
 }
+
+fn test_minify_js_drops_line_comments_without_swallowing_the_next_line() {
+	// Joining a comment line with the next one used to comment the code out.
+	assert assets.minify_js('// comment\nconsole.log(1)') == 'console.log(1)'
+	assert assets.minify_js('const x = 1; // note\nconst y = 2;') == 'const x = 1; const y = 2;'
+	// A `//` inside a quoted string is not a comment.
+	assert assets.minify_js("const url = 'http://example.com'") == "const url = 'http://example.com'"
+	assert assets.minify_js('const re = "a//b"') == 'const re = "a//b"'
+}

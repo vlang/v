@@ -299,8 +299,37 @@ pub fn minify_css(css string) string {
 	return sb.str()
 }
 
+// js_before_line_comment returns the code part of one JS line: a `//` comment
+// marker outside a quoted string ends it, so a joined line cannot be swallowed
+// by the comment of the line before it. Regex literals are not distinguished.
+fn js_before_line_comment(line string) string {
+	mut quote := u8(0)
+	mut i := 0
+	for i < line.len {
+		c := line[i]
+		if quote != 0 {
+			if c == `\\` {
+				// Skip the escaped character, which may be the closing quote.
+				i += 2
+				continue
+			}
+			if c == quote {
+				quote = 0
+			}
+		} else if c == `'` || c == `"` || c == `\`` {
+			quote = c
+		} else if c == `/` && i + 1 < line.len && line[i + 1] == `/` {
+			return line[..i]
+		}
+		i++
+	}
+	return line
+}
+
 // TODO: implement proper minification
 // minify_js joins non-empty trimmed lines without trailing whitespace.
+// Line comments are dropped before joining so they cannot comment out the
+// next line of code.
 @[manualfree]
 pub fn minify_js(js string) string {
 	mut lines := js.split('\n')
@@ -311,7 +340,7 @@ pub fn minify_js(js string) string {
 	}
 
 	for line in lines {
-		trimmed := line.trim_space()
+		trimmed := js_before_line_comment(line).trim_space()
 		if trimmed != '' {
 			if sb.len > 0 {
 				sb.write_u8(` `)
