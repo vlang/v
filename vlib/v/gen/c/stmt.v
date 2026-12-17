@@ -1390,15 +1390,23 @@ fn (g &FlatGen) ownership_destructor_method_name() string {
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
 // Detached spawn results retain their separate conventional drop() policy.
 fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
-	if !g.tc.autofree_mode && !g.detached_spawn_drop
-		&& !g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+	implements_drop := g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop'))
+	if !g.tc.autofree_mode && !g.detached_spawn_drop && !implements_drop {
 		return ''
 	}
 	method := g.ownership_destructor_method_name()
 	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
 		return resolved
 	}
-	resolved := g.resolve_method_name(type_name_id, method)
+	mut resolved := g.resolve_method_name(type_name_id, method)
+	if resolved == '' && method != 'drop' && implements_drop {
+		// Autofree prefers `free()`, but a type that documents its destructor
+		// with the Drop marker's `drop()` must still be destroyed.
+		if generic := g.resolve_qualified_generic_method_name(type_name_id, 'drop') {
+			return generic
+		}
+		resolved = g.resolve_method_name(type_name_id, 'drop')
+	}
 	// A V struct named C must not acquire the native C.free declaration as
 	// its destructor. Real V methods retain their semantic declaration marker.
 	if resolved.starts_with('C.') && resolved !in g.tc.v_fn_semantic_names {
@@ -6946,13 +6954,13 @@ fn (g &FlatGen) local_fn_call_return_type(call_id flat.NodeId, call_node flat.No
 fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 	idx := int(call_id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.call_ret_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.call_ret_gens[slot] == memo.generation && memo.call_ret_ids[slot] == idx {
 				return *memo.call_ret_values[slot]
 			}
-			result, canonical := g.declared_call_return_type_uncached(call_id)
+			result, canonical := unsafe { g.declared_call_return_type_uncached(call_id) }
 			memo.call_ret_ids[slot] = idx
 			memo.call_ret_gens[slot] = memo.generation
 			memo.call_ret_values[slot] = if isnil(canonical) {
@@ -6963,7 +6971,7 @@ fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 			return result
 		}
 	}
-	result, _ := g.declared_call_return_type_uncached(call_id)
+	result, _ := unsafe { g.declared_call_return_type_uncached(call_id) }
 	return result
 }
 
@@ -6974,7 +6982,7 @@ fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 fn (g &FlatGen) body_resolve_type(id flat.NodeId) types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.resolve_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.resolve_gens[slot] == memo.generation && memo.resolve_ids[slot] == idx {
@@ -6998,7 +7006,7 @@ fn (g &FlatGen) body_resolve_type(id flat.NodeId) types.Type {
 fn (g &FlatGen) body_resolve_type_reference(id flat.NodeId) &types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.resolve_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.resolve_gens[slot] == memo.generation && memo.resolve_ids[slot] == idx {
@@ -7072,7 +7080,7 @@ fn cgen_type_contains_unknown(typ types.Type) bool {
 // body_context_type_memo returns the active body memo while the generator is in
 // that body's own declaration context, or nil (const initializers and struct
 // defaults resolve names in another context).
-@[inline]
+@[inline; unsafe]
 fn (g &FlatGen) body_context_type_memo() &UsableExprTypeMemo {
 	memo := g.usable_expr_type_memo
 	if isnil(memo) || !memo.active || g.const_init_depth > 0 || g.struct_default_module.len > 0 {
@@ -7095,6 +7103,7 @@ fn (g &FlatGen) body_context_type_memo() &UsableExprTypeMemo {
 
 // declared_call_return_type_uncached also returns the canonical interned reference of
 // the result when the lookup already holds one (declared fns), else nil.
+@[unsafe]
 fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.Type, &types.Type) {
 	if int(call_id) < 0 {
 		return types.Type(types.void_), unsafe { nil }
@@ -7116,7 +7125,7 @@ fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.T
 				return *local_fn.return_type, unsafe { nil }
 			}
 		}
-		found, ret, canonical := g.ident_callee_declared_return_type(fn_node.value)
+		found, ret, canonical := unsafe { g.ident_callee_declared_return_type(fn_node.value) }
 		if found {
 			return ret, canonical
 		}
@@ -7141,10 +7150,11 @@ fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.T
 // function table, the collected declarations and the checker signatures, in
 // that order. The answer depends only on the name and the body's module, so it
 // is memoized per body; a body calls the same few names many times.
+@[unsafe]
 fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type, &types.Type) {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.callee_returns.len == 0 {
-		return g.ident_callee_declared_return_type_uncached(name)
+		return unsafe { g.ident_callee_declared_return_type_uncached(name) }
 	}
 	slot := c_name_recent_slot(name) & (body_callee_return_slots - 1)
 	// The masked slot is in bounds; borrow the entry without copying its type.
@@ -7152,7 +7162,7 @@ fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type
 	if entry.generation == memo.name_generation && entry.name == name {
 		return entry.found, entry.value, entry.canonical
 	}
-	found, ret, canonical := g.ident_callee_declared_return_type_uncached(name)
+	found, ret, canonical := unsafe { g.ident_callee_declared_return_type_uncached(name) }
 	memo.callee_returns[slot] = BodyCalleeReturnQuery{
 		name:       name
 		generation: memo.name_generation
@@ -7163,6 +7173,7 @@ fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type
 	return found, ret, canonical
 }
 
+@[unsafe]
 fn (g &FlatGen) ident_callee_declared_return_type_uncached(name string) (bool, types.Type, &types.Type) {
 	if ret := g.module_c_fn_return_type(name) {
 		return true, ret, unsafe { nil }
@@ -8184,7 +8195,7 @@ fn (g &FlatGen) specialized_receiver_method_call_return_type(node flat.Node, rec
 // Method calls on one receiver type recur within a body, so it is memoized there.
 @[direct_array_access]
 fn (g &FlatGen) receiver_method_query(receiver_id u32, method string) BodyMethodQuery {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.method_queries.len == 0 {
 		return g.receiver_method_query_uncached(receiver_id, method)
 	}
@@ -9879,7 +9890,7 @@ fn (g &FlatGen) alias_base_matches_type(alias_type types.Alias, typ &types.Type)
 // and is never kept.
 @[direct_array_access]
 fn (g &FlatGen) usable_ident_annotation_type(type_id u32) ?&types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.ident_ann_gens.len == 0 || g.placeholder_check_forced
 		|| flat.source_type_shape(type_id).has(.typeof_expr) {
 		return g.usable_ident_annotation_type_uncached(type_id)
@@ -9920,7 +9931,7 @@ fn (g &FlatGen) usable_ident_annotation_type_uncached(type_id u32) ?&types.Type 
 // interned; the body memo keeps the reference beside the type.
 @[direct_array_access]
 fn (g &FlatGen) usable_struct_field_type_reference(type_name_id u32, field_name string) ?&types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.field_queries.len == 0 {
 		typ := g.usable_struct_field_type_uncached(type_name_id, field_name) or { return none }
 		return g.tc.intern_type_reference(typ)
@@ -9960,7 +9971,7 @@ fn (g &FlatGen) usable_struct_field_type_reference(type_name_id u32, field_name 
 
 @[direct_array_access]
 fn (g &FlatGen) usable_struct_field_type(type_name_id u32, field_name string) ?types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.field_queries.len == 0 {
 		return g.usable_struct_field_type_uncached(type_name_id, field_name)
 	}

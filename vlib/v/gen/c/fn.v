@@ -2056,7 +2056,7 @@ fn (g &FlatGen) selected_specialized_method_c_name(name string) ?string {
 // for a free symbol.
 @[direct_array_access]
 fn (mut g FlatGen) direct_call_name(name string) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 || !call_name_is_memoizable(name) {
 		return g.direct_call_name_uncached(name)
 	}
@@ -2097,7 +2097,7 @@ fn call_name_is_memoizable(name string) bool {
 // current module and tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (mut g FlatGen) call_node_name_takes_declared_rule(name string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 {
 		return g.call_node_name_takes_declared_rule_uncached(name)
 	}
@@ -13065,7 +13065,7 @@ fn (g &FlatGen) selective_import_call_key_in_file(name string, file string) ?str
 // declaration tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (g &FlatGen) fn_decl_is_variadic(name string, fallback string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.variadic_queries.len == 0 {
 		return g.fn_decl_is_variadic_uncached(name, fallback)
 	}
@@ -13268,7 +13268,7 @@ fn (g &FlatGen) unique_short_fn_decl_variadic(name string) ?bool {
 // needs neither the joined key nor its hash.
 @[direct_array_access]
 fn (mut g FlatGen) param_types_for(name string, fallback string) []types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.param_queries.len == 0 {
 		return g.param_types_for_module_cached(name, fallback)
 	}
@@ -15063,7 +15063,7 @@ fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.generic_shadows.len == 0 {
 		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
 	}

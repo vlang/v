@@ -10051,13 +10051,13 @@ fn main() {
 
 ### Compile-time numeric behavior
 
-Numeric evaluation follows V's runtime operator and conversion rules, including intermediate
-integer promotion, narrowing at typed boundaries, mixed widths and signs, typed shifts,
+Numeric evaluation follows V's runtime operator and conversion rules, including wrapping of
+`i8`, `u8`, `i16` and `u16` arithmetic in its own type, mixed widths and signs, typed shifts,
 unsigned division and comparisons, and `f32` rounding:
 
 ```v
 fn wide(a u8, b u8) int {
-	return int(a + b)
+	return int(a) + int(b)
 }
 
 fn narrow(a u8, b u8) u8 {
@@ -11425,6 +11425,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,
@@ -11468,6 +11469,40 @@ For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil }
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
+
+A function that returns a reference must not return a null one, because its callers
+expect a valid value. The compiler rejects a function that is not `@[unsafe]` and returns
+`unsafe { nil }`, a `nil` inside an `unsafe` block, or a null cast such as `&Node(0)`
+as a non-option reference. Return `?&T` with `none` instead, or mark the function
+`@[unsafe]` so that its callers have to check the result inside `unsafe`.
+`voidptr`, `&u8`, `&char` and C struct (`&C.T`) results are not affected.
+Dereferencing such a null value, like `*unsafe { nil }`, is an error too.
+
+```v
+struct Item {
+	id int
+}
+
+fn find(items []&Item, id int) ?&Item {
+	for item in items {
+		if item.id == id {
+			return item
+		}
+	}
+	return none
+}
+
+@[unsafe]
+fn find_or_nil(items []&Item, id int) &Item {
+	return find(items, id) or { unsafe { nil } }
+}
+
+items := [&Item{
+	id: 1
+}]
+assert find(items, 2) == none
+assert isnil(unsafe { find_or_nil(items, 2) })
+```
 
 ```v
 struct Node {

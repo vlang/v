@@ -90,7 +90,7 @@ fn (req &Request) vschannel_h1_on_open(ctx &C.TlsContext, method Method, host_na
 	mut buff := unsafe { &char(malloc_noscan(C.vsc_init_resp_buff_size)) }
 	length := C.vschannel_request_on_open(ctx, sdata.str, 0, &buff, vschannel_realloc)
 	err_code := C.vschannel_last_error(ctx)
-	return req.vschannel_finish_response(unsafe { &u8(buff) }, length, err_code)!
+	return req.vschannel_finish_response(&u8(buff), length, err_code)!
 }
 
 // vschannel_finish_response turns the raw response buffer produced by the C
@@ -103,12 +103,12 @@ fn (req &Request) vschannel_finish_response(buff &u8, length int, err_code int) 
 		return error('http: vschannel request failed')
 	}
 	response_text := unsafe { buff.vstring_with_len(length) }
-	if req.on_progress != unsafe { nil } {
+	if req.on_progress != nil {
 		req.on_progress(req, unsafe { buff.vbytes(length) }, u64(length)) or {
 			return ProgressCallbackError{ cause: err }
 		}
 	}
-	if req.on_progress_body != unsafe { nil } {
+	if req.on_progress_body != nil {
 		// This path reads the whole response before parsing it, so the body goes
 		// to on_progress_body in one chunk, as the streaming paths send theirs:
 		// de-chunked, its content encoding left as sent and not cut at
@@ -124,7 +124,7 @@ fn (req &Request) vschannel_finish_response(buff &u8, length int, err_code int) 
 	$if trace_http_response ? {
 		eprintln('< ${response_text}')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	return vschannel_parse_response(response_text, err_code,

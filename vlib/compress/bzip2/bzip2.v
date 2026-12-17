@@ -121,11 +121,8 @@ pub fn compress(src []u8, params CompressParams) ![]u8 {
 	return w.finish()
 }
 
-// decompress decompresses a bzip2 byte stream.
-pub fn decompress(src []u8, params DecompressParams) ![]u8 {
-	mut r := BitReader{
-		data: src
-	}
+// read_stream_header reads a `BZh1`..`BZh9` stream header and returns the block size limit.
+fn read_stream_header(mut r BitReader) !int {
 	if r.read_byte()! != `B` || r.read_byte()! != `Z` || r.read_byte()! != `h` {
 		return error('bzip2: invalid header')
 	}
@@ -133,7 +130,17 @@ pub fn decompress(src []u8, params DecompressParams) ![]u8 {
 	if lvl < `1` || lvl > `9` {
 		return error('bzip2: invalid block size marker')
 	}
-	block_limit := int(lvl - `0`) * 100000
+	return int(lvl - `0`) * 100000
+}
+
+// decompress decompresses a bzip2 byte stream.
+// Concatenated streams, as written by pbzip2 or by appending .bz2 files,
+// decompress to the concatenation of their contents.
+pub fn decompress(src []u8, params DecompressParams) ![]u8 {
+	mut r := BitReader{
+		data: src
+	}
+	mut block_limit := read_stream_header(mut r)!
 	mut out := []u8{}
 	mut stream_crc := u32(0)
 	for {
@@ -142,6 +149,11 @@ pub fn decompress(src []u8, params DecompressParams) ![]u8 {
 			stored_stream_crc := u32(r.read_bits(32)!)
 			if params.verify_crc && stored_stream_crc != stream_crc {
 				return error('bzip2: stream crc mismatch')
+			}
+			if r.skip_padding_to_next_stream() {
+				block_limit = read_stream_header(mut r)!
+				stream_crc = 0
+				continue
 			}
 			if !r.is_aligned_to_byte_zero_padding() {
 				return error('bzip2: trailing non-zero bits')
@@ -1140,6 +1152,25 @@ fn (mut r BitReader) read_bits(n int) !u64 {
 		}
 	}
 	return out
+}
+
+// skip_padding_to_next_stream moves to the next byte when the rest of the current byte is
+// zero padding and another `BZh` stream header starts there, and reports whether it did.
+fn (mut r BitReader) skip_padding_to_next_stream() bool {
+	mut pos := r.byte_pos
+	if r.bit_pos != 0 {
+		if pos >= r.data.len || r.data[pos] & u8((1 << u8(8 - r.bit_pos)) - 1) != 0 {
+			return false
+		}
+		pos++
+	}
+	if pos + 3 > r.data.len || r.data[pos] != `B` || r.data[pos + 1] != `Z`
+		|| r.data[pos + 2] != `h` {
+		return false
+	}
+	r.byte_pos = pos
+	r.bit_pos = 0
+	return true
 }
 
 fn (r &BitReader) is_aligned_to_byte_zero_padding() bool {

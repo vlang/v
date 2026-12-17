@@ -1813,6 +1813,7 @@ mut:
 	known_states [512]i8
 }
 
+@[unsafe]
 fn new_fn_return_name_cache() &FnReturnNameCache {
 	$if autofree ? {
 		return unsafe { nil }
@@ -3278,7 +3279,7 @@ fn (mut t Transformer) prepare() {
 	// The four index builders below read neither the receiver-method suffix
 	// index nor anything a signature change would touch, so a compiler build
 	// makes that index beside them (see start_receiver_suffix_index).
-	suffix_index_build := t.start_receiver_suffix_index()
+	suffix_index_build := unsafe { t.start_receiver_suffix_index() }
 	if !t.defer_pre_scan_indexes {
 		t.rebuild_variadic_suffix_index()
 	}
@@ -3312,7 +3313,7 @@ fn (mut t Transformer) prepare() {
 	t.variant_short_name_cache = &AliasCache{}
 	t.selector_type_cache = &SelectorTypeCache{}
 	t.resolved_call_return_cache = &ResolvedCallReturnCache{}
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	t.variant_match_cache = &VariantMatchCache{}
 	t.alias_target_cache = &AliasTargetCache{}
 	t.noreturn_names = new_noreturn_name_list(t.a)
@@ -6160,7 +6161,7 @@ fn (mut w Transformer) install_fresh_worker_caches() {
 	w.variant_short_name_cache = &AliasCache{}
 	w.selector_type_cache = &SelectorTypeCache{}
 	w.resolved_call_return_cache = &ResolvedCallReturnCache{}
-	w.fn_return_name_cache = new_fn_return_name_cache()
+	w.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	w.variant_match_cache = &VariantMatchCache{}
 	w.alias_target_cache = &AliasTargetCache{}
 	w.resolved_call_decl_cache = &ResolvedCallDeclCache{}
