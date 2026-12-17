@@ -893,6 +893,39 @@ fn test_unknown_field_rejected_when_opted_in() {
 	}
 }
 
+fn test_unknown_field_error_names_the_key() {
+	cbor.decode[Strict](unknown_struct_field_wire, cbor.DecodeOpts{ deny_unknown_fields: true }) or {
+		if err is cbor.UnknownFieldError {
+			assert err.name == 'b'
+			return
+		}
+		assert false, 'expected UnknownFieldError, got ${err}'
+		return
+	}
+	assert false, 'expected UnknownFieldError'
+}
+
+fn test_duplicate_struct_key_rejected_when_opted_in() {
+	// {"a": 1, "a": 2}
+	bytes := [u8(0xa2), 0x61, 0x61, 0x01, 0x61, 0x61, 0x02]
+	got := cbor.decode[Strict](bytes, cbor.DecodeOpts{})!
+	assert got.a == 2
+	if _ := cbor.decode[Strict](bytes, cbor.DecodeOpts{ deny_duplicate_keys: true }) {
+		assert false, 'expected duplicate key error'
+	} else {
+		assert err.msg().contains('duplicate map key "a"')
+	}
+}
+
+fn test_canonical_map_sorts_encoded_keys() {
+	m := {
+		'bb': 2
+		'a':  1
+	}
+	bytes := cbor.encode[map[string]int](m, cbor.EncodeOpts{ canonical: true })!
+	assert bytes == [u8(0xa2), 0x61, 0x61, 0x01, 0x62, 0x62, 0x62, 0x02]
+}
+
 // ---------------------------------------------------------------------
 // Native tag 0/1 content-type validation (RFC 8949 §3.4.1). Unlike a
 // permissive decoder, we reject tag 0 wrapping non-text and tag 1

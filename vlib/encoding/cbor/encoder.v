@@ -133,7 +133,6 @@ fn (mut p Packer) write_head(major u8, arg u64) {
 		p.reserve(1)
 		pos := p.extend_unchecked(1)
 		p.buf[pos] = major | u8(arg)
-
 		return
 	}
 	if arg <= 0xff {
@@ -141,7 +140,6 @@ fn (mut p Packer) write_head(major u8, arg u64) {
 		pos := p.extend_unchecked(2)
 		p.buf[pos] = major | 24
 		p.buf[pos + 1] = u8(arg)
-
 		return
 	}
 	if arg <= 0xffff {
@@ -150,7 +148,6 @@ fn (mut p Packer) write_head(major u8, arg u64) {
 		p.buf[pos] = major | 25
 		p.buf[pos + 1] = u8(arg >> 8)
 		p.buf[pos + 2] = u8(arg)
-
 		return
 	}
 	if arg <= 0xffffffff {
@@ -161,7 +158,6 @@ fn (mut p Packer) write_head(major u8, arg u64) {
 		p.buf[pos + 2] = u8(arg >> 16)
 		p.buf[pos + 3] = u8(arg >> 8)
 		p.buf[pos + 4] = u8(arg)
-
 		return
 	}
 	p.reserve(9)
@@ -281,7 +277,6 @@ pub fn (mut p Packer) pack_simple(v u8) ! {
 		p.reserve(1)
 		pos := p.extend_unchecked(1)
 		p.buf[pos] = 0xe0 | v
-
 		return
 	}
 	if v < 32 {
@@ -376,7 +371,6 @@ fn (mut p Packer) open_indef_or_error(head u8, is_string bool) ! {
 	p.reserve(1)
 	pos := p.extend_unchecked(1)
 	p.buf[pos] = head
-
 	if is_string {
 		p.indef_string_open = true
 	} else {

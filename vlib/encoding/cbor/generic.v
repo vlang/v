@@ -47,7 +47,7 @@ pub fn (mut p Packer) pack[T](val T) ! {
 			return error('cbor: ${T.name}.to_cbor() returned ${probe.remaining()} trailing byte(s) past one item')
 		}
 		p.reserve(bytes.len)
-		p.buf.push_many(bytes.data, bytes.len)
+		unsafe { p.buf.push_many(bytes.data, bytes.len) }
 	} $else $if T is Value {
 		p.pack_value(val)!
 	} $else $if T is time.Time {
@@ -126,8 +126,10 @@ pub fn (mut p Packer) pack[T](val T) ! {
 			}
 			for i in sort_canonical_indices(encoded_keys) {
 				p.reserve(encoded_keys[i].len + encoded_vals[i].len)
-				p.buf.push_many(encoded_keys[i].data, encoded_keys[i].len)
-				p.buf.push_many(encoded_vals[i].data, encoded_vals[i].len)
+				unsafe {
+					p.buf.push_many(encoded_keys[i].data, encoded_keys[i].len)
+					p.buf.push_many(encoded_vals[i].data, encoded_vals[i].len)
+				}
 			}
 		} else {
 			for k, item in val {
@@ -298,7 +300,7 @@ pub fn (mut u Unpacker) unpack[T]() !T {
 		return u.unpack_float()!
 	} $else $if T is $enum {
 		v := int(u.unpack_int()!)
-		return T(v)
+		return unsafe { T(v) }
 	} $else $if T is []u8 {
 		return u.unpack_bytes()!
 	} $else $if T is $array {
@@ -388,7 +390,7 @@ fn (mut u Unpacker) unpack_struct_into[T](mut result T) ! {
 		}
 		key_ptr, key_len := u.read_text_view()!
 		if u.opts.deny_duplicate_keys {
-			key_str := tos(key_ptr, key_len).clone()
+			key_str := unsafe { tos(key_ptr, key_len) }.clone()
 			if key_str in seen_keys {
 				return malformed(u.pos, 'duplicate map key "${key_str}"')
 			}
@@ -403,7 +405,7 @@ fn (mut u Unpacker) unpack_struct_into[T](mut result T) ! {
 			if u.opts.deny_unknown_fields {
 				return UnknownFieldError{
 					pos:  start
-					name: tos(key_ptr, key_len)
+					name: unsafe { tos(key_ptr, key_len) }
 				}
 			}
 		}
