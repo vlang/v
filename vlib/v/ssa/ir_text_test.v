@@ -48,6 +48,9 @@ fn build_ir_text_sample() &Module {
 	m.c_struct_names[int(pair)] = 'Pair'
 	m.export_c_names['main'] = 'c_main'
 	m.noinline_fns['add1'] = true
+	m.inline_fns['main'] = true
+	m.arm64_bit_counts['add1'] = 'trailing_zeros_64'
+	m.array_push_id = int(callee)
 	return m
 }
 
@@ -89,6 +92,13 @@ fn test_ir_text_round_trip_is_stable() {
 	// Side tables survived.
 	assert m2.export_c_names['main'] == 'c_main'
 	assert m2.noinline_fns['add1'] == true
+	assert m2.inline_fns['main'] == true
+	assert m2.inline_fns.len == 1
+	assert m2.arm64_bit_counts['add1'] == 'trailing_zeros_64'
+	assert m2.array_push_id == m.array_push_id
+	assert text1.contains('meta inline_fns { "main" }\n')
+	assert text1.contains('meta arm64_bit_counts { "add1" : "trailing_zeros_64" }\n')
+	assert text1.contains('meta array_push_id { fn 0 }\n')
 	assert m2.asm_specs[0].arch == 'x86_64'
 	assert m2.asm_specs[0].insts == ['nop']
 }
@@ -262,4 +272,35 @@ fn test_ir_text_distinct_empty_structs_round_trip() {
 	assert m2.type_store.types.len == m.type_store.types.len
 	assert m2.c_struct_names[int(empty_a)] == 'EmptyA'
 	assert m2.c_struct_names[int(empty_b)] == 'EmptyB'
+}
+
+fn test_ir_text_umulh_and_unset_array_push_id_round_trip() {
+	mut m := Module.new()
+	i64_type := m.type_store.get_int(64)
+	fid := m.new_function('main', i64_type)
+	entry := m.add_block(fid, 'entry')
+	c1 := m.get_or_add_const(i64_type, '3')
+	c2 := m.get_or_add_const(i64_type, '5')
+	hi := m.add_instr(.umulh, entry, i64_type, [c1, c2])
+	_ = m.add_instr(.ret, entry, i64_type, [hi])
+	text := module_to_text(m)!
+	assert text.contains('= umulh %t')
+	assert !text.contains('array_push_id')
+	mut m2 := module_from_text(text)!
+	assert module_to_text(m2)! == text
+	assert m2.instrs[m2.values[hi].index].op == .umulh
+	assert m2.array_push_id == -1
+}
+
+fn test_ir_text_rejects_array_push_id_out_of_range() {
+	mut m := Module.new()
+	i32_type := m.type_store.get_int(32)
+	fid := m.new_function('main', i32_type)
+	entry := m.add_block(fid, 'entry')
+	c1 := m.get_or_add_const(i32_type, '1')
+	_ = m.add_instr(.ret, entry, i32_type, [c1])
+	text := module_to_text(m)! + 'meta array_push_id { fn 7 }\n'
+	if _ := module_from_text(text) {
+		assert false, 'expected an out-of-range array_push_id to be rejected'
+	}
 }

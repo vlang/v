@@ -297,6 +297,21 @@ fn write_meta_maps(mut sb strings.Builder, m &Module) {
 		}
 		sb.write_string(' }\n')
 	}
+	if m.inline_fns.len > 0 {
+		keys := sorted_string_keys(m.inline_fns)
+		sb.write_string('meta inline_fns {')
+		for i, k in keys {
+			if i > 0 {
+				sb.write_string(',')
+			}
+			sb.write_string(' ${quote_text(k)}')
+		}
+		sb.write_string(' }\n')
+	}
+	write_string_map(mut sb, 'arm64_bit_counts', m.arm64_bit_counts)
+	if m.array_push_id != -1 {
+		sb.write_string('meta array_push_id { fn ${m.array_push_id} }\n')
+	}
 }
 
 // write_string_map emits one string-to-string side table when non-empty.
@@ -365,6 +380,7 @@ fn opcode_name(op OpCode) !string {
 		.add { 'add' }
 		.sub { 'sub' }
 		.mul { 'mul' }
+		.umulh { 'umulh' }
 		.sdiv { 'sdiv' }
 		.srem { 'srem' }
 		.udiv { 'udiv' }
@@ -438,6 +454,7 @@ fn opcode_from_name(name string) !OpCode {
 		'add' { OpCode.add }
 		'sub' { OpCode.sub }
 		'mul' { OpCode.mul }
+		'umulh' { OpCode.umulh }
 		'sdiv' { OpCode.sdiv }
 		'srem' { OpCode.srem }
 		'udiv' { OpCode.udiv }
@@ -829,6 +846,9 @@ pub mut:
 	c_extern_symbols  map[string]string
 	export_aliases    map[string]string
 	noinline_fns      map[string]bool
+	inline_fns        map[string]bool
+	arm64_bit_counts  map[string]string
+	array_push_id     int = -1
 	asm_specs         []InlineAsmSpec
 	max_value_id      int
 	detached          []TextInstrDef
@@ -847,6 +867,8 @@ pub fn module_from_text(src string) !&Module {
 		c_extern_symbols:  map[string]string{}
 		export_aliases:    map[string]string{}
 		noinline_fns:      map[string]bool{}
+		inline_fns:        map[string]bool{}
+		arm64_bit_counts:  map[string]string{}
 	}
 	lines := src.split_into_lines()
 	if lines.len == 0 {
@@ -1635,6 +1657,20 @@ fn parse_text_meta(mut tm TextModule, toks []string) ! {
 				tm.noinline_fns[unquote_text(tok)!] = true
 			}
 		}
+		'inline_fns' {
+			for tok in body {
+				tm.inline_fns[unquote_text(tok)!] = true
+			}
+		}
+		'arm64_bit_counts' {
+			parse_text_string_map(mut tm.arm64_bit_counts, body)!
+		}
+		'array_push_id' {
+			if body.len != 2 || body[0] != 'fn' {
+				return error('ssa: bad array_push_id entry')
+			}
+			tm.array_push_id = parse_digits(body[1])!
+		}
 		else {
 			return error('ssa: unknown meta table `${toks[1]}`')
 		}
@@ -1990,6 +2026,14 @@ fn materialize_text_module(tm TextModule) !&Module {
 	m.c_extern_symbols = tm.c_extern_symbols
 	m.export_aliases = tm.export_aliases
 	m.noinline_fns = tm.noinline_fns
+	m.inline_fns = tm.inline_fns
+	m.arm64_bit_counts = tm.arm64_bit_counts
+	if tm.array_push_id != -1 {
+		if tm.array_push_id < 0 || tm.array_push_id >= m.funcs.len {
+			return error('ssa: array_push_id references missing function')
+		}
+		m.array_push_id = tm.array_push_id
+	}
 	for i, spec in tm.asm_specs {
 		if spec.insts.len == 0 {
 			return error('ssa: asm_spec ${i + 1} has no instructions')
