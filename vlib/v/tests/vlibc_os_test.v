@@ -54,6 +54,27 @@ fn main() {
 }
 "
 
+const vlibc_os_errors_program = "import os
+
+fn check_error(name string, path string, err IError) {
+	msg := err.msg()
+	assert msg.contains(path), '\${name}: \${msg}'
+	assert err.code() != 0, '\${name}: \${msg}'
+	assert msg.contains(os.posix_get_error_msg(err.code())), '\${name}: \${msg}'
+}
+
+fn main() {
+	missing := os.join_path(os.args[1], 'missing')
+	nested := os.join_path(missing, 'nested')
+	os.rm(missing) or { check_error('rm', missing, err) }
+	os.rmdir(missing) or { check_error('rmdir', missing, err) }
+	os.ls(missing) or { check_error('ls', missing, err) }
+	os.mkdir(nested) or { check_error('mkdir', nested, err) }
+	os.chdir(missing) or { check_error('chdir', missing, err) }
+	println('errors ok')
+}
+"
+
 fn vlibc_os_compile_args(freestanding bool, optimized bool) []string {
 	mut args := [@VEXE, '-nocache', '-d', 'vlibc']
 	job := os.getenv('GITHUB_JOB')
@@ -127,6 +148,30 @@ fn test_vlibc_os_file_operations() {
 			}
 		}
 	}
+}
+
+fn test_vlibc_hosted_os_errors_name_the_path() {
+	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
+		return
+	}
+	$if !amd64 && !arm64 {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vlibc_os_errors_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, vlibc_os_errors_program)!
+	exe := os.join_path(root, 'errors')
+	mut args := vlibc_os_compile_args(false, false)
+	args << ['-o', exe, source]
+	build := os.exec(args)
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe, root])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'errors ok\n', run.output
 }
 
 struct VlibcRejectedTarget {

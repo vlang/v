@@ -821,7 +821,9 @@ pub fn rm(path string) ! {
 				}
 			}
 			if e != .enoerror {
-				return error_with_code('rm failed: ${e}', int(e))
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
 			}
 			return
 		}
@@ -917,7 +919,9 @@ pub fn rmdir(path string) ! {
 		$if vlibc ? {
 			e := vlibc_rmdir(path)
 			if e != .enoerror {
-				return error_with_code('rmdir failed: ${e}', int(e))
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
 			}
 			return
 		}
@@ -1330,7 +1334,8 @@ pub fn chdir(path string) ! {
 		$if vlibc ? {
 			e := vlibc_chdir(path)
 			if e != .enoerror {
-				return error_with_code('chdir failed: ${e}', int(e))
+				code := int(e)
+				return error_with_code('chdir "${path}": ' + posix_get_error_msg(code), code)
 			}
 			return
 		}

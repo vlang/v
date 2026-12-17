@@ -363,7 +363,9 @@ pub fn ls(path string) ![]string {
 	$if vlibc ? {
 		names, e := vlibc_list_dir(path)
 		if e != .enoerror {
-			return error_with_code('ls failed: ${e}', int(e))
+			code := int(e)
+			return error_with_code('ls() couldnt open dir "${path}": ' + posix_get_error_msg(code),
+				code)
 		}
 		return names
 	}
@@ -406,7 +408,8 @@ pub fn mkdir(path string, params MkdirParams) ! {
 	$if vlibc ? {
 		e := vlibc_mkdir(apath, u32(params.mode))
 		if e != .enoerror {
-			return error_with_code('mkdir failed: ${e}', int(e))
+			code := int(e)
+			return error_with_code('mkdir "${path}": ' + posix_get_error_msg(code), code)
 		}
 		return
 	}
