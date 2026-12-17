@@ -468,11 +468,18 @@ exit(3)
 	os.setenv('VFLAGS', '', true)
 	filter := os.join_path(root, 'cmd', 'tools', 'vc_compat_uint.ps1')
 	arguments := 'with -NoProfile|-ExecutionPolicy|Bypass|-File|${filter}|-Source|'
-	for path, expected in {
+	mut cases := {
 		os.dir(pwsh):                            'ran pwsh.exe ${arguments}'
 		'${os.dir(pwsh)};${os.dir(powershell)}': 'ran powershell.exe ${arguments}'
 		empty:                                   'neither powershell.exe nor pwsh.exe'
-	} {
+	}
+	// Both start with two backslashes, like a network path. Only some accounts can open the share.
+	cases[r'\\?\' + os.dir(pwsh)] = 'ran pwsh.exe ${arguments}'
+	share := r'\\localhost\' + os.dir(pwsh).replace_once(':', '$')
+	if os.is_dir(share) {
+		cases[share] = 'ran pwsh.exe ${arguments}'
+	}
+	for path, expected in cases {
 		os.setenv('PATH', path, true)
 		result := os.exec([tool, 'self', '-o', os.join_path(root, 'replacement.exe')])
 		assert result.exit_code != 0, result.output
