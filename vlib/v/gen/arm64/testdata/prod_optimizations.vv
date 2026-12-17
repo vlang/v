@@ -57,6 +57,28 @@ fn sparse_code(x int) int {
 	}
 }
 
+struct PassInfo {
+	name string
+	a    int
+	b    int
+	pad  [6]u64
+}
+
+@[noinline]
+fn pass_inner(x int, info PassInfo, y int, other PassInfo) int {
+	return info.a + other.b * 10 + x + y * 100
+}
+
+// Both records are passed on in place, with argument registers shuffled
+// around the incoming pointers.
+@[noinline]
+fn pass_outer(first PassInfo, second PassInfo) int {
+	if first.a == 99 {
+		return -1
+	}
+	return pass_inner(5, second, 7, first)
+}
+
 struct Prim {
 	name string
 }
@@ -236,4 +258,15 @@ fn main() {
 		codes << sparse_code(x)
 	}
 	println(codes.str())
+	pa := PassInfo{
+		name: 'a'
+		a:    1
+		b:    2
+	}
+	pb := PassInfo{
+		name: 'b'
+		a:    3
+		b:    4
+	}
+	println('${pass_outer(pa, pb)} ${pass_outer(pb, pa)}')
 }
