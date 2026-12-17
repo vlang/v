@@ -83,3 +83,60 @@ fn test_param_field_stored_in_field() {
 		assert f.name.schema == 'f' + s
 	}
 }
+
+// A sum-type field store (cloned with a generated call) and an indexed field store in
+// a `mut` receiver, with a generic instance in the program: the lowered body is
+// annotated again and its indexed store must not count as pointer indexing.
+type Val = int | string
+
+struct Box {
+	v    Val
+	name string
+	arr  []string
+}
+
+struct Holder {
+mut:
+	v     Val
+	name  string
+	names []string
+	arr   []string
+}
+
+fn (mut h Holder) take(b Box) {
+	h.v = b.v
+	h.names[0] = b.name
+}
+
+fn (mut h Holder) take_arr(b Box) {
+	h.arr = b.arr
+	h.names[0] = 'y'
+}
+
+fn gen_name_len[T](b T) int {
+	return b.name.len
+}
+
+fn test_param_sum_field_stored_with_indexed_store_in_generic_program() {
+	mut h := Holder{
+		names: ['']
+	}
+	for i in 0 .. 20 {
+		s := i.str()
+		{
+			b := Box{Val('v' + s), 'x' + s, ['a' + s]}
+			h.take(b)
+			assert gen_name_len(b) == b.name.len
+		}
+		churn(10)
+		assert h.names == ['x' + s]
+		assert h.v == Val('v' + s)
+		{
+			b := Box{Val(i), 'z', ['q' + s]}
+			h.take_arr(b)
+		}
+		churn(10)
+		assert h.names == ['y']
+		assert h.arr == ['q' + s]
+	}
+}
