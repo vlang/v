@@ -25,7 +25,7 @@ fn (mut b Builder) register_native_allocation_helpers() {
 	ptr_array := b.m.type_store.get_ptr(b.array_type)
 	b.register_extern('posix_memalign', b.i32_type, [b.m.type_store.get_ptr(ptr_i8), b.u64_type,
 		b.u64_type])
-	array_id := b.register_synthetic_function('v3_heap_array', ptr_array, [b.array_type])
+	array_id := b.register_synthetic_function('v_heap_array', ptr_array, [b.array_type])
 	entry := b.m.add_block(array_id, 'heap_array_entry')
 	value := b.func_add_argument(array_id, b.array_type, 'value')
 	size := b.m.get_or_add_const(b.u64_type, b.m.type_size(b.array_type).str())
@@ -34,7 +34,7 @@ fn (mut b Builder) register_native_allocation_helpers() {
 	box := b.block_instr1(.bitcast, entry, ptr_array, raw)
 	b.block_instr2(.store, entry, b.void_type, value, box)
 	b.block_instr1(.ret, entry, b.void_type, box)
-	copy_id := b.register_synthetic_function('v3_aligned_memdup', ptr_i8,
+	copy_id := b.register_synthetic_function('v_aligned_memdup', ptr_i8,
 		[ptr_i8, b.i64_type, b.u64_type])
 	b.generate_native_aligned_memdup(copy_id)
 }

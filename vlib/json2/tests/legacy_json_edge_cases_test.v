@@ -10,6 +10,8 @@ enum Status {
 	fail = 2
 }
 
+type StatusAlias = Status
+
 enum Plain {
 	one = 1
 	two = 2
@@ -43,6 +45,9 @@ fn test_json_as_number_enum_keeps_undeclared_values() {
 	encoded := json2.encode(undeclared)
 	assert encoded == '99'
 	assert int(json2.decode[Status](encoded)!) == 99
+	alias_value := json2.decode[StatusAlias](encoded)!
+	assert int(alias_value) == 99
+	assert json2.encode(alias_value) == encoded
 	// A plain enum still has to name a declared value.
 	if _ := json2.decode[Plain]('99') {
 		assert false
@@ -66,6 +71,24 @@ enum Wide as u64 {
 @[json_as_number]
 enum WideSigned as i64 {
 	neg = -9000000000
+}
+
+enum ByteEnum as u8 {
+	low
+	high
+}
+
+struct ByteEnumFields {
+	value  ByteEnum
+	marker u8
+	values []ByteEnum
+}
+
+fn test_decode_backed_enum_into_fields_and_array_elements() {
+	result := json2.decode[ByteEnumFields]('{"value":"high","marker":123,"values":["high","low","high"]}')!
+	assert result.value == .high
+	assert result.marker == 123
+	assert result.values == [ByteEnum.high, .low, .high]
 }
 
 struct OptionContainers {
@@ -311,6 +334,10 @@ struct RequiredList {
 	list []int @[required]
 }
 
+struct NestedRequiredName {
+	inner RequiredName
+}
+
 fn test_required_fields_reject_null() {
 	if _ := json2.decode[RequiredName]('{"name":null}') {
 		assert false
@@ -319,6 +346,11 @@ fn test_required_fields_reject_null() {
 		assert false
 	}
 	assert json2.decode[RequiredName]('{"name":"x"}')!.name == 'x'
+}
+
+fn test_nested_null_uses_default_struct_value() {
+	assert json2.decode[NestedRequiredName]('{"inner":{"name":"x"}}')!.inner.name == 'x'
+	assert json2.decode[NestedRequiredName]('{"inner":null}')!.inner.name == ''
 }
 
 type OptionVariant = ?int | string
@@ -667,4 +699,93 @@ fn test_option_elements_of_array_variants() {
 	five := int_items[0] or { panic('the first int should be set') }
 	assert five == 5
 	assert int_items[1] == none
+}
+
+struct F1 {
+	f ?struct {
+		a int
+	}
+}
+
+struct Person {
+mut:
+	name     string
+	age      ?int = 20
+	birthday time.Time
+	deathday ?time.Time
+}
+
+struct WithOptMap {
+mut:
+	m ?map[string]string
+	n ?map[string]int
+}
+
+struct BaseWithOptMap {
+mut:
+	bm ?map[string]string
+}
+
+struct EmbedWithOptMap {
+	BaseWithOptMap
+mut:
+	m ?map[string]string
+}
+
+fn test_decode_option_nested_struct_field() {
+	present := json2.decode[F1]('{"f":{"a":1}}')!
+	if f := present.f {
+		assert f.a == 1
+	} else {
+		assert false
+	}
+
+	absent := json2.decode[F1]('{}')!
+	assert absent.f == none
+}
+
+fn test_decode_option_time_fields() {
+	resp := '{"name": "Bob", "age": 20, "birthday": "2025-10-12 10:14:52"}'
+	person := json2.decode[Person](resp)!
+	assert '${person}' == "Person{
+    name: 'Bob'
+    age: Option(20)
+    birthday: 2025-10-12 10:14:52
+    deathday: Option(none)
+}"
+}
+
+// https://github.com/vlang/v/issues/27810
+fn test_decode_option_map_field() {
+	foo := json2.decode[WithOptMap]('{"m":{"a":"b"}}')!
+	if m := foo.m {
+		assert m['a'] == 'b'
+	} else {
+		assert false
+	}
+	assert foo.n == none
+}
+
+fn test_decode_option_map_field_null() {
+	foo := json2.decode[WithOptMap]('{"m":null,"n":{"x":1}}')!
+	assert foo.m == none
+	if n := foo.n {
+		assert n['x'] == 1
+	} else {
+		assert false
+	}
+}
+
+fn test_decode_option_map_field_with_embed() {
+	foo := json2.decode[EmbedWithOptMap]('{"bm":{"k":"v"},"m":{"a":"b"}}')!
+	if bm := foo.bm {
+		assert bm['k'] == 'v'
+	} else {
+		assert false
+	}
+	if m := foo.m {
+		assert m['a'] == 'b'
+	} else {
+		assert false
+	}
 }

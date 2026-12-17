@@ -34,6 +34,9 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 	if got.len != want.len {
 		return error('${label}: len mismatch got ${got.len} want ${want.len}')
 	}
+	if got == want {
+		return
+	}
 	for i in 0 .. want.len {
 		if got[i] != want[i] {
 			return error('${label}: byte ${i} got ${got[i]} want ${want[i]}')
@@ -44,9 +47,17 @@ fn cmp_rgba(got []u8, want []u8, label string) ! {
 fn check_golden(name string) ! {
 	png_data := read_golden(name, 'png')!
 	want := read_golden(name, 'rgba')!
+	defer {
+		// The reference pixels belong to this check.
+		unsafe { want.free() }
+	}
 	w, h, _ := read_meta(name)
 	got := decode(png_data) or {
 		return error('decode failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder gives the caller ownership of the pixels.
+		unsafe { got.rgba.free() }
 	}
 	if got.width != w || got.height != h {
 		return error('${name}: size mismatch got ${got.width}x${got.height} want ${w}x${h}')
@@ -60,11 +71,22 @@ fn check_animation(name string) ! {
 	anim := decode_animation(png_data) or {
 		return error('decode_animation failed for ${name}: ${err}')
 	}
+	defer {
+		// The animation owns a separate pixel buffer per frame.
+		for frame in anim.frames {
+			unsafe { frame.image.rgba.free() }
+		}
+		unsafe { anim.frames.free() }
+	}
 	if anim.frames.len != nframes {
 		return error('${name}: frame count got ${anim.frames.len} want ${nframes}')
 	}
 	for i in 0 .. nframes {
 		want := read_golden('${name}_frame_${i:03d}', 'rgba')!
+		defer {
+			// Each reference file has its own pixel buffer.
+			unsafe { want.free() }
+		}
 		cmp_rgba(anim.frames[i].image.rgba, want, '${name} frame ${i}')!
 	}
 }
@@ -72,8 +94,16 @@ fn check_animation(name string) ! {
 fn check_color_corrected(name string) ! {
 	png_data := read_golden('${name}_cc', 'png')!
 	want := read_golden('${name}_cc', 'rgba')!
+	defer {
+		// The reference pixels belong to this check.
+		unsafe { want.free() }
+	}
 	got := decode_color_corrected(png_data, 2.2) or {
 		return error('decode_color_corrected failed for ${name}: ${err}')
+	}
+	defer {
+		// The decoder gives the caller ownership of the pixels.
+		unsafe { got.rgba.free() }
 	}
 	cmp_rgba(got.rgba, want, '${name}_cc')!
 }

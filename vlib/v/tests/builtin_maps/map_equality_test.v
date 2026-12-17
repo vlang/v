@@ -1,3 +1,5 @@
+module main
+
 fn test_map_equality() {
 	a1 := {
 		'a': 1
@@ -35,4 +37,18 @@ fn test_map_equality() {
 	}
 
 	assert a3 == b3
+}
+
+fn test_string_int() {
+	mut m := {
+		'hi': 4
+	}
+	m2 := {
+		'hi': 5
+	}
+	assert m != m2
+	m['hi']++
+	assert m == m2
+	m.delete('hi')
+	assert m != m2
 }

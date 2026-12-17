@@ -44,7 +44,7 @@ import sokol.c as _
 ')
 	directive_order_write_file(root, 'sokol/f/util/sokol_fontstash.h', '')
 	directive_order_write_file(root, 'sokol/f/sokol_gfx.h', '')
-	c_out := os.join_path(root, 'v3_c_directive_order.c')
+	c_out := os.join_path(root, 'v_c_directive_order.c')
 	mut args := [@VEXE, '-b', 'c', '-o', c_out]
 	if portable {
 		args << '-cross'
@@ -56,7 +56,7 @@ import sokol.c as _
 }
 
 fn directive_order_gen_c_dotted_collision() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_dotted_collision_project')
+	root := directive_order_fixture_dir('v_c_directive_order_dotted_collision_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod',
 		"Module { name: 'directive_order_dotted_collision' }\n")
@@ -81,14 +81,14 @@ import foo.bar as _
 
 #define FOO_USER
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_dotted_collision.c')
+	c_out := os.join_path(root, 'v_c_directive_order_dotted_collision.c')
 	result := os.exec([@VEXE, '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_and_run_local_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_local_headers_project')
+	root := directive_order_fixture_dir('v_c_directive_order_local_headers_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_local_headers' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -145,7 +145,7 @@ int multiline_value(void) {
 	return 33;
 }
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_local_headers')
+	bin_out := os.join_path(root, 'v_c_directive_order_local_headers')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', bin_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -155,7 +155,7 @@ int multiline_value(void) {
 }
 
 fn directive_order_gen_and_run_flag_include_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_flag_include_headers_project')
+	root := directive_order_fixture_dir('v_c_directive_order_flag_include_headers_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod',
 		"Module { name: 'directive_order_flag_include_headers' }\n")
@@ -196,7 +196,7 @@ static inline int late_flag_value(void) {
 	return 63;
 }
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_flag_include_headers')
+	bin_out := os.join_path(root, 'v_c_directive_order_flag_include_headers')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', bin_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -206,7 +206,7 @@ static inline int late_flag_value(void) {
 }
 
 fn directive_order_gen_c_extern_after_header() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_extern_after_header_project')
+	root := directive_order_fixture_dir('v_c_directive_order_extern_after_header_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod',
 		"Module { name: 'directive_order_extern_after_header' }\n")
@@ -238,7 +238,7 @@ fn main() {
 
 int native_use(NativeThing* item) { return item->value; }
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_extern_after_header')
+	bin_out := os.join_path(root, 'v_c_directive_order_extern_after_header')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', bin_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -248,7 +248,7 @@ int native_use(NativeThing* item) { return item->value; }
 }
 
 fn directive_order_gen_c_header_declarations() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_header_declarations_project')
+	root := directive_order_fixture_dir('v_c_directive_order_header_declarations_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod',
 		"Module { name: 'directive_order_header_declarations' }\n")
@@ -305,14 +305,14 @@ typedef union TaggedUnionImpl {
 	int value;
 } TaggedUnionAlias;
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_header_declarations.c')
+	c_out := os.join_path(root, 'v_c_directive_order_header_declarations.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', c_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_and_run_header_typedefs() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_header_typedefs_project')
+	root := directive_order_fixture_dir('v_c_directive_order_header_typedefs_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_header_typedefs' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -391,7 +391,7 @@ typedef struct {
 	uint32_t value;
 } NestedThing;
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_header_typedefs')
+	bin_out := os.join_path(root, 'v_c_directive_order_header_typedefs')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', bin_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -401,7 +401,7 @@ typedef struct {
 }
 
 fn directive_order_gen_c_unresolved_system_include() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_unresolved_system_include_project')
+	root := directive_order_fixture_dir('v_c_directive_order_unresolved_system_include_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod',
 		"Module { name: 'directive_order_unresolved_system_include' }\n")
@@ -422,14 +422,14 @@ fn main() {
 	_ = C.dlopen(nil_cstr, 0)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_unresolved_system_include.c')
+	c_out := os.join_path(root, 'v_c_directive_order_unresolved_system_include.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_opaque_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_opaque_headers_project')
+	root := directive_order_fixture_dir('v_c_directive_order_opaque_headers_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_opaque_headers' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -450,14 +450,14 @@ fn main() {}
 
 typedef uint64_t NestedWord;
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_opaque_headers.c')
+	c_out := os.join_path(root, 'v_c_directive_order_opaque_headers.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', c_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_sdk_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_sdk_headers_project')
+	root := directive_order_fixture_dir('v_c_directive_order_sdk_headers_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_sdk_headers' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -502,14 +502,14 @@ fn check_bcrypt() {
 	_ := C.BCryptGenRandom(0, voidptr(0), 0, 0)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_sdk_headers.c')
+	c_out := os.join_path(root, 'v_c_directive_order_sdk_headers.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', c_out, root])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_sdk_mach_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_mach_project')
+	root := directive_order_fixture_dir('v_c_directive_order_mach_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_mach' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -530,14 +530,14 @@ fn main() {
 	C.mach_timebase_info(&tb)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_mach.c')
+	c_out := os.join_path(root, 'v_c_directive_order_mach.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_task_info_reference() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_task_info_project')
+	root := directive_order_fixture_dir('v_c_directive_order_task_info_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_task_info' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -548,14 +548,14 @@ fn main() {
 	_ := C.task_info()
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_task_info.c')
+	c_out := os.join_path(root, 'v_c_directive_order_task_info.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_sdk_timerfd_header() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_timerfd_project')
+	root := directive_order_fixture_dir('v_c_directive_order_timerfd_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_timerfd' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -588,14 +588,14 @@ fn main() {
 	C.timerfd_gettime(fd, &spec)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_timerfd.c')
+	c_out := os.join_path(root, 'v_c_directive_order_timerfd.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_and_run_standard_headers() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_standard_headers_project')
+	root := directive_order_fixture_dir('v_c_directive_order_standard_headers_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_standard_headers' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -645,7 +645,7 @@ static inline int inttypes_macro_widths(void) {
 	return (int) (sizeof(PRId64) + sizeof(PRIuPTR) + sizeof(SCNi64));
 }
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_standard_headers')
+	bin_out := os.join_path(root, 'v_c_directive_order_standard_headers')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', bin_out, root])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -658,7 +658,7 @@ static inline int inttypes_macro_widths(void) {
 }
 
 fn directive_order_gen_c_nested_poll_header() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_poll_project')
+	root := directive_order_fixture_dir('v_c_directive_order_poll_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_poll' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -681,14 +681,14 @@ static inline int poll_user_fd(struct pollfd* item) {
 	return item->fd;
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_poll.c')
+	c_out := os.join_path(root, 'v_c_directive_order_poll.c')
 	result := os.exec([@VEXE, '-cross', '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_rwmutex() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_rwmutex_project')
+	root := directive_order_fixture_dir('v_c_directive_order_rwmutex_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_rwmutex' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -702,7 +702,7 @@ fn main() {
 	println("OK")
 }
 ')
-	bin_out := os.join_path(root, 'v3_c_directive_order_rwmutex')
+	bin_out := os.join_path(root, 'v_c_directive_order_rwmutex')
 	result := os.exec([@VEXE, '-b', 'c', '-o', bin_out, os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	run := os.exec([bin_out])
@@ -712,7 +712,7 @@ fn main() {
 }
 
 fn directive_order_gen_c_shared_runtime() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_shared_runtime_project')
+	root := directive_order_fixture_dir('v_c_directive_order_shared_runtime_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_shared_runtime' }\n")
 	directive_order_write_file(root, 'main.v', 'module main
@@ -725,14 +725,14 @@ fn main() {
 	_ := SharedOnly{}
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_shared_runtime.c')
+	c_out := os.join_path(root, 'v_c_directive_order_shared_runtime.c')
 	result := os.exec([@VEXE, '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
 }
 
 fn directive_order_gen_c_request_extern() string {
-	root := directive_order_fixture_dir('v3_c_directive_order_request_extern_project')
+	root := directive_order_fixture_dir('v_c_directive_order_request_extern_project')
 	defer { os.rmdir_all(root) or {} }
 	directive_order_write_file(root, 'v.mod', "Module { name: 'directive_order_request_extern' }\n")
 	directive_order_write_file(root, 'request.c', 'int request(int code) { return code + 1; }\n')
@@ -746,7 +746,7 @@ fn main() {
 	_ := C.request(7)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_request_extern.c')
+	c_out := os.join_path(root, 'v_c_directive_order_request_extern.c')
 	result := os.exec([@VEXE, '-b', 'c', '-o', '${c_out}', os.join_path(root, 'main.v')])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
@@ -766,7 +766,7 @@ fn main() {
 	_ := C.request(7)
 }
 ')
-	c_out := os.join_path(root, 'v3_c_directive_order_request_macro.c')
+	c_out := os.join_path(root, 'v_c_directive_order_request_macro.c')
 	result := os.exec([@VEXE, os.join_path(root, 'main.v'), '-b', 'c', '-o', '${c_out}'])
 	assert result.exit_code == 0, result.output
 	return os.read_file(c_out) or { panic(err) }
@@ -788,7 +788,7 @@ fn directive_order_count(c_code string, needle string) int {
 }
 
 fn test_c_directives_follow_import_dependency_order() {
-	root := directive_order_fixture_dir('v3_c_directive_order_project')
+	root := directive_order_fixture_dir('v_c_directive_order_project')
 	defer { os.rmdir_all(root) or {} }
 	c_code := directive_order_gen_c(root, true)
 	gfx_define := directive_order_index(c_code, '#define SOKOL_GFX_IMPL')
@@ -806,7 +806,7 @@ fn test_c_directives_follow_import_dependency_order() {
 }
 
 fn test_native_c_directives_preserve_resolved_includes_in_dependency_order() {
-	root := directive_order_fixture_dir('v3_c_directive_order_project')
+	root := directive_order_fixture_dir('v_c_directive_order_project')
 	defer { os.rmdir_all(root) or {} }
 	c_code := directive_order_gen_c(root, false)
 	project_path := os.real_path(root)
@@ -1028,7 +1028,7 @@ fn test_request_named_c_function_keeps_extern_prototype() {
 }
 
 fn test_header_backed_request_macro_does_not_get_extern_prototype() {
-	root := directive_order_fixture_dir('v3_c_directive_order_request_macro_project')
+	root := directive_order_fixture_dir('v_c_directive_order_request_macro_project')
 	defer { os.rmdir_all(root) or {} }
 	c_code := directive_order_gen_c_request_macro(root)
 	// request.h sits beside main.v, and the generated C is compiled elsewhere,

@@ -1,0 +1,7 @@
+vlib/v/tests/embedded_interface_conflicting_method_err.vv:13:1: error: interface `Reader` has conflicting signatures for embedded method `read`
+   11 | }
+   12 |
+   13 | interface Reader {
+      | ~~~~~~~~~~~~~~~~~~
+   14 |     EmbeddedIntReader
+   15 |     TextReader

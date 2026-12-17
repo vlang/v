@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_local_array_const_materialization() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_const_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_const_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	bin := os.join_path(root, 'v3_fixed_array_const')
+	bin := os.join_path(root, 'v_fixed_array_const')
 	src := bin + '.v'
 	os.write_file(src, 'module main
 
@@ -105,7 +105,7 @@ fn main() {
 }
 
 fn test_imported_array_const_storage_uses_module_context() {
-	root := os.join_path(os.vtmp_dir(), 'v3_imported_array_const_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_imported_array_const_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	for sub in ['a', 'b', 'pkg'] {
