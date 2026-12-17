@@ -15954,6 +15954,7 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if expanded := t.try_expand_plain_multi_assign(node) { return expanded }
 	if discarded := t.try_lower_discarded_closure_assign(node) { return discarded }
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }
+	if discarded := t.try_lower_discarded_owned_call(node) { return discarded }
 	if lowered := t.try_lower_mut_optional_view_assign(node) { return lowered }
 	t.update_orm_initialized_fields_for_assignment(node)
 	t.update_sql_query_data_aliases_for_assignment(node)
@@ -16504,6 +16505,19 @@ fn (mut t Transformer) try_lower_discarded_spawn_assign(node Node) ?[]NodeId {
 	lhs := t.first_child_node(node)
 	if lhs.kind != .ident || lhs.value_text() != '_' { return none }
 	return t.lower_discarded_spawn_value(t.child(node, 1))
+}
+
+// try_lower_discarded_owned_call lowers `_ := call()` and `_ = call()` to an expression
+// statement so the ownership-aware discarded-call cleanup releases an owned result.
+fn (mut t Transformer) try_lower_discarded_owned_call(node Node) ?[]NodeId {
+	if isnil(t.tc) || !t.tc.autofree_enabled() || t.cur_fn_manualfree { return none }
+	if node.children_count != 2 || (node.kind == .assign && node.op != .assign) { return none }
+	lhs := t.first_child_node(node)
+	if lhs.kind != .ident || lhs.value_text() != '_' { return none }
+	value_id := t.skip_discarded_spawn_parens(t.child(node, 1))
+	if t.a.node(value_id).kind != .call { return none }
+	stmt := t.make_expr_stmt(value_id)
+	return t.transform_expr_stmt(stmt, t.node_value(stmt))
 }
 
 // lower_discarded_spawn_value lowers the discarded value `id` of a `_` target, in a
@@ -19694,6 +19708,7 @@ fn (mut t Transformer) transform_decl_assign_body(id NodeId, node Node) []NodeId
 	if node.children_count == 0 { return [id] }
 	source_single_decl := node.children_count == 2 && node.pos.is_valid()
 	if discarded := t.try_lower_discarded_spawn_assign(node) { return discarded }
+	if discarded := t.try_lower_discarded_owned_call(node) { return discarded }
 	source_rhs_id := if node.children_count == 2 {
 		t.child(node, 1)
 	} else {
