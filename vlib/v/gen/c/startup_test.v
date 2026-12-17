@@ -28,10 +28,16 @@ fn generate_c(target_args []string, source string) string {
 fn test_generated_startup_matrix() {
 	source := "fn main() {\n\tprintln('hi')\n}\n"
 	// A freestanding executable gets exactly one process entry, per target.
-	for arch in ['amd64', 'arm64', 'i386'] {
+	for arch in ['amd64', 'arm64'] {
 		code := generate_c(['-os', 'linux', '-arch', arch, '-freestanding'], source)
 		assert code.count('_start:') == 1, code
 	}
+	// The linux i386 bare runtime lacks TLS, threads and atomics, so the
+	// driver refuses an explicit -freestanding there.
+	i386 := cmdexec.run(startup_test_vexe, ['-os', 'linux', '-arch', 'i386', '-freestanding', '-o',
+		os.join_path(os.vtmp_dir(), 'v_startup_test_i386_${os.getpid()}.c'), '-e', source])
+	assert i386.exit_code != 0
+	assert i386.output.contains('-freestanding is not supported for a linux i386 target'), i386.output
 	for target_os in ['android', 'termux', 'vinix'] {
 		code := generate_c(['-os', target_os, '-arch', 'amd64', '-freestanding'], source)
 		assert code.count('_start:') == 1, target_os
