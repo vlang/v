@@ -5687,7 +5687,8 @@ An explicit pointer pattern such as `item is &T` requires `*item` to copy the st
 Mapping an array variant inside a `match` branch infers the result element type from the mapper.
 
 Assignments to common struct fields also work through sum type array elements, including
-compound assignments after filtering or smart casting other elements.
+compound assignments after filtering or smart casting other elements. An increment
+or decrement of a common field updates the field in the active variant.
 
 A sum type instance can hold a value of several different types. Use the `type`
 keyword to declare a sum type:
