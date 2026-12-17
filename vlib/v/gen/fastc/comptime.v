@@ -2255,7 +2255,10 @@ fn (mut g Parser) read_comptime_new_expression() !string {
 	layout_key := g.semantic_type_key(layout)
 	init := if fastc_is_numeric_expression_type(layout) {
 		g.comptime_zero_value(typ)!
-	} else if layout_key in g.declared_kinds && g.declared_kinds[layout_key] in [.struct_, .union_] {
+	} else if layout_key in g.declared_kinds && g.declared_kinds[layout_key] in [
+		.struct_,
+		.union_,
+	] {
 		// Union fields have no defaults, so a union starts zeroed, like `T{}`.
 		fastc_register_composite_type(typ, mut g.composite_types)
 		g.render_empty_struct_initializer(layout)
