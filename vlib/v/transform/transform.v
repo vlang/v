@@ -24518,6 +24518,9 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 			lowered := t.lower_array_init_to_runtime(id, array_node)
 			if lowered != id { return lowered }
 		}
+		if t.is_fixed_array_type(clean_value_id) {
+			if lowered := t.transform_fixed_array_init_expr(node) { return lowered }
+		}
 		if is_map_type(clean_value_id) {
 			map_node := Node{
 				kind:           .map_init

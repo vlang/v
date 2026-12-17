@@ -2148,6 +2148,8 @@ Assigning a fixed size array to a new variable copies its elements. For example,
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
 
+A type alias for a fixed size array accepts the same `init:` field as the underlying type.
+
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
