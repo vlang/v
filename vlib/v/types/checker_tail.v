@@ -168,7 +168,7 @@ fn (tc &TypeChecker) diagnostic_type_name(typ &Type) string {
 		return display
 	}
 	prefix := raw.all_before('.')
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return raw
 	}
@@ -196,7 +196,7 @@ fn (tc &TypeChecker) diagnostic_qualified_name(name string) ?string {
 			return module_path + name[module_name.len..]
 		}
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			if module_path != module_name && module_path.ends_with('.${module_name}') {
@@ -8418,7 +8418,7 @@ fn (mut tc TypeChecker) index_module_import_lines_of_new_files(a &flat.FlatAst) 
 	}
 	// Reading and scanning one file does not depend on the others. The pool's
 	// threads keep what they allocate, so the texts outlive the batch.
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	// The index preparation batch may have scanned exactly these files already.
 	prescanned := tc.import_line_prescans.len > 0
 		&& import_line_scans_match(scans, tc.import_line_prescans)
@@ -9796,7 +9796,7 @@ fn (tc &TypeChecker) c_struct_method_module_visible(name string) bool {
 	if module_name in [tc.cur_module, 'builtin'] {
 		return true
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -10541,7 +10541,7 @@ pub fn (tc &TypeChecker) visible_c_fn_module(name string) ?string {
 	if c_fn_module_signature_key(tc.cur_module, name) in tc.c_fn_module_ret_types {
 		return tc.cur_module
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			for module_name in [module_path, module_path.all_after_last('.')] {
@@ -14012,7 +14012,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 		} else {
 			tc.check_node(check_arg_id)
 		}
-		cached_type_ref0 := tc.cached_expr_type_ref(check_arg_id)
+		cached_type_ref0 := unsafe { tc.cached_expr_type_ref(check_arg_id) }
 		if !isnil(cached_type_ref0) && !info.is_variadic && cached_type_ref0 is MultiReturn {
 			expanded_arg_offset += cached_type_ref0.types.len - 1
 		}
@@ -15697,7 +15697,7 @@ fn (tc &TypeChecker) collapsed_field_diagnostic_type(field_name string, target &
 		if expected_id, _ := tc.struct_field_diagnostic_fn_type(param_struct.source_type_id(), field_name, 0) {
 			expected_text := flat.source_type_name(expected_id)
 			semantic_text := call_argument_type_name(expected)
-			imports := tc.current_file_import_info()
+			imports := unsafe { tc.current_file_import_info() }
 			if !isnil(imports) {
 				mut qualified_text := expected_text
 				for alias, module_path in imports.imports {
@@ -19212,7 +19212,7 @@ fn (tc &TypeChecker) selector_declared_value_type_at(id flat.NodeId, node flat.N
 	if int(id) != tc.sel_decl_memo_callee || isnil(tc.cur_scope) || node.children_count == 0 {
 		return tc.selector_declared_value_type(node)
 	}
-	base_cached := !isnil(tc.cached_expr_type_ref(tc.a.child(&node, 0)))
+	base_cached := !isnil(unsafe { tc.cached_expr_type_ref(tc.a.child(&node, 0)) })
 	if tc.sel_decl_memo_id == int(id) && tc.sel_decl_memo_scope == voidptr(tc.cur_scope)
 		&& tc.sel_decl_memo_names == tc.cur_scope.names.len
 		&& tc.sel_decl_memo_lifetime == tc.cur_scope.lifetime
@@ -19453,7 +19453,7 @@ fn (tc &TypeChecker) selector_fn_base_type(base_id flat.NodeId) ?Type {
 			}
 		}
 	}
-	cached_type_ref1 := tc.cached_expr_type_ref(base_id)
+	cached_type_ref1 := unsafe { tc.cached_expr_type_ref(base_id) }
 	if !isnil(cached_type_ref1) {
 		return *cached_type_ref1
 	}
