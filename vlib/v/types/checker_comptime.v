@@ -1545,19 +1545,10 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 				.bit_not { ~value }
 				else { return none }
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the C backend's cast of the operation to its own type.
 			typ := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
-			return comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				comptime_source_type_byte,
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {

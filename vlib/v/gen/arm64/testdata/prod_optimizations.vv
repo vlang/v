@@ -194,6 +194,25 @@ fn stale_copies(mut arr []Wide) string {
 	return '${z.a} ${z.b} ${z2.a} ${z3.a} ${z4.a} ${z4.b} ${s}'
 }
 
+struct Lexer {
+mut:
+	lit string
+}
+
+// lex merges string literals and a slice in one value and stores it into a
+// receiver field: the store must stay even though `lex` reads only `len`.
+@[noinline]
+fn (mut l Lexer) lex(src string, c u8) int {
+	l.lit = if c == `a` {
+		'alpha'
+	} else if c == `b` {
+		src[1..]
+	} else {
+		''
+	}
+	return l.lit.len
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -269,4 +288,7 @@ fn main() {
 		b:    4
 	}
 	println('${pass_outer(pa, pb)} ${pass_outer(pb, pa)}')
+	mut lx := Lexer{}
+	n := lx.lex('xyz', `b`)
+	println('${n} ${lx.lit} ${lx.lex('q', `a`)} ${lx.lit} ${lx.lex('q', `c`)}|${lx.lit}|')
 }

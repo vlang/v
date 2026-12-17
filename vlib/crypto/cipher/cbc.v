@@ -25,11 +25,9 @@ pub fn (mut x Cbc) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		// x.b.free() TODO add?
-		x.iv.free()
-		x.tmp.free()
-	}
+	// x.b.free() TODO add?
+	x.iv.free()
+	x.tmp.free()
 }
 
 // internal

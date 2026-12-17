@@ -1034,6 +1034,57 @@ fn test_connect_with_credentials_and_will() {
 	assert will.delay == 5 * time.second
 }
 
+fn test_connect_password_requires_username() {
+	// MQTT-3.1.2-22 (v3.1.1 only): the password flag must be 0 when the username flag is 0.
+	mut body := []u8{}
+	body << encode_utf8_string('MQTT')!
+	body << u8(4)
+	body << u8(0x40) // password flag only
+	body << u16_bytes(60)
+	body << encode_utf8_string('cid')!
+	body << encode_binary('pw')!
+	if _ := decode(frame(.connect, 0, body)) {
+		assert false, 'decoded CONNECT with password but no username'
+	}
+	if _ := Packet(Connect{
+		options: ConnectOptions{
+			client_id: 'cid'
+			password:  'pw'
+		}
+	}).encode(.v3_1_1) {
+		assert false, 'encoded CONNECT with password but no username'
+	}
+}
+
+fn test_connect_v5_password_without_username_roundtrip() {
+	// MQTT 5.0 3.1.2.9 allows a password without a username (token auth).
+	got := Packet(Connect{
+		options: ConnectOptions{
+			client_id: 'cid'
+			version:   .v5_0
+			password:  'token'
+		}
+	}).encode(.v5_0)!
+	decoded := decode(got)!
+	connect := decoded as Connect
+	assert connect.options.version == .v5_0
+	assert connect.options.username == ''
+	assert connect.options.password == 'token'
+	assert decoded.encode(.v5_0)! == got
+	// The raw v5 flag combination (password without username) is accepted too.
+	mut body := []u8{}
+	body << encode_utf8_string('MQTT')!
+	body << u8(5)
+	body << u8(0x40) // password flag only
+	body << u16_bytes(60)
+	body << u8(0) // empty properties
+	body << encode_utf8_string('cid')!
+	body << encode_binary('pw')!
+	raw := decode(frame(.connect, 0, body))! as Connect
+	assert raw.options.username == ''
+	assert raw.options.password == 'pw'
+}
+
 fn test_publish_roundtrip() {
 	payload := [u8(`2`), `1`, `.`, `5`]
 	for qos in [QoS.at_most_once, .at_least_once, .exactly_once] {

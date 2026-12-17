@@ -448,9 +448,11 @@ fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value 
 
 fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source_type u32) !Value {
 	if left is WideInteger || right is WideInteger { return wide_infix(op, left, right) }
-	// Division and shifts use typed runtime helpers. Other scalar arithmetic
-	// keeps C's integer promotions until a conversion boundary is reached.
-	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power] {
+	// Division and shifts use typed runtime helpers. Cgen wraps `+`, `-` and `*` on
+	// i8, u8, i16 and u16 in their own type. Other scalar arithmetic keeps C's integer
+	// promotions until a conversion boundary is reached.
+	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power]
+		|| (op in [.plus, .minus, .mul] && source_type != flat.source_type_char) {
 		source_type
 	} else {
 		comptime_promoted_integer_type(source_type)
@@ -536,7 +538,13 @@ fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
 	if !e.comptime_mode && custom_integer_width(source_type) == 0 {
 		return e.apply_prefix(op, value)
 	}
-	typ := comptime_promoted_integer_type(e.comptime_numeric_type(source_type))
+	// Cgen wraps a negation or complement of i8, u8, i16 and u16 in its own type.
+	numeric_type := e.comptime_numeric_type(source_type)
+	typ := if numeric_type == flat.source_type_char {
+		comptime_promoted_integer_type(numeric_type)
+	} else {
+		numeric_type
+	}
 	if value is i64 && comptime_is_integer_type(typ) && op in [.minus, .bit_not] {
 		result := if op == .minus { i64(u64(0) - u64(value)) } else { ~value }
 		return Value(e.comptime_integer_cast(result, typ))
