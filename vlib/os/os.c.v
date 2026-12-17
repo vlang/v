@@ -6,6 +6,13 @@ import strings
 // keeps the macOS branch of executable(), while a top-level `$if macos` is resolved
 // for the host that generates it.
 fn C._dyld_get_image_name(image u32) &char
+fn C._dyld_image_count() u32
+fn C._dyld_get_image_header(image u32) voidptr
+
+// The `filetype` of a Mach-O header (`struct mach_header`, after magic, cputype and
+// cpusubtype) and its value for the main executable.
+const macho_header_filetype_offset = 12
+const macho_filetype_execute = u32(2)
 
 // BSD sysctl identifiers stay in V so executable lookup does not require C headers.
 const sysctl_ctl_kern = i32(1)
@@ -15,7 +22,31 @@ const openbsd_kern_proc_args = i32(55)
 const openbsd_kern_proc_argv = i32(1)
 
 @[markused]
-pub const args = arguments()
+pub const args = startup_arguments()
+
+fn startup_arguments() []string {
+	$if !gcboehm ?&& !vgc ?&& !prealloc && !freestanding && !syscalls {
+		// Register before dependent modules install their own exit callbacks.
+		at_exit(free_startup_values) or {}
+	}
+	return arguments()
+}
+
+$if !gcboehm ?&& !vgc ?&& !prealloc {
+	fn free_startup_values() {
+		// Free only the array buffers. The suffixes and environment names are literals,
+		// and the argument strings are released separately.
+		unsafe {
+			wd_at_startup.free()
+			(&array(&windows_temp_env_names)).free()
+			(&array(&executable_suffixes)).free()
+			for arg in args {
+				arg.free()
+			}
+			(&array(&args)).free()
+		}
+	}
+}
 
 fn C.readdir(voidptr) &C.dirent
 
@@ -23,9 +54,9 @@ fn C.readlink(pathname &char, buf &char, bufsiz uint) i32
 
 fn C.getline(voidptr, voidptr, voidptr) i32
 
-fn C.sigaction(i32, voidptr, i32) i32
+fn C.sigaction(sig i32, act voidptr, oldact voidptr) i32
 
-fn C.wait4(pid i32, status &int, options i32, rusage &C.rusage) i32
+fn C.wait4(pid i32, status &i32, options i32, rusage &C.rusage) i32
 
 struct C.rusage {}
 
@@ -253,6 +284,7 @@ pub fn read_file(path string) !string {
 }
 
 // truncate changes the size of the file located in `path` to `len`.
+// Existing bytes are preserved when shrinking, and extensions are filled with zero bytes.
 // Note that changing symbolic links on Windows only works as admin.
 pub fn truncate(path string, len u64) ! {
 	$if freestanding || syscalls {
@@ -263,22 +295,29 @@ pub fn truncate(path string, len u64) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		fp := $if windows {
-			C._wopen(path.to_wide(), o_wronly | o_trunc, 0)
-		} $else {
-			C.open(&char(path.str), o_wronly | o_trunc | C.O_CLOEXEC, 0)
-		}
-		if fp < 0 {
-			return error_posix()
-		}
-		defer {
-			C.close(fp)
-		}
 		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			fp := C._wopen(w_path, o_wronly, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C._chsize_s(fp, len) != 0 {
 				return error_posix()
 			}
 		} $else {
+			fp := C.open(&char(path.str), o_wronly | C.O_CLOEXEC, 0)
+			if fp < 0 {
+				return error_posix()
+			}
+			defer {
+				C.close(fp)
+			}
 			if C.ftruncate(fp, len) != 0 {
 				return error_posix()
 			}
@@ -305,40 +344,79 @@ pub fn rename_dir(src string, dst string) ! {
 		w_dst := dst.replace('/', '\\')
 		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	} $else {
 		ret := C.rename(&char(src.str), &char(dst.str))
 		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	}
 }
 
-// rename renames the file or folder from `src` to `dst`.
-// Use mv to move or rename a file in a platform independent manner.
+// rename renames `src` to the exact path `dst`, replacing an existing file or link.
+// Use mv to move a file into a directory or across volumes. A cross-volume rename
+// fails with EXDEV or Windows ERROR_NOT_SAME_DEVICE (17), which os.is_exist
+// interprets as EEXIST. Errors carry GetLastError on Windows and errno elsewhere.
+// Freestanding and syscall builds use Linux errno numbers on every platform.
+// Windows uses `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`; other systems use `rename(2)`,
+// which replaces `dst` atomically. The tests pin these differences on Windows, Linux and macOS;
+// cases they do not try may differ too:
+// - a link at `dst` is replaced, not followed, but Windows refuses a link to a folder;
+// - Windows refuses a read-only `dst` and a `dst` that is open (as `os.open_file` opens it),
+//   POSIX replaces both;
+// - a folder `src` replaces a file on Windows, and only an empty folder on POSIX;
+// - when `src` and `dst` are hard links to the same file, Windows removes `src`, while POSIX
+//   does nothing and reports success, so `src` is still there;
+// - a separator at the end of `dst` is dropped on Windows: a file at `dst` is replaced, and a
+//   missing `dst` is created. POSIX refuses it, with `ENOTDIR` when a file is at `dst`; when
+//   nothing is, Linux gives `ENOTDIR` and macOS `ENOENT`.
 pub fn rename(src string, dst string) ! {
-	mut rdst := dst
-	if is_dir(rdst) {
-		rdst = join_path_single(rdst.trim_right(path_separator),
-			file_name(src.trim_right(path_separator)))
-	}
 	$if windows {
-		w_src := src.replace('/', '\\')
-		w_dst := rdst.replace('/', '\\')
-		ret := C._wrename(w_src.to_wide(), w_dst.to_wide())
-		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+		w_src := src.replace('/', '\\').to_wide()
+		w_dst := dst.replace('/', '\\').to_wide()
+		defer {
+			// MoveFileExW borrows both buffers allocated by to_wide.
+			unsafe {
+				free(w_src)
+				free(w_dst)
+			}
+		}
+		if C.v_os_move_file_ex_w(w_src, w_dst, movefile_replace_existing) == 0 {
+			// Read the code before any other call can change it.
+			code := int(C.GetLastError())
+			return error_win32(
+				msg:  'failed to rename ${src} to ${dst}: ${get_error_msg(code)}'
+				code: code
+			)
 		}
 	} $else $if freestanding || syscalls {
-		e := bf_rename(src, rdst)
-		if e != 0 {
-			return error_with_code('failed to rename ${src} to ${dst}: errno ${e}', e)
+		code := bf_rename(src, dst)
+		if code != 0 {
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+				code)
 		}
+	} $else $if vlibc ? {
+		e := vlibc_rename(src, dst)
+		if e != .enoerror {
+			return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(int(e))}', int(e))
+		}
+		return
 	} $else {
-		ret := C.rename(&char(src.str), &char(rdst.str))
-		if ret != 0 {
-			return error_posix(msg: 'failed to rename ${src} to ${dst}')
+		if C.rename(&char(src.str), &char(dst.str)) != 0 {
+			code := C.errno
+			return error_posix(
+				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+				code: code
+			)
 		}
 	}
 }
@@ -359,7 +437,13 @@ pub fn cp(src string, dst string, config CopyParams) ! {
 		if is_dir(w_dst) {
 			w_dst = join_path_single(w_dst, file_name(w_src))
 		}
-		if C.CopyFile(w_src.to_wide(), w_dst.to_wide(), config.fail_if_exists) == 0 {
+		wide_src := w_src.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_src) } }
+		wide_dst := w_dst.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_dst) } }
+		if C.CopyFile(wide_src, wide_dst, config.fail_if_exists) == 0 {
 			// we must save error immediately, or it will be overwritten by other API function calls.
 			code := int(C.GetLastError())
 			return error_win32(
@@ -469,8 +553,13 @@ fn vpopen(path string) voidptr {
 	$if windows {
 		mode := 'rb'
 		wpath := path.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		windows_avoid_long_temp_env()
-		return C._wpopen(wpath, mode.to_wide())
+		return C._wpopen(wpath, wmode)
 	} $else {
 		cpath := path.str
 		return C.popen(&char(cpath), c'r')
@@ -522,7 +611,9 @@ pub fn posix_get_error_msg(code int) string {
 		if ptr_text == 0 {
 			return ''
 		}
-		return unsafe { tos3(ptr_text) }
+		// strerror() returns a static buffer that a later call can overwrite, and that
+		// must not be freed with the error that keeps the message.
+		return unsafe { cstring_to_vstring(ptr_text) }
 	}
 }
 
@@ -550,8 +641,11 @@ pub fn system(cmd string) int {
 		flush_stdout()
 		flush_stderr()
 		windows_avoid_long_temp_env()
+		wide_cmd := wcmd.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wide_cmd) } }
 		unsafe {
-			ret = C._wsystem(wcmd.to_wide())
+			ret = C._wsystem(wide_cmd)
 		}
 	} $else {
 		$if ios {
@@ -609,7 +703,10 @@ pub fn exists(path string) bool {
 			// GetFileAttributesW is a Win32 call, so a longPathAware executable can use paths
 			// past MAX_PATH with it, where the CRT's _waccess cannot.
 			p := path.replace('/', '\\')
-			return C.GetFileAttributesW(p.to_wide()) != u32(C.INVALID_FILE_ATTRIBUTES)
+			w_path := p.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			return C.GetFileAttributesW(w_path) != u32(C.INVALID_FILE_ATTRIBUTES)
 		} $else {
 			return C.access(&char(path.str), f_ok) != -1
 		}
@@ -714,15 +811,33 @@ pub fn is_readable(path string) bool {
 // its other attributes. If deletion fails, it attempts to restore the original attributes.
 // A directory symlink or junction is removed itself, without touching its target.
 pub fn rm(path string) ! {
-	$if freestanding || syscalls {
-		// C.remove() unlinks both files and empty directories; try both
-		e := bf_unlink(path)
-		if e == 21 { // EISDIR
-			e2 := bf_rmdir(path)
-			if e2 != 0 {
-				return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e2), e2)
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			// Darwin reports EPERM for directories. Preserve the original error
+			// when a file or symlink cannot be unlinked.
+			mut e := vlibc_unlink(path)
+			if e == .eisdir || e == .eperm {
+				dir_err := vlibc_rmdir(path)
+				if dir_err != .enotdir {
+					e = dir_err
+				}
+			}
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
 			}
 			return
+		}
+	}
+	$if freestanding || syscalls {
+		// bf_unlink translates errors to Linux numbers, including Darwin's EPERM.
+		mut e := bf_unlink(path)
+		if e == 21 || e == 1 { // EISDIR or EPERM
+			dir_err := bf_rmdir(path)
+			if dir_err != 20 { // ENOTDIR
+				e = dir_err
+			}
 		}
 		if e != 0 {
 			return error_with_code('Failed to remove "${path}": ' + fsys_errno_message(e), e)
@@ -732,6 +847,15 @@ pub fn rm(path string) ! {
 	$if !freestanding && !syscalls {
 		mut rc := 0
 		$if windows {
+			// A long-path-aware CRT can delete a literal device name on the first
+			// attempt, before the extended-path retry checks for ambiguous names.
+			if path.len >= windows_max_path && !path.starts_with('\\\\?\\')
+				&& !path.starts_with('\\\\.\\') && win32_reserved_device_component(file_name(path)) {
+				return error_posix(
+					code: C.EINVAL
+					msg:  'Failed to remove "${path}": reserved device name'
+				)
+			}
 			wpath := path.to_wide()
 			defer {
 				// This call owns the wide path passed to the Windows APIs.
@@ -741,10 +865,15 @@ pub fn rm(path string) ! {
 			is_dir_link := attrs != u32(C.INVALID_FILE_ATTRIBUTES)
 				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) != 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_REPARSE_POINT) != 0
+			if is_dir_link {
+				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
+				// even dangling ones; remove_directory_windows opens and deletes only the link itself.
+				remove_directory_windows(path, wpath)!
+				return
+			}
 			mut changed := false
-			// The attributes of a link are its own, so clearing them never touches the target.
 			if attrs != u32(C.INVALID_FILE_ATTRIBUTES)
-				&& (attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0 || is_dir_link)
+				&& attrs & u32(C.FILE_ATTRIBUTE_DIRECTORY) == 0
 				&& attrs & u32(C.FILE_ATTRIBUTE_READONLY) != 0 {
 				without_read_only := attrs & ~u32(C.FILE_ATTRIBUTE_READONLY)
 				new_attrs := if without_read_only == 0 {
@@ -754,24 +883,16 @@ pub fn rm(path string) ! {
 				}
 				changed = C.SetFileAttributesW(wpath, new_attrs)
 			}
-			if is_dir_link {
-				// _wremove (DeleteFileW) refuses directory reparse points with EACCES,
-				// even dangling ones; RemoveDirectoryW deletes only the link itself.
-				if !C.RemoveDirectoryW(wpath) {
-					code := int(C.GetLastError())
-					if changed {
-						C.SetFileAttributesW(wpath, attrs)
-					}
-					return error_win32(
-						msg:  'Failed to remove "${path}"'
-						code: code
-					)
-				}
-				return
-			}
 			rc = C._wremove(wpath)
 			if rc == -1 {
 				code := int(C.errno)
+				// The CRT cannot resolve paths past MAX_PATH when long paths are
+				// disabled in the OS, while listing them (Win32) still works, so
+				// `rmdir_all` and `v wipe-cache` fail with ENOENT on files that
+				// exist. Retry such paths through their extended-length form.
+				if windows_needs_extended_path(path) && rm_windows_extended(path) {
+					return
+				}
 				if changed {
 					C.SetFileAttributesW(wpath, attrs)
 				}
@@ -790,8 +911,23 @@ pub fn rm(path string) ! {
 	}
 }
 
-// rmdir removes a specified directory.
+// rmdir removes the empty directory at `path`.
+// On Windows it also removes a read-only directory, and leaves its attributes
+// as they were when the removal fails. A directory symlink
+// or junction at `path` is removed itself there, without touching its target; on Linux,
+// rmdir refuses a symlink.
 pub fn rmdir(path string) ! {
+	$if !freestanding && !syscalls {
+		$if vlibc ? {
+			e := vlibc_rmdir(path)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('Failed to remove "${path}": ' + posix_get_error_msg(code),
+					code)
+			}
+			return
+		}
+	}
 	$if freestanding || syscalls {
 		e := bf_rmdir(path)
 		if e != 0 {
@@ -801,15 +937,26 @@ pub fn rmdir(path string) ! {
 	}
 	$if !freestanding && !syscalls {
 		$if windows {
-			rc := C.RemoveDirectory(path.to_wide())
-			if !rc {
-				// https://docs.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-removedirectorya - 0 == false, is failure
-				// we must save error immediately, or it will be overwritten by other API function calls.
-				code := int(C.GetLastError())
-				return error_win32(
-					msg:  'Failed to remove "${path}"'
-					code: code
-				)
+			wpath := path.to_wide()
+			defer {
+				// This call owns the wide path passed to the Windows APIs.
+				unsafe { free(wpath) }
+			}
+			remove_directory_windows(path, wpath) or {
+				// Like `os.rm` above, retry paths past MAX_PATH through their
+				// extended-length form, which plain Win32 calls cannot resolve when
+				// long paths are disabled in the OS. `err` keeps the original
+				// attempt's error when the retry also fails.
+				if windows_needs_extended_path(path) {
+					wext := windows_extended_path(path).to_wide()
+					defer {
+						unsafe { free(wext) }
+					}
+					if C.RemoveDirectoryW(wext) {
+						return
+					}
+				}
+				return err
 			}
 		} $else {
 			rc := C.rmdir(&char(path.str))
@@ -1074,7 +1221,20 @@ pub fn executable() string {
 			return res
 		}
 		$if macos {
-			self_path := &char(C._dyld_get_image_name(u32(0)))
+			// The executable is usually image 0, but libraries inserted with
+			// DYLD_INSERT_LIBRARIES (a profiler, a sanitizer runtime) can come first.
+			mut image := u32(0)
+			for i in u32(0) .. C._dyld_image_count() {
+				header := C._dyld_get_image_header(i)
+				// Reads the `filetype` field of the image's Mach-O header.
+				if header != unsafe { nil } && unsafe {
+					*(&u32(&u8(header) + macho_header_filetype_offset))
+				} == macho_filetype_execute {
+					image = i
+					break
+				}
+			}
+			self_path := &char(C._dyld_get_image_name(image))
 			if self_path == unsafe { nil } {
 				return executable_fallback()
 			}
@@ -1173,9 +1333,26 @@ pub fn chdir(path string) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		ret := $if windows { C._wchdir(path.to_wide()) } $else { C.chdir(&char(path.str)) }
-		if ret == -1 {
-			return error_posix()
+		$if vlibc ? {
+			e := vlibc_chdir(path)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('chdir "${path}": ' + posix_get_error_msg(code), code)
+			}
+			return
+		}
+		$if windows {
+			// A `defer` in a branch of an `$if` expression does not run, so this is a block.
+			w_path := path.to_wide()
+			// to_wide allocates a buffer that nothing else holds, so it is freed here.
+			defer { unsafe { free(w_path) } }
+			if C._wchdir(w_path) == -1 {
+				return error_posix()
+			}
+		} $else {
+			if C.chdir(&char(path.str)) == -1 {
+				return error_posix()
+			}
 		}
 	}
 }
@@ -1184,10 +1361,8 @@ pub fn chdir(path string) ! {
 @[manualfree]
 pub fn getwd() string {
 	$if vlibc ? {
-		$if linux && freestanding {
-			wd, e := vlibc_getcwd()
-			return if e == .enoerror { wd } else { '' }
-		}
+		wd, e := vlibc_getcwd()
+		return if e == .enoerror { wd } else { '' }
 	}
 	unsafe {
 		$if freestanding || syscalls {
@@ -1256,31 +1431,24 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 	$if !macos {
 		return 0
 	} $else {
-		cwd := &u8(C.getcwd(0, 4096))
-		if cwd == unsafe { nil } {
+		// Let libc write into the caller's buffer so no libc allocation crosses
+		// into the freestanding allocator.
+		if C.getcwd(buf, size) == unsafe { nil } {
 			return 0
 		}
-		defer {
-			// getcwd allocated the path for this call.
-			unsafe { C.free(cwd) }
-		}
-		// getcwd returned a NUL-terminated, libc-owned string.
-		cwd_len := int(unsafe { C.strlen(&char(cwd)) })
-		// `cwd` is a C string of cwd_len bytes: reading its first byte needs no bounds
-		// that V could check.
-		if cwd_len == 0 || unsafe { cwd[0] } != `/` || cwd_len + 1 + fpath.len >= size {
+		mut dst := &u8(buf)
+		cwd_len := int(unsafe { C.strlen(&char(dst)) })
+		// getcwd wrote a NUL-terminated string into dst.
+		if cwd_len == 0 || unsafe { dst[0] } != `/` || cwd_len + 1 + fpath.len >= size {
 			return 0
 		}
-		if !working_directory_is(&char(cwd)) {
+		if !working_directory_is(&char(dst)) {
 			return 0
 		}
-		// The copies write through raw pointers. They stay inside `buf`: the length of
-		// both parts, the separator and the terminator was compared with `size` above.
+		// The length check above leaves room for the separator, path and terminator.
 		unsafe {
-			mut dst := &u8(buf)
-			C.memcpy(dst, cwd, uint(cwd_len))
 			mut n := cwd_len
-			if cwd[cwd_len - 1] != `/` {
+			if dst[cwd_len - 1] != `/` {
 				dst[n] = `/`
 				n++
 			}
@@ -1297,13 +1465,13 @@ fn relative_path_from_cwd(fpath string, buf voidptr, size int) int {
 // and https://insanecoding.blogspot.com/2007/11/implementing-realpath-in-c.html
 // On Windows, extended-length path prefixes like `\\?\` and `\\?\UNC\` are normalized back
 // to standard DOS and UNC paths.
+// On POSIX, resolution failures return a copy of fpath.
 // Note: this particular rabbit hole is *deep* ...
 @[manualfree]
 pub fn real_path(fpath string) string {
-	$if freestanding || syscalls {
+	$if (freestanding || syscalls) && !(macos && arm64) {
 		return fsys_real_path(fpath)
-	}
-	$if !freestanding && !syscalls {
+	} $else {
 		mut fullpath := [max_path_buffer_size]u8{}
 		mut res := ''
 		$if windows {
@@ -1348,7 +1516,7 @@ pub fn real_path(fpath string) string {
 				res = normalize_windows_extended_path_prefix(unsafe { string_from_wide(pu16_fullpath) })
 			}
 		} $else {
-			mut ret := &char(unsafe { nil })
+			mut resolved := false
 			$if macos {
 				// A path whose first byte is NUL is the empty path to libc, which names
 				// nothing. Behind the directory's name it would name the directory.
@@ -1361,7 +1529,7 @@ pub fn real_path(fpath string) string {
 					mut joined := [max_path_buffer_size]u8{}
 					dir_len := relative_path_from_cwd(fpath, voidptr(&joined[0]), max_path_buffer_size)
 					if dir_len > 0 {
-						ret = &char(C.realpath(&char(&joined[0]), &char(&fullpath[0])))
+						resolved = C.realpath(&char(&joined[0]), &char(&fullpath[0])) != unsafe { nil }
 						failure := C.errno
 						// The directory can be renamed, and its name given to another one, between
 						// the check of that name and the resolution through it. The answer stands
@@ -1371,8 +1539,8 @@ pub fn real_path(fpath string) string {
 						still_named := working_directory_is(&char(&joined[0]))
 						joined[dir_len] = separator
 						if !still_named {
-							ret = &char(unsafe { nil })
-						} else if ret == 0
+							resolved = false
+						} else if !resolved
 							&& failure in [error_code_noent, error_code_notdir, error_code_denied] {
 							// What is missing or unreachable under its full name is so by its relative one.
 							unsafe { res.free() }
@@ -1381,19 +1549,17 @@ pub fn real_path(fpath string) string {
 					}
 				}
 			}
-			if ret == 0 {
-				ret = &char(C.realpath(&char(fpath.str), &char(&fullpath[0])))
+			if !resolved {
+				resolved = C.realpath(&char(fpath.str), &char(&fullpath[0])) != unsafe { nil }
 			}
-			if ret == 0 {
+			if !resolved {
 				unsafe { res.free() }
 				return fpath.clone()
 			}
-			// Note: fullpath is much larger (usually ~4KB), than what C.realpath will
-			// actually fill in the vast majority of the cases => it pays to copy the
-			// resulting string from that buffer, to a shorter one, and then free the
-			// 4KB fullpath buffer.
+			// Clone the borrowed view so the returned string owns its bytes and the
+			// scratch buffer stays on the stack with -autofree.
 			unsafe { res.free() }
-			res = unsafe { tos_clone(&fullpath[0]) }
+			res = unsafe { tos2(&fullpath[0]).clone() }
 		}
 		unsafe { normalize_drive_letter(res) }
 		return res
@@ -1442,7 +1608,18 @@ pub fn wait4(pid int, status &int, options int, rusage voidptr) int {
 	} $else $if windows {
 		panic('os.wait4 not supported on windows')
 	} $else {
-		return C.wait4(pid, status, options, unsafe { &C.rusage(rusage) })
+		mut kernel_status := i32(0)
+		kernel_pointer := if status == unsafe { nil } {
+			&i32(unsafe { nil })
+		} else {
+			&kernel_status
+		}
+		result := C.wait4(pid, kernel_pointer, options, unsafe { &C.rusage(rusage) })
+		if result > 0 && status != unsafe { nil } {
+			// wait4 writes a C int; preserve the public V int output contract.
+			unsafe { *status = int(kernel_status) }
+		}
+		return result
 	}
 }
 
@@ -1519,9 +1696,14 @@ pub fn open_append(path string) !File {
 	mut file := File{}
 	$if windows {
 		wpath := path.replace('/', '\\').to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wpath) } }
 		mode := 'ab'
+		wmode := mode.to_wide()
+		// to_wide allocates a buffer that nothing else holds, so it is freed here.
+		defer { unsafe { free(wmode) } }
 		file = File{
-			cfile: C._wfopen(wpath, mode.to_wide())
+			cfile: C._wfopen(wpath, wmode)
 		}
 	} $else {
 		cpath := path.str

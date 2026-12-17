@@ -1,6 +1,9 @@
+// vtest build: macos && arm64
+
 module arm64
 
 import os
+import v.util.vtest.native_fixture
 
 $if macos && arm64 {
 	import v.parser
@@ -115,6 +118,10 @@ fn main() {
     assert a.total == 12 && a.label == "first"
     assert b.total == 13 && b.label == "second"
     assert first(1).total == 8
+    difference := fn (offset int) fn (int) int {
+        return fn [offset] (value int) int { return offset - value }
+    }(9)(4)
+    assert difference == 5
     job := spawn first(3)
     c := job.wait()
     assert c.total == 10 && c.label == "first"
@@ -124,14 +131,8 @@ fn main() {
 }
 ')!
 	compiler := os.getenv_opt('VEXE') or { @VEXE }
-	mut compiled := os.exec([compiler, '-gc', 'none', '-b', 'arm64', '-o', output, path])
-	if compiled.output.contains('ARM64 support is not compiled into this executable') {
-		// C-only bootstrap compilers omit ARM64 dispatch; build the backend for this regression.
-		bootstrap := os.exec([compiler, '-gc', 'none', '-d', 'skip_fastc', '-compile-backend',
-			'arm64', '-o', test_compiler, os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')])
-		assert bootstrap.exit_code == 0, bootstrap.output
-		compiled = os.exec([test_compiler, '-gc', 'none', '-b', 'arm64', '-o', output, path])
-	}
+	compiled := native_fixture.run('arm64', compiler, test_compiler, [compiler, '-gc', 'none',
+		'-b', 'arm64', '-o', output, path])
 	assert compiled.exit_code == 0, compiled.output
 	assert os.exists(output), compiled.output
 	result := os.exec([output])

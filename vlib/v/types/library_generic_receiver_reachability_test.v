@@ -8,7 +8,7 @@ import v.pref
 // there is no checked type to resolve such a call with, so the methods that a generic
 // body names are reached by name, with what their own bodies name.
 fn test_library_methods_named_by_a_generic_body_are_reached() {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_generic_receiver_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_generic_receiver_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := os.join_path(root, 'main.v')

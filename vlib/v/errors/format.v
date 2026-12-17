@@ -50,6 +50,12 @@ pub fn (mut run DiagnosticRun) formatted_error(kind string, message string, a &f
 		} else {
 			message
 		}
+		// A declaration of a module read from its cache header is reported where its
+		// source declares it.
+		if origin := cached_header_origin(a, file, pos) {
+			result := run.formatted_source_error(kind, action_message, origin.file, origin.pos)
+			return run.append_template_call_stack(result, kind, a, pos)
+		}
 		result := run.formatted_source_error(kind, action_message, file, pos)
 		return run.append_template_call_stack(result, kind, a, pos)
 	}
@@ -63,8 +69,119 @@ pub fn (mut run DiagnosticRun) formatted_error(kind string, message string, a &f
 	} else {
 		message
 	}
+	if origin := cached_header_origin(a, file, n.pos) {
+		result := run.formatted_source_error(kind, action_message, origin.file, origin.pos)
+		return run.append_template_call_stack(result, kind, a, n.pos)
+	}
 	result := run.formatted_source_error(kind, action_message, file, n.pos)
 	return run.append_template_call_stack(result, kind, a, n.pos)
+}
+
+// CachedHeaderOrigin is the place in a module source of a position in its cache header.
+struct CachedHeaderOrigin {
+	file &token.File
+	pos  token.Pos
+}
+
+// cached_header_origin finds where the sources of a module declare what the position `pos`
+// of its cache header `file` shows. A header records no source positions (they would change
+// it, and so every module that depends on it, with each edit above a declaration), so the
+// declaration is looked up by its text: the declaration line of the header, and for a line
+// in its body, that line after it.
+fn cached_header_origin(a &flat.FlatAst, file &token.File, pos token.Pos) ?CachedHeaderOrigin {
+	sources := a.cached_header_module_sources[file.name] or { return none }
+	header := os.read_file(file.name) or { return none }
+	if pos.offset < 0 || pos.offset >= header.len {
+		return none
+	}
+	line_start := header_line_start(header, pos.offset)
+	line := header_line_at(header, line_start)
+	mut declaration_start := line_start
+	for declaration_start > 0 && !header_line_starts_declaration(header_line_at(header,
+		declaration_start)) {
+		declaration_start = header_line_start(header, declaration_start - 1)
+	}
+	declaration_key := header_declaration_key(header_line_at(header, declaration_start))
+	if declaration_key.len == 0 {
+		return none
+	}
+	member_key := if declaration_start == line_start { '' } else { header_declaration_key(line) }
+	if declaration_start != line_start && member_key.len == 0 {
+		return none
+	}
+	span_start := pos.offset - line_start - (line.len - line.trim_left(' \t').len)
+	span_len := int_max(1, int_min(pos.end, line_start + line.len) - pos.offset)
+	span := header[pos.offset..int_min(header.len, pos.offset + span_len)]
+	for source_path in sources {
+		source := os.read_file(source_path) or { continue }
+		mut start := 0
+		mut declaration_found := false
+		for start < source.len {
+			end := source.index_after_('\n', start)
+			line_end := if end < 0 { source.len } else { end }
+			source_line := source[start..line_end]
+			key := if declaration_found { member_key } else { declaration_key }
+			if header_line_has_key(source_line, key) {
+				if declaration_found || member_key.len == 0 {
+					offset := start + (source_line.len - source_line.trim_left(' \t').len) +
+						span_start
+					if span_start >= 0 && offset + span.len <= source.len
+						&& source[offset..offset + span.len] == span {
+						mut origin_file := token.File.unindexed(source_path, source.len)
+						origin_file.index_lines(source)
+						return CachedHeaderOrigin{
+							file: origin_file
+							pos:  token.new_span(pos.id, offset, offset + span.len)
+						}
+					}
+				} else {
+					declaration_found = true
+				}
+			} else if declaration_found && source_line.len > 0 && source_line[0] == `}` {
+				// The body ended without the member: look for another declaration.
+				declaration_found = false
+			}
+			start = line_end + 1
+		}
+	}
+	return none
+}
+
+fn header_line_start(text string, offset int) int {
+	mut start := offset
+	for start > 0 && text[start - 1] != `\n` {
+		start--
+	}
+	return start
+}
+
+fn header_line_at(text string, start int) string {
+	end := text.index_after_('\n', start)
+	return text[start..if end < 0 { text.len } else { end }]
+}
+
+// header_line_starts_declaration reports whether a header line begins a declaration: one
+// at its first column, other than a comment, an attribute or the end of a block.
+fn header_line_starts_declaration(line string) bool {
+	return line.len > 0 && line[0] !in [` `, `\t`, `}`, `/`, `@`, `)`, `]`]
+}
+
+// header_declaration_key is what a source line that declares the same thing as `line` of a
+// header starts with: its text, without the brace that opens a body.
+fn header_declaration_key(line string) string {
+	return line.trim_space().trim_string_right('{').trim_space()
+}
+
+fn header_line_has_key(line string, key string) bool {
+	clean := line.trim_space()
+	if key.len == 0 || !clean.starts_with(key) {
+		return false
+	}
+	if clean.len == key.len {
+		return true
+	}
+	next := clean[key.len]
+	return !(next.is_letter() || next.is_digit() || next == `_`)
 }
 
 // formatted_parser_error renders a parser diagnostic with template call-site context.

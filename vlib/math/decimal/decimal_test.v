@@ -1,6 +1,7 @@
 // Copyright (c) 2019-2026 Alexander Medvednikov. All rights reserved.
 // Use of this source code is governed by an MIT license
 // that can be found in the LICENSE file.
+import json2
 import math.big
 import math.decimal
 
@@ -80,16 +81,20 @@ fn test_from_string_exponent_notation() {
 	assert must_decimal('-0e-${zeros}').is_zero()
 }
 
+const malformed_exponents = ['1e', '1e+', '1e-', 'e1', '.e1', '-e1', '1e--2', '1e+-2', '1e-+2',
+	'1e++2', '1e2-', '1e2+', '1e2e3', '1E2E3', '1e2.0', '1 e2', '1e 2']!
+
 fn test_from_string_rejects_invalid_exponents() {
-	for input in ['1e', '1e+', '1e-', 'e1', '.e1', '-e1', '1e--2', '1e+-2', '1e-+2', '1e++2', '1e2-',
-		'1e2+', '1e2e3', '1E2E3', '1e2.0', '1 e2', '1e 2'] {
+	for input in malformed_exponents {
 		assert_parse_error(input, 'math.decimal: invalid decimal value `${input}`')
 	}
 }
 
+const out_of_range_exponents = ['1e101', '1e-101', '1e+101', '1e2147483648', '1e-2147483648',
+	'1e99999999999999999999', '1e-99999999999999999999', '1e00000000000000101', '1e-00000000000000101']!
+
 fn test_from_string_rejects_exponents_out_of_range() {
-	for input in ['1e101', '1e-101', '1e+101', '1e2147483648', '1e-2147483648', '1e99999999999999999999',
-		'1e-99999999999999999999', '1e00000000000000101', '1e-00000000000000101'] {
+	for input in out_of_range_exponents {
 		assert_parse_error(input, 'math.decimal: exponent out of range `${input}`')
 	}
 }
@@ -246,8 +251,9 @@ fn test_str_fixed_rounds_half_up_and_pads() {
 		['0.000', '4', '0.0000'], ['2.5', '0', '3'], ['-2.5', '0', '-3'],
 		['0.0000001', '8', '0.00000010']] {
 		value := must_decimal(row[0])
+		original_scale := value.scale()
 		assert value.str_fixed(row[1].int())! == row[2], row[0]
-		assert value.scale() == must_decimal(row[0]).scale()
+		assert value.scale() == original_scale
 	}
 	must_decimal('1.2').str_fixed(-1) or {
 		assert err.msg() == 'math.decimal: precision cannot be negative'
@@ -256,10 +262,14 @@ fn test_str_fixed_rounds_half_up_and_pads() {
 	assert false
 }
 
+const division_precision_inputs = ['0.000000000000000000012', '-0.000000000000000000012',
+	'1.000000000000000012']!
+const scaled_divisors = ['1', '1.0', '1.00']!
+
 fn test_division_precision_is_independent_of_operand_scale() {
-	for input in ['0.000000000000000000012', '-0.000000000000000000012', '1.000000000000000012'] {
+	for input in division_precision_inputs {
 		value := must_decimal(input)
-		for divisor in ['1', '1.0', '1.00'] {
+		for divisor in scaled_divisors {
 			result := value / must_decimal(divisor)
 			assert result == value.div_prec(decimal.from_int(1), decimal.default_division_precision)!
 			assert result.scale() == decimal.default_division_precision
@@ -269,4 +279,306 @@ fn test_division_precision_is_independent_of_operand_scale() {
 	assert (must_decimal('0.000000000000000000012') / decimal.from_int(1)).str() == '0'
 	assert (must_decimal('10.00') / must_decimal('4')).str() == '2.5'
 	assert (must_decimal('2') / must_decimal('-3')).str() == '-0.6666666666666667'
+}
+
+fn minor_units_error(value string, precision int) string {
+	must_decimal(value).to_minor_units(precision) or { return err.msg() }
+	return 'no error'
+}
+
+fn test_from_minor_units() {
+	assert decimal.from_minor_units(1999, 2)!.str() == '19.99'
+	assert decimal.from_minor_units(-5, 3)!.str() == '-0.005'
+	assert decimal.from_minor_units(100, 2)!.str() == '1'
+	assert decimal.from_minor_units(100, 2)!.scale() == 2
+	assert decimal.from_minor_units(0, 2)!.is_zero()
+	assert decimal.from_minor_units(min_i64, 0)!.str() == '-9223372036854775808'
+	decimal.from_minor_units(1, -1) or {
+		assert err.msg() == 'math.decimal: precision cannot be negative'
+		return
+	}
+	assert false
+}
+
+fn test_to_minor_units() {
+	assert must_decimal('19.99').to_minor_units(2)! == 1999
+	assert must_decimal('19.9').to_minor_units(2)! == 1990
+	assert must_decimal('5').to_minor_units(2)! == 500
+	assert must_decimal('-0.01').to_minor_units(2)! == -1
+	assert must_decimal('0').to_minor_units(30)! == 0
+	assert must_decimal('1').to_minor_units(18)! == 1_000_000_000_000_000_000
+	assert must_decimal('0.1').to_minor_units(19)! == 1_000_000_000_000_000_000
+	assert must_decimal('5.000').to_minor_units(2)! == 500
+	assert must_decimal('19.990').to_minor_units(2)! == 1999
+	assert must_decimal('0.000').to_minor_units(0)! == 0
+}
+
+fn test_to_minor_units_i64_bounds() {
+	assert must_decimal('9223372036854775807').to_minor_units(0)! == max_i64
+	assert must_decimal('92233720368547758.07').to_minor_units(2)! == max_i64
+	assert must_decimal('-9223372036854775808').to_minor_units(0)! == min_i64
+	assert minor_units_error('9223372036854775808', 0) == 'math.decimal: value does not fit in i64'
+	assert minor_units_error('-9223372036854775809', 0) == 'math.decimal: value does not fit in i64'
+	assert minor_units_error('100000000000000000000', 0) == 'math.decimal: value does not fit in i64'
+	assert minor_units_error('1', 19) == 'math.decimal: value does not fit in i64'
+	assert minor_units_error('-1', 1000000) == 'math.decimal: value does not fit in i64'
+}
+
+fn test_to_minor_units_rejects_inexact_and_negative_precision() {
+	assert minor_units_error('19.999', 2) == 'math.decimal: value has more than 2 decimal places'
+	assert minor_units_error('0.5', 0) == 'math.decimal: value has more than 0 decimal places'
+	assert minor_units_error('1', -1) == 'math.decimal: precision cannot be negative'
+}
+
+const minor_unit_amounts = [i64(0), 1, -1, 1999, -123456789, max_i64, min_i64]!
+const minor_unit_precisions = [0, 2, 6]!
+
+fn test_minor_units_round_trip() {
+	for units in minor_unit_amounts {
+		for precision in minor_unit_precisions {
+			assert decimal.from_minor_units(units, precision)!.to_minor_units(precision)! == units
+		}
+	}
+}
+
+fn test_rem_takes_sign_of_dividend() {
+	assert must_decimal('7').rem(must_decimal('3'))!.str() == '1'
+	assert must_decimal('-7').rem(must_decimal('3'))!.str() == '-1'
+	assert must_decimal('7').rem(must_decimal('-3'))!.str() == '1'
+	assert must_decimal('-7').rem(must_decimal('-3'))!.str() == '-1'
+	// The same signs as `%` on V integers.
+	assert -7 % 3 == -1 && 7 % -3 == 1
+}
+
+fn test_rem_with_fractions() {
+	assert must_decimal('5.5').rem(must_decimal('2'))!.str() == '1.5'
+	assert must_decimal('-7.5').rem(must_decimal('2'))!.str() == '-1.5'
+	assert must_decimal('1').rem(must_decimal('0.3'))!.str() == '0.1'
+	assert must_decimal('-0.75').rem(must_decimal('0.5'))!.str() == '-0.25'
+	assert must_decimal('6').rem(must_decimal('3'))!.is_zero()
+	assert must_decimal('0.2').rem(must_decimal('5'))!.str() == '0.2'
+	must_decimal('1').rem(decimal.zero) or {
+		assert err.msg() == 'math.decimal: cannot divide by zero'
+		return
+	}
+	assert false
+}
+
+// Each row holds a dividend and a divisor, then the quotient and remainder of
+// the truncated, floored and Euclidean conventions.
+const division_conventions = [
+	['-7.5', '2', '-3', '-1.5', '-4', '0.5', '-4', '0.5'],
+	['7.5', '-2', '-3', '1.5', '-4', '-0.5', '-3', '1.5'],
+	['-7.5', '-2', '3', '-1.5', '3', '-1.5', '4', '0.5'],
+	['7.5', '2', '3', '1.5', '3', '1.5', '3', '1.5'],
+	['-6', '3', '-2', '0', '-2', '0', '-2', '0'],
+	['6', '-3', '-2', '0', '-2', '0', '-2', '0'],
+	['-1', '0.3', '-3', '-0.1', '-4', '0.2', '-4', '0.2'],
+	['0.2', '-5', '0', '0.2', '-1', '-4.8', '0', '0.2'],
+	['0', '-5', '0', '0', '0', '0', '0', '0'],
+]
+
+fn test_division_conventions() {
+	for row in division_conventions {
+		a := must_decimal(row[0])
+		b := must_decimal(row[1])
+		results := [
+			[a.div(b, 0, .down)!, a.rem(b)!],
+			[a.floor_div(b)!, a.floor_mod(b)!],
+			[a.div_euclid(b)!, a.mod_euclid(b)!],
+		]
+		for i, result in results {
+			assert result[0].str() == row[2 + 2 * i], '${row} quotient ${i}'
+			assert result[1].str() == row[3 + 2 * i], '${row} remainder ${i}'
+			assert result[0] * b + result[1] == a, '${row} identity ${i}'
+		}
+	}
+}
+
+fn test_floor_and_euclid_reject_zero_divisor() {
+	one := must_decimal('1')
+	mut errors := []string{}
+	one.floor_div(decimal.zero) or { errors << err.msg() }
+	one.floor_mod(decimal.zero) or { errors << err.msg() }
+	one.div_euclid(decimal.zero) or { errors << err.msg() }
+	one.mod_euclid(decimal.zero) or { errors << err.msg() }
+	assert errors == ['math.decimal: cannot divide by zero'].repeat(4)
+}
+
+fn test_sign() {
+	assert must_decimal('-0.5').sign() == -1
+	assert must_decimal('0.000').sign() == 0
+	assert must_decimal('3').sign() == 1
+}
+
+fn test_min_and_max() {
+	a := must_decimal('1.5')
+	b := must_decimal('-2')
+	assert decimal.min(a, b).str() == '-2'
+	assert decimal.max(a, b).str() == '1.5'
+	assert decimal.min(b, a).str() == '-2'
+	assert decimal.max(b, a).str() == '1.5'
+	assert decimal.min(must_decimal('1.10'), must_decimal('1.1')).str() == '1.1'
+	assert decimal.min(must_decimal('1.10'), must_decimal('1.1')).scale() == 2
+	assert decimal.max(must_decimal('1.1'), must_decimal('1.10')).scale() == 1
+}
+
+struct Invoice {
+	total decimal.Decimal
+	tax   ?decimal.Decimal
+	lines []decimal.Decimal
+}
+
+struct Ledger {
+	balances map[string]decimal.Decimal
+}
+
+type StringOrDecimal = string | decimal.Decimal
+type DecimalOrString = decimal.Decimal | string
+
+fn d(s string) decimal.Decimal {
+	return decimal.from_string(s) or { panic(err) }
+}
+
+fn test_to_json_keeps_scale() {
+	assert decimal.zero.to_json() == '0'
+	assert d('10.50').to_json() == '10.50'
+	assert d('-0.001').to_json() == '-0.001'
+	assert d('-0.00').to_json() == '0.00'
+	assert d('1.5e2').to_json() == '150'
+	assert d('12345678901234567890.123456789').to_json() == '12345678901234567890.123456789'
+}
+
+fn test_from_json_number_and_string() {
+	mut a := decimal.zero
+	a.from_json_number('-12.340') or { panic(err) }
+	assert a.coefficient().str() == '-12340'
+	assert a.scale() == 3
+	a.from_json_number('1.5e-2') or { panic(err) }
+	assert a == d('0.015')
+	assert a.scale() == 3
+	mut b := decimal.zero
+	b.from_json_string('19.99') or { panic(err) }
+	assert b == d('19.99')
+	assert b.scale() == 2
+	b.from_json_string('-1.25E+1') or { panic(err) }
+	assert b == d('-12.5')
+}
+
+const invalid_json_numbers = ['', 'abc', ' 10.50', '10.50 ', '+1', '.5', '5.', '007', '-', '1e',
+	'1e+', '0x10', '1_000', 'NaN', 'Infinity']!
+
+fn test_from_json_string_requires_json_number_syntax() {
+	for raw in invalid_json_numbers {
+		mut v := decimal.zero
+		v.from_json_string(raw) or {
+			assert err.msg() == 'math.decimal: invalid JSON number `${raw}`'
+			continue
+		}
+		assert false, 'from_json_string(`${raw}`) should have failed'
+	}
+}
+
+fn test_json2_round_trip() {
+	src := '{"total":10.50,"tax":0.84,"lines":[1,2.25,7.250]}'
+	invoice := json2.decode[Invoice](src)!
+	assert invoice.total.scale() == 2
+	assert invoice.tax or { panic('tax should be set') } == d('0.84')
+	assert invoice.lines.map(it.scale()) == [0, 2, 3]
+	assert json2.encode(invoice) == src
+}
+
+fn test_json2_decodes_strings_null_and_missing_values() {
+	invoice := json2.decode[Invoice]('{"total":"10.50","tax":null,"lines":["0.1","2e1"]}')!
+	assert invoice.total == d('10.50')
+	assert invoice.total.scale() == 2
+	assert invoice.tax == none
+	assert invoice.lines == [d('0.1'), d('20')]
+	missing := json2.decode[Invoice]('{"lines":[]}')!
+	assert missing.total.is_zero()
+	assert missing.tax == none
+	// Outside strict mode a `null` field decodes to zero, like an integer field.
+	assert json2.decode[Invoice]('{"total":null,"lines":[]}')!.total.is_zero()
+}
+
+fn test_json2_root_and_map_values() {
+	assert json2.decode[decimal.Decimal]('-3.10')!.to_json() == '-3.10'
+	assert json2.decode[decimal.Decimal]('"0.007"')!.scale() == 3
+	ledger := json2.decode[Ledger]('{"balances":{"bank":"-5.5","cash":100.00}}')!
+	assert ledger.balances['cash'] or { panic('cash') }.scale() == 2
+	assert ledger.balances['bank'] or { panic('bank') } == d('-5.5')
+	assert json2.encode(ledger) == '{"balances":{"bank":-5.5,"cash":100.00}}'
+}
+
+fn test_json2_rejects_invalid_values() {
+	cases := {
+		'{"total":"abc","lines":[]}': 'invalid JSON number `abc`'
+		'{"total":"","lines":[]}':    'invalid JSON number ``'
+		'{"total":" 1","lines":[]}':  'invalid JSON number ` 1`'
+		'{"total":1e101,"lines":[]}': 'exponent out of range `1e101`'
+		// json2 words these errors itself; only the failure is checked.
+		'{"total":true,"lines":[]}':  ''
+		'{"total":[1],"lines":[]}':   ''
+	}
+	for src, message in cases {
+		json2.decode[Invoice](src) or {
+			assert err.msg().contains(message), '`${src}`: ${err.msg()}'
+			continue
+		}
+		assert false, 'decoding `${src}` should have failed'
+	}
+}
+
+const nonfinite_invoices = ['{total: Infinity, lines: []}', '{total: -Infinity, lines: []}',
+	'{total: NaN, lines: []}']!
+const invalid_hex_numbers = ['0x', '-0x', '0x-1', '0x+1', '0xg', '0x1.5']!
+
+fn test_json2_decodes_json5_numbers() {
+	cases := {
+		'{total: 0x1F, lines: []}':                               '31'
+		'{total: -0X1f, lines: []}':                              '-31'
+		'{total: +0x0, lines: []}':                               '0'
+		'{total: .5, lines: []}':                                 '0.5'
+		'{total: 5., lines: []}':                                 '5'
+		'{total: +1.50, lines: []}':                              '1.50'
+		"{total: '1.25', lines: []}":                             '1.25'
+		// 2^124, beyond 64 bits
+		'{total: 0x10000000000000000000000000000000, lines: []}': '21267647932558653966460912964485513216'
+	}
+	for src, expected in cases {
+		invoice := json2.decode_json5[Invoice](src) or {
+			assert false, '`${src}`: ${err.msg()}'
+			continue
+		}
+		assert invoice.total.to_json() == expected, src
+	}
+	for src in nonfinite_invoices {
+		json2.decode_json5[Invoice](src) or { continue }
+		assert false, 'decoding `${src}` should have failed'
+	}
+	for raw in invalid_hex_numbers {
+		mut v := decimal.zero
+		v.from_json_number(raw) or {
+			assert err.msg() == 'math.decimal: invalid decimal value `${raw}`'
+			continue
+		}
+		assert false, 'from_json_number(`${raw}`) should have failed'
+	}
+}
+
+fn test_json2_sum_types_with_a_string_variant() {
+	// json2 gives a JSON string to the first of `string` and `decimal.Decimal` declared.
+	text := json2.decode[StringOrDecimal]('"x"')!
+	assert text as string == 'x'
+	numeric_text := json2.decode[StringOrDecimal]('"1.5"')!
+	assert numeric_text as string == '1.5'
+	number := json2.decode[StringOrDecimal]('1.50')!
+	assert (number as decimal.Decimal).to_json() == '1.50'
+	quoted := json2.decode[DecimalOrString]('"1.5"')!
+	assert quoted as decimal.Decimal == d('1.5')
+	json2.decode[DecimalOrString]('"x"') or {
+		assert err.msg().contains('invalid JSON number `x`'), err.msg()
+		return
+	}
+	assert false, 'a non-numeric string should not decode into `decimal.Decimal | string`'
 }

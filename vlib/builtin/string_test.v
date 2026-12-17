@@ -122,7 +122,7 @@ fn test_eq_empty_with_freed_string() {
 	assert ('' == s) == true
 }
 
-fn test_sort() {
+fn test_string_sort() {
 	mut vals := [
 		'arr',
 		'an',
@@ -1112,7 +1112,7 @@ fn test_hash() {
 	assert s5.hash() % ((1 << 20) - 1) == 592861
 }
 
-fn test_trim() {
+fn test_string_trim() {
 	assert ''.trim(' ') == ''
 	assert ''.trim('あ') == ''
 	assert 'banana'.trim('bna') == ''
@@ -1853,6 +1853,55 @@ fn test_index_empty_needle() {
 	assert ''.index('a') == none
 }
 
+// naive_index is the reference for the long-needle search below.
+fn naive_index(s string, p string) int {
+	for i := 0; i + p.len <= s.len; i++ {
+		if s[i..i + p.len] == p {
+			return i
+		}
+	}
+	return -1
+}
+
+fn test_index_long_needles() {
+	// Needles over 16 bytes skip to their rarest byte and fall back to KMP when
+	// the candidates keep failing; both must find the first match.
+	marker := '\n#define V_MANUAL_STDLIB_HEADERS 1\n'
+	source := '#define A 1\n#define V_MANUAL 2\n#define V_MANUAL_STDLIB_HEADERS 1\nint x;\n'
+	assert source.index_(marker) == naive_index(source, marker)
+	assert source.index_(marker) > 0
+	assert !source.contains(marker + 'x')
+	assert marker.index_(marker) == 0
+	needle := 'a'.repeat(19) + 'b'
+	periodic := 'a'.repeat(20000)
+	assert periodic.index_(needle) == -1
+	assert (periodic + needle).index_(needle) == 20000
+	assert ('b' + periodic + needle + needle).index_(needle) == 20001
+	spaced := ' '.repeat(5000) + '  x' + ' '.repeat(16)
+	assert spaced.index_(' '.repeat(16) + 'x') == 4986
+	assert spaced.index_('x' + ' '.repeat(16)) == 5002
+	mut seed := u32(12345)
+	for round in 0 .. 400 {
+		// A two- or three-letter alphabet makes partial matches frequent.
+		alphabet := if round % 2 == 0 { 'ab' } else { 'a \n' }
+		mut text := []u8{}
+		text_len := 24 + int(seed % 300)
+		for _ in 0 .. text_len {
+			seed = seed * 1103515245 + 12345
+			text << alphabet[int((seed >> 16) % u32(alphabet.len))]
+		}
+		hay := text.bytestr()
+		seed = seed * 1103515245 + 12345
+		needle_len := 17 + int((seed >> 16) % 8)
+		seed = seed * 1103515245 + 12345
+		from := int((seed >> 16) % u32(hay.len - needle_len + 1))
+		inside := hay[from..from + needle_len]
+		assert hay.index_(inside) == naive_index(hay, inside)
+		outside := inside[..needle_len - 1] + 'c'
+		assert hay.index_(outside) == -1
+	}
+}
+
 fn test_last_index_empty_needle() {
 	for s in ['abc', '', 'é🙂', string{}] {
 		for needle in ['', string{}] {
@@ -2045,4 +2094,37 @@ fn test_string_equality_with_shared_storage_still_compares_lengths() {
 	assert text == text.clone()
 	assert text != 'prefix:other'
 	assert '' == ''.clone()
+}
+
+fn check_rune_iterator(s string) {
+	srunes := s.runes()
+	println('')
+	println('>          s: ${s}')
+	println('>      s.len: ${s.len:-4}')
+	println('> srunes.len: ${srunes.len:-4}')
+	mut itera_ := []rune{}
+	for r in s.runes_iterator() {
+		itera_ << r
+	}
+	println('>   srunes: ${srunes}')
+	println('> iterated: ${itera_}')
+	assert srunes == itera_
+}
+
+fn test_ascii() {
+	check_rune_iterator('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789')
+}
+
+fn test_mixed() {
+	check_rune_iterator('abc,あいうえお,привет,❄☕❀💰')
+}
+
+fn test_emoji_and_for_i_r_in_iterator() {
+	s := '❄☕❀💰'
+	check_rune_iterator(s)
+	srunes := s.runes()
+	for i, r in s.runes_iterator() {
+		eprintln('> i: ${i} | r: ${r}')
+		assert srunes[i] == r
+	}
 }
