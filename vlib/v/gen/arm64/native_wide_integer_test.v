@@ -148,6 +148,7 @@ struct Box {
 mut:
     value u128
 }
+type Big = i128
 const wide_const = u128(0x1234567890abcdef0011223344556677)
 fn check_bits(value voidptr, low u64, high u64, code int) {
     bits := unsafe { *(&WideBits(value)) }
@@ -225,6 +226,19 @@ fn check_compound(start u64, step u64, count int, signed i64) {
     filled = i128(signed)
     filled <<= -count
     check_bits(&filled, 0, 0, 27)
+    // An alias of i128 keeps the signed shift, division and remainder.
+    mut big := Big(signed)
+    big <<= 2
+    big >>= 1
+    check_bits(&big, 0xfffffffffffffff6, 0xffffffffffffffff, 28)
+    big /= Big(-3)
+    check_bits(&big, 3, 0, 29)
+    big = Big(signed)
+    big %= Big(3)
+    check_bits(&big, 0xfffffffffffffffe, 0xffffffffffffffff, 37)
+    big = Big(signed)
+    big >>= count
+    check_bits(&big, 0xffffffffffffffff, 0xffffffffffffffff, 38)
 }
 fn check_literals() {
     above_u64 := u128(0x10000000000000000)
