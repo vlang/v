@@ -126,7 +126,7 @@ $if !v3_backend ? {
 		}
 		sb.write_string(']')
 		res := sb.str()
-		unsafe { sb.free() }
+		 sb.free() 
 		return res
 	}
 }

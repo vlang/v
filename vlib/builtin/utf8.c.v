@@ -23,27 +23,25 @@ pub fn (_str string) to_wide(param ToWideConfig) &u16 {
 		if !param.from_ansi {
 			return wtf8_to_wide(_str)
 		}
-		unsafe {
-			num_chars := (C.MultiByteToWideChar(cp_acp, 0, &char(_str.str), _str.len, 0, 0))
+					num_chars := (C.MultiByteToWideChar(cp_acp, 0, &char(_str.str), _str.len, 0, 0))
 			mut wstr := &u16(malloc_noscan((num_chars + 1) * 2)) // sizeof(wchar_t)
 			if wstr != 0 {
 				C.MultiByteToWideChar(cp_acp, 0, &char(_str.str), _str.len, wstr, num_chars)
 				C.memset(&u8(wstr) + num_chars * 2, 0, 2)
 			}
 			return wstr
-		}
+		
 	} $else {
 		srunes := _str.runes()
 		// The returned buffer holds a copy of each rune.
-		defer { unsafe { srunes.free() } }
-		unsafe {
-			mut result := &u16(vcalloc_noscan((srunes.len + 1) * 2))
+		defer {  srunes.free()  }
+					mut result := &u16(vcalloc_noscan((srunes.len + 1) * 2))
 			for i, r in srunes {
 				result[i] = u16(r)
 			}
 			result[srunes.len] = 0
 			return result
-		}
+		
 	}
 }
 
@@ -57,16 +55,15 @@ pub fn (_str string) to_wide(param ToWideConfig) &u16 {
 @[manualfree; unsafe]
 pub fn string_from_wide(_wstr &u16) string {
 	$if windows {
-		unsafe {
-			wstr_len := C.wcslen(_wstr)
+					wstr_len := C.wcslen(_wstr)
 			return string_from_wide2(_wstr, int(wstr_len))
-		}
+		
 	} $else {
 		mut i := 0
-		for unsafe { _wstr[i] } != 0 {
+		for  _wstr[i]  != 0 {
 			i++
 		}
-		return unsafe { string_from_wide2(_wstr, i) }
+		return  string_from_wide2(_wstr, i) 
 	}
 }
 
@@ -87,8 +84,7 @@ pub fn string_from_wide2(_wstr &u16, len int) string {
 // wtf8_to_wide decodes V's Windows path representation. Unlike strict UTF-8,
 // WTF-8 preserves unpaired UTF-16 surrogates used by Windows file names.
 fn wtf8_to_wide(value string) &u16 {
-	unsafe {
-		mut out := &u16(malloc_noscan((value.len + 1) * 2))
+			mut out := &u16(malloc_noscan((value.len + 1) * 2))
 		mut src := 0
 		mut dst := 0
 		for src < value.len {
@@ -131,7 +127,7 @@ fn wtf8_to_wide(value string) &u16 {
 		}
 		out[dst] = 0
 		return out
-	}
+	
 }
 
 // wtf8_from_wide encodes Windows UTF-16 without losing unpaired surrogates.
@@ -141,18 +137,17 @@ fn wtf8_from_wide(value &u16, len int) string {
 	mut src := 0
 	mut dst := 0
 	for src < len {
-		first := unsafe { value[src] }
+		first :=  value[src] 
 		mut codepoint := u32(first)
 		if first >= 0xd800 && first <= 0xdbff && src + 1 < len {
-			second := unsafe { value[src + 1] }
+			second :=  value[src + 1] 
 			if second >= 0xdc00 && second <= 0xdfff {
 				codepoint = 0x10000 + ((u32(first) - 0xd800) << 10) + (u32(second) - 0xdc00)
 				src++
 			}
 		}
 		src++
-		unsafe {
-			if codepoint < 0x80 {
+					if codepoint < 0x80 {
 				out[dst] = u8(codepoint)
 				dst++
 			} else if codepoint < 0x800 {
@@ -171,12 +166,11 @@ fn wtf8_from_wide(value &u16, len int) string {
 				out[dst + 3] = u8(0x80 | (codepoint & 0x3f))
 				dst += 4
 			}
-		}
+		
 	}
-	unsafe {
-		out[dst] = 0
+			out[dst] = 0
 		return tos(out, dst)
-	}
+	
 }
 
 // wide_to_ansi create an ANSI string, given a windows style string, encoded in UTF-16.
@@ -194,11 +188,11 @@ pub fn wide_to_ansi(_wstr &u16) []u8 {
 			return []u8{}
 		}
 	} $else {
-		s := unsafe { string_from_wide(_wstr) }
+		s :=  string_from_wide(_wstr) 
 		// The temporary UTF-8 string is copied into the terminated byte array.
-		defer { unsafe { s.free() } }
+		defer {  s.free()  }
 		mut str_to := []u8{len: s.len + 1}
-		unsafe { vmemcpy(str_to.data, s.str, s.len) }
+		 vmemcpy(str_to.data, s.str, s.len) 
 		return str_to
 	}
 	return []u8{} // TODO: remove this, bug?

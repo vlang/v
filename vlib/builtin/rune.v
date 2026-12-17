@@ -20,7 +20,7 @@ pub fn (ra []rune) string() string {
 	mut sb := strings.new_builder(ra.len)
 	sb.write_runes(ra)
 	res := sb.str()
-	unsafe { sb.free() }
+	 sb.free() 
 	return res
 }
 
@@ -32,7 +32,7 @@ pub fn (c rune) repeat(count int) string {
 		return c.str()
 	}
 	mut buffer := [5]u8{}
-	res := unsafe { utf32_to_str_no_malloc(u32(c), mut &buffer[0]) }
+	res :=  utf32_to_str_no_malloc(u32(c), mut &buffer[0]) 
 	return res.repeat(count)
 }
 
@@ -41,7 +41,7 @@ pub fn (c rune) repeat(count int) string {
 pub fn (c rune) bytes() []u8 {
 	mut res := []u8{cap: 5}
 	mut buf := &u8(res.data)
-	res.len = unsafe { utf32_decode_to_buffer(u32(c), mut buf) }
+	res.len =  utf32_decode_to_buffer(u32(c), mut buf) 
 	return res
 }
 
@@ -106,23 +106,23 @@ fn (c rune) map_to(mode MapMode) rune {
 	// Binary search
 	for start < end {
 		middle := (start + end) / 2
-		cur_map := unsafe { &rune_maps[middle * rune_maps_columns_in_row] }
-		if c >= u32(unsafe { *cur_map }) && c <= u32(unsafe { *(cur_map + 1) }) {
+		cur_map :=  &rune_maps[middle * rune_maps_columns_in_row] 
+		if c >= u32( *cur_map ) && c <= u32( *(cur_map + 1) ) {
 			offset := if mode in [.to_upper, .to_title] {
-				unsafe { *(cur_map + 2) }
+				 *(cur_map + 2) 
 			} else {
-				unsafe { *(cur_map + 3) }
+				 *(cur_map + 3) 
 			}
 			if offset == rune_maps_ul {
 				// upper, lower, upper, lower, ... sequence
-				cnt := (c - unsafe { *cur_map }) % 2
+				cnt := (c -  *cur_map ) % 2
 				if mode == .to_lower {
 					return c + 1 - cnt
 				}
 				return c - cnt
 			} else if offset == rune_maps_utl {
 				// upper, title, lower, upper, title, lower, ... sequence
-				cnt := (c - unsafe { *cur_map }) % 3
+				cnt := (c -  *cur_map ) % 3
 				if mode == .to_upper {
 					return c - cnt
 				} else if mode == .to_lower {
@@ -132,7 +132,7 @@ fn (c rune) map_to(mode MapMode) rune {
 			}
 			return c + offset
 		}
-		if c < u32(unsafe { *cur_map }) {
+		if c < u32( *cur_map ) {
 			end = middle
 		} else {
 			start = middle + 1

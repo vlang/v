@@ -20,10 +20,9 @@ pub fn utf8_str_len(s string) int {
 // A value that is not a Unicode scalar value (a surrogate half in 0xD800..0xDFFF,
 // or anything above 0x10FFFF) is encoded as U+FFFD, the replacement character.
 pub fn utf32_to_str(code u32) string {
-	unsafe {
-		mut buffer := malloc_noscan(5)
+			mut buffer := malloc_noscan(5)
 		return utf32_to_str_no_malloc(code, mut buffer)
-	}
+	
 }
 
 // utf32_to_str_no_malloc writes the UTF-8 encoding of the code point `code` to `buf`,
@@ -32,11 +31,10 @@ pub fn utf32_to_str(code u32) string {
 // See `utf32_decode_to_buffer` for what is written for an invalid `code`.
 @[manualfree; unsafe]
 pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
-	unsafe {
-		len := utf32_decode_to_buffer(code, mut buf)
+			len := utf32_decode_to_buffer(code, mut buf)
 		buf[len] = 0
 		return tos(buf, len)
-	}
+	
 }
 
 // utf32_decode_to_buffer writes the UTF-8 encoding of the code point `code` to `buf`,
@@ -46,8 +44,7 @@ pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
 // or anything above 0x10FFFF) is encoded as U+FFFD, the replacement character.
 @[manualfree; unsafe]
 pub fn utf32_decode_to_buffer(code u32, mut buf &u8) int {
-	unsafe {
-		icode := int(code) // Prevents doing casts everywhere
+			icode := int(code) // Prevents doing casts everywhere
 		mut buffer := &u8(buf)
 		// The ranges are checked on the unsigned `code`: where `int` has 32 bits,
 		// `icode` is negative for a `code` above 0x7FFFFFFF.
@@ -79,7 +76,7 @@ pub fn utf32_decode_to_buffer(code u32, mut buf &u8) int {
 		buffer[0] = 0xef
 		buffer[1] = 0xbf
 		buffer[2] = 0xbd
-	}
+	
 	return 3
 }
 
@@ -119,7 +116,7 @@ fn utf8_decode_rune(_bytes &u8, available_len int) (rune, int) {
 	if available_len <= 0 {
 		return 0, 0
 	}
-	b0 := unsafe { _bytes[0] }
+	b0 :=  _bytes[0] 
 	if b0 < 0x80 {
 		return rune(b0), 1
 	}
@@ -138,7 +135,7 @@ fn utf8_decode_rune(_bytes &u8, available_len int) (rune, int) {
 	if available_len < char_len {
 		return utf8_replacement_rune, 1
 	}
-	b1 := unsafe { _bytes[1] }
+	b1 :=  _bytes[1] 
 	if !utf8_is_continuation(b1) {
 		return utf8_replacement_rune, 1
 	}
@@ -151,7 +148,7 @@ fn utf8_decode_rune(_bytes &u8, available_len int) (rune, int) {
 	if b0 == 0xed && b1 >= 0xa0 {
 		return utf8_replacement_rune, 1
 	}
-	b2 := unsafe { _bytes[2] }
+	b2 :=  _bytes[2] 
 	if !utf8_is_continuation(b2) {
 		return utf8_replacement_rune, 1
 	}
@@ -164,7 +161,7 @@ fn utf8_decode_rune(_bytes &u8, available_len int) (rune, int) {
 	if b0 == 0xf4 && b1 > 0x8f {
 		return utf8_replacement_rune, 1
 	}
-	b3 := unsafe { _bytes[3] }
+	b3 :=  _bytes[3] 
 	if !utf8_is_continuation(b3) {
 		return utf8_replacement_rune, 1
 	}
@@ -196,10 +193,10 @@ pub fn utf8_str_visible_length(s string) int {
 pub fn string_to_ansi_not_null_terminated(_str string) []u8 {
 	wstr := _str.to_wide()
 	// to_wide allocates a buffer that nothing else holds, so it is freed here.
-	defer { unsafe { free(wstr) } }
+	defer {  free(wstr)  }
 	mut ansi := wide_to_ansi(wstr)
 	if ansi.len > 0 {
-		unsafe { ansi.len-- } // remove tailing zero
+		 ansi.len--  // remove tailing zero
 	}
 	return ansi
 }

@@ -17,14 +17,14 @@ fn fast_string_eq(a string, b string) bool {
 	$if prod && !tinyc && !msvc && !native {
 		return string_bytes_equal(a.str, b.str, b.len)
 	}
-	return unsafe { C.memcmp(a.str, b.str, b.len) == 0 }
+	return  C.memcmp(a.str, b.str, b.len) == 0 
 }
 
 @[inline]
 fn map_hash_string(pkey voidptr) u64 {
-	key := unsafe { &string(pkey) }
+	key :=  &string(pkey) 
 	$if prod && !tinyc && !msvc {
-		return unsafe { map_hash_bytes(key.str, key.len) }
+		return  map_hash_bytes(key.str, key.len) 
 	} $else {
 		// map_hash_bytes counts on a C compiler that folds its byte loads and has a
 		// 128-bit product. Without both, the 64-bit multiplication that `wyhash`
@@ -45,17 +45,15 @@ const map_hash_k2 = u64(0x4b33a62ed433d4a3)
 // hash for any byte order; an optimizing compiler folds it into one load.
 @[inline; unsafe]
 fn map_hash_word(p &u8) u64 {
-	unsafe {
-		return u64(p[0]) | (u64(p[1]) << 8) | (u64(p[2]) << 16) | (u64(p[3]) << 24) | (u64(p[4]) << 32) | (u64(p[5]) << 40) | (u64(p[6]) << 48) | (u64(p[7]) << 56)
-	}
+			return u64(p[0]) | (u64(p[1]) << 8) | (u64(p[2]) << 16) | (u64(p[3]) << 24) | (u64(p[4]) << 32) | (u64(p[5]) << 40) | (u64(p[6]) << 48) | (u64(p[7]) << 56)
+	
 }
 
 // map_hash_half returns the 4 bytes at `p` as a little-endian word.
 @[inline; unsafe]
 fn map_hash_half(p &u8) u64 {
-	unsafe {
-		return u64(p[0]) | (u64(p[1]) << 8) | (u64(p[2]) << 16) | (u64(p[3]) << 24)
-	}
+			return u64(p[0]) | (u64(p[1]) << 8) | (u64(p[2]) << 16) | (u64(p[3]) << 24)
+	
 }
 
 // map_hash_bytes hashes the `len` bytes at `key` with wyhash's 128-bit product
@@ -71,8 +69,7 @@ fn map_hash_half(p &u8) u64 {
 // Its products and sums wrap by design, also under `-check-overflow`.
 @[ignore_overflow; noinline; unsafe]
 fn map_hash_bytes(key &u8, len int) u64 {
-	unsafe {
-		mut p := key
+			mut p := key
 		mut seed := map_hash_k0 ^ (u64(len) * map_hash_k2)
 		if len <= 16 {
 			mut a := u64(0)
@@ -97,25 +94,25 @@ fn map_hash_bytes(key &u8, len int) u64 {
 		}
 		// The last 16 bytes of the key, which overlap the ones already mixed.
 		return C._wymix(map_hash_word(p + left - 16) ^ map_hash_k1, map_hash_word(p + left - 8) ^ seed)
-	}
+	
 }
 
 fn map_hash_int_1(pkey voidptr) u64 {
-	return C.wyhash64(*unsafe { &u8(pkey) }, 0)
+	return C.wyhash64(* &u8(pkey) , 0)
 }
 
 fn map_hash_int_2(pkey voidptr) u64 {
-	return C.wyhash64(*unsafe { &u16(pkey) }, 0)
+	return C.wyhash64(* &u16(pkey) , 0)
 }
 
 @[inline]
 fn map_hash_int_4(pkey voidptr) u64 {
-	return C.wyhash64(*unsafe { &u32(pkey) }, 0)
+	return C.wyhash64(* &u32(pkey) , 0)
 }
 
 @[inline]
 fn map_hash_int_8(pkey voidptr) u64 {
-	return C.wyhash64(*unsafe { &u64(pkey) }, 0)
+	return C.wyhash64(* &u64(pkey) , 0)
 }
 
 fn map_hash_int_16(pkey voidptr) u64 {
@@ -123,7 +120,7 @@ fn map_hash_int_16(pkey voidptr) u64 {
 	// through the pointer, because a key in a map is only as aligned as the
 	// storage it was moved into.
 	mut halves := [2]u64{}
-	unsafe { C.memcpy(&halves[0], pkey, 16) }
+	 C.memcpy(&halves[0], pkey, 16) 
 	return C.wyhash64(halves[0], halves[1])
 }
 
@@ -176,7 +173,7 @@ fn map_enum_fn(kind int, esize int) voidptr {
 			return voidptr(map_clone_int_1)
 		}
 	}
-	return unsafe { nil }
+	return  nil 
 }
 
 // Build a compact dense table before committing a deletion. Keys and values
@@ -189,27 +186,26 @@ fn (d &DenseArray) compacted_without(removed int) DenseArray {
 		cap:         capacity
 		len:         0
 		deletes:     0
-		keys:        unsafe { nil }
-		values:      unsafe { nil }
-		all_deleted: unsafe { nil }
+		keys:         nil 
+		values:       nil 
+		all_deleted:  nil 
 	}
 	mut published := false
 	defer {
-		if !published { unsafe { result.free_storage() } }
+		if !published {  result.free_storage()  }
 	}
 	$if v3_backend ? {
 		result.keys = dense_array_allocate(u64(capacity) * u64(d.key_bytes), d.key_alignment)
 		result.values = dense_array_allocate(u64(capacity) * u64(d.value_bytes), d.value_alignment)
 	} $else {
-		result.keys = unsafe { malloc(__at_least_one(u64(capacity) * u64(d.key_bytes))) }
-		result.values = unsafe { malloc(__at_least_one(u64(capacity) * u64(d.value_bytes))) }
+		result.keys =  malloc(__at_least_one(u64(capacity) * u64(d.key_bytes))) 
+		result.values =  malloc(__at_least_one(u64(capacity) * u64(d.value_bytes))) 
 	}
 	for i in 0 .. d.len {
 		if i == removed || !d.has_index(i) { continue }
-		unsafe {
-			vmemcpy(result.key(result.len), d.key(i), d.key_bytes)
+					vmemcpy(result.key(result.len), d.key(i), d.key_bytes)
 			if d.value_bytes != 0 { vmemcpy(result.value(result.len), d.value(i), d.value_bytes) }
-		}
+		
 		result.len++
 	}
 	published = true
@@ -220,17 +216,15 @@ fn (d &DenseArray) compacted_without(removed int) DenseArray {
 @[unsafe]
 fn (d &DenseArray) free_storage() {
 	$if v3_backend ? {
-		unsafe {
-			if d.keys != nil { dense_array_free(d.keys, d.key_alignment) }
+					if d.keys != nil { dense_array_free(d.keys, d.key_alignment) }
 			if d.values != nil { dense_array_free(d.values, d.value_alignment) }
-		}
+		
 	} $else {
-		unsafe {
-			free(d.keys)
+					free(d.keys)
 			free(d.values)
-		}
+		
 	}
-	unsafe { free(d.all_deleted) }
+	 free(d.all_deleted) 
 }
 
 @[inline]

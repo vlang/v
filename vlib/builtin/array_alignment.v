@@ -26,7 +26,7 @@ fn data_alignment_exponent(alignment uint) u8 {
 fn (mut a array) set_data_alignment(alignment uint) {
 	exponent := u32(data_alignment_exponent(alignment))
 	bits := u32(a.flags) & ~array_alignment_mask
-	a.flags = unsafe { ArrayFlags(bits | (exponent << array_alignment_shift)) }
+	a.flags =  ArrayFlags(bits | (exponent << array_alignment_shift)) 
 }
 
 @[inline]
@@ -36,7 +36,7 @@ fn (a &array) storage_flags(noscan bool) ArrayFlags {
 	if noscan {
 		flags |= u32(ArrayFlags.noscan_data)
 	}
-	return unsafe { ArrayFlags(flags) }
+	return  ArrayFlags(flags) 
 }
 
 fn alloc_array_data_aligned(total_size u64, alignment uint, zero bool) voidptr {
@@ -45,20 +45,19 @@ fn alloc_array_data_aligned(total_size u64, alignment uint, zero bool) voidptr {
 	raw := if zero {
 		vcalloc(allocation_size)
 	} else {
-		unsafe { malloc_uninit(allocation_size) }
+		 malloc_uninit(allocation_size) 
 	}
 	header_size := uint(array_data_header_size())
 	prefix := header_size + uint(array_grow_link_size())
 	padding := (alignment - (uint(raw) + prefix) % alignment) % alignment
-	unsafe {
-		data := &u8(raw) + prefix + padding
+			data := &u8(raw) + prefix + padding
 		header := &ArrayDataHeader(data - header_size)
 		header.allocation = raw
 		header.has_slices = false
 		header.retained_fixed_views = false
 		init_array_grow_link(header)
 		return data
-	}
+	
 }
 
 fn __new_array_aligned(mylen int, capacity int, element_size int, alignment uint) array {
@@ -88,7 +87,7 @@ fn new_array_from_c_array_aligned(length int, capacity int, element_size int, so
 		element_size, alignment)
 	result.len = length
 	if length > 0 {
-		unsafe { vmemcpy(result.data, source, u64(length) * u64(element_size)) }
+		 vmemcpy(result.data, source, u64(length) * u64(element_size)) 
 	}
 	return result
 }
