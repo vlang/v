@@ -3,7 +3,7 @@ import os
 import v.tempname
 
 fn orm_join_sql_attr_run(name string, src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -20,7 +20,7 @@ fn orm_join_sql_attr_run(name string, src string) string {
 }
 
 fn orm_join_sql_attr_compile(name string, src string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -38,7 +38,7 @@ fn orm_join_sql_attr_write_project_file(root string, rel string, src string) {
 }
 
 fn orm_join_sql_attr_run_batch(cases map[string]string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_orm_sql_attr_batch_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_orm_sql_attr_batch_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	mut imports := []string{cap: cases.len}
@@ -63,7 +63,7 @@ fn orm_join_sql_attr_run_batch(cases map[string]string) {
 }
 
 fn orm_join_sql_attr_run_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_project_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -80,7 +80,7 @@ fn orm_join_sql_attr_run_project(name string, files map[string]string) string {
 	return run.output.trim_space()
 }
 
-fn test_v3_orm_update_call_and_cast_values() {
+fn test_v_orm_update_call_and_cast_values() {
 	out := orm_join_sql_attr_run('orm_update_call_and_cast_values', "import db.sqlite
 import encoding.html
 
@@ -182,7 +182,7 @@ fn main() {
 	assert out == ''
 }
 
-fn test_v3_static_where_and_join_sql_attribute_regressions() {
+fn test_v_static_where_and_join_sql_attribute_regressions() {
 	mut static_cases := {
 		'orm_limit_zero':            "import db.sqlite
 

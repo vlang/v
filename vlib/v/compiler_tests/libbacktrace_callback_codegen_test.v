@@ -6,7 +6,7 @@ fn test_libbacktrace_callback_codegen_matches_header() {
 		return
 	}
 	vroot := @VEXEROOT
-	temp_dir := os.join_path(os.vtmp_dir(), 'v3_libbacktrace_callback_${tempname.unique_token()}')
+	temp_dir := os.join_path(os.vtmp_dir(), 'v_libbacktrace_callback_${tempname.unique_token()}')
 	os.mkdir(temp_dir)!
 	defer {
 		os.rmdir_all(temp_dir) or {}

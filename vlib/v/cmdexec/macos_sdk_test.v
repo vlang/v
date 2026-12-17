@@ -3,7 +3,7 @@ module cmdexec
 import os
 
 fn test_macos_sdk_cache_requires_matching_selection_and_existing_sdk() {
-	test_dir := os.join_path(os.temp_dir(), 'v3_macos_sdk_cache_${os.getpid()}')
+	test_dir := os.join_path(os.temp_dir(), 'v_macos_sdk_cache_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {

@@ -74,8 +74,8 @@ fn test_inferred_anonymous_struct_uses_position_source_file() {
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	t.materialize_inferred_anonymous_structs()
 
-	dep_name := 'dep.AnonStruct_v3_inferred_${dep_struct_id}'
-	main_name := 'AnonStruct_v3_inferred_${main_struct_id}'
+	dep_name := 'dep.AnonStruct_inferred_${dep_struct_id}'
+	main_name := 'AnonStruct_inferred_${main_struct_id}'
 	assert tc.struct_files[flat.source_type_id(dep_name)] == dep_file
 	assert tc.struct_modules[flat.source_type_id(dep_name)] == 'dep'
 	assert tc.struct_files[flat.source_type_id(main_name)] == main_file
@@ -108,7 +108,7 @@ fn test_inferred_anonymous_structs_reuse_their_semantic_shape() {
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	assert t.materialize_inferred_anonymous_structs()
 
-	shared_name := 'AnonStruct_v3_inferred_${first_struct_id}'
+	shared_name := 'AnonStruct_inferred_${first_struct_id}'
 	assert a.nodes[int(first_struct_id)].typ_text() == shared_name
 	assert a.nodes[int(second_struct_id)].typ_text() == shared_name
 	assert a.nodes[int(different_struct_id)].typ_text() != shared_name
@@ -148,7 +148,7 @@ fn test_inferred_anonymous_struct_name_does_not_replace_user_struct() {
 	main_file := '/tmp/project/main.v'
 	a.source_files[1] = token.File.unindexed(main_file, 1)
 	struct_id, value_id := add_inferred_anonymous_struct(mut a, 1)
-	colliding_name := 'AnonStruct_v3_inferred_${struct_id}'
+	colliding_name := 'AnonStruct_inferred_${struct_id}'
 	a.add_node(flat.Node{
 		kind:  .struct_decl
 		value: colliding_name
@@ -190,7 +190,7 @@ fn test_prepared_selfhost_transform_materializes_before_preparing() {
 	tc.file_modules[main_file] = 'main'
 	tc.register_synth_type(value_id, types.Type(types.int_))
 	assert materialize_inferred_anonymous_structs_before_prepare(mut a, &tc)
-	name := 'AnonStruct_v3_inferred_${struct_id}'
+	name := 'AnonStruct_inferred_${struct_id}'
 	mut prepared := prepare_selfhost_transform(&a, &tc, true)
 	assert flat.source_type_id(name) in prepared.transformer.structs
 	_, _, errors, _, _ := transform_prepared_selfhost_owned(mut prepared, mut a, &tc, map[string]bool{}, unsafe { nil })

@@ -1,0 +1,123 @@
+module main
+
+
+fn C.exit(int)
+fn C.alarm(u32) u32
+fn C.malloc(uint) voidptr
+fn C.free(voidptr)
+fn C.memcpy(voidptr, voidptr, uint) voidptr
+fn C.mkstemp(voidptr) i32
+fn C.unlink(voidptr) i32
+fn C.close(i32) i32
+fn C.fork() i32
+fn C.waitpid(i32, &i32, i32) i32
+fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
+fn C.v_filelock_unlock(i32, u64, u64) i32
+fn C.v_flat_payload_ptr_get(voidptr, uint) voidptr
+fn C.v_flat_payload_ptr_set(voidptr, uint, voidptr)
+fn print_backtrace_skipping_top_frames(skipframes int) bool { return false }
+fn map__get_and_set(m &map[string]i64, key voidptr, fallback voidptr) voidptr { return 0 }
+
+
+__global g_main_argc = int(0)
+__global g_main_argv = unsafe { nil }
+fn arguments() []string { return []string{} }
+
+
+fn check_panic() { panic("native panic message") }
+
+fn check_child(pid i32) {
+	mut status := i32(0)
+	if C.waitpid(pid, &status, 0) != pid || status != 0 { C.exit(10) }
+}
+fn check_filelock() {
+	C.alarm(5)
+	name := "/tmp/v-native-filelock-XXXXXX"
+	path := C.malloc(128)
+	C.memcpy(path, name.str, uint(name.len + 1))
+	fd := C.mkstemp(path)
+	if fd < 0 { C.exit(1) }
+	if C.v_filelock_lock(fd, 1, 1, 2, 3) != 0 { C.exit(2) }
+	child := C.fork()
+	if child < 0 { C.exit(3) }
+	if child == 0 {
+		if C.v_filelock_lock(fd, 0, 1, 2, 1) == 0 { C.exit(4) }
+		if C.v_filelock_lock(fd, 1, 1, 6, 1) != 0 { C.exit(5) }
+		C.exit(0)
+	}
+	check_child(child)
+	if C.v_filelock_unlock(fd, 2, 3) != 0 { C.exit(6) }
+	if C.v_filelock_lock(fd, 0, 0, 2, 3) != 0 { C.exit(7) }
+	reader := C.fork()
+	if reader < 0 { C.exit(8) }
+	if reader == 0 {
+		if C.v_filelock_lock(fd, 0, 1, 2, 1) != 0 { C.exit(11) }
+		if C.v_filelock_lock(fd, 1, 1, 2, 1) == 0 { C.exit(12) }
+		C.exit(0)
+	}
+	check_child(reader)
+	C.v_filelock_unlock(fd, 2, 3)
+	C.close(fd)
+	C.unlink(path)
+	C.free(path)
+	C.alarm(0)
+}
+
+fn check_payload_pointer() {
+	base := C.malloc(24)
+	C.v_flat_payload_ptr_set(base, 0, unsafe { nil })
+	C.v_flat_payload_ptr_set(base, 1, unsafe { nil })
+	mut payload := i64(73)
+	C.v_flat_payload_ptr_set(base, 2, &payload)
+	if C.v_flat_payload_ptr_get(base, 0) != unsafe { nil } { C.exit(1) }
+	pointer := &i64(C.v_flat_payload_ptr_get(base, 2))
+	if pointer != &payload || unsafe { *pointer } != 73 { C.exit(2) }
+	unsafe { *pointer = 91 }
+	if payload != 91 { C.exit(3) }
+	C.free(base)
+}
+
+fn check_string_ordering() {
+	if !("alpha" < "beta") { C.exit(1) }
+	if "beta" < "alpha" { C.exit(2) }
+	if "same" < "same" { C.exit(3) }
+	if !("prefix" < "prefix suffix") { C.exit(4) }
+	if "prefix suffix" < "prefix" { C.exit(5) }
+}
+
+fn check_backtrace() {
+	if print_backtrace_skipping_top_frames(1000) { C.exit(1) }
+}
+
+fn check_map_get_and_set() {
+	mut values := map[string]i64{}
+	key := "new"
+	fallback := i64(3)
+	slot := &i64(map__get_and_set(&values, &key, &fallback))
+	unsafe { *slot += 4 }
+	if values["new"] != 7 { C.exit(1) }
+	replacement := i64(99)
+	same := &i64(map__get_and_set(&values, &key, &replacement))
+	if same != slot || values["new"] != 7 || values.len != 1 { C.exit(2) }
+}
+
+fn main() {
+	args := arguments()
+	if args.len != 2 { C.exit(100) }
+	case_name := args[1]
+	if case_name == "panic" {
+		check_panic()
+	} else if case_name == "filelock" {
+		check_filelock()
+	} else if case_name == "payload_pointer" {
+		check_payload_pointer()
+	} else if case_name == "string_ordering" {
+		check_string_ordering()
+	} else if case_name == "backtrace" {
+		check_backtrace()
+	} else if case_name == "map_get_and_set" {
+		check_map_get_and_set()
+	} else {
+		C.exit(101)
+	}
+}
