@@ -1,0 +1,14 @@
+vlib/v/checker/tests/orm_order_by_call_with_args_error.vv:14:27: error: ORM: `Aa` structure has no field with name `lower`.
+2 possibilities: `id`, `title`.
+   12 | 
+   13 |     rows := sql db {
+   14 |         select from Aa order by lower(title)
+      |                                 ~~~~~
+   15 |     }!
+   16 |
+vlib/v/checker/tests/orm_order_by_call_with_args_error.vv:17:2: error: `println` can not print void expressions
+   15 |     }!
+   16 | 
+   17 |     println(rows)
+      |     ~~~~~~~~~~~~~
+   18 | }
