@@ -2618,7 +2618,9 @@ fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, targ
 				result << t.make_none_return_stmt()
 			} else if t.is_optional_type_name(t.cur_fn_ret_type)
 				&& t.return_expr_is_propagated_err(inner_id, target_type_id) {
-				result << t.make_none_return_stmt_with_err_expr(t.transform_expr(inner_id))
+				err_value := t.transform_expr(inner_id)
+				t.drain_pending(mut result)
+				result << t.make_none_return_stmt_with_err_expr(err_value)
 			} else if inner.kind == .block && target_name != '' {
 				result << t.if_value_branch_block(inner_id, target_name, target_type_id)
 			} else if t.node_type(inner_id) == flat.source_type_void && target_name == '' {
