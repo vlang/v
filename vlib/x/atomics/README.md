@@ -49,8 +49,21 @@ always use sequential consistency.
 
 Narrow types (`i8`, `i16`, `u8`, `u16`) use sequentially consistent byte and halfword
 operations from the bundled C atomic helpers. These operations access only the addressed
-value, including on big-endian targets. Use `i64`/`u64` on 64-bit targets or `i32`/`u32`
-on 32-bit targets for pointer-sized values.
+value, including on big-endian targets. `isize` and `usize` are also accepted as
+pointer-sized types; V marks them deprecated, so prefer the explicit widths.
+
+`Atomic[T]` provides the same operations as methods:
+
+```v ignore
+import x.atomics
+
+a := atomics.new_atomic(u64(0))
+a.add(u64(1), .seq_cst)
+assert a.load(.seq_cst) == 1
+```
+
+The wrapped value must keep a stable address: do not copy or move an `Atomic` while another
+thread can access it.
 
 ## Memory ordering
 
