@@ -43,6 +43,12 @@ fn c_string() &u8 {
 	return unsafe { nil }
 }
 
+struct C.FILE {}
+
+fn c_handle() &C.FILE {
+	return unsafe { nil }
+}
+
 fn main() {
 	_ := unsafe_block_nil()
 	_ := return_in_unsafe_block()
@@ -53,4 +59,5 @@ fn main() {
 	_ := option_ref()
 	_ := raw_pointer()
 	_ := c_string()
+	_ := c_handle()
 }
