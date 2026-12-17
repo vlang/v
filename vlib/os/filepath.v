@@ -493,6 +493,17 @@ fn has_device_prefix(path string) bool {
 		&& is_slash(path[3])
 }
 
+// real_path_keep_prefix is real_path, but a Windows `path` with a device prefix gives a path with
+// one. real_path drops it, and the rest can name another file.
+fn real_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_real_path(path)
+		}
+	}
+	return real_path(path)
+}
+
 // is_normal_path returns `true` if the given
 // `path` is NOT a network or Windows device path.
 fn is_normal_path(path string) bool {

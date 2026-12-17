@@ -76,7 +76,11 @@ fn win_spawn_failed(ok bool, label string, mut wdata WProcess) {
 	if ok {
 		return
 	}
-	error_num := int(C.GetLastError())
+	win_spawn_failed_with_error(int(C.GetLastError()), label, mut wdata)
+}
+
+// win_spawn_failed_with_error is win_spawn_failed for a failure whose error code is known.
+fn win_spawn_failed_with_error(error_num int, label string, mut wdata WProcess) {
 	close_valid_handle(&wdata.child_stdin_read)
 	close_valid_handle(&wdata.child_stdin_write)
 	close_valid_handle(&wdata.child_stdout_read)
@@ -232,6 +236,25 @@ fn win_assign_job(mut wdata WProcess) bool {
 	return true
 }
 
+// win_work_folder returns the spelling of `path` that makes CreateProcessW start a process in that
+// very folder. A path without a device prefix is returned unchanged.
+// CreateProcessW takes a `\\?\` path, but still drops the dots and spaces at its end and one dot at
+// the end of every part, and cmd.exe goes to the Windows folder when it is started with one. So the
+// prefix is removed, and a separator is added where that keeps the name whole. It returns `none`
+// when Windows would take both spellings for another folder, as for `\\?\C:\a.`.
+fn win_work_folder(path string) ?string {
+	if !has_device_prefix(path) {
+		return path
+	}
+	name := normalize_windows_extended_path_prefix(real_path_keep_prefix(path))
+	for spelling in [name, name + '\\'] {
+		if win_full_path(spelling) == spelling {
+			return spelling
+		}
+	}
+	return none
+}
+
 @[manualfree]
 fn (mut p Process) win_spawn_process() int {
 	mut to_be_freed := []voidptr{cap: 5}
@@ -362,8 +385,15 @@ fn (mut p Process) win_spawn_process() int {
 	}
 
 	mut work_folder_ptr := voidptr(unsafe { nil })
+	// Made here, because an allocation after CreateProcessW can replace the error that it left.
+	create_process_label := 'CreateProcess `${p.filename}`'
 	if p.work_folder != '' {
-		work_folder_ptr = p.work_folder.to_wide()
+		work_folder := win_work_folder(p.work_folder) or {
+			// What CreateProcessW reports for a folder that is missing.
+			win_spawn_failed_with_error(int(C.ERROR_DIRECTORY), create_process_label, mut wdata)
+			''
+		}
+		work_folder_ptr = work_folder.to_wide()
 		to_be_freed << work_folder_ptr
 	}
 
@@ -403,7 +433,7 @@ fn (mut p Process) win_spawn_process() int {
 		} else {
 			voidptr(0)
 		}, work_folder_ptr, voidptr(&start_info), voidptr(&wdata.proc_info))
-	win_spawn_failed(create_process_ok, 'CreateProcess `${p.filename}`', mut wdata)
+	win_spawn_failed(create_process_ok, create_process_label, mut wdata)
 	if p.use_pgroup {
 		if !win_assign_job(mut wdata) {
 			// Nothing is lost compared with before, and the caller can tell: signal_pgkill
