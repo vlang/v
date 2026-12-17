@@ -191,6 +191,7 @@ fn (p Mem2regPass) run(mut m ssa.Module, mut ctx PassContext) {
 		promote_memory_to_register(mut m, ctx.dom, &ctx.cfg)
 	}
 	hoist_immutable_struct_fields(mut m)
+	forward_readonly_call_args(mut m)
 }
 
 // SimplifyPhiPass simplifies phi nodes after SSA construction.
