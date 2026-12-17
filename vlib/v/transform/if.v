@@ -1355,15 +1355,8 @@ fn (t &Transformer) if_guard_rhs_payload_source_id(rhs_id NodeId) ?u32 {
 	if rhs_id < 0 {
 		return none
 	}
-	rhs := t.node_value(rhs_id)
-	if rhs.kind == .prefix && rhs.op == .arrow && rhs.children_count > 0 {
-		// A channel receive guard binds the element type as-is; unlike option,
-		// map, and array guards there is no presence wrapper to unwrap.
-		payload := t.node_type(rhs_id)
-		if payload == 0 || payload in [flat.source_type_void, flat.source_type_unknown] {
-			return none
-		}
-		return payload
+	if elem := t.if_guard_channel_receive_elem_type(rhs_id) {
+		return elem
 	}
 	rhs_type := t.node_type(rhs_id)
 	if rhs_type == 0 {
@@ -1380,6 +1373,41 @@ fn (t &Transformer) if_guard_rhs_payload_source_id(rhs_id NodeId) ?u32 {
 		return none
 	}
 	return rhs_type
+}
+
+// if_guard_channel_receive_elem_type returns the element type bound by a channel
+// receive guard `if x := <-ch`, resolved like channel_receive_info: expression
+// wrappers are unwrapped and the element type comes from the checker's channel type.
+fn (t &Transformer) if_guard_channel_receive_elem_type(rhs_id NodeId) ?u32 {
+	if rhs_id < 0 {
+		return none
+	}
+	rhs := t.node_value(rhs_id)
+	if is_expr_wrapper(rhs) {
+		return t.if_guard_channel_receive_elem_type(t.first_child(rhs))
+	}
+	if rhs.kind != .prefix || rhs.op != .arrow || rhs.children_count == 0 {
+		return none
+	}
+	mut elem := u32(0)
+	if !isnil(t.tc) {
+		clean_type := types.unwrap_pointer(t.tc.resolve_type(t.first_child(rhs)))
+		if clean_type is types.Channel {
+			elem = t.normalize_type_alias(clean_type.elem_type.source_type_id())
+		}
+		if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+			if recv_type := t.tc.expr_type(rhs_id) {
+				elem = t.normalize_type_alias(recv_type.source_type_id())
+			}
+		}
+	}
+	if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+		elem = t.normalize_type_alias(rhs.typ)
+	}
+	if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+		return none
+	}
+	return elem
 }
 
 // stmt_value_type_with_smartcasts
@@ -1592,10 +1620,80 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 		.match_stmt {
 			return t.match_expr_type(node)
 		}
+		.infix {
+			if typ := t.infix_type_with_context_bindings(node, contexts) {
+				return typ
+			}
+			return t.node_type(id)
+		}
 		else {
 			return t.node_type(id)
 		}
 	}
+}
+
+// infix_type_with_context_bindings types an arithmetic or bitwise infix whose operand
+// is an identifier bound by `contexts` (e.g. an if-guard binding). The plain node type
+// would resolve that identifier through the function-wide bindings, where a stale
+// homonym from an earlier scope may still be recorded.
+fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []SmartcastContext) ?u32 {
+	if node.children_count < 2 || node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
+		.left_shift, .right_shift, .right_shift_unsigned] {
+		return none
+	}
+	left_id := t.first_child(node)
+	right_id := t.child(node, 1)
+	if !t.is_context_bound_ident(left_id, contexts) && !t.is_context_bound_ident(right_id, contexts) {
+		return none
+	}
+	left_type := t.node_type_with_smartcasts(left_id, contexts)
+	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
+		if is_known_type(left_type) {
+			return left_type
+		}
+		return none
+	}
+	right_type := t.node_type_with_smartcasts(right_id, contexts)
+	if is_known_type(left_type)
+		&& (left_type == right_type || t.is_untyped_number_literal_for(right_id, left_type)) {
+		return left_type
+	}
+	if is_known_type(right_type) && t.is_untyped_number_literal_for(left_id, right_type) {
+		return right_type
+	}
+	return none
+}
+
+// is_context_bound_ident reports whether `id` is an identifier bound by `contexts`.
+fn (t &Transformer) is_context_bound_ident(id NodeId, contexts []SmartcastContext) bool {
+	if id < 0 {
+		return false
+	}
+	node := t.node_value(id)
+	if node.kind != .ident {
+		return false
+	}
+	for ctx in contexts {
+		if ctx.expr_name == node.value {
+			return true
+		}
+	}
+	return false
+}
+
+// is_untyped_number_literal_for reports whether `id` is a number literal that takes
+// the type `typ` of the other operand: an integer literal, or a float literal beside
+// a float operand.
+fn (t &Transformer) is_untyped_number_literal_for(id NodeId, typ u32) bool {
+	if id < 0 {
+		return false
+	}
+	kind := t.node_value(id).kind
+	if kind == .int_literal {
+		return true
+	}
+	return kind == .float_literal
+		&& t.normalize_type_alias(typ) in [flat.source_type_f32, flat.source_type_f64]
 }
 
 // find_smartcast_in_context resolves find smartcast in context information for transform.
