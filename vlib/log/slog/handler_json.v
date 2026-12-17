@@ -89,7 +89,7 @@ fn emit_batches(mut buf []u8, batches []AttrBatch) {
 	for b in batches {
 		mut has_fields := false
 		for a in b.attrs {
-			if !is_reserved_key(a.key) {
+			if !is_reserved_key(b.groups, a.key) {
 				has_fields = true
 				break
 			}
@@ -117,7 +117,7 @@ fn emit_batches(mut buf []u8, batches []AttrBatch) {
 			first = true
 		}
 		for a in b.attrs {
-			if is_reserved_key(a.key) {
+			if is_reserved_key(b.groups, a.key) {
 				continue
 			}
 			if !first {

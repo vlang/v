@@ -66,7 +66,7 @@ fn (h &TextHandler) render_and_write(r Record, batches []AttrBatch) {
 
 	for b in batches {
 		for a in b.attrs {
-			if !is_reserved_key(a.key) {
+			if !is_reserved_key(b.groups, a.key) {
 				append_attr(mut s.buf, b.groups, a)
 			}
 		}

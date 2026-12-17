@@ -389,3 +389,54 @@ fn test_replace_attr_applies_to_nested_group_members() {
 	new_logger(fh).log_fixed(.info, 'fixed', &f)
 	assert !fcap.text().contains('fixed-secret'), fcap.text()
 }
+
+// Handler.with_group called directly (not through RecordLogger) must nest the
+// record attributes too, and must not apply the group twice when a logger
+// derives it through RecordLogger.with_group.
+fn test_handler_with_group_nests_record_attributes() {
+	mut cap := &Capture{}
+	h := new_json_handler(io.Writer(cap), HandlerOptions{}).with_group('g')
+	new_logger(h).info('m', iattr('x', 1))
+	out := cap.text().trim_space()
+	assert out.ends_with(',"msg":"m","g":{"x":1}}'), out
+
+	mut acap := &Capture{}
+	ah := new_json_handler(io.Writer(acap), HandlerOptions{}).with_attrs([iattr('a', 1)]).with_group('g')
+	new_logger(ah).with_group('h').info('m', iattr('x', 1))
+	aout := acap.text().trim_space()
+	assert aout.ends_with(',"msg":"m","a":1,"g":{"h":{"x":1}}}'), aout
+	_ = json2.decode[json2.Any](aout) or { panic('bad json: ${aout}') }
+
+	mut tcap := &Capture{}
+	th := new_text_handler(io.Writer(tcap), HandlerOptions{ color: false }).with_attrs([
+		iattr('a', 1),
+	]).with_group('g')
+	new_logger(th).info('m', iattr('x', 1))
+	assert tcap.text().ends_with(' m a=1 g.x=1\n'), tcap.text()
+
+	mut mcap := &Capture{}
+	mh := new_multi_handler(new_text_handler(io.Writer(mcap), HandlerOptions{ color: false })).with_group('g')
+	new_logger(mh).info('m', iattr('x', 1))
+	assert mcap.text().ends_with(' m g.x=1\n'), mcap.text()
+}
+
+// time/level/msg keys are reserved only at the top level; inside a group they
+// cannot collide with the record fields.
+fn test_reserved_keys_kept_inside_groups() {
+	mut cap := &Capture{}
+	h := new_json_handler(io.Writer(cap), HandlerOptions{})
+	new_logger(h).with_group('req').info('m', sattr('time', 't1'), sattr('msg', 'inner'))
+	out := cap.text().trim_space()
+	assert out.ends_with(',"msg":"m","req":{"time":"t1","msg":"inner"}}'), out
+
+	mut tcap := &Capture{}
+	th := new_text_handler(io.Writer(tcap), HandlerOptions{ color: false })
+	new_logger(th).with_group('req').info('m', sattr('level', 'x'))
+	assert tcap.text().ends_with(' m req.level=x\n'), tcap.text()
+
+	// top level reserved keys are still dropped
+	mut rcap := &Capture{}
+	rh := new_json_handler(io.Writer(rcap), HandlerOptions{})
+	new_logger(rh).info('m', sattr('msg', 'spoof'))
+	assert !rcap.text().contains('spoof'), rcap.text()
+}

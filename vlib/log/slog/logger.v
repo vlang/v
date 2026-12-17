@@ -26,11 +26,10 @@ pub struct RecordLogger {
 pub:
 	name string
 mut:
-	href   &HandlerRef
-	attrs  []Attr
-	empty  []Attr
-	groups []string
-	cref   &ContextRef
+	href  &HandlerRef
+	attrs []Attr
+	empty []Attr
+	cref  &ContextRef
 }
 
 // new_logger returns a logger that sends records to `handler`.
@@ -60,14 +59,13 @@ pub fn (l &RecordLogger) with(attrs ...Attr) &RecordLogger {
 // with_attrs is like with, but takes a prebuilt slice (no variadic allocation).
 pub fn (l &RecordLogger) with_attrs(attrs []Attr) &RecordLogger {
 	return &RecordLogger{
-		name:   l.name
-		href:   &HandlerRef{
+		name:  l.name
+		href:  &HandlerRef{
 			handler: l.href.handler.with_attrs(attrs)
 		}
-		attrs:  concat_attrs(l.attrs, attrs)
-		empty:  l.empty
-		groups: l.groups
-		cref:   l.cref
+		attrs: concat_attrs(l.attrs, attrs)
+		empty: l.empty
+		cref:  l.cref
 	}
 }
 
@@ -75,31 +73,25 @@ pub fn (l &RecordLogger) with_attrs(attrs []Attr) &RecordLogger {
 // `with` or passed to the logging methods) are nested under `name`.
 // Attributes added before the call stay outside of the group.
 pub fn (l &RecordLogger) with_group(name string) &RecordLogger {
-	mut groups := l.groups.clone()
-	if name != '' {
-		groups << name
-	}
 	return &RecordLogger{
-		name:   l.name
-		href:   &HandlerRef{
+		name:  l.name
+		href:  &HandlerRef{
 			handler: l.href.handler.with_group(name)
 		}
-		attrs:  l.attrs
-		empty:  l.empty
-		groups: groups
-		cref:   l.cref
+		attrs: l.attrs
+		empty: l.empty
+		cref:  l.cref
 	}
 }
 
 // with_context returns a derived logger carrying `ctx` on each record.
 pub fn (l &RecordLogger) with_context(ctx context.Context) &RecordLogger {
 	return &RecordLogger{
-		name:   l.name
-		href:   l.href
-		attrs:  l.attrs
-		empty:  l.empty
-		groups: l.groups
-		cref:   &ContextRef{
+		name:  l.name
+		href:  l.href
+		attrs: l.attrs
+		empty: l.empty
+		cref:  &ContextRef{
 			ctx: ctx
 		}
 	}
@@ -135,7 +127,6 @@ fn (l &RecordLogger) send(level Level, msg string, attrs []Attr) {
 		level:  level
 		msg:    msg
 		attrs:  attrs
-		groups: l.groups
 		logger: l.name
 	}
 	l.href.handler.handle(l.cref.ctx, r) or {}
@@ -164,7 +155,6 @@ pub fn (l &RecordLogger) log_fixed(level Level, msg string, attrs &FixedAttrs) {
 		msg:    msg
 		attrs:  l.empty
 		fixed:  f
-		groups: l.groups
 		logger: l.name
 	}
 	l.href.handler.handle(l.cref.ctx, r) or {}
@@ -236,7 +226,6 @@ fn (l &RecordLogger) send_context(ctx context.Context, level Level, msg string, 
 		level:  level
 		msg:    msg
 		attrs:  attrs
-		groups: l.groups
 		logger: l.name
 	}
 	l.href.handler.handle(ctx, r) or {}

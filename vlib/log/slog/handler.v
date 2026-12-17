@@ -131,10 +131,12 @@ fn make_shared(writer io.Writer, opts HandlerOptions, level Level) &HandlerShare
 	return s
 }
 
-// is_reserved_key reports whether `key` would collide with a built-in record
-// field. Such user fields are ignored so a record cannot spoof its metadata.
-fn is_reserved_key(key string) bool {
-	return key in ['time', 'level', 'msg']
+// is_reserved_key reports whether `key`, rendered under the group path
+// `groups`, would collide with a built-in top level record field. Such user
+// fields are ignored so a record cannot spoof its metadata. Keys inside a
+// group cannot collide, so they are always kept.
+fn is_reserved_key(groups []string, key string) bool {
+	return groups.len == 0 && key in ['time', 'level', 'msg']
 }
 
 fn make_config(st &HandlerShared) HandlerConfig {
@@ -177,8 +179,9 @@ fn (c HandlerConfig) with_group(name string) HandlerConfig {
 }
 
 // replaced_batches runs ReplaceAttr over the handler attributes and appends
-// the record attributes (fixed and call site ones) as the last batch. It runs
-// user code, so callers must invoke it OUTSIDE the handler mutex.
+// the record attributes (fixed and call site ones) as the last batch, nested
+// under the handler's current group path. It runs user code, so callers must
+// invoke it OUTSIDE the handler mutex.
 fn (c HandlerConfig) replaced_batches(r &Record) []AttrBatch {
 	mut out := []AttrBatch{cap: c.batches.len + 1}
 	for b in c.batches {
@@ -189,14 +192,14 @@ fn (c HandlerConfig) replaced_batches(r &Record) []AttrBatch {
 	}
 	mut rec := []Attr{cap: r.fixed.len + r.attrs.len}
 	for i in 0 .. r.fixed.len {
-		a := c.apply_one(r.groups, r.fixed.items[i])
+		a := c.apply_one(c.groups, r.fixed.items[i])
 		if a.key != '' {
 			rec << a
 		}
 	}
-	rec << c.apply_replace(r.groups, r.attrs)
+	rec << c.apply_replace(c.groups, r.attrs)
 	out << AttrBatch{
-		groups: r.groups
+		groups: c.groups
 		attrs:  rec
 	}
 	return out
