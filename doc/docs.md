@@ -5196,6 +5196,8 @@ enum Feature {
 ```
 
 Operations are not allowed on enum variables; they must be explicitly cast to `int`.
+String conversion uses the member name when one exists. A plain enum value with no
+matching member is formatted as a signed integer.
 
 Enums can have methods, just like structs.
 

@@ -2536,7 +2536,9 @@ fn (mut g FlatGen) enum_str_defs() {
 						// to duplicate values, and the first declared name is their auto-str.
 						g.writeln('\tif (it == ${enum_cn}__${cfield}) return (string){.str = (u8*)"${fname}", .len = ${fname.len}, .is_lit = 1};')
 					}
-					g.writeln('\treturn strconv__format_int((i64)it, 10);')
+					// C may use unsigned storage for an enum with only nonnegative members.
+					// Read narrow values as signed while allowing wider C enums.
+					g.writeln('\treturn strconv__format_int(sizeof(it) <= sizeof(i32) ? (i64)(i32)it : (i64)it, 10);')
 					g.writeln('}')
 					g.writeln('')
 				}
