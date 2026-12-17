@@ -9346,17 +9346,22 @@ fn (p &Parser) embed_file_abs_path(path string) string {
 	if path.len == 0 {
 		return ''
 	}
+	origin := if p.prefs.vsh_resource_dir != '' && os.real_path(p.cur_file) == p.prefs.vsh_snapshot_file {
+		os.join_path(p.prefs.vsh_resource_dir, os.base(p.cur_file))
+	} else {
+		p.cur_file
+	}
 	mut full_path := path
 	if full_path.starts_with('@VEXEROOT/') {
 		full_path = os.join_path_single(p.prefs.vroot, full_path['@VEXEROOT/'.len..])
 	} else if full_path == '@VEXEROOT' {
 		full_path = p.prefs.vroot
 	} else if full_path.starts_with('@VMODROOT/') {
-		full_path = os.join_path_single(vmod_root_for_file(p.cur_file), full_path['@VMODROOT/'.len..])
+		full_path = os.join_path_single(vmod_root_for_file(origin), full_path['@VMODROOT/'.len..])
 	} else if full_path == '@VMODROOT' {
-		full_path = vmod_root_for_file(p.cur_file)
+		full_path = vmod_root_for_file(origin)
 	} else if !os.is_abs_path(full_path) {
-		full_path = os.join_path_single(os.dir(p.cur_file), full_path)
+		full_path = os.join_path_single(os.dir(origin), full_path)
 	}
 	if os.exists(full_path) {
 		return os.real_path(full_path)

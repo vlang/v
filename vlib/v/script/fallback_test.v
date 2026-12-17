@@ -327,6 +327,14 @@ fn test_fallback_direct_file_runs_once_and_preserves_embed_vmod_and_raw_vsh() {
 	assert (os.read_file(out_file) or { '' }) == 'from_vmod|embedded_ok|once.vsh|a b,\$HOME,-flag'
 	assert (os.read_file(marker) or { '' }) == 'X', 'vsh must execute exactly once'
 
+	// Changing the disk script must not move its captured resource paths.
+	os.write_file(vsh_path, 'exit(99)\n')!
+	os.rm(out_file)!
+	assert run_with_paired_compiler(vsh_in, cfg)! == 7
+	assert os.read_file(out_file)! == 'from_vmod|embedded_ok|once.vsh|a b,\$HOME,-flag'
+	assert os.read_file(marker)! == 'XX'
+	assert os.read_file(vsh_path)! == 'exit(99)\n'
+
 	// 2. Extensionless .vsh script compiles directly with -raw-vsh-tmp-prefix without littering script dir.
 	ext_dir := os.join_path(tmp, 'extless_dir')
 	os.mkdir_all(ext_dir) or { panic(err) }

@@ -113,6 +113,11 @@ pub fn build_paired_v_command(vexe string, subcmd string, input SourceInput, con
 	mut paths := []string{}
 	if needs_base {
 		base := effective_base_dir(input)
+		// Keep resource paths relative to the original entry, even though the
+		// paired compiler reads the captured bytes in its private directory.
+		if input.source.contains('embed_file') {
+			cmd << ['-vsh-resource-dir', base]
+		}
 		if vrm := util.nearest_vmod_root(base) {
 			if vrm.len > 0 && vrm !in paths {
 				paths << vrm

@@ -11370,7 +11370,8 @@ fn v_driver_option_requires_value(option string) bool {
 		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
 		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
 		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+		'-vsh-resource-dir', '-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions',
+		'-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -12379,6 +12380,7 @@ pub fn run(args []string) {
 	mut raw_vsh_tmp_prefix := ''
 	// orm_schema_file enables checking ORM statements against a database schema snapshot.
 	mut orm_schema_file := ''
+	mut vsh_resource_dir := ''
 	mut is_test_command := false
 	mut is_checker_fixture := false
 	mut coverage_dir := v_environment_coverage_dir()
@@ -13024,6 +13026,9 @@ pub fn run(args []string) {
 		} else if args[i] == '-no-retry-compilation' {
 			retry_compilation = false
 			i++
+		} else if args[i] == '-vsh-resource-dir' {
+			vsh_resource_dir = args[i + 1]
+			i += 2
 		} else if args[i] == '-raw-vsh-tmp-prefix' {
 			raw_vsh_tmp_prefix = args[i + 1]
 			i += 2
@@ -13857,6 +13862,10 @@ pub fn run(args []string) {
 	if tcc_dylib { retry_compilation = !tcc_dylib_no_retry }
 	mut prefs := pref.new_preferences()
 	prefs.show_regalloc_stats = show_regalloc_stats
+	if vsh_resource_dir != '' {
+		prefs.vsh_snapshot_file = os.real_path(input_file)
+		prefs.vsh_resource_dir = os.real_path(vsh_resource_dir)
+	}
 	is_vsh_input := input_file.ends_with('.vsh') || raw_vsh_tmp_prefix != ''
 	prefs.meta_limit = meta_limit
 	prefs.check_overflow = check_overflow
