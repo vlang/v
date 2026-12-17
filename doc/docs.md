@@ -12677,6 +12677,8 @@ read that value even when the V binding was declared without `mut`.
 
 Parameter names in `C.` function declarations may start with uppercase letters, as in C headers.
 The lowercase naming rule still applies to parameters of ordinary V functions.
+On Darwin ARM64, an `f32` passed as an unnamed argument to a C variadic function
+is promoted to `f64`.
 
 Fields of a C struct returned by value can be accessed directly on the call, for example
 `C.get_point(5).row`, without first assigning the result to a variable.
