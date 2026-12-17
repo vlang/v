@@ -11821,12 +11821,22 @@ fn (mut tc TypeChecker) ownership_mark_autofree_local_copy(lhs_name string, rhs_
 	// A `@[manualfree]` body releases its values itself, so a copy would leave an owner
 	// that nothing frees.
 	if tc.ownership_cur_fn_is_manualfree() || lhs_name == rhs_name || rhs_name.contains('[')
-		|| lhs_name.contains_any('.[') {
+		|| lhs_name.contains_any('.[') || !tc.name_has_local_binding(lhs_name)
+		|| tc.ident_is_global_binding(lhs_name) {
 		return false
 	}
 	clean_id := tc.ownership_unwrap_expr(rhs_id)
 	if !tc.valid_node_id(clean_id) {
 		return false
+	}
+	// An immutable alias of an immutable owned local in the same scope can't be
+	// reassigned and dies with its source, so it still takes the value over: one free.
+	if tc.a.nodes[int(clean_id)].kind == .ident && rhs_name in tc.ownership_state().owned_vars
+		&& !tc.ident_is_mutable_lvalue(lhs_name) && !tc.ident_is_mutable_lvalue(rhs_name) {
+		frame := tc.ownership_decl_frame_index(lhs_name)
+		if frame >= 0 && frame == tc.ownership_decl_frame_index(rhs_name) {
+			return false
+		}
 	}
 	// A field of a local (`a := b.f`) is copied too: `b.f` stays usable, and `b` still
 	// frees it.
