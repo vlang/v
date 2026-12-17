@@ -43,11 +43,11 @@ mut:
 // path and avoids shipping a native helper object just for one Win32 call.
 fn convert_fiber_to_thread_dynamic() i32 {
 	kernel32 := C.GetModuleHandleA(c'kernel32.dll')
-	if kernel32 == unsafe { nil } {
+	if kernel32 == nil {
 		return 0
 	}
 	address := C.GetProcAddress(kernel32, c'ConvertFiberToThread')
-	if address == unsafe { nil } {
+	if address == nil {
 		return 0
 	}
 	convert := ConvertFiberToThreadFn(address)
@@ -60,7 +60,7 @@ fn convert_fiber_to_thread_dynamic() i32 {
 pub fn context_init(mut ctx Context, stack voidptr, stack_size int, entry_fn fn (voidptr), arg voidptr) {
 	// Windows fibers manage their own stack, so we ignore the stack param
 	ctx.uctx = C.CreateFiber(uint(stack_size), voidptr(entry_fn), arg)
-	if ctx.uctx == unsafe { nil } {
+	if ctx.uctx == nil {
 		panic('goroutines: CreateFiber failed, error code ${C.GetLastError()}')
 	}
 	ctx.owner_thread = C.GetCurrentThreadId()
@@ -74,7 +74,7 @@ pub fn context_init(mut ctx Context, stack voidptr, stack_size int, entry_fn fn 
 
 // context_switch transfers control to the target fiber until this fiber resumes.
 pub fn context_switch(mut from Context, to &Context) {
-	if to.uctx == unsafe { nil } {
+	if to.uctx == nil {
 		panic('goroutines: context_switch to a nil fiber')
 	}
 	C.SwitchToFiber(to.uctx)
@@ -82,7 +82,7 @@ pub fn context_switch(mut from Context, to &Context) {
 
 // context_set resumes the scheduler from an exiting fiber.
 pub fn context_set(to &Context) {
-	if to.uctx == unsafe { nil } {
+	if to.uctx == nil {
 		panic('goroutines: context_set to a nil fiber')
 	}
 	C.SwitchToFiber(to.uctx)
@@ -93,14 +93,14 @@ pub fn context_set(to &Context) {
 // returned handle to context_release_dead after it has switched back to g0.
 fn context_detach_dead(mut ctx Context) voidptr {
 	fiber := ctx.uctx
-	ctx.uctx = unsafe { nil }
+	ctx.uctx = nil
 	ctx.allocated = false
 	return fiber
 }
 
 // context_release_dead deletes a fiber returned by context_detach_dead.
 fn context_release_dead(fiber voidptr) {
-	if fiber != unsafe { nil } {
+	if fiber != nil {
 		C.DeleteFiber(fiber)
 		$if gcboehm ? {
 			gc_enable()
@@ -125,8 +125,8 @@ pub fn context_destroy(mut ctx Context) {
 // If other code already made the thread a fiber, it returns that fiber, with
 // `is_thread_fiber` false, since the thread is not ours to convert back.
 pub fn convert_thread_to_fiber() Context {
-	fiber := C.ConvertThreadToFiber(unsafe { nil })
-	if fiber != unsafe { nil } {
+	fiber := C.ConvertThreadToFiber(nil)
+	if fiber != nil {
 		return Context{
 			uctx:            fiber
 			is_thread_fiber: true

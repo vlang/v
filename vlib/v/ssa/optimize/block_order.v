@@ -50,11 +50,115 @@ fn order_blocks_rpo(mut m ssa.Module) {
 		for i := post.len - 1; i >= 0; i-- {
 			order << ssa.BlockID(post[i])
 		}
+		sink_loop_exits(m, mut order)
 		for b in blocks {
 			if state[int(b)] == 0 {
 				order << b
 			}
 		}
 		m.funcs[fi].blocks = order
+	}
+}
+
+// sink_loop_exits makes every natural loop contiguous in a reverse postorder:
+// blocks that leave a loop for good (an early return, an error path) move
+// after the loop's last block. Values carried around the loop then no longer
+// overlap the temporaries of those blocks, and the allocator does not spill a
+// hot loop value to make room for cold code. LLVM's block placement keeps
+// loops contiguous the same way.
+fn sink_loop_exits(m &ssa.Module, mut order []ssa.BlockID) {
+	if order.len < 4 {
+		return
+	}
+	mut pos := map[int]int{}
+	for i, b in order {
+		pos[int(b)] = i
+	}
+	// In a reverse postorder, an edge to a block at or before its source is a
+	// retreating edge; its target heads a loop.
+	mut latches := map[int][]int{}
+	for i, b in order {
+		for s in m.blocks[int(b)].succs {
+			if j := pos[int(s)] {
+				if j <= i {
+					latches[int(s)] << int(b)
+				}
+			}
+		}
+	}
+	if latches.len == 0 {
+		return
+	}
+	mut loops := [][]int{}
+	for header, sources in latches {
+		mut body := map[int]bool{}
+		body[header] = true
+		mut work := sources.clone()
+		mut reducible := true
+		for work.len > 0 {
+			b := work.pop()
+			if b in body {
+				continue
+			}
+			p := pos[b] or { continue }
+			if p < pos[header] {
+				reducible = false
+				break
+			}
+			body[b] = true
+			for pred in m.blocks[b].preds {
+				if int(pred) !in body {
+					work << int(pred)
+				}
+			}
+		}
+		if !reducible {
+			continue
+		}
+		mut members := []int{cap: body.len}
+		for b, _ in body {
+			members << b
+		}
+		loops << members
+	}
+	// Inner loops first: an outer loop then keeps each inner one contiguous.
+	loops.sort(a.len < b.len)
+	for members in loops {
+		mut in_loop := map[int]bool{}
+		mut first := order.len
+		mut last := -1
+		for b in members {
+			in_loop[b] = true
+			p := pos[b]
+			if p < first {
+				first = p
+			}
+			if p > last {
+				last = p
+			}
+		}
+		mut inside := []ssa.BlockID{}
+		mut outside := []ssa.BlockID{}
+		for i in first .. last + 1 {
+			if int(order[i]) in in_loop {
+				inside << order[i]
+			} else {
+				outside << order[i]
+			}
+		}
+		if outside.len == 0 {
+			continue
+		}
+		mut i := first
+		for b in inside {
+			order[i] = b
+			pos[int(b)] = i
+			i++
+		}
+		for b in outside {
+			order[i] = b
+			pos[int(b)] = i
+			i++
+		}
 	}
 }

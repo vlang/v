@@ -75,13 +75,11 @@ fn new_sslcerts_in_memory_with_rng(verify string, cert string, cert_key string, 
 		}
 	}
 	if cert_key != '' {
-		unsafe {
-			ret := C.mbedtls_pk_parse_key(&certs.client_key, cert_key.str, cert_key.len + 1, 0, 0,
-				C.mbedtls_ctr_drbg_random, rng)
-			if ret != 0 {
-				return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_pk_parse_key error ret: ${ret}',
-					ret)
-			}
+		ret := C.mbedtls_pk_parse_key(&certs.client_key, cert_key.str, cert_key.len + 1, 0, 0,
+			C.mbedtls_ctr_drbg_random, rng)
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_in_memory, mbedtls_pk_parse_key error ret: ${ret}',
+				ret)
 		}
 	}
 	return certs
@@ -115,13 +113,11 @@ fn new_sslcerts_from_file_with_rng(verify string, cert string, cert_key string, 
 		}
 	}
 	if cert_key != '' {
-		unsafe {
-			ret := C.mbedtls_pk_parse_keyfile(&certs.client_key, &char(cert_key.str), 0,
-				C.mbedtls_ctr_drbg_random, rng)
-			if ret != 0 {
-				return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_pk_parse_keyfile error ret: ${ret}',
-					ret)
-			}
+		ret := C.mbedtls_pk_parse_keyfile(&certs.client_key, &char(cert_key.str), 0,
+			C.mbedtls_ctr_drbg_random, rng)
+		if ret != 0 {
+			return error_with_code('net.mbedtls new_sslcerts_from_file, mbedtls_pk_parse_keyfile error ret: ${ret}',
+				ret)
 		}
 	}
 	return certs
@@ -148,7 +144,7 @@ pub mut:
 	server_fd     C.mbedtls_net_context
 	ssl           C.mbedtls_ssl_context
 	conf          C.mbedtls_ssl_config
-	certs         &SSLCerts = unsafe { nil }
+	certs         &SSLCerts = nil
 	ctr_drbg      C.mbedtls_ctr_drbg_context
 	entropy       C.mbedtls_entropy_context
 	handle        int
@@ -163,7 +159,7 @@ pub mut:
 	// alpn_list is a NUL-terminated C array of pointers to the protocol
 	// strings in config.alpn_protocols. mbedtls stores this pointer without
 	// copying, so it must outlive the SSL config; it is freed in shutdown().
-	alpn_list &&char = unsafe { nil }
+	alpn_list &&char = nil
 	// last_write_sent reports the most recent write_ptr's progress for retry
 	// decisions: 0 = provably nothing was sent (safe to replay), or -1 = the
 	// count is indeterminate because a failed/retryable write may have already
@@ -181,7 +177,7 @@ mut:
 	server_fd C.mbedtls_net_context
 	ssl       C.mbedtls_ssl_context
 	conf      C.mbedtls_ssl_config
-	certs     &SSLCerts = unsafe { nil }
+	certs     &SSLCerts = nil
 	ctr_drbg  C.mbedtls_ctr_drbg_context
 	entropy   C.mbedtls_entropy_context
 	rng_mutex &sync.Mutex = sync.new_mutex()
@@ -189,7 +185,7 @@ mut:
 	// alpn_list is a NUL-terminated C array of pointers to the protocol
 	// strings in config.alpn_protocols, advertised by accepted connections.
 	// It must outlive the SSL config and is freed in shutdown().
-	alpn_list &&char = unsafe { nil }
+	alpn_list &&char = nil
 	// handle		int
 	// duration	time.Duration
 }
@@ -218,17 +214,15 @@ pub fn (mut l SSLListener) shutdown() ! {
 	$if trace_ssl ? {
 		eprintln(@METHOD)
 	}
-	if unsafe { l.certs != nil } {
+	if l.certs != nil {
 		l.certs.cleanup()
 	}
 	C.mbedtls_ssl_free(&l.ssl)
 	C.mbedtls_ssl_config_free(&l.conf)
 	free_rng(mut l.ctr_drbg, mut l.entropy)
-	if l.alpn_list != unsafe { nil } {
-		unsafe {
-			C.free(l.alpn_list)
-			l.alpn_list = nil
-		}
+	if l.alpn_list != nil {
+		C.free(l.alpn_list)
+		l.alpn_list = nil
 	}
 	if l.opened {
 		C.mbedtls_net_free(&l.server_fd)
@@ -284,9 +278,7 @@ fn (mut l SSLListener) init() ! {
 	C.mbedtls_x509_crt_init(&l.certs.client_cert)
 	C.mbedtls_pk_init(&l.certs.client_key)
 
-	unsafe {
-		C.mbedtls_ssl_conf_rng(&l.conf, tls_listener_rng, &l)
-	}
+	C.mbedtls_ssl_conf_rng(&l.conf, tls_listener_rng, &l)
 
 	mut ret := 0
 
@@ -329,7 +321,7 @@ fn (mut l SSLListener) init() ! {
 	}
 	C.mbedtls_ssl_conf_read_timeout(&l.conf, ssl_read_timeout_ms(listener_read_timeout))
 
-	C.mbedtls_ssl_conf_ca_chain(&l.conf, &l.certs.cacert, unsafe { nil })
+	C.mbedtls_ssl_conf_ca_chain(&l.conf, &l.certs.cacert, nil)
 	ret = C.mbedtls_ssl_conf_own_cert(&l.conf, &l.certs.client_cert, &l.certs.client_key)
 	if ret != 0 {
 		l.shutdown() or {}
@@ -342,7 +334,7 @@ fn (mut l SSLListener) init() ! {
 	if l.config.alpn_protocols.len > 0 {
 		n := l.config.alpn_protocols.len
 		l.alpn_list = unsafe { &&char(C.malloc(int((n + 1) * int(sizeof(voidptr))))) }
-		if l.alpn_list == unsafe { nil } {
+		if l.alpn_list == nil {
 			l.shutdown() or {}
 			return error('net.mbedtls SSLListener.init, failed to allocate ALPN list')
 		}
@@ -373,7 +365,7 @@ fn (mut l SSLListener) init() ! {
 }
 
 fn tls_listener_rng(p_rng voidptr, output &u8, output_len uint) int {
-	mut listener := unsafe { &SSLListener(p_rng) }
+	mut listener := &SSLListener(p_rng)
 	listener.rng_mutex.lock()
 	defer {
 		listener.rng_mutex.unlock()
@@ -672,11 +664,11 @@ pub fn (mut s SSLConn) shutdown() ! {
 	// freeing so sequential repeated shutdown calls cannot free them twice.
 	s.opened = false
 	s.initialized = false
-	if unsafe { s.certs != nil } {
+	if s.certs != nil {
 		C.mbedtls_x509_crt_free(&s.certs.cacert)
 		C.mbedtls_x509_crt_free(&s.certs.client_cert)
 		C.mbedtls_pk_free(&s.certs.client_key)
-		s.certs = unsafe { nil }
+		s.certs = nil
 	}
 	C.mbedtls_ssl_free(&s.ssl)
 	if s.owns_config {
@@ -686,11 +678,9 @@ pub fn (mut s SSLConn) shutdown() ! {
 		C.mbedtls_ssl_config_init(&s.conf)
 	}
 	free_rng(mut s.ctr_drbg, mut s.entropy)
-	if s.alpn_list != unsafe { nil } {
-		unsafe {
-			C.free(s.alpn_list)
-			s.alpn_list = nil
-		}
+	if s.alpn_list != nil {
+		C.free(s.alpn_list)
+		s.alpn_list = nil
 	}
 	if s.owns_socket {
 		s.owns_socket = false
@@ -705,8 +695,8 @@ pub fn (mut s SSLConn) shutdown() ! {
 pub fn (s &SSLConn) negotiated_alpn() string {
 	// mbedtls_ssl_get_alpn_protocol returns a `const char *`; cast away const
 	// for V, since we only read from it (and copy it below).
-	p := unsafe { &char(C.mbedtls_ssl_get_alpn_protocol(&s.ssl)) }
-	if p == unsafe { nil } {
+	p := &char(C.mbedtls_ssl_get_alpn_protocol(&s.ssl))
+	if p == nil {
 		return ''
 	}
 	return unsafe { cstring_to_vstring(p) }
@@ -735,9 +725,7 @@ fn (mut s SSLConn) init() ! {
 	}
 	s.set_read_timeout(s.read_timeout)
 
-	unsafe {
-		C.mbedtls_ssl_conf_rng(&s.conf, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
-	}
+	C.mbedtls_ssl_conf_rng(&s.conf, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
 
 	// Advertise ALPN protocols (e.g. ['h2', 'http/1.1']) when requested.
 	// mbedtls expects a NUL-terminated array of NUL-terminated C strings, and
@@ -747,7 +735,7 @@ fn (mut s SSLConn) init() ! {
 	if s.config.alpn_protocols.len > 0 {
 		n := s.config.alpn_protocols.len
 		s.alpn_list = unsafe { &&char(C.malloc(int((n + 1) * int(sizeof(voidptr))))) }
-		if s.alpn_list == unsafe { nil } {
+		if s.alpn_list == nil {
 			return error('net.mbedtls SSLConn.init, failed to allocate ALPN list')
 		}
 		unsafe {
@@ -803,13 +791,11 @@ fn (mut s SSLConn) init() ! {
 			}
 		}
 		if s.config.cert_key != '' {
-			unsafe {
-				parse_ret := C.mbedtls_pk_parse_key(&s.certs.client_key, s.config.cert_key.str,
-					s.config.cert_key.len + 1, 0, 0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
-				if parse_ret != 0 {
-					return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
-						net.err_tls_certificate_invalid_code)
-				}
+			parse_ret := C.mbedtls_pk_parse_key(&s.certs.client_key, s.config.cert_key.str,
+				s.config.cert_key.len + 1, 0, 0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
 			}
 		}
 	} else {
@@ -828,18 +814,16 @@ fn (mut s SSLConn) init() ! {
 			}
 		}
 		if s.config.cert_key != '' {
-			unsafe {
-				parse_ret := C.mbedtls_pk_parse_keyfile(&s.certs.client_key, &char(s.config.cert_key.str),
-					0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
-				if parse_ret != 0 {
-					return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
-						net.err_tls_certificate_invalid_code)
-				}
+			parse_ret := C.mbedtls_pk_parse_keyfile(&s.certs.client_key, &char(s.config.cert_key.str),
+				0, C.mbedtls_ctr_drbg_random, &s.ctr_drbg)
+			if parse_ret != 0 {
+				return error_with_code('net.mbedtls SSLConn.init, failed to parse the client key, ret: ${parse_ret}',
+					net.err_tls_certificate_invalid_code)
 			}
 		}
 	}
 
-	if unsafe { s.certs != nil } {
+	if s.certs != nil {
 		C.mbedtls_ssl_conf_ca_chain(&s.conf, &s.certs.cacert, 0)
 		if s.config.cert != '' || s.config.cert_key != '' {
 			C.mbedtls_ssl_conf_own_cert(&s.conf, &s.certs.client_cert, &s.certs.client_key)
@@ -980,7 +964,7 @@ pub fn (mut s SSLConn) socket_read_into_ptr(buf_ptr &u8, len int) !int {
 	$if trace_ssl ? {
 		defer(fn) {
 			if len > 0 {
-				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len).hex() }} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
+				eprintln('${@METHOD} res: ${res}: buf_ptr: ${voidptr(buf_ptr):x}, len: ${len}, hex: ${unsafe { buf_ptr.vbytes(len) }.hex()} data: `${unsafe { buf_ptr.vstring_with_len(len) }}`')
 			}
 		}
 	}
@@ -1066,7 +1050,7 @@ pub fn (mut s SSLConn) read(mut buffer []u8) !int {
 	$if trace_ssl ? {
 		eprintln('${@METHOD} buffer.len: ${buffer.len}')
 	}
-	ptr := unsafe { &u8(buffer.data) }
+	ptr := &u8(buffer.data)
 	return s.socket_read_into_ptr(ptr, buffer.len)
 }
 
@@ -1075,7 +1059,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 	mut total_sent := 0
 	$if trace_ssl ? {
 		defer(fn) {
-			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len).hex() }}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
+			eprintln('${@METHOD} total_sent: ${total_sent}, bytes: ${voidptr(bytes):x}, len: ${len}, hex: ${unsafe { bytes.vbytes(len) }.hex()}, data:-=-=-=-\n${unsafe { bytes.vstring_with_len(len) }}\n-=-=-=-')
 		}
 	}
 
@@ -1130,7 +1114,7 @@ pub fn (mut s SSLConn) write_ptr(bytes &u8, len int) !int {
 
 // write writes data from `bytes` to the ssl connection
 pub fn (mut s SSLConn) write(bytes []u8) !int {
-	ptr := unsafe { &u8(bytes.data) }
+	ptr := &u8(bytes.data)
 	return s.write_ptr(ptr, bytes.len)
 }
 
@@ -1168,7 +1152,7 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 			tv_sec:  u64(seconds)
 			tv_usec: u64(microseconds)
 		}
-		timeval_timeout := if is_infinite { &C.timeval(unsafe { nil }) } else { &tt }
+		timeval_timeout := if is_infinite { &C.timeval(nil) } else { &tt }
 
 		// (Re)arm the set on every iteration: select() leaves its contents
 		// unspecified after a failure, so a retry after EINTR must not reuse it.
@@ -1181,13 +1165,13 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 		mut res := -1
 		match test {
 			.read {
-				res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+				res = C.select(handle + 1, &set, nil, nil, timeval_timeout)
 			}
 			.write {
-				res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
+				res = C.select(handle + 1, nil, &set, nil, timeval_timeout)
 			}
 			.except {
-				res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
+				res = C.select(handle + 1, nil, nil, &set, timeval_timeout)
 			}
 		}
 

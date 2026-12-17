@@ -116,10 +116,8 @@ fn new_stream_with_options(key []u8, nonce []u8, opt Options) !Stream {
 @[unsafe]
 fn (mut s Stream) reset() {
 	// we dont reset s.mode and s.extended
-	unsafe {
-		_ := vmemset(&s.key, 0, 32)
-		_ := vmemset(&s.nonce, 0, 16)
-	}
+	_ := vmemset(&s.key, 0, 32)
+	_ := vmemset(&s.nonce, 0, 16)
 	s.precomp = false
 	s.p1, s.p5, s.p9, s.p13 = u32(0), u32(0), u32(0), u32(0)
 	s.p2, s.p6, s.p10, s.p14 = u32(0), u32(0), u32(0), u32(0)
@@ -171,7 +169,7 @@ fn (mut s Stream) keystream_full(mut dst []u8, src []u8) ! {
 	for i := 0; i < nr_blocks; i++ {
 		// for every block_sized message, we generates 64-bytes block key stream
 		// and then xor-ing this block with generated key stream
-		block := unsafe { src[i * block_size..(i + 1) * block_size] }
+		block := src[i * block_size..(i + 1) * block_size]
 		ks := s.keystream()!
 		for j, b in ks {
 			dst[idx + j] = block[j] ^ b
@@ -182,7 +180,7 @@ fn (mut s Stream) keystream_full(mut dst []u8, src []u8) ! {
 
 	// process for remaining partial block
 	if src.len % block_size != 0 {
-		last_block := unsafe { src[nr_blocks * block_size..] }
+		last_block := src[nr_blocks * block_size..]
 		// generates one 64-bytes keystream block, and xor-ing bytes
 		// in last_block with the key stream
 		ks := s.keystream()!

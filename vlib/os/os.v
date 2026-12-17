@@ -71,9 +71,10 @@ fn executable_fallback() string {
 // On Unix, symbolic links encountered inside a directory are copied with their original
 // target text. A link passed as src is resolved before copying.
 // If the source is missing, the error includes its path.
+// On Windows, a name after `\\?\` is taken as it is: `\\?\C:\a.` is `a.`, where `C:\a.` is `a`.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
-	source_path := real_path(src)
-	dest_path := real_path(dst)
+	source_path := real_path_keep_prefix(src)
+	dest_path := real_path_keep_prefix(dst)
 	if !exists(source_path) {
 		return error("Source path doesn't exist: ${src}")
 	}
@@ -145,11 +146,13 @@ pub:
 // It may be used when the paths are not on the same mount/partition.
 pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	cp_all(source, target, opts.overwrite)!
-	if is_dir(source) {
-		rmdir_all(source)!
+	// What is deleted has to be what cp_all read.
+	copied := full_path_keep_prefix(source)
+	if is_dir(copied) {
+		rmdir_all(copied)!
 		return
 	}
-	rm(source)!
+	rm(copied)!
 }
 
 // mv moves `source` into an existing directory or renames it to `target`.

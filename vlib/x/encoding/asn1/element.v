@@ -243,7 +243,7 @@ fn Element.decode_with_rule_at_depth(src []u8, loc int, rule EncodingRule, nesti
 		if content_pos >= src.len || content_pos + length > src.len {
 			return error('Need more bytes to read content')
 		}
-		unsafe { src[content_pos..content_pos + length] }
+		src[content_pos..content_pos + length]
 	}
 	next_pos := content_pos + length
 	elem := parse_element_with_depth(tag, bytes, nesting_depth)!
