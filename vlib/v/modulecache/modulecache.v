@@ -763,7 +763,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 	mut names := env_names.keys()
 	names.sort()
 	for name in names {
-		value := pref.macos_v3_caller_env_value(name)
+		value := pref.macos_v_caller_env_value(name)
 		validation << 'env=${name}\t${hash_text(value)}'
 		hash = hash_bytes(hash, [u8(0xfe)])
 		hash = hash_bytes(hash, name.bytes())
@@ -1410,7 +1410,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		if line.starts_with('env=') {
 			parts := line['env='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0
-				|| hash_text(pref.macos_v3_caller_env_value(parts[0])) != parts[1] {
+				|| hash_text(pref.macos_v_caller_env_value(parts[0])) != parts[1] {
 				return none
 			}
 			continue
@@ -3116,8 +3116,8 @@ fn object_stamp_dependencies_match(dir string, stamp string, expected map[string
 // spliced into the module that first needs it, which differs from program to program, or joins a
 // header when the C of the module is known (closures).
 const implicit_header_imports = ['import sync', 'import v.embed_file',
-	'import builtin.closure as __v3_builtin_closure_runtime', 'import v.debug as __v3_debugger_runtime',
-	'import builtin.overflow as __v3_builtin_overflow_runtime']
+	'import builtin.closure as __v_builtin_closure_runtime', 'import v.debug as __v_debugger_runtime',
+	'import builtin.overflow as __v_builtin_overflow_runtime']
 
 // split_implicit_imports returns `header` without its implicit imports, and these.
 fn split_implicit_imports(header string) (string, []string) {

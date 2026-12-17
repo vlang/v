@@ -75,7 +75,7 @@ fn check_nested() {
 '
 
 fn test_backed_enum_fixed_arrays_in_assert_messages() ! {
-	path := os.join_path(os.vtmp_dir(), 'v3_backed_enum_assert_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_backed_enum_assert_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}

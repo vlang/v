@@ -225,6 +225,7 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.continue_labels = map[string]BlockID{}
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
+	w.defer_body_enabled = map[flat.NodeId]bool{}
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}

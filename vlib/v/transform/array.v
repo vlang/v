@@ -155,7 +155,7 @@ fn (mut t Transformer) try_lower_array_repeat_call(_id NodeId, node Node) ?NodeI
 			if _ := t.tc.ownership_default_clone_missing_method(elem) { return t.make_empty() }
 			return t.make_owned_array_repeat_value(base_id, count_id, clean_base_type)
 		}
-		base_is_owned_temporary := !is_pointer_type(base_type) && !t.expr_can_take_address(base_id)
+		base_is_owned_temporary := !is_pointer_type(base_type) && t.expr_is_owned_temporary(base_id)
 		if base_is_owned_temporary {
 			return t.make_plain_array_repeat_value(base_id, count_id, clean_base_type)
 		}
@@ -193,7 +193,7 @@ fn (mut t Transformer) make_owned_array_repeat_value(base_id NodeId, count_id No
 	base_type_shape := source_type_shape(t.node_type(base_id))
 	// Classify the source before transforming it because literals can lower to addressable
 	// synthetic identifiers that still need explicit destruction.
-	source_is_owned_temporary := !base_type_shape.has(.pointer) && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !base_type_shape.has(.pointer) && t.expr_is_owned_temporary(base_id)
 	mut source := t.transform_expr(base_id)
 	if base_type_shape.has(.pointer) {
 		source = t.make_prefix(.mul, source)
@@ -346,7 +346,7 @@ fn (mut t Transformer) make_array_clone_call(base_id NodeId, base_type_id u32) N
 	})
 	// Classify the source before transformation can lower a literal to an addressable temp.
 	source_is_owned_temporary := is_array_type(clean_type) && !isnil(t.tc)
-		&& !base_type_shape.has(.pointer) && !t.expr_can_take_address(base_id)
+		&& !base_type_shape.has(.pointer) && t.expr_is_owned_temporary(base_id)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type))
 	mut receiver := t.transform_expr(base_id)
 	transformed_receiver_type := t.node_type(receiver)
@@ -881,7 +881,7 @@ fn (mut t Transformer) transform_array_literal_element_isolated(elem_id NodeId, 
 // append_array_literal_spread appends independent element clones when the destination
 // array will own and destroy its elements. Plain-data spreads keep the runtime bulk copy.
 fn (mut t Transformer) append_array_literal_spread(out_name string, spread_id NodeId, array_type_id u32, elem_type_id u32) {
-	source_is_owned_temporary := !t.expr_can_take_address(spread_id) && !isnil(t.tc)
+	source_is_owned_temporary := t.expr_is_owned_temporary(spread_id) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(array_type_id))
 	mut needs_element_clone := false
 	if !isnil(t.tc) {
@@ -1477,7 +1477,7 @@ fn (mut t Transformer) try_lower_array_append_stmt(id NodeId) ?[]NodeId {
 	elem_type := raw_base(array_type)
 	raw_rhs_type := t.node_type(rhs_id)
 
-	mut rhs_type := t.normalize_type_alias(raw_rhs_type)
+	mut rhs_type := t.array_append_concrete_rhs_type(rhs_id, t.normalize_type_alias(raw_rhs_type), array_type)
 	rhs_node := t.node_value(rhs_id)
 	if literal_variant_id := t.array_append_literal_sum_array_variant_type(rhs_id, elem_type) {
 		t.annotate(rhs_id, literal_variant_id)
@@ -1708,7 +1708,7 @@ fn (mut t Transformer) try_lower_optional_array_append_stmt(_node Node, lhs_id N
 	elem_type := raw_base(array_type)
 	raw_rhs_type := t.node_type(rhs_id)
 
-	mut rhs_type := t.normalize_type_alias(raw_rhs_type)
+	mut rhs_type := t.array_append_concrete_rhs_type(rhs_id, t.normalize_type_alias(raw_rhs_type), array_type)
 	rhs_node := t.node_value(rhs_id)
 	mut push_many := t.array_append_rhs_is_push_many(lhs_id, rhs_id, rhs_type, elem_type)
 	if !push_many && t.array_append_rhs_builtin_map_elem_matches(rhs_id, elem_type) {
@@ -1994,7 +1994,7 @@ fn (mut t Transformer) clone_owned_array_value_for_capture(value NodeId, typ_id 
 	return t.clone_owned_array_storage_value(value, typ_id, true)
 }
 
-const owned_array_storage_expr_value = '__v3_owned_array_storage'
+const owned_array_storage_expr_value = '__v_owned_array_storage'
 
 // A sum conversion can acquire its payload before the outer storage hook runs.
 // Keep that fact on the expression so the same boundary does not clone it twice.
@@ -2412,6 +2412,26 @@ fn strip_array_append_lhs_prefixes(typ_id u32) u32 {
 		}
 		clean = transform_trimmed_type_id(raw_base(clean))
 	}
+}
+
+// array_append_concrete_rhs_type replaces a `<<` rhs type that still names a
+// generic parameter (`[]T` from calling a generic function that returns `[]T`)
+// with the checker's concrete type, so `a << f(b)` appends the elements of the
+// result instead of pushing the array as one element.
+fn (t &Transformer) array_append_concrete_rhs_type(rhs_id NodeId, rhs_type u32, array_type u32) u32 {
+	if isnil(t.tc) || !array_type_has_generic_placeholder(rhs_type)
+		|| array_type_has_generic_placeholder(array_type) {
+		return rhs_type
+	}
+	resolved := t.tc.expr_type(rhs_id) or { t.tc.resolve_type(rhs_id) }
+	if resolved is types.Unknown {
+		return rhs_type
+	}
+	resolved_id := resolved.source_type_id()
+	if resolved_id == 0 || array_type_has_generic_placeholder(resolved_id) {
+		return rhs_type
+	}
+	return t.normalize_type_alias(resolved_id)
 }
 
 fn array_type_has_generic_placeholder(typ_id u32) bool {
@@ -3323,7 +3343,7 @@ fn (mut t Transformer) lower_array_filter_call(node Node, fn_node Node, base_typ
 			return t.make_empty()
 		}
 	}
-	source_needs_drop := !t.expr_can_take_address(base_id) && !isnil(t.tc)
+	source_needs_drop := t.expr_is_owned_temporary(base_id) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(base_type_id))
 	source := if lowered_base == flat.empty_node { t.transform_expr(base_id) } else { lowered_base }
 	base := t.stable_transformed_expr_for_reuse(source, base_type_id, 'filter_source')
@@ -3668,7 +3688,7 @@ fn (mut t Transformer) lower_array_map_call(node Node, fn_node Node, base_type_i
 	base_id := t.first_child(fn_node)
 	map_result_retains_elem_address := mapper_takes_elem_address && t.array_map_result_can_retain_element_address(result_elem_type) && t.array_map_expr_result_retains_element_address(map_id, 'it')
 	map_side_effect_retains_elem_address := mapper_takes_elem_address && t.array_map_expr_side_effect_retains_element_address(map_id, 'it')
-	source_needs_drop := !map_result_retains_elem_address && !map_side_effect_retains_elem_address && !t.expr_can_take_address(base_id) && !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(base_type_id))
+	source_needs_drop := !map_result_retains_elem_address && !map_side_effect_retains_elem_address && t.expr_is_owned_temporary(base_id) && !isnil(t.tc) && t.tc.ownership_type_requires_destruction(t.tc.parse_type(base_type_id))
 	// Element pointers that escape a fixed map need storage beyond the source frame.
 	// Keep the result fixed, but copy the source to heap-backed array data.
 	heap_backed_source := fixed && (map_result_retains_elem_address || map_side_effect_retains_elem_address)
@@ -6309,7 +6329,7 @@ fn (mut t Transformer) lower_array_count_call(node Node, fn_node Node, base_type
 	}
 	elem_type := raw_base(base_type_id)
 	base_id := t.first_child(fn_node)
-	source_is_owned_temporary := !t.expr_can_take_address(base_id) && !isnil(t.tc)
+	source_is_owned_temporary := t.expr_is_owned_temporary(base_id) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(base_type_id))
 	source := if lowered_base == flat.empty_node { t.transform_expr(base_id) } else { lowered_base }
 	base := t.stable_transformed_expr_for_reuse(source, base_type_id, 'count_source')
@@ -6364,7 +6384,7 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 	if elem_type == flat.source_type_u8 && node.children_count == 2 {
 		if fused := t.lower_string_bytes_any_all_call(node, base_id, method) { return fused }
 	}
-	source_is_owned_temporary := !t.expr_can_take_address(base_id) && !isnil(t.tc)
+	source_is_owned_temporary := t.expr_is_owned_temporary(base_id) && !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(base_type_id))
 	source := if lowered_base == flat.empty_node { t.transform_expr(base_id) } else { lowered_base }
 	base := t.stable_transformed_expr_for_reuse(source, base_type_id, '${method}_source')

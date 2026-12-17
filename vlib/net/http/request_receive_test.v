@@ -997,10 +997,11 @@ const allowed_bytes = [u8(`\t`), 0x01, 0x0b, 0x0c, 0x0e, 0x1f, ` `, `a`, 0x7f, 0
 
 // with_byte returns `prefix`, the byte `b`, and `suffix`.
 fn with_byte(prefix string, b u8, suffix string) string {
-	mut bytes := prefix.bytes()
-	bytes << b
-	bytes << suffix.bytes()
-	return bytes.bytestr()
+	mut out := strings.new_builder(prefix.len + 1 + suffix.len + 1)
+	out.write_string(prefix)
+	out.write_u8(b)
+	out.write_string(suffix)
+	return out.str()
 }
 
 // byte_name returns the name that `HeaderValueError.msg` uses for `b`.
@@ -1022,6 +1023,11 @@ fn assert_value_error(err IError, key string, b u8) {
 	assert err.msg() == "Invalid header value for '${key}': it contains ${byte_name(b)}"
 }
 
+fn receive_test_bytes(text string) []u8 {
+	// Callers keep the source string alive and only read the borrowed bytes.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 struct StringReader {
 	text string
 mut:
@@ -1033,7 +1039,7 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 		return io.Eof{}
 	}
 	end := if s.place + 100 >= s.text.len { s.text.len } else { s.place + 100 }
-	n := copy(mut buf, s.text[s.place..end].bytes())
+	n := copy(mut buf, receive_test_bytes(s.text)[s.place..end])
 	s.place += n
 	return n
 }
@@ -1786,7 +1792,7 @@ const test_body_copy_limits = [i64(-1), 0, 1, 8192, 16384, 32768, 50000, 100000,
 
 fn test_receive_all_data_copy_limit_preserves_headers_and_caps_body() {
 	body := u8(`x`).repeat(200_000)
-	body_bytes := body.bytes()
+	body_bytes := receive_test_bytes(body)
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${body.len}\r\nContent-Type: text/plain\r\n\r\n'
 	mut body_parts := []string{}
 	for offset := 1024; offset < body.len; offset += 16000 {
@@ -1902,10 +1908,11 @@ fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
 			continue
 		}
 		for body in ['hello', 'hello'.repeat(200)] {
+			input := receive_test_bytes(body)
 			compressed := match encoding {
-				'gzip' { gzip.compress(body.bytes())! }
-				'deflate' { zlib.compress(body.bytes())! }
-				else { brotli.compress(body.bytes())! }
+				'gzip' { gzip.compress(input)! }
+				'deflate' { zlib.compress(input)! }
+				else { brotli.compress(input)! }
 			}
 			for is_chunked in test_chunked_modes {
 				// An ample limit must retain the same content decoding as unlimited reads.
@@ -1925,11 +1932,11 @@ fn test_receive_all_data_copy_limit_preserves_content_encoding() ! {
 
 fn test_receive_all_data_stop_receiving_preserves_incomplete_gzip_prefix() ! {
 	body := 'gzip prefix should not be partially decoded'.repeat(100)
-	compressed := gzip.compress(body.bytes())!
-	partial := compressed[..compressed.len - 4]
+	compressed := gzip.compress(receive_test_bytes(body))!
+	partial := compressed[..compressed.len - 4].bytestr()
 	headers := 'HTTP/1.1 200 OK\r\nContent-Length: ${compressed.len * 2}\r\nContent-Encoding: gzip\r\n\r\n'
 	mut fixture := ReceiveAllDataFixture{
-		parts: [headers + partial.bytestr()]
+		parts: [headers + partial]
 	}
 	mut req := Request{
 		stop_receiving_limit: i64(headers.len + partial.len - 1)
@@ -1940,7 +1947,7 @@ fn test_receive_all_data_stop_receiving_preserves_incomplete_gzip_prefix() ! {
 	assert info.has_truncated_body
 	assert !info.reusable
 	resp := parse_received_response(content.str(), info)!
-	assert resp.body.bytes() == partial
+	assert resp.body == partial
 }
 
 fn test_download_preview_stays_bounded_for_large_brotli_body() ! {
@@ -1956,7 +1963,7 @@ fn test_download_preview_stays_bounded_for_large_brotli_body() ! {
 		stop_copying_limit: 65536
 	})!
 	assert resp.body.len == 65536
-	assert resp.body.bytes() == []u8{len: 65536}
+	assert receive_test_bytes(resp.body) == []u8{len: 65536}
 }
 
 struct RequestBodyLimitTestReader {
@@ -1969,7 +1976,7 @@ fn (mut source RequestBodyLimitTestReader) read(mut buffer []u8) !int {
 	if source.position >= source.text.len {
 		return io.Eof{}
 	}
-	n := copy(mut buffer, source.text[source.position..].bytes())
+	n := copy(mut buffer, receive_test_bytes(source.text)[source.position..])
 	source.position += n
 	return n
 }

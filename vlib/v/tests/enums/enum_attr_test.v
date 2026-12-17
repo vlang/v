@@ -2,8 +2,8 @@
 import json2
 
 enum Foo {
-	yay  @[json: 'A'; yay]
-	foo  @[foo; json: 'B']
+	yay  @[json: 'A'; primary]
+	foo  @[unique; json: 'B']
 }
 
 struct FooStruct {
@@ -15,11 +15,11 @@ fn test_comptime() {
 		println(f)
 		if f.value == Foo.yay {
 			assert f.attrs[0] == "json: 'A'"
-			assert f.attrs[1] == 'yay'
+			assert f.attrs[1] == 'primary'
 		}
 		if f.value == Foo.foo {
 			assert f.attrs[1] == "json: 'B'"
-			assert f.attrs[0] == 'foo'
+			assert f.attrs[0] == 'unique'
 		}
 	}
 }

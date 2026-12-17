@@ -6,19 +6,19 @@ import v.cmdexec
 import v.tempname
 import v.pref
 
-fn v3_omit_system_libc(defines []string) bool {
+fn v_omit_system_libc(defines []string) bool {
 	return 'no_system_libc' in defines || ('freestanding' in defines && 'v_bare_libc' !in defines)
 }
 
-fn v3_needs_vlibc_shim(defines []string) bool {
+fn v_needs_vlibc_shim(defines []string) bool {
 	return 'no_system_libc' in defines && (('vlibc' in defines && 'freestanding' !in defines)
 		|| ('syscalls' in defines && 'v_bare_libc' in defines))
 }
 
 // Only V's replacement startup initializes TLS through the GNU loader.
-fn v3_uses_bare_dynamic_loader(defines []string) bool {
-	return ('freestanding' in defines || 'vlibc' in defines) && v3_omit_system_libc(defines)
-		&& 'v_bare_static' !in defines && ('v_bare_no_startup' !in defines || v3_needs_vlibc_shim(defines))
+fn v_uses_bare_dynamic_loader(defines []string) bool {
+	return ('freestanding' in defines || 'vlibc' in defines) && v_omit_system_libc(defines)
+		&& 'v_bare_static' !in defines && ('v_bare_no_startup' !in defines || v_needs_vlibc_shim(defines))
 }
 
 fn shim_tool(program string, args []string) !string {
@@ -36,7 +36,7 @@ fn shim_globals(nm string, object string) ![]string {
 
 // Compile the replacement as a separate translation unit. Only the C ABI may
 // cross into the application, whose V builtins and collector have their own state.
-fn v3_build_vlibc_shim(dir string, cc string, target pref.Target, target_args []string, static_link bool) !string {
+fn v_build_vlibc_shim(dir string, cc string, target pref.Target, target_args []string, static_link bool) !string {
 	if target.os != 'linux' || target.arch !in ['amd64', 'arm64'] {
 		return error('standalone vlibc requires a Linux amd64 or arm64 target')
 	}
@@ -62,7 +62,7 @@ fn v3_build_vlibc_shim(dir string, cc string, target pref.Target, target_args []
 	// Give identical emitted C a stable source path for the native dependency
 	// manifest. Includes still undergo the usual toolchain dependency scan.
 	content := os.read_file(source)!
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	resolved_cache_dir := os.real_path(cache_dir)
 	cached_source := os.join_path(resolved_cache_dir, 'vlibc_' + sha256.hexhash(content) + '.c')

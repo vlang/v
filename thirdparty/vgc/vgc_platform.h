@@ -85,7 +85,9 @@
 // atomic read-modify-write then, only a load and a store that do not tear: on a 64-bit target
 // a volatile access to an aligned 8-byte word is one load or one store (like the Linux kernel's
 // READ_ONCE and WRITE_ONCE). They are macros, so that counting an allocation costs no call, even
-// without optimization.
+// without optimization. Shared mark-phase counters (work queue, span queue, scan stats) are
+// updated by several mark workers at once, so they must use vgc_counter_add_atomic, which is
+// always an atomic read-modify-write on every target.
 // ============================================================
 #if UINTPTR_MAX > 0xFFFFFFFFu
   #define vgc_counter_load(ptr) (*(volatile uint64_t*)(ptr))
@@ -94,6 +96,7 @@
   #define vgc_counter_load(ptr) vgc_atomic_load_u64(ptr)
   #define vgc_counter_add(ptr, val) ((void)vgc_atomic_add_u64(ptr, val))
 #endif
+#define vgc_counter_add_atomic(ptr, val) ((void)vgc_atomic_add_u64(ptr, val))
 // Counts an object of size bytes, allocated for a request of n bytes, in the counters of a
 // thread's cache slot.
 #define vgc_count_alloc(live_ptr, alloc_ptr, size, n) (vgc_counter_add(live_ptr, size), vgc_counter_add(alloc_ptr, n))
@@ -155,10 +158,10 @@
           TlsSetValue(_vgc_cache_idx_slot, value);
       }
   }
-#elif defined(__TINYC__) && defined(__APPLE__)
+#elif defined(__TINYC__)
   // TinyCC's Mach-O output has no working thread-local storage: writing a `__thread` variable
-  // crashes. Keep the index in a pthread key instead, stored as idx + 1 so that a thread
-  // without a value reads -1.
+  // crashes, and the TinyCC that CI bundles for Linux does not accept `__thread` at all. Keep the
+  // index in a pthread key instead, stored as idx + 1 so that a thread without a value reads -1.
   // The key also tells vgc when the thread exits (see vgc_watch_thread_exit).
   #include <pthread.h>
   static void vgc_thread_exit_dispatch(void* value);
@@ -704,7 +707,7 @@ static void vgc_set_thread_exit_hook(vgc_thread_exit_fn fn) { vgc_thread_exit_ho
 static void vgc_thread_exit_dispatch(void* value) {
     if (value != NULL && vgc_thread_exit_hook != NULL) vgc_thread_exit_hook(value);
 }
-#if defined(__TINYC__) && (defined(_WIN32) || defined(__APPLE__))
+#if defined(__TINYC__)
   // The slot that holds the cache index calls vgc_thread_exit_dispatch.
   static void vgc_watch_thread_exit(int idx) { (void)idx; }
 #elif defined(_WIN32)

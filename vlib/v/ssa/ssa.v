@@ -5,6 +5,12 @@ import v.token
 // ValueID aliases value id values used by ssa.
 pub type ValueID = int
 
+// ir_version is the version of the SSA text format described in
+// vlib/v/ssa/ir_spec.md and implemented in vlib/v/ssa/ir_text.v.
+// Bump it on any incompatible format change; module_from_text
+// rejects versions it does not understand.
+pub const ir_version = 1
+
 // TypeID aliases type id values used by ssa.
 pub type TypeID = int
 
@@ -508,6 +514,19 @@ pub fn (t TargetData) is_linux() bool {
 		return t.os == 'linux'
 	}
 	$if linux {
+		return true
+	} $else {
+		return false
+	}
+}
+
+// is_amd64 reports whether the target architecture is amd64. An empty arch means
+// the compiler host, like an empty os in is_linux.
+pub fn (t TargetData) is_amd64() bool {
+	if t.arch.len > 0 {
+		return t.arch in ['amd64', 'x64']
+	}
+	$if amd64 {
 		return true
 	} $else {
 		return false

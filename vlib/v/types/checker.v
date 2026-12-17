@@ -75,7 +75,7 @@ const export_c_reserved_words = {
 	'while':    true
 }
 
-const export_v3_reserved_c_symbols = {
+const export_v_reserved_c_symbols = {
 	'i8':            true
 	'i16':           true
 	'i32':           true
@@ -879,20 +879,23 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
-	local_decl_rhs_indexed                   bool
-	local_decl_rhs_pending                   bool
-	local_decl_rhs_range_lo                  int = -1
-	local_decl_rhs_range_hi                  int = -1
-	bool_condition_exprs                     map[string]flat.NodeId
-	preflight_option_layers                  map[flat.NodeId]PreflightOptionLayer
-	has_goto_nodes                           bool
-	closure_scope                            &Scope = unsafe { nil }
-	lambda_no_captures                       bool
-	generic_params                           []u32
-	return_type                              Type = builtin_void_type
-	undefined_variable_context_depth         int
-	continue_after_unknown_ident             bool
-	mut_local_owners_shared                  bool
+	// prealloc/arena scope escape lint state
+	scope_alloc_locals               map[string]bool
+	scope_open                       bool
+	local_decl_rhs_indexed           bool
+	local_decl_rhs_pending           bool
+	local_decl_rhs_range_lo          int = -1
+	local_decl_rhs_range_hi          int = -1
+	bool_condition_exprs             map[string]flat.NodeId
+	preflight_option_layers          map[flat.NodeId]PreflightOptionLayer
+	has_goto_nodes                   bool
+	closure_scope                    &Scope = unsafe { nil }
+	lambda_no_captures               bool
+	generic_params                   []u32
+	return_type                      Type = builtin_void_type
+	undefined_variable_context_depth int
+	continue_after_unknown_ident     bool
+	mut_local_owners_shared          bool
 	// Branch snapshots may share the map until the next binding update.
 	pointer_binding_values_shared bool
 	unsafe_alias_owners_shared    bool
@@ -948,6 +951,8 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.pointer_alias_backward_goto_targets.clear()
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
+	ctx.scope_alloc_locals.clear()
+	ctx.scope_open = false
 	ctx.bool_condition_exprs.clear()
 	ctx.preflight_option_layers.clear()
 	// Nested snapshots and declaration generic parameters can share backing
@@ -1006,6 +1011,8 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		pointer_alias_backward_goto_targets:      src.pointer_alias_backward_goto_targets.clone()
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
+		scope_alloc_locals:                       src.scope_alloc_locals.clone()
+		scope_open:                               src.scope_open
 		local_decl_rhs_indexed:                   src.local_decl_rhs_indexed
 		local_decl_rhs_pending:                   src.local_decl_rhs_pending
 		local_decl_rhs_range_lo:                  src.local_decl_rhs_range_lo
@@ -1695,6 +1702,10 @@ pub mut:
 	attribute_schemas map[string][]AttributeSchema
 mut:
 	checked_library_body_count int
+	// Used only by the sequential allocator argument materialization pass.
+	allocator_context_functions       map[string]int
+	materializing_allocator_arguments bool
+	allocator_forwarding_allowed      bool
 	// Successful reachability frontiers only append notices. Keep their last
 	// sorted size; error-producing batches retain the full sorting path.
 	library_sorted_notice_count int  = -1
@@ -4838,7 +4849,7 @@ fn (mut tc TypeChecker) collect_after_index(a &flat.FlatAst) {
 	}
 	// The registrations above copied what they keep of the preparations.
 	unsafe { pass2_preps.free() }
-	free_check_worker_scopes(checker_worker_pool(tc.a), pass2_scopes)
+	free_check_worker_scopes(unsafe { checker_worker_pool(tc.a) }, pass2_scopes)
 	if !parallel_pass2_ancillary {
 		tc.collect_deprecated_symbols()
 	}
@@ -7195,7 +7206,7 @@ fn (tc &TypeChecker) local_fn_decl_exists(name string) bool {
 }
 
 fn local_fn_decl_is_transform_created(name string) bool {
-	return name.starts_with('__v3_') || name.starts_with('__v_') || name.starts_with('__anon_fn_')
+	return name.starts_with('__v_') || name.starts_with('__anon_fn_')
 		|| name.starts_with('__v_top_level_compile_') || name.contains('.__anon_fn_')
 		|| (name.contains('[') && name.contains(']'))
 }
@@ -8909,6 +8920,7 @@ fn (tc &TypeChecker) selective_import_fallback_files(name_id u32) []string {
 	return index.files_by_name[name_id] or { []string{} }
 }
 
+@[unsafe]
 fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 	mut cache := tc.import_info_cache
 	if isnil(cache) {
@@ -8925,7 +8937,7 @@ fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 
 // resolve_import_alias resolves resolve import alias information for types.
 fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9102,7 +9114,7 @@ fn (tc &TypeChecker) vsh_script_file() bool {
 // selective_import_candidates returns the spelling IDs of the declarations that
 // the current file can name with the selected `name_id`.
 fn (tc &TypeChecker) selective_import_candidates(name_id u32) ?[]u32 {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9331,7 +9343,7 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 // has_active_import reports whether `alias` names a module in the current file:
 // an import, or the file's own dotted module by its short name.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) || (info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0) {
 		return false
 	}
@@ -9345,7 +9357,7 @@ fn (tc &TypeChecker) has_active_import(alias string) bool {
 // is_own_module_alias reports whether `alias` is the short name by which the
 // current file names its own dotted module (register_own_module_short_name).
 fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -9357,7 +9369,7 @@ fn (tc &TypeChecker) is_own_module_alias(alias string) bool {
 // `alias`. Unlike has_active_import, a file's own short module name is not one:
 // declarations can reuse it, as in a module whose identity is not dotted.
 fn (tc &TypeChecker) has_explicit_import(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) || (info.imports_mask_ready && info.imports_name_mask & scope_name_bit(alias) == 0) {
 		return false
 	}
@@ -10827,6 +10839,9 @@ fn (mut tc TypeChecker) annotate_node(id flat.NodeId) {
 				continue
 			}
 			.comptime_for {
+				if tc.materializing_allocator_arguments {
+					tc.materialize_allocator_comptime_calls(current_id)
+				}
 				continue
 			}
 			.lock_expr {
@@ -10946,6 +10961,17 @@ fn (mut tc TypeChecker) annotate_multi_return_decl_assign(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) annotate_fn_literal(node flat.Node) {
+	saved_allocator_forwarding := tc.allocator_forwarding_allowed
+	if tc.materializing_allocator_arguments {
+		tc.allocator_forwarding_allowed = false
+		for i in 0 .. node.children_count {
+			child := tc.a.child_node(&node, i)
+			if child.kind in [.param, .ident] && child.value == 'allocator' {
+				tc.allocator_forwarding_allowed = true
+			}
+		}
+	}
+	defer { tc.allocator_forwarding_allowed = saved_allocator_forwarding }
 	saved_fn_context := tc.fn_context
 	tc.fn_context = new_function_check_context()
 	tc.fn_context.node_id = saved_fn_context.node_id
@@ -11251,7 +11277,12 @@ fn (mut tc TypeChecker) annotate_struct_init_expected_exprs(node flat.Node) {
 
 // annotate_call_expected_exprs records expected types for the call arguments and
 // returns the call info specialized from those arguments.
-fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, node flat.Node) ?CallInfo {
+fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node flat.Node) ?CallInfo {
+	node := if tc.materializing_allocator_arguments {
+		tc.materialize_allocator_call(id, source_node)
+	} else {
+		source_node
+	}
 	for i in 1 .. node.children_count {
 		expected := tc.builtin_array_annotation_expected_type(node, i)
 		if expected !is Void {
@@ -11985,7 +12016,7 @@ pub fn (tc &TypeChecker) expr_type(id flat.NodeId) ?Type {
 pub fn (tc &TypeChecker) expr_type_reference(id flat.NodeId) ?&Type {
 	idx := int(id)
 	if idx < 0 || tc.a.nodes[idx].kind != .call {
-		typ := tc.cached_expr_type_ref(id)
+		typ := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(typ) {
 			return typ
 		}
@@ -12026,7 +12057,7 @@ fn (tc &TypeChecker) call_annotation_or_cache(id flat.NodeId) ?&Type {
 	if typ != 0 && !call_type_annotation_is_placeholder(typ) {
 		return tc.parse_type(typ)
 	}
-	cached := tc.cached_expr_type_ref(id)
+	cached := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached) {
 		return cached
 	}
@@ -12058,7 +12089,7 @@ fn (tc &TypeChecker) call_result_reference(id flat.NodeId) ?&Type {
 			}
 		}
 	}
-	cached := tc.cached_expr_type_ref(id)
+	cached := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached) && cached !is Void {
 		return cached
 	}
@@ -12116,7 +12147,7 @@ pub fn (tc &TypeChecker) invalidate_checked_expr_type(idx int) {
 
 @[inline]
 fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
-	cached_type_ref2 := tc.cached_expr_type_ref(id)
+	cached_type_ref2 := unsafe { tc.cached_expr_type_ref(id) }
 	if !isnil(cached_type_ref2) {
 		return *cached_type_ref2
 	}
@@ -12126,7 +12157,7 @@ fn (tc &TypeChecker) cached_expr_type(id flat.NodeId) ?Type {
 // Dense slots point at immutable canonical types. Sparse map values need stable
 // copies because later insertions can move the map backing storage. A nil pointer
 // represents a cache miss without an optional-result wrapper on this hot path.
-@[direct_array_access; inline]
+@[direct_array_access; inline; unsafe]
 fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	idx := int(id)
 	if idx < tc.fork_expr_type_base && tc.sparse_expr_type_values.len > 0 {
@@ -12140,18 +12171,18 @@ fn (tc &TypeChecker) cached_expr_type_ref(id flat.NodeId) &Type {
 	}
 	// The vc bootstrap compiler heap-copies a non-literal `&Type` return, which crashes on
 	// nil, so a miss is returned as the literal nil instead of the propagated pointer.
-	sparse := tc.cached_expr_type_ref_sparse(id)
+	sparse := unsafe { tc.cached_expr_type_ref_sparse(id) }
 	if isnil(sparse) {
 		return unsafe { nil }
 	}
 	return sparse
 }
 
-@[direct_array_access]
+@[direct_array_access; unsafe]
 fn (tc &TypeChecker) cached_expr_type_ref_sparse(id flat.NodeId) &Type {
 	if typ := tc.sparse_expr_type_values[int(id)] { return new_type_reference(typ) }
 	if !isnil(tc.storage_query_probe) && !isnil(tc.storage_query_probe.read_base) {
-		base := tc.storage_query_probe.read_base.cached_expr_type_ref(id)
+		base := unsafe { tc.storage_query_probe.read_base.cached_expr_type_ref(id) }
 		if isnil(base) {
 			return unsafe { nil }
 		}
@@ -13005,7 +13036,10 @@ fn (mut tc TypeChecker) check_top_level_signature(node_id flat.NodeId, node flat
 fn (mut tc TypeChecker) check_top_level_values(node_id flat.NodeId, node flat.Node) {
 	match node.kind {
 		.file { tc.check_top_level_file_statements(node) }
-		.struct_decl { tc.check_struct_field_defaults(node_id, node) }
+		.struct_decl {
+			tc.check_struct_field_defaults(node_id, node)
+			tc.check_wire_structs(node_id, node)
+		}
 		.enum_decl {
 			tc.check_enum_backing_type(node_id, node)
 			tc.check_enum_field_values(node_id, node)
@@ -13387,7 +13421,7 @@ fn (tc &TypeChecker) repeated_fn_declaration_groups() map[string][]int {
 fn (mut tc TypeChecker) check_duplicate_fn_declarations() {
 	// A parallel check of a large program has the pool find the repeated names
 	// ahead; their arena is released once they are reported.
-	prepared := tc.take_prepared_fn_groups()
+	prepared := unsafe { tc.take_prepared_fn_groups() }
 	groups := if isnil(prepared) {
 		tc.repeated_fn_declaration_groups()
 	} else {
@@ -13475,8 +13509,8 @@ fn source_override_stem(file string) (string, bool) {
 	if suffix in ['c', 'js', 'native', 'wasm', 'amd64', 'x64', 'x86_64', 'arm64', 'aarch64', 'x86',
 		'i386', 'i486', 'i586', 'i686', 'x32', 'x86_32', 'ia-32', 'ia32', 'arm32', 'aarch32', 'arm',
 		'armv7', 'armv7l', 'rv32', 'risc-v32', 'riscv32', 'rv64', 'risc-v64', 'risc-v', 'riscv',
-		'riscv64', 'ppc', 'ppc32', 'powerpc', 'ppc64', 'ppc64le', 's390x', 'loongarch64', 'sparc64',
-		'wasm32'] {
+		'riscv64', 'ppc', 'ppc32', 'powerpc', 'ppc64', 'ppc64le', 's390x', 'loongarch64', 'mips64le',
+		'mips64', 'mips64el', 'sparc64', 'wasm32'] {
 		return stem[..dot], true
 	}
 	return stem, false
@@ -13835,7 +13869,7 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 		tc.check_generated_value_name(id, name, identifier, pos)
 		return
 	}
-	if name.starts_with('__v3_') || name.starts_with('__internal_symbol_')
+	if name.starts_with('__v_') || name.starts_with('__internal_symbol_')
 		|| source_name_is_numbered_string_symbol(name) {
 		return
 	}
@@ -13855,7 +13889,7 @@ fn (mut tc TypeChecker) check_snake_case_name(id flat.NodeId, name string, ident
 fn (mut tc TypeChecker) check_generated_value_name(id flat.NodeId, name string, identifier string, pos token.Pos) {
 	short_name := name.all_after_last('.')
 	// Like in ordinary files, the names the compiler itself declares are exempt.
-	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v3_')
+	if short_name.len == 0 || short_name == '_' || short_name.starts_with('__v_')
 		|| short_name.starts_with('__internal_symbol_') || source_name_is_numbered_string_symbol(short_name) {
 		return
 	}
@@ -14624,7 +14658,7 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns() {
 	mut cfsw := time.new_stopwatch()
 	scope := check_worker_scope_begin(true)
 	mut body_scopes := []voidptr{}
-	decls := tc.arm_walk_fn_short_names_listing_decls(mut body_scopes)
+	decls := unsafe { tc.arm_walk_fn_short_names_listing_decls(mut body_scopes) }
 	arm_us := cfsw.elapsed().microseconds()
 	mut walker := tc.fork_for_parallel_check()
 	// Reachability reads prior diagnostics when resolving erroneous receivers.
@@ -14655,7 +14689,7 @@ fn (mut tc TypeChecker) collect_selected_file_called_fns() {
 	tc.selected_file_called_fns = called.move()
 	set_us := cfsw.elapsed().microseconds()
 	tc.disarm_walk_fn_short_names()
-	free_check_worker_scopes(checker_worker_pool(tc.a), body_scopes)
+	free_check_worker_scopes(unsafe { checker_worker_pool(tc.a) }, body_scopes)
 	check_worker_scope_free(scope)
 	tc.timing_profile('  [ttime]     ck cf names    ${f64(arm_us) / 1000.0:7.2f} ms, walk ${f64(walk_us - arm_us) / 1000.0:.2f} ms, set ${f64(set_us - walk_us) / 1000.0:.2f} ms, free ${f64(cfsw.elapsed().microseconds() - set_us) / 1000.0:.2f} ms')
 }
@@ -15774,7 +15808,7 @@ fn export_natural_c_symbol(module_name string, name string) string {
 }
 
 fn is_valid_export_c_name(name string) bool {
-	if name == '' || name in export_c_reserved_words || name in export_v3_reserved_c_symbols {
+	if name == '' || name in export_c_reserved_words || name in export_v_reserved_c_symbols {
 		return false
 	}
 	first := name[0]
@@ -16530,7 +16564,7 @@ fn (tc &TypeChecker) fixed_array_map_alias_generic_params(typ_id u32) []u32 {
 }
 
 fn (tc &TypeChecker) selective_imported_builtin_in_type(type_id u32) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -18434,6 +18468,55 @@ fn v_int_literal_value(s string) ?int {
 	return value
 }
 
+// v_uint_literal_value parses an integer literal with wrapping 64-bit arithmetic,
+// so `0xffffffffffffffff` folds to 18446744073709551615 instead of -1.
+fn v_uint_literal_value(s string) ?u64 {
+	if s == '' {
+		return none
+	}
+	// Most literals have no separators; skip the copy `replace` makes even then.
+	t := if s.contains_u8(`_`) { s.replace('_', '') } else { s }
+	if t.len == 0 {
+		return none
+	}
+	mut base := u64(10)
+	mut digits := t
+	if t.len >= 2 && t[0] == `0` {
+		c := t[1]
+		if c == `x` || c == `X` {
+			base = 16
+			digits = t[2..]
+		} else if c == `o` || c == `O` {
+			base = 8
+			digits = t[2..]
+		} else if c == `b` || c == `B` {
+			base = 2
+			digits = t[2..]
+		}
+	}
+	if digits.len == 0 {
+		return none
+	}
+	mut value := u64(0)
+	for ch in digits {
+		mut d := u64(0)
+		if ch >= `0` && ch <= `9` {
+			d = u64(ch - `0`)
+		} else if ch >= `a` && ch <= `f` {
+			d = u64(ch - `a`) + 10
+		} else if ch >= `A` && ch <= `F` {
+			d = u64(ch - `A`) + 10
+		} else {
+			return none
+		}
+		if d >= base {
+			return none
+		}
+		value = value * base + d
+	}
+	return value
+}
+
 // is_bare_generic_param reports whether is bare generic param applies in types.
 @[direct_array_access; inline]
 fn is_bare_generic_param(typ string) bool {
@@ -18776,6 +18859,8 @@ const builtin_attribute_names = [
 	'must_use',
 	'naked',
 	'noalloc',
+	'allocator',
+	'nosuspend',
 	'nocopy',
 	'noescape',
 	'no_send',
@@ -18838,6 +18923,7 @@ const builtin_attribute_names = [
 	'unscoped',
 	'version',
 	'wasm_import_namespace',
+	'wire',
 	'doc',
 	'xdoc',
 ]
@@ -19550,9 +19636,10 @@ fn (tc &TypeChecker) attribute_occurrence_pos(node flat.Node, file string, base 
 	return tc.attribute_use_pos(node, base, lo, hi)
 }
 
-// warn_unknown_attribute_names warns once per real attribute name. Whole-string
+// warn_unknown_attribute_names errors once per real attribute name. Whole-string
+// (warn_ prefix is historic; unknown names are now errors, see rfcs#35 RFC Q7).
 // metadata and flattened call arguments are not names, while independently
-// written Name and Name_key attributes both remain eligible for warnings.
+// written Name and Name_key attributes are checked independently.
 fn (mut tc TypeChecker) warn_unknown_attribute_names(node_id flat.NodeId, node flat.Node, pieces []string, module string, matched map[string]bool, mut warning_heads map[string][]AttributeWarningHead) {
 	mut warned := map[string]bool{}
 	for raw in pieces {
@@ -19584,8 +19671,8 @@ fn (mut tc TypeChecker) warn_unknown_attribute_names(node_id flat.NodeId, node f
 		} else {
 			'unknown attribute `${name}`'
 		}
-		message += ' Unvalidated attributes are deprecated; declare a schema with `@[attribute]` or drop the attribute.'
-		tc.record_warning_at(.assignment_mismatch, message, node_id,
+		message += ' Unvalidated attributes are not allowed; declare a schema with `@[attribute]` or drop the attribute.'
+		tc.record_error_at(.assignment_mismatch, message, node_id,
 			token.new_span(node.pos.id, offset, offset + name.len))
 		warned[name] = true
 	}
@@ -19806,7 +19893,7 @@ fn is_bare_ident(s string) bool {
 
 // is_attribute_warnable_name reports whether `name` looks like an attribute
 // name: a bare identifier or a `mod.Name` piece. Whole-string attributes and
-// arbitrary fragments are not attribute names and never warn.
+// arbitrary fragments are not attribute names and are ignored.
 fn is_attribute_warnable_name(name string) bool {
 	return is_bare_ident(name.all_after_last('.'))
 }
@@ -20153,6 +20240,150 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		}
 	}
 	tc.fn_context.generic_params = saved_generic_params
+}
+
+// check_wire_structs validates `@[wire: ...]` struct declarations: an explicit
+// byte order plus a fixed, padding-free layout. Field declaration order is the
+// encode order. Every field must be a fixed-width scalar (u8/u16/u32/u64,
+// i8/i16/i32/i64, bool, f32/f64), an enum with an explicit fixed-size backing,
+// a fixed array of those, or a nested struct that is itself a wire struct.
+fn (mut tc TypeChecker) check_wire_structs(node_id flat.NodeId, node flat.Node) {
+	if !tc.declaration_has_attribute(node_id, 'wire') {
+		return
+	}
+	raw := tc.declaration_attribute_value(node_id, 'wire') or { '' }
+	order := attribute_string_unquote(raw.trim_space())
+	if order != 'little_endian' && order != 'big_endian' {
+		lo, hi := attribute_use_window(node)
+		tc.record_error_at(.assignment_mismatch, "wire byte order must be 'little_endian' or 'big_endian', not `${order}`", node_id, tc.attribute_use_pos(node, 'wire', lo, hi))
+		return
+	}
+	if node.generic_params().len > 0 {
+		tc.record_error_at(.assignment_mismatch, 'wire struct `${node.value}` cannot have generic parameters', node_id, tc.type_declaration_name_pos(node_id))
+		return
+	}
+	for i in 0 .. node.children_count {
+		field_id := tc.a.child(&node, i)
+		field := tc.a.child_node(&node, i)
+		if field.kind != .field_decl {
+			continue
+		}
+		field_type_id := if field.typ != 0 { field.typ } else { field.source_value_id() }
+		if source_field_decl_is_embed(field, field_type_id) {
+			tc.record_error_at(.assignment_mismatch, 'wire struct `${node.value}` cannot embed structs', field_id, tc.struct_field_declaration_pos(*field))
+			continue
+		}
+		if struct_field_has_attr(*field, 'required') {
+			tc.record_error_at(.assignment_mismatch, 'wire field `${node.value}.${field.value}` cannot be required: wire decoding zero-initializes the struct', field_id, tc.struct_field_declaration_pos(*field))
+			continue
+		}
+		field_type := unalias_type(tc.parse_type(field_type_id))
+		if field_type is Unknown {
+			continue
+		}
+		tc.check_wire_field_type(node_id, node, field_id, *field, field_type_id, field_type)
+	}
+}
+
+// check_wire_field_type validates one wire struct field against its semantic
+// type, recording a precise error for the first unsupported shape. Fixed array
+// elements recurse so `[N]T` composes with every other wire-compatible kind.
+fn (mut tc TypeChecker) check_wire_field_type(node_id flat.NodeId, node flat.Node, field_id flat.NodeId, field flat.Node, field_type_id u32, field_type &Type) {
+	clean := unalias_type(field_type)
+	if clean is Primitive {
+		if clean.props.has(.boolean) {
+			return
+		}
+		if clean.props.has(.integer) && clean.size in [u8(8), u8(16), u8(32), u8(64)] {
+			return
+		}
+		if clean.props.has(.float) && clean.size in [u8(32), u8(64)] {
+			return
+		}
+	} else if clean is Enum {
+		if tc.wire_enum_backing_is_fixed(clean.source_type_id()) {
+			return
+		}
+		type_name := flat.source_type_name(field_type_id)
+		tc.record_error_at(.assignment_mismatch, 'wire field `${node.value}.${field.value}` has enum type `${type_name}` without explicit fixed-size backing: declare it as `enum ${type_name.all_after_last('.')} as u8` (or u16, u32, u64, i8, i16, i32, i64)', field_id, tc.struct_field_type_pos(field))
+		return
+	} else if clean is ArrayFixed {
+		tc.check_wire_array_elem_type(node_id, node, field_id, field, field_type_id, clean.elem_type)
+		return
+	} else if clean is Struct {
+		spelling := clean.source_type_id()
+		// Instantiated generics like `PlainGeneric[u16]` have no direct index
+		// entry (declarations are indexed by base); resolve through
+		// source_struct_decl_id_for_name which strips the generic application,
+		// and never treat a lookup miss as success. Generic applications are
+		// rejected outright: wire layout must be fully concrete.
+		if !flat.source_type_syntax(trimmed_source_type_id(spelling)).application_valid() {
+			if nested_id := tc.source_struct_decl_id_for_name(spelling) {
+				if tc.declaration_has_attribute(nested_id, 'wire') {
+					return
+				}
+			}
+		}
+		type_name := flat.source_type_name(field_type_id)
+		tc.record_error_at(.assignment_mismatch, "wire field `${node.value}.${field.value}` has type `${type_name}` which is not a wire struct: nested structs must also carry @[wire: 'little_endian'] or @[wire: 'big_endian']", field_id, tc.struct_field_type_pos(field))
+		return
+	}
+	type_name := flat.source_type_name(field_type_id)
+	tc.record_error_at(.assignment_mismatch, 'wire field `${node.value}.${field.value}` has unsupported type `${type_name}`: wire structs support u8, u16, u32, u64, i8, i16, i32, i64, bool, f32, f64, enums with explicit fixed-size backing, fixed arrays, and nested wire structs', field_id, tc.struct_field_type_pos(field))
+}
+
+// check_wire_array_elem_type validates the element of a fixed array wire field.
+fn (mut tc TypeChecker) check_wire_array_elem_type(node_id flat.NodeId, node flat.Node, field_id flat.NodeId, field flat.Node, field_type_id u32, elem_type &Type) {
+	clean := unalias_type(elem_type)
+	if clean is Primitive {
+		if clean.props.has(.boolean) {
+			return
+		}
+		if clean.props.has(.integer) && clean.size in [u8(8), u8(16), u8(32), u8(64)] {
+			return
+		}
+		if clean.props.has(.float) && clean.size in [u8(32), u8(64)] {
+			return
+		}
+	} else if clean is Enum {
+		if tc.wire_enum_backing_is_fixed(clean.source_type_id()) {
+			return
+		}
+	} else if clean is ArrayFixed {
+		tc.check_wire_array_elem_type(node_id, node, field_id, field, field_type_id, clean.elem_type)
+		return
+	} else if clean is Struct {
+		spelling := clean.source_type_id()
+		// Same as above: never treat a lookup miss as success, and reject
+		// generic applications outright.
+		if !flat.source_type_syntax(trimmed_source_type_id(spelling)).application_valid() {
+			if nested_id := tc.source_struct_decl_id_for_name(spelling) {
+				if tc.declaration_has_attribute(nested_id, 'wire') {
+					return
+				}
+			}
+		}
+	}
+	type_name := flat.source_type_name(field_type_id)
+	tc.record_error_at(.assignment_mismatch, 'wire field `${node.value}.${field.value}` has unsupported array element type in `${type_name}`: fixed arrays support u8, u16, u32, u64, i8, i16, i32, i64, bool, f32, f64, enums with explicit fixed-size backing, and nested wire structs', field_id, tc.struct_field_type_pos(field))
+}
+
+// wire_enum_backing_is_fixed reports whether the enum named by `spelling`
+// declares an explicit backing of fixed width (u8/u16/u32/u64/i8/i16/i32/i64).
+// Enums without a declaration or without `as ...` fail: their layout is not
+// stable across targets.
+fn (tc &TypeChecker) wire_enum_backing_is_fixed(spelling u32) bool {
+	decl_id := tc.attribute_enum_decl(spelling, tc.cur_module) or { return false }
+	decl := tc.a.node(decl_id)
+	backing_id := decl.enum_backing_type_id()
+	if backing_id == 0 {
+		return false
+	}
+	backing := unalias_type(tc.parse_type(backing_id))
+	if backing is Primitive {
+		return backing.props.has(.integer) && backing.size in [u8(8), u8(16), u8(32), u8(64)]
+	}
+	return false
 }
 
 fn (tc &TypeChecker) struct_field_type_uses_comptime_define(field_id flat.NodeId, field_type_id u32) bool {
@@ -20606,7 +20837,7 @@ fn (mut tc TypeChecker) check_enum_field_values(node_id flat.NodeId, node flat.N
 // arithmetic can still contain independent calls and powers that V can evaluate.
 fn (mut tc TypeChecker) check_symbolic_enum_exprs(id flat.NodeId, enum_name u32, mut field_values map[string]i64, field_exprs map[string]flat.NodeId) {
 	node := tc.a.node(id)
-	if node.kind == .paren && node.value == '__v3_comptime_value' {
+	if node.kind == .paren && node.value == '__v_comptime_value' {
 		// Compile-time evaluation already replaced the computation with its value.
 		// The retained source child is only checked as an ordinary expression.
 		return
@@ -20648,7 +20879,7 @@ fn (tc &TypeChecker) find_enum_value_in_node(id flat.NodeId, enum_name string) ?
 
 fn (tc &TypeChecker) node_contains_runtime_call(id flat.NodeId) bool {
 	node := *(tc.checked_node(id) or { return false })
-	if node.kind == .paren && node.value == '__v3_comptime_value' && node.children_count == 2 {
+	if node.kind == .paren && node.value == '__v_comptime_value' && node.children_count == 2 {
 		// The second child keeps the original computation available for semantic checking.
 		// Its execution has already completed; only the first child is a runtime value.
 		return tc.node_contains_runtime_call(tc.a.child(&node, 0))
@@ -24055,12 +24286,12 @@ fn comptime_static_subst_method_param_cond(cond string, var_name string, item Co
 				} else if index < item.param_types.ids.len {
 					comptime_static_deferred_type(item.param_types.ids[index])
 				} else {
-					'__v3_missing_method_param_type'
+					'__v_missing_method_param_type'
 				}
 			} else if member == 'name' {
 				"''"
 			} else {
-				'__v3_missing_method_param_type'
+				'__v_missing_method_param_type'
 			}
 			result = result[..start] + replacement + result[member_end..]
 			offset = start + replacement.len

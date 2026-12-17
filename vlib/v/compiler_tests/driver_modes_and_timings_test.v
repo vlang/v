@@ -135,7 +135,7 @@ fn test_verbose_specialization_profiles_build_and_diagnostic_child() {
 	assert_compiler_timings(summary, ['monomorphize'])
 }
 
-const v3_bin = @VEXE
+const v_bin = @VEXE
 
 fn driver_review_environment() map[string]string {
 	mut environment := os.environ()
@@ -151,7 +151,7 @@ fn run_driver_review_process(program string, args []string, environment map[stri
 }
 
 fn test_driver_preserves_delegated_cli_modes() {
-	requested_root := os.join_path(os.vtmp_dir(), 'v3_driver_review_feedback_${os.getpid()}')
+	requested_root := os.join_path(os.vtmp_dir(), 'v_driver_review_feedback_${os.getpid()}')
 	os.rmdir_all(requested_root) or {}
 	os.mkdir_all(requested_root) or { panic(err) }
 	// Imported source diagnostics report physical paths on macOS.
@@ -192,7 +192,7 @@ fn main() {
 	mut environment := driver_review_environment()
 	environment['CFLAGS'] = '-I "${include_dir}" -DV3_REVIEW_ENV=1'
 	environment['LDFLAGS'] = '-L "${lib_dir}" -lreview_env'
-	environment_compile := run_driver_review_process(v3_bin, ['-nocache', '-cc', 'cc', '-o',
+	environment_compile := run_driver_review_process(v_bin, ['-nocache', '-cc', 'cc', '-o',
 		environment_output, environment_source], environment)
 	assert environment_compile.exit_code == 0, environment_compile.output
 	environment_run := cmdexec.run(environment_output, [])
@@ -210,7 +210,7 @@ pub fn answer() int {
 	object_output := os.join_path(root, 'unit.o')
 	// Boehm GC is the default, and its runtime is not linked into a plain `cc`
 	// probe, so the object is built without a collector.
-	object_compile := run_driver_review_process(v3_bin, ['-nocache', '-cc', 'cc', '-gc', 'none',
+	object_compile := run_driver_review_process(v_bin, ['-nocache', '-cc', 'cc', '-gc', 'none',
 		'-o', object_output, object_source], driver_review_environment())
 	assert object_compile.exit_code == 0, object_compile.output
 	assert os.is_file(object_output)
@@ -231,7 +231,7 @@ int main(void) {
 	cross_c_output := os.join_path(root, 'cross_target.c')
 	os.write_file(cross_c_source, 'fn main() {}\n')!
 	cross_target_os := if os.user_os() == 'windows' { 'linux' } else { 'windows' }
-	cross_c_compile := run_driver_review_process(v3_bin, ['-nocache', '-os', cross_target_os, '-o',
+	cross_c_compile := run_driver_review_process(v_bin, ['-nocache', '-os', cross_target_os, '-o',
 		cross_c_output, cross_c_source], driver_review_environment())
 	assert cross_c_compile.exit_code == 0, cross_c_compile.output
 	assert os.is_file(cross_c_output)
@@ -271,7 +271,7 @@ fn main() {
 }
 ')!
 	path_output := os.join_path(root, 'path_order')
-	path_compile := run_driver_review_process(v3_bin, ['-nocache', '-path',
+	path_compile := run_driver_review_process(v_bin, ['-nocache', '-path',
 		'${second_root}|${first_root}|@vlib', '-o', path_output, path_source],
 		driver_review_environment())
 	assert path_compile.exit_code == 0, path_compile.output
@@ -295,7 +295,7 @@ fn main() {
 }
 ')!
 	printfn_output := os.join_path(root, 'printfn.c')
-	printfn_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-printfn',
+	printfn_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
 		'main__selected', '-o', printfn_output, printfn_source], driver_review_environment())
 	assert printfn_compile.exit_code == 0, printfn_compile.output
 	assert printfn_compile.output.contains('selected('), printfn_compile.output
@@ -304,7 +304,7 @@ fn main() {
 	assert generated_c.contains('selected(')
 	assert generated_c.contains('ignored(')
 	main_printfn_output := os.join_path(root, 'printfn_main.c')
-	main_printfn_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-printfn',
+	main_printfn_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-printfn',
 		'main__main', '-o', main_printfn_output, printfn_source], driver_review_environment())
 	assert main_printfn_compile.exit_code == 0, main_printfn_compile.output
 	host_entry_point := $if windows {
@@ -317,7 +317,7 @@ fn main() {
 	js_source := os.join_path(root, 'alias.v')
 	os.write_file(js_source, "fn main() {\n\tprintln('js alias')\n}\n")!
 	js_output := os.join_path(root, 'alias.js')
-	js_compile := run_driver_review_process(v3_bin, ['-b', 'js_node', '-o', js_output, js_source],
+	js_compile := run_driver_review_process(v_bin, ['-b', 'js_node', '-o', js_output, js_source],
 		driver_review_environment())
 	assert js_compile.exit_code == 0, js_compile.output
 	assert os.is_file(js_output)
@@ -330,7 +330,7 @@ fn main() {
 		multi_extension_output += '.exe'
 	}
 	os.write_file(multi_extension_source, 'fn main() {}\n')!
-	multi_extension_compile := run_driver_review_process(v3_bin,
+	multi_extension_compile := run_driver_review_process(v_bin,
 		['-nocache', multi_extension_source], driver_review_environment())
 	assert multi_extension_compile.exit_code == 0, multi_extension_compile.output
 	assert os.is_file(multi_extension_output)
@@ -349,7 +349,7 @@ fn main() {
 	println(unchecked_at([1], 1))
 }
 ')!
-	bounds_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-force-bounds-checking',
+	bounds_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-force-bounds-checking',
 		'-o', bounds_output, bounds_source], driver_review_environment())
 	assert bounds_compile.exit_code == 0, bounds_compile.output
 	bounds_run := cmdexec.run(bounds_output, [])
@@ -365,7 +365,7 @@ fn main() {
 		overflow_source := os.join_path(root, 'overflow_${operation}.v')
 		overflow_output := os.join_path(root, 'overflow_${operation}')
 		os.write_file(overflow_source, source)!
-		overflow_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-check-overflow',
+		overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-check-overflow',
 			'-o', overflow_output, overflow_source], driver_review_environment())
 		assert overflow_compile.exit_code == 0, overflow_compile.output
 		overflow_run := cmdexec.run(overflow_output, [])
@@ -384,7 +384,7 @@ fn main() {
 	println(wrapping_add(u32(0xffffffff)))
 }
 ')!
-	ignored_overflow_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache',
+	ignored_overflow_compile := run_driver_review_process(v_bin, ['-silent', '-nocache',
 		'-check-overflow', '-o', ignored_overflow_output, ignored_overflow_source],
 		driver_review_environment())
 	assert ignored_overflow_compile.exit_code == 0, ignored_overflow_compile.output
@@ -395,11 +395,11 @@ fn main() {
 	warning_source := os.join_path(root, 'warning.v')
 	os.write_file(warning_source, '@[deprecated]\nfn old() {}\n\nfn main() {\n\told()\n}\n')!
 	warning_output := os.join_path(root, 'warning')
-	warning_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-o', warning_output,
+	warning_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', warning_output,
 		warning_source], driver_review_environment())
 	assert warning_compile.exit_code == 0, warning_compile.output
 	assert warning_compile.output.contains('warning:'), warning_compile.output
-	warning_error := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-W', '-o',
+	warning_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
 		warning_output, warning_source], driver_review_environment())
 	assert warning_error.exit_code != 0, warning_error.output
 	assert warning_error.output.contains('error:'), warning_error.output
@@ -408,16 +408,16 @@ fn main() {
 	parser_warning_source := os.join_path(root, 'parser_warning.v')
 	os.write_file(parser_warning_source, 'fn main() {\n\t_ := typeof(1)\n}\n')!
 	parser_warning_output := os.join_path(root, 'parser_warning')
-	parser_warning := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-o',
+	parser_warning := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
 	assert parser_warning.exit_code == 0, parser_warning.output
 	assert parser_warning.output.contains('warning:'), parser_warning.output
-	parser_warning_error := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-W', '-o',
+	parser_warning_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-W', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
 	assert parser_warning_error.exit_code != 0, parser_warning_error.output
 	assert parser_warning_error.output.contains('error:'), parser_warning_error.output
 	assert parser_warning_error.output.contains('use e.g. `typeof(expr).name`'), parser_warning_error.output
-	parser_warning_prod := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-prod', '-o',
+	parser_warning_prod := run_driver_review_process(v_bin, ['-silent', '-nocache', '-prod', '-o',
 		parser_warning_output, parser_warning_source], driver_review_environment())
 	assert parser_warning_prod.exit_code != 0, parser_warning_prod.output
 	assert parser_warning_prod.output.contains('error:'), parser_warning_prod.output
@@ -427,7 +427,7 @@ fn main() {
 	clean_impure_text_output := os.join_path(root, 'clean_impure_text')
 	os.write_file(clean_impure_text_source,
 		"// C.comment() and JS.comment()\nfn main() { println('C.foo JS.bar') }\n")!
-	clean_impure_text := run_driver_review_process(v3_bin, ['-silent', '-Wimpure-v', '-W', '-o',
+	clean_impure_text := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
 		clean_impure_text_output, clean_impure_text_source], driver_review_environment())
 	assert clean_impure_text.exit_code == 0, clean_impure_text.output
 
@@ -438,7 +438,7 @@ fn main() {
 	directory_interop_file := os.join_path(directory_project, 'interop.v')
 	os.write_file(directory_interop_file,
 		"module main\n\nfn C.puts(&char) int\n\nfn call_c() { C.puts(c'impure') }\n")!
-	directory_impure := run_driver_review_process(v3_bin, ['-silent', '-Wimpure-v', '-W', '-o',
+	directory_impure := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
 		os.join_path(root, 'impure_directory_output'), directory_project],
 		driver_review_environment())
 	assert directory_impure.exit_code != 0, directory_impure.output
@@ -456,7 +456,7 @@ fn main() {
 	import_interop_file := os.join_path(import_module, 'impurejs.v')
 	os.write_file(import_interop_file,
 		'module impurejs\n\nfn JS.do_work()\n\npub fn call_js() { JS.do_work() }\n')!
-	import_impure := run_driver_review_process(v3_bin, ['-silent', '-Wimpure-v', '-W', '-o',
+	import_impure := run_driver_review_process(v_bin, ['-silent', '-Wimpure-v', '-W', '-o',
 		os.join_path(root, 'impure_import_output'), os.join_path(import_project, 'main.v')],
 		driver_review_environment())
 	assert import_impure.exit_code != 0, import_impure.output
@@ -468,19 +468,19 @@ fn main() {
 	notice_source := os.join_path(root, 'notice.v')
 	os.write_file(notice_source, 'fn unused() {}\n\nfn main() {}\n')!
 	notice_output := os.join_path(root, 'notice')
-	notice_compile := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-o', notice_output,
+	notice_compile := run_driver_review_process(v_bin, ['-silent', '-nocache', '-o', notice_output,
 		notice_source], driver_review_environment())
 	assert notice_compile.exit_code == 0, notice_compile.output
 	assert notice_compile.output.contains('notice:'), notice_compile.output
-	notice_error := run_driver_review_process(v3_bin, ['-silent', '-nocache', '-N', '-o',
-		notice_output, notice_source], driver_review_environment())
+	notice_error := run_driver_review_process(v_bin, ['-silent', '-nocache', '-N', '-o', notice_output,
+		notice_source], driver_review_environment())
 	assert notice_error.exit_code != 0, notice_error.output
 	assert notice_error.output.contains('error:'), notice_error.output
 	assert notice_error.output.contains('unused function'), notice_error.output
 }
 
 fn test_driver_cache_separates_check_and_semantic_modes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_cache_review_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_cache_review_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -492,10 +492,10 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	check_source := os.join_path(root, 'check_only.v')
 	check_output := os.join_path(root, 'check_only')
 	os.write_file(check_source, "fn main() {\n\tprintln('cached')\n}\n")!
-	warm_check_cache := run_driver_review_process(v3_bin, ['-silent', '-o', check_output, check_source], environment)
+	warm_check_cache := run_driver_review_process(v_bin, ['-silent', '-o', check_output, check_source], environment)
 	assert warm_check_cache.exit_code == 0, warm_check_cache.output
 	os.write_file(check_output, 'check-only-sentinel')!
-	check_only := run_driver_review_process(v3_bin, ['-silent', '-check', '-o', check_output,
+	check_only := run_driver_review_process(v_bin, ['-silent', '-check', '-o', check_output,
 		check_source], environment)
 	assert check_only.exit_code == 0, check_only.output
 	assert os.read_file(check_output)! == 'check-only-sentinel'
@@ -504,13 +504,13 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	globals_output := os.join_path(root, 'globals')
 	os.write_file(globals_source,
 		'module main\n\n__global cached_global int\n\nfn main() {\n\tcached_global = 42\n\tprintln(cached_global)\n}\n')!
-	uncached_strict_globals := run_driver_review_process(v3_bin, ['-silent', '-no-parallel', '-nocache',
+	uncached_strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-nocache',
 		'-o', globals_output, globals_source], environment)
 	assert uncached_strict_globals.exit_code != 0, uncached_strict_globals.output
-	warm_globals_cache := run_driver_review_process(v3_bin, ['-silent', '-no-parallel',
-		'-enable-globals', '-o', globals_output, globals_source], environment)
+	warm_globals_cache := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-enable-globals',
+		'-o', globals_output, globals_source], environment)
 	assert warm_globals_cache.exit_code == 0, warm_globals_cache.output
-	strict_globals := run_driver_review_process(v3_bin, ['-silent', '-no-parallel', '-o',
+	strict_globals := run_driver_review_process(v_bin, ['-silent', '-no-parallel', '-o',
 		globals_output, globals_source], environment)
 	assert strict_globals.exit_code != 0, strict_globals.output
 	assert strict_globals.output.contains('use `v -enable-globals ...` to enable globals'), strict_globals.output
@@ -519,10 +519,10 @@ fn test_driver_cache_separates_check_and_semantic_modes() {
 	translated_output := os.join_path(root, 'translated')
 	os.write_file(translated_source,
 		'module main\n\nfn next() int {\n\tmut static value := 0\n\tvalue++\n\treturn value\n}\n\nfn main() {\n\tprintln(next())\n}\n')!
-	warm_translated_cache := run_driver_review_process(v3_bin, ['-silent', '-translated', '-o',
+	warm_translated_cache := run_driver_review_process(v_bin, ['-silent', '-translated', '-o',
 		translated_output, translated_source], environment)
 	assert warm_translated_cache.exit_code == 0, warm_translated_cache.output
-	strict_translated := run_driver_review_process(v3_bin, ['-silent', '-o', translated_output,
+	strict_translated := run_driver_review_process(v_bin, ['-silent', '-o', translated_output,
 		translated_source], environment)
 	assert strict_translated.exit_code != 0, strict_translated.output
 	assert strict_translated.output.contains('static variables are supported only in -translated mode'), strict_translated.output

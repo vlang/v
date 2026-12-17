@@ -16,7 +16,7 @@ fn (mut g FlatGen) gen_builder_interpolation_call(node &flat.Node, target string
 	arg_id := g.a.child(node, 2)
 	arg := g.a.nodes[int(arg_id)]
 	mut parts := []flat.NodeId{}
-	interpolation := arg.kind == .string_interp && arg.value == '__v3_string_join'
+	interpolation := arg.kind == .string_interp && arg.value == '__v_string_join'
 	if interpolation {
 		parts = g.a.children_of(&arg)
 	} else if g.is_string_plus_call(arg) {

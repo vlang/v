@@ -1308,7 +1308,7 @@ fn test_multiline_inlined_c_function_definition_is_collected() {
 }
 
 fn test_header_backed_declarations_do_not_get_a_second_prototype() {
-	root := os.join_path(os.vtmp_dir(), 'v3_postinclude_prototype_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_postinclude_prototype_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1344,7 +1344,7 @@ fn test_header_backed_declarations_do_not_get_a_second_prototype() {
 }
 
 fn test_include_preserves_header_without_scanning_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'v3_unscanned_header_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_unscanned_header_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1378,7 +1378,7 @@ fn test_include_preserves_header_without_scanning_declarations() {
 }
 
 fn test_include_from_cflag_directory_keeps_portable_spelling() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cflag_header_include_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cflag_header_include_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1401,7 +1401,7 @@ fn test_include_from_cflag_directory_keeps_portable_spelling() {
 }
 
 fn test_preinclude_does_not_scan_macro_state() {
-	root := os.join_path(os.vtmp_dir(), 'v3_preinclude_macro_state_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_preinclude_macro_state_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1616,6 +1616,25 @@ fn test_cache_split_uses_system_sigaction_declaration() {
 	assert g.skip_builtin_struct('C.sigaction')
 }
 
+fn test_headerless_preamble_owns_the_libc_sigaction_layout() {
+	// V's own C.sigaction fields once gave headerless builds a 32-byte struct, which
+	// the real sigaction() wrote with the libc layout instead.
+	for system_libc in [false, true] {
+		g := posix_declaration_filter_gen('macos', system_libc)
+		assert g.skip_builtin_struct('C.sigaction'), 'system_libc=${system_libc}'
+	}
+	mut g := FlatGen.new()
+	g.headerless_sigaction_struct()
+	c_code := g.sb.str()
+	handler := 'union { void* sa_handler; void* sa_sigaction; };'
+	assert c_code.contains('#if defined(__APPLE__) || defined(__OpenBSD__)\nstruct sigaction { ${handler} u32 sa_mask; int sa_flags; };'), c_code
+	assert c_code.contains('#elif defined(__FreeBSD__) || defined(__DragonFly__)\nstruct sigaction { ${handler} int sa_flags; u32 sa_mask[4]; };'), c_code
+	assert c_code.contains('#else\nstruct sigaction { ${handler} unsigned long sa_mask[128 / sizeof(unsigned long)]; int sa_flags; void (*sa_restorer)(void); };'), c_code
+	g = FlatGen.new()
+	g.headerless_libc_preamble()
+	assert g.sb.str().count('struct sigaction { ') == 7
+}
+
 fn test_cache_split_omits_only_non_windows_stat64_compatibility_stub() {
 	for target_os in ['macos', 'linux'] {
 		mut cached := posix_declaration_filter_gen(target_os, false)
@@ -1757,7 +1776,7 @@ fn test_cocoa_nsfont_binding_respects_ordered_conditional_directives() {
 }
 
 fn test_c_struct_declared_in_platform_binding_stays_header_owned() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_struct_source_owner_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_struct_source_owner_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -1856,7 +1875,7 @@ fn test_darwin_task_api_runs_with_headerless_and_explicit_sdk_bindings() ! {
 		return
 	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
-	root := os.join_path(os.vtmp_dir(), 'v3_mach_task_api_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mach_task_api_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
@@ -2049,7 +2068,7 @@ fn test_preprocessor_scan_tracks_comments_after_source_code() {
 // not make the file look header backed there and swallow the prototype of a
 // declaration that only a linked C source can supply.
 fn test_target_inactive_include_does_not_claim_header_ownership() {
-	root := os.join_path(os.vtmp_dir(), 'v3_inactive_include_ownership_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_inactive_include_ownership_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {

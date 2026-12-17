@@ -298,6 +298,7 @@ A reference returned through a receiver call or an addressed range remains tied 
 storage and cannot escape the ownership scope of a local value. Caller-backed mutable parameters
 and explicit heap-pointer receivers can return such references. The check follows nested return
 aliases to their source regardless of call depth; unresolved alias cycles are rejected.
+When a method returns the address of an owned field, the caller's view keeps that field borrowed.
 The same rule applies to references returned inside options, results, arrays, struct fields,
 interfaces, or sum-type payloads.
 
@@ -516,9 +517,11 @@ println(*r)
 ```
 
 A local reference can stop borrowing after its last read. This also applies to a reference
-stored in a local struct with no cleanup. The checker considers the current branch and
-the code after the branches join. It keeps the borrow active when it cannot rule out a
-later read, for example through an alias, a deferred statement or a loop back edge.
+stored in a local struct with no cleanup. When a local pointer is copied directly with
+`t := s`, the owner can move or be reassigned after the last read of both references.
+The checker considers the current branch and the code after the branches join. It keeps
+the borrow active when it cannot rule out a later read, for example through an alias,
+a deferred statement or a loop back edge.
 
 ```v
 fn main() {

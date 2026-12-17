@@ -125,7 +125,7 @@ fn (child OutputOrderChild) cleanup() {
 }
 
 fn new_output_order_child(name string, src string) OutputOrderChild {
-	dir := os.join_path(os.vtmp_dir(), 'v3_assert_output_order_${os.getpid()}_${name.all_before('.')}')
+	dir := os.join_path(os.vtmp_dir(), 'v_assert_output_order_${os.getpid()}_${name.all_before('.')}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	source := os.join_path(dir, name)

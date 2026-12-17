@@ -10,6 +10,11 @@ const data_frame_opcodes = [u8(0x01), 0x02, 0x81, 0x82]!
 const nonpositive_limits = [-1, 0]!
 const decoder_test_mask = [u8(3), 7, 11, 13]
 
+fn fixture_bytes(text string) []u8 {
+	// Only the encoded frames are mutated. The payloads refer to string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn decoder_wire(payload []u8, opcode u8) []u8 {
 	// Reserve the payload and the largest masked frame header.
 	mut wire := []u8{cap: payload.len + 14}
@@ -52,9 +57,9 @@ fn test_decoder_tcp_splits_and_length_boundaries() {
 }
 
 fn test_decoder_fragmented_utf8_and_interleaved_controls() {
-	text := 'a 🌍 مرحبا café'.bytes()
+	text := fixture_bytes('a 🌍 مرحبا café')
 	ping_payload := [u8(0xff), 0]
-	next_payload := 'next'.bytes()
+	next_payload := fixture_bytes('next')
 	ping_wire := decoder_wire(ping_payload, 0x89)
 	next_wire := decoder_wire(next_payload, 0x81)
 	for split in 0 .. text.len + 1 {
@@ -80,17 +85,17 @@ fn test_decoder_declared_limits_and_terminal_failures() {
 	mut decoder := ServerFrameDecoder{ max_message_bytes: 128 }
 	mut oversize := [u8(0x81), 0xfe, 0, 129]
 	assert decoder.decode(mut oversize).close_code == 1009
-	mut valid := decoder_wire('valid'.bytes(), 0x81)
+	mut valid := decoder_wire(fixture_bytes('valid'), 0x81)
 	assert decoder.decode(mut valid).close_code == 1009
 	mut fragmented := ServerFrameDecoder{ max_message_bytes: 5 }
-	mut first := decoder_wire('abc'.bytes(), 0x01)
+	mut first := decoder_wire(fixture_bytes('abc'), 0x01)
 	assert fragmented.decode(mut first).kind == .fragment
 	mut next := [u8(0x80), 0x83]
 	assert fragmented.decode(mut next).close_code == 1009
 }
 
 fn test_decoder_invalid_headers_closes_and_utf8() {
-	x := 'x'.bytes()
+	x := fixture_bytes('x')
 	mut cases := [][]u8{cap: 10}
 	cases << [u8(0x81), 1, `x`]
 	cases << decoder_wire(x, 0xc1)
@@ -141,9 +146,10 @@ fn test_fragment_utf8_validator_matches_whole_string_validator() {
 }
 
 fn test_decoder_consumes_one_coalesced_frame_at_a_time() {
-	frames := [decoder_wire([]u8{}, 0x81), decoder_wire('hello'.bytes(), 0x81),
-		decoder_wire([]u8{}, 0x89), decoder_wire([u8(0xff), 0], 0x82), decoder_wire([]u8{}, 0x8a)]
-	payloads := [[]u8{}, 'hello'.bytes(), []u8{}, [u8(0xff), 0], []u8{}]
+	hello := fixture_bytes('hello')
+	frames := [decoder_wire([]u8{}, 0x81), decoder_wire(hello, 0x81), decoder_wire([]u8{}, 0x89),
+		decoder_wire([u8(0xff), 0], 0x82), decoder_wire([]u8{}, 0x8a)]
+	payloads := [[]u8{}, hello, []u8{}, [u8(0xff), 0], []u8{}]
 	opcodes := [OPCode.text_frame, .text_frame, .ping, .binary_frame, .pong]
 	mut wire := []u8{}
 	for frame in frames {
@@ -183,14 +189,14 @@ fn test_decoder_fragmented_binary_at_limit_with_empty_continuation() {
 	assert decoded.kind == .message
 	assert decoded.opcode == .binary_frame
 	assert decoded.payload == [u8(0xff), 0, 0xc0, 0xaf]
-	four := 'four'.bytes()
+	four := fixture_bytes('four')
 	mut next := decoder_wire(four, 0x81)
 	assert decoder.decode(mut next).payload == four
 }
 
 fn test_decoder_rejects_new_data_frames_during_fragmentation() {
-	first_wire := decoder_wire('first'.bytes(), 0x01)
-	next_payload := 'next'.bytes()
+	first_wire := decoder_wire(fixture_bytes('first'), 0x01)
+	next_payload := fixture_bytes('next')
 	for opcode in data_frame_opcodes {
 		mut decoder := ServerFrameDecoder{}
 		mut first := first_wire.clone()
@@ -206,7 +212,7 @@ fn test_decoder_rejects_truncated_fragmented_utf8_and_invalid_close_reason() {
 	assert decoder.decode(mut first).kind == .fragment
 	mut last := decoder_wire([]u8{}, 0x80)
 	assert decoder.decode(mut last).close_code == 1007
-	mut following := decoder_wire('valid'.bytes(), 0x81)
+	mut following := decoder_wire(fixture_bytes('valid'), 0x81)
 	assert decoder.decode(mut following).close_code == 1007
 
 	mut close_decoder := ServerFrameDecoder{}
@@ -850,7 +856,7 @@ fn test_header_reads_with_split_and_coalesced_frames() ! {
 }
 
 fn test_header_reads_with_fragmented_text_and_empty_control_frames() ! {
-	payload := 'hello 世界 🌍'.bytes()
+	payload := fixture_bytes('hello 世界 🌍')
 	for masked in masking_modes {
 		// Split inside a UTF-8 code point, with an empty ping and continuation in between.
 		frames := [header_test_frame(payload[..7], masked, 0x01),
@@ -912,8 +918,8 @@ fn test_buffered_reader_retains_coalesced_frames_and_zero_length_reads() ! {
 	mut client, mut sender := header_test_pair(true)!
 	defer { client.conn.close() or {} }
 	defer { sender.close() or {} }
-	first := header_test_frame('one'.bytes(), true, 0x81)
-	second := header_test_frame('two'.bytes(), true, 0x81)
+	first := header_test_frame(fixture_bytes('one'), true, 0x81)
+	second := header_test_frame(fixture_bytes('two'), true, 0x81)
 	mut wire := []u8{cap: first.len + second.len}
 	wire << first
 	wire << second
@@ -1024,7 +1030,7 @@ fn test_reader_rejects_invalid_fragment_sequences() ! {
 fn test_reader_limits_fragmented_message_and_allows_interleaved_control() ! {
 	mut client, mut sender := header_test_pair(true)!
 	client.max_message_bytes = 5
-	first := header_test_frame('abc'.bytes(), true, 0x01)
+	first := header_test_frame(fixture_bytes('abc'), true, 0x01)
 	assert sender.write(first)! == first.len
 	oversized_continuation := header_test_declared_frame(3, true, 0x80)
 	assert sender.write(oversized_continuation)! == oversized_continuation.len
@@ -1038,10 +1044,10 @@ fn test_reader_limits_fragmented_message_and_allows_interleaved_control() ! {
 
 	mut valid_client, mut valid_sender := header_test_pair(true)!
 	valid_client.max_message_bytes = 5
-	frames := [header_test_frame('ab'.bytes(), true, 0x01),
-		header_test_frame('cd'.bytes(), true, 0x00),
+	frames := [header_test_frame(fixture_bytes('ab'), true, 0x01),
+		header_test_frame(fixture_bytes('cd'), true, 0x00),
 		header_test_frame([]u8{len: 125, init: 7}, true, 0x89),
-		header_test_frame('e'.bytes(), true, 0x80)]
+		header_test_frame(fixture_bytes('e'), true, 0x80)]
 	mut writer := spawn header_test_write(mut valid_sender, frames, false)
 	ping := valid_client.read_next_message()!
 	assert ping.opcode == .ping
@@ -1240,7 +1246,7 @@ fn test_batch_rejects_close_frames_before_sending_any_message() ! {
 	}
 	data_message := Message{
 		opcode:  .text_frame
-		payload: 'batch data'.bytes()
+		payload: fixture_bytes('batch data')
 	}
 	for server in batch_server_modes {
 		for messages in [[close_message], [close_message, data_message], [data_message, close_message],
@@ -1433,7 +1439,7 @@ fn test_read_handshake_str_reads_requests_longer_than_1_kib() ! {
 	padding := lines.join('')
 	request := 'GET /?token=abc HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n${padding}\r\n'
 	assert request.len > 2048
-	payload := 'hello'.bytes()
+	payload := fixture_bytes('hello')
 	mut wire := request.bytes()
 	wire << [u8(0x81), u8(0x80 | payload.len)]
 	wire << header_test_mask

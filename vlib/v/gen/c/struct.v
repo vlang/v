@@ -278,6 +278,27 @@ fn (mut g FlatGen) gen_pointer_value_struct_field(value_id flat.NodeId, expected
 	return false
 }
 
+// gen_c_static_struct_initializer marks only a direct value initializer, not
+// a struct expression nested in an address, cast, or other expression.
+fn (mut g FlatGen) gen_c_static_struct_initializer(id flat.NodeId, expected types.Type) bool {
+	if !g.static_c_initializer || g.ccompiler == 'cplusplus' || g.a.node(id).kind != .struct_init {
+		return false
+	}
+	want := unalias_type(expected)
+	if want !is types.Struct {
+		return false
+	}
+	actual := unalias_type(g.usable_expr_type(id))
+	if actual !is types.Struct || !g.type_names_match(actual, want) {
+		return false
+	}
+	old_id := g.static_struct_initializer_id
+	g.static_struct_initializer_id = int(id) + 1
+	g.gen_expr_with_expected_type(id, expected)
+	g.static_struct_initializer_id = old_id
+	return true
+}
+
 fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_name_id u32, field_name string, expected types.Type) {
 	if g.static_c_initializer {
 		value := g.a.node(value_id)
@@ -333,6 +354,9 @@ fn (mut g FlatGen) gen_struct_field_expr_for_field(value_id flat.NodeId, struct_
 		}
 	}
 	if g.gen_shared_field_expr_for_field(value_id, struct_name_id, field_name, expected) {
+		return
+	}
+	if g.static_c_initializer && g.gen_c_static_struct_initializer(value_id, expected) {
 		return
 	}
 	g.gen_struct_field_expr(value_id, expected)
@@ -987,7 +1011,13 @@ fn (mut g FlatGen) gen_struct_init(id flat.NodeId) {
 	if interface_fixed_fields.len > 0 {
 		g.write('({${name} ${interface_fixed_tmp} = ')
 	}
-	g.write('(${name}){')
+	if g.static_c_initializer && g.static_struct_initializer_id == int(id) + 1
+		&& effective_type is types.Struct && !is_optional_init
+		&& !g.is_interface_type_name(node.source_value_id()) {
+		g.write('{')
+	} else {
+		g.write('(${name}){')
+	}
 	mut allowed_fields := map[string]bool{}
 	if fields := g.struct_fields_for_type(lookup_name) {
 		for f in fields {
@@ -2069,6 +2099,17 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 	if interface_fixed_fields.len > 0 {
 		g.write('({${name} ${interface_fixed_tmp} = (${name}){')
 	}
+	// With -gc vgc, use a compile-time pointer map for plain structs whose
+	// pointer-bearing fields are all direct pointers or strings. Everything
+	// else (alignment, fixed arrays, unions, nested pointer layouts) keeps
+	// the existing conservative memdup path.
+	mut vgc_ptrmap := ''
+	mut vgc_ptr_words := 0
+	if 'vgc' in g.compile_defines && !is_union_init && !is_sum_literal
+		&& interface_fixed_fields.len == 0 && clean_init_type is types.Struct {
+		vgc_ptrmap, vgc_ptr_words = g.vgc_struct_ptrmap_expr(lookup_name, name)
+	}
+	use_vgc_typed := vgc_ptrmap.len > 0
 	mut align_arg := ''
 	mut seen_aligned := map[u32]bool{}
 	if align := g.struct_decl_alignment_for_init_names(node.source_value_id(), lookup_name) {
@@ -2083,7 +2124,11 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		}
 	} else {
 		if interface_fixed_fields.len == 0 {
-			g.write('(${name}*)memdup(&(${name}){')
+			g.write(if use_vgc_typed {
+				'(${name}*)vgc_memdup_typed(&(${name}){'
+			} else {
+				'(${name}*)memdup(&(${name}){'
+			})
 		}
 	}
 	mut allowed_fields := map[string]bool{}
@@ -2264,10 +2309,147 @@ fn (mut g FlatGen) gen_heap_struct_init(node flat.Node) {
 		}
 	} else if align_arg.len > 0 {
 		g.write('}, sizeof(${name}), ${align_arg})')
+	} else if use_vgc_typed {
+		g.write('}, (int)sizeof(${name}), (u64)(${vgc_ptrmap}), (u8)${vgc_ptr_words})')
 	} else {
 		g.write('}, sizeof(${name}))')
 	}
 	g.cpp_order_struct_initializer(cpp_start, name, lookup_name)
+}
+
+// vgc_upper_words returns an upper bound, in pointer-sized words, for the
+// storage of typ. Each field is rounded up to a whole word, so the sum
+// overestimates actual offsets: a result below 64 words proves every pointer
+// offset is representable in the u64 map. Unknown or unbounded layouts
+// return 128 to force conservative scanning.
+fn (g &FlatGen) vgc_upper_words(typ &types.Type, mut seen map[u32]bool) int {
+	// On a non-64-bit target a u64 or f64 field spans several pointer words
+	// and alignment padding can push later fields even further, so the word
+	// count cannot be bounded cheaply. Conservative scanning is always safe.
+	if g.target.pointer_bits != 64 {
+		return 128
+	}
+	clean := unalias_type(typ)
+	match clean {
+		types.Pointer {
+			return 1
+		}
+		types.String {
+			// A V string is 24 bytes (pointer, length, capacity): three
+			// pointer-sized words on a 64-bit target. Counting only two
+			// would underestimate later pointer offsets and emit a 64-bit
+			// map that cannot name them (for example `1ULL << 66`).
+			return 3
+		}
+		types.Primitive {
+			// size is in bits; size 0 is the platform int. Round up to words.
+			if clean.size == 0 {
+				return 1
+			}
+			return (int(clean.size) + 63) / 64
+		}
+		types.Char, types.Rune, types.ISize, types.USize, types.Enum {
+			return 1
+		}
+		types.ArrayFixed {
+			elem_w := g.vgc_upper_words(clean.elem_type, mut seen)
+			if elem_w < 0 || clean.len < 0 {
+				return 128
+			}
+			total := elem_w * clean.len
+			return if total > 128 { 128 } else { total }
+		}
+		types.Struct {
+			sid := clean.source_type_id()
+			if sid in seen {
+				return 128
+			}
+			seen[sid] = true
+			fields := g.tc.structs[sid] or {
+				g.tc.structs[flat.source_type_syntax(sid).unqualified()] or { []types.StructField{} }
+			}
+			mut total := 0
+			for f in fields {
+				w := g.vgc_upper_words(f.typ, mut seen)
+				if w < 0 || total + w > 128 {
+					seen.delete(sid)
+					return 128
+				}
+				total += w
+			}
+			seen.delete(sid)
+			return total
+		}
+		types.Alias {
+			return g.vgc_upper_words(clean.base_type, mut seen)
+		}
+		types.OptionType, types.ResultType {
+			return 128
+		}
+		else {
+			// Dynamic arrays, maps, interfaces, sums, channels and anything
+			// unrecognized: bound by the header alone when used for offset
+			// tracking, but such fields already force conservative scanning
+			// as non-direct references. Return a small header bound.
+			return 4
+		}
+	}
+}
+
+// vgc_struct_ptrmap_expr builds a C expression with one bit per pointer word
+// of a struct, using offsetof so the compiler, not the V code generator, owns
+// the target's field layout. Only direct pointer/string fields are precise;
+// a field that contains pointers in a nested layout makes the whole struct
+// fall back to conservative scanning, which is always safe. A word count is
+// returned alongside the expression for vgc_memdup_typed's ptr_words argument.
+// A 64-bit map cannot name word 64 or later: any pointer whose upper-bound
+// word offset reaches 64 (for example a pointer after a [64]u64 pad) falls
+// back to conservative scanning so the shift never has undefined behavior
+// and no reachable child is missed.
+fn (g &FlatGen) vgc_struct_ptrmap_expr(source_id u32, c_name string) (string, int) {
+	fields := g.struct_fields_for_type(source_id) or { return '', 0 }
+	mut terms := []string{}
+	mut words := 0
+	mut off_words := 0
+	for field in fields {
+		typ := unalias_type(field.typ)
+		direct := typ is types.Pointer || typ is types.String
+		mut seen := map[u32]bool{}
+		if !g.type_is_reftype(field.typ, mut seen) {
+			mut wsz := map[u32]bool{}
+			off_words += g.vgc_upper_words(field.typ, mut wsz)
+			continue
+		}
+		if !direct {
+			// Nested pointers, arrays, maps, interfaces and sums need a
+			// layout-aware recursive map. Keep the conservative path for now.
+			return '', 0
+		}
+		if words >= 64 {
+			return '', 0
+		}
+		// The map is 64 bits: a pointer at word 64 or later cannot be named.
+		// off_words overestimates the true offset, so this may fall back
+		// more often than strictly needed, but never misses a required one.
+		if off_words >= 64 {
+			return '', 0
+		}
+		cfield := g.init_field_c_name(source_id, field.name)
+		terms << '((u64)1 << ((offsetof(${c_name}, ${cfield})) / sizeof(voidptr)))'
+		words++
+		off_words += if typ is types.String {
+			// Three words per string: see vgc_upper_words above. A 22-string
+			// prefix already reaches word 66, past the 64-bit map, so the
+			// off_words >= 64 guard falls back to conservative scanning.
+			3
+		} else {
+			1
+		}
+	}
+	if words == 0 {
+		return '', 0
+	}
+	return terms.join(' | '), words
 }
 
 fn (g &FlatGen) struct_init_has_named_field(node flat.Node, name string) bool {
@@ -4397,7 +4579,7 @@ fn (mut g FlatGen) index_shared_field_names() {
 // file, so the body memo keeps it per module and file.
 @[direct_array_access]
 fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
-	memo := g.body_context_type_memo()
+	memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.shared_absent.len == 0 {
 		return false
 	}
@@ -4408,7 +4590,7 @@ fn (g &FlatGen) shared_storage_known_absent(type_id u32, field string) bool {
 
 @[direct_array_access]
 fn (g &FlatGen) note_shared_storage_absent(type_id u32, field string) {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.shared_absent.len == 0 {
 		return
 	}
@@ -4931,7 +5113,7 @@ fn (g &FlatGen) generic_struct_init_instance_type(type_name_id u32) ?types.Type 
 // generic name, which take the C type of the expected or returned value, the
 // answer only depends on the spelling within one body: the body memo keeps it.
 fn (mut g FlatGen) struct_init_c_type_name(type_name_id u32) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.struct_init_names.len == 0 {
 		return g.struct_init_c_type_name_uncached(type_name_id)
 	}
@@ -5096,7 +5278,7 @@ fn cgen_compact_generic_type_id(base u32, args []u32) u32 {
 fn (g &FlatGen) struct_init_import_alias_type_name(type_name_id u32) u32 {
 	// The rewrite depends on the spelling and the current file's imports, which a
 	// body memo keeps fixed.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.alias_type_names.len == 0 {
 		return g.struct_init_import_alias_type_name_uncached(type_name_id)
 	}
@@ -5332,7 +5514,7 @@ fn (g &FlatGen) flattened_generic_struct_c_type_short_name(ct string) string {
 fn (g &FlatGen) find_struct_decl(type_name_id u32) ?StructDeclInfo {
 	// The declaration of a spelling depends on the current file's imports and the
 	// current module, which a body memo keeps fixed.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.struct_decls.len == 0 {
 		return g.find_struct_decl_uncached(type_name_id)
 	}
@@ -6405,7 +6587,7 @@ fn (g &FlatGen) embedded_field_path_for_promoted_selector(base_type types.Type, 
 	// For a struct base the answer depends on its name, the field and the current
 	// file's imports. Most selectors have no promoted path; remember those misses
 	// for the rest of the body.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.promoted_misses.len == 0 {
 		return g.embedded_field_path_for_promoted_selector_uncached(base_type, field_name)
 	}
@@ -7251,6 +7433,7 @@ const c_preamble_defined_structs = {
 	'C.rusage':                     true
 	'C.sem_t':                      true
 	'C.SECURITY_ATTRIBUTES':        true
+	'C.sigaction':                  true
 	'C.sigset_t':                   true
 	'C.SMALL_RECT':                 true
 	'C.OVERLAPPED':                 true

@@ -9,7 +9,7 @@ import v.types
 
 // parse_checked_source reads parse checked source input for v3 tests.
 fn parse_checked_source(name string, source string) (&flat.FlatAst, &types.TypeChecker) {
-	src := os.join_path(os.temp_dir(), 'v3_ssa_builder_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_ssa_builder_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -394,7 +394,7 @@ fn test_embed_file_decoder_dispatch_stub_builds_for_ssa() {
 // test_pthread_zero_stub_builds_for_ssa validates this v3 regression case.
 fn test_pthread_zero_stub_builds_for_ssa() {
 	m := build_source('pthread_zero_stub', 'fn main() {}')
-	zero_fn := find_func(m, 'v3_pthread_zero')
+	zero_fn := find_func(m, 'v_pthread_zero')
 	assert zero_fn.blocks.len == 1
 }
 

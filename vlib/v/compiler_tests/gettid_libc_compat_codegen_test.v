@@ -12,7 +12,7 @@ fn test_v_gettid_uses_declared_libc_compat_helper() {
 	$if !linux {
 		return
 	}
-	workspace := os.join_path(os.vtmp_dir(), 'v3_gettid_compat_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_gettid_compat_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
 	src := os.join_path(workspace, 'main.v')
@@ -52,7 +52,7 @@ fn test_v_gettid_with_explicit_c_syscall_keeps_one_syscall_decl() {
 	$if !linux {
 		return
 	}
-	workspace := os.join_path(os.vtmp_dir(), 'v3_gettid_explicit_syscall_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_gettid_explicit_syscall_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
 	src := os.join_path(workspace, 'main.v')

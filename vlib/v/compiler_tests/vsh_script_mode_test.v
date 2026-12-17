@@ -9,7 +9,7 @@ fn vsh_mode_executable_path(path string) string {
 }
 
 fn run_vsh_script(name string, source string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v3_vsh_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_vsh_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -21,7 +21,7 @@ fn run_vsh_script(name string, source string) os.Result {
 }
 
 fn test_vsh_script_resolves_selective_imports_and_implicit_os() {
-	root := os.join_path(os.vtmp_dir(), 'v3_vsh_import_module_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_vsh_import_module_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -50,7 +50,7 @@ println(ls('custom')!.filter(it.len > 0).join(','))
 println(free([2, 3])!.filter(it == '3'))
 
 // Functions and constants from the implicit os import are usable unqualified.
-script_dir := join_path(temp_dir(), 'v3_vsh_script_mode_data_\${getpid()}')
+script_dir := join_path(temp_dir(), 'v_vsh_script_mode_data_\${getpid()}')
 mkdir_all(script_dir)!
 defer {
 	rmdir_all(script_dir) or {}

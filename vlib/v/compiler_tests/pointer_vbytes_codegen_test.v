@@ -6,12 +6,12 @@ fn pointer_vbytes_compact_c(c_code string) string {
 }
 
 fn test_u8_pointer_vbytes_uses_byteptr_helper() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_pointer_vbytes_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_pointer_vbytes_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_pointer_vbytes_input')
+	bin := os.join_path(dir, 'v_pointer_vbytes_input')
 	src := bin + '.v'
 	os.write_file(src, "
 fn main() {

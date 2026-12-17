@@ -1712,7 +1712,7 @@ fn (t &Transformer) node_type(id NodeId) u32 {
 		.int_literal { return flat.source_type_int }
 		.string_literal {
 			if t.a.nodes[idx].children_count != 1
-				|| t.a.nodes[idx].value_text() !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				|| t.a.nodes[idx].value_text() !in ['__v_comptime_zero', '__v_comptime_new'] {
 				return flat.source_type_string
 			}
 		}

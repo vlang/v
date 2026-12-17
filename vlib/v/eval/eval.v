@@ -340,6 +340,7 @@ mut:
 	runtime_os_next_process   int
 	runtime_os_errno          int
 	runtime_exit_code         int
+	runtime_panic_message     ?string
 	comptime_steps            u64
 	comptime_limit            u64
 	comptime_functions        map[int]bool
@@ -427,6 +428,9 @@ pub fn (mut e Eval) run_files(a &flat.FlatAst) ![]Value {
 			e.runtime_exit_code = err.status
 			return []Value{}
 		}
+		if err is RuntimePanic {
+			e.runtime_panic_message = err.message
+		}
 		return err
 	}
 }
@@ -461,6 +465,7 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.close_runtime_os_files()
 	e.close_runtime_os_dirs()
 	e.runtime_exit_code = 0
+	e.runtime_panic_message = none
 	e.runtime_os_errno = 0
 	e.a = unsafe { a }
 	e.stdout_data = ''
@@ -6071,7 +6076,9 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 				}
 			}
 			'panic' {
-				return error(e.display_string(args[0] or { Value('panic') })!)
+				return IError(RuntimePanic{
+					message: e.display_string(args[0] or { Value('panic') })!
+				})
 			}
 			else {}
 		}

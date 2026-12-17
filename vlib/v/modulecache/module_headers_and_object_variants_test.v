@@ -9,7 +9,7 @@ import v.pref
 import v.types
 
 fn test_batch_headers_preserve_module_boundaries_and_implicit_imports() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_batch_headers_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_batch_headers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first.v')
@@ -61,7 +61,7 @@ pub interface Reader {
 }
 
 fn test_header_const_order_keeps_stored_values_in_stable_declaration_slots() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_const_slots_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_const_slots_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'stable.v')
@@ -116,7 +116,7 @@ pub fn read_earlier() int { return earlier }
 }
 
 fn test_header_selects_a_symbol_that_two_files_import_once() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_selective_imports_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_selective_imports_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first.v')
@@ -140,7 +140,7 @@ pub fn two() Builder { return new_builder(2) }
 }
 
 fn test_header_preserves_first_nominal_declarations_across_files() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_nominal_dedup_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_nominal_dedup_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first.v')
@@ -199,7 +199,7 @@ fn test_headers_keep_the_implicit_imports_of_each_other() {
 	mapped := '#line 3 "/first.v"\npub fn mapped() int {\n\treturn 1\n}\n\n'
 	plain := declarations + mapped
 	synced := declarations + 'import sync\n\n' + mapped
-	closure := '\nimport builtin.closure as __v3_builtin_closure_runtime\n'
+	closure := '\nimport builtin.closure as __v_builtin_closure_runtime\n'
 	for header in [plain, synced, plain + closure, synced + closure] {
 		rest, _ := split_implicit_imports(header)
 		assert rest == plain, header
@@ -224,7 +224,7 @@ fn test_headers_keep_the_implicit_imports_of_each_other() {
 }
 
 fn test_header_names_the_types_of_its_module_in_one_way() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_own_types_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_own_types_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'records.v')
@@ -354,7 +354,7 @@ fn testsuite_begin() {
 }
 
 fn test_retired_objects_are_reclaimed_after_the_last_reader_releases_them() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_object_variant_gc_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_object_variant_gc_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer { os.rmdir_all(root) or {} }
 	manager := Manager{ dir: os.join_path(root, 'config'), enabled: true }

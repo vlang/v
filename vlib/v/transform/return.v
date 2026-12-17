@@ -7,7 +7,7 @@ const direct_optional_forward_return_value = '__direct_optional_forward'
 const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
-const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
+const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
 
 // branch_tail_expr extracts the tail EXPRESSION id from a branch block,
 // unwrapping a trailing `.expr_stmt` so we get the expression inside it

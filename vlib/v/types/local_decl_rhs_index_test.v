@@ -81,7 +81,7 @@ fn test_local_decl_rhs_index_matches_fallback_lookup() {
 }
 
 fn test_self_host_full_resolution_checks_dynamic_method_local() {
-	path := os.join_path(os.vtmp_dir(), 'v3_local_rhs_full_resolution_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_local_rhs_full_resolution_${os.getpid()}.v')
 	os.write_file(path, 'struct Target {}
 fn (t Target) run() {}
 fn main() {

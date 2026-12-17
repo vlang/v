@@ -51,21 +51,82 @@ fn array_data_header_size() int {
 	return 16
 }
 
+// ArrayGrowLink chains the buffers that an array outgrew under -autofree without a
+// garbage collector. ensure_cap cannot free an outgrown buffer at once, because
+// copies of the array header (function arguments, borrowed locals, boxed values)
+// may still read it. The new buffer keeps the old one in its chain instead, and
+// array.free() frees the chain together with the buffer. The outgrown buffers so
+// live exactly as long as the current buffer would have without the growth.
+// The link sits right before the ArrayDataHeader, which keeps its layout.
+@[_packed]
+struct ArrayGrowLink {
+mut:
+	prev_allocation voidptr
+	prev_link       &ArrayGrowLink = unsafe { nil }
+	// superseded is set once a newer buffer holds this one in its chain, so that
+	// only the first header copy that grows the buffer takes it over.
+	superseded bool
+}
+
+// array_grow_links_enabled reports whether managed buffers carry an ArrayGrowLink.
+@[inline]
+fn array_grow_links_enabled() bool {
+	$if autofree ? {
+		$if gcboehm ? {
+			return false
+		} $else $if vgc ? {
+			return false
+		} $else $if prealloc {
+			return false
+		} $else {
+			return true
+		}
+	}
+	return false
+}
+
+// array_grow_link_size is the space reserved for an ArrayGrowLink, a multiple of 16
+// so that the header and the data stay aligned.
+@[inline]
+fn array_grow_link_size() int {
+	return if array_grow_links_enabled() { 32 } else { 0 }
+}
+
+@[inline; unsafe]
+fn array_grow_link(header &ArrayDataHeader) &ArrayGrowLink {
+	return unsafe { &ArrayGrowLink(&u8(header) - array_grow_link_size()) }
+}
+
+@[inline; unsafe]
+fn init_array_grow_link(header &ArrayDataHeader) {
+	if array_grow_links_enabled() {
+		unsafe {
+			link := array_grow_link(header)
+			link.prev_allocation = nil
+			link.prev_link = nil
+			link.superseded = false
+		}
+	}
+}
+
 @[inline]
 fn array_data_allocation_size(total_size u64) u64 {
-	return u64(array_data_header_size()) + 15 + __at_least_one(total_size)
+	return u64(array_data_header_size()) + u64(array_grow_link_size()) + 15 +
+		__at_least_one(total_size)
 }
 
 @[inline]
 fn init_array_data(raw voidptr) voidptr {
 	// At most 15 bytes of padding keep both the header and element storage aligned.
-	padding := (16 - (uint(raw) + uint(array_data_header_size())) % 16) % 16
+	prefix := array_data_header_size() + array_grow_link_size()
+	padding := (16 - (uint(raw) + uint(prefix)) % 16) % 16
 	unsafe {
-		data := &u8(raw) + array_data_header_size() + padding
+		data := &u8(raw) + prefix + padding
 		header := &ArrayDataHeader(data - array_data_header_size())
 		header.allocation = raw
 		header.has_slices = false
 		header.retained_fixed_views = false
+		init_array_grow_link(header)
 		return data
 	}
 }
@@ -97,6 +158,11 @@ fn (a &array) alloc_array_data_like(total_size u64) voidptr {
 		if a.uses_noscan_data() {
 			return alloc_array_data_noscan(total_size)
 		}
+	} $else $if vgc ? {
+		if a.uses_noscan_data() {
+			raw := vcalloc_noscan(array_data_allocation_size(total_size))
+			return init_array_data(raw)
+		}
 	}
 	return alloc_array_data(total_size)
 }
@@ -110,6 +176,11 @@ fn (a &array) alloc_array_data_like_uninit(total_size u64) voidptr {
 	$if gcboehm_opt ? {
 		if a.uses_noscan_data() {
 			return alloc_array_data_noscan_uninit(total_size)
+		}
+	} $else $if vgc ? {
+		if a.uses_noscan_data() {
+			raw := unsafe { malloc_noscan_uninit(array_data_allocation_size(total_size)) }
+			return init_array_data(raw)
 		}
 	}
 	return alloc_array_data_uninit(total_size)
@@ -478,9 +549,9 @@ pub fn (mut a array) ensure_cap(required int) {
 	new_data := a.alloc_array_data_like_uninit(new_size)
 	if a.data != unsafe { nil } {
 		unsafe { vmemcpy(new_data, a.data, u64(a.len) * u64(a.element_size)) }
-		// Without a GC the old data leaks unless the array is `.noslices`; -autofree
-		// sets that on local arrays that it proved unshared (own_grown_buffers).
-		// TODO: the remaining arrays need reference counting.
+		// Without a GC the old data leaks unless the array is `.noslices` (-autofree
+		// sets that on local arrays that it proved unshared, see own_grown_buffers),
+		// or -autofree chains it to the new buffer (see ArrayGrowLink).
 		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.flags.has(.nofree)
 			&& !a.buffer_has_slices() {
 			unsafe {
@@ -488,11 +559,21 @@ pub fn (mut a array) ensure_cap(required int) {
 					prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size))
 				}
 				if a.flags.has(.managed) {
-					free_unaliased(a.data_header().allocation)
+					header := a.data_header()
+					if array_grow_links_enabled() {
+						// The new buffer takes over the chain of the freed one.
+						old_link := array_grow_link(header)
+						new_link := array_grow_link(&ArrayDataHeader(&u8(new_data) - array_data_header_size()))
+						new_link.prev_allocation = old_link.prev_allocation
+						new_link.prev_link = old_link.prev_link
+					}
+					free_unaliased(header.allocation)
 				} else {
 					free_unaliased(a.data)
 				}
 			}
+		} else if array_grow_links_enabled() {
+			a.chain_outgrown_buffer(new_data)
 		}
 	}
 	a.data = new_data
@@ -506,6 +587,51 @@ pub fn (mut a array) ensure_cap(required int) {
 		}
 	}
 	a.set_managed_flags(false)
+}
+
+// chain_outgrown_buffer adds the current buffer of `a` to the chain of `new_data`,
+// which replaces it. Slices do not own their buffer, a `.nofree` buffer is never
+// freed, and a buffer with retained element references must outlive its owner,
+// so their buffers are left alone, as is a buffer that a header copy already grew.
+fn (a &array) chain_outgrown_buffer(new_data voidptr) {
+	if !a.flags.has(.managed) || a.flags.has(.is_slice) || a.flags.has(.nofree)
+		|| a.flags.has(array_flag_retained_aligned_fixed) {
+		return
+	}
+	unsafe {
+		old_header := a.data_header()
+		if old_header == nil || old_header.retained_fixed_views {
+			return
+		}
+		old_link := array_grow_link(old_header)
+		if old_link.superseded {
+			return
+		}
+		old_link.superseded = true
+		new_link := array_grow_link(&ArrayDataHeader(&u8(new_data) - array_data_header_size()))
+		new_link.prev_allocation = old_header.allocation
+		new_link.prev_link = old_link
+	}
+}
+
+// free_outgrown_buffers frees the buffers chained to the buffer of `header`.
+@[unsafe]
+fn free_outgrown_buffers(header &ArrayDataHeader) {
+	unsafe {
+		link := array_grow_link(header)
+		mut allocation := link.prev_allocation
+		mut prev := link.prev_link
+		link.prev_allocation = nil
+		link.prev_link = nil
+		for allocation != nil {
+			// The link lives inside the allocation: read it before freeing.
+			next_allocation := prev.prev_allocation
+			next := prev.prev_link
+			free(allocation)
+			allocation = next_allocation
+			prev = next
+		}
+	}
 }
 
 // repeat returns a new array with the given array elements repeated given times.
@@ -1492,7 +1618,11 @@ pub fn (a &array) free() {
 	if mblock_ptr != unsafe { nil } {
 		unsafe {
 			allocation := if a.flags.has(.managed) {
-				a.data_header().allocation
+				header := a.data_header()
+				if array_grow_links_enabled() {
+					free_outgrown_buffers(header)
+				}
+				header.allocation
 			} else {
 				voidptr(mblock_ptr)
 			}
@@ -1763,10 +1893,13 @@ pub fn (a array) pointers() []voidptr {
 	return res
 }
 
-// vbytes on`voidptr` makes a V []u8 structure from a C style memory buffer.
-// NOTE: the data is reused, NOT copied!
+// vbytes on `voidptr` makes a V []u8 structure from a C style memory buffer.
+// The bytes are borrowed. A negative length causes a panic.
 @[unsafe]
 pub fn (data voidptr) vbytes(len int) []u8 {
+	if len < 0 {
+		panic_n('vbytes: negative length: ', len)
+	}
 	res := array{
 		element_size: 1
 		data:         data
@@ -1777,7 +1910,7 @@ pub fn (data voidptr) vbytes(len int) []u8 {
 }
 
 // vbytes on `&u8` makes a V []u8 structure from a C style memory buffer.
-// NOTE: the data is reused, NOT copied!
+// The bytes are borrowed. A negative length causes a panic.
 @[unsafe]
 pub fn (data &u8) vbytes(len int) []u8 {
 	return unsafe { voidptr(data).vbytes(len) }

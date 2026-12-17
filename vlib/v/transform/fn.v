@@ -26,9 +26,9 @@ const transform_identity_float_literal = source_type_id('float literal')
 const transform_format_float_literal = source_type_id('float_literal')
 const transform_identity_array_abi_spelling = source_type_id('Array')
 
-const spread_index_expected_type_marker = '__v3_spread_index_expected_type'
+const spread_index_expected_type_marker = '__v_spread_index_expected_type'
 
-const multi_return_fixed_array_arg_marker = '__v3_multi_return_fixed_array_arg'
+const multi_return_fixed_array_arg_marker = '__v_multi_return_fixed_array_arg'
 
 // max_stringify_nesting_depth bounds how deeply the inline autostr lowering
 // (structs, sum types) recurses through *distinct* aggregate types before it
@@ -10424,9 +10424,12 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id NodeId, node Node) ?Node
 	}
 	base := t.stable_expr_for_reuse(base_id)
 	arg_id := t.a.children[node.children_start + 1]
-	masked := t.make_infix(.amp, base, t.transform_expr(arg_id))
-	if fn_node.value == 'has' { return t.make_infix(.ne, masked, t.make_int_literal(0)) }
-	return t.make_infix(.eq, masked, t.transform_expr(arg_id))
+	mask := t.transform_expr(arg_id)
+	if fn_node.value == 'has' {
+		return t.make_infix(.ne, t.make_infix(.amp, base, mask), t.make_int_literal(0))
+	}
+	missing := t.make_infix(.amp, t.make_prefix(.bit_not, base), mask)
+	return t.make_infix(.eq, missing, t.make_int_literal(0))
 }
 
 struct CompilerDefaultCloneCallInfo {
@@ -10534,7 +10537,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		inner_id := t.qualified_optional_base(clean_id)
 
 		inner_needs_work := t.compiler_default_clone_type_needs_work(inner_id)
-		source_is_owned_temporary := !t.expr_can_take_address(source)
+		source_is_owned_temporary := t.expr_is_owned_temporary(source)
 		stable_source := t.stable_transformed_expr_for_reuse(source, clean_id, 'derived_clone_opt_source')
 		out_name := t.new_temp('derived_clone_opt')
 		t.pending_stmts << t.make_decl_assign_typed(out_name, t.make_optional_none(clean_id), clean_id)
@@ -10574,13 +10577,13 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 		return t.clone_owned_ierror(source)
 	}
 	if clean_shape.has(.array_type) {
-		return t.make_compiler_default_array_clone_value(source, clean_id, !t.expr_can_take_address(source))
+		return t.make_compiler_default_array_clone_value(source, clean_id, t.expr_is_owned_temporary(source))
 	}
 	if t.is_fixed_array_type(clean_id) {
 		return t.make_compiler_default_fixed_array_clone_value(source, clean_id)
 	}
 	if clean_shape.has(.map_type) {
-		return t.make_compiler_default_map_clone_value(source, clean_id, !t.expr_can_take_address(source))
+		return t.make_compiler_default_map_clone_value(source, clean_id, t.expr_is_owned_temporary(source))
 	}
 	if allow_method && !isnil(t.tc) && t.tc.ownership_type_has_clone_method(t.tc.parse_type(clean_id)) {
 		// A private helper can become reachable after generic specialization has
@@ -10641,7 +10644,7 @@ fn (mut t Transformer) make_compiler_default_clone_value(source NodeId, typ_id u
 	// An addressable source keeps owning its fields, so the aggregate copy below is
 	// only a non-owning template. A temporary source transfers its fields into the
 	// aggregate and those originals must be destroyed after their clones are saved.
-	source_fields_are_owned := !t.expr_can_take_address(source)
+	source_fields_are_owned := t.expr_is_owned_temporary(source)
 	tmp_name := t.new_temp('derived_clone')
 	t.pending_stmts << t.make_decl_assign_typed(tmp_name, source, clean_id)
 	for field in owning_fields {
@@ -10676,7 +10679,7 @@ fn (mut t Transformer) make_compiler_default_sum_clone_value(source NodeId, sum_
 	// substitute them, or the clone names a `T` payload field the instance lacks.
 	resolved_sum_source_id, variants := t.concrete_sum_name_and_variants(sum_type_id)
 	if variants.len == 0 { return source }
-	source_is_owned_temporary := !t.expr_can_take_address(source)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	stable_source := t.stable_transformed_expr_for_reuse(source, sum_type_id, 'derived_clone_sum_source')
 	out_name := t.new_temp('derived_clone_sum')
 	t.pending_stmts << t.make_decl_assign_typed(out_name, stable_source, sum_type_id)
@@ -10736,6 +10739,7 @@ fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) N
 		}
 	}
 	t.mark_fn_used_name(helper)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	if t.expr_can_take_address(source) {
 		address := t.runtime_addr(source, typ_id)
 		argument := t.cast_to(flat.source_type_voidptr, address)
@@ -10753,9 +10757,11 @@ fn (mut t Transformer) request_default_clone_helper(source NodeId, typ_id u32) N
 	t.pending_stmts << t.make_decl_assign_typed(cloned_name, t.make_call_typed(helper, [
 		argument,
 	], typ_id), typ_id)
-	t.pending_stmts << t.make_call_stmt('drop_owned', [
-		stable_source,
-	])
+	if source_is_owned_temporary {
+		t.pending_stmts << t.make_call_stmt('drop_owned', [
+			stable_source,
+		])
+	}
 	return t.make_ident(cloned_name)
 }
 
@@ -10915,7 +10921,7 @@ fn (mut t Transformer) make_compiler_default_fixed_array_clone_value(source Node
 	fixed_type := t.receiver_type_text_source_fixed_spelling(t.resolved_fixed_array_canonical_type(raw_fixed_type_id))
 	elem_type := fixed_array_elem_type(fixed_type)
 	if !t.compiler_default_clone_type_needs_work(elem_type) { return source }
-	source_is_owned_temporary := !t.expr_can_take_address(source)
+	source_is_owned_temporary := t.expr_is_owned_temporary(source)
 	stable_source := t.stable_transformed_expr_for_reuse(source, fixed_type, 'derived_clone_fixed_array_source')
 	out_name := t.new_temp('derived_clone_fixed_array')
 	idx_name := t.new_temp('derived_clone_fixed_array_idx')
@@ -11336,7 +11342,7 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 
 		// Use an internal target so call type propagation does not adapt the fixed
 		// receiver to the builtin method's dynamic `array` parameter.
-		return t.make_call_typed('__v3_fixed_array_pointers', args, ret_type_source_id_5)
+		return t.make_call_typed('__v_fixed_array_pointers', args, ret_type_source_id_5)
 	}
 	if t.is_fixed_array_type(clean_base_type) {
 		if fn_node.value == 'str' {
@@ -11756,7 +11762,7 @@ fn (mut t Transformer) lower_owned_array_accessor_call(base_id NodeId, base_type
 		// first()/last() path while transforming the invalid program.
 		return t.make_empty()
 	}
-	source_is_owned_temporary := !base_is_pointer && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !base_is_pointer && t.expr_is_owned_temporary(base_id)
 	base := t.stable_expr_for_reuse(base_id)
 	clean_base_type := (if base_is_pointer {
 		raw_base(base_type_id)
@@ -12203,7 +12209,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			clean_base_type = transform_trimmed_type_id(raw_base(clean_base_type))
 		}
 		source_is_owned_temporary := !is_pointer_type(clean_base_type)
-			&& !t.expr_can_take_address(base_id)
+			&& t.expr_is_owned_temporary(base_id)
 		mut source := t.transform_expr(base_id)
 		if isnil(t.tc) || !t.tc.ownership_type_requires_destruction(t.tc.parse_type(clean_type)) {
 			t.mark_fn_used('map__clone')
@@ -12228,7 +12234,7 @@ fn (mut t Transformer) try_lower_map_method_call(call_id NodeId, node Node) ?Nod
 			return nested_delete
 		}
 	}
-	source_is_owned_temporary := !is_pointer_type(base_type) && !t.expr_can_take_address(base_id)
+	source_is_owned_temporary := !is_pointer_type(base_type) && t.expr_is_owned_temporary(base_id)
 	base := t.stable_expr_for_reuse(base_id)
 	if map_method_needs_runtime_addr_only(fn_node.value) {
 		key_type_source_id_7, value_type_id := t.map_type_parts(clean_type)
@@ -12698,6 +12704,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	mut capture_pointer_value_aliases := map[string]bool{}
 	mut capture_mut_pointer_params := map[string]bool{}
 	mut capture_is_ref_param := map[string]bool{}
+	mut capture_ids := map[string]NodeId{}
 	mut body_ids := []NodeId{}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
@@ -12809,6 +12816,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 					capture_type = normalized_capture_type
 				}
 				capture_names << child.value
+				capture_ids[child.value] = child_id
 				is_ref_capture := child.is_mut && !is_pointer_type(capture_type)
 					&& !t.is_fn_pointer_type_name(capture_type)
 				capture_types[child.value] = if is_ref_capture {
@@ -12910,7 +12918,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	}
 	mut lifted_body := []NodeId{cap: capture_names.len + body_ids.len + 1}
 	if capture_names.len > 0 {
-		current_data := t.make_call_typed('__v3_closure_current_data', []NodeId{}, flat.source_type_voidptr)
+		current_data := t.make_call_typed('__v_closure_current_data', []NodeId{}, flat.source_type_voidptr)
 		context_ptr := t.make_cast(pointer_to(context_type), current_data, pointer_to(context_type))
 		context_decl := t.make_decl_assign_typed(context_local, context_ptr, pointer_to(context_type))
 		t.set_var_type(context_local, pointer_to(context_type))
@@ -13078,6 +13086,18 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		} else if capture_by_ref[capture_name] or { false } && is_pointer_type(context_field_type) {
 			value = t.make_prefix(.amp, value)
 			t.annotate(value, context_field_type)
+		}
+		// The checker asks for a copy when the closure must not share the local's
+		// storage (`-autofree`, where the local stays usable and owned).
+		if !is_pointer_type(context_field_type) {
+			if capture_id := capture_ids[capture_name] {
+				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
+					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
+						true)
+					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+					continue
+				}
+			}
 		}
 		if is_array_type(t.comptime_normalize_type_alias_chain(context_field_type)) {
 			value = if capture_array_param_snapshots[capture_name] or { false } {
@@ -13469,6 +13489,14 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id 
 	base_id := t.first_child(fn_node)
 	method_name := t.resolve_smartcast_target_receiver_method(base_id, fn_node.value) or {
 		return none
+	}
+	// The checker bound the call to an open generic method (`GFail[T].msg`), whose
+	// specialization does not exist yet. Leave it to generic specialization, as
+	// try_lower_receiver_method_call does, instead of binding to a promoted method.
+	if !isnil(t.tc) {
+		if resolved := t.tc.resolved_call_name(_call_id) {
+			if t.receiver_method_name_is_open_generic(resolved) { return none }
+		}
 	}
 	if array_method_stays_in_cgen(fn_node.value) {
 		array_method := t.array_builtin_method_name(fn_node.value) or { '' }
@@ -15088,7 +15116,10 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 	}
 	if builtin_base_type_source_id == flat.source_type_u8 && method in ['is_space', 'is_digit',
 		'is_hex_digit', 'is_letter'] {
-		return t.make_call_typed('u8__${method}', [t.transform_expr(base_id)], flat.source_type_bool)
+		call_name := 'u8__${method}'
+		t.mark_fn_used(call_name)
+		t.mark_fn_used(call_name.replace('__', '.'))
+		return t.make_call_typed(call_name, [t.transform_expr(base_id)], flat.source_type_bool)
 	}
 	if !base_is_pointer
 		&& builtin_base_type_source_id in [flat.source_type_u8, flat.source_type_i8,
@@ -15103,12 +15134,16 @@ fn (mut t Transformer) try_lower_receiver_method_call(id NodeId, node Node) ?Nod
 				}
 			}
 		}
-		return t.make_call_typed('${flat.source_type_name(builtin_base_type_source_id)}__${method}', [
-			t.transform_expr(base_id),
-		], flat.source_type_string)
+		call_name := '${flat.source_type_name(builtin_base_type_source_id)}__${method}'
+		t.mark_fn_used(call_name)
+		t.mark_fn_used(call_name.replace('__', '.'))
+		return t.make_call_typed(call_name, [t.transform_expr(base_id)], flat.source_type_string)
 	}
 	if !base_is_pointer && builtin_base_type_source_id == flat.source_type_voidptr && method == 'hex_full' {
-		return t.make_call_typed('voidptr__hex_full', [t.transform_expr(base_id)], flat.source_type_string)
+		call_name := 'voidptr__hex_full'
+		t.mark_fn_used(call_name)
+		t.mark_fn_used(call_name.replace('__', '.'))
+		return t.make_call_typed(call_name, [t.transform_expr(base_id)], flat.source_type_string)
 	}
 	if (is_array_type(base_type) || is_map_type(base_type)) && is_array_type(base_type) {
 		if t.validating_generic_spec {
@@ -17836,6 +17871,10 @@ fn (mut t Transformer) lower_normalized_string_literal_compare(node Node) ?NodeI
 		|| !t.call_resolved_to_method(call_id, method) {
 		return none
 	}
+	// Older vlib checkouts may not provide this lowering helper.
+	if !t.is_known_fn_name(helper) {
+		return none
+	}
 	// A fresh receiver would need an ownership drop; keep the ordinary path for it.
 	if !t.expr_can_take_address(str_id)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(flat.source_type_string)) {
@@ -17934,6 +17973,11 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
 	}
 	if node.children_count > 0 {
 		fn_node := t.a.node(t.first_child(node))
+		// Flag predicates have no ordinary function declaration to supply a return type.
+		if is_selector(fn_node) && fn_node.value in ['has', 'all', 'is_empty']
+			&& t.is_flag_enum_type(t.node_or_lvalue_type(t.first_child(fn_node))) {
+			return flat.source_type_bool
+		}
 		if fn_node.kind == .ident {
 			local_type := t.var_type(fn_node.value)
 
@@ -18495,7 +18539,9 @@ fn (mut t Transformer) clone_result_error(source NodeId) NodeId {
 // clone_owned_ierror gives `err` an independent error object, preserving its concrete type.
 fn (mut t Transformer) clone_owned_ierror(err NodeId) NodeId {
 	t.mark_fn_used('string__clone')
-	cloned := t.make_call_typed('__v3_clone_owned_ierror', [err], source_type_id('IError'))
+	// An error type without a clone() method is copied field by field.
+	t.mark_fn_used('array__clone_to_depth')
+	cloned := t.make_call_typed('__v_clone_owned_ierror', [err], source_type_id('IError'))
 	if isnil(t.tc) { return cloned }
 	for concrete_source_id_3 in t.tc.ierror_impl_names() {
 		method := t.tc.concrete_method_signature_key(concrete_source_id_3, 'clone') or { continue }

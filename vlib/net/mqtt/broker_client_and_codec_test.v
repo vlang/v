@@ -330,6 +330,11 @@ fn test_filter_validation() {
 	assert !valid_topic_name('a/#')
 }
 
+fn expected_payload(text string) []u8 {
+	// Only borrow static literals. The broker may retain them, and packet encoding only reads them.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_broker_qos0_roundtrip() ! {
 	mut tb := start_broker_for_test()!
 	defer {
@@ -344,7 +349,7 @@ fn test_broker_qos0_roundtrip() ! {
 	publisher.publish_string('plain/topic', 'zero', .at_most_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'plain/topic'
-	assert msg.payload == 'zero'.bytes()
+	assert msg.payload == expected_payload('zero')
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -408,13 +413,13 @@ fn test_broker_retained_messages() ! {
 	mut publisher := connect_plain(port, 'ret-pub')!
 	publisher.publish_string('retained/topic', 'kept', .at_least_once, true)!
 	stored := tb.broker.retained('retained/topic') or { panic('no retained message') }
-	assert stored.payload == 'kept'.bytes()
+	assert stored.payload == expected_payload('kept')
 	messages := chan Publish{cap: 16}
 	mut sub := connect_collector(port, 'ret-sub', messages)!
 	sub.subscribe_topics(['retained/#'], .at_least_once)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'retained/topic'
-	assert msg.payload == 'kept'.bytes()
+	assert msg.payload == expected_payload('kept')
 	// A zero-length retained payload clears the stored message.
 	publisher.publish('retained/topic', []u8{}, .at_least_once, true)!
 	if _ := tb.broker.retained('retained/topic') {
@@ -440,7 +445,7 @@ fn test_broker_unsubscribe() ! {
 	mut publisher := connect_plain(port, 'unsub-pub')!
 	sub.subscribe_topics(['unsub/topic'], .at_most_once)!
 	publisher.publish_string('unsub/topic', 'before', .at_most_once, false)!
-	assert receive_message(messages, 5 * time.second)!.payload == 'before'.bytes()
+	assert receive_message(messages, 5 * time.second)!.payload == expected_payload('before')
 	sub.unsubscribe(['unsub/topic'])!
 	publisher.publish_string('unsub/topic', 'after', .at_most_once, false)!
 	expect_no_message(messages, 300 * time.millisecond)
@@ -481,7 +486,7 @@ fn test_broker_v5_client() ! {
 	publisher.publish_string('v5/topic', 'five', .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'v5/topic'
-	assert msg.payload == 'five'.bytes()
+	assert msg.payload == expected_payload('five')
 	unsub := sub.unsubscribe(['v5/topic'])!
 	assert unsub.packet_id > 0
 	sub.disconnect()!
@@ -515,7 +520,7 @@ fn test_broker_qos1_roundtrip() ! {
 	publisher.publish_string('qos1/topic', 'once', .at_least_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos1/topic'
-	assert msg.payload == 'once'.bytes()
+	assert msg.payload == expected_payload('once')
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -534,7 +539,7 @@ fn test_broker_qos2_roundtrip() ! {
 	publisher.publish_string('qos2/topic', 'exactly', .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'qos2/topic'
-	assert msg.payload == 'exactly'.bytes()
+	assert msg.payload == expected_payload('exactly')
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -554,7 +559,7 @@ fn test_broker_downgrades_delivery_qos() ! {
 	publisher.publish_string('downgrade/topic', 'low', .exactly_once, false)!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'downgrade/topic'
-	assert msg.payload == 'low'.bytes()
+	assert msg.payload == expected_payload('low')
 	sub.disconnect()!
 	publisher.disconnect()!
 }
@@ -603,7 +608,7 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 		keep_alive: 30 * time.second
 		will:       Will{
 			topic:   'will/topic'
-			payload: 'gone'.bytes()
+			payload: expected_payload('gone')
 			qos:     .at_most_once
 		}
 	})!
@@ -611,13 +616,13 @@ fn test_broker_publishes_will_on_abrupt_close() ! {
 	conn.close()!
 	msg := receive_message(messages, 5 * time.second)!
 	assert msg.topic == 'will/topic'
-	assert msg.payload == 'gone'.bytes()
+	assert msg.payload == expected_payload('gone')
 	// A clean DISCONNECT discards the will.
 	mut clean_conn := raw_connect(port, ConnectOptions{
 		client_id: 'will-clean'
 		will:      Will{
 			topic:   'will/clean'
-			payload: 'never'.bytes()
+			payload: expected_payload('never')
 		}
 	})!
 	write_all(mut clean_conn, Packet(Disconnect{}).encode(.v3_1_1)!)!
@@ -734,7 +739,7 @@ fn test_queued_delivery_ignores_replacement_session() ! {
 	first := open_test_session(mut b, 'subscriber')!
 	second := open_test_session(mut b, 'subscriber')!
 	assert first.closed
-	msg := Publish{ topic: 'test', payload: 'value'.bytes() }
+	msg := Publish{ topic: 'test', payload: expected_payload('value') }
 	// Simulate replacement between matching subscriptions and delivery.
 	for retain in [false, true] {
 		b.deliver_to(first.client_id, first.generation, msg, .at_least_once, retain)
@@ -882,7 +887,7 @@ fn test_client_publish_and_subscribe() ! {
 	select {
 		msg := <-messages {
 			assert msg.topic == 'sensors/temp'
-			assert msg.payload == '21.5'.bytes()
+			assert msg.payload == expected_payload('21.5')
 		}
 		5 * time.second {
 			assert false, 'no message received'
@@ -911,7 +916,7 @@ fn test_client_qos2_publish() ! {
 	select {
 		msg := <-messages {
 			assert msg.topic == 'qos2/topic'
-			assert msg.payload == 'once'.bytes()
+			assert msg.payload == expected_payload('once')
 		}
 		5 * time.second {
 			assert false, 'no message received'
@@ -988,6 +993,7 @@ fn test_golden_connect_v311() {
 }
 
 fn test_connect_with_credentials_and_will() {
+	will_payload := [u8(`o`), `f`, `f`, `l`, `i`, `n`, `e`]
 	options := ConnectOptions{
 		client_id:      'dev-1'
 		version:        .v5_0
@@ -998,7 +1004,7 @@ fn test_connect_with_credentials_and_will() {
 		session_expiry: 120 * time.second
 		will:           Will{
 			topic:   'devices/dev-1/status'
-			payload: 'offline'.bytes()
+			payload: will_payload
 			qos:     .at_least_once
 			retain:  true
 			delay:   5 * time.second
@@ -1022,17 +1028,18 @@ fn test_connect_with_credentials_and_will() {
 	assert connect.options.properties.any(it.id == .session_expiry_interval)
 	will := connect.options.will or { panic('missing will') }
 	assert will.topic == 'devices/dev-1/status'
-	assert will.payload == 'offline'.bytes()
+	assert will.payload == will_payload
 	assert will.qos == .at_least_once
 	assert will.retain
 	assert will.delay == 5 * time.second
 }
 
 fn test_publish_roundtrip() {
+	payload := [u8(`2`), `1`, `.`, `5`]
 	for qos in [QoS.at_most_once, .at_least_once, .exactly_once] {
 		p := Packet(Publish{
 			topic:     'sensors/temperature'
-			payload:   '21.5'.bytes()
+			payload:   payload
 			qos:       qos
 			packet_id: if qos == .at_most_once { u16(0) } else { u16(7) }
 			retain:    true
@@ -1041,7 +1048,7 @@ fn test_publish_roundtrip() {
 		decoded := decode(got) or { panic(err) }
 		msg := decoded as Publish
 		assert msg.topic == 'sensors/temperature'
-		assert msg.payload == '21.5'.bytes()
+		assert msg.payload == payload
 		assert msg.qos == qos
 		assert msg.retain
 		assert msg.packet_id == if qos == .at_most_once { u16(0) } else { u16(7) }

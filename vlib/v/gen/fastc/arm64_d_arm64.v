@@ -7888,7 +7888,7 @@ fn (mut p FastArm64Parser) parse_name_expression() !FastArm64Value {
 			typ_name: flat.source_type_string
 		}
 	}
-	if first_name == 'fastc_compact_v3_type_names' {
+	if first_name == 'fastc_compact_v_type_names' {
 		return FastArm64Value{
 			id:       p.program.m.get_or_add_const(p.program.i1_type, '0')
 			typ:      p.program.i1_type

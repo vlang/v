@@ -129,7 +129,7 @@ fn test_linux_default_self_build_preserves_full_cli() {
 	tool := vself_test_tool()
 	result :=
 		os.exec(['env', '-u', 'CC', 'VFLAGS=', 'VEXE=' + '${noop}', '${tool}', 'self', '-o',
-			'/tmp/vself_v3_c_backend_test'])
+			'/tmp/vself_v_c_backend_test'])
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('-b fastc'), result.output
 	assert result.output.contains('-prealloc'), result.output
@@ -179,7 +179,7 @@ fn test_macos_default_self_build_compiler_selection() {
 	assert_vself_preserves_prod_options(prod_result.output)
 }
 
-fn test_bsd_self_build_uses_system_cc_and_v3_safeguards() {
+fn test_bsd_self_build_uses_system_cc_and_v_safeguards() {
 	$if windows {
 		return
 	}
@@ -261,10 +261,10 @@ fn test_other_native_host_self_replacement_preserves_cli() {
 	program_source := os.join_path(root, 'main.v')
 	os.write_file(program_source, 'fn main() { println(42) }\n') or { panic(err) }
 	program := os.join_path(root, 'program')
-	v3_build :=
+	v_build :=
 		os.exec(['env', 'VFLAGS=', 'VOSARGS=', 'VEXE=' + '${isolated_vexe}', isolated_vexe, '-gc',
 			'none', '-silent', '-o', '${program}', program_source])
-	assert v3_build.exit_code == 0, v3_build.output
+	assert v_build.exit_code == 0, v_build.output
 	program_result := os.exec([program])
 	assert program_result.exit_code == 0, program_result.output
 	assert program_result.output.trim_space() == '42', program_result.output
@@ -394,14 +394,14 @@ fn test_self_bootstrap_handles_the_old_peak_rss_return_type() ! {
 #include <sys/stat.h>
 typedef long i64;
 #define V_PEAK_RSS_SCOPE
-V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) { return 42; }
-i64 v3_bench_peak_rss_kb(void);
+V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) { return 42; }
+i64 v_bench_peak_rss_kb(void);
 int main(int argc, char **argv) {
     const char *output = NULL;
     for (int i = 1; i + 1 < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) output = argv[i + 1];
     }
-    if (!output || v3_bench_peak_rss_kb() != 42) return 1;
+    if (!output || v_bench_peak_rss_kb() != 42) return 1;
     FILE *input = fopen(getenv("VSELF_TEST_STAGE2"), "rb");
     FILE *dest = fopen(output, "wb");
     if (!input || !dest) return 1;
@@ -645,7 +645,8 @@ fn test_track_heap_guards_need_no_header() {
 	assert checked.exit_code == 0, checked.output
 
 	// Keep the generated C from each failed native build to check both stages.
-	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc'], ['-gc', 'none', '-prealloc']] {
+	// `-gc none -prealloc` is accepted: track_heap reports prealloc blocks (#32653).
+	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc']] {
 		name := 'invalid_${i}'
 		rejected := os.exec(['env', 'VTMP=${root}', vexe, '-nocache', '-no-retry-compilation',
 			'-keepc', '-cc', clang, ...mode, '-d', 'track_heap', '-o', os.join_path(root, name),

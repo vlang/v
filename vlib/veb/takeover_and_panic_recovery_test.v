@@ -879,7 +879,7 @@ fn test_a_panicking_teardown_does_not_stop_the_next_request() {
 	assert drain_teardown_events() == ['before', 'handler', 'teardown']
 }
 
-fn test_teardown_does_not_run_for_a_static_file() {
+fn test_teardown_runs_for_a_static_file() {
 	drain_teardown_events()
 	dir := os.join_path(os.temp_dir(), 'veb-teardown-static-${os.getpid()}')
 	os.mkdir_all(dir)!
@@ -893,8 +893,9 @@ fn test_teardown_does_not_run_for_a_static_file() {
 	ctx := render_teardown(mut app, '/asset.txt', .get)!
 	assert ctx.return_type == .file
 	assert ctx.return_file == asset
-	// A static hit is answered before routing, so the bracket never opens.
-	assert drain_teardown_events() == []
+	// App static files are served inside dispatch, after the global
+	// middleware, so the bracket opens and closes around them.
+	assert drain_teardown_events() == ['before', 'teardown']
 }
 
 fn test_teardown_runs_for_a_static_file_served_by_a_controller() {

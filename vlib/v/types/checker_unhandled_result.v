@@ -12,7 +12,7 @@ import v.flat
 // block handles it, as does `if x := call() {`.
 pub fn (mut tc TypeChecker) warn_unhandled_result_calls() {
 	saved_file := tc.cur_file
-	prepared := tc.prepared_result_calls()
+	prepared := unsafe { tc.prepared_result_calls() }
 	if !isnil(prepared) {
 		// A parallel check has marked the nodes that can be such a call: the
 		// others have a type that is no Result, or none.

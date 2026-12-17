@@ -234,7 +234,13 @@ fn (mut t Transformer) transform_infix_array_ops(_id NodeId, node Node) ?NodeId 
 	}
 	lhs_is_array_ptr := t.equality_type_is_array_pointer(effective_lhs_raw_type)
 	rhs_is_array_ptr := t.equality_type_is_array_pointer(effective_rhs_raw_type)
-	if lhs_is_array_ptr && rhs_is_array_ptr { return none }
+	// A mutable array parameter can carry an ABI pointer even though its
+	// checked type is the array value. Only source pointers compare addresses.
+	if lhs_is_array_ptr && rhs_is_array_ptr
+		&& !is_array_type(t.normalize_type_alias(checker_lhs_type))
+		&& !is_array_type(t.normalize_type_alias(checker_rhs_type)) {
+		return none
+	}
 	if _ := t.operator_alias_type_for_operand(lhs_id, node.op) { return none }
 	mut lhs_type := t.membership_container_type(effective_lhs_raw_type)
 	mut rhs_type := t.membership_container_type(effective_rhs_raw_type)
@@ -4440,9 +4446,9 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	// `__v_` and `__v3_` calls are C-generator intrinsics, not declarations in the
+	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v3_') && !fn_name.starts_with('__v_') {
+	if !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
 	if fn_name.starts_with('v_') {

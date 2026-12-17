@@ -67,7 +67,7 @@ fn check_match_smartcast() { original := [1, 2]; mut alias := nested_match_smart
 }
 
 const returned_array_alias_batch_root = os.join_path(os.vtmp_dir(),
-	'v3_return_alias_batch_${os.getpid()}_${time.now().unix_nano()}')
+	'v_return_alias_batch_${os.getpid()}_${time.now().unix_nano()}')
 
 fn testsuite_end() {
 	os.rmdir_all(returned_array_alias_batch_root) or {}
@@ -143,7 +143,7 @@ fn test_returned_array_alias_through_callee_local_receiver() {
 }
 
 fn test_fresh_array_returns_remain_mutable_across_scopes() {
-	path := os.join_path(os.vtmp_dir(), 'v3_fresh_return_scopes_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_fresh_return_scopes_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	mut source := returned_array_alias_support + '
 struct Copier {}

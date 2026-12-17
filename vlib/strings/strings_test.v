@@ -1,4 +1,4 @@
-import strings { center, contains_rune, cut, cut_last, cut_prefix, cut_suffix, equal_fold, indent, last_index_any, pad_left, pad_right, split_after, zfill }
+import strings { center, contains_rune, count_rune, cut, cut_last, cut_prefix, cut_suffix, equal_fold, fields_func, indent, index_rune, last_index_any, last_index_rune, pad_left, pad_right, split_after, to_valid_utf8, zfill }
 
 fn test_repeat() {
 	assert strings.repeat(`x`, 10) == 'xxxxxxxxxx'
@@ -1436,6 +1436,71 @@ fn test_text_ops_boundaries_and_unicode_contracts() {
 	assert !contains_rune('é', `ø`)
 	assert equal_fold('Vé', 'vé')
 	assert !equal_fold('VÉ', 'vé')
+}
+
+fn test_fields_func() {
+	f := fn (r rune) bool {
+		return r == `,`
+	}
+	assert fields_func('a,b,,c', f) == ['a', 'b', 'c']
+	assert fields_func(',,', f) == []string{}
+	assert fields_func('', f) == []string{}
+}
+
+fn test_fields_func_decodes_runes() {
+	f := fn (r rune) bool {
+		return r == `é`
+	}
+	assert fields_func('uév', f) == ['u', 'v']
+	f_c3 := fn (r rune) bool {
+		return r == rune(0xc3)
+	}
+	assert fields_func('é', f_c3) == ['é']
+}
+
+fn test_count_rune() {
+	assert count_rune('hello', `l`) == 2
+	assert count_rune('日本日', `日`) == 2
+	assert count_rune('', `a`) == 0
+}
+
+fn test_index_rune() {
+	assert index_rune('hello', `e`) == 1
+	assert index_rune('hello', `z`) == -1
+	assert index_rune('héllo', `é`) == 1
+}
+
+fn test_last_index_rune() {
+	assert last_index_rune('hello', `l`) == 3
+	assert last_index_rune('hello', `z`) == -1
+	assert last_index_rune('héllo', `l`) == 4
+}
+
+fn test_index_rune_tracks_consumed_bytes() {
+	ss := [u8(0xff), 0x61].bytestr()
+	assert index_rune(ss, `a`) == 1
+	assert last_index_rune(ss, `a`) == 1
+}
+
+fn test_to_valid_utf8() {
+	assert to_valid_utf8('abc', '') == 'abc'
+	assert to_valid_utf8('café', '?') == 'café'
+	assert to_valid_utf8('', '?') == ''
+}
+
+fn test_to_valid_utf8_preserves_valid_sequences() {
+	s := [u8(0x63), 0x61, 0x66, 0xc3, 0xa9, 0xff, 0xe9, 0x9b, 0xaa].bytestr()
+	want := [u8(0x63), 0x61, 0x66, 0xc3, 0xa9, u8(`?`), 0xe9, 0x9b, 0xaa].bytestr()
+	assert to_valid_utf8(s, '?') == want
+}
+
+fn test_to_valid_utf8_replaces_each_invalid_run_once() {
+	// Like Go's strings.ToValidUTF8, a run of invalid bytes gets one replacement.
+	assert to_valid_utf8([u8(0xff), 0xfe, 0x61].bytestr(), '?') == '?a'
+	assert to_valid_utf8([u8(0xe9), 0x9b].bytestr(), '?') == '?', 'truncated sequence'
+	assert to_valid_utf8([u8(0xed), 0xa0, 0x80].bytestr(), '?') == '?', 'surrogate'
+	assert to_valid_utf8([u8(0x61), 0xff, 0x62, 0xfe, 0xfd].bytestr(), '\uFFFD') == 'a\uFFFDb\uFFFD'
+	assert to_valid_utf8([u8(0xff), 0xc3, 0xa9, 0xff].bytestr(), '') == 'é'
 }
 
 fn test_cut() {

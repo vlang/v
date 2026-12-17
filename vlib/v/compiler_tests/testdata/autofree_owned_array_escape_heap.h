@@ -1,6 +1,8 @@
 #ifndef AUTOFREE_OWNED_ARRAY_ESCAPE_HEAP_H
 #define AUTOFREE_OWNED_ARRAY_ESCAPE_HEAP_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "Owned array escape tests require -d track_heap"
 #endif
@@ -12,7 +14,7 @@ static void *escape_heap_live[ESCAPE_HEAP_SLOTS];
 static int escape_heap_overflow;
 static int escape_heap_bad_frees;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (!pointer) return;
     for (int i = 0; i < ESCAPE_HEAP_SLOTS; i++) {

@@ -114,6 +114,9 @@ fn main() {
 	os.setenv('VEXE', vexe, true)
 	os.setenv('VCHILD', 'true', true)
 	mut args := remove_obsolete_skip_unused_flag(merged_v_args())
+	command_index, command := find_command(args)
+	driver.maybe_delegate_to_vvmrc(vvmrc_command_target(args, command_index), compiler_option_requested(args,
+		'-v'))
 	if args.len == 0 {
 		run_external_tool(args, -1, 'repl')
 		return
@@ -122,7 +125,6 @@ fn main() {
 		return
 	}
 	compiler_args := compiler_args_before_program(args)
-	command_index, command := find_command(args)
 	// Tool arguments belong to the tool, including a completion query for the removed flag.
 	option_args := if command in external_commands || command == 'help' {
 		args[..command_index]
@@ -491,7 +493,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(tool_build_environment(true))
+	build.set_environment(tool_build_environment(name, true))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -538,6 +540,86 @@ fn find_command(args []string) (int, string) {
 		}
 	}
 	return -1, ''
+}
+
+// vvmrc_unpinned_commands maintain or report on the running compiler and its module
+// store. They always run with the running compiler, even when a project pin is missing.
+const vvmrc_unpinned_commands = ['version', '-version', '--version', 'doctor', 'up', 'self', 'symlink',
+	'wipe-cache', 'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search',
+	'show', 'unlink', 'update', 'upgrade']
+
+// vvmrc_command_target finds a command's existing target, or the working directory.
+// Option values and program arguments must never become paths for project lookup.
+// An empty result means the command ignores project pins.
+fn vvmrc_command_target(args []string, command_index int) string {
+	command := if command_index >= 0 { args[command_index] } else { '' }
+	if command in vvmrc_unpinned_commands {
+		return ''
+	}
+	workdir := os.getwd()
+	if command in ['help', '-h', '--help', 'complete', 'env', 'mod'] {
+		return workdir
+	}
+	mut command_prefix_follows := command_index < 0 || command == 'watch'
+	mut option_value_follows := false
+	for i, arg in args {
+		if option_value_follows {
+			option_value_follows = false
+			continue
+		}
+		if i == command_index {
+			continue
+		}
+		// Inline and stdin sources are written to the working directory and compiled by a
+		// nested command, which applies the pin with the generated source as its target.
+		if is_inline_source_option(arg) || arg == '-' {
+			return ''
+		}
+		if arg in ['-prof', '-profile'] {
+			option_value_follows = profile_option_consumes_value(args, i)
+			continue
+		}
+		if vvmrc_option_consumes_value(command, arg, i > command_index && command_index >= 0) {
+			option_value_follows = true
+			continue
+		}
+		if arg.starts_with('-') {
+			continue
+		}
+		if command_prefix_follows {
+			if arg in ['run', 'crun'] {
+				command_prefix_follows = false
+				continue
+			}
+			if arg == 'build' {
+				continue
+			}
+		}
+		if os.exists(arg) {
+			return arg
+		}
+		// Stop at the first positional argument: later arguments may belong to a program.
+		return workdir
+	}
+	return workdir
+}
+
+fn vvmrc_option_consumes_value(command string, arg string, tool_option bool) bool {
+	if tool_option {
+		match command {
+			'doc' { return arg in ['-f', '-o', '-os', '-theme-dir'] }
+			'fmt' { return arg in ['-b', '-backend', '-path', '-worker'] }
+			'vet' { return false }
+			'watch' {
+				if arg in ['-a', '-add', '--add', '-i', '-ignore', '--ignore', '-o', '-only-watch',
+					'--only-watch', '-before', '--before', '-after', '--after'] {
+					return true
+				}
+			}
+			else {}
+		}
+	}
+	return arg == '-cf' || pref.option_may_consume_value(arg)
 }
 
 fn run_external_tool(args []string, command_index int, command string) {
@@ -843,13 +925,12 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
-	mut environment := os.environ()
-	// The prefix already includes VFLAGS. Keep the original environment for the tool,
-	// but do not prepend the flags twice or retry its build with another compiler.
-	environment['VFLAGS'] = ''
+	// The prefix already includes VFLAGS. Build with tool_build_environment, which clears
+	// it (and VCOVDIR for the test runners), so the flags are not prepended twice, and do
+	// not retry the build with another compiler.
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(environment)
+	build.set_environment(tool_build_environment(tool_name, false))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -910,6 +991,9 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 		// vfmt reads `-path` from VFLAGS itself, to find the modules a file imports.
 		// Building it with them only made a new build of the tool for every `-path`.
 		compile_args = external_tool_args_without_path(compile_args)
+	}
+	if tool_name in tools_built_without_coverage {
+		compile_args = external_tool_args_without_coverage(compile_args)
 	}
 	if tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		compile_args = external_tool_args_without_gc(compile_args)
@@ -979,12 +1063,22 @@ fn external_tool_args_without_target(args []string) []string {
 
 // external_tool_args_without_path removes `-path` and its value.
 fn external_tool_args_without_path(args []string) []string {
+	return external_tool_args_without_options(args, ['-path'])
+}
+
+// external_tool_args_without_coverage removes `-coverage` or `-cov` and its folder.
+fn external_tool_args_without_coverage(args []string) []string {
+	return external_tool_args_without_options(args, ['-coverage', '-cov'])
+}
+
+// external_tool_args_without_options removes each of `options` and the value after it.
+fn external_tool_args_without_options(args []string, options []string) []string {
 	mut result := []string{cap: args.len}
-	mut skip_path_value := false
+	mut skip_option_value := false
 	mut value_follows := false
 	for i, arg in args {
-		if skip_path_value {
-			skip_path_value = false
+		if skip_option_value {
+			skip_option_value = false
 			continue
 		}
 		if value_follows {
@@ -992,8 +1086,8 @@ fn external_tool_args_without_path(args []string) []string {
 			value_follows = false
 			continue
 		}
-		if arg == '-path' {
-			skip_path_value = true
+		if arg in options {
+			skip_option_value = true
 			continue
 		}
 		result << arg

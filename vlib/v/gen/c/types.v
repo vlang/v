@@ -222,7 +222,7 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	// decides it (the module, the file and the declarations) is fixed there,
 	// and its payload's C type registrations were made by the first query. A
 	// repeated query only records the name and pointer tag again.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	mut slot := -1
 	mut hash := u64(0)
 	if !isnil(memo) && memo.optional_names.len > 0 {
@@ -310,7 +310,7 @@ fn optional_result_unalias_type(t types.Type) types.Type {
 // registrations it makes (thread usage, function pointer and array typedefs)
 // were made by the body's first query: the body memo keeps it.
 fn (mut g FlatGen) value_c_type(t &types.Type) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.value_c_types.len == 0 {
 		return g.value_c_type_uncached(t)
 	}
@@ -2536,7 +2536,9 @@ fn (mut g FlatGen) enum_str_defs() {
 						// to duplicate values, and the first declared name is their auto-str.
 						g.writeln('\tif (it == ${enum_cn}__${cfield}) return (string){.str = (u8*)"${fname}", .len = ${fname.len}, .is_lit = 1};')
 					}
-					g.writeln('\treturn strconv__format_int((i64)it, 10);')
+					// C may use unsigned storage for an enum with only nonnegative members.
+					// Read narrow values as signed while allowing wider C enums.
+					g.writeln('\treturn strconv__format_int(sizeof(it) <= sizeof(i32) ? (i64)(i32)it : (i64)it, 10);')
 					g.writeln('}')
 					g.writeln('')
 				}

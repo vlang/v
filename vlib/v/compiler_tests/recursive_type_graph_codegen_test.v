@@ -29,7 +29,7 @@ println(root.value)
 }
 
 fn test_recursive_type_graph_codegen_stays_bounded_with_and_without_gc() {
-	root := os.join_path(os.vtmp_dir(), 'v3_recursive_type_graph_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_recursive_type_graph_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

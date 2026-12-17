@@ -656,7 +656,7 @@ fn (mut p Parser) typed_template_fn_name(path string, params string) string {
 	if name := p.typed_template_names[key] {
 		return name
 	}
-	name := '__v3_html_${p.typed_template_counter}'
+	name := '__v_html_${p.typed_template_counter}'
 	p.typed_template_counter++
 	p.typed_template_names[key] = name
 	return name
@@ -686,7 +686,7 @@ fn (mut p Parser) ensure_typed_template(alias string, path string, params Templa
 		src.writeln('\t_ = ${name}')
 	}
 	src.write_string(body)
-	src.writeln('return ${alias}.Html(${bname})')
+	src.writeln('return ${alias}.raw(${bname})')
 	src.writeln('}')
 	p.generated_template_sources << GeneratedTemplateSource{
 		source:        src.str()

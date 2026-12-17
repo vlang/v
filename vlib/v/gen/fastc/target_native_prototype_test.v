@@ -168,7 +168,7 @@ fn test_fastc_vlib_native_helper_prototypes_follow_cgen_prefix_rule() {
 		'v__gc_debugger_present_linux': '/root/vlib/builtin/builtin_d_gcboehm.c.v'
 		'v_gc_get_abort_func':          '/root/vlib/builtin/builtin_d_gcboehm.c.v'
 		'v_gc_pthread_create':          '/root/vlib/builtin/builtin_d_gcboehm.c.v'
-		'v3_linux_name_worker':         '/root/vlib/v/workers/thread_nix.c.v'
+		'v_linux_name_worker':          '/root/vlib/v/workers/thread_nix.c.v'
 		'unrelated_hook':               '/root/vlib/builtin/builtin_d_gcboehm.c.v'
 		'v_runtime_project_hook':       '/project/bindings.c.v'
 		'v_time_ticks_ms':              '/root/vlib/time/ticks_windows.c.v'
@@ -199,7 +199,7 @@ fn test_fastc_vlib_native_helper_prototypes_follow_cgen_prefix_rule() {
 	assert prototypes.contains('extern int v_gc_get_abort_func(voidptr);'), prototypes
 	// fastc_gc_thread_redirects declares the thread helpers with their pthread types.
 	assert !prototypes.contains('v_gc_pthread_create('), prototypes
-	assert prototypes.contains('extern int v3_linux_name_worker(voidptr);'), prototypes
+	assert prototypes.contains('extern int v_linux_name_worker(voidptr);'), prototypes
 	assert !prototypes.contains('unrelated_hook('), prototypes
 	assert !prototypes.contains('v_runtime_project_hook('), prototypes
 	// ticks_windows.c.v only includes its header; the header owns the facade.
@@ -207,7 +207,7 @@ fn test_fastc_vlib_native_helper_prototypes_follow_cgen_prefix_rule() {
 	without_root := fastc_c_extern_prototypes_for_source_inputs(functions, inputs, context,
 		'')
 	assert !without_root.contains('v__gc_debugger_present_linux('), without_root
-	assert !without_root.contains('v3_linux_name_worker('), without_root
+	assert !without_root.contains('v_linux_name_worker('), without_root
 }
 
 fn test_fastc_target_native_facts_detect_linked_objects() {
@@ -217,7 +217,7 @@ fn test_fastc_target_native_facts_detect_linked_objects() {
 	linked := fastc_target_collect_native_facts('module m
 #flag -DV_HELPER
 #flag @VEXEROOT/vlib/m/helper.o
-fn C.v3_helper() int
+fn C.v_helper() int
 ', 'linked.c.v', prefs, mut references, mut declarations)
 	assert linked.links_native
 	assert !linked.has_header

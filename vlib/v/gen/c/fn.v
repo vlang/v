@@ -579,6 +579,15 @@ fn exact_flat_fn_gen_item_cost(a &flat.FlatAst, node_id flat.NodeId, windows_tar
 			|| c_call_needs_prelude_scan(a, node) {
 			needs_prelude_scan = true
 		}
+		// A C function taken as a value can be a single qualified ident, not a selector.
+		if node.kind == .ident && node.value.starts_with('C.') {
+			raw_cfn := naming.c_name(node.value)
+			c_extern_refs[node.value] = true
+			c_extern_refs[raw_cfn] = true
+			if windows_target {
+				c_extern_refs[c_winapi_wide_export_name(raw_cfn)] = true
+			}
+		}
 		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
 			if int(base_id) >= 0 {
@@ -657,7 +666,7 @@ fn (mut g FlatGen) gen_fn_items(items []FlatFnGenItem) {
 			// both source-stable module objects and the frequently edited program
 			// translation unit, so the dev dylib can retain them across body edits.
 			module_name := if item.is_program_specialization && item.module !in ['', 'main'] {
-				'__v3_program_specializations'
+				'__v_program_specializations'
 			} else if is_program_fn || item.module.len == 0 {
 				'main'
 			} else {
@@ -2047,7 +2056,7 @@ fn (g &FlatGen) selected_specialized_method_c_name(name string) ?string {
 // for a free symbol.
 @[direct_array_access]
 fn (mut g FlatGen) direct_call_name(name string) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 || !call_name_is_memoizable(name) {
 		return g.direct_call_name_uncached(name)
 	}
@@ -2088,7 +2097,7 @@ fn call_name_is_memoizable(name string) bool {
 // current module and tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (mut g FlatGen) call_node_name_takes_declared_rule(name string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 {
 		return g.call_node_name_takes_declared_rule_uncached(name)
 	}
@@ -6059,6 +6068,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.local_implicit_deref_by_owner.clear()
 	g.local_shared_storage_by_owner.clear()
 	g.shadowed_global_locals.clear()
+	g.owned_interp_part_temps.clear()
 	g.local_fn_value_c_name_by_owner.clear()
 	g.defers.clear()
 	g.scope_defer_starts.clear()
@@ -8203,7 +8213,7 @@ fn (g &FlatGen) trace_call_name(fn_node &flat.Node, fn_name string, target_name 
 	}
 	// Compiler intrinsics and unresolved function values do not have the stable
 	// V function declaration needed by the tracing ABI.
-	if name.starts_with('__v3_') || name.starts_with('__v_')
+	if name.starts_with('__v_')
 		|| (resolved_target_name.len == 0 && fn_node.kind !in [.ident, .selector]) {
 		return none
 	}
@@ -8849,7 +8859,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			return
 		}
 	}
-	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
+	if fn_node.kind == .ident && fn_name == '__v_closure_current_data' {
 		g.write('${g.closure_runtime_state_c_name()}.closure_get_data()')
 		return
 	}
@@ -8891,8 +8901,8 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			return
 		}
 	}
-	if target_name in ['array.pointers', '__v3_fixed_array_pointers']
-		|| fn_name in ['array.pointers', '__v3_fixed_array_pointers'] {
+	if target_name in ['array.pointers', '__v_fixed_array_pointers']
+		|| fn_name in ['array.pointers', '__v_fixed_array_pointers'] {
 		if node.children_count > 1 {
 			arg_id := g.a.child(node, 1)
 			g.gen_array_pointers_expr(arg_id, g.usable_expr_type(arg_id) is types.Pointer)
@@ -8904,7 +8914,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	if g.gen_fixed_array_get_call(node, fn_name, target_name) {
 		return
 	}
-	if fn_name == '__v3_isreftype' || target_name == '__v3_isreftype' {
+	if fn_name == '__v_isreftype' || target_name == '__v_isreftype' {
 		g.write(if g.isreftype_call(node) { 'true' } else { 'false' })
 		return
 	}
@@ -8949,7 +8959,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 	// drop specialized inside another module can retain its original source
 	// position. Recognize both forms by their resolved/synthetic names.
 	if node.children_count == 3 && !node.pos.is_valid()
-		&& fn_name == '__v3_replace_pointer_sum' && g.gen_sum_pointer_replacement(node) {
+		&& fn_name == '__v_replace_pointer_sum' && g.gen_sum_pointer_replacement(node) {
 		return
 	}
 	mut is_ownership_drop := false
@@ -8994,7 +9004,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 		return
 	}
 	if node.children_count == 2 && resolved_target_name.len == 0
-		&& target_name == '__v3_clone_owned_ierror' {
+		&& target_name == '__v_clone_owned_ierror' {
 		g.gen_ownership_clone_ierror(g.a.child(node, 1))
 		return
 	}
@@ -10602,7 +10612,7 @@ fn ownership_synthetic_drop_name(name string) bool {
 		return false
 	}
 	return name == 'drop_owned' || name.starts_with('drop_owned_T_')
-		|| name == 'drop_owned_v3_interface' || name.starts_with('drop_owned_v3_interface_T_')
+		|| name == 'drop_owned_v_interface' || name.starts_with('drop_owned_v_interface_T_')
 }
 
 @[direct_array_access]
@@ -10616,9 +10626,9 @@ fn (g &FlatGen) ownership_drop_intrinsic_name(name string) bool {
 		return (name.starts_with('builtin.drop_owned') || name.starts_with('builtin__drop_owned'))
 			&& (name in ['builtin.drop_owned', 'builtin__drop_owned']
 				|| name.starts_with('builtin.drop_owned_T_') || name.starts_with('builtin__drop_owned_T_')
-				|| name in ['builtin.drop_owned_v3_interface', 'builtin__drop_owned_v3_interface']
-				|| name.starts_with('builtin.drop_owned_v3_interface_T_')
-				|| name.starts_with('builtin__drop_owned_v3_interface_T_'))
+				|| name in ['builtin.drop_owned_v_interface', 'builtin__drop_owned_v_interface']
+				|| name.starts_with('builtin.drop_owned_v_interface_T_')
+				|| name.starts_with('builtin__drop_owned_v_interface_T_'))
 	}
 	if name[0] != `d` || !ownership_synthetic_drop_name(name) {
 		return false
@@ -10630,8 +10640,8 @@ fn (g &FlatGen) ownership_drop_intrinsic_name(name string) bool {
 	// module (for example `sync.arc.Arc[[]string].drop`). Its concrete name is
 	// synthesized after signature collection, so only the generic declaration
 	// is present in `fn_type_modules`.
-	base_name := if name.starts_with('drop_owned_v3_interface_T_') {
-		'drop_owned_v3_interface'
+	base_name := if name.starts_with('drop_owned_v_interface_T_') {
+		'drop_owned_v_interface'
 	} else if name.starts_with('drop_owned_T_') {
 		'drop_owned'
 	} else {
@@ -10646,7 +10656,7 @@ fn (g &FlatGen) ownership_drop_intrinsic_name(name string) bool {
 	}
 	// Unqualified `drop_owned_T_*` names are reserved for these generated
 	// specializations. User functions resolve with their module prefix.
-	return name.starts_with('drop_owned_T_') || name.starts_with('drop_owned_v3_interface_T_')
+	return name.starts_with('drop_owned_T_') || name.starts_with('drop_owned_v_interface_T_')
 }
 
 fn (mut g FlatGen) gen_fixed_array_get_call(node flat.Node, fn_name string, target_name string) bool {
@@ -13082,7 +13092,7 @@ fn (g &FlatGen) selective_import_call_key_in_file(name string, file string) ?str
 // declaration tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (g &FlatGen) fn_decl_is_variadic(name string, fallback string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.variadic_queries.len == 0 {
 		return g.fn_decl_is_variadic_uncached(name, fallback)
 	}
@@ -13285,7 +13295,7 @@ fn (g &FlatGen) unique_short_fn_decl_variadic(name string) ?bool {
 // needs neither the joined key nor its hash.
 @[direct_array_access]
 fn (mut g FlatGen) param_types_for(name string, fallback string) []types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.param_queries.len == 0 {
 		return g.param_types_for_module_cached(name, fallback)
 	}
@@ -15080,7 +15090,7 @@ fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.generic_shadows.len == 0 {
 		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
 	}
@@ -17487,17 +17497,12 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(') != 0)')
 		}
 		'all' {
-			g.write('((')
+			// A mask bit is missing exactly when it is set in the complemented receiver.
+			g.write('((~(')
 			g.gen_flag_enum_receiver(base_id, receiver_type)
-			g.write(' & (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write(')) == (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write('))')
+			g.write(') & (')
+			g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
+			g.write(')) == 0)')
 		}
 		'set' {
 			g.gen_flag_enum_receiver(base_id, receiver_type)
@@ -18172,6 +18177,10 @@ fn (mut g FlatGen) bare_builtin_hook_forward_decls() {
 	g.writeln('void bare_panic(string msg);')
 	g.writeln('string bare_backtrace(void);')
 	g.writeln('void* __malloc(size_t n);')
+	g.writeln('void* __malloc_align(size_t n, size_t align);')
+	g.writeln('void* __calloc(size_t nmemb, size_t size);')
+	g.writeln('void __free(void* ptr);')
+	g.writeln('void __exit(${g.int_ct} code);')
 }
 
 // forward_decls supports forward decls handling for FlatGen.
@@ -19195,6 +19204,17 @@ fn (g &FlatGen) c_extern_decl_has_no_header(source_file string, module_name stri
 const c_errno_accessor_fns = ['__errno', '___errno', '__errno_location', '__error', '__get_errno_ptr',
 	'_errno', '_errnop']
 
+// compiler_native_helper_c_name reports whether `name` is one of the private helpers
+// exported by the compiler's own shipped native objects (bench, diagserver, run
+// signals, module cache and worker threads). It lists them explicitly: other `v_`
+// names in vlib are ordinary bindings, which headers may declare with their own types.
+fn compiler_native_helper_c_name(name string) bool {
+	return name.starts_with('v_bench_') || name.starts_with('v_run_signals_')
+		|| name.starts_with('v_modulecache_') || name.starts_with('v_win_thread_')
+		|| name in ['v_linux_parent_death_signal', 'v_linux_memory_file', 'v_linux_name_worker',
+			'v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current']
+}
+
 fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file string, module_name string) bool {
 	// A target that supplies its libc headers declares its errno accessor itself. Restated
 	// with V's `&i32` it conflicts wherever int32_t is `long` (newlib on arm-none-eabi:
@@ -19234,7 +19254,7 @@ fn (g &FlatGen) should_emit_c_extern_decl_from_file(cfn string, source_file stri
 	}
 	if g.files_linking_c_sources[source_file]
 		&& ((g.c_source_file_is_in_vlib(source_file)
-			&& (cfn.starts_with('v3_') || cfn.starts_with('v_runtime_')
+			&& (compiler_native_helper_c_name(cfn) || cfn.starts_with('v_runtime_')
 				|| cfn.starts_with('v_time_') || cfn.starts_with('v_builtin_')
 				|| cfn.starts_with('v_set_'))) || (g.c_source_file_is_compiler_main(source_file)
 			&& cfn.starts_with('v_toolcache_'))) {

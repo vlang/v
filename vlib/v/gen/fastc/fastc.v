@@ -45,6 +45,8 @@ typedef struct { void *data; int offset; int len; int cap; int flags; int elemen
 typedef struct {
 	int key_bytes;
 	int value_bytes;
+	bool key_noscan;
+	bool value_noscan;
 	int cap;
 	int len;
 	u32 deletes;
@@ -2390,11 +2392,11 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	// The `int` C spelling is fixed before any source is generated, so the
 	// generation workers below all read the same width.
 	fastc_set_platform_int_bits(prefs.target.pointer_bits)
-	fastc_set_compact_v3_type_names(prefs.building_v)
+	fastc_set_compact_v_type_names(prefs.building_v)
 	defer {
 		// The compact spellings are private to a V3 self-host. Keep the module
 		// generator's global target state from leaking into a later generation.
-		fastc_set_compact_v3_type_names(false)
+		fastc_set_compact_v_type_names(false)
 	}
 	// Source-level generic monomorphization runs first; it is a no-op when the
 	// program has no generic function definitions (so the self-host is untouched).
@@ -3774,13 +3776,23 @@ fn fastc_c_declaration_has_native_input(path string, inputs []string) bool {
 	return false
 }
 
+// fastc_compiler_native_helper_name mirrors cgen's compiler_native_helper_c_name: the
+// private helpers exported by the compiler's own shipped native objects.
+fn fastc_compiler_native_helper_name(name string) bool {
+	return name.starts_with('v_bench_') || name.starts_with('v_run_signals_')
+		|| name.starts_with('v_modulecache_') || name.starts_with('v_win_thread_')
+		|| name in ['v_linux_parent_death_signal', 'v_linux_memory_file', 'v_linux_name_worker',
+			'v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current']
+}
+
 // fastc_vlib_native_helper_has_input mirrors cgen: vlib's shipped native objects
-// export private facades (`v3_`, `v_runtime_`, ...) whose declaring file may include
+// export private facades (`v_bench_`, `v_runtime_`, ...) whose declaring file may include
 // an unrelated header and need not share the object's stem
 // (builtin_d_gcboehm.c.v links gc_boehm_helpers.o). The declaring vlib file must
 // itself link a native source or object.
 fn fastc_vlib_native_helper_has_input(name string, paths []string, inputs []string, context FastcNativeSourceContext, vroot string) bool {
-	if !(name.starts_with('v3_') || name.starts_with('v_runtime_') || name.starts_with('v_time_')
+	if !(fastc_compiler_native_helper_name(name) || name.starts_with('v_runtime_')
+		|| name.starts_with('v_time_')
 		|| name.starts_with('v_builtin_') || name.starts_with('v_set_')
 		|| name.starts_with('v__gc_') || name.starts_with('v_gc_') || name.starts_with('v_sync_')) {
 		return false
@@ -3940,7 +3952,7 @@ fn fastc_c_extern_prototypes_for_source_inputs(functions map[string]FastcFunctio
 		}
 		// The selected pthread helper header owns these native callback signatures.
 		// Keep explicit declarations available when that header is absent.
-		if name in ['v3_pthread_zero', 'v3_pthread_create', 'v3_pthread_is_current'] {
+		if name in ['v_pthread_zero', 'v_pthread_create_with_stack', 'v_pthread_is_current'] {
 			out.writeln('#if !defined(${name}) && !defined(V3_PTHREAD_HELPER_H)')
 		} else if is_gc_api {
 			// Native code that includes `gc.h` gets the collector's own declarations, whose

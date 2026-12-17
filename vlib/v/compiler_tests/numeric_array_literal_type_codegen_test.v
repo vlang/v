@@ -6,7 +6,7 @@ fn numeric_array_literal_compact_c(c_code string) string {
 }
 
 fn test_numeric_array_literals_keep_float_common_type() {
-	root := os.join_path(os.vtmp_dir(), 'v3_numeric_array_literal_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_numeric_array_literal_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')

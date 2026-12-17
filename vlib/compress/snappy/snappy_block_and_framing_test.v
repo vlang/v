@@ -10,6 +10,13 @@ import benchmark
 
 const framing_ramp = framing_byte_ramp(max_chunk_data_size * 3 + 100, 256)
 
+const framing_hello = framing_literal('hello')
+
+fn framing_literal(text string) []u8 {
+	// The checksum and framing tests only read these static literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn framing_byte_ramp(size int, period int) []u8 {
 	mut input := []u8{len: size}
 	block_len := if size < period { size } else { period }
@@ -88,10 +95,8 @@ fn test_crc32c_empty() {
 
 fn test_crc32c_known_vector() {
 	// CRC32C("123456789") = 0xE3069283 — standard test vector.
-	input := '123456789'.bytes()
+	input := framing_literal('123456789')
 	assert crc32c(input) == u32(0xe3069283)
-	// The checksum function borrows the input.
-	unsafe { input.free() }
 }
 
 fn test_mask_unmask_roundtrip() {
@@ -116,10 +121,8 @@ fn test_stream_single_byte() {
 }
 
 fn test_stream_small() {
-	input := 'Hello, World!'.bytes()
+	input := framing_literal('Hello, World!')
 	stream_round_trip('hello world', input) or { panic(err) }
-	// The test owns the bytes copied from the string.
-	unsafe { input.free() }
 }
 
 fn test_stream_compressible() {
@@ -154,22 +157,19 @@ fn test_stream_multi_block() {
 
 fn test_stream_identifier_present() {
 	// The encoded stream must start with the identifier chunk.
-	input := 'test'.bytes()
+	input := framing_literal('test')
 	encoded := encode_stream(input)
 	assert encoded.len >= 10, 'stream too short to contain identifier'
 	assert encoded[0] == chunk_type_stream_id, 'first byte must be stream identifier type'
 	// The 6-byte magic must follow the 4-byte header.
 	magic := encoded[4..10]
 	assert magic == stream_identifier_magic, 'stream identifier magic mismatch'
-	// The test owns both buffers. The identifier slice borrows from encoded.
-	unsafe {
-		encoded.free()
-		input.free()
-	}
+	// The identifier slice is no longer used.
+	unsafe { encoded.free() }
 }
 
 fn test_stream_crc_mismatch_detected() {
-	mut encoded := encode_stream('hello'.bytes())
+	mut encoded := encode_stream(framing_hello)
 	// Corrupt a byte in the CRC field of the first data chunk (after the
 	// 10-byte identifier: 4-byte header + 4-byte CRC starts at byte 14).
 	if encoded.len > 14 {
@@ -187,7 +187,7 @@ fn test_stream_missing_identifier() {
 }
 
 fn test_stream_unskippable_reserved_chunk() {
-	mut s := encode_stream('hello'.bytes())
+	mut s := encode_stream(framing_hello)
 	// Inject a reserved unskippable chunk (type=0x02) before the data.
 	injected := [u8(0x02), 0x01, 0x00, 0x00, u8(0x00)] // type + 3-byte len=1 + 1 payload byte
 	// Insert after the 10-byte stream identifier.
@@ -197,7 +197,7 @@ fn test_stream_unskippable_reserved_chunk() {
 }
 
 fn test_stream_padding_skipped() {
-	input := 'after padding'.bytes()
+	input := framing_literal('after padding')
 	// The padding chunk and the data chunk's header and checksum each take eight bytes.
 	mut s := []u8{cap: stream_header.len + 16 + input.len}
 	// Stream identifier
@@ -210,11 +210,10 @@ fn test_stream_padding_skipped() {
 
 	decoded := decode_stream(s) or { panic(err) }
 	assert decoded == input, 'padding chunk should be silently skipped'
-	// The test owns the input, padded stream, and decoded output.
+	// The test owns the padded stream and decoded output.
 	unsafe {
 		decoded.free()
 		s.free()
-		input.free()
 	}
 }
 
@@ -265,19 +264,10 @@ fn test_incremental_encoder_decodable() {
 
 fn test_incremental_encoder_write_after_close_errors() {
 	// write() on a closed encoder must return an error.
-	input := 'hello'.bytes()
-	after_close := 'world'.bytes()
-	defer {
-		// The test owns both input arrays through the rejected write.
-		unsafe {
-			input.free()
-			after_close.free()
-		}
-	}
 	mut enc := StreamEncoder{}
-	enc.write(input) or { panic(err) }
+	enc.write(framing_hello) or { panic(err) }
 	enc.close()
-	enc.write(after_close) or { return } // expected error
+	enc.write(framing_literal('world')) or { return } // expected error
 	panic('expected write on closed encoder to fail')
 }
 
@@ -357,7 +347,7 @@ fn test_incremental_decoder_large_chunks() {
 fn test_incremental_decoder_read_drains_output() {
 	// A first read() call should return all decoded bytes; a second call on a
 	// closed decoder with no remaining output should return io.Eof.
-	input := 'hello world'.bytes()
+	input := framing_literal('hello world')
 	stream := encode_stream(input)
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }
@@ -369,7 +359,6 @@ fn test_incremental_decoder_read_drains_output() {
 		unsafe {
 			buf.free()
 			stream.free()
-			input.free()
 		}
 	}
 
@@ -387,14 +376,10 @@ fn test_incremental_decoder_read_drains_output() {
 
 fn test_incremental_decoder_write_after_close_errors() {
 	// write() on a closed decoder must return an error.
-	input := 'hello'.bytes()
-	stream := encode_stream(input)
+	stream := encode_stream(framing_hello)
 	defer {
-		// The test owns the payload and framing bytes through the rejected write.
-		unsafe {
-			input.free()
-			stream.free()
-		}
+		// Keep the encoded stream through the rejected write.
+		unsafe { stream.free() }
 	}
 	mut dec := StreamDecoder{}
 	dec.write(stream) or { panic(err) }

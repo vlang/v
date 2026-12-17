@@ -29,9 +29,9 @@ fn test_multi_stream_interleaved_reassembly_and_flow_control() {
 	mut s0 := set.open_local_stream(.bidirectional) // becomes id 0
 	mut s4 := set.open_local_stream(.bidirectional) // becomes id 4
 
-	stream0_data := 'Hello World'.bytes()
-	stream3_data := 'FooBar'.bytes()
-	stream4_data := 'X'.bytes()
+	stream0_data := fixture_bytes('Hello World')
+	stream3_data := fixture_bytes('FooBar')
+	stream4_data := fixture_bytes('X')
 
 	// Delivered in a genuinely interleaved order -- not grouped by stream,
 	// and stream 3's FIN-bearing second chunk is processed before stream
@@ -634,10 +634,10 @@ fn test_recv_half_reset_recvd_is_not_clobbered_by_a_reordered_size_known_frame()
 	assert h.state == .reset_recvd
 }
 
-const stream_hello = 'hello'.bytes()
-const stream_world = 'world'.bytes()
-const stream_hello_world = 'helloworld'.bytes()
-const stream_hello_space_world = 'hello world'.bytes()
+const stream_hello = fixture_bytes('hello')
+const stream_world = fixture_bytes('world')
+const stream_hello_world = fixture_bytes('helloworld')
+const stream_hello_space_world = fixture_bytes('hello world')
 const final_size_fragment = [u8(1), 2, 3, 4]
 
 fn test_stream_reassembler_in_order() {
@@ -676,14 +676,19 @@ fn test_stream_reassembler_reuses_pending_bytes_for_retransmissions() {
 	assert r.pending.len == 0
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The reassembler copies incoming data and assertions only read these literal views.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_stream_reassembler_bridges_matching_pending_fragments() {
 	mut r := new_stream_reassembler()
-	r.add(8, 'hij'.bytes())!
-	r.add(1, 'abcd'.bytes())!
-	r.add(3, 'cdefgh'.bytes())!
+	r.add(8, fixture_bytes('hij'))!
+	r.add(1, fixture_bytes('abcd'))!
+	r.add(3, fixture_bytes('cdefgh'))!
 	assert r.pending.len == 1
-	r.add(0, '0'.bytes())!
-	assert r.data() == '0abcdefghij'.bytes()
+	r.add(0, fixture_bytes('0'))!
+	assert r.data() == fixture_bytes('0abcdefghij')
 }
 
 fn test_stream_reassembler_partial_overlap_counts_shared_bytes_once() {
@@ -697,12 +702,12 @@ fn test_stream_reassembler_partial_overlap_counts_shared_bytes_once() {
 
 fn test_stream_reassembler_rejected_partial_merge_keeps_original() {
 	mut r := new_stream_reassembler()
-	r.add(1, 'ab'.bytes())!
+	r.add(1, fixture_bytes('ab'))!
 	data := []u8{len: int(max_stream_buffered_bytes), init: u8(98)}
 	r.add(2, data) or {
 		assert err.msg().contains('buffering limit')
-		r.add(0, '0'.bytes())!
-		assert r.data() == '0ab'.bytes()
+		r.add(0, fixture_bytes('0'))!
+		assert r.data() == fixture_bytes('0ab')
 		return
 	}
 	assert false, 'expected oversized merge to be rejected'
@@ -710,14 +715,15 @@ fn test_stream_reassembler_rejected_partial_merge_keeps_original() {
 
 fn test_stream_reassembler_partial_overlap_at_fragment_limit() {
 	mut r := new_stream_reassembler()
-	r.add(2, 'bc'.bytes())!
+	r.add(2, fixture_bytes('bc'))!
+	filler := fixture_bytes('x')
 	for i in 1 .. max_stream_pending_fragments {
-		r.add(u64(10 + 2 * i), 'x'.bytes())!
+		r.add(u64(10 + 2 * i), filler)!
 	}
-	r.add(1, 'ab'.bytes())!
+	r.add(1, fixture_bytes('ab'))!
 	assert r.pending.len == max_stream_pending_fragments
-	r.add(0, '0'.bytes())!
-	assert r.data() == '0abc'.bytes()
+	r.add(0, fixture_bytes('0'))!
+	assert r.data() == fixture_bytes('0abc')
 }
 
 fn test_stream_reassembler_larger_retransmission_replaces_full_queue() {
@@ -750,8 +756,8 @@ fn test_stream_reassembler_rejected_replacement_preserves_pending_data() {
 	copy(mut oversized[1..], stream_world)
 	r.add(1, oversized) or {
 		assert err.msg().contains('buffering limit')
-		r.add(0, 'ab'.bytes())!
-		assert r.data() == 'abworld'.bytes()
+		r.add(0, fixture_bytes('ab'))!
+		assert r.data() == fixture_bytes('abworld')
 		return
 	}
 	assert false, 'expected oversized replacement to be rejected'
@@ -760,7 +766,7 @@ fn test_stream_reassembler_rejected_replacement_preserves_pending_data() {
 fn test_stream_reassembler_larger_retransmission_preserves_conflicts() {
 	mut r := new_stream_reassembler()
 	r.add(5, stream_world[..2])!
-	r.add(7, 'XX'.bytes())!
+	r.add(7, fixture_bytes('XX'))!
 	r.add(9, stream_world[4..])!
 	r.add(5, stream_world)!
 	assert r.pending.len == 2
@@ -774,7 +780,7 @@ fn test_stream_reassembler_larger_retransmission_preserves_conflicts() {
 fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
 	mut r := new_stream_reassembler()
 	r.add(5, stream_world)!
-	r.add(6, 'XXX'.bytes())!
+	r.add(6, fixture_bytes('XXX'))!
 	r.add(0, stream_hello) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
@@ -785,7 +791,7 @@ fn test_stream_reassembler_checks_bytes_of_contained_retransmission() {
 fn test_stream_reassembler_rejects_mismatched_overlap() {
 	mut r := new_stream_reassembler()
 	r.add(0, stream_hello)!
-	r.add(3, 'XX world'.bytes()) or {
+	r.add(3, fixture_bytes('XX world')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -798,7 +804,7 @@ fn test_stream_reassembler_rejects_mismatch_between_two_pending_fragments() {
 	second := []u8{len: 4, init: 0x42}
 	r.add(10, first)!
 	r.add(12, second)!
-	r.add(0, '0123456789'.bytes()) or {
+	r.add(0, fixture_bytes('0123456789')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -850,7 +856,7 @@ fn test_stream_reassembler_validates_retransmission_straddling_the_discard_bound
 	// "hello" + "wor" -- the "hello" prefix is below base_offset (skipped),
 	// "wor" straddles into the still-held window and must still be
 	// validated against it.
-	r.add(0, 'helloXXX'.bytes()) or {
+	r.add(0, fixture_bytes('helloXXX')) or {
 		assert err.msg().contains('retransmission mismatch')
 		return
 	}
@@ -898,16 +904,16 @@ fn test_stream_reassembler_pending_shares_limit_with_readable_data() {
 fn test_stream_reassembler_gap_fill_checks_limit_before_appending() {
 	mut r := new_stream_reassembler()
 	head := []u8{len: int(max_stream_buffered_bytes) - 1}
-	r.add(max_stream_buffered_bytes - 1, 'xy'.bytes())!
+	r.add(max_stream_buffered_bytes - 1, fixture_bytes('xy'))!
 	r.add(0, head) or {
 		assert err.msg().contains('buffering limit')
 		assert r.consumed_len() == 0
 		assert r.pending.len == 1
 		r.add(0, head[..head.len - 1])!
 		r.discard(1)!
-		r.add(max_stream_buffered_bytes - 2, 'a'.bytes())!
+		r.add(max_stream_buffered_bytes - 2, fixture_bytes('a'))!
 		assert r.data().len == int(max_stream_buffered_bytes)
-		assert r.data()[r.data().len - 3..] == 'axy'.bytes()
+		assert r.data()[r.data().len - 3..] == fixture_bytes('axy')
 		return
 	}
 	assert false, 'expected filling the gap to exceed the byte limit'
@@ -915,7 +921,7 @@ fn test_stream_reassembler_gap_fill_checks_limit_before_appending() {
 
 fn test_stream_reassembler_readable_growth_reserves_distant_pending_data() {
 	mut r := new_stream_reassembler()
-	r.add(u64(1) << 30, 'x'.bytes())!
+	r.add(u64(1) << 30, fixture_bytes('x'))!
 	head := []u8{len: int(max_stream_buffered_bytes)}
 	r.add(0, head) or {
 		assert err.msg().contains('buffering limit')

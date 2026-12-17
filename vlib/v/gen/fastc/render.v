@@ -501,7 +501,7 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 							rewritten << FastcExpressionToken{
 								tok:    .name
 								lit:    read.source
-								source: fastc_token_source(read.source)
+								source: unsafe { fastc_token_source(read.source) }
 								typ:    read.typ
 							}
 							i = close + 1
@@ -516,7 +516,7 @@ fn (g &Parser) render_embedded_map_reads(tokens []FastcExpressionToken) ?FastcRe
 						rewritten << FastcExpressionToken{
 							tok:    .name
 							lit:    array_read.source
-							source: fastc_token_source(array_read.source)
+							source: unsafe { fastc_token_source(array_read.source) }
 							typ:    array_read.typ
 						}
 						i = close + 1
@@ -3887,7 +3887,7 @@ fn (g &Parser) rewrite_embedded_as_casts(tokens []FastcExpressionToken) ?[]Fastc
 			mut next := result[..start].clone()
 			next << FastcExpressionToken{
 				tok:    .name
-				source: fastc_token_source(rendered.source)
+				source: unsafe { fastc_token_source(rendered.source) }
 				typ:    rendered.typ
 			}
 			next << result[end..]
@@ -4181,7 +4181,11 @@ fn (g &Parser) render_option_value_comparison(tokens []FastcExpressionToken) ?Fa
 	}
 	c_type := fastc_output_c_type(flat.source_type_name(payload))
 	// Fixed arrays in option payloads use the wrapper, unlike raw struct fields.
-	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none { '.data' } else { '' }
+	storage := if fastc_fixed_array_element_type(g.underlying_alias_type(payload)) != none {
+		'.data'
+	} else {
+		''
+	}
 	value_equal := g.struct_equality_source('(*(${c_type} *)__vf_opt_left.data)${storage}', '(*(${c_type} *)__vf_opt_right.data)${storage}', payload, []u32{}, 0)
 	equal := '(__vf_opt_left.state == __vf_opt_right.state && (__vf_opt_left.state != 0 || (${value_equal})))'
 	return FastcRenderedExpression{
@@ -4229,7 +4233,7 @@ fn (g &Parser) render_nil_comparison(tokens []FastcExpressionToken) ?FastcRender
 						literal := g.render_struct_literal_expression(value_tokens[..literal_end + 1]) or { return none }
 						mut member_tokens := [FastcExpressionToken{
 							tok:    .name
-							source: fastc_token_source('(${literal.source})')
+							source: unsafe { fastc_token_source('(${literal.source})') }
 							typ:    literal.typ
 						}]
 						member_tokens << value_tokens[literal_end + 1..]
@@ -4974,7 +4978,7 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			if path := fastc_indexed_member_chain_path(tokens) {
 				if cast := g.member_smartcasts[path] {
 					if cast.variants.ids.len <= 1 {
-						return g.render_call_argument_expression([FastcExpressionToken{ tok: .name, source: fastc_token_source(cast.source), typ: cast.typ }], expected_type_source_id)
+						return g.render_call_argument_expression([FastcExpressionToken{ tok: .name, source: unsafe { fastc_token_source(cast.source) }, typ: cast.typ }], expected_type_source_id)
 					}
 				}
 			}
@@ -6688,7 +6692,7 @@ fn (g &Parser) render_propagation_before_member(tokens []FastcExpressionToken) ?
 				value := g.render_option_propagation(inner[..inner.len - 1]) or { return none }
 				mut chained := [FastcExpressionToken{
 					tok:    .name
-					source: fastc_token_source('(${value.source})')
+					source: unsafe { fastc_token_source('(${value.source})') }
 					typ:    value.typ
 				}]
 				chained << tokens[close + 1..]
@@ -6716,7 +6720,7 @@ fn (g &Parser) render_propagation_before_member(tokens []FastcExpressionToken) ?
 					}
 					synth := FastcExpressionToken{
 						tok:    .name
-						source: fastc_token_source('(${unwrapped.source})')
+						source: unsafe { fastc_token_source('(${unwrapped.source})') }
 						typ:    unwrapped.typ
 					}
 					mut chained := [synth]

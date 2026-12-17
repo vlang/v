@@ -448,7 +448,7 @@ fn main() { values := [1, 2, 3]; assert values[0] == 1 }
 	a.nodes << flat.Node{
 		kind:  .import_decl
 		value: 'builtin.closure'
-		typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+		typ:   flat.source_type_id('__v_builtin_closure_runtime')
 	}
 	used := mark_used(a, tc)
 	assert !used['closure.closure_init']
@@ -493,7 +493,7 @@ fn main() { value := ${source}; assert value == Choice.first }
 		a.nodes << flat.Node{
 			kind:  .import_decl
 			value: 'builtin.closure'
-			typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+			typ:   flat.source_type_id('__v_builtin_closure_runtime')
 		}
 		used := mark_used(a, tc)
 		assert !used['closure.closure_init'], source
@@ -518,7 +518,7 @@ fn main() {
 	a.nodes << flat.Node{
 		kind:  .import_decl
 		value: 'builtin.closure'
-		typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+		typ:   flat.source_type_id('__v_builtin_closure_runtime')
 	}
 	used := mark_used(a, tc)
 	assert used['AliasChoice.number']
@@ -543,7 +543,7 @@ fn main() {
 		a.nodes << flat.Node{
 			kind:  .import_decl
 			value: 'builtin.closure'
-			typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+			typ:   flat.source_type_id('__v_builtin_closure_runtime')
 		}
 		used := mark_used(a, tc)
 		for helper in ['closure.closure_init', 'closure.closure_create_with_data',
@@ -567,7 +567,7 @@ fn main() { item := Item{ number: 3 }; ${source} }
 		a.nodes << flat.Node{
 			kind:  .import_decl
 			value: 'builtin.closure'
-			typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+			typ:   flat.source_type_id('__v_builtin_closure_runtime')
 		}
 		used := mark_used(a, tc)
 		assert used['Item.value'], source
@@ -601,7 +601,7 @@ fn main() { values := [1, 2, 3]; assert values[0] == 1; ${call} }
 		mut a := p.parse_files([path, main_path])
 		for mut node in a.nodes {
 			if node.kind == .import_decl && node.value == 'builtin.closure' {
-				node.typ = flat.source_type_id('__v3_builtin_closure_runtime')
+				node.typ = flat.source_type_id('__v_builtin_closure_runtime')
 			}
 		}
 		mut tc := types.TypeChecker.new(a)

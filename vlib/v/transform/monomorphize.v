@@ -1661,6 +1661,7 @@ fn (mut index UsedNameIndex) add_used_name(name string) {
 
 // used_name_index returns the index of the used set, building it on first use, or
 // nil for a transformer that also reads the used set of another one.
+@[unsafe]
 fn (mut t Transformer) used_name_index() &UsedNameIndex {
 	if !isnil(t.used_fns_parent) || !isnil(t.used_fns_root) {
 		return unsafe { nil }
@@ -1694,7 +1695,7 @@ fn (mut t Transformer) specialize_generic_struct_methods(specs map[u32]u32, decl
 	if specs.len == 0 {
 		return false
 	}
-	index := t.used_name_index()
+	index := unsafe { t.used_name_index() }
 	fallback_method_names := if isnil(index) {
 		t.used_generic_method_names()
 	} else {
@@ -1849,7 +1850,11 @@ fn (mut t Transformer) generic_struct_method_needed_for_interface(spec_id u32, m
 	if isnil(t.tc) || spec_id == 0 || method == '' { return false }
 	for iface_id in interfaces_by_method[method] or { return false } {
 		dispatch_used := t.interface_dispatch_method_used(iface_id, method)
-		boxed_used := t.interface_boxed_type_used(iface_id, spec_id)
+		// A `!T` function boxes its errors into IError in more forms than the box
+		// scan follows (a returned local, an if-guard value), so a generic error
+		// type's IError methods do not wait for a recorded box.
+		boxed_used := t.is_builtin_ierror_interface_name(iface_id)
+			|| t.interface_boxed_type_used(iface_id, spec_id)
 		if t.has_used_fn_filter() && (!dispatch_used || !boxed_used) { continue }
 		mut does_implement := false
 		for semantic_iface_source_id in t.interface_boxed_semantic_candidates(iface_id, spec_id) {
@@ -2225,6 +2230,14 @@ fn (mut t Transformer) collect_interface_boxed_types_range(start int, end int) {
 				}
 			}
 		}
+		// A `!T` function boxes each error it returns into IError. Record
+		// those boxes so a generic error type's msg() and code() are specialized.
+		if node.kind == .fn_decl && source_type_shape(node.typ).has(.result_type)
+			&& t.has_ierror_interface() {
+			for i in 0 .. node.children_count {
+				t.collect_ierror_return_boxes(t.child(node, i))
+			}
+		}
 		if node.kind in [.fn_literal, .lambda_expr] {
 			return_type := t.interface_box_fn_literal_return_type(NodeId(idx), node) or { continue }
 			if interface_box_expected_type(return_type) {
@@ -2561,6 +2574,26 @@ fn (mut t Transformer) collect_interface_struct_default_boxes(struct_type_id u32
 		if interface_box_expected_type(field_type) {
 			t.collect_interface_boxed_value(field.default_expr, field_type)
 		}
+	}
+}
+
+// collect_ierror_return_boxes marks the IError-compatible types returned by a
+// `!T` function's return statements as boxed into IError. Nested functions
+// are skipped; their own declarations are scanned on their own.
+fn (mut t Transformer) collect_ierror_return_boxes(id NodeId) {
+	node := t.checked_node(id) or { return }
+	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { return }
+	if node.kind == .return_stmt {
+		if node.children_count == 1 {
+			typ := t.return_ierror_expr_type(t.first_child(node))
+			if typ != 0 && !t.is_builtin_ierror_interface_name(typ) {
+				t.mark_interface_boxed_type(transform_identity_ierror, t.trim_pointer_type(typ))
+			}
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		t.collect_ierror_return_boxes(t.child(node, i))
 	}
 }
 
@@ -8400,19 +8433,19 @@ fn (t &Transformer) syntactic_static_call_return_type(id NodeId) u32 {
 
 fn (t &Transformer) syntactic_new_owner_is_type_like(base Node, owner string) bool {
 	short_owner := owner.all_after_last('.')
-	if short_owner.len == 0 || !v3_type_name_starts_upper(short_owner) { return false }
+	if short_owner.len == 0 || !v_type_name_starts_upper(short_owner) { return false }
 	if base.kind == .ident {
 		return (t.var_type(base.value_text())) == 0 && !t.ident_is_import_alias(base.value_text())
 	}
 	if is_selector(base) {
 		inner := t.first_child_node(base)
 		if inner.kind != .ident || (t.var_type(inner.value_text())) != 0 { return false }
-		return t.ident_is_import_alias(inner.value_text()) || v3_type_name_starts_upper(inner.value_text())
+		return t.ident_is_import_alias(inner.value_text()) || v_type_name_starts_upper(inner.value_text())
 	}
 	return false
 }
 
-fn v3_type_name_starts_upper(name string) bool {
+fn v_type_name_starts_upper(name string) bool {
 	return name != '' && name[0] >= `A` && name[0] <= `Z`
 }
 
@@ -9855,7 +9888,7 @@ fn (mut t Transformer) generic_call_arg_type_for_inference(id NodeId) u32 {
 		}
 	}
 	if node.kind == .string_literal
-		&& !(node.children_count == 1 && node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new']) {
+		&& !(node.children_count == 1 && node.value_text() in ['__v_comptime_zero', '__v_comptime_new']) {
 		// Raw and JavaScript string literals keep their quote mode in `typ` as
 		// parser metadata. Generic inference still sees their semantic V type.
 		return flat.source_type_string
@@ -10760,6 +10793,34 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 						t.set_var_type_with_raw(lhs.value_text(), t.normalize_type_alias(value_type), value_type)
 					}
 				}
+			} else {
+				// A method's arity may be unknown until the generic body is cloned.
+				// Reject a known mismatch before it reaches declaration codegen.
+				rhs := t.node_value(rhs_id)
+				if rhs.kind == .call && rhs.children_count > 0
+					&& t.first_child_node(rhs).kind == .selector {
+					ret_id := t.get_call_return_type(rhs_id, rhs)
+					if ret_id != 0 && !t.generic_arg_is_unresolved(ret_id) {
+						ret_type := t.tc.parse_type(ret_id)
+						if ret_type !is types.Unknown {
+							count := if items := multi_return_types_from_type(ret_type, 0) {
+								items.len
+							} else if ret_type is types.Void {
+								0
+							} else {
+								1
+							}
+							if count != lhs_ids.len {
+								message := 'assignment mismatch: expected ${lhs_ids.len} values, got ${count}'
+								if t.only_collects_diagnostics() {
+									t.tc.record_transform_error(clone_id, rhs.pos, message)
+								} else {
+									t.record_monomorph_error(message)
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	}
@@ -10995,9 +11056,9 @@ fn (mut t Transformer) generic_clone_child_is_return_value(node Node, child_inde
 @[direct_array_access]
 fn (mut t Transformer) clone_generic_node_from(node Node, args_ids []u32, is_root bool, return_context_id u32) NodeId {
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value_text() in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value_text() in ['__v_comptime_zero', '__v_comptime_new'] {
 		if target_id := t.generic_comptime_type_expr(t.first_child(node), args_ids) {
-			return if node.value_text() == '__v3_comptime_new' {
+			return if node.value_text() == '__v_comptime_new' {
 				t.clone_specialized_comptime_new_marker(node, target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -11848,7 +11909,7 @@ fn (mut t Transformer) generic_comptime_type_expr_for_member(id NodeId, member s
 
 fn (mut t Transformer) generic_comptime_type_expr(id NodeId, args_ids []u32) ?u32 {
 	node := t.checked_node(id) or { return none }
-	if node.kind == .array_init && node.value_text() == '__v3_comptime_type_array'
+	if node.kind == .array_init && node.value_text() == '__v_comptime_type_array'
 		&& node.children_count == 1 {
 		elem := t.generic_comptime_type_expr(t.first_child(node), args_ids) or { return none }
 		return array_of(elem)
@@ -12111,7 +12172,7 @@ fn (mut t Transformer) substitute_cloned_generic_call_type_args(node Node, mut c
 	}
 }
 
-const generic_type_name_marker_prefix = '__v3_generic_type_name:'
+const generic_type_name_marker_prefix = '__v_generic_type_name:'
 
 fn generic_type_name_marker(typ string) string {
 	return generic_type_name_marker_prefix + typ

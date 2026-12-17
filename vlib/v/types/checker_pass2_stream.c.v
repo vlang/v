@@ -179,7 +179,7 @@ fn pass2_serial_stream_thread(arg voidptr) voidptr {
 // its registrations: there is a lane for every table, and the preparations
 // have the names of every function.
 fn (tc &TypeChecker) pass2_stream_usable(preps []Pass2FnPrep) bool {
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	return tc.defer_fn_ancillary && tc.defer_fn_params && tc.defer_fn_names && !isnil(pool)
 		&& pool.size() > pass2_ancillary_groups && preps.len == tc.top_level_idx.len
 		&& os.getenv('V3_NO_PASS2_STREAM') == ''
@@ -190,7 +190,7 @@ fn (tc &TypeChecker) pass2_stream_usable(preps []Pass2FnPrep) bool {
 // and collect the deprecated symbols. It leaves in the registration lists
 // what the lanes did not replay, for finish_pass2_ancillary_registrations.
 fn (mut tc TypeChecker) collect_pass2_streamed(a &flat.FlatAst, preps []Pass2FnPrep, fast_pass2_registration bool, public_c_structs &map[u32]bool) (u64, u64) {
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	tc.disable_call_flag_bloom()
 	mut stream := &Pass2Stream{}
 	for list in 0 .. pass2_lists {

@@ -50,7 +50,8 @@ fn (mut b Builder) packed_read(info flat.PackedArray, base ValueID, bit ValueID)
 }
 
 // Evaluate the base and index once for both the read and write of an update.
-fn (mut b Builder) packed_access(node flat.Node, op flat.Op, rhs flat.NodeId) ?ValueID {
+fn (mut b Builder) packed_access(id flat.NodeId, op flat.Op, rhs flat.NodeId) ?ValueID {
+	node := b.a.nodes[int(id)]
 	if node.kind != .index || node.children_count < 2 { return none }
 	base_id := b.a.child(&node, 0)
 	info := b.packed_array_info(base_id)?
@@ -85,7 +86,7 @@ fn (mut b Builder) packed_access(node flat.Node, op flat.Op, rhs flat.NodeId) ?V
 	result := if op == .assign {
 		b.coerce_value_for_type(value, typ)
 	} else {
-		b.build_compound_assign_value(operation, current, value, info.elem)
+		b.build_compound_assign_value(operation, current, value, id, info.elem)
 	}
 	slot := b.multi_copy(b.coerce_value_for_type(result, typ))
 	b.emit_runtime_call('v3_packed_copy', b.void_type, [base, bit, slot, b.multi_int(0),

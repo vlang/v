@@ -329,7 +329,7 @@ fn main() {
 		})
 		assert compiled.exit_code == 0, '${mode}: ${compiled.output}'
 		// The module cache trusts only the bundled TinyCC and compilers in /usr/bin or
-		// /bin (v3_native_compiler_cacheable_in_root), so a Windows gcc builds uncached.
+		// /bin (v_native_compiler_cacheable_in_root), so a Windows gcc builds uncached.
 		$if !windows {
 			if mode == 'warm' {
 				header_count := compiled.output.all_after('parsed .vh files').trim_space().all_before(' ').int()

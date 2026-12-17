@@ -384,9 +384,9 @@ fn cpp_atomic_storage_source() string {
 ${g.sb.str()}
 #include "${header}"
 extern "C" {
-pthread_t v3_pthread_zero(void);
-int v3_pthread_create(pthread_t*, size_t, void* (*)(void*), void*);
-int v3_pthread_is_current(pthread_t);
+pthread_t v_pthread_zero(void);
+int v_pthread_create_with_stack(pthread_t*, size_t, void* (*)(void*), void*);
+int v_pthread_is_current(pthread_t);
 }
 struct ChannelStorage { atomic_uintptr_t adr; };
 static_assert(sizeof(atomic_uintptr_t) == sizeof(uintptr_t), "pointer storage ABI");
@@ -394,7 +394,7 @@ int check_atomic_storage() {
  ChannelStorage channel = {};
  __atomic_store_n(&channel.adr, uintptr_t(42), __ATOMIC_SEQ_CST);
  if (__atomic_load_n(&channel.adr, __ATOMIC_SEQ_CST) != 42) return 1;
- return v3_pthread_is_current(pthread_self()) ? 0 : 1;
+ return v_pthread_is_current(pthread_self()) ? 0 : 1;
 }
 '
 }

@@ -927,7 +927,7 @@ fn (mut p Parser) track_script_mode(id flat.NodeId, fallback_start int, fallback
 		return
 	}
 	node := p.a.node(id)
-	if node.kind == .expr_stmt && node.value == '__v3_comptime_statement' {
+	if node.kind == .expr_stmt && node.value == '__v_comptime_statement' {
 		return
 	}
 	if node.kind == .block {
@@ -1664,6 +1664,9 @@ fn (mut p Parser) add_children2(a flat.NodeId, b flat.NodeId) int {
 // ==================== top-level ====================
 
 fn (mut p Parser) top_level_stmt() flat.NodeId {
+	if p.starts_comptime_fn_decl() {
+		return p.comptime_fn_decl()
+	}
 	match p.tok {
 		.key_fn {
 			return p.fn_decl()
@@ -1706,11 +1709,11 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
-			if p.peek() == .name && p.peek_lit == 'comptime' {
+			if p.peek() == .name && (p.peek_lit == 'comptime' || p.peek_starts_comptime_fn_call()) {
 				expr := p.parse_comptime_expr()
 				return p.add_node_from(flat.Node{
 					kind:           .expr_stmt
-					value:          '__v3_comptime_statement'
+					value:          '__v_comptime_statement'
 					children_start: p.add_child(expr)
 					children_count: 1
 				}, expr)
@@ -1755,6 +1758,9 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 	p.consume_decl_prefix_after_attrs()
 	if p.skip_next_decl {
+		// An allocator context is part of the callable signature even when a
+		// conditional function is emitted as a no-op stub.
+		allocator_attrs := p.pending_decl_attrs.filter(it.all_before(':').trim_space() == 'allocator')
 		p.pending_params = false
 		p.pending_typedef = false
 		p.pending_has_aligned = false
@@ -1769,9 +1775,14 @@ fn (mut p Parser) parse_decl_after_attrs() flat.NodeId {
 		p.pending_decl_attr_sources.clear()
 		p.pending_decl_has_non_plain_attrs = false
 		if p.cur_decl_is_fn() {
+			p.pending_decl_attrs = allocator_attrs
+			p.pending_decl_attr_kinds = []int{len: allocator_attrs.len}
 			p.disable_fn_body = true
 			res := p.top_level_stmt()
 			p.disable_fn_body = false
+			if allocator_attrs.len > 0 {
+				p.apply_decl_attrs(res)
+			}
 			p.skip_next_decl = false
 			p.pending_soa = false
 			p.pending_has_aligned = false
@@ -1845,6 +1856,16 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 			p.is_generated = true
 		}
 	}
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator') {
+		if p.a.node(id).kind != .fn_decl {
+			p.record_diagnostic_span('@[allocator] is only supported on V function declarations',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
+		}
+		if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator' && it != 'allocator') {
+			p.record_diagnostic_span('@[allocator] does not accept arguments',
+				p.a.node(id).pos.offset, p.a.node(id).pos.end)
+		}
+	}
 	attr_id := p.add_node(flat.Node{
 		kind:    .directive
 		value:   '@attributes:${int(id)}'
@@ -1899,10 +1920,31 @@ fn (mut p Parser) apply_decl_attr_flags(attrs []string) {
 }
 
 fn (mut p Parser) cur_decl_is_fn() bool {
-	if p.tok == .key_fn {
+	if p.tok == .key_fn || p.starts_comptime_fn_decl() {
 		return true
 	}
 	return p.tok == .key_pub && p.peek() == .key_fn
+}
+
+// starts_comptime_fn_decl reports whether the parser is at `comptime fn`.
+fn (mut p Parser) starts_comptime_fn_decl() bool {
+	return p.tok == .name && p.lit == 'comptime' && p.peek() == .key_fn
+}
+
+// comptime_fn_decl parses `comptime fn name(...) {...}`. The `comptime` keyword
+// marks the declaration the same way the `comptime` attribute does.
+fn (mut p Parser) comptime_fn_decl() flat.NodeId {
+	p.next() // skip `comptime`
+	if 'comptime' !in p.pending_decl_attrs {
+		p.pending_decl_attrs << 'comptime'
+		p.pending_decl_attr_kinds << 0
+		if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
+			p.pending_decl_attr_sources << '@[comptime]'
+		}
+	}
+	id := p.fn_decl()
+	p.apply_decl_attrs(id)
+	return id
 }
 
 fn (mut p Parser) fn_decl() flat.NodeId {
@@ -2116,6 +2158,10 @@ fn (mut p Parser) fn_decl() flat.NodeId {
 }
 
 fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u32, receiver_is_mut bool, op_name string, name_pos int) flat.NodeId {
+	if !p.prefs.is_fmt && p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator') {
+		p.record_diagnostic_span('@[allocator] is not supported on operator declarations',
+			name_pos, name_pos + op_name.len)
+	}
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	disable_body := p.disable_fn_body
@@ -2253,6 +2299,8 @@ fn (mut p Parser) fn_operator_overload(receiver_name string, receiver_type_id u3
 
 fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_id u32, receiver_is_mut bool, is_method bool, interop_prefix string, name_pos int) flat.NodeId {
 	is_c_decl := interop_prefix.len > 0
+	has_allocator_context := !p.prefs.is_fmt && !is_c_decl
+		&& p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'allocator')
 	is_static_type_method := is_method && receiver_name.len == 0 && !is_c_decl
 	if !p.prefs.is_fmt && !is_c_decl && !is_method && p.cur_module in ['', 'main']
 		&& name in ['dump', 'sizeof', 'typeof', 'isreftype'] {
@@ -2315,6 +2363,20 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 	}
 	param_list_end := p.tok_pos
 	p.check(.rpar)
+	if has_allocator_context {
+		is_test_file := p.cur_file.ends_with('_test.v') || p.cur_file.contains('_test.')
+		is_entry_point := !is_method && (name == 'init'
+			|| (name == 'main' && p.cur_module in ['', 'main'])
+			|| (is_test_file && (name.starts_with('test_') || name in [
+				'testsuite_begin',
+				'testsuite_end',
+			])))
+		if is_entry_point || p.pending_export.len > 0 {
+			p.record_diagnostic_span('@[allocator] requires an ordinary V caller; entry points and exported functions cannot receive an implicit allocator',
+				name_pos, name_pos + name.len)
+		}
+		p.add_allocator_context_parameter(mut param_ids, is_method && receiver_name.len > 0, name_pos)
+	}
 	is_legacy_generic_return := p.tok == .lsbr && generic_params.any(p.s.src[p.tok_pos..].starts_with('[${it}]'))
 	if p.tok == .lsbr && !p.current_lbr_starts_array_type() && !is_legacy_generic_return {
 		p.record_diagnostic_span('unexpected token `[` after function signature, expecting `{`',
@@ -2329,7 +2391,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		ret_type, named_returns = p.parse_named_contract_returns()
 	} else if p.tok == .key_type {
 		if !p.prefs.is_fmt && 'comptime' !in p.pending_decl_attrs {
-			p.record_diagnostic('only `@[comptime]` functions can return `type`', p.tok_pos)
+			p.record_diagnostic('only `comptime` functions can return `type`', p.tok_pos)
 		}
 		ret_type = 'type'
 		p.next()
@@ -2495,6 +2557,9 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 			p.declare_local_binding(pnode.value)
 			p.forget_comptime_local_value(pnode.value)
 		}
+	}
+	if has_allocator_context && !disable_body {
+		body_ids << p.allocator_context_prologue(name_pos)
 	}
 	// A disabled `@[if flag ?]` function keeps its signature but gets an empty body
 	// (a no-op stub), so callers still resolve while the body is compiled out.
@@ -3040,7 +3105,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			inline_access = true
 		}
 		if inline_access {
-			pending_attrs << '__v3_inline_field_access'
+			pending_attrs << '__v_inline_field_access'
 			pending_attr_kinds << 0
 			embedding_allowed = false
 			// Keep this declaration's access flags while consuming attributes after its modifier.
@@ -3119,7 +3184,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 			p.peek_end = saved_peek_end
 			p.has_peek = saved_has_peek
 			if !volatile_is_field_name {
-				pending_attrs << '__v3_volatile_field'
+				pending_attrs << '__v_volatile_field'
 				pending_attr_kinds << 0
 				p.next()
 			}
@@ -4737,9 +4802,9 @@ fn (mut p Parser) apply_field_meta_with_kinds(id flat.NodeId, is_mut bool, is_pu
 	if int(id) < 0 || int(id) >= p.a.nodes.len {
 		return
 	}
-	is_volatile := '__v3_volatile_field' in attrs
-	is_inline := '__v3_inline_field_access' in attrs
-	stored_attrs := attrs.filter(it !in ['__v3_volatile_field', '__v3_inline_field_access'])
+	is_volatile := '__v_volatile_field' in attrs
+	is_inline := '__v_inline_field_access' in attrs
+	stored_attrs := attrs.filter(it !in ['__v_volatile_field', '__v_inline_field_access'])
 	if !is_mut && !is_pub && !is_global && !is_module && !is_volatile && !is_embedded
 		&& !is_inline && stored_attrs.len == 0 {
 		return
@@ -4781,7 +4846,7 @@ fn (p &Parser) field_attribute_kinds_id(attrs []string, attr_kinds []int) u32 {
 	}
 	mut kinds := []string{cap: attrs.len}
 	for i, attr in attrs {
-		if attr !in ['__v3_volatile_field', '__v3_inline_field_access'] {
+		if attr !in ['__v_volatile_field', '__v_inline_field_access'] {
 			kinds << attr_kinds[i].str()
 		}
 	}
@@ -5326,6 +5391,9 @@ fn (p &Parser) known_bare_comptime_flag(name string) bool {
 		's390x',
 		'ppc64le',
 		'loongarch64',
+		'mips64',
+		'mips64el',
+		'mips64le',
 		'sparc64',
 		'ppc64',
 		'ppc',
@@ -5718,7 +5786,7 @@ fn (mut p Parser) parse_comptime_match(is_top_level bool, is_expr bool) flat.Nod
 	mut branch_patterns := [][]string{}
 	mut blocks := []flat.NodeId{}
 	mut match_metadata := [
-		'__v3_comptime_match',
+		'__v_comptime_match',
 		subject,
 		subject_start.str(),
 		subject_end.str(),
@@ -7522,7 +7590,8 @@ fn (p &Parser) comptime_cond_name_is_flag(cond string, name string, end int) boo
 		'macos', 'darwin', 'mac', 'ios', 'linux', 'windows', 'freebsd', 'openbsd', 'netbsd',
 		'dragonfly', 'android', 'termux', 'solaris', 'wasm32_emscripten', 'posix', 'unix', 'bsd',
 		'x64', 'x32', 'amd64', 'i386', 'x86', 'arm64', 'aarch64', 'arm32', 'rv32', 'riscv32', 'rv64',
-		'riscv64', 's390x', 'ppc', 'ppc64', 'ppc64le', 'loongarch64', 'sparc64', 'wasm32',
+		'riscv64', 's390x', 'ppc', 'ppc64', 'ppc64le', 'loongarch64', 'mips64', 'mips64el',
+		'mips64le', 'sparc64', 'wasm32',
 		'little_endian', 'big_endian', 'debug', 'test', 'native',
 		'builtin_write_buf_to_fd_should_use_c_write', 'tinyc', 'no_backtrace', 'gcboehm', 'gcc',
 		'clang', 'mingw', 'msvc', 'cplusplus', 'gcboehm_opt', 'prealloc', 'autofree',
@@ -8741,7 +8810,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		}
 		return p.add_node(flat.Node{
 			kind:           .paren
-			value:          '__v3_comptime'
+			value:          '__v_comptime'
 			children_start: p.add_child(value)
 			children_count: 1
 			pos:            p.span_to(dollar_pos)
@@ -8787,7 +8856,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 			p.check(.rpar)
 			return p.add_node(flat.Node{
 				kind:           .paren
-				value:          '__v3_comptime_d'
+				value:          '__v_comptime_d'
 				children_start: p.add_child(value_expr)
 				children_count: 1
 				pos:            p.span_to(dollar_pos)
@@ -8849,7 +8918,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		if p.tok == .lpar {
 			p.next() // skip (
 			if p.tok == .string {
-				env_val = pref.macos_v3_caller_env_value(strip_quotes(p.lit))
+				env_val = pref.macos_v_caller_env_value(strip_quotes(p.lit))
 				p.next()
 			}
 			for p.tok != .rpar && p.tok != .eof {
@@ -8876,7 +8945,7 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 		p.check(.rpar)
 		return p.a.add_node(flat.Node{
 			kind:           .string_literal
-			value:          '__v3_comptime_${name}'
+			value:          '__v_comptime_${name}'
 			typ:            flat.source_type_string
 			children_start: p.add_child(type_expr)
 			children_count: 1
@@ -8894,6 +8963,9 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	}
 	if p.tok == .name && p.lit == 'veb' && p.peek() == .dot {
 		return p.parse_template_expr(.veb)
+	}
+	if p.tok == .name && p.peek() in [.lpar, .lsbr, .dot] {
+		return p.parse_comptime_fn_call(dollar_pos)
 	}
 	for p.tok != .semicolon && p.tok != .eof {
 		p.next()
@@ -8918,9 +8990,25 @@ fn (mut p Parser) parse_removed_vml_expr(dollar_pos int) flat.NodeId {
 		pos.offset, pos.end)
 	return p.add_node(flat.Node{
 		kind:  .ident
-		value: '__v3_removed_vml'
+		value: '__v_removed_vml'
 		typ:   flat.source_type_id('invalid')
 		pos:   pos
+	})
+}
+
+// parse_comptime_fn_call parses `$name(args)`, a call evaluated during
+// compilation. It is the same as `$comptime(name(args))`.
+fn (mut p Parser) parse_comptime_fn_call(dollar_pos int) flat.NodeId {
+	if p.prefs.is_fmt {
+		return p.parse_formatter_comptime_call(dollar_pos)
+	}
+	call := p.expr(.highest)
+	return p.add_node(flat.Node{
+		kind:           .paren
+		value:          '__v_comptime'
+		children_start: p.add_child(call)
+		children_count: 1
+		pos:            p.span_to(dollar_pos)
 	})
 }
 
@@ -8977,7 +9065,7 @@ fn (mut p Parser) parse_formatter_comptime_match(start int) flat.NodeId {
 	id := p.a.add_node(flat.Node{
 		kind:  .ident
 		value: source
-		typ:   flat.source_type_id('__v3_formatter_raw')
+		typ:   flat.source_type_id('__v_formatter_raw')
 		pos:   token.new_span(p.cur_file_id, start, end)
 	})
 	p.a.formatter_sources[int(id)] = source
@@ -9126,7 +9214,7 @@ fn (mut p Parser) parse_comptime_type_arg() flat.NodeId {
 	}
 	return p.add_node(flat.Node{
 		kind:           .array_init
-		source_value:   flat.source_type_id('__v3_comptime_type_array')
+		source_value:   flat.source_type_id('__v_comptime_type_array')
 		children_start: p.add_child(elem)
 		children_count: 1
 	})
@@ -12490,7 +12578,7 @@ fn (mut p Parser) expr_with_lhs_context(first flat.NodeId, min_bp token.BindingP
 				p.check(.rcbr)
 				lhs = p.add_node_from(flat.Node{
 					kind:           .string_literal
-					value:          '__v3_comptime_zero'
+					value:          '__v_comptime_zero'
 					typ:            flat.source_type_string
 					children_start: p.add_child(lhs)
 					children_count: 1
@@ -13319,6 +13407,20 @@ fn (p &Parser) sql_token_text() string {
 fn sql_result_type(tokens []string) u32 {
 	if tokens.len == 0 {
 		return flat.source_type_id('!void')
+	}
+	// A leading `with c as (select ... from Item) select ... from c` names a
+	// CTE alias (`c`) in the final FROM, which is not a model struct. Mirror the
+	// transform's model resolution: borrow the row type from the first table a
+	// CTE selects from, so `rows.map(it.field)` type-checks on the result.
+	if tokens[0] == 'with' {
+		for i, tok in tokens {
+			if tok == 'from' && i + 1 < tokens.len {
+				table := sql_table_type_name_from(tokens, i + 1)
+				if table.len > 0 {
+					return flat.source_type_id('![]${table}')
+				}
+			}
+		}
 	}
 	return sql_statement_result_type(tokens[sql_last_statement_start(tokens)..])
 }
@@ -16112,7 +16214,7 @@ fn (p &Parser) fixed_array_size_text(size_node flat.NodeId, size_start int, size
 			return '${base}.${node.value_text()}'
 		}
 	}
-	if node.kind == .paren && node.value_text() == '__v3_comptime_d' && node.children_count > 0 {
+	if node.kind == .paren && node.value_text() == '__v_comptime_d' && node.children_count > 0 {
 		resolved := p.a.child_node(&node, 0)
 		if resolved.kind == .int_literal && resolved.value.len > 0 {
 			return resolved.value
@@ -17692,12 +17794,12 @@ fn (mut p Parser) isreftype_expr() flat.NodeId {
 		}
 		p.check(.rpar)
 	}
-	callee := p.a.add_val(.ident, '__v3_isreftype')
+	callee := p.a.add_val(.ident, '__v_isreftype')
 	start := p.add_children([callee, arg])
 	return p.a.add_node(flat.Node{
 		kind:           .call
 		value:          if p.prefs.is_fmt {
-			'__v3_formatter_isreftype:${formatter_form}'
+			'__v_formatter_isreftype:${formatter_form}'
 		} else {
 			''
 		}
@@ -17871,6 +17973,9 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	p.next() // skip 'dump'
 	p.check(.lpar)
 	inner := p.expr(.lowest)
+	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
+		p.next()
+	}
 	p.check(.rpar)
 	inner_node := p.a.node(inner)
 	value := if inner_node.pos.is_valid() && inner_node.pos.offset >= 0
@@ -18553,8 +18658,31 @@ fn (mut p Parser) parse_type_name() u32 {
 }
 
 fn (mut p Parser) starts_comptime_type() bool {
-	return p.tok == .dollar && p.peek() == .name && p.peek_lit == 'comptime'
+	if p.tok != .dollar || p.peek() != .name {
+		return false
+	}
+	return p.peek_lit == 'comptime' || p.peek_starts_comptime_fn_call()
 }
+
+// peek_starts_comptime_fn_call reports whether the peeked name, after `$`,
+// starts a compile-time function call `$name(...)`, `$name[T](...)` or
+// `$mod.name(...)`.
+fn (mut p Parser) peek_starts_comptime_fn_call() bool {
+	if p.peek() != .name || p.peek_lit in comptime_builtin_call_names {
+		return false
+	}
+	mut i := p.peek_end
+	for i < p.s.src.len && p.s.src[i] in [` `, `\t`] {
+		i++
+	}
+	return i < p.s.src.len && p.s.src[i] in [`(`, `[`, `.`]
+}
+
+// comptime_builtin_call_names are the `$name(...)` forms built into the
+// language; any other `$name(...)` calls a compile-time function.
+const comptime_builtin_call_names = ['comptime', 'd', 'res', 'env', 'embed_file', 'vml', 'zero',
+	'new', 'tmpl', 'html', 'veb', 'if', 'for', 'match', 'compile_error', 'compile_warn',
+	'compile_notice', 'dbg', 'pkgconfig', 'struct', 'else']
 
 fn (mut p Parser) parse_type_name_bytes() string {
 	if p.starts_comptime_type() {
@@ -18568,7 +18696,7 @@ fn (mut p Parser) parse_type_name_bytes() string {
 		}
 		// Reuse the inferred-type witness so parallel parsing relocates the
 		// expression id together with its enclosing type annotation.
-		p.a.nodes[int(id)].value = '__v3_comptime_type'
+		p.a.nodes[int(id)].value = '__v_comptime_type'
 		return 'typeof(__expr_${int(id)})'
 	}
 	// Lifetime annotation `'a` has no runtime representation. Compiler parsing erases it;
@@ -19308,7 +19436,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool, is_pub bool) u32
 				attr_kinds << parsed.kinds
 			}
 			if field_is_volatile {
-				attrs << '__v3_volatile_field'
+				attrs << '__v_volatile_field'
 				attr_kinds << 0
 			}
 			for index, name in names {
@@ -19354,7 +19482,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool, is_pub bool) u32
 			mut attrs := parsed.attrs.clone()
 			mut attr_kinds := parsed.kinds.clone()
 			if field_is_volatile {
-				attrs << '__v3_volatile_field'
+				attrs << '__v_volatile_field'
 				attr_kinds << 0
 			}
 			p.apply_field_meta_with_kinds(fid, sect_is_mut || !is_union, sect_is_pub, sect_is_global,
@@ -19362,7 +19490,7 @@ fn (mut p Parser) parse_anonymous_aggregate_type(is_union bool, is_pub bool) u32
 		} else {
 			p.apply_field_meta(fid, sect_is_mut || !is_union, sect_is_pub, sect_is_global, false, if field_is_volatile {
 				[
-					'__v3_volatile_field',
+					'__v_volatile_field',
 				]
 			} else {
 				[]string{}

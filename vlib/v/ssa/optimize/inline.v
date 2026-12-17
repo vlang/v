@@ -15,7 +15,7 @@ import v.ssa
 
 const inline_budget = 40
 // Allow more room for annotated accessors while still bounding each caller.
-const arm64_inline_budget = 56
+const arm64_inline_budget = 75
 const arm64_hinted_budget = 200
 // A native array descriptor fits in six words.
 const arm64_inline_struct_limit = 48

@@ -300,7 +300,9 @@ fn (mut m FastcStructMono) ensure_module_indexed(module_name string) {
 // remove_instantiated_generics blanks the generic methods of every struct with a copy, as
 // entry-module specialization always did: an erased method body such as `a.v += by` does not
 // compile once `T` is `voidptr`. The erased declaration stays for the placeholders of generic
-// functions that name the struct.
+// functions that name the struct. Only the real-builtin path (`building_v`) erases a bare `T`
+// to `voidptr`; the bootstrap runtime and the ARM64 backend reject it, so there the
+// declaration is blanked too, as entry-module specialization always did.
 fn (mut m FastcStructMono) remove_instantiated_generics() {
 	mut instantiated := map[string]bool{}
 	for _, instance in m.instances {
@@ -310,6 +312,12 @@ fn (mut m FastcStructMono) remove_instantiated_generics() {
 	for key, generic in m.generics {
 		if key !in instantiated || generic.library {
 			continue
+		}
+		if !m.prefs.building_v {
+			edits[generic.source_index] << FastcSourceEdit{
+				start: generic.start
+				end:   generic.end
+			}
 		}
 		for method in m.methods[key] {
 			edits[method.source_index] << FastcSourceEdit{

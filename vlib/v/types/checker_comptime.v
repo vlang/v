@@ -1089,7 +1089,7 @@ fn (tc &TypeChecker) comptime_static_enum_decl_value_cases(enum_name u32) []Comp
 fn (tc &TypeChecker) comptime_static_enum_decl_value_cases_resolving(enum_name u32, stop_at string, mut resolving map[string]bool) []ComptimeStaticValueCase {
 	mut cur_mod := ''
 	if tc.top_level_idx.len > 0 {
-		indexes := tc.top_level_check_decl_indexes()
+		indexes := unsafe { tc.top_level_check_decl_indexes() }
 		if !isnil(indexes) && indexes.enum_decls_complete {
 			decl := indexes.enum_decls[enum_name] or { return []ComptimeStaticValueCase{} }
 			// The indexed declaration has the spelling `enum_name`, so it matches.
@@ -2195,11 +2195,10 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
-		'__v3_comptime_type'] {
+	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
-		if node.value == '__v3_comptime_value' && node.children_count == 2 {
+		if node.value == '__v_comptime_value' && node.children_count == 2 {
 			tc.check_node(tc.a.child(&node, 0))
 		}
 		if node.children_count > 0 {
@@ -2457,7 +2456,7 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 }
 
 fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
-	if node.kind == .paren && node.value == '__v3_comptime_d' && node.children_count > 0 {
+	if node.kind == .paren && node.value == '__v_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
 		if tc.a.node(default_id).kind !in [.bool_literal, .char_literal, .float_literal,
 			.string_literal, .int_literal] {
@@ -2711,7 +2710,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
-					tc.ownership_consume_expr(elem_id, 'array element', elem_id)
+					tc.ownership_consume_array_literal_element(elem_id)
 				}
 			} else if node.kind == .map_init {
 				for j := 0; j < node.children_count; j += 2 {
@@ -4558,7 +4557,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', child_id, child.pos)
 			return
 		}
-		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil {
+		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil
+			|| tc.expr_is_null_pointer_value(child_id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', id, tc.node_value_diagnostic_pos(child_id))
 			return
 		}
@@ -5295,6 +5295,22 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 					'cannot cast a number to `${target_name}` outside `unsafe`'
 				}
 				tc.record_error_at(.assignment_mismatch, message, id, node.pos)
+				return
+			}
+		}
+		if !fn_param_is_voidptr_type(target)
+			&& target_name_id !in [flat.source_type_byteptr, flat.source_type_charptr]
+			&& !tc.translated_files[tc.cur_file]
+			&& !tc.cur_file.ends_with('.c.v') {
+			if tc.cast_operand_is_null_pointer(child_id) && tc.unsafe_depth == 0
+				&& !tc.expr_is_inside_unsafe_block(id)
+				&& !tc.expr_is_explicit_unsafe_value(child_id) {
+				kind := if struct_type_from_type(target_base) != none {
+					'a struct pointer'
+				} else {
+					'a pointer'
+				}
+				tc.record_error_at(.assignment_mismatch, 'cannot null cast ${kind}, use ${target_name}(unsafe { nil })', id, tc.cast_expression_diagnostic_pos(node, target_name))
 				return
 			}
 		}
@@ -6265,7 +6281,58 @@ fn (mut tc TypeChecker) warn_invalid_enum_cast(id flat.NodeId, node flat.Node, c
 	}
 }
 
+fn (tc &TypeChecker) cast_null_expr_has_runtime_ident(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value.len > 0 {
+		// `C` in `C.NULL` names a module, not a runtime value.
+		if node.value == 'C' {
+			return false
+		}
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) {
+			if !tc.binding_owner_is_global(owner) {
+				return true
+			}
+		}
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if tc.cast_null_expr_has_runtime_ident(tc.a.child(node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	// A parameter or local shadowing a same-named global const must not fold
+	// as that const: `offset - 1` with `fn address(offset u64)` is a runtime
+	// address, not the const `offset`. Such operands skip the const folds
+	// below, but a local initialized with a literal zero (`b := 0`) still
+	// counts as a null cast through the source-text fallback.
+	has_runtime_ident := tc.cast_null_expr_has_runtime_ident(id)
+	// Compile-time zero expressions such as `1 - 1` are null too, while a
+	// computed address like `u64(buf) + offset` involves a runtime value and
+	// stays allowed for struct pointer targets.
+	if !has_runtime_ident {
+		if value := tc.const_int_expr(id, tc.cur_module, []) {
+			if value != 0 {
+				return false
+			}
+			// The signed fold ignores integer cast widths and signedness, so
+			// `u64(~u32(0)) + 1` wrongly folds to zero. Only treat the operand
+			// as null when wrapping 64-bit evaluation agrees.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
+	}
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .int_literal {
 		return numeric_literal_is_zero(node.value)
@@ -6276,14 +6343,81 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	if node.kind != .ident || node.value.len == 0 {
 		return false
 	}
-	if value := tc.const_int_value(node.value, []string{}) {
-		return value == 0
+	if !has_runtime_ident {
+		if value := tc.const_int_value(node.value, []string{}) {
+			if value != 0 {
+				return false
+			}
+			// As above, a named const may hold a mistyped nonzero address such as
+			// `u64(~u32(0)) + 1`; confirm with wrapping 64-bit evaluation.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
 	}
 	source := tc.source_for_file(node.pos.id) or { return false }
 	end := int_min(int_max(node.pos.offset, 0), source.len)
 	for needle in ['${node.value} := 0', '${node.value} = 0'] {
 		if source[..end].last_index(needle) != none {
 			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) cast_operand_is_null_pointer(id flat.NodeId) bool {
+	value_id := tc.unwrap_paren_expr_id(id)
+	if !tc.valid_node_id(value_id) {
+		return false
+	}
+	// As above, a runtime identifier shadowing a same-named const must not
+	// fold as that const when deciding a null cast.
+	if tc.cast_null_expr_has_runtime_ident(value_id) {
+		return false
+	}
+	value := tc.a.node(value_id)
+	if value.kind == .selector && value.value == 'NULL' && value.children_count == 1 {
+		base := tc.a.child_node(value, 0)
+		if base.kind == .ident && base.value == 'C' {
+			return true
+		}
+	}
+	if value.kind == .cast_expr && value.children_count == 1
+		&& value.source_value_id() == flat.source_type_voidptr {
+		inner_id := tc.unwrap_paren_expr_id(tc.a.child(value, 0))
+		if !tc.valid_node_id(inner_id) {
+			return false
+		}
+		if tc.is_zero_literal(inner_id) {
+			return true
+		}
+		inner := tc.a.node(inner_id)
+		if inner.kind == .selector && inner.value == 'NULL' && inner.children_count == 1 {
+			base := tc.a.child_node(inner, 0)
+			if base.kind == .ident && base.value == 'C' {
+				return true
+			}
+		}
+		if inner.kind == .ident && inner.value.len > 0 {
+			if const_value := tc.const_int_value(inner.value, []string{}) {
+				if const_value != 0 {
+					return false
+				}
+				if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+					return unsigned_value == 0
+				}
+				return false
+			}
+		}
+		if const_value := tc.const_int_expr(inner_id, tc.cur_module, []) {
+			if const_value != 0 {
+				return false
+			}
+			if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
 		}
 	}
 	return false
@@ -7431,7 +7565,7 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		tc.meta_comptime_branches[int(id)] = -1
 	}
 	metadata := node.generic_params()
-	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
+	if metadata.len > 0 && metadata[0] == '__v_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
 			return
 		}
@@ -7576,7 +7710,7 @@ fn comptime_cond_has_type_metadata(cond string) bool {
 
 fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node flat.Node) bool {
 	metadata := node.generic_params()
-	if metadata.len < 7 || metadata[0] != '__v3_comptime_match' {
+	if metadata.len < 7 || metadata[0] != '__v_comptime_match' {
 		return false
 	}
 	subject := metadata[1]
@@ -10852,10 +10986,10 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 	}
 	if source.kind == .ident {
 		// A narrowing that V 0.5.2 did not have keeps the declared Option rules.
-		mut is_v3_only_unwrap := false
+		mut is_v_only_unwrap := false
 		if smart_type := tc.smartcast_type(source_id) {
-			is_v3_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
-			if !is_v3_only_unwrap {
+			is_v_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
+			if !is_v_only_unwrap {
 				parent_id := tc.direct_parent_id(id)
 				if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 					&& clean_return_type is OptionType {
@@ -10868,7 +11002,7 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 				return
 			}
 		}
-		if clean_source_type is OptionType || is_v3_only_unwrap {
+		if clean_source_type is OptionType || is_v_only_unwrap {
 			parent_id := tc.direct_parent_id(id)
 			if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 				&& clean_return_type !is OptionType && !main_allows_propagation {
@@ -12874,8 +13008,8 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	field_names.sort()
 	mut has_comparison := false
 	for i := where_idx + 1; i + 1 < tokens.len; i++ {
-		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
-			'ilike'] {
+		if tokens[i + 1] !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is',
+			'like', 'ilike'] {
 			continue
 		}
 		has_comparison = true
@@ -12893,7 +13027,7 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	}
 	for i := where_idx + 1; i + 2 < tokens.len; i++ {
 		op := tokens[i + 1]
-		if op !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
+		if op !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
 			continue
 		}
 		rhs := tokens[i + 2]
@@ -13408,6 +13542,16 @@ fn (mut tc TypeChecker) check_sql_order_by_constraint(id flat.NodeId, node flat.
 			}
 		}
 		if field_name in field_names {
+			continue
+		}
+		// A no-arg SQL function such as `random()` is a valid ORDER BY
+		// expression; it is not a struct field.
+		if field_name.ends_with('()') && field_name.len > 2 {
+			continue
+		}
+		// Tokens may be split as `random ( )` instead of `random()`.
+		// Calls with arguments are not lowered, so they stay an error.
+		if i + 4 < tokens.len && tokens[i + 3] == '(' && tokens[i + 4] == ')' {
 			continue
 		}
 		message :=
@@ -16187,6 +16331,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		} $else {
 			tc.check_node(rhs_id)
 		}
+		tc.track_prealloc_scope_decl(lhs_node.value, rhs_id)
 		tc.fn_context.undefined_variable_context_depth--
 		tc.mut_binding_value_id = saved_mut_binding_value_id
 		tc.expected_expr_id = saved_expected_expr_id
@@ -17247,7 +17392,7 @@ fn (mut tc TypeChecker) restore_return_alias_for_in_bindings(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) return_alias_decl_binding_type(node flat.Node, index int) Type {
-	cached_type_ref0 := tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index))
+	cached_type_ref0 := unsafe { tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index)) }
 	if !isnil(cached_type_ref0) && cached_type_ref0 !is Unknown && cached_type_ref0 !is Void {
 		return *cached_type_ref0
 	}
@@ -18184,6 +18329,20 @@ fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node
 			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
 			|| rhs_type.source_type_id() == flat.source_type_unknown
 		if invalid_return_count {
+			// A generic receiver's method may only have a return type after
+			// specialization. Do not mark the declared values as invalid here.
+			if tc.cur_fn_is_generic_template() && rhs.kind == .call {
+				if callee := tc.nonempty_child_of_kind(&rhs, 0, .selector) {
+					receiver_type := tc.resolve_type(tc.a.child(callee, 0))
+					if receiver_type is Unknown && receiver_type.generic
+						&& tc.active_generic_param_id(receiver_type.placeholder) {
+						for lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, unknown_type('generic method return'), tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
+					}
+				}
+			}
 			if call_name := tc.assignment_rhs_call_name(rhs_id) {
 				if tc.should_diagnose(id) {
 					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
@@ -19250,6 +19409,12 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		lhs_id := tc.a.child(&node, i)
 		rhs_id := tc.a.child(&node, i + 1)
 		lhs_node := tc.a.nodes[int(lhs_id)]
+		if tc.ident_is_global_binding(lhs_node.value) {
+			rhs_node := tc.a.nodes[int(rhs_id)]
+			if rhs_node.kind == .ident {
+				tc.warn_prealloc_scope_escape(.assignment_mismatch, rhs_node.value, rhs_id, rhs_node.pos)
+			}
+		}
 		effective_lhs_id := tc.unwrap_paren_expr_id(lhs_id)
 		effective_lhs_node := tc.a.node(effective_lhs_id)
 		if tc.record_invalid_literal_assign_lhs(lhs_id, node.op) {
@@ -20012,7 +20177,7 @@ fn (mut tc TypeChecker) pointer_binding_state_after_loop_post(loop_node flat.Nod
 	if post.kind == .postfix && post.op in [.inc, .dec] && post.children_count == 1 {
 		target_id := tc.a.child(post, 0)
 		if tc.a.node(target_id).kind == .ident {
-			cached_type_ref1 := tc.cached_expr_type_ref(target_id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(target_id) }
 			if !isnil(cached_type_ref1) {
 				// Rechecking a scalar counter cannot change pointer identities. The
 				// post has already been checked for diagnostics above the loop body.

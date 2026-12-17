@@ -139,3 +139,14 @@ fn test_array_pointer_cast_retains_parenthesized_header_after_return() {
 	assert *first == [u8(11), 42]
 	assert *second == [u8(22), 42]
 }
+
+fn test_cast_array_address_to_element_pointer() {
+	mut bytes := []u8{len: 2}
+	address := unsafe { &u8(&bytes) }
+	unsafe {
+		address[0] = 42
+		address[1] = 21
+	}
+	assert bytes == [u8(42), 21]
+	assert voidptr(&bytes) != voidptr(address)
+}

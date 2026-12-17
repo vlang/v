@@ -14,8 +14,8 @@ pub type TextId = u32
 
 pub const empty_node = NodeId(-1)
 const parent_page_size = 1024
-pub const method_value_borrow_receiver_marker = '__v3_method_value_borrow_receiver'
-pub const method_value_clone_receiver_marker_prefix = '__v3_method_value_clone_receiver:'
+pub const method_value_borrow_receiver_marker = '__v_method_value_borrow_receiver'
+pub const method_value_clone_receiver_marker_prefix = '__v_method_value_clone_receiver:'
 
 // Attribute kind sidecars preserve the public kind in the low bits and distinguish a
 // whole-string key from a keyed argument after legacy attribute strings are unquoted.
@@ -401,6 +401,7 @@ fn node_payload_with_types(generic_params []string, generic_constraints TypeText
 
 // node_payload_at resolves a payload id registered by node_payload; 0 yields nil.
 // canonical_comptime_type_payload yields a static empty payload that outlives all arenas.
+@[unsafe]
 pub fn node_payload_at(id u32) &NodePayload {
 	if id == canonical_comptime_type_payload {
 		return &g_canonical_comptime_payload
@@ -541,7 +542,7 @@ pub fn (n Node) value_text() string {
 		return source_type_name(n.source_value)
 	}
 	if n.kind == .call && n.payload != 0 {
-		return node_payload_at(n.payload).call_type_args.names().join(', ')
+		return unsafe { node_payload_at(n.payload) }.call_type_args.names().join(', ')
 	}
 	return ''
 }
@@ -741,14 +742,14 @@ pub fn (mut n Node) set_is_static_type_method(value bool) {
 // payload_ptr resolves this node's uncommon payload, or nil when it has none.
 @[inline]
 pub fn (n &Node) payload_ptr() &NodePayload {
-	return node_payload_at(n.payload)
+	return unsafe { node_payload_at(n.payload) }
 }
 
 fn (n Node) payload_metadata() &NodePayload {
 	if n.payload == 0 {
 		return &g_canonical_comptime_payload
 	}
-	return node_payload_at(n.payload)
+	return unsafe { node_payload_at(n.payload) }
 }
 
 // type_text_id returns the stable u32 source-spelling identity of this annotation.
@@ -763,7 +764,7 @@ pub fn (n &Node) generic_params() []string {
 	if n.payload == 0 {
 		return g_empty_payload_texts
 	}
-	return node_payload_at(n.payload).generic_params
+	return unsafe { node_payload_at(n.payload) }.generic_params
 }
 
 // generic_constraints returns the constraint each generic param names (see
@@ -773,7 +774,7 @@ pub fn (n &Node) generic_constraints() []string {
 	if n.payload == 0 {
 		return g_empty_payload_texts
 	}
-	return node_payload_at(n.payload).generic_constraints.names()
+	return unsafe { node_payload_at(n.payload) }.generic_constraints.names()
 }
 
 // generic_constraint_ids returns the ordered source-spelling IDs of this node's
@@ -783,7 +784,7 @@ pub fn (n &Node) generic_constraint_ids() []u32 {
 	if n.payload == 0 {
 		return g_empty_source_type_ids
 	}
-	return node_payload_at(n.payload).generic_constraints.ids
+	return unsafe { node_payload_at(n.payload) }.generic_constraints.ids
 }
 
 // enum_backing_type_id returns the enum's explicit source storage type, or zero when absent.
@@ -791,7 +792,7 @@ pub fn (n &Node) generic_constraint_ids() []u32 {
 @[inline]
 pub fn (n &Node) enum_backing_type_id() u32 {
 	if n.payload == 0 || n.kind != .enum_decl { return 0 }
-	return node_payload_at(n.payload).enum_backing_type
+	return unsafe { node_payload_at(n.payload) }.enum_backing_type
 }
 
 // attribute_kinds_id returns the spelling id of a field's comma-separated attribute kinds,
@@ -801,7 +802,7 @@ pub fn (n &Node) attribute_kinds_id() u32 {
 	if n.payload == 0 {
 		return 0
 	}
-	return node_payload_at(n.payload).attribute_kinds
+	return unsafe { node_payload_at(n.payload) }.attribute_kinds
 }
 
 // set_enum_backing_type_id replaces the source storage type while preserving other metadata.
@@ -817,7 +818,7 @@ pub fn (mut n Node) set_enum_backing_type_id(type_id u32) {
 @[inline]
 pub fn (n &Node) debugger_value_type_ids() []u32 {
 	if n.payload == 0 || n.kind != .debugger_stmt { return g_empty_source_type_ids }
-	return node_payload_at(n.payload).debugger_value_types.ids
+	return unsafe { node_payload_at(n.payload) }.debugger_value_types.ids
 }
 
 // set_debugger_value_type_ids replaces the ordered source types and preserves other metadata.
@@ -835,7 +836,7 @@ pub fn (n Node) call_type_args() []u32 {
 	if n.payload == 0 {
 		return g_empty_source_type_ids
 	}
-	return node_payload_at(n.payload).call_type_args.ids
+	return unsafe { node_payload_at(n.payload) }.call_type_args.ids
 }
 
 // set_call_type_args replaces explicit generic arguments while preserving other metadata.
@@ -853,7 +854,7 @@ pub fn (n Node) fn_value_type_id() u32 {
 	if n.payload == 0 {
 		return 0
 	}
-	return node_payload_at(n.payload).fn_value_type
+	return unsafe { node_payload_at(n.payload) }.fn_value_type
 }
 
 // set_fn_value_type_id replaces the lowered source identity and preserves all other metadata.
@@ -883,7 +884,7 @@ pub fn (n Node) generated_variant_type_id() u32 {
 	if n.payload == 0 {
 		return 0
 	}
-	return node_payload_at(n.payload).generated_variant_type
+	return unsafe { node_payload_at(n.payload) }.generated_variant_type
 }
 
 // set_generated_variant_type_id replaces the lowered source identity and preserves all other metadata.
@@ -913,7 +914,7 @@ pub fn (n Node) mut_optional_arg_view_type_id() u32 {
 	if n.payload == 0 {
 		return 0
 	}
-	return node_payload_at(n.payload).mut_optional_arg_view_type
+	return unsafe { node_payload_at(n.payload) }.mut_optional_arg_view_type
 }
 
 // set_mut_optional_arg_view_type_id replaces the lowered source identity and preserves all other metadata.
@@ -942,7 +943,7 @@ pub fn (n Node) has_lowered_type_metadata() bool {
 	if n.payload == 0 {
 		return false
 	}
-	payload := node_payload_at(n.payload)
+	payload := unsafe { node_payload_at(n.payload) }
 	return payload.fn_value_type != 0 || payload.generated_variant_type != 0
 		|| payload.mut_optional_arg_view_type != 0
 }
