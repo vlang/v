@@ -529,7 +529,7 @@ argument, e.g. `v new abc`.
     * [Metaprogramming](#metaprogramming)
         * [Running the examples](#running-the-examples)
         * [Explicit compile-time expressions](#explicit-compile-time-expressions)
-        * [Compile-time function attributes](#compile-time-function-attributes)
+        * [Compile-time functions](#compile-time-functions)
         * [Conditional and short-circuit evaluation](#conditional-and-short-circuit-evaluation)
         * [Compile-time validation](#compile-time-validation)
         * [Computed array sizes and enum values](#computed-array-sizes-and-enum-values)
@@ -9376,16 +9376,6 @@ fn inlined_function() {
 fn function() {
 }
 
-// Calls to this function in enum expressions can be evaluated at compile time,
-// when all call arguments are compile-time constants. Integer parameters, casts, and
-// return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. Calls in const initializers also run at compile time,
-// including ordinary control flow and composite results.
-@[comptime]
-fn make_mask(value u32, shift u32) u32 {
-	return value << shift
-}
-
 // This function will NOT return to its callers.
 // Such functions can be used at the end of or blocks,
 // just like exit/1 or panic/1. Such functions can not
@@ -9500,19 +9490,20 @@ fn main() {
 }
 ```
 
-See [Compile-time function attributes](#compile-time-function-attributes) for `@[comptime]`
-examples.
+See [Compile-time functions](#compile-time-functions) for functions declared with
+`comptime fn`.
 
 ## Metaprogramming
 
 V can execute ordinary V code during compilation to prepare constants, generate lookup tables,
-and validate data. Use `$comptime(expression)` to require evaluation at compile time.
+and validate data. Use `$name(args)` to call a function at compile time, or
+`$comptime(expression)` to evaluate any other expression at compile time.
 The compiler embeds the resulting value or reports a compilation error.
 
 This section covers compile-time value evaluation. V also has
 [compile-time reflection](#compile-time-reflection) and
 [conditional compilation](#conditional-compilation) for inspecting types and selecting code.
-An `@[comptime]` function can also return a type for use in a declaration.
+A `comptime fn` can also return a type for use in a declaration.
 See [Returning a type](meta.md#returning-a-type). The evaluator cannot generate syntax trees.
 
 ### Running the examples
@@ -9531,7 +9522,8 @@ program's `init` functions or `main`.
 
 ### Explicit compile-time expressions
 
-Functions called through `$comptime(...)` need no special attribute. They can use ordinary
+Prefix a call with `$` to run it during compilation: `$fibonacci(12)` is the same as
+`$comptime(fibonacci(12))`. The called function needs no `comptime` keyword. It can use ordinary
 control flow, including loops, recursion, and local mutation:
 
 ```v
@@ -9542,13 +9534,13 @@ fn fibonacci(n int) int {
 	return fibonacci(n - 1) + fibonacci(n - 2)
 }
 
-const answer = $comptime(fibonacci(12))
+const answer = $fibonacci(12)
 const next_answer = $comptime(answer + 1)
 
 fn main() {
 	assert answer == 144
 	assert next_answer == 145
-	assert $comptime(fibonacci(10)) == 55
+	assert $fibonacci(10) == 55
 }
 ```
 
@@ -9570,14 +9562,13 @@ Runtime parameters and local variables are not available, even if initialized wi
 A [static type query](#target-layouts-and-static-type-queries) can still use a runtime binding's
 type without reading its value.
 
-### Compile-time function attributes
+### Compile-time functions
 
-A constant or enum initializer containing a call to an `@[comptime]` function is
-evaluated during compilation. An attribute is useful for functions intended to prepare constants:
+A constant or enum initializer containing a call to a function declared with `comptime fn` is
+evaluated during compilation. The keyword is useful for functions intended to prepare constants:
 
 ```v
-@[comptime]
-fn twice(n int) int {
+comptime fn twice(n int) int {
 	return n * 2
 }
 
@@ -9594,27 +9585,26 @@ fn main() {
 }
 ```
 
-The attribute does not require every call to run during compilation. Use `$comptime(twice(5))`
+The keyword does not require every call to run during compilation. Use `$twice(5)`
 to request evaluation at an individual call site outside a constant or enum initializer.
-Initializers containing neither an attributed call nor an explicit request keep their normal
+Initializers containing neither a `comptime fn` call nor an explicit request keep their normal
 runtime behavior. Initializers that depend on C values have
-[special rules](meta.md#functions-marked-comptime).
+[special rules](meta.md#functions-declared-with-comptime-fn).
 
 ### Conditional and short-circuit evaluation
 
-For a constant or enum initializer that uses only V values, an attributed call or an explicit
-`$comptime(...)` request triggers evaluation of the whole initializer. Normal conditional and
-short-circuit rules apply, so an untaken branch does not execute its calls:
+For a constant or enum initializer that uses only V values, a `comptime fn` call or an explicit
+`$name(...)` or `$comptime(...)` request triggers evaluation of the whole initializer. Normal
+conditional and short-circuit rules apply, so an untaken branch does not execute its calls:
 
 ```v
-@[comptime]
-fn fail() bool {
+comptime fn fail() bool {
 	panic('this call must not execute')
 }
 
 const left = false && fail()
 const right = true || fail()
-const choice = if false { $comptime(fail()) } else { true }
+const choice = if false { $fail() } else { true }
 
 fn main() {
 	assert !left
@@ -9642,10 +9632,10 @@ fn validate() {
 	assert total == 6
 }
 
-$comptime(validate())
+$validate()
 
 fn main() {
-	$comptime(validate())
+	$validate()
 }
 ```
 
@@ -9666,14 +9656,14 @@ fn power_of_two(n int) int {
 	return value
 }
 
-const capacity = $comptime(power_of_two(3))
+const capacity = $power_of_two(3)
 
 struct Buffer {
 	data [capacity]u8
 }
 
 enum Size {
-	large = $comptime(power_of_two(4))
+	large = $power_of_two(4)
 	next
 }
 
@@ -9704,7 +9694,7 @@ fn crc32_table(poly u32) [256]u32 {
 	return table
 }
 
-const ieee_table = $comptime(crc32_table(0xedb88320))
+const ieee_table = $crc32_table(0xedb88320)
 
 fn main() {
 	assert ieee_table[0] == 0
@@ -9752,7 +9742,7 @@ fn build_record() Record {
 	}
 }
 
-const data = $comptime(build_record())
+const data = $build_record()
 
 fn main() {
 	assert data.items == [0, 4, 9, 16]
@@ -9770,7 +9760,7 @@ compile-time computation does not guarantee allocation-free runtime storage for 
 ### Compile-time receiver methods
 
 Receiver methods participate in evaluation, including methods that mutate objects created by
-the evaluated function. Receiver methods can also have the `@[comptime]` attribute:
+the evaluated function. Receiver methods can also be declared with `comptime fn`:
 
 ```v
 struct Counter {
@@ -9782,8 +9772,7 @@ fn (mut c Counter) add(n int) {
 	c.value += n
 }
 
-@[comptime]
-fn (c Counter) read() int {
+comptime fn (c Counter) read() int {
 	return c.value
 }
 
@@ -9793,7 +9782,7 @@ fn make_counter() Counter {
 	return c
 }
 
-const counter = $comptime(make_counter())
+const counter = $make_counter()
 const total = counter.read()
 
 fn main() {
@@ -9814,7 +9803,7 @@ fn compute(n int) int {
 	return add(n)
 }
 
-const result = $comptime(compute(4))
+const result = $compute(4)
 
 fn main() {
 	assert result == 7
@@ -9848,8 +9837,8 @@ fn choose[T]() int {
 }
 
 fn main() {
-	assert $comptime(last[int]([2, 3, 5])) == 5
-	assert $comptime(last[string](['V', 'meta'])) == 'meta'
+	assert $last[int]([2, 3, 5]) == 5
+	assert $last[string](['V', 'meta']) == 'meta'
 	assert width[u16]() == 2
 	assert width[u64]() == 8
 	assert choose[int]() == 42
@@ -9881,8 +9870,8 @@ fn checked(n int) !int {
 	return n * 3
 }
 
-const present = $comptime(maybe(4))
-const absent = $comptime(maybe(-1))
+const present = $maybe(4)
+const absent = $maybe(-1)
 const fallback = $comptime(maybe(-1) or { 9 })
 const successful = $comptime(checked(4) or { 9 })
 const recovered = $comptime(checked(-1) or { 9 })
@@ -9927,7 +9916,7 @@ fn recover_value() int {
 	return -1
 }
 
-const recovered = $comptime(recover_value())
+const recovered = $recover_value()
 
 fn main() {
 	assert recovered == 19
@@ -10035,9 +10024,9 @@ fn is_enum[T](value T) bool {
 	}
 }
 
-const colour_is_enum = $comptime(is_enum(Colour.red))
-const alias_is_enum = $comptime(is_enum(Hue(Colour.red)))
-const integer_is_enum = $comptime(is_enum(7))
+const colour_is_enum = $is_enum(Colour.red)
+const alias_is_enum = $is_enum(Hue(Colour.red))
+const integer_is_enum = $is_enum(7)
 
 fn main() {
 	assert colour_is_enum
@@ -10065,11 +10054,11 @@ fn single_precision(a f32, b f32) f32 {
 	return a + b
 }
 
-const wide_sum = $comptime(wide(250, 10))
-const narrow_sum = $comptime(narrow(250, 10))
+const wide_sum = $wide(250, 10)
+const narrow_sum = $narrow(250, 10)
 const high = u64(0x8000000000000000)
 const high_half = $comptime(high / 2)
-const rounded = $comptime(single_precision(16777216.0, 1.0))
+const rounded = $single_precision(16777216.0, 1.0)
 
 fn main() {
 	assert wide_sum == 260
@@ -10110,8 +10099,8 @@ fn describe(n int) string {
 	return 'value: ${n}'
 }
 
-const text = $comptime(render())
-const description = $comptime(describe(7))
+const text = $render()
+const description = $describe(7)
 const rune_text = $comptime(`界`.str())
 
 fn main() {
@@ -10142,7 +10131,7 @@ fn main() {
 }
 ```
 
-Instead, put `$comptime(add_one(7))` at the call site and let `add_one` return `value + 1`.
+Instead, put `$add_one(7)` at the call site and let `add_one` return `value + 1`.
 The function's parameter is then created by the evaluator from the supplied compile-time input.
 
 A local variable in runtime code is also unavailable, even with a literal initializer:
@@ -10162,7 +10151,7 @@ fn divide(n int) int {
 	return 10 / n
 }
 
-const invalid = $comptime(divide(0))
+const invalid = $divide(0)
 
 fn main() {
 	println(invalid)
@@ -10453,11 +10442,11 @@ This also applies to copied members and implicit successors. The source enum may
 after an enum that copies its members. An explicit initializer with a value known to V restores
 compile-time evaluation for that member and its successors.
 Symbolic arithmetic preserves integer storage widths and V operator grouping, including logical
-right shifts and zero results for negative or out-of-range shift counts. Powers and `@[comptime]`
-function calls in enum initializers must be evaluable by V at compile time; they cannot depend on
+right shifts and zero results for negative or out-of-range shift counts. Powers and `comptime fn`
+calls in enum initializers must be evaluable by V at compile time; they cannot depend on
 C constants. Known calls are evaluated even when used beside a C constant in symbolic arithmetic.
-These helpers use [compile-time execution](meta.md#functions-marked-comptime), so their bodies can
-use ordinary control flow. Imported helpers resolve their constants and types in their
+These helpers use [compile-time execution](meta.md#functions-declared-with-comptime-fn), so their
+bodies can use ordinary control flow. Imported helpers resolve their constants and types in their
 declaration file and module; their arguments are evaluated in the calling enum's context.
 Integer-to-enum cast warnings require every member's
 numeric value to be known to V; they are omitted for enums containing C-derived members.
