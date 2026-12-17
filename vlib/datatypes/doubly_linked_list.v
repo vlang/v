@@ -26,17 +26,17 @@ pub mut:
 }
 
 // is_empty checks if the linked list is empty
-pub fn (list DoublyLinkedList[T]) is_empty() bool {
+pub fn (list &DoublyLinkedList[T]) is_empty() bool {
 	return list.len == 0
 }
 
 // len returns the length of the linked list
-pub fn (list DoublyLinkedList[T]) len() int {
+pub fn (list &DoublyLinkedList[T]) len() int {
 	return list.len
 }
 
 // first returns the first element of the linked list
-pub fn (list DoublyLinkedList[T]) first() !T {
+pub fn (list &DoublyLinkedList[T]) first() !T {
 	if list.is_empty() {
 		return error('Linked list is empty')
 	}
@@ -44,7 +44,7 @@ pub fn (list DoublyLinkedList[T]) first() !T {
 }
 
 // last returns the last element of the linked list
-pub fn (list DoublyLinkedList[T]) last() !T {
+pub fn (list &DoublyLinkedList[T]) last() !T {
 	if list.is_empty() {
 		return error('Linked list is empty')
 	}
@@ -272,12 +272,12 @@ pub fn (mut list DoublyLinkedList[T]) delete(idx int) {
 }
 
 // str returns a string representation of the linked list
-pub fn (list DoublyLinkedList[T]) str() string {
+pub fn (list &DoublyLinkedList[T]) str() string {
 	return list.array().str()
 }
 
 // array returns a array representation of the linked list
-pub fn (list DoublyLinkedList[T]) array() []T {
+pub fn (list &DoublyLinkedList[T]) array() []T {
 	mut result_array := []T{cap: list.len}
 	mut node := list.head
 	for unsafe { node != 0 } {

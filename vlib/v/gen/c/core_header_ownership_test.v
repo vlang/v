@@ -79,7 +79,7 @@ fn test_core_headers_are_restored_after_an_unrelated_explicit_sdk_header() {
 	assert g.files_with_c_includes[source]
 	assert g.core_header_directives.len == 0
 	g.files_linking_c_sources[source] = true
-	assert g.should_emit_c_extern_decl_from_file('v3_linux_name_worker', source, 'workers')
+	assert g.should_emit_c_extern_decl_from_file('v_linux_name_worker', source, 'workers')
 }
 
 fn test_unverified_libc_abis_keep_native_sdk_declarations() {

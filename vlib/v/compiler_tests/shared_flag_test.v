@@ -7,7 +7,7 @@ type SharedFlagGcParallelFn = fn () int
 
 // test_shared_flag_builds_no_main_module validates this v3 regression case.
 fn test_shared_flag_builds_no_main_module() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_shared_flag_module_${tempname.unique_token()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_shared_flag_module_${tempname.unique_token()}')
 	os.mkdir(tmp_dir)!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
@@ -73,7 +73,7 @@ pub fn gc_parallel() int {
 			tmp_dir])
 	assert compile_coverage_c.exit_code == 0, compile_coverage_c.output
 	generated_coverage_c := os.read_file(coverage_c)!
-	assert generated_coverage_c.contains('void _vcleanup_caller(void) {\n\tstatic bool once = false;\n\tif (once) { return; }\n\tonce = true;\n\t_vcleanup();\n\tv3_write_coverage_stats();\n}'), generated_coverage_c
+	assert generated_coverage_c.contains('void _vcleanup_caller(void) {\n\tstatic bool once = false;\n\tif (once) { return; }\n\tonce = true;\n\t_vcleanup();\n\tv_write_coverage_stats();\n}'), generated_coverage_c
 
 	out_lib := os.join_path(tmp_dir, 'module_library')
 	out_path := out_lib + shared_flag_library_postfix()
@@ -129,7 +129,7 @@ fn test_shared_flag_builds_object_dependencies_as_pic() {
 		return
 	}
 	token := tempname.unique_token()
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_shared_flag_pic_${token}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_shared_flag_pic_${token}')
 	os.mkdir(tmp_dir)!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
@@ -138,9 +138,9 @@ fn test_shared_flag_builds_object_dependencies_as_pic() {
 	native_dir := os.join_path(tmp_dir, 'native')
 	os.mkdir_all(native_dir)!
 	obj_path := os.join_path(native_dir, 'pic_dep_${token}.o')
-	os.write_file(os.join_path(native_dir, 'pic_dep_${token}.c'), 'int v3_pic_dep_global = 41;
-int v3_pic_dep_value(void) {
-	return v3_pic_dep_global + 1;
+	os.write_file(os.join_path(native_dir, 'pic_dep_${token}.c'), 'int v_pic_dep_global = 41;
+int v_pic_dep_value(void) {
+	return v_pic_dep_global + 1;
 }
 ')!
 	shared_flag_remove_cached_objects(obj_path)
@@ -152,10 +152,10 @@ int v3_pic_dep_value(void) {
 	os.mkdir_all(app_dir)!
 	app_src := os.join_path(app_dir, 'main.v')
 	os.write_file(app_src, '#flag ${obj_path}
-fn C.v3_pic_dep_value() int
+fn C.v_pic_dep_value() int
 
 fn main() {
-	println(C.v3_pic_dep_value().str())
+	println(C.v_pic_dep_value().str())
 }
 ')!
 	app_bin := os.join_path(tmp_dir, 'app_bin')
@@ -174,10 +174,10 @@ fn main() {
 	os.write_file(os.join_path(lib_dir, 'module.v'), 'module shared_pic_dep
 
 #flag ${obj_path}
-fn C.v3_pic_dep_value() int
+fn C.v_pic_dep_value() int
 
 pub fn answer() int {
-	return C.v3_pic_dep_value()
+	return C.v_pic_dep_value()
 }
 ')!
 	out_lib := os.join_path(tmp_dir, 'shared_pic_dep')
@@ -201,7 +201,7 @@ fn test_relative_c_object_cache_rebuilds_when_header_changes() {
 		return
 	}
 	token := tempname.unique_token()
-	project_dir := os.join_path(os.abs_path(os.vtmp_dir()), 'v3_c_object_header_${token}')
+	project_dir := os.join_path(os.abs_path(os.vtmp_dir()), 'v_c_object_header_${token}')
 	os.mkdir(project_dir)!
 	object_name := 'header_dep_${token}.o'
 	object_path := os.join_path(project_dir, object_name)
@@ -216,12 +216,12 @@ fn test_relative_c_object_cache_rebuilds_when_header_changes() {
 	header_path := os.join_path(project_dir, 'value.h')
 	os.write_file(header_path, '#define V3_HEADER_DEP_VALUE 41\n')!
 	os.write_file(os.join_path(project_dir, object_name.all_before_last('.') + '.c'),
-		'#include "value.h"\nint v3_header_dep_value(void) { return V3_HEADER_DEP_VALUE; }\n')!
+		'#include "value.h"\nint v_header_dep_value(void) { return V3_HEADER_DEP_VALUE; }\n')!
 	os.write_file(os.join_path(project_dir, 'main.v'), '#flag ${object_name}
-fn C.v3_header_dep_value() int
+fn C.v_header_dep_value() int
 
 fn main() {
-	println(C.v3_header_dep_value())
+	println(C.v_header_dep_value())
 }
 ')!
 	first_bin := os.join_path(project_dir, 'first')
@@ -257,7 +257,7 @@ fn test_relative_c_object_caches_use_resolved_source_path() {
 		return
 	}
 	token := tempname.unique_token()
-	root := os.join_path(os.abs_path(os.vtmp_dir()), 'v3_c_object_path_${token}')
+	root := os.join_path(os.abs_path(os.vtmp_dir()), 'v_c_object_path_${token}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	first_project := os.join_path(root, 'first')
@@ -281,12 +281,12 @@ fn test_relative_c_object_caches_use_resolved_source_path() {
 		second_project: 42
 	} {
 		os.write_file(os.join_path(project, object_name.all_before_last('.') + '.c'),
-			'int v3_relative_dep_value(void) { return ${value}; }\n')!
+			'int v_relative_dep_value(void) { return ${value}; }\n')!
 		os.write_file(os.join_path(project, 'main.v'), '#flag ${object_name}
-fn C.v3_relative_dep_value() int
+fn C.v_relative_dep_value() int
 
 fn main() {
-	println(C.v3_relative_dep_value())
+	println(C.v_relative_dep_value())
 }
 ')!
 	}
@@ -317,55 +317,6 @@ fn main() {
 	assert first_cached_objects[0] != second_cached_objects[0]
 }
 
-// test_shared_flag_cache_roots_are_deduplicated validates that an explicit V3CACHE
-// naming the same directory as os.vtmp_dir(), either directly or through a path
-// alias, is not counted twice. A direct test invocation with VTMP == V3CACHE used
-// to return every cached object twice, breaking the single-object assertions.
-fn test_shared_flag_cache_roots_are_deduplicated() {
-	pid := os.getpid()
-	vtmp := os.vtmp_dir()
-	cache_dir := os.join_path(vtmp, 'v3_thirdparty_objs_dedup_${pid}')
-	os.mkdir_all(cache_dir)!
-	defer {
-		os.rmdir_all(cache_dir) or {}
-	}
-
-	obj_name := 'dedup_dep_${pid}.o'
-	obj_path := os.join_path(vtmp, obj_name)
-	cached_obj := os.join_path(cache_dir, '${shared_flag_object_cache_prefix(obj_path)}dedup.o')
-	os.write_file(cached_obj, '')!
-	defer {
-		os.rm(cached_obj) or {}
-	}
-
-	old_cache := os.getenv_opt('V3CACHE')
-	cache_was_set := 'V3CACHE' in os.environ()
-	defer {
-		if cache_was_set && old_cache != none {
-			os.setenv('V3CACHE', old_cache, true)
-		} else {
-			os.unsetenv('V3CACHE')
-		}
-	}
-
-	canonical_cache_dir := os.real_path(cache_dir)
-	// The first value is the exact VTMP == V3CACHE case from the review; the second
-	// resolves to the same directory through a path alias, exercising real_path.
-	for cache_value in [vtmp, os.join_path(vtmp, '.')] {
-		os.setenv('V3CACHE', cache_value, true)
-		cached_objects := shared_flag_cached_objects(obj_path)
-		assert cached_objects.len == 1, 'V3CACHE=${cache_value}: ${cached_objects.str()}'
-
-		mut occurrences := 0
-		for dir in shared_flag_object_cache_dirs() {
-			if os.real_path(dir) == canonical_cache_dir {
-				occurrences++
-			}
-		}
-		assert occurrences == 1, 'V3CACHE=${cache_value}: ${occurrences}'
-	}
-}
-
 fn shared_flag_library_postfix() string {
 	$if windows {
 		return '.dll'
@@ -376,45 +327,16 @@ fn shared_flag_library_postfix() string {
 	}
 }
 
-fn shared_flag_object_cache_dirs() []string {
-	mut roots := [os.vtmp_dir()]
-	if cache := os.getenv_opt('V3CACHE') {
-		if cache.len > 0 {
-			roots << cache
-		}
-	}
-	// V3CACHE may name the same directory as os.vtmp_dir(), either directly or
-	// through an alias/symlink. Canonicalize and deduplicate first, otherwise the
-	// walk below returns each cached object twice.
-	mut unique_roots := []string{}
-	for root in roots {
-		canonical_root := os.real_path(root)
-		if canonical_root !in unique_roots {
-			unique_roots << canonical_root
-		}
-	}
-	mut dirs := []string{}
-	for root in unique_roots {
-		for name in os.ls(root) or { []string{} } {
-			if name == 'v3_thirdparty_objs' || name.starts_with('v3_thirdparty_objs_') {
-				dir := os.join_path(root, name)
-				if dir !in dirs {
-					dirs << dir
-				}
-			}
-		}
-	}
-	return dirs
-}
-
 fn shared_flag_cached_objects(obj_path string) []string {
+	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	if !os.exists(cache_dir) {
+		return []
+	}
 	prefix := shared_flag_object_cache_prefix(obj_path)
 	mut found := []string{}
-	for cache_dir in shared_flag_object_cache_dirs() {
-		for path in os.walk_ext(cache_dir, '.o') {
-			if os.file_name(path).starts_with(prefix) {
-				found << path
-			}
+	for path in os.walk_ext(cache_dir, '.o') {
+		if os.file_name(path).starts_with(prefix) {
+			found << path
 		}
 	}
 	return found

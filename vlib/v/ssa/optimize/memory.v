@@ -11,8 +11,8 @@ import v.ssa
 // - stores to a stack slot that is never read and whose address never escapes
 //   are dropped.
 //
-// Zig leaves this to LLVM. Everything here is local to a block, so it needs no
-// memory SSA.
+// Zig leaves this to LLVM. Forward values along single-predecessor edges.
+// Store elimination stays local to each block.
 
 // MemoryRoots holds, indexed by value, the alloca each pointer derives from, and
 // by alloca whether it escapes or is read. The arrays are reused across
@@ -157,6 +157,7 @@ fn optimize_memory(mut m ssa.Module) {
 		escaped: []bool{len: m.values.len}
 		read:    []bool{len: m.values.len}
 	}
+	mut incoming := map[int][]MemoryEntry{}
 	mut known := []MemoryEntry{cap: memory_tracked_addresses}
 	mut pending := []MemoryEntry{cap: memory_tracked_addresses}
 	mut dead := []ssa.ValueID{}
@@ -166,10 +167,21 @@ fn optimize_memory(mut m ssa.Module) {
 			continue
 		}
 		memory_roots(m, fi, mut roots)
+		incoming.clear()
 		for blk_id in m.funcs[fi].blocks {
 			known.clear()
+			if entries := incoming[blk_id] {
+				known << entries
+			}
 			pending.clear()
 			optimize_memory_block(mut m, blk_id, &roots, mut known, mut pending, mut dead, mut dead_flag)
+			if m.target.arch == 'arm64' && known.len > 0 {
+				for succ in m.blocks[blk_id].succs {
+					if succ != m.funcs[fi].blocks[0] && m.blocks[succ].preds.len == 1 {
+						incoming[succ] = known.clone()
+					}
+				}
+			}
 		}
 		// Stores to slots nothing can ever read.
 		for blk_id in m.funcs[fi].blocks {
@@ -311,6 +323,9 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 			}
 			else {
 				if memory_operation_may_write(instr.op) {
+					if _ := m.arm64_bit_count(instr) {
+						continue
+					}
 					memory_forget_escaping(roots, mut known)
 					memory_forget_escaping(roots, mut pending)
 				}

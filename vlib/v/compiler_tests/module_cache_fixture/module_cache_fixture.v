@@ -74,13 +74,13 @@ pub fn create_module_cache_shipped_project(name string) string {
 }
 
 // compile_module_cache_project compiles a program with the module cache in `cache_dir`.
-pub fn compile_module_cache_project(v3_bin string, cache_dir string, main_file string, output string) {
-	compile_module_cache_project_with_flags(v3_bin, cache_dir, main_file, output, [])
+pub fn compile_module_cache_project(v_bin string, cache_dir string, main_file string, output string) {
+	compile_module_cache_project_with_flags(v_bin, cache_dir, main_file, output, [])
 }
 
 // compile_module_cache_project_with_flags is compile_module_cache_project with more flags.
-pub fn compile_module_cache_project_with_flags(v3_bin string, cache_dir string, main_file string, output string, flags []string) {
-	mut args := ['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+pub fn compile_module_cache_project_with_flags(v_bin string, cache_dir string, main_file string, output string, flags []string) {
+	mut args := ['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 		'-enable-globals']
 	args << flags
 	args << ['-o', output, main_file]
@@ -92,9 +92,9 @@ pub fn compile_module_cache_project_with_flags(v3_bin string, cache_dir string, 
 
 // run_cached_module_cache_project compiles and runs a program with the module cache in
 // `cache_dir`, and returns its output.
-pub fn run_cached_module_cache_project(v3_bin string, cache_dir string, main_file string) string {
+pub fn run_cached_module_cache_project(v_bin string, cache_dir string, main_file string) string {
 	result :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-silent', '-no-memory-limit', 'run', main_file])
 	if result.exit_code != 0 {
 		panic(result.output)

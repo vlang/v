@@ -377,6 +377,7 @@ fn arm64_c_side(opts Arm64CSideOptions) !Arm64CSide {
 }
 
 // Cache standalone C units when the compiler manifests a headerless build.
+const arm64_c_cache_directory = 'v3_thirdparty_objs'
 const arm64_c_object_cache_stats = &CObjectCacheStats{}
 
 // One record per process: it remembers `cc --version` and file signatures.
@@ -385,7 +386,7 @@ fn arm64_cache_stats() &CObjectCacheStats {
 }
 
 fn arm64_cache_dir() string {
-	return v3_object_cache_dir()
+	return os.join_path(os.vtmp_dir(), arm64_c_cache_directory)
 }
 
 fn arm64_text_hash(parts ...string) string {
@@ -456,7 +457,7 @@ fn arm64_cached_object(compiler string, args []string, text string, target pref.
 }
 
 fn arm64_cached_object_with(compiler string, args []string, text string, target pref.Target, mut stats CObjectCacheStats) ?string {
-	if !v3_native_compiler_cacheable(compiler) || !v3_native_compiler_args_cacheable(compiler, args) {
+	if !v_native_compiler_cacheable(compiler) || !v_native_compiler_args_cacheable(compiler, args) {
 		return none
 	}
 	_, object := arm64_cached_unit_paths(text) or { return none }
@@ -507,9 +508,9 @@ fn arm64_compile_unit_with(compiler string, args []string, text string, target p
 		os.write_file(staged, '')!
 	}
 	depfile_text := os.read_file(depfile) or { '' }
-	issue := v3_headerless_c_cache_issue(args, source, os.getwd(), depfile_text, text)
-	if no_cache || issue.len > 0 || !v3_native_compiler_cacheable(compiler)
-		|| !v3_native_compiler_args_cacheable(compiler, args) {
+	issue := v_headerless_c_cache_issue(args, source, os.getwd(), depfile_text, text)
+	if no_cache || issue.len > 0 || !v_native_compiler_cacheable(compiler)
+		|| !v_native_compiler_args_cacheable(compiler, args) {
 		if issue.len > 0 {
 			inputs.fail(issue)
 		}

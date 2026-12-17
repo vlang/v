@@ -16,7 +16,7 @@ V  source  code size: 196376 lines, 100 tokens, 1000 bytes'
 	assert stages.cgen_rss_kb == 0
 }
 
-fn test_parse_v3_stage_measurements() {
+fn test_parse_v_stage_measurements() {
 	output := '=== v3 benchmark ===
   parse setup/cache        6.18 ms       26 MB RSS       24 MB physical footprint       26 MB peak
   parse .vh                0.00 ms       26 MB RSS       24 MB physical footprint       26 MB peak

@@ -5,10 +5,10 @@ import v.cmdexec
 import v.tempname
 
 const callback_tests_dir = os.dir(@FILE)
-const callback_v3_dir = os.dir(callback_tests_dir)
-const callback_vlib_dir = os.dir(callback_v3_dir)
-const callback_v3_src = os.join_path(callback_v3_dir, 'v.v')
-const callback_compiler_dir = os.join_path(os.vtmp_dir(), 'v3_callback_userdata_${tempname.unique_token()}')
+const callback_v_dir = os.dir(callback_tests_dir)
+const callback_vlib_dir = os.dir(callback_v_dir)
+const callback_v_src = os.join_path(callback_v_dir, 'v.v')
+const callback_compiler_dir = os.join_path(os.vtmp_dir(), 'v_callback_userdata_${tempname.unique_token()}')
 
 fn testsuite_end() {
 	os.rmdir_all(callback_compiler_dir) or {}
@@ -17,7 +17,7 @@ fn testsuite_end() {
 fn callback_ownership_compiler() string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(callback_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(callback_v_src) {
 		return os.real_path(shared)
 	}
 	bin := os.join_path(callback_compiler_dir, 'ownership') + $if windows { '.exe' } $else { '' }
@@ -26,7 +26,7 @@ fn callback_ownership_compiler() string {
 	}
 	os.mkdir_all(callback_compiler_dir) or { panic(err) }
 	build := os.exec([@VEXE, '-d', 'ownership', '-gc', 'none', '-path',
-		'${callback_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, '${callback_v3_src}'])
+		'${callback_vlib_dir}' + '|@vlib|@vmodules', '-o', bin, '${callback_v_src}'])
 	assert build.exit_code == 0, build.output
 	return bin
 }
@@ -58,10 +58,10 @@ fn callback_adapter_names(generated string, prefix string) []string {
 }
 
 fn test_callback_userdata_fn_field_rejects_incompatible_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_callback_userdata_rejections_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_callback_userdata_rejections_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	v3_bin := callback_ownership_compiler()
+	v_bin := callback_ownership_compiler()
 	source := 'module main
 
 struct FrameConfig {
@@ -109,7 +109,7 @@ fn main() {
 '
 	src := callback_write_source(root, 'rejected_callbacks', source)
 	out := os.join_path(root, 'program')
-	compile := os.exec([v3_bin, src, '-b', 'c', '-nocolor', '-o', out])
+	compile := os.exec([v_bin, src, '-b', 'c', '-nocolor', '-o', out])
 	assert compile.exit_code != 0, compile.output
 	expected := {
 		'FrameConfig{frame: wrong_arity}':      'expected `fn (voidptr)`, not `fn (voidptr, int)`'
@@ -129,10 +129,10 @@ fn main() {
 }
 
 fn test_callback_userdata_fn_field_adapters() {
-	root := os.join_path(os.vtmp_dir(), 'v3_callback_userdata_adapters_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_callback_userdata_adapters_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	v3_bin := callback_ownership_compiler()
+	v_bin := callback_ownership_compiler()
 	good_code := 'module main
 
 __global C.user_data voidptr
@@ -247,7 +247,7 @@ fn main() {
 '
 	good_src := callback_write_source(root, 'good', good_code)
 	good_out := os.join_path(root, 'good')
-	good_compile := os.exec([v3_bin, '-enable-globals', '${good_src}', '-b', 'c', '-o', '${good_out}'])
+	good_compile := os.exec([v_bin, '-enable-globals', '${good_src}', '-b', 'c', '-o', '${good_out}'])
 	assert good_compile.exit_code == 0, good_compile.output
 	run := os.exec([good_out])
 	assert run.exit_code == 0, run.output
@@ -312,7 +312,7 @@ fn main() {
 }
 ')
 	autofree_out := os.join_path(root, 'autofree')
-	autofree_compile := os.exec([v3_bin, '-enable-globals', '-autofree', autofree_src, '-b', 'c',
+	autofree_compile := os.exec([v_bin, '-enable-globals', '-autofree', autofree_src, '-b', 'c',
 		'-o', autofree_out])
 	assert autofree_compile.exit_code == 0, autofree_compile.output
 	autofree_run := os.exec([autofree_out])
@@ -396,7 +396,7 @@ fn main() {
 }
 ')
 	symbol_out := os.join_path(root, 'callback_symbols_out')
-	symbol_compile := os.exec([v3_bin, symbol_src, '-b', 'c', '-o', symbol_out])
+	symbol_compile := os.exec([v_bin, symbol_src, '-b', 'c', '-o', symbol_out])
 	assert symbol_compile.exit_code == 0, symbol_compile.output
 	symbol_run := os.exec([symbol_out])
 	assert symbol_run.exit_code == 0, symbol_run.output
@@ -411,7 +411,7 @@ fn main() {
 }
 
 fn test_callback_parallel_wrapper_names_are_stable() {
-	root := os.join_path(os.vtmp_dir(), 'v3_callback_userdata_parallel_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_callback_userdata_parallel_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut src := strings.new_builder(128 * 1024)

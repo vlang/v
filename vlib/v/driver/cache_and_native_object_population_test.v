@@ -29,21 +29,22 @@ fn run_population_lock_helper() {
 	dir := os.getenv(population_helper_dir_env)
 	match os.getenv(population_helper_mode_env) {
 		'hold' {
-			if acquire_v3_cache_population_lock(dir) != .acquired {
+			if acquire_v_cache_population_lock(dir) != .acquired {
 				exit(2)
 			}
 			println('locked')
 			os.flush()
-			for _ in 0 .. 3000 {
+			release_wait := time.new_stopwatch()
+			for release_wait.elapsed() < 30 * time.second {
 				if os.exists(os.join_path(dir, 'release')) {
 					break
 				}
-				time.sleep(10 * time.millisecond)
+				time.sleep(time.millisecond)
 			}
 			exit(0)
 		}
 		'try' {
-			exit(match acquire_v3_cache_population_lock(dir) {
+			exit(match acquire_v_cache_population_lock(dir) {
 				.acquired { 0 }
 				.held_elsewhere { 1 }
 				.unusable { 4 }
@@ -51,23 +52,23 @@ fn run_population_lock_helper() {
 		}
 		'instance-check' {
 			os.setenv(instance_check_child_env, '1', true)
-			os.setenv(v3_internal_cache_population_wait_env, '1', true)
-			wait_for_v3_cache_population(dir)
+			os.setenv(v_internal_cache_population_wait_env, '1', true)
+			wait_for_v_cache_population(dir)
 			exit(0)
 		}
 		'handoff-parent' {
-			if acquire_v3_cache_population_lock(dir) != .acquired {
+			if acquire_v_cache_population_lock(dir) != .acquired {
 				exit(31)
 			}
 			os.setenv(population_helper_mode_env, 'handoff-child', true)
 			exit_with_child_build(os.executable(), []string{})
 		}
 		'handoff-child' {
-			if acquire_v3_cache_population_lock(dir) != .acquired {
+			if acquire_v_cache_population_lock(dir) != .acquired {
 				exit(34)
 			}
 			os.write_file(os.join_path(dir, 'child-executed'), '23') or { exit(35) }
-			release_v3_cache_population_lock()
+			release_v_cache_population_lock()
 			exit(23)
 		}
 		else {
@@ -116,11 +117,11 @@ fn population_test_state(root string, cold_modules []string, module_sources map[
 }
 
 fn test_large_cache_population_is_bounded() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_population_gate_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_population_gate_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
-		release_v3_cache_population_lock()
+		release_v_cache_population_lock()
 		os.rmdir_all(root) or {}
 	}
 	small := os.join_path(root, 'small.v')
@@ -134,35 +135,35 @@ fn test_large_cache_population_is_bounded() ! {
 	large := scoped_large_cold_cache_node_limit
 	// A graph beyond the scoped limit may populate the cache within these bounds.
 	warm := population_test_state(root, [], sources)
-	assert v3_large_cache_population(false, warm, large) == .populate
+	assert v_large_cache_population(false, warm, large) == .populate
 	// Existing cache hits are not limited by cold-population bounds.
-	assert v3_large_cache_population(false, warm, limit) == .populate
-	assert v3_large_cache_population(true, warm, compiler_limit) == .populate
-	assert v3_large_cache_population(false, warm, limit - 1) == .populate
-	assert v3_large_cache_population(true, warm, compiler_limit - 1) == .populate
+	assert v_large_cache_population(false, warm, limit) == .populate
+	assert v_large_cache_population(true, warm, compiler_limit) == .populate
+	assert v_large_cache_population(false, warm, limit - 1) == .populate
+	assert v_large_cache_population(true, warm, compiler_limit - 1) == .populate
 	// Nothing to publish: no lock is needed.
-	assert !os.exists(os.join_path(warm.manager.dir, v3_cache_population_lock_name))
+	assert !os.exists(os.join_path(warm.manager.dir, v_cache_population_lock_name))
 
 	// A native bridge with no builtin bundle uses the bounded whole-program path.
 	mut bridge := population_test_state(root, ['builtin', 'small'], sources)
 	bridge.native_bridge = true
-	assert v3_large_cache_population(false, bridge, large) == .bypass
-	assert !os.exists(os.join_path(bridge.manager.dir, v3_cache_population_lock_name))
+	assert v_large_cache_population(false, bridge, large) == .bypass
+	assert !os.exists(os.join_path(bridge.manager.dir, v_cache_population_lock_name))
 	bridge.bundle_valid = true
 	bridge.parsed_from_source.delete('builtin')
-	assert v3_large_cache_population(false, bridge, large) == .populate
-	release_v3_cache_population_lock()
+	assert v_large_cache_population(false, bridge, large) == .populate
+	release_v_cache_population_lock()
 
 	cold := population_test_state(root, ['small'], sources)
-	assert v3_large_cache_population(false, cold, large) == .populate
-	assert v3_large_cache_population(false, cold, limit - 1) == .populate
+	assert v_large_cache_population(false, cold, large) == .populate
+	assert v_large_cache_population(false, cold, limit - 1) == .populate
 	// Cold population above the bound keeps the bypass.
-	assert v3_large_cache_population(false, cold, limit) == .bypass
-	assert v3_large_cache_population(true, cold, compiler_limit) == .bypass
-	assert os.exists(os.join_path(cold.manager.dir, v3_cache_population_lock_name))
+	assert v_large_cache_population(false, cold, limit) == .bypass
+	assert v_large_cache_population(true, cold, compiler_limit) == .bypass
+	assert os.exists(os.join_path(cold.manager.dir, v_cache_population_lock_name))
 	// Asking again keeps the lock this build already holds. (On POSIX a process can
 	// take its own record lock again anyway; Windows refuses a second handle.)
-	assert v3_large_cache_population(false, cold, limit - 1) == .populate
+	assert v_large_cache_population(false, cold, limit - 1) == .populate
 
 	// The sources of every imported module count, cached or not, each file once.
 	huge := os.join_path(root, 'huge.v')
@@ -171,24 +172,24 @@ fn test_large_cache_population_is_bounded() ! {
 	huge_sources['huge'] = [huge]
 	too_large := population_test_state(root, ['small'], huge_sources)
 	os.truncate(huge, u64(large_cold_cache_population_source_limit + 1 - os.file_size(small)))!
-	assert v3_cache_module_source_bytes(too_large) == large_cold_cache_population_source_limit + 1
-	assert v3_large_cache_population(false, too_large, limit - 1) == .bypass
+	assert v_cache_module_source_bytes(too_large) == large_cold_cache_population_source_limit + 1
+	assert v_large_cache_population(false, too_large, limit - 1) == .bypass
 	// The limit itself is admitted.
 	os.truncate(huge, u64(large_cold_cache_population_source_limit - os.file_size(small)))!
-	assert v3_cache_module_source_bytes(too_large) == large_cold_cache_population_source_limit
-	assert v3_large_cache_population(false, too_large, limit - 1) == .populate
+	assert v_cache_module_source_bytes(too_large) == large_cold_cache_population_source_limit
+	assert v_large_cache_population(false, too_large, limit - 1) == .populate
 	// Compiler-module tests retain lower node and source bounds.
 	os.truncate(huge, u64(compiler_tree_large_cold_cache_source_limit + 1 - os.file_size(small)))!
-	assert v3_large_cache_population(true, too_large, limit - 1) == .bypass
+	assert v_large_cache_population(true, too_large, limit - 1) == .bypass
 	os.truncate(huge, u64(compiler_tree_large_cold_cache_source_limit - os.file_size(small)))!
-	assert v3_large_cache_population(true, too_large, compiler_limit - 1) == .populate
+	assert v_large_cache_population(true, too_large, compiler_limit - 1) == .populate
 	// The builtin bundle counts too.
 	bundled := V3ModuleCacheState{
 		manager:        too_large.manager
 		module_sources: sources
 		bundle_sources: [small, huge]
 	}
-	assert v3_cache_module_source_bytes(bundled) == os.file_size(small) + os.file_size(huge)
+	assert v_cache_module_source_bytes(bundled) == os.file_size(small) + os.file_size(huge)
 }
 
 fn test_large_cache_population_keeps_the_bypass_without_a_usable_lock() ! {
@@ -196,10 +197,10 @@ fn test_large_cache_population_keeps_the_bypass_without_a_usable_lock() ! {
 		// Windows has no portable way here to make a file unwritable to its owner.
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_population_readonly_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_population_readonly_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
-		release_v3_cache_population_lock()
+		release_v_cache_population_lock()
 		os.chmod(root, 0o755) or {}
 		os.rmdir_all(root) or {}
 	}
@@ -213,61 +214,62 @@ fn test_large_cache_population_keeps_the_bypass_without_a_usable_lock() ! {
 		// Running as root: permissions do not stop it.
 		return
 	}
-	assert acquire_v3_cache_population_lock(state.manager.dir) == .unusable
-	assert v3_large_cache_population(true, state, scoped_large_cold_cache_node_limit) == .bypass
+	assert acquire_v_cache_population_lock(state.manager.dir) == .unusable
+	assert v_large_cache_population(true, state, scoped_large_cold_cache_node_limit) == .bypass
 }
 
 fn test_one_build_at_a_time_holds_the_population_lock() {
-	root := os.join_path(os.vtmp_dir(), 'v3_population_lock_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_population_lock_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
-		release_v3_cache_population_lock()
+		release_v_cache_population_lock()
 		os.rmdir_all(root) or {}
 	}
 	state := population_test_state(root, ['types'], map[string][]string{})
 	dir := state.manager.dir
-	assert acquire_v3_cache_population_lock(dir) == .acquired
+	assert acquire_v_cache_population_lock(dir) == .acquired
 	assert !other_build_gets_population_lock(dir)
 	// Releasing it lets the build that this one waits for take it.
-	release_v3_cache_population_lock()
+	release_v_cache_population_lock()
 	assert other_build_gets_population_lock(dir)
 
 	mut holder := new_population_lock_helper(dir, 'hold')
 	holder.run()
 	mut output := ''
-	for _ in 0 .. 500 {
+	lock_wait := time.new_stopwatch()
+	for lock_wait.elapsed() < 5 * time.second {
 		if holder.is_pending(.stdout) {
 			output += holder.stdout_read()
 		}
 		if output.contains('locked') || !holder.is_alive() {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert output.contains('locked')
-	assert acquire_v3_cache_population_lock(dir) == .held_elsewhere
-	assert v3_large_cache_population(true, state, scoped_large_cold_cache_node_limit) == .contended
+	assert acquire_v_cache_population_lock(dir) == .held_elsewhere
+	assert v_large_cache_population(true, state, scoped_large_cold_cache_node_limit) == .contended
 	// The process that checks the instances of a build's generics follows its
 	// build, which holds the lock.
 	os.setenv(instance_check_child_env, '1', true)
-	child_decision := v3_large_cache_population(true, state, scoped_large_cold_cache_node_limit)
+	child_decision := v_large_cache_population(true, state, scoped_large_cold_cache_node_limit)
 	os.unsetenv(instance_check_child_env)
 	assert child_decision == .populate
 	// The holder exits without releasing the lock: the system releases it.
 	os.write_file(os.join_path(dir, 'release'), '')!
 	holder.wait()
 	holder.close()
-	assert acquire_v3_cache_population_lock(dir) == .acquired
+	assert acquire_v_cache_population_lock(dir) == .acquired
 }
 
 fn test_instance_check_process_does_not_wait_for_its_parents_population_lock() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_population_instance_check_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_population_instance_check_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
-		release_v3_cache_population_lock()
+		release_v_cache_population_lock()
 		os.rmdir_all(root) or {}
 	}
-	assert acquire_v3_cache_population_lock(root) == .acquired
+	assert acquire_v_cache_population_lock(root) == .acquired
 	mut child := new_population_lock_helper(root, 'instance-check')
 	child.run()
 	defer {
@@ -276,11 +278,12 @@ fn test_instance_check_process_does_not_wait_for_its_parents_population_lock() !
 		}
 		child.close()
 	}
-	for _ in 0 .. 300 {
+	exit_wait := time.new_stopwatch()
+	for exit_wait.elapsed() < 3 * time.second {
 		if !child.is_alive() {
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert !child.is_alive(), 'the checker waited for the lock held by its parent'
 	child.wait()
@@ -288,7 +291,7 @@ fn test_instance_check_process_does_not_wait_for_its_parents_population_lock() !
 }
 
 fn test_child_build_releases_the_population_lock() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_population_child_handoff_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_population_child_handoff_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -306,12 +309,13 @@ fn run_native_object_population_helper(root string) {
 	index := os.getenv('V_NATIVE_OBJECT_POPULATION_INDEX')
 	os.write_file(os.join_path(root, 'ready_${index}'), '') or { panic(err) }
 	mut ready := false
-	for _ in 0 .. 1000 {
+	start_wait := time.new_stopwatch()
+	for start_wait.elapsed() < 10 * time.second {
 		if os.is_file(os.join_path(root, 'start')) {
 			ready = true
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	if !ready {
 		exit(2)
@@ -354,12 +358,13 @@ fn run_native_object_population_wave(root string) ![]int {
 		processes << process
 	}
 	mut ready := false
-	for _ in 0 .. 1000 {
+	ready_wait := time.new_stopwatch()
+	for ready_wait.elapsed() < 10 * time.second {
 		if [0, 1, 2].all(os.is_file(os.join_path(root, 'ready_${it}'))) {
 			ready = true
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	assert ready, 'native object helpers did not reach the start gate'
 	os.write_file(os.join_path(root, 'start'), '')!
@@ -486,7 +491,7 @@ done
 }
 
 fn test_cached_collision_identity_requires_a_valid_header_for_the_same_sources() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cache_collision_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cache_collision_identity_${os.getpid()}')
 	saved := os.getenv_opt('V3CACHE')
 	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
 	defer {
@@ -515,13 +520,13 @@ fn test_cached_collision_identity_requires_a_valid_header_for_the_same_sources()
 		}
 		reader := modulecache.new_manager(root, mode, mode != 'disabled', '', '')
 		files := if mode == 'other_directory' { [other] } else { [source] }
-		assert v3_cached_collision_identity(&reader, 'first.internal', 'internal', files) == if mode == 'valid' {
+		assert v_cached_collision_identity(&reader, 'first.internal', 'internal', files) == if mode == 'valid' {
 			'internal'
 		} else {
 			'first.internal'
 		}, mode
 		// A module already using its full name never adopts another identity.
-		assert v3_cached_collision_identity(&reader, 'first.internal', 'first.internal', files) == 'first.internal'
+		assert v_cached_collision_identity(&reader, 'first.internal', 'first.internal', files) == 'first.internal'
 	}
 }
 
@@ -608,7 +613,7 @@ const scope_signature = [
 fn test_interface_scope_module_facts_keep_exact_numeric_names_and_last_value() {
 	short_id := flat.source_type_id('DriverScopeNumeric')
 	generic_id := flat.source_type_id('DriverScopeNumeric[int]')
-	scopes := parse_v3_interface_scopes('#module DriverScopeNumeric=first\n#module DriverScopeNumeric=second\n#module DriverScopeNumeric[int]=generic\n#module EmptyOwner=')
+	scopes := parse_v_interface_scopes('#module DriverScopeNumeric=first\n#module DriverScopeNumeric=second\n#module DriverScopeNumeric[int]=generic\n#module EmptyOwner=')
 	assert scopes.modules[short_id] == 'second'
 	assert scopes.modules[generic_id] == 'generic'
 	assert scopes.declaring_module(short_id) == 'second'
@@ -627,7 +632,7 @@ fn visible_modules(names ...string) map[string]bool {
 }
 
 fn test_module_signature_holds_the_interfaces_of_the_visible_modules() {
-	scopes := parse_v3_interface_scopes(scope_signature)
+	scopes := parse_v_interface_scopes(scope_signature)
 	assert flat.TypeTextList{ ids: scopes.names }.names() == ['IError', 'Shape', 'io.Reader',
 		'io.Writer', 'log.Logger']
 	// `builtin` sees its own interface, and neither those of the modules that it
@@ -647,8 +652,8 @@ fn test_module_signature_holds_the_interfaces_of_the_visible_modules() {
 }
 
 fn test_module_signature_does_not_change_with_the_interfaces_of_the_program() {
-	scopes := parse_v3_interface_scopes(scope_signature)
-	other := parse_v3_interface_scopes(scope_signature.replace('Shape=Circle,Square', 'Shape=Circle,Square,Triangle') +
+	scopes := parse_v_interface_scopes(scope_signature)
+	other := parse_v_interface_scopes(scope_signature.replace('Shape=Circle,Square', 'Shape=Circle,Square,Triangle') +
 		'\nPlugin=Circle\n#module Plugin=main\n#module Triangle=main')
 	for visible in [visible_modules(), visible_modules('io'), visible_modules('io', 'os', 'log')] {
 		assert scopes.module_signature(visible) == other.module_signature(visible)
@@ -656,8 +661,8 @@ fn test_module_signature_does_not_change_with_the_interfaces_of_the_program() {
 }
 
 fn test_module_signature_changes_with_an_implementer_of_a_visible_interface() {
-	scopes := parse_v3_interface_scopes(scope_signature)
-	other := parse_v3_interface_scopes(scope_signature.replace('io.Writer=os.File', 'io.Writer=os.File,Sink') +
+	scopes := parse_v_interface_scopes(scope_signature)
+	other := parse_v_interface_scopes(scope_signature.replace('io.Writer=os.File', 'io.Writer=os.File,Sink') +
 		'\n#module Sink=main')
 	assert scopes.module_signature(visible_modules()) == other.module_signature(visible_modules())
 	assert scopes.module_signature(visible_modules('io')) != other.module_signature(visible_modules('io'))
@@ -665,8 +670,8 @@ fn test_module_signature_changes_with_an_implementer_of_a_visible_interface() {
 
 fn test_builtin_object_signature_does_not_depend_on_error_implementers() {
 	signature := scope_signature + '\n#reach MyErr=Shape'
-	scopes := parse_v3_interface_scopes(signature)
-	other := parse_v3_interface_scopes(signature.replace('IError=Error,MessageError,io.Eof,MyErr',
+	scopes := parse_v_interface_scopes(signature)
+	other := parse_v_interface_scopes(signature.replace('IError=Error,MessageError,io.Eof,MyErr',
 		'IError=Error,MessageError,io.Eof,OtherErr').replace('Shape=Circle,Square',
 		'Shape=Circle,Square,Triangle') + '\n#module OtherErr=main\n#reach OtherErr=Shape')
 	assert scopes.object_signature(visible_modules(), true) == '#builtin IError=Error=1938660593,MessageError=71273906'
@@ -674,12 +679,12 @@ fn test_builtin_object_signature_does_not_depend_on_error_implementers() {
 	// Imported module objects can inspect error payloads and retain their scope.
 	assert scopes.module_signature(visible_modules()) != other.module_signature(visible_modules())
 	// Other visible interfaces still affect the bundle's generated helpers.
-	changed_reader := parse_v3_interface_scopes(signature.replace('io.Reader=io.BufferedReader,os.File,Feed',
+	changed_reader := parse_v_interface_scopes(signature.replace('io.Reader=io.BufferedReader,os.File,Feed',
 		'io.Reader=io.BufferedReader,os.File,Feed,OtherReader'))
 	assert scopes.object_signature(visible_modules('io'), true) != changed_reader.object_signature(visible_modules('io'), true)
 	// A project module named `hash` is not the builtin bundle.
 	state := V3ModuleCacheState{}
-	assert v3_cached_object_alias_signature('', scopes, state, ['hash'], []) != v3_cached_object_alias_signature('', other, state, [
+	assert v_cached_object_alias_signature('', scopes, state, ['hash'], []) != v_cached_object_alias_signature('', other, state, [
 		'hash',
 	], [])
 }
@@ -696,13 +701,13 @@ fn test_builtin_object_signature_retains_error_dispatch_collisions() {
 		ids := types.stable_interface_type_ids([collision_id, builtin_id])
 		assert ids[builtin_id] != types.stable_interface_type_ids([builtin_id])[builtin_id]
 		original := 'IError=${builtin_name}\n#module ${builtin_name}=builtin\n#module IError=builtin'
-		scopes := parse_v3_interface_scopes(original)
-		changed := parse_v3_interface_scopes(original.replace('IError=${builtin_name}',
+		scopes := parse_v_interface_scopes(original)
+		changed := parse_v_interface_scopes(original.replace('IError=${builtin_name}',
 			'IError=${colliding_name},${builtin_name}') + '\n#module ${colliding_name}=main')
 		assert scopes.object_signature(visible_modules(), true) != changed.object_signature(visible_modules(), true)
 		assert changed.object_signature(visible_modules(), true) == changed.module_signature(visible_modules())
 	}
-	unknown := parse_v3_interface_scopes('IError=Mystery\n#module IError=builtin')
+	unknown := parse_v_interface_scopes('IError=Mystery\n#module IError=builtin')
 	assert unknown.object_signature(visible_modules(), true) == 'IError=Mystery'
 }
 
@@ -711,7 +716,7 @@ fn test_builtin_object_signature_retains_error_dispatch_collisions() {
 // to print them, handles the `Shape` inside a `Feed` as well.
 fn test_module_signature_follows_the_fields_of_implementers_from_outside() {
 	signature := scope_signature + '\n#reach Feed=Shape\n#reach io.BufferedReader=io.Reader\n#reach os.File=log.Logger'
-	scopes := parse_v3_interface_scopes(signature)
+	scopes := parse_v_interface_scopes(signature)
 	assert flat.TypeTextList{ ids: scopes.reach[flat.source_type_id('Feed')] }.names() == ['Shape']
 	// `os.File` is not visible from `io`, so its `log.Logger` counts too.
 	assert scopes.module_signature(visible_modules('io')) == [
@@ -743,7 +748,7 @@ fn test_module_signature_adds_an_interface_that_implements_a_visible_one() {
 		'#module IError=builtin',
 		'#module Stream=main',
 	].join('\n')
-	scopes := parse_v3_interface_scopes(signature)
+	scopes := parse_v_interface_scopes(signature)
 	assert scopes.module_signature(visible_modules('io')) == [
 		'IError=Error',
 		'Stream=Feed',
@@ -753,25 +758,25 @@ fn test_module_signature_adds_an_interface_that_implements_a_visible_one() {
 
 fn test_module_signature_keeps_every_list_when_a_fact_is_missing() {
 	// Nothing says which module declares `Mystery`: every module may see it.
-	unknown_owner := parse_v3_interface_scopes('IError=Error\nMystery=Thing\n#module Error=builtin\n#module IError=builtin')
+	unknown_owner := parse_v_interface_scopes('IError=Error\nMystery=Thing\n#module Error=builtin\n#module IError=builtin')
 	assert unknown_owner.module_signature(visible_modules()) == 'IError=Error\nMystery=Thing'
 	// An implementer reaches an interface that has no list.
 	signature := 'IError=Error,MyErr\nShape=Circle\n#module Circle=main\n#module Error=builtin\n#module IError=builtin\n#module MyErr=main\n#module Shape=main\n#reach MyErr=Missing'
-	unknown_reach := parse_v3_interface_scopes(signature)
+	unknown_reach := parse_v_interface_scopes(signature)
 	assert unknown_reach.module_signature(visible_modules()) == signature
 }
 
 fn test_interface_scopes_split_generic_names_at_the_right_commas() {
-	assert flat.TypeTextList{ ids: v3_split_type_names('a,b[c, d],e[f[g,h]],i') }.names() == [
+	assert flat.TypeTextList{ ids: v_split_type_names('a,b[c, d],e[f[g,h]],i') }.names() == [
 		'a',
 		'b[c, d]',
 		'e[f[g,h]]',
 		'i',
 	]
-	assert v3_split_type_names('') == []u32{}
-	assert flat.source_type_name(v3_interface_line_name('Box[map[string]int]=Crate')) == 'Box[map[string]int]'
-	assert flat.source_type_name(v3_interface_line_name('#module Box=main')) == '#module Box'
-	scopes := parse_v3_interface_scopes('lists.Seq[K, V]=lists.Pair[K, V],Mine[int, string]\n#module Mine[int, string]=main\n#reach Mine[int, string]=lists.Seq[K, V]')
+	assert v_split_type_names('') == []u32{}
+	assert flat.source_type_name(v_interface_line_name('Box[map[string]int]=Crate')) == 'Box[map[string]int]'
+	assert flat.source_type_name(v_interface_line_name('#module Box=main')) == '#module Box'
+	scopes := parse_v_interface_scopes('lists.Seq[K, V]=lists.Pair[K, V],Mine[int, string]\n#module Mine[int, string]=main\n#reach Mine[int, string]=lists.Seq[K, V]')
 	assert flat.TypeTextList{ ids: scopes.names }.names() == ['lists.Seq[K, V]']
 	assert scopes.modules[flat.source_type_id('Mine[int, string]')] == 'main'
 	assert scopes.declaring_module(flat.source_type_id('lists.Seq[K, V]')) == 'lists'
@@ -782,13 +787,13 @@ fn test_interface_scopes_split_generic_names_at_the_right_commas() {
 // The object itself is named by the C generated for the module, whatever program
 // that C was generated for.
 fn test_cached_object_content_signature_depends_on_the_generated_c_only() {
-	base := v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', []string{},
+	base := v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', []string{},
 		false, '')
-	assert v3_cached_object_content_signature(base, 'aa') != v3_cached_object_content_signature(base,
+	assert v_cached_object_content_signature(base, 'aa') != v_cached_object_content_signature(base,
 		'ab')
-	prod := v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '-O2', '', '',
+	prod := v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '-O2', '', '',
 		[]string{}, false, '')
-	assert v3_cached_object_content_signature(base, 'aa') != v3_cached_object_content_signature(prod,
+	assert v_cached_object_content_signature(base, 'aa') != v_cached_object_content_signature(prod,
 		'aa')
 }
 
@@ -852,30 +857,30 @@ static int specialization_adapter(int value) { return specialization_target(valu
 static int support_adapter(int value) { return support_target(value); }
 static int prefix_adapter(int value) { return prefix_target(value); }
 static int imported_adapter(int value) { return imported_target(value); }
-typedef void (*__v3_callback_identity_fn)(void);
-static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)main_adapter) { return (__v3_callback_identity_fn)main_target; }
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)imported_adapter) { return (__v3_callback_identity_fn)imported_target; }
-	return __v3_identity_candidate;
+typedef void (*__v_callback_identity_fn)(void);
+static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {
+	if (__v_identity_candidate == (__v_callback_identity_fn)main_adapter) { return (__v_callback_identity_fn)main_target; }
+	if (__v_identity_candidate == (__v_callback_identity_fn)imported_adapter) { return (__v_callback_identity_fn)imported_target; }
+	return __v_identity_candidate;
 }
 /* V3CACHE_PROGRAM_WRAPPERS_END */
 static int (*prefix_callback)(int) = prefix_adapter;
 static int prefix_helper(int value) { return prefix_callback(value); }
 /* V3CACHE_BODY_BEGIN */
-/* V3CACHE_MODULE __v3_program_specializations */
+/* V3CACHE_MODULE __v_program_specializations */
 int specialization(void) { return specialization_adapter(2); }
-/* V3CACHE_MODULE __v3_program_support */
+/* V3CACHE_MODULE __v_program_support */
 int support(void) { return support_adapter(3); }
 /* V3CACHE_MODULE main */
 int main(void) {
-	__v3_callback_identity((__v3_callback_identity_fn)main_adapter);
+	__v_callback_identity((__v_callback_identity_fn)main_adapter);
 	return main_adapter(1) + specialization() + support() + prefix_helper(4);
 }
 /* V3CACHE_MODULE imported */
 int imported(void) { return imported_adapter(5); }
 /* V3CACHE_BODY_END */
 '
-	prepared := prepare_v3_module_cache(generated, &used, &used, &tc, '-std=gnu11', '',
+	prepared := prepare_v_module_cache(generated, &used, &used, &tc, '-std=gnu11', '',
 		'', '', []string{}, false, '', 'wrappers', unsafe { nil }, mut state)!
 	// The executable, saved prefix and declaration plans must agree. A cached
 	// module owns imported_adapter; no program unit may retain its stale target.
@@ -887,8 +892,8 @@ int imported(void) { return imported_adapter(5); }
 		}
 		assert source.contains('static int (*prefix_callback)(int) = prefix_adapter;'), source
 		assert source.contains('static int prefix_helper(int value)'), source
-		assert source.contains('(__v3_callback_identity_fn)main_adapter) { return'), source
-		assert source.contains('\treturn __v3_identity_candidate;'), source
+		assert source.contains('(__v_callback_identity_fn)main_adapter) { return'), source
+		assert source.contains('\treturn __v_identity_candidate;'), source
 	}
 }
 
@@ -926,7 +931,7 @@ fn test_shared_compiler_identity_survives_different_v_build_hashes() ! {
 		assert result.exit_code == 0, result.output
 		metadata := result.output.trim_space()
 		assert metadata.starts_with(build_hash + ':'), metadata
-		identities << v3_shared_file_metadata_identity(metadata)
+		identities << v_shared_file_metadata_identity(metadata)
 	}
 	assert identities[0] == identities[1], identities.str()
 }
@@ -946,9 +951,9 @@ fn test_shared_file_identity_checks_contents_without_metadata() ! {
 	}
 	os.setenv('V3_TEST_NO_FILE_METADATA', file, true)
 	os.write_file(file, 'old compiler')!
-	before := v3_shared_file_identity(file)
+	before := v_shared_file_identity(file)
 	os.write_file(file, 'new compiler')!
-	assert before != v3_shared_file_identity(file)
+	assert before != v_shared_file_identity(file)
 }
 
 fn test_module_objects_are_reused_across_compiler_configurations() ! {
@@ -967,21 +972,21 @@ fn test_module_objects_are_reused_across_compiler_configurations() ! {
 	compiler := V3CachedObjectCompiler{ path: cc }
 	state := V3ModuleCacheState{ silent: true }
 	source := '#ifndef VALUE\n#define VALUE 42\n#endif\nint shared_value(void) { return VALUE; }\n'
-	assert compile_v3_cached_object(compiler, old, source, '', '', '', '', [], false, {
+	assert compile_v_cached_object(compiler, old, source, '', '', '', '', [], false, {
 		os.join_path(root, 'old_compiler', 'sample.vh'): 'same interface'
 	}, &state, 'sample')!
-	assert !compile_v3_cached_object(compiler, updated, source, '', '', '', '', [], false, {
+	assert !compile_v_cached_object(compiler, updated, source, '', '', '', '', [], false, {
 		os.join_path(root, 'new_compiler', 'sample.vh'): 'same interface'
 	}, &state, 'sample')!
 	assert os.read_file(old.object)! == os.read_file(updated.object)!
 	assert_shared_object_value(cc, root, updated.object, 42)!
 	// Identical C with different macro flags must be compiled separately.
-	assert compile_v3_cached_object(compiler, updated, source, '', '', '', '', ['-DVALUE=17'], false, {}, &state, 'sample')!
+	assert compile_v_cached_object(compiler, updated, source, '', '', '', '', ['-DVALUE=17'], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, 17)!
 	// The objects were hard links of one file; the other configuration keeps its object.
 	assert_shared_object_value(cc, root, old.object, 42)!
 	// Updated generated code also gets a new object.
-	assert compile_v3_cached_object(compiler, updated, 'int shared_value(void) { return 23; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v_cached_object(compiler, updated, 'int shared_value(void) { return 23; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, 23)!
 }
 
@@ -1003,18 +1008,18 @@ fn test_shared_module_objects_validate_native_inputs_and_corruption() ! {
 	mut dependencies := {
 		header: modulecache.file_signature(header)
 	}
-	assert compile_v3_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
-	assert !compile_v3_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
+	assert compile_v_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
+	assert !compile_v_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
 	os.write_file(header, '#define NATIVE_VALUE 17\n')!
 	dependencies[header] = modulecache.file_signature(header)
-	assert compile_v3_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
+	assert compile_v_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
 	assert_shared_object_value(cc, root, entry.object, 17)!
-	pooled := v3_shared_module_object(entry, compiler, v3_cached_c_unit_source(source, false), v3_cached_object_compile_signature(compiler, '', '', '', '', [], false, ''), dependencies)
+	pooled := v_shared_module_object(entry, compiler, v_cached_c_unit_source(source, false), v_cached_object_compile_signature(compiler, '', '', '', '', [], false, ''), dependencies)
 	os.write_file(pooled.object, 'broken object')!
-	assert compile_v3_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
+	assert compile_v_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
 	assert_shared_object_value(cc, root, entry.object, 17)!
 	os.write_file(pooled.c_source, 'broken C source')!
-	assert compile_v3_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
+	assert compile_v_cached_object(compiler, entry, source, '', '', '', '', [], false, dependencies, &state, 'sample')!
 	assert_shared_object_value(cc, root, entry.object, 17)!
 }
 
@@ -1034,17 +1039,17 @@ fn test_shared_module_objects_ignore_unused_build_hash_literals() ! {
 	compiler := V3CachedObjectCompiler{ path: cc }
 	state := V3ModuleCacheState{ silent: true }
 	prefix := 'typedef struct { const char *str; int len; int is_lit; } string;\n'
-	old_literal := 'static const string _v3_lit_old = { "old hash", 8, 1 };\n'
-	new_literal := 'static const string _v3_lit_new = { "new hash", 8, 1 };\n'
+	old_literal := 'static const string _v_lit_old = { "old hash", 8, 1 };\n'
+	new_literal := 'static const string _v_lit_new = { "new hash", 8, 1 };\n'
 	body := 'int shared_value(void) { return 42; }\n'
-	assert compile_v3_cached_object(compiler, old, prefix + old_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
-	assert !compile_v3_cached_object(compiler, updated, prefix + new_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v_cached_object(compiler, old, prefix + old_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
+	assert !compile_v_cached_object(compiler, updated, prefix + new_literal + body, '', '', '', '', [], false, {}, &state, 'sample')!
 	assert os.read_file(old.c_source)! == os.read_file(updated.c_source)!
 	assert_shared_object_value(cc, root, updated.object, 42)!
 	// A module that actually returns the build hash must retain the new literal.
-	assert compile_v3_cached_object(compiler, updated, prefix + new_literal + 'int shared_value(void) { return _v3_lit_new.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v_cached_object(compiler, updated, prefix + new_literal + 'int shared_value(void) { return _v_lit_new.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, int(`n`))!
-	assert compile_v3_cached_object(compiler, updated, prefix + old_literal + 'int shared_value(void) { return _v3_lit_old.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
+	assert compile_v_cached_object(compiler, updated, prefix + old_literal + 'int shared_value(void) { return _v_lit_old.str[0]; }\n', '', '', '', '', [], false, {}, &state, 'sample')!
 	assert_shared_object_value(cc, root, updated.object, int(`o`))!
 }
 
@@ -1083,12 +1088,12 @@ fn test_bundled_tinycc_version_is_recorded_with_its_identity() {
 	if asked.exit_code != 0 {
 		return
 	}
-	first := v3_c_compiler_version(path, @VEXEROOT)
-	second := v3_c_compiler_version(path, @VEXEROOT)
+	first := v_c_compiler_version(path, @VEXEROOT)
+	second := v_c_compiler_version(path, @VEXEROOT)
 	assert first.exit_code == 0 && second.exit_code == 0
 	assert first.output == asked.output
 	assert second.output == asked.output
-	marker := v3_tcc_probe_marker('version', path, ['--version'], @VEXEROOT)
+	marker := v_tcc_probe_marker('version', path, ['--version'], @VEXEROOT)
 	if marker.len > 0 {
 		assert os.read_file(marker) or { '' } == '0\n${asked.output}'
 	}
@@ -1104,13 +1109,13 @@ fn test_cache_file_placement_replaces_files_and_reports_failures() ! {
 	os.link(destination, link)!
 	temporary := os.join_path(root, 'sample.o.tmp')
 	os.write_file(temporary, 'new object')!
-	v3_place_cache_file(temporary, destination)!
+	v_place_cache_file(temporary, destination)!
 	assert os.read_file(destination)! == 'new object'
 	assert !os.exists(temporary)
 	// The destination gets another file: a hard link of the old one keeps its contents.
 	assert os.read_file(link)! == 'old object'
 	// A move that fails does not leave another file in place as if it were the new one.
 	mut failed := false
-	v3_place_cache_file(os.join_path(root, 'missing.o'), destination) or { failed = true }
+	v_place_cache_file(os.join_path(root, 'missing.o'), destination) or { failed = true }
 	assert failed
 }

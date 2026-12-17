@@ -7,7 +7,7 @@ struct OwnershipV3InterfacePayload {
 	is_boxed bool
 }
 
-fn drop_owned_v3_interface[T](value T) {
+fn drop_owned_v_interface[T](value T) {
 	$if T.unaliased_typ is $interface {
 		mut owned := value
 		raw_interface := unsafe { &OwnershipV3InterfacePayload(voidptr(&owned)) }
@@ -20,7 +20,7 @@ fn drop_owned_v3_interface[T](value T) {
 }
 
 fn drop_owned_interface[T](value T) {
-	drop_owned_v3_interface(value)
+	drop_owned_v_interface(value)
 }
 
 // drop_owned_result_error_interface destroys a boxed error. Pointer-backed errors

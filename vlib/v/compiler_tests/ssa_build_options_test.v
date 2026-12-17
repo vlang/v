@@ -7,7 +7,7 @@ import v.types
 
 // parse_checked reads parse checked input for v3 tests.
 fn parse_checked(name string, source string) (&flat.FlatAst, &types.TypeChecker) {
-	src := os.join_path(os.temp_dir(), 'v3_ssa_buildopts_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_ssa_buildopts_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)

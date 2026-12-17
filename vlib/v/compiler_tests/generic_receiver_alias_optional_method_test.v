@@ -37,7 +37,7 @@ fn test_optional_method_on_generic_receiver_keeps_alias_specialization() {
 		eprintln('skipping generic receiver alias test: cc is unavailable')
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_receiver_alias_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_receiver_alias_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

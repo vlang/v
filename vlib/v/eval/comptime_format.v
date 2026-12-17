@@ -327,10 +327,15 @@ fn comptime_float_fixed(value f64, precision int, trim bool) string {
 		return comptime_trim_float(comptime_float_scientific(value,
 			if precision > 0 { precision - 1 } else { 0 }, false))
 	}
-	// The C backend rounds the shortest decimal after adding half a unit.
-	// Reuse the same conversion rather than a host printf or locale-sensitive API.
-	rounder := 0.5 * math.pow(10.0, -f64(if precision > 35 { 35 } else { precision }))
-	decimal := strconv.f64_to_str(magnitude + rounder, 18)
+	// Match fixed interpolation by rounding only if the shortest digits
+	// extend beyond the requested decimal places.
+	mut decimal := strconv.f64_to_str(magnitude, 18)
+	shortest := decimal.all_before('e').trim_right('0')
+	fraction := if dot := shortest.index('.') { shortest.len - dot - 1 } else { 0 }
+	if fraction - decimal.all_after('e').int() > precision {
+		rounder := 0.5 * math.pow(10.0, -f64(if precision > 35 { 35 } else { precision }))
+		decimal = strconv.f64_to_str(magnitude + rounder, 18)
+	}
 	mantissa := decimal.all_before('e')
 	exponent := decimal.all_after('e').int()
 	digits := mantissa.replace('.', '')

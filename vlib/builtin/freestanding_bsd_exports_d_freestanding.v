@@ -1,7 +1,7 @@
 module builtin
 
 // freestanding_bsd_exports_d_freestanding.v: posix_memalign, which the generated
-// C's v3_aligned_memdup reaches for, for the non-Linux `*_bare` runtimes; their
+// C's v_aligned_memdup reaches for, for the non-Linux `*_bare` runtimes; their
 // pow/fabs/floor come from freestanding_math_d_freestanding.c.v.
 // linux_bare/exports_d_freestanding.v carries the Linux set. macOS is left out:
 // a freestanding macOS program still links libSystem, which provides it.

@@ -664,6 +664,487 @@ fn test_tool_identity_distinguishes_same_size_same_second_files() {
 	assert first != tool_identity(exe), 'same-size/same-second replacement kept its identity'
 }
 
+// test_depfile_discovered_inputs_invalidate_hash checks that an input named in
+// a depfile, and not declared in takes, defeats a hash flow's skip check.
+fn test_depfile_discovered_inputs_invalidate_hash() {
+	sandbox('depfile_hash')
+	os.write_file('src', '')!
+	os.write_file('header.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .hash
+		flow:    fn (_ Flow) ! {
+			os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
+			os.write_file('out', 'built')!
+			os.write_file('out.d', 'out: header.h \\\n  src')!
+		}
+	)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('runs') == 'x'
+	os.write_file('header.h', 'b')!
+	c.execute(['h'])!
+	assert contents('runs') == 'xx'
+}
+
+// test_depfile_escaped_space_in_hash_check checks that a real compiler-style
+// depfile keeps a spaced header name as one input.
+fn test_depfile_escaped_space_in_hash_check() {
+	sandbox('depfile_space')
+	os.write_file('src', '')!
+	os.write_file('header with space.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .hash
+		flow:    fn (_ Flow) ! {
+			os.write_file('runs', (os.read_file('runs') or { '' }) + 'x')!
+			os.write_file('out', 'built')!
+			os.write_file('out.d', 'out: src header\\ with\\ space.h')!
+		}
+	)
+	c.execute(['h'])!
+	c.execute(['h'])!
+	assert contents('runs') == 'x'
+	os.write_file('header with space.h', 'b')!
+	c.execute(['h'])!
+	assert contents('runs') == 'xx'
+}
+
+// gcc_depfile is the `-MMD` output of GCC 16.1.0 (MSYS2) on Windows for a source
+// including `sub dir/a b.h`, `dollar$name.h`, `hash#name.h` and ten short
+// headers, wrapped over several lines. GCC escapes a space and a `#` with a
+// backslash, writes a `$` twice, continues a wrapped line with a backslash, and
+// ends its lines with CRLF.
+const gcc_depfile = 'many2.o: many2.c sub\\ dir/a\\ b.h dollar$$name.h hash\\#name.h \\\r\n long_header_1.h long_header_2.h long_header_3.h long_header_4.h \\\r\n long_header_5.h long_header_6.h long_header_7.h long_header_8.h \\\r\n long_header_9.h long_header_10.h\r\n'
+
+// test_parse_depfile_gcc_output checks a real compiler depfile, with its
+// escapes and continuations, against the paths it names.
+fn test_parse_depfile_gcc_output() {
+	sandbox('depfile_gcc')
+	os.write_file('out.d', gcc_depfile)!
+	paths := parse_depfile('out.d')!
+	assert paths == ['many2.c', 'sub dir/a b.h', 'dollar$name.h', 'hash#name.h', 'long_header_1.h',
+		'long_header_2.h', 'long_header_3.h', 'long_header_4.h', 'long_header_5.h', 'long_header_6.h',
+		'long_header_7.h', 'long_header_8.h', 'long_header_9.h', 'long_header_10.h']
+}
+
+// test_parse_depfile_windows_drive_target checks that the drive prefix of a
+// target is not mistaken for the target separator, which would make the target
+// itself a dependency.
+fn test_parse_depfile_windows_drive_target() {
+	sandbox('depfile_drive')
+	os.write_file('out.d', 'C:\\build\\out.o: C:\\src\\a.c C:\\src\\b.h\n')!
+	assert parse_depfile('out.d')! == ['C:\\src\\a.c', 'C:\\src\\b.h']
+}
+
+// test_parse_depfile_escaped_trailing_backslash checks that a path ending in a
+// backslash, written doubled, ends its line instead of continuing it.
+fn test_parse_depfile_escaped_trailing_backslash() {
+	sandbox('depfile_trailing')
+	os.write_file('out.d', 'out.o: C:\\src\\dir\\\\\nnext.o: next.c\n')!
+	assert parse_depfile('out.d')! == ['C:\\src\\dir\\', 'next.c']
+}
+
+// test_parse_depfile_rejects_a_line_without_a_separator checks that a
+// malformed depfile fails instead of silently dropping dependencies.
+fn test_parse_depfile_rejects_a_line_without_a_separator() {
+	sandbox('depfile_no_separator')
+	os.write_file('out.d', 'header.h\n')!
+	parse_depfile('out.d') or {
+		assert err.msg().contains('no target separator')
+		return
+	}
+	assert false
+}
+
+// test_parse_depfile_rejects_a_dangling_continuation checks that a truncated
+// last line fails instead of being trusted as a complete dependency list.
+fn test_parse_depfile_rejects_a_dangling_continuation() {
+	sandbox('depfile_dangling')
+	os.write_file('out.d', 'out.o: a.c \\')!
+	parse_depfile('out.d') or {
+		assert err.msg().contains('continuation')
+		return
+	}
+	assert false
+}
+
+// test_missing_depfile_state_forces_rebuild checks that losing the cached
+// discovered inputs makes an mtime flow rebuild instead of skipping, even when
+// its output is newer than its declared inputs.
+fn test_missing_depfile_state_forces_rebuild() {
+	sandbox('depfile_missing_state')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	os.write_file('header.h', 'a')!
+	mut c := new()
+	c.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', os.read_file('header.h') or { 'missing' })!
+			os.write_file('out.d', 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	// the discovered input is known and the output is newer, so it skips
+	c.execute(['build'])!
+	assert contents('out') == 'a'
+	assert os.exists('.imp/deps/build')
+	os.rm('.imp/deps/build')!
+	os.write_file('header.h', 'b')!
+	c.execute(['build'])!
+	assert contents('out') == 'b'
+}
+
+// test_depfile_links_discovered_producers checks that a discovered input made
+// by another flow is linked on later runs, like Ninja depfiles.
+fn test_depfile_links_discovered_producers() {
+	sandbox('depfile_link')
+	os.write_file('src', '')!
+	mut c := new()
+	c.add_flow(
+		id:    'gen'
+		gives: ['header.h']
+		check: .none
+		flow:  fn (_ Flow) ! { os.write_file('header.h', 'v1')! }
+	)
+	c.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .mtime
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', os.read_file('header.h') or { 'missing' })!
+			os.write_file('out.d', 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	// the first run cannot know the discovered input; the second can
+	os.rm('out')!
+	c.execute(['build'])!
+	assert contents('out') == 'v1'
+	// A planned header rewrite must invalidate the otherwise fresh consumer.
+	set_mtime('src', -100)
+	set_mtime('header.h', -50)
+	set_mtime('out', 0)
+	c.ran = 0
+	c.skipped = 0
+	c.execute(['--dry-run', 'build'])!
+	assert c.ran == 2 && c.skipped == 0
+	// on the next pass, the discovered header makes gen a producer of build
+	mut next := new()
+	next.add_flow(
+		id:    'gen'
+		gives: ['header.h']
+		check: .none
+		flow:  fn (_ Flow) ! {
+			os.write_file('header.h', 'v2')!
+		}
+	)
+	next.add_flow(
+		id:      'build'
+		takes:   ['src']
+		gives:   ['out']
+		depfile: 'out.d'
+		check:   .none
+		flow:    fn (_ Flow) ! { os.write_file('out', os.read_file('header.h')!)! }
+	)
+	next.execute(['build'])!
+	assert contents('out') == 'v2'
+}
+
+// test_depfile_bad_file_fails checks that a depfile the tool failed to write
+// ends the build instead of silently caching nothing.
+fn test_depfile_bad_file_fails() {
+	sandbox('depfile_bad')
+	mut c := new()
+	c.add_flow(
+		id:      'h'
+		gives:   ['out']
+		depfile: 'missing.d'
+		check:   .none
+		flow:    fn (_ Flow) ! {
+			os.write_file('out', 'built')!
+		}
+	)
+	c.execute(['h']) or {
+		assert err.msg().contains('bad depfile')
+		return
+	}
+	assert false
+}
+
+fn test_restat_tracks_discovered_input_content() {
+	sandbox('restat_depfile')
+	os.write_file('header.h', 'one')!
+	mut c := new()
+	c.add_flow(
+		id:      'build'
+		gives:   ['out']
+		restat:  true
+		depfile: 'out.d'
+		flow:    fn (f Flow) ! {
+			record(f)!
+			os.write_file(f.depfile, 'out: header.h')!
+		}
+	)
+	c.execute(['build'])!
+	c.execute(['build'])!
+	assert contents('log') == 'build '
+	os.write_file('header.h', 'two')!
+	set_mtime('header.h', -100)
+	c.execute(['build'])!
+	assert contents('log') == 'build build '
+}
+
+// test_restat_keeps_downstream_up_to_date checks that a producer rewriting an
+// identical output does not force a downstream mtime flow to rebuild.
+fn test_restat_keeps_downstream_up_to_date() {
+	sandbox('restat')
+	os.write_file('src', '')!
+	set_mtime('src', -100)
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['mid']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.write_file('mid', 'same')!
+		}
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['gen', 'build'])!
+	assert contents('log') == 'build '
+	set_mtime('mid', -100)
+	c.execute(['gen'])!
+	// gen rewrote the same content, so build still sees an up to date input
+	c.execute(['build'])!
+	assert contents('log') == 'build '
+}
+
+// test_restat_mtime_producer_skips_with_newer_input starts with an input newer
+// than the output, so restoring the output's mtime leaves the ordinary mtime
+// check stale. The successful-run record must still let the producer skip, and
+// the restored mtime must keep the downstream flow up to date as well.
+fn test_restat_mtime_producer_skips_with_newer_input() {
+	sandbox('restat_mtime_newer')
+	os.write_file('src', 'input')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	mid_mtime := os.file_last_mod_unix('mid')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// gen rewrote identical content and restored mid's old mtime: both gen and
+	// build must skip while nothing changed
+	c.execute(['build'])!
+	assert contents('log') == 'gen build '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+	// a real input change is still noticed
+	os.write_file('src', 'changed')!
+	set_mtime('src', 10)
+	c.execute(['build'])!
+	assert contents('log') == 'gen build gen '
+}
+
+// test_restat_mtime_producer_reruns_when_same_second_input_changes checks that
+// a rewrite keeping the input's mtime is noticed: the successful-run record
+// identifies the inputs themselves, not only their newest mtime.
+fn test_restat_mtime_producer_reruns_when_same_second_input_changes() {
+	sandbox('restat_mtime_same_second')
+	os.write_file('src', 'one')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('src', 0)
+	mid_mtime := os.file_last_mod_unix('mid')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// same mtime, different content: mtimes cannot tell, the record must
+	os.write_file('src', 'two')!
+	set_mtime('src', 0)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	assert os.file_last_mod_unix('mid') == mid_mtime
+}
+
+// test_restat_mtime_producer_reruns_when_a_non_newest_input_changes checks that
+// an input which is not the newest one still invalidates the record when its
+// content changes and the newest mtime stays the same.
+fn test_restat_mtime_producer_reruns_when_a_non_newest_input_changes() {
+	sandbox('restat_mtime_non_newest')
+	os.write_file('old', 'one')!
+	os.write_file('new', 'newest')!
+	os.write_file('mid', 'gen')!
+	set_mtime('mid', -100)
+	set_mtime('old', -50)
+	set_mtime('new', 0)
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['old', 'new']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// `old` changes while `new` keeps the newest mtime
+	os.write_file('old', 'two')!
+	set_mtime('old', -50)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+}
+
+// test_restat_mtime_producer_becomes_up_to_date checks that restoring an
+// output's mtime does not make its own producer run on every invocation.
+fn test_restat_mtime_producer_becomes_up_to_date() {
+	sandbox('restat_mtime')
+	os.write_file('src', 'input')!
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		takes:  ['src']
+		gives:  ['mid']
+		restat: true
+		flow:   record
+	)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen '
+	// make src newer than mid and change it, so the ordinary mtime check cannot skip
+	os.write_file('src', 'changed')!
+	set_mtime('mid', -100)
+	set_mtime('src', 10)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	// gen rewrote identical content and restored mid's old mtime; the next
+	// invocation must skip even though src is still newer than mid
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+	os.write_file('src', 'changed again')!
+	set_mtime('src', 20)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen gen '
+}
+
+fn test_restat_rebuilds_newer_modified_output() {
+	sandbox('restat_modified')
+	os.write_file('src', 'input')!
+	set_mtime('src', -100)
+	mut c := new()
+	c.add_flow(id: 'gen', takes: ['src'], gives: ['mid'], restat: true, flow: record)
+	c.execute(['gen'])!
+	os.write_file('mid', 'modified')!
+	set_mtime('mid', 0)
+	c.execute(['gen'])!
+	assert contents('log') == 'gen gen '
+}
+
+// test_restat_reruns_when_content_changes checks that a real change is not
+// hidden by restat.
+fn test_restat_reruns_when_content_changes() {
+	sandbox('restat_change')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['mid']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.write_file('mid', (os.read_file('mid') or { '' }) + 'x')!
+		}
+	)
+	c.add_flow(id: 'build', takes: ['mid'], gives: ['out'], flow: record)
+	c.execute(['gen', 'build'])!
+	c.execute(['gen'])!
+	c.execute(['build'])!
+	assert contents('log') == 'build build '
+}
+
+// test_restat_leaves_symlink_output_alone checks that an output that is
+// already a symlink is never snapshotted, so restat cannot reach through the
+// replacement link to retime its target.
+fn test_restat_leaves_symlink_output_alone() {
+	sandbox('restat_link')
+	os.write_file('target1', 'same')!
+	os.write_file('target2', 'same')!
+	set_mtime('target1', -100)
+	set_mtime('target2', -50)
+	before := os.file_last_mod_unix('target2')
+	os.symlink('target1', 'out')!
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['out']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.rm('out')!
+			os.symlink('target2', 'out')!
+		}
+	)
+	c.execute(['gen'])!
+	assert os.is_link('out')
+	assert os.file_last_mod_unix('target2') == before
+}
+
+// test_restat_ignores_output_replaced_by_link checks that restat revalidates
+// the output before restoring: a regular file replaced by a symlink must not
+// retime the new target, even when the content matches.
+fn test_restat_ignores_output_replaced_by_link() {
+	sandbox('restat_replaced')
+	os.write_file('out', 'same')!
+	os.write_file('target2', 'same')!
+	set_mtime('out', -100)
+	set_mtime('target2', -50)
+	before := os.file_last_mod_unix('target2')
+	mut c := new()
+	c.add_flow(
+		id:     'gen'
+		gives:  ['out']
+		restat: true
+		check:  .none
+		flow:   fn (_ Flow) ! {
+			os.rm('out')!
+			os.symlink('target2', 'out')!
+		}
+	)
+	c.execute(['gen'])!
+	assert os.is_link('out')
+	assert os.file_last_mod_unix('target2') == before
+}
+
 // test_walks_do_not_follow_links checks that a link loop in an input directory
 // cannot trap the skip checks, which take a dangling link as an entry like any
 // other.

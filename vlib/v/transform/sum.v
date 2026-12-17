@@ -23,7 +23,7 @@ fn (mut t Transformer) mark_sum_moving_read(source NodeId, value NodeId) NodeId 
 	if isnil(t.tc) || !t.tc.ownership_sum_read_moves_value(source) { return value }
 	typ := t.original_expr_type(source)
 	if !t.is_sum_type_name(typ) { return value }
-	return t.add_unary(value, Node{ kind: .paren, value: '__v3_moved_sum_value', typ: typ })
+	return t.add_unary(value, Node{ kind: .paren, value: '__v_moved_sum_value', typ: typ })
 }
 
 // trim_pointer_type transforms trim pointer type data for transform.
@@ -485,6 +485,11 @@ fn (t &Transformer) sum_subject_type_arg_base_in_scope(name_id u32) u32 {
 			return candidate
 		}
 	}
+	// A specialized sum keeps caller-owned type arguments. Declaration scoping
+	// would invent `module.View` for a main `View` and select the wrong sum instance.
+	if t.substituted_type_belongs_to_main_generic(name_id) {
+		return name_id
+	}
 	return t.normalize_sum_variant_type(name_id, t.cur_module, [])
 }
 
@@ -692,6 +697,69 @@ fn (t &Transformer) sum_type_index_in_variants(variants_ids []u32, variant_id u3
 	return 0
 }
 
+// is_index_backed_smartcast_source reports whether a smartcast subject is read
+// through an index. Indexed subjects keep their existing lowering.
+fn (t &Transformer) is_index_backed_smartcast_source(expr_id NodeId) bool {
+	node := t.node_value(expr_id)
+	if node.kind == .index {
+		return true
+	}
+	if node.kind in [.selector, .paren] && node.children_count > 0 {
+		return t.is_index_backed_smartcast_source(t.first_child(node))
+	}
+	return false
+}
+
+// is_sum_stored_is_subject reports whether a type test subject is stored as a sum
+// and read directly, so a narrowing to an interface variant can use the extracted box.
+fn (t &Transformer) is_sum_stored_is_subject(expr_id NodeId) bool {
+	if t.is_index_backed_smartcast_source(expr_id) {
+		return false
+	}
+	raw_type := t.normalize_type_alias(t.trim_all_pointer_type(t.raw_expr_type_without_smartcast(expr_id)))
+	return t.sum_types.contains(t.resolve_sum_name(raw_type))
+}
+
+// narrowed_sum_interface_for_is returns the narrowed subject type after
+// confirming that the subject is stored as a sum.
+fn (t &Transformer) narrowed_sum_interface_for_is(expr_id NodeId) ?u32 {
+	if !t.is_sum_stored_is_subject(expr_id) {
+		return none
+	}
+	return t.node_type(expr_id)
+}
+
+// is_pattern_tested_on_narrowed_interface reports whether a type test or cast
+// pattern is an interface or an implementation of the narrowed subject type.
+fn (t &Transformer) is_pattern_tested_on_narrowed_interface(pattern_id u32, narrowed u32) bool {
+	if pattern_id == flat.source_type_none
+		&& t.is_builtin_ierror_interface_name(t.trim_pointer_type(narrowed)) {
+		return true
+	}
+	pattern := t.trim_all_pointer_type(pattern_id)
+	if _ := t.resolve_interface_pattern_interface(pattern) {
+		return true
+	}
+	if _ := t.resolve_interface_pattern(pattern, narrowed) {
+		return true
+	}
+	return false
+}
+
+// interface_is_access_expr returns the value whose tag an interface `is` test reads.
+// An interface variant extracted from a sum already holds the runtime type tag, so
+// a further interface or concrete implementation test uses that box.
+fn (mut t Transformer) interface_is_access_expr(expr_id NodeId, expr_type_id u32, pattern_id u32) (NodeId, u32, Op) {
+	if narrowed := t.narrowed_sum_interface_for_is(expr_id) {
+		if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+			value := t.transform_expr(expr_id)
+			value_type := t.node_type(value)
+			return value, value_type, Op.dot
+		}
+	}
+	return t.pointer_sum_access_expr(expr_id, expr_type_id)
+}
+
 // transform_is_expr transforms transform is expr data for transform.
 fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 	if node.children_count == 0 { return id }
@@ -736,14 +804,16 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 		t.find_sum_type_for_variant(node.source_value_id())
 	})
 	if t.is_builtin_ierror_interface_name(clean_type0_id) && node.source_value_id() == flat.source_type_none {
-		new_expr0, value_type_source_id_2, op := t.pointer_sum_access_expr(expr_id, expr_type)
+		new_expr0, value_type_source_id_2, op := t.interface_is_access_expr(expr_id, expr_type,
+			flat.source_type_none)
 
 		new_expr := t.stable_transformed_expr_for_reuse(new_expr0, value_type_source_id_2, 'ierror_is')
 		typ := t.make_selector_op(new_expr, '_typ', flat.source_type_int, op)
 		return t.make_ierror_none_type_check(typ, clean_type0_id)
 	}
 	if t.is_interface_type_name(clean_type0_id) {
-		new_expr0, value_type_source_id_3, op := t.pointer_sum_access_expr(expr_id, expr_type)
+		new_expr0, value_type_source_id_3, op := t.interface_is_access_expr(expr_id, expr_type,
+			node.source_value_id())
 
 		new_expr := t.stable_transformed_expr_for_reuse(new_expr0, value_type_source_id_3, 'iface_is')
 		pattern_id := if t.is_builtin_ierror_interface_name(clean_type0_id) && node.source_value_id() == flat.source_type_none {
@@ -815,6 +885,11 @@ fn (mut t Transformer) transform_is_expr(id NodeId, node Node) NodeId {
 }
 
 fn (mut t Transformer) make_sum_type_alias_pattern_check(expr NodeId, expr_type_id u32, sum_name_id u32, pattern_id u32) ?NodeId {
+	// A declared variant has its own tag, even when it aliases another variant.
+	// Keep `is` consistent with the exact variant selected by `match`.
+	if t.sum_variant_name(sum_name_id, pattern_id) != none {
+		return none
+	}
 	variants := t.sum_alias_equivalent_variants(sum_name_id, pattern_id)
 	if variants.len <= 1 { return none }
 	stable_expr := t.stable_transformed_expr_for_reuse(expr, expr_type_id, 'sum_is')
@@ -884,10 +959,18 @@ fn (t &Transformer) type_name_matches_any_alias_equivalent(name_id u32, candidat
 	return false
 }
 
-fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id NodeId, pattern_id u32) ?NodeId {
+// smartcasted_sum_is_subject_type keeps branch smartcasts on the same sum whose
+// tag the condition tests.
+fn (t &Transformer) smartcasted_sum_is_subject_type(expr_id NodeId, pattern_id u32) ?u32 {
 	key := t.expr_key(expr_id)
 	if key.len == 0 { return none }
 	sc := t.find_smartcast(key) or { return none }
+	return t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id)
+}
+
+// smartcasted_sum_is_subject_type_in is smartcasted_sum_is_subject_type with `sc`
+// as the narrowing active for the subject.
+fn (t &Transformer) smartcasted_sum_is_subject_type_in(expr_id NodeId, sc SmartcastContext, pattern_id u32) ?u32 {
 	raw_sum_id := t.trim_pointer_type(t.raw_expr_type_without_smartcast(expr_id))
 
 	resolved_sum_id := t.resolve_sum_name(raw_sum_id)
@@ -896,10 +979,15 @@ fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id NodeId, pattern_id 
 		return none
 	}
 	if _ := t.resolve_sum_variant_pattern_for_subject(raw_sum_id, pattern_id) {
-		plain := t.make_plain_expr_for_smartcast(expr_id)
-		return t.make_sum_type_pattern_check(plain, raw_sum_id, raw_sum_id, pattern_id)
+		return raw_sum_id
 	}
 	return none
+}
+
+fn (mut t Transformer) smartcasted_sum_is_expr_check(expr_id NodeId, pattern_id u32) ?NodeId {
+	sum_type := t.smartcasted_sum_is_subject_type(expr_id, pattern_id) or { return none }
+	plain := t.make_plain_expr_for_smartcast(expr_id)
+	return t.make_sum_type_pattern_check(plain, sum_type, sum_type, pattern_id)
 }
 
 fn (mut t Transformer) validate_specialized_is_expr(subject_type_id u32, resolved_sum_id u32, pattern_id u32) bool {
@@ -1077,6 +1165,20 @@ fn (t &Transformer) interface_impl_type_ids(iface_name_id u32, concrete_name_id 
 		id := t.interface_impl_type_id(iface_name_id, equivalent_name_source_id) or { continue }
 		if id !in ids {
 			ids << id
+		}
+	}
+	// Boxing keeps array element aliases. Include registered array spellings
+	// with the same underlying type in both directions, as for scalar aliases.
+	if flat.source_type_shape(concrete_name_id).has(.leading_bracket) && !isnil(t.tc) {
+		base := t.normalize_type_alias(concrete_name_id)
+		index := t.interface_impl_index_for_transform(t.resolve_interface_type_name(iface_name_id))
+		for name in index.names.ids {
+			if flat.source_type_shape(name).has(.leading_bracket)
+				&& t.normalize_type_alias(name) == base {
+				if id := index.ids[name] {
+					if id !in ids { ids << id }
+				}
+			}
 		}
 	}
 	return ids
@@ -1396,6 +1498,16 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 			pos:            node.pos
 		})
 	}
+	// Inside a branch that narrowed a sum to an interface variant, convert from the
+	// extracted interface box. The outer sum holds no interface `_typ` to test.
+	mut iface_box := flat.empty_node
+	if narrowed := t.narrowed_sum_interface_for_is(expr_id) {
+		if t.is_interface_type_name(t.trim_pointer_type(narrowed))
+			&& t.is_pattern_tested_on_narrowed_interface(node.source_value_id(), narrowed) {
+			iface_box = t.transform_expr(expr_id)
+			expr_type = t.node_type(iface_box)
+		}
+	}
 	clean_type0_id := t.trim_pointer_type(expr_type)
 	if t.is_interface_type_name(clean_type0_id) {
 		target_is_pointer := is_pointer_type(node.source_value_id())
@@ -1407,7 +1519,9 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 			// first would build the target interface once, then the explicit `as`
 			// conversion would incorrectly treat that value as the original source
 			// (including using pointer selectors for a value temporary).
-			child := if t.expr_has_smartcast(expr_id) {
+			child := if iface_box >= 0 {
+				iface_box
+			} else if t.expr_has_smartcast(expr_id) {
 				t.make_plain_expr_for_smartcast(expr_id)
 			} else {
 				t.transform_expr(expr_id)
@@ -1423,8 +1537,8 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 		}
 		if !interface_pattern_is_collapsed_container_type(node.source_value_id()) {
 			if qv_id := t.resolve_interface_pattern(target_pattern_id, clean_type0_id) {
-				return t.interface_as_concrete(expr_id, expr_type, clean_type0_id, qv_id,
-					target_is_pointer)
+				return t.interface_as_concrete(expr_id, iface_box, expr_type, clean_type0_id,
+					qv_id, target_is_pointer)
 			}
 		}
 		if interface_pattern_is_collapsed_container_type(node.source_value_id())
@@ -1433,7 +1547,7 @@ fn (mut t Transformer) transform_as_expr(id NodeId, node Node) NodeId {
 			target_type_id := t.tc.parse_type(node.source_value_id()).source_type_id()
 			if type_id := t.interface_container_cast_type_id(clean_type0_id, target_type_id) {
 				target_type := source_type_name(target_type_id)
-				child := t.transform_expr(expr_id)
+				child := if iface_box >= 0 { iface_box } else { t.transform_expr(expr_id) }
 				source := t.stable_transformed_expr_for_reuse(child, expr_type, 'iface_as')
 				field_op := if is_pointer_type(expr_type) {
 					Op.arrow
@@ -1617,16 +1731,22 @@ fn (mut t Transformer) checked_sum_variant(source NodeId, source_type u32, targe
 // interface_as_concrete lowers `iface as Concrete` and `iface as &Concrete`. Unless an
 // active smartcast already proves the dynamic type, the stored `_typ` is compared with
 // the target's ids first, and a mismatch panics like a failed sum type `as` cast.
-fn (mut t Transformer) interface_as_concrete(expr_id NodeId, expr_type u32, iface_id u32, concrete_id u32, target_is_pointer bool) NodeId {
+// `iface_box`, when set, is the interface box extracted from a sum subject.
+fn (mut t Transformer) interface_as_concrete(expr_id NodeId, iface_box NodeId, expr_type u32, iface_id u32, concrete_id u32, target_is_pointer bool) NodeId {
 	mut proven := false
-	if sc := t.find_smartcast_for_expr(expr_id) {
-		if t.variant_names_match(t.trim_pointer_type(t.smartcast_target_type(sc)), concrete_id) {
-			if !target_is_pointer { return t.transform_expr(expr_id) }
-			proven = true
+	// An extracted box is only known to hold its interface, so its stored tag is checked.
+	if iface_box < 0 {
+		if sc := t.find_smartcast_for_expr(expr_id) {
+			if t.variant_names_match(t.trim_pointer_type(t.smartcast_target_type(sc)), concrete_id) {
+				if !target_is_pointer { return t.transform_expr(expr_id) }
+				proven = true
+			}
 		}
 	}
 	// Read the stored box: a smartcast to another interface has other `_typ` ids.
-	child := if t.expr_has_smartcast(expr_id) {
+	child := if iface_box >= 0 {
+		iface_box
+	} else if t.expr_has_smartcast(expr_id) {
 		t.make_plain_expr_for_smartcast(expr_id)
 	} else {
 		t.transform_expr(expr_id)

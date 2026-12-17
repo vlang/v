@@ -54,7 +54,7 @@ __global g_build_start_mtime_nanoseconds u64
 __global g_build_start_mtime_state u32
 
 fn init_build_start_mtime() {
-	marker := os.join_path(os.vtmp_dir(), 'v3_build_start.${os.getpid()}')
+	marker := os.join_path(os.vtmp_dir(), 'v_build_start.${os.getpid()}')
 	os.write_file(marker, '') or {}
 	defer {
 		os.rm(marker) or {}
@@ -161,7 +161,7 @@ fn file_metadata_at(path string, nofollow bool) ?FileMetadata {
 		return none
 	}
 	mut m := FileMetadata{}
-	kind := C.v3_modulecache_file_metadata(&char(path.str), int(nofollow), &m.device, &m.inode,
+	kind := C.v_modulecache_file_metadata(&char(path.str), int(nofollow), &m.device, &m.inode,
 		&m.size, &m.mtime_seconds, &m.mtime_nanoseconds, &m.ctime_seconds, &m.ctime_nanoseconds)
 	if kind == 0 {
 		return none

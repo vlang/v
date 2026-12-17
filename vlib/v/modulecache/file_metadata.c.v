@@ -5,7 +5,7 @@ import time
 
 #flag @VMODROOT/vlib/v/modulecache/file_metadata.o
 
-fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
+fn C.v_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
 
 // coarse_mtime_recent_seconds bounds how long a whole-second modification time
 // counts as too recent to identify the file. FAT and exFAT keep modification

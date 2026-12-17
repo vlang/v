@@ -49,27 +49,27 @@ fn main() { assert choose(true) }
 
 const diagnostic_vexe = @VEXE
 const diagnostic_tests_dir = os.dir(@FILE)
-const diagnostic_v3_dir = os.dir(diagnostic_tests_dir)
-const diagnostic_v3_src = os.join_path(diagnostic_v3_dir, 'v.v')
+const diagnostic_v_dir = os.dir(diagnostic_tests_dir)
+const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 
 fn wasm_diagnostic_compiler(workspace string) string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v_src) {
 		return os.real_path(shared)
 	}
-	v3_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
+	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
 	build :=
-		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v3_bin, diagnostic_v3_src])
+		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 fn test_undefined_sumtype_match_variant_stops_before_codegen() {
-	workspace := os.join_path(os.vtmp_dir(), 'v3_match_diagnostic_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_match_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	source_path := os.join_path(workspace, 'v3_undefined_sumtype_variant_${os.getpid()}.v')
+	source_path := os.join_path(workspace, 'v_undefined_sumtype_variant_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.')
 	os.write_file(source_path,
 		"type Value = int | string\n\nfn main() {\n\tvalue := Value(1)\n\tprintln(match value {\n\t\tNil { 'nil' }\n\t\telse { 'other' }\n\t})\n}\n")!
@@ -84,18 +84,18 @@ fn test_undefined_sumtype_match_variant_stops_before_codegen() {
 }
 
 fn test_wasm_unsupported_aggregate_reports_source_error() {
-	workspace := os.join_path(os.vtmp_dir(), 'v3_wasm_diagnostic_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v3_bin := wasm_diagnostic_compiler(workspace)
-	source_path := os.join_path(workspace, 'v3_wasm_dynamic_map_${os.getpid()}.v')
+	v_bin := wasm_diagnostic_compiler(workspace)
+	source_path := os.join_path(workspace, 'v_wasm_dynamic_map_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.') + '.wasm'
 	os.write_file(source_path,
 		'fn main() {\n\tmut values := map[string]int{}\n\tvalues["one"] = 1\n}\n')!
 	result :=
-		os.exec([v3_bin, '-b', 'wasm', '-o', output_path, source_path])
+		os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('v3_wasm_dynamic_map_${os.getpid()}.v:1:4:'), result.output
+	assert result.output.contains('v_wasm_dynamic_map_${os.getpid()}.v:1:4:'), result.output
 	assert result.output.contains('the V wasm backend does not support type `map[string]int` yet'), result.output
 
 	assert !result.output.contains('panic:'), result.output
@@ -124,7 +124,7 @@ fn match_tail_build_and_run(root string, source string) os.Result {
 }
 
 fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
-	root := os.join_path(os.vtmp_dir(), 'v3_rune_escape_cases_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_rune_escape_cases_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -166,7 +166,7 @@ fn main() {
 }
 
 fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tuple_match_tail_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tuple_match_tail_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -289,7 +289,7 @@ fn marked_position(c Case) (int, int) {
 
 // check_program runs `v -check` on the program of `c`.
 fn check_program(c Case) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_${c.name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_${c.name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -303,7 +303,7 @@ fn check_err_scope_source(path string, flags ...string) os.Result {
 }
 
 fn check_err_scope_batch(name string, batch []Case, expected_exit int) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_batch_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_batch_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: batch.len}
@@ -371,7 +371,7 @@ fn test_err_exists_only_where_an_error_is_handled() {
 
 // build_program compiles `source` as `main.v` to check instantiated generic function bodies.
 fn build_program(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_build_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_build_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}

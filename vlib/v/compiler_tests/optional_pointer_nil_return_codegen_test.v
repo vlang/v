@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_optional_pointer_nil_return_is_success_payload() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_pointer_nil_return_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_pointer_nil_return_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_optional_pointer_nil_return_input')
+	bin := os.join_path(dir, 'v_optional_pointer_nil_return_input')
 	src := bin + '.v'
 	os.write_file(src, "struct T {
 	x int

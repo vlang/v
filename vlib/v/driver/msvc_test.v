@@ -62,18 +62,18 @@ fn test_msvc_cl_args_link_objects_named_in_linker_options() {
 	assert args[args.index('/link') + 1..] == ['/STACK:1024', '/DEF:C:/tmp/exports.def']
 }
 
-fn test_v3_msvc_link_flags() {
-	assert v3_msvc_link_flags('windows', false, false, .auto, false) == ['-Wl,/STACK:33554432']
-	assert v3_msvc_link_flags('windows', false, false, .auto, true) == [
+fn test_v_msvc_link_flags() {
+	assert v_msvc_link_flags('windows', false, false, .auto, false) == ['-Wl,/STACK:33554432']
+	assert v_msvc_link_flags('windows', false, false, .auto, true) == [
 		'-Wl,/STACK:33554432',
 		'-Wl,/SUBSYSTEM:WINDOWS',
 	]
-	assert v3_msvc_link_flags('windows', false, false, .console, true) == [
+	assert v_msvc_link_flags('windows', false, false, .console, true) == [
 		'-Wl,/STACK:33554432',
 		'-Wl,/SUBSYSTEM:CONSOLE',
 	]
-	assert v3_msvc_link_flags('windows', true, false, .windows, true) == []
-	assert v3_msvc_link_flags('linux', false, false, .windows, true) == []
+	assert v_msvc_link_flags('windows', true, false, .windows, true) == []
+	assert v_msvc_link_flags('linux', false, false, .windows, true) == []
 }
 
 fn test_c_compiler_is_msvc() {
@@ -122,7 +122,7 @@ fn test_only_cl_rejects_gnu_inline_assembly() {
 
 fn test_msvc_checker_fixture_header_probe() {
 	$if windows && msvc {
-		compiler := v3_c_compiler_command_alias(@CCOMPILER, 'windows')
+		compiler := v_c_compiler_command_alias(@CCOMPILER, 'windows')
 		saved := msvc_require_cl(compiler, 'windows', pref.host_target())
 		defer {
 			msvc_restore_environment(saved)
@@ -149,6 +149,19 @@ fn test_msvc_selected_standard_is_not_overridden_by_generated_default() {
 	}
 	legacy := msvc_translate_cl_args(['-std=c99', '-c', 'main.c'], 'windows', true, false)
 	assert !legacy.any(it.starts_with('/std:')), legacy.str()
+}
+
+fn test_msvc_native_boehm_objects_use_msvc_alignof_in_c11_and_c17() {
+	alias := '/D__alignof__=__alignof'
+	for source in [r'C:\v\thirdparty\libatomic_ops\atomic_ops.c', 'thirdparty/libgc/gc.c'] {
+		for standard in ['-std=c11', '-std=gnu11', '/std:c17'] {
+			args := msvc_cl_object_args([standard, '-c', source], 'windows')
+			assert alias in args, args.str()
+		}
+		assert alias !in msvc_cl_object_args(['-c', source], 'windows')
+	}
+	assert alias !in msvc_cl_object_args(['-std=c11', '-c', 'other/gc.c'], 'windows')
+	assert alias !in msvc_cl_args(['-std=c11', '-c', 'src.c'], 'windows')
 }
 
 fn test_msvc_native_cpp_standard_selection_reaches_cl() {

@@ -334,13 +334,7 @@ fn (tc &TypeChecker) incremental_declarations(own map[string]bool) (u64, string)
 		b.go_back_to(0)
 		if node.kind == .fn_decl {
 			// Its children are its parameters, then the statements of its body.
-			mut params := []flat.NodeId{}
-			for i in 0 .. node.children_count {
-				child_id := tc.a.child(&node, i)
-				if tc.valid_node_id(child_id) && tc.a.node(child_id).kind == .param {
-					params << child_id
-				}
-			}
+			params := tc.a.children_of(&node).filter(tc.valid_node_id(it) && tc.a.node(it).kind == .param)
 			incremental_write_node(mut b, &node, params.len)
 			for param in params {
 				tc.incremental_write_tree(mut b, param)
@@ -396,13 +390,13 @@ fn incremental_legacy_node_params(node &flat.Node) []string {
 	mut optional_seen := false
 	for param in params {
 		rendered << param
-		if param == '__v3_comptime_method_selector' && payload.fn_value_type != 0 {
-			rendered << '__v3_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
+		if param == '__v_comptime_method_selector' && payload.fn_value_type != 0 {
+			rendered << '__v_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
 			fn_seen = true
-		} else if param == '__v3_generated_variant_access' && payload.generated_variant_type != 0 {
+		} else if param == '__v_generated_variant_access' && payload.generated_variant_type != 0 {
 			rendered << flat.source_type_name(payload.generated_variant_type)
 			variant_seen = true
-		} else if param == '__v3_mut_optional_arg' && payload.mut_optional_arg_view_type != 0 {
+		} else if param == '__v_mut_optional_arg' && payload.mut_optional_arg_view_type != 0 {
 			rendered << flat.source_type_name(payload.mut_optional_arg_view_type)
 			optional_seen = true
 		}
@@ -410,15 +404,15 @@ fn incremental_legacy_node_params(node &flat.Node) []string {
 	// Keep missing recognition markers distinct from marker-bearing metadata.
 	// The reserved tags contain a colon so ordinary generic names cannot match them.
 	if payload.fn_value_type != 0 && !fn_seen {
-		rendered << '__v3_unmarked_fn_value_type:'
-		rendered << '__v3_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
+		rendered << '__v_unmarked_fn_value_type:'
+		rendered << '__v_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
 	}
 	if payload.generated_variant_type != 0 && !variant_seen {
-		rendered << '__v3_unmarked_generated_variant_type:'
+		rendered << '__v_unmarked_generated_variant_type:'
 		rendered << flat.source_type_name(payload.generated_variant_type)
 	}
 	if payload.mut_optional_arg_view_type != 0 && !optional_seen {
-		rendered << '__v3_unmarked_mut_optional_arg_view_type:'
+		rendered << '__v_unmarked_mut_optional_arg_view_type:'
 		rendered << flat.source_type_name(payload.mut_optional_arg_view_type)
 	}
 	return rendered
@@ -491,7 +485,7 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 		}
 		file := tc.a.source_files[node.pos.id] or { continue }
 		source := tc.source_texts_by_file[file.name] or { continue }
-		starts[int(node.pos.id)] << incremental_line_start(source, int(node.pos.offset))
+		starts[int(node.pos.id)] << source_line_start(source, int(node.pos.offset))
 	}
 	for _, mut file_starts in starts {
 		file_starts.sort()
@@ -522,7 +516,7 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 			}
 			continue
 		}
-		start := incremental_line_start(source, int(node.pos.offset))
+		start := source_line_start(source, int(node.pos.offset))
 		end := incremental_next_start(starts[file_id] or { []int{} }, start, source.len)
 		region := source[start..end]
 		functions << IncrementalFunction{
@@ -536,15 +530,6 @@ fn (tc &TypeChecker) incremental_functions(items []CheckWorkItem, file_index map
 		}
 	}
 	return functions
-}
-
-// incremental_line_start returns where the line of `offset` starts.
-fn incremental_line_start(source string, offset int) int {
-	mut start := int_min(offset, source.len)
-	for start > 0 && source[start - 1] != `\n` {
-		start--
-	}
-	return start
 }
 
 // incremental_next_start returns the first of the sorted `starts` after
@@ -569,32 +554,19 @@ fn incremental_next_start(starts []int, start int, end int) int {
 fn incremental_region_names_its_place(region string) bool {
 	for i, c in region {
 		if c == `@` {
-			if incremental_word_at(region, i + 1, 'LINE') || incremental_word_at(region, i + 1, 'COLUMN')
-				|| incremental_word_at(region, i + 1, 'LOCATION')
-				|| incremental_word_at(region, i + 1, 'FILE_LINE') {
+			if string_bytes_equal_at(region, i + 1, 'LINE') || string_bytes_equal_at(region, i + 1, 'COLUMN')
+				|| string_bytes_equal_at(region, i + 1, 'LOCATION')
+				|| string_bytes_equal_at(region, i + 1, 'FILE_LINE') {
 				return true
 			}
 		} else if c == `$` {
-			if incremental_word_at(region, i + 1, 'tmpl')
-				|| incremental_word_at(region, i + 1, 'embed_file') {
+			if string_bytes_equal_at(region, i + 1, 'tmpl')
+				|| string_bytes_equal_at(region, i + 1, 'embed_file') {
 				return true
 			}
 		}
 	}
 	return false
-}
-
-// incremental_word_at reports whether `word` is in `s` at `at`.
-fn incremental_word_at(s string, at int, word string) bool {
-	if at + word.len > s.len {
-		return false
-	}
-	for j in 0 .. word.len {
-		if s[at + j] != word[j] {
-			return false
-		}
-	}
-	return true
 }
 
 // incremental_capture notes what each body that the fork `w` checked reported:
@@ -857,10 +829,7 @@ pub fn (mut tc TypeChecker) complete_incremental_check_step(limit int) bool {
 	} else {
 		state.next + limit
 	}
-	mut items := []CheckWorkItem{cap: end - state.next}
-	for i in state.to_complete[state.next..end] {
-		items << state.functions[i].item
-	}
+	items := state.to_complete[state.next..end].map(state.functions[it].item)
 	state.next = end
 	if limit == max_int {
 		// What waits for them has them checked on the worker pool.
@@ -1072,10 +1041,8 @@ fn (tc &TypeChecker) incremental_touches_generics(f IncrementalFunction, generic
 			}
 		}
 		cached_type_ref0 := tc.cached_expr_type_ref(id)
-		if !isnil(cached_type_ref0) {
-			if type_mentions_generic_application(cached_type_ref0) {
-				return true
-			}
+		if !isnil(cached_type_ref0) && type_mentions_generic_application(cached_type_ref0) {
+			return true
 		}
 	}
 	return false
@@ -1099,22 +1066,16 @@ fn incremental_names_generic_fn(name string, generic_fns map[string]bool) bool {
 // instance of a generic type, as `Box[int]` and `[]Box[int]` do.
 fn type_mentions_generic_application(typ &Type) bool {
 	return match typ {
-		Struct { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
-		Interface { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
-		SumType { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
+		Struct, Interface, SumType { flat.source_type_shape(typ.source_type_id()).has(.bracketed) }
 		Alias {
 			flat.source_type_shape(typ.source_type_id()).has(.bracketed) || type_mentions_generic_application(typ.base_type)
 		}
-		Array { type_mentions_generic_application(typ.elem_type) }
-		ArrayFixed { type_mentions_generic_application(typ.elem_type) }
-		Channel { type_mentions_generic_application(typ.elem_type) }
+		Array, ArrayFixed, Channel { type_mentions_generic_application(typ.elem_type) }
 		Map {
 			type_mentions_generic_application(typ.key_type)
 				|| type_mentions_generic_application(typ.value_type)
 		}
-		Pointer { type_mentions_generic_application(typ.base_type) }
-		OptionType { type_mentions_generic_application(typ.base_type) }
-		ResultType { type_mentions_generic_application(typ.base_type) }
+		Pointer, OptionType, ResultType { type_mentions_generic_application(typ.base_type) }
 		FnType {
 			typ.params.any(type_mentions_generic_application(it.typ))
 				|| type_mentions_generic_application(typ.return_type)
@@ -1135,10 +1096,7 @@ fn (mut tc TypeChecker) verify_incremental_check() {
 			state.trace << 'incremental: ${f.key}: not checked again'
 			continue
 		}
-		mut found := []string{}
-		for err in captured.errors {
-			found << incremental_verify_line(incremental_errors, err)
-		}
+		mut found := captured.errors.map(incremental_verify_line(incremental_errors, it))
 		for notice in captured.notices {
 			found << incremental_verify_line(incremental_notices, notice)
 		}
@@ -1189,10 +1147,7 @@ pub fn (tc &TypeChecker) incremental_record(unhandled_start int) string {
 		}
 	}
 	order.sort_with_compare(compare_incremental_fn_order)
-	mut by_node := []int{cap: order.len}
-	for entry in order {
-		by_node << entry.index
-	}
+	by_node := order.map(it.index)
 	mut unhandled := map[int][]TypeError{}
 	for notice in tc.notices[int_min(unhandled_start, tc.notices.len)..] {
 		i := state.function_around(by_node, int(notice.node))
@@ -1250,11 +1205,10 @@ pub fn (tc &TypeChecker) incremental_record(unhandled_start int) string {
 		// Only the unused imports of a file with selective imports read calls.
 		if selective[f.file_id] {
 			for idx in f.item.range_lo .. f.item.fn_idx + 1 {
-				if name := tc.resolved_call_name(flat.NodeId(idx)) {
-					entry.details.calls << IncrementalName{
-						back: f.item.fn_idx - idx
-						name: name
-					}
+				name := tc.resolved_call_name(flat.NodeId(idx)) or { continue }
+				entry.details.calls << IncrementalName{
+					back: f.item.fn_idx - idx
+					name: name
 				}
 			}
 		}
@@ -1546,10 +1500,7 @@ fn (mut record IncrementalRecord) decode_instances(text string, at int) {
 		if fields.len < 11 || fields[0] != 'i' || fields.len != 11 + fields[10].int() {
 			return
 		}
-		mut details := []string{cap: fields.len - 11}
-		for detail in fields[11..] {
-			details << incremental_unescape(detail)
-		}
+		details := fields[11..].map(incremental_unescape(it))
 		instances << IncrementalInstanceError{
 			key: '${fields[1]}\t${fields[2]}'
 			d:   IncrementalDiagnostic{
@@ -1590,10 +1541,7 @@ fn (record &IncrementalRecord) details(i int) IncrementalDetails {
 				if fields.len < 12 || fields.len != 12 + fields[11].int() {
 					continue
 				}
-				mut texts := []string{cap: fields.len - 12}
-				for detail in fields[12..] {
-					texts << incremental_unescape(detail)
-				}
+				texts := fields[12..].map(incremental_unescape(it))
 				details.diagnostics << IncrementalDiagnostic{
 					list:     fields[1].int()
 					kind:     fields[2].int()

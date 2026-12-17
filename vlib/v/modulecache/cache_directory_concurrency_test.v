@@ -5,7 +5,7 @@ import os
 // Independent compilers can publish different headers into one new cache directory.
 // A concurrent mkdir must not make any of those writers report an unavailable cache.
 fn test_concurrent_cache_header_publication() {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_creation_race_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_creation_race_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer {
 		os.rmdir_all(root) or {}

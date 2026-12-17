@@ -8,6 +8,7 @@ import os
 import os.filelock
 import time
 import v.util
+import v.util.vprocessguard
 import v.vmod
 
 // The external `cmd/tools/*` programs are compiled once and then cached, so that
@@ -466,6 +467,11 @@ const ambient_build_variables = ['CFLAGS', 'LDFLAGS', 'VCOVDIR', 'PKG_CONFIG_PAT
 
 const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 
+// tools_built_without_coverage are the test runners. `-coverage <dir>` and `VCOVDIR` describe
+// the tests that they compile, which get both at runtime. The runner itself is built without
+// coverage, so that its own sources stay out of the reports and a new folder reuses its binary.
+const tools_built_without_coverage = ['vtest', 'vtest-self']
+
 // tool_cache_key derives the content address of a cached tool binary. Everything that can
 // change the produced executable without being visible in the recorded source manifest has
 // to be part of it: the V executable, the tool's own sources, and the build flags.
@@ -487,6 +493,9 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	// coverage directory must not be handed back once that setting is gone.
 	for name in ambient_build_variables {
 		if options.optional_compiler && name in optional_compiler_target_flags {
+			continue
+		}
+		if name == 'VCOVDIR' && tool_name in tools_built_without_coverage {
 			continue
 		}
 		parts << 'env${tool_cache_field_separator}${name}${tool_cache_field_separator}${os.getenv(name)}'
@@ -1301,26 +1310,35 @@ fn unique_cache_path_token(attempt int) string {
 // tool_cache_build_lock_wait bounds the wait for another process building the same tool.
 const tool_cache_build_lock_wait = 30 * time.minute
 
-// tool_build_environment keeps target link inputs out of the host compiler bootstrap.
-fn tool_build_environment(optional_compiler bool) map[string]string {
+// tool_build_environment keeps target link inputs out of the host compiler bootstrap, and
+// coverage out of the test runners.
+fn tool_build_environment(tool_name string, optional_compiler bool) map[string]string {
 	mut environment := os.environ()
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
 	if optional_compiler {
-		$if windows {
-			// Windows looks up environment variables case-insensitively.
-			for name in environment.keys() {
-				if name.to_upper_ascii() in optional_compiler_target_flags {
-					environment.delete(name)
-				}
-			}
-		} $else {
-			for name in optional_compiler_target_flags {
+		delete_environment_variables(mut environment, optional_compiler_target_flags)
+	}
+	if tool_name in tools_built_without_coverage {
+		delete_environment_variables(mut environment, ['VCOVDIR'])
+	}
+	return environment
+}
+
+// delete_environment_variables removes the variables `names` from `environment`.
+fn delete_environment_variables(mut environment map[string]string, names []string) {
+	$if windows {
+		// Windows looks up environment variables case-insensitively.
+		for name in environment.keys() {
+			if name.to_upper_ascii() in names {
 				environment.delete(name)
 			}
 		}
+	} $else {
+		for name in names {
+			environment.delete(name)
+		}
 	}
-	return environment
 }
 
 // build_tool_binary compiles the tool into its cache slot and records its source closure.
@@ -1362,7 +1380,7 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	build_args << ['-dump-files', dumped, '-o', staged, entry.source]
 	mut process := os.new_process(vexe)
 	process.set_args(build_args)
-	process.set_environment(tool_build_environment(entry.optional_compiler))
+	process.set_environment(tool_build_environment(entry.name, entry.optional_compiler))
 	process.set_redirect_stdio_merged()
 	// Drain the pipe while the child is still running. Waiting first deadlocks as soon as
 	// the build produces more output than the pipe buffer holds -- a few hundred V
@@ -1454,6 +1472,14 @@ fn exec_cached_tool(executable string, tool_args []string) {
 	exit(1)
 }
 
+// rebuild_marker_path is the deferred wipe's rebuild request file. It lives in
+// the system temp folder, outside every wipe target (vtmp_dir, the module
+// caches, and the tool caches), so the deferred wipe cannot delete the request
+// before it is read.
+fn rebuild_marker_path() string {
+	return os.join_path(os.temp_dir(), 'v-mcp-rebuild-${os.getpid()}')
+}
+
 // run_windows_cached_tool waits for the child before wiping caches. Windows can keep the
 // child's image locked for a moment after the wait returns, so a wipe that fails is run again, for
 // five seconds at most. Each attempt fails at once and lets go of every build lock it took, so
@@ -1465,8 +1491,13 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	mut process := os.new_process(executable)
 	process.set_args(tool_args)
 	if is_updater {
+		// The marker is kept in this process too: pending_rebuild reads the
+		// launcher's own environment, not only the child's.
+		marker := rebuild_marker_path()
+		os.setenv(vprocessguard.rebuild_marker_env, marker, true)
 		mut environment := os.environ()
 		environment['VUP_DEFER_CACHE_WIPE'] = '1'
+		environment[vprocessguard.rebuild_marker_env] = marker
 		process.set_environment(environment)
 	}
 	process.wait()
@@ -1475,6 +1506,9 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	if !is_updater || code != deferred_wipe_exit_code {
 		return code
 	}
+	// Capture the rebuild request before wiping: the wipe recreates its targets,
+	// so a marker inside one of them would not survive for a later check.
+	want_rebuild := vprocessguard.pending_rebuild()
 	// This process retains the caller's working directory and cache environment.
 	opts := parse_wipe_cache_options([], []) or {
 		eprintln(err.msg())
@@ -1496,6 +1530,11 @@ fn run_windows_cached_tool(executable string, tool_args []string) int {
 	}
 	for line in lines {
 		println(line)
+	}
+	if want_rebuild {
+		vprocessguard.clear_rebuild()
+		vprocessguard.rebuild_mcp_tool(os.executable())
+		vprocessguard.reconnect_hint()
 	}
 	return 0
 }
@@ -1555,6 +1594,8 @@ Options:
       --vcache    Wipe only the V module/object cache (VCACHE or ~/.vmodules/.cache).
       --vtmp      Wipe only the V temporary folder (VTMP), keeping tool entries a build holds.
       --v3cache   Wipe only the V3 module and object caches (V3CACHE).
+      --no-mcp    Do not stop running V processes before wiping caches.
+      --kill-mcp  Stop them without asking. The default answer is no.
   -h, --help      Display this help message.'
 
 fn parse_wipe_cache_options(prefix_args []string, command_args []string) !WipeCacheOptions {
@@ -1749,11 +1790,11 @@ fn inspect_tool_cache_candidates() []string {
 	return lines
 }
 
-fn is_v3_cache_subdir(name string) bool {
+fn is_v_cache_subdir(name string) bool {
 	if name in ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache', 'v3_crun_cache'] {
 		return true
 	}
-	for prefix in ['v3_module_cache_', 'v3_test_cache_', 'v3_thirdparty_objs_'] {
+	for prefix in ['v3_module_cache_', 'v3_test_cache_'] {
 		if name.starts_with(prefix) {
 			suffix := name[prefix.len..]
 			if suffix.len > 0 && suffix.bytes().all(it.is_hex_digit()) {
@@ -3664,9 +3705,9 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 	vtmp_path := if opts.vtmp || opts.v3cache { tool_cache_wipe_place(os.vtmp_dir()) } else { '' }
 	// An empty `V3CACHE` names no folder; it is checked on the setting itself as well, since taken as
 	// a path it would be the working folder.
-	v3_setting := os.getenv('V3CACHE').trim_space()
-	configured_v3 := tool_cache_wipe_place(v3_setting)
-	v3_apart := opts.v3cache && v3_setting != '' && configured_v3 != ''
+	v_setting := os.getenv('V3CACHE').trim_space()
+	configured_v3 := tool_cache_wipe_place(v_setting)
+	v_apart := opts.v3cache && v_setting != '' && configured_v3 != ''
 		&& tool_cache_location(configured_v3) != tool_cache_location(vtmp_path)
 	mut tool_lines := []string{}
 	if opts.tools && (opts.dry_run || opts.verbose) {
@@ -3698,24 +3739,24 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 		run.wipe_folder_around_tool_roots(vtmp_path, 'V tmp.c and tests', true, opts, mut lines)!
 	}
 	if opts.v3cache {
-		if v3_apart {
+		if v_apart {
 			run.wipe_folder_around_tool_roots(configured_v3, 'V3 cache', true, opts, mut lines)!
 		} else if !opts.vtmp {
-			run.wipe_v3_folders_in(vtmp_path, opts, mut lines)!
+			run.wipe_v_folders_in(vtmp_path, opts, mut lines)!
 		}
 	}
 	lines << tool_lines
 	return lines
 }
 
-// wipe_v3_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
-// `is_v3_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
+// wipe_v_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
+// `is_v_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
 // left as it is, as in every other pass (see `tool_cache_wipe_takes`). VTMP is listed, and who owns
 // what in it told, through one opening of the folder it names, a link on the way and at its end
 // followed as builds follow them (see `names_and_others`). Every V3 cache folder is attempted, and
 // the first failure is reported afterwards.
-fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
-	mut v3_dirs := []string{}
+fn (mut run ToolCacheWipeRun) wipe_v_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
+	mut v_dirs := []string{}
 	mut left_any := false
 	if os.is_dir(vtmp_path) {
 		// A folder that another wipe removed meanwhile has nothing left to list.
@@ -3723,7 +3764,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 			return error('v wipe-cache: could not list V3 cache folders in ${vtmp_path}: ${err}')
 		}
 		for entry in entries {
-			if !is_v3_cache_subdir(entry) {
+			if !is_v_cache_subdir(entry) {
 				continue
 			}
 			candidate := os.join_path(vtmp_path, entry)
@@ -3738,12 +3779,12 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 				continue
 			}
 			if os.is_dir(candidate) || os.is_link(candidate) {
-				v3_dirs << candidate
+				v_dirs << candidate
 			}
 		}
 	}
 	mut first_error := ''
-	for dir in v3_dirs {
+	for dir in v_dirs {
 		run.wipe_folder_around_tool_roots(dir, 'V3 cache', false, opts, mut lines) or {
 			if first_error == '' {
 				first_error = err.msg()
@@ -3753,7 +3794,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 	if first_error != '' {
 		return error(first_error)
 	}
-	if v3_dirs.len > 0 || left_any {
+	if v_dirs.len > 0 || left_any {
 		return
 	}
 	lines << if opts.dry_run {
@@ -3763,6 +3804,24 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 	}
 }
 
+// split_guard_options strips the process guard flags from both wipe-cache
+// argument slices and merges them into one Options value. The two slices are
+// parsed separately so a `--` delimiter keeps its meaning in each position;
+// the combined answer still rejects both flags at once.
+fn split_guard_options(prefix_args []string, command_args []string) !(vprocessguard.Options, []string, []string) {
+	parsed_prefix := vprocessguard.parse_options(prefix_args)!
+	parsed_command := vprocessguard.parse_options(command_args)!
+	skip := parsed_prefix.opts.skip_check || parsed_command.opts.skip_check
+	kill := parsed_prefix.opts.auto_kill || parsed_command.opts.auto_kill
+	if skip && kill {
+		return error('${vprocessguard.no_mcp_flag} and ${vprocessguard.kill_mcp_flag} cannot be used together')
+	}
+	return vprocessguard.Options{
+		skip_check: skip
+		auto_kill:  kill
+	}, parsed_prefix.rest, parsed_command.rest
+}
+
 fn run_wipe_cache(args []string, command_index int) {
 	prefix_args := if command_index > 0 { args[..command_index] } else { []string{} }
 	command_args := if command_index >= 0 && command_index + 1 < args.len {
@@ -3770,7 +3829,12 @@ fn run_wipe_cache(args []string, command_index int) {
 	} else {
 		[]string{}
 	}
-	opts := parse_wipe_cache_options(prefix_args, command_args) or {
+	guard, prefix_rest, command_rest := split_guard_options(prefix_args, command_args) or {
+		eprintln(err.msg())
+		eprintln(wipe_cache_help_text)
+		exit(1)
+	}
+	opts := parse_wipe_cache_options(prefix_rest, command_rest) or {
 		eprintln(err.msg())
 		eprintln(wipe_cache_help_text)
 		exit(1)
@@ -3778,6 +3842,10 @@ fn run_wipe_cache(args []string, command_index int) {
 	if opts.show_help {
 		println(wipe_cache_help_text)
 		return
+	}
+	if os.user_os() == 'windows' && opts.tools && !opts.dry_run {
+		vprocessguard.stop_managed(vprocessguard.discover_cache(guard), guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
 	}
 	lines := wipe_caches(opts) or {
 		eprintln(err.msg())

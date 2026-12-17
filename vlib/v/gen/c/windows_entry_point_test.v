@@ -326,7 +326,7 @@ fn test_windows_msvc_builds_a_program_without_its_own_headers() ! {
 // runtime sources arrive as definitions, not declarations.
 //
 // The failure this guards against published a snapshot that declared
-// `v_toolcache_*`, `v_time_ticks_ms` and `v3_win_thread_*` but defined none of
+// `v_toolcache_*`, `v_time_ticks_ms` and `v_win_thread_*` but defined none of
 // them, and every Windows CI job bootstrapping from it failed with
 // `tcc: error: unresolved reference` before any program source was compiled.
 fn bootstrap_windows_test_gen() &FlatGen {
@@ -364,9 +364,9 @@ fn test_bootstrap_windows_helpers_define_ticks_and_threads() {
 	g := bootstrap_windows_test_gen()
 	code := g.sb.str()
 	assert code.contains('unsigned long long v_time_ticks_ms(void) {'), 'ticks helper has no body'
-	assert code.contains('v3_win_thread_create('), 'missing v3_win_thread_create'
-	assert code.contains('v3_win_thread_join('), 'missing v3_win_thread_join'
-	assert code.contains('v3_win_thread_is_current('), 'missing v3_win_thread_is_current'
+	assert code.contains('v_win_thread_create('), 'missing v_win_thread_create'
+	assert code.contains('v_win_thread_join('), 'missing v_win_thread_join'
+	assert code.contains('v_win_thread_is_current('), 'missing v_win_thread_is_current'
 	assert code.contains('v_builtin_windows_stream('), 'missing v_builtin_windows_stream'
 }
 
@@ -550,16 +550,16 @@ struct Cell { value int }
 fn ordinary(seed int) int {
 	alloca := seed
 	v_alloca := 8
-	__v3_internal_symbol_libc_alloca := 9
+	__internal_symbol_libc_alloca := 9
 	cell := Cell{value: alloca}
-	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+	return cell.value + alloca + v_alloca + __internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
 }
 fn staging(seed int) int {
 	alloca := seed
 	v_alloca := 8
-	__v3_internal_symbol_libc_alloca := 9
+	__internal_symbol_libc_alloca := 9
 	cell := if alloca == 7 { Cell{value: alloca} } else { Cell{value: 0} }
-	return cell.value + alloca + v_alloca + __v3_internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
+	return cell.value + alloca + v_alloca + __internal_symbol_libc_alloca + int(uint(voidptr(&cell)) & 511)
 }
 fn main() { _ := ordinary(7); _ := staging(7) }
 ')!
@@ -617,7 +617,7 @@ fn test_coverage_json_escape_handles_every_control_character() {
 
 fn test_coverage_points_keep_one_based_source_lines() {
 	source := 'first\nsecond\nthird\n'
-	path := os.join_path(os.temp_dir(), 'v3_coverage_source_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_coverage_source_${os.getpid()}.v')
 	mut file_set := token.FileSet.new()
 	mut file := file_set.add_file(path, source.len)
 	file.index_lines(source)
@@ -629,7 +629,7 @@ fn test_coverage_points_keep_one_based_source_lines() {
 	mut g := FlatGen.new()
 	g.a = &ast
 	g.cur_fn_name = 'main.main'
-	g.coverage_dir = os.join_path(os.temp_dir(), 'v3_coverage_${os.getpid()}')
+	g.coverage_dir = os.join_path(os.temp_dir(), 'v_coverage_${os.getpid()}')
 	second_offset := source.index('second') or { panic('missing second line') }
 	third_offset := source.index('third') or { panic('missing third line') }
 	g.write_coverage_point(flat.Node{
@@ -653,13 +653,13 @@ fn test_coverage_points_keep_one_based_source_lines() {
 	assert info.counters == [0, 1, 2]
 	assert g.coverage_counter_count == 3
 	generated := g.sb.str()
-	assert generated.count('_v3_cov[0]++;') == 1
-	assert generated.count('_v3_cov[1]++;') == 2
-	assert generated.count('_v3_cov[2]++;') == 1
+	assert generated.count('_v_cov[0]++;') == 1
+	assert generated.count('_v_cov[1]++;') == 2
+	assert generated.count('_v_cov[2]++;') == 1
 }
 
 fn test_coverage_user_text_is_not_embedded_in_c_format_strings() {
-	dir := os.join_path(os.temp_dir(), 'v3_coverage_%s_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_coverage_%s_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}
@@ -670,9 +670,9 @@ fn test_coverage_user_text_is_not_embedded_in_c_format_strings() {
 	g.emit_coverage_support()
 	generated := g.sb.str()
 	escaped_dir := c_escape(dir)
-	assert generated.contains('snprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v3_')
+	assert generated.contains('snprintf(cov_filename, sizeof(cov_filename), "%s/vcounters_v_')
 	assert generated.contains('.csv", "${escaped_dir}", cov_secs, cov_nsecs);')
-	assert !generated.contains('"${escaped_dir}/vcounters_v3_')
+	assert !generated.contains('"${escaped_dir}/vcounters_v_')
 	assert generated.contains('fprintf(cov_file, "# path: %s\\n", "${escaped_dir}");')
 	assert generated.contains('fprintf(cov_file, "# build_options: %s\\n", "-d percent=%d");')
 	assert generated.contains('unsigned long long cov_ms = __v_windows_now_ms();')
@@ -681,7 +681,7 @@ fn test_coverage_user_text_is_not_embedded_in_c_format_strings() {
 
 fn test_coverage_function_entry_records_a_counter_per_emitted_function() {
 	source := 'fn alpha() int { return 1 }\nfn beta() int { return 2 }\n'
-	path := os.join_path(os.temp_dir(), 'v3_coverage_fns_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_coverage_fns_${os.getpid()}.v')
 	mut file_set := token.FileSet.new()
 	mut file := file_set.add_file(path, source.len)
 	file.index_lines(source)
@@ -692,7 +692,7 @@ fn test_coverage_function_entry_records_a_counter_per_emitted_function() {
 	}
 	mut g := FlatGen.new()
 	g.a = &ast
-	g.coverage_dir = os.join_path(os.temp_dir(), 'v3_coverage_fns_${os.getpid()}')
+	g.coverage_dir = os.join_path(os.temp_dir(), 'v_coverage_fns_${os.getpid()}')
 	alpha_offset := source.index('alpha') or { panic('missing alpha') }
 	beta_offset := source.index('beta') or { panic('missing beta') }
 	g.cur_fn_name = 'alpha'
@@ -723,16 +723,16 @@ fn test_coverage_function_entry_records_a_counter_per_emitted_function() {
 	assert info.functions[2].start_line == 2
 	assert g.coverage_counter_count == 3
 	generated := g.sb.str()
-	assert generated.count('_v3_cov[0]++;') == 1
-	assert generated.count('_v3_cov[1]++;') == 1
-	assert generated.count('_v3_cov[2]++;') == 1
+	assert generated.count('_v_cov[0]++;') == 1
+	assert generated.count('_v_cov[1]++;') == 1
+	assert generated.count('_v_cov[2]++;') == 1
 }
 
 // Function entries are counters like any other, so a file with nothing but a
 // function to enter still reports something.
 fn test_coverage_function_entry_is_the_only_point_in_an_empty_body() {
 	source := 'fn empty() {}\n'
-	path := os.join_path(os.temp_dir(), 'v3_coverage_empty_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_coverage_empty_${os.getpid()}.v')
 	mut file_set := token.FileSet.new()
 	mut file := file_set.add_file(path, source.len)
 	file.index_lines(source)
@@ -742,7 +742,7 @@ fn test_coverage_function_entry_is_the_only_point_in_an_empty_body() {
 	}
 	mut g := FlatGen.new()
 	g.a = &ast
-	g.coverage_dir = os.join_path(os.temp_dir(), 'v3_coverage_empty_${os.getpid()}')
+	g.coverage_dir = os.join_path(os.temp_dir(), 'v_coverage_empty_${os.getpid()}')
 	g.cur_fn_name = 'main.empty'
 	g.write_coverage_function_entry(flat.Node{
 		pos: token.new_pos(1, 0)
@@ -766,7 +766,7 @@ fn coverage_runtime_args(cc string) []string {
 // The function counters go to a file of their own extension, so a reader that
 // only knows line counters never sees a header it cannot parse.
 fn test_coverage_function_hits_are_written_with_a_reader_of_their_own() {
-	dir := os.join_path(os.temp_dir(), 'v3_coverage_split_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_coverage_split_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	defer {
 		os.rmdir_all(dir) or {}
@@ -824,7 +824,7 @@ fn test_headerless_coverage_and_profile_write_reports_without_imports() ! {
 	// A Windows `clang` usually targets the MSVC ABI, which V cannot build Windows
 	// programs with, so use the MinGW gcc there.
 	cc := os.find_abs_path_of_executable($if windows { 'gcc' } $else { 'clang' }) or { return }
-	root := os.join_path(os.vtmp_dir(), 'v3_instrumented_stdio_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_instrumented_stdio_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'program.v')
