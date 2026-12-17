@@ -252,7 +252,7 @@ fn C.mbedtls_x509_crt_parse_file(&C.mbedtls_x509_crt, &char) i32
 
 // mbedtls_x509_crt_verify validates a certificate chain against a trust anchor,
 // without requiring an mbedtls_ssl_context. f_vrfy/p_vrfy are an optional extra
-// verification callback; pass `unsafe { nil }` for both to use the library's
+// verification callback; pass `nil` for both to use the library's
 // default checks only.
 fn C.mbedtls_x509_crt_verify(&C.mbedtls_x509_crt, &C.mbedtls_x509_crt, &C.mbedtls_x509_crl, &char, &u32, fn (voidptr, &C.mbedtls_x509_crt, i32, &u32) i32, voidptr) i32
 

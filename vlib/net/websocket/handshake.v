@@ -96,8 +96,8 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 	server_client := &ServerClient{
 		resource_name: get_tokens[1]
 		client_key:    key
-		client:        unsafe { c }
-		server:        unsafe { s }
+		client:        c
+		server:        s
 	}
 	return server_handshake, server_client
 }

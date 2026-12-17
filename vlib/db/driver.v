@@ -263,7 +263,7 @@ $if db_mysql ? {
 	}
 
 	fn mysql_result_to_rows(result mysql.Result) []DriverRow {
-		if result.result == unsafe { nil } {
+		if result.result == nil {
 			return []DriverRow{}
 		}
 		return mysql_rows_to_rows(result.rows(), result.field_names())
@@ -275,7 +275,7 @@ $if db_mysql ? {
 
 	fn (mut driver MysqlDriver) exec(query string) ![]DriverRow {
 		result := driver.conn.query(query)!
-		if result.result == unsafe { nil } {
+		if result.result == nil {
 			return []DriverRow{}
 		}
 		defer {

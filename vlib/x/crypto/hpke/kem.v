@@ -5,7 +5,7 @@
 module hpke
 
 import crypto.rand
-import x.crypto.curve25519
+import crypto.x25519
 
 // x25519_npk is Npk, the length of an encoded X25519 public key.
 const x25519_npk = 32
@@ -102,8 +102,7 @@ fn x25519_public_key(sk []u8) ![]u8 {
 	if sk.len != x25519_nsk {
 		return error('hpke: invalid X25519 private key length: ${sk.len}')
 	}
-	mut scalar := sk.clone()
-	return curve25519.x25519(mut scalar, x25519_base_point)
+	return x25519.x25519(sk, x25519_base_point)
 }
 
 // x25519_dh performs the X25519 Diffie-Hellman exchange and rejects an all-zero
@@ -115,8 +114,7 @@ fn x25519_dh(sk []u8, pk []u8) ![]u8 {
 	if pk.len != x25519_npk {
 		return error('hpke: invalid X25519 public key length: ${pk.len}')
 	}
-	mut scalar := sk.clone()
-	dh := curve25519.x25519(mut scalar, pk)!
+	dh := x25519.x25519(sk, pk)!
 	mut acc := u8(0)
 	for b in dh {
 		acc |= b

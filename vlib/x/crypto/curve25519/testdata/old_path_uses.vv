@@ -1,0 +1,82 @@
+import x.crypto.curve25519
+
+// a struct that embeds a type, and one that says which interface it implements
+struct Wallet {
+	curve25519.PublicKey
+}
+
+struct Reverse implements curve25519.Derivator {}
+
+fn (r Reverse) derive(sec []u8, _opt curve25519.DeriveOpts) ![]u8 {
+	return sec.reverse()
+}
+
+struct Holder {
+	curve25519.Derivator
+}
+
+// a sum type, an interface and an alias
+type AnyKey = curve25519.PrivateKey | curve25519.PublicKey
+
+interface HasPublicKey {
+mut:
+	public_key() !&curve25519.PublicKey
+}
+
+type MyKey = curve25519.PrivateKey
+
+struct Fields {
+	key  &curve25519.PublicKey
+	opts curve25519.SharedOpts
+}
+
+fn kind(d curve25519.Derivator) string {
+	return match d {
+		Reverse { 'reverse' }
+		else { 'other' }
+	}
+}
+
+fn main() {
+	mut key := curve25519.PrivateKey.new_from_seed([]u8{len: 32, init: u8(index + 1)})!
+	public := key.public_key()!
+	expected := public.bytes()!
+
+	wallet := Wallet{*public}
+	assert wallet.bytes()! == expected
+	any := AnyKey(*public)
+	assert any is curve25519.PublicKey
+	mut source := HasPublicKey(key)
+	assert source.public_key()!.bytes()! == expected
+	mine := MyKey(*key)
+	assert mine.bytes()!.hex() == key.bytes()!.hex()
+
+	holder := Holder{Reverse{}}
+	assert holder.derive([u8(1), 2], curve25519.DeriveOpts{})! == [u8(2), 1]
+	assert kind(Reverse{}) == 'reverse'
+
+	// methods as values
+	get_public := key.public_key
+	assert get_public()!.bytes()! == expected
+	get_public_of := curve25519.PrivateKey.public_key
+	assert get_public_of(mut key)!.bytes()! == expected
+
+	// type checks at compile time
+	mut found := []string{}
+	$for field in Fields.fields {
+		$if field.typ is &curve25519.PublicKey {
+			found << 'key'
+		} $else $if field.typ is curve25519.SharedOpts {
+			found << 'opts'
+		} $else {
+			found << 'unknown ${field.name}'
+		}
+	}
+	assert found == ['key', 'opts']
+
+	mut other := curve25519.PrivateKey.new_from_seed([]u8{len: 32, init: u8(index + 2)})!
+	secret := curve25519.derive_shared_secret(mut key, other.public_key()!)!
+	mut scalar := other.bytes()!
+	assert curve25519.x25519(mut scalar, expected)! == secret
+	println('all uses work')
+}
