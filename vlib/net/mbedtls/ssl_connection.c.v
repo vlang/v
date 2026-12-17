@@ -1103,6 +1103,31 @@ pub fn (mut s SSLConn) connect(mut tcp_conn net.TcpConn, hostname string) ! {
 	connected = true
 }
 
+// net_connect does what mbedtls_net_connect does for TCP, with a socket that child processes
+// do not inherit on Windows. It tries each address of `hostname`, and returns 0 with the
+// connected socket in `ctx`, or an mbedtls error code with no socket left open. A port outside
+// 0 to 65535 counts as an unknown host; mbedtls_net_connect would connect to another port.
+fn net_connect(mut ctx C.mbedtls_net_context, hostname string, port int) int {
+	// The brackets keep the colons of a bare IPv6 address apart from the port.
+	addrs := net.resolve_addrs('[${hostname}]:${port}', .unspec, .tcp) or {
+		return C.MBEDTLS_ERR_NET_UNKNOWN_HOST
+	}
+	mut ret := int(C.MBEDTLS_ERR_NET_UNKNOWN_HOST)
+	for addr in addrs {
+		handle := net.new_socket_handle(addr.family(), .tcp, 0) or {
+			ret = C.MBEDTLS_ERR_NET_SOCKET_FAILED
+			continue
+		}
+		if C.connect(handle, voidptr(&addr), addr.len()) == 0 {
+			ctx.fd = handle
+			return 0
+		}
+		net.close(handle) or {}
+		ret = C.MBEDTLS_ERR_NET_CONNECT_FAILED
+	}
+	return ret
+}
+
 // dial opens an ssl connection on hostname:port
 pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 	$if trace_ssl ? {
@@ -1127,9 +1152,14 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 		return error_with_code('net.mbedtls SSLConn.dial, failed to set hostname', ret)
 	}
 
-	port_str := port.str()
-	ret = C.mbedtls_net_connect(&s.server_fd, &char(hostname.str), &char(port_str.str),
-		C.MBEDTLS_NET_PROTO_TCP)
+	$if windows {
+		// mbedtls_net_connect opens a socket that child processes inherit.
+		ret = net_connect(mut s.server_fd, hostname, port)
+	} $else {
+		port_str := port.str()
+		ret = C.mbedtls_net_connect(&s.server_fd, &char(hostname.str), &char(port_str.str),
+			C.MBEDTLS_NET_PROTO_TCP)
+	}
 	if ret != 0 {
 		return error_with_code('net.mbedtls SSLConn.dial, failed to connect to host', ret)
 	}

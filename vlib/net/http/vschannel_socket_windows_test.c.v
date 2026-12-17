@@ -1,0 +1,119 @@
+// vtest build: windows
+module http
+
+import net
+import os
+import time
+
+// Child processes must not inherit the sockets that SChannel clients open: while a child that has
+// a copy is running, the server never sees the end of a connection that the client closed.
+
+fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
+
+struct ClientSocketReport {
+	sockets     int  // how many handles of this process have the client's local port
+	inheritable bool // whether a child process inherits one of them
+	child_alive bool // whether the child was still running when the server's wait was over
+	ended       bool // whether the server saw the connection end
+}
+
+// watch_client_socket plays a server that answers the client with something that is not TLS, so
+// that the client gives up, after starting a child process while the connection is open.
+fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	listener.close()!
+	client_port := conn.peer_addr()!.port()!
+	mut sockets := 0
+	mut inheritable := false
+	for handle := 4; handle < 20_000; handle += 4 {
+		port := net.addr_from_socket_handle(handle).port() or { continue }
+		if port != client_port {
+			continue
+		}
+		mut flags := u32(0)
+		if C.GetHandleInformation(voidptr(uint(handle)), voidptr(&flags)) {
+			sockets++
+			inheritable = inheritable || flags & u32(C.HANDLE_FLAG_INHERIT) != 0
+		}
+	}
+	mut child := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'ping.exe'))
+	child.set_args(['-n', '60', '127.0.0.1'])
+	child.create_no_window = true
+	child.run()
+	defer {
+		child.signal_kill()
+		child.wait()
+		child.close()
+	}
+	conn.write_string('this is not a TLS record\r\n')!
+	conn.set_read_timeout(5 * time.second)
+	mut buf := []u8{len: 4096}
+	mut ended := false
+	for !ended {
+		n := conn.read(mut buf) or {
+			ended = err.code() != net.err_timed_out_code
+			break
+		}
+		ended = n == 0
+	}
+	return ClientSocketReport{
+		sockets:     sockets
+		inheritable: inheritable
+		child_alive: child.is_alive()
+		ended:       ended
+	}
+}
+
+fn check_client_socket(client fn (port int)) ! {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	// A client that never connects has to fail the test, not hang it.
+	listener.set_accept_timeout(30 * time.second)
+	port := int(listener.addr()!.port()!)
+	server := spawn watch_client_socket(mut listener)
+	client(port)
+	report := server.wait()!
+	assert report.sockets == 1
+	assert report.child_alive, 'the child ended too early for this test to show anything'
+	assert !report.inheritable && report.ended, 'inheritable client socket: ${report.inheritable}, the server saw the connection end: ${report.ended}'
+}
+
+fn fetch_and_fail(port int, enable_http2 bool) {
+	fetch(
+		url:          'https://127.0.0.1:${port}/'
+		validate:     false
+		enable_http2: enable_http2
+		max_retries:  0
+	) or { return }
+	assert false, 'the server does not speak TLS, so the request should have failed'
+}
+
+fn test_schannel_http1_socket_is_not_inheritable() ! {
+	$if no_vschannel ? {
+		return
+	}
+	check_client_socket(fn (port int) {
+		fetch_and_fail(port, false)
+	})!
+}
+
+fn test_schannel_http2_socket_is_not_inheritable() ! {
+	$if no_vschannel ? {
+		return
+	}
+	check_client_socket(fn (port int) {
+		fetch_and_fail(port, true)
+	})!
+}
+
+fn test_schannel_alpn_probe_socket_is_not_inheritable() ! {
+	$if no_vschannel ? {
+		return
+	} $else {
+		check_client_socket(fn (port int) {
+			assert schannel_alpn_probe('127.0.0.1', port, ['h2'], false) == ''
+		})!
+	}
+}
