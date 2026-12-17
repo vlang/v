@@ -7,7 +7,7 @@ import v.tempname
 // its own initializer, so the inlined IIFE must not capture it. Otherwise the closure captures a
 // variable that does not exist yet and breaks valid shadowing.
 fn test_template_decl_lhs_not_captured_during_its_own_rhs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_decl_lhs_shadow_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_decl_lhs_shadow_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'dls' }\n") or { panic(err) }

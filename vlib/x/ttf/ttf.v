@@ -188,8 +188,8 @@ fn (mut tf TTF_File) get_glyph_offset(index u32) u32 {
 		next = tf.get_u32()
 	} else {
 		tf.pos = table.offset + (index << 1)
-		offset = tf.get_u16() << 1
-		next = tf.get_u16() << 1
+		offset = u32(tf.get_u16()) << 1
+		next = u32(tf.get_u16()) << 1
 	}
 
 	if offset == next {

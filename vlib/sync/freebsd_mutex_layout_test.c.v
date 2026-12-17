@@ -1,3 +1,5 @@
+// vtest build: freebsd
+
 module sync
 
 fn test_freebsd_mutex_stores_native_typedef() {

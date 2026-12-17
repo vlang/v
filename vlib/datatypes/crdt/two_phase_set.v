@@ -49,7 +49,7 @@ pub fn (t &TwoPhaseSet[T]) len() int {
 }
 
 // == checks whether two TwoPhaseSets have identical add-sets and remove-sets.
-pub fn (l TwoPhaseSet[T]) == (r TwoPhaseSet[T]) bool {
+pub fn (l &TwoPhaseSet[T]) == (r &TwoPhaseSet[T]) bool {
 	return l.add_set == r.add_set && l.rm_set == r.rm_set
 }
 

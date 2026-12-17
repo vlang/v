@@ -86,54 +86,60 @@ Fields with those reserved names are ignored, and all string keys and values are
 The plain logging methods retain their text format. `fatal_with` panics like `fatal`.
 Use `ThreadSafeLog` when multiple threads share a logger.
 
-## Structured logging with RecordLogger
+## Structured logging with log.slog
 
-`RecordLogger` is a richer, slog-style API. It keeps the typed attributes,
-pluggable handlers, derived loggers and context aware logging separate from the
-legacy `Log` type, while preserving the exact text format of the plain methods.
+The `log.slog` submodule provides `RecordLogger`, a richer slog-style API with
+typed attributes, pluggable handlers, derived loggers and context aware logging.
+It lives in a separate module, so programs that only `import log` do not link it
+(or its `context` and `rand` dependencies). Its text handler keeps the exact text
+format of the plain `log` methods, and its `Level` type is `log.Level`.
 
 ```v
-import log
+import log.slog
 import os
 
 fn main() {
 	// A handler decides both the format and the destination.
-	h := log.new_text_handler(os.stderr(), log.HandlerOptions{})
+	h := slog.new_text_handler(os.stderr(), slog.HandlerOptions{})
 
 	// Derived loggers share the handler, so they stay thread safe.
-	req_log := log.new_logger(h).with(log.str('service', 'api'))
+	req_log := slog.new_logger(h).with(slog.str_attr('service', 'api'))
 
-	req_log.info('request started', log.int('port', 8080))
-	req_log.warn('slow response', log.float('seconds', 1.5))
+	req_log.info('request started', slog.int_attr('port', 8080))
+	req_log.warn('slow response', slog.float_attr('seconds', 1.5))
 
 	// a JSON handler writes newline delimited JSON with stable field order.
-	jh := log.new_json_handler(os.stderr(), log.HandlerOptions{})
-	log.new_logger(jh).info('done', log.bool('ok', true))
+	jh := slog.new_json_handler(os.stderr(), slog.HandlerOptions{})
+	slog.new_logger(jh).info('done', slog.bool_attr('ok', true))
 }
 ```
 
-`set_level` controls both the legacy logger and the structured package-level
-calls; `set_record_level`/`set_record_logger` are available when the two need
-different configuration.
+As in Go's `log/slog`, `with_group` only qualifies attributes added after it:
+`l.with(slog.str_attr('req', 'r1')).with_group('sub').info('m', slog.int_attr('n', 1))`
+writes `"req":"r1","sub":{"n":1}`. Groups without attributes are omitted.
 
-Package level calls accept attributes too, using the global JSON logger:
+The global `RecordLogger` returned by `slog.get_record_logger` writes JSON lines
+on stderr. It is created on first use and follows the level of the default `log`
+logger (`log.set_level`) until `slog.set_record_level` gives it its own level;
+replace it with `slog.set_record_logger`. The package-level `log.info`,
+`log.warn`, ... functions keep their plain `fn (string)` signatures.
 
 ```v
-import log
+import log.slog
 
 fn main() {
-	log.info('user signed in', log.str('user', 'alice'))
+	slog.get_record_logger().info('user signed in', slog.str_attr('user', 'alice'))
 }
 ```
 
-Available attribute constructors: `str`, `int`, `float`, `bool`, `time_attr`,
-`group` and `err`. User fields named `time`, `level` or `msg` are ignored so a
-record cannot spoof its metadata. Non-finite floats (NaN, infinity) are written
-as JSON `null`. For hot paths there are two slice-free options: reuse an `Attrs`
-builder with `log_attrs` (it starts with room for eight fields and grows if
-needed), or pass a stack allocated `FixedAttrs` list (`fixed1` .. `fixed4`) to
-`log_fixed`. Built-in handlers render into a reused scratch buffer and write it
-with a single call.
+Available attribute constructors: `str_attr`, `int_attr`, `float_attr`,
+`bool_attr`, `time_attr`, `group` and `err`. User fields named `time`, `level`
+or `msg` are ignored so a record cannot spoof its metadata. Non-finite floats
+(NaN, infinity) are written as JSON `null`. For hot paths there are two
+slice-free options: reuse an `Attrs` builder with `log_attrs` (it starts with
+room for eight fields and grows if needed), or pass a stack allocated
+`FixedAttrs` list (`fixed1` .. `fixed4`) to `log_fixed`. Built-in handlers
+render into a reused scratch buffer and write it with a single call.
 
 Built-in handlers: `TextHandler`, `JSONHandler`, `MultiHandler` and
 `DiscardHandler`. `HandlerOptions` supports a fixed or runtime adjustable level,
@@ -151,13 +157,13 @@ record and stops the shared worker. Because it buffers records, it is lossy
 on abrupt exit: call `close()` to drain the queue before shutting down.
 
 ```v
-import log
+import log.slog
 import os
 
 fn main() {
-	h := log.new_json_handler(os.stderr(), log.HandlerOptions{})
-	async_h := log.new_async_handler(log.new_sampled_handler(h, 10), 1024)
+	h := slog.new_json_handler(os.stderr(), slog.HandlerOptions{})
+	async_h := slog.new_async_handler(slog.new_sampled_handler(h, 10), 1024)
 	defer { async_h.close() }
-	log.new_logger(async_h).info('sampled and asynchronous')
+	slog.new_logger(async_h).info('sampled and asynchronous')
 }
 ```

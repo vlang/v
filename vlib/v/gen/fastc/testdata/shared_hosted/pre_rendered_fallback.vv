@@ -1,0 +1,69 @@
+module main
+struct Record {
+	value int
+}
+type Choice = Record | int
+struct Counter {
+mut:
+	calls int
+	fallbacks int
+}
+fn maybe_record(mut counter Counter, present bool) ?Record {
+	counter.calls++
+	if !present { return none }
+	return Record{value: 17}
+}
+fn maybe_choice(mut counter Counter, present bool) ?Choice {
+	counter.calls++
+	if !present { return none }
+	return Choice(Record{value: 31})
+}
+fn record_fallback(mut counter Counter) Record {
+	counter.fallbacks++
+	return Record{value: 23}
+}
+fn choice_fallback(mut counter Counter) Choice {
+	counter.fallbacks++
+	return Choice(43)
+}
+fn keep_record(value &Record) &Record { return value }
+fn keep_choice(value &Choice) &Choice { return value }
+fn read_record(value &Record) int { return value.value }
+fn read_choice(value &Choice) int {
+	return match value {
+		Record { value.value }
+		int { value }
+	}
+}
+fn read_value(value Record) int { return value.value }
+fn main() {
+	mut counter := Counter{}
+	record := keep_record(maybe_record(mut counter, true) or { record_fallback(mut counter) })
+	fallback_record := keep_record(maybe_record(mut counter, false) or { record_fallback(mut counter) })
+	choice := keep_choice(maybe_choice(mut counter, true) or { choice_fallback(mut counter) })
+	fallback_choice := keep_choice(maybe_choice(mut counter, false) or { choice_fallback(mut counter) })
+	assert counter.calls == 4
+	assert counter.fallbacks == 2
+	for i in 0 .. 64 {
+		assert read_value(Record{value: i}) == i
+		assert read_record(maybe_record(mut counter, true) or { record_fallback(mut counter) }) == 17
+	}
+	assert record.value == 17
+	assert fallback_record.value == 23
+	assert read_choice(choice) == 31
+	assert read_choice(fallback_choice) == 43
+	assert counter.calls == 68
+	assert counter.fallbacks == 2
+	original := &Record{value: 53}
+	pointers := {"present": original}
+	returned := keep_record(pointers["present"] or { original })
+	assert voidptr(returned) == voidptr(original)
+	records := {"present": Record{value: 29}}
+	mut total := 0
+	for key in ["missing", "present"] {
+		total += read_record(records[key] or { continue })
+	}
+	assert total == 29
+	assert read_record(records["missing"] or { record_fallback(mut counter) }) == 23
+	assert counter.fallbacks == 3
+}

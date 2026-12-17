@@ -1,0 +1,59 @@
+module main
+
+type Wide = u64
+
+fn less_signed_unsigned(a i64, b u64) bool {
+	return a < b
+}
+
+fn greater_unsigned_signed(a u64, b i64) bool {
+	return a > b
+}
+
+fn equal_signed_unsigned(a i64, b u64) bool {
+	return a == b
+}
+
+fn add_mixed_width(a u32, b u64) u64 {
+	return a + b
+}
+
+fn add_reversed_width(a u64, b u32) u64 {
+	return a + b
+}
+
+const high = u64(0x8000000000000000)
+const higher = high + u64(1)
+const wide = Wide(high)
+const folded_gt = $comptime(high > 1)
+const folded_div = $comptime(high / 2)
+const folded_prefix = $comptime((~u64(0)) / 3)
+const folded_chain = $comptime(higher / 2)
+const folded_alias = $comptime(wide / 2)
+const mixed_less = $comptime(less_signed_unsigned(0, 0xffffffffffffffff))
+const mixed_greater = $comptime(greater_unsigned_signed(0, -1))
+const mixed_equal = $comptime(equal_signed_unsigned(-1, 0xffffffffffffffff))
+const mixed_sum = $comptime(add_mixed_width(1, 0x100000000))
+const reversed_sum = $comptime(add_reversed_width(0x100000000, 1))
+
+fn main() {
+	assert folded_gt
+	assert folded_gt == (high > 1)
+	assert folded_div == u64(4611686018427387904)
+	assert folded_div == high / 2
+	assert folded_prefix == u64(6148914691236517205)
+	assert folded_prefix == (~u64(0)) / 3
+	assert folded_chain == higher / 2
+	assert folded_alias == wide / 2
+	assert mixed_less
+	assert mixed_less == less_signed_unsigned(0, 0xffffffffffffffff)
+	assert mixed_greater
+	assert mixed_greater == greater_unsigned_signed(0, -1)
+	assert !mixed_equal
+	assert mixed_equal == equal_signed_unsigned(-1, 0xffffffffffffffff)
+	assert mixed_sum == u64(4294967297)
+	assert mixed_sum == add_mixed_width(1, 0x100000000)
+	assert reversed_sum == mixed_sum
+	assert reversed_sum == add_reversed_width(0x100000000, 1)
+	println('unsigned meta values ok')
+}

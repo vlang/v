@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_nested_array_append_keeps_push_and_push_many_semantics() {
-	root := os.join_path(os.vtmp_dir(), 'v3_nested_array_append_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_nested_array_append_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')

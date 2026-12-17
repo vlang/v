@@ -5,7 +5,7 @@ import os
 fn test_is_diagnostic_fixture_dir_restricts_dispatch_to_diagnostic_suites() {
 	original_autofix := os.getenv('VAUTOFIX')
 	os.unsetenv('VAUTOFIX')
-	root := os.join_path(os.temp_dir(), 'v3_fixturetest_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_fixturetest_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		if original_autofix.len > 0 {
@@ -120,7 +120,7 @@ fn test_run_autofixes_missing_and_mismatched_output() {
 	}
 	original_autofix := os.getenv('VAUTOFIX')
 	os.setenv('VAUTOFIX', '1', true)
-	root := os.join_path(os.temp_dir(), 'v3_fixture_autofix_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_fixture_autofix_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		if original_autofix.len > 0 {
@@ -161,7 +161,7 @@ exit 1
 }
 
 fn test_fixture_repo_root_falls_back_to_requested_suite() {
-	base := os.join_path(os.temp_dir(), 'v3_fixture_root_${os.getpid()}')
+	base := os.join_path(os.temp_dir(), 'v_fixture_root_${os.getpid()}')
 	os.rmdir_all(base) or {}
 	defer {
 		os.rmdir_all(base) or {}

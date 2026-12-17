@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn params_struct_run_good(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_params_struct_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_params_struct_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_${name}')
+	bin := os.join_path(dir, 'v_${name}')
 	src := bin + '.v'
 	os.write_file(src, source) or { panic(err) }
 	compile := os.exec([@VEXE, src, '-b', 'c', '-o', bin])
@@ -111,12 +111,12 @@ fn main() {
 }
 
 fn test_params_fields_belong_to_params_struct() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_params_field_owner_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_params_field_owner_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	project_dir := os.join_path(dir, 'v3_params_field_owner_project')
+	project_dir := os.join_path(dir, 'v_params_field_owner_project')
 	os.mkdir_all(os.join_path(project_dir, 'fixture')) or { panic(err) }
 	os.write_file(os.join_path(project_dir, 'main.v'), "module main\n\nimport fixture\n\nstruct CliOptions {\n\truntime_profile string\n}\n\nfn main() {\n\topts := CliOptions{runtime_profile: 'node'}\n\tctx := &fixture.Context{}\n\tprintln(fixture.compile(ctx, 'entry', runtime_profile: opts.runtime_profile, retries: 3))\n}\n") or {
 		panic(err)

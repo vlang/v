@@ -1,5 +1,4 @@
-@[comptime]
-fn pack_color(r u8, g u8, b u8, a u8) u32 {
+comptime fn pack_color(r u8, g u8, b u8, a u8) u32 {
 	return (u32(r) << 24) | (u32(g) << 16) | (u32(b) << 8) | u32(a)
 }
 
@@ -27,23 +26,19 @@ fn test_enum_values_from_casted_comptime_function_calls() {
 	assert int(CastedColors.blue) == 0x090a0b0c
 }
 
-@[comptime]
-fn enum_wrap8(a u8, b u8) u8 {
+comptime fn enum_wrap8(a u8, b u8) u8 {
 	return a + b
 }
 
-@[comptime]
-fn enum_wrap16(a u16, b u16) u16 {
+comptime fn enum_wrap16(a u16, b u16) u16 {
 	return a + b
 }
 
-@[comptime]
-fn enum_signed8(a i8, b i8) i8 {
+comptime fn enum_signed8(a i8, b i8) i8 {
 	return a + b
 }
 
-@[comptime]
-fn enum_cast_local(a int) int {
+comptime fn enum_cast_local(a int) int {
 	converted := u8(a)
 	return converted
 }
@@ -67,13 +62,11 @@ fn test_comptime_enum_integer_conversions_match_runtime() {
 	assert int(SignedComptime.sum) == int(enum_signed8(120, 10))
 }
 
-@[comptime]
-fn enum_highbit(a u32) u32 {
+comptime fn enum_highbit(a u32) u32 {
 	return a >> 31
 }
 
-@[comptime]
-fn enum_half_byte_sum(a u8, b u8) u8 {
+comptime fn enum_half_byte_sum(a u8, b u8) u8 {
 	return (a + b) / 2
 }
 
@@ -93,23 +86,19 @@ fn test_comptime_enum_unsigned_parameter_and_promoted_arithmetic() {
 	}
 }
 
-@[comptime]
-fn enum_logical8(a i8) int {
+comptime fn enum_logical8(a i8) int {
 	return int(a >>> 1)
 }
 
-@[comptime]
-fn enum_logical16(a i16) int {
+comptime fn enum_logical16(a i16) int {
 	return int(a >>> 1)
 }
 
-@[comptime]
-fn enum_logical8_zero(a i8) int {
+comptime fn enum_logical8_zero(a i8) int {
 	return int(a >>> 0)
 }
 
-@[comptime]
-fn enum_logical16_zero(a i16) int {
+comptime fn enum_logical16_zero(a i16) int {
 	return int(a >>> 0)
 }
 
@@ -141,18 +130,15 @@ fn test_comptime_enum_unsigned_shift_uses_source_width() {
 	}
 }
 
-@[comptime]
-fn enum_negate8(a u8) int {
+comptime fn enum_negate8(a u8) int {
 	return int(-a) / 2
 }
 
-@[comptime]
-fn enum_invert8(a u8) int {
+comptime fn enum_invert8(a u8) int {
 	return int(~a) / 2
 }
 
-@[comptime]
-fn enum_negate16(a u16) int {
+comptime fn enum_negate16(a u16) int {
 	return int(-a) / 2
 }
 
@@ -179,18 +165,15 @@ fn test_comptime_enum_unary_arithmetic_preserves_integer_promotion() {
 	}
 }
 
-@[comptime]
-fn enum_logical_native_int(a int) int {
+comptime fn enum_logical_native_int(a int) int {
 	return int(a >>> 1)
 }
 
-@[comptime]
-fn enum_logical_i32(a i32) i64 {
+comptime fn enum_logical_i32(a i32) i64 {
 	return i64(a >>> 1)
 }
 
-@[comptime]
-fn enum_cast_i32(a i64) i64 {
+comptime fn enum_cast_i32(a i64) i64 {
 	converted := i32(a)
 	return i64(converted)
 }
@@ -218,14 +201,12 @@ fn test_comptime_enum_native_int_and_i32_keep_distinct_widths() {
 	}
 }
 
-@[comptime]
-fn enum_local_invert8(a u8) int {
+comptime fn enum_local_invert8(a u8) int {
 	converted := ~a
 	return int(converted) / 2
 }
 
-@[comptime]
-fn enum_assigned_invert8(a u8) int {
+comptime fn enum_assigned_invert8(a u8) int {
 	mut converted := a
 	converted = ~a
 	return int(converted) / 2
@@ -250,13 +231,11 @@ fn test_comptime_enum_local_storage_converts_promoted_values() {
 	}
 }
 
-@[comptime]
-fn enum_direct_invert8(a u8) u8 {
+comptime fn enum_direct_invert8(a u8) u8 {
 	return ~a / 2
 }
 
-@[comptime]
-fn enum_direct_negate16(a u16) u16 {
+comptime fn enum_direct_negate16(a u16) u16 {
 	return -a / 2
 }
 
@@ -278,18 +257,15 @@ fn test_comptime_enum_division_converts_operands_before_calculating() {
 	}
 }
 
-@[comptime]
-fn enum_unsigned64_shift(a u64) u64 {
+comptime fn enum_unsigned64_shift(a u64) u64 {
 	return a >> 1
 }
 
-@[comptime]
-fn enum_unsigned64_divide(a u64) u64 {
+comptime fn enum_unsigned64_divide(a u64) u64 {
 	return a / 2
 }
 
-@[comptime]
-fn enum_unsigned64_modulo(a u64) u64 {
+comptime fn enum_unsigned64_modulo(a u64) u64 {
 	return a % 3
 }
 
@@ -336,8 +312,7 @@ fn test_comptime_enum_unsigned64_keeps_high_bits() {
 	}
 }
 
-@[comptime]
-fn enum_passthrough_byte(a u8) u8 {
+comptime fn enum_passthrough_byte(a u8) u8 {
 	return a
 }
 
