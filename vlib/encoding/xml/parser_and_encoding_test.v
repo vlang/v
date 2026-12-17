@@ -177,6 +177,37 @@ fn test_parse_single_node_rejects_excessive_nesting_depth() ! {
 	}
 }
 
+const gt_in_attribute_values = '<r a="x > y" b=\'>\' c="\'>\'"><e d="->"/></r>'
+
+fn check_gt_in_attribute_values(root XMLNode) {
+	assert root.name == 'r'
+	assert root.attributes == {
+		'a': 'x > y'
+		'b': '>'
+		'c': "'>'"
+	}
+	assert root.children.len == 1
+	child := root.children[0] as XMLNode
+	assert child.name == 'e'
+	assert child.attributes == {
+		'd': '->'
+	}
+}
+
+fn test_gt_in_an_attribute_value_does_not_end_the_tag() ! {
+	check_gt_in_attribute_values(XMLDocument.from_string(gt_in_attribute_values)!.root)
+	mut reader := FullBufferReader{
+		contents: gt_in_attribute_values.bytes()
+	}
+	mut local_buf := [u8(0)]
+	assert next_char(mut reader, mut local_buf)! == `<`
+	first_char := next_char(mut reader, mut local_buf)!
+	check_gt_in_attribute_values(parse_single_node(first_char, mut reader)!)
+	if _ := XMLDocument.from_string('<r a="x > y></r>') {
+		assert false, 'an unterminated attribute value should return an error'
+	}
+}
+
 fn test_parser_decodes_entities_in_text_and_attributes() {
 	doc := XMLDocument.from_string('<r a="&lt;&gt;&amp;&quot;&apos;">&lt;&gt;&amp;&quot;&apos;</r>')!
 	assert doc.root.attributes['a'] == '<>&"\''
