@@ -9,7 +9,7 @@ fn closure_allocator_begin() voidptr {
 	} $else $if !no_builtin_arena ? {
 		return unsafe { v_arena_suspend() }
 	}
-	return nil
+	return unsafe { nil }
 }
 
 @[inline]
