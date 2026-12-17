@@ -1067,8 +1067,8 @@ fn test_h2_fetch_glue_roundtrip() {
 }
 
 fn h2_test_chunk(text string) []u8 {
-	// Borrow only for read-only use while text is alive. Frame encoding copies the payload.
-	return unsafe { text.str.vbytes(text.len) }
+	// Frame encoding copies the payload, so a read-only copy is safe here.
+	return text.bytes()
 }
 
 // build_streamed_response builds a server stream that delivers the response

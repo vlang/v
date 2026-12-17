@@ -74,11 +74,9 @@ pub fn (mut block Block) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		block.block_type.free()
-		block.headers.free()
-		block.data.free()
-	}
+	block.block_type.free()
+	block.headers.free()
+	block.data.free()
 }
 
 // header_by_key returns the selected key using the Header enum

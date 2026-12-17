@@ -183,7 +183,7 @@ fn (pr &HttpProxy) http_do(host urllib.URL, method Method, path string, req &Req
 		$if trace_http_response ? {
 			eprintln('< ${response_text}')
 		}
-		if req.on_finish != unsafe { nil } {
+		if req.on_finish != nil {
 			req.on_finish(req, u64(response_text.len))!
 		}
 		return parse_received_response(response_text, response_data.info)

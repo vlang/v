@@ -9,7 +9,7 @@ import time
 // It never waits for queue capacity. A full queue returns
 // `executor: queue is full`, making backpressure explicit.
 pub fn (mut e Executor) try_post(f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	e.enqueue_job_now(ExecutorJob{
@@ -26,7 +26,7 @@ pub fn (mut e Executor) try_post(f JobFn) ! {
 // would need to wait for capacity, they fail with
 // `executor: owner thread cannot wait for queue capacity`.
 pub fn (mut e Executor) post_with_context(parent context.Context, f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	e.enqueue_job_with_context(parent, ExecutorJob{
@@ -42,7 +42,7 @@ pub fn (mut e Executor) post_with_context(parent context.Context, f JobFn) ! {
 // would need to wait for capacity, they fail with
 // `executor: owner thread cannot wait for queue capacity`.
 pub fn (mut e Executor) post_with_timeout(timeout time.Duration, f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	if timeout <= 0 {
