@@ -991,3 +991,19 @@ fn test_modern_openssl_version_output() {
 		assert !has_modern_openssl_version(output), output
 	}
 }
+
+fn test_oracle_client_present_requires_the_client_library() {
+	root := os.join_path(os.vtmp_dir(), 'oracle_client_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	assert !oracle_client_present('', 'macos')
+	assert !oracle_client_present(os.join_path(root, 'missing'), 'linux')
+	assert !oracle_client_present(root, 'linux')
+	os.write_file(os.join_path(root, 'libclntsh.so.23.1'), '')!
+	assert oracle_client_present(root, 'linux')
+	assert !oracle_client_present(root, 'windows')
+	msvc_dir := os.join_path(root, 'sdk', 'lib', 'msvc')
+	os.mkdir_all(msvc_dir)!
+	os.write_file(os.join_path(msvc_dir, 'oci.lib'), '')!
+	assert oracle_client_present(root, 'windows')
+}
