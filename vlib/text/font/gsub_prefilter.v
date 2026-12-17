@@ -21,6 +21,15 @@ fn new_gid_set() GidSet {
 	}
 }
 
+// release frees the set's bits. Every set is 8 KiB and a run builds several
+// per lookup, so a build without a garbage collector would leak them fast.
+// It is not a free method, so the set type gains no destructor.
+@[manualfree]
+fn (mut s GidSet) release() {
+	unsafe { s.bits.free() }
+	s.bits = []u8{}
+}
+
 // clear empties the set for the next run. The bits are zeroed rather than
 // tracked because a run holds up to thousands of glyphs and tracking them
 // costs the same as the memset it would avoid.
@@ -222,9 +231,13 @@ fn (g &Gsub) first_coverage_set(li u16, mut set GidSet) bool {
 
 // first_coverage_hits marks the glyphs of this run that can start a rule of
 // this lookup. The coverage set is built once, then read per distinct gid.
+@[manualfree]
 fn (g &Gsub) first_coverage_hits(li u16, items []Ligatable) GidSet {
 	mut hits := new_gid_set()
 	mut cov := new_gid_set()
+	defer {
+		cov.release()
+	}
 	if g.first_coverage_set(li, mut cov) {
 		mut tested := new_gid_set()
 		for item in items {
@@ -233,6 +246,7 @@ fn (g &Gsub) first_coverage_hits(li u16, items []Ligatable) GidSet {
 			tested.mark(gid)
 			if cov.has(gid) { hits.mark(gid) }
 		}
+		tested.release()
 		return hits
 	}
 	// Fallback: an unreadable or very wide coverage keeps the old per-gid path.
@@ -243,6 +257,7 @@ fn (g &Gsub) first_coverage_hits(li u16, items []Ligatable) GidSet {
 		tested.mark(gid)
 		if g.gid_in_first_coverage(li, gid) { hits.mark(gid) }
 	}
+	tested.release()
 	return hits
 }
 

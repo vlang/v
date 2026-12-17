@@ -14,7 +14,7 @@ fn test_meta_reference_executes_a_function_by_default() {
 	for i in 1 .. n + 1 { total += i }
 	return total
 }
-const total = $comptime(sum_to(10))
+const total = $sum_to(10)
 fn main() { assert total == 55 }
 ')!
 	plain := cmdexec.run_with_timeout(@VEXE, ['-o', os.join_path(root, 'plain.c'), source], 180_000)

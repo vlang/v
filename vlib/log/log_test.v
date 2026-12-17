@@ -512,3 +512,64 @@ fn test_use_stdout_installs_a_fresh_usable_default_logger() {
 	set_level(expected)
 	assert get_level() == expected
 }
+
+fn test_log_to_console_too_writes_to_stream_and_file() {
+	lfolder, lpath := slog_setup()
+	defer { os.rmdir_all(lfolder) or {} }
+	mut l := Log{}
+	l.set_full_logpath(lpath)
+	// It has to come after the output path is set.
+	l.log_to_console_too()
+	mut w := RecordingWriter{}
+	l.set_output_stream(&w)
+	l.warn('to both places')
+	l.flush()
+	l.close()
+	content := os.read_file(lpath)!
+	assert content.contains('to both places')
+	assert w.lines.len > 0
+	assert w.lines[0].contains('to both places')
+}
+
+fn test_log_reopen_on_console_is_a_noop() {
+	mut l := Log{}
+	l.reopen()!
+}
+
+fn test_log_accessors_round_trip() {
+	mut l := Log{}
+	assert !l.get_short_tag()
+	l.set_short_tag(true)
+	assert l.get_short_tag()
+	assert l.get_custom_time_format() == 'MMMM Do YY N kk:mm:ss A'
+	l.set_custom_time_format('YYYY-MM-DD')
+	assert l.get_custom_time_format() == 'YYYY-MM-DD'
+	assert l.get_time_format() == .tf_custom_format
+}
+
+fn test_thread_safe_error_and_debug_with() {
+	lfolder, lpath := slog_setup()
+	defer { os.rmdir_all(lfolder) or {} }
+	mut l := new_thread_safe_log()
+	l.set_level(.debug)
+	l.set_full_logpath(lpath)
+	l.set_always_flush(true)
+	l.set_always_flush(false)
+	l.error('plain error through the mutex')
+	l.debug_with('structured debug', {
+		'k': 'v'
+	})
+	l.flush()
+	l.close()
+	content := os.read_file(lpath)!
+	assert content.contains('plain error through the mutex')
+	assert content.contains('"msg":"structured debug"')
+	assert content.contains('"k":"v"')
+}
+
+fn test_default_logger_set_always_flush() {
+	// The default logger is a ThreadSafeLog, so the module level wrapper
+	// covers both forwarding and the mutex protected implementation.
+	set_always_flush(true)
+	set_always_flush(false)
+}

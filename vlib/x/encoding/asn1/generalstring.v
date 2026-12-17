@@ -103,7 +103,7 @@ fn GeneralString.decode_with_rule(bytes []u8, rule EncodingRule) !(GeneralString
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('GeneralString: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	gst := GeneralString.from_bytes(content)!

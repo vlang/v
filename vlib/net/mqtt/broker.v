@@ -273,7 +273,7 @@ fn (mut b Broker) open_session(guard &ConnHandle, options ConnectOptions) !&Clie
 		return err_broker_full
 	}
 	if client_id in b.clients {
-		mut existing := b.clients[client_id] or { unsafe { nil } }
+		mut existing := b.clients[client_id] or { nil }
 		if !isnil(existing) {
 			existing.closed = true
 			b.clients.delete(client_id)

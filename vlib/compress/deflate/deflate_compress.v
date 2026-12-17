@@ -104,9 +104,7 @@ fn (mut w BitWriter) init(input_len int) {
 	w.n = 0
 	w.bits = 0
 	w.nbits = 0
-	unsafe {
-		w.p = &u8(w.buf.data)
-	}
+	w.p = &u8(w.buf.data)
 }
 
 // grow makes room for `extra` more bytes.
@@ -334,12 +332,11 @@ fn (mut c Compressor) reset(data []u8) {
 	}
 	c.head_mask = u32(head_len - 1)
 	c.prev_mask = prev_len - 1
-	unsafe {
-		c.head_p = &u32(c.head.data)
-		c.prev_p = &u32(c.prev.data)
-		c.lits_p = &u8(c.lits.data)
-		c.dist_p = &u16(c.dists.data)
-	}
+	c.head_p = &u32(c.head.data)
+	c.prev_p = &u32(c.prev.data)
+	c.lits_p = &u8(c.lits.data)
+	c.dist_p = &u16(c.dists.data)
+
 	c.input = data
 	c.w = BitWriter{}
 	c.w.init(data.len)

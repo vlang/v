@@ -1,5 +1,4 @@
-@[comptime]
-fn enum_increment(value int) int {
+comptime fn enum_increment(value int) int {
 	return value + 1
 }
 

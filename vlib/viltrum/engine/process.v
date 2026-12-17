@@ -6,10 +6,6 @@ import viltrum.http2
 import viltrum.router
 import viltrum.driver
 
-fn C.GC_expand_hp(n uint) int
-fn C.GC_get_heap_size() uint
-fn C.GC_get_free_bytes() uint
-
 pub const read_buf_size = 8 * 1024
 pub const write_buf_size = 16 * 1024
 

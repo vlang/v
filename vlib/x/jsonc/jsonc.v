@@ -27,12 +27,20 @@ pub type Doc = json2.Doc
 pub fn (d Doc) str() string {
 	mut encoded := []u8{cap: 2048}
 	// No views of the scratch buffers escape, so growth can release old storage.
-	unsafe { encoded.flags.set(.noslices) }
-	defer { unsafe { encoded.free() } }
+	encoded.flags.set(.noslices)
+	defer {
+		unsafe {
+			encoded.free()
+		}
+	}
 	json2.encode_append(d.root, mut encoded, json5: true)
 	mut output := []u8{cap: encoded.len}
-	unsafe { output.flags.set(.noslices) }
-	defer { unsafe { output.free() } }
+	output.flags.set(.noslices)
+	defer {
+		unsafe {
+			output.free()
+		}
+	}
 	mut i := 0
 	for i < encoded.len {
 		current := encoded[i]
@@ -112,7 +120,7 @@ pub fn violation_opts(text string, opts ParseOpts) ?ParseError {
 // whichever of the two starts earlier.
 fn earliest_violation(text string, opts ParseOpts) &ParseError {
 	lexed := lex(text).violation
-	strict := validate(text, opts)
+	strict := unsafe { validate(text, opts) }
 	if lexed == nil {
 		return strict
 	}
@@ -149,7 +157,7 @@ pub fn is_valid_opts(text string, opts ParseOpts) bool {
 	if lexed.violation != nil {
 		return false
 	}
-	return validate(text, opts) == nil
+	return unsafe { validate(text, opts) } == nil
 }
 
 // parse_text parses the JSONC document in `text` and returns a `Doc`. Validation

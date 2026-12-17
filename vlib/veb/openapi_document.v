@@ -327,13 +327,13 @@ pub fn (mut doc OpenApiDocument) add_app[A, X](app &A) ! {
 				return error('controller ${route.controller} declares multiple controller-level OpenAPI metadata methods')
 			}
 			if route.openapi_controller_metadata_name != '' {
-				if route.openapi_controller_metadata == unsafe { nil } {
+				if route.openapi_controller_metadata == nil {
 					return error('unknown shared OpenAPI metadata method `${route.openapi_controller_metadata_name}` for ${route.controller}; expected fn (app &Controller) metadata(mut handler veb.OpenApiHandler) !')
 				}
 				route.openapi_controller_metadata(mut doc, path, method, route.name)!
 			}
 			if route.openapi_handler_metadata_name != '' {
-				if route.openapi_handler_metadata == unsafe { nil } {
+				if route.openapi_handler_metadata == nil {
 					return error('unknown handler-level OpenAPI metadata method `${route.openapi_handler_metadata_name}` for ${route.controller}.${route.name}; expected fn (app &Controller) metadata(mut handler veb.OpenApiHandler) !')
 				}
 				route.openapi_handler_metadata(mut doc, path, method, route.name)!

@@ -160,11 +160,13 @@ fn test_fastc_raw_direct_member_preserves_rejected_cases() {
 			old := tokens[at]
 			tokens[at] = FastcExpressionToken{
 				...old
-				source:          fastc_token_source(if with_source {
-					'rendered_piece'
-				} else {
-					''
-				})
+				source:          unsafe {
+					fastc_token_source(if with_source {
+						'rendered_piece'
+					} else {
+						''
+					})
+				}
 				is_mut_argument: !with_source
 			}
 			assert g.render_raw_local_direct_member(tokens) == none

@@ -216,6 +216,10 @@ fn test_invalid_keys_are_rejected() {
 	if _ := PublicKey.new(c.n, 1) {
 		assert false, 'exponent 1'
 	}
+	// The exponent is encoded in four bytes, so larger values would truncate.
+	if _ := PublicKey.new(c.n, int(u64(max_u32) + 2)) {
+		assert false, 'exponent above 2^32 - 1'
+	}
 	if _ := PublicKey.new(c.n[..128], 65537) {
 		assert false, '1024-bit keys are below the minimum'
 	}

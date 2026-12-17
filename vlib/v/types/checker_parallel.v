@@ -133,7 +133,7 @@ fn interface_impl_slice_thread(arg voidptr) voidptr {
 }
 
 fn (mut tc TypeChecker) prepare_interface_impl_indexes_parallel(iface_names []u32) bool {
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	if iface_names.len < 8 || isnil(pool) {
 		return false
 	}
@@ -157,7 +157,7 @@ fn (mut tc TypeChecker) prepare_interface_impl_indexes_parallel(iface_names []u3
 	// for the sorted candidates that every interface tests.
 	tc.timing_step(mut step_sw, '  if forks')
 	// A lane may have indexed the receivers beside the end of collection.
-	mut shared_memo := tc.valid_collected_interface_memo()
+	mut shared_memo := unsafe { tc.valid_collected_interface_memo() }
 	if isnil(shared_memo) {
 		shared_memo = &InterfaceImplMemo{}
 		tc.memo_index_method_receivers(mut shared_memo)
@@ -268,7 +268,7 @@ fn (mut tc TypeChecker) collect_resolution_tail_beside_interface_memo(a &flat.Fl
 	$if ownership ? {
 		return false
 	}
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	if !tc.building_v_fast || isnil(pool) || pool.size() < 2 || tc.interface_names.len < 8
 		|| os.getenv('V3_NO_PAR_IFACE_MEMO') != '' {
 		return false
@@ -303,6 +303,7 @@ fn (mut tc TypeChecker) collect_resolution_tail_beside_interface_memo(a &flat.Fl
 // valid_collected_interface_memo returns the method receiver index that a
 // lane built beside the end of collection, or nil when there is none or a
 // table it indexed has changed since.
+@[unsafe]
 fn (tc &TypeChecker) valid_collected_interface_memo() &InterfaceImplMemo {
 	if isnil(tc.collected_interface_memo)
 		|| tc.collected_interface_memo_keys[0] != tc.fn_param_types.len
@@ -398,7 +399,7 @@ fn collect_declaration_index_thread(arg voidptr) voidptr {
 // prepare_collect_index_parallel overlaps independent index tasks. Each cache
 // group owns its arrays, and all allocations survive in persistent arenas.
 fn (mut tc TypeChecker) prepare_collect_index_parallel(a &flat.FlatAst) bool {
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	if !tc.building_v_fast || os.getenv('V3_NO_PAR_CHECK_INDEX_PREP') != '' || isnil(pool)
 		|| pool.size() < 2 || a.nodes.len < 65536 {
 		return false
@@ -512,7 +513,7 @@ fn (mut tc TypeChecker) prepare_collect_declaration_indexes_parallel(a &flat.Fla
 	if !tc.collect_declaration_indexes_in_parallel(a) {
 		return false
 	}
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	// Each index task owns its maps. The caller's task, the last one, reserves
 	// the tables of the collection passes meanwhile, which no index task uses.
 	mut args := []CollectDeclarationIndexArgs{cap: collect_declaration_index_tasks}
@@ -542,7 +543,7 @@ fn (mut tc TypeChecker) prepare_collect_declaration_indexes_parallel(a &flat.Fla
 // collect_declaration_indexes_in_parallel reports whether collection builds
 // the declaration indexes on pool lanes (prepare_collect_declaration_indexes_parallel).
 fn (tc &TypeChecker) collect_declaration_indexes_in_parallel(a &flat.FlatAst) bool {
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	return tc.building_v_fast && tc.scope_parallel_check_workers
 		&& os.getenv('V3_NO_PAR_CHECK_DECL_INDEXES') == '' && !isnil(pool) && pool.size() >= 2
 		&& tc.top_level_idx.len >= 2048
@@ -584,7 +585,7 @@ fn (mut tc TypeChecker) collect_pass1_stage_beside_late_indexes(a &flat.FlatAst)
 		|| os.getenv('V3_NO_LATE_CHECK_DECL_INDEXES') != '' {
 		return false
 	}
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	file_modules := tc.file_modules.clone()
 	mut args := []CollectDeclarationIndexArgs{cap: collect_late_declaration_index_tasks.len}
 	for kind in collect_late_declaration_index_tasks {
@@ -883,7 +884,7 @@ fn (mut tc TypeChecker) warm_pass2_decl(node flat.Node) {
 // deterministic id order.
 fn (mut tc TypeChecker) collect_pass2_fn_preps_parallel() ([]Pass2FnPrep, []voidptr) {
 	n := tc.top_level_idx.len
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	if isnil(pool) || pool.size() == 0 || n < 2048
 		|| os.getenv('V3_NO_PAR_PASS2') != '' {
 		return []Pass2FnPrep{}, []voidptr{}
@@ -970,7 +971,7 @@ fn (mut tc TypeChecker) finish_pass2_ancillary_registrations(preps []Pass2FnPrep
 		return
 	}
 	tc.disable_call_flag_bloom()
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	mut replayed := tc.pass2_streamed
 	for group in 0 .. pass2_ancillary_groups {
 		list := pass2_group_list(group)
@@ -1886,6 +1887,7 @@ fn checker_serial_only() bool {
 // checker_worker_pool returns the pool a checker pass may fan work out to. It is
 // nil when there is none, and in `v3_no_parallel` builds even when the driver
 // started one, so the pass takes its serial fallback.
+@[unsafe]
 fn checker_worker_pool(a &flat.FlatAst) &workers.Pool {
 	if isnil(a) || checker_serial_only() {
 		return unsafe { nil }
@@ -1896,6 +1898,7 @@ fn checker_worker_pool(a &flat.FlatAst) &workers.Pool {
 // ensure_checker_worker_pool returns the pool for the parallel semantic check,
 // starting one sized from VJOBS when the driver did not. It returns nil, and
 // starts nothing, in `v3_no_parallel` builds.
+@[unsafe]
 fn ensure_checker_worker_pool(mut a flat.FlatAst) &workers.Pool {
 	if checker_serial_only() {
 		return unsafe { nil }
@@ -1915,7 +1918,7 @@ pub fn (mut tc TypeChecker) check_semantics_opt(want_parallel bool) bool {
 	// A parallel check of a large program builds its indexes on the pool.
 	index_pool := if want_parallel && !isnil(tc.a)
 		&& tc.a.nodes.len >= min_parallel_check_index_nodes {
-		checker_worker_pool(tc.a)
+		unsafe { checker_worker_pool(tc.a) }
 	} else {
 		&workers.Pool(unsafe { nil })
 	}
@@ -2190,7 +2193,7 @@ fn (mut tc TypeChecker) scan_unused_candidate_references(fn_keys map[string][]in
 			}
 		}
 	}
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	if isnil(pool) || pool.size() == 0 || n_nodes - start < 262_144 {
 		tc.scan_unused_alive_range(fn_keys, const_keys, start, n_nodes, mut alive)
 		return
@@ -2263,7 +2266,7 @@ fn (mut tc TypeChecker) check_semantics_parallel() bool {
 	// collection scratch out of the persistent arena.
 	items_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
 	// The pool may have listed it with the indexes of the check already.
-	mut listed := tc.take_prepared_check_items()
+	mut listed := unsafe { tc.take_prepared_check_items() }
 	all_items := if isnil(listed) {
 		tc.collect_parallel_check_items()
 	} else {
@@ -2557,7 +2560,7 @@ fn merged_scoped_diagnostics(fork []TypeError, master []TypeError, forked int) [
 // found (see complete_incremental_check).
 fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bool) bool {
 	mut ast := unsafe { tc.a }
-	pool := ensure_checker_worker_pool(mut ast)
+	pool := unsafe { ensure_checker_worker_pool(mut ast) }
 	// Without a pool every item is checked by the serial branch below.
 	mut n_jobs := if isnil(pool) { 1 } else { check_job_count(pool.size() + 1, items.len) }
 	if tc.scope_parallel_check_workers && n_jobs > max_scoped_check_jobs {
@@ -2717,7 +2720,7 @@ fn (mut tc TypeChecker) run_parallel_check(items []CheckWorkItem, bodies_only bo
 	if promote_in_tasks && !bodies_only && isnil(tc.incremental) {
 		tc.release_check_tail()
 		// The checker keeps the header after the setup arena is released below.
-		tc.check_tail = tc.new_check_tail_prepared_outside(setup_scope)
+		tc.check_tail = unsafe { tc.new_check_tail_prepared_outside(setup_scope) }
 		tail_scan_args.tail = tc.check_tail
 	}
 	if signatures_first {
@@ -6038,7 +6041,7 @@ fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChe
 	// forwarding. Completed declaration summaries remain read-only in each fork.
 	w.checked_comptime_method_calls = clone_checked_comptime_method_calls(tc.checked_comptime_method_calls)
 	w.comptime_method_calls_by_decl = tc.comptime_method_calls_by_decl.clone()
-	precomputed := tc.precomputed_check_cache()
+	precomputed := unsafe { tc.precomputed_check_cache() }
 	// Parallel checker workers may populate this cache concurrently, so each
 	// worker (and each disposable scoped batch) owns mutable result/miss maps while
 	// sharing the declaration index that collect completed before checking starts.
@@ -6134,6 +6137,7 @@ fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChe
 // precomputed_check_cache returns the immutable indexes warmed before the
 // parallel region. Scoped forks can share these maps without also inheriting
 // the large, context-sensitive parse cache.
+@[unsafe]
 fn (tc &TypeChecker) precomputed_check_cache() &TypeCache {
 	if isnil(tc.type_cache) {
 		return unsafe { nil }
@@ -6594,7 +6598,7 @@ fn (mut tc TypeChecker) prepare_tail_decl_ids() {
 	mut cache := tc.type_cache
 	start := tc.top_level_idx_nodes_len
 	end := if isnil(tc.a) { 0 } else { tc.a.nodes.len }
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	// Only a base cache builds the lazy declaration indexes (overlays defer to it).
 	if !isnil(cache.base) || start <= 0 || end - start < min_parallel_tail_decl_scan
 		|| isnil(pool) || pool.size() == 0 {
@@ -6699,8 +6703,9 @@ fn walk_fn_names_thread(arg voidptr) voidptr {
 // those are returned, or nil when the walk is to list them itself. The tasks
 // only read the checker, which does nothing else until they join. Their arenas
 // are appended to `scopes` for the caller to free after the walk.
+@[unsafe]
 fn (mut tc TypeChecker) arm_walk_fn_short_names_listing_decls(mut scopes []voidptr) &SelectedFnDecls {
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	count := tc.fn_ret_types.len + tc.fn_param_types.len
 	if isnil(pool) || pool.size() == 0 || count < min_parallel_walk_fn_names {
 		tc.arm_walk_fn_short_names()
@@ -6708,7 +6713,7 @@ fn (mut tc TypeChecker) arm_walk_fn_short_names_listing_decls(mut scopes []voidp
 	}
 	mask := walk_fn_short_names_mask(count)
 	// The pool may have taken them with the indexes of the check already.
-	mut taken := tc.take_prepared_walk_fn_names(mask)
+	mut taken := unsafe { tc.take_prepared_walk_fn_names(mask) }
 	if isnil(taken) {
 		taken = &PreparedWalkFnNames{
 			args: []WalkFnNamesArgs{cap: 3}
@@ -6830,7 +6835,7 @@ fn selected_fn_scan_thread(arg voidptr) voidptr {
 // for the caller to free once it no longer needs the names. It returns false
 // without a pool.
 fn (mut tc TypeChecker) collect_selected_file_called_fns_walk_parallel(master &TypeChecker, listed_decls &SelectedFnDecls, mut body_scopes []voidptr, mut scan SelectedFnScan) bool {
-	pool := checker_worker_pool(tc.a)
+	pool := unsafe { checker_worker_pool(tc.a) }
 	if isnil(pool) || pool.size() == 0 {
 		return false
 	}

@@ -94,7 +94,7 @@ fn OctetString.decode_with_rule(bytes []u8, rule EncodingRule) !(OctetString, in
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('OctetString: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	os := OctetString.from_bytes(content)!

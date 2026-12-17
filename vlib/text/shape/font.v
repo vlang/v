@@ -171,6 +171,7 @@ pub fn (f &Font) has_variation_sequence(cp rune, selector rune) bool {
 // and `+tag` is the same as naming the tag; the required features above are not toggleable,
 // because a line missing them is not the text.
 
+@[manualfree]
 pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, em_px f64,
 	extra []string, vertical bool) []Glyph {
 	g := f.face.gsub or { return glyphs }
@@ -193,19 +194,15 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 	// unfused answer does not move.
 	plan := feature_plan_for(script, extra)
 	for feature in plan.pre_ccmp {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
+		out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, feature), out))
 	}
-	for feature in ['ccmp'] {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
-	}
+	out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, 'ccmp'), out))
 	// locl comes next, before the joining forms, because it is written against
 	// the base glyphs: Noto Naskh's Sindhi meem and Urdu digits, Amiri's Urdu
 	// digits. Applied after the joining forms it would look up shaped glyphs
 	// in a coverage of base ones and find nothing. Under a language system
 	// that does not list it the lookup list is empty, so this is nothing.
-	for feature in ['locl'] {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
-	}
+	out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, 'locl'), out))
 	// The four joining features come next and in the specification's order, each masked to the glyphs in
 	// its own shape. They are on for every line for the same reason ccmp is: a line whose letters are all
 	// in the isolated shape is not the text.
@@ -219,9 +216,8 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 	//
 	// A glyph that a font already gave as a Unicode presentation form is not re-shaped by this. Its form is
 	// set but its glyph is a shaped one, and these coverages hold base letters, so there is nothing to match.
-	for form in [font.JoiningForm.isolated, font.JoiningForm.initial, font.JoiningForm.medial,
-		font.JoiningForm.final] {
-		out = g.substitute_forms(g.lookups_for_lang(script, lang, font.feature_tag_for(form)), out, form)
+	for form in joining_feature_order {
+		out = replaced_run(out, g.substitute_forms(g.lookups_for_lang(script, lang, font.feature_tag_for(form)), out, form))
 	}
 	// The shaping features run next, in each script's order, for the
 	// same reason the joining features do: a line whose conjuncts stay
@@ -232,11 +228,9 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 	// nothing.
 	shaper_defaults := plan.defaults
 	for feature in shaper_defaults {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
+		out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, feature), out))
 	}
-	for feature in ['rlig'] {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
-	}
+	out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, 'rlig'), out))
 	// calt, liga and clig are on unless the caller turned them off with `-tag`: the
 	// contextual alternates first, because they are written against the same base glyphs
 	// the joining features were, and the fusing ones after. The `+tag` spelling is the
@@ -288,13 +282,13 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 		}
 	}
 	mut on := []string{}
-	for tag in ['calt', 'liga', 'clig'] {
+	for tag in default_fusing_features {
 		if enabled[tag] {
 			on << tag
 		}
 	}
 	for feature in on {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
+		out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, feature), out))
 	}
 	// Vertical forms come next when the line is vertical, for the same reason
 	// rlig is unconditional: a vertical line whose punctuation draws its
@@ -302,12 +296,10 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 	// script like every other required feature, which is why the run resolves
 	// Common and Inherited to the strong script in front of this call.
 	if vertical {
-		for feature in ['vert'] {
-			out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
-		}
+		out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, 'vert'), out))
 	}
 	for feature in asked {
-		out = g.substitute(g.lookups_for_lang(script, lang, feature), out)
+		out = replaced_run(out, g.substitute(g.lookups_for_lang(script, lang, feature), out))
 	}
 	// Every advance is read again, not just the fused ones, so the advance always belongs to the
 	// glyph it is on. A ligature is usually narrower than the glyphs it replaced, and carrying
@@ -336,7 +328,30 @@ pub fn (f &Font) substitute_glyphs(glyphs []Glyph, script string, lang string, e
 		}
 		result << glyph
 	}
+	unsafe {
+		out.free()
+		on.free()
+		asked.free()
+		enabled.free()
+	}
 	return result
+}
+
+// joining_feature_order is the order the four joining features run in.
+const joining_feature_order = [font.JoiningForm.isolated, font.JoiningForm.initial,
+	font.JoiningForm.medial, font.JoiningForm.final]
+
+// default_fusing_features are the features on unless the caller turns them off.
+const default_fusing_features = ['calt', 'liga', 'clig']
+
+// replaced_run answers next, the run a substitution pass produced, and frees
+// prev when the pass built a new run instead of editing prev in place.
+@[manualfree]
+fn replaced_run(prev []font.Ligatable, next []font.Ligatable) []font.Ligatable {
+	if next.data != prev.data {
+		unsafe { prev.free() }
+	}
+	return next
 }
 
 // has_gsub reports whether the font carries glyph substitution, which is what decides whether

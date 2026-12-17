@@ -177,7 +177,8 @@ interpolated. `@endif` and `@endfor` are accepted as aliases of `@end`.
 
 A `.txt`/`.svg` file passed to `$html` is compiled in simple text mode: `${...}` is
 still escaped, but `@html(...)` is literal and the `@` diagnostics above do not run.
-For composition, use an `.html` template or inline the value as `html.Html`.
+For composition, use an `.html` template or inline a trusted `html.Html` value
+(built with `html.raw(...)`).
 
 `$html` keeps HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is
 not active there; those lines render as text. Use real tags in `$html`.
@@ -197,9 +198,13 @@ A nested `$html`/`$tmpl` call inside a template body (including `${...}`) is not
 supported; use `@html` for a typed partial (it is expanded before the generated V
 function is parsed). An optional `?html.Html` is trusted when present and renders as
 an empty string when `none`; `?string` is escaped and a `none` of any type renders as
-an empty string. `html.Html` and `veb.RawHtml` are distinct trust types: `$veb.html`
-trusts only `veb.RawHtml`, so an `html.raw(...)` value passed to `$veb.html` is
-escaped; convert explicitly when mixing the two primitives.
+an empty string. `html.Html` is a nominal struct, not a `string` alias: a plain
+`string` is rejected where `html.Html` is expected, `h.str()` returns the underlying
+string, and `html.raw(s)` constructs a trusted value. Sum types containing `Html` are
+escaped through `.str()` unless matched explicitly. `html.Html` and `veb.RawHtml` are
+distinct trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)`
+value passed to `$veb.html` is escaped; convert explicitly when mixing the two
+primitives.
 
 In `$tmpl`/`$veb.html`, expressions in `@{...}` and `${...}` can contain single-quoted
 or double-quoted strings, including escaped quotes and nested braces; `$html` uses

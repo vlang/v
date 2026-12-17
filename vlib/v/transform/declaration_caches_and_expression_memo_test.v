@@ -60,7 +60,7 @@ fn test_alias_method_negative_index_does_not_hide_a_new_declaration() {
 
 fn new_late_registration_transformer(mut a flat.FlatAst, tc &types.TypeChecker) &Transformer {
 	mut t := new_transformer(mut a, tc, map[string]bool{})
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	t.receiver_method_cache = &ReceiverMethodCache{}
 	t.cur_module = 'main'
 	return t
