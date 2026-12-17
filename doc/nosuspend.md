@@ -19,13 +19,16 @@ Checks cover `spawn`, channel send and receive (`<-`, `chan <-`), `select`,
 `sync.Mutex.lock`, `sync.RwMutex.lock`, `sync.WaitGroup.wait`,
 `sync.Barrier.wait`, `sync.Semaphore.wait`, `sync.Cond.wait`, and blocking
 OS or network IO reached through `C`.
-Allocations, map use, and other operations are allowed when their bodies can
-be analyzed and do not suspend. Builtin helpers without an analyzable body are
-rejected conservatively even when they do not block: string concatenation and
-comparison, interpolation of more than one part, and other lowered builtins
-fall in this group. A custom `str` method and a folded literal `+` are
-accepted. An annotation on a V callee does not hide its body: the compiler
-still checks it. Cached imports
+Array literals such as `[a, b]`, indexing and slicing of arrays, `.len`, and
+iteration over arrays and maps are allowed. Builtin operations that a build
+lowers to runtime helpers are rejected conservatively even when they do not
+block, because those helpers reach indirect calls or unannotated C
+allocation and output: map indexing, assignment, and membership (`m[k]`,
+`m[k] = v`, `k in m`), map literals with entries, array append (`a << x`),
+`[]T{...}` array initialization, string concatenation and comparison,
+interpolation of more than one part, and other lowered builtins. A custom
+`str` method and a folded literal `+` are accepted. An annotation on a V
+callee does not hide its body: the compiler still checks it. Cached imports
 are read from source when their bodies are needed for suspension checks.
 Recursion is checked without revisiting the same body.
 

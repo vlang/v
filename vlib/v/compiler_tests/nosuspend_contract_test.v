@@ -281,6 +281,66 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			accepted: false
 			source:   'import sync\n@[nosuspend]\nfn handler(mut m sync.RwMutex) { m.rlock(); m.runlock() }\nfn main() { mut m := sync.RwMutex{}; handler(mut m) }'
 		},
+		NosuspendCase{
+			name:     'array_and_map_reads'
+			accepted: true
+			source:   "@[nosuspend]\nfn handler(a []int, m map[string]int) int { mut t := a[0] + a[1..].len\nfor x in a { t += x }\nfor _, v in m { t += v }\nreturn t + [t, 1].len }\nfn main() { assert handler([1, 2], {'a': 3}) == 9 }\n"
+		},
+		NosuspendCase{
+			name:     'map_get'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler(m map[string]int) int { return m['a'] }\nfn main() { _ = handler({'a': 1}) }\n"
+		},
+		NosuspendCase{
+			name:     'map_get_or'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler(m map[string]int) int { return m['a'] or { 0 } }\nfn main() { _ = handler({'a': 1}) }\n"
+		},
+		NosuspendCase{
+			name:     'map_set'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler(mut m map[string]int) { m['a'] = 1 }\nfn main() { mut m := map[string]int{}; handler(mut m) }\n"
+		},
+		NosuspendCase{
+			name:     'map_compound_assign'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler(mut m map[string]int) { m['a'] += 1 }\nfn main() { mut m := map[string]int{}; handler(mut m) }\n"
+		},
+		NosuspendCase{
+			name:     'map_membership'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler(m map[string]int) bool { return 'a' in m }\nfn main() { _ = handler({'a': 1}) }\n"
+		},
+		NosuspendCase{
+			name:     'map_literal'
+			accepted: false
+			source:   "@[nosuspend]\nfn handler() int { m := {'a': 1}\nreturn m.len }\nfn main() { _ = handler() }\n"
+		},
+		NosuspendCase{
+			name:     'array_append'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(mut a []int) { a << 1 }\nfn main() { mut a := []int{}; handler(mut a) }\n'
+		},
+		NosuspendCase{
+			name:     'array_append_many'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler(mut a []int) { a << [1, 2] }\nfn main() { mut a := []int{}; handler(mut a) }\n'
+		},
+		NosuspendCase{
+			name:     'array_init'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler() int { a := []int{len: 2}\nreturn a.len }\nfn main() { _ = handler() }\n'
+		},
+		NosuspendCase{
+			name:     'go_closure'
+			accepted: false
+			source:   '@[nosuspend]\nfn handler() { go fn () {}() }\nfn main() { handler() }\n'
+		},
+		NosuspendCase{
+			name:     'immediate_closure'
+			accepted: true
+			source:   '@[nosuspend]\nfn handler() int { return fn () int { return 2 }() }\nfn main() { assert handler() == 2 }\n'
+		},
 	]
 	// The standalone FastC parser must reject contracts it cannot check.
 	fastc_source := os.join_path(root, 'fastc.v')
@@ -307,6 +367,15 @@ fn test_nosuspend_contracts_in_build_and_check() {
 			assert (result.exit_code == 0) == case.accepted, '${case.name} ${mode}: ${result.output}'
 			if !case.accepted {
 				assert result.output.contains('nosuspend'), '${case.name} ${mode}: ${result.output}'
+			}
+			if !case.accepted && (case.name.starts_with('map_') || case.name.starts_with('array_')) {
+				// Lowered builtin calls must be reported at their source location.
+				assert result.output.contains('${case.name}.c.v:'), '${case.name} ${mode}: ${result.output}'
+				assert !result.output.contains('offset:'), '${case.name} ${mode}: ${result.output}'
+				assert !result.output.contains('no analyzable function body'), '${case.name} ${mode}: ${result.output}'
+			}
+			if case.name == 'go_closure' {
+				assert !result.output.contains('call to ``'), result.output
 			}
 			if case.name == 'chain_report' {
 				assert result.output.contains('handler -> middle'), result.output

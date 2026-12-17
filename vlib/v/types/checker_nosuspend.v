@@ -16,6 +16,9 @@ mut:
 	lowered   bool
 	visited   map[int]bool
 	reported  map[string]bool
+	// located is the innermost walked node with a source position. Lowered
+	// builtin calls carry a zero position, so reports fall back to it.
+	located flat.NodeId = flat.empty_node
 }
 
 // has_nosuspend_contracts reports whether suspension contracts need validation.
@@ -134,11 +137,54 @@ fn (mut s NoSuspendScan) report(id flat.NodeId, chain []string, anchor flat.Node
 		return
 	}
 	s.reported[key] = true
-	position := s.tc.node_position_string(id)
-	message := '@[nosuspend] `${s.root.name}` may suspend: ${chain.join(' -> ')}: ${reason} (${position})'
-	at := if s.tc.valid_node_id(anchor) { anchor } else { id }
+	// Compiler-lowered nodes have no source position; report them at the
+	// innermost enclosing source node, or at the function being checked.
+	mut located := id
+	if !s.has_source_position(located) {
+		located = if s.has_source_position(s.located) { s.located } else { s.root.id }
+	}
+	position := if source_pos := s.tc.a.source_position(s.tc.a.node(located).pos) {
+		' (${source_pos.str()})'
+	} else {
+		''
+	}
+	message := '@[nosuspend] `${s.root.name}` may suspend: ${chain.join(' -> ')}: ${reason}${position}'
+	at := if s.tc.valid_node_id(anchor) { anchor } else { located }
 	s.tc.record_transform_error(at, s.tc.a.node(at).pos, message)
 }
+
+fn (s &NoSuspendScan) has_source_position(id flat.NodeId) bool {
+	if !s.tc.valid_node_id(id) {
+		return false
+	}
+	pos := s.tc.a.node(id).pos
+	return pos.end > 0 && s.tc.a.source_position(pos) != none
+}
+
+// nosuspend_lowered_container_call maps the builtin helpers that a build
+// lowers map indexing, map membership, and array append to. Their bodies hash
+// through function pointers and may allocate, so they are rejected with the
+// same reason the source scan reports for the unlowered operation.
+fn nosuspend_lowered_container_call(name string) ?string {
+	clean := name.all_after('builtin.')
+	if clean in ['map__get', 'map__get_check', 'map__get_and_set', 'map__set', 'map__exists', 'map.get',
+		'map.get_check', 'map.get_and_set', 'map.set', 'map.exists'] {
+		return nosuspend_map_access_reason
+	}
+	if clean in ['array_push', 'array_push_noscan', 'array__push', 'array__push_many',
+		'array__push_noscan', 'array__push_many_noscan', 'array.push', 'array.push_many',
+		'array.push_noscan', 'array.push_many_noscan'] {
+		return nosuspend_array_append_reason
+	}
+	if clean in ['__new_array', '__new_array_aligned', '__new_array_noscan', 'array_new'] {
+		return nosuspend_array_init_reason
+	}
+	return none
+}
+
+const nosuspend_map_access_reason = 'map lookup, insertion, or membership may suspend'
+const nosuspend_array_init_reason = 'array initialization `[]T{}` may suspend'
+const nosuspend_array_append_reason = 'array append `<<` may suspend'
 
 fn (s &NoSuspendScan) function(name string, module_name string) ?NoSuspendFunction {
 	if found := s.functions[name] {
@@ -227,6 +273,11 @@ fn (mut s NoSuspendScan) walk_function(decl NoSuspendFunction, chain []string, a
 	if node.is_mut || s.tc.cur_file.ends_with('.vh') {
 		s.report(decl.id, chain, anchor, 'function body is unavailable')
 		return
+	}
+	old_located := s.located
+	s.located = decl.id
+	defer {
+		s.located = old_located
 	}
 	mut bindings := map[string]u32{}
 	for i in 0 .. node.children_count {
@@ -332,6 +383,19 @@ fn (s &NoSuspendScan) type_name(id flat.NodeId, parameters map[string]u32) u32 {
 	}
 }
 
+// container_type returns the unaliased, dereferenced type of a container
+// expression, falling back to the checker's resolved type.
+fn (s &NoSuspendScan) container_type(id flat.NodeId, bindings map[string]u32) Type {
+	mut sid := s.type_name(id, bindings)
+	if sid == 0 || sid == flat.source_type_unknown {
+		sid = s.tc.resolve_type(id).source_type_id()
+	}
+	if sid == 0 || sid == flat.source_type_unknown {
+		return unknown_type('unresolved container')
+	}
+	return *unalias_type(unwrap_pointer(s.tc.parse_type(sid)))
+}
+
 fn (s &NoSuspendScan) has_control_exit(id flat.NodeId) bool {
 	node := s.tc.a.node(id)
 	if node.kind in [.return_stmt, .break_stmt, .continue_stmt, .goto_stmt] {
@@ -392,6 +456,13 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 		return
 	}
 	node := s.tc.a.node(id)
+	old_located := s.located
+	if s.has_source_position(id) {
+		s.located = id
+	}
+	defer {
+		s.located = old_located
+	}
 	// Lexical scopes: bindings added inside a block, loop body, branch, or
 	// closure are visible only there and in later statements of the same scope.
 	// Walking statements in order with cloned scope maps keeps expired inner
@@ -578,6 +649,27 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 				reason = 'bound method value may suspend'
 			}
 		}
+		.array_init {
+			// A build lowers `[]T{...}` to builtin `__new_array*` calls, whose
+			// bodies reach unannotated C allocation and panic paths.
+			if s.tc.resolve_type(id) is Array {
+				reason = nosuspend_array_init_reason
+			}
+		}
+		.map_init {
+			// Map literal entries lower to builtin `map__set` calls.
+			if node.children_count > 0 {
+				reason = nosuspend_map_access_reason
+			}
+		}
+		.index {
+			// A build lowers map indexing to builtin `map__get`/`map__set`
+			// calls; reject it here too so `-check` agrees with builds.
+			if !callee_position && node.children_count > 0
+				&& s.container_type(s.tc.a.child(node, 0), bindings) is Map {
+				reason = nosuspend_map_access_reason
+			}
+		}
 		.prefix {
 			if node.op == .arrow {
 				reason = 'channel receive may suspend'
@@ -586,6 +678,10 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 		.infix {
 			if node.op == .arrow {
 				reason = 'channel send may suspend'
+			} else if node.op == .left_shift && node.children_count > 1
+				&& s.container_type(s.tc.a.child(node, 0), bindings) is Array {
+				// A build lowers `a << x` to builtin `array_push`/`push_many`.
+				reason = nosuspend_array_append_reason
 			} else {
 				// The check-only tree never runs the transformer, so an
 				// overloaded `a + b` is still an `.infix` node while a build
@@ -618,6 +714,11 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 			}
 		}
 		.in_expr {
+			// Map membership lowers to builtin `map__exists`.
+			if node.children_count > 1
+				&& s.container_type(s.tc.a.child(node, 1), bindings) is Map {
+				reason = nosuspend_map_access_reason
+			}
 			// Membership compares each operand with the container's `==`.
 			for i in 0 .. node.children_count {
 				s.walk_implicit_operator(id, s.tc.a.child(node, i), .eq, decl, chain, anchor,
@@ -662,8 +763,13 @@ fn (mut s NoSuspendScan) walk(id flat.NodeId, decl NoSuspendFunction, chain []st
 					}
 				}
 			}
-			if indirect {
+			if callee.kind in [.fn_literal, .lambda_expr] {
+				// An immediately invoked closure: its body is walked below as
+				// the callee child, so there is no separate target to follow.
+			} else if indirect {
 				reason = 'indirect or interface call may suspend'
+			} else if container_reason := nosuspend_lowered_container_call(name) {
+				reason = container_reason
 			} else if s.terminal(id, decl, bindings) && !s.has_control_exit(id) {
 				// Terminating calls never resume, but their arguments are still
 				// evaluated. Walk arguments below without following the callee.
@@ -714,7 +820,17 @@ fn (mut s NoSuspendScan) follow_nosuspend_call(name string, decl NoSuspendFuncti
 	}
 	mut next_chain := chain.clone()
 	next_chain << target.name
-	first_call := if s.tc.valid_node_id(anchor) { anchor } else { at }
+	// The first root call anchors reports in callees; a compiler-lowered call
+	// has no position, so anchor at its enclosing source node instead.
+	first_call := if s.tc.valid_node_id(anchor) {
+		anchor
+	} else if s.has_source_position(at) {
+		at
+	} else if s.has_source_position(s.located) {
+		s.located
+	} else {
+		s.root.id
+	}
 	s.walk_function(target, next_chain, first_call)
 	return none
 }
