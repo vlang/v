@@ -134,3 +134,33 @@ fn main() {
 ") or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == '0\nnone\n5'
 }
+
+// vlib uses `nil` without `unsafe` where V accepts it: a function field default, a pointer
+// comparison in a condition, and the operand of a pointer cast.
+fn test_fastc_accepts_safe_nil_forms_of_vlib() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_safe_nil_forms_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+struct Args {
+mut:
+	f fn () = nil
+}
+
+fn main() {
+	args := &Args{}
+	if args != nil {
+		println(isnil(args.f))
+	}
+	buf := &u8(nil)
+	println(buf == nil)
+}
+') or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == 'true\ntrue'
+}
