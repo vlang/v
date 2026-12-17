@@ -10,7 +10,7 @@ import sync
 // stored as the executor's first job error even if the outer callback catches it.
 // That inline execution is outside FIFO queue ordering.
 pub fn (mut e Executor) run_sync(f JobFn) ! {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	thread_id := sync.thread_id()

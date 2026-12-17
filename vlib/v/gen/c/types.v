@@ -3158,19 +3158,10 @@ fn (g &FlatGen) enum_comptime_expr_value(id flat.NodeId, locals map[string]i64, 
 			if isnil(g.tc) {
 				return result
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the cast that wraps the runtime operation in its own C type.
 			typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-			return types.comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				flat.source_type_id('byte'),
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return types.comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {

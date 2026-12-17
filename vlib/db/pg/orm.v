@@ -742,17 +742,17 @@ fn val_to_primitive(val ?string, typ int) !orm.Primitive {
 			// u16
 			orm.type_idx['u16'] {
 				data := str.i16()
-				return orm.Primitive(*unsafe { &u16(&data) })
+				return orm.Primitive(*&u16(&data))
 			}
 			// u32
 			orm.type_idx['u32'] {
 				data := str.int()
-				return orm.Primitive(*unsafe { &u32(&data) })
+				return orm.Primitive(*&u32(&data))
 			}
 			// u64
 			orm.type_idx['u64'] {
 				data := str.i64()
-				return orm.Primitive(*unsafe { &u64(&data) })
+				return orm.Primitive(*&u64(&data))
 			}
 			// f32
 			orm.type_idx['f32'] {

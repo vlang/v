@@ -718,9 +718,8 @@ fn test_detect_empty_is_plain_text() {
 }
 
 fn detect_string_content_type(text string) string {
-	// The detector reads the bytes synchronously and does not retain the view.
-	data := unsafe { text.str.vbytes(text.len) }
-	return http.detect_content_type(data)
+	// The detector reads the bytes synchronously; a copy is safe here.
+	return http.detect_content_type(text.bytes())
 }
 
 fn test_detect_plain_text() {

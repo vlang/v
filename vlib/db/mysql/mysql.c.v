@@ -56,7 +56,7 @@ const mysql_thread_init_error_message = 'db.mysql: failed to initialize MySQL th
 
 struct ConnectionState {
 mut:
-	conn  &C.MYSQL    = unsafe { nil }
+	conn  &C.MYSQL    = nil
 	mutex &sync.Mutex = sync.new_mutex()
 }
 
@@ -67,15 +67,15 @@ mut:
 
 struct MySQLConnectionGuard {
 mut:
-	conn   &C.MYSQL         = unsafe { nil }
-	state  &ConnectionState = unsafe { nil }
+	conn   &C.MYSQL         = nil
+	state  &ConnectionState = nil
 	thread MySQLThreadGuard
 }
 
 pub struct DB {
 mut:
-	conn  &C.MYSQL         = unsafe { nil }
-	state &ConnectionState = unsafe { nil }
+	conn  &C.MYSQL         = nil
+	state &ConnectionState = nil
 }
 
 @[params]
@@ -218,7 +218,7 @@ pub fn (db &DB) query(q string) !Result {
 pub fn (db &DB) use_result() {
 	mut guard := db.acquire_connection_guard() or { return }
 	result := C.mysql_use_result(guard.conn)
-	if result != unsafe { nil } {
+	if result != nil {
 		C.mysql_free_result(result)
 	}
 	drain_remaining_stream_results(guard.conn)
@@ -629,7 +629,7 @@ pub fn (mut db DB) close() ! {
 			thread_guard.release()
 		}
 		C.mysql_close(db.conn)
-		db.conn = unsafe { nil }
+		db.conn = nil
 		return
 	}
 	db.state.mutex.@lock()
@@ -637,7 +637,7 @@ pub fn (mut db DB) close() ! {
 		db.state.mutex.unlock()
 	}
 	if isnil(db.state.conn) {
-		db.conn = unsafe { nil }
+		db.conn = nil
 		return
 	}
 	mut thread_guard := mysql_thread_guard()!
@@ -645,8 +645,8 @@ pub fn (mut db DB) close() ! {
 		thread_guard.release()
 	}
 	C.mysql_close(db.state.conn)
-	db.state.conn = unsafe { nil }
-	db.conn = unsafe { nil }
+	db.state.conn = nil
+	db.conn = nil
 }
 
 // info returns information about the most recently executed query.
@@ -734,7 +734,7 @@ pub fn (db &DB) exec(query string) ![]Row {
 	}
 
 	result := C.mysql_store_result(guard.conn)
-	if result == unsafe { nil } {
+	if result == nil {
 		return []Row{}
 	} else {
 		return Result{result}.rows()
@@ -753,13 +753,13 @@ pub fn (db &DB) exec_one(query string) !Row {
 
 	result := C.mysql_store_result(guard.conn)
 
-	if result == unsafe { nil } {
+	if result == nil {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 	row_vals := C.mysql_fetch_row(result)
 	num_cols := C.mysql_num_fields(result)
 
-	if row_vals == unsafe { nil } {
+	if row_vals == nil {
 		return Row{}
 	}
 
@@ -820,7 +820,7 @@ pub fn (db &DB) exec_param2(query string, param string, param2 string) ![]Row {
 // to one DB connection and will become unusable if the connection
 // is closed
 pub struct StmtHandle {
-	stmt &C.MYSQL_STMT = &C.MYSQL_STMT(unsafe { nil })
+	stmt &C.MYSQL_STMT = &C.MYSQL_STMT(nil)
 	db   DB
 }
 
@@ -834,7 +834,7 @@ pub fn (db &DB) prepare(query string) !StmtHandle {
 		guard.release()
 	}
 	stmt := C.mysql_stmt_init(guard.conn)
-	if stmt == unsafe { nil } {
+	if stmt == nil {
 		throw_mysql_error_for_conn(guard.conn)!
 	}
 
@@ -879,7 +879,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 		bind_params << bind
 	}
 
-	mut response := C.mysql_stmt_bind_param(stmt.stmt, unsafe { &C.MYSQL_BIND(bind_params.data) })
+	mut response := C.mysql_stmt_bind_param(stmt.stmt, &C.MYSQL_BIND(bind_params.data))
 	if response == true {
 		throw_mysql_stmt_error(stmt.stmt)!
 	}
@@ -892,7 +892,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	query_metadata := C.mysql_stmt_result_metadata(stmt.stmt)
 	// If the query returns no metadata we have no data to return
 	// This happens in insert queries
-	if query_metadata == unsafe { nil } {
+	if query_metadata == nil {
 		return RowSet{}
 	}
 	metadata := Result{query_metadata}
@@ -917,7 +917,7 @@ pub fn (stmt &StmtHandle) execute_result(params []string) !RowSet {
 	}
 
 	mut rows := []Row{}
-	response = C.mysql_stmt_bind_result(stmt.stmt, unsafe { &C.MYSQL_BIND(binds.data) })
+	response = C.mysql_stmt_bind_result(stmt.stmt, &C.MYSQL_BIND(binds.data))
 	for {
 		code = C.mysql_stmt_fetch(stmt.stmt)
 		if code == mysql_no_data {

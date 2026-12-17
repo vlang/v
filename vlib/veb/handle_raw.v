@@ -38,8 +38,12 @@ fn (mut r RawRequestReader) read(mut buf []u8) !int {
 // `request_read_error_response`) and stops processing, mirroring the server
 // closing the connection; route configuration errors yield a 500 response.
 pub fn handle_raw[A, X](mut app A, raw []u8) []u8 {
-	routes := generate_routes[A, X](app) or { return http_500.bytes() }
+	routes := generate_routes[A, X](app) or {
+		eprintln('[veb] handle_raw: route generation failed: ${err.msg()}')
+		return http_500.bytes()
+	}
 	controllers_sorted := check_duplicate_routes_in_controllers[A](app, routes) or {
+		eprintln('[veb] handle_raw: duplicate route check failed: ${err.msg()}')
 		return http_500.bytes()
 	}
 	params := RequestParams{

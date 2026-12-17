@@ -85,7 +85,7 @@ fn (mut p Pool) discard(slot PoolSlot) {
 fn (p &Pool) wrap(slot PoolSlot) &Conn {
 	return &Conn{
 		state:      &ConnState{ driver: slot.driver }
-		pool:       unsafe { p }
+		pool:       p
 		created_at: slot.created_at
 	}
 }
