@@ -3223,7 +3223,7 @@ fn check_strict_iso_generated_c(path string, prefs &pref.Preferences) {
 	}
 }
 
-const c_std_downgrade_doc = 'https://github.com/vlang/v/blob/master/docs/gnu-extensions.md#per-compiler-downgrades'
+const c_std_downgrade_doc = 'https://github.com/vlang/v/blob/master/doc/gnu-extensions.md#per-compiler-downgrades'
 
 fn report_c_std_downgrade(compiler string, requested int, supported int, error_on_downgrade bool, warn bool) {
 	message := '${compiler} compatibility policy maps requested C${requested} to C${supported}'
