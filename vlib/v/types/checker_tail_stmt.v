@@ -22910,6 +22910,20 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 		}
 		return builtin_int_type
 	}
+	// A literal outside the range of a 32-bit operand must not be narrowed
+	// before arithmetic (in particular checked / and %). Literals that fit,
+	// such as `u32(x) * 2654435761`, keep the operand type and its wraparound.
+	if clean_type is Primitive && clean_type.size == 32
+		&& !int_literal_fits_32_bit_type(clean_type, value) {
+		if literal_type := tc.translated_integer_literal_type(lit_id) {
+			if literal_type.source_type_id() in [flat.source_type_i64, flat.source_type_u64] {
+				return literal_type
+			}
+		}
+		if value < -2147483648 || value > 4294967295 {
+			return builtin_i64_type
+		}
+	}
 	// An untyped integer literal adopts the other integer operand's concrete storage
 	// type. In particular, `24 * time.hour` is `i64`, not `int`; map literal
 	// inference relies on that distinction when it chooses its value type.
@@ -23002,6 +23016,15 @@ fn (tc &TypeChecker) int_literal_value(id flat.NodeId) ?int {
 		return if node.op == .minus { -value } else { value }
 	}
 	return none
+}
+
+// int_literal_fits_32_bit_type reports whether `value` is in the range of the
+// 32-bit integer type `t`.
+fn int_literal_fits_32_bit_type(t Primitive, value int) bool {
+	if t.props.has(.unsigned) {
+		return value >= 0 && value <= 4294967295
+	}
+	return value >= -2147483648 && value <= 2147483647
 }
 
 fn small_integer_type_accepts_int_literal(t Primitive, value int) bool {
