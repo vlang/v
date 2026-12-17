@@ -122,8 +122,7 @@ fn write_buf_to_console(fd int, buf &u8, buf_len int) bool {
 	if isnil(console_handle) || console_handle == voidptr(-1) {
 		return false
 	}
-	unsafe {
-		wide_len := C.MultiByteToWideChar(cp_utf8, 0, &char(buf), buf_len, 0, 0)
+			wide_len := C.MultiByteToWideChar(cp_utf8, 0, &char(buf), buf_len, 0, 0)
 		if wide_len <= 0 {
 			return false
 		}
@@ -151,7 +150,7 @@ fn write_buf_to_console(fd int, buf &u8, buf_len int) bool {
 			remaining_chars -= int(chars_written)
 		}
 		return true
-	}
+	
 }
 
 @[manualfree]
@@ -167,8 +166,7 @@ fn write_buf_to_console_kernel32(fd int, buf &u8, buf_len int) bool {
 	if !C.GetConsoleMode(console_handle, &mode) {
 		return false
 	}
-	unsafe {
-		wide_len := C.MultiByteToWideChar(cp_utf8, 0, &char(buf), buf_len, 0, 0)
+			wide_len := C.MultiByteToWideChar(cp_utf8, 0, &char(buf), buf_len, 0, 0)
 		if wide_len <= 0 {
 			return false
 		}
@@ -201,7 +199,7 @@ fn write_buf_to_console_kernel32(fd int, buf &u8, buf_len int) bool {
 			remaining_chars -= int(chars_written)
 		}
 		return true
-	}
+	
 }
 
 fn write_buf_to_fd_kernel32(fd int, buf &u8, buf_len int) bool {
@@ -230,10 +228,9 @@ fn write_buf_to_std_handle_kernel32(fd int, buf &u8, buf_len int) int {
 	if isnil(handle) || handle == voidptr(-1) {
 		return 2
 	}
-	mut ptr := unsafe { buf }
+	mut ptr :=  buf 
 	mut remaining_bytes := buf_len
-	unsafe {
-		for remaining_bytes > 0 {
+			for remaining_bytes > 0 {
 			chunk := if remaining_bytes > int(0x7fffffff) {
 				int(0x7fffffff)
 			} else {
@@ -249,7 +246,7 @@ fn write_buf_to_std_handle_kernel32(fd int, buf &u8, buf_len int) int {
 			ptr += int(written)
 			remaining_bytes -= int(written)
 		}
-	}
+	
 	return 0
 }
 
@@ -258,7 +255,7 @@ fn write_buf_to_fd_windows_non_minimal(fd int, buf &u8, buf_len int) {
 	if buf_len <= 0 {
 		return
 	}
-	mut ptr := unsafe { buf }
+	mut ptr :=  buf 
 	mut remaining_bytes := int(buf_len)
 	if write_buf_to_console(fd, ptr, int(remaining_bytes)) {
 		return
@@ -268,8 +265,7 @@ fn write_buf_to_fd_windows_non_minimal(fd int, buf &u8, buf_len int) {
 		stream = voidptr(C.stderr)
 	}
 	mut x := int(0)
-	unsafe {
-		for remaining_bytes > 0 {
+			for remaining_bytes > 0 {
 			x = int(C.fwrite(ptr, 1, remaining_bytes, stream))
 			if x <= 0 {
 				// GUI programs on Windows may not have a writable stdout/stderr stream.
@@ -278,7 +274,7 @@ fn write_buf_to_fd_windows_non_minimal(fd int, buf &u8, buf_len int) {
 			ptr += x
 			remaining_bytes -= x
 		}
-	}
+	
 }
 
 fn write_buf_to_fd_kernel32_or_exit(fd int, buf &u8, buf_len int) {
@@ -306,10 +302,9 @@ fn builtin_init() {
 				enable_processed_output | enable_wrap_at_eol_output | enable_virtual_terminal_processing)
 			C.SetConsoleMode(C.GetStdHandle(std_error_handle),
 				enable_processed_output | enable_wrap_at_eol_output | enable_virtual_terminal_processing)
-			unsafe {
-				set_stream_unbuffered(C.stdout)
+							set_stream_unbuffered(C.stdout)
 				set_stream_unbuffered(C.stderr)
-			}
+			
 		}
 		$if !no_backtrace ?|| windows_tcc_unhandled_filter ? {
 			// Keep executable fault diagnostics when TCC's traces are unavailable.
@@ -328,7 +323,7 @@ pub:
 	// status_ constants
 	code        u32
 	flags       u32
-	record      &ExceptionRecord = unsafe { nil }
+	record      &ExceptionRecord =  nil 
 	address     voidptr
 	param_count u32
 	// params []voidptr
@@ -340,8 +335,8 @@ struct ContextRecord {
 
 struct ExceptionPointers {
 pub:
-	exception_record &ExceptionRecord = unsafe { nil }
-	context_record   &ContextRecord   = unsafe { nil }
+	exception_record &ExceptionRecord =  nil 
+	context_record   &ContextRecord   =  nil 
 }
 
 @[callconv: stdcall]
@@ -407,7 +402,7 @@ fn is_address_in_executable(address voidptr) bool {
 	if C.VirtualQuery(address, &info, sizeof(info)) == 0 {
 		return false
 	}
-	return info.AllocationBase == C.GetModuleHandleW(unsafe { nil })
+	return info.AllocationBase == C.GetModuleHandleW( nil )
 }
 
 fn C.__debugbreak()
@@ -415,11 +410,10 @@ fn C.v_builtin_windows_debugbreak()
 
 fn break_if_debugger_attached() {
 	$if tinyc {
-		unsafe {
-			mut ptr := &voidptr(0)
+					mut ptr := &voidptr(0)
 			*ptr = nil
 			_ = ptr
-		}
+		
 	} $else {
 		if C.IsDebuggerPresent() {
 			C.v_builtin_windows_debugbreak()
@@ -441,13 +435,13 @@ pub fn winapi_lasterr_str() string {
 		// handle this case special since `FormatMessageW()` might not work anymore
 		return 'insufficient memory'
 	}
-	mut msgbuf := &u16(unsafe { nil })
+	mut msgbuf := &u16( nil )
 	res := C.FormatMessageW(format_message_allocate_buffer | format_message_from_system | format_message_ignore_inserts,
 		0, err_msg_id, 0, voidptr(&msgbuf), 0, 0)
 	err_msg := if res == 0 {
 		'Win-API error ${err_msg_id}'
 	} else {
-		unsafe { string_from_wide(msgbuf) }
+		 string_from_wide(msgbuf) 
 	}
 	return err_msg
 }

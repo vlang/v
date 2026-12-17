@@ -10,8 +10,7 @@ pub struct C.IError {
 // The caller must own the error allocation and any payload released by its free method.
 @[unsafe]
 pub fn (ie &IError) free() {
-	unsafe {
-		cie := &C.IError(ie)
+			cie := &C.IError(ie)
 		free(cie._object)
-	}
+	
 }

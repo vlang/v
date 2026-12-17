@@ -34,7 +34,7 @@ pub mut:
 	f_size_of_struct u32
 	f_key            voidptr
 	f_line_number    u32
-	f_file_name      &u8 = unsafe { nil }
+	f_file_name      &u8 =  nil 
 	f_address        u64
 }
 
@@ -90,7 +90,7 @@ fn print_backtrace_skipping_top_frames_msvc(skipframes int) bool {
 		si.f_max_name_len = sizeof(SymbolInfoContainer) - sizeof(SymbolInfo) - 1
 		fname := &char(&si.f_name)
 		mut sline64 := Line64{
-			f_file_name: &u8(unsafe { nil })
+			f_file_name: &u8( nil )
 		}
 		sline64.f_size_of_struct = sizeof(Line64)
 
@@ -118,14 +118,14 @@ fn print_backtrace_skipping_top_frames_msvc(skipframes int) bool {
 				nframe := frames - i - 1
 				mut lineinfo := ''
 				if C.SymGetLineFromAddr64(handle, u64(frame_addr), &offset, &sline64) == 1 {
-					file_name := unsafe { tos3(sline64.f_file_name) }
+					file_name :=  tos3(sline64.f_file_name) 
 					lnumber := sline64.f_line_number
 					lineinfo = file_name + ':' + i64(lnumber).str()
 				} else {
 					// addr:
 					lineinfo = '?? : address = 0x' + ptr_str(frame_addr)
 				}
-				sfunc := demangle_v_symbol(unsafe { tos3(fname) })
+				sfunc := demangle_v_symbol( tos3(fname) )
 				snframe := i64(nframe).str()
 				eprint_space_padding(snframe, 2)
 				eprint(': ')

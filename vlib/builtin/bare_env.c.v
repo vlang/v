@@ -10,14 +10,14 @@ $if freestanding || syscalls {
 	// It does not track os.setenv/unsetenv changes; use os for those.
 	@[inline]
 	pub fn bf_startup_environment() &&u8 {
-		if g_main_argv == unsafe { nil } {
+		if g_main_argv ==  nil  {
 			$if linux && !native && (v_bare_no_startup ?|| no_main ?) {
 				// The host initializes libraries/exports without process arguments.
-				return unsafe { &&u8(C.environ) }
+				return  &&u8(C.environ) 
 			}
-			return unsafe { nil }
+			return  nil 
 		}
-		return unsafe { &&u8(g_main_argv) + g_main_argc + 1 }
+		return  &&u8(g_main_argv) + g_main_argc + 1 
 	}
 
 	// env_walk helpers walk the argv-block environment: envp starts at
@@ -25,8 +25,7 @@ $if freestanding || syscalls {
 	// supported startup ABI supplies this layout, so the walkers are shared
 	// by name across the bf files.
 	fn env_walk_find(key string) (string, bool) {
-		unsafe {
-			if g_main_argv == nil {
+					if g_main_argv == nil {
 				return '', false
 			}
 			argv_base := &&u8(g_main_argv)
@@ -67,13 +66,12 @@ $if freestanding || syscalls {
 				}
 				i++
 			}
-		}
+		
 	}
 
 	fn env_walk_to_map() map[string]string {
 		mut res := map[string]string{}
-		unsafe {
-			if g_main_argv == nil {
+					if g_main_argv == nil {
 				return res
 			}
 			argv_base := &&u8(g_main_argv)
@@ -106,7 +104,7 @@ $if freestanding || syscalls {
 				}
 				i++
 			}
-		}
+		
 		return res
 	}
 }

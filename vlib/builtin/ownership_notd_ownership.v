@@ -9,12 +9,12 @@ struct OwnershipIErrorPayload {
 // (`E` is always IError) so that only a program that drops one instantiates it,
 // with drop_owned_result_error_interface.
 fn drop_owned_result_error[E](err IError) {
-	raw_err := unsafe { &OwnershipIErrorPayload(&err) }
-	none_err := unsafe { &OwnershipIErrorPayload(&none__) }
-	sentinel_err := unsafe { &OwnershipIErrorPayload(&error_sentinel) }
-	if raw_err.payload == unsafe { nil } {
+	raw_err :=  &OwnershipIErrorPayload(&err) 
+	none_err :=  &OwnershipIErrorPayload(&none__) 
+	sentinel_err :=  &OwnershipIErrorPayload(&error_sentinel) 
+	if raw_err.payload ==  nil  {
 		message := err.msg()
-		unsafe { message.free() }
+		 message.free() 
 		return
 	}
 	if raw_err.payload == none_err.payload || raw_err.payload == sentinel_err.payload {
@@ -39,7 +39,7 @@ pub fn drop_owned[T](value T) {
 	} $else $if T is OwnershipDrop {
 		owned.drop()
 	} $else $if T.unaliased_typ is string {
-		unsafe { owned.free() }
+		 owned.free() 
 	} $else $if T.unaliased_typ is $option {
 		if payload := owned {
 			drop_owned(payload)
@@ -53,12 +53,12 @@ pub fn drop_owned[T](value T) {
 			}
 		}
 	} $else $if T.unaliased_typ is $array_dynamic {
-		mut raw_array := unsafe { &array(&owned) }
+		mut raw_array :=  &array(&owned) 
 		if !raw_array.flags.has(.is_slice) {
 			for i in 0 .. owned.len {
 				drop_owned(owned[i])
 			}
-			unsafe { raw_array.free() }
+			 raw_array.free() 
 		}
 	} $else $if T.unaliased_typ is $array_fixed {
 		for i in 0 .. owned.len {
@@ -69,7 +69,7 @@ pub fn drop_owned[T](value T) {
 			drop_owned_map_key(key)
 			drop_owned(item)
 		}
-		unsafe { owned.free() }
+		 owned.free() 
 	} $else $if T.unaliased_typ.payload_type != 0 {
 		// Container types also expose element metadata through payload_type. Check
 		// them first; after those branches, a remaining payload wrapper is a result.

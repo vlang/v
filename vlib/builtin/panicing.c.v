@@ -11,7 +11,7 @@ fn panic_debug(line_no int, file string, mod string, fn_name string, s string) {
 	// module is less likely to change than function, etc...
 	// During edits, the line number will change most frequently,
 	// so it is last
-	if g_panic_state.top != unsafe { nil } || g_panic_state.len > 0 {
+	if g_panic_state.top !=  nil  || g_panic_state.len > 0 {
 		panic_unwind(s, PanicDebugInfo{ line_no: line_no, file: file, mod: mod, fn_name: fn_name })
 	}
 	$if freestanding {
@@ -106,7 +106,7 @@ pub fn panic_result_not_set(s string) {
 // blocks up the stack, and one of them can stop it (see `recover`).
 @[noreturn]
 pub fn panic(s string) {
-	if g_panic_state.top != unsafe { nil } || g_panic_state.len > 0 {
+	if g_panic_state.top !=  nil  || g_panic_state.len > 0 {
 		panic_unwind(s, PanicDebugInfo{})
 	}
 	// Note: be careful to not use string interpolation here:
@@ -172,7 +172,7 @@ pub fn c_error_number_str(errnum int) string {
 			c_msg := C.strerror(errnum)
 			err_msg = string{
 				str:    &u8(c_msg)
-				len:    int(unsafe { C.strlen(c_msg) })
+				len:    int( C.strlen(c_msg) )
 				is_lit: 1
 			}
 		}

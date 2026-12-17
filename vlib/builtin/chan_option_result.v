@@ -95,7 +95,7 @@ pub fn (err MessageError) code() int {
 
 @[unsafe]
 pub fn (err &MessageError) free() {
-	unsafe { err.msg.free() }
+	 err.msg.free() 
 }
 
 @[if trace_error ?]

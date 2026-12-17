@@ -10,7 +10,7 @@ fn C.v_install_windows_stack_overflow_handler()
 // an overflow-only vectored handler. Shared libraries leave their host's handlers alone.
 fn install_windows_stack_overflow_handler() {
 	$if !native && !no_segfault_handler ?&& !freestanding && !v2_native_windows_pe_minimal ? {
-		if g_main_argv != unsafe { nil } {
+		if g_main_argv !=  nil  {
 			C.v_install_windows_stack_overflow_handler()
 		}
 	}

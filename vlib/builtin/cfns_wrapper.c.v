@@ -12,7 +12,7 @@ fn string_index_byte(data &u8, size int, needle u8) int {
 	}
 	$if freestanding || vinix || (native && (!macos || !arm64)) || v2_native_windows_pe_minimal ? {
 		for i in 0 .. size {
-			if unsafe { data[i] } == needle {
+			if  data[i]  == needle {
 				return i
 			}
 		}
@@ -25,7 +25,7 @@ fn string_index_byte(data &u8, size int, needle u8) int {
 				for {
 					mut word := u64(0)
 					// Each unaligned load remains entirely inside the readable span.
-					unsafe { C.memcpy(&word, data + offset, 8) }
+					 C.memcpy(&word, data + offset, 8) 
 					diff := word ^ repeated
 					mask := (diff - u64(0x0101010101010101)) & ~diff & u64(0x8080808080808080)
 					if mask != 0 {
@@ -39,7 +39,7 @@ fn string_index_byte(data &u8, size int, needle u8) int {
 				}
 			}
 		}
-		found := unsafe { C.memchr(data, i32(needle), uint(size)) }
+		found :=  C.memchr(data, i32(needle), uint(size)) 
 		if isnil(found) {
 			return -1
 		}
@@ -59,7 +59,7 @@ fn string_index_pair(data &u8, size int, first u8, second u8) int {
 			for {
 				mut word := u64(0)
 				// Seven adjacent pairs fit in this bounded, unaligned window.
-				unsafe { C.memcpy(&word, data + offset, 8) }
+				 C.memcpy(&word, data + offset, 8) 
 				da := word ^ repeated_a
 				// Exact masks prevent a borrow from creating a false adjacent match.
 				za := ~(((da & low_bits) + low_bits) | da | low_bits)
@@ -79,12 +79,12 @@ fn string_index_pair(data &u8, size int, first u8, second u8) int {
 	}
 	last_start := size - 2
 	for i := 0; i <= last_start; i++ {
-		if unsafe { data[i] } != first {
-			next := string_index_byte(unsafe { data + i + 1 }, last_start - i, first)
+		if  data[i]  != first {
+			next := string_index_byte( data + i + 1 , last_start - i, first)
 			if next < 0 { return -1 }
 			i += next + 1
 		}
-		if unsafe { data[i + 1] } == second { return i }
+		if  data[i + 1]  == second { return i }
 	}
 	return -1
 }
@@ -106,18 +106,16 @@ fn string_contains_byte(data &u8, size int, needle u8) bool {
 					mut head := u64(0)
 					mut tail := u64(0)
 					// Every unaligned load stays inside the readable span.
-					unsafe {
-						C.memcpy(&head, data, 8)
+											C.memcpy(&head, data, 8)
 						C.memcpy(&tail, data + size - 8, 8)
-					}
+					
 					head ^= repeated
 					tail ^= repeated
 					mut mask := ((head - ones) & ~head) | ((tail - ones) & ~tail)
 					if size > 16 {
-						unsafe {
-							C.memcpy(&head, data + 8, 8)
+													C.memcpy(&head, data + 8, 8)
 							C.memcpy(&tail, data + size - 16, 8)
-						}
+						
 						head ^= repeated
 						tail ^= repeated
 						mask |= ((head - ones) & ~head) | ((tail - ones) & ~tail)
@@ -129,18 +127,17 @@ fn string_contains_byte(data &u8, size int, needle u8) bool {
 					repeated := u32(needle) * ones
 					mut head := u32(0)
 					mut tail := u32(0)
-					unsafe {
-						C.memcpy(&head, data, 4)
+											C.memcpy(&head, data, 4)
 						C.memcpy(&tail, data + size - 4, 4)
-					}
+					
 					head ^= repeated
 					tail ^= repeated
 					return (((head - ones) & ~head) | ((tail - ones) & ~tail)) & u32(0x80808080) != 0
 				}
-				return unsafe { data[0] == needle || data[size >> 1] == needle || data[size - 1] == needle }
+				return  data[0] == needle || data[size >> 1] == needle || data[size - 1] == needle 
 			}
 		}
-		return !isnil(unsafe { C.memchr(data, i32(needle), uint(size)) })
+		return !isnil( C.memchr(data, i32(needle), uint(size)) )
 	}
 }
 
@@ -154,7 +151,7 @@ fn string_last_index_byte(data &u8, size int, needle u8) int {
 			start := end - 8
 			mut word := u64(0)
 			// A fixed-size copy permits unaligned views and never crosses their bounds.
-			unsafe { C.memcpy(&word, data + start, 8) }
+			 C.memcpy(&word, data + start, 8) 
 			diff := word ^ repeated
 			$if little_endian {
 				// Unlike subtraction, this mask marks only zero bytes: a borrow from
@@ -167,7 +164,7 @@ fn string_last_index_byte(data &u8, size int, needle u8) int {
 			} $else {
 				if (diff - u64(0x0101010101010101)) & ~diff & u64(0x8080808080808080) != 0 {
 					for i := end - 1; i >= start; i-- {
-						if unsafe { data[i] } == needle { return i }
+						if  data[i]  == needle { return i }
 					}
 				}
 			}
@@ -175,7 +172,7 @@ fn string_last_index_byte(data &u8, size int, needle u8) int {
 		}
 	}
 	for i := end - 1; i >= 0; i-- {
-		if unsafe { data[i] } == needle { return i }
+		if  data[i]  == needle { return i }
 	}
 	return -1
 }
@@ -192,12 +189,11 @@ fn string_bytes_equal(a &u8, b &u8, size int) bool {
 				mut bh := u64(0)
 				mut bt := u64(0)
 				// memcpy permits unaligned views; these fixed-size copies become loads.
-				unsafe {
-					C.memcpy(&ah, a, 8)
+									C.memcpy(&ah, a, 8)
 					C.memcpy(&at, a + size - 8, 8)
 					C.memcpy(&bh, b, 8)
 					C.memcpy(&bt, b + size - 8, 8)
-				}
+				
 				return ((ah ^ bh) | (at ^ bt)) == 0
 			}
 			if size >= 4 {
@@ -205,21 +201,20 @@ fn string_bytes_equal(a &u8, b &u8, size int) bool {
 				mut at := u32(0)
 				mut bh := u32(0)
 				mut bt := u32(0)
-				unsafe {
-					C.memcpy(&ah, a, 4)
+									C.memcpy(&ah, a, 4)
 					C.memcpy(&at, a + size - 4, 4)
 					C.memcpy(&bh, b, 4)
 					C.memcpy(&bt, b + size - 4, 4)
-				}
+				
 				return ((ah ^ bh) | (at ^ bt)) == 0
 			}
 			if size == 0 {
 				return true
 			}
-			return unsafe { ((a[0] ^ b[0]) | (a[size >> 1] ^ b[size >> 1]) | (a[size - 1] ^ b[size - 1])) == 0 }
+			return  ((a[0] ^ b[0]) | (a[size >> 1] ^ b[size >> 1]) | (a[size - 1] ^ b[size - 1])) == 0 
 		}
 	}
-	return unsafe { C.memcmp(a, b, uint(size)) == 0 }
+	return  C.memcmp(a, b, uint(size)) == 0 
 }
 
 // vmemcpy_unchecked copies `n` bytes between two valid buffers that do not
@@ -236,8 +231,7 @@ fn vmemcpy_unchecked(dest voidptr, const_src voidptr, n int) {
 		if n <= 64 {
 			// Fixed-size copies become unaligned loads/stores. The source and
 			// destination do not overlap, so overlapping head/tail copies are safe.
-			unsafe {
-				dst := &u8(dest)
+							dst := &u8(dest)
 				src := &u8(const_src)
 				if n >= 32 {
 					C.memcpy(dst, src, 32)
@@ -256,18 +250,18 @@ fn vmemcpy_unchecked(dest voidptr, const_src voidptr, n int) {
 					dst[n >> 1] = src[n >> 1]
 					dst[n - 1] = src[n - 1]
 				}
-			}
+			
 			return
 		}
 	}
-	unsafe { C.memcpy(dest, const_src, n) }
+	 C.memcpy(dest, const_src, n) 
 }
 
 // string_content_equal preserves vmemcmp's guarded and traced string comparison.
 @[inline]
 fn string_content_equal(a &u8, b &u8, size int) bool {
 	$if trace_vmemcmp ? {
-		return unsafe { vmemcmp(a, b, size) == 0 }
+		return  vmemcmp(a, b, size) == 0 
 	}
 	if size == 0 || is_null_page_ptr(a) || is_null_page_ptr(b) {
 		return true
@@ -279,14 +273,14 @@ fn string_content_equal(a &u8, b &u8, size int) bool {
 // The C string is expected to be a &u8 pointer.
 @[inline; unsafe]
 pub fn vstrlen(s &u8) int {
-	return int(unsafe { C.strlen(&char(s)) })
+	return int( C.strlen(&char(s)) )
 }
 
 // vstrlen_char returns the V length of the C string `s` (0 terminator is not counted).
 // The C string is expected to be a &char pointer.
 @[inline; unsafe]
 pub fn vstrlen_char(s &char) int {
-	return int(unsafe { C.strlen(s) })
+	return int( C.strlen(s) )
 }
 
 // vmemcpy copies n bytes from memory area src to memory area dest.
@@ -298,7 +292,7 @@ pub fn vmemcpy(dest voidptr, const_src voidptr, n int) voidptr {
 		C.fprintf(C.stderr, c'vmemcpy dest: %p src: %p n: %6ld\n', dest, const_src, n)
 	}
 	$if trace_vmemcpy_nulls ? {
-		if dest == unsafe { 0 } || const_src == unsafe { 0 } {
+		if dest ==  0  || const_src ==  0  {
 			C.fprintf(C.stderr, c'vmemcpy null pointers passed, dest: %p src: %p n: %6ld\n', dest,
 				const_src, n)
 			print_backtrace()
@@ -307,7 +301,7 @@ pub fn vmemcpy(dest voidptr, const_src voidptr, n int) voidptr {
 	if n == 0 || is_null_page_ptr(dest) || is_null_page_ptr(const_src) {
 		return dest
 	}
-	unsafe { vmemcpy_unchecked(dest, const_src, n) }
+	 vmemcpy_unchecked(dest, const_src, n) 
 	return dest
 }
 
@@ -327,8 +321,7 @@ pub fn vmemmove(dest voidptr, const_src voidptr, n int) voidptr {
 	$if prod && !tinyc && !msvc && !native {
 		if n > 0 && n <= 64 {
 			// Load both ends before storing either: the source and destination may overlap.
-			unsafe {
-				dst := &u8(dest)
+							dst := &u8(dest)
 				src := &u8(const_src)
 				if n >= 32 {
 					mut head := [32]u8{}
@@ -366,13 +359,12 @@ pub fn vmemmove(dest voidptr, const_src voidptr, n int) voidptr {
 					dst[n >> 1] = middle
 					dst[n - 1] = tail
 				}
-			}
+			
 			return dest
 		}
 	}
-	unsafe {
-		return C.memmove(dest, const_src, n)
-	}
+			return C.memmove(dest, const_src, n)
+	
 }
 
 // vmemcmp compares the first n bytes (each interpreted as unsigned char)
@@ -395,9 +387,8 @@ pub fn vmemcmp(const_s1 voidptr, const_s2 voidptr, n int) int {
 	if n == 0 || is_null_page_ptr(const_s1) || is_null_page_ptr(const_s2) {
 		return 0
 	}
-	unsafe {
-		return C.memcmp(const_s1, const_s2, n)
-	}
+			return C.memcmp(const_s1, const_s2, n)
+	
 }
 
 // vmemset fills the first `n` bytes of the memory area pointed to by `s`,
@@ -408,7 +399,7 @@ pub fn vmemset(s voidptr, c int, n int) voidptr {
 		C.fprintf(C.stderr, c'vmemset s: %p c: %d n: %6ld\n', s, c, n)
 	}
 	$if trace_vmemset_nulls ? {
-		if s == unsafe { 0 } {
+		if s ==  0  {
 			C.fprintf(C.stderr, c'vmemset null pointers passed s: %p, c: %6d, n: %6ld\n', s, c, n)
 			print_backtrace()
 		}
@@ -416,16 +407,15 @@ pub fn vmemset(s voidptr, c int, n int) voidptr {
 	if n == 0 || is_null_page_ptr(s) {
 		return s
 	}
-	unsafe {
-		return C.memset(s, c, n)
-	}
+			return C.memset(s, c, n)
+	
 }
 
 type FnSortCB = fn (const_a voidptr, const_b voidptr) int
 
 @[inline; unsafe]
 fn vsort_ptr_at(base voidptr, index uint, size uint) voidptr {
-	return unsafe { voidptr(&u8(base) + index * size) }
+	return  voidptr(&u8(base) + index * size) 
 }
 
 @[unsafe]
@@ -465,7 +455,7 @@ fn vqsort(base voidptr, nmemb uint, size uint, sort_cb FnSortCB) {
 		return
 	}
 	$if trace_vqsort_nulls ? {
-		if base == unsafe { 0 } || voidptr(sort_cb) == unsafe { nil } {
+		if base ==  0  || voidptr(sort_cb) ==  nil  {
 			C.fprintf(C.stderr,
 				c'vqsort null pointers passed base: %p, nmemb: %6uld, size: %6uld, sort_cb: %p\n',
 				base, nmemb, size, sort_cb)

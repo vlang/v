@@ -93,7 +93,7 @@ pub fn flush_stdout() {
 	} $else $if builtin_write_buf_to_fd_should_use_c_write ? {
 		// Native backends do not reliably resolve C.stdout/C.stderr data symbols.
 		// Flush all libc output streams without referencing those globals directly.
-		C.fflush(unsafe { nil })
+		C.fflush( nil )
 	} $else {
 		C.fflush(C.stdout)
 	}
@@ -109,7 +109,7 @@ pub fn flush_stderr() {
 	} $else $if builtin_write_buf_to_fd_should_use_c_write ? {
 		// Native backends do not reliably resolve C.stdout/C.stderr data symbols.
 		// Flush all libc output streams without referencing those globals directly.
-		C.fflush(unsafe { nil })
+		C.fflush( nil )
 	} $else {
 		C.fflush(C.stderr)
 	}
@@ -140,7 +140,7 @@ pub fn unbuffer_stdout() {
 		// Native backends already print via write(), so there is no stdio buffer to adjust here.
 		return
 	} $else {
-		unsafe { set_stream_unbuffered(C.stdout) }
+		 set_stream_unbuffered(C.stdout) 
 	}
 }
 
@@ -190,14 +190,13 @@ pub fn println(s string) {
 @[manualfree]
 fn _writeln_to_fd(fd int, s string) {
 	$if builtin_writeln_should_write_at_once ? {
-		unsafe {
-			buf_len := s.len + 1 // space for \n
+					buf_len := s.len + 1 // space for \n
 			mut buf := malloc(buf_len)
 			C.memcpy(buf, s.str, s.len)
 			buf[s.len] = `\n`
 			_write_buf_to_fd(fd, buf, buf_len)
 			free(buf)
-		}
+		
 	} $else {
 		lf := u8(`\n`)
 		_write_buf_to_fd(fd, s.str, s.len)
@@ -218,15 +217,14 @@ fn _write_buf_to_fd(fd int, buf &u8, buf_len int) {
 			write_buf_to_fd_windows_non_minimal(fd, buf, buf_len)
 		}
 	} $else {
-		mut ptr := unsafe { buf }
+		mut ptr :=  buf 
 		mut remaining_bytes := int(buf_len)
 		mut x := int(0)
 		$if freestanding || vinix || builtin_write_buf_to_fd_should_use_c_write ? {
 			// Flush any pending libc stdio output (from C.puts, C.putchar, etc.)
 			// before writing directly via write() syscall to prevent output reordering.
-			C.fflush(unsafe { nil })
-			unsafe {
-				for remaining_bytes > 0 {
+			C.fflush( nil )
+							for remaining_bytes > 0 {
 					x = C.write(fd, ptr, remaining_bytes)
 					if x <= 0 {
 						// Detached/invalid stdio must not trap the process in an infinite loop.
@@ -235,14 +233,13 @@ fn _write_buf_to_fd(fd int, buf &u8, buf_len int) {
 					ptr += x
 					remaining_bytes -= x
 				}
-			}
+			
 		} $else {
 			mut stream := voidptr(C.stdout)
 			if fd == 2 {
 				stream = voidptr(C.stderr)
 			}
-			unsafe {
-				for remaining_bytes > 0 {
+							for remaining_bytes > 0 {
 					x = int(C.fwrite(ptr, 1, remaining_bytes, stream))
 					if x <= 0 {
 						// GUI programs on Windows may not have a writable stdout/stderr stream.
@@ -251,7 +248,7 @@ fn _write_buf_to_fd(fd int, buf &u8, buf_len int) {
 					ptr += x
 					remaining_bytes -= x
 				}
-			}
+			
 		}
 	}
 }

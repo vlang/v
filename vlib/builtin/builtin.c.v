@@ -9,7 +9,7 @@ module builtin
 __global g_main_argc = int(0)
 
 @[markused]
-__global g_main_argv = unsafe { nil }
+__global g_main_argv =  nil 
 
 @[markused]
 __global g_live_reload_info voidptr
@@ -157,9 +157,9 @@ pub fn arguments() []string {
 	mut res := []string{cap: g_main_argc}
 	for i in 0 .. g_main_argc {
 		$if windows {
-			res << unsafe { string_from_wide(&u16(argv[i])) }
+			res <<  string_from_wide(&u16(argv[i])) 
 		} $else {
-			res << unsafe { tos_clone(argv[i]) }
+			res <<  tos_clone(argv[i]) 
 		}
 	}
 	return res

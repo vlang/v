@@ -30,7 +30,7 @@ pub fn v_arena_budget_oom() {
 // owns a reference to its parent, so a child can outlive its creating arena.
 // Only chunk growth, release and control construction take the registry lock.
 struct VArenaBudget {
-	parent    &VArenaBudget = unsafe { nil }
+	parent    &VArenaBudget =  nil 
 	max_live  u64
 	max_total u64
 mut:
@@ -43,7 +43,7 @@ mut:
 
 fn arena_inherit_budget() &VArenaBudget {
 	parent := g_arena_top
-	if isnil(parent) || isnil(parent.budget) { return unsafe { nil } }
+	if isnil(parent) || isnil(parent.budget) { return  nil  }
 	mut b := parent.budget
 	arena_lock()
 	b.refs++
@@ -52,16 +52,15 @@ fn arena_inherit_budget() &VArenaBudget {
 }
 
 fn arena_drop_budget(group &VArenaBudget) {
-	mut b := unsafe { group }
+	mut b :=  group 
 	if isnil(b) { return }
 	arena_lock()
 	for !isnil(b) {
 		b.refs--
 		if b.refs > 0 { break }
 		parent := b.parent
-		unsafe {
-			arena_raw_free(b)
-		}
+					arena_raw_free(b)
+		
 		b = parent
 	}
 	arena_unlock()
@@ -71,12 +70,11 @@ fn arena_drop_budget(group &VArenaBudget) {
 @[unsafe]
 pub fn v_arena_try_set_budget(handle voidptr, max_live u64, max_total u64) bool {
 	mut arena := arena_checked(handle)
-	mut group := unsafe {
-		&VArenaBudget(arena_raw_calloc(sizeof(VArenaBudget)))
-	}
+	mut group := 		&VArenaBudget(arena_raw_calloc(sizeof(VArenaBudget)))
+	
 	if isnil(group) { return false }
 	// Transfer the arena's inherited reference into the new group.
-	unsafe { *group = VArenaBudget{ parent: arena.budget, max_live: max_live, max_total: max_total, refs: 1 } }
+	 *group = VArenaBudget{ parent: arena.budget, max_live: max_live, max_total: max_total, refs: 1 } 
 	arena.budget = group
 	return true
 }
@@ -85,7 +83,7 @@ pub fn v_arena_try_set_budget(handle voidptr, max_live u64, max_total u64) bool 
 // memory. Clamp geometric growth to the available capacity when a smaller
 // chunk still fits. A rejected request never changes a published counter.
 fn arena_reserve_budget(group &VArenaBudget, need int, desired int) int {
-	mut b := unsafe { group }
+	mut b :=  group 
 	arena_lock()
 	mut size := u64(desired)
 	for !isnil(b) {
@@ -96,7 +94,7 @@ fn arena_reserve_budget(group &VArenaBudget, need int, desired int) int {
 		b = b.parent
 	}
 	if size >= u64(need) {
-		b = unsafe { group }
+		b =  group 
 		for !isnil(b) {
 			b.pending += size
 			b = b.parent
@@ -109,7 +107,7 @@ fn arena_reserve_budget(group &VArenaBudget, need int, desired int) int {
 }
 
 fn arena_finish_budget(group &VArenaBudget, size int, committed bool) {
-	mut b := unsafe { group }
+	mut b :=  group 
 	arena_lock()
 	for !isnil(b) {
 		b.pending -= u64(size)
@@ -124,7 +122,7 @@ fn arena_finish_budget(group &VArenaBudget, size int, committed bool) {
 }
 
 fn arena_release_budget(group &VArenaBudget, size int) {
-	mut b := unsafe { group }
+	mut b :=  group 
 	arena_lock()
 	for !isnil(b) {
 		b.live -= u64(size)
