@@ -16565,39 +16565,50 @@ fn (tc &TypeChecker) array_map_result_propagation_pos(id flat.NodeId) ?token.Pos
 }
 
 fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string, arg_id flat.NodeId, elem_type Type) {
-	arg := tc.node_of_kind(arg_id, .ident) or { return }
+	arg := tc.a.nodes[int(arg_id)]
 	expected := tc.pointer_to(elem_type)
-	// The first fn_decl named `arg.value`, plain or as a method. For a dotless
-	// name the short-name index records exactly that declaration (one appended
-	// after the index was built follows every indexed one), so only a name it
-	// does not index scans the top-level nodes.
-	mut decl_idx := -1
-	if arg.value.index_u8(`.`) < 0 {
-		if idx := tc.fn_decl_short_name_ids[arg.value] {
-			decl_idx = idx
-		}
-	}
-	if decl_idx < 0 {
-		for idx in tc.top_level_idx {
-			candidate := tc.a.node(flat.NodeId(idx))
-			if candidate.kind != .fn_decl
-				|| (candidate.value != arg.value && !candidate.value.ends_with('.${arg.value}')) {
-				continue
+	clean_elem := unalias_type(elem_type)
+	fn_node := if arg.kind == .fn_literal {
+		arg
+	} else if arg.kind == .ident {
+		// The first fn_decl named `arg.value`, plain or as a method. For a dotless
+		// name the short-name index records exactly that declaration (one appended
+		// after the index was built follows every indexed one), so only a name it
+		// does not index scans the top-level nodes.
+		mut decl_idx := -1
+		if arg.value.index_u8(`.`) < 0 {
+			if idx := tc.fn_decl_short_name_ids[arg.value] {
+				decl_idx = idx
 			}
-			decl_idx = int(idx)
-			break
 		}
-	}
-	if decl_idx < 0 {
+		if decl_idx < 0 {
+			for idx in tc.top_level_idx {
+				candidate := tc.a.node(flat.NodeId(idx))
+				if candidate.kind != .fn_decl
+					|| (candidate.value != arg.value && !candidate.value.ends_with('.${arg.value}')) {
+					continue
+				}
+				decl_idx = int(idx)
+				break
+			}
+		}
+		if decl_idx < 0 {
+			return
+		}
+		tc.a.nodes[decl_idx]
+	} else {
 		return
 	}
-	fn_node := tc.a.nodes[decl_idx]
 	mut param_index := 0
 	for param_id in tc.a.children_of(&fn_node) {
 		param := tc.node_of_kind(param_id, .param) or { break }
 		if param_index < 2 {
 			actual := tc.parse_type(param.typ)
-			if !tc.method_param_signature_compatible(actual, expected) {
+			// Lowering passes a pointer element directly when the inline comparator
+			// takes that same pointer type as a mutable argument.
+			direct_mut_ref := arg.kind == .fn_literal && param.is_mut && clean_elem is Pointer
+				&& unalias_type(actual).source_type_id() == clean_elem.source_type_id()
+			if !direct_mut_ref && !tc.method_param_signature_compatible(actual, expected) {
 				tc.record_error_at(.call_arg_mismatch, '${method} callback function parameter `${param.value}` with type `${actual.name()}` should be `${expected.name()}`', param_id, tc.type_diagnostic_pos_id(param_id, param.typ))
 			}
 		}
