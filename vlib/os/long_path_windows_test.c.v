@@ -26,6 +26,31 @@ fn test_get_long_path_expands_existing_short_name() {
 	assert get_long_path(short_name)! == path
 }
 
+fn test_temp_dir_gives_the_long_name_of_a_short_one() {
+	folder := join_path(real_path(vtmp_dir()), 'long temp folder ${getpid()}')
+	mkdir_all(folder)!
+	defer { rmdir_all(folder) or {} }
+	wide := folder.to_wide()
+	short_buf := [4096]u16{}
+	count := C.GetShortPathNameW(wide, unsafe { &short_buf[0] }, u32(short_buf.len))
+	unsafe { free(wide) }
+	assert count > 0 && count < u32(short_buf.len)
+	short_name := unsafe { string_from_wide2(&short_buf[0], int(count)) }
+	if !short_name.contains('~') {
+		// Filesystems with 8.3-name creation disabled cannot exercise expansion.
+		return
+	}
+	old := getenv_opt('TMPDIR')
+	setenv('TMPDIR', short_name, true)
+	result := temp_dir()
+	if value := old {
+		setenv('TMPDIR', value, true)
+	} else {
+		unsetenv('TMPDIR')
+	}
+	assert result == folder
+}
+
 fn test_get_long_path_fails_for_a_name_that_does_not_fit_its_buffer() {
 	root := join_path(real_path(vtmp_dir()), 'long_path_buffer_${getpid()}')
 	mkdir_all(root)!
@@ -33,7 +58,8 @@ fn test_get_long_path_fails_for_a_name_that_does_not_fit_its_buffer() {
 	mut path := if root.starts_with('\\\\') { '\\\\?\\UNC' + root[1..] } else { '\\\\?\\' + root }
 	mut dirs := []string{}
 	mut all_made := true
-	for path.len <= 4096 && all_made {
+	// More characters than the buffer of get_long_path holds (4096), and fewer than its size in bytes.
+	for path.len <= 7900 && all_made {
 		path += '\\' + 'a~folder'.repeat(25)
 		wide := path.to_wide()
 		all_made = C.CreateDirectoryW(wide, unsafe { nil })
