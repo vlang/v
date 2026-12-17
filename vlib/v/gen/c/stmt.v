@@ -8292,7 +8292,8 @@ fn (g &FlatGen) array_method_call_return_type(fn_node &flat.Node) ?types.Type {
 		'first', 'last', 'pop', 'pop_left' {
 			return *receiver_arr.elem_type
 		}
-		'filter', 'clone', 'reverse', 'sort', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sort', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth' {
 			return types.Type(receiver_arr)
 		}
 		else {
