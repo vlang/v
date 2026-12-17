@@ -1,6 +1,7 @@
 // vtest vflags: -autofree -gc none
-// `a << b[i]`, `a.insert(j, b[i])` and `a.prepend(b[i])` must store a copy of
-// the element: `b.delete(i)` frees the element that `b` still owns.
+// `a << b[i]`, `a << m[k]`, `a.insert(j, b[i])` and `a.prepend(b[i])` must
+// store a copy of the element: `b.delete(i)` and `m.delete(k)` free the element
+// that the container still owns.
 
 struct Table {
 	name string
@@ -53,6 +54,39 @@ fn nested(n int) [][]string {
 	out << src[0]
 	src.delete(0)
 	return out
+}
+
+fn append_from_map(n int) []Table {
+	mut m := {
+		'k': Table{'a'.repeat(n), ['x'.repeat(n)]}
+	}
+	mut out := []Table{}
+	out << m['k']
+	m.delete('k')
+	return out
+}
+
+fn append_from_map_or(n int) []Table {
+	mut m := {
+		'k': Table{'a'.repeat(n), ['x'.repeat(n)]}
+		'j': Table{'b'.repeat(n), ['y'.repeat(n)]}
+		'i': Table{'c'.repeat(n), ['z'.repeat(n)]}
+	}
+	mut out := []Table{}
+	out << m['k'] or { Table{} }
+	out.prepend(m['j'] or { Table{} })
+	out.insert(1, m['i'] or { Table{} })
+	out << m['missing'] or { Table{'d'.repeat(n), ['w'.repeat(n)]} }
+	m.delete('k')
+	m.delete('j')
+	m.delete('i')
+	return out
+}
+
+fn test_append_of_deleted_map_value_keeps_value() {
+	assert append_from_map(2) == [Table{'aa', ['xx']}]
+	assert append_from_map_or(2) == [Table{'bb', ['yy']}, Table{'cc', ['zz']}, Table{'aa', ['xx']},
+		Table{'dd', ['ww']}]
 }
 
 fn test_append_of_deleted_element_keeps_value() {
