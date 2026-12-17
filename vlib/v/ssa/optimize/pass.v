@@ -304,5 +304,6 @@ fn (p FinalizePass) label() string {
 }
 
 fn (p FinalizePass) run(mut m ssa.Module, mut _ctx PassContext) {
+	order_blocks_rpo(mut m)
 	verify_ssa(m, 'optimization')
 }
