@@ -477,3 +477,86 @@ fn test_default_value() {
 	value = flag.get_float() or { panic(err) }
 	assert value == 1.234
 }
+
+fn test_if_abbrev_eq_form_parses_with_short_token() {
+	mut bool_flag := cli.Flag{
+		flag:   .bool
+		name:   'filename'
+		abbrev: 'f'
+	}
+	bool_flag.parse(['-f=false'], false) or { panic(err) }
+	assert !(bool_flag.get_bool() or { panic(err) })
+
+	mut string_flag := cli.Flag{
+		flag:   .string
+		name:   'filename'
+		abbrev: 'f'
+	}
+	rest := string_flag.parse(['-f=x'], false) or { panic(err) }
+	assert rest == []
+	assert (string_flag.get_string() or { panic(err) }) == 'x'
+}
+
+fn test_if_invalid_typed_values_are_rejected() {
+	mut int_flag := cli.Flag{
+		flag: .int
+		name: 'count'
+	}
+	if _ := int_flag.parse(['-count', 'abc'], false) {
+		panic('expected an error for a non-numeric int value')
+	}
+
+	mut float_flag := cli.Flag{
+		flag: .float
+		name: 'ratio'
+	}
+	if _ := float_flag.parse(['-ratio', 'x'], false) {
+		panic('expected an error for a non-numeric float value')
+	}
+
+	mut bool_flag := cli.Flag{
+		flag: .bool
+		name: 'verbose'
+	}
+	if _ := bool_flag.parse(['-verbose=maybe'], false) {
+		panic('expected an error for a non-boolean value')
+	}
+}
+
+fn test_if_invalid_default_value_is_reported() {
+	int_flag := cli.Flag{
+		flag:          .int
+		name:          'count'
+		default_value: ['abc']
+	}
+	if _ := int_flag.get_int() {
+		panic('expected an error for a non-numeric default value')
+	}
+
+	float_flag := cli.Flag{
+		flag:          .float
+		name:          'ratio'
+		default_value: ['x']
+	}
+	if _ := float_flag.get_float() {
+		panic('expected an error for a non-numeric default value')
+	}
+}
+
+fn test_if_value_flag_does_not_consume_next_flag() {
+	mut string_flag := cli.Flag{
+		flag: .string
+		name: 'output'
+	}
+	if _ := string_flag.parse(['-output', '-verbose'], false) {
+		panic('expected an error when the next token is another flag')
+	}
+
+	mut int_flag := cli.Flag{
+		flag: .int
+		name: 'count'
+	}
+	rest := int_flag.parse(['-count', '-5'], false) or { panic(err) }
+	assert rest == []
+	assert (int_flag.get_int() or { panic(err) }) == -5
+}
