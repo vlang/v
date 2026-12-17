@@ -116,8 +116,14 @@ pub fn (mut c StreamConn) write_string(s string) !int {
 	return c.write_ptr(s.str, s.len)
 }
 
-// read_ptr attempts to write all data
+// read_ptr reads up to `len` bytes into `buf_ptr`. A set read deadline or timeout bounds the wait.
 pub fn (mut c StreamConn) read_ptr(buf_ptr &u8, len int) !int {
+	// A blocking C.recv never returns early, so a set timeout or deadline has to be waited
+	// for first, as in StreamListener.accept and net.TcpConn.read_ptr. With both unset, the
+	// plain blocking recv is kept.
+	if deadline_set(c.read_deadline) || (c.read_timeout > 0 && c.read_timeout != infinite_timeout) {
+		c.wait_for_read()!
+	}
 	mut res := wrap_read_result(C.recv(c.sock.handle, voidptr(buf_ptr), len, 0))!
 	$if trace_unix ? {
 		eprintln('<<< StreamConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} len: ${len} | res: ${res}')

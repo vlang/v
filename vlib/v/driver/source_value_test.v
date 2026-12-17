@@ -59,14 +59,14 @@ fn test_incremental_hashes_preserve_lowered_type_marker_spelling_layouts() {
 	fn_type := flat.source_type_id('fn (dep.Record) []int')
 	variant := flat.source_type_id('dep.Variant')
 	view := flat.source_type_id('?&dep.Record')
-	legacy_params := ['before', '__v3_comptime_method_selector',
-		'__v3_comptime_method_selector_fn_type:' + flat.source_type_name(fn_type),
-		'__v3_generated_variant_access', flat.source_type_name(variant), '__v3_mut_optional_arg',
+	legacy_params := ['before', '__v_comptime_method_selector',
+		'__v_comptime_method_selector_fn_type:' + flat.source_type_name(fn_type),
+		'__v_generated_variant_access', flat.source_type_name(variant), '__v_mut_optional_arg',
 		flat.source_type_name(view), 'after']
 	legacy := flat.Node{ kind: .selector, value: 'method', typ: flat.source_type_int, payload: flat.node_payload(legacy_params) }
 	mut canonical := flat.Node{ kind: .selector, value: 'method', typ: flat.source_type_int }
-	canonical.set_generic_params(['before', '__v3_comptime_method_selector',
-		'__v3_generated_variant_access', '__v3_mut_optional_arg', 'after'])
+	canonical.set_generic_params(['before', '__v_comptime_method_selector',
+		'__v_generated_variant_access', '__v_mut_optional_arg', 'after'])
 	canonical.set_fn_value_type_id(fn_type)
 	canonical.set_generated_variant_type_id(variant)
 	canonical.set_mut_optional_arg_view_type_id(view)
@@ -85,8 +85,7 @@ fn test_incremental_hashes_preserve_lowered_type_marker_spelling_layouts() {
 }
 
 fn test_incremental_hashes_distinguish_missing_lowered_recognition_markers() {
-	markers := ['__v3_comptime_method_selector', '__v3_generated_variant_access',
-		'__v3_mut_optional_arg']
+	markers := ['__v_comptime_method_selector', '__v_generated_variant_access', '__v_mut_optional_arg']
 	for i, marker in markers {
 		mut unmarked := flat.Node{ kind: .selector, value: 'method' }
 		match i {

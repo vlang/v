@@ -77,7 +77,7 @@ fn test_with_timeout_cause_fires_cause() {
 	my_cause := error('timed out for testing')
 
 	mut bg := background()
-	timeout := 30 * time.millisecond
+	timeout := 10 * time.millisecond
 	earliest_deadline := time.now().add(timeout)
 	mut ctx, cancel := with_timeout_cause(mut bg, timeout, my_cause)
 	latest_deadline := time.now().add(timeout)
@@ -157,7 +157,7 @@ fn test_with_deadline_cause_records_the_cause_when_the_deadline_fires() {
 	my_cause := error('deadline cause from with_deadline_cause')
 
 	mut bg := background()
-	mut ctx, cancel := with_deadline_cause(mut bg, time.now().add(30 * time.millisecond),
+	mut ctx, cancel := with_deadline_cause(mut bg, time.now().add(10 * time.millisecond),
 		my_cause)
 	defer {
 		cancel()

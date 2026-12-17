@@ -6,7 +6,7 @@ import v.cmdexec
 // Ask the selected toolchain for its arithmetic support library. The same
 // target and final compile/link flags let Clang select compiler-rt,
 // and let cross compilers locate their target's archive rather than the host's.
-fn v3_freestanding_compiler_runtime(compiler string, environment_flags []string, target_args []string, source_flags []string, link_flags []string) ?string {
+fn v_freestanding_compiler_runtime(compiler string, environment_flags []string, target_args []string, source_flags []string, link_flags []string) ?string {
 	mut args := []string{cap: environment_flags.len + source_flags.len + target_args.len + link_flags.len + 1}
 	args << environment_flags
 	args << target_args
@@ -32,7 +32,7 @@ fn v3_freestanding_compiler_runtime(compiler string, environment_flags []string,
 
 // Use the selected target toolchain's loader, never a guessed host path. GNU
 // ld.so owns dynamic TLS; it is a separate ELF object from libc.so.6.
-fn v3_freestanding_dynamic_loader(compiler string, arch string, environment_flags []string, target_args []string, source_flags []string, link_flags []string) ?string {
+fn v_freestanding_dynamic_loader(compiler string, arch string, environment_flags []string, target_args []string, source_flags []string, link_flags []string) ?string {
 	name := match arch {
 		'amd64' { 'ld-linux-x86-64.so.2' }
 		'arm64' { 'ld-linux-aarch64.so.1' }

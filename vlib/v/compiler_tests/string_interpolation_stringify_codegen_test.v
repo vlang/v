@@ -8,7 +8,7 @@ fn compile_string_interp_input(source string, bin string) os.Result {
 }
 
 fn test_string_interpolation_callees_defer_and_aliases() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_string_interp_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
@@ -169,7 +169,7 @@ fn main() {
 	for file, source in files {
 		os.write_file(os.join_path(dir, file), source)!
 	}
-	bin := os.join_path(dir, 'v3_string_interp_success')
+	bin := os.join_path(dir, 'v_string_interp_success')
 	compile := os.exec([@VEXE, dir, '-b', 'c', '-nocolor', '-o', bin])
 	// Formatting map[string]PlainBox[T] uses prelude helpers that need f64__str.
 	// Keep the typed map interpolation fixture in its own build so it cannot supply that helper.
@@ -200,7 +200,7 @@ value 9"
 }
 
 fn test_string_plus_does_not_stringify_non_strings() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_string_interp_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -210,7 +210,7 @@ fn test_string_plus_does_not_stringify_non_strings() {
 	_ := 'x' + map[string]int{}
 }
 "
-	bin := os.join_path(dir, 'v3_string_plus_rejections')
+	bin := os.join_path(dir, 'v_string_plus_rejections')
 	result := compile_string_interp_input(src, bin)
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -223,13 +223,13 @@ fn test_string_plus_does_not_stringify_non_strings() {
 	for statement, message in expected {
 		line := lines.index(statement) + 1
 		assert line > 0, statement
-		location := 'v3_string_plus_rejections.v:${line}:'
+		location := 'v_string_plus_rejections.v:${line}:'
 		assert diagnostics.any(it.contains(location) && it.contains(message)), 'expected ${message} at ${location}\n${result.output}'
 	}
 }
 
 fn test_typed_and_joined_string_interpolation() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_string_interp_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -313,8 +313,8 @@ fn main() {
 	assert c.next().str() + (c.next().str() + c.next().str()) == \'131415\'
 	assert c.n == 15
 	assert greeting == \'hello world!\'
-	__v3_internal_symbol_join_0 := \'reserved\'
-	assert \'<\${__v3_internal_symbol_join_0}>\' == \'<reserved>\'
+	__internal_symbol_join_0 := \'reserved\'
+	assert \'<\${__internal_symbol_join_0}>\' == \'<reserved>\'
 	text := \'Привет\'
 	assert decorate(text) == \'<Привет> / Привет\'
 	zero := u8(0).ascii_str()
@@ -328,7 +328,7 @@ fn main() {
 	println(\'ok\')
 }
 '
-	bin := os.join_path(dir, 'v3_typed_and_joined_interpolation')
+	bin := os.join_path(dir, 'v_typed_and_joined_interpolation')
 	compile := compile_string_interp_input(src, bin)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

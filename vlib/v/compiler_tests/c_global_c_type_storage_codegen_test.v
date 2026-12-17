@@ -7,7 +7,7 @@ import v.transform
 import v.types
 
 fn gen_c_for_c_global_source(name string, source string) string {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -27,7 +27,7 @@ fn gen_c_for_c_global_source(name string, source string) string {
 }
 
 fn gen_c_for_c_global_sources(name string, files map[string]string) string {
-	root := os.join_path(os.temp_dir(), 'v3_${name}')
+	root := os.join_path(os.temp_dir(), 'v_${name}')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -456,8 +456,8 @@ fn main() {
 	_ := cast_buffer(mut ptr)
 }
 ')
-	assert c_code.contains('u8* cast_buffer(u8** __v3_internal_symbol_local_buf)'), c_code
-	assert c_code.contains('return (u8*)(*__v3_internal_symbol_local_buf);'), c_code
+	assert c_code.contains('u8* cast_buffer(u8** __internal_symbol_local_buf)'), c_code
+	assert c_code.contains('return (u8*)(*__internal_symbol_local_buf);'), c_code
 	assert !c_code.contains('return (u8*)(*buf);'), c_code
 }
 
@@ -482,8 +482,8 @@ fn main() {
 	_ := copy_buffer(mut values)
 }
 ')
-	assert c_code.contains('i64 copy_buffer(Array* __v3_internal_symbol_local_buf)'), c_code
-	assert c_code.contains('return copy(__v3_internal_symbol_local_buf, '), c_code
+	assert c_code.contains('i64 copy_buffer(Array* __internal_symbol_local_buf)'), c_code
+	assert c_code.contains('return copy(__internal_symbol_local_buf, '), c_code
 	assert !c_code.contains('return copy(buf, '), c_code
 }
 
@@ -504,8 +504,8 @@ fn main() {
 	_ := buffer_size()
 }
 ')
-	assert c_code.contains('u8 __v3_internal_symbol_local_buf[1024]'), c_code
-	assert c_code.contains('return (i64)(sizeof(__v3_internal_symbol_local_buf));'), c_code
+	assert c_code.contains('u8 __internal_symbol_local_buf[1024]'), c_code
+	assert c_code.contains('return (i64)(sizeof(__internal_symbol_local_buf));'), c_code
 	assert !c_code.contains('return (int)(sizeof(buf));'), c_code
 }
 

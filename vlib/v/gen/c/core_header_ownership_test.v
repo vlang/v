@@ -22,8 +22,8 @@ fn test_core_header_ownership_preserves_application_and_thirdparty_headers() {
 	assert g.core_native_header_is_redeclared('/vroot/vlib/os/mmap_nix.c.v', '<sys/mman.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/os/fd.c.v', '<poll.h>')
 	assert !g.core_native_header_is_redeclared('/project/os/fd.c.v', '<poll.h>')
-	assert g.core_native_header_is_redeclared('/vroot/vlib/v/driver/replace_file_windows.c.v', '<windows.h>')
-	assert !g.core_native_header_is_redeclared('/project/v/driver/replace_file_windows.c.v', '<windows.h>')
+	assert g.core_native_header_is_redeclared('/vroot/vlib/v/driver/windows_icon_windows.c.v', '<windows.h>')
+	assert !g.core_native_header_is_redeclared('/project/v/driver/windows_icon_windows.c.v', '<windows.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '<sys/prctl.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/project/vlib/v/pthread_helper.h"')
@@ -79,7 +79,7 @@ fn test_core_headers_are_restored_after_an_unrelated_explicit_sdk_header() {
 	assert g.files_with_c_includes[source]
 	assert g.core_header_directives.len == 0
 	g.files_linking_c_sources[source] = true
-	assert g.should_emit_c_extern_decl_from_file('v3_linux_name_worker', source, 'workers')
+	assert g.should_emit_c_extern_decl_from_file('v_linux_name_worker', source, 'workers')
 }
 
 fn test_unverified_libc_abis_keep_native_sdk_declarations() {

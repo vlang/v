@@ -108,7 +108,7 @@ fn main() {
 }
 
 fn typed_receiver_mark_used_project(name string, files map[string]string, main_file string) map[string]bool {
-	root := os.join_path(os.vtmp_dir(), 'v3_markused_typed_receiver_used_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_markused_typed_receiver_used_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -270,7 +270,7 @@ fn main() {
 }
 
 fn test_markused_roots_exact_typed_const_receiver_method() {
-	root := os.join_path(os.vtmp_dir(), 'v3_markused_typed_receiver_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_markused_typed_receiver_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

@@ -7,7 +7,7 @@ import v.pref
 import v.types
 
 fn check_builtin_method_receiver_source(name string, source string) (&flat.FlatAst, &types.TypeChecker, &PreparedMarkusedDecls) {
-	path := os.join_path(os.vtmp_dir(), 'v3_builtin_method_receiver_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_builtin_method_receiver_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}

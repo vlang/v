@@ -36,10 +36,11 @@ fn (mut w SliceWriter) write(buf []u8) !int {
 }
 
 fn test_one_byte_reader() {
-	mut r := one_byte_reader(SliceReader{ data: 'hello'.bytes() })
-	mut out := []u8{}
+	input := 'hello'.bytes()
+	mut r := one_byte_reader(SliceReader{ data: input })
+	mut out := []u8{cap: input.len}
+	mut buf := []u8{len: 4}
 	for {
-		mut buf := []u8{len: 4}
 		n := r.read(mut buf) or { break }
 		if n == 0 {
 			break
@@ -51,10 +52,11 @@ fn test_one_byte_reader() {
 }
 
 fn test_half_reader() {
-	mut r := half_reader(SliceReader{ data: 'hello!'.bytes() })
-	mut out := []u8{}
+	input := 'hello!'.bytes()
+	mut r := half_reader(SliceReader{ data: input })
+	mut out := []u8{cap: input.len}
+	mut buf := []u8{len: 6}
 	for {
-		mut buf := []u8{len: 6}
 		n := r.read(mut buf) or { break }
 		if n == 0 {
 			break
@@ -66,7 +68,8 @@ fn test_half_reader() {
 }
 
 fn test_data_err_reader() {
-	mut r := data_err_reader(SliceReader{ data: []u8{} }, 'xy'.bytes(), error('boom'))
+	data := [u8(`x`), `y`]!
+	mut r := data_err_reader(SliceReader{ data: []u8{} }, data[..], error('boom'))
 	mut buf := []u8{len: 8}
 	n := r.read(mut buf)!
 	assert n == 2

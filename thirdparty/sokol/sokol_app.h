@@ -1564,6 +1564,12 @@ typedef enum sapp_keycode {
   SAPP_KEYCODE_RIGHT_ALT = 346,
   SAPP_KEYCODE_RIGHT_SUPER = 347,
   SAPP_KEYCODE_MENU = 348,
+  SAPP_KEYCODE_MEDIA_PLAY_PAUSE = 349,
+  SAPP_KEYCODE_MEDIA_STOP = 350,
+  SAPP_KEYCODE_MEDIA_NEXT = 351,
+  SAPP_KEYCODE_MEDIA_PREVIOUS = 352,
+  SAPP_KEYCODE_MEDIA_REWIND = 353,
+  SAPP_KEYCODE_MEDIA_FAST_FORWARD = 354,
 } sapp_keycode;
 
 /*
@@ -11671,19 +11677,103 @@ _SOKOL_PRIVATE bool _sapp_android_touch_event(const AInputEvent *e) {
   return true;
 }
 
+_SOKOL_PRIVATE sapp_keycode _sapp_android_translate_key(int32_t keycode) {
+  switch (keycode) {
+  case AKEYCODE_DPAD_UP:
+    return SAPP_KEYCODE_UP;
+  case AKEYCODE_DPAD_DOWN:
+    return SAPP_KEYCODE_DOWN;
+  case AKEYCODE_DPAD_LEFT:
+    return SAPP_KEYCODE_LEFT;
+  case AKEYCODE_DPAD_RIGHT:
+    return SAPP_KEYCODE_RIGHT;
+  case AKEYCODE_DPAD_CENTER:
+  case AKEYCODE_ENTER:
+  case AKEYCODE_NUMPAD_ENTER:
+    return SAPP_KEYCODE_ENTER;
+  case AKEYCODE_MENU:
+    return SAPP_KEYCODE_MENU;
+  case AKEYCODE_MEDIA_PLAY_PAUSE:
+  case AKEYCODE_MEDIA_PLAY:
+  case AKEYCODE_MEDIA_PAUSE:
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case AKEYCODE_MEDIA_STOP:
+    return SAPP_KEYCODE_MEDIA_STOP;
+  case AKEYCODE_MEDIA_NEXT:
+    return SAPP_KEYCODE_MEDIA_NEXT;
+  case AKEYCODE_MEDIA_PREVIOUS:
+    return SAPP_KEYCODE_MEDIA_PREVIOUS;
+  case AKEYCODE_MEDIA_REWIND:
+    return SAPP_KEYCODE_MEDIA_REWIND;
+  case AKEYCODE_MEDIA_FAST_FORWARD:
+    return SAPP_KEYCODE_MEDIA_FAST_FORWARD;
+  case AKEYCODE_ESCAPE:
+    return SAPP_KEYCODE_ESCAPE;
+  default:
+    return SAPP_KEYCODE_INVALID;
+  }
+}
+
+_SOKOL_PRIVATE uint32_t _sapp_android_modifiers(int32_t meta_state) {
+  uint32_t mods = 0;
+  if (meta_state & AMETA_SHIFT_ON) {
+    mods |= SAPP_MODIFIER_SHIFT;
+  }
+  if (meta_state & AMETA_CTRL_ON) {
+    mods |= SAPP_MODIFIER_CTRL;
+  }
+  if (meta_state & AMETA_ALT_ON) {
+    mods |= SAPP_MODIFIER_ALT;
+  }
+  if (meta_state & AMETA_META_ON) {
+    mods |= SAPP_MODIFIER_SUPER;
+  }
+  return mods;
+}
+
 _SOKOL_PRIVATE bool _sapp_android_key_event(const AInputEvent *e) {
   if (AInputEvent_getType(e) != AINPUT_EVENT_TYPE_KEY) {
     return false;
   }
-  if (AKeyEvent_getKeyCode(e) == AKEYCODE_BACK) {
-    /* FIXME: this should be hooked into a "really quit?" mechanism
-       so the app can ask the user for confirmation, this is currently
-       generally missing in sokol_app.h
-    */
-    _sapp_android_shutdown();
+  const int32_t keycode = AKeyEvent_getKeyCode(e);
+  const int32_t action = AKeyEvent_getAction(e);
+  if (keycode == AKEYCODE_BACK) {
+    if (action == AKEY_EVENT_ACTION_DOWN && AKeyEvent_getRepeatCount(e) == 0) {
+      if (!_sapp_events_enabled()) {
+        _sapp_android_shutdown();
+        return true;
+      }
+      /* FIXME: Back reaches the app as Escape and quits only when the app
+         does not consume it; this should still be hooked into a "really
+         quit?" mechanism so the app can ask the user for confirmation.
+      */
+      _sapp_init_event(SAPP_EVENTTYPE_KEY_DOWN);
+      _sapp.event.key_code = SAPP_KEYCODE_ESCAPE;
+      const bool consumed = _sapp_call_event(&_sapp.event);
+      _sapp.event.type = SAPP_EVENTTYPE_KEY_UP;
+      _sapp_call_event(&_sapp.event);
+      if (!consumed) {
+        _sapp_android_shutdown();
+      }
+    }
     return true;
   }
-  return false;
+  if (!_sapp_events_enabled()) {
+    return false;
+  }
+  const sapp_keycode key = _sapp_android_translate_key(keycode);
+  if (key == SAPP_KEYCODE_INVALID) {
+    return false;
+  }
+  if ((action != AKEY_EVENT_ACTION_DOWN) && (action != AKEY_EVENT_ACTION_UP)) {
+    return false;
+  }
+  _sapp_init_event((action == AKEY_EVENT_ACTION_DOWN) ? SAPP_EVENTTYPE_KEY_DOWN : SAPP_EVENTTYPE_KEY_UP);
+  _sapp.event.key_code = key;
+  _sapp.event.key_repeat = (action == AKEY_EVENT_ACTION_DOWN) && (AKeyEvent_getRepeatCount(e) > 0);
+  _sapp.event.modifiers = _sapp_android_modifiers(AKeyEvent_getMetaState(e));
+  _sapp_call_event(&_sapp.event);
+  return true;
 }
 
 _SOKOL_PRIVATE int _sapp_android_input_cb(int fd, int events, void *data) {
@@ -13173,6 +13263,22 @@ _SOKOL_PRIVATE sapp_keycode _sapp_x11_translate_keysyms(const KeySym *keysyms,
     return SAPP_KEYCODE_F24;
   case XK_F25:
     return SAPP_KEYCODE_F25;
+
+  // media keys (XF86 keysyms)
+  case 0x1008FF14: /* XF86XK_AudioPlay */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF31: /* XF86XK_AudioPause */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF15: /* XF86XK_AudioStop */
+    return SAPP_KEYCODE_MEDIA_STOP;
+  case 0x1008FF16: /* XF86XK_AudioPrev */
+    return SAPP_KEYCODE_MEDIA_PREVIOUS;
+  case 0x1008FF17: /* XF86XK_AudioNext */
+    return SAPP_KEYCODE_MEDIA_NEXT;
+  case 0x1008FF3E: /* XF86XK_AudioRewind */
+    return SAPP_KEYCODE_MEDIA_REWIND;
+  case 0x1008FF97: /* XF86XK_AudioForward */
+    return SAPP_KEYCODE_MEDIA_FAST_FORWARD;
 
   // numeric keypad
   case XK_KP_Divide:
@@ -15600,6 +15706,21 @@ _SOKOL_PRIVATE sapp_keycode _sapp_wl_translate_key(xkb_keysym_t keysym) {
     return SAPP_KEYCODE_RIGHT_CONTROL;
   case XKB_KEY_Alt_R:
     return SAPP_KEYCODE_RIGHT_ALT;
+  // media keys (XF86 keysyms)
+  case 0x1008FF14: /* XF86XK_AudioPlay */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF31: /* XF86XK_AudioPause */
+    return SAPP_KEYCODE_MEDIA_PLAY_PAUSE;
+  case 0x1008FF15: /* XF86XK_AudioStop */
+    return SAPP_KEYCODE_MEDIA_STOP;
+  case 0x1008FF16: /* XF86XK_AudioPrev */
+    return SAPP_KEYCODE_MEDIA_PREVIOUS;
+  case 0x1008FF17: /* XF86XK_AudioNext */
+    return SAPP_KEYCODE_MEDIA_NEXT;
+  case 0x1008FF3E: /* XF86XK_AudioRewind */
+    return SAPP_KEYCODE_MEDIA_REWIND;
+  case 0x1008FF97: /* XF86XK_AudioForward */
+    return SAPP_KEYCODE_MEDIA_FAST_FORWARD;
   default:
     return SAPP_KEYCODE_INVALID;
   }

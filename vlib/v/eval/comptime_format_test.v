@@ -37,6 +37,8 @@ fn test_comptime_formatted_integers_strings_and_dynamic_counts() {
 }
 
 fn test_comptime_formatted_floats_match_runtime() {
+	// The runtime e and g conversions use the C library, except the msvcrt of TinyCC
+	// on Windows, which rounds incorrectly; V formats them itself there.
 	for value in [0.0, -0.0, 1.25, -1.25, 9.95, 99.5, 0.1, 1e23, 1e-10, 1e-307, math.f64_from_bits(1),
 		math.inf(1), math.inf(-1), math.nan(), math.f64_from_bits(u64(0xfff8000000000000))] {
 		assert comptime_float_fixed(value, 0, false) == '${value:.0f}', value.str()
@@ -45,12 +47,15 @@ fn test_comptime_formatted_floats_match_runtime() {
 		assert comptime_float_fixed(value, 4, true) == '${value:.4}', value.str()
 		assert comptime_float_scientific(value, 0, false) == '${value:.0e}', value.str()
 		assert comptime_float_scientific(value, 1, false) == '${value:.1e}', value.str()
-		assert comptime_float_scientific(value, 20, false) == '${value:.20e}', value.str()
-		assert comptime_float_scientific(value, 200, false) == '${value:.200e}', value.str()
 		assert comptime_float_scientific(value, 0, true) == '${value:.0g}', value.str()
 		assert comptime_float_scientific(value, 2, true) == '${value:.2g}', value.str()
+		assert comptime_float_scientific(value, 20, false) == '${value:.20e}', value.str()
+		assert comptime_float_scientific(value, 200, false) == '${value:.200e}', value.str()
 		assert comptime_float_scientific(value, 20, true) == '${value:.20g}', value.str()
 	}
+	// Non-finite values are spelled the same with every C library.
+	negative_nan := math.f64_from_bits(u64(0xfff8000000000000))
+	assert '${negative_nan:.1e}|${math.nan():.2g}|${negative_nan:.2E}|${math.inf(-1):.1e}|${math.inf(1):.2G}' == '-nan|nan|-NAN|-inf|INF'
 	for source, expected in {
 		'fn show() string { n := 1.25; return "\${n:+08.2f}|\${n:-8.2f}|\${n:.1E}|\${n:.2G}" }\nconst answer = show()': '+0001.25|1.25    |1.2E+00|1.2'
 		'fn show() string { n := f32(1.234567); return "\${n:.8f}|\${n:g}" }\nconst answer = show()':                   '${f32(1.234567):.8f}|${f32(1.234567):g}'
@@ -118,4 +123,11 @@ fn test_comptime_format_checks_literal_tail_before_appending() {
 		return
 	}
 	assert false, 'the literal tail exceeded the limit'
+}
+
+fn test_comptime_float_fixed_preserves_shortest_digits_that_fit() {
+	assert comptime_float_fixed(0.005, 18, false) == '0.005000000000000000'
+	assert comptime_float_fixed(6157934977475107.0, 0, false) == '6157934977475107'
+	assert comptime_float_fixed(8068285150000.0, 3, false) == '8068285150000.000'
+	assert comptime_float_fixed(0.125, 2, false) == '0.13'
 }

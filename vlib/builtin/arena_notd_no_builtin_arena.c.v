@@ -50,15 +50,31 @@ mut:
 	below          &VArena      = unsafe { nil } // next arena down the thread's stack
 	chunk_size     int // size of the next regular chunk
 	max_chunk_size int
+	// The epoch invalidates old marks even if a new arena reuses this address.
+	// temp_top identifies the innermost mark (0 for none), temp_seq the last issued.
+	temp_top u64
+	temp_seq u64
 }
 
-// VArenaSelection is the opaque stack state paired by arena.Allocator.run.
+// VArenaSelection is the opaque stack state paired by arena.Allocator.enter or run.
 // Its fields are private so applications cannot assemble a restoration token.
 @[noinit]
 pub struct VArenaSelection {
 	previous voidptr
 	selected voidptr
 	pushed   bool
+}
+
+// VArenaTempMark is the opaque state of one temporary scope in an arena.
+// Its fields are private so applications cannot assemble or alter a mark.
+@[noinit]
+pub struct VArenaTempMark {
+	arena  voidptr
+	epoch  u64
+	token  u64
+	parent u64
+	chunk  voidptr
+	cursor voidptr
 }
 
 struct VArenaRange {
@@ -768,6 +784,14 @@ pub fn v_arena_scope_leave(selection &VArenaSelection) {
 	}
 }
 
+// leave restores the allocator scope represented by selection on this thread.
+// Call it exactly once, after restoring nested scopes and before freeing any
+// selected or suspended arena. The compiler defers it in @[allocator] functions.
+@[unsafe]
+pub fn (selection &VArenaSelection) leave() {
+	unsafe { v_arena_scope_leave(selection) }
+}
+
 // v_arena_reset releases the memory of an inactive arena for reuse. It is
 // the low-level hook behind `Arena.reset()`; use that.
 @[unsafe]
@@ -777,6 +801,8 @@ pub fn v_arena_reset(handle voidptr) {
 		panic('arena: reset() of an active arena; pop() it first')
 	}
 	unsafe { arena_release_chunks(mut a, true) }
+	// Earlier temporary scopes point into released chunks now.
+	a.temp_top = 0
 	arena_registry_begin_write()
 	a.epoch = arena_next_epoch()
 	// reset keeps one chunk. Invalidate tokens for it even if its address is
@@ -818,6 +844,133 @@ pub fn v_arena_free(handle voidptr) {
 		a.magic = 0
 		arena_raw_free(a)
 	}
+}
+
+// arena_temp_acquire reserves an idle arena unless this thread already owns it.
+fn arena_temp_acquire(mut a VArena) bool {
+	mut cursor := g_arena_top
+	for !isnil(cursor) {
+		if voidptr(cursor) == voidptr(a) {
+			return false
+		}
+		cursor = cursor.below
+	}
+	if C.v_prealloc_atomic_cas_i32(&a.state, 0, 2) == 0 {
+		panic('arena: temporary scope on an arena active on another thread or being modified')
+	}
+	return true
+}
+
+// arena_temp_check validates that `mark` was created for `a` and is not stale.
+@[inline]
+fn arena_temp_check(a &VArena, mark VArenaTempMark, op string) {
+	if mark.arena != voidptr(a) {
+		panic('arena: ${op}() of a mark that belongs to another arena')
+	}
+	if mark.epoch != a.epoch {
+		panic('arena: ${op}() of a stale mark; the arena was reset or freed since it was made')
+	}
+}
+
+// arena_temp_check_top validates that `mark` is the innermost open mark.
+fn arena_temp_check_top(a &VArena, mark VArenaTempMark, op string) {
+	if mark.token == a.temp_top {
+		return
+	}
+	if mark.token < a.temp_top {
+		panic('arena: ${op}() of mark #${mark.token}; mark #${a.temp_top} is still open (end in LIFO order)')
+	}
+	panic('arena: ${op}() of mark #${mark.token}, which was already ended or kept')
+}
+
+// v_arena_temp_begin starts a temporary scope in an arena and returns its mark.
+// It is the low-level hook behind `Arena.temp_begin`; use that.
+@[unsafe]
+pub fn v_arena_temp_begin(handle voidptr) VArenaTempMark {
+	mut a := arena_checked(handle)
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
+	if a.temp_seq == max_u64 {
+		panic('arena: temporary scope space exhausted')
+	}
+	a.temp_seq++
+	// Resizing an earlier allocation in place could move the cursor across the mark.
+	a.last = unsafe { nil }
+	chunk := a.chunk
+	mut cursor := unsafe { &u8(nil) }
+	if !isnil(chunk) {
+		cursor = chunk.cursor
+	}
+	mark := VArenaTempMark{
+		arena:  handle
+		epoch:  a.epoch
+		token:  a.temp_seq
+		parent: a.temp_top
+		chunk:  voidptr(chunk)
+		cursor: voidptr(cursor)
+	}
+	a.temp_top = mark.token
+	return mark
+}
+
+// v_arena_temp_end rewinds an arena to a temporary scope mark and releases
+// everything allocated after it. It is the low-level hook behind
+// `Arena.temp_end`; use that.
+@[unsafe]
+pub fn v_arena_temp_end(handle voidptr, mark VArenaTempMark) {
+	mut a := arena_checked(handle)
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
+	arena_temp_check(a, mark, 'temp_end')
+	arena_temp_check_top(a, mark, 'temp_end')
+	mut c := a.chunk
+	for !isnil(c) && voidptr(c) != mark.chunk {
+		prev := c.prev
+		bytes := int(c.stop - c.start) + arena_chunk_header_size()
+		arena_chunk_release(c)
+		if !isnil(a.budget) {
+			arena_release_budget(a.budget, bytes)
+		}
+		c = prev
+	}
+	if isnil(c) && !isnil(mark.chunk) {
+		panic('arena: temporary scope mark does not belong to this arena')
+	}
+	if !isnil(c) {
+		$if gcboehm ? {
+			// Clear stale pointers in the retained chunk just as reset does.
+			unsafe { C.memset(mark.cursor, 0, uint(i64(c.cursor) - i64(mark.cursor))) }
+		}
+		c.cursor = &u8(mark.cursor)
+	}
+	a.chunk = c
+	// The newest allocation may have been released with its chunk.
+	a.last = unsafe { nil }
+	a.temp_top = mark.parent
+}
+
+// v_arena_temp_keep keeps the memory allocated after a temporary scope mark and
+// spends the mark. It is the low-level hook behind `Arena.temp_keep`; use that.
+@[unsafe]
+pub fn v_arena_temp_keep(handle voidptr, mark VArenaTempMark) {
+	mut a := arena_checked(handle)
+	acquired := arena_temp_acquire(mut a)
+	defer {
+		if acquired {
+			C.v_prealloc_atomic_cas_i32(&a.state, 2, 0)
+		}
+	}
+	arena_temp_check(a, mark, 'temp_keep')
+	arena_temp_check_top(a, mark, 'temp_keep')
+	a.temp_top = mark.parent
 }
 
 // v_arena_current returns the innermost arena of the current thread, or nil.

@@ -33,7 +33,7 @@ fn test_current_file_path_not_matching_module_keeps_conflict() {
 }
 
 fn test_unknown_module_source_root_allows_matching_local_name() {
-	root := os.join_path(os.vtmp_dir(), 'v3_unknown_module_root_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_unknown_module_root_${os.getpid()}')
 	path := os.join_path(root, 'service', 'job_api', 'task', 'task.v')
 	os.mkdir_all(os.dir(path))!
 	os.mkdir_all(os.join_path(root, 'main'))!
@@ -52,7 +52,7 @@ fn test_unknown_module_source_root_allows_matching_local_name() {
 }
 
 fn test_base_url_source_root_decides_module_nesting() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_base_url_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_base_url_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'src', 'bar', 'foo'))!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'project', base_url: 'src', subdirs: ['foo'] }")!
@@ -69,7 +69,7 @@ fn test_base_url_source_root_decides_module_nesting() {
 }
 
 fn test_local_can_match_module_when_file_is_in_module_directory() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_name_path_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_name_path_${os.getpid()}')
 	module_dir := os.join_path(root, 'sim', 'args')
 	os.mkdir_all(module_dir)!
 	defer {

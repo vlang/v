@@ -9,7 +9,7 @@ import v.types
 
 // gen_c_for_source emits c for source output for v3 tests.
 fn gen_c_for_source(name string, source string) string {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -30,7 +30,7 @@ fn gen_c_for_source(name string, source string) string {
 
 // gen_c_for_sources emits c for sources output for v3 tests.
 fn gen_c_for_sources(name string, files map[string]string) string {
-	root := os.join_path(os.temp_dir(), 'v3_${name}')
+	root := os.join_path(os.temp_dir(), 'v_${name}')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -65,7 +65,7 @@ fn gen_c_for_sources(name string, files map[string]string) string {
 
 // gen_c_for_source_with_scalar_zero_decl supports gen_c_for_source_with_scalar_zero_decl handling.
 fn gen_c_for_source_with_scalar_zero_decl(name string, source string, decl_name string, decl_type string) string {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -273,8 +273,8 @@ fn use_before_vinit() {
 
 fn main() {}
 ')
-	assert c_code.contains('\nvoid* early_state = NULL;\n'), c_code
-	assert !c_code.contains('\tearly_state = NULL;'), c_code
+	assert c_code.contains('\nvoid* early_state = V_NULL;\n'), c_code
+	assert !c_code.contains('\tearly_state = V_NULL;'), c_code
 }
 
 fn test_fixed_array_global_constant_initializer_is_emitted_at_file_scope() {
@@ -318,7 +318,7 @@ __global (
 
 fn main() {}
 ")
-	assert c_code.contains('__attribute__ ((section (".requests"))) volatile main__Request boot_request = (main__Request){.revision = 2, .id = {((u64)(0x11)), 0x22, 0x33, 0x44}};'), c_code
+	assert c_code.contains('__attribute__ ((section (".requests"))) volatile main__Request boot_request = {.revision = 2, .id = {((u64)(0x11)), 0x22, 0x33, 0x44}};'), c_code
 	assert !c_code.contains('boot_request = ({'), c_code
 	assert !c_code.contains('memmove(boot_request'), c_code
 }
