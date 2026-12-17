@@ -31,6 +31,33 @@ fn test_parse_address_rejects_header_injection() {
 	}
 }
 
+fn test_address_string_strips_header_controls() {
+	addresses := [
+		Address{
+			name:    'Alice\r\nBcc: victim@example.com'
+			address: 'alice@example.com'
+		},
+		Address{
+			name:    'Alice'
+			address: 'alice@example.com\r\nBcc: victim@example.com'
+		},
+		Address{
+			name:    'Ali\x00ce'
+			address: 'alice@example.com'
+		},
+	]
+	for a in addresses {
+		rendered := a.string()
+		assert !rendered.contains('\r'), rendered
+		assert !rendered.contains('\n'), rendered
+		assert !rendered.contains('\x00'), rendered
+	}
+	assert Address{
+		name:    'Alice\r\nBcc: victim@example.com'
+		address: 'alice@example.com'
+	}.string() == '"AliceBcc: victim@example.com" <alice@example.com>'
+}
+
 fn test_parse_address_rejects_multiple_mailboxes() {
 	if _ := parse_address('Alice <alice@example.com>, Bob <bob@example.net>') {
 		assert false, 'single parser must not silently keep first mailbox'
