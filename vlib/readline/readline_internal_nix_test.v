@@ -1,5 +1,7 @@
 module readline
 
+fn C.clearerr(stream &C.FILE)
+
 // test_analyse_treats_rune_255_as_character checks that U+00FF (ÿ) is
 // inserted as a character instead of ending the line: 255 is a valid rune,
 // not an EOF indicator (read errors never reach analyse; read_char returns
@@ -38,4 +40,106 @@ fn test_delete_word_left_handles_empty_spaces_and_unicode() {
 	r.delete_word_left()
 	assert r.current.string() == 'right'
 	assert r.cursor == 0
+}
+
+// test_read_line_utf8_leaves_raw_mode_when_reading_fails checks that a read
+// error does not leave the terminal in raw mode. stdin is replaced by
+// /dev/null, so the first read fails; `is_raw` stands for raw mode having been
+// enabled on a terminal, which `read_line_utf8` must undo before returning.
+fn test_read_line_utf8_leaves_raw_mode_when_reading_fails() {
+	saved := C.dup(0)
+	devnull := C.open(c'/dev/null', C.O_RDONLY)
+	assert saved >= 0 && devnull >= 0
+	// If stdin were not replaced, the test would read the real terminal.
+	assert C.dup2(devnull, 0) == 0
+	defer {
+		C.dup2(saved, 0)
+		C.close(saved)
+		C.close(devnull)
+		C.clearerr(C.stdin)
+	}
+	mut r := Readline{
+		is_raw: true
+	}
+	assert r.analyse_control() == .nothing
+	r.read_line_utf8('') or {
+		assert !r.is_raw, 'read_line_utf8 returned `${err.msg()}` with raw mode still on'
+		return
+	}
+	assert false, 'reading from /dev/null must fail'
+}
+
+fn esc_seq(s string) []u8 {
+	return s.bytes()
+}
+
+// test_escape_sequence_complete checks where an escape sequence ends, so that
+// the rest of a sequence isn't inserted as characters.
+fn test_escape_sequence_complete() {
+	assert escape_sequence_complete(esc_seq('\x1b\x1b'))
+	assert escape_sequence_complete(esc_seq('[' + '0'.repeat(31)))
+	assert escape_sequence_complete(esc_seq('[1;\x1b'))
+	assert !escape_sequence_complete([]u8{})
+	assert !escape_sequence_complete(esc_seq('['))
+	assert escape_sequence_complete(esc_seq('[D'))
+	assert !escape_sequence_complete(esc_seq('[1'))
+	assert !escape_sequence_complete(esc_seq('[1;3'))
+	assert escape_sequence_complete(esc_seq('[1;3D'))
+	assert escape_sequence_complete(esc_seq('[3~'))
+	assert !escape_sequence_complete(esc_seq('O'))
+	assert escape_sequence_complete(esc_seq('OH'))
+	assert escape_sequence_complete(esc_seq('b'))
+	assert !escape_sequence_complete(esc_seq('\x1b'))
+	assert !escape_sequence_complete(esc_seq('\x1b['))
+	assert escape_sequence_complete(esc_seq('\x1b[C'))
+}
+
+// test_escape_sequence_action checks the keys that different terminals send
+// for the arrows, Home and End, and moving by word.
+fn test_escape_sequence_action() {
+	assert escape_sequence_action('[A') == .history_previous
+	assert escape_sequence_action('OB') == .history_next
+	assert escape_sequence_action('[C') == .move_cursor_right
+	assert escape_sequence_action('OD') == .move_cursor_left
+	for seq in ['[H', 'OH', '[1~', '[7~'] {
+		assert escape_sequence_action(seq) == .move_cursor_start
+	}
+	for seq in ['[F', 'OF', '[4~', '[8~'] {
+		assert escape_sequence_action(seq) == .move_cursor_end
+	}
+	assert escape_sequence_action('[3~') == .delete_right
+	assert escape_sequence_action('[2~') == .overwrite
+	// ctrl, then alt or option, with an arrow
+	for seq in ['[1;5C', '[1;3C', 'f', '\x1b[C'] {
+		assert escape_sequence_action(seq) == .move_cursor_word_right
+	}
+	for seq in ['[1;5D', '[1;3D', 'b', '\x1b[D'] {
+		assert escape_sequence_action(seq) == .move_cursor_word_left
+	}
+	// shift with an arrow, and other keys, do nothing
+	assert escape_sequence_action('[1;2C') == .nothing
+	assert escape_sequence_action('x') == .nothing
+}
+
+fn test_display_text_without_highlight_callback() {
+	r := Readline{
+		current: 'select 1'.runes()
+	}
+	assert r.display_text() == 'select 1'
+}
+
+fn test_display_text_uses_highlight_callback() {
+	r := Readline{
+		current:            'select 1'.runes()
+		highlight_callback: fn (text string) string {
+			return text.replace('select', '\x1b[1mselect\x1b[0m')
+		}
+	}
+	assert r.display_text() == '\x1b[1mselect\x1b[0m 1'
+}
+
+fn test_prompt_width_ignores_ansi_escape_codes() {
+	assert prompt_width('sql> ') == 5
+	assert prompt_width('\x1b[90msql> \x1b[0m') == 5
+	assert prompt_width('\x1b[1;34m数据\x1b[0m> ') == 6
 }

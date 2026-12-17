@@ -17,7 +17,7 @@ fn windows_boehm_source_flags(compiler string, bundled bool, thread_local bool) 
 	}
 	// Use the driver's GC mode setup so disabling thread-local allocation also
 	// selects the bundled source, as it does in an actual Windows build.
-	apply_v3_gc_mode('boehm', false, mut prefs.user_defines, mut prefs.compile_values) or {
+	apply_v_gc_mode('boehm', false, mut prefs.user_defines, mut prefs.compile_values) or {
 		panic(err)
 	}
 	mut p := parser.Parser.new(prefs)

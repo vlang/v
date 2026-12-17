@@ -80,6 +80,20 @@ struct TypedApiExamples {
 	optional_omitted ?string      @[omitempty]
 }
 
+struct TypedApiDataEnvelopeDetail {
+	code string
+}
+
+struct TypedApiDataEnvelopeItem {
+	detail TypedApiDataEnvelopeDetail
+}
+
+@[OpenApiDataEnvelope]
+struct TypedApiDataEnvelopeResponse {
+	value string
+	items []TypedApiDataEnvelopeItem
+}
+
 fn typed_api() !&TypedApiRoot {
 	mut app := &TypedApiRoot{}
 	mut group := &TypedApiGroup{}
@@ -93,6 +107,33 @@ fn api_at(value json2.Any, keys ...string) json2.Any {
 	mut result := value
 	for key in keys { result = result.as_map()[key] or { json2.Any(json2.Null{}) } }
 	return result
+}
+
+fn test_openapi_data_envelope_attribute_wraps_successful_responses() {
+	mut app := typed_api()!
+	mut doc := new_openapi()!
+	doc.add_app[TypedApiRoot, TypedApiContext](app)!
+	doc.response[TypedApiDataEnvelopeResponse]('/', .get)!
+	doc.response[TypedApiDataEnvelopeResponse]('/', .get, status: 422)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	mut success := api_at(raw, 'paths', '/', 'get', 'responses', '200', 'content', 'application/json',
+		'schema')
+	assert api_at(success, 'properties', 'data', '$ref').str().ends_with('TypedApiDataEnvelopeResponse')
+	envelope := api_at(raw, 'components', 'schemas', 'veb.TypedApiDataEnvelopeResponse')
+	item_ref := api_at(envelope, 'properties', 'items', 'items', '$ref')
+	assert item_ref.str().ends_with('TypedApiDataEnvelopeItem'), 'unexpected envelope schema: ${envelope}'
+	detail_ref := api_at(raw, 'components', 'schemas', 'veb.TypedApiDataEnvelopeItem', 'properties',
+		'detail', '$ref')
+	assert detail_ref.str().ends_with('TypedApiDataEnvelopeDetail'), 'unexpected detail ref: ${detail_ref}'
+	failure := api_at(raw, 'paths', '/', 'get', 'responses', '422', 'content',
+		'application/json', 'schema')
+	assert api_at(failure, '$ref').str().ends_with('TypedApiDataEnvelopeResponse')
+
+	doc.response[TypedApiDataEnvelopeResponse]('/', .get, envelope: '')!
+	unwrapped := json2.decode[json2.Any](doc.json(false)!)!
+	success = api_at(unwrapped, 'paths', '/', 'get', 'responses', '200', 'content',
+		'application/json', 'schema')
+	assert api_at(success, '$ref').str().ends_with('TypedApiDataEnvelopeResponse')
 }
 
 fn typed_document() !OpenApiDocument {
@@ -173,6 +214,8 @@ fn test_typed_openapi_matches_dispatcher_and_mounts() {
 	assert response.res.body == '42'
 }
 
+const typed_error_codes = ['400', '500', '401', '403', '422']!
+
 fn test_typed_openapi_schema_requests_responses_and_security() {
 	mut doc := typed_document()!
 	_ = doc.schema[TypedApiNode]()
@@ -183,7 +226,7 @@ fn test_typed_openapi_schema_requests_responses_and_security() {
 	assert api_at(post, 'description').str() == 'First line\nSecond line'
 	assert api_at(post, 'responses', '201', 'description').str() == 'Created'
 	assert '200' !in api_at(post, 'responses').as_map()
-	for code in ['400', '500', '401', '403', '422'] {
+	for code in typed_error_codes {
 		assert code in api_at(post, 'responses').as_map()
 	}
 	assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', 'properties', 'data', 'type').str() == 'array'
@@ -204,8 +247,8 @@ fn test_typed_openapi_schema_requests_responses_and_security() {
 	assert 'hidden' !in properties.as_map()
 	assert 'nullable' !in api_at(properties, 'optional').as_map()
 	assert 'optional' !in api_at(json2.Any(dto), 'required').as_array().map(it.str())
-	query := api_at(raw, 'paths', '/v1/nested/items/{id}', 'get', 'parameters').as_array()
-	assert query.any(api_at(it, 'name').str() == 'name' && api_at(it, 'in').str() == 'query')
+	get := api_at(raw, 'paths', '/v1/nested/items/{id}', 'get')
+	assert api_at(get, 'requestBody', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiDto')
 	assert api_at(raw, 'components', 'schemas', typeof(TypedApiNode{}).name, 'properties', 'children', 'items', '$ref').str().ends_with('TypedApiNode')
 	assert doc.json(false)! == doc.json(false)!
 	assert json2.decode[json2.Any](doc.json(true)!)! == raw
@@ -393,6 +436,8 @@ fn (app &ImplicitIndexApi) index(mut ctx TypedApiContext) Result {
 	return ctx.text('implicit index')
 }
 
+const implicit_index_paths = ['/', '/index', '/users', '/users/index']!
+
 fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut app := &ImplicitIndexApi{}
 	mut child := &ImplicitIndexApi{}
@@ -400,7 +445,7 @@ fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut doc := new_openapi(title: 'Index aliases')!
 	doc.add_app[ImplicitIndexApi, TypedApiContext](app)!
 	paths := api_at(json2.decode[json2.Any](doc.json(false)!)!, 'paths').as_map()
-	for path in ['/', '/index', '/users', '/users/index'] {
+	for path in implicit_index_paths {
 		response := render_request[ImplicitIndexApi, TypedApiContext](mut app, http.Request{ url: path })!
 		assert response.res.body == 'implicit index'
 		assert path in paths
@@ -667,13 +712,15 @@ fn (app &ConventionalApi) forms(mut ctx TypedApiContext, value string, count int
 	return ctx.text('${value}:${count}')
 }
 
+const form_media_types = ['application/x-www-form-urlencoded', 'multipart/form-data', 'application/json']!
+
 fn test_typed_openapi_conventional_post_documents_dispatched_body() {
 	mut app := &ConventionalApi{}
 	mut doc := new_openapi(title: 'POST inputs')!
 	doc.add_app[ConventionalApi, TypedApiContext](app)!
 	raw := json2.decode[json2.Any](doc.json(false)!)!
 	body := api_at(raw, 'paths', '/forms', 'post', 'requestBody')
-	for media in ['application/x-www-form-urlencoded', 'multipart/form-data', 'application/json'] {
+	for media in form_media_types {
 		schema := api_at(body, 'content', media, 'schema')
 		assert api_at(schema, 'type').str() == 'object'
 		assert api_at(schema, 'properties', 'value', 'type').str() == 'string'
@@ -712,6 +759,8 @@ fn (app &WideIntegerApi) query(mut ctx TypedApiContext, id i64, small u32, full 
 	return ctx.text('${id}:${small}:${full}')
 }
 
+const wide_integer_paths = ['/wide/{id}/{small}', '/wide-query']!
+
 fn test_typed_openapi_integer_handler_schemas_keep_width() {
 	app := &WideIntegerApi{}
 	mut doc := new_openapi(title: 'Integer inputs')!
@@ -721,7 +770,7 @@ fn test_typed_openapi_integer_handler_schemas_keep_width() {
 		assert route.parameter_required.all(!it)
 	}
 	raw := json2.decode[json2.Any](doc.json(false)!)!
-	for path in ['/wide/{id}/{small}', '/wide-query'] {
+	for path in wide_integer_paths {
 		params := api_at(raw, 'paths', path, 'get', 'parameters').as_array()
 		assert params.all(api_at(it, 'schema', 'type').str() == 'integer')
 		assert api_at(params[0], 'schema', 'format').str() == 'int64'
@@ -782,11 +831,13 @@ struct WireJsonNull {
 	state ?TypedApiState @[json_null]
 }
 
+const json_null_fields = ['value', 'node', 'state']!
+
 fn test_typed_openapi_json_null_attribute_allows_null_without_global_option() {
 	mut doc := new_openapi(title: 'Forced null')!
 	schema := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
 	assert api_at(schema, 'required').as_array().map(it.str()) == ['value', 'node', 'state']
-	for field in ['value', 'node', 'state'] {
+	for field in json_null_fields {
 		property := api_at(schema, 'properties', field)
 		assert api_at(property, 'nullable').bool()
 	}
@@ -841,5 +892,329 @@ fn test_typed_openapi_unsigned_64_bit_schema_accepts_full_range() {
 		if sizeof(uint) == 8 {
 			assert 'format' !in schema
 		}
+	}
+}
+
+fn test_openapi_explicit_tag_hierarchy_and_controller_mapping() {
+	app := typed_api()!
+	mut doc := new_openapi(
+		openapi_version: '3.2.0'
+		tag_definitions: [
+			OpenApiTagConfig{
+				name:        'a-leaf'
+				parent:      'middle'
+				summary:     'Items'
+				controllers: [typeof(TypedApiLeaf{}).name]
+			},
+			OpenApiTagConfig{ name: 'middle', parent: 'z-root' },
+			OpenApiTagConfig{ name: 'z-root', description: 'Public API' },
+			OpenApiTagConfig{ name: 'shared', controllers: [typeof(TypedApiLeaf{}).name] },
+		]
+	)!
+	doc.add_app[TypedApiRoot, TypedApiContext](app)!
+	doc.operation('/v1/nested/items/:id', .post, tags: ['manual'])!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	tags := api_at(raw, 'tags').as_array()
+	names := tags.map(api_at(it, 'name').str())
+	assert names.index('z-root') < names.index('middle')
+	assert names.index('middle') < names.index('a-leaf')
+	leaf := tags.filter(api_at(it, 'name').str() == 'a-leaf')[0]
+	assert api_at(leaf, 'parent').str() == 'middle'
+	assert api_at(leaf, 'summary').str() == 'Items'
+	assert api_at(leaf, 'kind').str() == 'nav'
+	assert api_at(raw, 'openapi').str() == '3.2.0'
+	assert api_at(raw, 'paths', '/v1/nested/items/{id}', 'get', 'tags').as_array().map(it.str()) == [
+		'a-leaf',
+		'shared',
+	]
+	assert api_at(raw, 'paths', '/v1/nested/items/{id}', 'post', 'tags').as_array().map(it.str()) == ['manual']
+	assert api_at(raw, 'paths', '/', 'get', 'tags').as_array().map(it.str()) == [typeof(TypedApiRoot{}).name]
+	assert doc.json(false)! == doc.json(false)!
+}
+
+const extended_tag_fields = ['parent', 'summary', 'kind']!
+
+fn test_openapi_flat_tag_definitions_keep_30_compatibility() {
+	app := typed_api()!
+	mut doc := new_openapi(
+		tag_definitions: [OpenApiTagConfig{
+			name:        'items'
+			summary:     'Items'
+			description: 'Public items'
+			controllers: [typeof(TypedApiLeaf{}).name]
+		}]
+	)!
+	doc.add_app[TypedApiRoot, TypedApiContext](app)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	assert api_at(raw, 'openapi').str() == '3.0.3'
+	assert api_at(raw, 'paths', '/v1/nested/items/{id}', 'get', 'tags').as_array().map(it.str()) == ['items']
+	tag := api_at(raw, 'tags').as_array().filter(api_at(it, 'name').str() == 'items')[0]
+	assert api_at(tag, 'description').str() == 'Public items'
+	for field in extended_tag_fields {
+		assert field !in tag.as_map()
+	}
+}
+
+fn test_openapi_tag_definition_validation() {
+	invalid := [
+		[OpenApiTagConfig{ name: '' }],
+		[OpenApiTagConfig{ name: 'duplicate' }, OpenApiTagConfig{ name: 'duplicate' }],
+		[OpenApiTagConfig{ name: 'child', parent: 'missing' }],
+		[OpenApiTagConfig{ name: 'self', parent: 'self' }],
+		[OpenApiTagConfig{ name: 'a', parent: 'b' }, OpenApiTagConfig{ name: 'b', parent: 'a' }],
+	]
+	for definitions in invalid {
+		if _ := new_openapi(openapi_version: '3.2.0', tag_definitions: definitions) {
+			assert false, 'invalid tag definitions accepted'
+		}
+	}
+	if _ := new_openapi(
+		tag_definitions: [OpenApiTagConfig{ name: 'a', parent: 'b' }, OpenApiTagConfig{ name: 'b' }]
+	) {
+		assert false, 'OpenAPI 3.0 must reject hierarchical tags'
+	}
+	if _ := new_openapi(
+		tags: [{
+			'name':   json2.Any('a')
+			'parent': json2.Any('b')
+		}]
+	) {
+		assert false, 'raw tags must also reject 3.0 hierarchy'
+	}
+	if _ := new_openapi(
+		tags:            [{
+			'name': json2.Any('a')
+		}]
+		tag_definitions: [OpenApiTagConfig{ name: 'a' }]
+	) {
+		assert false, 'duplicate raw and typed tag names accepted'
+	}
+}
+
+const tag_mount_prefixes = ['/old', '/renamed']!
+
+fn test_openapi_tag_mapping_survives_multiple_mount_prefixes() {
+	mut app := &TypedApiRoot{}
+	mut one := &TypedApiLeaf{}
+	mut two := &TypedApiLeaf{}
+	app.register_controller[TypedApiLeaf, TypedApiContext]('/old', mut one)!
+	app.register_controller[TypedApiLeaf, TypedApiContext]('/renamed', mut two)!
+	mut doc := new_openapi(
+		tag_definitions: [OpenApiTagConfig{
+			name:        'public-items'
+			controllers: [typeof(TypedApiLeaf{}).name]
+		}]
+	)!
+	doc.add_app[TypedApiRoot, TypedApiContext](app)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	for prefix in tag_mount_prefixes {
+		assert api_at(raw, 'paths', prefix + '/items/{id}', 'get', 'tags').as_array().map(it.str()) == ['public-items']
+	}
+}
+
+const optional_dto_fields = ['optional', 'maybe_node']!
+
+fn test_openapi_32_nullability_uses_json_schema_null_branches() {
+	mut doc := new_openapi(openapi_version: '3.2.0', nullable_options: true)!
+	forced := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
+	for field in json_null_fields {
+		property := api_at(forced, 'properties', field)
+		assert 'nullable' !in property.as_map()
+		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
+	}
+	optional := json2.Any(doc.resolve_schema(doc.schema[TypedApiDto]()))
+	for field in optional_dto_fields {
+		property := api_at(optional, 'properties', field)
+		assert 'nullable' !in property.as_map()
+		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
+	}
+	for schema in [
+		json2.Any(doc.schema[&int]()),
+		api_at(json2.Any(doc.schema[[]&int]()), 'items'),
+		api_at(json2.Any(doc.schema[map[string]&int]()), 'additionalProperties'),
+		json2.Any(doc.schema[&TypedApiNode]()),
+		json2.Any(doc.schema[&TypedApiState]()),
+	] {
+		assert 'nullable' !in schema.as_map()
+		branches := api_at(schema, 'anyOf').as_array()
+		assert branches.len == 2
+		assert api_at(branches[0], 'type').str() == 'null'
+		assert 'enum' !in branches[0].as_map()
+	}
+	primitive := json2.Any(doc.schema[&int]())
+	assert api_at(api_at(primitive, 'anyOf').as_array()[1], 'type').str() == 'integer'
+	referenced := json2.Any(doc.schema[&TypedApiNode]())
+	assert api_at(api_at(referenced, 'anyOf').as_array()[1], '$ref').str().ends_with('TypedApiNode')
+	enumeration := json2.Any(doc.schema[&TypedApiState]())
+	assert api_at(api_at(enumeration, 'anyOf').as_array()[1], 'enum').as_array().map(it.str()) == [
+		'ready',
+		'done',
+	]
+	app := &ConventionalApi{}
+	doc.add_app[ConventionalApi, TypedApiContext](app)!
+	doc.response[&TypedApiNode]('/search', .get)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	response := api_at(raw, 'paths', '/search', 'get', 'responses', '200', 'content', 'application/json', 'schema')
+	assert api_at(response, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
+	if output := os.getenv_opt('V_OPENAPI_TEST_OUTPUT') { doc.write(output + '.32', true)! }
+}
+
+fn test_openapi_32_json_null_does_not_require_nullable_options() {
+	mut doc := new_openapi(openapi_version: '3.2.0')!
+	schema := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
+	for field in json_null_fields {
+		property := api_at(schema, 'properties', field)
+		assert 'nullable' !in property.as_map()
+		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
+	}
+	options := json2.Any(doc.resolve_schema(doc.schema[TypedApiDto]()))
+	assert 'anyOf' !in api_at(options, 'properties', 'optional').as_map()
+	assert 'anyOf' !in api_at(options, 'properties', 'maybe_node').as_map()
+}
+
+struct HandlerMetadataApi {
+	Controller
+}
+
+struct HandlerMetadataLeaf {}
+
+struct HandlerMetadataQuery {
+	name int @[required]
+}
+
+@['/items'; post; OpenApi('item_metadata')]
+fn (app &HandlerMetadataLeaf) create(mut ctx TypedApiContext) Result {
+	return ctx.text('created')
+}
+
+@['/find'; get; delete; head; OpenApi(handler: 'find_metadata')]
+fn (app &HandlerMetadataLeaf) find(mut ctx TypedApiContext) Result {
+	return ctx.text('found')
+}
+
+fn (app &HandlerMetadataLeaf) item_metadata(mut handler OpenApiHandler) ! {
+	handler.request[TypedApiDto]()!
+	handler.response[openapi_left.Item](status: 201)!
+	handler.response[TypedApiNode](status: 422)!
+	handler.raw_response(409, {
+		'description': json2.Any('Conflict')
+	})!
+}
+
+fn (app &HandlerMetadataLeaf) find_metadata(mut handler OpenApiHandler) ! {
+	handler.request[TypedApiDto]()!
+	handler.response[openapi_left.Item]()!
+}
+
+$if openapi_extra ? {
+	@['/extra'; post; OpenApi('item_metadata')]
+	fn (app &HandlerMetadataLeaf) extra(mut ctx TypedApiContext) Result {
+		return ctx.text('extra')
+	}
+}
+
+const find_methods = ['get', 'delete', 'head']!
+
+const handler_mount_prefixes = ['/v1', '/renamed']!
+
+fn test_handler_typed_metadata_follows_dispatcher_and_mounts() {
+	mut app := &HandlerMetadataApi{}
+	mut child := &HandlerMetadataLeaf{}
+	mut child2 := &HandlerMetadataLeaf{}
+	app.register_controller[HandlerMetadataLeaf, TypedApiContext]('/v1', mut child)!
+	app.register_controller[HandlerMetadataLeaf, TypedApiContext]('/renamed', mut child2)!
+	mut doc := new_openapi(success_field: 'data')!
+	doc.add_app[HandlerMetadataApi, TypedApiContext](app)!
+	raw := json2.decode[json2.Any](doc.json(false)!)!
+	for prefix in handler_mount_prefixes {
+		post := api_at(raw, 'paths', prefix + '/items', 'post')
+		assert api_at(post, 'requestBody', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiDto')
+		assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', 'properties', 'data', '$ref').str().ends_with('openapi_left.Item')
+		assert api_at(post, 'responses', '422', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiNode')
+		assert api_at(post, 'responses', '409', 'description').str() == 'Conflict'
+		assert '200' !in api_at(post, 'responses').as_map()
+		for verb in find_methods {
+			operation := api_at(raw, 'paths', prefix + '/find', verb)
+			assert api_at(operation, 'requestBody', 'content', 'application/json', 'schema',
+				'$ref').str().ends_with('TypedApiDto')
+		}
+		$if openapi_extra ? {
+			assert prefix + '/extra' in api_at(raw, 'paths').as_map()
+		} $else {
+			assert prefix + '/extra' !in api_at(raw, 'paths').as_map()
+		}
+	}
+	for route in route_info[HandlerMetadataApi, TypedApiContext](app)! {
+		for method in route.methods {
+			assert method.str().to_lower() in api_at(raw, 'paths', openapi_path_of(route.path)).as_map()
+		}
+	}
+	assert api_at(raw, 'components', 'schemas').as_map().keys().filter(it.ends_with('openapi_left.Item')).len == 1
+	response := render_request[HandlerMetadataApi, TypedApiContext](mut app, http.Request{ url: '/v1/items', method: .post })!
+	assert response.res.body == 'created'
+	// Explicit registration after reflected metadata retains precedence.
+	doc.request[TypedApiNode]('/v1/items', .post)!
+	doc.request[HandlerMetadataQuery]('/v1/find', .get)!
+	doc.response[TypedApiDto]('/v1/items', .post, status: 201, envelope: '')!
+	doc.raw_response('/v1/items', .post, 422, {
+		'description': json2.Any('Custom failure')
+	})!
+	overridden := json2.decode[json2.Any](doc.json(false)!)!
+	post := api_at(overridden, 'paths', '/v1/items', 'post')
+	assert api_at(post, 'requestBody', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiNode')
+	assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiDto')
+	assert api_at(post, 'responses', '422', 'description').str() == 'Custom failure'
+	query := api_at(overridden, 'paths', '/v1/find', 'get', 'parameters').as_array().filter(api_at(it, 'name').str() == 'name')
+	assert query.len == 1
+	assert api_at(query[0], 'schema', 'type').str() == 'integer'
+	assert api_at(query[0], 'required').bool()
+}
+
+struct MissingHandlerMetadata {}
+
+@['/missing'; post; OpenApi('missing')]
+fn (app &MissingHandlerMetadata) missing_handler(mut ctx TypedApiContext) Result {
+	return ctx.text('unused')
+}
+
+fn test_handler_metadata_rejects_unknown_or_invalid_callbacks() {
+	app := &MissingHandlerMetadata{}
+	mut doc := new_openapi()!
+	if _ := doc.add_app[MissingHandlerMetadata, TypedApiContext](app) {
+		assert false, 'an unknown metadata method must be rejected'
+	} else {
+		assert err.msg().contains('unknown handler-level OpenAPI metadata method `missing`')
+	}
+	if _, _, _ := parse_attrs('x', ['/x', 'post', "OpenApi: ''"]) {
+		assert false, 'an empty metadata method name must be rejected'
+	}
+	if _, _, _ := parse_attrs('x', ['/x', 'post', "OpenApi: 'first'", "OpenApi: 'second'"]) {
+		assert false, 'duplicate metadata methods must be rejected'
+	}
+}
+
+fn test_openapi_handler_metadata_named_attribute_parsing() {
+	methods, path, host := parse_attrs('x', ['/x', 'post', 'veb.OpenApi',
+		"veb.OpenApi_handler: 'schema'"])!
+	assert methods == [http.Method.post]
+	assert path == '/x'
+	assert host == ''
+	if _, _, _ := parse_attrs('x', ['/x', 'post', 'OpenApi', "OpenApi_handler: ''"]) {
+		assert false, 'an empty named metadata method must be rejected'
+	}
+}
+
+fn test_openapi_operation_metadata_named_attribute_parsing() {
+	cases := [
+		['/x', 'post', 'veb.OpenApiSummary', "veb.OpenApiSummary_value: 'Hello'"],
+		['/x', 'post', 'veb.OpenApiOperationId', "veb.OpenApiOperationId_value: 'hello'"],
+		['/x', 'post', 'veb.OpenApiSummary', "veb.OpenApiSummary_value: 'Hello'",
+			'veb.OpenApiOperationId', "veb.OpenApiOperationId_value: 'hello'"],
+	]
+	for attributes in cases {
+		methods, path, host := parse_attrs('x', attributes)!
+		assert methods == [http.Method.post]
+		assert path == '/x'
+		assert host == ''
 	}
 }

@@ -3,6 +3,18 @@ module zstd
 import os
 
 const samples_folder = os.join_path(os.dir(@FILE), 'samples')
+const roundtrip_input = make_roundtrip_input()
+
+fn make_roundtrip_input() []u8 {
+	pattern := 'Hello world!'
+	mut data := []u8{len: pattern.len * 10_000}
+	mut filled := copy(mut data, pattern)
+	// Repeat the filled prefix until the fixture is full.
+	for filled < data.len {
+		filled += copy(mut data[filled..], data[..filled])
+	}
+	return data
+}
 
 fn s(fname string) string {
 	return os.join_path(samples_folder, fname)
@@ -11,10 +23,8 @@ fn s(fname string) string {
 fn test_zstd() {
 	assert version_number() >= 10505
 
-	uncompressed := 'Hello world!'.repeat(10000)
-	compressed := compress(uncompressed.bytes())!
-	decompressed := decompress(compressed)!
-	assert decompressed == uncompressed.bytes()
+	compressed := compress(roundtrip_input)!
+	assert decompress(compressed)! == roundtrip_input
 }
 
 fn test_zstd_builds_with_cstrict_on_linux() {
@@ -29,113 +39,64 @@ fn test_zstd_builds_with_cstrict_on_linux() {
 		os.write_file(source, 'import compress.zstd\n\nfn main() {\n\tprintln(zstd.version_number())\n}\n') or {
 			panic(err)
 		}
-		compile := os.exec([@VEXE, '-new-compiler', '-cstrict', '-nocache', '-o', executable, source])
+		compile := os.exec([@VEXE, '-cstrict', '-nocache', '-o', executable, source])
 		assert compile.exit_code == 0, compile.output
 	}
 }
 
+fn matches_roundtrip_input(params CompressParams) !bool {
+	compressed := compress(roundtrip_input, params)!
+	return decompress(compressed)! == roundtrip_input
+}
+
 fn test_zstd_deferent_compression_level() {
-	uncompressed := 'Hello world!'.repeat(10000)
-
-	compressed_1000 := compress(uncompressed.bytes(), compression_level: 1000)!
-	decompressed_1000 := decompress(compressed_1000)!
-	assert decompressed_1000 == uncompressed.bytes()
-
-	compressed_0 := compress(uncompressed.bytes(), compression_level: 0)!
-	decompressed_0 := decompress(compressed_0)!
-	assert decompressed_0 == uncompressed.bytes()
-
-	compressed_1 := compress(uncompressed.bytes(), compression_level: 1)!
-	decompressed_1 := decompress(compressed_1)!
-	assert decompressed_1 == uncompressed.bytes()
-
-	compressed_15 := compress(uncompressed.bytes(), compression_level: 15)!
-	decompressed_15 := decompress(compressed_15)!
-	assert decompressed_15 == uncompressed.bytes()
+	levels := [1000, 0, 1, 15]!
+	mut jobs := []thread !bool{cap: levels.len}
+	for level in levels {
+		jobs << spawn matches_roundtrip_input(compression_level: level)
+	}
+	for i, job in jobs {
+		level := levels[i]
+		matches := job.wait()!
+		assert matches, 'compression level ${level}'
+	}
 }
 
 fn test_zstd_nb_threads() {
-	uncompressed := 'Hello world!'.repeat(10000)
-
-	compressed_0 := compress(uncompressed.bytes(), nb_threads: 0)!
-	decompressed_0 := decompress(compressed_0)!
-	assert decompressed_0 == uncompressed.bytes()
-
-	compressed_1 := compress(uncompressed.bytes(), nb_threads: 1)!
-	decompressed_1 := decompress(compressed_1)!
-	assert decompressed_1 == uncompressed.bytes()
-
-	compressed_15 := compress(uncompressed.bytes(), nb_threads: 15)!
-	decompressed_15 := decompress(compressed_15)!
-	assert decompressed_15 == uncompressed.bytes()
+	for threads in [0, 1, 15]! {
+		compressed := compress(roundtrip_input, nb_threads: threads)!
+		assert decompress(compressed)! == roundtrip_input, 'thread count ${threads}'
+	}
 }
 
 fn test_zstd_checksum_flag() {
-	uncompressed := 'Hello world!'.repeat(10000)
-
-	compressed_true := compress(uncompressed.bytes(), checksum_flag: true)!
-	decompressed_true := decompress(compressed_true)!
-	assert decompressed_true == uncompressed.bytes()
-
-	compressed_false := compress(uncompressed.bytes(), checksum_flag: false)!
-	decompressed_false := decompress(compressed_false)!
-	assert decompressed_false == uncompressed.bytes()
+	for checksum in [true, false]! {
+		compressed := compress(roundtrip_input, checksum_flag: checksum)!
+		assert decompress(compressed)! == roundtrip_input, 'checksum flag ${checksum}'
+	}
 }
 
 fn test_zstd_deferent_strategy() {
-	uncompressed := 'Hello world!'.repeat(10000)
-
-	compressed_default := compress(uncompressed.bytes(), strategy: .default)!
-	decompressed_default := decompress(compressed_default)!
-	assert decompressed_default == uncompressed.bytes()
-
-	compressed_fast := compress(uncompressed.bytes(), strategy: .fast)!
-	decompressed_fast := decompress(compressed_fast)!
-	assert decompressed_fast == uncompressed.bytes()
-
-	compressed_dfast := compress(uncompressed.bytes(), strategy: .dfast)!
-	decompressed_dfast := decompress(compressed_dfast)!
-	assert decompressed_dfast == uncompressed.bytes()
-
-	compressed_greedy := compress(uncompressed.bytes(), strategy: .greedy)!
-	decompressed_greedy := decompress(compressed_greedy)!
-	assert decompressed_greedy == uncompressed.bytes()
-
-	compressed_lazy := compress(uncompressed.bytes(), strategy: .lazy)!
-	decompressed_lazy := decompress(compressed_lazy)!
-	assert decompressed_lazy == uncompressed.bytes()
-
-	compressed_lazy2 := compress(uncompressed.bytes(), strategy: .lazy2)!
-	decompressed_lazy2 := decompress(compressed_lazy2)!
-	assert decompressed_lazy2 == uncompressed.bytes()
-
-	compressed_btlazy2 := compress(uncompressed.bytes(), strategy: .btlazy2)!
-	decompressed_btlazy2 := decompress(compressed_btlazy2)!
-	assert decompressed_btlazy2 == uncompressed.bytes()
-
-	compressed_btopt := compress(uncompressed.bytes(), strategy: .btopt)!
-	decompressed_btopt := decompress(compressed_btopt)!
-	assert decompressed_btopt == uncompressed.bytes()
-
-	compressed_btultra := compress(uncompressed.bytes(), strategy: .btultra)!
-	decompressed_btultra := decompress(compressed_btultra)!
-	assert decompressed_btultra == uncompressed.bytes()
-
-	compressed_btultra2 := compress(uncompressed.bytes(), strategy: .btultra2)!
-	decompressed_btultra2 := decompress(compressed_btultra2)!
-	assert decompressed_btultra2 == uncompressed.bytes()
+	strategies := [Strategy.default, .fast, .dfast, .greedy, .lazy, .lazy2, .btlazy2, .btopt, .btultra,
+		.btultra2]!
+	mut jobs := []thread !bool{cap: strategies.len}
+	for strategy in strategies {
+		jobs << spawn matches_roundtrip_input(strategy: strategy)
+	}
+	for i, job in jobs {
+		strategy := strategies[i]
+		matches := job.wait()!
+		assert matches, 'strategy ${strategy}'
+	}
 }
 
-fn compress_file(fname string, oname string, params CompressParams) ! {
+fn compress_file(fname string, oname string, mut buf_in []u8, mut buf_out []u8, params CompressParams) ! {
 	mut fin := os.open_file(fname, 'rb')!
 	mut fout := os.open_file(oname, 'wb')!
 	defer {
 		fin.close()
 		fout.close()
 	}
-
-	mut buf_in := []u8{len: buf_in_size}
-	mut buf_out := []u8{len: buf_out_size}
 
 	mut cctx := new_cctx(params)!
 	defer {
@@ -155,7 +116,7 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 	}
 	for !last_chunk {
 		read_len := fin.read(mut buf_in)!
-		last_chunk = read_len < buf_in_size
+		last_chunk = read_len < buf_in.len
 		mode := if last_chunk {
 			EndDirective.end
 		} else {
@@ -168,7 +129,7 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 		input.pos = 0
 		for !finished {
 			output.dst = buf_out.data
-			output.size = buf_out_size
+			output.size = uint(buf_out.len)
 			output.pos = 0
 			remaining := cctx.compress_stream2(output, input, mode)!
 			fout.write(buf_out[..int(output.pos)])!
@@ -181,16 +142,13 @@ fn compress_file(fname string, oname string, params CompressParams) ! {
 	}
 }
 
-fn decompress_file(fname string, oname string, params DecompressParams) ! {
+fn decompress_file(fname string, oname string, mut buf_in []u8, mut buf_out []u8, params DecompressParams) ! {
 	mut fin := os.open_file(fname, 'rb')!
 	mut fout := os.open_file(oname, 'wb')!
 	defer {
 		fin.close()
 		fout.close()
 	}
-
-	mut buf_in := []u8{len: buf_in_size}
-	mut buf_out := []u8{len: buf_out_size}
 
 	mut dctx := new_dctx(params)!
 	defer {
@@ -216,7 +174,7 @@ fn decompress_file(fname string, oname string, params DecompressParams) ! {
 		input.pos = 0
 		for input.pos < input.size {
 			output.dst = buf_out.data
-			output.size = buf_out_size
+			output.size = uint(buf_out.len)
 			output.pos = 0
 			ret := dctx.decompress_stream(output, input)!
 			fout.write(buf_out[..int(output.pos)])!
@@ -237,21 +195,28 @@ fn decompress_file(fname string, oname string, params DecompressParams) ! {
 
 // zstd stream mode test
 fn test_zstd_stream() {
-	decompress_file(s('readme_level_19.zst'), s('tmp_file1'))!
-	compress_file(s('tmp_file1'), s('tmp_file.zstd'),
+	// The compressed fixture and its decoded contents each fit in 16 KiB.
+	buffer_size := 16 * 1024
+	mut buf_in := []u8{len: buffer_size}
+	mut buf_out := []u8{len: buffer_size}
+	source_path := s('tmp_file1')
+	compressed_path := s('tmp_file.zstd')
+	decoded_path := s('tmp_file2')
+	decompress_file(s('readme_level_19.zst'), source_path, mut buf_in, mut buf_out)!
+	compress_file(source_path, compressed_path, mut buf_in, mut buf_out,
 		compression_level: 6
 		nb_threads:        1
 		checksum_flag:     true
 	)!
-	decompress_file(s('tmp_file.zstd'), s('tmp_file2'))!
-	file1 := os.read_file(s('tmp_file1'))!
+	decompress_file(compressed_path, decoded_path, mut buf_in, mut buf_out)!
+	file1 := os.read_file(source_path)!
 	assert file1.contains('## Acknowledgement')
 	assert file1.contains('## Troubleshooting')
-	file2 := os.read_file(s('tmp_file2'))!
+	file2 := os.read_file(decoded_path)!
 	assert file1 == file2
-	os.rm(s('tmp_file1'))!
-	os.rm(s('tmp_file2'))!
-	os.rm(s('tmp_file.zstd'))!
+	os.rm(source_path)!
+	os.rm(decoded_path)!
+	os.rm(compressed_path)!
 }
 
 // store_array compress an `array`'s data, and store it to file `fname`.
@@ -277,32 +242,16 @@ struct MemoryTrace {
 	size      u64
 }
 
-fn store_array_test(fname string) ! {
-	// Create a big array
-	mut store_memory_trace := []MemoryTrace{cap: 1000}
-	for i in 0 .. 1000 {
-		store_memory_trace << MemoryTrace{
-			operation: u64(`L`)
-			address:   u64(i)
-			size:      u8(i % 8)
-		}
-	}
-	store_array[MemoryTrace](fname, store_memory_trace, compression_level: 8)!
-}
-
-fn load_array_test(fname string) ! {
-	load_memory_trace := load_array[MemoryTrace](fname)!
-	for i in 0 .. 1000 {
-		assert load_memory_trace[i].operation == `L`
-		assert load_memory_trace[i].address == i
-		assert load_memory_trace[i].size == u8(i % 8)
-	}
-}
-
 fn test_zstd_store_load_array() {
-	store_array_test(s('mem_trace.zstd'))!
-	load_array_test(s('mem_trace.zstd'))!
-	os.rm(s('mem_trace.zstd'))!
+	fname := os.join_path(os.vtmp_dir(), 'zstd_mem_trace_${os.getpid()}.zst')
+	defer { os.rm(fname) or {} }
+	traces := []MemoryTrace{len: 1000, init: MemoryTrace{
+		operation: u64(`L`)
+		address:   u64(index)
+		size:      u8(index % 8)
+	}}
+	store_array[MemoryTrace](fname, traces, compression_level: 8)!
+	assert load_array[MemoryTrace](fname)! == traces
 }
 
 fn assert_decompress_error(data []u8, reason string) ! {
@@ -331,51 +280,20 @@ fn test_zstd_invalid_compression() {
 		'An error occurred (e.g. invalid magic number, srcSize too small)')!
 }
 
-fn test_zstd_with_corruption1() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[5] = u8(0x7A)
-	assert_decompress_error(compressed, 'Data corruption detected')!
-}
-
-fn test_zstd_with_corruption2() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[6] = u8(0x7A)
-	assert_decompress_error(compressed, 'Destination buffer is too small')!
-}
-
-fn test_zstd_with_corruption3() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[7] = u8(0x7A)
-	assert_decompress_error(compressed, 'Src size is incorrect')!
-}
-
-fn test_zstd_with_corruption4() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[8] = u8(0x7A)
-	assert_decompress_error(compressed, 'Src size is incorrect')!
-}
-
-fn test_zstd_with_corruption5() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[9] = u8(0x7A)
-	assert_decompress_error(compressed, "Restored data doesn't match checksum")!
-}
-
-fn test_zstd_with_corruption6() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
-	compressed[10] = u8(0x7A)
-	assert_decompress_error(compressed, "Restored data doesn't match checksum")!
-}
-
-fn test_zstd_with_corruption7() {
-	uncompressed := 'Hello world!'
-	mut compressed := compress(uncompressed.bytes())!
+fn test_zstd_with_corruption() {
+	input := 'Hello world!'.bytes()
+	mut compressed := compress(input)!
+	// Compression has finished reading the input fixture.
+	unsafe { input.free() }
+	checksum_error := "Restored data doesn't match checksum"
+	for i, reason in ['Data corruption detected', 'Destination buffer is too small',
+		'Src size is incorrect', 'Src size is incorrect', checksum_error, checksum_error] {
+		offset := 5 + i
+		original := compressed[offset]
+		compressed[offset] = u8(0x7A)
+		assert_decompress_error(compressed, reason)!
+		compressed[offset] = original
+	}
 	compressed[compressed.len - 1] += 1
-	assert_decompress_error(compressed, "Restored data doesn't match checksum")!
+	assert_decompress_error(compressed, checksum_error)!
 }

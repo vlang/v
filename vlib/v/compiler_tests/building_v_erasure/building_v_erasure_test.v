@@ -6,7 +6,7 @@ import v.transform
 import v.types
 
 fn parse_building_v_erasure_source(name string, source string) (&flat.FlatAst, &types.TypeChecker) {
-	src := os.join_path(os.temp_dir(), 'v3_building_v_erasure_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_building_v_erasure_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)

@@ -9,23 +9,23 @@ fn (mut b Builder) register_native_float_format_helpers() {
 	b.register_extern('strtod', b.f64_type, [ptr_i8, b.m.type_store.get_ptr(ptr_i8)])
 	b.register_extern('atoi', b.i32_type, [ptr_i8])
 	b.register_extern('free', b.void_type, [ptr_i8])
-	decimal_id := b.register_synthetic_function('v3_float_decimal', b.str_type,
-		[b.str_type, b.i32_type, b.i32_type])
+	decimal_id := b.register_synthetic_function('v_float_decimal', b.str_type,
+		[b.str_type, b.i32_type, b.i32_type, b.i1_type])
 	b.generate_native_float_decimal_body(decimal_id)
-	fixed_id := b.register_synthetic_function('v3_f64_fixed', b.str_type,
+	fixed_id := b.register_synthetic_function('v_f64_fixed', b.str_type,
 		[b.f64_type, b.i32_type])
 	for name, format in {
-		'v3_f64_exp':     '%.*e'
-		'v3_f64_general': '%.*g'
+		'v_f64_exp':     '%.*e'
+		'v_f64_general': '%.*g'
 	} {
 		params := [b.f64_type, b.i32_type, b.i32_type]
 		id := b.register_synthetic_function(name, b.str_type, params)
 		b.generate_native_float_format_body(id, format)
 	}
-	shortest_id := b.register_synthetic_function('v3_f64_shortest', b.str_type, [b.f64_type])
+	shortest_id := b.register_synthetic_function('v_f64_shortest', b.str_type, [b.f64_type])
 	b.generate_native_shortest_float_body(shortest_id, b.f64_type, false)
 	b.generate_native_float_fixed_body(fixed_id)
-	trimmed_id := b.register_synthetic_function('v3_f64_trimmed', b.str_type,
+	trimmed_id := b.register_synthetic_function('v_f64_trimmed', b.str_type,
 		[b.f64_type, b.i32_type])
 	b.generate_native_float_trimmed_body(trimmed_id)
 	for name in ['strconv__f32_to_str_l', 'strconv__f32_to_str_l_with_dot', 'f32_to_str_l',
@@ -118,7 +118,7 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	special := b.m.add_block(func_id, 'float_fixed_special')
 	finite := b.m.add_block(func_id, 'float_fixed_finite')
 	b.block_instr3(.br, entry, b.void_type, nonfinite, ValueID(special), ValueID(finite))
-	shortest_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_shortest', b.fn_ids['v3_f64_shortest'])
+	shortest_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_shortest', b.fn_ids['v_f64_shortest'])
 	special_text := b.block_instr2(.call, special, b.str_type, shortest_ref, value)
 	b.block_instr1(.ret, special, b.void_type, special_text)
 	precision_slot := b.block_instr0(.alloca, finite, b.m.type_store.get_ptr(b.i32_type))
@@ -132,6 +132,33 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	b.block_instr2(.store, default_precision, b.void_type, six, precision_slot)
 	b.block_instr1(.jmp, default_precision, b.void_type, ValueID(prepare))
 	requested := b.block_instr1(.load, prepare, b.i32_type, precision_slot)
+	fabs_ref := b.m.add_value(.func_ref, b.f64_type, 'fabs', b.fn_ids['fabs'])
+	absolute := b.block_instr2(.call, prepare, b.f64_type, fabs_ref, value)
+	shift63 := b.m.get_or_add_const(b.u64_type, '63')
+	sign := b.block_instr2(.lshr, prepare, b.u64_type, bits, shift63)
+	negative := b.block_instr1(.trunc, prepare, b.i32_type, sign)
+	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v_float_decimal', b.fn_ids['v_float_decimal'])
+	// Try the shortest digits first. Adding half a unit to a value that already
+	// fits can change its last significant digit.
+	original := b.block_instr2(.call, prepare, b.str_type, shortest_ref, absolute)
+	exact := b.m.add_instr(.call, prepare, b.str_type, [decimal_ref, original, requested, negative,
+		b.m.get_or_add_const(b.i1_type, '1')])
+	chosen_slot := b.block_instr0(.alloca, prepare, b.m.type_store.get_ptr(b.str_type))
+	b.block_instr2(.store, prepare, b.void_type, original, chosen_slot)
+	data_field := b.block_struct_field_ptr(prepare, chosen_slot, b.str_type, 0)
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	data := b.block_instr1(.load, prepare, ptr_i8, data_field)
+	free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
+	b.block_instr2(.call, prepare, b.void_type, free_ref, data)
+	b.block_instr2(.store, prepare, b.void_type, exact, chosen_slot)
+	len_field := b.block_struct_field_ptr(prepare, chosen_slot, b.str_type, 1)
+	length := b.block_load_native_int(prepare, len_field)
+	fits := b.block_instr2(.gt, prepare, b.i1_type, length, zero32)
+	done := b.m.add_block(func_id, 'float_fixed_exact')
+	round := b.m.add_block(func_id, 'float_fixed_round')
+	b.block_instr3(.br, prepare, b.void_type, fits, ValueID(done), ValueID(round))
+	b.block_instr1(.ret, done, b.void_type, exact)
+	prepare = round
 	max_precision := b.m.get_or_add_const(b.i32_type, '35')
 	below_max := b.block_instr2(.lt, prepare, b.i1_type, requested, max_precision)
 	clamped_ready, clamped := b.native_float_choice(func_id, prepare, b.i32_type, below_max,
@@ -145,22 +172,13 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	power := b.block_instr3(.call, prepare, b.f64_type, pow_ref, ten, negative_power)
 	half := b.m.get_or_add_const(b.f64_type, '0.5')
 	rounder := b.block_instr2(.fmul, prepare, b.f64_type, half, power)
-	fabs_ref := b.m.add_value(.func_ref, b.f64_type, 'fabs', b.fn_ids['fabs'])
-	absolute := b.block_instr2(.call, prepare, b.f64_type, fabs_ref, value)
 	adjusted := b.block_instr2(.fadd, prepare, b.f64_type, absolute, rounder)
 	chosen := b.block_instr2(.call, prepare, b.str_type, shortest_ref, adjusted)
-	shift63 := b.m.get_or_add_const(b.u64_type, '63')
-	sign := b.block_instr2(.lshr, prepare, b.u64_type, bits, shift63)
-	negative := b.block_instr1(.trunc, prepare, b.i32_type, sign)
-	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v3_float_decimal', b.fn_ids['v3_float_decimal'])
-	result := b.block_instr4(.call, prepare, b.str_type, decimal_ref, chosen, requested, negative)
-	chosen_slot := b.block_instr0(.alloca, prepare, b.m.type_store.get_ptr(b.str_type))
+	result := b.m.add_instr(.call, prepare, b.str_type, [decimal_ref, chosen, requested, negative,
+		b.m.get_or_add_const(b.i1_type, '0')])
 	b.block_instr2(.store, prepare, b.void_type, chosen, chosen_slot)
-	data_field := b.block_struct_field_ptr(prepare, chosen_slot, b.str_type, 0)
-	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	data := b.block_instr1(.load, prepare, ptr_i8, data_field)
-	free_ref := b.m.add_value(.func_ref, b.void_type, 'free', b.fn_ids['free'])
-	b.block_instr2(.call, prepare, b.void_type, free_ref, data)
+	rounded_data := b.block_instr1(.load, prepare, ptr_i8, data_field)
+	b.block_instr2(.call, prepare, b.void_type, free_ref, rounded_data)
 	b.block_instr1(.ret, prepare, b.void_type, result)
 }
 
@@ -220,7 +238,7 @@ fn (mut b Builder) generate_native_float_trimmed_body(func_id int) {
 	exp_call := b.m.add_block(func_id, 'float_trim_exp_call')
 	prepare := b.m.add_block(func_id, 'float_trim_prepare')
 	b.block_instr3(.br, entry, b.void_type, use_fixed, ValueID(fixed), ValueID(exp))
-	fixed_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_fixed', b.fn_ids['v3_f64_fixed'])
+	fixed_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_fixed', b.fn_ids['v_f64_fixed'])
 	fixed_text := b.block_instr3(.call, fixed, b.str_type, fixed_ref, value, precision)
 	b.block_instr2(.store, fixed, b.void_type, fixed_text, s_slot)
 	b.block_instr1(.jmp, fixed, b.void_type, ValueID(prepare))
@@ -232,14 +250,14 @@ fn (mut b Builder) generate_native_float_trimmed_body(func_id int) {
 	b.block_instr2(.store, adjust, b.void_type, less_precision, prec_slot)
 	b.block_instr1(.jmp, adjust, b.void_type, ValueID(exp_call))
 	exp_precision := b.block_instr1(.load, exp_call, b.i32_type, prec_slot)
-	exp_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_exp', b.fn_ids['v3_f64_exp'])
+	exp_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_exp', b.fn_ids['v_f64_exp'])
 	exp_text := b.block_instr4(.call, exp_call, b.str_type, exp_ref, value, exp_precision, zero32)
 	b.block_instr2(.store, exp_call, b.void_type, exp_text, s_slot)
 	b.block_instr1(.jmp, exp_call, b.void_type, ValueID(prepare))
 	data_ptr := b.block_struct_field_ptr(prepare, s_slot, b.str_type, 0)
 	len_ptr := b.block_struct_field_ptr(prepare, s_slot, b.str_type, 1)
 	data := b.block_instr1(.load, prepare, ptr_i8, data_ptr)
-	len32 := b.block_instr1(.load, prepare, b.i32_type, len_ptr)
+	len32 := b.block_load_native_int(prepare, len_ptr)
 	len := b.block_instr1(.zext, prepare, b.i64_type, len32)
 	b.block_instr2(.store, prepare, b.void_type, zero, i_slot)
 	b.block_instr2(.store, prepare, b.void_type, minus_one, dot_slot)

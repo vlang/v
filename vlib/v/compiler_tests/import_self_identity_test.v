@@ -2,7 +2,7 @@ import os
 
 fn test_nested_project_manifest_precedes_enclosing_search_path() {
 	for base_url in ['', 'src'] {
-		root := os.join_path(os.vtmp_dir(), 'v3_nested_manifest_identity_${os.getpid()}_${base_url}')
+		root := os.join_path(os.vtmp_dir(), 'v_nested_manifest_identity_${os.getpid()}_${base_url}')
 		project := os.join_path(root, 'project')
 		source_root := if base_url == '' { project } else { os.join_path(project, base_url) }
 		source := os.join_path(source_root, 'foo', 'foo.v')
@@ -28,7 +28,7 @@ fn test_nested_project_manifest_precedes_enclosing_search_path() {
 }
 
 fn test_initial_module_can_import_a_distinct_same_basename_module() {
-	root := os.join_path(os.vtmp_dir(), 'v3_initial_import_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_initial_import_identity_${os.getpid()}')
 	source := os.join_path(root, 'app', 'html', 'html.v')
 	dependency := os.join_path(root, 'net', 'html', 'html.v')
 	os.mkdir_all(os.dir(source))!
@@ -47,7 +47,7 @@ fn test_initial_module_can_import_a_distinct_same_basename_module() {
 }
 
 fn test_initial_module_identity_does_not_suppress_an_aliased_dependency() {
-	root := os.join_path(os.vtmp_dir(), 'v3_initial_declared_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_initial_declared_identity_${os.getpid()}')
 	source := os.join_path(root, 'app', 'page.v')
 	dependency := os.join_path(root, 'net', 'html', 'html.v')
 	os.mkdir_all(os.dir(source))!
@@ -61,7 +61,7 @@ fn test_initial_module_identity_does_not_suppress_an_aliased_dependency() {
 }
 
 fn test_global_import_does_not_take_the_identity_of_a_manifestless_ancestor() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ancestor_import_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ancestor_import_identity_${os.getpid()}')
 	source := os.join_path(root, 'work', 'identity_project', 'layers', 'layer.v')
 	global_root := os.join_path(root, 'global')
 	dependency := os.join_path(global_root, 'identity_project', 'layers', 'layer.v')
@@ -79,7 +79,7 @@ fn test_global_import_does_not_take_the_identity_of_a_manifestless_ancestor() {
 }
 
 fn test_resolved_ancestor_import_still_rejects_self_import() {
-	root := os.join_path(os.vtmp_dir(), 'v3_resolved_self_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_resolved_self_import_${os.getpid()}')
 	source := os.join_path(root, 'identity_project', 'layers', 'layer.v')
 	os.mkdir_all(os.dir(source))!
 	os.mkdir_all(os.join_path(root, 'layers'))!
@@ -92,7 +92,7 @@ fn test_resolved_ancestor_import_still_rejects_self_import() {
 }
 
 fn test_module_main_test_can_import_the_module_of_its_directory() {
-	root := os.join_path(os.vtmp_dir(), 'v3_main_test_import_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_main_test_import_identity_${os.getpid()}')
 	source := os.join_path(root, 'mymod', 'mymod.v')
 	test_file := os.join_path(root, 'mymod', 'mymod_test.v')
 	os.mkdir_all(os.dir(source))!

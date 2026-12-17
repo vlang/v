@@ -2,21 +2,10 @@ name: CI OpenBSD
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - master
-    paths:
-      - '**'
-      - '!**.md'
-      - '!**.yml'
-      - '!cmd/tools/**'
-      - '.github/workflows/openbsd_ci.yml'
-      - 'ci/openbsd_ci.vsh'
-      - 'cmd/tools/builders/**.v'
-      - 'cmd/tools/vwatch_stdin_test.v'
+  workflow_call:
 
 concurrency:
-  group: openbsd-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: openbsd-openbsd_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
 
 ### See https://github.com/cross-platform-actions/action
@@ -27,9 +16,9 @@ permissions:
 
 jobs:
   tcc-openbsd:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v7
         with:
@@ -37,7 +26,7 @@ jobs:
 
       - name: Start OpenBSD VM for tcc
         id: vm-openbsd-tcc
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'
@@ -49,6 +38,7 @@ jobs:
         id: tests-openbsd-tcc
         shell: cpa.sh {0}
         run: |
+          set -eu
           sudo pkg_add git sqlite3 gmake boehm-gc libiconv openssl
           # Install packages needed to build examples
           sudo pkg_add mariadb-client postgresql-client
@@ -59,22 +49,26 @@ jobs:
           echo "::endgroup::"
           echo "::group::Build V"
           git config --global --add safe.directory .
-          # V3 is now part of the first bootstrap target and can exceed OpenBSD's
-          # default per-process data-segment limit even though the VM has 8 GiB.
-          ulimit -d 4194304
+          # Cold V3 builds of the fast tool reserve more than 4 GiB of data.
+          # Give compiler arenas 6 GiB within this 8 GiB VM.
+          ulimit -d 6291456
           gmake
+          env VFLAGS= ./v -prod -cc cc -parallel-cc self
           sudo ./v symlink
           export VTEST_SHOW_LONGEST_BY_RUNTIME=3
           export VTEST_SHOW_LONGEST_BY_COMPTIME=3
           export VTEST_SHOW_LONGEST_BY_TOTALTIME=3
           export VFLAGS='-cc tcc -no-retry-compilation'
           echo "::endgroup::"
-          ./v run ci/openbsd_ci.vsh all
+          # Release the compiler's arenas before starting the tasks in this small VM.
+          ./v -skip-running -o ci/openbsd_ci ci/openbsd_ci.vsh
+          # `all` runs every task, even after a failure, and lists the failed ones.
+          ./ci/openbsd_ci all
 
   clang-openbsd:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,11 +76,12 @@ jobs:
 
       - name: Start OpenBSD VM for clang
         id: vm-openbsd-clang
-        uses: cross-platform-actions/action@82668f1fbd89d9c99487604f822cbf6716f124d3 # v1.7.0
+        uses: cross-platform-actions/action@30cde56b87a128507bebea9531205087890ee360 # v1.8.0
         with:
           operating_system: openbsd
           version: '7.8'
-          memory: 8G
+          # Match tools-openbsd: Clang builds exhausted swap in the 8 GiB guest.
+          memory: 12G
           cpu_count: 2
           sync_files: runner-to-vm
 
@@ -94,6 +89,7 @@ jobs:
         id: tests-openbsd-clang
         shell: cpa.sh {0}
         run: |
+          set -eu
           sudo pkg_add git sqlite3 gmake boehm-gc libiconv openssl
           # Install packages needed to build examples
           sudo pkg_add mariadb-client postgresql-client
@@ -105,14 +101,17 @@ jobs:
           echo "::endgroup::"
           echo "::group::Build V"
           git config --global --add safe.directory .
-          # V3 is now part of the first bootstrap target and can exceed OpenBSD's
-          # default per-process data-segment limit even though the VM has 8 GiB.
-          ulimit -d 4194304
+          # Leave room for the compiler's arenas and Clang in the 12 GiB guest.
+          ulimit -d 8388608
           gmake
+          env VFLAGS= ./v -prod -cc cc -parallel-cc self
           sudo ./v symlink
           export VTEST_SHOW_LONGEST_BY_RUNTIME=3
           export VTEST_SHOW_LONGEST_BY_COMPTIME=3
           export VTEST_SHOW_LONGEST_BY_TOTALTIME=3
           export VFLAGS='-cc clang'
           echo "::endgroup::"
-          ./v run ci/openbsd_ci.vsh all
+          # Release the compiler's arenas before starting the tasks in this small VM.
+          ./v -skip-running -o ci/openbsd_ci ci/openbsd_ci.vsh
+          # `all` runs every task, even after a failure, and lists the failed ones.
+          ./ci/openbsd_ci all

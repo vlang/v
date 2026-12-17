@@ -8,9 +8,10 @@ import v.util.vtest
 
 struct Context {
 mut:
-	verbose   bool
-	fail_fast bool
-	run_only  []string
+	verbose     bool
+	fail_fast   bool
+	run_only    []string
+	target_arch string = pref.host_arch()
 }
 
 fn main() {
@@ -20,41 +21,54 @@ fn main() {
 		return
 	}
 	args_to_executable := args[1..]
-	mut args_before := cmdline.options_before(args_to_executable, ['test'])
+	args_before := cmdline.options_before(args_to_executable, ['test'])
 	mut args_after := cmdline.options_after(args_to_executable, ['test'])
 	mut ctx := Context{}
 	ctx.fail_fast = extract_flag_bool('-fail-fast', mut args_after, testing.fail_fast)
 	ctx.verbose = extract_flag_bool('-v', mut args_after, false)
 	ctx.run_only = extract_flag_string_array('-run-only', mut args_after, testing.test_only_fn)
+	timeout_text := extract_flag_string_array('-timeout', mut args_after, [''])[0]
+	if timeout_text != '' && (timeout_text.len > 9 || !timeout_text.bytes().all(it.is_digit())) {
+		eprintln('`-timeout` takes a number of seconds, `0` for no limit; got `${timeout_text}`')
+		exit(2)
+	}
+	retry_timeouts := extract_flag_bool('-retry-timeouts', mut args_after, false)
 	os.setenv('VTEST_ONLY_FN', ctx.run_only.join(','), true)
 	if args_after == ['v'] {
 		eprintln('`v test v` has been deprecated.')
 		eprintln('Use `v test-all` instead.')
 		exit(1)
 	}
-	backend_pos := args_before.index('-b')
-	backend := if backend_pos == -1 { '.c' } else { args_before[backend_pos + 1] }
 	requested_args := os.split_args(os.getenv('VFLAGS')) or { panic(err) }
 	mut all_requested_args := requested_args.clone()
 	all_requested_args << args_before
-	strict_v3 := ('-new-compiler' in all_requested_args && '-old-compiler' !in all_requested_args)
-		|| os.getenv('V_MACOS_V3_NO_FALLBACK') == '1'
+	backend := test_backend(all_requested_args)
+	ctx.target_arch = test_target_arch(all_requested_args)
+	// The launcher forwards VFLAGS as a complete prefix. Standalone vtest
+	// also accepts environment flags, preserving option/value pairs and order.
 	mut session_args := args_before.clone()
-	if strict_v3 {
-		// The launcher forwards VFLAGS as a complete prefix. A standalone vtest
-		// still needs the environment flags; preserve option/value pairs and order.
-		if args_before.len < requested_args.len
-			|| args_before[..requested_args.len] != requested_args {
-			session_args = requested_args.clone()
-			session_args << args_before
-		}
-		os.unsetenv('VFLAGS')
+	if args_before.len < requested_args.len || args_before[..requested_args.len] != requested_args {
+		session_args = all_requested_args.clone()
 	}
-	session_vargs := session_args.map(test_session_argument(it)).join(' ')
+	os.unsetenv('VFLAGS')
+	// A test that drives `@VEXE` itself can pass the flags this session
+	// compiles with explicitly, instead of inheriting a host compiler choice
+	// (or none) by accident through VFLAGS.
+	session_vargs := vtest.session_flags(session_args)
+	os.setenv('VTEST_VFLAGS', session_vargs, true)
+	// Only this session writes the list; a `v test` that a test runs must not.
+	failed_list := os.getenv('VTEST_FAILED_LIST')
+	os.unsetenv('VTEST_FAILED_LIST')
 
 	mut ts := testing.new_test_session(session_vargs, true)
 	ts.exec_mode = .compile_and_run
 	ts.fail_fast = ctx.fail_fast
+	if timeout_text != '' {
+		ts.timeout_s = timeout_text.int()
+	}
+	if retry_timeouts {
+		ts.retry_timeouts = true
+	}
 	for raw_targ in args_after {
 		targ := os.norm_path(raw_targ)
 		if os.is_dir(targ) {
@@ -82,30 +96,88 @@ fn main() {
 		} else {
 			eprintln('\nUnrecognized test file `${targ}`.\n `v test` can only be used with folders and/or _test.v files.\n')
 			show_usage()
+			ts.discard()
 			exit(1)
 		}
 	}
-	if strict_v3 {
-		for file in ts.files {
-			if file.ends_with('.js.v') {
-				ts.skip_files << os.real_path(file)
-			}
-		}
-	}
+	// Overlapping arguments (`v test dir dir/sub`) name a file more than once. Run it once:
+	// a batch with the same file twice does not even compile.
+	ts.files = unique_test_files(ts.files)
 	ts.session_start('Testing...')
 	ts.test()
 	ts.session_stop('all V _test.v files')
+	ts.write_failed_files_list(failed_list)
 	if ts.has_failures() {
 		exit(1)
 	}
 }
 
-// test_session_argument preserves literal argv through the runner's directive parser.
-fn test_session_argument(arg string) string {
-	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
-		return arg
+// unique_test_files keeps the first of the paths in `files` that name the same file.
+fn unique_test_files(files []string) []string {
+	mut seen := map[string]bool{}
+	mut result := []string{cap: files.len}
+	for file in files {
+		key := os.real_path(file)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		result << file
 	}
-	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
+	return result
+}
+
+// test_backend selects the last requested backend while keeping option operands opaque.
+fn test_backend(args []string) string {
+	mut backend := 'c'
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg in ['-b', '-backend'] && i + 1 < args.len {
+			i++
+			backend = args[i]
+		} else if arg == '-native' {
+			backend = 'native'
+		} else if arg.starts_with('-b=') || arg.starts_with('-backend=') {
+			backend = arg.all_after('=')
+		} else if arg in ['-prof', '-profile'] {
+			if i + 1 < args.len && !args[i + 1].starts_with('-') {
+				i++
+			}
+		} else if arg == '-cf' || pref.option_may_consume_value(arg) {
+			i++
+		}
+		i++
+	}
+	return match backend {
+		'native' { pref.native_backend_for_arch(test_target_arch(args)) }
+		'amd64', 'x86_64', 'x86-64' { 'x64' }
+		else { backend }
+	}
+}
+
+// test_target_arch selects files for the test programs, independently of the
+// architecture of the host runner. Option operands must remain opaque.
+fn test_target_arch(args []string) string {
+	mut arch := pref.host_arch()
+	mut i := 0
+	for i < args.len {
+		arg := args[i]
+		if arg == '-arch' && i + 1 < args.len {
+			i++
+			arch = pref.arch_from_string(args[i]) or { arch }
+		} else if arg.starts_with('-arch=') {
+			arch = pref.arch_from_string(arg.all_after('=')) or { arch }
+		} else if arg in ['-prof', '-profile'] {
+			if i + 1 < args.len && !args[i + 1].starts_with('-') {
+				i++
+			}
+		} else if arg == '-cf' || pref.option_may_consume_value(arg) {
+			i++
+		}
+		i++
+	}
+	return arch
 }
 
 fn show_usage() {
@@ -117,6 +189,8 @@ fn show_usage() {
 	println('      v test file_test.v : run test functions in a given test file.')
 	println('      v -stats test file_test.v : as above, but with more stats.')
 	println('   Note: you can also give many and mixed folder/ file_test.v arguments after `v test` .')
+	println('   v test -timeout 60 folder/ : kill a test that runs longer than 60 seconds, and report it as failed')
+	println('      (the default is ${testing.default_test_timeout_s} seconds; `0` means no limit; VTEST_TIMEOUT sets it too).')
 	println('')
 }
 
@@ -206,14 +280,14 @@ fn (ctx &Context) should_test(path string, backend string) ShouldTestStatus {
 		// and `foo_test.wasm.v` is a WASM backend test. Reading it as an architecture
 		// skipped it on every native host instead of running it under `-b wasm`.
 		if pref.suffix_is_backend_name(backend_arg) {
-			return if backend == backend_arg {
+			return if pref.is_test_file_for_backend(path, backend) {
 				ctx.should_test_when_it_contains_matching_fns(path, backend)
 			} else {
 				ShouldTestStatus.skip
 			}
 		}
 		if arch := pref.arch_from_string(backend_arg) {
-			if arch != pref.host_arch() {
+			if arch != ctx.target_arch {
 				return .skip
 			}
 			return ctx.should_test_when_it_contains_matching_fns(path, backend)

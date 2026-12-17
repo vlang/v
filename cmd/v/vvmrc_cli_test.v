@@ -10,6 +10,10 @@ struct VvmrcCommandResult {
 }
 
 fn run_vvmrc_command(folder string, args []string, envs map[string]string) VvmrcCommandResult {
+	return run_vvmrc_command_with_timeout(folder, args, envs, 30_000)
+}
+
+fn run_vvmrc_command_with_timeout(folder string, args []string, envs map[string]string, timeout_ms i64) VvmrcCommandResult {
 	mut process := os.new_process(@VEXE)
 	process.set_work_folder(folder)
 	process.set_args(args)
@@ -20,7 +24,7 @@ fn run_vvmrc_command(folder string, args []string, envs map[string]string) Vvmrc
 	process.run()
 	watch := time.new_stopwatch()
 	for process.is_alive() {
-		if watch.elapsed().milliseconds() > 30_000 {
+		if watch.elapsed().milliseconds() > timeout_ms {
 			process.signal_pgkill()
 			break
 		}
@@ -72,7 +76,6 @@ fn test_project_pin_selects_the_compiler_before_dispatching_tools() {
 		['doc', 'main.v'],
 		['test', '.'],
 		['run', 'sub'],
-		['install', '--help'],
 		['watch', 'run', 'main.v'],
 		[]string{},
 	] {
@@ -151,6 +154,11 @@ fn test_missing_project_pin_fails_closed_unless_explicitly_bypassed() {
 		assert result.output.contains('V_SKIP_VVMRC=1'), result.output
 		assert !result.output.contains('continuing with'), result.output
 	}
+	// A missing pin must not block commands that maintain the running compiler.
+	// The first `install` may build the vpm tool.
+	unpinned := run_vvmrc_command_with_timeout(root, ['install', '--help'], envs, 300_000)
+	assert unpinned.exit_code == 0, unpinned.output
+	assert !unpinned.output.contains('pins V'), unpinned.output
 	envs['V_SKIP_VVMRC'] = '1'
 	bypassed := run_vvmrc_command(root, ['help'], envs)
 	assert bypassed.exit_code == 0, bypassed.output
@@ -165,4 +173,28 @@ fn test_missing_project_pin_fails_closed_unless_explicitly_bypassed() {
 		result := run_vvmrc_command(root, ['help'], envs)
 		assert result.exit_code == 0, '${same_version}: ${result.output}'
 	}
+}
+
+fn test_maintenance_commands_ignore_project_pins() {
+	for args in [['version'], ['--version'], ['doctor'], ['up'], ['self'], ['-prod', 'self'],
+		['symlink'], ['wipe-cache'], ['install', 'foo'], ['update'], ['upgrade'], ['list'],
+		['remove', 'foo'], ['-cc', 'clang', 'install', 'foo']] {
+		command_index, _ := find_command(args)
+		assert vvmrc_command_target(args, command_index) == '', args.str()
+	}
+	workdir := os.getwd()
+	for args in [['fmt', '-w', 'x.v'], ['help'], ['run', 'missing.v'], []string{}] {
+		command_index, _ := find_command(args)
+		assert vvmrc_command_target(args, command_index) == workdir, args.str()
+	}
+	// Generated inline and stdin sources apply the pin in the nested command.
+	for args in [['-e', 'println(1)'], ['run', '-'], ['-http']] {
+		command_index, _ := find_command(args)
+		assert vvmrc_command_target(args, command_index) == '', args.str()
+	}
+	// The optional `-profile` value is not a project path.
+	vvmrc_cli_test_file := os.real_path(@FILE)
+	args := ['-profile', '-', vvmrc_cli_test_file]
+	command_index, _ := find_command(args)
+	assert vvmrc_command_target(args, command_index) == vvmrc_cli_test_file
 }

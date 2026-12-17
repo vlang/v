@@ -1,5 +1,3 @@
-module fastc
-
 import os
 import v.cmdexec
 
@@ -152,7 +150,10 @@ fn main() {
 			args << ['-d', define]
 		}
 		args << ['-o', program, root]
-		build := cmdexec.run(@VEXE, args)
+		build := cmdexec.run_in_merged_with_env(@VEXE, args, '', {
+			'VFLAGS':  ''
+			'VOSARGS': ''
+		})
 		assert build.exit_code == 0, build.output
 		run := cmdexec.run(program, [])
 		assert run.exit_code == 0, run.output

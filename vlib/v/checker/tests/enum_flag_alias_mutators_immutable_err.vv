@@ -1,0 +1,30 @@
+@[flag]
+enum Perm {
+	read
+	write
+}
+
+type PermAlias = Perm
+
+type PermAlias2 = PermAlias
+
+struct Holder {
+	p PermAlias
+}
+
+fn main() {
+	// The mutators of a flag enum need a mutable receiver, also through an alias.
+	p := PermAlias(Perm.read)
+	p.set(.write)
+	p.clear(.read)
+	p.toggle(.write)
+	p.set_all()
+	p.clear_all()
+	h := Holder{
+		p: .read
+	}
+	h.p.set(.write)
+	q := PermAlias2(Perm.read)
+	q.set(.write)
+	println(p.has(.read))
+}

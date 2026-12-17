@@ -1,6 +1,6 @@
 ---
 name: v-workflow
-description: How to build, type-check, format, vet, test and ship V code, and how the v.mod module system resolves imports. Use before declaring a V change finished, when a build or test command is needed, when a dependency will not resolve, when working in the V compiler's own source tree, or when a v.mod needs reading or writing. Covers flag placement, the difference between -check and a real build, and when ./v self is required. Does not cover the language rules themselves (see v-lang), writing test cases (see v-testing), working through the MCP server (see v-mcp), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: Build, check, test, verify, debug and profile V programs with the compiler CLI.
 license: MIT
 ---
 
@@ -13,8 +13,9 @@ until the checker, the formatter and the tests have all said so.
 
 - `references/FLAGS.md` - Read when a flag is ignored or has to be moved, or when
   choosing between `-prod`, `-g`, `-cflags` and `-ldflags`.
-- `references/V-MOD.md` - Read when a dependency will not resolve, or when
-  deciding between `v install`, `v link` and `v unlink`.
+- `references/V-MOD.md` - Read when a dependency will not resolve, when
+  deciding between `v install`, `v link` and `v unlink`, or when `v.mod.lock` is
+  involved.
 - `references/COMPILER-WORKFLOW.md` - Read only when the change is inside the V
   compiler's own tree, where the rules above are not enough.
 
@@ -43,10 +44,15 @@ v -check path/to/file.v        # type-check only, no binary produced
 v fmt -verify path/to/file.v   # would the formatter change it?
 v -stats test path/to/file_test.v
 v vet -W path/to/file.v        # suspicious constructs, failures as errors
+v verify path/to/file.v       # prove contracts and arithmetic (needs a solver)
 ```
 
-For **library** code rather than a `main` module, `-check` and `vet` need
-`-shared`, or they fail with *"project must include a `main` module"*:
+Use the same formatting commands for LF and CRLF files. Checks ignore that line-ending
+difference, and `v fmt -w` preserves consistent CRLF line endings. The regression in
+`../fmt_line_endings_test.v` exercises both check and write modes.
+
+For **library** code rather than a `main` module, `-check` needs `-shared`, or it
+fails with *"project must include a `main` module or be a shared library"*:
 
 ```bash
 v -check -shared vlib/v/skills/
@@ -57,6 +63,12 @@ else. Run them on every file you touched before reporting the change done. A
 green test run does not imply a formatted file, and a formatted file does not
 imply it compiles.
 
+`v verify` is the static prover for `requires`/`ensures` contracts, assertions
+and scalar arithmetic safety. It needs Z3 or cvc5 installed, so it is not part of
+every loop; run it when the change touches a contract or an arithmetic boundary.
+Exit 3 means partial coverage, so read the skip list rather than treating a
+non-zero code as a plain failure. See [v-verify](../v-verify/SKILL.md).
+
 ## Quick Reference
 
 | Question | Command |
@@ -65,12 +77,14 @@ imply it compiles.
 | Is it formatted? | `v fmt -verify file.v` |
 | Format it | `v fmt -w file.v` |
 | Does it pass? | `v -stats test dir/` |
+| Are the contracts proved? | `v verify file.v` |
 | Only some tests | `VTEST_ONLY='pattern' v test file_test.v` |
-| Does the formatter agree with CI? | `v -silent test-fmt` |
+| Does the V repo pass its fmt and vet gate? | `v -silent test-cleancode` |
 | Anything suspicious? | `v vet -W file.v` |
 | What does this symbol resolve to? | `v where Symbol` |
 | Does this still work? | `v doctor` |
-| Add a dependency | `v install module.name` |
+| Add a dependency | declare it in `v.mod`, then `v install` |
+| Is the lockfile current? | `v install --locked` |
 
 ## Errors worth reading properly
 
@@ -88,6 +102,11 @@ span — the span is frequently wider than you expect, because it covers the cal
 rather than the name.
 
 Do not fix a V error by reading the file again. Fix it from the span.
+
+When the only C compiler errors are missing headers with the suffix `.h`, `.hh`, `.hpp` or
+`.hxx`, V prints a dependency hint.
+Install the corresponding development files or correct the C compiler's include path.
+The build still fails. `missing_c_header_test.v` exercises this diagnostic.
 
 ## The V compiler's own tree
 

@@ -48,10 +48,125 @@ replaces application-specific source-comment parsing: migrate each `@summary`,
 `@description`, `@tag` and `@security` into `OpenApiOperation`, and each `@response` into
 `response[T]` or `raw_response`. Source comments and decorative dividers are never parsed.
 
+Attach `@[description: 'Create an item.']` to a handler to include its description in
+`RouteInfo.description` and every operation generated for that handler by `add_app`.
+Descriptions also follow controller mounts and implicit index aliases. An explicit
+`operation(path, method, description: '...')` call overrides the handler description for
+that operation. Handlers without descriptions omit the OpenAPI `description` property.
+
+```v ignore
+@[description: 'Create an item.']
+@['/items'; post]
+pub fn (app &App) create_item(mut ctx Context) veb.Result {
+	return ctx.text('created')
+}
+```
+
+Declare operation names next to a handler with `OpenApiSummary` and
+`OpenApiOperationId`. Both attributes are optional and retain the generated default when
+their value is empty:
+
+```v ignore
+@[
+    '/items'; post;
+    veb.OpenApiSummary('Create item');
+    veb.OpenApiOperationId('createItem')
+]
+pub fn (app &Items) create_item(mut ctx Context) veb.Result {
+    return ctx.text('created')
+}
+```
+
+The values apply to every HTTP method and mount of that handler. An explicitly supplied
+operation ID is not rewritten, so mounting the same handler at multiple paths, or exposing
+multiple methods from it, can produce duplicates. Rendering rejects duplicate IDs; use a
+central `doc.operation()` override when each mounted operation needs a distinct ID.
+
+## Typed metadata beside handlers
+
+Use `@[veb.OpenApiControllerMetadata]` on one controller-wide metadata method to share typed request
+and response declarations across many handlers:
+
+```v ignore
+struct Items {}
+
+@[veb.OpenApiControllerMetadata]
+fn (app &Items) openapi_metadata(mut operation veb.OpenApiHandler) ! {
+    match operation.handler_name {
+        'create_item' {
+            operation.request[CreateItem]()!
+            operation.response[Item](status: 201)!
+            operation.response[ApiError](status: 422)!
+        }
+        'list_items' {
+            operation.operation(
+                summary: 'List items'
+                operation_id: 'listItems_' +
+                    operation.path.trim('/').replace('/', '_') + '_' +
+                    operation.method.str().to_lower()
+            )!
+        }
+        else {}
+    }
+}
+```
+
+The method receives every operation emitted by that controller, including each mounted path and
+HTTP method. `OpenApiHandler.handler_name`, `.path` and `.method` identify the current operation.
+DTO generic calls remain compile-time checked, and handlers without a matching branch retain
+the generic operation. A controller may declare only one such method.
+
+For metadata that applies to only one handler, link a typed companion with
+`veb.OpenApi('method_name')`. The companion method
+receives the operation already resolved to its mounted path and HTTP method:
+
+```v ignore
+@['/items'; post; veb.OpenApi('create_metadata')]
+pub fn (app &Items) create(mut ctx Context) veb.Result {
+    // Decode CreateItem and return the application's usual response.
+    return ctx.text('created')
+}
+
+fn (app &Items) create_metadata(mut operation veb.OpenApiHandler) ! {
+    operation.request[CreateItem]()!
+    operation.response[Item](status: 201)!
+    operation.response[ApiError](status: 422)!
+}
+```
+
+`add_app()` calls the companion for each documented method and mount, without invoking the
+handler. Companion methods must have an immutable receiver, one mutable `veb.OpenApiHandler`
+parameter, and return `!`. They may be private, and their ordinary generic calls keep DTO types
+checked by the compiler. Module-qualified types, shared DTOs and all existing schema reflection
+work here, including nested DTOs, optional fields, JSON names, maps, arrays, enums and sums.
+V attributes currently carry scalar metadata rather than type arguments, so the handler links
+to this typed companion instead of naming DTO types in attribute strings.
+
+Use `request[T]` with no options for a JSON body on POST/PUT/PATCH. GET/DELETE/HEAD use query
+fields only when the DTO is a struct and every field is a top-level `string`, `int` or `bool`;
+all other DTOs default to a JSON body so fields are not silently omitted. This is a compatibility
+change for existing implicit GET/DELETE/HEAD requests: complex DTOs now emit a `requestBody`
+instead of documenting only their scalar fields as query parameters. Pass `query: true` to retain
+the old query-parameter shape. An explicit `query` value otherwise overrides this selection.
+`response[T]` supports multiple status codes and inherits `success_field` for successful
+responses. `raw_response` supports full custom envelopes. Registering explicit
+`doc.request`, `doc.response` or `doc.raw_response` after `add_app()` overrides the corresponding
+reflected body or response; query fields with the same name are replaced. Handlers without an
+`OpenApi` attribute keep the existing defaults.
+Conditional compilation and nested controller mounting follow the dispatcher's route metadata.
+If shared and handler-specific metadata are both present, the shared method runs first and
+the handler-specific companion can apply a narrower override. Calls made directly on the
+document after `add_app()` still take final precedence.
+
+To migrate a centralized metadata block, move each route's `request` and `response` calls into
+its companion, remove their path and HTTP method arguments, and add the handler attribute.
+Only `add_app()` remains in the document setup, avoiding duplicated mount and path strings.
+
 ## Requests and schemas
 
-`request[T]` documents a required JSON body for POST, PUT and PATCH, and query parameters
-for GET, DELETE and HEAD. Set `query`, `required`, `description` or `media_type` explicitly
+`request[T]` documents a required JSON body for POST, PUT and PATCH. An implicit GET, DELETE
+or HEAD request uses query parameters only for a scalar-only struct DTO, as described above;
+other DTOs use a JSON body. Set `query`, `required`, `description` or `media_type` explicitly
 to override this. Call it for both locations when a handler binds a query and a body.
 Query parameters follow `Context.bind`: scalar `string`, `int` and `bool` fields use their V
 names, ignoring JSON renames, and only `required` attributes make parameters required.
@@ -73,6 +188,8 @@ can omit. Optional fields are omitted from `required` unless marked `required` o
 `omitempty` can still omit them. Set `nullable_options` to allow null for options, including
 referenced structs and sums. `json_null` fields allow null independently of that setting.
 Pointer schemas always allow null, including response values and array or map elements.
+OpenAPI 3.0.x uses `nullable: true`; 3.2.x uses a JSON Schema `anyOf` with a `type: null`
+branch, retaining the non-null branch's references and enum constraints.
 
 Types with a custom `json2.JsonEncoder` or `json2.Encodable` implementation use an unconstrained
 named component, since their methods can emit any JSON shape. Supply `custom_schema` for a precise
@@ -94,6 +211,9 @@ constraints and project-specific envelopes do not require new generator APIs.
 `response[T]` accepts a status, description, media type and optional envelope field.
 A non-200 success replaces the generated default 200 response. `success_field` wraps only
 2xx responses; errors remain direct by default. Set `envelope: ''` to disable a wrapper.
+Mark a response DTO with `@[veb.OpenApiDataEnvelope]` to wrap its successful responses in a
+top-level `data` field without configuring the document or passing `envelope`. An explicit
+`envelope` option takes precedence over the attribute.
 For envelopes with additional fields, headers, or empty 204 responses, supply a complete
 Response Object through `raw_response`. `error_responses` configures shared response
 objects; default 400 and 500 descriptions can be disabled with `default_errors: false`.
@@ -110,9 +230,92 @@ responses unless `security_errors: false`. Undefined scheme names return an erro
 
 ## Rendering and serving
 
-The default format is OpenAPI 3.0.3; `openapi_version` accepts other 3.0.x versions.
+The default format is OpenAPI 3.0.3; `openapi_version` accepts 3.0.x and 3.2.x versions.
 Configure `title`, `description`, `version`, `tags` and `servers`, or set `version_file`
 to read a v.mod manifest. JSON keys are sorted, strings escaped and operation IDs checked.
 `json(pretty)!` renders, `write(path, pretty)!` saves, and `serve(mut ctx, pretty)!` sends
 an `application/json` response from a veb handler. Viewer integrations can consume the
 same endpoint without coupling the generator to a particular UI.
+
+
+## Public tag hierarchy
+
+Use `tag_definitions` as the public taxonomy instead of exposing internal module paths.
+No hierarchy is inferred from module names or URL prefixes: those are implementation details
+and may differ from the API domains presented to readers.
+
+```v ignore
+mut doc := veb.new_openapi(
+    title: 'Shop'
+    openapi_version: '3.2.0'
+    tag_definitions: [
+        veb.OpenApiTagConfig{ name: 'catalog', summary: 'Catalog' },
+        veb.OpenApiTagConfig{
+            name: 'catalog.items'
+            summary: 'Items'
+            parent: 'catalog'
+            controllers: [typeof(Items{}).name]
+        },
+    ]
+)!
+doc.add_app[App, Context](app)!
+```
+
+Each definition supports `name`, `summary`, `description`, `parent`, `kind` (default `nav`),
+`external_docs` (an OpenAPI External Documentation Object), and `controllers`. A controller
+can appear in multiple definitions to give all its operations multiple public tags. Controllers
+without a mapping retain their reflected name as a flat tag. Explicit `operation(..., tags: [...])`
+overrides the controller mapping; these tags are declared automatically in the document too.
+Mounted controller paths and shared controllers use the same mapping regardless of mount prefix.
+
+Names must be nonempty and unique across `tags` and `tag_definitions`. Parents must exist and
+parent chains cannot contain cycles. Rendering orders parents before descendants deterministically.
+OpenAPI 3.0.x accepts controller mappings and flat descriptions, but rejects parents and omits the
+3.2-only `summary` and `kind` fields. Use 3.2.x for native hierarchical tags.
+
+### Automatic route tag collection
+
+Register parent groups beside the route domain that owns them. Parent groups declare hierarchy
+but are not added to operation tags:
+
+```v ignore
+fn (mut app App) routes_base(mut ctx Context) {
+    app.register_openapi_tag_group(veb.OpenApiTagGroup{
+        name:        'base'
+        summary:     'Base data'
+        description: 'Currencies, languages and shared reference data.'
+    })
+    app.register_controller[Currency, Context]('/base/currency', mut currency, mut ctx)
+}
+```
+
+Annotate a mounted controller to map all of its operations to one leaf tag:
+
+```v ignore
+@[veb.OpenApiControllerTag('base.currency', 'Currencies', 'base')]
+pub struct Currency {}
+```
+
+Use one `@[veb.OpenApiTagProvider]` method when a controller needs multiple leaves:
+
+```v ignore
+@[veb.OpenApiTagProvider]
+fn (app &Currency) openapi_tags() []veb.OpenApiTagConfig {
+    return [
+        veb.OpenApiTagConfig{
+            name:    'base.currency'
+            summary: 'Currencies'
+            parent:  'base'
+        },
+        veb.OpenApiTagConfig{
+            name: 'reference-data'
+        },
+    ]
+}
+```
+
+Automatic tags merge with explicit `tag_definitions`. Identical declarations are deduplicated,
+the same leaf used by multiple controllers merges their mappings, and conflicting metadata is
+rejected. Only controllers reachable from the current route dispatcher and its conditional build
+are collected. Repeated mounts do not duplicate controller mappings. Missing parents and cycles
+are validation errors, and deterministic rendering keeps parents before descendants.

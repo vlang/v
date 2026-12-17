@@ -165,11 +165,8 @@ fn create_server_socket(server &Server) !C.SOCKET {
 		return error(wsa_error_message('WSASocketW'))
 	}
 
-	opt := 1
-	if C.v_fasthttp_setsockopt(server_fd, C.SOL_SOCKET, C.SO_REUSEADDR, voidptr(&opt), sizeof(opt)) < 0 {
-		close_socket(server_fd)
-		return error(wsa_error_message('setsockopt SO_REUSEADDR'))
-	}
+	// No SO_REUSEADDR: on Windows it lets a second server bind a port that is
+	// already listening, and Windows rebinds recently used addresses without it.
 	if addr.family() == .ip6 {
 		ipv6_only := 0
 		C.v_fasthttp_setsockopt(server_fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, voidptr(&ipv6_only), sizeof(ipv6_only))
@@ -306,6 +303,8 @@ fn (mut conn IocpConn) open_response_file(path string) bool {
 	conn.close_response_file()
 	st := os.stat(path) or { return false }
 	path_wide := path.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(path_wide) } }
 	handle := C.CreateFileW(path_wide, C.GENERIC_READ, C.FILE_SHARE_READ, 0, C.OPEN_EXISTING, C.FILE_ATTRIBUTE_NORMAL, 0)
 	if handle == C.INVALID_HANDLE_VALUE || handle == unsafe { nil } {
 		return false

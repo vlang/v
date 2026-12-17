@@ -6,35 +6,23 @@ import time
 import v.cmdexec
 import v.vmod
 
-// native_backend_replacement_message explains how to replace the removed native backend option.
-pub const native_backend_replacement_message = '`-b native` has been replaced by `-b arm64` and `-b x64`.\n' +
-	'Enable ARM64 support with `v -compile-backend arm64 self`, then use `v -b arm64 -gc none file.v`.\n' +
-	'On Linux AMD64, first run `v -compile-backend x64 self`, then `v -b x64 file.v`.'
-
-const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
-const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
-const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
-const macos_v3_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
-const macos_v3_caller_no_fallback_env = 'V_MACOS_V3_CALLER_NO_FALLBACK'
-const macos_v3_caller_no_fallback_present_env = 'V_MACOS_V3_CALLER_NO_FALLBACK_PRESENT'
-const macos_v3_private_environment_names = [
-	'V_MACOS_V3_FALLBACK_FILE',
-	'V_MACOS_V3_C_ERROR_DIR',
-	'V_MACOS_V3_SOURCE_MANIFEST',
+const macos_v_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
+const macos_v_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
+const macos_v_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
+const macos_v_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
+const macos_v_private_environment_names = [
 	'V_MACOS_V3_VHASH',
 	'V_MACOS_V3_VCURRENT_HASH',
 	'V_MACOS_V3_EMBEDDED',
-	'V_MACOS_V3_RETRY',
 	'V3_CRUN_BUILD_IDENTITY',
 	'V3_INTERNAL_RESTART',
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
-	macos_v3_caller_vexe_env,
-	macos_v3_caller_vexe_present_env,
-	macos_v3_caller_vchild_env,
-	macos_v3_caller_vchild_present_env,
-	macos_v3_caller_no_fallback_env,
-	macos_v3_caller_no_fallback_present_env,
+	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
+	macos_v_caller_vexe_env,
+	macos_v_caller_vexe_present_env,
+	macos_v_caller_vchild_env,
+	macos_v_caller_vchild_present_env,
 ]
 
 // Subsystem selects the Windows executable subsystem.
@@ -47,38 +35,58 @@ pub enum Subsystem {
 // Preferences represents preferences data used by pref.
 pub struct Preferences {
 pub mut:
-	verbose        bool
-	no_parallel    bool
-	output_file    string
-	target         Target = host_target()
-	user_defines   []string
-	compile_values map[string]string
-	backend        string = 'c'
+	verbose bool
+	// show_regalloc_stats asks the native backends to report register
+	// allocation statistics after code generation.
+	show_regalloc_stats bool
+	no_parallel         bool
+	output_file         string
+	target              Target = host_target()
+	user_defines        []string
+	compile_values      map[string]string
+	backend             string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
-	fastc_native_bridge   bool
-	ccompiler             string = 'gcc'
-	c99                   bool
+	fastc_native_bridge bool
+	ccompiler           string = 'gcc'
+	// c_std is the selected ISO or GNU C standard, e.g. "c11" or "gnu11".
+	// Empty keeps the historical gnu11 default.
+	c_std string
+	// c_extensions overrides the extension mode of c_std: "iso" or "gnu".
+	// Empty means the extension mode is taken from c_std itself.
+	c_extensions string
+	// cxx_std is the C++ standard used for C++ helper objects, e.g. "gnu++17".
+	// Empty keeps the historical gnu++17 default.
+	cxx_std string
+	// error_c_std_downgrade promotes per-compiler standard downgrades to errors.
+	error_c_std_downgrade bool
+	// no_std suppresses V's language-standard switch for C and C++ units.
+	no_std                bool
 	force_bounds_checking bool
-	enable_globals        bool
-	vroot                 string = detect_vroot()
-	vexe                  string = detect_vexe()
-	vhash                 string
-	vcurrent_hash         string
-	selfhost              bool
-	building_v            bool // compiling the V compiler itself: no generics, skip monomorphization
-	is_prod               bool
-	warn_about_allocs     bool
-	is_debug              bool
-	is_test               bool // at least one compatible user test file is being compiled
-	is_fmt                bool // preserve source-only syntax needed by the V formatter
-	migrate_json2         bool // rewrite supported legacy json calls while formatting
-	is_livemain           bool
-	is_liveshared         bool
-	is_shared             bool
-	subsystem             Subsystem
-	no_builtin            bool
-	no_preludes           bool
-	module_search_paths   []string
+	// checked_unsafe keeps runtime bounds checks inside `unsafe` blocks and
+	// `[direct_array_access]` functions, for auditing and hardening builds.
+	checked_unsafe      bool
+	check_overflow      bool // require panic-on-overflow semantics for integer arithmetic
+	enable_globals      bool
+	vroot               string = detect_vroot()
+	vexe                string = detect_vexe()
+	vhash               string
+	vcurrent_hash       string
+	selfhost            bool
+	building_v          bool // compiling the V compiler itself: no generics, skip monomorphization
+	is_prod             bool
+	warn_about_allocs   bool
+	is_debug            bool
+	is_test             bool // at least one compatible user test file is being compiled
+	is_fmt              bool // preserve source-only syntax needed by the V formatter
+	meta_limit          u64 = 1_000_000 // maximum interpreter steps per compile-time expression
+	migrate_json2       bool // rewrite supported legacy json calls while formatting
+	is_livemain         bool
+	is_liveshared       bool
+	is_shared           bool
+	subsystem           Subsystem
+	no_builtin          bool
+	no_preludes         bool
+	module_search_paths []string
 	// module_resolution_root is the directory that owns the entry sources. It
 	// distinguishes a project's retired `modules/` lookup level from a project
 	// whose own root happens to carry that name.
@@ -95,6 +103,9 @@ pub mut:
 	// explicit capability so guarded stdlib assembly selects its software path.
 	supports_inline_asm            bool
 	preserve_comptime_conditionals bool
+	// preserve_fn_contracts retains source clauses for verification tools. Normal
+	// compilation lowers them to assertions after validating their restricted scope.
+	preserve_fn_contracts bool
 	// exclude holds the `-exclude` glob patterns, already expanded for `@vroot`,
 	// `@vlib` and `@vmodules`. A source file whose path matches one of them is
 	// dropped from every directory listing, e.g. `-exclude @vlib/math/*.c.v`
@@ -107,6 +118,9 @@ pub mut:
 	// raw_vsh_file is the real path of an input without the `.vsh` extension that
 	// is still compiled as a V script (`-raw-vsh-tmp-prefix`).
 	raw_vsh_file string
+	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
+	// When set, ORM statements are checked against the columns of that snapshot.
+	orm_schema_file string
 pub:
 	build_date      string
 	build_time      string
@@ -116,13 +130,19 @@ pub mut:
 	hot_fn string
 }
 
-// without_excluded returns files, minus the ones matched by a `-exclude` pattern.
+// without_excluded returns files minus explicit exclusions and hosted math
+// overrides that a syscall-only freestanding C build cannot link.
 pub fn (p &Preferences) without_excluded(files []string) []string {
-	if p.exclude.len == 0 {
+	pure_math := p.backend == 'c' && (p.target.os == 'linux' || (p.target.os == 'macos' && p.target.arch == 'amd64')) && 'freestanding' in p.user_defines
+	if p.exclude.len == 0 && !pure_math {
 		return files
 	}
+	math_dir := if pure_math { os.join_path(p.vroot, 'vlib', 'math') } else { '' }
 	mut kept := []string{cap: files.len}
 	for file in files {
+		if pure_math && file.ends_with('.c.v') && os.dir(file) == math_dir {
+			continue
+		}
 		mut is_excluded := false
 		for pattern in p.exclude {
 			if file.match_glob(pattern) {
@@ -181,6 +201,21 @@ pub fn host_arch() string {
 		return 'x86'
 	} $else {
 		return 'unknown'
+	}
+}
+
+// native_backend returns the native backend for the compiler's host architecture.
+pub fn native_backend() string {
+	return native_backend_for_arch(host_arch())
+}
+
+// native_backend_for_arch returns the native backend for the requested architecture.
+// Unsupported architectures retain `native` so the driver can diagnose the target.
+pub fn native_backend_for_arch(arch string) string {
+	return match normalized_arch(arch.trim_space().to_lower()) {
+		'amd64' { 'amd64' }
+		'arm64' { 'arm64' }
+		else { 'native' }
 	}
 }
 
@@ -266,17 +301,99 @@ pub fn new_preferences() &Preferences {
 	}
 }
 
+// c_standard_values is the complete set of accepted -std values. ISO spellings
+// select strict C; GNU spellings select the same standard with GNU extensions.
+pub fn c_standard_values() []string {
+	return ['c89', 'c90', 'c99', 'c11', 'c17', 'c23', 'gnu89', 'gnu90', 'gnu99', 'gnu11', 'gnu17',
+		'gnu23']
+}
+
+// cxx_standard_values is the complete set of accepted -cxx-std values.
+pub fn cxx_standard_values() []string {
+	return ['c++11', 'c++14', 'c++17', 'c++20', 'c++23', 'gnu++11', 'gnu++14', 'gnu++17', 'gnu++20',
+		'gnu++23']
+}
+
+// cxx_std_is_valid reports whether a -cxx-std value is accepted.
+pub fn cxx_std_is_valid(cxx_std string) bool {
+	return cxx_std.to_lower() in cxx_standard_values()
+}
+
+// c_extension_values is the complete set of accepted -c-extensions values.
+pub fn c_extension_values() []string {
+	return ['iso', 'gnu']
+}
+
+// c_std_is_valid reports whether a -std value is accepted.
+pub fn c_std_is_valid(c_std string) bool {
+	return c_std.to_lower() in c_standard_values()
+}
+
+// c_extensions_is_valid reports whether a -c-extensions value is accepted.
+pub fn c_extensions_is_valid(c_extensions string) bool {
+	return c_extensions.to_lower() in c_extension_values()
+}
+
+// c_std_is_strict reports whether extensions are disabled for the selection.
+// An empty selection keeps the historical gnu11 default.
+pub fn c_std_is_strict(c_std string, c_extensions string) bool {
+	if c_extensions == 'iso' {
+		return true
+	}
+	if c_extensions == 'gnu' {
+		return false
+	}
+	return c_std != '' && !c_std.to_lower().starts_with('gnu')
+}
+
+// c_std_version returns the numeric year of a C standard. Both "c89" and
+// "gnu89" report 89. An empty or unknown selection reports 0.
+pub fn c_std_version(c_std string) int {
+	mut text := c_std.trim_space().to_lower()
+	if text !in c_standard_values() {
+		return 0
+	}
+	if text.starts_with('gnu') {
+		text = text[3..]
+	} else if text.starts_with('c') {
+		text = text[1..]
+	}
+	return if text.is_int() { text.int() } else { 0 }
+}
+
+// c_effective_standard combines the selected standard and extension mode into
+// the spelling passed to the C compiler. An empty selection keeps gnu11.
+pub fn c_effective_standard(c_std string, c_extensions string) string {
+	selected := if c_std.trim_space() == '' { 'gnu11' } else { c_std.trim_space().to_lower() }
+	version := c_std_version(selected)
+	mut gnu := selected.starts_with('gnu')
+	if c_extensions == 'gnu' {
+		gnu = true
+	} else if c_extensions == 'iso' {
+		gnu = false
+	}
+	prefix := if gnu { 'gnu' } else { 'c' }
+	return '${prefix}${version}'
+}
+
+// c_runtime_standard returns the same effective dialect for every C translation unit.
+// Native helpers must never silently use a newer language standard than the program.
+pub fn c_runtime_standard(c_std string, c_extensions string) string {
+	return c_effective_standard(c_std, c_extensions)
+}
+
 // option_may_consume_value reports whether an option can consume the following argument.
 pub fn option_may_consume_value(option string) bool {
 	return option in ['-wasm-stack-top', '-arch', '-assert', '-e', '-subsystem', '-icon', '--icon',
 		'-seticon', '--seticon', '-gc', '-print_autofree_vars_in_fn', '-trace-fns', '-prof', '-profile',
-		'-cov', '-coverage', '-profile-fns', '-bug-report-url', '-run-only', '-exclude', '-file-list',
-		'-test-runner', '-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines',
-		'-generate-c-project', '-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags',
-		'-d', '-define', '-message-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++',
-		'-checker-match-exhaustive-cutoff-limit', '-o', '-output', '-b', '-backend', '-compile-backend',
-		'--compile-backend', '-path', '-bare-builtin-dir', '-custom-prelude', '-raw-vsh-tmp-prefix',
-		'-cmain', '-line-info', '-memory-limit', '--memory-limit']
+		'-cov', '-coverage', '-profile-fns', '-run-only', '-exclude', '-file-list', '-test-runner',
+		'-dump-c-flags', '-dump-modules', '-dump-files', '-dump-defines', '-generate-c-project',
+		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
+		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
+		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
+		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
+		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
+		'--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
@@ -286,39 +403,31 @@ fn two_digits(value int) string {
 	return value.str()
 }
 
-// has_macos_v3_caller_environment reports whether the macOS driver transported
+// has_macos_v_caller_environment reports whether the macOS driver transported
 // the environment that should remain visible to compiled programs.
-pub fn has_macos_v3_caller_environment() bool {
-	return os.getenv(macos_v3_caller_vexe_present_env) in ['0', '1']
-		&& os.getenv(macos_v3_caller_vchild_present_env) in ['0', '1']
+pub fn has_macos_v_caller_environment() bool {
+	return os.getenv(macos_v_caller_vexe_present_env) in ['0', '1']
+		&& os.getenv(macos_v_caller_vchild_present_env) in ['0', '1']
 }
 
-// macos_v3_caller_env_value returns the caller-visible value for compile-time `$env`.
-pub fn macos_v3_caller_env_value(name string) string {
-	if name in macos_v3_private_environment_names {
+// macos_v_caller_env_value returns the caller-visible value for compile-time `$env`.
+pub fn macos_v_caller_env_value(name string) string {
+	if name in macos_v_private_environment_names {
 		return ''
 	}
-	if !has_macos_v3_caller_environment() {
+	if !has_macos_v_caller_environment() {
 		return os.getenv(name)
 	}
 	if name == 'VEXE' {
-		return if os.getenv(macos_v3_caller_vexe_present_env) == '1' {
-			os.getenv(macos_v3_caller_vexe_env)
+		return if os.getenv(macos_v_caller_vexe_present_env) == '1' {
+			os.getenv(macos_v_caller_vexe_env)
 		} else {
 			''
 		}
 	}
 	if name == 'VCHILD' {
-		return if os.getenv(macos_v3_caller_vchild_present_env) == '1' {
-			os.getenv(macos_v3_caller_vchild_env)
-		} else {
-			''
-		}
-	}
-	if name == 'V_MACOS_V3_NO_FALLBACK'
-		&& os.getenv(macos_v3_caller_no_fallback_present_env) in ['0', '1'] {
-		return if os.getenv(macos_v3_caller_no_fallback_present_env) == '1' {
-			os.getenv(macos_v3_caller_no_fallback_env)
+		return if os.getenv(macos_v_caller_vchild_present_env) == '1' {
+			os.getenv(macos_v_caller_vchild_env)
 		} else {
 			''
 		}
@@ -326,23 +435,20 @@ pub fn macos_v3_caller_env_value(name string) string {
 	return os.getenv(name)
 }
 
-// macos_v3_caller_environment returns the environment that delegated run children should see.
-pub fn macos_v3_caller_environment() map[string]string {
+// macos_v_caller_environment returns the environment that delegated run children should see.
+pub fn macos_v_caller_environment() map[string]string {
 	mut environment := os.environ()
-	if has_macos_v3_caller_environment() {
-		restore_macos_v3_caller_environment_value(mut environment, 'VEXE', macos_v3_caller_vexe_env, macos_v3_caller_vexe_present_env)
-		restore_macos_v3_caller_environment_value(mut environment, 'VCHILD', macos_v3_caller_vchild_env, macos_v3_caller_vchild_present_env)
+	if has_macos_v_caller_environment() {
+		restore_macos_v_caller_environment_value(mut environment, 'VEXE', macos_v_caller_vexe_env, macos_v_caller_vexe_present_env)
+		restore_macos_v_caller_environment_value(mut environment, 'VCHILD', macos_v_caller_vchild_env, macos_v_caller_vchild_present_env)
 	}
-	if os.getenv(macos_v3_caller_no_fallback_present_env) in ['0', '1'] {
-		restore_macos_v3_caller_environment_value(mut environment, 'V_MACOS_V3_NO_FALLBACK', macos_v3_caller_no_fallback_env, macos_v3_caller_no_fallback_present_env)
-	}
-	for name in macos_v3_private_environment_names {
+	for name in macos_v_private_environment_names {
 		environment.delete(name)
 	}
 	return environment
 }
 
-fn restore_macos_v3_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
+fn restore_macos_v_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
 	if os.getenv(present_name) == '1' {
 		environment[name] = os.getenv(value_name)
 	} else {
@@ -358,9 +464,23 @@ fn target_build_time() time.Time {
 	return time.unix_nanosecond(source_date_epoch.i64(), 0)
 }
 
-// detect_vroot resolves detect vroot information for pref.
+// detect_vroot uses the build checkout for cached tools and the installed checkout for compilers.
 fn detect_vroot() string {
 	baked_root := @VMODROOT
+	$if v_cached_tool ? {
+		// A cache may be inside an unrelated checkout. Its ancestors are not
+		// the source tree that supplied this tool's compiler and standard library.
+		if baked_root.len > 0 {
+			return baked_root
+		}
+	}
+	executable := os.executable()
+	if executable.len > 0 {
+		vroot := detect_vroot_from(os.real_path(executable))
+		if vroot.len > 0 {
+			return vroot
+		}
+	}
 	if baked_root.len > 0 {
 		return baked_root
 	}
@@ -475,11 +595,17 @@ pub fn (p &Preferences) get_module_path(mod string, importing_file_path string) 
 	if vlib_path := module_path_from_search_root(mod, mod_path, vlib_root) {
 		return vlib_path
 	}
-	// 4. ~/.vmodules (or $VMODULES)
+	// 4. workspace siblings: explicitly selected members take precedence over
+	// ambient installed modules, so a local edit is what the workspace builds.
+	sibling_path := workspace_sibling_module_path(mod, importing_file_path)
+	if sibling_path != '' {
+		return sibling_path
+	}
+	// 5. ~/.vmodules (or $VMODULES)
 	if vmodules_path := module_path_from_search_root(mod, mod_path, vmodules_dir()) {
 		return vmodules_path
 	}
-	// 5. walk up the parent directories of the importing file, like V1's
+	// 6. walk up the parent directories of the importing file, like V1's
 	// Builder.find_module_path. This finds sibling projects: e.g. importing
 	// `viper` from ~/code/doka/doka.v resolves to ~/code/viper.
 	// The retired `modules/` namespace is passed by on the way: what it holds is
@@ -602,6 +728,71 @@ fn module_path_from_search_root(mod string, mod_path string, search_root string)
 	if dir_is_module(path) {
 		return path
 	}
+	// A `base_url` manifest moves the module's sources (submodules included)
+	// under its source folder, so `foo.bar` lives at `foo/src/bar`.
+	redirected := base_url_redirected_module_candidate(search_root, mod)
+	if redirected != '' {
+		if dir_is_module(redirected) {
+			return redirected
+		}
+	}
+	return none
+}
+
+// base_url_redirected_module_candidate maps `mod` to the directory its submodule
+// would live in when the top-level module below `search_root` redirects its
+// sources with `base_url` in its `v.mod`. It returns '' when no manifest below
+// `search_root` owns a prefix of `mod`. The longest prefix wins, so a dotted
+// manifest name resolves before a shorter one.
+pub fn base_url_redirected_module_candidate(search_root string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	parts := mod.split('.')
+	for prefix_len := parts.len - 1; prefix_len >= 1; prefix_len-- {
+		top_dir := os.join_path_single(search_root, parts[..prefix_len].join(os.path_separator))
+		candidate := base_url_submodule_candidate(top_dir, mod)
+		if candidate != '' {
+			if os.is_dir(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ''
+}
+
+// base_url_submodule_candidate maps `mod` into the `base_url` source folder of
+// the module in `top_dir`. It returns '' when `top_dir` holds no `v.mod` with a
+// `base_url` that owns a prefix of `mod`.
+pub fn base_url_submodule_candidate(top_dir string, mod string) string {
+	if !mod.contains('.') {
+		return ''
+	}
+	vmod_path := os.join_path_single(top_dir, 'v.mod')
+	if !os.is_file(vmod_path) {
+		return ''
+	}
+	manifest := vmod.from_file(vmod_path) or { return '' }
+	if manifest.base_url == '' || manifest.name == '' {
+		return ''
+	}
+	tail := mod_tail_after_manifest_name(mod, manifest.name) or { return '' }
+	if tail == '' {
+		return ''
+	}
+	return os.join_path_single(manifest.source_root(top_dir), tail.replace('.', os.path_separator))
+}
+
+// mod_tail_after_manifest_name strips the owning manifest name from `mod`:
+// `foo.bar` under manifest `foo` leaves `bar`. Anything else is not owned by
+// that manifest.
+fn mod_tail_after_manifest_name(mod string, manifest_name string) ?string {
+	if mod == manifest_name {
+		return ''
+	}
+	if mod.starts_with(manifest_name + '.') {
+		return mod[manifest_name.len + 1..]
+	}
 	return none
 }
 
@@ -669,7 +860,9 @@ fn module_alias_target_from_source(source string) ?string {
 	return target
 }
 
-fn vmod_root_for_dir(start string) ?string {
+// vmod_root_for_dir returns the nearest directory at or above `start` that holds a `v.mod`.
+// A `.v.mod.stop` marker or a `.git`, `.hg` or `.svn` entry ends the walk.
+pub fn vmod_root_for_dir(start string) ?string {
 	mut dir := os.real_path(start)
 	for dir.len > 0 {
 		if os.is_file(os.join_path_single(dir, 'v.mod')) {
@@ -682,6 +875,63 @@ fn vmod_root_for_dir(start string) ?string {
 		dir = os.parent_dir(dir)
 	}
 	return none
+}
+
+// check_vprod_requirement rejects a project that requires a production build of V
+// when this compiler was built without -prod.
+pub fn check_vprod_requirement(input string) ! {
+	$if !prod {
+		dir := if os.is_dir(input) { input } else { os.dir(input) }
+		root := vmod_root_for_dir(dir) or { return }
+		path := os.join_path_single(root, 'v.mod')
+		manifest := vmod.from_file(path) or { return }
+		if manifest.require_vprod {
+			return error('${path}: require_vprod requires a V compiler built with -prod. Rebuild V with `v -prod self`.')
+		}
+	}
+}
+
+// workspace_sibling_module_path resolves `mod` against the members of the
+// nearest workspace root above the importing file, matched by manifest name.
+// It returns '' when the importer sits outside a workspace, when no member
+// declares the name, or when the match holds no usable sources. Directory
+// layout matches are left to the other search steps; this covers members whose
+// directory does not mirror their import name, and root files importing
+// members by name.
+pub fn workspace_sibling_module_path(mod string, importing_file_path string) string {
+	if importing_file_path.len == 0 {
+		return ''
+	}
+	root := vmod.nearest_workspace_root(os.dir(os.real_path(importing_file_path)))
+	if root == '' {
+		return ''
+	}
+	manifest := vmod.from_file(os.join_path_single(root, 'v.mod')) or { return '' }
+	if manifest.workspaces.len == 0 {
+		return ''
+	}
+	for member_dir in vmod.workspace_member_dirs(root, manifest) {
+		member_manifest := vmod.from_file(os.join_path_single(member_dir, 'v.mod')) or {
+			continue
+		}
+		if member_manifest.name == '' {
+			continue
+		}
+		if member_manifest.name == mod {
+			if dir_is_module(member_dir) {
+				return member_dir
+			}
+			continue
+		}
+		if mod.starts_with(member_manifest.name + '.') {
+			remainder := mod[member_manifest.name.len + 1..].replace('.', os.path_separator)
+			candidate := os.join_path_single(member_dir, remainder)
+			if dir_is_module(candidate) {
+				return candidate
+			}
+		}
+	}
+	return ''
 }
 
 // vlib_module_path maps an import name to its directory below vlib.
@@ -698,11 +948,8 @@ fn dir_is_module(dir string) bool {
 	if dir.len == 0 || !os.is_dir(dir) {
 		return false
 	}
-	entries := os.ls(dir) or { return false }
-	for entry in entries {
-		if entry.ends_with('.v') {
-			return true
-		}
+	if dir_has_v_entry(dir) or { return false } {
+		return true
 	}
 	manifest := vmod.from_file(os.join_path_single(dir, 'v.mod')) or { return false }
 	source_root := manifest.source_root(dir)
@@ -1065,7 +1312,7 @@ pub fn is_test_file_for_backend(path string, backend string) bool {
 		if backend_suffix == 'native' {
 			// `.native.v` is the backend-specific file suffix shared by the
 			// architecture code generators.
-			return backend in ['native', 'arm64', 'x64']
+			return backend in ['native', 'arm64', 'amd64', 'x64']
 		}
 		return backend_suffix == backend
 	}
@@ -1324,6 +1571,8 @@ pub fn tcc_with_prod_requested_in(args []string, cwd string) bool {
 		arg := args[i]
 		if arg == '-prod' {
 			prod = true
+		} else if arg == '-native' {
+			backend = 'native'
 		} else if arg in ['-cc', '-b', '-backend'] && i + 1 < args.len {
 			i++
 			if arg == '-cc' { ccompiler = args[i] } else { backend = args[i] }
@@ -1364,7 +1613,17 @@ pub fn ccompiler_is_tinycc(ccompiler string) bool {
 	return ccompiler_is_tinycc_in(ccompiler, os.getwd())
 }
 
+// ccompiler_is_tinycc_knowing is ccompiler_is_tinycc, for callers that asked compilers for their
+// version already: `versions` has what `--version` answered, by the resolved path of the compiler.
+pub fn ccompiler_is_tinycc_knowing(ccompiler string, versions map[string]os.Result) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, os.getwd(), versions)
+}
+
 fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
+	return ccompiler_is_tinycc_in_knowing(ccompiler, cwd, map[string]os.Result{})
+}
+
+fn ccompiler_is_tinycc_in_knowing(ccompiler string, cwd string, versions map[string]os.Result) bool {
 	work_folder := if cwd == '' { os.getwd() } else { cwd }
 	path := ccompiler_path_in(ccompiler, work_folder)
 	if path == '' {
@@ -1385,8 +1644,29 @@ fn ccompiler_is_tinycc_in(ccompiler string, cwd string) bool {
 		if !os.is_executable(resolved) { return false }
 	}
 	for flag in ['--version', '-v'] {
-		version := cmdexec.run_in(resolved, [flag], work_folder).output
+		version := if flag == '--version' && resolved in versions {
+			versions[resolved].output
+		} else {
+			cmdexec.run_in(resolved, [flag], work_folder).output
+		}
 		if ccompiler_version_is_tinycc(version) {
+			return true
+		}
+		if ccompiler_version_is_gcc_or_clang(version) {
+			return false
+		}
+	}
+	return false
+}
+
+// ccompiler_version_is_gcc_or_clang reports whether `output` has the version line of Clang, or
+// the copyright line of GCC. A TinyCC has neither of them.
+fn ccompiler_version_is_gcc_or_clang(output string) bool {
+	for line in output.split_into_lines() {
+		banner := line.trim_space()
+		if banner.starts_with('clang version ') || banner.contains(' clang version ')
+			|| (banner.starts_with('Copyright (C) ')
+				&& banner.ends_with(' Free Software Foundation, Inc.')) {
 			return true
 		}
 	}
@@ -1623,17 +1903,17 @@ pub fn comptime_flag_value(p &Preferences, name string) bool {
 			return p.is_test
 		}
 		'native', 'builtin_write_buf_to_fd_should_use_c_write' {
-			return p.backend in ['arm64', 'x64']
+			return p.backend in ['arm64', 'amd64', 'x64']
 		}
 		'gcc', 'clang', 'mingw', 'msvc', 'cplusplus' {
 			return p.backend == 'c' && p.ccompiler == name
 		}
 		'tinyc' {
-			return p.backend in ['arm64', 'x64']
+			return p.backend in ['arm64', 'amd64', 'x64']
 				|| (p.backend in ['c', 'fastc'] && p.ccompiler == 'tinyc')
 		}
 		'no_backtrace' {
-			return p.backend in ['arm64', 'x64'] || name in p.user_defines
+			return p.backend in ['arm64', 'amd64', 'x64'] || name in p.user_defines
 		}
 		else {
 			return name in p.user_defines
@@ -1759,12 +2039,10 @@ pub fn comptime_flag_is_target_dependent(name string) bool {
 // comptime_optional_flag_value supports comptime optional flag value handling for pref.
 pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'new_int' {
-		// SSA currently lowers `int` to i32, including array and string headers.
-		// Its builtin limits must use that width even on a 64-bit target.
-		if p.backend in ['arm64', 'x64'] {
-			return false
+		// SSA lowers `int` to the target pointer width, just like the C backend.
+		if p.backend in ['arm64', 'amd64', 'x64'] {
+			return p.target.pointer_bits == 64
 		}
-		// The C backend lowers `int` to the target pointer width.
 		return p.target.pointer_bits == 64 || name in p.user_defines
 	}
 	// Test mode is added internally to `user_defines`, but `$if test ?` only asks
@@ -1773,9 +2051,8 @@ pub fn comptime_optional_flag_value(p &Preferences, name string) bool {
 	if name == 'test' && name !in p.compile_values {
 		return false
 	}
-	// Builtin spells its native backend check `$if native ?`, because the V1
-	// compatibility compiler, which still checks some fixtures, knows `native`
-	// only as a define. Here it also names the backend, as in `$if native`.
+	// Builtin spells its native backend check `$if native ?`, because the portable
+	// bootstrap knows `native` only as a define. Here it also names the backend, as in `$if native`.
 	if name == 'native' {
 		return comptime_flag_value(p, name) || name in p.user_defines
 	}
@@ -1787,6 +2064,11 @@ pub fn comptime_pkgconfig_value(name string) bool {
 	packages := cmdexec.split_args(name) or { return false }
 	if packages.len == 0 {
 		return false
+	}
+	// The module cache keys a source only by the answers its conditions asked for.
+	note_pkgconfig_condition(name)
+	for package in packages {
+		note_pkgconfig_condition(package)
 	}
 	mut args := ['--exists']
 	args << packages

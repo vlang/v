@@ -112,6 +112,12 @@ fn test_mail_boundaries_match_whole_lines_and_ignore_preamble_epilogue() {
 	assert parsed.attachments.len == 0
 }
 
+fn assert_attachment_payload(data []u8, expected string) {
+	// Borrow the expected bytes only for this comparison, including any embedded NULs.
+	expected_bytes := unsafe { expected.str.vbytes(expected.len) }
+	assert data == expected_bytes
+}
+
 fn test_mail_binary_attachment_payload_is_preserved() {
 	payload := 'binary\x00\r\nbytes\rbare\nend'
 	raw := 'Content-Type: multipart/mixed; boundary="x"\r\n\r\n' +
@@ -120,7 +126,7 @@ fn test_mail_binary_attachment_payload_is_preserved() {
 		'Content-Transfer-Encoding: binary\r\n\r\n${payload}\r\n--x--\r\n'
 	parsed := parse(raw)!
 	assert parsed.attachments.len == 1
-	assert parsed.attachments[0].data == payload.bytes()
+	assert_attachment_payload(parsed.attachments[0].data, payload)
 }
 
 fn test_mail_encoding_rejects_header_injection_and_bad_boundaries() {
@@ -171,7 +177,7 @@ fn test_mail_mixed_body_uses_nested_alternatives() {
 fn test_mail_lf_headers_do_not_consume_binary_body_separator() {
 	payload := 'first\r\n\r\nlast'
 	parsed := parse('Content-Type: application/octet-stream\nContent-Disposition: attachment; filename="x"\nContent-Transfer-Encoding: binary\n\n${payload}')!
-	assert parsed.attachments[0].data == payload.bytes()
+	assert_attachment_payload(parsed.attachments[0].data, payload)
 }
 
 fn test_mail_multiline_base64_attachment_roundtrip() {

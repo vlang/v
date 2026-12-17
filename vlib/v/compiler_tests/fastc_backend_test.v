@@ -5,10 +5,10 @@ import strings
 import time
 import v.cmdexec
 
-const fastc_backend_v3_dir = os.dir(os.dir(@FILE))
-const fastc_backend_vlib_dir = os.dir(fastc_backend_v3_dir)
+const fastc_backend_v_dir = os.dir(os.dir(@FILE))
+const fastc_backend_vlib_dir = os.dir(fastc_backend_v_dir)
 const fastc_backend_vroot = os.dir(fastc_backend_vlib_dir)
-const fastc_backend_v3_source = os.join_path(fastc_backend_v3_dir, 'v.v')
+const fastc_backend_v_source = os.join_path(fastc_backend_v_dir, 'v.v')
 
 struct UnsupportedFastCInvocation {
 	args     []string
@@ -83,7 +83,7 @@ fn test_direct_fastc_compiler_entry_selects_selfhost_driver() {
 	linked_entry_dir := os.join_path(root, 'linked_entry')
 	os.mkdir_all(linked_entry_dir) or { panic(err) }
 	linked_entry := os.join_path(linked_entry_dir, 'v.v')
-	os.symlink(fastc_backend_v3_source, linked_entry) or { panic(err) }
+	os.symlink(fastc_backend_v_source, linked_entry) or { panic(err) }
 	direct_binary := os.join_path(root, 'v_fastc_direct')
 	direct_build := cmdexec.run_in(host_binary, ['-silent', '-b', 'fastc', '-o', direct_binary,
 		linked_entry], root)
@@ -283,16 +283,16 @@ fn main() {
 }
 
 fn test_fastc_backend_parses_directly_to_c_without_ast_fallback() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fastc_backend_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fastc_backend_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	v3_bin := os.join_path(root, 'v3')
+	v_bin := os.join_path(root, 'v3')
 	// A standalone vlib/v/v.v compiler includes the fastc backend only when it is built with it.
 	build := cmdexec.run(@VEXE, ['-gc', 'none', '-compile-backend', 'fastc', '-path',
-		'${fastc_backend_vlib_dir}|@vlib|@vmodules', '-o', v3_bin, fastc_backend_v3_source])
+		'${fastc_backend_vlib_dir}|@vlib|@vmodules', '-o', v_bin, fastc_backend_v_source])
 	assert build.exit_code == 0, build.output
 
 	collision_source := os.join_path(root, 'collision.v')
@@ -301,7 +301,7 @@ fn test_fastc_backend_parses_directly_to_c_without_ast_fallback() {
 	collision_dir := os.join_path(root, 'collision_path')
 	os.mkdir_all(collision_dir) or { panic(err) }
 	collision_output := os.join_path(collision_dir, '..', 'collision.v')
-	collision_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', collision_output,
+	collision_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', collision_output,
 		collision_source])
 	assert collision_compile.exit_code != 0
 	assert collision_compile.output.contains('fastc output path'), collision_compile.output
@@ -326,7 +326,7 @@ fn main() {
 ")
 	valid_binary := os.join_path(root, 'valid')
 	// Step lines are printed only with -show-timings (see the driver's bench setup).
-	valid_compile := cmdexec.run(v3_bin, ['-macos-v3-compat-c99', '-show-timings', '-b', 'fastc',
+	valid_compile := cmdexec.run(v_bin, ['-macos-v3-compat-c99', '-show-timings', '-b', 'fastc',
 		'-o', valid_binary, valid_source])
 	assert valid_compile.exit_code == 0, valid_compile.output
 	assert valid_compile.output.contains('fastc parse+gen'), valid_compile.output
@@ -359,7 +359,7 @@ fn main() {
 }
 ")
 	tinyc_binary := os.join_path(root, 'tinyc_comptime')
-	tinyc_compile := cmdexec.run(v3_bin,
+	tinyc_compile := cmdexec.run(v_bin,
 		['-silent', '-b', 'fastc', '-o', tinyc_binary, tinyc_source])
 	assert tinyc_compile.exit_code == 0, tinyc_compile.output
 	tinyc_run := cmdexec.run(tinyc_binary, [])
@@ -368,7 +368,7 @@ fn main() {
 
 	cross_target_os := $if windows { 'linux' } $else { 'windows' }
 	cross_c := os.join_path(root, 'cross_target.c')
-	cross_compile := cmdexec.run(v3_bin, ['-silent', '-showcc', '-b', 'fastc', '-os', cross_target_os,
+	cross_compile := cmdexec.run(v_bin, ['-silent', '-showcc', '-b', 'fastc', '-os', cross_target_os,
 		'-o', cross_c, valid_source])
 	assert cross_compile.exit_code == 0, cross_compile.output
 	assert !cross_compile.output.contains('tcc.exe'), cross_compile.output
@@ -385,7 +385,7 @@ fn main() {
 }
 ')
 	unsupported_cross_c := os.join_path(root, 'unsupported_float_print.c')
-	unsupported_cross_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-os', cross_target_os,
+	unsupported_cross_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-os', cross_target_os,
 		'-o', unsupported_cross_c, unsupported_float_source])
 	assert unsupported_cross_compile.exit_code != 0
 	assert unsupported_cross_compile.output.contains('printing value of type `float literal`'), unsupported_cross_compile.output
@@ -393,7 +393,7 @@ fn main() {
 	assert !os.exists(unsupported_cross_c)
 
 	run_c := os.join_path(root, 'run_output.c')
-	run_c_result := cmdexec.run(v3_bin,
+	run_c_result := cmdexec.run(v_bin,
 		['-silent', '-b', 'fastc', '-o', run_c, 'run', valid_source])
 	assert run_c_result.exit_code == 0, run_c_result.output
 	assert os.is_file(run_c)
@@ -401,7 +401,7 @@ fn main() {
 	run_c_source := os.read_file(run_c) or { panic(err) }
 	assert run_c_source.contains('V_FASTC_PRINT_SELECT')
 
-	run_stdout_result := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', '-', 'run', valid_source])
+	run_stdout_result := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', '-', 'run', valid_source])
 	assert run_stdout_result.exit_code == 0, run_stdout_result.output
 	assert run_stdout_result.output.contains('V_FASTC_PRINT_SELECT')
 	assert !run_stdout_result.output.ends_with('42\n15\n')
@@ -409,7 +409,7 @@ fn main() {
 	stdout_c := os.join_path(root, 'stdout.c')
 	stdout_diagnostics := os.join_path(root, 'stdout.stderr')
 	stdout_result :=
-		fastc_capture_files([v3_bin, '-b', 'fastc', '-o', '-', valid_source], stdout_c, stdout_diagnostics, map[string]string{})
+		fastc_capture_files([v_bin, '-b', 'fastc', '-o', '-', valid_source], stdout_c, stdout_diagnostics, map[string]string{})
 	assert stdout_result.exit_code == 0, stdout_result.output
 	stdout_source := os.read_file(stdout_c) or { panic(err) }
 	assert stdout_source.contains('V_FASTC_PRINT_SELECT')
@@ -428,7 +428,7 @@ fn main() {
 	cross_stdout_c := os.join_path(root, 'cross_stdout.c')
 	cross_stdout_diagnostics := os.join_path(root, 'cross_stdout.stderr')
 	cross_stdout_result :=
-		fastc_capture_files([v3_bin, '-b', 'fastc', '-os', cross_target_os, '-o', '-', valid_source], cross_stdout_c, cross_stdout_diagnostics, map[string]string{})
+		fastc_capture_files([v_bin, '-b', 'fastc', '-os', cross_target_os, '-o', '-', valid_source], cross_stdout_c, cross_stdout_diagnostics, map[string]string{})
 	assert cross_stdout_result.exit_code == 0, cross_stdout_result.output
 	cross_stdout_source := os.read_file(cross_stdout_c) or { panic(err) }
 	assert cross_stdout_source.contains('V_FASTC_PRINT_SELECT')
@@ -454,14 +454,13 @@ fn main() {
 	println(mathutil.twice(21))
 }
 ')
-	import_alias_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', module_source,
+	import_alias_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', module_source,
 		import_source])
 	assert import_alias_compile.exit_code != 0
 	assert import_alias_compile.output.contains('aliases imported source'), import_alias_compile.output
 	assert os.read_file(module_source) or { panic(err) } == module_contents
 	import_binary := os.join_path(root, 'import')
-	import_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', import_binary,
-		import_source])
+	import_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', import_binary, import_source])
 	assert import_compile.exit_code == 0, import_compile.output
 	import_run := cmdexec.run(import_binary, [])
 	assert import_run.exit_code == 0, import_run.output
@@ -475,7 +474,7 @@ fn main() {
 	println(x)
 }
 ')
-	typed_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', os.join_path(root, 'typed'),
+	typed_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', os.join_path(root, 'typed'),
 		typed_source])
 	assert typed_compile.exit_code != 0
 	assert typed_compile.output.contains('fastc parser does not support oversized decimal literal expressions'), typed_compile.output
@@ -488,7 +487,7 @@ fn main() {
 	value = 2
 }
 ')
-	immutable_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o',
+	immutable_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o',
 		os.join_path(root, 'immutable'), immutable_source])
 	assert immutable_compile.exit_code != 0
 	assert immutable_compile.output.contains('mutation of immutable or unknown name `value`'), immutable_compile.output
@@ -510,11 +509,11 @@ fn main() {
 }
 ')
 	global_binary := os.join_path(root, 'initialized_global')
-	global_without_flag := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', global_binary,
+	global_without_flag := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', global_binary,
 		global_source])
 	assert global_without_flag.exit_code != 0
 	assert global_without_flag.output.contains('use `v -enable-globals ...` to enable globals'), global_without_flag.output
-	global_compile := cmdexec.run(v3_bin, ['-silent', '-enable-globals', '-b', 'fastc', '-o',
+	global_compile := cmdexec.run(v_bin, ['-silent', '-enable-globals', '-b', 'fastc', '-o',
 		global_binary, global_source])
 	assert global_compile.exit_code == 0, global_compile.output
 	global_run := cmdexec.run(global_binary, [])
@@ -529,8 +528,8 @@ __global answer = 42
 println(answer)
 ')
 	script_global_binary := os.join_path(root, 'initialized_script_global')
-	script_global_compile := cmdexec.run(v3_bin, ['-silent', '-enable-globals', '-b', 'fastc',
-		'-o', script_global_binary, script_global_source])
+	script_global_compile := cmdexec.run(v_bin, ['-silent', '-enable-globals', '-b', 'fastc', '-o',
+		script_global_binary, script_global_source])
 	assert script_global_compile.exit_code == 0, script_global_compile.output
 	script_global_run := cmdexec.run(script_global_binary, [])
 	assert script_global_run.exit_code == 0, script_global_run.output
@@ -556,7 +555,7 @@ fn main() {
 }
 ')
 	runtime_constant_binary := os.join_path(root, 'runtime_constant')
-	runtime_constant_compile := cmdexec.run(v3_bin, ['-silent', '-enable-globals', '-b', 'fastc',
+	runtime_constant_compile := cmdexec.run(v_bin, ['-silent', '-enable-globals', '-b', 'fastc',
 		'-o', runtime_constant_binary, runtime_constant_source])
 	assert runtime_constant_compile.exit_code == 0, runtime_constant_compile.output
 	runtime_constant_run := cmdexec.run(runtime_constant_binary, [])
@@ -571,7 +570,7 @@ fn main() {
 	println(x++)
 }
 ')
-	nested_mutation_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o',
+	nested_mutation_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o',
 		os.join_path(root, 'nested_mutation'), nested_mutation_source])
 	assert nested_mutation_compile.exit_code != 0
 	assert nested_mutation_compile.output.contains('mutation `++` inside an expression'), nested_mutation_compile.output
@@ -587,8 +586,7 @@ fn main() {
 }
 ')
 	select_binary := os.join_path(root, 'select')
-	select_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', select_binary,
-		select_source])
+	select_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', select_binary, select_source])
 	assert select_compile.exit_code != 0
 	assert select_compile.output.contains('fastc parser does not support select statements'), select_compile.output
 
@@ -601,7 +599,7 @@ fn main() {
 }
 ')
 	invalid_binary := os.join_path(root, 'invalid_c')
-	invalid_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', invalid_binary,
+	invalid_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', invalid_binary,
 		invalid_c_source])
 	assert invalid_compile.exit_code != 0
 	assert invalid_compile.output.contains('missing_name'), invalid_compile.output
@@ -616,7 +614,7 @@ fn main() {
 }
 ")
 	preamble_name_binary := os.join_path(root, 'preamble_name')
-	preamble_name_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', preamble_name_binary,
+	preamble_name_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', preamble_name_binary,
 		preamble_name_source])
 	assert preamble_name_compile.exit_code != 0
 	assert preamble_name_compile.output.contains('fastc parser does not support unresolved name `puts`'), preamble_name_compile.output
@@ -634,7 +632,7 @@ fn main() {
 }
 ')
 	fallthrough_binary := os.join_path(root, 'fallthrough')
-	fallthrough_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', fallthrough_binary,
+	fallthrough_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', fallthrough_binary,
 		fallthrough_source])
 	assert fallthrough_compile.exit_code != 0
 	assert fallthrough_compile.output.contains('non-void function `value` that can fall through'), fallthrough_compile.output
@@ -706,16 +704,15 @@ fn main() {
 }
 ')
 	scoped_binary := os.join_path(root, 'scoped_and_reserved')
-	scoped_compile := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', scoped_binary,
-		scoped_source])
+	scoped_compile := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', scoped_binary, scoped_source])
 	assert scoped_compile.exit_code == 0, scoped_compile.output
 	scoped_run := cmdexec.run(scoped_binary, [])
 	assert scoped_run.exit_code == 0, scoped_run.output
 	assert scoped_run.output.trim_space() == '2\n1\n0\n1\n7\n5\n4\n6\n1\n2\n42\n3'
 
 	selfhost_binary := os.join_path(root, 'selfhost')
-	selfhost_compile := cmdexec.run(v3_bin, ['-silent', '-selfhost', '-b', 'fastc', '-o',
-		selfhost_binary, fastc_backend_v3_source])
+	selfhost_compile := cmdexec.run(v_bin, ['-silent', '-selfhost', '-b', 'fastc', '-o',
+		selfhost_binary, fastc_backend_v_source])
 	assert selfhost_compile.exit_code == 0, selfhost_compile.output
 	selfhost_collision := cmdexec.run(selfhost_binary, ['-b', 'fastc', '-o', collision_output,
 		collision_source])
@@ -813,14 +810,14 @@ fn main() {
 			expected: 'fastc parser does not support `-warn-about-allocs`'
 		},
 	] {
-		result := cmdexec.run(v3_bin, invocation.args)
+		result := cmdexec.run(v_bin, invocation.args)
 		assert result.exit_code != 0
 		assert result.output.contains(invocation.expected), result.output
 	}
 	// A test file builds as a program whose main runs its tests.
 	for discovered_source in [discovered_test_source, discovered_c_test_source] {
 		discovered_binary := discovered_source.all_before_last('.v') + '_program'
-		discovered_build := cmdexec.run(v3_bin, ['-silent', '-b', 'fastc', '-o', discovered_binary,
+		discovered_build := cmdexec.run(v_bin, ['-silent', '-b', 'fastc', '-o', discovered_binary,
 			discovered_source])
 		assert discovered_build.exit_code == 0, discovered_build.output
 		discovered_run := cmdexec.run(discovered_binary, [])

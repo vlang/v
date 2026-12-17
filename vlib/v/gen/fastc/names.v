@@ -16,7 +16,7 @@ fn fastc_type_key(module_name string, name string) string {
 }
 
 fn fastc_c_declared_type_name(type_key string) string {
-	if fastc_compact_v3_type_names {
+	if fastc_compact_v_type_names {
 		if type_key.starts_with(fastc_module_type_prefix) {
 			return 'F__' + type_key[fastc_module_type_prefix.len..].replace('.', '__')
 		}
@@ -34,7 +34,7 @@ fn fastc_c_declared_type_name(type_key string) string {
 }
 
 fn fastc_c_module_name(module_name string) string {
-	if fastc_compact_v3_type_names {
+	if fastc_compact_v_type_names {
 		return match module_name {
 			'v.gen.fastc' { 'F' }
 			'v.token' { 'T' }
@@ -130,7 +130,7 @@ fn fastc_c_global_name(key string) string {
 	if key == 'byte' {
 		return 'main__byte'
 	}
-	return fastc_c_identifier(key.replace('.', '__'))
+	return fastc_c_value_identifier(key.replace('.', '__'))
 }
 
 fn fastc_c_function_name(module_name string, name string) string {

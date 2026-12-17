@@ -97,7 +97,7 @@ fn sync_cache() {
 }
 
 fn oldv_required_tools(use_cache bool, cc string) []string {
-	mut tools := ['git', 'wc', 'make']
+	mut tools := ['git', 'wc', vgit.tcc_make_command()]
 	if os.user_os() == 'windows' {
 		if use_cache {
 			tools << 'robocopy'
@@ -213,8 +213,8 @@ fn main() {
 	if !context.show_vccommit {
 		scripting.cprintln('#################  context.commit_v: ${context.commit_v} #####################')
 	}
-	context.path_v = vgit.normalized_workpath_for_commit(context.vgo.workdir, context.commit_v)
-	context.path_vc = vgit.normalized_workpath_for_commit(context.vgo.workdir, 'vc')
+	context.path_v = vgit.normalized_workpath_for_commit(context.vgo.workdir.clone(), context.commit_v)
+	context.path_vc = vgit.normalized_workpath_for_commit(context.vgo.workdir.clone(), 'vc')
 	os.mkdir_all(context.vgo.workdir) or {
 		eprintln('Could not create work folder `${context.vgo.workdir}`: ${err}')
 		exit(2)

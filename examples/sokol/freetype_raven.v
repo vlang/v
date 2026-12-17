@@ -1,7 +1,6 @@
 import sokol.sapp
 import sokol.gfx
 import sokol.sgl
-import fontstash
 import sokol.sfons
 import os
 
@@ -54,7 +53,7 @@ const lines = text.split('\n')
 struct AppState {
 mut:
 	pass_action gfx.PassAction
-	fons        &fontstash.Context = unsafe { nil }
+	fons        &sfons.Context = unsafe { nil }
 	font_normal int
 	inited      bool
 }
@@ -73,7 +72,7 @@ fn main() {
 	pass_action.colors[0] = color_action
 	state := &AppState{
 		pass_action: pass_action
-		fons:        unsafe { nil } // &fontstash.Context(0)
+		fons:        unsafe { nil } // &sfons.Context(0)
 	}
 	title := 'V Metal/GL Text Rendering'
 	desc := sapp.Desc{
