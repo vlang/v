@@ -9314,7 +9314,13 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					} else if call_explicit_arg_count(node) > 0 {
 						params << builtin_bool_type
 					}
-					result := if in_place { builtin_void_type } else { base_type }
+					result := if in_place {
+						builtin_void_type
+					} else if receiver_is_fixed_array(clean) {
+						make_array_type(clean_array.elem_type)
+					} else {
+						base_type
+					}
 					return known_method_call('array.${fn_node.value}', params, result)
 				}
 				else {}
@@ -9323,15 +9329,6 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 		if fixed_array := tc.fixed_array_type_from_receiver(clean) {
 			if fn_node.value == 'clone' {
 				return known_method_call('array.clone', tarr1(base_type), make_array_type(fixed_array.elem_type))
-			}
-			if fn_node.value in ['sorted', 'sorted_with_compare'] {
-				mut params := tarr1(base_type)
-				if fn_node.value == 'sorted_with_compare' {
-					params << tc.array_compare_type(fixed_array.elem_type)
-				} else if call_explicit_arg_count(node) > 0 {
-					params << builtin_bool_type
-				}
-				return known_method_call('array.${fn_node.value}', params, make_array_type(fixed_array.elem_type))
 			}
 		}
 		mut array_pointers_fallback := false
@@ -10688,7 +10685,7 @@ fn array_like_type_for_method(t Type, method string) ?Array {
 		return t
 	}
 	if t is ArrayFixed {
-		if method in fixed_array_lowered_methods {
+		if method in fixed_array_lowered_methods || method in ['sorted', 'sorted_with_compare'] {
 			return Array{
 				elem_type: t.elem_type
 			}
