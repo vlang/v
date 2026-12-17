@@ -21,6 +21,9 @@ with `os.signal_opt` and values passed back to a handler. The unsupported `.stkf
 On Windows, `os.environ()` walks UTF-16 environment entries without losing non-ASCII names or
 values. If the operating system cannot provide an environment block, it returns an empty map.
 
+Windows process output preserves NUL delimiters in UTF-8 even when the output includes CRLF.
+Output that looks like UTF-16 is still decoded automatically.
+
 With the C backend, freestanding Linux AMD64/ARM64 and macOS AMD64 support live
 `setenv`, `unsetenv`, `clearenv`, `getenv_opt` and `environ` operations without libc.
 Empty inherited values remain distinct from absent variables. Updates use process-owned
