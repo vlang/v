@@ -634,6 +634,22 @@ fn test_test_launcher_builds_host_helper_and_preserves_test_target() {
 	}
 }
 
+fn test_test_runners_are_built_without_the_coverage_folder() {
+	for tool in ['vtest', 'vtest-self'] {
+		for option in ['-coverage', '-cov'] {
+			prefix := ['-no-skip-unused', option, 'covdir', '-d', 'x']
+			assert external_tool_compile_args(tool, prefix) == ['-no-skip-unused', '-d', 'x']
+			assert external_tool_build_args(tool, prefix) == ['-no-skip-unused', '-d', 'x']
+		}
+	}
+	// The tests that the runner compiles get the folder.
+	prefix := ['-coverage', 'covdir']
+	runtime_args := external_tool_runtime_args('test', prefix, ['test', 'one_test.v'])
+	assert runtime_args == [...prefix, 'test', 'one_test.v']
+	assert external_tool_compile_args('vdemo', prefix) == prefix
+	assert external_tool_compile_args('vtest', ['-d', '-coverage']) == ['-d', '-coverage']
+}
+
 fn test_host_tool_filters_preserve_other_option_operands() {
 	for value in ['-arch', '-os', '-cross', '-arch=amd64', '-os=linux', '-b', '-backend=wasm'] {
 		for option in ['-cflags', '-ldflags', '-d', '-o', '-cf'] {
