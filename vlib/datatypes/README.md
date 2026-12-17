@@ -26,6 +26,7 @@ println(stack)
 - [x] Stack (LIFO)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
+- [x] Indexed priority queue
 - [x] Set
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
@@ -42,6 +43,17 @@ smallest of the item and heap contents; an empty heap returns the item unchanged
 `replace(item)` removes the existing minimum before inserting the item and errors on an empty
 heap. `nlargest(n, items)` and `nsmallest(n, items)` return sorted copies with at most `n`
 elements; nonpositive counts return an empty array.
+
+## Indexed priority queue
+
+`new_indexed_priority_queue[K, P]()` creates an empty minimum-priority queue with unique
+keys. Keys must be valid V map keys, and priorities must support `<` with a consistent
+total order; floating-point NaN priorities are unsupported. `push(key, priority)` inserts
+a new key and errors if it already exists. `priority(key) ?P` returns the current priority,
+and `update(key, priority)` changes it while restoring heap order and errors if the key is
+missing. `peek() !K` and `pop() !K` return the key with the smallest priority; `remove(key)`
+deletes a key and returns whether it was present. `contains(key)`, `len()`, `is_empty()`,
+and `clear()` complete the container API.
 
 ## Directed graphs
 
