@@ -110,7 +110,7 @@ const cached_module_function_names = ['adler32.checksum', 'adler32.sum', 'base64
 // among them; neither is one that fits no function of vlib, which is the name of
 // something else: a temporary, a type, a keyword. `cached_declarations_test.v`
 // works this list out again too.
-const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.before_call_hook',
+const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.attrs', '*.before_call_hook',
 	'*.callstack', '*.callstack_push', '*.callstack_restore', '*.clone', '*.free', '*.json', '*.len',
 	'*__param_*', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone', '*_continue', '*_ctx',
 	'*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object', '*_source',
