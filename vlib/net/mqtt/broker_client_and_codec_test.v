@@ -1034,6 +1034,28 @@ fn test_connect_with_credentials_and_will() {
 	assert will.delay == 5 * time.second
 }
 
+fn test_connect_password_requires_username() {
+	// MQTT-3.1.2-22: the password flag must be 0 when the username flag is 0.
+	mut body := []u8{}
+	body << encode_utf8_string('MQTT')!
+	body << u8(4)
+	body << u8(0x40) // password flag only
+	body << u16_bytes(60)
+	body << encode_utf8_string('cid')!
+	body << encode_binary('pw')!
+	if _ := decode(frame(.connect, 0, body)) {
+		assert false, 'decoded CONNECT with password but no username'
+	}
+	if _ := Packet(Connect{
+		options: ConnectOptions{
+			client_id: 'cid'
+			password:  'pw'
+		}
+	}).encode(.v3_1_1) {
+		assert false, 'encoded CONNECT with password but no username'
+	}
+}
+
 fn test_publish_roundtrip() {
 	payload := [u8(`2`), `1`, `.`, `5`]
 	for qos in [QoS.at_most_once, .at_least_once, .exactly_once] {
