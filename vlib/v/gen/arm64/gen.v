@@ -3866,8 +3866,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			// A C callee declared `bool` returns a C `bool` or an `int` (glibc's
 			// isdigit gives 2048), and AAPCS64 leaves the upper half of x0
 			// unspecified. C converts the int to bool, so test w0 for nonzero.
-			g.emit32(asm_cmp_imm_w(Reg(0), 0))
-			g.emit32(asm_cset_ne(Reg(0)))
+			// A V function generated here returns its bool as 0 or 1.
+			if !g.calls_native_body(instr) {
+				g.emit32(asm_cmp_imm_w(Reg(0), 0))
+				g.emit32(asm_cset_ne(Reg(0)))
+			}
 		} else {
 			// AAPCS64 leaves the bits above a narrow integer result
 			// unspecified; a C callee's `int` (kern_return_t, u32 ports, CF
@@ -5682,4 +5685,19 @@ fn parse_arm64_int(s string) i64 {
 	}
 	wrapped := i64(n)
 	return if neg { -wrapped } else { wrapped }
+}
+
+// calls_native_body reports whether a direct call reaches a function whose
+// body this backend generates, so its results follow this backend's
+// register conventions rather than only the C ABI's.
+fn (g &Gen) calls_native_body(instr ssa.Instruction) bool {
+	if instr.op != .call || instr.operands.len == 0 {
+		return false
+	}
+	ref := g.m.values[instr.operands[0]]
+	if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len {
+		return false
+	}
+	callee := g.m.funcs[ref.index]
+	return !callee.is_c_extern && !callee.is_prototype && callee.blocks.len > 0
 }
