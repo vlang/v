@@ -13459,8 +13459,12 @@ fn (mut tc TypeChecker) ownership_clone_field_of_dropped_local(expr_id flat.Node
 	if !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
+	// A sum with a pointer variant carries a loan that moves with it. The field of an
+	// owned local can't move, because the local still drops it, so it is cloned (the
+	// clone copies an owned pointer variant and shares a borrowed one), as for
+	// `a := b.f` (see ownership_clone_autofree_owned_field_read).
 	mut seen := map[u32]bool{}
-	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
+	if root !in st.owned_vars && tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut seen) {
 		return false
 	}
 	// A structural copy cannot duplicate handles released by a custom free method.
