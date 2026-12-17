@@ -11469,6 +11469,40 @@ The same rule applies to explicitly typed global initializers when globals are e
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
 
+A function that returns a reference should not return a null one, because its callers
+expect a valid value. The compiler warns when a function that is not `@[unsafe]` returns
+`unsafe { nil }`, a `nil` inside an `unsafe` block, or a null cast such as `&Node(0)`
+as a non-option reference. Return `?&T` with `none` instead, or mark the function
+`@[unsafe]` so that its callers have to check the result inside `unsafe`.
+`voidptr`, `&u8` and `&char` results are not affected. Dereferencing such a null value,
+like `*unsafe { nil }`, is an error.
+
+```v
+struct Item {
+	id int
+}
+
+fn find(items []&Item, id int) ?&Item {
+	for item in items {
+		if item.id == id {
+			return item
+		}
+	}
+	return none
+}
+
+@[unsafe]
+fn find_or_nil(items []&Item, id int) &Item {
+	return find(items, id) or { unsafe { nil } }
+}
+
+items := [&Item{
+	id: 1
+}]
+assert find(items, 2) == none
+assert isnil(unsafe { find_or_nil(items, 2) })
+```
+
 ```v
 struct Node {
 	a &Node
