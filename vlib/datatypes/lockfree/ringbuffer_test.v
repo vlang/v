@@ -83,6 +83,26 @@ fn test_push_and_pop_many() {
 	assert a == b
 }
 
+// Empty batches must be no-ops that neither block nor move the indices.
+fn test_empty_batches_are_noops() {
+	mut r := lockfree.new_ringbuffer[int](4)
+	assert r.try_push_many([]int{}) == 0
+	mut empty := []int{}
+	assert r.try_pop_many(mut empty) == 0
+	mut result := []int{}
+	r.pop_many(mut result)
+	assert r.is_empty()
+	assert r.occupied() == 0
+}
+
+// A zero-sized request still yields a usable single-slot buffer.
+fn test_zero_size_rounds_up_to_one_slot() {
+	mut r := lockfree.new_ringbuffer[int](0)
+	assert r.capacity() == 1
+	assert r.try_push(7)
+	assert r.try_pop() or { -1 } == 7
+}
+
 // Test single producer single consumer mode
 fn test_spsc_mode() {
 	println('===== Testing SPSC Mode =====')

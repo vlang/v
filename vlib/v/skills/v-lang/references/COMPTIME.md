@@ -14,6 +14,7 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
+| `$name(args)` | call a V function at compile time |
 | `$comptime(expression)` | execute V code at compile time |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
@@ -28,8 +29,9 @@ import inside one is safe.
 
 ## Execute ordinary V functions
 
-Use `$comptime(expression)` when a result must be computed during compilation. The regular compiler
-evaluates it without an additional flag. Use `$comptime { ... }` for multiple steps.
+Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the
+same as `$comptime(sum_to(10))`. Use `$comptime(expression)` for any other expression. The regular
+compiler evaluates both without an additional flag. Use `$comptime { ... }` for multiple steps.
 The last expression gives the block its value. Runtime locals are unavailable during evaluation.
 Compilation fails if evaluation fails.
 
@@ -42,7 +44,7 @@ fn sum_to(n int) int {
 	return total
 }
 
-const total = $comptime(sum_to(10))
+const total = $sum_to(10)
 
 fn main() {
 	text := $comptime {
@@ -56,18 +58,17 @@ fn main() {
 `meta_reference_test.v` checks this example using the regular compiler. See
 [`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
 
-To select a type for a declaration, mark the function `@[comptime]` and return `type`.
+To select a type for a declaration, declare the function with `comptime fn` and return `type`.
 
 ```v
-@[comptime]
-fn word(bits int) type {
+comptime fn word(bits int) type {
 	if bits == 32 {
 		return u32
 	}
 	return u64
 }
 
-type Word = $comptime(word(32))
+type Word = $word(32)
 
 fn main() {
 	assert sizeof(Word) == 4
@@ -83,16 +84,14 @@ in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep
 insertion order.
 
 ```v
-@[comptime]
-pub fn point_type[T]() type {
+pub comptime fn point_type[T]() type {
 	return struct {
 	pub:
 		x T
 	}
 }
 
-@[comptime]
-fn columns(n int) type {
+comptime fn columns(n int) type {
 	mut s := $struct()
 	for i in 0 .. n {
 		s.add_field('col_${i}', int)
@@ -100,9 +99,9 @@ fn columns(n int) type {
 	return s
 }
 
-type Point = $comptime(point_type[int]())
-type SmallPoint = $comptime(point_type[u16]())
-type Row = $comptime(columns(2))
+type Point = $point_type[int]()
+type SmallPoint = $point_type[u16]()
+type Row = $columns(2)
 
 fn main() {
 	assert sizeof(SmallPoint) == 2

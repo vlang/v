@@ -67,11 +67,13 @@ pub fn (mut p Process) set_args(pargs []string) {
 
 // set_work_folder - set the initial working folder for the new process.
 // If you do not set it, it will reuse the current working folder of the parent process.
+// On Windows, a name after `\\?\` is taken as it is. A process can't start in a folder whose name
+// ends in exactly one dot, or below one, so that is the same error as a missing folder.
 pub fn (mut p Process) set_work_folder(path string) {
 	if p.status != .not_started {
 		return
 	}
-	p.work_folder = real_path(path)
+	p.work_folder = real_path_keep_prefix(path)
 	return
 }
 

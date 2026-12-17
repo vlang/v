@@ -158,10 +158,10 @@
           TlsSetValue(_vgc_cache_idx_slot, value);
       }
   }
-#elif defined(__TINYC__) && defined(__APPLE__)
+#elif defined(__TINYC__)
   // TinyCC's Mach-O output has no working thread-local storage: writing a `__thread` variable
-  // crashes. Keep the index in a pthread key instead, stored as idx + 1 so that a thread
-  // without a value reads -1.
+  // crashes, and the TinyCC that CI bundles for Linux does not accept `__thread` at all. Keep the
+  // index in a pthread key instead, stored as idx + 1 so that a thread without a value reads -1.
   // The key also tells vgc when the thread exits (see vgc_watch_thread_exit).
   #include <pthread.h>
   static void vgc_thread_exit_dispatch(void* value);
@@ -421,8 +421,20 @@ static void vgc_call_with_registers_spilled(vgc_spill_fn fn, void* arg) {
       return n;
   }
 #elif defined(__linux__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
-  #include <link.h>
-  #if defined(__GLIBC__) && !defined(__USE_GNU)
+  #if defined(__TINYC__) && defined(__linux__)
+    // glibc's <link.h> pulls in <bits/link.h>, whose audit structs use __int128_t, which TinyCC
+    // does not support. The ELF types and the declaration below are all that is needed.
+    #include <elf.h>
+    #if UINTPTR_MAX > 0xFFFFFFFFu
+      #define ElfW(type) Elf64_##type
+    #else
+      #define ElfW(type) Elf32_##type
+    #endif
+    #define VGC_OWN_DL_PHDR_INFO 1
+  #else
+    #include <link.h>
+  #endif
+  #if (defined(__GLIBC__) && !defined(__USE_GNU)) || defined(VGC_OWN_DL_PHDR_INFO)
     // glibc declares dl_iterate_phdr and struct dl_phdr_info only with _GNU_SOURCE, which V's
     // C output does not define before its first libc header. Declare the function, and read the
     // leading fields of the struct through a copy of its layout.
@@ -707,7 +719,7 @@ static void vgc_set_thread_exit_hook(vgc_thread_exit_fn fn) { vgc_thread_exit_ho
 static void vgc_thread_exit_dispatch(void* value) {
     if (value != NULL && vgc_thread_exit_hook != NULL) vgc_thread_exit_hook(value);
 }
-#if defined(__TINYC__) && (defined(_WIN32) || defined(__APPLE__))
+#if defined(__TINYC__)
   // The slot that holds the cache index calls vgc_thread_exit_dispatch.
   static void vgc_watch_thread_exit(int idx) { (void)idx; }
 #elif defined(_WIN32)

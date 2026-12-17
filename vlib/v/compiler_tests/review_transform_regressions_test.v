@@ -10593,6 +10593,7 @@ fn make_items() []Item {
 	}]
 }
 
+@[unsafe]
 fn first_item() &Item {
 	_ := make_items().map(match true {
 		true {
@@ -10606,7 +10607,7 @@ fn first_item() &Item {
 }
 
 fn main() {
-	item := first_item()
+	item := unsafe { first_item() }
 	println(item.text)
 }
 ', 'source'},

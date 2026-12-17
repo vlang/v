@@ -1,0 +1,14 @@
+module main
+
+struct Inner {
+	x u8
+}
+
+@[wire: 'little_endian']
+struct BadRequired {
+	inner Inner @[required]
+}
+
+fn main() {
+	println(BadRequired{})
+}

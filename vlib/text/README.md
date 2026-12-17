@@ -47,6 +47,28 @@ from the span-fill structure of `vlib/x/ttf/render_bmp.v` in the V tree.
 `font/stbtt.c.v` keeps its historical name and public API but no longer calls
 stb_truetype.
 
+## Memory without a garbage collector
+
+Built with `-gc none`, alone or with `-ownership`, the module releases the
+scratch it allocates while it shapes, lays out, measures and rasterizes. Under
+`-ownership` the standard library keeps V's value semantics, so it frees that
+scratch itself. What a call answers belongs to the caller:
+
+- `Line.glyphs`, and the `Line.text` of each line `TextSystem.wrap` splits off.
+  `TextSystem.layout` keeps the string it was given as `Line.text`.
+- `GlyphBitmap.coverage` from `rasterize_glyph`.
+
+An `-ownership` program drops these at scope exit. Without it, free them with
+`unsafe { x.free() }`. Loading a font and the font's caches stay allocated for
+as long as the program runs.
+
+The hot paths avoid three things that copy under `-ownership`: a table view
+that is returned or bound to a local (`Sfnt.table_data` returns one; slice
+`data` with `Sfnt.table_span` right in the call instead), a `Reader` over a
+view, and `for x in` over elements that hold arrays (index the list instead).
+`text_allocations_test.c.v` and `text_ownership_allocations_test.c.v` count
+the blocks a glyph and a line leave behind. Keep these changes when syncing.
+
 ## Syncing with upstream
 
 1. Fetch the upstream commit you want.

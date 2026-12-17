@@ -1030,7 +1030,8 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	str_id := t.first_child(selector)
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, 'split') != 'string.split'
-		|| !t.call_resolved_to_method(container_id, 'string.split') {
+		|| !t.call_resolved_to_method(container_id, 'string.split')
+		|| !t.is_known_fn_name('string.split_next') {
 		return none
 	}
 	key := t.node_value(key_id)

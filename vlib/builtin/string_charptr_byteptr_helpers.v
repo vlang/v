@@ -1,6 +1,7 @@
 module builtin
 
-// byteptr.vbytes() - makes a V []u8 structure from a C style memory buffer. Note: the data is reused, NOT copied!
+// vbytes on `byteptr` makes a V []u8 from a C-style memory buffer.
+// The bytes are borrowed. A negative length causes a panic.
 @[reused; unsafe]
 pub fn (data byteptr) vbytes(len int) []u8 {
 	return unsafe { voidptr(data).vbytes(len) }

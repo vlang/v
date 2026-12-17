@@ -35,13 +35,13 @@ fn test_checker_reaches_the_worker_pool_only_through_its_gatekeepers() {
 fn test_checker_worker_pool_is_the_ast_pool_in_parallel_builds() {
 	assert !checker_serial_only()
 	mut a := flat.FlatAst.new()
-	assert isnil(checker_worker_pool(&a))
+	assert isnil(unsafe { checker_worker_pool(&a) })
 	a.ensure_workers(2)
 	defer {
 		a.close_workers()
 	}
-	assert voidptr(checker_worker_pool(&a)) == voidptr(a.worker_pool)
-	assert voidptr(ensure_checker_worker_pool(mut a)) == voidptr(a.worker_pool)
+	assert voidptr(unsafe { checker_worker_pool(&a) }) == voidptr(a.worker_pool)
+	assert voidptr(unsafe { ensure_checker_worker_pool(mut a) }) == voidptr(a.worker_pool)
 }
 
 // declared_fn_name returns the name declared by a top-level `fn` line, with any

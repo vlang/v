@@ -368,7 +368,7 @@ fn test_node_payloads_survive_gc_collections() {
 		gc_collect()
 	}
 	for i, id in ids {
-		params := node_payload_at(id).generic_params
+		params := unsafe { node_payload_at(id) }.generic_params
 		assert params.len == 2
 		assert params[0] == 'T${i}'
 		assert params[1] == 'U'

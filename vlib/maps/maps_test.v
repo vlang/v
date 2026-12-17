@@ -371,3 +371,92 @@ fn test_default_map_factory_is_lazy_and_called_once_per_key() {
 	assert m.get('c') == 2
 	assert calls.count == 2
 }
+
+fn test_counter_most_common_descending_order() {
+	mut c := maps.new_counter[string]()
+	c.add_many(['a', 'b', 'b', 'c', 'c', 'c', 'd', 'd', 'd', 'd'])
+	entries := c.most_common(4)
+	assert entries.len == 4
+	assert entries[0].key == 'd' && entries[0].count == 4
+	assert entries[1].key == 'c' && entries[1].count == 3
+	assert entries[2].key == 'b' && entries[2].count == 2
+	assert entries[3].key == 'a' && entries[3].count == 1
+	// most_common works on a copy and leaves the counter unchanged.
+	assert c.get('d') == 4
+	assert c.total() == 10
+}
+
+fn test_counter_most_common_empty() {
+	c := maps.new_counter[int]()
+	assert c.most_common(3).len == 0
+}
+
+fn test_default_map_get_opt_existing_key() {
+	mut m := maps.new_default_map[string, int](fn () int {
+		return -1
+	})
+	m.set('x', 7)
+	if v := m.get_opt('x') {
+		assert v == 7
+	} else {
+		assert false, 'get_opt must return the stored value'
+	}
+	assert m.len() == 1
+}
+
+fn test_grow_panics_when_capacity_exceeds_max_u32() {
+	$if x64 {
+		mut m := map[string]int{}
+		defer {
+			message := recover() or { panic('expected a capacity overflow panic') }
+			assert message == 'maps.grow: map capacity exceeds max_u32'
+			assert m.len == 0
+		}
+		grow(mut m, int(max_u32) + 1)
+	}
+}
+
+fn test_helpers_with_empty_maps() {
+	empty := map[string]int{}
+	assert filter(empty, fn (k string, v int) bool {
+		return true
+	}).len == 0
+	assert to_array(empty, fn (k string, v int) string {
+		return '${k}${v}'
+	}).len == 0
+	assert flat_map(empty, fn (k string, v int) []int {
+		return [v]
+	}).len == 0
+	assert to_map(empty, fn (k string, v int) (int, string) {
+		return v, k
+	}).len == 0
+	assert invert(empty).len == 0
+	assert from_array([]int{}).len == 0
+	assert merge(empty, empty).len == 0
+	mut mutable_empty := empty.clone()
+	merge_in_place(mut mutable_empty, empty)
+	assert mutable_empty.len == 0
+}
+
+fn test_merge_clones_nested_map_values() {
+	m1 := {
+		'a': {
+			'x': 1
+		}
+	}
+	m2 := {
+		'b': {
+			'y': 2
+		}
+	}
+	mut merged := merge(m1, m2)
+	merged['b']['y'] = 99
+	assert merged['b']['y'] == 99
+	assert m2['b']['y'] == 2
+
+	mut in_place := m1.clone()
+	merge_in_place(mut in_place, m2)
+	in_place['b']['y'] = 42
+	assert in_place['b']['y'] == 42
+	assert m2['b']['y'] == 2
+}

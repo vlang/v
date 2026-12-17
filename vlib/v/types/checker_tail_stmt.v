@@ -5796,7 +5796,7 @@ fn (mut tc TypeChecker) retire_check_decl_indexes() {
 
 // top_level_check_decl_indexes returns the live declaration indexes when they
 // describe the current top-level declaration index, or nil.
-@[inline]
+@[inline; unsafe]
 fn (tc &TypeChecker) top_level_check_decl_indexes() &CheckDeclIndexes {
 	indexes := tc.check_decl_indexes
 	if isnil(indexes) || !indexes.live || indexes.top_level_len != tc.top_level_idx.len
@@ -5810,7 +5810,7 @@ fn (tc &TypeChecker) top_level_check_decl_indexes() &CheckDeclIndexes {
 // top_level_idx order, that `name` names unqualified or qualified by the module
 // declared before it, or empty_node.
 fn (tc &TypeChecker) first_childless_type_decl(name string) flat.NodeId {
-	indexes := tc.top_level_check_decl_indexes()
+	indexes := unsafe { tc.top_level_check_decl_indexes() }
 	if !isnil(indexes) {
 		return indexes.alias_decls[name] or { flat.empty_node }
 	}
@@ -6710,7 +6710,7 @@ fn (tc &TypeChecker) source_struct_field_decls(struct_name_id u32) []SourceStruc
 	}
 	// Struct declarations are matched by the AST text of their names.
 	candidates := candidate_ids.map(flat.source_type_name(it))
-	indexes := tc.top_level_check_decl_indexes()
+	indexes := unsafe { tc.top_level_check_decl_indexes() }
 	if !isnil(indexes) {
 		// The first declaration, in top_level_idx order, that a candidate names
 		// and that is in the wanted file.
@@ -8884,7 +8884,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if value := tc.index_literal_value(index_id) {
 				translated_pointer := base_type_raw is Pointer && !implicit_mut_param_pointer
 					&& tc.node_is_in_translated_file(id)
-				if value < 0 && !translated_pointer {
+				unsafe_pointer_offset := base_type_raw is Pointer && !implicit_mut_param_pointer
+					&& !outside_unsafe && base_type !is Array && base_type !is ArrayFixed
+					&& base_type !is String && base_type !is Map
+				if value < 0 && !translated_pointer && !unsafe_pointer_offset {
 					tc.record_error(.cannot_index, 'negative index `${value}`', index_id)
 				} else if base_type is ArrayFixed {
 					if length := tc.fixed_array_len_value(base_type) {
@@ -10460,6 +10463,28 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 		return 'voidptr(0)'
 	}
 	return ''
+}
+
+// expr_is_null_pointer_value reports whether `id` is a compile-time null pointer seen through
+// parentheses and `unsafe` blocks: `nil`, `0`, `voidptr(0)`, `C.NULL`, or a cast of one of
+// them such as `&T(0)`, but not a sum type or interface value boxed by `&Sum(0)`.
+fn (tc &TypeChecker) expr_is_null_pointer_value(id flat.NodeId) bool {
+	value_id := tc.unwrap_value_expr_id(id)
+	if tc.null_constant_expr_text(value_id) != '' {
+		return true
+	}
+	value := tc.checked_node(value_id) or { return false }
+	if value.kind != .cast_expr || value.children_count != 1
+		|| tc.null_constant_expr_text(tc.unwrap_value_expr_id(tc.a.child(value, 0))) == '' {
+		return false
+	}
+	// `&Sum(0)` and `&Iface(0)` box the value 0 on the heap; they are not null.
+	clean := unalias_type(tc.parse_type(value.source_value_id()))
+	if clean is Pointer {
+		base := unalias_type(clean.base_type)
+		return base !is SumType && base !is Interface
+	}
+	return true
 }
 
 // record_null_constant_reference_error checks implicit null conversions and explicit
@@ -20166,7 +20191,7 @@ pub fn (tc &TypeChecker) resolve_type_reference(id flat.NodeId) &Type {
 @[direct_array_access]
 fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 	if tc.trust_checked_expr_types && !isnil(tc.storage_query_probe) {
-		cached_type_ref0 := tc.cached_expr_type_ref(id)
+		cached_type_ref0 := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(cached_type_ref0) && !type_contains_unknown(cached_type_ref0) {
 			return tc.widen_mixed_integer_expr_type(id, cached_type_ref0)
 		}
@@ -20440,7 +20465,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		// type its check gave it (see check_generic_method_value), which the
 		// resolution of an index cannot tell from an index of the method value.
 		if node.children_count > 0 && tc.a.child_node(node, 0).kind == .selector {
-			cached_type_ref1 := tc.cached_expr_type_ref(id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(id) }
 			if !isnil(cached_type_ref1) {
 				typ_raw := *cached_type_ref1
 				if cached_type_ref1 is FnType {
@@ -20454,7 +20479,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		return builtin_bool_type
 	}
 	if !(tc.smartcasts.len > 0 && node.kind in [.ident, .selector]) {
-		cached_type_ref2 := tc.cached_expr_type_ref(id)
+		cached_type_ref2 := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(cached_type_ref2) {
 			// A resolution-only annotation can cache `void` for a method whose
 			// receiver is a local alias that is only known during body checking.
@@ -23272,6 +23297,10 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 	if !is_float && (!clean_type.is_integer() || tc.type_name(clean_type) == flat.source_type_int) {
 		return none
 	}
+	// An explicit cast such as `int(1)` is typed: `u8(x) + int(1)` is `int`.
+	if tc.int_constant_has_explicit_cast(lit_id) {
+		return none
+	}
 	value := tc.implicit_integer_constant_value(lit_id, lit_type)?
 	// Untyped integer constants also adopt a float operand, including aliases.
 	if is_float {
@@ -23390,6 +23419,29 @@ fn (tc &TypeChecker) int_literal_value(id flat.NodeId) ?int {
 		return if node.op == .minus { -value } else { value }
 	}
 	return none
+}
+
+// int_constant_has_explicit_cast reports whether the constant expression `id`
+// contains an explicit cast, which gives it a type instead of leaving it untyped.
+fn (tc &TypeChecker) int_constant_has_explicit_cast(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return false
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.cast_expr {
+			return true
+		}
+		.paren, .prefix, .infix {
+			for i in 0 .. node.children_count {
+				if tc.int_constant_has_explicit_cast(tc.a.child(node, i)) {
+					return true
+				}
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 // int_literal_fits_32_bit_type reports whether `value` is in the range of the

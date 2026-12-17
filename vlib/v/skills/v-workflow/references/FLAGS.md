@@ -72,7 +72,7 @@ v -cxx-std=c++20 run main.v
 The default C dialect is `gnu11`. Unknown standard values are rejected.
 `c_standard_flags_test.v` in the parent skills directory checks these
 preference and option-parsing claims. Full GNU fallback status is documented
-in `docs/gnu-extensions.md`.
+in `doc/gnu-extensions.md`.
 
 ### C flags
 

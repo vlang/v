@@ -102,7 +102,7 @@ fn (g &Parser) render_call_result_member_expression(tokens []FastcExpressionToke
 	mut members := [FastcExpressionToken{
 		tok:        .name
 		lit:        call.source
-		source:     fastc_token_source('(' + call.source + ')')
+		source:     unsafe { fastc_token_source('(' + call.source + ')') }
 		typ:        call.typ
 		is_storage: g.member_expression_refers_to_storage(base_tokens)
 	}]

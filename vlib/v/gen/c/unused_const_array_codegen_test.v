@@ -76,6 +76,11 @@ fn test_const_arrays_referenced_only_by_linked_native_code_are_preserved() {
 pub const native_table = [i32(41), 43]!
 pub fn touch() int { return 17 }
 ') or { panic(err) }
+	// A C compiler that uses system headers (always on Windows) only sees the function
+	// through this header: V emits no prototype for a `fn C.` that a header may declare.
+	os.write_file(os.join_path(root, 'native.h'), 'int read_native_table(void);\n') or {
+		panic(err)
+	}
 	native_source := os.join_path(root, 'native.c')
 	os.write_file(native_source, 'extern const int tables__native_table[2];
 int read_native_table(void) { return tables__native_table[1]; }
@@ -90,6 +95,7 @@ int read_native_table(void) { return tables__native_table[1]; }
 		os.write_file(source, 'module main
 import tables
 ${directive}
+#include "@DIR/native.h"
 fn C.read_native_table() i32
 fn main() {
 	assert tables.touch() == 17

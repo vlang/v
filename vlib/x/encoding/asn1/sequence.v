@@ -131,7 +131,7 @@ fn Sequence.decode_with_rule(bytes []u8, loc int, rule EncodingRule) !(Sequence,
 		if content_pos + length > bytes.len {
 			return error('Not enought bytes to read on')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 	next := content_pos + length
 	seq := Sequence.from_bytes(payload, 1)!
@@ -272,7 +272,7 @@ fn (so SequenceOf[T]) payload_with_rule(rule EncodingRule) ![]u8 {
 	for el in so.fields {
 		// placing el directly bring into error: `el` cannot be used as interface object
 		// outside `unsafe` blocks as it might be stored on stack.
-		curr := unsafe { el }
+		curr := el
 		obj := encode_with_rule(curr, rule)!
 		out << obj
 	}

@@ -390,7 +390,9 @@ fn get_token_length_to_eol(buf_start &u8, buf_end &u8, mut pret Pret) int {
 	// or exactly 127 terminates the line; printable ASCII (32..126) and high
 	// bytes (128..255) are ordinary value bytes.
 	for _likely_(unsafe { buf_end - buf >= 8 }) {
-		w := unsafe { *&u64(buf) }
+		// `buf` has no alignment, so copy the 8 bytes instead of loading a u64 through it.
+		mut w := u64(0)
+		unsafe { vmemcpy(&w, buf, 8) }
 		if _likely_((has_less_u64(w, 32) | has_byte_u64(w, 127)) == 0) {
 			unsafe { buf += 8 }
 			continue

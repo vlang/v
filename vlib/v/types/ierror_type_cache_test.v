@@ -1664,15 +1664,15 @@ fn test_cached_expr_type_references_preserve_storage_and_visibility() {
 	tc.reset_node_caches(8)
 	tc.remember_expr_type(flat.NodeId(1), Type(int_))
 	tc.remember_expr_type(flat.NodeId(5), Type(string_))
-	dense := tc.cached_expr_type_ref(flat.NodeId(1))
+	dense := unsafe { tc.cached_expr_type_ref(flat.NodeId(1)) }
 	assert !isnil(dense)
 	assert voidptr(dense) == voidptr(tc.expr_type_values[1])
 	tc.parallel_check_sparse = true
 	tc.check_range_lo = 0
 	tc.check_range_hi = 4
-	assert isnil(tc.cached_expr_type_ref(flat.NodeId(5)))
+	assert isnil(unsafe { tc.cached_expr_type_ref(flat.NodeId(5)) })
 	tc.sparse_expr_type_values[5] = Type(bool_)
-	sparse := tc.cached_expr_type_ref(flat.NodeId(5))
+	sparse := unsafe { tc.cached_expr_type_ref(flat.NodeId(5)) }
 	assert !isnil(sparse)
 	assert *sparse == Type(bool_)
 	for i in 8 .. 4096 {
@@ -1684,13 +1684,13 @@ fn test_cached_expr_type_references_preserve_storage_and_visibility() {
 	assert tc.cached_expr_type(flat.NodeId(5))? == Type(string_)
 
 	mut probe := tc.fork_storage_observation_view()
-	assert *probe.cached_expr_type_ref(flat.NodeId(1)) == Type(int_)
-	assert *probe.cached_expr_type_ref(flat.NodeId(5)) == Type(string_)
+	assert *unsafe { probe.cached_expr_type_ref(flat.NodeId(1)) } == Type(int_)
+	assert *unsafe { probe.cached_expr_type_ref(flat.NodeId(5)) } == Type(string_)
 	probe.sparse_expr_type_values[5] = Type(u64_)
-	assert *probe.cached_expr_type_ref(flat.NodeId(5)) == Type(u64_)
-	assert *tc.cached_expr_type_ref(flat.NodeId(5)) == Type(string_)
+	assert *unsafe { probe.cached_expr_type_ref(flat.NodeId(5)) } == Type(u64_)
+	assert *unsafe { tc.cached_expr_type_ref(flat.NodeId(5)) } == Type(string_)
 	tc.invalidate_checked_expr_type(1)
-	assert isnil(tc.cached_expr_type_ref(flat.NodeId(1)))
+	assert isnil(unsafe { tc.cached_expr_type_ref(flat.NodeId(1)) })
 	assert *dense == Type(int_)
 }
 
@@ -1766,17 +1766,17 @@ fn test_nested_query_views_preserve_parallel_node_cache_ownership() {
 	for mut view in views {
 		// A helper may read its worker's item, but another item's dense slots
 		// can be changing concurrently or point into a disposable worker arena.
-		assert !isnil(view.cached_expr_type_ref(inside))
+		assert !isnil(unsafe { view.cached_expr_type_ref(inside) })
 		assert view.resolved_call_name(inside)? == 'main.inside'
-		assert isnil(view.cached_expr_type_ref(outside))
+		assert isnil(unsafe { view.cached_expr_type_ref(outside) })
 		assert view.resolved_call_name(outside) == none
 		view.remember_expr_type(outside, replacement)
 		view.remember_resolved_call(outside, 'main.replacement')
-		assert view.cached_expr_type_ref(outside).name() == '[]string'
+		assert unsafe { view.cached_expr_type_ref(outside) }.name() == '[]string'
 		assert view.resolved_call_name(outside)? == 'main.replacement'
-		assert master.cached_expr_type_ref(outside).name() == '[]int'
+		assert unsafe { master.cached_expr_type_ref(outside) }.name() == '[]int'
 		assert master.resolved_call_name(outside)? == 'main.original'
-		assert isnil(worker.cached_expr_type_ref(outside))
+		assert isnil(unsafe { worker.cached_expr_type_ref(outside) })
 		assert worker.resolved_call_name(outside) == none
 	}
 	worker.free_parallel_check_worker_cache()
@@ -1792,10 +1792,10 @@ fn test_reachability_query_views_keep_all_node_cache_writes_private() {
 	// Reachability forks do not own a checked function's node range.
 	mut views := [worker.fork_type_parse_view('query.v', 'main'), worker.fork_smartcast_query_view()]
 	for mut view in views {
-		assert isnil(view.cached_expr_type_ref(id))
+		assert isnil(unsafe { view.cached_expr_type_ref(id) })
 		view.remember_expr_type(id, Type(Array{ elem_type: &builtin_string_type }))
-		assert view.cached_expr_type_ref(id).name() == '[]string'
-		assert master.cached_expr_type_ref(id).name() == '[]int'
+		assert unsafe { view.cached_expr_type_ref(id) }.name() == '[]string'
+		assert unsafe { master.cached_expr_type_ref(id) }.name() == '[]int'
 	}
 	worker.free_parallel_check_worker_cache()
 }
@@ -1830,14 +1830,14 @@ fn test_cached_parse_views_refresh_node_ownership_on_recent_and_map_hits() {
 		tc.check_range_hi = i % 3
 		_ = tc.parse_resolution_type(source)
 		direct := tc.resolution_type_views.by_file[file] or { panic('missing direct parse view') }
-		assert !isnil(direct.cached_expr_type_ref(flat.NodeId(i % 3)))
-		assert isnil(direct.cached_expr_type_ref(flat.NodeId((i + 1) % 3))) == tc.parallel_check_sparse
+		assert !isnil(unsafe { direct.cached_expr_type_ref(flat.NodeId(i % 3)) })
+		assert isnil(unsafe { direct.cached_expr_type_ref(flat.NodeId((i + 1) % 3)) }) == tc.parallel_check_sparse
 		scoped := tc.type_parse_view_in_file(file)
 		_ = scoped.parse_resolution_type(source)
 		unscoped := tc.resolution_type_views.by_file[file] or { panic('missing parse view') }
 		for view in [scoped, unscoped] {
 			for j in 0 .. a.nodes.len {
-				cached := view.cached_expr_type_ref(flat.NodeId(j))
+				cached := unsafe { view.cached_expr_type_ref(flat.NodeId(j)) }
 				if tc.parallel_check_sparse && j != tc.check_range_lo {
 					assert isnil(cached)
 				} else {
@@ -1858,7 +1858,7 @@ fn test_transform_expr_types_keep_parent_and_sibling_caches_unchanged() {
 	parent.reset_node_caches(a.nodes.len)
 	parent.remember_expr_type(cached, Type(Array{ elem_type: &builtin_int_type }))
 	parent.remember_expr_type(untouched, Type(Array{ elem_type: &builtin_bool_type }))
-	original := parent.cached_expr_type_ref(cached)
+	original := unsafe { parent.cached_expr_type_ref(cached) }
 	mut forked := parent.fork_for_parallel_transform(&a)
 	sibling := parent.fork_for_parallel_transform(&a)
 	assert voidptr(forked.expr_type_values.data) == voidptr(parent.expr_type_values.data)
@@ -1873,14 +1873,14 @@ fn test_transform_expr_types_keep_parent_and_sibling_caches_unchanged() {
 	assert voidptr(parent.expr_type_values[int(cached)]) == voidptr(original)
 	assert parent.expr_type_set[int(cached)]
 	assert !parent.expr_type_set[int(uncached)]
-	assert parent.cached_expr_type_ref(cached).name() == '[]int'
-	assert isnil(parent.cached_expr_type_ref(uncached))
-	assert sibling.cached_expr_type_ref(cached).name() == '[]int'
-	assert isnil(sibling.cached_expr_type_ref(uncached))
-	assert forked.cached_expr_type_ref(cached).name() == '[]string'
-	assert forked.cached_expr_type_ref(uncached).name() == '[]bool'
-	untouched_ref := parent.cached_expr_type_ref(untouched)
-	assert voidptr(forked.cached_expr_type_ref(untouched)) == voidptr(untouched_ref)
+	assert unsafe { parent.cached_expr_type_ref(cached) }.name() == '[]int'
+	assert isnil(unsafe { parent.cached_expr_type_ref(uncached) })
+	assert unsafe { sibling.cached_expr_type_ref(cached) }.name() == '[]int'
+	assert isnil(unsafe { sibling.cached_expr_type_ref(uncached) })
+	assert unsafe { forked.cached_expr_type_ref(cached) }.name() == '[]string'
+	assert unsafe { forked.cached_expr_type_ref(uncached) }.name() == '[]bool'
+	untouched_ref := unsafe { parent.cached_expr_type_ref(untouched) }
+	assert voidptr(unsafe { forked.cached_expr_type_ref(untouched) }) == voidptr(untouched_ref)
 	local_id := forked.checked_expr_type_id(cached)?
 	local_type := forked.type_by_id(local_id)?
 	assert local_type.name() == '[]string'
@@ -1905,8 +1905,8 @@ fn test_transform_expr_types_keep_generated_nodes_in_dense_cache() {
 
 	// Growing the fork's arrays must not change which slots belong to its parent.
 	forked.remember_expr_type(source_id, Type(Array{ elem_type: &builtin_bool_type }))
-	assert forked.cached_expr_type_ref(source_id).name() == '[]bool'
-	assert parent.cached_expr_type_ref(source_id).name() == '[]int'
+	assert unsafe { forked.cached_expr_type_ref(source_id) }.name() == '[]bool'
+	assert unsafe { parent.cached_expr_type_ref(source_id) }.name() == '[]int'
 	assert int(source_id) in forked.sparse_expr_type_values
 }
 
@@ -1920,16 +1920,16 @@ fn test_transform_expr_type_invalidation_clears_private_annotations() {
 	mut forked := parent.fork_for_parallel_transform(&a)
 	for id in [cached, uncached] {
 		forked.remember_expr_type(id, Type(Array{ elem_type: &builtin_string_type }))
-		retained := forked.cached_expr_type_ref(id)
+		retained := unsafe { forked.cached_expr_type_ref(id) }
 		_ = forked.checked_expr_type_id(id)?
 		forked.invalidate_checked_expr_type(int(id))
-		assert isnil(forked.cached_expr_type_ref(id))
+		assert isnil(unsafe { forked.cached_expr_type_ref(id) })
 		assert forked.checked_expr_type_id(id) == none
 		assert int(id) !in forked.sparse_expr_type_values
 		assert retained.name() == '[]string'
 		forked.remember_expr_type(id, Type(Array{ elem_type: &builtin_bool_type }))
-		assert forked.cached_expr_type_ref(id).name() == '[]bool'
-		assert isnil(parent.cached_expr_type_ref(id))
+		assert unsafe { forked.cached_expr_type_ref(id) }.name() == '[]bool'
+		assert isnil(unsafe { parent.cached_expr_type_ref(id) })
 	}
 }
 
@@ -1950,8 +1950,8 @@ fn test_nested_transform_query_views_keep_expression_writes_private() {
 	]
 	for mut view in views {
 		view.remember_expr_type(id, Type(Array{ elem_type: &builtin_bool_type }))
-		assert view.cached_expr_type_ref(id).name() == '[]bool'
-		assert parent.cached_expr_type_ref(id).name() == '[]int'
-		assert forked.cached_expr_type_ref(id).name() == '[]string'
+		assert unsafe { view.cached_expr_type_ref(id) }.name() == '[]bool'
+		assert unsafe { parent.cached_expr_type_ref(id) }.name() == '[]int'
+		assert unsafe { forked.cached_expr_type_ref(id) }.name() == '[]string'
 	}
 }
