@@ -458,9 +458,9 @@ fn (o ConnectOptions) encode(version ProtocolVersion) ![]u8 {
 		flags |= 0x80
 	}
 	if o.password != '' {
-		// MQTT-3.1.2-22: the password flag requires the username flag, and an
-		// empty username cannot be distinguished from no username field.
-		if o.username == '' {
+		// MQTT-3.1.2-22 (v3.1.1 only): the password flag requires the username
+		// flag. MQTT 5.0 (3.1.2.9) allows a password without a username.
+		if version == .v3_1_1 && o.username == '' {
 			return error('mqtt: password requires a username')
 		}
 		flags |= 0x40
@@ -802,8 +802,9 @@ fn decode_connect(mut r PacketReader) !ConnectOptions {
 	if flags & 0x01 != 0 {
 		return err_bad_packet_type
 	}
-	// MQTT-3.1.2-22: the password flag must be 0 when the username flag is 0.
-	if flags & 0x40 != 0 && flags & 0x80 == 0 {
+	// MQTT-3.1.2-22 (v3.1.1 only): the password flag must be 0 when the
+	// username flag is 0. MQTT 5.0 (3.1.2.9) allows a password without a username.
+	if version == .v3_1_1 && flags & 0x40 != 0 && flags & 0x80 == 0 {
 		return err_bad_packet_type
 	}
 	will_qos := (flags >> 3) & 0x03

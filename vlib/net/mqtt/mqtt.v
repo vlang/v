@@ -101,7 +101,7 @@ pub mut:
 	clean_start bool          = true
 	keep_alive  time.Duration = default_keep_alive
 	username    string
-	// password is only valid together with username (MQTT-3.1.2-22).
+	// password requires username for MQTT 3.1.1 (MQTT-3.1.2-22); MQTT 5 allows it alone.
 	password string
 	will     ?Will
 	// session_expiry is the MQTT 5 session expiry interval.
