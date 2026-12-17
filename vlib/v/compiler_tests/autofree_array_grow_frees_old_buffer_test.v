@@ -233,6 +233,43 @@ fn value_args(n int) int {
 	return x + a.len + b.len
 }
 
+// Arrays declared in nested blocks are analysed within their own block.
+fn nested_loop(n int) int {
+	mut total := 0
+	for r in 0 .. 3 {
+		mut row := []int{}
+		for i in 0 .. n + r {
+			row << i
+		}
+		total += row.len + row[n - 1]
+	}
+	return total
+}
+
+fn nested_return(n int) []string {
+	if n > 0 {
+		mut out := []string{}
+		for i in 0 .. n {
+			out << mk(i % 3 + 1)
+		}
+		return out
+	}
+	return []string{}
+}
+
+fn nested_kept(n int) int {
+	mut rows := [][]int{}
+	for r in 0 .. 3 {
+		mut row := []int{}
+		row << r
+		rows << row
+		for i in 0 .. n {
+			row << i
+		}
+	}
+	return rows[0][0] + rows[1][0] + rows[2][0] + rows.len
+}
+
 fn main() {
 	mut r := ints(100)
 	kept := r
@@ -253,6 +290,9 @@ fn main() {
 	mut named := []Named{}
 	println(interface_arg(mut named, 100))
 	println(value_args(100))
+	println(nested_loop(100))
+	println(nested_return(100).len)
+	println(nested_kept(100))
 }
 "
 
@@ -284,21 +324,23 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 	assert gen.exit_code == 0, gen.output
 	c := os.read_file(c_file)!
 	for name, array_name in {
-		'ints':       'a'
-		'strs':       'out'
-		'items':      'res'
-		'value_args': 'b'
+		'ints':          'a'
+		'strs':          'out'
+		'items':         'res'
+		'value_args':    'b'
+		'nested_loop':   'row'
+		'nested_return': 'out'
 	} {
 		body := c_fn_body(c, name)
 		assert body.contains('array__own_grown_buffers(&${array_name})'), '${name}:\n${body}'
 	}
-	for name in ['ints', 'items'] {
+	for name in ['ints', 'items', 'nested_return'] {
 		// The returned array goes back to sharing semantics before it is returned.
 		body := c_fn_body(c, name)
 		assert body.contains('array__share_grown_buffers(&'), '${name}:\n${body}'
 	}
 	for name in ['copied', 'sliced', 'element_kept', 'self_push', 'grown_in_loop', 'captured',
-		'ref_arg', 'ref_int_arg', 'ref_method_arg', 'interface_arg'] {
+		'ref_arg', 'ref_int_arg', 'ref_method_arg', 'interface_arg', 'nested_kept'] {
 		body := c_fn_body(c, name)
 		assert !body.contains('own_grown_buffers'), '${name}:\n${body}'
 	}
@@ -308,9 +350,9 @@ fn test_autofree_frees_outgrown_buffers_of_unshared_local_arrays() {
 	run := os.exec([output])
 	assert run.exit_code == 0, run.output
 	lines := run.output.trim_space().split_into_lines()
-	assert lines.len == 54, run.output
+	assert lines.len == 57, run.output
 	assert lines[0] == '201'
 	assert lines[41] == '120'
 	assert lines[42..] == ['vv', '110', '105', '104', '101', '100', '102', '105', '111', '107',
-		'109', '212'], run.output
+		'109', '212', '600', '100', '6'], run.output
 }

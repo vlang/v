@@ -871,6 +871,9 @@ mut:
 	// are freed, and the final `return a` of such an array (collect_grow_owned_arrays).
 	grow_owned_decls   map[int]string
 	grow_owned_returns map[int]string
+	// grow_owned_enabled makes transform_stmts look for such arrays in every
+	// statement list of the current function body.
+	grow_owned_enabled bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
 	live_metadata       &LiveMetadata = unsafe { nil }
 	live_reload_runtime bool
@@ -13272,10 +13275,15 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	mut new_body := entry_stmts.clone()
 	outer_grow_owned_decls := t.grow_owned_decls
 	outer_grow_owned_returns := t.grow_owned_returns
-	t.collect_grow_owned_arrays(body_ids)
+	outer_grow_owned_enabled := t.grow_owned_enabled
+	t.grow_owned_decls = map[int]string{}
+	t.grow_owned_returns = map[int]string{}
+	t.grow_owned_enabled = !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& !t.cur_fn_value_semantics
 	defer {
 		t.grow_owned_decls = outer_grow_owned_decls
 		t.grow_owned_returns = outer_grow_owned_returns
+		t.grow_owned_enabled = outer_grow_owned_enabled
 	}
 	// Structural pre-passes need lexical lookups; statement lowering records locals
 	// in declaration order, so its live scope can resolve callable shadows directly.
@@ -13649,6 +13657,9 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
 		t.comptime_array_locals_shared = saved_comptime_arrays_shared
 		t.comptime_scalar_locals_shared = saved_comptime_shared
 		t.cur_stmt_list = outer_stmt_list
+	}
+	if t.grow_owned_enabled {
+		t.collect_grow_owned_arrays(ids)
 	}
 	had_base_smartcasts := t.smartcast_stack.len > 0
 	base_smartcasts := if had_base_smartcasts {
