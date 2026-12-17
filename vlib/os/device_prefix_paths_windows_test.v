@@ -318,6 +318,44 @@ fn test_a_path_over_4096_characters() {
 	}
 }
 
+// A name of 4095 characters is the longest that fits in the buffer that real_path starts with.
+fn test_paths_around_the_size_of_the_buffer() {
+	mut parent := '\\\\?\\' + new_folder('edge')!
+	for parent.len < os.max_path_len - 400 {
+		parent += '\\' + 'D'.repeat(199)
+		os.mkdir(parent)!
+	}
+	// One more level, so that what is left is a valid name.
+	parent += '\\' + 'E'.repeat((os.max_path_len - parent.len) / 2)
+	os.mkdir(parent)!
+	for size in os.max_path_len - 2 .. os.max_path_len + 3 {
+		path := parent + '\\' + 'F'.repeat(size - parent.len - 1)
+		assert path.len == size
+		os.write_file(path, '${size}')!
+		assert os.real_path(path) == path[4..], '${size}'
+		out := os.join_path(root, 'edge_${size}')
+		os.cp_all(path, out, false)!
+		assert os.read_file(out)! == '${size}'
+	}
+}
+
+// A file that is open for reading can still be opened to look up its name.
+fn test_real_path_of_a_file_that_is_open() {
+	folder := new_folder('open')!
+	target := os.join_path(folder, 'target')
+	os.mkdir(target)!
+	os.write_file(os.join_path(target, 'file.txt'), 'open')!
+	// A junction needs no special right.
+	junction := os.join_path(folder, 'junction')
+	made := os.exec(['cmd', '/c', 'mklink', '/J', junction, target])
+	assert made.exit_code == 0, made.output
+	mut file := os.open(os.join_path(target, 'file.txt'))!
+	defer { file.close() }
+	for start in ['', '\\\\?\\', '\\\\.\\'] {
+		assert os.real_path('${start}${junction}\\file.txt') == '${target}\\file.txt', start
+	}
+}
+
 // A device can be opened, but has no name that could be looked up.
 fn test_real_path_of_a_device() {
 	for device in ['NUL', '\\\\.\\NUL'] {
