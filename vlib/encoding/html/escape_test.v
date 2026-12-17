@@ -150,3 +150,8 @@ fn test_unescape_all_unterminated_entities() {
 	assert html.unescape('&unknown; &lt; café &foo', all: true) == '&unknown; < café &foo'
 	assert html.unescape('&amp', all: true) == '&'
 }
+
+fn test_unescape_all_decodes_every_single_character_named_reference() {
+	assert html.unescape('&sqcap;&sqcup;', all: true) == '⊓⊔'
+	assert html.unescape('&NotLeftTriangle;&NotRightTriangle;', all: true) == '⋪⋫'
+}
