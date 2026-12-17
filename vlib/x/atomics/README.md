@@ -27,10 +27,13 @@ existing C atomic path.
 
 ## Platforms and backends
 
-- C backend: supported on every architecture in the matrix above. Windows amd64 and Linux amd64
-  were run natively; the other architectures were run under QEMU. macOS is only expected to work
-  through the arm64 implementation, since the amd64/i386 assembly calls `panicUnaligned`, whose
-  Mach-O symbol is `_panicUnaligned`; it has not been validated on macOS hardware.
+- C backend: supported on every architecture in the matrix above with GCC or Clang, which accept
+  GNU inline assembly. Windows amd64 and Linux amd64 were run natively; the other architectures
+  were run under QEMU. macOS is only expected to work through the arm64 implementation, since
+  the amd64/i386 assembly calls `panicUnaligned`, whose Mach-O symbol is `_panicUnaligned`; it
+  has not been validated on macOS hardware.
+- C backend with MSVC (`-cc msvc`): unsupported. MSVC has no GNU inline assembly, so building the
+  module fails with `inline assembly is not supported when the C compiler is MSVC`.
 - C backend with tcc: not validated for this module.
 - Native backend (amd64/arm64): not usable yet; the native backend currently fails when compiling
   the module.
