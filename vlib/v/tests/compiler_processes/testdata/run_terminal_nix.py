@@ -212,33 +212,33 @@ def early_terminal_write():
 #ifdef V3_TEST_HEADERLESS
 #define V3_RUN_SIGNALS_HEADERLESS 1
 static int opaque_action(int n, const void *a, void *p) { return sigaction(n, a, p); }
-#define v3_run_sigaction opaque_action
+#define v_run_sigaction opaque_action
 #ifdef __APPLE__
 int fixture_siginterrupt(int, int) __asm__("_siginterrupt");
 #else
 int fixture_siginterrupt(int, int) __asm__("siginterrupt");
 #endif
-#define v3_run_siginterrupt fixture_siginterrupt
-#define v3_run_sigprocmask sigprocmask
-#define v3_run_sigemptyset sigemptyset
-#define v3_run_sigaddset sigaddset
-#define v3_run_setpgid setpgid
-#define v3_run_getpgid getpgid
-#define v3_run_getpgrp getpgrp
-#define v3_run_tcgetpgrp tcgetpgrp
-#define v3_run_tcsetpgrp tcsetpgrp
-#define v3_run_open open
-#define v3_run_close close
-#define v3_run_fcntl fcntl
-#define v3_run_waitpid waitpid
-#define v3_run_fork fork
-#define v3_run_pipe pipe
-#define v3_run_read read
-#define v3_run_write write
+#define v_run_siginterrupt fixture_siginterrupt
+#define v_run_sigprocmask sigprocmask
+#define v_run_sigemptyset sigemptyset
+#define v_run_sigaddset sigaddset
+#define v_run_setpgid setpgid
+#define v_run_getpgid getpgid
+#define v_run_getpgrp getpgrp
+#define v_run_tcgetpgrp tcgetpgrp
+#define v_run_tcsetpgrp tcsetpgrp
+#define v_run_open open
+#define v_run_close close
+#define v_run_fcntl fcntl
+#define v_run_waitpid waitpid
+#define v_run_fork fork
+#define v_run_pipe pipe
+#define v_run_read read
+#define v_run_write write
 #endif
 #include "@HELPER@"
 int main(int argc, char **argv) {
-    if (argc != 2 || v3_run_signals_begin()) return 3;
+    if (argc != 2 || v_run_signals_begin()) return 3;
     pid_t app = fork();
     if (app < 0) return 4;
     if (!app) {
@@ -262,10 +262,10 @@ int main(int argc, char **argv) {
     /* Observe the real early stop without consuming the waiter's status. */
     if (waitid(P_PID, app, &info, WSTOPPED | WNOWAIT)
         || info.si_code != CLD_STOPPED || info.si_status != SIGTTOU) return 8;
-    if (v3_run_signals_set_pid(app)) return 9;
+    if (v_run_signals_set_pid(app)) return 9;
     int code, signal_number;
-    if (v3_run_signals_wait(&code, &signal_number)) return 10;
-    int received = v3_run_signals_finish();
+    if (v_run_signals_wait(&code, &signal_number)) return 10;
+    int received = v_run_signals_finish();
     if (code || signal_number || received) return 11;
     puts("EARLY_WRITE_OK");
     return 0;

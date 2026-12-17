@@ -4,7 +4,7 @@ import os
 
 fn test_sum_smartcast_enum_comparison_codegen() {
 	v3 := @VEXE
-	tmp := os.join_path(os.vtmp_dir(), 'v3_sum_smartcast_enum')
+	tmp := os.join_path(os.vtmp_dir(), 'v_sum_smartcast_enum')
 	os.mkdir_all(tmp)!
 	source := os.join_path(tmp, 'main.v')
 	os.write_file(source, "enum Kind {
@@ -29,7 +29,7 @@ fn main() {
 
 fn test_assert_infix_runtime_values_codegen() {
 	v3 := @VEXE
-	tmp := os.join_path(os.vtmp_dir(), 'v3_assert_infix_runtime_values')
+	tmp := os.join_path(os.vtmp_dir(), 'v_assert_infix_runtime_values')
 	os.mkdir_all(tmp)!
 	source := os.join_path(tmp, 'main.v')
 	os.write_file(source, 'fn main() {

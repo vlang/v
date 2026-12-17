@@ -8,7 +8,7 @@ import v.flat
 // parse_source parses `src` on its own and returns the flat AST plus the id of
 // its trailing `.file` node (the one carrying the top-level declarations).
 fn parse_source(name string, src string) (&flat.FlatAst, flat.NodeId) {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
@@ -50,7 +50,7 @@ fn vfmt_file_with_json_migration(path string) string {
 }
 
 fn vfmt_with_json_migration(name string, source string) string {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_json_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_json_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -60,7 +60,7 @@ fn vfmt_with_json_migration(name string, source string) string {
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
 fn reparse_diagnostics(name string, src string, user_defines ...string) int {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.user_defines << user_defines
@@ -1042,7 +1042,7 @@ fn test_formatter_does_not_duplicate_a_conditional_import() {
 fn test_formatter_preserves_isreftype_spelling() {
 	source := 'fn check[T](value T) {\n\t_ = isreftype(T)\n\t_ = isreftype[T]()\n\t_ = isreftype(value)\n\t_ = isreftype(sizeof(T))\n}\n'
 	out := vfmt('isreftype_spelling', source)
-	assert !out.contains('__v3_isreftype'), out
+	assert !out.contains('__v_isreftype'), out
 	assert out.contains('isreftype(T)'), out
 	assert out.contains('isreftype[T]()'), out
 	assert out.contains('isreftype(value)'), out
@@ -2562,7 +2562,7 @@ fn test_formatter_does_not_imply_an_import_from_a_type_named_like_a_module() {
 // `thread` embed, which no longer compiles. A user attribute must not be mistaken for that parser
 // metadata either.
 fn test_formatter_keeps_a_field_named_like_its_type() {
-	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v3_embedded_field]\n}\n'
+	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v_embedded_field]\n}\n'
 	out := vfmt('field_named_like_type', source)
 	assert out == source, out
 	assert vfmt('field_named_like_type_twice', out) == out

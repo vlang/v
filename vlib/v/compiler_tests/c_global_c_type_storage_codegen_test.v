@@ -7,7 +7,7 @@ import v.transform
 import v.types
 
 fn gen_c_for_c_global_source(name string, source string) string {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -27,7 +27,7 @@ fn gen_c_for_c_global_source(name string, source string) string {
 }
 
 fn gen_c_for_c_global_sources(name string, files map[string]string) string {
-	root := os.join_path(os.temp_dir(), 'v3_${name}')
+	root := os.join_path(os.temp_dir(), 'v_${name}')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}

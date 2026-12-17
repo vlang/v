@@ -26,12 +26,10 @@ function setupTocGroups() {
 function setupScrollSpy() {
 	const mainContent = document.querySelector('#main-content');
 	const toc = mainContent.querySelector('.doc-toc');
-	const sidebar = document.querySelector('.doc-sidebar');
-	if (!toc && !sidebar) {
+	if (!toc) {
 		return;
 	}
 	let lastActive = null;
-	let lastSidebarActive = null;
 	let clickedScroll = false;
 	const handleScroll = debounce(() => {
 		if (clickedScroll) {
@@ -47,7 +45,7 @@ function setupScrollSpy() {
 		);
 		for (const section of sections) {
 			if (section.offsetTop >= mainContent.scrollTop) {
-				const link = toc?.querySelector('a[href="#' + section.id + '"]');
+				const link = toc.querySelector('a[href="#' + section.id + '"]');
 				// A link in a collapsed group of the table of contents is not shown.
 				if (link && link.offsetParent !== null) {
 					// Set current menu link as active
@@ -64,25 +62,13 @@ function setupScrollSpy() {
 						toc.scrollTop = link.offsetTop - 10;
 					}
 				}
-				lastActive = link || null;
-				// Module links of the sidebar point to other pages and keep the `active` class
-				// that the generator gave them. Only in-page anchors are synced here.
-				if (sidebar) {
-					if (lastSidebarActive) {
-						lastSidebarActive.classList.remove('active');
-					}
-					const sideLink = sidebar.querySelector('a[href="#' + section.id + '"]');
-					lastSidebarActive = sideLink && sideLink.offsetParent !== null ? sideLink : null;
-					if (lastSidebarActive) {
-						lastSidebarActive.classList.add('active');
-					}
-				}
+				lastActive = link;
 				break;
 			}
 		}
 	}, 10);
 	mainContent.addEventListener('scroll', handleScroll);
-	toc?.querySelectorAll('a').forEach((a) =>
+	toc.querySelectorAll('a').forEach((a) =>
 		a.addEventListener('click', () => {
 			if (lastActive) {
 				lastActive.classList.remove('active');
@@ -90,15 +76,6 @@ function setupScrollSpy() {
 			a.classList.add('active');
 			lastActive = a;
 			clickedScroll = true;
-		}),
-	);
-	sidebar?.querySelectorAll('a[href^="#"]').forEach((a) =>
-		a.addEventListener('click', () => {
-			if (lastSidebarActive) {
-				lastSidebarActive.classList.remove('active');
-			}
-			a.classList.add('active');
-			lastSidebarActive = a;
 		}),
 	);
 }
@@ -227,7 +204,6 @@ function setupMobileToggle() {
 		}
 	};
 	docNav?.querySelector('.content')?.addEventListener('click', dismiss);
-	document.querySelector('.doc-sidebar')?.addEventListener('click', dismiss);
 	const toggle = document.getElementById('toggle-menu');
 	if (!toggle) {
 		return;
@@ -357,7 +333,7 @@ function hasSingleTransposition(a, b) {
 		return false;
 	}
 	let diff = 0;
-	for (let i = 0; i < a.length; ) {
+	for (let i = 0; i < a.length;) {
 		if (a[i] === b[i]) {
 			i++;
 			continue;
@@ -466,7 +442,9 @@ function setupSearch() {
 		return items;
 	};
 	const clearSelection = () => {
-		resultList.querySelectorAll('.result.selected').forEach((el) => el.classList.remove('selected'));
+		resultList
+			.querySelectorAll('.result.selected')
+			.forEach((el) => el.classList.remove('selected'));
 		selectedIdx = -1;
 	};
 	const selectResult = (idx) => {
@@ -515,9 +493,10 @@ function setupSearch() {
 			// A query of less than two characters can display too many results.
 			const status = document.createElement('li');
 			status.className = 'search-status';
-			status.textContent = query === ''
-				? 'Start typing to search modules and symbols.'
-				: 'Type at least 2 characters to search.';
+			status.textContent =
+				query === ''
+					? 'Start typing to search modules and symbols.'
+					: 'Type at least 2 characters to search.';
 			resultList.appendChild(status);
 			return;
 		}

@@ -7,7 +7,7 @@ import os
 // imports or qualifies, and the builtin ones, as with V 0.5.2.
 
 fn write_project(name string, main_source string, lib_source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_main_const_visibility_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_main_const_visibility_${name}_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'constlib')) or { panic(err) }
 	os.write_file(os.join_path(dir, 'main.v'), main_source) or { panic(err) }
 	os.write_file(os.join_path(dir, 'constlib', 'constlib.v'), lib_source) or { panic(err) }

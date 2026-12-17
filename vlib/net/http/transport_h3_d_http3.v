@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module http
 
+import net
 import net.quic
 import os
 import sync
@@ -194,11 +195,20 @@ fn (mut t Transport) h3_dial_and_do(req &Request, key string, method Method, hos
 	ca_pem := if req.in_memory_verification {
 		req.verify
 	} else if req.verify != '' {
-		os.read_file(req.verify) or {
+		ca := os.read_file(req.verify) or {
 			return t.h3_dial_failed(key, mut call,
-				error('http.transport: failed to read CA bundle ${req.verify}: ${err.msg()}'))
+				error_with_code('http.transport: failed to read CA bundle ${req.verify}: ${err.msg()}',
+					net.err_tls_certificate_invalid_code))
 		}
+		if ca.trim_space() == '' {
+			return t.h3_dial_failed(key, mut call,
+				error_with_code('http.transport: CA bundle ${req.verify} is empty; refusing to fall back to the default trust store',
+					net.err_tls_certificate_invalid_code))
+		}
+		ca
 	} else {
+		// An empty bundle asks net.quic to resolve the OS trust store (or an
+		// application-installed fallback when the OS has none).
 		''
 	}
 

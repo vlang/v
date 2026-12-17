@@ -4050,8 +4050,17 @@ fn (mut t Transformer) stable_transformed_expr_for_reuse(expr NodeId, typ_id u32
 fn (mut t Transformer) materialize_comparison_literal(op Op, id NodeId, peer NodeId) ?NodeId {
 	if op !in [.eq, .ne] { return none }
 	node := t.node_value(id)
-	target := t.membership_container_type(t.node_type(peer))
+	mut target := t.membership_container_type(t.node_type(peer))
 	shape := source_type_shape(target)
+	if node.kind == .array_literal && shape.has(.array_type)
+		&& t.generic_arg_is_unresolved(raw_base(target)) {
+		// A propagated generic method result can still carry []T here.
+		// Keep the concrete type already inferred for the comparison literal.
+		literal_type := t.membership_container_type(t.node_type(id))
+		if is_array_type(literal_type) && !t.generic_arg_is_unresolved(raw_base(literal_type)) {
+			target = literal_type
+		}
+	}
 	if (node.kind == .array_literal && shape.has(.array_type))
 		|| (node.kind == .map_init && shape.has(.map_type)) {
 		expr := t.transform_expr_for_type(id, target)
@@ -4431,9 +4440,9 @@ pub fn (mut t Transformer) make_call(fn_name string, args []NodeId) NodeId {
 // make_call_typed builds make call typed data for transform.
 pub fn (mut t Transformer) make_call_typed(fn_name string, args []NodeId, typ_id u32) NodeId {
 	call_id := t.make_call_expr_typed(t.make_ident(fn_name), args, typ_id)
-	// `__v_` and `__v3_` calls are C-generator intrinsics, not declarations in the
+	// `__v_` calls are C-generator intrinsics, not declarations in the
 	// semantic function table. Keep them unresolved so Cgen recognizes them.
-	if !fn_name.starts_with('__v3_') && !fn_name.starts_with('__v_') {
+	if !fn_name.starts_with('__v_') {
 		t.set_generated_resolved_call(call_id, fn_name)
 	}
 	if fn_name.starts_with('v_') {

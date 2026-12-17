@@ -4824,7 +4824,7 @@ fn (g &Parser) render_boolean_is_expression(tokens []FastcExpressionToken) ?Fast
 	if narrowed_tag != '' {
 		return FastcRenderedExpression{
 			source: '((${narrowed_tag}) ${operator} __v_typeid_${variant_c})'
-			typ: flat.source_type_bool
+			typ:    flat.source_type_bool
 		}
 	}
 	lhs_source := g.render_call_argument_expression(lhs_tokens, lhs_type) or { return none }

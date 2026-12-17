@@ -43,18 +43,18 @@ fn test_handshake_ids_state_sequence_and_bidirectional_wrap() ! {
 	assert server.send_id == 65535
 	assert client.receiver.ack == 65534
 	assert server.sender.next_seq == 65535
-	first := server.write('first'.bytes(), 100)!
+	first := server.write(fixture_bytes('first'), 100)!
 	first_packet := decode_packet(first.outgoing[0])!
 	assert first_packet.seq_nr == 65535
 	mut now := exchange(mut server, mut client, first, 100)!
-	second := server.write('second'.bytes(), now + 100)!
+	second := server.write(fixture_bytes('second'), now + 100)!
 	second_packet := decode_packet(second.outgoing[0])!
 	assert second_packet.seq_nr == 0
 	now = exchange(mut server, mut client, second, now + 100)!
 	read := client.read(100, now + 100)!
 	assert read.data.bytestr() == 'firstsecond'
 	now = exchange(mut client, mut server, read.output, now + 100)!
-	data := client.write('reply'.bytes(), now + 100)!
+	data := client.write(fixture_bytes('reply'), now + 100)!
 	now = exchange(mut client, mut server, data, now + 100)!
 	reply := server.read(100, now + 100)!
 	assert reply.data.bytestr() == 'reply'
@@ -269,7 +269,7 @@ fn test_receive_packet_limit_and_wrong_connection_id_leave_stream_unchanged() ! 
 	}
 	assert server.receiver.ack == 1
 	assert server.receiver.buffered == 0
-	valid := client.write('still connected'.bytes(), 300)!
+	valid := client.write(fixture_bytes('still connected'), 300)!
 	server.poll(valid.outgoing[0], 400)!
 	read := server.read(100, 500)!
 	assert read.data.bytestr() == 'still connected'
@@ -426,15 +426,15 @@ fn test_syn_advertises_receive_window_and_server_writes_first() ! {
 	assert state_syn.window_size == u32(12345), 'SYN window: ${state_syn.window_size}'
 	server.poll(syn.outgoing[0], 1100)!
 	assert server.sender.peer_window == u32(12345)
-	first := server.write('first'.bytes(), 1200)!
+	first := server.write(fixture_bytes('first'), 1200)!
 	assert first.outgoing.len == 1, 'server-first write must emit immediately'
 }
 
 fn test_state_sack_reports_out_of_order_gap() ! {
 	mut client, mut server := connected_pair(Config{}, 600)!
-	w1 := client.write('aaa'.bytes(), 100)!
-	w2 := client.write('bbb'.bytes(), 110)!
-	w3 := client.write('ccc'.bytes(), 120)!
+	w1 := client.write(fixture_bytes('aaa'), 100)!
+	w2 := client.write(fixture_bytes('bbb'), 110)!
+	w3 := client.write(fixture_bytes('ccc'), 120)!
 	gap := server.poll(w3.outgoing[0], 200)!
 	assert gap.outgoing.len == 1
 	gap_state := decode_packet(gap.outgoing[0])!
@@ -454,7 +454,7 @@ fn test_state_sack_reports_out_of_order_gap() ! {
 
 fn test_timeout_doubles_deadline_before_rescheduling() ! {
 	mut client, mut server := connected_pair(Config{}, 700)!
-	w := client.write('retry'.bytes(), 1300)!
+	w := client.write(fixture_bytes('retry'), 1300)!
 	assert w.outgoing.len == 1
 	deadline := w.next_timeout or { panic('no data timeout') }
 	base_timeout := client.sender.timeout
@@ -473,23 +473,23 @@ fn test_timeout_doubles_deadline_before_rescheduling() ! {
 
 fn test_rtt_variance_minimum_timeout_and_karns_rule() ! {
 	mut sender := new_sender(10, 1200, 65536)
-	sender.track(.data, 'first'.bytes(), 0)
+	sender.track(.data, fixture_bytes('first'), 0)
 	sender.acknowledge(10, []u8{}, 0, 1000000)!
 	assert sender.rtt == 1000000
 	assert sender.rtt_var == 500000
 	assert sender.timeout == 3000000
-	sender.track(.data, 'second'.bytes(), 1000000)
+	sender.track(.data, fixture_bytes('second'), 1000000)
 	sender.acknowledge(11, []u8{}, 0, 3000000)!
 	assert sender.rtt == 1125000
 	assert sender.rtt_var == 625000
 	assert sender.timeout == 3625000
 	mut retry := new_sender(1, 1200, 65536)
-	retry.track(.data, 'lost'.bytes(), 0)
+	retry.track(.data, fixture_bytes('lost'), 0)
 	retry.retransmit(1, 1000000) or { panic('missing packet') }
 	retry.acknowledge(1, []u8{}, 0, 2000000)!
 	assert !retry.has_rtt
 	assert retry.timeout == 1000000
-	retry.track(.data, 'quick'.bytes(), 2000000)
+	retry.track(.data, fixture_bytes('quick'), 2000000)
 	retry.acknowledge(2, []u8{}, 0, 2000010)!
 	assert retry.timeout == min_timeout_us
 }
@@ -552,7 +552,7 @@ fn test_timeout_backoff_shrinks_new_packets_without_repackaging() {
 
 fn test_impossible_ack_cannot_release_data_and_stale_ack_is_ignored() ! {
 	mut sender := new_sender(10, 1200, 65536)
-	sender.track(.data, 'pending'.bytes(), 100)
+	sender.track(.data, fixture_bytes('pending'), 100)
 	if _ := sender.acknowledge(11, []u8{}, 0, 200) {
 		assert false, 'unsent data was acknowledged'
 	}
@@ -607,9 +607,14 @@ fn test_delay_window_grows_below_target_and_shrinks_above_it() {
 	assert sender.packet_size == 1200
 }
 
+fn fixture_bytes(text string) []u8 {
+	// Conn.write, Sender.track and Receiver.accept copy any payload they retain.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_reassembly_duplicates_and_window_across_wrap() {
 	mut receiver := Receiver{ capacity: 16, max_packet_payload: 8, ack: 65534 }
-	second := Packet{ kind: .data, seq_nr: 0, payload: 'b'.bytes() }
+	second := Packet{ kind: .data, seq_nr: 0, payload: fixture_bytes('b') }
 	accepted := receiver.accept(second)
 	assert accepted
 	assert receiver.ack == 65534
@@ -617,7 +622,7 @@ fn test_reassembly_duplicates_and_window_across_wrap() {
 	assert receiver.window() == 15
 	duplicate := receiver.accept(second)
 	assert !duplicate
-	receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: 'a'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: fixture_bytes('a') })
 	assert receiver.ack == 0
 	assert receiver.sack().len == 0
 	assert receiver.ready.bytestr() == 'ab'
@@ -627,41 +632,41 @@ fn test_reassembly_duplicates_and_window_across_wrap() {
 	last := receiver.read(100)
 	assert last.bytestr() == 'b'
 	assert receiver.window() == 16
-	old := receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: 'a'.bytes() })
+	old := receiver.accept(Packet{ kind: .data, seq_nr: 65535, payload: fixture_bytes('a') })
 	assert !old
 }
 
 fn test_receive_limits_and_far_future_packets_are_not_acked() {
 	mut receiver := Receiver{ capacity: 3, ack: 1 }
-	too_big := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'four'.bytes() })
+	too_big := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('four') })
 	assert !too_big
-	far := receiver.accept(Packet{ kind: .data, seq_nr: 2019, payload: 'x'.bytes() })
+	far := receiver.accept(Packet{ kind: .data, seq_nr: 2019, payload: fixture_bytes('x') })
 	assert !far
 	assert receiver.ack == 1
 	assert receiver.window() == 3
-	receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'abc'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('abc') })
 	assert receiver.window() == 0
-	full := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'd'.bytes() })
+	full := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('d') })
 	assert !full
 	assert receiver.ack == 2
 	receiver.read(3)
-	accepted := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'd'.bytes() })
+	accepted := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('d') })
 	assert accepted
 }
 
 fn test_out_of_order_fin_waits_for_gaps_and_excludes_later_data() {
 	mut receiver := Receiver{ capacity: 32, max_packet_payload: 8, ack: 10 }
-	receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: 'discard'.bytes() })
-	receiver.accept(Packet{ kind: .fin, seq_nr: 13, payload: 'c'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: fixture_bytes('discard') })
+	receiver.accept(Packet{ kind: .fin, seq_nr: 13, payload: fixture_bytes('c') })
 	assert !receiver.eof
 	assert receiver.pending.len == 1
 	assert receiver.buffered == 1
-	receiver.accept(Packet{ kind: .data, seq_nr: 12, payload: 'b'.bytes() })
-	receiver.accept(Packet{ kind: .data, seq_nr: 11, payload: 'a'.bytes() })
+	receiver.accept(Packet{ kind: .data, seq_nr: 12, payload: fixture_bytes('b') })
+	receiver.accept(Packet{ kind: .data, seq_nr: 11, payload: fixture_bytes('a') })
 	assert receiver.eof
 	assert receiver.ack == 13
 	assert receiver.ready.bytestr() == 'abc'
-	late := receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: 'late'.bytes() })
+	late := receiver.accept(Packet{ kind: .data, seq_nr: 14, payload: fixture_bytes('late') })
 	assert !late
 	duplicate_fin := receiver.accept(Packet{ kind: .fin, seq_nr: 13 })
 	assert !duplicate_fin
@@ -670,12 +675,12 @@ fn test_out_of_order_fin_waits_for_gaps_and_excludes_later_data() {
 
 fn test_out_of_order_buffer_reserves_capacity_for_missing_prefix() {
 	mut receiver := Receiver{ capacity: 10, max_packet_payload: 5, ack: 1 }
-	first := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: 'later'.bytes() })
+	first := receiver.accept(Packet{ kind: .data, seq_nr: 3, payload: fixture_bytes('later') })
 	assert first
-	blocked := receiver.accept(Packet{ kind: .data, seq_nr: 4, payload: 'x'.bytes() })
+	blocked := receiver.accept(Packet{ kind: .data, seq_nr: 4, payload: fixture_bytes('x') })
 	assert !blocked
 	assert receiver.buffered == 5
-	missing := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: 'first'.bytes() })
+	missing := receiver.accept(Packet{ kind: .data, seq_nr: 2, payload: fixture_bytes('first') })
 	assert missing
 	assert receiver.ready.bytestr() == 'firstlater'
 	assert receiver.pending.len == 0

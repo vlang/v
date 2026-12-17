@@ -7,18 +7,18 @@ import v.tempname
 // array keeps owning its element, and the copy owns separate storage.
 fn test_mutable_array_field_index_read_clones_source_slot() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_mutable_index_move_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mutable_index_move_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_mutable_index_move_input.v')
-	output := os.join_path(root, 'v3_mutable_index_move_program')
+	source := os.join_path(root, 'v_mutable_index_move_input.v')
+	output := os.join_path(root, 'v_mutable_index_move_program')
 	os.write_file(source, "struct Item {
 \tpath string
 }
@@ -64,17 +64,17 @@ fn main() {
 
 fn test_owned_array_mutations_keep_generated_drop_loops_well_formed() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_owned_array_mutation_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_owned_array_mutation_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_owned_array_mutation_input.v')
+	source := os.join_path(root, 'v_owned_array_mutation_input.v')
 	os.write_file(source,
 		"fn main() {\n\tmut values := ['a', 'b', 'c']\n\tvalues.delete(1)\n\tassert values == ['a', 'c']\n\tvalues.clear()\n\tassert values.len == 0\n\tvalues = ['last']\n\tvalues.free()\n\tassert values.len == 0\n\tmut nested := [['owned']]\n\tnested.pop()\n\tassert nested.len == 0\n\tprintln('ok')\n}\n")!
 	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',

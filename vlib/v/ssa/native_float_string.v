@@ -105,7 +105,7 @@ fn (mut b Builder) generate_native_shortest_float_body(func_id int, value_type T
 		return
 	}
 	auto_precision := b.m.get_or_add_const(b.i32_type, '-1')
-	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v3_float_decimal', b.fn_ids['v3_float_decimal'])
+	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v_float_decimal', b.fn_ids['v_float_decimal'])
 	result := b.m.add_instr(.call, finish, b.str_type, [decimal_ref, chosen, auto_precision, negative,
 		b.m.get_or_add_const(b.i1_type, '0')])
 	b.block_instr2(.call, finish, b.void_type, free_ref, data)

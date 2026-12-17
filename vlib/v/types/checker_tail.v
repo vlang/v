@@ -4818,7 +4818,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		tc.check_explicit_call_args(node)
 		return
 	}
-	if arg_id := tc.unary_builtin_arg(node, '__v3_isreftype') {
+	if arg_id := tc.unary_builtin_arg(node, '__v_isreftype') {
 		tc.check_isreftype_arg(arg_id)
 		tc.remember_expr_type(id, builtin_bool_type)
 		return
@@ -8717,7 +8717,7 @@ fn (tc &TypeChecker) collection_receiver_method(candidate Type, receiver &Type, 
 @[direct_array_access]
 fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Node) ?CallInfo {
 	fn_node := tc.first_child_node(&node)?
-	if fn_node.kind == .selector && '__v3_comptime_method_selector' in fn_node.generic_params()
+	if fn_node.kind == .selector && '__v_comptime_method_selector' in fn_node.generic_params()
 		&& fn_node.typ != 0 {
 		return CallInfo{
 			name:         fn_node.value
@@ -15178,7 +15178,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 		}
 		if fn_param_is_voidptr_type(expected) && tc.a.node(arg_id).kind == .string_literal
-			&& tc.a.node(arg_id).value == '__v3_comptime_new'
+			&& tc.a.node(arg_id).value == '__v_comptime_new'
 			&& tc.a.node(arg_id).children_count == 1 {
 			continue
 		}
@@ -20253,7 +20253,7 @@ fn (mut tc TypeChecker) check_if_expr(id flat.NodeId, node flat.Node) {
 	condition := tc.a.node(cond_id)
 	// Branch hints also use .paren nodes, but their parentheses are required.
 	if condition.kind == .paren
-		&& condition.value !in ['__v3_comptime_d', '_likely_', '_unlikely_']
+		&& condition.value !in ['__v_comptime_d', '_likely_', '_unlikely_']
 		&& !tc.if_condition_starts_with_conditional(cond_id)
 		&& tc.node_source_starts_with(cond_id, '(') {
 		tc.record_warning_at(.condition_mismatch, 'unnecessary `()` in `if` condition, use `if expr {` instead of `if (expr) {`.', cond_id, tc.if_parenthesized_condition_pos(condition))

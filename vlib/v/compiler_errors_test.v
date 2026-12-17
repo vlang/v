@@ -135,8 +135,8 @@ fn test_all() {
 	global_tests := get_tests_in_dir(global_dir, false)
 	global_run_tests := get_tests_in_dir(global_run_dir, false)
 	// These fixtures exercise V3's checks of uninstantiated generic bodies.
-	v3_module_tests := ['generic_fn_own_module_private_access', 'generic_fn_private_access_err']
-	module_tests := get_tests_in_dir(module_dir, true).filter(it !in v3_module_tests)
+	v_module_tests := ['generic_fn_own_module_private_access', 'generic_fn_private_access_err']
+	module_tests := get_tests_in_dir(module_dir, true).filter(it !in v_module_tests)
 	run_tests := get_tests_in_dir(run_dir, false)
 	su_dir_tests := get_tests_in_dir(su_dir, false)
 	no_closures_tests := get_tests_in_dir(no_closures_dir, false)
@@ -223,7 +223,7 @@ fn test_all() {
 	// optimizing compiler jobs still cover production mode.
 	module_options := $if tinyc { 'run' } $else { '-prod run' }
 	tasks.add('', module_dir, module_options, '.out', module_tests, true)
-	tasks.add('', module_dir, '${module_options}', '.out', v3_module_tests, true)
+	tasks.add('', module_dir, '${module_options}', '.out', v_module_tests, true)
 	tasks.add('', run_dir, 'run', '.run.out', run_tests, false)
 	tasks.add('', checker_dir, '-disable-explicit-mutability run', '.disable_explicit_mutability.run.out', disable_explicit_mutability_tests, false)
 	tasks.add('', checker_with_check_option_dir, '-check', '.out', checker_with_check_option_tests, false)

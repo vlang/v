@@ -1,3 +1,30 @@
+/* Jost and its license are in the `fonts` folder. A browser only loads the files that a page needs. */
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-cyrillic.woff2') format('woff2');
+	unicode-range: U+0301, U+0400-045F, U+0490-0491, U+04B0-04B1, U+2116;
+}
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-latin-ext.woff2') format('woff2');
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329,
+		U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F,
+		U+A720-A7FF;
+}
+@font-face {
+	font-family: Jost;
+	font-weight: 300 700;
+	font-display: swap;
+	src: url('fonts/jost-latin.woff2') format('woff2');
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329,
+		U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 :root {
 	--background-color: #fff;
 	--link-color: #2779bd;
@@ -47,8 +74,8 @@
 	--admonition-danger-color: #c53030;
 	--admonition-note-color: #4a5568;
 	/* Design tokens shared by the layout, controls and dialogs. */
-	--font-sans: system-ui, -apple-system, 'Segoe UI', sans-serif;
-	--font-mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+	--font-sans: Jost, system-ui, -apple-system, 'Segoe UI', sans-serif;
+	--font-mono: 'JetBrains Mono', ui-monospace, 'Cascadia Code', Consolas, monospace;
 	--space-1: 0.25rem;
 	--space-2: 0.5rem;
 	--space-3: 0.75rem;
@@ -244,34 +271,39 @@ hr {
 	gap: 0.5rem;
 	width: calc(100% - 2.4rem);
 	margin: 0.6rem 1.2rem 1rem 1.2rem;
-	padding: 0.5rem 0.75rem;
-	border: var(--border-width) solid var(--border-color);
+	padding: 0.5rem 0.75rem 0.5rem 1rem;
+	border: none;
 	border-radius: var(--radius-sm);
 	background-color: var(--menu-search-background-color);
 	color: var(--menu-search-font-color);
 	font-family: var(--font-sans);
-	font-size: 0.85rem;
-	text-align: left;
+	font-size: 12px;
+	font-weight: 600;
+	line-height: 1.25rem;
+	text-transform: uppercase;
 	cursor: pointer;
 }
-.doc-nav .search-button:hover {
-	border-color: var(--toc-indicator-color);
-}
 .doc-nav .search-button .search-icon {
-	width: 1.25rem;
-	height: 1.25rem;
+	width: 1rem;
+	height: 1rem;
 	flex: 0 0 auto;
 }
 .doc-nav .search-button #search-keys {
 	display: flex;
-	gap: 2px;
 	margin-left: auto;
+	opacity: 0.33;
+	text-transform: none;
+	transition: opacity 0.1s;
+}
+.doc-nav .search-button:hover #search-keys {
 	opacity: 0.8;
 }
 .doc-nav .search-button kbd {
-	padding: 2px 4px;
+	padding: 0 4px;
+	margin-left: 1px;
 	font-size: 11px;
-	border: 1px solid currentColor;
+	background-color: var(--menu-background-color);
+	border: 1px solid #ffffff44;
 	border-radius: 3px;
 }
 .doc-nav > .content {
@@ -326,7 +358,7 @@ hr {
 .doc-nav > .content a:hover {
 	text-decoration: underline;
 }
-/* Search dialog */
+/* Search dialog, in the colors of the navigation menu */
 .search-dialog {
 	position: fixed;
 	inset: 0;
@@ -336,8 +368,6 @@ hr {
 	justify-content: center;
 	padding: 10vh var(--space-4) var(--space-4);
 	background-color: rgba(0, 0, 0, 0.45);
-	-webkit-backdrop-filter: blur(2px);
-	backdrop-filter: blur(2px);
 }
 .search-dialog[hidden] {
 	display: none;
@@ -353,27 +383,28 @@ body.search-open .doc-scrollview {
 	box-sizing: border-box;
 	padding: var(--space-3);
 	font-family: var(--font-sans);
-	color: var(--text-color);
-	background-color: var(--background-color);
-	border: var(--border-width) solid var(--border-color);
-	border-radius: var(--radius-lg);
+	color: var(--menu-text-color);
+	background-color: var(--menu-background-color);
+	border-radius: var(--radius-md);
+	scrollbar-width: thin;
+	scrollbar-color: var(--menu-scrollbar-color) transparent;
 	box-shadow: var(--shadow-md);
 }
 .search-dialog .search-input {
 	width: 100%;
 	box-sizing: border-box;
 	padding: 0.65rem 3rem 0.65rem 0.75rem;
-	border: var(--border-width) solid var(--border-color);
+	border: none;
 	border-radius: var(--radius-sm);
-	background-color: var(--code-background-color);
-	color: var(--text-color);
+	background-color: var(--menu-search-background-color);
+	color: var(--menu-search-font-color);
 	font-family: var(--font-sans);
 	font-size: 1rem;
 	outline: none;
 }
-.search-dialog .search-input:focus-visible {
-	border-color: var(--toc-indicator-color);
-	box-shadow: 0 0 0 2px var(--toc-indicator-color);
+.search-dialog .search-input::placeholder {
+	color: var(--menu-search-font-color);
+	opacity: 0.7;
 }
 .search-dialog .search-input-row {
 	position: relative;
@@ -395,13 +426,13 @@ body.search-open .doc-scrollview {
 	border: none;
 	border-radius: var(--radius-sm);
 	background-color: transparent;
-	color: var(--text-color);
+	color: var(--menu-text-color);
 	font-size: 1.25rem;
 	line-height: 1;
 	cursor: pointer;
 }
 .search-dialog .search-close:hover {
-	background-color: var(--code-background-color);
+	background-color: var(--menu-search-result-background-hover-color);
 }
 .search-dialog .search-results {
 	list-style: none;
@@ -416,16 +447,16 @@ body.search-open .doc-scrollview {
 }
 .search-dialog .result:hover,
 .search-dialog .result.selected {
-	background-color: var(--code-background-color);
+	background-color: var(--menu-search-result-background-hover-color);
 }
 .search-dialog .result:hover > .link > .definition > .badge,
 .search-dialog .result.selected > .link > .definition > .badge {
-	background-color: var(--code-signature-border-color);
+	background-color: var(--menu-search-badge-background-hover-color);
 }
 .search-dialog .result > .link {
 	padding: var(--space-2) var(--space-3);
 	text-decoration: none;
-	color: var(--text-color);
+	color: var(--menu-text-color);
 	display: block;
 }
 .search-dialog .result > .link > .definition {
@@ -434,7 +465,7 @@ body.search-open .doc-scrollview {
 	gap: var(--space-2);
 }
 .search-dialog .result > .link > .definition > .title {
-	color: var(--link-color);
+	color: var(--menu-search-title-text-color);
 	font-size: 0.875rem;
 	font-weight: 600;
 	overflow: hidden;
@@ -445,7 +476,7 @@ body.search-open .doc-scrollview {
 	font-size: 0.75rem;
 	display: inline-flex;
 	padding: 0 var(--space-2);
-	background-color: var(--code-background-color);
+	background-color: var(--menu-search-badge-background-color);
 	margin-left: auto;
 	align-items: center;
 	border-radius: 9999px;
@@ -459,23 +490,11 @@ body.search-open .doc-scrollview {
 	white-space: nowrap;
 	text-overflow: ellipsis;
 	margin-top: var(--space-1);
-	color: var(--footer-text-color);
 }
 .search-dialog .search-status {
 	padding: var(--space-3);
 	text-align: center;
-	color: var(--footer-text-color);
 	font-size: 0.9rem;
-}
-.search-dialog > .search > hr.separator {
-	margin: var(--space-2) 0;
-	border-color: var(--border-color);
-	box-sizing: content-box;
-	height: 0;
-	border-width: 0;
-	border-top-width: var(--border-width);
-	border-style: solid;
-	overflow: visible;
 }
 
 /* Main content */
@@ -489,34 +508,6 @@ body.search-open .doc-scrollview {
 .doc-container {
 	display: flex;
 	flex-direction: column-reverse;
-}
-
-/* Module sidebar: a scrollable strip on small screens, a sticky column when there is room. */
-.doc-sidebar {
-	display: none;
-	font-family: var(--font-sans);
-	font-size: 0.9rem;
-}
-.doc-sidebar a {
-	display: inline-block;
-	padding: var(--space-1) var(--space-2);
-	border-radius: var(--radius-sm);
-	border-bottom: 2px solid transparent;
-	color: var(--text-color);
-	text-decoration: none;
-	line-height: 1.5;
-}
-.doc-sidebar a:hover {
-	color: var(--link-color);
-	background-color: var(--code-background-color);
-}
-.doc-sidebar a.active {
-	color: var(--link-color);
-	font-weight: 600;
-	border-bottom-color: var(--toc-indicator-color);
-}
-.doc-sidebar:empty {
-	display: none;
 }
 
 /* Previous / next module navigation */
@@ -540,7 +531,10 @@ body.search-open .doc-scrollview {
 	font-size: 0.9rem;
 	font-weight: 500;
 	text-decoration: none;
-	transition: border-color 0.2s, box-shadow 0.2s, transform 0.2s;
+	transition:
+		border-color 0.2s,
+		box-shadow 0.2s,
+		transform 0.2s;
 }
 .doc-pager a:hover {
 	border-color: var(--link-color);
@@ -1108,17 +1102,12 @@ button.copy.copied .copy-feedback {
 	.doc-container {
 		flex-direction: row;
 	}
-	.doc-sidebar {
-		order: 0;
-	}
 	.doc-content {
-		order: 1;
 		font-size: 0.95rem;
 		flex: 1;
 		padding: 0rem 2rem 1rem 2rem;
 	}
 	.doc-toc {
-		order: 2;
 		position: sticky;
 		height: 100vh;
 		position: -webkit-sticky;
@@ -1203,76 +1192,12 @@ button.copy.copied .copy-feedback {
 	}
 }
 
-/* Small screens: the sidebar becomes a horizontal strip above the contents. */
 @media (max-width: 767px) {
-	.doc-container {
-		flex-direction: column;
-	}
-	.doc-sidebar {
-		display: flex;
-		order: 0;
-		flex-wrap: wrap;
-		gap: var(--space-1) var(--space-2);
-		padding: var(--space-2) 1rem;
-		border-bottom: var(--border-width) solid var(--border-color);
-	}
-	.doc-toc {
-		order: 1;
-	}
-	.doc-content {
-		order: 2;
-	}
 	.doc-pager {
 		flex-wrap: wrap;
 	}
 	.doc-pager a {
 		flex: 1 1 100%;
-	}
-}
-
-/* On phones the header menu already lists the modules, so the strip is hidden. */
-@media (max-width: 639px) {
-	.doc-sidebar {
-		display: none;
-	}
-}
-
-/* Medium screens: the same strip, laid out above the two content columns. */
-@media (min-width: 768px) and (max-width: 1279px) {
-	.doc-container {
-		flex-wrap: wrap;
-	}
-	.doc-sidebar {
-		display: flex;
-		flex: 0 0 100%;
-		flex-wrap: wrap;
-		gap: var(--space-1) var(--space-2);
-		padding: var(--space-2) 2rem;
-		border-bottom: var(--border-width) solid var(--border-color);
-	}
-}
-
-/* Wide screens: a sticky module column next to the content. */
-@media (min-width: 1280px) {
-	.doc-sidebar {
-		display: block;
-		position: sticky;
-		position: -webkit-sticky;
-		top: var(--space-4);
-		align-self: flex-start;
-		flex: 0 0 180px;
-		max-height: calc(100vh - 2rem);
-		overflow-y: auto;
-		padding: var(--space-4) var(--space-3) var(--space-4) 0;
-	}
-	.doc-sidebar a {
-		display: block;
-		border-bottom: none;
-		border-left: 2px solid transparent;
-		padding: var(--space-1) var(--space-3);
-	}
-	.doc-sidebar a.active {
-		border-left-color: var(--toc-indicator-color);
 	}
 }
 
@@ -1310,7 +1235,10 @@ button.copy.copied .copy-feedback {
 	opacity: 0;
 	visibility: hidden;
 	transform: translateY(0.5rem);
-	transition: opacity 0.2s, transform 0.2s, visibility 0.2s;
+	transition:
+		opacity 0.2s,
+		transform 0.2s,
+		visibility 0.2s;
 }
 .back-to-top.visible {
 	opacity: 1;

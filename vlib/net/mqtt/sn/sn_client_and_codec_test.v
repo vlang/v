@@ -3,6 +3,11 @@ module sn
 import net
 import time
 
+fn sn_literal_bytes(text string) []u8 {
+	// Only borrow static literals. The encoder copies the bytes into the message.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // MessageLog collects messages delivered to the handler. It is a pointer so
 // the closure sees appends made through it.
 struct MessageLog {
@@ -164,8 +169,9 @@ fn test_client_against_fake_gateway() {
 	assert topic_id == 42
 	sub_topic_id := client.subscribe('test/topic', .at_least_once)!
 	assert sub_topic_id == 42
-	client.publish(topic_id, 'payload'.bytes(), .at_least_once, false)!
-	client.publish(topic_id, 'payload'.bytes(), .exactly_once, false)!
+	payload := sn_literal_bytes('payload')
+	client.publish(topic_id, payload, .at_least_once, false)!
+	client.publish(topic_id, payload, .exactly_once, false)!
 	client.ping()!
 	client.unsubscribe_topic('test/topic')!
 	client.unsubscribe(topic_id)!
@@ -267,7 +273,7 @@ fn test_willmsgreq() {
 
 fn test_willmsg() {
 	roundtrip(Message(WillMsg{
-		message: 'bye'.bytes()
+		message: sn_literal_bytes('bye')
 	}), [u8(0x05), 0x09, 0x62, 0x79, 0x65])
 }
 
@@ -296,7 +302,7 @@ fn test_publish() {
 		}
 		topic_id: 0x6162
 		msg_id:   3
-		data:     'hi'.bytes()
+		data:     sn_literal_bytes('hi')
 	}), [u8(0x09), 0x0c, 0x32, 0x61, 0x62, 0x00, 0x03, 0x68, 0x69])
 }
 
@@ -404,7 +410,7 @@ fn test_willtopicresp() {
 
 fn test_willmsgupd() {
 	roundtrip(Message(WillMsgUpd{
-		message: 'b'.bytes()
+		message: sn_literal_bytes('b')
 	}), [u8(0x03), 0x1c, 0x62])
 }
 
@@ -512,7 +518,7 @@ fn test_publish_qos_minus_one() {
 			topic_id_type: .short
 		}
 		topic_id: 0x6162
-		data:     'x'.bytes()
+		data:     sn_literal_bytes('x')
 	}), [u8(0x08), 0x0c, 0x62, 0x61, 0x62, 0x00, 0x00, 0x78])
 }
 

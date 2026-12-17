@@ -4,9 +4,9 @@ import v.tempname
 
 fn test_ownership_clone_specialization_and_moves() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -509,17 +509,17 @@ fn main() { types.run_runtime_tests() }
 
 fn test_self_reassign_preserves_owned_storage() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_self_reassign_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_self_reassign_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_self_reassign.v')
+	src := os.join_path(root, 'v_self_reassign.v')
 	os.write_file(src, 'struct Bag implements IClone {
 mut:
 	items []int
@@ -594,7 +594,7 @@ fn main() {
 	check_nested()
 }
 ') or { panic(err) }
-	bin := os.join_path(root, 'v3_self_reassign')
+	bin := os.join_path(root, 'v_self_reassign')
 	compile := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-b',
 		'c', '-o', bin, src], '', {
 		'VFLAGS':               ''
@@ -609,9 +609,9 @@ fn main() {
 
 fn test_copyable_optional_can_be_read_and_assigned_repeatedly() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -635,17 +635,17 @@ fn test_copyable_optional_can_be_read_and_assigned_repeatedly() {
 
 fn test_owned_optional_array_overwrite_wraps_cloned_payload() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_optional_array_overwrite_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_optional_array_overwrite_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_optional_array_overwrite_input.v')
+	source := os.join_path(root, 'v_optional_array_overwrite_input.v')
 	os.write_file(source,
 		"struct Holder {\nmut:\n\tvalue ?[]u8\n\tseparator_value ?[]u8\n}\n\nfn (mut holder Holder) set(value ?[]u8) {\n\tif bytes := value {\n\t\tholder.value = bytes.clone()\n\t} else {\n\t\tholder.value = none\n\t}\n}\n\nfn (mut holder Holder) separator(separator ?[]u8) {\n\tif sep := separator {\n\t\tholder.separator_value = sep.clone()\n\t} else {\n\t\tholder.separator_value = none\n\t}\n}\n\nfn main() {\n\tmut holder := Holder{}\n\tholder.set([u8(4), 2])\n\tassert holder.value? == [u8(4), 2]\n\tholder.separator([u8(5), 3])\n\tassert holder.separator_value? == [u8(5), 3]\n\tprintln('ok')\n}\n")!
 	out := cmdexec.run_in_merged_with_env(compiler, ['-ownership', '-d', 'ownership', '-no-parallel',

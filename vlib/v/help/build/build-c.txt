@@ -348,6 +348,16 @@ see also `v help build`.
       unless you plan to link with -lgc later.
 
 # Memory management
+   -explicit-alloc
+      Require an allocator context for allocating application functions, including
+      array and map growth, string construction, and allocations hidden in callees.
+      Mark allocating functions with @[allocator], import arena, and pass an
+      arena.Allocator at entry points. Calls inside an allocator context forward
+      it automatically; a call with no supplied or enclosing allocator is an error.
+      The C backend supports the ordinary heap and scoped arenas with -gc none or
+      Boehm GC. This mode reads imported function bodies instead of module caches.
+      See doc/allocator-contexts.md for the contract, lifetime rules, and limits.
+
    -autofree
       Free memory used in functions automatically.
 
@@ -616,6 +626,12 @@ see also `v help build`.
       `u8(-1)` or `u32(i64(-5))`. Triggers a panic instead of truncating or reinterpreting
       the value. Only code outside vlib is checked, since the standard library relies on
       truncating casts. Functions tagged with `@[ignore_overflow]` are not checked.
+
+   -orm-schema <file>
+      Check ORM statements against a database schema snapshot: tables and columns
+      must exist, nullable columns should map to option fields, and column types
+      should match the V field types. Write a snapshot with `v orm dump`, or with
+      `schema_snapshot()` from `db.sqlite`, `db.pg` or `db.mysql` and `orm.schema`.
 
 Linux standalone C dependencies:
   -freestanding and -no-system-libc retain declared C libraries. Static pkg-config

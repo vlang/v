@@ -2112,6 +2112,25 @@ fn array_elem_can_use_scalar_store(elem_type types.Type) bool {
 		|| clean is types.ISize || clean is types.USize || clean is types.Enum
 }
 
+// scalar_array_store_helper shares the typed store path across call sites.
+// The call site's temporary number keeps nested expansions disjoint.
+fn (mut g FlatGen) scalar_array_store_helper() {
+	store_base := '__internal_symbol_scalar_store_base_##N'
+	store_index := '__internal_symbol_scalar_store_index_##N'
+	store_value := '__internal_symbol_scalar_store_value_##N'
+	g.write('#define __internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
+	// The RHS may change both the buffer and the length. Resolve the bounds and
+	// the destination only after it has finished, exactly as array__set does.
+	if 'no_bounds_checking' !in g.compile_defines {
+		g.write('if (${store_index} >= 0 && ${store_index} < ${store_base}->len) { ')
+	}
+	g.write('((T*)${store_base}->data)[${store_index}] = ${store_value}; ')
+	if 'no_bounds_checking' !in g.compile_defines {
+		g.write('} else { array__set(${store_base}, ${store_index}, &${store_value}); } ')
+	}
+	g.writeln('} while (0)')
+}
+
 // gen_scalar_array_elem_store keeps the checked store's evaluation order while
 // avoiding a byte-copy helper on the successful scalar assignment path.
 fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Array, base_id flat.NodeId, idx_id flat.NodeId, c_elem string, is_ptr bool) bool {
@@ -2121,30 +2140,18 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	}
 	tmp := g.tmp_count
 	g.tmp_count++
-	array_tmp := '__internal_symbol_scalar_store_base_${tmp}'
-	index_tmp := '__internal_symbol_scalar_store_index_${tmp}'
-	value_tmp := '__internal_symbol_scalar_store_value_${tmp}'
-	g.write('{ Array* ${array_tmp} = ')
+	// Parenthesize each expression so commas in generated compound literals or
+	// statement expressions cannot split macro arguments.
+	g.write('__internal_symbol_scalar_store(${c_elem}, ${tmp}, (')
 	if !is_ptr {
 		g.write('&')
 	}
 	g.gen_expr(base_id)
-	g.write('; int ${index_tmp} = ')
+	g.write('), (')
 	g.gen_expr(idx_id)
-	g.write('; ${c_elem} ${value_tmp} = ')
+	g.write('), (')
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
-	g.write('; ')
-	// The RHS may change both the buffer and the length. Resolve the bounds and
-	// the destination only after it has finished, exactly as array__set does.
-	if 'no_bounds_checking' !in g.compile_defines {
-		g.write('if (${index_tmp} >= 0 && ${index_tmp} < ${array_tmp}->len) { ')
-	}
-	g.write('((${c_elem}*)${array_tmp}->data)[${index_tmp}] = ${value_tmp}; ')
-	if 'no_bounds_checking' !in g.compile_defines {
-		// Preserve the existing out-of-bounds diagnostic and panic behavior.
-		g.write('} else { array__set(${array_tmp}, ${index_tmp}, &${value_tmp}); } ')
-	}
-	g.writeln('}')
+	g.writeln('));')
 	return true
 }
 

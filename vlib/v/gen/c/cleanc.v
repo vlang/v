@@ -41,10 +41,10 @@ const portable_uint_c_type = '__v_uint'
 // emitted in the preamble and again on Solaris after the system headers.
 const string_literal_macro_define = '#define _S(s) ((string){.str=(u8*)("" s), .len=(sizeof(s)-1), .is_lit=1})'
 
-const spread_index_expected_type_marker = '__v3_spread_index_expected_type'
-const bound_method_array_index_marker = '__v3_bound_method_array_index'
-const array_accessor_index_marker = '__v3_array_accessor_index'
-const source_mut_pointer_deref_marker = '__v3_source_mut_pointer_deref'
+const spread_index_expected_type_marker = '__v_spread_index_expected_type'
+const bound_method_array_index_marker = '__v_bound_method_array_index'
+const array_accessor_index_marker = '__v_array_accessor_index'
+const source_mut_pointer_deref_marker = '__v_source_mut_pointer_deref'
 const manual_c_headers_source = $embed_file('manual_stdlib_c_headers.h').to_string()
 const c_objective_c_bridge_qualifiers = ['__bridge', '__bridge_retained', '__bridge_transfer']
 const c_objective_c_ownership_qualifiers = ['__strong', '__weak', '__autoreleasing',
@@ -1018,6 +1018,7 @@ mut:
 	parallel_support_ready         bool
 	parallel_string_literal_defs   string
 	parallel_string_literal_count  int
+	parallel_str_lit_offsets       []int
 	parallel_embed_blobs           string
 	parallel_embed_blobs_ready     bool
 	test_files                     map[string]bool
@@ -1050,6 +1051,7 @@ mut:
 	tcc_program_unit               bool
 	native_function_aliases        map[string]string
 	no_builtin                     bool
+	keep_unused_constants          bool
 	suppress_main                  bool
 	coverage_dir                   string
 	coverage_build_options         string
@@ -1068,6 +1070,7 @@ mut:
 	incremental_fn_names           map[string]bool
 	str_lits                       []string
 	str_lit_ids                    map[string]int
+	str_lit_used                   []u64 // private emission demand, independent of preseeded IDs
 	str_lits_shared                bool
 	str_lit_chunk_indexes          []int // body chunk of each literal past str_lits_base_len
 	// Worker snapshots inherit this immutable prefix from their parent generator.
@@ -1239,6 +1242,7 @@ mut:
 	global_linker_sections        map[string]string
 	global_cinit_names            map[string]bool
 	static_c_initializer          bool
+	static_struct_initializer_id  int                             // node ID + 1; zero outside an aggregate initializer
 	spawn_coroutine               bool                            // the detached go being emitted can use the native scheduler
 	const_init_depth              int                             // >0 while a const initializer is inlined; see ident_is_local_binding
 	shared_type_names             map[string]SharedTypeInfo       // __shared__ wrapper name -> wrapped type metadata
@@ -2902,7 +2906,7 @@ pub struct CacheNativeInputs {
 pub mut:
 	// module_inputs maps a module (`main` for program files) to the sorted paths of
 	// the V-shipped native files, embedded resources and template files it names directly.
-	// Forced headers belong to __v3_c_flags__, which every cached object depends on.
+	// Forced headers belong to __v_c_flags__, which every cached object depends on.
 	module_inputs map[string][]string
 	// native_paths holds the paths in module_inputs that native directives name.
 	native_paths map[string]bool
@@ -3003,7 +3007,7 @@ pub fn cache_native_inputs(a &flat.FlatAst, vroot string, target pref.Target, us
 			}
 			resolved := os.real_path(path)
 			if c_path_is_within_roots(resolved, shipped_roots) {
-				c_add_cache_external_input(mut inputs, '__v3_c_flags__', resolved)
+				c_add_cache_external_input(mut inputs, '__v_c_flags__', resolved)
 				if input.macros_only {
 					result.macro_paths[resolved] = true
 				} else {
@@ -4374,6 +4378,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.parallel_support_ready = false
 	g.parallel_string_literal_defs = ''
 	g.parallel_string_literal_count = 0
+	g.parallel_str_lit_offsets = []int{}
 	g.parallel_embed_blobs = ''
 	g.parallel_embed_blobs_ready = false
 	g.coverage_files.clear()
@@ -4382,6 +4387,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.profile_fn_active = false
 	g.profile_fn_restore_enabled = false
 	g.str_lits = []string{}
+	g.str_lit_used = []u64{}
 	g.str_lits_shared = false
 	g.str_lits_base_len = 0
 	g.defers = []flat.NodeId{}
@@ -4523,6 +4529,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.global_linker_sections.clear()
 	g.global_cinit_names.clear()
 	g.static_c_initializer = false
+	g.static_struct_initializer_id = 0
 	g.shared_type_names.clear()
 	g.shared_alias_pointer_shorts.clear()
 	g.shared_alias_pointer_cache.clear()
@@ -5057,7 +5064,9 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.enum_str_defs()
 		}
 	}
+	const_arrays_start := g.sb.len
 	g.sb.write_string(const_code)
+	const_arrays_end := g.sb.len
 	// The final builder now owns a copy of the const code.
 	unsafe { const_code.free() }
 	if g.cache_split {
@@ -5069,7 +5078,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 		// program specialization cache instead of regenerating module globals in
 		// every edited translation unit.
 		g.write_parallel_cc_unit_marker()
-		g.writeln('/* V3CACHE_MODULE __v3_program_support */')
+		g.writeln('/* V3CACHE_MODULE __v_program_support */')
 	}
 	if g.parallel_init_defs.len > 0 {
 		g.sb.write_string(g.parallel_init_defs)
@@ -5088,6 +5097,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 			g.interface_method_stubs()
 		}
 	}
+	g.prune_unused_const_arrays(const_arrays_start, const_arrays_end, fn_code)
 	g.timing_profile('  [ttime] cg postamble       ${f64(cgsw.elapsed().microseconds()) / 1000.0:7.2f} ms (sb: ${g.sb.len})')
 	cgsw.restart()
 	// A split C build still streams: it needs the unit markers between the function
@@ -6326,9 +6336,9 @@ fn (mut g FlatGen) compute_collect_gen_fn_prep(node flat.Node, module_name strin
 fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 	profile := !isnil(g.tc) && g.tc.verbose
 	// Per-declaration clock reads add up over every function; keep that
-	// breakdown for explicit -d v3_ttime builds.
+	// breakdown for explicit -d v_ttime builds.
 	mut fn_profile := false
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		fn_profile = profile
 	}
 	mut presw := time.new_stopwatch()
@@ -12038,7 +12048,7 @@ fn (mut g FlatGen) add_native_source_context_wrapper(source_path string, directi
 		wrapper_lines << '#endif'
 	}
 	extension := source_path.all_after_last('.')
-	wrapper_path := '${g.output_path}.v3_native_source_context_${g.native_source_wrapper_index}.${extension}'
+	wrapper_path := '${g.output_path}.v_native_source_context_${g.native_source_wrapper_index}.${extension}'
 	g.native_source_wrapper_index++
 	os.write_file(wrapper_path, wrapper_lines.join('\n') + '\n') or {
 		g.output_error = err.msg()
@@ -14243,7 +14253,7 @@ fn (mut g FlatGen) preseed_struct_default_string_literals() {
 				node := g.a.nodes[idx]
 				// Synthesized nodes are numbered later, in sorted order.
 				if node.kind == .string_literal && !node.is_embed_payload() && idx < parsed_end {
-					g.intern_string(node.value)
+					g.reserve_string(node.value)
 				}
 				for child_idx := node.children_count - 1; child_idx >= 0; child_idx-- {
 					stack << g.a.child(&node, child_idx)
@@ -15745,14 +15755,14 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 	mut expr_id := id
 	for int(expr_id) >= 0 {
 		node := g.a.nodes[int(expr_id)]
-		if node.kind == .paren && node.value == '__v3_transferred_sum_pointer_payload' {
+		if node.kind == .paren && node.value == '__v_transferred_sum_pointer_payload' {
 			return true
 		}
 		if node.kind in [.paren, .expr_stmt, .cast_expr] && node.children_count > 0 {
 			expr_id = g.a.child(&node, 0)
 			continue
 		}
-		if node.kind == .call && node.value == '__v3_non_aliasing_allocation_call'
+		if node.kind == .call && node.value == '__v_non_aliasing_allocation_call'
 			&& node.children_count > 0 {
 			// Escaped-value promotion replaces the fresh address expression with a
 			// marked allocation. Ordinary calls returning borrowed pointers stay unowned.
@@ -16896,6 +16906,7 @@ fn (mut g FlatGen) collect_fixed_storage_const_candidates(mut candidates map[str
 struct FixedStorageCandidateNameFilter {
 mut:
 	lengths_by_initial [256]u64
+	shortest_by_final  [256]int
 }
 
 // AST name bytes and candidate maps remain unchanged throughout a scan. Keep
@@ -16934,6 +16945,10 @@ fn fixed_storage_candidate_name_filter(names map[string]bool) FixedStorageCandid
 		}
 		length_bit := if name.len < 63 { name.len } else { 63 }
 		filter.lengths_by_initial[name[0]] |= u64(1) << length_bit
+		last := name[name.len - 1]
+		if filter.shortest_by_final[last] == 0 || name.len < filter.shortest_by_final[last] {
+			filter.shortest_by_final[last] = name.len
+		}
 	}
 	return filter
 }
@@ -16947,6 +16962,16 @@ fn (filter &FixedStorageCandidateNameFilter) may_match(name string) bool {
 	return filter.lengths_by_initial[name[0]] & (u64(1) << length_bit) != 0
 }
 
+// A qualified name must have at least one byte before a matching suffix.
+@[direct_array_access; inline]
+fn (filter &FixedStorageCandidateNameFilter) may_match_suffix(name string) bool {
+	if name.len < 2 {
+		return false
+	}
+	shortest := filter.shortest_by_final[name[name.len - 1]]
+	return shortest > 0 && shortest < name.len
+}
+
 @[direct_array_access; inline]
 fn (g &FlatGen) fixed_storage_candidate_ident_matches(name string, ident_refs map[string]bool, shorts map[string]bool, ident_filter &FixedStorageCandidateNameFilter, short_filter &FixedStorageCandidateNameFilter, mut cache []FixedStorageCandidateNameCacheEntry) bool {
 	key := u64(voidptr(name.str))
@@ -16956,7 +16981,7 @@ fn (g &FlatGen) fixed_storage_candidate_ident_matches(name string, ident_refs ma
 		return cached.matches
 	}
 	mut matches := ident_filter.may_match(name) && name in ident_refs
-	if !matches {
+	if !matches && short_filter.may_match_suffix(name) {
 		short_name := g.fixed_storage_candidate_short_name(name)
 		matches = short_name.len != name.len && short_filter.may_match(short_name)
 			&& short_name in shorts
@@ -18648,7 +18673,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 				g.write('"')
 			} else {
 				sid := g.intern_string(node.value)
-				g.write('_str_${sid}')
+				g.write_string_literal_ref(sid)
 			}
 		}
 		.string_interp {
@@ -19473,10 +19498,10 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			g.write(g.op_str(node.op))
 		}
 		.paren {
-			if node.value == '__v3_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
+			if node.value == '__v_moved_sum_value' && g.gen_sum_moving_read_expr(node) {
 				return
 			}
-			if node.value == '__v3_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
+			if node.value == '__v_transferred_sum_value' && g.gen_sum_local_acquisition_expr(node) {
 				return
 			}
 			g.write('(')
@@ -19503,7 +19528,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				if node.value == 'name' {
 					if type_name := g.generic_default_param_type_name(base.value) {
 						sid := g.intern_string(type_name)
-						g.write('_str_${sid}')
+						g.write_string_literal_ref(sid)
 						return
 					}
 				}
@@ -19610,7 +19635,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 			mut borrow_receiver := false
 			if node.payload != 0 {
 				params := node.generic_params()
-				generated_variant_access = '__v3_generated_variant_access' in params
+				generated_variant_access = '__v_generated_variant_access' in params
 				borrow_receiver = flat.method_value_borrow_receiver_marker in params
 				for param in params {
 					if param.starts_with(flat.method_value_clone_receiver_marker_prefix) {
@@ -19784,7 +19809,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				// A module-level const is stored under the importing module's full path
 				// (e.g. `v.gen.wasm`), matching its function naming. Reference it by that
 				// exact storage name rather than the short alias, otherwise we'd emit an
-				// undeclared `wasm__x` for a const defined as `v3__gen__wasm__x`.
+				// undeclared `wasm__x` for a const defined as `v__gen__wasm__x`.
 				full_qname := if mod == 'main' {
 					'main.${node.value}'
 				} else {
@@ -20779,7 +20804,7 @@ fn (mut g FlatGen) gen_typeof_name(node flat.Node) {
 	}
 	type_name := g.typeof_type_name(node)
 	sid := g.intern_string(type_name)
-	g.write('_str_${sid}')
+	g.write_string_literal_ref(sid)
 }
 
 fn (g &FlatGen) typeof_type_name(node flat.Node) string {
@@ -22033,7 +22058,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 	g.writeln('#ifndef _WIN32')
 	g.write($embed_file('@VEXEROOT/vlib/v/pthread_helper.h').to_string())
 	g.write($embed_file('@VEXEROOT/vlib/sync/thread_helper.h').to_string())
-	// The prototype generated for `fn C.v3_bench_peak_rss_kb() i64` returns `i64`,
+	// The prototype generated for `fn C.v_bench_peak_rss_kb() i64` returns `i64`,
 	// which is `int64_t` here and not `long long` on every target.
 	g.writeln('#define V_PEAK_RSS_INT i64')
 	g.write($embed_file('@VEXEROOT/vlib/v/bench/peak_rss.h').to_string())
@@ -22053,7 +22078,7 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		'static int v_runtime_free_memory_darwin('))
 	g.writeln('#endif')
 	g.writeln('#if defined(__linux__) && !defined(__ANDROID__)')
-	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v3_linux_', 'static int v3_linux_'))
+	g.write($embed_file('@VEXEROOT/vlib/v/diagserver/syscalls_linux.c').to_string().replace('int v_linux_', 'static int v_linux_'))
 	g.writeln('#endif')
 	if g.target.os == 'openbsd' {
 		g.writeln('#ifdef __OpenBSD__')
@@ -22061,11 +22086,11 @@ fn (mut g FlatGen) portable_native_runtime_helpers() {
 		g.writeln('#endif')
 	}
 	metadata_source := $embed_file('@VEXEROOT/vlib/v/modulecache/file_metadata.c').to_string()
-	g.write(metadata_source.replace('int v3_modulecache_file_metadata(',
-		'static int v3_modulecache_file_metadata('))
+	g.write(metadata_source.replace('int v_modulecache_file_metadata(',
+		'static int v_modulecache_file_metadata('))
 	// Native definitions retain qualifiers that these bodyless V views cannot express.
-	g.collect_preserved_c_fns(['v3_linux_parent_death_signal', 'v3_linux_memory_file',
-		'v3_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v3_modulecache_file_metadata',
+	g.collect_preserved_c_fns(['v_linux_parent_death_signal', 'v_linux_memory_file',
+		'v_linux_name_worker', 'v_runtime_openbsd_free_memory', 'v_modulecache_file_metadata',
 		'v_os_exec_capture_start', 'v_os_execute_capture_start', 'v_os_exec_capture_input_start',
 		'v_os_fd_write_all'])
 	if 'no_segfault_handler' !in g.compile_defines && g.target.os != 'vinix' {
@@ -25563,6 +25588,8 @@ fn (mut g FlatGen) builtin_allocation_size_c_type(name string, index int) string
 }
 
 fn (mut g FlatGen) builtin_abi_decls() {
+	// Unchecked scalar stores also work with the minimal Array ABI under -no-builtin.
+	g.scalar_array_store_helper()
 	if !g.has_builtins {
 		return
 	}
@@ -27127,7 +27154,7 @@ fn (mut g FlatGen) gen_c_static_initializer(id flat.NodeId, typ types.Type) {
 		g.gen_c_static_fixed_array_initializer(id, fixed)
 	} else if g.a.node(id).kind == .string_literal && unalias_type(typ) is types.String {
 		g.write(g.const_initializer_to_string(id, []string{}))
-	} else {
+	} else if !g.gen_c_static_struct_initializer(id, typ) {
 		g.gen_expr_with_expected_type(id, typ)
 	}
 	g.static_c_initializer = old_static_c_initializer

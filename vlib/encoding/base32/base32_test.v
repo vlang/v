@@ -43,7 +43,7 @@ const complete_prefix_lengths = [0, 8, 16]!
 const invalid_tail_lengths = [1, 3, 6]!
 
 fn test_unpadded_invalid_final_quantum_lengths() {
-	for alphabet in [base32.std_alphabet, base32.hex_alphabet] {
+	for alphabet in [base32.std_alphabet, base32.hex_alphabet]! {
 		enc := base32.new_encoding_with_padding(alphabet, base32.no_padding)
 		encoded := alphabet[0].ascii_str().repeat(16 + 6)
 		for prefix_length in complete_prefix_lengths {
@@ -61,7 +61,7 @@ fn test_unpadded_invalid_final_quantum_lengths() {
 
 fn test_unpadded_valid_final_quantum_lengths() {
 	data := []u8{len: 15, init: u8(index * 17 + 5)}
-	for alphabet in [base32.std_alphabet, base32.hex_alphabet] {
+	for alphabet in [base32.std_alphabet, base32.hex_alphabet]! {
 		enc := base32.new_encoding_with_padding(alphabet, base32.no_padding)
 		for length in 0 .. data.len + 1 {
 			input := data[..length]
@@ -102,8 +102,8 @@ fn test_decode_leaves_a_clean_payload_unchanged() {
 }
 
 fn test_the_package_level_decoder_agrees() {
-	assert base32.decode('MZXW\n6==='.bytes())! == 'foo'.bytes()
-	assert base32.decode('MZXW6==='.bytes())! == 'foo'.bytes()
+	assert base32.decode(fixture_bytes('MZXW\n6==='))! == fixture_bytes('foo')
+	assert base32.decode(fixture_bytes('MZXW6==='))! == fixture_bytes('foo')
 }
 
 struct Vector {
@@ -390,7 +390,7 @@ fn test_validate_encoding_alphabet() {
 fn test_high_byte_custom_alphabet_round_trip() {
 	alphabet := []u8{len: 32, init: u8(0x80 + index)}
 	enc := new_encoding_with_padding(alphabet, no_padding)
-	input := 'hello'.bytes()
+	input := fixture_bytes('hello')
 	assert enc.decode(enc.encode(input))! == input
 }
 

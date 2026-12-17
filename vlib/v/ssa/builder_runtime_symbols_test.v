@@ -130,7 +130,7 @@ fn assert_runtime_symbol_source_body(m &Module, name string, expected string) {
 fn test_runtime_replacements_preserve_selected_main_declarations() {
 	names := ['wyhash64', 'array_new', 'new_map', 'prealloc_malloc', 'check_fwrite', 'is_dir',
 		'bytestr', 'f32_to_str_l', 'normalize_path_in_builder', 'cpu_relax', 'tos2', 'int_str',
-		'v3_pthread_create', 'join_path', 'name_list']
+		'v_pthread_create_with_stack', 'join_path', 'name_list']
 	path := os.join_path(os.vtmp_dir(), 'ssa_runtime_user_symbols_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	mut source := 'module main\n'
@@ -181,7 +181,7 @@ fn source_control() int { return new_map() + array_new() + join_path() + name_li
 			assert f.params.len == 0
 			assert f.typ == TypeID(0)
 			c_helpers++
-		} else if f.name == 'C.v3_pthread_create' {
+		} else if f.name == 'C.v_pthread_create_with_stack' {
 			assert !f.is_c_extern
 			assert f.params.len == 4
 			assert f.blocks.len > 0

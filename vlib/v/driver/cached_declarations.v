@@ -39,7 +39,7 @@ const cached_runtime_function_names = ['__as_cast', '__malloc', '__new_array', '
 	'closure_create_with_data', 'closure_create_with_data_and_drop', 'closure_data',
 	'closure_ensure_initialized', 'closure_init', 'closure_runtime_state', 'closure_try_destroy',
 	'common_parse_int', 'common_parse_uint', 'common_parse_uint2', 'copy', 'cstring_to_vstring',
-	'cu_checked_index', 'data_to_hex_string', 'drop_owned', 'drop_owned_v3_interface', 'eprint',
+	'cu_checked_index', 'data_to_hex_string', 'drop_owned', 'drop_owned_v_interface', 'eprint',
 	'eprintln', 'error', 'error_with_code', 'exit', 'f64_to_decimal', 'f64_to_decimal_exact_int',
 	'fabs', 'fast_string_eq', 'format_int', 'format_uint', 'free', 'gc_runtime_init', 'is_digit',
 	'is_space', 'isnil', 'malloc', 'malloc_noscan', 'malloc_uncollectable', 'malloc_uninit',
@@ -124,8 +124,8 @@ const module_lifecycle_function_names = ['init', 'cleanup']
 // module cache, which belongs to one compiler and one configuration.
 const kept_cached_functions_file = 'kept_cached_functions'
 
-const v3_internal_all_cached_declarations_flag = '-v3-internal-all-cached-declarations'
-const v3_internal_checker_notices_printed_flag = '-v3-internal-checker-notices-printed'
+const v_internal_all_cached_declarations_flag = '-v3-internal-all-cached-declarations'
+const v_internal_checker_notices_printed_flag = '-v3-internal-checker-notices-printed'
 
 // V3PrunedDeclarations are the functions of cached interfaces that a build took
 // out of its AST. `names[i]` is a V function that `modules[i]` declares; the C
@@ -138,10 +138,10 @@ mut:
 	short   map[string]bool
 }
 
-// v3_cached_function_is_prunable reports whether `node`, a declaration of a cached
+// v_cached_function_is_prunable reports whether `node`, a declaration of a cached
 // interface, is one that only its name leads to: a C function, or a V function
 // without a receiver whose body is in the object of its module.
-fn v3_cached_function_is_prunable(a &flat.FlatAst, node &flat.Node) bool {
+fn v_cached_function_is_prunable(a &flat.FlatAst, node &flat.Node) bool {
 	// A name with a dot is that of a method: a static one has no receiver.
 	if node.kind !in [.fn_decl, .c_fn_decl] || node.is_static_type_method()
 		|| node.value.contains('.') {
@@ -162,10 +162,10 @@ fn v3_cached_function_is_prunable(a &flat.FlatAst, node &flat.Node) bool {
 	return true
 }
 
-// v3_program_lists_its_functions reports whether a program of `a` can ask at run
+// v_program_lists_its_functions reports whether a program of `a` can ask at run
 // time which functions it has: the generator fills the tables of `v.reflection`
 // from the declarations of the AST.
-fn v3_program_lists_its_functions(a &flat.FlatAst) bool {
+fn v_program_lists_its_functions(a &flat.FlatAst) bool {
 	for node in a.nodes {
 		if node.kind in [.module_decl, .import_decl]
 			&& (node.value == 'reflection' || node.value.ends_with('.reflection')) {
@@ -189,12 +189,12 @@ struct V3NamePattern {
 	last  u8
 }
 
-// v3_name_pattern takes the pattern `text` apart. `module.name` and the C name
+// v_name_pattern takes the pattern `text` apart. `module.name` and the C name
 // `module__name` both tell the module of a function; of a module with a longer
 // name its last part is what counts, as it is what an interface declares. The
 // name of a function can start with `__` itself: `builtin.__new_array` is
 // `builtin____new_array` in C.
-fn v3_name_pattern(text string) V3NamePattern {
+fn v_name_pattern(text string) V3NamePattern {
 	mut module_name := ''
 	mut name := text
 	if dot := text.last_index('.') {
@@ -226,9 +226,9 @@ fn v3_name_pattern(text string) V3NamePattern {
 	}
 }
 
-// v3_name_fits_a_pattern reports whether one of `patterns` stands for the function
+// v_name_fits_a_pattern reports whether one of `patterns` stands for the function
 // `name` of the module `module_name`.
-fn v3_name_fits_a_pattern(patterns []V3NamePattern, module_name string, name string) bool {
+fn v_name_fits_a_pattern(patterns []V3NamePattern, module_name string, name string) bool {
 	if name.len == 0 {
 		return false
 	}
@@ -287,7 +287,7 @@ fn (p &V3NamePattern) fits(module_name string, name string) bool {
 // file is parsed and before the checker collects declarations.
 fn prune_unreferenced_cached_functions(mut a flat.FlatAst, keep []string, keep_in_modules []string, keep_patterns []string) V3PrunedDeclarations {
 	mut pruned := V3PrunedDeclarations{}
-	if a.cached_header_sources.len == 0 || v3_program_lists_its_functions(a) {
+	if a.cached_header_sources.len == 0 || v_program_lists_its_functions(a) {
 		return pruned
 	}
 	// A function that is exported, or that its module marks as used, is one that
@@ -319,7 +319,7 @@ fn prune_unreferenced_cached_functions(mut a flat.FlatAst, keep []string, keep_i
 			child := a.node(child_id)
 			if child.kind == .module_decl {
 				module_name = child.value
-			} else if !rooted[int(child_id)] && v3_cached_function_is_prunable(a, child) {
+			} else if !rooted[int(child_id)] && v_cached_function_is_prunable(a, child) {
 				in_candidate[int(child_id)] = true
 				candidates << int(child_id)
 				candidate_modules << module_name
@@ -360,14 +360,14 @@ fn prune_unreferenced_cached_functions(mut a flat.FlatAst, keep []string, keep_i
 	for name in keep_in_modules {
 		kept_in_module[name] = true
 	}
-	patterns := keep_patterns.map(v3_name_pattern(it))
+	patterns := keep_patterns.map(v_name_pattern(it))
 	mut taken_out := []bool{len: a.nodes.len}
 	for i, id in candidates {
 		node := a.nodes[id]
 		short := node.value.all_after_last('.')
 		module_name := candidate_modules[i].all_after_last('.')
 		if named[node.value] || named[short] || kept_in_module['${module_name}.${short}']
-			|| v3_name_fits_a_pattern(patterns, module_name, short) {
+			|| v_name_fits_a_pattern(patterns, module_name, short) {
 			continue
 		}
 		a.nodes[id].kind = .empty
@@ -396,22 +396,22 @@ fn prune_unreferenced_cached_functions(mut a flat.FlatAst, keep []string, keep_i
 	return pruned
 }
 
-// v3_kept_cached_functions returns the names that earlier builds recorded with
-// v3_remember_kept_cached_functions.
-fn v3_kept_cached_functions(manager &modulecache.Manager) []string {
+// v_kept_cached_functions returns the names that earlier builds recorded with
+// v_remember_kept_cached_functions.
+fn v_kept_cached_functions(manager &modulecache.Manager) []string {
 	content := os.read_file(os.join_path_single(manager.dir, kept_cached_functions_file)) or {
 		return []string{}
 	}
 	return content.split_into_lines().filter(it.len > 0)
 }
 
-// v3_remember_kept_cached_functions adds `names` to the functions that the builds
+// v_remember_kept_cached_functions adds `names` to the functions that the builds
 // of this module cache keep the declarations of.
-fn v3_remember_kept_cached_functions(manager &modulecache.Manager, names []string) {
+fn v_remember_kept_cached_functions(manager &modulecache.Manager, names []string) {
 	if names.len == 0 || !manager.ensure_dir() {
 		return
 	}
-	mut kept := v3_kept_cached_functions(manager)
+	mut kept := v_kept_cached_functions(manager)
 	for name in names {
 		if name !in kept && !name.contains_any(' \t\r\n') {
 			kept << name
@@ -427,9 +427,9 @@ fn v3_remember_kept_cached_functions(manager &modulecache.Manager, names []strin
 	os.mv(tmp, path) or { os.rm(tmp) or {} }
 }
 
-// v3_pruned_functions_named_in returns the functions that were taken out and that
+// v_pruned_functions_named_in returns the functions that were taken out and that
 // `text`, a message of the checker or of the C compiler, spells.
-fn v3_pruned_functions_named_in(text string, pruned &V3PrunedDeclarations) []string {
+fn v_pruned_functions_named_in(text string, pruned &V3PrunedDeclarations) []string {
 	mut found := []string{}
 	if pruned.count == 0 {
 		return found
@@ -457,45 +457,45 @@ fn v3_pruned_functions_named_in(text string, pruned &V3PrunedDeclarations) []str
 	return found
 }
 
-// restart_v3_with_all_cached_declarations starts the build again with every
+// restart_v_with_all_cached_declarations starts the build again with every
 // declaration of the cached interfaces. `learned` are the functions that this build
 // should have kept; `notices_printed` says that the checker has printed its notices
 // and warnings, which the build that follows must not print again.
-fn restart_v3_with_all_cached_declarations(manager &modulecache.Manager, reason string, learned []string, notices_printed bool) {
-	v3_remember_kept_cached_functions(manager, learned)
+fn restart_v_with_all_cached_declarations(manager &modulecache.Manager, reason string, learned []string, notices_printed bool) {
+	v_remember_kept_cached_functions(manager, learned)
 	if os.getenv('V3_CACHE_TRACE') != '' {
 		eprintln('  V3 cached declarations: starting again with all of them: ${reason}')
 	}
-	mut args := [v3_internal_all_cached_declarations_flag]
+	mut args := [v_internal_all_cached_declarations_flag]
 	if notices_printed {
-		args << v3_internal_checker_notices_printed_flag
+		args << v_internal_checker_notices_printed_flag
 	}
-	restart_v3_with_args(args, '')
+	restart_v_with_args(args, '')
 }
 
-// restart_v3_for_errors_of_pruned_build starts a build that left functions out
+// restart_v_for_errors_of_pruned_build starts a build that left functions out
 // again with every declaration when a stage reports errors, before any of them is
 // printed. What a stage says about a program can depend on the declarations that it
 // knows, as the names that an error suggests do: the build that reports errors is
 // one that has them all. The functions that `messages` spell are kept from then on.
-fn restart_v3_for_errors_of_pruned_build(manager &modulecache.Manager, messages []string, pruned &V3PrunedDeclarations, notices_printed bool) {
+fn restart_v_for_errors_of_pruned_build(manager &modulecache.Manager, messages []string, pruned &V3PrunedDeclarations, notices_printed bool) {
 	if pruned.count == 0 || messages.len == 0 {
 		return
 	}
 	mut named := []string{}
 	for message in messages {
-		for name in v3_pruned_functions_named_in(message, pruned) {
+		for name in v_pruned_functions_named_in(message, pruned) {
 			if name !in named {
 				named << name
 			}
 		}
 	}
-	restart_v3_with_all_cached_declarations(manager, 'a stage reports errors', named, notices_printed)
+	restart_v_with_all_cached_declarations(manager, 'a stage reports errors', named, notices_printed)
 }
 
-// restart_v3_for_checker_errors_of_pruned_build is
-// restart_v3_for_errors_of_pruned_build for the errors of the checker.
-fn restart_v3_for_checker_errors_of_pruned_build(manager &modulecache.Manager, errors []types.TypeError, pruned &V3PrunedDeclarations, notices_printed bool) {
+// restart_v_for_checker_errors_of_pruned_build is
+// restart_v_for_errors_of_pruned_build for the errors of the checker.
+fn restart_v_for_checker_errors_of_pruned_build(manager &modulecache.Manager, errors []types.TypeError, pruned &V3PrunedDeclarations, notices_printed bool) {
 	if pruned.count == 0 || errors.len == 0 {
 		return
 	}
@@ -504,14 +504,14 @@ fn restart_v3_for_checker_errors_of_pruned_build(manager &modulecache.Manager, e
 		messages << error.msg
 		messages << error.details
 	}
-	restart_v3_for_errors_of_pruned_build(manager, messages, pruned, notices_printed)
+	restart_v_for_errors_of_pruned_build(manager, messages, pruned, notices_printed)
 }
 
-// v3_c_output_reports_source_error reports whether `output`, what a C compiler
+// v_c_output_reports_source_error reports whether `output`, what a C compiler
 // printed, has an error at a position in a source: `file:line: error` or
 // `file:line:column: error`. An error of the link has no such position, and no
 // declaration that a build left out can be its cause.
-fn v3_c_output_reports_source_error(output string) bool {
+fn v_c_output_reports_source_error(output string) bool {
 	mut pos := 0
 	for {
 		found := output.index_after_(': error', pos)

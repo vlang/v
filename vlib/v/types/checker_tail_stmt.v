@@ -555,7 +555,7 @@ fn (tc &TypeChecker) unused_expression_diagnostic_pos(expr_id flat.NodeId, seman
 		}
 	}
 	if lhs.kind == .call && lhs.children_count > 0
-		&& tc.a.child_node(lhs, 0).value == '__v3_isreftype' {
+		&& tc.a.child_node(lhs, 0).value == '__v_isreftype' {
 		if embed_id := tc.nested_embed_file_value(lhs_id) {
 			return token.new_span(pos.id, tc.a.node(embed_id).pos.offset, pos.end)
 		}
@@ -19577,7 +19577,7 @@ fn c_abi_fn_param_name(param_id u32) u32 {
 
 fn (tc &TypeChecker) comptime_static_type_expr_name(id flat.NodeId) ?u32 {
 	node := *(tc.checked_node(id) or { return none })
-	if node.kind == .array_init && node.source_value_id() == checker_source_v3_comptime_type_array
+	if node.kind == .array_init && node.source_value_id() == checker_source_v_comptime_type_array
 		&& node.children_count == 1 {
 		elem := tc.comptime_static_type_expr_name(tc.a.child(&node, 0))?
 		return flat.source_type_composition_one(.array, elem)
@@ -19830,7 +19830,7 @@ fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveM
 		}
 		.string_literal {
 			if node.children_count != 1
-				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				|| node.value !in ['__v_comptime_zero', '__v_comptime_new'] {
 				return builtin_string_type
 			}
 		}
@@ -20011,7 +20011,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if type_name_source_id := tc.comptime_static_type_expr_name(tc.a.child(node, 0)) {
 				target := tc.parse_type(type_name_source_id)
 				if target !is Unknown {
-					return if node.value == '__v3_comptime_new' {
+					return if node.value == '__v_comptime_new' {
 						tc.pointer_to(target)
 					} else {
 						*target
@@ -20231,7 +20231,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return *tc.parse_type(type_name_id)
 			}
 			fn_node := tc.a.child_node(node, 0)
-			if _ := tc.unary_builtin_arg(*node, '__v3_isreftype') {
+			if _ := tc.unary_builtin_arg(*node, '__v_isreftype') {
 				return builtin_bool_type
 			}
 			if arg_id := tc.unary_builtin_arg(*node, '__addr') {
@@ -21679,7 +21679,7 @@ fn (tc &TypeChecker) c_struct_type_name(name_id u32) string {
 			}
 		}
 		cname := naming.c_name(flat.source_type_name(qualified_id))
-		if tc.struct_c_name_collides_with_v3_runtime(name_id, cname) {
+		if tc.struct_c_name_collides_with_v_runtime(name_id, cname) {
 			return '_v_${cname}'
 		}
 		return cname
@@ -21699,8 +21699,8 @@ fn (tc &TypeChecker) c_struct_type_name(name_id u32) string {
 	return naming.c_name(flat.source_type_name(flat.source_type_composition(.generic, parts)))
 }
 
-fn (tc &TypeChecker) struct_c_name_collides_with_v3_runtime(name_id u32, cname string) bool {
-	if cname !in export_v3_reserved_c_symbols || flat.source_type_query(name_id).has(.c_prefix) {
+fn (tc &TypeChecker) struct_c_name_collides_with_v_runtime(name_id u32, cname string) bool {
+	if cname !in export_v_reserved_c_symbols || flat.source_type_query(name_id).has(.c_prefix) {
 		return false
 	}
 	module_name := tc.struct_modules[name_id] or { return false }

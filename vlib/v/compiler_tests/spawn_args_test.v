@@ -7,7 +7,7 @@ struct SpawnArgsFixture {
 }
 
 fn spawn_args_gen_c(cases []SpawnArgsFixture) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_spawn_args_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_spawn_args_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
 	mut imports := []string{cap: cases.len}

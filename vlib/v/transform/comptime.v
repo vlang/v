@@ -9,8 +9,8 @@ import v.types
 import v.util
 import v.workers
 
-const comptime_unsupported_late_generic_call = '__v3_comptime_unsupported_late_generic_call'
-const comptime_method_selector_marker = '__v3_comptime_method_selector'
+const comptime_unsupported_late_generic_call = '__v_comptime_unsupported_late_generic_call'
+const comptime_method_selector_marker = '__v_comptime_method_selector'
 const comptime_int_literal_type_id = source_type_id('int literal')
 const comptime_float_literal_type_id = source_type_id('float literal')
 const comptime_typ_member_id = source_type_id('typ')
@@ -3250,7 +3250,7 @@ fn (t &Transformer) subst_method_param_cond(cond string, var_name string, method
 				"''"
 			} else {
 				// Missing slots must not accidentally match a real type such as `void`.
-				'__v3_missing_method_param_type'
+				'__v_missing_method_param_type'
 			}
 			result = result[..start] + replacement + result[member_end..]
 			offset = start + replacement.len
@@ -4175,14 +4175,14 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		// The marker can share its loop-variable leaf with the discarded generic
 		// template. The marker itself is sufficient to recover the variant type
 		// after that leaf has been pruned.
 		if member := t.variant_type_member(t.first_child(node), var_name, true) {
 			target_id := t.variant_member_type(member, item)
 
-			return if node.value == '__v3_comptime_new' {
+			return if node.value == '__v_comptime_new' {
 				t.comptime_new_value(target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -5149,11 +5149,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := t.comptime_field_type_accessor(t.first_child(node), var_name, fm) or {
 			return t.clone_field_subst_children(node, var_name, fm, inner_vars)
 		}
-		return if node.value == '__v3_comptime_new' {
+		return if node.value == '__v_comptime_new' {
 			t.comptime_new_value(target)
 		} else {
 			t.comptime_zero_value(target)
@@ -5190,9 +5190,9 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if node.kind == .call && node.children_count == 2 {
 		callee := t.first_child_node(node)
 		arg := t.a.child_node(node, 1)
-		if callee.kind == .ident && callee.value == '__v3_isreftype' && arg.kind == .ident
+		if callee.kind == .ident && callee.value == '__v_isreftype' && arg.kind == .ident
 			&& arg.value == var_name {
-			return t.make_call('__v3_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
+			return t.make_call('__v_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
 		}
 	}
 	if node.kind == .ident && node.value == var_name { return t.make_field_data_literal(fm) }

@@ -9,7 +9,7 @@ fn (mut b Builder) register_native_float_format_helpers() {
 	b.register_extern('strtod', b.f64_type, [ptr_i8, b.m.type_store.get_ptr(ptr_i8)])
 	b.register_extern('atoi', b.i32_type, [ptr_i8])
 	b.register_extern('free', b.void_type, [ptr_i8])
-	decimal_id := b.register_synthetic_function('v3_float_decimal', b.str_type,
+	decimal_id := b.register_synthetic_function('v_float_decimal', b.str_type,
 		[b.str_type, b.i32_type, b.i32_type, b.i1_type])
 	b.generate_native_float_decimal_body(decimal_id)
 	fixed_id := b.register_synthetic_function('v_f64_fixed', b.str_type,
@@ -22,7 +22,7 @@ fn (mut b Builder) register_native_float_format_helpers() {
 		id := b.register_synthetic_function(name, b.str_type, params)
 		b.generate_native_float_format_body(id, format)
 	}
-	shortest_id := b.register_synthetic_function('v3_f64_shortest', b.str_type, [b.f64_type])
+	shortest_id := b.register_synthetic_function('v_f64_shortest', b.str_type, [b.f64_type])
 	b.generate_native_shortest_float_body(shortest_id, b.f64_type, false)
 	b.generate_native_float_fixed_body(fixed_id)
 	trimmed_id := b.register_synthetic_function('v_f64_trimmed', b.str_type,
@@ -118,7 +118,7 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	special := b.m.add_block(func_id, 'float_fixed_special')
 	finite := b.m.add_block(func_id, 'float_fixed_finite')
 	b.block_instr3(.br, entry, b.void_type, nonfinite, ValueID(special), ValueID(finite))
-	shortest_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_shortest', b.fn_ids['v3_f64_shortest'])
+	shortest_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_shortest', b.fn_ids['v_f64_shortest'])
 	special_text := b.block_instr2(.call, special, b.str_type, shortest_ref, value)
 	b.block_instr1(.ret, special, b.void_type, special_text)
 	precision_slot := b.block_instr0(.alloca, finite, b.m.type_store.get_ptr(b.i32_type))
@@ -137,7 +137,7 @@ fn (mut b Builder) generate_native_float_fixed_body(func_id int) {
 	shift63 := b.m.get_or_add_const(b.u64_type, '63')
 	sign := b.block_instr2(.lshr, prepare, b.u64_type, bits, shift63)
 	negative := b.block_instr1(.trunc, prepare, b.i32_type, sign)
-	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v3_float_decimal', b.fn_ids['v3_float_decimal'])
+	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v_float_decimal', b.fn_ids['v_float_decimal'])
 	// Try the shortest digits first. Adding half a unit to a value that already
 	// fits can change its last significant digit.
 	original := b.block_instr2(.call, prepare, b.str_type, shortest_ref, absolute)

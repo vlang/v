@@ -124,7 +124,7 @@ fn test_h2_response_to_http() {
 	h2resp := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-type', 'text/plain'}, H2HeaderField{'x-foo', 'bar'}]
-		body:    'hi'.bytes()
+		body:    h2_test_chunk('hi')
 	}
 	resp := h2_response_to_http(h2resp)!
 	assert resp.status_code == 200
@@ -251,18 +251,23 @@ fn test_to_h2_request_trims_authority_from_host_header() {
 }
 
 fn test_h2_proxy_preserves_content_encoded_body() {
-	compressed := gzip.compress('encoded upstream body'.bytes())!
+	compressed := gzip.compress(h2_test_chunk('encoded upstream body'))!
 	upstream := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-encoding', 'gzip'}]
 		body:    compressed
 	}
 	assert h2_response_to_http(upstream)!.body == 'encoded upstream body'
-	assert h2_response_to_http(upstream, raw_body: true)!.body.bytes() == compressed
+	assert_h2_text(compressed, h2_response_to_http(upstream, raw_body: true)!.body)
+}
+
+fn h2_gzip_body() ![]u8 {
+	body := 'decoded body'.repeat(100)
+	return gzip.compress(h2_test_chunk(body))
 }
 
 fn test_h2_response_to_http_preserves_truncated_encoded_prefix() {
-	compressed := gzip.compress('decoded body'.repeat(100).bytes())!
+	compressed := h2_gzip_body()!
 	partial := compressed[..compressed.len - 4]
 	upstream := H2ClientResponse{
 		status:         200
@@ -270,15 +275,14 @@ fn test_h2_response_to_http_preserves_truncated_encoded_prefix() {
 		body:           partial
 		body_truncated: true
 	}
-	assert h2_response_to_http(upstream)!.body.bytes() == partial
+	assert_h2_text(partial, h2_response_to_http(upstream)!.body)
 }
 
 fn test_h2_response_to_http_enforces_decoded_byte_limit() {
-	compressed := gzip.compress('decoded body'.repeat(100).bytes())!
 	upstream := H2ClientResponse{
 		status:  200
 		headers: [H2HeaderField{'content-encoding', 'gzip'}]
-		body:    compressed
+		body:    h2_gzip_body()!
 	}
 	h2_response_to_http(upstream, max_total_decompressed_bytes: 32) or {
 		assert err is ResponseDecompressionLimitError, err.msg()
@@ -723,7 +727,7 @@ fn test_h2_conn_basic_get() {
 	inbound := build_server_stream([
 		H2HeaderField{':status', '200'},
 		H2HeaderField{'content-type', 'text/plain'},
-	], [' hello'.bytes()])
+	], [h2_test_chunk(' hello')])
 	mut t := &MockTransport{
 		inbound: inbound
 	}
@@ -760,9 +764,9 @@ fn test_h2_conn_basic_get() {
 
 fn test_h2_conn_multi_data_frames() {
 	inbound := build_server_stream([H2HeaderField{':status', '200'}], [
-		'foo'.bytes(),
-		'bar'.bytes(),
-		'baz'.bytes(),
+		h2_test_chunk('foo'),
+		h2_test_chunk('bar'),
+		h2_test_chunk('baz'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -783,7 +787,7 @@ fn test_h2_conn_post_body() {
 		method:    'POST'
 		authority: 'h.example'
 		path:      '/submit'
-		body:      'payload-data'.bytes()
+		body:      h2_test_chunk('payload-data')
 	})!
 	assert resp.status == 201
 
@@ -884,7 +888,7 @@ fn test_h2_conn_continuation() {
 	}).encode()
 	inbound << H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'ok'.bytes()
+		data:       h2_test_chunk('ok')
 		end_stream: true
 	}).encode()
 	mut t := &MockTransport{
@@ -1044,7 +1048,7 @@ fn test_h2_fetch_glue_roundtrip() {
 	inbound := build_server_stream([
 		H2HeaderField{':status', '200'},
 		H2HeaderField{'content-type', 'text/plain'},
-	], [' world'.bytes()])
+	], [h2_test_chunk(' world')])
 	mut t := &MockTransport{
 		inbound: inbound
 	}
@@ -1061,35 +1065,19 @@ fn test_h2_fetch_glue_roundtrip() {
 	assert (resp.header.get_custom('content-type') or { '' }) == 'text/plain'
 }
 
+fn h2_test_chunk(text string) []u8 {
+	// Borrow only for read-only use while text is alive. Frame encoding copies the payload.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 // build_streamed_response builds a server stream that delivers the response
 // body in fixed-size chunks, useful for streaming tests.
 fn build_streamed_response(status string, content_length string, chunks [][]u8) []u8 {
-	mut senc := H2HpackEncoder{}
 	mut fields := [H2HeaderField{':status', status}]
 	if content_length != '' {
 		fields << H2HeaderField{'content-length', content_length}
 	}
-	hdr := senc.encode(fields)
-	mut out := []u8{cap: h2_response_capacity(hdr.len, chunks)}
-	out << h2c_empty_settings
-	out << H2Frame(H2SettingsFrame{
-		ack: true
-	}).encode()
-	last_is_headers := chunks.len == 0
-	out << H2Frame(H2HeadersFrame{
-		stream_id:   1
-		fragment:    hdr
-		end_headers: true
-		end_stream:  last_is_headers
-	}).encode()
-	for i, chunk in chunks {
-		out << H2Frame(H2DataFrame{
-			stream_id:  1
-			data:       chunk
-			end_stream: i == chunks.len - 1
-		}).encode()
-	}
-	return out
+	return build_server_stream(fields, chunks)
 }
 
 // ChunkCapture records on_data invocations via a reference captured by the
@@ -1116,9 +1104,9 @@ fn make_capture_fn(cap &ChunkCapture) H2DataFn {
 fn test_h2_on_data_fires_per_chunk() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '14', [
-		'foo'.bytes(),
-		'bar'.bytes(),
-		'baz quux'.bytes(),
+		h2_test_chunk('foo'),
+		h2_test_chunk('bar'),
+		h2_test_chunk('baz quux'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1146,9 +1134,9 @@ fn test_h2_on_data_fires_per_chunk() {
 fn test_h2_stop_copying_limit_caps_body_but_keeps_callback() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '', [
-		'AAAA'.bytes(),
-		'BBBB'.bytes(),
-		'CCCC'.bytes(),
+		h2_test_chunk('AAAA'),
+		h2_test_chunk('BBBB'),
+		h2_test_chunk('CCCC'),
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1174,9 +1162,9 @@ fn test_h2_stop_copying_limit_caps_body_but_keeps_callback() {
 fn test_h2_stop_receiving_limit_breaks_early() {
 	mut cap := &ChunkCapture{}
 	inbound := build_streamed_response('200', '', [
-		'XXXX'.bytes(),
-		'YYYY'.bytes(),
-		'ZZZZ'.bytes(), // should never be delivered
+		h2_test_chunk('XXXX'),
+		h2_test_chunk('YYYY'),
+		h2_test_chunk('ZZZZ'), // should never be delivered
 	])
 	mut t := &MockTransport{
 		inbound: inbound
@@ -1569,9 +1557,10 @@ fn roundtrip(f H2Frame) !H2Frame {
 
 fn test_frame_header_layout() {
 	// DATA frame, length 5, flags END_STREAM, stream 1, payload "hello".
+	payload := h2_test_chunk('hello')
 	f := H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'hello'.bytes()
+		data:       payload
 		end_stream: true
 	})
 	enc := f.encode()
@@ -1580,7 +1569,7 @@ fn test_frame_header_layout() {
 	assert enc[3] == h2_frame_data
 	assert enc[4] == h2_flag_end_stream
 	assert enc[5] == 0 && enc[6] == 0 && enc[7] == 0 && enc[8] == 1 // stream 1
-	assert enc[9..] == 'hello'.bytes()
+	assert enc[9..] == payload
 
 	h := h2_parse_frame_header(enc)!
 	assert h.length == 5
@@ -1599,7 +1588,7 @@ fn test_frame_header_clears_reserved_bit() {
 // --- Round-trips for each frame type ---
 
 fn test_roundtrip_data() {
-	data := 'abc'.bytes()
+	data := h2_test_chunk('abc')
 	got := roundtrip(H2DataFrame{
 		stream_id:  3
 		data:       data
@@ -1724,7 +1713,7 @@ fn test_roundtrip_ping() {
 }
 
 fn test_roundtrip_goaway() {
-	debug_data := 'oops'.bytes()
+	debug_data := h2_test_chunk('oops')
 	got := roundtrip(H2GoawayFrame{
 		last_stream_id: 7
 		error_code:     u32(H2ErrorCode.protocol_error)
@@ -1762,7 +1751,7 @@ fn test_roundtrip_continuation() {
 // --- Padding ---
 
 fn test_data_padding_decode() {
-	data := 'hi'.bytes()
+	data := h2_test_chunk('hi')
 	// Hand-built padded DATA frame: pad length 3, data "hi", 3 pad bytes.
 	mut payload := [u8(3)] // pad length
 	payload << data
@@ -1831,7 +1820,7 @@ fn test_ping_bad_length_rejected() {
 }
 
 fn test_data_on_stream_zero_rejected() {
-	raw := h2_frame_bytes(h2_frame_data, 0, 0, 'x'.bytes())
+	raw := h2_frame_bytes(h2_frame_data, 0, 0, h2_test_chunk('x'))
 	h2_read_frame(raw) or { return }
 	assert false, 'expected DATA-on-stream-0 error'
 }
@@ -1845,7 +1834,7 @@ fn test_settings_on_nonzero_stream_rejected() {
 // --- Multiple frames back to back ---
 
 fn test_read_consecutive_frames() {
-	data := 'one'.bytes()
+	data := h2_test_chunk('one')
 	mut buf := []u8{cap: 3 * h2_frame_header_len + data.len + 8}
 	buf << H2Frame(H2SettingsFrame{}).encode()
 	buf << H2Frame(H2DataFrame{
@@ -2380,7 +2369,7 @@ fn message_frames(mut enc H2HpackEncoder, id u32, fields []H2HeaderField, body s
 	if body != '' {
 		out << H2Frame(H2DataFrame{
 			stream_id:  id
-			data:       body.bytes()
+			data:       h2_test_chunk(body)
 			end_stream: trailers.len == 0
 		}).encode()
 	}

@@ -5,9 +5,9 @@ import os
 import v.parser
 
 const vexe = @VEXE
-const v3_dir = os.dir(os.dir(@FILE))
-const vlib_dir = os.dir(v3_dir)
-const v3_src = os.join_path(v3_dir, 'v.v')
+const v_dir = os.dir(os.dir(@FILE))
+const vlib_dir = os.dir(v_dir)
+const v_src = os.join_path(v_dir, 'v.v')
 
 fn test_eval_function_call_and_for_range() {
 	mut e := create()
@@ -1625,7 +1625,7 @@ fn main() {
 }
 
 fn test_eval_imported_return_adapts_in_callee_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_return_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_return_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -1667,7 +1667,7 @@ fn main() {
 }
 
 fn test_eval_imported_array_return_qualifies_element_type() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_array_return_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_array_return_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -1707,7 +1707,7 @@ fn main() {
 }
 
 fn test_eval_imported_struct_field_default_adapts_in_declaring_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_field_default_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_field_default_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -1752,7 +1752,7 @@ fn main() {
 }
 
 fn test_eval_imported_struct_field_container_type_uses_declaring_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_field_container_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_field_container_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -2185,7 +2185,7 @@ fn main() {
 }
 
 fn test_eval_imported_function_param_hints_are_qualified() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_param_hint_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_param_hint_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -2233,7 +2233,7 @@ fn main() {
 }
 
 fn test_eval_imported_fn_value_param_hints_are_qualified() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_fn_value_hint_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_fn_value_hint_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3257,7 +3257,7 @@ fn main() {
 }
 
 fn test_eval_module_const_uses_defining_module_context() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_const_module_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_const_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3299,7 +3299,7 @@ fn main() {
 }
 
 fn test_eval_enum_initializers_use_declaring_module_context() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_enum_module_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_enum_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3344,7 +3344,7 @@ fn main() {
 }
 
 fn test_eval_enum_initializers_use_file_import_aliases() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_enum_alias_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_enum_alias_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3380,7 +3380,7 @@ fn main() {
 }
 
 fn test_eval_global_initializers_run_after_registration_in_declaring_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_global_init_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_global_init_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3429,7 +3429,7 @@ fn main() {
 }
 
 fn test_eval_global_initializers_run_imports_before_main() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_global_init_order_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_global_init_order_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3469,7 +3469,7 @@ fn main() {
 }
 
 fn test_eval_module_inits_run_dependencies_first() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_init_order_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_init_order_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3529,7 +3529,7 @@ fn main() {
 }
 
 fn test_eval_struct_metadata_uses_current_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_struct_scope_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_struct_scope_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3568,7 +3568,7 @@ struct Point {
 }
 
 fn test_eval_struct_field_defaults_use_declaring_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_struct_field_module_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_struct_field_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3617,7 +3617,7 @@ fn main() {
 }
 
 fn test_eval_struct_field_default_initializers_are_preserved() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_struct_field_defaults_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_struct_field_defaults_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3667,7 +3667,7 @@ fn main() {
 }
 
 fn test_eval_import_alias_struct_init_resolves_real_module() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_alias_struct_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_alias_struct_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3702,7 +3702,7 @@ fn main() {
 }
 
 fn test_eval_zero_array_field_qualifies_imported_element_type() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_import_array_elem_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_import_array_elem_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3743,7 +3743,7 @@ fn main() {
 }
 
 fn test_eval_is_checks_keep_module_qualified_types_distinct() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_type_scope_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_type_scope_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3789,7 +3789,7 @@ fn main() {
 }
 
 fn test_eval_module_sum_type_keeps_primitive_variants_unqualified() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_primitive_type_scope_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_primitive_type_scope_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -3834,7 +3834,7 @@ fn main() {
 }
 
 fn test_eval_sum_tables_are_module_scoped_and_exact() {
-	dir := os.join_path(os.temp_dir(), 'v3_eval_sum_scope_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_eval_sum_scope_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -4030,17 +4030,17 @@ fn assert_linux_arm64_object(path string) {
 	os.rm(path) or { panic(err) }
 }
 
-fn test_v3_eval_backend_cli() {
-	root := os.join_path(os.vtmp_dir(), 'v3_eval_backend_${os.getpid()}')
+fn test_v_eval_backend_cli() {
+	root := os.join_path(os.vtmp_dir(), 'v_eval_backend_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
-	compiler_name := $if windows { 'v3_eval_backend_test.exe' } $else { 'v3_eval_backend_test' }
+	compiler_name := $if windows { 'v_eval_backend_test.exe' } $else { 'v_eval_backend_test' }
 	compiler := os.join_path(root, compiler_name)
 	// Build only the backends used by these probes, even with a production launcher.
 	build := os.exec([vexe, '-gc', 'none', '-compile-backend', 'eval,wasm,arm64', '-path',
-		'${vlib_dir}|@vlib|@vmodules', '-o', compiler, v3_src])
+		'${vlib_dir}|@vlib|@vmodules', '-o', compiler, v_src])
 	assert build.exit_code == 0, build.output
-	src := os.join_path(root, 'v3_eval_backend_sample.v')
+	src := os.join_path(root, 'v_eval_backend_sample.v')
 	os.write_file(src, '
 fn main() {
 	mut total := 0
@@ -4060,13 +4060,13 @@ fn main() {
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('21\n8\n512\n')
 
-	empty_vsh := os.join_path(root, 'v3_eval_empty_${os.getpid()}.vsh')
+	empty_vsh := os.join_path(root, 'v_eval_empty_${os.getpid()}.vsh')
 	os.write_file(empty_vsh, '') or { panic(err) }
 	empty_vsh_res := os.exec([compiler, '-b', 'eval', empty_vsh])
 	assert empty_vsh_res.exit_code == 0, empty_vsh_res.output
 	assert empty_vsh_res.output == '', empty_vsh_res.output
 
-	os_vsh := os.join_path(root, 'v3_eval_os_${os.getpid()}.vsh')
+	os_vsh := os.join_path(root, 'v_eval_os_${os.getpid()}.vsh')
 	os.write_file(os_vsh, "println(os.join_path('alpha', 'beta'))\nprintln(join_path('gamma', 'delta'))\nprintln(os.is_dir(os.temp_dir()))\n") or {
 		panic(err)
 	}
@@ -4074,7 +4074,7 @@ fn main() {
 	assert os_vsh_res.exit_code == 0, os_vsh_res.output
 	assert os_vsh_res.output == '${os.join_path('alpha', 'beta')}\n${os.join_path('gamma', 'delta')}\ntrue\n', os_vsh_res.output
 
-	c_enum_src := os.join_path(root, 'v3_eval_c_enum_${os.getpid()}.v')
+	c_enum_src := os.join_path(root, 'v_eval_c_enum_${os.getpid()}.v')
 	os.write_file(c_enum_src, 'import os\nfn main() {\n\tprintln(int(os.FileBufferMode.fully_buffered))\n}\n') or {
 		panic(err)
 	}
@@ -4082,7 +4082,7 @@ fn main() {
 	assert c_enum_res.exit_code != 0, 'reading C-backed os.FileBufferMode must fail under -b eval'
 	assert c_enum_res.output.contains('os.FileBufferMode.fully_buffered'), c_enum_res.output
 
-	c_enum_short_src := os.join_path(root, 'v3_eval_c_enum_short_${os.getpid()}.v')
+	c_enum_short_src := os.join_path(root, 'v_eval_c_enum_short_${os.getpid()}.v')
 	os.write_file(c_enum_short_src, 'import os\nfn show(m os.FileBufferMode) {\n\tprintln(int(m))\n}\nfn main() {\n\tshow(.line_buffered)\n}\n') or {
 		panic(err)
 	}
@@ -4090,7 +4090,7 @@ fn main() {
 	assert c_enum_short_res.exit_code != 0, 'shorthand C-backed os.FileBufferMode must fail under -b eval'
 	assert c_enum_short_res.output.contains('os.FileBufferMode.line_buffered'), c_enum_short_res.output
 
-	c_enum_alias_src := os.join_path(root, 'v3_eval_c_enum_alias_${os.getpid()}.v')
+	c_enum_alias_src := os.join_path(root, 'v_eval_c_enum_alias_${os.getpid()}.v')
 	os.write_file(c_enum_alias_src, 'import os\ntype Mode = os.FileBufferMode\nstruct Config {\n\tmode Mode = .line_buffered\n}\nfn main() {\n\tcfg := Config{}\n\tprintln(int(cfg.mode))\n}\n') or {
 		panic(err)
 	}
@@ -4107,15 +4107,15 @@ fn main() {
 			''
 		}
 		output := os.join_path(root,
-			'v3_${backend}_power' + extension)
+			'v_${backend}_power' + extension)
 		defer { os.rm(output) or {} }
 		backend_args := ['-b', backend, '-o', output]
-		unsupported_src := os.join_path(root, 'v3_${backend}_unsupported_power.v')
+		unsupported_src := os.join_path(root, 'v_${backend}_unsupported_power.v')
 		os.write_file(unsupported_src, 'fn main() {\n\tprintln(2 ** 3)\n}\n')!
 		unsupported := os.exec([compiler, ...backend_args, unsupported_src])
 		assert unsupported.exit_code != 0
 		assert unsupported.output.contains('operator `**` is not supported by the V3 ${backend} backend'), unsupported.output
-		inactive_src := os.join_path(root, 'v3_${backend}_inactive_generic_power.v')
+		inactive_src := os.join_path(root, 'v_${backend}_inactive_generic_power.v')
 		inactive_code := 'fn only_for_int[T](value int) int {
 	$if T is int {
 		return value ** 2
@@ -4144,20 +4144,20 @@ fn main() {
 		if backend == 'arm64' {
 			assert_linux_arm64_object(object_path)
 		}
-		active_src := os.join_path(root, 'v3_${backend}_active_generic_power.v')
+		active_src := os.join_path(root, 'v_${backend}_active_generic_power.v')
 		os.write_file(active_src, inactive_code.replace('[string]', '[int]')) or { panic(err) }
 		active := os.exec([compiler, ...backend_args, '${active_src}'])
 		assert active.exit_code != 0, active.output
 		assert active.output.contains('operator `**` is not supported by the V3 ${backend} backend'), active.output
 		for name, declarations in {
-			'direct': '__global v3_power_global int = 2 ** 3'
-			'const':  'const v3_power_const = 2 ** 3\n\n__global v3_power_global int = v3_power_const'
+			'direct': '__global v_power_global int = 2 ** 3'
+			'const':  'const v_power_const = 2 ** 3\n\n__global v_power_global int = v_power_const'
 		} {
-			global_src := os.join_path(root, 'v3_${backend}_${name}_global_power.v')
+			global_src := os.join_path(root, 'v_${backend}_${name}_global_power.v')
 			global_use := if backend == 'wasm' {
-				'mut value := v3_power_global\n\tvalue += 1'
+				'mut value := v_power_global\n\tvalue += 1'
 			} else {
-				'println(v3_power_global)'
+				'println(v_power_global)'
 			}
 			os.write_file(global_src, '${declarations}\n\nfn main() {\n\t${global_use}\n}\n') or {
 				panic(err)
@@ -4166,9 +4166,9 @@ fn main() {
 			assert global_result.exit_code != 0, global_result.output
 			assert global_result.output.contains('operator `**` is not supported by the V3 ${backend} backend'), global_result.output
 		}
-		shadowed_src := os.join_path(root, 'v3_${backend}_shadowed_const_power.v')
+		shadowed_src := os.join_path(root, 'v_${backend}_shadowed_const_power.v')
 		os.write_file(shadowed_src,
-			'const v3_unreachable_power_const_27908 = 2 ** 3\n\nfn main() {\n\tv3_unreachable_power_const_27908 := 1\n\tprintln(v3_unreachable_power_const_27908)\n}\n') or {
+			'const v_unreachable_power_const_27908 = 2 ** 3\n\nfn main() {\n\tv_unreachable_power_const_27908 := 1\n\tprintln(v_unreachable_power_const_27908)\n}\n') or {
 			panic(err)
 		}
 		mut shadowed_args := ['-b', backend]

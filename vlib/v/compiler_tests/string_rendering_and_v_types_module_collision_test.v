@@ -163,7 +163,7 @@ fn test_builder_interpolation_codegen_and_runtime() {
 }
 
 fn test_character_interpolation_with_static_width() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_string_interp_char_format_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_string_interp_char_format_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -203,10 +203,10 @@ const nested_it_program = r"fn main() {
 // that no declaration reached, and the generated C failed to build with
 // `use of undeclared identifier 'it'`, which made V fall back to the stable compiler.
 fn test_escaped_it_interpolation_in_map_body_compiles() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_nested_escaped_map_it_interp_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_nested_escaped_map_it_interp_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_nested_escaped_map_it_interp_input')
+	bin := os.join_path(dir, 'v_nested_escaped_map_it_interp_input')
 	source_file := bin + '.v'
 	os.write_file(source_file, nested_it_program) or { panic(err) }
 	compile := os.exec([@VEXE, '-nocache', source_file, '-o', bin])
@@ -226,7 +226,7 @@ fn test_escaped_it_interpolation_in_map_body_compiles() {
 }
 
 fn cfor_render_project(name string, main_src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }

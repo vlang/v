@@ -14,7 +14,7 @@ const markused_source_type_builtin_ierror = flat.source_type_id('builtin.IError'
 const markused_source_type_i128 = flat.source_type_id('i128')
 const markused_source_type_u128 = flat.source_type_id('u128')
 const markused_source_type_float_literal = flat.source_type_id('float literal')
-const markused_source_type_closure_runtime = flat.source_type_id('__v3_builtin_closure_runtime')
+const markused_source_type_closure_runtime = flat.source_type_id('__v_builtin_closure_runtime')
 const markused_source_type_veb_result = flat.source_type_id('veb.Result')
 
 // library_seeds are the functions that every program keeps, whatever it calls.
@@ -2468,11 +2468,11 @@ fn valid_symbol_name(name string) bool {
 }
 
 fn markused_generated_c_helper_name(name string) bool {
-	return name in ['string__plus', 'v_c_lit', 'array__get', 'sum_type_index',
-		'sum_type_index_resolved', 'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved',
-		'c.FlatGen.sum_type_index', 'c.FlatGen.sum_type_index_resolved',
-		'v.gen.c.FlatGen.sum_type_index', 'v.gen.c.FlatGen.sum_type_index_resolved',
-		'c__FlatGen__sum_type_index', 'c__FlatGen__sum_type_index_resolved']
+	return name in ['string__plus', 'v_c_lit', 'array__get', 'sum_type_index', 'sum_type_index_resolved',
+		'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved', 'c.FlatGen.sum_type_index',
+		'c.FlatGen.sum_type_index_resolved', 'v.gen.c.FlatGen.sum_type_index',
+		'v.gen.c.FlatGen.sum_type_index_resolved', 'c__FlatGen__sum_type_index',
+		'c__FlatGen__sum_type_index_resolved']
 }
 
 fn markused_generated_c_helper_aliases(name string) []string {
@@ -5391,7 +5391,7 @@ fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imp
 		return true
 	}
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := c.a.child_node(node, 0)
 		return c.type_text_uses_generics(target.source_value_id(), cur_module, imports)
 			|| c.type_text_uses_generics(target.typ, cur_module, imports)

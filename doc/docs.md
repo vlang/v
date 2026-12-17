@@ -4683,8 +4683,8 @@ Global variables can infer their types from constants, including constants initi
 Global pointers to fixed-array literals are initialized at startup, including nested elements
 computed by function calls.
 
-Constant values can never be changed. You can also declare a single
-constant separately:
+Constant values can never be changed. Returning a map constant by value copies its entries
+into a separate map. You can also declare a single constant separately:
 
 ```v
 const e = 2.71828
@@ -8092,6 +8092,28 @@ sql db {
 
 For more examples and the docs, see [vlib/orm](https://github.com/vlang/v/tree/master/vlib/orm).
 
+### Checking ORM code against a database schema
+
+The compiler checks `sql db { ... }` statements against the V structs they name. To
+also check them against the database itself, pass a schema snapshot with
+`-orm-schema`:
+
+```sh
+v orm dump --sqlite mydb.sqlite -o orm-schema.txt
+v -orm-schema orm-schema.txt app.v
+```
+
+`v orm dump` reads the tables, columns, nullability and keys of a SQLite
+database. The `db.pg` and `db.mysql` drivers expose the same `schema_snapshot()`
+method, so a short program can dump their schemas too.
+
+With `-orm-schema`, the compiler reports a table or column that the model uses
+but the database does not have, and warns when a nullable column maps to a
+non-option field (its NULL value is silently dropped) or when a column type does
+not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
+dumps the schema and runs the compiler in one step. Keep the snapshot in the
+repository and refresh it when migrations change.
+
 ### Troubleshooting compilation problems with SQLite
 
 On **any platform** (Windows, Linux, macOS), you can run:
@@ -10762,7 +10784,7 @@ with `html.raw(...)`:
 import x.templating.html
 
 fn render(name string) html.Html {
-	return $html('page.html')
+	return $html('page.html', name)
 }
 
 fn main() {
@@ -10773,6 +10795,7 @@ fn main() {
 page.html:
 
 ```html
+@params name string
 <h1>${name}</h1>
 ```
 
@@ -10816,10 +10839,12 @@ one of them with `as` when a file needs both.
 
 #### Typed templates: `@params` and `@html`
 
-An `$html` template whose first non-comment, non-blank line is `@params` becomes a function.
-The line declares the parameter list and is not rendered. Only one `@params` line is
-allowed; a second one is a compile-time error. A leading HTML comment may precede it;
-a trailing `//` comment on the `@params` line is ignored:
+Every `$html` template becomes a function. An `$html` template whose first non-comment,
+non-blank line is `@params` declares its parameter list; without `@params` the template
+is a zero-argument function and cannot see the caller's locals. Passing arguments to a
+template without `@params` is a compile-time error. The `@params` line is not rendered.
+Only one `@params` line is allowed; a second one is a compile-time error. A leading HTML
+comment may precede it; a trailing `//` comment on the `@params` line is ignored:
 
 ```html
 @params name string, count int
@@ -10833,7 +10858,7 @@ out := $html('page.html', '<b>', 3)
 // <h1>&lt;b&gt;</h1><p>3</p>
 ```
 
-A typed `$html` template is emitted as a private function once per calling
+A `$html` template is emitted as a private function once per calling
 file, so calling it several times does not duplicate code. The parameters use
 ordinary V syntax on a single line, including a trailing `@[params]` struct for
 named slots. Multi-line `@params` declarations and `/* ... */` block comments are
@@ -10869,9 +10894,10 @@ Nested typed partials use `@html`:
 </ul>
 ```
 
-`card.html` must declare `@params`. `$html` has no `@include`: that directive is a
-textual paste that reads the caller's locals, so `$html` rejects it. Use `@html(...)`
-for typed partials; `@include` remains available in `$tmpl`/`$veb.html`. `@html`
+A partial without `@params` is called with no arguments; to pass arguments it must
+declare `@params`. `$html` has no `@include`: that directive is a textual paste that
+reads the caller's locals, so `$html` rejects it. Use `@html(...)` for typed partials;
+`@include` remains available in `$tmpl`/`$veb.html`. `@html`
 resolves the path relative to the including template, with a fallback to the nearest
 `templates/` root, and is available in `$html` templates only. `@html` calls are
 line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call

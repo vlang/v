@@ -245,7 +245,7 @@ fn test_c_directive_arch_aliases_use_canonical_targets() {
 }
 
 fn test_split_relative_c_flag_paths_resolve_from_source_directory() {
-	source_dir := os.join_path(os.vtmp_dir(), 'v3_split_c_flag_paths', 'source')
+	source_dir := os.join_path(os.vtmp_dir(), 'v_split_c_flag_paths', 'source')
 	source_file := os.join_path(source_dir, 'main.v')
 	include_dir := os.real_path(os.join_path(source_dir, 'include dir'))
 	lib_dir := os.real_path(os.join_path(source_dir, 'lib'))
@@ -287,7 +287,7 @@ fn test_c_flag_existing_path_macros() {
 }
 
 fn test_cross_c_flag_keeps_the_target_path_of_missing_first_existing_paths() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_c_flag_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_c_flag_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -316,13 +316,13 @@ fn test_cross_c_flag_keeps_the_target_path_of_missing_first_existing_paths() {
 
 fn test_disabled_c_flag_does_not_expand_existing_path_macros() {
 	target := pref.target_from('macos', 'arm64') or { panic(err) }
-	missing := os.join_path(os.vtmp_dir(), 'v3_disabled_c_flag_missing_${os.getpid()}')
+	missing := os.join_path(os.vtmp_dir(), 'v_disabled_c_flag_missing_${os.getpid()}')
 	os.rmdir_all(missing) or {}
 	assert c_flag_args("linux \$first_existing('${missing}')", '', '', target).len == 0
 }
 
 fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_objective_c_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_objective_c_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -352,7 +352,7 @@ fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
 }
 
 fn test_cache_native_input_language_reports_source_language() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -405,7 +405,7 @@ fn test_cache_native_input_language_reports_source_language() {
 // Darwin header directives select Objective-C without opening the headers, while
 // other targets keep using C. This keeps the cache probe and final compile aligned.
 fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_header_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_header_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -450,7 +450,7 @@ fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
 }
 
 fn test_termux_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_termux_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_termux_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -468,7 +468,7 @@ fn test_termux_comptime_branch_uses_canonical_target() {
 }
 
 fn test_emscripten_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_emscripten_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_emscripten_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -511,7 +511,7 @@ fn test_cross_directive_target_prefix_conditions() {
 }
 
 fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_headers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_headers_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	header := os.join_path(dir, 'outer.h')
@@ -529,7 +529,7 @@ fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
 // Windows. The include scan never sees those, so they need their own collection or a cached
 // build keeps running against a stale amalgamation.
 fn test_native_flag_inputs_are_collected() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_inputs_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_inputs_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -553,7 +553,7 @@ fn test_native_flag_inputs_are_collected() {
 // Only files are inputs: a library name, an option, and a path that does not exist must not
 // be reported, or every lookup would stat something that is never there and count it changed.
 fn test_native_flag_inputs_ignore_options_and_missing_paths() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_skips_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_skips_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -582,7 +582,7 @@ fn test_c_flag_start_markers_are_stripped() {
 	assert !commented_at_start
 	assert c_flag_args('-DFIRST@START_DEFINES', '', '', target) == ['-DFIRST']
 	assert c_flag_args('-I/opt/include@START_OTHERS', '', '', target) == ['-I/opt/include']
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_path_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_path_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -622,7 +622,7 @@ fn test_c_flag_start_markers_promote_unmarked_duplicates() {
 // A start marker must not hide a linked object file, which ships no header, so its
 // `fn C.` declarations still need their generated prototypes.
 fn test_c_flag_start_markers_keep_linked_object_files() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_object_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_object_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -641,7 +641,7 @@ fn test_c_flag_start_markers_keep_linked_object_files() {
 }
 
 fn test_c_flag_linkage_uses_resolved_target_arguments() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_linkage_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_linkage_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -684,7 +684,7 @@ fn test_c_flag_library_options_ignore_path_and_macro_operands() {
 }
 
 fn assert_c_flag_directive_order(main_flags string, sys_flags string, expected []string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_markers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_markers_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'sys')) or { panic(err) }
 	defer {

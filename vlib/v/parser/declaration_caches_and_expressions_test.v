@@ -264,7 +264,7 @@ fn test_comptime_pkgconfig_function_keeps_dollar_prefix() {
 		// The deterministic probe below uses a POSIX shell helper.
 		assert true
 	} $else {
-		root := os.join_path(os.temp_dir(), 'v3_comptime_pkgconfig_${os.getpid()}')
+		root := os.join_path(os.temp_dir(), 'v_comptime_pkgconfig_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		old_path := os.getenv('PATH')

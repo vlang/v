@@ -237,10 +237,7 @@ fn test_h2_server_respects_send_window() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/big'},
 	])
-	mut out := h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{
-		settings: [H2Setting{h2_settings_initial_window_size, 10}]
-	}).encode()
+	mut out := small_window_preface(2)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    block
@@ -396,15 +393,20 @@ const complete_get_on_stream_3 = H2Frame(H2HeadersFrame{
 	end_stream:  true
 }).encode()
 
+fn h2_server_test_bytes(text string) []u8 {
+	// Frame encoding and buffer appends copy these read-only literal views.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 const data_before_trailers_on_stream_1 = H2Frame(H2DataFrame{
 	stream_id:  1
-	data:       'hi'.bytes()
+	data:       h2_server_test_bytes('hi')
 	end_stream: false
 }).encode()
 
 const final_data_on_stream_1 = H2Frame(H2DataFrame{
 	stream_id:  1
-	data:       'x'.bytes()
+	data:       h2_server_test_bytes('x')
 	end_stream: true
 }).encode()
 
@@ -518,12 +520,12 @@ fn test_h2_server_rejects_content_length_mismatch() {
 	// "sum of multiple DATA frames" variant too).
 	out << H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'h'.bytes()
+		data:       h2_server_test_bytes('h')
 		end_stream: false
 	}).encode()
 	out << H2Frame(H2DataFrame{
 		stream_id:  1
-		data:       'i'.bytes()
+		data:       h2_server_test_bytes('i')
 		end_stream: true
 	}).encode()
 	mut client_end := spawn_h2_echo_server()
@@ -1028,10 +1030,7 @@ fn test_h2_server_skips_trailers_after_stream_reset_during_body() {
 		H2HeaderField{':authority', 'h.example'},
 		H2HeaderField{':path', '/verify'},
 	])
-	mut out := h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{
-		settings: [H2Setting{h2_settings_initial_window_size, 10}]
-	}).encode()
+	mut out := small_window_preface(3)
 	out << H2Frame(H2HeadersFrame{
 		stream_id:   1
 		fragment:    req1
@@ -1117,11 +1116,16 @@ fn drive_until_goaway_or_close(mut client_end PipeEnd, out []u8, label string) i
 	assert false, '${label}: server sent neither GOAWAY nor closed'
 }
 
-const client_preface_with_settings = build_preface_and_settings()
+const client_preface_bytes = h2_server_test_bytes(h2_client_preface)
+const client_preface_with_settings = arrays.append(client_preface_bytes, H2Frame(H2SettingsFrame{}).encode())
 
-fn build_preface_and_settings() []u8 {
-	mut out := h2_client_preface.bytes()
-	out << H2Frame(H2SettingsFrame{}).encode()
+const client_preface_with_small_window = arrays.append(client_preface_bytes, H2Frame(H2SettingsFrame{
+	settings: [H2Setting{h2_settings_initial_window_size, 10}]
+}).encode())
+
+fn small_window_preface(frame_count int) []u8 {
+	mut out := []u8{cap: client_preface_with_small_window.len + 32 * frame_count}
+	out << client_preface_with_small_window
 	return out
 }
 
@@ -1238,7 +1242,7 @@ fn test_h2_server_data_on_even_stream_is_connection_error() {
 	// never opened (even ids are server-initiated). It is idle, so -> conn error.
 	out << H2Frame(H2DataFrame{
 		stream_id:  2
-		data:       'x'.bytes()
+		data:       h2_server_test_bytes('x')
 		end_stream: true
 	}).encode()
 	mut client_end := spawn_h2_echo_server()
@@ -1779,7 +1783,7 @@ fn test_h2_server_data_after_priority_self_dep_reset_is_drained() {
 	// not treated as DATA-on-idle-stream (a connection error).
 	out << H2Frame(H2DataFrame{
 		stream_id: 5
-		data:      'x'.bytes()
+		data:      h2_server_test_bytes('x')
 	}).encode()
 	// A valid request afterwards proves the connection survived (hang-proof: a
 	// buggy server GOAWAYs before this response ever arrives).
@@ -1936,10 +1940,7 @@ fn test_h2_server_trailer_self_dependency_is_stream_error() {
 		end_headers: true
 		end_stream:  false
 	}).encode()
-	out << H2Frame(H2DataFrame{
-		stream_id: 1
-		data:      'hi'.bytes()
-	}).encode()
+	out << data_before_trailers_on_stream_1
 	out << H2Frame(H2HeadersFrame{
 		stream_id:    1
 		fragment:     trailer_block

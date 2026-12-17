@@ -5,32 +5,32 @@ import v.tempname
 
 const vexe = @VEXE
 const tests_dir = os.dir(@FILE)
-const v3_dir = os.dir(tests_dir)
-const vlib_dir = os.dir(v3_dir)
-const v3_src = os.join_path(v3_dir, 'v.v')
-const review_transform_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_review_transform_${tempname.unique_token()}')
+const v_dir = os.dir(tests_dir)
+const vlib_dir = os.dir(v_dir)
+const v_src = os.join_path(v_dir, 'v.v')
+const review_transform_fixture_dir = os.join_path(os.vtmp_dir(), 'v_review_transform_${tempname.unique_token()}')
 const review_transform_shared_v3 = find_review_transform_shared_compiler('V3_TEST_UNIT_SHARED_V3')
 const review_transform_shared_ownership_v3 = find_review_transform_shared_compiler('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 
 fn find_review_transform_shared_compiler(env_name string) string {
 	shared := os.getenv(env_name)
 	if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		return os.real_path(shared)
 	}
 	return ''
 }
 
-fn review_v3_bin_path() string {
-	return os.join_path(review_transform_fixture_dir, 'v3_review_transform_regressions_test') + $if windows { '.exe' } $else { '' }
+fn review_v_bin_path() string {
+	return os.join_path(review_transform_fixture_dir, 'v_review_transform_regressions_test') + $if windows { '.exe' } $else { '' }
 }
 
 fn review_v3_ownership_bin_path() string {
-	return os.join_path(review_transform_fixture_dir, 'v3_review_transform_ownership_regressions_test') + $if windows { '.exe' } $else { '' }
+	return os.join_path(review_transform_fixture_dir, 'v_review_transform_ownership_regressions_test') + $if windows { '.exe' } $else { '' }
 }
 
-fn review_v3_eval_bin_path() string {
-	return os.join_path(review_transform_fixture_dir, 'v3_review_transform_eval_regressions_test') + $if windows { '.exe' } $else { '' }
+fn review_v_eval_bin_path() string {
+	return os.join_path(review_transform_fixture_dir, 'v_review_transform_eval_regressions_test') + $if windows { '.exe' } $else { '' }
 }
 
 fn testsuite_begin() {
@@ -41,70 +41,70 @@ fn testsuite_end() {
 	os.rmdir_all(review_transform_fixture_dir) or {}
 }
 
-fn build_v3_review_transform() string {
+fn build_v_review_transform() string {
 	if review_transform_shared_v3 != '' {
 		return review_transform_shared_v3
 	}
-	v3_bin := review_v3_bin_path()
-	if os.exists(v3_bin) {
-		return v3_bin
+	v_bin := review_v_bin_path()
+	if os.exists(v_bin) {
+		return v_bin
 	}
 	build :=
-		os.exec([vexe, '-gc', 'none', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin,
-			'${v3_src}'])
+		os.exec([vexe, '-gc', 'none', '-path', '${vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin,
+			'${v_src}'])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
-fn build_v3_review_transform_ownership() string {
+fn build_v_review_transform_ownership() string {
 	if review_transform_shared_ownership_v3 != '' {
 		return review_transform_shared_ownership_v3
 	}
-	v3_bin := review_v3_ownership_bin_path()
-	if os.exists(v3_bin) {
-		return v3_bin
+	v_bin := review_v3_ownership_bin_path()
+	if os.exists(v_bin) {
+		return v_bin
 	}
 	build :=
 		os.exec([vexe, '-gc', 'none', '-d', 'ownership', '-path', '${vlib_dir}' + '|@vlib|@vmodules',
-			'-o', v3_bin, '${v3_src}'])
+			'-o', v_bin, '${v_src}'])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
-// build_v3_review_transform_eval builds a compiler that includes the eval backend,
+// build_v_review_transform_eval builds a compiler that includes the eval backend,
 // which plain `vlib/v/v.v` builds omit. Only one test uses it, so it is built on demand.
-fn build_v3_review_transform_eval() string {
-	v3_bin := review_v3_eval_bin_path()
-	if os.exists(v3_bin) {
-		return v3_bin
+fn build_v_review_transform_eval() string {
+	v_bin := review_v_eval_bin_path()
+	if os.exists(v_bin) {
+		return v_bin
 	}
 	build :=
 		os.exec([vexe, '-prealloc', '-compile-backend', 'eval', '-path', '${vlib_dir}' +
-			'|@vlib|@vmodules', '-o', v3_bin, '${v3_src}'])
+			'|@vlib|@vmodules', '-o', v_bin, '${v_src}'])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
-fn run_bad(v3_bin string, name string, src string, expected string) {
-	run_bad_with_flags(v3_bin, name, '', src, expected)
+fn run_bad(v_bin string, name string, src string, expected string) {
+	run_bad_with_flags(v_bin, name, '', src, expected)
 }
 
-fn run_bad_with_flags(v3_bin string, name string, flags string, src string, expected string) {
-	bad_src := os.join_path(review_transform_fixture_dir, 'v3_${name}.v')
+fn run_bad_with_flags(v_bin string, name string, flags string, src string, expected string) {
+	bad_src := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(bad_src, src) or { panic(err) }
-	bad_bin := os.join_path(review_transform_fixture_dir, 'v3_${name}')
-	result := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), '${bad_src}', '-b',
+	bad_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
+	result := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), '${bad_src}', '-b',
 		'c', '-o', bad_bin])
 	assert result.exit_code != 0, '${name}: expected failure, got success\n${result.output}'
 	assert result.output.contains(expected), '${name}: expected `${expected}` in\n${result.output}'
 	assert !result.output.contains('C compilation failed'), '${name}: reached C compilation\n${result.output}'
 }
 
-fn run_bad_backend(v3_bin string, name string, backend string, src string, expected string) {
-	bad_src := os.join_path(review_transform_fixture_dir, 'v3_${name}.v')
+fn run_bad_backend(v_bin string, name string, backend string, src string, expected string) {
+	bad_src := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(bad_src, src) or { panic(err) }
-	bad_bin := os.join_path(review_transform_fixture_dir, 'v3_${name}')
-	result := os.exec([v3_bin, '-b', '${backend}', '${bad_src}', '-o', bad_bin])
+	bad_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
+	result := os.exec([v_bin, '-b', '${backend}', '${bad_src}', '-o', bad_bin])
 	assert result.exit_code != 0, '${name}: expected failure, got success\n${result.output}'
 	assert result.output.contains(expected), '${name}: expected `${expected}` in\n${result.output}'
 	assert !result.output.contains('build_expr: unsupported expr kind'), '${name}: reached SSA lowering\n${result.output}'
@@ -122,8 +122,8 @@ struct TransformDiagnostic {
 	message  string
 }
 
-fn run_bad_module_batch(v3_bin string, name string, cases []TransformFixture) {
-	root := os.join_path(review_transform_fixture_dir, 'v3_${name}_project')
+fn run_bad_module_batch(v_bin string, name string, cases []TransformFixture) {
+	root := os.join_path(review_transform_fixture_dir, 'v_${name}_project')
 	mut imports := []string{cap: cases.len}
 	for i, case in cases {
 		module_name := 'fixture_${i}'
@@ -131,7 +131,7 @@ fn run_bad_module_batch(v3_bin string, name string, cases []TransformFixture) {
 		write_project_file(root, '${module_name}/${case.name}.v', 'module ${module_name}\n\n' + case.source)
 	}
 	write_project_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
-	compile := os.exec([v3_bin, root, '-json-errors', '-b', 'c', '-o', os.join_path(root, 'program')])
+	compile := os.exec([v_bin, root, '-json-errors', '-b', 'c', '-o', os.join_path(root, 'program')])
 	assert compile.exit_code != 0, '${name}: expected failure, got success\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: ${compile.output}'
 	mut errors := map[string][]string{}
@@ -149,28 +149,28 @@ fn run_bad_module_batch(v3_bin string, name string, cases []TransformFixture) {
 	}
 }
 
-fn run_good(v3_bin string, name string, src string) string {
-	return run_good_with_flags(v3_bin, name, '', src)
+fn run_good(v_bin string, name string, src string) string {
+	return run_good_with_flags(v_bin, name, '', src)
 }
 
-fn run_good_with_flags(v3_bin string, name string, flags string, src string) string {
-	good_bin := compile_good_source(v3_bin, name, flags, src)
+fn run_good_with_flags(v_bin string, name string, flags string, src string) string {
+	good_bin := compile_good_source(v_bin, name, flags, src)
 	return run_good_binary(good_bin, name)
 }
 
 // run_good_with_c reads the translation unit retained by the same explicit C
 // backend invocation that produced the executable.
-fn run_good_with_c(v3_bin string, name string, flags string, src string) (string, string) {
-	good_bin := compile_good_source(v3_bin, name, flags, src)
+fn run_good_with_c(v_bin string, name string, flags string, src string) (string, string) {
+	good_bin := compile_good_source(v_bin, name, flags, src)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	return run_good_binary(good_bin, name), c_source
 }
 
-fn compile_good_source(v3_bin string, name string, flags string, src string) string {
-	good_src := os.join_path(review_transform_fixture_dir, 'v3_${name}.v')
+fn compile_good_source(v_bin string, name string, flags string, src string) string {
+	good_src := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(good_src, src) or { panic(err) }
-	good_bin := os.join_path(review_transform_fixture_dir, 'v3_${name}')
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), '${good_src}', '-b',
+	good_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), '${good_src}', '-b',
 		'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
@@ -183,16 +183,16 @@ fn run_good_binary(good_bin string, name string, args ...string) string {
 	return run.output.trim_space()
 }
 
-fn run_good_with_env(v3_bin string, name string, env string, src string) string {
-	return run_good_with_env_and_flags(v3_bin, name, env, '', src)
+fn run_good_with_env(v_bin string, name string, env string, src string) string {
+	return run_good_with_env_and_flags(v_bin, name, env, '', src)
 }
 
-fn run_good_with_env_and_flags(v3_bin string, name string, env string, flags string, src string) string {
-	good_src := os.join_path(review_transform_fixture_dir, 'v3_${name}.v')
+fn run_good_with_env_and_flags(v_bin string, name string, env string, flags string, src string) string {
+	good_src := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(good_src, src) or { panic(err) }
-	good_bin := os.join_path(review_transform_fixture_dir, 'v3_${name}')
+	good_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
 	// `env` holds `NAME=value` assignments for the compiler process, not a program.
-	compile := os.exec(['env', ...(os.split_args(env) or { panic(err) }), v3_bin,
+	compile := os.exec(['env', ...(os.split_args(env) or { panic(err) }), v_bin,
 		...(os.split_args(flags) or { panic(err) }), '${good_src}', '-b', 'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
@@ -202,11 +202,11 @@ fn run_good_with_env_and_flags(v3_bin string, name string, env string, flags str
 }
 
 fn test_collection_initializers_equality_and_mutation() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut cases := array_and_struct_initializers_fixtures()
 	cases << collection_and_aggregate_equality_fixtures()
 	cases << collection_mutation_iteration_and_stringification_fixtures()
-	run_good_module_batch(v3_bin, 'collection_initializers_equality_and_mutation', cases)
+	run_good_module_batch(v_bin, 'collection_initializers_equality_and_mutation', cases)
 }
 
 fn array_and_struct_initializers_fixtures() []TransformFixture {
@@ -387,11 +387,11 @@ fn main() {
 }
 
 fn test_generic_results_and_sum_payloads() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut cases := generic_results_specializations_and_comptime_scopes_fixtures()
 	cases << sum_smartcasts_and_json_payload_storage_fixtures()
 	cases << method_value_receivers_fixtures()
-	run_good_module_batch(v3_bin, 'generic_results_and_sum_payloads', cases)
+	run_good_module_batch(v_bin, 'generic_results_and_sum_payloads', cases)
 }
 
 fn generic_results_specializations_and_comptime_scopes_fixtures() []TransformFixture {
@@ -641,7 +641,7 @@ fn main() {
 		TransformFixture{'nested_string_interpolation', "fn main() {\n\tvalue := 'ok'\n\tprintln('outer \${if value.len > 0 { 'inner \${value}' } else { 'empty' }} done')\n}\n", 'outer inner ok done'},
 		TransformFixture{'comptime_type_condition_logical_ops', "fn classify[T](x T) int {\n\t_ := x\n\t\$if T !is string && T !is \$int && T !is []u8 {\n\t\treturn 1\n\t} \$else {\n\t\treturn 2\n\t}\n\treturn 0\n}\n\nfn grouped[T](x T) int {\n\t_ := x\n\t\$if (T is int || T is string) && T is bool {\n\t\treturn 1\n\t} \$else {\n\t\treturn 2\n\t}\n\treturn 0\n}\n\nfn main() {\n\tprintln(int_str(classify('abc')))\n\tprintln(int_str(classify(3)))\n\tprintln(int_str(classify([u8(1)])))\n\tprintln(int_str(classify(1.5)))\n\tprintln(int_str(grouped(3)))\n\tprintln(int_str(grouped('abc')))\n}\n", '2\n2\n2\n1\n2\n2'},
 		TransformFixture{'comptime_type_condition_prefix_types', 'struct Foo {}\n\nfn main() {\n\t\$if ?int is ?int {\n\t\tprintln("opt")\n\t} \$else {\n\t\tprintln("badopt")\n\t}\n\t\$if !Foo is !Foo {\n\t\tprintln("res")\n\t} \$else {\n\t\tprintln("badres")\n\t}\n}\n', 'opt\nres'},
-		TransformFixture{'generic_marker_string_literal', "fn marker_and_type[T](value T) string {\n\tmarker := '__v3_generic_type_name:T'\n\treturn marker + '|' + typeof(value).name\n}\n\nfn main() {\n\tprintln(marker_and_type(7))\n}\n", '__v3_generic_type_name:T|int'},
+		TransformFixture{'generic_marker_string_literal', "fn marker_and_type[T](value T) string {\n\tmarker := '__v_generic_type_name:T'\n\treturn marker + '|' + typeof(value).name\n}\n\nfn main() {\n\tprintln(marker_and_type(7))\n}\n", '__v_generic_type_name:T|int'},
 		TransformFixture{'generic_typeof_idx_comparison', 'fn pick_idx[T]() int {
 	$if typeof[T]().idx == typeof[int]().idx {
 		return 42
@@ -739,8 +739,8 @@ fn main() {
 }
 
 fn test_sum_equality_uses_canonical_struct_field_types() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_with_flags(v3_bin, 'sum_equality_canonical_struct_field_types', '-building-v', 'import v.token
+	v_bin := build_v_review_transform()
+	out := run_good_with_flags(v_bin, 'sum_equality_canonical_struct_field_types', '-building-v', 'import v.token
 
 struct Box {
 	pos token.Pos
@@ -958,11 +958,11 @@ fn main() {
 }
 
 fn test_receiver_calls_callbacks_and_shared_lifetimes() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut cases := interface_receiver_calls_and_stringification_fixtures()
 	cases << callback_captures_types_and_comparators_fixtures()
 	cases << shared_lock_aliases_and_pointer_lifetimes_fixtures()
-	run_good_module_batch(v3_bin, 'receiver_calls_callbacks_and_shared_lifetimes', cases)
+	run_good_module_batch(v_bin, 'receiver_calls_callbacks_and_shared_lifetimes', cases)
 }
 
 fn interface_receiver_calls_and_stringification_fixtures() []TransformFixture {
@@ -1369,8 +1369,8 @@ fn main() {
 }
 
 fn test_result_c_payload_does_not_use_colliding_interface() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'result_c_payload_interface_collision', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'result_c_payload_interface_collision', {
 		'v.mod':     "Module { name: 'result_c_payload_interface_collision' }\n"
 		'native.h':  'typedef struct { int value; } Value;\n'
 		'pkg/pkg.v': 'module pkg
@@ -1421,10 +1421,10 @@ fn main() {
 }
 
 fn test_issue_28180_module_collisions_and_embedded_generic_middleware() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	// The reported regression is a compiler failure; keep unrelated runtime
 	// deinitialization outside this coverage.
-	_ = compile_good_project(v3_bin, 'issue_28180_module_collisions', '-nocache', {
+	_ = compile_good_project(v_bin, 'issue_28180_module_collisions', '-nocache', {
 		'v.mod':     'Module {
 	name: "issue_28180"
 }
@@ -1479,8 +1479,8 @@ pub fn new() &App {
 }
 
 fn test_building_v_match_branch_types() {
-	v3_bin := build_v3_review_transform()
-	run_good_module_batch_with_flags(v3_bin, 'building_v_match_branch_types', '-building-v', [
+	v_bin := build_v_review_transform()
+	run_good_module_batch_with_flags(v_bin, 'building_v_match_branch_types', '-building-v', [
 		TransformFixture{'return_match_map_lookup_guard', 'struct Local {
 	typ string
 }
@@ -1559,8 +1559,8 @@ fn main() {
 }
 
 fn test_c_pointer_zero_argument_stays_null() {
-	v3_bin := build_v3_review_transform()
-	generated := gen_c_from_source(v3_bin, 'c_pointer_zero_argument', 'fn C.wait(&int) int
+	v_bin := build_v_review_transform()
+	generated := gen_c_from_source(v_bin, 'c_pointer_zero_argument', 'fn C.wait(&int) int
 
 fn call_wait() int {
 	return C.wait(0)
@@ -1576,8 +1576,8 @@ fn main() {
 }
 
 fn test_system_libc_mode_preserves_ptrace_header() {
-	v3_bin := build_v3_review_transform()
-	generated := gen_c_from_source(v3_bin, 'system_libc_ptrace_header', '#include <math.h>
+	v_bin := build_v_review_transform()
+	generated := gen_c_from_source(v_bin, 'system_libc_ptrace_header', '#include <math.h>
 #include <sys/ptrace.h>
 
 fn main() {}
@@ -1586,7 +1586,7 @@ fn main() {}
 }
 
 fn test_imported_names_and_module_aliases() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'v.mod':              "Module { name: 'imported_names_and_module_aliases' }
 "
@@ -1636,7 +1636,7 @@ pub fn answer() int {
 		'legacy/alias.v':     "@[alias: '@VMODROOT/canonical'] module legacy
 "
 	}
-	run_good_main_fixture_project(v3_bin, 'imported_names_and_module_aliases', [
+	run_good_main_fixture_project(v_bin, 'imported_names_and_module_aliases', [
 		TransformFixture{'for_in_binding_shadows_module_const', "import loops
 
 const v = 'global'
@@ -1690,16 +1690,16 @@ fn main() {
 	], mut files)
 }
 
-fn gen_c_from_source(v3_bin string, name string, src string) string {
-	return gen_c_from_source_with_flags(v3_bin, name, '', src)
+fn gen_c_from_source(v_bin string, name string, src string) string {
+	return gen_c_from_source_with_flags(v_bin, name, '', src)
 }
 
-fn gen_c_from_source_with_flags(v3_bin string, name string, flags string, src string) string {
-	src_path := os.join_path(review_transform_fixture_dir, 'v3_${name}.v')
+fn gen_c_from_source_with_flags(v_bin string, name string, flags string, src string) string {
+	src_path := os.join_path(review_transform_fixture_dir, 'v_${name}.v')
 	os.write_file(src_path, src) or { panic(err) }
-	c_path := os.join_path(review_transform_fixture_dir, 'v3_${name}.c')
+	c_path := os.join_path(review_transform_fixture_dir, 'v_${name}.c')
 	os.rm(c_path) or {}
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), src_path, '-b', 'c',
 		'-o', c_path])
 	assert compile.exit_code == 0, '${name}: ${compile.output}'
 	assert os.exists(c_path)
@@ -1736,19 +1736,19 @@ fn write_project_file(root string, rel string, src string) {
 	os.write_file(path, src) or { panic(err) }
 }
 
-fn run_good_project(v3_bin string, name string, files map[string]string, input string) string {
-	return run_good_project_with_flags(v3_bin, name, '', files, input)
+fn run_good_project(v_bin string, name string, files map[string]string, input string) string {
+	return run_good_project_with_flags(v_bin, name, '', files, input)
 }
 
-fn run_good_project_with_flags(v3_bin string, name string, flags string, files map[string]string, input string) string {
-	good_bin := compile_good_project(v3_bin, name, flags, files, input)
+fn run_good_project_with_flags(v_bin string, name string, flags string, files map[string]string, input string) string {
+	good_bin := compile_good_project(v_bin, name, flags, files, input)
 	run := os.exec([good_bin])
 	assert run.exit_code == 0, '${name}: run failed\n${run.output}'
 	return run.output.trim_space()
 }
 
-fn compile_good_project(v3_bin string, name string, flags string, files map[string]string, input string) string {
-	root := os.join_path(review_transform_fixture_dir, 'v3_${name}_project')
+fn compile_good_project(v_bin string, name string, flags string, files map[string]string, input string) string {
+	root := os.join_path(review_transform_fixture_dir, 'v_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -1757,9 +1757,9 @@ fn compile_good_project(v3_bin string, name string, flags string, files map[stri
 		write_project_file(root, rel, src)
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
-	good_bin := os.join_path(review_transform_fixture_dir, 'v3_${name}')
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b',
-		'c', '-o', good_bin])
+	good_bin := os.join_path(review_transform_fixture_dir, 'v_${name}')
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
+		'-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
 	assert !compile.output.contains('gen_node: unsupported node kind'), '${name}: unsupported node reached C generation\n${compile.output}'
@@ -1767,7 +1767,7 @@ fn compile_good_project(v3_bin string, name string, flags string, files map[stri
 	return good_bin
 }
 
-fn run_good_main_fixture_project(v3_bin string, name string, cases []TransformFixture, mut files map[string]string) {
+fn run_good_main_fixture_project(v_bin string, name string, cases []TransformFixture, mut files map[string]string) {
 	// Keep each caller in its own main-module file so its imports stay file-local.
 	mut calls := []string{cap: cases.len}
 	for case in cases {
@@ -1775,28 +1775,28 @@ fn run_good_main_fixture_project(v3_bin string, name string, cases []TransformFi
 		files['${case.name}.v'] = case.source.replace_once('fn main() {', 'fn ${case.name}() {')
 	}
 	files['main.v'] = "module main\n\nfn main() {\n\tmatch arguments()[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v3_bin, name, '', files, '')
+	good_bin := compile_good_project(v_bin, name, '', files, '')
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)
 		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
 	}
 }
 
-fn run_good_module_batch(v3_bin string, name string, cases []TransformFixture) {
-	run_good_module_batch_with_flags(v3_bin, name, '', cases)
+fn run_good_module_batch(v_bin string, name string, cases []TransformFixture) {
+	run_good_module_batch_with_flags(v_bin, name, '', cases)
 }
 
-fn run_good_module_batch_with_flags(v3_bin string, name string, flags string, cases []TransformFixture) string {
+fn run_good_module_batch_with_flags(v_bin string, name string, flags string, cases []TransformFixture) string {
 	mut files := map[string]string{}
 	for i, case in cases {
 		module_name := 'fixture_${i}'
 		source := 'module ${module_name}\n\n' + case.source
 		files['${module_name}/${case.name}.v'] = source.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	return run_good_module_fixture_project(v3_bin, name, flags, cases, mut files)
+	return run_good_module_fixture_project(v_bin, name, flags, cases, mut files)
 }
 
-fn run_good_module_fixture_project(v3_bin string, name string, flags string, cases []TransformFixture, mut files map[string]string) string {
+fn run_good_module_fixture_project(v_bin string, name string, flags string, cases []TransformFixture, mut files map[string]string) string {
 	mut imports := []string{cap: cases.len}
 	mut calls := []string{cap: cases.len}
 	for i, case in cases {
@@ -1805,7 +1805,7 @@ fn run_good_module_fixture_project(v3_bin string, name string, flags string, cas
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 	}
 	files['main.v'] = "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v3_bin, name, flags, files, '')
+	good_bin := compile_good_project(v_bin, name, flags, files, '')
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)
 		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
@@ -1814,8 +1814,8 @@ fn run_good_module_fixture_project(v3_bin string, name string, flags string, cas
 }
 
 fn run_array_map_ownership_batch(name string, cases []TransformFixture) {
-	v3_bin := build_v3_review_transform_ownership()
-	good_bin := run_good_module_batch_with_flags(v3_bin, name, '-ownership', cases)
+	v_bin := build_v_review_transform_ownership()
+	good_bin := run_good_module_batch_with_flags(v_bin, name, '-ownership', cases)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
@@ -1848,7 +1848,7 @@ struct ArrayMapEscapeCase {
 }
 
 fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	mut files := map[string]string{}
 	mut runtime_cases := []TransformFixture{cap: cases.len}
 	for i, case in cases {
@@ -1865,7 +1865,7 @@ fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
 		}
 		runtime_cases << TransformFixture{case.name, entry, case.expected}
 	}
-	good_bin := run_good_module_fixture_project(v3_bin, 'array_map_escape_sinks', '-ownership',
+	good_bin := run_good_module_fixture_project(v_bin, 'array_map_escape_sinks', '-ownership',
 		runtime_cases, mut files)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
@@ -1883,22 +1883,22 @@ fn run_array_map_escape_batch(cases []ArrayMapEscapeCase) {
 	}
 }
 
-fn gen_c_from_main_fixtures(v3_bin string, name string, sources map[string]string, mut files map[string]string) string {
+fn gen_c_from_main_fixtures(v_bin string, name string, sources map[string]string, mut files map[string]string) string {
 	mut calls := []string{cap: sources.len}
 	for case, source in sources {
 		files['${case}.v'] = source.replace_once('fn main() {', 'fn ${case}() {')
 		calls << '\t${case}()'
 	}
 	files['main.v'] = 'module main\n\nfn main() {\n${calls.join('\n')}\n}\n'
-	return gen_c_from_project(v3_bin, name, files, '')
+	return gen_c_from_project(v_bin, name, files, '')
 }
 
-fn gen_c_from_project(v3_bin string, name string, files map[string]string, input string) string {
-	return gen_c_from_project_with_flags(v3_bin, name, '', files, input)
+fn gen_c_from_project(v_bin string, name string, files map[string]string, input string) string {
+	return gen_c_from_project_with_flags(v_bin, name, '', files, input)
 }
 
-fn gen_c_from_project_with_flags(v3_bin string, name string, flags string, files map[string]string, input string) string {
-	root := os.join_path(review_transform_fixture_dir, 'v3_${name}_project')
+fn gen_c_from_project_with_flags(v_bin string, name string, flags string, files map[string]string, input string) string {
+	root := os.join_path(review_transform_fixture_dir, 'v_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -1907,10 +1907,10 @@ fn gen_c_from_project_with_flags(v3_bin string, name string, flags string, files
 		write_project_file(root, rel, src)
 	}
 	input_path := if input.len == 0 { root } else { os.join_path(root, input) }
-	c_path := os.join_path(review_transform_fixture_dir, 'v3_${name}.c')
+	c_path := os.join_path(review_transform_fixture_dir, 'v_${name}.c')
 	os.rm(c_path) or {}
-	compile := os.exec([v3_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b',
-		'c', '-o', c_path])
+	compile := os.exec([v_bin, ...(os.split_args(flags) or { panic(err) }), input_path, '-b', 'c',
+		'-o', c_path])
 	assert compile.exit_code == 0, '${name}: C generation failed\n${compile.output}'
 	return os.read_file(c_path) or { panic(err) }
 }
@@ -2151,7 +2151,7 @@ fn main() {
 }
 
 fn test_runtime_type_and_value_semantics() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		TransformFixture{'auto_str_distinct_struct_depth', 'struct D {
 	value int
@@ -2330,7 +2330,7 @@ fn main() {
 		calls << "\t\t'${case.name}' { ${case.name}() }"
 	}
 	files['main.v'] = "import os\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n"
-	good_bin := compile_good_project(v3_bin, 'runtime_type_and_value_semantics', '', files, '')
+	good_bin := compile_good_project(v_bin, 'runtime_type_and_value_semantics', '', files, '')
 	for case in cases {
 		out := run_good_binary(good_bin, case.name, case.name)
 		assert out == case.expected, '${case.name}: expected `${case.expected}`, got `${out}`'
@@ -2356,8 +2356,8 @@ fn main() {
 }
 
 fn test_recursive_interface_auto_str_uses_helper() {
-	v3_bin := build_v3_review_transform()
-	out := run_good(v3_bin, 'recursive_interface_auto_str', "interface Entry {
+	v_bin := build_v_review_transform()
+	out := run_good(v_bin, 'recursive_interface_auto_str', "interface Entry {
 	name() string
 }
 
@@ -2391,8 +2391,8 @@ fn main() {
 }
 
 fn test_auto_str_preserves_distinct_sum_beyond_inline_depth() {
-	v3_bin := build_v3_review_transform()
-	out := run_good(v3_bin, 'auto_str_distinct_sum_depth', 'struct Leaf {
+	v_bin := build_v_review_transform()
+	out := run_good(v_bin, 'auto_str_distinct_sum_depth', 'struct Leaf {
 	answer int
 }
 
@@ -2431,7 +2431,7 @@ fn main() {
 }
 
 fn test_imported_calls_and_type_resolution() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		TransformFixture{'import_aliased_variadic_call', 'module main\n\nimport a.http as other_http\nimport b.http\n\nfn main() {\n\t_ := other_http.total([1, 2])\n\tprintln(int_str(http.total(3, 4, 5)))\n}\n', '3'},
 		TransformFixture{'imported_interface_const_method', 'module main\n\nimport errorsource\n\nfn main() {\n\tprintln(int_str(errorsource.sentinel.code()))\n}\n', '37'},
@@ -2491,15 +2491,15 @@ pub fn make() Box[int] {
 		'a/tast/value.v':            'module tast\n\npub struct Value {\npub:\n\tn int\n}\n'
 		'b/tast/value.v':            'module tast\n\npub struct Value {\npub:\n\ttext string\n}\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'imported_calls_and_type_resolution', cases, mut files)
+	run_good_main_fixture_project(v_bin, 'imported_calls_and_type_resolution', cases, mut files)
 }
 
 fn test_array_stringification_and_sum_variants() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'other/event.v': 'module other\n\npub struct ForeignEvent {\npub:\n\ttouches int\n}\n\npub type Event = ForeignEvent\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'array_stringification_and_sum_variants', [
+	run_good_main_fixture_project(v_bin, 'array_stringification_and_sum_variants', [
 		TransformFixture{'array_str_local_struct_imported_alias_collision', "module main
 
 import other
@@ -2555,7 +2555,7 @@ fn main() {
 }
 
 fn test_review_value_and_call_runtime() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut cases := [
 		TransformFixture{'mut_interface_smartcast_field_assignment', 'interface Base {
 mut:
@@ -2792,17 +2792,17 @@ fn main() {
 	cases << review_interface_storage_fixtures()
 	cases << review_closure_result_fixtures()
 	cases << review_clone_method_fixtures()
-	run_good_module_batch(v3_bin, 'review_value_and_call_runtime', cases)
+	run_good_module_batch(v_bin, 'review_value_and_call_runtime', cases)
 }
 
 fn test_import_and_shared_array_codegen() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'codec/codec.v':   'module codec\n\npub struct Decoder {}\n\npub fn decode[T]() T {\n\tmut result := T{}\n\tdecoder := Decoder{}\n\tdecoder.decode_value(mut result)\n\treturn result\n}\n\nfn (decoder Decoder) decode_value[T](mut value T) {\n\t_ = decoder\n\t_ = value\n}\n'
 		'other/other.v':   'module other\n\npub struct Item {\npub:\n\tname string\n}\n'
 		'widget/widget.v': 'module widget\n\npub type Callback = fn (int)\n\npub struct Config {\npub:\n\tcallback Callback = unsafe { Callback(0) }\n}\n'
 	}
-	c_source := gen_c_from_main_fixtures(v3_bin, 'import_and_shared_array_codegen', {
+	c_source := gen_c_from_main_fixtures(v_bin, 'import_and_shared_array_codegen', {
 		'nested_generic_main_type_collision':         'module main\n\nimport codec\nimport other\n\nstruct Item {\n\tvalue int\n}\n\nfn main() {\n\t_ := other.Item{}\n\titem := codec.decode[Item]()\n\tprintln(int_str(item.value))\n}\n'
 		'optional_append_to_shared_array_autolock_c': 'fn next_value() ?int {
 	return 7
@@ -2826,8 +2826,8 @@ fn check_nested_generic_main_type_collision(c_source string) {
 }
 
 fn test_building_v_function_values_keep_plain_and_module_helpers() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project_with_flags(v3_bin, 'building_v_function_value_reachability', '-building-v', {
+	v_bin := build_v_review_transform()
+	out := run_good_project_with_flags(v_bin, 'building_v_function_value_reachability', '-building-v', {
 		'v.mod':           "Module { name: 'building_v_function_value_reachability' }\n"
 		'worker/worker.v': 'module worker\n\nfn local_helper() int {\n\treturn 19\n}\n\nfn apply(callback fn () int) int {\n\treturn callback()\n}\n\npub fn local_value() int {\n\treturn apply(local_helper)\n}\n\npub fn selected_helper() int {\n\treturn 23\n}\n'
 		'main.v':          'module main\n\nimport worker\n\nfn apply(callback fn () int) int {\n\treturn callback()\n}\n\nfn main() {\n\tprintln(worker.local_value() + apply(worker.selected_helper))\n}\n'
@@ -2836,15 +2836,15 @@ fn test_building_v_function_values_keep_plain_and_module_helpers() {
 }
 
 fn test_fixed_array_alias_is_not_requalified_in_importing_module() {
-	v3_bin := build_v3_review_transform()
-	generated := gen_c_from_source(v3_bin, 'fixed_array_alias_import_context', 'import gg\nimport sokol.gfx\n\nfn main() {\n\t_ := gg.Color{}\n\t_ := gfx.ImageData{}\n}\n')
+	v_bin := build_v_review_transform()
+	generated := gen_c_from_source(v_bin, 'fixed_array_alias_import_context', 'import gg\nimport sokol.gfx\n\nfn main() {\n\t_ := gg.Color{}\n\t_ := gfx.ImageData{}\n}\n')
 	assert generated.contains('Array_fixed_struct_sg_range_16'), generated
 	assert !generated.contains('Array_fixed_gg__Range_16'), generated
 }
 
 fn test_nested_inferred_fixed_array_literal_parses() {
-	v3_bin := build_v3_review_transform()
-	run_bad(v3_bin, 'ragged_nested_inferred_fixed_array_literal', 'fn main() {\n\t_ := [..][..]int[[1], [2, 3]]\n}\n', 'inferred fixed-array literal rows must have the same size')
+	v_bin := build_v_review_transform()
+	run_bad(v_bin, 'ragged_nested_inferred_fixed_array_literal', 'fn main() {\n\t_ := [..][..]int[[1], [2, 3]]\n}\n', 'inferred fixed-array literal rows must have the same size')
 }
 
 fn shared_lock_aliases_and_pointer_lifetimes_fixtures() []TransformFixture {
@@ -3196,12 +3196,12 @@ fn main() {
 }
 
 fn test_shared_lock_rejections() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut cases := shared_lock_location_and_projection_rejections_fixtures()
 	cases << shared_lock_alias_and_iteration_rejections_fixtures()
 	cases << shared_lock_closure_and_jump_rejections_fixtures()
 	cases << TransformFixture{'nested_shared_field_lock_global_pointer_alias_mutation', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n\tglobal_alias = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn connect_globals() {\n\tglobal_alias = global_holder\n}\n\nfn main() {\n\tconnect_globals()\n\tmut replacement := Coordinator{}\n\tlock global_holder.current.state {\n\t\tglobal_alias.current = &replacement\n\t\tglobal_holder.current.state.value++\n\t}\n}\n', 'may alias locked shared value `global_holder.current.state`'}
-	run_bad_module_batch(v3_bin, 'shared_lock_rejections', cases)
+	run_bad_module_batch(v_bin, 'shared_lock_rejections', cases)
 }
 
 fn shared_lock_location_and_projection_rejections_fixtures() []TransformFixture {
@@ -3348,8 +3348,8 @@ fn shared_lock_alias_and_iteration_rejections_fixtures() []TransformFixture {
 }
 
 fn test_nested_shared_field_lock_rejects_pointer_alias_mutation() {
-	v3_bin := build_v3_review_transform()
-	run_good(v3_bin, 'nested_shared_field_lock_skipped_short_circuit_mut_call', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\nfn maybe_replace(mut current &Holder, replacement &Holder) bool {\n\tcurrent = replacement\n\treturn true\n}\n\nfn main() {\n\tmut first := Coordinator{}\n\tmut replacement := Coordinator{}\n\tmut holder := &Holder{\n\t\tcurrent: &first\n\t}\n\tmut alias := &Holder{\n\t\tcurrent: &first\n\t}\n\tif false && maybe_replace(mut alias, holder) {}\n\tskipped := true || maybe_replace(mut alias, holder)\n\tassert skipped\n\tlock holder.current.state {\n\t\talias.current = &replacement\n\t\tholder.current.state.value++\n\t}\n}\n')
+	v_bin := build_v_review_transform()
+	run_good(v_bin, 'nested_shared_field_lock_skipped_short_circuit_mut_call', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\nfn maybe_replace(mut current &Holder, replacement &Holder) bool {\n\tcurrent = replacement\n\treturn true\n}\n\nfn main() {\n\tmut first := Coordinator{}\n\tmut replacement := Coordinator{}\n\tmut holder := &Holder{\n\t\tcurrent: &first\n\t}\n\tmut alias := &Holder{\n\t\tcurrent: &first\n\t}\n\tif false && maybe_replace(mut alias, holder) {}\n\tskipped := true || maybe_replace(mut alias, holder)\n\tassert skipped\n\tlock holder.current.state {\n\t\talias.current = &replacement\n\t\tholder.current.state.value++\n\t}\n}\n')
 }
 
 fn shared_lock_closure_and_jump_rejections_fixtures() []TransformFixture {
@@ -3390,17 +3390,17 @@ fn shared_lock_closure_and_jump_rejections_fixtures() []TransformFixture {
 }
 
 fn test_nested_shared_field_lock_rejects_global_parameter_alias_mutation() {
-	v3_bin := build_v3_review_transform()
-	run_bad_with_flags(v3_bin, 'nested_shared_field_lock_global_parameter_alias_mutation',
+	v_bin := build_v_review_transform()
+	run_bad_with_flags(v_bin, 'nested_shared_field_lock_global_parameter_alias_mutation',
 		'-enable-globals', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn mutate(mut alias &Holder) {\n\tmut replacement := Coordinator{}\n\tlock global_holder.current.state {\n\t\talias.current = &replacement\n\t\tglobal_holder.current.state.value++\n\t}\n}\n\nfn main() {\n\tmutate(mut global_holder)\n}\n', 'may alias locked shared value `global_holder.current.state`')
-	out := run_good_with_flags(v3_bin, 'nested_shared_field_lock_rebound_global_parameter',
+	out := run_good_with_flags(v_bin, 'nested_shared_field_lock_rebound_global_parameter',
 		'-enable-globals', 'struct State {\nmut:\n\tvalue int\n}\n\nstruct Coordinator {\n\tstate shared State\n}\n\nstruct Holder {\nmut:\n\tcurrent &Coordinator\n}\n\n__global (\n\tglobal_coordinator = Coordinator{}\n\tglobal_holder = &Holder{\n\t\tcurrent: &global_coordinator\n\t}\n)\n\nfn mutate(mut alias &Holder) {\n\tmut replacement := Coordinator{}\n\tmut local_holder := &Holder{\n\t\tcurrent: &replacement\n\t}\n\talias = local_holder\n\tlock global_holder.current.state {\n\t\talias.current = &replacement\n\t\tglobal_holder.current.state.value = 19\n\t\tprintln(int_str(global_holder.current.state.value))\n\t}\n}\n\nfn main() {\n\tmut incoming := global_holder\n\tmutate(mut incoming)\n}\n')
 	assert out == '19'
 }
 
 fn test_imported_shared_field_without_sync_import_compiles_and_locks() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'imported_shared_field_without_sync_import', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'imported_shared_field_without_sync_import', {
 		'v.mod':     'Module { name: "imported_shared_field_without_sync_import" }\n'
 		'main.v':    'module main\n\nimport bag\n\nfn main() {\n\tprintln(int_str(bag.value()))\n}\n'
 		'bag/bag.v': 'module bag\n\nstruct S {\nmut:\n\ta shared int\n}\n\npub fn value() int {\n\tmut s := S{}\n\tmut out := 0\n\tlock s.a {\n\t\ts.a = 9\n\t\tout = s.a\n\t}\n\treturn out\n}\n'
@@ -3409,8 +3409,8 @@ fn test_imported_shared_field_without_sync_import_compiles_and_locks() {
 }
 
 fn test_reject_dynamic_arrays_for_fixed_array_expectations() {
-	v3_bin := build_v3_review_transform()
-	run_bad_module_batch(v3_bin, 'fixed_array_input_rejections', [
+	v_bin := build_v_review_transform()
+	run_bad_module_batch(v_bin, 'fixed_array_input_rejections', [
 		TransformFixture{
 			name:     'bad_fixed_array_literal_len'
 			source:   'fn take3(a [3]int) int {\n\treturn a[0]\n}\nfn main() {\n\t_ := take3([1, 2])\n}\n'
@@ -3425,8 +3425,8 @@ fn test_reject_dynamic_arrays_for_fixed_array_expectations() {
 }
 
 fn test_retained_c_storage_and_thread_equality() {
-	v3_bin := build_v3_review_transform()
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'retained_c_storage_and_thread_equality', '', [
+	v_bin := build_v_review_transform()
+	good_bin := run_good_module_batch_with_flags(v_bin, 'retained_c_storage_and_thread_equality', '', [
 		TransformFixture{'mut_array_loop_sort_receiver', 'struct Item {
 	n int
 }
@@ -3538,7 +3538,7 @@ struct ClosureCleanupCase {
 }
 
 fn test_scope_local_closures_are_reclaimed() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	value_source := 'struct Value {
 	n int
 }
@@ -3870,7 +3870,7 @@ fn main() {
 		},
 	]
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'scope_local_closure_cleanup', '', fixtures)
+	good_bin := run_good_module_batch_with_flags(v_bin, 'scope_local_closure_cleanup', '', fixtures)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		module_name := 'fixture_${i}'
@@ -3906,7 +3906,7 @@ fn fixture_c_functions(c_source string, module_name string) map[string]string {
 }
 
 fn test_closure_return_and_capture_lifetimes() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		TransformFixture{'discarded_returned_closure_hot_loop', 'fn make_counter() fn () int {
 	mut n := 0
@@ -4135,7 +4135,7 @@ fn main() {
 }
 ', '860000'},
 	]
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'closure_return_and_capture_lifetimes', '', cases)
+	good_bin := run_good_module_batch_with_flags(v_bin, 'closure_return_and_capture_lifetimes', '', cases)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		module_name := 'fixture_${i}'
@@ -4187,7 +4187,7 @@ fn main() {
 }
 
 fn test_discarded_static_fn_return_does_not_require_closure_runtime() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	source := 'fn answer() int {
 	return 42
 }
@@ -4201,7 +4201,7 @@ fn main() {
 	println("ok")
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'discarded_static_fn_return', '', source)
+	out, c_source := run_good_with_c(v_bin, 'discarded_static_fn_return', '', source)
 	assert !c_source.contains('closure__closure_try_destroy(__discarded_closure_'), c_source
 	assert out == 'ok'
 }
@@ -4538,9 +4538,9 @@ fn main() {
 }
 
 fn run_local_callback_cleanup_batch(name string, cases []LocalCallbackFixture) {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v3_bin, name, '', fixtures)
+	good_bin := run_good_module_batch_with_flags(v_bin, name, '', fixtures)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		module_name := 'fixture_${i}'
@@ -4803,7 +4803,7 @@ fn main() {
 }
 
 fn test_immediately_invoked_bound_method_closures_are_reclaimed() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	source := 'struct Value {
 	n int
 }
@@ -4823,7 +4823,7 @@ fn main() {
 	println(int_str(total))
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'immediate_bound_method_hot_loop', '', source)
+	out, c_source := run_good_with_c(v_bin, 'immediate_bound_method_hot_loop', '', source)
 	init_body := c_fn_body(c_source, 'void _vinit() {')
 	assert init_body.contains('closure__closure_init();'), init_body
 	main_body := c_fn_body(c_source, 'int main(int argc, char** argv) {')
@@ -4840,7 +4840,7 @@ struct ImmediateClosureEscapeCase {
 }
 
 fn test_immediately_invoked_closures_keep_escaped_captures_alive() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		ImmediateClosureEscapeCase{
 			name:     'immediate_bound_method_escaped_receiver'
@@ -5061,7 +5061,7 @@ fn main() {
 		},
 	]
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'immediate_closure_escapes', '', fixtures)
+	good_bin := run_good_module_batch_with_flags(v_bin, 'immediate_closure_escapes', '', fixtures)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		body := c_fn_body(c_source, 'void fixture_${i}__exercise(void) {')
@@ -5158,8 +5158,8 @@ fn main() {
 }
 
 fn test_arm64_backend_rejects_defer_results_before_ssa() {
-	v3_bin := build_v3_review_transform()
-	run_bad_backend(v3_bin, 'arm64_defer_result', 'arm64', 'fn f() int {
+	v_bin := build_v_review_transform()
+	run_bad_backend(v_bin, 'arm64_defer_result', 'arm64', 'fn f() int {
 	defer {
 		assert $res() == 42
 	}
@@ -5186,15 +5186,15 @@ fn main() {
 '
 	// A compiler built without the eval backend must refuse `-b eval` instead of
 	// silently producing nothing.
-	run_bad_backend(build_v3_review_transform(), 'eval_backend_not_compiled_in', 'eval',
+	run_bad_backend(build_v_review_transform(), 'eval_backend_not_compiled_in', 'eval',
 		source, 'eval support is not compiled into this executable')
-	run_bad_backend(build_v3_review_transform_eval(), 'eval_defer_result', 'eval', source,
+	run_bad_backend(build_v_review_transform_eval(), 'eval_defer_result', 'eval', source,
 		'`\$res()` is not supported by the V3 eval backend')
 }
 
 fn test_wasm_backend_rejects_defer_results_before_codegen() {
-	v3_bin := build_v3_review_transform()
-	run_bad_backend(v3_bin, 'wasm_defer_result', 'wasm', 'fn f() int {
+	v_bin := build_v_review_transform()
+	run_bad_backend(v_bin, 'wasm_defer_result', 'wasm', 'fn f() int {
 	defer {
 		assert $res() == 42
 	}
@@ -5208,8 +5208,8 @@ fn main() {
 }
 
 fn test_c_flag_d_macro_uses_cli_override() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_with_flags(v3_bin, 'c_flag_d_override', '-d N=42', "module main
+	v_bin := build_v_review_transform()
+	out := run_good_with_flags(v_bin, 'c_flag_d_override', '-d N=42', "module main
 
 #flag -DCNUMBER=$d('N', 1234)
 
@@ -5221,7 +5221,7 @@ fn main() {
 }
 
 fn test_closure_runtime_imports_and_embedded_receivers() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		TransformFixture{'closure_runtime_user_alias', 'module main
 
@@ -5317,12 +5317,12 @@ pub:
 }
 '
 	}
-	run_good_main_fixture_project(v3_bin, 'closure_runtime_imports', cases, mut files)
+	run_good_main_fixture_project(v_bin, 'closure_runtime_imports', cases, mut files)
 }
 
 fn test_synthetic_closure_runtime_import_preserves_user_alias() {
-	v3_bin := build_v3_review_transform()
-	natural := run_good_project(v3_bin, 'closure_runtime_natural_alias', {
+	v_bin := build_v_review_transform()
+	natural := run_good_project(v_bin, 'closure_runtime_natural_alias', {
 		'main.v':                'module main
 
 import app.closure
@@ -5395,8 +5395,8 @@ fn main() {
 }
 
 fn test_escaping_mut_method_value_rejects_stack_receiver() {
-	v3_bin := build_v3_review_transform()
-	run_bad_module_batch(v3_bin, 'mutable_method_receiver_escape_rejections', [
+	v_bin := build_v_review_transform()
+	run_bad_module_batch(v_bin, 'mutable_method_receiver_escape_rejections', [
 		TransformFixture{
 			name:     'mut_method_value_stack_receiver_direct'
 			source:   mut_method_receiver_source + 'fn make() fn () int {
@@ -5462,8 +5462,8 @@ struct Holder {
 '
 
 fn test_mutable_method_call_rejects_constant_receiver() {
-	v3_bin := build_v3_review_transform()
-	run_bad(v3_bin, 'mut_method_constant_receiver', 'struct Counter {
+	v_bin := build_v_review_transform()
+	run_bad(v_bin, 'mut_method_constant_receiver', 'struct Counter {
 mut:
 	value int
 }
@@ -5481,9 +5481,9 @@ fn main() {
 }
 
 fn test_escape_and_return_codegen() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := map[string]string{}
-	c_source := gen_c_from_main_fixtures(v3_bin, 'escape_and_return_codegen', {
+	c_source := gen_c_from_main_fixtures(v_bin, 'escape_and_return_codegen', {
 		'scalar_return_address_arg':                  'struct Item {
 	value int
 }
@@ -5611,13 +5611,13 @@ fn check_heap_escaping_amp_reassign_source_c(c_source string) {
 }
 
 fn test_result_return_payloads() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'pat/pat.v': "module pat\n\nfn source() ![]string {\n\treturn ['ok']\n}\n\npub fn from_path() ![]string {\n\treturn source() or {\n\t\treturn error(err.msg())\n\t}\n}\n"
 		'kind.v':    'enum Kind {\n\tleft\n\tright\n}\n'
 		'm/m.v':     'module m\n\npub struct Match {\npub:\n\tn int\n}\n\npub struct Inner {\npub:\n\tn int\n}\n\npub fn (inner Inner) pair(label string) !(Match, []string) {\n\treturn Match{\n\t\tn: inner.n\n\t}, [label]\n}\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'result_return_payloads', [
+	run_good_main_fixture_project(v_bin, 'result_return_payloads', [
 		TransformFixture{'imported_result_array_return_or', "module main
 
 import pat
@@ -5687,8 +5687,8 @@ fn main() {
 }
 
 fn test_ownership_dispatch_and_copies() {
-	v3_bin := build_v3_review_transform_ownership()
-	run_good_module_batch_with_flags(v3_bin, 'ownership_dispatch_and_copies', '-ownership', [
+	v_bin := build_v_review_transform_ownership()
+	run_good_module_batch_with_flags(v_bin, 'ownership_dispatch_and_copies', '-ownership', [
 		TransformFixture{'string_to_owned_ownership_cgen', "fn main() {
 	name := 'owned'.to_owned()
 	copy := name.to_owned()
@@ -5816,7 +5816,7 @@ fn main() {
 }
 
 fn test_owned_value_receiver_method_closure_clones_and_drops_context() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	source := 'struct Holder implements IClone {
 	text   string
 	values []int
@@ -5844,7 +5844,7 @@ fn main() {
 	use_callbacks()
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'owned_value_receiver_method_closure', '-nocache -ownership', source)
+	out, c_source := run_good_with_c(v_bin, 'owned_value_receiver_method_closure', '-nocache -ownership', source)
 	assert c_source.contains('closure__closure_create_with_data_and_drop'), c_source
 	assert c_source.contains('string__free(&((ctx->receiver).text));'), c_source
 	assert c_source.contains('.receiver = __v_method_receiver_clone_'), c_source
@@ -5853,7 +5853,7 @@ fn main() {
 }
 
 fn test_owned_rvalue_method_receiver_is_materialized_before_cloning() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	source := 'struct Holder implements IClone {
 	text   string
 	values []int
@@ -5876,7 +5876,7 @@ fn main() {
 	println(callback())
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'owned_rvalue_method_receiver', '-nocache -ownership', source)
+	out, c_source := run_good_with_c(v_bin, 'owned_rvalue_method_receiver', '-nocache -ownership', source)
 	main_body := c_fn_body(c_source, 'int main(int argc, char** argv) {')
 	assert main_body.contains('((void*)&__method_receiver_'), main_body
 	assert main_body.contains('string__free(&((__method_receiver_'), main_body
@@ -5885,7 +5885,7 @@ fn main() {
 }
 
 fn test_owned_fn_literal_capture_context_has_type_aware_drop() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	source := 'fn exercise() int {
 	mut total := 0
 	for i in 0 .. 10 {
@@ -5903,7 +5903,7 @@ fn main() {
 	println(int_str(exercise()))
 }
 '
-	out, c_source := run_good_with_c(v3_bin, 'owned_fn_literal_capture_context', '-nocache -ownership -gc none', source)
+	out, c_source := run_good_with_c(v_bin, 'owned_fn_literal_capture_context', '-nocache -ownership -gc none', source)
 	assert c_source.contains('static void _flctxdrop_'), c_source
 	assert c_source.contains('closure__closure_create_with_data_and_drop'), c_source
 	assert c_source.contains('string__free(&((*ctx).text));'), c_source
@@ -5912,12 +5912,12 @@ fn main() {
 }
 
 fn test_array_literal_separator_handling() {
-	v3_bin := build_v3_review_transform()
-	run_bad(v3_bin, 'array_literal_doubled_comma', 'fn main() {\n\t_ := [1,,2]\n}\n', 'unexpected token `,`, expecting `]`')
+	v_bin := build_v_review_transform()
+	run_bad(v_bin, 'array_literal_doubled_comma', 'fn main() {\n\t_ := [1,,2]\n}\n', 'unexpected token `,`, expecting `]`')
 }
 
 fn test_imported_values_and_comptime_metadata() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	cases := [
 		TransformFixture{'imported_struct_field_alias_scope', 'module main
 
@@ -6014,12 +6014,12 @@ pub mut:
 '
 		'factory/x.v':     'module factory\n\nstruct Doc {\n\tast &int\n}\n\npub fn make[T]() T {\n\treturn T{}\n}\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'imported_values_and_comptime_metadata', cases, mut files)
+	run_good_main_fixture_project(v_bin, 'imported_values_and_comptime_metadata', cases, mut files)
 }
 
 fn test_cyclic_interface_default_does_not_deref_nil_global() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'cyclic_interface_default', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'cyclic_interface_default', {
 		'v.mod':         "Module { name: 'cyclic_interface_default' }\n"
 		'cycle/cycle.v': "module cycle\n\ninterface Named {\n\tid string\n}\n\nconst empty_stack = stack('empty')\n\nstruct Stack {\n\tparent Named = empty_stack\n\tid     string\n}\n\nfn stack(id string) &Stack {\n\treturn &Stack{\n\t\tid: id\n\t}\n}\n\npub fn empty_id() string {\n\treturn empty_stack.id\n}\n"
 		'main.v':        "module main\n\nimport cycle\n\nfn main() {\n\t_ = cycle.empty_id()\n\tprintln('alive')\n}\n"
@@ -6028,15 +6028,15 @@ fn test_cyclic_interface_default_does_not_deref_nil_global() {
 }
 
 fn test_array_repeat_safe_wrapper_compiles_in_prod() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_with_flags(v3_bin, 'array_repeat_prod', '-prod', 'fn main() {\n\tprintln([1, 2, 3].repeat(2))\n}\n')
+	v_bin := build_v_review_transform()
+	out := run_good_with_flags(v_bin, 'array_repeat_prod', '-prod', 'fn main() {\n\tprintln([1, 2, 3].repeat(2))\n}\n')
 	assert out == '[1, 2, 3, 1, 2, 3]'
-	run_bad_with_flags(v3_bin, 'array_repeat_to_depth_prod', '-prod', 'fn main() {\n\t_ := [1, 2, 3].repeat_to_depth(2, 0)\n}\n', 'must be called from an `unsafe` block')
+	run_bad_with_flags(v_bin, 'array_repeat_to_depth_prod', '-prod', 'fn main() {\n\t_ := [1, 2, 3].repeat_to_depth(2, 0)\n}\n', 'must be called from an `unsafe` block')
 }
 
 fn test_single_module_test_file_skips_premodule_attributes() {
-	v3_bin := build_v3_review_transform()
-	root := os.join_path(review_transform_fixture_dir, 'v3_premodule_attr_module_test')
+	v_bin := build_v_review_transform()
+	root := os.join_path(review_transform_fixture_dir, 'v_premodule_attr_module_test')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'tar')) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), 'Module { name: "premodule_attr_module_test" }\n') or {
@@ -6050,7 +6050,7 @@ fn test_single_module_test_file_skips_premodule_attributes() {
 		panic(err)
 	}
 	bin_path := os.join_path(root, 'reader_test_bin')
-	compile := os.exec([v3_bin, test_file, '-b', 'c', '-o', bin_path])
+	compile := os.exec([v_bin, test_file, '-b', 'c', '-o', bin_path])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin_path])
 	assert run.exit_code == 0, run.output
@@ -6058,12 +6058,12 @@ fn test_single_module_test_file_skips_premodule_attributes() {
 }
 
 fn test_delete_last_empty_array_panics_before_tail_clear() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	src := 'fn main() {\n\tmut values := []int{}\n\tvalues.delete_last()\n\tprintln("after")\n}\n'
-	good_src := os.join_path(review_transform_fixture_dir, 'v3_delete_last_empty.v')
+	good_src := os.join_path(review_transform_fixture_dir, 'v_delete_last_empty.v')
 	os.write_file(good_src, src) or { panic(err) }
-	good_bin := os.join_path(review_transform_fixture_dir, 'v3_delete_last_empty')
-	compile := os.exec([v3_bin, '${good_src}', '-b', 'c', '-o', good_bin])
+	good_bin := os.join_path(review_transform_fixture_dir, 'v_delete_last_empty')
+	compile := os.exec([v_bin, '${good_src}', '-b', 'c', '-o', good_bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([good_bin])
 	assert run.exit_code != 0, run.output
@@ -6071,8 +6071,8 @@ fn test_delete_last_empty_array_panics_before_tail_clear() {
 }
 
 fn test_collection_receiver_evaluation() {
-	v3_bin := build_v3_review_transform()
-	run_good_module_batch_with_flags(v3_bin, 'collection_receiver_evaluation', '-enable-globals', [
+	v_bin := build_v_review_transform()
+	run_good_module_batch_with_flags(v_bin, 'collection_receiver_evaluation', '-enable-globals', [
 		TransformFixture{'map_literal_str_side_effects', "__global key_calls int\n__global val_calls int\n\nfn next_key() string {\n\tkey_calls++\n\treturn 'k' + int_str(key_calls)\n}\n\nfn next_val() int {\n\tval_calls++\n\treturn val_calls * 10\n}\n\nfn main() {\n\tprintln({\n\t\tnext_key(): next_val()\n\t})\n\tprintln(int_str(key_calls) + ',' + int_str(val_calls))\n}\n", "{'k1': 10}\n1,1"},
 		TransformFixture{'map_literal_decl_side_effects', "__global key_calls int\n__global val_calls int\n\nfn next_key() string {\n\tkey_calls++\n\treturn 'key'\n}\n\nfn next_val() int {\n\tval_calls++\n\treturn val_calls * 10\n}\n\nfn main() {\n\tvalues := {\n\t\tnext_key(): next_val()\n\t}\n\tprintln(int_str(values['key']))\n\tprintln(int_str(key_calls) + ',' + int_str(val_calls))\n}\n", '10\n1,1'},
 		TransformFixture{'interface_repeat_side_effects', 'interface Thing {
@@ -6125,7 +6125,7 @@ fn test_parallel_monomorphization_grows_uneven_worker_regions() {
 	$if windows {
 		return
 	}
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut declarations := []string{cap: 40}
 	mut calls := []string{cap: 40}
 	for i in 0 .. 40 {
@@ -6134,7 +6134,7 @@ fn test_parallel_monomorphization_grows_uneven_worker_regions() {
 	}
 	src := '${declarations.join('\n')}\n\nfn inner[T](value T) int {\n\t_ = value\n\treturn 1\n}\n\nfn outer[T](value T) int {\n\treturn inner(value)\n}\n\nfn main() {\n\tmut total := 0\n${calls.join('\n')}\n\tprintln(total)\n}\n'
 	out :=
-		run_good_with_env(v3_bin, 'parallel_monomorph_grow', 'VJOBS=4 V3_TEST_MONOMORPH_GROW=1', src)
+		run_good_with_env(v_bin, 'parallel_monomorph_grow', 'VJOBS=4 V3_TEST_MONOMORPH_GROW=1', src)
 	assert out == '40'
 }
 
@@ -6142,7 +6142,7 @@ fn test_parallel_monomorphization_expands_single_seed() {
 	$if windows {
 		return
 	}
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut declarations := []string{cap: 40}
 	mut calls := []string{cap: 40}
 	for i in 0 .. 40 {
@@ -6150,7 +6150,7 @@ fn test_parallel_monomorphization_expands_single_seed() {
 		calls << '\ttotal += inner(MonoSeed${i}{})'
 	}
 	src := '${declarations.join('\n')}\n\nfn inner[T](value T) int {\n\t_ = value\n\treturn 1\n}\n\nfn seed[T]() int {\n\t_ = T{}\n\tmut total := 0\n${calls.join('\n')}\n\treturn total\n}\n\nfn main() {\n\tprintln(seed[MonoSeed0]())\n}\n'
-	out := run_good_with_env(v3_bin, 'parallel_monomorph_single_seed', 'VJOBS=4', src)
+	out := run_good_with_env(v_bin, 'parallel_monomorph_single_seed', 'VJOBS=4', src)
 	assert out == '40'
 }
 
@@ -6158,7 +6158,7 @@ fn test_parallel_monomorphization_registers_worker_fixed_array_signatures() {
 	$if windows {
 		return
 	}
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut declarations := []string{cap: 40}
 	mut calls := []string{cap: 40}
 	for i in 0 .. 40 {
@@ -6166,17 +6166,17 @@ fn test_parallel_monomorphization_registers_worker_fixed_array_signatures() {
 		calls << '\ttotal += fixed_pair(MonoSignature${i}{})[0]'
 	}
 	src := '${declarations.join('\n')}\n\nfn fixed_pair[T](value T) [2]int {\n\t_ = value\n\treturn [1, 2]!\n}\n\nfn main() {\n\tmut total := 0\n${calls.join('\n')}\n\tprintln(total)\n}\n'
-	out := run_good_with_env(v3_bin, 'parallel_monomorph_signatures', 'VJOBS=4', src)
+	out := run_good_with_env(v_bin, 'parallel_monomorph_signatures', 'VJOBS=4', src)
 	assert out == '40'
 }
 
 fn test_runtime_type_index_collisions() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'value.v': 'interface Value {}
 '
 	}
-	run_good_main_fixture_project(v3_bin, 'runtime_type_index_collisions', [
+	run_good_main_fixture_project(v_bin, 'runtime_type_index_collisions', [
 		TransformFixture{'boxed_container_runtime_type_index_hash_collisions', 'struct Aaxtc {}
 struct Abddb {}
 
@@ -6228,8 +6228,8 @@ fn main() {
 }
 
 fn test_hierarchical_import_runtime_inits_before_importer_init() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project_with_flags(v3_bin, 'hierarchical_runtime_init_order', '-enable-globals', {
+	v_bin := build_v_review_transform()
+	out := run_good_project_with_flags(v_bin, 'hierarchical_runtime_init_order', '-enable-globals', {
 		'main.v':            'module main\n\nimport foo.user\nimport bar as shortbar\n\nfn main() {\n\t_ := shortbar.value()\n\tprintln(int_str(user.value()))\n}\n'
 		'foo/user/user.v':   'module user\n\nimport foo.bar as foobar\n\n__global seen int\n\nfn init() {\n\tseen = foobar.value() + 1\n}\n\npub fn value() int {\n\treturn seen\n}\n'
 		'foo/bar/bar.v':     'module bar\n\n__global flag = make_flag()\n\nfn make_flag() int {\n\treturn 40\n}\n\npub fn value() int {\n\treturn flag\n}\n'
@@ -6240,7 +6240,7 @@ fn test_hierarchical_import_runtime_inits_before_importer_init() {
 }
 
 fn test_vmodroot_c_flag_preserves_project_path_with_spaces() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	root := os.join_path(review_transform_fixture_dir, 'v3 flag pseudo path project')
 	os.rmdir_all(root) or {}
 	defer {
@@ -6250,9 +6250,9 @@ fn test_vmodroot_c_flag_preserves_project_path_with_spaces() {
 	write_project_file(root, 'main.v', 'module main\n\n#flag -I @VMODROOT/include -D FEATURE\n#insert "flag_value.c"\n\nfn C.flag_value() int\n\nfn main() {\n\tprintln(int_str(C.flag_value()))\n}\n')
 	write_project_file(root, 'include/flag_value.c', '#include <flag_value.h>\n\nstatic inline int flag_value(void) {\n\treturn flag_value_inner();\n}\n')
 	write_project_file(root, 'include/flag_value.h', 'static inline int flag_value_inner(void) {\n\treturn 57;\n}\n')
-	bin := os.join_path(review_transform_fixture_dir, 'v3_flag_pseudo_path')
+	bin := os.join_path(review_transform_fixture_dir, 'v_flag_pseudo_path')
 	compile :=
-		os.exec([v3_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
+		os.exec([v_bin, os.join_path(root, 'main.v'), '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin])
 	assert run.exit_code == 0, run.output
@@ -6260,9 +6260,9 @@ fn test_vmodroot_c_flag_preserves_project_path_with_spaces() {
 }
 
 fn test_imported_header_tree_uses_real_stdint_with_inttypes() {
-	v3_bin := build_v3_review_transform()
-	outer_name := 'v3_import_inttypes_outer.h'
-	inner_name := 'v3_import_inttypes_inner.h'
+	v_bin := build_v_review_transform()
+	outer_name := 'v_import_inttypes_outer.h'
+	inner_name := 'v_import_inttypes_inner.h'
 	outer_path := os.join_path(review_transform_fixture_dir, outer_name)
 	inner_path := os.join_path(review_transform_fixture_dir, inner_name)
 	os.write_file(outer_path, '#import "${inner_name}"\n') or { panic(err) }
@@ -6273,7 +6273,7 @@ fn test_imported_header_tree_uses_real_stdint_with_inttypes() {
 		os.rm(outer_path) or {}
 		os.rm(inner_path) or {}
 	}
-	c_source := gen_c_from_source(v3_bin, 'imported_header_inttypes_scan', '#insert "${outer_name}"
+	c_source := gen_c_from_source(v_bin, 'imported_header_inttypes_scan', '#insert "${outer_name}"
 
 fn main() {}
 ')
@@ -6293,8 +6293,8 @@ fn check_optional_append_to_shared_array_autolock_c(c_source string) {
 }
 
 fn test_comptime_field_generic_calls_keep_resolved_field_types() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'comptime_field_resolved_types', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'comptime_field_resolved_types', {
 		'v.mod':         "Module { name: 'comptime_field_resolved_types' }\n"
 		'model/model.h': 'typedef struct {\n\tint key;\n\tvoid (*cb)(int);\n} model_event;\n'
 		'model/model.v': 'module model\n\n#include "@VMODROOT/model/model.h"\n\npub enum KeyCode {\n\tenter\n}\n\npub type Callback = fn (int)\n\n@[typedef]\npub struct C.model_event {\npub:\n\tkey KeyCode\n\tcb Callback\n}\n\npub type Event = C.model_event\n'
@@ -6309,12 +6309,12 @@ fn check_imported_struct_default_fn_alias(c_source string) {
 }
 
 fn test_json2_module_field_types() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'model/model.v':     'module model\n\npub type Values = map[string]int\n\npub struct Config {\npub mut:\n\tvalues Values\n}\n'
 		'discord/discord.v': 'module discord\n\nimport x.json2\n\npub struct Packet {\npub:\n\tvalue int\n}\n\npub fn encode_packet(value int) string {\n\treturn json2.encode[Packet](Packet{\n\t\tvalue: value\n\t})\n}\n\npub fn decode_packet(src string) !Packet {\n\treturn json2.decode[Packet](src)!\n}\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'json2_module_field_types', [
+	run_good_main_fixture_project(v_bin, 'json2_module_field_types', [
 		TransformFixture{'json2_c_alias_field_types', 'import sokol.sapp
 import x.json2
 
@@ -6354,13 +6354,13 @@ fn main() {
 }
 
 fn test_json2_reflected_fields_keep_independent_decoder_specializations() {
-	v3_bin := build_v3_review_transform()
-	src_file := os.join_path(review_transform_fixture_dir, 'v3_json2_reflected_independent_field_decoders.v')
-	c_file := os.join_path(review_transform_fixture_dir, 'v3_json2_reflected_independent_field_decoders.c')
+	v_bin := build_v_review_transform()
+	src_file := os.join_path(review_transform_fixture_dir, 'v_json2_reflected_independent_field_decoders.v')
+	c_file := os.join_path(review_transform_fixture_dir, 'v_json2_reflected_independent_field_decoders.c')
 	os.write_file(src_file, 'import x.json2\n\nstruct Result {\n\tvalue int\n}\n\nstruct Weather {\n\tlang string\n\tresult Result\n}\n\nfn main() {\n\t_ := json2.decode[Weather](r\'{"lang":"en","result":{"value":42}}\')!\n}\n') or {
 		panic(err)
 	}
-	compile := os.exec([v3_bin, '-nocache', src_file, '-b', 'c', '-o', c_file])
+	compile := os.exec([v_bin, '-nocache', src_file, '-b', 'c', '-o', c_file])
 	assert compile.exit_code == 0, compile.output
 	c_code := os.read_file(c_file) or { '' }
 	// Each field is decoded by the helper specialized for its own type.
@@ -6372,12 +6372,12 @@ fn test_json2_reflected_fields_keep_independent_decoder_specializations() {
 }
 
 fn test_json2_main_and_imported_type_homonyms() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'discord/discord.v': 'module discord\n\npub struct Discord {\npub:\n\tname string\n}\n'
 		'event.v':           'struct Event {\n\tvalue int\n}\n'
 	}
-	run_good_main_fixture_project(v3_bin, 'json2_main_and_imported_type_homonyms', [
+	run_good_main_fixture_project(v_bin, 'json2_main_and_imported_type_homonyms', [
 		TransformFixture{'json2_reflected_main_type_collision', 'module main
 
 import discord
@@ -6423,14 +6423,14 @@ fn main() {
 }
 
 fn test_json2_encode_keeps_independent_array_element_specializations() {
-	v3_bin := build_v3_review_transform()
-	out := run_good(v3_bin, 'json2_independent_array_element_specializations', 'import x.json2\n\nstruct Event {\n\tvalue int\n}\n\nstruct Payload {\n\tflags [][]bool\n\tevents []Event\n}\n\nfn main() {\n\tpayload := Payload{\n\t\tflags: [[true]]\n\t\tevents: [Event{\n\t\t\tvalue: 42\n\t\t}]\n\t}\n\tencoded := json2.encode(payload)\n\tprintln(json2.decode[Payload](encoded)!.events[0].value)\n}\n')
+	v_bin := build_v_review_transform()
+	out := run_good(v_bin, 'json2_independent_array_element_specializations', 'import x.json2\n\nstruct Event {\n\tvalue int\n}\n\nstruct Payload {\n\tflags [][]bool\n\tevents []Event\n}\n\nfn main() {\n\tpayload := Payload{\n\t\tflags: [[true]]\n\t\tevents: [Event{\n\t\t\tvalue: 42\n\t\t}]\n\t}\n\tencoded := json2.encode(payload)\n\tprintln(json2.decode[Payload](encoded)!.events[0].value)\n}\n')
 	assert out == '42'
 }
 
 fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'json2_callback_field_module', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'json2_callback_field_module', {
 		'v.mod':         "Module { name: 'json2_callback_field_module' }\n"
 		'model/model.v': 'module model\n\npub struct Event {}\n\npub type Callback = fn (voidptr, &Event)\n\npub struct Config {\npub:\n\tcallback Callback\n}\n'
 		'main.v':        'module main\n\nimport model\nimport x.json2\n\nstruct Event {}\n\ntype Callback = fn (voidptr, &Event)\n\nstruct Config {\n\tcallback Callback\n}\n\nfn main() {\n\t_ := json2.decode[Config]("{}") or { Config{} }\n\tconfig := json2.decode[model.Config]("{}") or { model.Config{} }\n\tprintln(config.callback == unsafe { nil })\n}\n'
@@ -6439,7 +6439,7 @@ fn test_json2_callback_field_keeps_declaring_module_and_pointer_depth() {
 }
 
 fn test_parallel_json2_specializations_emit_registered_bodies() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut declarations := []string{cap: 40}
 	mut decodes := []string{cap: 40}
 	for i in 0 .. 40 {
@@ -6447,7 +6447,7 @@ fn test_parallel_json2_specializations_emit_registered_bodies() {
 		decodes << '\tvalue${i} := json2.decode[Payload${i}](r\'{"value":${i}}\')!\n\t_ = json2.encode(value${i})'
 	}
 	src := 'import discord\nimport x.json2\n\n${declarations.join('\n\n')}\n\nstruct Discord {\n\tvalue int\n}\n\nstruct Chat {\n\tdiscord_apis []Discord\n}\n\nfn main() {\n${decodes.join('\n')}\n\t_ = json2.encode(["hello"])\n\t_ = json2.encode(discord.Discord{})\n\t_ = json2.decode[map[string]bool](r\'{"ok":true}\')!\n\tany_values := json2.decode[map[string]json2.Any](r\'{"ok":true}\')!\n\tassert (any_values["ok"] or { json2.Any(false) }).str() == "true"\n\tchat := Chat{\n\t\tdiscord_apis: [Discord{\n\t\t\tvalue: 42\n\t\t}]\n\t}\n\tencoded := json2.encode(chat)\n\tprintln(json2.decode[Chat](encoded)!.discord_apis[0].value)\n}\n'
-	out := run_good_project(v3_bin, 'parallel_json2_registered_bodies', {
+	out := run_good_project(v_bin, 'parallel_json2_registered_bodies', {
 		'v.mod':             "Module { name: 'parallel_json2_registered_bodies' }\n"
 		'discord/discord.v': 'module discord\n\npub struct Discord {\npub:\n\tname string\n}\n'
 		'main.v':            src
@@ -6456,8 +6456,8 @@ fn test_parallel_json2_specializations_emit_registered_bodies() {
 }
 
 fn test_parallel_json2_exact_callee_does_not_rebind_main_type_to_imported_homonym() {
-	v3_bin := build_v3_review_transform()
-	c_source := gen_c_from_project(v3_bin, 'parallel_json2_exact_callee_homonym', {
+	v_bin := build_v_review_transform()
+	c_source := gen_c_from_project(v_bin, 'parallel_json2_exact_callee_homonym', {
 		'v.mod':             "Module { name: 'parallel_json2_exact_callee_homonym' }\n"
 		'discord/discord.v': 'module discord\n\npub struct Discord {\npub:\n\tname string\n}\n'
 		// json2 only decodes a struct key by key through `decode_struct_key` when the
@@ -6476,7 +6476,7 @@ struct ArrayMapDropCase {
 }
 
 fn test_array_map_drops_temporary_sources_before_moving_results() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	cases := [
 		ArrayMapDropCase{
 			name:            'array_map_transient_address_drop'
@@ -6890,7 +6890,7 @@ fn main() {
 		},
 	]
 	fixtures := cases.map(TransformFixture{it.name, it.source, it.expected})
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'array_map_drop_order', '-ownership',
+	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_drop_order', '-ownership',
 		fixtures)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
@@ -9857,7 +9857,7 @@ fn main() {
 }
 
 fn test_array_map_keeps_temporary_source_through_dump_result() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	source := 'struct Item {
 	text string
 }
@@ -9873,13 +9873,13 @@ fn main() {
 	println(values[0].text)
 }
 '
-	c_source := gen_c_from_source_with_flags(v3_bin, 'array_map_dump_pointer_result_c', '-ownership', source)
+	c_source := gen_c_from_source_with_flags(v_bin, 'array_map_dump_pointer_result_c', '-ownership', source)
 	main_body := c_fn_body(c_source, 'int main(int argc, char** argv) {')
 	assert !main_body.contains('array__free(&(__map_source_'), main_body
 }
 
 fn test_array_map_tracks_pointer_origins_across_storage_and_control_flow() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	struct_update_source := 'struct Item {
 	text string
 }
@@ -10382,7 +10382,7 @@ fn main() {
 	struct_update := TransformFixture{'array_map_struct_update_pointer_origins', struct_update_source, '0\nsource\n0\nexternal'}
 	conditional_initializers := TransformFixture{'array_map_local_conditional_pointer_initializers', conditional_initializer_source, '0\n0'}
 	two_source_cases := [struct_update, conditional_initializers]
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'array_map_pointer_origins', '-ownership',
+	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_pointer_origins', '-ownership',
 		[...retained_cases, ...dropped_cases, ...two_source_cases])
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	assert_array_map_source_lifetimes(c_source, []TransformFixture{}, retained_cases)
@@ -10421,7 +10421,7 @@ fn main() {
 }
 
 fn test_array_map_retained_call_and_return_sources() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	cases := [
 		TransformFixture{'array_map_global_pointer_call_result', '@[has_globals]
 module main
@@ -10710,7 +10710,7 @@ static void* get_retained_item(void) {
 		}
 		files['${module_name}/${case.name}.v'] = src.replace_once('\nfn main()', '\npub fn exercise()')
 	}
-	good_bin := run_good_module_fixture_project(v3_bin, 'array_map_retained_call_and_return_sources',
+	good_bin := run_good_module_fixture_project(v_bin, 'array_map_retained_call_and_return_sources',
 		'-ownership', cases, mut files)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
@@ -11387,7 +11387,7 @@ fn main() {
 }
 
 fn test_array_map_defer_lifetimes_across_exits() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	loop_source := 'struct Item {
 	text string
 }
@@ -11535,7 +11535,7 @@ fn main() {
 }
 ', '7\nsource'},
 	]
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'array_map_defer_lifetimes', '-ownership', cases)
+	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_defer_lifetimes', '-ownership', cases)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	for i, case in cases {
 		functions := fixture_c_functions(c_source, 'fixture_${i}')
@@ -11558,7 +11558,7 @@ fn main() {
 }
 
 fn test_array_map_source_lifetime_through_branches() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	conditional_source := 'struct Item {
 text string
 }
@@ -11789,14 +11789,14 @@ fn main() {
 		TransformFixture{'array_map_comptime_mutator_true', comptime_mutator_source, 'source'},
 		TransformFixture{'array_map_comptime_if_true', comptime_map_source, 'source'},
 	]
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'array_map_branch_lifetimes', '-ownership',
+	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_branch_lifetimes', '-ownership',
 		[...drop_cases, ...retained_cases])
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
 }
 
 fn test_array_map_drops_temporary_source_after_mutator_storage_overwrite() {
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	source := 'struct Item {
 text string
 }
@@ -11925,14 +11925,14 @@ fn main() {
 		...retained_cases,
 		TransformFixture{'array_map_deferred_direct_exit_alias', direct_exit_source, '7\nsource'},
 	]
-	good_bin := run_good_module_batch_with_flags(v3_bin, 'array_map_mutator_storage', '-ownership',
+	good_bin := run_good_module_batch_with_flags(v_bin, 'array_map_mutator_storage', '-ownership',
 		fixtures)
 	c_source := os.read_file(good_bin + '.c') or { panic(err) }
 	assert_array_map_source_lifetimes(c_source, drop_cases, retained_cases)
 }
 
 fn test_json_map_sort_ignores_pointer_names_in_the_caller() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	source := 'import json2
 
 struct SortReference {
@@ -11945,13 +11945,13 @@ assert a.n + b.n == 3
 value := json2.Any({"b": json2.Any(1), "a": json2.Any(2)})
 println(json2.encode(value))
 '
-	out := run_good(v3_bin, 'json_map_sort_pointer_names', source)
+	out := run_good(v_bin, 'json_map_sort_pointer_names', source)
 	assert out == '{"a":2,"b":1}'
 }
 
 fn test_result_unwrapped_sum_collections_compare_semantically() {
-	v3_bin := build_v3_review_transform()
-	out := run_good(v3_bin, 'result_unwrapped_sum_collection_equality', 'type Value = bool | string
+	v_bin := build_v_review_transform()
+	out := run_good(v_bin, 'result_unwrapped_sum_collection_equality', 'type Value = bool | string
 
 fn values() ![]Value {
 	return [Value("ok")]
@@ -11974,8 +11974,8 @@ fn main() {
 }
 
 fn test_autofree_array_map_preserves_v1_sum_value_copy_compatibility() {
-	v3_bin := build_v3_review_transform_ownership()
-	out := run_good_with_flags(v3_bin, 'autofree_collection_copy_compatibility', '-autofree', 'struct Box {
+	v_bin := build_v_review_transform_ownership()
+	out := run_good_with_flags(v_bin, 'autofree_collection_copy_compatibility', '-autofree', 'struct Box {
 	value string
 }
 
@@ -12040,8 +12040,8 @@ fn check_implicit_voidptr_argument_heap_escape(c_source string) {
 }
 
 fn test_interface_pointer_arg_prefers_current_module_global_over_homonymous_const() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project_with_flags(v3_bin, 'interface_pointer_global_const_collision', '-enable-globals', {
+	v_bin := build_v_review_transform()
+	out := run_good_project_with_flags(v_bin, 'interface_pointer_global_const_collision', '-enable-globals', {
 		'v.mod':               "Module { name: 'interface_pointer_global_const_collision' }\n"
 		'api/api.v':           'module api
 
@@ -12103,8 +12103,8 @@ fn main() {
 }
 
 fn test_params_struct_default_prefers_declaring_module_const_over_homonymous_global() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project_with_flags(v3_bin, 'params_default_const_global_collision', '-enable-globals', {
+	v_bin := build_v_review_transform()
+	out := run_good_project_with_flags(v_bin, 'params_default_const_global_collision', '-enable-globals', {
 		'v.mod':               "Module { name: 'params_default_const_global_collision' }\n"
 		'api/api.v':           'module api
 
@@ -12166,8 +12166,8 @@ fn main() {
 }
 
 fn test_building_v_keeps_valid_match_and_filtered_array_expression_types() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_with_flags(v3_bin, 'building_v_valid_expression_types', '-building-v -d valid_exprs', 'struct NumberInfo {
+	v_bin := build_v_review_transform()
+	out := run_good_with_flags(v_bin, 'building_v_valid_expression_types', '-building-v -d valid_exprs', 'struct NumberInfo {
 	values []int
 }
 
@@ -12217,8 +12217,8 @@ fn check_shadowed_allocation_helper_fn_value_escape(c_source string) {
 }
 
 fn test_parallel_monomorph_workers_use_disjoint_lifted_literal_names() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_with_env(v3_bin, 'parallel_monomorph_literal_names', 'VJOBS=4', 'fn apply[T](value T, callback fn (T) int) int {
+	v_bin := build_v_review_transform()
+	out := run_good_with_env(v_bin, 'parallel_monomorph_literal_names', 'VJOBS=4', 'fn apply[T](value T, callback fn (T) int) int {
 	return callback(value)
 }
 
@@ -12253,7 +12253,7 @@ fn test_parallel_transform_defers_const_map_expansions() {
 	$if windows {
 		return
 	}
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut entries := []string{cap: 512}
 	for i in 0 .. 512 {
 		entries << "'key_${i}': ${i}"
@@ -12317,7 +12317,7 @@ fn main() {
 	println(read_match_lookup())
 }
 "
-	out := run_good_with_env(v3_bin, 'parallel_const_map_expansions', 'VJOBS=4', source)
+	out := run_good_with_env(v_bin, 'parallel_const_map_expansions', 'VJOBS=4', source)
 	assert out == '511\ntrue\ntrue\nconditional 299\nmatch 299'
 }
 
@@ -12325,7 +12325,7 @@ fn test_parallel_transform_defers_external_const_collection_clone_expansion() {
 	$if windows {
 		return
 	}
-	v3_bin := build_v3_review_transform_ownership()
+	v_bin := build_v_review_transform_ownership()
 	mut fields := []string{cap: 256}
 	for i in 0 .. 256 {
 		fields << '\tfield_${i} string'
@@ -12338,13 +12338,13 @@ fn test_parallel_transform_defers_external_const_collection_clone_expansion() {
 	}
 	source := "struct Wide implements IClone {\n${fields.join('\n')}\n}\n\nfn make_items() []Wide {\n\treturn [Wide{\n\t\tfield_255: 'ok'\n\t}]\n}\n\nconst clone_lookup = {\n\t'items': make_items().clone()\n}\n\n${readers.join('\n\n')}\n\nfn main() {\n\tmut total := 0\n${calls.join('\n')}\n\tprintln(total)\n}\n"
 	// `IClone` is declared only in ownership builds of the program.
-	out := run_good_with_env_and_flags(v3_bin, 'parallel_const_collection_clone', 'VJOBS=4',
+	out := run_good_with_env_and_flags(v_bin, 'parallel_const_collection_clone', 'VJOBS=4',
 		'-ownership', source)
 	assert out == '2016'
 }
 
 fn test_parallel_transform_merges_generic_call_metadata() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut source := 'fn identity[T](value T) T {\n\treturn value\n}\n\n'
 	mut expected := 0
 	for i in 0 .. 300 {
@@ -12356,56 +12356,56 @@ fn test_parallel_transform_merges_generic_call_metadata() {
 		source += '\ttotal += value_${i}()\n'
 	}
 	source += '\tprintln(total)\n}\n'
-	out := run_good_with_env(v3_bin, 'parallel_transform_generic_calls', 'VJOBS=4', source)
+	out := run_good_with_env(v_bin, 'parallel_transform_generic_calls', 'VJOBS=4', source)
 	assert out == expected.str()
 }
 
 fn test_test_command_skips_incompatible_single_file() {
-	v3_bin := build_v3_review_transform()
-	test_dir := os.join_path(review_transform_fixture_dir, 'v3_incompatible_test_${os.getpid()}')
+	v_bin := build_v_review_transform()
+	test_dir := os.join_path(review_transform_fixture_dir, 'v_incompatible_test_${os.getpid()}')
 	os.rmdir_all(test_dir) or {}
 	os.mkdir_all(test_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(test_dir) or {}
 	}
-	test_src := os.join_path(test_dir, 'v3_incompatible_windows_test.v')
+	test_src := os.join_path(test_dir, 'v_incompatible_windows_test.v')
 	os.write_file(test_src, 'module main\n\nfn test_never_checked() {\n\tmissing_symbol()\n}\n') or {
 		panic(err)
 	}
-	result := os.exec([v3_bin, '-nocache', '-os', 'linux', 'test', '${test_src}'])
+	result := os.exec([v_bin, '-nocache', '-os', 'linux', 'test', '${test_src}'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('SKIP ${test_src}'), result.output
 
-	backend_test_src := os.join_path(test_dir, 'v3_incompatible_backend_test.js.v')
+	backend_test_src := os.join_path(test_dir, 'v_incompatible_backend_test.js.v')
 	os.write_file(backend_test_src, 'module main\n\nfn test_never_checked() {\n\tmissing_symbol()\n}\n') or { panic(err) }
-	backend_result := os.exec([v3_bin, '-nocache', 'test', '${backend_test_src}'])
+	backend_result := os.exec([v_bin, '-nocache', 'test', '${backend_test_src}'])
 	assert backend_result.exit_code == 0, backend_result.output
 	assert backend_result.output.contains('SKIP ${backend_test_src}'), backend_result.output
 
-	compatible_test_src := os.join_path(test_dir, 'v3_compatible_backend_test.c.v')
+	compatible_test_src := os.join_path(test_dir, 'v_compatible_backend_test.c.v')
 	os.write_file(compatible_test_src, "module main\n\nfn test_test_command_skips_incompatible_single_file() {\n\tprintln('compatible backend test')\n}\n") or {
 		panic(err)
 	}
-	compatible_result := os.exec([v3_bin, '-nocache', 'test', '${compatible_test_src}'])
+	compatible_result := os.exec([v_bin, '-nocache', 'test', '${compatible_test_src}'])
 	assert compatible_result.exit_code == 0, compatible_result.output
 	assert !compatible_result.output.contains('SKIP ${compatible_test_src}'), compatible_result.output
 	assert compatible_result.output.contains('compatible backend test'), compatible_result.output
 }
 
 fn test_test_command_honors_vtest_build_constraint() {
-	v3_bin := build_v3_review_transform()
-	test_src := os.join_path(review_transform_fixture_dir, 'v3_constrained_test.v')
+	v_bin := build_v_review_transform()
+	test_src := os.join_path(review_transform_fixture_dir, 'v_constrained_test.v')
 	os.write_file(test_src, '// vtest build: windows\nmodule main\n\nfn test_never_checked() {\n\tmissing_symbol()\n}\n') or {
 		panic(err)
 	}
-	result := os.exec([v3_bin, '-nocache', '-os', 'linux', 'test', '${test_src}'])
+	result := os.exec([v_bin, '-nocache', '-os', 'linux', 'test', '${test_src}'])
 	assert result.exit_code == 0, result.output
 	assert result.output.contains('SKIP ${test_src}'), result.output
 }
 
 fn test_module_can_import_package_with_its_own_short_name() {
-	v3_bin := build_v3_review_transform()
-	out := run_good_project(v3_bin, 'same_named_import', {
+	v_bin := build_v_review_transform()
+	out := run_good_project(v_bin, 'same_named_import', {
 		'v.mod':                        "Module { name: 'same_named_import' }\n"
 		'nested/time/same_name_test.v': 'module time
 
@@ -12425,12 +12425,12 @@ fn test_imported_time_type_is_available() {
 }
 
 fn test_export_wrapper_uses_declared_header_c_abi() {
-	v3_bin := build_v3_review_transform()
-	header := os.join_path(review_transform_fixture_dir, 'v3_export_wrapper_c_abi.h')
-	os.write_file(header, 'extern int v3_exported_int(int value);\n') or { panic(err) }
-	out := run_good(v3_bin, 'export_wrapper_c_abi', '#include "${header}"
+	v_bin := build_v_review_transform()
+	header := os.join_path(review_transform_fixture_dir, 'v_export_wrapper_c_abi.h')
+	os.write_file(header, 'extern int v_exported_int(int value);\n') or { panic(err) }
+	out := run_good(v_bin, 'export_wrapper_c_abi', '#include "${header}"
 
-@[export: "v3_exported_int"]
+@[export: "v_exported_int"]
 fn exported_int(value int) int {
 	return value + 1
 }
@@ -12488,7 +12488,7 @@ fn main() {
 }
 
 fn test_homonymous_declared_types() {
-	v3_bin := build_v3_review_transform()
+	v_bin := build_v_review_transform()
 	mut files := {
 		'other/lang.v':        'module other
 
@@ -12517,7 +12517,7 @@ pub fn slice_indexes_equal(left SliceIndex, right SliceIndex) bool {
 }
 '
 	}
-	run_good_main_fixture_project(v3_bin, 'homonymous_declared_types', [
+	run_good_main_fixture_project(v_bin, 'homonymous_declared_types', [
 		TransformFixture{'local_enum_imported_struct_collision', 'module main
 
 import other

@@ -15,12 +15,12 @@ fn C.write(i32, voidptr, uint) i64
 }
 fn C.close(i32) i32
 fn C.pthread_self() u64
-fn C.v3_pthread_is_current(u64) int
+fn C.v_pthread_is_current(u64) int
 struct Payload { first i64 second i64 third i64 }
 fn work(fd i32, parent u64) Payload {
     if C.pthread_self() == parent { C.exit(1) }
-    if C.v3_pthread_is_current(parent) != 0 { C.exit(6) }
-    if C.v3_pthread_is_current(C.pthread_self()) == 0 { C.exit(7) }
+    if C.v_pthread_is_current(parent) != 0 { C.exit(6) }
+    if C.v_pthread_is_current(C.pthread_self()) == 0 { C.exit(7) }
     mut marker := u8(0)
     if C.read(fd, &marker, 1) != 1 { C.exit(2) }
     return Payload{first: marker, second: 8, third: 9}
@@ -42,7 +42,7 @@ fn arguments() []string { return []string{} }
 
 fn check_aggregate() {
     C.alarm(5)
-    if C.v3_pthread_is_current(C.pthread_self()) == 0 { C.exit(8) }
+    if C.v_pthread_is_current(C.pthread_self()) == 0 { C.exit(8) }
     mut fds := [i32(0), i32(0)]!
     if C.pipe(&fds[0]) != 0 { C.exit(3) }
     job := spawn work(fds[0], C.pthread_self())

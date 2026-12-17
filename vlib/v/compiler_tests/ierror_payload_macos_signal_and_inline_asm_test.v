@@ -232,9 +232,9 @@ fn test_macos_raw_signal_delivery_returns_through_validated_trampoline() ! {
 
 const inline_asm_vexe = @VEXE
 const inline_asm_tests_dir = os.dir(@FILE)
-const inline_asm_v3_dir = os.dir(inline_asm_tests_dir)
-const inline_asm_vlib_dir = os.dir(inline_asm_v3_dir)
-const inline_asm_v3_source = os.join_path(inline_asm_v3_dir, 'v.v')
+const inline_asm_v_dir = os.dir(inline_asm_tests_dir)
+const inline_asm_vlib_dir = os.dir(inline_asm_v_dir)
+const inline_asm_v_source = os.join_path(inline_asm_v_dir, 'v.v')
 
 fn inline_asm_tmp_path(name string) string {
 	return os.join_path(os.vtmp_dir(), 'v3_inline_asm_${name}_${os.getpid()}')
@@ -244,15 +244,15 @@ fn inline_asm_tmp_path(name string) string {
 fn inline_asm_wasm_checker(workspace string) string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(inline_asm_v3_source) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(inline_asm_v_source) {
 		return os.real_path(shared)
 	}
-	v3_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
+	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
 	build :=
 		os.exec([inline_asm_vexe, '-gc', 'none', '-path',
-			'${inline_asm_vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin, inline_asm_v3_source])
+			'${inline_asm_vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin, inline_asm_v_source])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 fn run_inline_asm_c(args []string) os.Result {
@@ -1464,7 +1464,7 @@ fn test_asm_on_a_backend_without_lowering_names_the_backend() {
 	workspace := os.join_path(os.vtmp_dir(), 'v3_inline_asm_wasm_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v3_bin := inline_asm_wasm_checker(workspace)
+	v_bin := inline_asm_wasm_checker(workspace)
 	source_path := os.join_path(workspace, 'wasm_backend_program.v')
 	os.write_file(source_path, 'fn main() {
 	asm arm64 {
@@ -1477,7 +1477,7 @@ fn test_asm_on_a_backend_without_lowering_names_the_backend() {
 ') or {
 		panic(err)
 	}
-	check := os.exec([v3_bin, '-b', 'wasm', '-check', source_path])
+	check := os.exec([v_bin, '-b', 'wasm', '-check', source_path])
 	assert check.exit_code != 0, check.output
 	assert check.output.contains('inline assembly is not supported by the `wasm` backend; guard the block with `\$if arm64 {}`'), check.output
 	assert check.output.contains('inline assembly is not supported by the `wasm` backend\n'), check.output

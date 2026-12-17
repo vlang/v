@@ -15,7 +15,7 @@ $if !skip_fastc ? {
 // vfmt on
 
 $if !skip_fastc ? {
-	fn v3_fastc_native_compile_jobs(prefs &pref.Preferences, parallel_cc bool) int {
+	fn v_fastc_native_compile_jobs(prefs &pref.Preferences, parallel_cc bool) int {
 		jobs := fastc.fastc_tcc_job_count(prefs)
 		// Each unit reopens the native headers. Keep the measured default,
 		// while allowing -parallel-cc and VJOBS to request more C workers.
@@ -23,18 +23,18 @@ $if !skip_fastc ? {
 		return jobs
 	}
 
-	// v3_fastc_native_compiler executes the native owners and answers the dependency
+	// v_fastc_native_compiler executes the native owners and answers the dependency
 	// queries of FastC builds that link native code with TinyCC on macOS.
-	const v3_fastc_native_compiler = '/usr/bin/clang'
+	const v_fastc_native_compiler = '/usr/bin/clang'
 
-	// v3_fastc_native_compiler_version asks the native compiler for its version, the
+	// v_fastc_native_compiler_version asks the native compiler for its version, the
 	// identity in every native manifest key. The driver asks while it generates C.
-	fn v3_fastc_native_compiler_version() string {
-		return c_object_compiler_version(v3_fastc_native_compiler)
+	fn v_fastc_native_compiler_version() string {
+		return c_object_compiler_version(v_fastc_native_compiler)
 	}
 
-	fn compile_v3_fastc_tcc_generation(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, native_compiler_version string, mut prestarted fastc.FastcPrestartedCUnits) V3FastCCompileResult {
-		result := compile_v3_fastc_tcc_generation_mode(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, native_compiler_version, true, mut prestarted)
+	fn compile_v_fastc_tcc_generation(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, native_compiler_version string, mut prestarted fastc.FastcPrestartedCUnits) V3FastCCompileResult {
+		result := compile_v_fastc_tcc_generation_mode(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, native_compiler_version, true, mut prestarted)
 		if !result.native_inputs_changed {
 			return result
 		}
@@ -44,30 +44,30 @@ $if !skip_fastc ? {
 			eprintln('fastc-phase native.retry 0us')
 		}
 		mut no_prestarted := fastc.FastcPrestartedCUnits{}
-		return compile_v3_fastc_tcc_generation_mode(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, native_compiler_version, false, mut no_prestarted)
+		return compile_v_fastc_tcc_generation_mode(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, native_compiler_version, false, mut no_prestarted)
 	}
 
-	// compile_v3_fastc_tcc_generation_mode compiles and links a generation. With
+	// compile_v_fastc_tcc_generation_mode compiles and links a generation. With
 	// `overlap_validation`, reused native manifests are hashed while TinyCC compiles
 	// the program; the link waits for that and reports `native_inputs_changed` when
 	// an input no longer matches, before anything is linked or published.
-	fn compile_v3_fastc_tcc_generation_mode(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, native_compiler_version string, overlap_validation bool, mut prestarted fastc.FastcPrestartedCUnits) V3FastCCompileResult {
+	fn compile_v_fastc_tcc_generation_mode(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, native_compiler_version string, overlap_validation bool, mut prestarted fastc.FastcPrestartedCUnits) V3FastCCompileResult {
 		mut validation := V3FastcNativeValidation{
 			overlap: overlap_validation
 		}
 		if native_compiler_version != '' {
-			validation.stats.compiler_versions[v3_fastc_native_compiler] = native_compiler_version
+			validation.stats.compiler_versions[v_fastc_native_compiler] = native_compiler_version
 		}
-		result := compile_v3_fastc_tcc_generation_attempt(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, mut prestarted, mut validation)
-		return v3_fastc_native_checked_result(result, mut validation)
+		result := compile_v_fastc_tcc_generation_attempt(generation, bin_file, prefs, environment_flags, user_flags, link_flags, sdk, is_debug, cache_enabled, payload_cache_enabled, keep_c, parallel_cc, mut prestarted, mut validation)
+		return v_fastc_native_checked_result(result, mut validation)
 	}
 
-	// v3_fastc_native_checked_result joins the validation of a build's reused native
+	// v_fastc_native_checked_result joins the validation of a build's reused native
 	// manifests. A build that failed while one of them no longer matched its inputs (a
 	// retained header that now includes a framework the recorded dependencies lack)
 	// reports `native_inputs_changed`, so it runs again as a cache miss instead of
 	// failing against the stale manifest.
-	fn v3_fastc_native_checked_result(result V3FastCCompileResult, mut validation V3FastcNativeValidation) V3FastCCompileResult {
+	fn v_fastc_native_checked_result(result V3FastCCompileResult, mut validation V3FastcNativeValidation) V3FastCCompileResult {
 		valid := validation.wait()
 		if !result.success && !result.native_inputs_changed && !valid {
 			return V3FastCCompileResult{
@@ -77,7 +77,7 @@ $if !skip_fastc ? {
 		return result
 	}
 
-	fn compile_v3_fastc_tcc_generation_attempt(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
+	fn compile_v_fastc_tcc_generation_attempt(generation &fastc.GenerationResult, bin_file string, prefs &pref.Preferences, environment_flags []string, user_flags []string, link_flags []string, sdk string, is_debug bool, cache_enabled bool, payload_cache_enabled bool, keep_c bool, parallel_cc bool, mut prestarted fastc.FastcPrestartedCUnits, mut validation V3FastcNativeValidation) V3FastCCompileResult {
 		mut flags := environment_flags.clone()
 		flags << generation.c_flags
 		flags << user_flags
@@ -88,37 +88,37 @@ $if !skip_fastc ? {
 				|| generation.c_pieces[..generation.units.head_end].any(it.starts_with('#include ') && (it.contains('.m"') || it.contains('.mm"')))) {
 			bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 			bridge_sw := time.new_stopwatch()
-			owner_link, program_link := v3_fastc_split_native_link_flags(link_flags)
-			bridge := v3_fastc_native_bridge_linking(generation, prefs, flags, owner_link, sdk, mut validation) or {
+			owner_link, program_link := v_fastc_split_native_link_flags(link_flags)
+			bridge := v_fastc_native_bridge_linking(generation, prefs, flags, owner_link, sdk, mut validation) or {
 				return V3FastCCompileResult{ command: 'FastC native bridge', output: err.msg() }
 			}
 			if bench_phases {
 				eprintln('fastc-phase native.bridge ${bridge_sw.elapsed().microseconds()}us')
 			}
-			pieces := v3_fastc_native_program_pieces(generation, &bridge)
+			pieces := v_fastc_native_program_pieces(generation, &bridge)
 			if keep_c {
 				fastc.write_c_pieces(keep_c_output_file(bin_file), pieces) or {
 					return V3FastCCompileResult{ command: 'FastC native bridge', output: err.msg() }
 				}
 			}
-			mut program_flags := tcc_cached_main_flags(v3_tcc_dylib_native_flags(flags))
-			program_flags << v3_tcc_dylib_sdk_flags(os.dir(bridge.library), bridge.dependencies)
+			mut program_flags := tcc_cached_main_flags(v_tcc_dylib_native_flags(flags))
+			program_flags << v_tcc_dylib_sdk_flags(os.dir(bridge.library), bridge.dependencies)
 			program_flags << bridge.library
-			program_deps := v3_fastc_native_program_dependencies(pieces, generation.units, program_flags, sdk, prefs.target, fastc.fastc_tcc_job_count(prefs), mut validation) or {
+			program_deps := v_fastc_native_program_dependencies(pieces, generation.units, program_flags, sdk, prefs.target, fastc.fastc_tcc_job_count(prefs), mut validation) or {
 				return V3FastCCompileResult{ command: 'FastC native dependencies', output: err.msg() }
 			}
 			if bench_phases {
 				eprintln('fastc-phase native.program_dependencies ${bridge_sw.elapsed().microseconds()}us')
 			}
-			program_flags << v3_tcc_dylib_program_link_flags(flags, program_deps, sdk)
+			program_flags << v_tcc_dylib_program_link_flags(flags, program_deps, sdk)
 			// TinyCC must reopen its own selected header branches on every build.
 			// The native owner's dependency manifest validates only the native library.
 
 			// Native inputs rule out executable caching; the payload object names none of them.
-			jobs := v3_fastc_native_compile_jobs(prefs, parallel_cc)
-			return compile_v3_fastc_source(pieces, generation.units, bin_file, prefs, [], program_flags, [], program_link, sdk, is_debug, generation.uses_threads, false, payload_cache_enabled, jobs, mut prestarted, mut validation)
+			jobs := v_fastc_native_compile_jobs(prefs, parallel_cc)
+			return compile_v_fastc_source(pieces, generation.units, bin_file, prefs, [], program_flags, [], program_link, sdk, is_debug, generation.uses_threads, false, payload_cache_enabled, jobs, mut prestarted, mut validation)
 		}
-		return compile_v3_fastc_source(generation.c_pieces, generation.units, bin_file, prefs, environment_flags, generation.c_flags, user_flags, link_flags, sdk, is_debug, generation.uses_threads, cache_enabled, payload_cache_enabled, fastc.fastc_tcc_job_count(prefs), mut prestarted, mut validation)
+		return compile_v_fastc_source(generation.c_pieces, generation.units, bin_file, prefs, environment_flags, generation.c_flags, user_flags, link_flags, sdk, is_debug, generation.uses_threads, cache_enabled, payload_cache_enabled, fastc.fastc_tcc_job_count(prefs), mut prestarted, mut validation)
 	}
 
 	// V3FastcNativeValidation hashes the inputs of reused native manifests beside
@@ -137,14 +137,14 @@ $if !skip_fastc ? {
 	// path still resolves to its dependency), or validates them at once without overlap.
 	fn (mut validation V3FastcNativeValidation) add(dependencies []string, signatures []string, reported []string, jobs int) bool {
 		if !validation.overlap {
-			return v3_fastc_native_signatures_match(dependencies, signatures, reported, jobs)
+			return v_fastc_native_signatures_match(dependencies, signatures, reported, jobs)
 		}
-		validation.pending << spawn v3_fastc_native_signatures_match(dependencies, signatures, reported, jobs)
+		validation.pending << spawn v_fastc_native_signatures_match(dependencies, signatures, reported, jobs)
 		return true
 	}
 
-	// v3_fastc_hash_pieces hashes text pieces in order without joining them.
-	fn v3_fastc_hash_pieces(pieces []string, seed u64) u64 {
+	// v_fastc_hash_pieces hashes text pieces in order without joining them.
+	fn v_fastc_hash_pieces(pieces []string, seed u64) u64 {
 		mut hash := seed
 		for piece in pieces {
 			hash = contenthash.sum64_string(piece, hash)
@@ -171,10 +171,10 @@ $if !skip_fastc ? {
 		library      string
 	}
 
-	// v3_fastc_native_args_adapters lists the bridge functions that TinyCC calls through
+	// v_fastc_native_args_adapters lists the bridge functions that TinyCC calls through
 	// an argument struct (see fastc.FastcNativeArgsAdapter). Only arm64 packs stack
 	// arguments differently from TinyCC.
-	fn v3_fastc_native_args_adapters(generation &fastc.GenerationResult, prefs &pref.Preferences, functions map[string]bool) []fastc.FastcNativeArgsAdapter {
+	fn v_fastc_native_args_adapters(generation &fastc.GenerationResult, prefs &pref.Preferences, functions map[string]bool) []fastc.FastcNativeArgsAdapter {
 		mut adapters := []fastc.FastcNativeArgsAdapter{}
 		if prefs.target.arch != 'arm64' {
 			return adapters
@@ -189,12 +189,12 @@ $if !skip_fastc ? {
 		return adapters
 	}
 
-	fn v3_fastc_native_bridge(generation &fastc.GenerationResult, prefs &pref.Preferences, flags []string, sdk string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
-		return v3_fastc_native_bridge_linking(generation, prefs, flags, [], sdk, mut validation)
+	fn v_fastc_native_bridge(generation &fastc.GenerationResult, prefs &pref.Preferences, flags []string, sdk string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
+		return v_fastc_native_bridge_linking(generation, prefs, flags, [], sdk, mut validation)
 	}
 
-	// v3_fastc_native_bridge_linking builds the native owner, linking `link_inputs` into it.
-	fn v3_fastc_native_bridge_linking(generation &fastc.GenerationResult, prefs &pref.Preferences, flags []string, link_inputs []string, sdk string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
+	// v_fastc_native_bridge_linking builds the native owner, linking `link_inputs` into it.
+	fn v_fastc_native_bridge_linking(generation &fastc.GenerationResult, prefs &pref.Preferences, flags []string, link_inputs []string, sdk string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
 		bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 		sw := time.new_stopwatch()
 		mut head := []string{cap: generation.units.head_end}
@@ -225,7 +225,7 @@ $if !skip_fastc ? {
 			}
 		}
 		// The constants and types of the V program sit between the native headers and
-		// the native sources. See v3_fastc_native_lean_bridge.
+		// the native sources. See v_fastc_native_lean_bridge.
 		decl_start := generation.units.native_decl_start
 		decl_end := generation.units.native_decl_end
 		sliceable := owner_end < generation.units.head_end && decl_start > 0 && decl_start < decl_end
@@ -253,7 +253,7 @@ $if !skip_fastc ? {
 				continue
 			}
 			for line in piece.split_into_lines() {
-				if arg := v3_tcc_dylib_include_argument(line) {
+				if arg := v_tcc_dylib_include_argument(line) {
 					path := arg.trim('"')
 					if c_flag_is_c_source_file(path) {
 						sources << os.real_path(path)
@@ -270,9 +270,9 @@ $if !skip_fastc ? {
 		// The reachability prune reports the bridges kept code calls; without it, the
 		// generated pieces are scanned for them.
 		used_bridges := if generation.units.native_bridges_reachable {
-			v3_fastc_bridge_name_set(generation.units.native_reachable_bridges)
+			v_fastc_bridge_name_set(generation.units.native_reachable_bridges)
 		} else {
-			v3_fastc_used_bridge_names(generation.c_pieces)
+			v_fastc_used_bridge_names(generation.c_pieces)
 		}
 		mut functions := map[string]bool{}
 		for name, _ in generation.native_declarations {
@@ -283,10 +283,10 @@ $if !skip_fastc ? {
 		}
 		// This source contains generated V declarations and opaque native includes.
 		// Only the platform compiler opens the headers and native implementations.
-		dir := os.join_path(os.vtmp_dir(), 'v3_fastc_native')
+		dir := os.join_path(os.vtmp_dir(), 'v_fastc_native')
 		ensure_native_object_cache_dir(dir)!
-		bindings := v3_tcc_dylib_function_bindings(functions).owner
-		adapters := v3_fastc_native_args_adapters(generation, prefs, functions)
+		bindings := v_tcc_dylib_function_bindings(functions).owner
+		adapters := v_fastc_native_args_adapters(generation, prefs, functions)
 		mut adapter_sides := strings.new_builder(adapters.len * 512)
 		for adapter in adapters {
 			adapter_sides.write_string(adapter.native_side())
@@ -306,13 +306,13 @@ $if !skip_fastc ? {
 		}
 		mut full_marker := ''
 		if sliceable && region.len > 0 {
-			lean := v3_fastc_native_lean_bridge(prefs, flags, sdk, &parts, before, region, after, mut validation)
+			lean := v_fastc_native_lean_bridge(prefs, flags, sdk, &parts, before, region, after, mut validation)
 			if lean.built {
 				return lean.bridge
 			}
 			full_marker = lean.full_marker
 		}
-		bridge := v3_fastc_native_bridge_head(prefs, flags, sdk, &parts, head, mut validation)!
+		bridge := v_fastc_native_bridge_head(prefs, flags, sdk, &parts, head, mut validation)!
 		if full_marker != '' {
 			// Clang needs declarations that the lean owner could not name: remember to
 			// give this program all of them.
@@ -343,7 +343,7 @@ $if !skip_fastc ? {
 		full_marker string
 	}
 
-	// v3_fastc_native_lean_bridge builds the owner with only the V types that the
+	// v_fastc_native_lean_bridge builds the owner with only the V types that the
 	// generated bindings mention, and those an earlier Clang run reported missing.
 	// A native source can name any type of the program, but V cannot know which
 	// without reading it; an owner with all of them is recompiled after every edit of
@@ -355,10 +355,10 @@ $if !skip_fastc ? {
 	// Every constant of the program stays, as a macro: a native source that tests one
 	// with `#ifdef` compiles without it too. A changed constant is settled by the text
 	// Clang preprocesses the owner to, like any other macro.
-	fn v3_fastc_native_lean_bridge(prefs &pref.Preferences, flags []string, sdk string, parts &V3FastcNativeOwnerParts, before []string, region []string, after []string, mut validation V3FastcNativeValidation) V3FastcNativeLeanResult {
+	fn v_fastc_native_lean_bridge(prefs &pref.Preferences, flags []string, sdk string, parts &V3FastcNativeOwnerParts, before []string, region []string, after []string, mut validation V3FastcNativeValidation) V3FastcNativeLeanResult {
 		mut key := c_hash_bytes(u64(1469598103934665603), 'v3-fastc-native-lean-v2'.bytes())
-		key = v3_fastc_hash_pieces(before, key)
-		key = v3_fastc_hash_pieces(after, key)
+		key = v_fastc_hash_pieces(before, key)
+		key = v_fastc_hash_pieces(after, key)
 		key = contenthash.sum64_string(parts.bindings, key)
 		key = contenthash.sum64_string(parts.adapter_text, key)
 		key = c_hash_bytes(key, flags.join('\x00').bytes())
@@ -370,13 +370,13 @@ $if !skip_fastc ? {
 		names_key = c_hash_bytes(names_key, parts.sources.join('\x00').bytes())
 		names_key = c_hash_bytes(names_key, flags.join('\x00').bytes())
 		names_path := os.join_path(parts.dir, 'lean_names_${names_key.hex()}')
-		region_hash := v3_fastc_hash_pieces(region, key)
+		region_hash := v_fastc_hash_pieces(region, key)
 		for _ in 0 .. 4 {
 			names_text := os.read_file(names_path) or { '' }
 			names := names_text.split_into_lines()
 			slice_path := os.join_path(parts.dir, 'lean_${contenthash.sum64_string(names_text, region_hash).hex()}.h')
 			slice := os.read_file(slice_path) or {
-				computed := v3_fastc_native_lean_declarations(region.join(''), [
+				computed := v_fastc_native_lean_declarations(region.join(''), [
 					after.join(''),
 					parts.bindings,
 					parts.adapter_text,
@@ -389,12 +389,12 @@ $if !skip_fastc ? {
 			mut head := before.clone()
 			head << slice
 			head << after
-			bridge := v3_fastc_native_bridge_head(prefs, flags, sdk, parts, head, mut validation) or {
+			bridge := v_fastc_native_bridge_head(prefs, flags, sdk, parts, head, mut validation) or {
 				// Only a compiler diagnostic can name a missing declaration.
 				if !err.msg().contains('error:') {
 					return V3FastcNativeLeanResult{}
 				}
-				missing := v3_fastc_native_missing_declarations(err.msg(), region.join(''), names)
+				missing := v_fastc_native_missing_declarations(err.msg(), region.join(''), names)
 				if missing.len == 0 {
 					return V3FastcNativeLeanResult{ full_marker: full_marker }
 				}
@@ -415,9 +415,9 @@ $if !skip_fastc ? {
 		return V3FastcNativeLeanResult{ full_marker: full_marker }
 	}
 
-	// v3_fastc_native_bridge_head returns the native library of an owner whose V
+	// v_fastc_native_bridge_head returns the native library of an owner whose V
 	// declarations are `head`, compiling it when no cached library matches.
-	fn v3_fastc_native_bridge_head(prefs &pref.Preferences, flags []string, sdk string, parts &V3FastcNativeOwnerParts, head []string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
+	fn v_fastc_native_bridge_head(prefs &pref.Preferences, flags []string, sdk string, parts &V3FastcNativeOwnerParts, head []string, mut validation V3FastcNativeValidation) !V3FastcNativeBridge {
 		bench_phases := os.getenv('FASTC_BENCH_PHASES') != ''
 		sw := time.new_stopwatch()
 		dir := parts.dir
@@ -429,7 +429,7 @@ $if !skip_fastc ? {
 		// below by its content hash. A reused head finds that hash beside its cached
 		// declarations, so the owner is only assembled when its source is missing.
 		owner_seed := c_hash_bytes(u64(1469598103934665603), 'v3-fastc-native-v3'.bytes())
-		declarations_path := v3_fastc_native_declarations_path(dir, head)
+		declarations_path := v_fastc_native_declarations_path(dir, head)
 		owner_hash_path := if declarations_path == '' {
 			''
 		} else {
@@ -443,7 +443,7 @@ $if !skip_fastc ? {
 			owner_hash = (os.read_file(owner_hash_path) or { '' }).u64()
 		}
 		if owner_hash == 0 {
-			owner = v3_fastc_native_declarations(dir, head) + bindings + adapter_text
+			owner = v_fastc_native_declarations(dir, head) + bindings + adapter_text
 			owner_hash = contenthash.sum64_string(owner, owner_seed)
 			if owner_hash_path != '' {
 				staged_hash := owner_hash_path + '.tmp.' + tempname.unique_token()
@@ -454,7 +454,7 @@ $if !skip_fastc ? {
 		if bench_phases {
 			eprintln('fastc-phase native.owner ${sw.elapsed().microseconds()}us')
 		}
-		mut native_flags := v3_tcc_dylib_native_flags(flags)
+		mut native_flags := v_tcc_dylib_native_flags(flags)
 		if sdk != '' { native_flags << ['-isysroot', sdk] }
 		prepared := prepare_c_flags_for_link(native_flags, [], [], ['-O0'], 'c99', 'c++17', false, '', [], prefs.target, '/usr/bin/clang', true, dir, mut validation.stats)!
 		mut link_flags := c_dylib_link_flags(prepared)
@@ -474,7 +474,7 @@ $if !skip_fastc ? {
 				clean := flag.trim_space()
 				values := if clean.starts_with('-Wl,') { clean[4..].split(',') } else { [clean] }
 				for value in values {
-					if v3_fastc_is_link_input_path(value) {
+					if v_fastc_is_link_input_path(value) {
 						input := os.abs_path(value)
 						if input !in link_files { link_files << input }
 					}
@@ -491,7 +491,7 @@ $if !skip_fastc ? {
 		path := os.join_path(dir, key + '.m')
 		if !os.is_file(path) {
 			if owner == '' {
-				owner = v3_fastc_native_declarations(dir, head) + bindings + adapter_text
+				owner = v_fastc_native_declarations(dir, head) + bindings + adapter_text
 			}
 			staged_source := path + '.tmp.' + tempname.unique_token()
 			os.write_file(staged_source, owner)!
@@ -502,7 +502,7 @@ $if !skip_fastc ? {
 		args << c_object_compile_flags(prepared)
 		args << ['-x', 'objective-c']
 		manifest := c_object_manifest_path(dir, path, '/usr/bin/clang', manifest_flags, prefs.target, mut validation.stats)
-		if cached := v3_fastc_native_read_manifest(manifest) {
+		if cached := v_fastc_native_read_manifest(manifest) {
 			if validation.add(cached.dependencies, cached.signatures, [], fastc.fastc_tcc_job_count(prefs)) {
 				if bench_phases {
 					eprintln('fastc-phase native.validated ${sw.elapsed().microseconds()}us dependencies=${cached.dependencies.len} overlapped=${validation.overlap}')
@@ -512,12 +512,12 @@ $if !skip_fastc ? {
 		}
 		// V macros such as @BUILD_TIMESTAMP can change without affecting native code.
 		// Only Clang may establish that equivalence: headers remain opaque to V.
-		preprocessed := v3_fastc_native_preprocessed_source(dir, path, args, link_files, '/usr/bin/clang', mut validation.stats)!
+		preprocessed := v_fastc_native_preprocessed_source(dir, path, args, link_files, '/usr/bin/clang', mut validation.stats)!
 		if bench_phases {
 			eprintln('fastc-phase native.preprocessed ${sw.elapsed().microseconds()}us')
 		}
 		preprocessed_manifest := c_object_manifest_path(dir, preprocessed.path, '/usr/bin/clang', manifest_flags, prefs.target, mut validation.stats)
-		if cached := v3_fastc_native_cached_library(preprocessed_manifest, fastc.fastc_tcc_job_count(prefs)) {
+		if cached := v_fastc_native_cached_library(preprocessed_manifest, fastc.fastc_tcc_job_count(prefs)) {
 			if bench_phases {
 				eprintln('fastc-phase native.preprocessed_reuse ${sw.elapsed().microseconds()}us')
 			}
@@ -546,7 +546,7 @@ $if !skip_fastc ? {
 		// A program can link a hundred C sources (mbedtls). Each has its own headers,
 		// so ask Clang for them side by side; the list keeps the order of the flags.
 		source_inputs := prepared.filter(c_flag_is_existing_file(it) && c_flag_is_c_source_file(it))
-		source_headers := v3_fastc_native_source_dependencies(source_inputs, c_object_compile_flags(prepared),
+		source_headers := v_fastc_native_source_dependencies(source_inputs, c_object_compile_flags(prepared),
 			fastc.fastc_tcc_job_count(prefs))
 		mut source_index := 0
 		for input in prepared {
@@ -577,12 +577,12 @@ $if !skip_fastc ? {
 		for dependency in dependencies {
 			// Preserve the hashes of the inputs Clang actually preprocessed, even
 			// when a header changes before this later collection of native inputs.
-			signature := preprocessing_signatures[dependency] or { v3_fastc_native_file_signature(dependency, false, mut validation.stats) }
+			signature := preprocessing_signatures[dependency] or { v_fastc_native_file_signature(dependency, false, mut validation.stats) }
 			if signature == '' { return error('cannot sign native input: ' + dependency) }
 			signatures << signature
 			hash = c_hash_bytes(hash, (dependency + '\x00' + signature).bytes())
 		}
-		hash = c_hash_bytes(hash, v3_shared_c_compiler_identity('/usr/bin/clang').bytes())
+		hash = c_hash_bytes(hash, v_shared_c_compiler_identity('/usr/bin/clang').bytes())
 		if bench_phases {
 			eprintln('fastc-phase native.signed ${sw.elapsed().microseconds()}us dependencies=${dependencies.len}')
 		}
@@ -602,13 +602,13 @@ $if !skip_fastc ? {
 				eprintln('fastc-phase native.compiled ${sw.elapsed().microseconds()}us')
 			}
 		}
-		v3_fastc_native_publish_library(staged, library, [manifest, preprocessed_manifest], dependencies, signatures, mut validation.stats)!
+		v_fastc_native_publish_library(staged, library, [manifest, preprocessed_manifest], dependencies, signatures, mut validation.stats)!
 		return V3FastcNativeBridge{ functions: parts.functions, adapters: adapters, sources: sources, dependencies: dependencies, library: library }
 	}
 
-	// v3_fastc_native_source_dependencies returns the files Clang opens for each
+	// v_fastc_native_source_dependencies returns the files Clang opens for each
 	// source, in the order of `sources`, running up to `jobs` Clang processes at a time.
-	fn v3_fastc_native_source_dependencies(sources []string, compile_flags []string, jobs int) []CObjectDependencies {
+	fn v_fastc_native_source_dependencies(sources []string, compile_flags []string, jobs int) []CObjectDependencies {
 		mut results := []CObjectDependencies{cap: sources.len}
 		batch := if jobs < 1 { 1 } else { jobs }
 		mut start := 0
@@ -632,21 +632,21 @@ $if !skip_fastc ? {
 		signatures   []string
 	}
 
-	fn v3_fastc_native_validate_inputs(dependencies []string, signatures []string, phase string, mut stats CObjectCacheStats) ! {
+	fn v_fastc_native_validate_inputs(dependencies []string, signatures []string, phase string, mut stats CObjectCacheStats) ! {
 		if dependencies.len != signatures.len {
 			return error('FastC native dependency signatures are incomplete')
 		}
 		for i, dependency in dependencies {
-			if signatures[i] == '' || v3_fastc_native_file_signature(dependency, true, mut stats) != signatures[i] {
+			if signatures[i] == '' || v_fastc_native_file_signature(dependency, true, mut stats) != signatures[i] {
 				return error('FastC native input changed during ${phase}: ' + dependency)
 			}
 		}
 	}
 
-	// v3_fastc_native_publish_library validates the captured inputs before publishing
+	// v_fastc_native_publish_library validates the captured inputs before publishing
 	// either the library or its manifests. Serialize those hashes without sampling again.
-	fn v3_fastc_native_publish_library(staged string, library string, manifests []string, dependencies []string, signatures []string, mut stats CObjectCacheStats) ! {
-		v3_fastc_native_validate_inputs(dependencies, signatures, 'compilation', mut stats)!
+	fn v_fastc_native_publish_library(staged string, library string, manifests []string, dependencies []string, signatures []string, mut stats CObjectCacheStats) ! {
+		v_fastc_native_validate_inputs(dependencies, signatures, 'compilation', mut stats)!
 		if os.is_file(staged) { publish_native_c_object(staged, library)! }
 		if !os.is_file(library) {
 			return error('FastC native library was not produced: ' + library)
@@ -668,11 +668,11 @@ $if !skip_fastc ? {
 		}
 	}
 
-	// v3_fastc_native_preprocessed_source keys a second lookup by Clang's expanded
+	// v_fastc_native_preprocessed_source keys a second lookup by Clang's expanded
 	// source and dependency paths. Unused macros disappear; macros used by a native
 	// header, including in conditional includes, still affect the result. The original
 	// dependency contents and native inputs are validated before either lookup reuses a library.
-	fn v3_fastc_native_preprocessed_source(dir string, source string, compile_args []string, link_files []string, compiler string, mut stats CObjectCacheStats) !V3FastcNativePreprocessedSource {
+	fn v_fastc_native_preprocessed_source(dir string, source string, compile_args []string, link_files []string, compiler string, mut stats CObjectCacheStats) !V3FastcNativePreprocessedSource {
 		staged := os.join_path(dir, 'preprocessed.tmp.' + tempname.unique_token())
 		depfile := staged + '.d'
 		defer {
@@ -685,7 +685,7 @@ $if !skip_fastc ? {
 		}
 		mut signatures := []string{cap: before.files.len}
 		for dependency in before.files {
-			signature := v3_fastc_native_file_signature(dependency, true, mut stats)
+			signature := v_fastc_native_file_signature(dependency, true, mut stats)
 			if signature == '' { return error('cannot sign native input: ' + dependency) }
 			signatures << signature
 		}
@@ -700,16 +700,16 @@ $if !skip_fastc ? {
 		if deps.files != before.files {
 			return error('FastC native dependencies changed during preprocessing: ' + source)
 		}
-		v3_fastc_native_validate_inputs(before.files, signatures, 'preprocessing', mut stats)!
+		v_fastc_native_validate_inputs(before.files, signatures, 'preprocessing', mut stats)!
 		// Clang leaves up to eight empty lines where directives stood, so a macro that
 		// nothing uses would still change the text by one line. Without line markers
 		// (`-P`) the empty lines carry nothing.
 		expanded := os.read_file(staged)!
-		compact := v3_fastc_native_without_empty_lines(expanded)
+		compact := v_fastc_native_without_empty_lines(expanded)
 		if compact.len != expanded.len {
 			os.write_file(staged, compact)!
 		}
-		signature := v3_fastc_native_file_signature(staged, false, mut stats)
+		signature := v_fastc_native_file_signature(staged, false, mut stats)
 		if signature == '' { return error('cannot sign preprocessed native input: ' + source) }
 		canonical_source := os.real_path(source)
 		mut hash := c_hash_bytes(u64(1469598103934665603), 'v3-fastc-preprocessed-v3'.bytes())
@@ -721,9 +721,9 @@ $if !skip_fastc ? {
 		return V3FastcNativePreprocessedSource{ path: path, dependencies: before.files, signatures: signatures }
 	}
 
-	// v3_fastc_native_without_empty_lines drops the lines of preprocessed text that
+	// v_fastc_native_without_empty_lines drops the lines of preprocessed text that
 	// hold nothing but spaces.
-	fn v3_fastc_native_without_empty_lines(text string) string {
+	fn v_fastc_native_without_empty_lines(text string) string {
 		mut out := strings.new_builder(text.len)
 		mut start := 0
 		for start < text.len {
@@ -744,13 +744,13 @@ $if !skip_fastc ? {
 		return out.str()
 	}
 
-	// v3_fastc_native_declarations derives the native owner's declarations from the program
+	// v_fastc_native_declarations derives the native owner's declarations from the program
 	// head. It is a function of that text and of this compiler, so the result is kept beside
 	// the native cache under both; recomputing it dominated reuse of a warm native library.
-	// v3_fastc_native_declarations_path names the cached declarations of a head for this
+	// v_fastc_native_declarations_path names the cached declarations of a head for this
 	// compiler, or is empty when the compiler's file identity is unavailable. The head
 	// is hashed piece by piece.
-	fn v3_fastc_native_declarations_path(dir string, head []string) string {
+	fn v_fastc_native_declarations_path(dir string, head []string) string {
 		executable := os.executable()
 		identity := modulecache.file_metadata_signature(executable)
 		if identity == '' {
@@ -758,29 +758,29 @@ $if !skip_fastc ? {
 		}
 		mut hash := c_hash_bytes(u64(1469598103934665603), 'v3-fastc-native-declarations-v2'.bytes())
 		hash = c_hash_bytes(hash, '${executable}\x00${identity}\x00'.bytes())
-		hash = v3_fastc_hash_pieces(head, hash)
+		hash = v_fastc_hash_pieces(head, hash)
 		return os.join_path(dir, 'declarations_${hash.hex()}.h')
 	}
 
 	// The head's text is joined only when the declarations are not cached yet.
-	fn v3_fastc_native_declarations(dir string, head []string) string {
-		path := v3_fastc_native_declarations_path(dir, head)
+	fn v_fastc_native_declarations(dir string, head []string) string {
+		path := v_fastc_native_declarations_path(dir, head)
 		if path == '' {
-			return v3_fastc_native_owner_declarations(modulecache.declaration_header(head.join('')))
+			return v_fastc_native_owner_declarations(modulecache.declaration_header(head.join('')))
 		}
 		if cached := os.read_file(path) {
 			return cached
 		}
-		declarations := v3_fastc_native_owner_declarations(modulecache.declaration_header(head.join('')))
+		declarations := v_fastc_native_owner_declarations(modulecache.declaration_header(head.join('')))
 		staged := path + '.tmp.' + tempname.unique_token()
 		os.write_file(staged, declarations) or { return declarations }
 		os.mv(staged, path) or { os.rm(staged) or {} }
 		return declarations
 	}
 
-	// v3_fastc_native_owner_declarations drops TinyCC's atomic compatibility lines from the
+	// v_fastc_native_owner_declarations drops TinyCC's atomic compatibility lines from the
 	// declarations the native compiler sees, and ends them with a newline.
-	fn v3_fastc_native_owner_declarations(declarations string) string {
+	fn v_fastc_native_owner_declarations(declarations string) string {
 		if !declarations.contains('\r') && !declarations.contains('/sync/stdatomic/tcc_compat_')
 			&& !declarations.contains('#define inline __attribute((weak)) inline') {
 			// Splitting and joining the lines would not change this text.
@@ -792,12 +792,12 @@ $if !skip_fastc ? {
 	// Hash fixed-sized blocks with the word hash used by the compiler's maps.
 	// Filling each block makes signatures independent of short reads. The prefix
 	// separates these signatures from the older byte-at-a-time native manifests.
-	fn v3_fastc_native_file_signature(path string, refresh bool, mut stats CObjectCacheStats) string {
+	fn v_fastc_native_file_signature(path string, refresh bool, mut stats CObjectCacheStats) string {
 		canonical := os.real_path(path)
 		key := 'fastc-content:' + canonical
 		if refresh { stats.file_signatures.delete(key) }
 		if signature := stats.file_signatures[key] { return signature }
-		signature := v3_fastc_native_read_signature(canonical)
+		signature := v_fastc_native_read_signature(canonical)
 		if signature == '' { return '' }
 		stats.file_signatures[key] = signature
 		stats.dependency_file_reads++
@@ -806,7 +806,7 @@ $if !skip_fastc ? {
 
 	// Manifest validation reads each named input once. Opening that path already
 	// follows symlinks; it needs neither another realpath walk nor a memo table.
-	fn v3_fastc_native_read_signature(path string) string {
+	fn v_fastc_native_read_signature(path string) string {
 		mut file := os.open(path) or { return '' }
 		defer { file.close() }
 		mut buffer := [64 * 1024]u8{}
@@ -831,9 +831,9 @@ $if !skip_fastc ? {
 	// Validate opaque native inputs concurrently. SDK manifests contain thousands
 	// of files; every byte is still hashed on each reuse, without reading headers
 	// to infer declarations or relying on timestamps for cache correctness.
-	fn v3_fastc_native_cached_library(manifest string, jobs int) ?V3FastcNativeBridge {
-		cached := v3_fastc_native_read_manifest(manifest)?
-		if !v3_fastc_native_signatures_match(cached.dependencies, cached.signatures, [], jobs) {
+	fn v_fastc_native_cached_library(manifest string, jobs int) ?V3FastcNativeBridge {
+		cached := v_fastc_native_read_manifest(manifest)?
+		if !v_fastc_native_signatures_match(cached.dependencies, cached.signatures, [], jobs) {
 			return none
 		}
 		return V3FastcNativeBridge{ library: cached.library, dependencies: cached.dependencies }
@@ -847,9 +847,9 @@ $if !skip_fastc ? {
 		reported []string
 	}
 
-	// v3_fastc_native_read_manifest reads a native library manifest whose library
+	// v_fastc_native_read_manifest reads a native library manifest whose library
 	// still exists. Its dependencies are not validated here.
-	fn v3_fastc_native_read_manifest(manifest string) ?V3FastcNativeManifest {
+	fn v_fastc_native_read_manifest(manifest string) ?V3FastcNativeManifest {
 		lines := (os.read_file(manifest) or { return none }).split_into_lines()
 		if lines.len < 3 || lines[0] != 'format=v3-c-object-manifest-v1'
 			|| !lines[1].starts_with('object=') {
@@ -870,9 +870,9 @@ $if !skip_fastc ? {
 		return V3FastcNativeManifest{ library: library, dependencies: dependencies, signatures: signatures }
 	}
 
-	// v3_fastc_native_signatures_match hashes every dependency again, concurrently.
+	// v_fastc_native_signatures_match hashes every dependency again, concurrently.
 	// With `reported` paths, each must also still resolve to its dependency.
-	fn v3_fastc_native_signatures_match(dependencies []string, signatures []string, reported []string, jobs int) bool {
+	fn v_fastc_native_signatures_match(dependencies []string, signatures []string, reported []string, jobs int) bool {
 		workers := if dependencies.len < 64 || jobs < 2 {
 			1
 		} else if jobs < 8 {
@@ -884,7 +884,7 @@ $if !skip_fastc ? {
 		for i in 0 .. workers {
 			start := dependencies.len * i / workers
 			end := dependencies.len * (i + 1) / workers
-			pending << spawn v3_fastc_native_dependencies_match(dependencies[start..end], signatures[start..end],
+			pending << spawn v_fastc_native_dependencies_match(dependencies[start..end], signatures[start..end],
 				if reported.len == 0 { []string{} } else { reported[start..end] })
 		}
 		mut valid := true
@@ -892,19 +892,19 @@ $if !skip_fastc ? {
 		return valid
 	}
 
-	fn v3_fastc_native_dependencies_match(dependencies []string, signatures []string, reported []string) bool {
+	fn v_fastc_native_dependencies_match(dependencies []string, signatures []string, reported []string) bool {
 		for i, dependency in dependencies {
 			if reported.len > 0 && os.real_path(reported[i]) != dependency {
 				return false
 			}
-			if v3_fastc_native_read_signature(dependency) != signatures[i] {
+			if v_fastc_native_read_signature(dependency) != signatures[i] {
 				return false
 			}
 		}
 		return true
 	}
 
-	fn v3_fastc_native_program_dependencies(pieces []string, units fastc.FastcUnitLayout, flags []string, sdk string, target pref.Target, jobs int, mut validation V3FastcNativeValidation) ![]string {
+	fn v_fastc_native_program_dependencies(pieces []string, units fastc.FastcUnitLayout, flags []string, sdk string, target pref.Target, jobs int, mut validation V3FastcNativeValidation) ![]string {
 		mut externs := map[int]string{}
 		for i, index in units.extern_indexes {
 			externs[index] = units.extern_texts[i]
@@ -913,15 +913,15 @@ $if !skip_fastc ? {
 		for i in 0 .. units.head_end {
 			head << externs[i] or { pieces[i] }
 		}
-		dir := os.join_path(os.vtmp_dir(), 'v3_fastc_native')
-		path := os.join_path(dir, 'consumer_v2_' + v3_fastc_hash_pieces(head, u64(1469598103934665603)).hex() + '.c')
+		dir := os.join_path(os.vtmp_dir(), 'v_fastc_native')
+		path := os.join_path(dir, 'consumer_v2_' + v_fastc_hash_pieces(head, u64(1469598103934665603)).hex() + '.c')
 		// The directives key is a function of the consumer text, which its path names.
 		// It is kept under that name, so a reused head is neither joined nor scanned.
-		// Rename the file when v3_fastc_preprocessor_lines changes.
+		// Rename the file when v_fastc_preprocessor_lines changes.
 		directives_path := path + '.directives-v2'
 		mut directives_key := os.read_file(directives_path) or { '' }
 		if directives_key == '' {
-			directives_key = c_hash_bytes(u64(1469598103934665603), v3_fastc_preprocessor_lines(head.join('')).bytes()).hex()
+			directives_key = c_hash_bytes(u64(1469598103934665603), v_fastc_preprocessor_lines(head.join('')).bytes()).hex()
 			staged_key := directives_path + '.tmp.' + tempname.unique_token()
 			os.write_file(staged_key, directives_key) or {}
 			os.mv(staged_key, directives_path) or { os.rm(staged_key) or {} }
@@ -932,7 +932,7 @@ $if !skip_fastc ? {
 		// compiler's previous answer for the same directives, compiler and flags while
 		// every listed header keeps its content.
 		manifest := c_object_manifest_path(dir, os.join_path(dir, 'consumer_directives_' + directives_key + '.c'), '/usr/bin/clang', args, target, mut validation.stats)
-		if cached := v3_fastc_read_program_dependencies(manifest) {
+		if cached := v_fastc_read_program_dependencies(manifest) {
 			if validation.add(cached.dependencies, cached.signatures, cached.reported, jobs) {
 				return cached.dependencies
 			}
@@ -945,7 +945,7 @@ $if !skip_fastc ? {
 			publish_native_c_object(staged, path)!
 		}
 		canonical_path := os.real_path(path)
-		dependencies := v3_tcc_dylib_program_dependencies('/usr/bin/clang', args, path, '-std=gnu11')!
+		dependencies := v_tcc_dylib_program_dependencies('/usr/bin/clang', args, path, '-std=gnu11')!
 		// The TinyCC framework include directory contains symlinks to SDK Headers.
 		// Canonical manifest paths retain their owning .framework for link selection.
 		canonical := dependencies.map(os.real_path(it))
@@ -953,21 +953,21 @@ $if !skip_fastc ? {
 		for i, dependency in dependencies {
 			if canonical[i] != canonical_path { reported << dependency }
 		}
-		v3_fastc_write_program_dependencies(manifest, reported, mut validation.stats)
+		v_fastc_write_program_dependencies(manifest, reported, mut validation.stats)
 		return canonical
 	}
 
-	const v3_fastc_program_dependencies_format = 'format=v3-fastc-program-dependencies-v2'
+	const v_fastc_program_dependencies_format = 'format=v3-fastc-program-dependencies-v2'
 
-	// v3_fastc_write_program_dependencies records each header the C compiler reported
+	// v_fastc_write_program_dependencies records each header the C compiler reported
 	// opening with the file it resolved to and that file's signature. A symlink in an
 	// include path can be retargeted to another framework without changing either file.
-	fn v3_fastc_write_program_dependencies(manifest string, reported []string, mut stats CObjectCacheStats) {
+	fn v_fastc_write_program_dependencies(manifest string, reported []string, mut stats CObjectCacheStats) {
 		mut out := strings.new_builder(64 + reported.len * 160)
-		out.writeln(v3_fastc_program_dependencies_format)
+		out.writeln(v_fastc_program_dependencies_format)
 		for dependency in reported {
 			resolved := os.real_path(dependency)
-			signature := v3_fastc_native_file_signature(resolved, false, mut stats)
+			signature := v_fastc_native_file_signature(resolved, false, mut stats)
 			if signature == '' { return }
 			out.writeln('dependency=${dependency}\t${resolved}\t${signature}')
 		}
@@ -976,22 +976,22 @@ $if !skip_fastc ? {
 		os.mv(staged, manifest) or { os.rm(staged) or {} }
 	}
 
-	// v3_fastc_cached_program_dependencies returns the resolved headers of a manifest
+	// v_fastc_cached_program_dependencies returns the resolved headers of a manifest
 	// while every reported path still resolves to the recorded file and every file keeps
 	// its signature.
-	fn v3_fastc_cached_program_dependencies(manifest string, jobs int) ?[]string {
-		cached := v3_fastc_read_program_dependencies(manifest)?
-		if !v3_fastc_native_signatures_match(cached.dependencies, cached.signatures, cached.reported, jobs) {
+	fn v_fastc_cached_program_dependencies(manifest string, jobs int) ?[]string {
+		cached := v_fastc_read_program_dependencies(manifest)?
+		if !v_fastc_native_signatures_match(cached.dependencies, cached.signatures, cached.reported, jobs) {
 			return none
 		}
 		return cached.dependencies
 	}
 
-	// v3_fastc_read_program_dependencies reads a program dependency manifest without
+	// v_fastc_read_program_dependencies reads a program dependency manifest without
 	// validating the files it names.
-	fn v3_fastc_read_program_dependencies(manifest string) ?V3FastcNativeManifest {
+	fn v_fastc_read_program_dependencies(manifest string) ?V3FastcNativeManifest {
 		lines := (os.read_file(manifest) or { return none }).split_into_lines()
-		if lines.len < 2 || lines[0] != v3_fastc_program_dependencies_format { return none }
+		if lines.len < 2 || lines[0] != v_fastc_program_dependencies_format { return none }
 		mut dependencies := []string{cap: lines.len - 1}
 		mut signatures := []string{cap: lines.len - 1}
 		mut reported := []string{cap: lines.len - 1}
@@ -1013,12 +1013,12 @@ $if !skip_fastc ? {
 		return V3FastcNativeManifest{ dependencies: dependencies, signatures: signatures, reported: reported }
 	}
 
-	// v3_fastc_preprocessor_lines keeps the lines of generated C that can change what
+	// v_fastc_preprocessor_lines keeps the lines of generated C that can change what
 	// the preprocessor opens: directives (also after a comment, or spelled `%:`), comment
 	// delimiters, and continued lines. The other lines are ordinary declarations. Nothing
 	// is opened after the last line that can include a file, so the lines after it (the
 	// constants of the program, as macros) are left out as well.
-	fn v3_fastc_preprocessor_lines(text string) string {
+	fn v_fastc_preprocessor_lines(text string) string {
 		mut out := strings.new_builder(text.len / 8)
 		mut start := 0
 		mut continued := false
@@ -1085,7 +1085,7 @@ $if !skip_fastc ? {
 		return out.str()[..include_end]
 	}
 
-	fn v3_fastc_native_program_pieces(generation &fastc.GenerationResult, bridge &V3FastcNativeBridge) []string {
+	fn v_fastc_native_program_pieces(generation &fastc.GenerationResult, bridge &V3FastcNativeBridge) []string {
 		mut pieces := generation.c_pieces.clone()
 		for i in 0 .. generation.units.head_end {
 			// An embedded file's bytes may spell a directive inside its string literal.
@@ -1093,7 +1093,7 @@ $if !skip_fastc ? {
 				continue
 			}
 			if pieces[i].contains('#include') || pieces[i].contains('#import') {
-				pieces[i] = tcc_cached_main_source(v3_tcc_dylib_declarations(pieces[i], bridge.sources), '')
+				pieces[i] = tcc_cached_main_source(v_tcc_dylib_declarations(pieces[i], bridge.sources), '')
 			}
 			if pieces[i].contains('#define SOKOL_') {
 				pieces[i] = pieces[i].split_into_lines().filter(!it.starts_with('#define ')
@@ -1102,7 +1102,7 @@ $if !skip_fastc ? {
 		}
 		for i in 1 .. generation.units.head_end {
 			if i !in generation.units.extern_indexes {
-				pieces[i] = v3_fastc_tcc_dispatch_prelude + pieces[i]
+				pieces[i] = v_fastc_tcc_dispatch_prelude + pieces[i]
 				break
 			}
 		}
@@ -1126,7 +1126,7 @@ $if !skip_fastc ? {
 	// TinyCC does not apply Clang's transparent-union argument conversion.
 	// libdispatch's object union contains only pointers, so these C ABI calls
 	// pass the pointer directly. Native headers remain owned by the C toolchain.
-	const v3_fastc_tcc_dispatch_prelude = '
+	const v_fastc_tcc_dispatch_prelude = '
 #include <dispatch/dispatch.h>
 #define dispatch_release(value) ((void (*)(void *))(dispatch_release))((void *)(value))
 #define dispatch_retain(value) ((void (*)(void *))(dispatch_retain))((void *)(value))
@@ -1139,9 +1139,9 @@ $if !skip_fastc ? {
 '
 }
 
-// v3_fastc_used_bridge_names lists the C functions that generated pieces call through
+// v_fastc_used_bridge_names lists the C functions that generated pieces call through
 // `v_native_bridge_<name>`.
-fn v3_fastc_used_bridge_names(pieces []string) map[string]bool {
+fn v_fastc_used_bridge_names(pieces []string) map[string]bool {
 	prefix := 'v_native_bridge_'
 	mut names := map[string]bool{}
 	for piece in pieces {
@@ -1166,10 +1166,10 @@ fn v3_fastc_used_bridge_names(pieces []string) map[string]bool {
 	return names
 }
 
-// v3_fastc_split_native_link_flags splits a TinyCC program's -ldflags into the link inputs
+// v_fastc_split_native_link_flags splits a TinyCC program's -ldflags into the link inputs
 // the native owner needs (libraries, frameworks, archives and objects, also passed as
 // `-Xlinker <path>` or `-Wl,<path>`) and the executable's own linker options.
-fn v3_fastc_split_native_link_flags(flags []string) ([]string, []string) {
+fn v_fastc_split_native_link_flags(flags []string) ([]string, []string) {
 	mut owner := []string{}
 	mut program := []string{}
 	mut i := 0
@@ -1182,7 +1182,7 @@ fn v3_fastc_split_native_link_flags(flags []string) ([]string, []string) {
 		}
 		if flag == '-Xlinker' && i + 1 < flags.len {
 			value := flags[i + 1].trim_space()
-			if v3_fastc_is_link_input_path(value) {
+			if v_fastc_is_link_input_path(value) {
 				owner << [flags[i], flags[i + 1]]
 			} else {
 				program << [flags[i], flags[i + 1]]
@@ -1195,8 +1195,8 @@ fn v3_fastc_split_native_link_flags(flags []string) ([]string, []string) {
 			i++
 			continue
 		}
-		if (flag.starts_with('-l') || flag.starts_with('-L') || v3_fastc_is_link_input_path(flag))
-			|| (flag.starts_with('-Wl,') && v3_fastc_is_link_input_path(flag['-Wl,'.len..])) {
+		if (flag.starts_with('-l') || flag.starts_with('-L') || v_fastc_is_link_input_path(flag))
+			|| (flag.starts_with('-Wl,') && v_fastc_is_link_input_path(flag['-Wl,'.len..])) {
 			owner << flags[i]
 		} else {
 			program << flags[i]
@@ -1206,12 +1206,12 @@ fn v3_fastc_split_native_link_flags(flags []string) ([]string, []string) {
 	return owner, program
 }
 
-fn v3_fastc_is_link_input_path(value string) bool {
+fn v_fastc_is_link_input_path(value string) bool {
 	return !value.starts_with('-') && (value.ends_with('.a') || value.ends_with('.o')
 		|| value.ends_with('.dylib') || value.ends_with('.tbd'))
 }
 
-fn v3_fastc_bridge_name_set(names []string) map[string]bool {
+fn v_fastc_bridge_name_set(names []string) map[string]bool {
 	mut set := map[string]bool{}
 	for name in names {
 		set[name] = true

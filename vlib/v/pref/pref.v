@@ -6,11 +6,11 @@ import time
 import v.cmdexec
 import v.vmod
 
-const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
-const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
-const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
-const macos_v3_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
-const macos_v3_private_environment_names = [
+const macos_v_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
+const macos_v_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
+const macos_v_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
+const macos_v_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
+const macos_v_private_environment_names = [
 	'V_MACOS_V3_VHASH',
 	'V_MACOS_V3_VCURRENT_HASH',
 	'V_MACOS_V3_EMBEDDED',
@@ -19,10 +19,10 @@ const macos_v3_private_environment_names = [
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
 	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
-	macos_v3_caller_vexe_env,
-	macos_v3_caller_vexe_present_env,
-	macos_v3_caller_vchild_env,
-	macos_v3_caller_vchild_present_env,
+	macos_v_caller_vexe_env,
+	macos_v_caller_vexe_present_env,
+	macos_v_caller_vchild_env,
+	macos_v_caller_vchild_present_env,
 ]
 
 // Subsystem selects the Windows executable subsystem.
@@ -118,6 +118,9 @@ pub mut:
 	// raw_vsh_file is the real path of an input without the `.vsh` extension that
 	// is still compiled as a V script (`-raw-vsh-tmp-prefix`).
 	raw_vsh_file string
+	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
+	// When set, ORM statements are checked against the columns of that snapshot.
+	orm_schema_file string
 pub:
 	build_date      string
 	build_time      string
@@ -390,7 +393,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit']
+		'--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
@@ -400,31 +403,31 @@ fn two_digits(value int) string {
 	return value.str()
 }
 
-// has_macos_v3_caller_environment reports whether the macOS driver transported
+// has_macos_v_caller_environment reports whether the macOS driver transported
 // the environment that should remain visible to compiled programs.
-pub fn has_macos_v3_caller_environment() bool {
-	return os.getenv(macos_v3_caller_vexe_present_env) in ['0', '1']
-		&& os.getenv(macos_v3_caller_vchild_present_env) in ['0', '1']
+pub fn has_macos_v_caller_environment() bool {
+	return os.getenv(macos_v_caller_vexe_present_env) in ['0', '1']
+		&& os.getenv(macos_v_caller_vchild_present_env) in ['0', '1']
 }
 
-// macos_v3_caller_env_value returns the caller-visible value for compile-time `$env`.
-pub fn macos_v3_caller_env_value(name string) string {
-	if name in macos_v3_private_environment_names {
+// macos_v_caller_env_value returns the caller-visible value for compile-time `$env`.
+pub fn macos_v_caller_env_value(name string) string {
+	if name in macos_v_private_environment_names {
 		return ''
 	}
-	if !has_macos_v3_caller_environment() {
+	if !has_macos_v_caller_environment() {
 		return os.getenv(name)
 	}
 	if name == 'VEXE' {
-		return if os.getenv(macos_v3_caller_vexe_present_env) == '1' {
-			os.getenv(macos_v3_caller_vexe_env)
+		return if os.getenv(macos_v_caller_vexe_present_env) == '1' {
+			os.getenv(macos_v_caller_vexe_env)
 		} else {
 			''
 		}
 	}
 	if name == 'VCHILD' {
-		return if os.getenv(macos_v3_caller_vchild_present_env) == '1' {
-			os.getenv(macos_v3_caller_vchild_env)
+		return if os.getenv(macos_v_caller_vchild_present_env) == '1' {
+			os.getenv(macos_v_caller_vchild_env)
 		} else {
 			''
 		}
@@ -432,20 +435,20 @@ pub fn macos_v3_caller_env_value(name string) string {
 	return os.getenv(name)
 }
 
-// macos_v3_caller_environment returns the environment that delegated run children should see.
-pub fn macos_v3_caller_environment() map[string]string {
+// macos_v_caller_environment returns the environment that delegated run children should see.
+pub fn macos_v_caller_environment() map[string]string {
 	mut environment := os.environ()
-	if has_macos_v3_caller_environment() {
-		restore_macos_v3_caller_environment_value(mut environment, 'VEXE', macos_v3_caller_vexe_env, macos_v3_caller_vexe_present_env)
-		restore_macos_v3_caller_environment_value(mut environment, 'VCHILD', macos_v3_caller_vchild_env, macos_v3_caller_vchild_present_env)
+	if has_macos_v_caller_environment() {
+		restore_macos_v_caller_environment_value(mut environment, 'VEXE', macos_v_caller_vexe_env, macos_v_caller_vexe_present_env)
+		restore_macos_v_caller_environment_value(mut environment, 'VCHILD', macos_v_caller_vchild_env, macos_v_caller_vchild_present_env)
 	}
-	for name in macos_v3_private_environment_names {
+	for name in macos_v_private_environment_names {
 		environment.delete(name)
 	}
 	return environment
 }
 
-fn restore_macos_v3_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
+fn restore_macos_v_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
 	if os.getenv(present_name) == '1' {
 		environment[name] = os.getenv(value_name)
 	} else {

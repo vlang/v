@@ -38,9 +38,9 @@ fn c_compiler_rejects_gnu_asm(compiler string) bool {
 	return c_compiler_is_msvc(compiler) && name !in ['clang-cl', 'clang-cl.exe']
 }
 
-// v3_msvc_link_flags returns the linker options for a Windows program linked by MSVC,
+// v_msvc_link_flags returns the linker options for a Windows program linked by MSVC,
 // in `-Wl,` form so msvc_cl_args passes them after `/link`.
-fn v3_msvc_link_flags(target_os string, is_shared bool, is_o bool, subsystem pref.Subsystem, windows_gui_app bool) []string {
+fn v_msvc_link_flags(target_os string, is_shared bool, is_o bool, subsystem pref.Subsystem, windows_gui_app bool) []string {
 	if target_os != 'windows' || is_shared || is_o {
 		return []
 	}

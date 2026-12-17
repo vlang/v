@@ -24,7 +24,7 @@ fn capturing_callback_spawn_wrapper(c_source string, caller string) string {
 }
 
 fn test_capturing_callbacks_use_owned_capture_contexts() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_capturing_callbacks_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_capturing_callbacks_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')

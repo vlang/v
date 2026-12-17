@@ -528,8 +528,8 @@ fn test_fmt_preserves_semantic_signature_and_collection_restrictions() {
 	check_vfmt_write_batch(fixtures, '')!
 }
 
-fn test_fmt_uses_v3_formatter() {
-	source_path := os.join_path(vfmt_test_tdir, 'v3_formatter.v')
+fn test_fmt_uses_v_formatter() {
+	source_path := os.join_path(vfmt_test_tdir, 'v_formatter.v')
 	os.write_file(source_path, 'fn main(){println("v3")}\n')!
 
 	res := os.exec([...fmt_driver, 'fmt', '-verbose', source_path])
@@ -557,7 +557,7 @@ fn test_fmt_checks_accept_legacy_formatted_source() {
 	}
 }
 
-fn test_fmt_checks_accept_legacy_source_when_v3_parsing_fails() {
+fn test_fmt_checks_accept_legacy_source_when_v_parsing_fails() {
 	source_path := os.join_path(vfmt_test_tdir, 'legacy_only_parser.v')
 	source := 'fn render(path string) string {\n\treturn \$tmpl(path)\n}\n'
 	os.write_file(source_path, source)!
@@ -572,25 +572,25 @@ fn test_fmt_checks_accept_legacy_source_when_v3_parsing_fails() {
 }
 
 fn test_fmt_checks_continue_after_legacy_parse_errors() {
-	v3_path := os.join_path(vfmt_test_tdir, 'v3_only_unformatted.v')
+	v_path := os.join_path(vfmt_test_tdir, 'v_only_unformatted.v')
 	later_path := os.join_path(vfmt_test_tdir, 'later_unformatted.v')
-	os.write_file(v3_path, 'struct Owned implements IClone{\n\tvalue string\n}\n')!
+	os.write_file(v_path, 'struct Owned implements IClone{\n\tvalue string\n}\n')!
 	os.write_file(later_path, 'fn later(){println(1)}\n')!
-	files := [v3_path, later_path]
+	files := [v_path, later_path]
 
 	check_res := os.exec([...fmt_driver, 'fmt', '-c', ...files])
 	assert check_res.exit_code == 2, check_res.output
-	assert check_res.output.contains('v3_only_unformatted.v'), check_res.output
+	assert check_res.output.contains('v_only_unformatted.v'), check_res.output
 	assert check_res.output.contains('later_unformatted.v'), check_res.output
 
 	noerror_res := os.exec([...fmt_driver, 'fmt', '-c', '-noerror', ...files])
 	assert noerror_res.exit_code == 0, noerror_res.output
-	assert noerror_res.output.contains('v3_only_unformatted.v'), noerror_res.output
+	assert noerror_res.output.contains('v_only_unformatted.v'), noerror_res.output
 	assert noerror_res.output.contains('later_unformatted.v'), noerror_res.output
 }
 
-fn test_fmt_debug_reports_v3_node_kinds() {
-	source_path := os.join_path(vfmt_test_tdir, 'v3_formatter_debug.v')
+fn test_fmt_debug_reports_v_node_kinds() {
+	source_path := os.join_path(vfmt_test_tdir, 'v_formatter_debug.v')
 	os.write_file(source_path, 'fn main() { println(1) }\n')!
 
 	res := os.exec([...fmt_driver, 'fmt', '-debug', source_path])
@@ -2042,7 +2042,7 @@ fn test_fmt_preserves_isreftype_spelling_with_v3() {
 	res, formatted := run_vfmt_write('isreftype_spelling', source, '')
 
 	assert res.exit_code == 0, res.output
-	assert !formatted.contains('__v3_isreftype'), formatted
+	assert !formatted.contains('__v_isreftype'), formatted
 	assert formatted.contains('isreftype(T)'), formatted
 	assert formatted.contains('isreftype[T]()'), formatted
 	assert formatted.contains('isreftype(value)'), formatted

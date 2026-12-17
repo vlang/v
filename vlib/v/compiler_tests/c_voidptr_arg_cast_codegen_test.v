@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_c_voidptr_parameter_preserves_v1_call_lowering() {
-	root := os.join_path(os.vtmp_dir(), 'v3_voidptr_arg_cast_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_voidptr_arg_cast_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	header := '#ifndef V3_VOIDPTR_ARG_NATIVE_H
@@ -48,7 +48,7 @@ fn main() {
 }
 ') or { panic(err) }
 
-	out := os.join_path(root, 'v3_voidptr_arg_cast_out')
+	out := os.join_path(root, 'v_voidptr_arg_cast_out')
 	compile := os.exec([@VEXE, source_path, '-b', 'c', '-o', '${out}'])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([out])

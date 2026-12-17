@@ -2,8 +2,8 @@ import os
 import v.cmdexec
 
 const ssa_production_vlib_dir = os.dir(os.dir(os.dir(@FILE)))
-const ssa_production_v3_dir = os.dir(os.dir(@FILE))
-const ssa_production_v3_src = os.join_path(ssa_production_v3_dir, 'v.v')
+const ssa_production_v_dir = os.dir(os.dir(@FILE))
+const ssa_production_v_src = os.join_path(ssa_production_v_dir, 'v.v')
 
 fn compile_ssa_production_fixture(root string, args []string) os.Result {
 	if os.getenv('VFLAGS') == ''
@@ -15,16 +15,16 @@ fn compile_ssa_production_fixture(root string, args []string) os.Result {
 		}
 	}
 	// Standalone runs can build just the ARM64 backend for this fixture.
-	v3_bin := os.join_path(root, 'v3')
+	v_bin := os.join_path(root, 'v3')
 	build := cmdexec.run(@VEXE, ['-gc', 'none', '-compile-backend', 'arm64', '-path',
-		'${ssa_production_vlib_dir}|@vlib|@vmodules', '-o', v3_bin, ssa_production_v3_src])
+		'${ssa_production_vlib_dir}|@vlib|@vmodules', '-o', v_bin, ssa_production_v_src])
 	assert build.exit_code == 0, build.output
-	return cmdexec.run(v3_bin, args)
+	return cmdexec.run(v_bin, args)
 }
 
 fn test_production_native_pipeline_promotes_branch_and_loop_locals() {
 	$if macos && arm64 {
-		root := os.join_path(os.vtmp_dir(), 'v3_ssa_production_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_ssa_production_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root) or { panic(err) }
 		defer {

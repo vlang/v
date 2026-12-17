@@ -91,7 +91,7 @@ fn main() {
 }
 
 fn test_generic_rhs_decl_types_specialize_later_generic_calls() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_rhs_decl_type_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_rhs_decl_type_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_rhs_write_project(root)

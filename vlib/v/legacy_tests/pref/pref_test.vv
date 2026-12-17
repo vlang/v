@@ -17,7 +17,7 @@ fn test_detect_vroot_from_compiler_binary_path() {
 }
 
 fn test_get_module_path_resolves_alias_and_submodule() {
-	root := os.join_path(os.temp_dir(), 'v3_pref_module_alias_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_pref_module_alias_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}

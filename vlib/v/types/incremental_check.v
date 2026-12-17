@@ -390,13 +390,13 @@ fn incremental_legacy_node_params(node &flat.Node) []string {
 	mut optional_seen := false
 	for param in params {
 		rendered << param
-		if param == '__v3_comptime_method_selector' && payload.fn_value_type != 0 {
-			rendered << '__v3_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
+		if param == '__v_comptime_method_selector' && payload.fn_value_type != 0 {
+			rendered << '__v_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
 			fn_seen = true
-		} else if param == '__v3_generated_variant_access' && payload.generated_variant_type != 0 {
+		} else if param == '__v_generated_variant_access' && payload.generated_variant_type != 0 {
 			rendered << flat.source_type_name(payload.generated_variant_type)
 			variant_seen = true
-		} else if param == '__v3_mut_optional_arg' && payload.mut_optional_arg_view_type != 0 {
+		} else if param == '__v_mut_optional_arg' && payload.mut_optional_arg_view_type != 0 {
 			rendered << flat.source_type_name(payload.mut_optional_arg_view_type)
 			optional_seen = true
 		}
@@ -404,15 +404,15 @@ fn incremental_legacy_node_params(node &flat.Node) []string {
 	// Keep missing recognition markers distinct from marker-bearing metadata.
 	// The reserved tags contain a colon so ordinary generic names cannot match them.
 	if payload.fn_value_type != 0 && !fn_seen {
-		rendered << '__v3_unmarked_fn_value_type:'
-		rendered << '__v3_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
+		rendered << '__v_unmarked_fn_value_type:'
+		rendered << '__v_comptime_method_selector_fn_type:' + flat.source_type_name(payload.fn_value_type)
 	}
 	if payload.generated_variant_type != 0 && !variant_seen {
-		rendered << '__v3_unmarked_generated_variant_type:'
+		rendered << '__v_unmarked_generated_variant_type:'
 		rendered << flat.source_type_name(payload.generated_variant_type)
 	}
 	if payload.mut_optional_arg_view_type != 0 && !optional_seen {
-		rendered << '__v3_unmarked_mut_optional_arg_view_type:'
+		rendered << '__v_unmarked_mut_optional_arg_view_type:'
 		rendered << flat.source_type_name(payload.mut_optional_arg_view_type)
 	}
 	return rendered
