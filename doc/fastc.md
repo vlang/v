@@ -50,6 +50,7 @@ Explicit macro directives retain their source-file order around native implement
 With `-o program.c`, FastC writes C without invoking a native compiler or linker.
 C output is published only after the buffered writes, final flush, and close succeed.
 Clang builds also accept `-prod`, apply C optimization, and retain wrapping signed arithmetic.
+Clang compiles the generated units concurrently, one process per unit.
 Missing native objects named by `#flag` are built from adjacent C, C++, or Objective-C sources,
 as with the C backend.
 FastC is experimental and supports a subset of V. An unsupported construct produces an error

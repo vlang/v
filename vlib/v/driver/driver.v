@@ -12124,18 +12124,26 @@ $if !skip_fastc ? {
 			fastc.write_c_pieces(path, pieces) or { return V3FastCCompileResult{ command: compiler, output: err.msg() } }
 			paths << path
 		}
-		mut objects := []string{}
-		mut output := ''
+		// The units are independent translation units, at most one per C job, so Clang
+		// compiles them concurrently; an optimized build spends most of its time here.
+		mut objects := []string{cap: paths.len}
+		mut unit_args := [][]string{cap: paths.len}
+		mut compiles := []thread os.Result{cap: paths.len}
 		for path in paths {
 			object := path + '.o'
 			mut args := compile_flags.clone()
 			args << ['-c', path, '-o', object]
-			result := cmdexec.run(compiler, args)
+			unit_args << args
+			objects << object
+			compiles << spawn cmdexec.run(compiler, args)
+		}
+		results := compiles.wait()
+		mut output := ''
+		for i, result in results {
 			output += result.output
 			if result.exit_code != 0 {
-				return V3FastCCompileResult{ command: cmdexec.display(compiler, args), output: output }
+				return V3FastCCompileResult{ command: cmdexec.display(compiler, unit_args[i]), output: output }
 			}
-			objects << object
 		}
 		mut args := objects.clone()
 		args << flags.filter(c_flag_is_c_source_file(it))
