@@ -412,7 +412,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-macosx-version-min', '-os', '-printfn', '-cflags', '-ldflags', '-d', '-define',
 		'-message-limit', '-meta-limit', '-thread-stack-size', '-hot-fn', '-cc', '-c++', '-std',
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
-		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
+		'-b', '-backend', '-es', '--es', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
 		'--memory-limit', '-orm-schema']
 }

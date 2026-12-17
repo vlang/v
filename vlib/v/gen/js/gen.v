@@ -82,6 +82,10 @@ pub mut:
 	// enable_doc gates JSDoc emission. The driver sets it after `Gen.new`:
 	// off under `-prod` or `-d no_jsdoc`, mirroring the V1 default.
 	enable_doc bool = true
+	// es_version is the ECMAScript target the output must run on. The driver
+	// sets it from `-es <version>`; `.latest` emits the modern spelling of
+	// every construct (see es.v for the lowering table).
+	es_version EsVersion = .latest
 	// is_typescript switches the output from JavaScript to TypeScript:
 	// function signatures and `let` bindings carry explicit type
 	// annotations. The `v.gen.ts` wrapper enables it; the driver selects it
@@ -147,6 +151,7 @@ pub fn (mut g Gen) gen() {
 			if g.enable_doc {
 				ns := if mod == '' { 'main' } else { mod }
 				g.doc.gen_namespace(ns)
+				g.sync_doc_lines()
 			}
 			last_ns = mod
 		}
@@ -182,6 +187,14 @@ pub fn (mut g Gen) writeln(s string) {
 	g.sourcemap_lines << g.current_src_line
 }
 
+// sync_doc_lines records sourcemap entries for the lines JSDoc wrote directly
+// to the output builder, which bypasses writeln's bookkeeping.
+fn (mut g Gen) sync_doc_lines() {
+	for _ in 0 .. g.doc.take_written_lines() {
+		g.sourcemap_lines << g.current_src_line
+	}
+}
+
 // source_line returns the 1-based V source line for a position, mirroring
 // TypeChecker.import_line_number.
 pub fn (g &Gen) source_line(pos token.Pos) int {
@@ -205,7 +218,7 @@ pub fn (g &Gen) source_line(pos token.Pos) int {
 pub fn (mut g Gen) write(path string) ! {
 	mut content := g.out.str()
 	if g.sourcemap {
-		content += '\\n//# sourceMappingURL=' + os.file_name(path) + '.map\\n'
+		content += '\n//# sourceMappingURL=' + os.file_name(path) + '.map\n'
 	}
 	os.write_file(path, content)!
 	if g.sourcemap {
@@ -221,7 +234,14 @@ pub fn (g &Gen) render_sourcemap(path string) string {
 	b.writeln('  "version": 3,')
 	b.writeln('  "file": "${os.file_name(path)}",')
 	b.writeln('  "sourceRoot": "",')
-	b.writeln('  "sources": ["${os.file_name(path)}"],')
+	mut source_name := os.file_name(path)
+	for _, file in g.a.source_files {
+		if file.name != '' {
+			source_name = os.file_name(file.name)
+			break
+		}
+	}
+	b.writeln('  "sources": ["${source_name}"],')
 	b.writeln('  "names": [],')
 	b.writeln('  "mappings": "${g.encode_mappings()}"')
 	b.writeln('}')
@@ -628,6 +648,7 @@ fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
 		// TODO: emit preceding V doc comments verbatim above the synthesized
 		// block; `FlatAst.comments` retains them for vfmt (see `v.gen.v`).
 		g.doc.gen_fn(name, params, js_type(node.typ), false)
+		g.sync_doc_lines()
 	}
 	if g.is_typescript {
 		g.writeln('function ${name}(${js_params.join(', ')}): ${g.ts_spelling(node.typ)} {')
@@ -693,7 +714,7 @@ fn (mut g Gen) gen_stmt(id flat.NodeId, indent string) {
 		}
 		.decl_assign {
 			value := g.assign_str(&node, true)
-			g.writeln('${indent}let ${value};')
+			g.writeln('${indent}${g.decl_keyword(false)} ${value};')
 		}
 		.assign {
 			value := g.assign_str(&node, false)
@@ -1014,12 +1035,12 @@ fn (mut g Gen) gen_for_in(node flat.Node, indent string) {
 	iter := g.gen_expr(iter_id)
 	tmp := '__for_it${g.for_temp}'
 	g.for_temp++
-	head := '${indent}const ${tmp} = ${iter};'
+	head := '${indent}${g.decl_keyword(true)} ${tmp} = ${iter};'
 	if iter_node.kind == .range && iter_node.children_count >= 2 {
 		lo := g.gen_expr(g.a.child(&iter_node, 0))
 		hi := g.gen_expr(g.a.child(&iter_node, 1))
 		g.writeln(head)
-		g.writeln('${indent}for (let ${b1name} = ${lo}; ${b1name} < ${hi}; ${b1name}++) {')
+		g.writeln('${indent}for (${g.decl_keyword(false)} ${b1name} = ${lo}; ${b1name} < ${hi}; ${b1name}++) {')
 		g.gen_body_list(body_ids, indent + '  ')
 		g.writeln('${indent}}')
 		return
@@ -1029,29 +1050,48 @@ fn (mut g Gen) gen_for_in(node flat.Node, indent string) {
 		g.writeln(head)
 		if has_val {
 			vname := js_name(b2.value)
-			g.writeln('${indent}for (let ${b1name} = 0; ${b1name} < ${tmp}.length; ${b1name}++) {')
-			g.writeln('${indent}  const ${vname} = ${tmp}[${b1name}];')
+			g.writeln('${indent}for (${g.decl_keyword(false)} ${b1name} = 0; ${b1name} < ${tmp}.length; ${b1name}++) {')
+			g.writeln('${indent}  ${g.decl_keyword(true)} ${vname} = ${tmp}[${b1name}];')
 			g.gen_body_list(body_ids, indent + '  ')
 			g.writeln('${indent}}')
-		} else {
+		} else if g.es_version.at_least(.es2015) {
 			g.writeln('${indent}for (const ${b1name} of ${tmp}) {')
 			g.gen_body_list(body_ids, indent + '  ')
 			g.writeln('${indent}}')
+		} else {
+			g.writeln('${indent}for (var __for_i${g.for_temp} = 0; __for_i${g.for_temp} < ${tmp}.length; __for_i${g.for_temp}++) {')
+			g.writeln('${indent}  var ${b1name} = ${tmp}[__for_i${g.for_temp}];')
+			g.gen_body_list(body_ids, indent + '  ')
+			g.writeln('${indent}}')
+			g.for_temp++
 		}
 		return
 	}
 	if iter_node.kind == .map_init || tname.starts_with('map[') {
 		g.writeln(head)
-		if has_val {
-			vname := js_name(b2.value)
-			g.writeln('${indent}for (const ${b1name} of Object.keys(${tmp})) {')
-			g.writeln('${indent}  const ${vname} = ${tmp}[${b1name}];')
-			g.gen_body_list(body_ids, indent + '  ')
-			g.writeln('${indent}}')
+		if g.es_version.at_least(.es2015) {
+			if has_val {
+				vname := js_name(b2.value)
+				g.writeln('${indent}for (const ${b1name} of Object.keys(${tmp})) {')
+				g.writeln('${indent}  const ${vname} = ${tmp}[${b1name}];')
+				g.gen_body_list(body_ids, indent + '  ')
+				g.writeln('${indent}}')
+			} else {
+				g.writeln('${indent}for (const ${b1name} of Object.keys(${tmp})) {')
+				g.gen_body_list(body_ids, indent + '  ')
+				g.writeln('${indent}}')
+			}
 		} else {
-			g.writeln('${indent}for (const ${b1name} of Object.keys(${tmp})) {')
+			g.writeln('${indent}var __for_keys${g.for_temp} = Object.keys(${tmp});')
+			g.writeln('${indent}for (var __for_i${g.for_temp} = 0; __for_i${g.for_temp} < __for_keys${g.for_temp}.length; __for_i${g.for_temp}++) {')
+			g.writeln('${indent}  var ${b1name} = __for_keys${g.for_temp}[__for_i${g.for_temp}];')
+			if has_val {
+				vname := js_name(b2.value)
+				g.writeln('${indent}  var ${vname} = ${tmp}[${b1name}];')
+			}
 			g.gen_body_list(body_ids, indent + '  ')
 			g.writeln('${indent}}')
+			g.for_temp++
 		}
 		return
 	}
@@ -1059,13 +1099,13 @@ fn (mut g Gen) gen_for_in(node flat.Node, indent string) {
 		g.writeln(head)
 		if has_val {
 			vname := js_name(b2.value)
-			g.writeln('${indent}for (let ${b1name} = 0; ${b1name} < ${tmp}.length; ${b1name}++) {')
-			g.writeln('${indent}  const ${vname} = ${tmp}.charCodeAt(${b1name});')
+			g.writeln('${indent}for (${g.decl_keyword(false)} ${b1name} = 0; ${b1name} < ${tmp}.length; ${b1name}++) {')
+			g.writeln('${indent}  ${g.decl_keyword(true)} ${vname} = ${tmp}.charCodeAt(${b1name});')
 			g.gen_body_list(body_ids, indent + '  ')
 			g.writeln('${indent}}')
 		} else {
-			g.writeln('${indent}for (let __for_i${g.for_temp} = 0; __for_i${g.for_temp} < ${tmp}.length; __for_i${g.for_temp}++) {')
-			g.writeln('${indent}  const ${b1name} = ${tmp}.charCodeAt(__for_i${g.for_temp});')
+			g.writeln('${indent}for (${g.decl_keyword(false)} __for_i${g.for_temp} = 0; __for_i${g.for_temp} < ${tmp}.length; __for_i${g.for_temp}++) {')
+			g.writeln('${indent}  ${g.decl_keyword(true)} ${b1name} = ${tmp}.charCodeAt(__for_i${g.for_temp});')
 			g.gen_body_list(body_ids, indent + '  ')
 			g.writeln('${indent}}')
 			g.for_temp++
@@ -1088,7 +1128,7 @@ fn (mut g Gen) gen_match(node flat.Node, indent string) {
 	subj_id := g.a.child(&node, 0)
 	tmp := '__match${g.for_temp}'
 	g.for_temp++
-	g.writeln('${indent}const ${tmp} = ${g.gen_expr(subj_id)};')
+	g.writeln('${indent}${g.decl_keyword(true)} ${tmp} = ${g.gen_expr(subj_id)};')
 	mut first := true
 	for b in 1 .. node.children_count {
 		branch_id := g.a.child(&node, b)
@@ -1163,7 +1203,7 @@ fn (mut g Gen) gen_for(node flat.Node, indent string) {
 	mut init := ''
 	if init_node.kind != .empty {
 		if init_node.kind == .decl_assign {
-			init = 'let ' + g.assign_str(init_node, true)
+			init = '${g.decl_keyword(false)} ' + g.assign_str(init_node, true)
 		} else if init_node.kind == .assign || init_node.kind == .expr_stmt {
 			init = g.assign_str(init_node, false)
 		}
@@ -1332,6 +1372,9 @@ fn (mut g Gen) gen_infix(node flat.Node) string {
 	}
 	left := g.gen_expr(g.a.child(&node, 0))
 	right := g.gen_expr(g.a.child(&node, 1))
+	if node.op == .power && !g.es_version.at_least(.es2016) {
+		return 'Math.pow(${left}, ${right})'
+	}
 	op := infix_op(node.op)
 	if op == '' {
 		g.warn('unsupported infix operator: ${node.op}')
@@ -1585,7 +1628,7 @@ fn (mut g Gen) builtin_qualified_method(base string, method string, node flat.No
 	} else {
 		'map['
 	}
-	return builtin_method_by_name(fake_base, method, recv, joined)
+	return builtin_method_by_name(fake_base, method, recv, joined, g.es_version)
 }
 
 // builtin_method_call maps a small table of builtin-type methods to their
@@ -1597,12 +1640,12 @@ fn (mut g Gen) builtin_method_call(base_id flat.NodeId, method string, joined st
 		return 'String(${recv})'
 	}
 	rname := g.base_type_name(base_id).trim_space()
-	return builtin_method_by_name(rname, method, recv, joined)
+	return builtin_method_by_name(rname, method, recv, joined, g.es_version)
 }
 
 // builtin_method_by_name is the pure mapping core shared by both receiver
 // spellings: `value.method(args)` and auto-qualified `Type.method(value)`.
-fn builtin_method_by_name(rname string, method string, recv string, joined string) ?string {
+fn builtin_method_by_name(rname string, method string, recv string, joined string, es EsVersion) ?string {
 	if rname == 'string' {
 		match method {
 			'clone' {
@@ -1612,12 +1655,21 @@ fn builtin_method_by_name(rname string, method string, recv string, joined strin
 				return '${recv}.split(${joined})'
 			}
 			'contains' {
+				if !es.at_least(.es2015) {
+					return '${recv}.indexOf(${joined}) !== -1'
+				}
 				return '${recv}.includes(${joined})'
 			}
 			'starts_with' {
+				if !es.at_least(.es2015) {
+					return '${recv}.indexOf(${joined}) === 0'
+				}
 				return '${recv}.startsWith(${joined})'
 			}
 			'ends_with' {
+				if !es.at_least(.es2015) {
+					return '${recv}.lastIndexOf(${joined}) === ${recv}.length - (${joined}).length'
+				}
 				return '${recv}.endsWith(${joined})'
 			}
 			'trim_space' {
@@ -1647,6 +1699,9 @@ fn builtin_method_by_name(rname string, method string, recv string, joined strin
 				return '${recv}.slice()'
 			}
 			'contains' {
+				if !es.at_least(.es2016) {
+					return '${recv}.indexOf(${joined}) !== -1'
+				}
 				return '${recv}.includes(${joined})'
 			}
 			'first' {
@@ -1672,6 +1727,9 @@ fn builtin_method_by_name(rname string, method string, recv string, joined strin
 				return 'Object.keys(${recv})'
 			}
 			'values' {
+				if !es.at_least(.es2017) {
+					return 'Object.keys(${recv}).map(function (__k) { return ${recv}[__k]; })'
+				}
 				return 'Object.values(${recv})'
 			}
 			'delete' {
@@ -1968,7 +2026,10 @@ fn (mut g Gen) str_field_value(expr string, vtyp string, depth int) string {
 	}
 	if clean.starts_with('[') {
 		elem := clean.all_after('[')
-		return "'[' + ${expr}.map(__e => ${g.str_field_value('__e', elem, depth + 1)}).join(', ') + ']'"
+		if g.es_version.at_least(.es2015) {
+			return "'[' + ${expr}.map(__e => ${g.str_field_value('__e', elem, depth + 1)}).join(', ') + ']'"
+		}
+		return "'[' + ${expr}.map(function (__e) { return ${g.str_field_value('__e', elem, depth + 1)}; }).join(', ') + ']'"
 	}
 	for key in g.enum_order {
 		mod := key.all_before('::')
@@ -2044,6 +2105,7 @@ fn (mut g Gen) emit_enums() {
 		jsname := g.fn_js_name(mod, name)
 		if g.enable_doc {
 			g.doc.gen_enum()
+			g.sync_doc_lines()
 		}
 		if g.is_typescript {
 			mut members := []string{}
@@ -2052,14 +2114,14 @@ fn (mut g Gen) emit_enums() {
 			}
 			// A `const` object plus a type alias: both are erasable, so the
 			// output runs under Node type stripping (real `enum`s do not).
-			g.writeln('const ${jsname} = {${members.join(', ')}};')
+			g.writeln('${g.decl_keyword(true)} ${jsname} = {${members.join(', ')}};')
 			g.writeln('type ${jsname} = number;')
 		} else {
 			mut members := []string{}
 			for v in g.enums[key] {
 				members << '${v.name}: ${v.value}'
 			}
-			g.writeln('const ${jsname} = {${members.join(', ')}};')
+			g.writeln('${g.decl_keyword(true)} ${jsname} = {${members.join(', ')}};')
 		}
 		g.writeln('')
 	}

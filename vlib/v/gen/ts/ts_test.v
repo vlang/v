@@ -58,4 +58,12 @@ fn test_ts_backend_emits_annotations() {
 	prod_source := os.read_file(prod_output)!
 	assert !prod_source.contains('@function'), prod_source
 	assert prod_source.contains('function add(a: number, b: number): number'), prod_source
+	// `-es 5` downgrades the runtime syntax but keeps the annotations.
+	es5_output := os.join_path(root, 'annotated_es5.ts')
+	es5 := cmdexec.run_with_timeout(vexe, ['-new-compiler', '-no-retry-compilation', '-nocache',
+		'-cc', cc, '-es', '5', '-b', 'ts', '-o', es5_output, program], 120_000)
+	assert es5.exit_code == 0, es5.output
+	es5_source := os.read_file(es5_output)!
+	assert es5_source.contains('var total: number = add(20, 22);'), es5_source
+	assert !es5_source.contains('let total'), es5_source
 }

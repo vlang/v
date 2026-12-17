@@ -44,7 +44,8 @@ pub:
 // before calling into `JsDoc`, mirroring the V1 `write`/`writeln` guards.
 pub struct JsDoc {
 mut:
-	out &strings.Builder = unsafe { nil }
+	out           &strings.Builder = unsafe { nil }
+	written_lines int
 }
 
 pub fn new_jsdoc(out &strings.Builder) &JsDoc {
@@ -55,6 +56,16 @@ pub fn new_jsdoc(out &strings.Builder) &JsDoc {
 
 fn (mut d JsDoc) writeln(s string) {
 	d.out.writeln(s)
+	d.written_lines++
+}
+
+// take_written_lines returns how many lines were emitted since the last call
+// and resets the counter. Gen uses it to keep the sourcemap line table in step
+// with JSDoc output, which bypasses Gen.writeln.
+pub fn (mut d JsDoc) take_written_lines() int {
+	lines := d.written_lines
+	d.written_lines = 0
+	return lines
 }
 
 // gen_typ documents a variable with its type, e.g. `/** @type {string} */`.
