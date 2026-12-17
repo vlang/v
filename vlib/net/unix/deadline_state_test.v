@@ -60,3 +60,19 @@ fn test_select_deadline_retries_chunks_and_preserves_unset_sentinels() ! {
 		assert ready
 	}
 }
+
+// A timeout of more than a second is split into seconds and microseconds for C.select.
+fn test_select_waits_for_both_parts_of_a_timeout_over_a_second() ! {
+	path := 'v_unix_over_a_second_${os.getpid()}.sock'
+	os.rm(path) or {}
+	mut listener := listen_stream(path)!
+	defer {
+		listener.close() or {}
+		os.rm(path) or {}
+	}
+	sw := time.new_stopwatch()
+	assert !select(listener.sock.handle, .read, 1200 * time.millisecond)!
+	elapsed := sw.elapsed()
+	// Losing the seconds waits 0.2 s, losing the microseconds 1 s; 1.1 s is above both.
+	assert elapsed >= 1100 * time.millisecond, 'select returned after ${elapsed}'
+}

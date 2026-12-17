@@ -122,19 +122,18 @@ fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
 	C.FD_SET(handle, &set)
 
 	mut tt := C.timeval{}
-	mut timeval_timeout := &tt
-
 	// infinite timeout is signaled by passing null as the timeout to
 	// select.
-	if timeout == infinite_timeout {
-		timeval_timeout = &C.timeval(nil)
-	} else {
+	mut timeval_timeout := &C.timeval(nil)
+	if timeout != infinite_timeout {
 		seconds := timeout / time.second
 		microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
 		tt = C.timeval{
 			tv_sec:  u64(seconds)
 			tv_usec: u64(microseconds)
 		}
+		// Borrow only after the assignment: ownership rejects assigning to a borrowed variable.
+		timeval_timeout = &tt
 	}
 
 	match test {
