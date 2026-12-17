@@ -42,6 +42,21 @@ fn owner_at(names []string, i int) ?Owner {
 	}
 }
 
+// Many-arm matches become a binary search over the case values.
+@[noinline]
+fn sparse_code(x int) int {
+	return match x {
+		-100 { 1 }
+		-7 { 2 }
+		0 { 3 }
+		3 { 4 }
+		9 { 5 }
+		1000 { 6 }
+		1 << 40 { 7 }
+		else { 0 }
+	}
+}
+
 struct Prim {
 	name string
 }
@@ -216,4 +231,9 @@ fn main() {
 		name: 'none'
 	} }
 	println('${owner.index} ${owner.gen} ${owner.name} ${owner.key} ${missing.name}')
+	mut codes := []int{}
+	for x in [-101, -100, -8, -7, -1, 0, 1, 3, 9, 10, 1000, 1 << 40, (1 << 40) + 1] {
+		codes << sparse_code(x)
+	}
+	println(codes.str())
 }
