@@ -14105,6 +14105,14 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				lhs = b.coerce_int_value(lhs, common)
 				rhs = b.coerce_int_value(rhs, common)
 			} else if b.is_float_type(b.value_type(lhs)) || b.is_float_type(b.value_type(rhs)) {
+				// Untyped constant arithmetic is evaluated before rounding to f32.
+				if b.value_type(lhs) == b.f64_type && b.value_type(rhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(lhs_id, false, 0) {
+					lhs = b.coerce_numeric_value(lhs, b.f32_type)
+				} else if b.value_type(rhs) == b.f64_type && b.value_type(lhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(rhs_id, false, 0) {
+					rhs = b.coerce_numeric_value(rhs, b.f32_type)
+				}
 				lhs_float_literal := b.is_float_literal_expr(lhs_id)
 				rhs_float_literal := b.is_float_literal_expr(rhs_id)
 				if lhs_float_literal && !rhs_float_literal && b.is_float_type(b.value_type(rhs)) {
@@ -14360,6 +14368,38 @@ fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) boo
 	value := strconv.parse_uint(text, base, 64) or { return false }
 	limit := if base == 10 || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
 	return value <= limit
+}
+
+// is_untyped_numeric_comparison_operand follows literal arithmetic and constant
+// initializers without crossing typed casts or ordinary local bindings.
+fn (b &Builder) is_untyped_numeric_comparison_operand(id flat.NodeId, in_const bool, depth int) bool {
+	if !b.valid_node_id(id) || depth > 64 { return false }
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.int_literal, .float_literal { return true }
+		.paren, .prefix {
+			return node.children_count == 1 && (node.kind == .paren || node.op in [
+				.plus,
+				.minus,
+			])
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+		}
+		.infix {
+			return node.children_count == 2 && node.op in [.plus, .minus, .mul, .div, .mod]
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 1), in_const, depth + 1)
+		}
+		.ident, .selector {
+			if !in_const && node.kind == .ident && b.vars.get(node.value_text()) != none {
+				return false
+			}
+			if value := b.global_constant_expr(node) {
+				return b.is_untyped_numeric_comparison_operand(value, true, depth + 1)
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 fn (b &Builder) is_float_literal_expr(id flat.NodeId) bool {
