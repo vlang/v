@@ -100,7 +100,7 @@ pub fn (c &Client) local_addr() !net.Addr {
 	c.state.mu.lock()
 	server := c.state.server
 	c.state.mu.unlock()
-	if server == unsafe { nil } {
+	if server == nil {
 		return err_not_serving
 	}
 	return server.local_addr()
@@ -255,7 +255,7 @@ pub fn (mut c Client) stop() {
 	server := c.state.server
 	c.state.server = unsafe { nil }
 	c.state.mu.unlock()
-	if server != unsafe { nil } {
+	if server != nil {
 		server.stop()
 	}
 	c.state.serve_done.wait()
@@ -291,7 +291,7 @@ pub fn (mut c Client) notify(path string) !int {
 	c.state.mu.lock()
 	server := c.state.server
 	c.state.mu.unlock()
-	if server == unsafe { nil } {
+	if server == nil {
 		return err_not_serving
 	}
 	return server.notify(path, payload, content_format)!

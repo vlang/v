@@ -143,7 +143,7 @@ pub fn public_key_curve_is_secp256r1(pk &C.mbedtls_pk_context) bool {
 // explicitly accepts MBEDTLS_PK_ECDSA verification requests against an
 // MBEDTLS_PK_ECKEY-typed key, not assumed from the type names alone.
 pub fn verify_ecdsa_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, hash []u8, signature []u8) ! {
-	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, unsafe { nil }, pk, i32(md_alg), hash.data,
+	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, nil, pk, i32(md_alg), hash.data,
 		uint(hash.len), signature.data, uint(signature.len))
 	if ret != 0 {
 		return error_with_code('net.mbedtls: ECDSA signature verification failed, mbedtls ret: ${ret}',
@@ -231,8 +231,8 @@ pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string,
 	}
 
 	mut flags := u32(0)
-	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, unsafe { nil }, &char(hostname.str),
-		&flags, unsafe { nil }, unsafe { nil })
+	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, nil, &char(hostname.str),
+		&flags, nil, nil)
 	if verify_ret != 0 {
 		return error_with_code('net.mbedtls: certificate chain verification failed, mbedtls ret: ${verify_ret}, flags: 0x${flags:x}',
 			verify_ret)
