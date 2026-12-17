@@ -59,8 +59,11 @@ pub struct RedisNull {}
 const cmd_buf_pre_allocate_len = 4096 // Initial buffer size for command building
 const resp_buf_pre_allocate_len = 8192 // Initial buffer size for response reading
 const max_skip = 64 // Max non-prefix bytes to skip when resynchronizing
-const max_bulk_string_len = 512 * 1024 * 1024 // 512 MiB: Redis' default proto-max-bulk-len
-const max_aggregate_len = 1024 * 1024 // Max elements in one array/map/set/push frame
+// Redis limits neither the element count of a reply nor (with a raised proto-max-bulk-len) the
+// size of a bulk string, so lengths are not capped. Only preallocation is bounded: a header can
+// not make the client allocate memory for data the server has not actually sent.
+const max_payload_prealloc = 64 * 1024 // Max bytes reserved up front for a bulk payload
+const max_aggregate_prealloc = 4096 // Max elements reserved up front for an aggregate frame
 
 // DB represents a Redis database connection
 pub struct DB {
@@ -636,17 +639,22 @@ pub fn (mut db DB) expire(key string, seconds int) !bool {
 	}
 }
 
-// resp_length validates a length read from a RESP header. -1 is the null
-// marker; any other negative value or a value above `max` is a protocol error,
-// so an untrusted header can never reach an allocation unchecked.
-fn resp_length(kind string, length i64, max i64) !i64 {
+// resp_length validates a length read from a RESP header. -1 is the null marker; any other
+// negative value is a protocol error, and so is a length that does not fit an `int` (it could not
+// be stored in a V array and would otherwise be truncated).
+fn resp_length(kind string, length i64) !i64 {
 	if length < -1 {
 		return ProtocolError{ message: '`${kind}()`: invalid length ${length}' }
 	}
-	if length > max {
-		return ProtocolError{ message: '`${kind}()`: length ${length} exceeds the maximum of ${max}' }
+	if length > i64(max_int) - 2 {
+		return ProtocolError{ message: '`${kind}()`: length ${length} is too large' }
 	}
 	return length
+}
+
+// aggregate_prealloc returns how many elements to reserve for an aggregate of `count` elements.
+fn aggregate_prealloc(count i64) int {
+	return if count < max_aggregate_prealloc { int(count) } else { max_aggregate_prealloc }
 }
 
 // read_response_bulk_string handles Redis bulk string responses (format: $<length>\r\n<data>\r\n)
@@ -676,41 +684,14 @@ fn (mut db DB) read_response_bulk_string() !RedisValue {
 	}
 
 	data_length := resp_length('read_response_bulk_string', db.resp_buf[0..db.resp_buf.len -
-		2].bytestr().i64(), max_bulk_string_len)!
+		2].bytestr().i64())!
 
 	// -1 -> NULL bulk string
 	if data_length == -1 {
 		return RedisNull{}
 	}
 
-	// Read payload of exactly data_length bytes
-	mut data_buf := []u8{len: int(data_length)}
-	mut total_read := 0
-	for total_read < data_buf.len {
-		mut ptr := unsafe { &data_buf[total_read] }
-		n := db.read_ptr_data(ptr, data_buf.len - total_read)!
-		if n == 0 && total_read < data_buf.len {
-			return ProtocolError{ message: '`read_response_bulk_string()`: incomplete data: read ${total_read} / ${data_buf.len} bytes' }
-		}
-		total_read += n
-	}
-
-	// Now read the trailing CRLF terminator (2 bytes) reliably
-	mut term := []u8{len: 2}
-	mut term_read := 0
-	for term_read < 2 {
-		mut ptr := unsafe { &term[term_read] }
-		n := db.read_ptr_data(ptr, 2 - term_read)!
-		if n == 0 && term_read < 2 {
-			return ProtocolError{ message: '`read_response_bulk_string()`: incomplete terminator after payload' }
-		}
-		term_read += n
-	}
-	if term[0] != `\r` || term[1] != `\n` {
-		return ProtocolError{ message: '`read_response_bulk_string()`: invalid data terminator' }
-	}
-
-	return data_buf
+	return db.read_exact_payload(int(data_length))!
 }
 
 // read_header reads a CRLF-terminated header (returns content without trailing CRLF)
@@ -735,33 +716,38 @@ fn (mut db DB) read_header() !string {
 	return db.resp_buf[0..db.resp_buf.len - 2].bytestr()
 }
 
-// read_exact_payload reads exactly n bytes + trailing CRLF and return the data bytes (without CRLF)
+// read_exact_payload reads exactly n bytes + trailing CRLF and return the data bytes (without CRLF).
+// The buffer grows with the bytes actually received, so a large announced length alone does not
+// allocate memory.
 fn (mut db DB) read_exact_payload(n int) ![]u8 {
-	if n < 0 {
+	if n < 0 || n > max_int - 2 {
 		return ProtocolError{ message: 'invalid payload length ${n}' }
 	}
-	if n > max_bulk_string_len {
-		return ProtocolError{ message: 'payload length ${n} exceeds the maximum of ${max_bulk_string_len}' }
-	}
-	mut data_buf := []u8{len: n + 2}
+	total := n + 2
+	initial_len := if total < max_payload_prealloc { total } else { max_payload_prealloc }
+	mut data_buf := []u8{len: initial_len}
 	mut total_read := 0
-	for total_read < data_buf.len {
-		remaining := data_buf.len - total_read
-		chunk_size := if remaining > 1 { 1 } else { remaining }
+	for total_read < total {
+		if total_read == data_buf.len {
+			remaining := total - data_buf.len
+			grow := if remaining < data_buf.len { remaining } else { data_buf.len }
+			unsafe { data_buf.grow_len(grow) }
+		}
+		// read straight into the unfilled tail of the buffer
 		mut chunk_ptr := unsafe { &data_buf[total_read] }
-
-		bytes_read := db.read_ptr_data(chunk_ptr, chunk_size)!
+		bytes_read := db.read_ptr_data(chunk_ptr, data_buf.len - total_read)!
 		total_read += bytes_read
 
-		if bytes_read == 0 && total_read < data_buf.len {
-			return ProtocolError{ message: '`read_exact_payload()`: incomplete data: read ${total_read} / ${data_buf.len} bytes' }
+		if bytes_read == 0 && total_read < total {
+			return ProtocolError{ message: '`read_exact_payload()`: incomplete data: read ${total_read} / ${total} bytes' }
 		}
 	}
 	// must ending with CRLF
 	if data_buf[n] != `\r` || data_buf[n + 1] != `\n` {
 		return ProtocolError{ message: '`read_exact_payload()`: invalid data terminator' }
 	}
-	return data_buf[0..n].clone()
+	data_buf.trim(n)
+	return data_buf
 }
 
 // read_resp3_boolean_payload handles RESP3 boolean (#t or #f)
@@ -799,7 +785,7 @@ fn (mut db DB) read_resp3_bignum_payload() !big.Integer {
 // read_resp3_blob_error_payload handles RESP3 blob error (!<len>\r\n<data>\r\n)
 fn (mut db DB) read_resp3_blob_error_payload() !RedisBlobError {
 	header := db.read_header()!
-	length := header.i64()
+	length := resp_length('read_resp3_blob_error_payload', header.i64())!
 	if length == -1 {
 		return RedisBlobError{
 			data: []u8{}
@@ -814,7 +800,7 @@ fn (mut db DB) read_resp3_blob_error_payload() !RedisBlobError {
 // read_resp3_verbatim_payload handles RESP3 verbatim (=<len>\r\n<fmt>:<data>\r\n)
 fn (mut db DB) read_resp3_verbatim_payload() !RedisVerbatim {
 	header := db.read_header()!
-	length := header.i64()
+	length := resp_length('read_resp3_verbatim_payload', header.i64())!
 	if length == -1 {
 		return RedisVerbatim{
 			format: ''
@@ -842,14 +828,14 @@ fn (mut db DB) read_resp3_verbatim_payload() !RedisVerbatim {
 // Try to return map[string]RedisValue when keys are string-like, otherwise return RedisMap
 fn (mut db DB) read_resp3_map_payload() !RedisValue {
 	header := db.read_header()!
-	count := resp_length('read_resp3_map_payload', header.i64(), max_aggregate_len)!
+	count := resp_length('read_resp3_map_payload', header.i64())!
 	if count == -1 {
 		return RedisNull{}
 	}
 	if count == 0 {
 		return map[string]RedisValue{}
 	}
-	mut pairs := []RedisValue{cap: int(count) * 2}
+	mut pairs := []RedisValue{cap: aggregate_prealloc(count) * 2}
 	for _ in 0 .. count {
 		key := db.read_response_value(true)!
 		val := db.read_response_value(true)!
@@ -884,7 +870,7 @@ fn (mut db DB) read_resp3_map_payload() !RedisValue {
 // key is encountered, this treats it as an error (attributes are expected to be string-keyed).
 fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 	header := db.read_header()!
-	count := resp_length('read_resp3_attr_payload', header.i64(), max_aggregate_len)!
+	count := resp_length('read_resp3_attr_payload', header.i64())!
 	if count == -1 {
 		return RedisNull{}
 	}
@@ -913,13 +899,13 @@ fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 // read_resp3_set_payload handles RESP3 set (~)
 fn (mut db DB) read_resp3_set_payload() !RedisSet {
 	header := db.read_header()!
-	count := resp_length('read_resp3_set_payload', header.i64(), max_aggregate_len)!
+	count := resp_length('read_resp3_set_payload', header.i64())!
 	if count == -1 {
 		return RedisSet{
 			elements: []RedisValue{}
 		}
 	}
-	mut elems := []RedisValue{cap: int(count)}
+	mut elems := []RedisValue{cap: aggregate_prealloc(count)}
 	for _ in 0 .. count {
 		elems << db.read_response_value(true)!
 	}
@@ -931,13 +917,13 @@ fn (mut db DB) read_resp3_set_payload() !RedisSet {
 // read_resp3_push_payload handles RESP3 push (>) - array-like
 fn (mut db DB) read_resp3_push_payload() !RedisPush {
 	header := db.read_header()!
-	count := resp_length('read_resp3_push_payload', header.i64(), max_aggregate_len)!
+	count := resp_length('read_resp3_push_payload', header.i64())!
 	if count == -1 {
 		return RedisPush{
 			elements: []RedisValue{}
 		}
 	}
-	mut elems := []RedisValue{cap: int(count)}
+	mut elems := []RedisValue{cap: aggregate_prealloc(count)}
 	for _ in 0 .. count {
 		elems << db.read_response_value(true)!
 	}
@@ -1025,8 +1011,7 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return ProtocolError{ message: '`read_response_array()`: array header too short' }
 	}
 
-	array_len := resp_length('read_response_array', db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64(),
-		max_aggregate_len)!
+	array_len := resp_length('read_response_array', db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64())!
 
 	if array_len == -1 {
 		return RedisNull{}
@@ -1035,7 +1020,7 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return []RedisValue{}
 	}
 
-	mut elements := []RedisValue{cap: int(array_len)}
+	mut elements := []RedisValue{cap: aggregate_prealloc(array_len)}
 	for _ in 0 .. array_len {
 		element := db.read_response_value(true) or {
 			return err

@@ -421,13 +421,65 @@ fn test_resp_lengths_below_null_are_protocol_errors() {
 	}
 }
 
-fn test_resp_lengths_above_the_maximum_are_protocol_errors() {
-	for frame in ['$${max_bulk_string_len + 1}\r\n', '*${max_aggregate_len + 1}\r\n'] {
-		mut db := protocol_db_with_response(frame, 2)!
+fn protocol_send_large_response(mut server net.TcpConn, response string) {
+	defer { server.close() or {} }
+	server.write_string(response) or { panic(err) }
+}
+
+// protocol_db_with_large_response writes `response` from a separate thread, so a reply larger
+// than the socket buffers can be read while it is still being sent.
+fn protocol_db_with_large_response(response string, version int) !(DB, thread) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	address := listener.addr()!
+	mut client := net.dial_tcp(address.str())!
+	client.set_read_timeout(10 * time.second)
+	mut server := listener.accept()!
+	server.set_write_timeout(10 * time.second)
+	writer := spawn protocol_send_large_response(mut server, response)
+	return DB{
+		version: version
+		conn:    client
+	}, writer
+}
+
+fn test_resp_aggregates_with_more_than_a_million_elements_are_accepted() {
+	// Redis does not limit the element count of a reply: LRANGE, KEYS, SMEMBERS or HGETALL on a
+	// large data set return more than 1M elements.
+	count := 1_048_586
+	for prefix in ['*', '~'] {
+		mut db, writer := protocol_db_with_large_response('${prefix}${count}\r\n' +
+			':1\r\n'.repeat(count), 3)!
+		value := db.read_response()!
+		elements := match value {
+			[]RedisValue { value }
+			RedisSet { value.elements }
+			else { []RedisValue{} }
+		}
+		assert elements.len == count
+		assert elements[0] as i64 == 1
+		assert elements[count - 1] as i64 == 1
+		writer.wait()
+		db.close() or {}
+	}
+}
+
+fn test_resp_large_bulk_string_is_read_completely() {
+	payload := 'abcdefgh'.repeat(40_000) // larger than the initial payload buffer
+	mut db, writer := protocol_db_with_large_response('$${payload.len}\r\n${payload}\r\n', 2)!
+	assert db.read_response()! as []u8 == payload.bytes()
+	writer.wait()
+	db.close() or {}
+}
+
+fn test_resp_announced_lengths_beyond_the_sent_data_are_errors() {
+	// A huge announced length must neither be truncated to a small `int` (2^32 + 3 used to read
+	// just `abc`) nor allocate the announced size before the data arrives.
+	for frame in ['$4294967299\r\nabc\r\n', '!4294967299\r\nabc\r\n', '=4294967299\r\ntxt:abc\r\n',
+		'$1099511627776\r\nabc\r\n'] {
+		mut db := protocol_db_with_response(frame, 3)!
 		if value := db.read_response() {
-			assert false, 'oversized length in ${frame} was accepted: ${value}'
-		} else {
-			assert err is ProtocolError
+			assert false, 'truncated payload in ${frame} was accepted: ${value}'
 		}
 		db.close() or {}
 	}
