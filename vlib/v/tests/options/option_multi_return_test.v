@@ -72,3 +72,25 @@ fn test_none_ret() {
 	assert b == none
 	assert c == 1
 }
+
+fn tuple_explicit_option() ?(?int, ?int) {
+	return ?int(1), none
+}
+
+fn tuple_explicit_option_with_defer(mut calls []int) ?(?int, ?int) {
+	defer {
+		calls << 2
+	}
+	return ?int(1), none
+}
+
+fn test_multi_return_of_explicit_options() {
+	a, b := tuple_explicit_option()?
+	assert a? == 1
+	assert b == none
+	mut calls := []int{}
+	c, d := tuple_explicit_option_with_defer(mut calls)?
+	assert c? == 1
+	assert d == none
+	assert calls == [2]
+}
