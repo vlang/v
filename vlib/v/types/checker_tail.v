@@ -10675,12 +10675,10 @@ fn (tc &TypeChecker) thread_wait_return_type(t Type) ?Type {
 }
 
 // fixed_array_lowered_methods lists the builtin array methods the transform
-// actually lowers for fixed-array receivers (it copies the fixed array into a
-// dynamic temp and re-dispatches). Methods outside this list stay rejected:
-// in-place mutators like `sort` would silently modify the temp copy, and
-// `first`/`last`/`pop` are not fixed-array methods in V.
+// supports for fixed-array receivers. In-place mutators like `sort` are excluded
+// because adapting the receiver through a dynamic array could modify a copy.
 const fixed_array_lowered_methods = ['contains', 'index', 'last_index', 'any', 'all', 'count',
-	'map', 'filter', 'str', 'wait']!
+	'map', 'filter', 'str', 'wait', 'first', 'last']!
 
 fn receiver_is_fixed_array(t &Type) bool {
 	return match t {
