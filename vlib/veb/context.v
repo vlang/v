@@ -29,13 +29,17 @@ pub enum RedirectType {
 	permanent_redirect = int(http.Status.permanent_redirect)
 }
 
-// MiddlewareHeaderSnapshot records the representation headers of a finalized
-// response before after-middleware runs. A replacement send can then keep
-// headers the middleware prepared instead of deleting them as leftovers.
+// MiddlewareHeaderSnapshot remembers the representation header values of a
+// finalized response while after-middleware runs. The headers stay readable
+// and writable on `ctx.res.header`; the snapshot only lets a replacement send
+// tell the superseded response's values apart from values the middleware
+// wrote, so it can drop the former and keep the latter.
 struct MiddlewareHeaderSnapshot {
 	taken bool
 mut:
-	headers map[string]string
+	// values holds the exact value strings stored on the response when the
+	// snapshot was taken (fresh clones, see mark_response_headers).
+	values []string
 }
 
 // The Context struct represents the Context which holds the HTTP request and response.
@@ -85,10 +89,9 @@ mut:
 	// lets a replacement clear its stale representation headers anyway, while
 	// first sends keep honoring pre-set headers.
 	response_sent bool
-	// middleware_header_snapshot stashes the superseded response's
-	// representation headers while after-middleware runs (see
-	// stash_response_headers), so explicit middleware writes are never
-	// mistaken for stale leftovers.
+	// middleware_header_snapshot marks the handler response's representation
+	// header values while after-middleware runs (see mark_response_headers),
+	// so explicit middleware writes are never mistaken for stale leftovers.
 	middleware_header_snapshot MiddlewareHeaderSnapshot
 	// Deferred response state, armed by `Context.after`: `deferred_cb` runs no
 	// sooner than `deferred_ms` milliseconds after the handler returns, with
@@ -251,77 +254,75 @@ fn representation_response_headers() []http.CommonHeader {
 		.accept_ranges, .etag, .last_modified, .vary]
 }
 
-// representation_header reads a representation header of the response being
-// finalized: the live value when present, else the value stashed before
-// after-middleware ran. Middleware that inspects the handler's representation
-// (access logging, compression) uses this while the headers are stashed.
-fn (ctx &Context) representation_header(header http.CommonHeader) ?string {
-	if value := ctx.res.header.get(header) {
-		return value
-	}
-	if ctx.middleware_header_snapshot.taken {
-		if value := ctx.middleware_header_snapshot.headers[header.str()] {
-			return value
-		}
-	}
-	return none
-}
-
-// stash_response_headers removes the superseded response's representation
-// headers and remembers them while after-middleware runs. Middleware then
-// writes onto a clean slate: a header it sets afterwards is explicit even when
-// it repeats the old value, which value equality could not tell apart. The
-// body and file transfer stay intact for framing middleware, and the stash is
-// readable (see access_log_bytes) so readers lose nothing.
-fn (mut ctx Context) stash_response_headers() {
+// mark_response_headers runs before after-middleware. It re-stores every
+// representation header value as a fresh clone and remembers those clones.
+// The header values stay readable and editable as they were; a value the
+// middleware writes afterwards is a different string, even when it repeats
+// the old text, so a replacement send can tell it apart from a leftover.
+fn (mut ctx Context) mark_response_headers() {
 	mut snap := MiddlewareHeaderSnapshot{
-		taken:   true
-		headers: map[string]string{}
+		taken: true
 	}
 	for header in representation_response_headers() {
-		if value := ctx.res.header.get(header) {
-			snap.headers[header.str()] = value
-			ctx.res.header.delete(header)
+		values := ctx.res.header.values(header)
+		if values.len == 0 {
+			continue
+		}
+		if values.len == 1 {
+			// set replaces the field in place, keeping the header order.
+			marked := values[0].clone()
+			ctx.res.header.set(header, marked)
+			snap.values << marked
+			continue
+		}
+		ctx.res.header.delete(header)
+		for value in values {
+			marked := value.clone()
+			ctx.res.header.add(header, marked)
+			snap.values << marked
 		}
 	}
 	ctx.middleware_header_snapshot = snap
 }
 
-// restore_response_headers puts back stashed headers the middleware did not
-// set, for when no replacement response was sent. A header the middleware set
-// (even to the old value) stays as the middleware left it.
-fn (mut ctx Context) restore_response_headers() {
+// is_marked_header_value reports whether `value` is one of the exact strings
+// mark_response_headers stored, i.e. a value the middleware did not write.
+fn (ctx &Context) is_marked_header_value(value string) bool {
+	for marked in ctx.middleware_header_snapshot.values {
+		if marked.len == value.len && marked.str == value.str {
+			return true
+		}
+	}
+	return false
+}
+
+// drop_marked_response_headers removes the superseded response's
+// representation header values before a replacement is prepared, keeping
+// the values the after-middleware wrote.
+fn (mut ctx Context) drop_marked_response_headers() {
 	for header in representation_response_headers() {
-		key := header.str()
-		if key !in ctx.middleware_header_snapshot.headers {
+		values := ctx.res.header.values(header)
+		if values.len == 0 {
 			continue
 		}
-		stashed := ctx.middleware_header_snapshot.headers[key]
-		if header == .vary {
-			// Vary is additive: keep the fields middleware added and restore
-			// stashed fields it did not re-set.
-			mut present := map[string]bool{}
-			for value in ctx.res.header.values(.vary) {
-				for field in value.split(',') {
-					present[field.trim_space().to_lower()] = true
-				}
+		mut kept := []string{cap: values.len}
+		for value in values {
+			if !ctx.is_marked_header_value(value) {
+				kept << value
 			}
-			for field in stashed.split(',') {
-				f := field.trim_space()
-				if f != '' && f.to_lower() !in present {
-					ctx.res.header.add(.vary, f)
-				}
-			}
+		}
+		if kept.len == values.len {
 			continue
 		}
-		if !ctx.res.header.contains(header) {
-			ctx.res.header.set(header, stashed)
+		ctx.res.header.delete(header)
+		for value in kept {
+			ctx.res.header.add(header, value)
 		}
 	}
 	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
 }
 
-fn (mut ctx Context) discard_response_headers_snapshot() {
+fn (mut ctx Context) clear_response_header_marks() {
 	ctx.middleware_header_snapshot = MiddlewareHeaderSnapshot{}
 }
 
@@ -341,10 +342,11 @@ fn (mut ctx Context) discard_superseded_response() bool {
 		ctx.already_compressed = false
 		ctx.response_sent = false
 		ctx.release_response_body()
-		if !ctx.middleware_header_snapshot.taken {
-			// During after-middleware the old headers are already stashed
-			// (stash_response_headers), so anything present belongs to the
-			// replacement. Outside it, these are stale leftovers.
+		if ctx.middleware_header_snapshot.taken {
+			// During after-middleware only the marked values are leftovers;
+			// anything else was written by the middleware for its replacement.
+			ctx.drop_marked_response_headers()
+		} else {
 			for header in representation_response_headers() {
 				ctx.res.header.delete(header)
 			}
@@ -409,12 +411,7 @@ pub fn (mut ctx Context) send_response_to_client(mimetype string, response strin
 	if custom_mimetype != '' {
 		ctx.res.header.set(.content_type, custom_mimetype)
 	}
-	if !response_allows_body(ctx.res.status_code) {
-		ctx.res.header.delete(.content_length)
-		ctx.release_response_body()
-		ctx.owned_response_body = unsafe { nil }
-	} else if !ctx.res.header.contains(.content_length)
-		&& response_sends_body(ctx.res.status_code) {
+	if !ctx.res.header.contains(.content_length) && response_sends_body(ctx.res.status_code) {
 		ctx.res.header.set(.content_length, ctx.res.body.len.str())
 	}
 	// send veb's closing headers

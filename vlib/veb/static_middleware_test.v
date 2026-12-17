@@ -2,6 +2,7 @@ module veb
 
 import compress.gzip
 import net.http
+import net.urllib
 import os
 
 struct StaticMiddlewareContext {
@@ -661,9 +662,9 @@ fn (app &CompressionMetadataApp) metadata(mut ctx CompressionMetadataContext) Re
 	return ctx.text('compressible body '.repeat(20))
 }
 
-fn test_after_middleware_compression_sees_stashed_metadata() {
-	// The gzip middleware runs after the handler response is stashed: it must
-	// still see the handler's Vary field, ETag and content type.
+fn test_after_middleware_compression_sees_handler_metadata() {
+	// The gzip middleware runs after the handler response: it must see the
+	// handler's Vary field, ETag and content type.
 	mut app := &CompressionMetadataApp{}
 	app.use(encode_gzip[CompressionMetadataContext]())
 	routes := generate_routes[CompressionMetadataApp, CompressionMetadataContext](app) or {
@@ -685,4 +686,109 @@ fn test_after_middleware_compression_sees_stashed_metadata() {
 	assert completed.res.header.get(.etag) or { '' } == 'W/"identity"'
 	decoded := gzip.decompress(completed.res.body.bytes()) or { panic(err) }
 	assert decoded.bytestr() == 'compressible body '.repeat(20)
+}
+
+struct HeaderReadContext {
+	Context
+mut:
+	seen_content_type   string
+	seen_content_length string
+	seen_etag           string
+}
+
+@[heap]
+struct HeaderReadApp {
+	Middleware[HeaderReadContext]
+}
+
+@['/page'; get]
+fn (app &HeaderReadApp) page(mut ctx HeaderReadContext) Result {
+	ctx.set_header(.etag, '"abc"')
+	return ctx.html('<p>hi</p>')
+}
+
+// header_read_after records the handler's representation headers, the way
+// logging or per-type cache middleware inspects them.
+fn header_read_after(mut ctx HeaderReadContext) bool {
+	ctx.seen_content_type = ctx.res.header.get(.content_type) or { 'none' }
+	ctx.seen_content_length = ctx.res.header.get(.content_length) or { 'none' }
+	ctx.seen_etag = ctx.res.header.get(.etag) or { 'none' }
+	return true
+}
+
+fn test_after_middleware_reads_the_handler_representation_headers() {
+	mut app := &HeaderReadApp{}
+	app.use(handler: header_read_after, after: true)
+	routes := generate_routes[HeaderReadApp, HeaderReadContext](app) or { panic(err) }
+	mut ctx := HeaderReadContext{
+		req: http.Request{
+			method: .get
+			url:    '/page'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}
+	}
+	url := urllib.parse('/page') or { panic(err) }
+	handle_route[HeaderReadApp, HeaderReadContext](mut app, mut ctx, url, 'localhost', &routes)
+	assert ctx.seen_content_type == 'text/html'
+	assert ctx.seen_content_length == '<p>hi</p>'.len.str()
+	assert ctx.seen_etag == '"abc"'
+	assert ctx.res.body == '<p>hi</p>'
+	assert ctx.res.header.get(.etag) or { '' } == '"abc"'
+}
+
+struct HeaderDeleteContext {
+	Context
+}
+
+@[heap]
+struct HeaderDeleteApp {
+	Middleware[HeaderDeleteContext]
+}
+
+@['/page'; get]
+fn (app &HeaderDeleteApp) page(mut ctx HeaderDeleteContext) Result {
+	ctx.set_header(.etag, '"abc"')
+	ctx.set_header(.last_modified, 'Wed, 21 Oct 2015 07:28:00 GMT')
+	ctx.res.header.set(.vary, 'Origin')
+	return ctx.html('<p>hi</p>')
+}
+
+// header_delete_after strips validators and Vary without sending a
+// replacement; the deletions must reach the client.
+fn header_delete_after(mut ctx HeaderDeleteContext) bool {
+	ctx.res.header.delete(.etag)
+	ctx.res.header.delete(.last_modified)
+	ctx.res.header.delete(.vary)
+	return true
+}
+
+fn test_after_middleware_header_deletions_are_kept() {
+	mut app := &HeaderDeleteApp{}
+	app.use(handler: header_delete_after, after: true)
+	routes := generate_routes[HeaderDeleteApp, HeaderDeleteContext](app) or { panic(err) }
+	completed := handle_request_and_route[HeaderDeleteApp, HeaderDeleteContext](mut app,
+		http.Request{
+			method: .get
+			url:    '/page'
+			header: http.new_header_from_map({
+				http.CommonHeader.host: 'localhost'
+			})
+		}, 0, RequestParams{ routes: &routes })
+	assert completed.res.body == '<p>hi</p>'
+	assert !completed.res.header.contains(.etag)
+	assert !completed.res.header.contains(.last_modified)
+	assert !completed.res.header.contains(.vary)
+	assert completed.res.header.get(.content_type) or { '' } == 'text/html'
+
+	mut raw_app := &HeaderDeleteApp{}
+	raw_app.use(handler: header_delete_after, after: true)
+	out := handle_raw[HeaderDeleteApp, HeaderDeleteContext](mut raw_app,
+		'GET /page HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n'.bytes()).bytestr()
+	resp := http.parse_response(out) or { panic(err) }
+	assert resp.body == '<p>hi</p>'
+	assert !resp.header.contains(.etag)
+	assert !resp.header.contains(.last_modified)
+	assert !resp.header.contains(.vary)
 }
