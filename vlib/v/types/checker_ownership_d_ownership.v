@@ -1449,7 +1449,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	if own & ownership_summary_sum_value_transfer_sources != 0 {
 		for expr, source in src.sum_value_transfer_sources {
-			dst.sum_value_transfer_sources[expr] = source
+			// map values are copied by header, not by bytes; the source may live in
+			// the disposable round arena that is released right after this merge.
+			dst.sum_value_transfer_sources[expr] = source.clone()
 		}
 	}
 	if own & ownership_summary_value_receiver_methods != 0 {
@@ -4485,6 +4487,37 @@ fn (mut tc TypeChecker) ownership_register_fn_param_mut_alias(name string, param
 	tc.ownership_state().ownership_fn_param_mut[name] = params.clone()
 }
 
+// ownership_prescan_round_fork returns the checker that runs one prescan round in
+// a disposable arena. A round registers fn literals in the item index maps, so the
+// fork gets private copies: shared map buffers would receive keys from the round
+// arena, or grow into storage that this checker never sees.
+fn (mut tc TypeChecker) ownership_prescan_round_fork() &TypeChecker {
+	mut r := tc.fork_for_parallel_check()
+	r.verbose = tc.verbose
+	r.ownership_return_item_by_name = tc.ownership_return_item_by_name.clone()
+	r.ownership_param_item_by_name = tc.ownership_param_item_by_name.clone()
+	return r
+}
+
+// ownership_prescan_round_promote copies the item index entries that the round `r`
+// added back into this checker. Call it after leaving the round arena: inserting a
+// new key clones the key into the current arena.
+fn (mut tc TypeChecker) ownership_prescan_round_promote(r &TypeChecker) {
+	ownership_promote_item_indexes(mut tc.ownership_return_item_by_name, r.ownership_return_item_by_name)
+	ownership_promote_item_indexes(mut tc.ownership_param_item_by_name, r.ownership_param_item_by_name)
+}
+
+fn ownership_promote_item_indexes(mut dst map[string]int, src map[string]int) {
+	for name, item_idx in src {
+		if existing := dst[name] {
+			if existing == item_idx {
+				continue
+			}
+		}
+		dst[name] = item_idx
+	}
+}
+
 fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem, max_rounds int) {
 	if items.len == 0 {
 		return
@@ -4501,6 +4534,22 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 	mut not_converged_idx := -1
 	for {
 		rounds++
+		// One round allocates a fresh set of maps for every function. Keep those
+		// scratch allocations in a disposable arena, and promote only the inferred
+		// results before releasing it; otherwise a round over ~18k functions stays
+		// live for the whole compilation in a `-prealloc` compiler. The round can
+		// only use its own arena when forks get private interners; otherwise types
+		// interned by the round would be freed while tc's interner still holds them.
+		mut r := tc
+		round_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
+		if round_scope != unsafe { nil } {
+			r = tc.ownership_prescan_round_fork()
+			// Retain dependencies recorded in earlier rounds: later rounds scan only
+			// pending functions, so callers that are not scanned this round must
+			// still be queued when one of their callees changes.
+			r.ownership_return_edges = tc.ownership_return_edges.clone()
+			r.ownership_return_record_calls = true
+		}
 		mut scanned_items := 0
 		mut changed_items := []int{}
 		for item_idx := items.len - 1; item_idx >= 0; item_idx-- {
@@ -4512,58 +4561,73 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				break
 			}
 			scanned_items++
-			tc.ownership_return_current_item = item_idx
-			tc.ownership_return_item_changed = false
+			r.ownership_return_current_item = item_idx
+			r.ownership_return_item_changed = false
 			item := items[item_idx]
-			item_before := tc.ownership_return_prescan_fn_state_count(item.name)
-			tc.cur_file = item.file
-			tc.cur_module = item.module
-			if !isnil(tc.body_resolve_memo) {
-				tc.body_resolve_memo.begin(item.range_lo, item.idx)
+			item_before := r.ownership_return_prescan_fn_state_count(item.name)
+			r.cur_file = item.file
+			r.cur_module = item.module
+			if !isnil(r.body_resolve_memo) {
+				r.body_resolve_memo.begin(item.range_lo, item.idx)
 			}
-			node := tc.a.nodes[item.idx]
+			node := r.a.nodes[item.idx]
 			if node.typ == 0 || node.typ == flat.source_type_void {
 				if scan_sum_storage {
-					previous_fn := tc.ownership_state().cur_fn
-					tc.ownership_state().cur_fn = item.name
-					tc.ownership_prescan_sum_local_returns(item.name, node)
-					tc.ownership_state().cur_fn = previous_fn
+					previous_fn := r.ownership_state().cur_fn
+					r.ownership_state().cur_fn = item.name
+					r.ownership_prescan_sum_local_returns(item.name, node)
+					r.ownership_state().cur_fn = previous_fn
 				}
 				continue
 			}
-			tc.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
-			if tc.ownership_return_item_changed
-				|| tc.ownership_return_prescan_fn_state_count(item.name) != item_before {
+			r.ownership_prescan_fn_return_node(item.name, node, scan_sum_storage)
+			if r.ownership_return_item_changed
+				|| r.ownership_return_prescan_fn_state_count(item.name) != item_before {
 				changed_items << item_idx
 			}
 		}
-		if not_converged_idx >= 0 {
-			break
-		}
-		tc.timing_profile('  [ttime]   ownership return round ${rounds}: ${scanned_items} scanned, ${changed_items.len} changed')
-		if changed_items.len == 0 {
-			break
-		}
-		pending = []bool{len: items.len}
-		mut queued := 0
-		mut changed_set := []bool{len: items.len}
-		for changed_idx in changed_items {
-			changed_set[changed_idx] = true
-		}
-		for edge in tc.ownership_return_edges {
-			callee_idx := int(edge >> 32)
-			if !changed_set[callee_idx] {
-				continue
+		// Detach before building the next round's state so those allocations
+		// go to the parent arena; the scope's storage stays readable until freed.
+		check_worker_scope_leave(round_scope)
+		mut done := not_converged_idx >= 0
+		mut next_pending := pending
+		if !done {
+			r.timing_profile('  [ttime]   ownership return round ${rounds}: ${scanned_items} scanned, ${changed_items.len} changed')
+			if changed_items.len == 0 {
+				done = true
+			} else {
+				next_pending = []bool{len: items.len}
+				mut queued := 0
+				mut changed_set := []bool{len: items.len}
+				for changed_idx in changed_items {
+					changed_set[changed_idx] = true
+				}
+				for edge in r.ownership_return_edges {
+					callee_idx := int(edge >> 32)
+					if !changed_set[callee_idx] {
+						continue
+					}
+					caller_idx := int(edge & 0xffff_ffff)
+					if !next_pending[caller_idx] {
+						next_pending[caller_idx] = true
+						queued++
+					}
+				}
+				if queued == 0 {
+					done = true
+				}
 			}
-			caller_idx := int(edge & 0xffff_ffff)
-			if !pending[caller_idx] {
-				pending[caller_idx] = true
-				queued++
-			}
 		}
-		if queued == 0 {
+		if round_scope != unsafe { nil } {
+			tc.ownership_return_edges = r.ownership_return_edges.clone()
+			tc.ownership_prescan_round_promote(r)
+			tc.ownership_merge_parallel_check_worker(r)
+			check_worker_scope_free(round_scope)
+		}
+		if done {
 			break
 		}
+		pending = next_pending.clone()
 	}
 	tc.ownership_return_record_calls = false
 	tc.ownership_return_current_item = -1
@@ -6953,8 +7017,14 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 	mut not_converged_idx := -1
 	for {
 		rounds++
-		tc.ownership_param_changed_items = []bool{len: items.len}
-		tc.ownership_param_track_changes = true
+		mut r := tc
+		// See ownership_prescan_fn_returns: a round arena needs private fork interners.
+		round_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
+		if round_scope != unsafe { nil } {
+			r = tc.ownership_prescan_round_fork()
+		}
+		r.ownership_param_changed_items = []bool{len: items.len}
+		r.ownership_param_track_changes = true
 		mut scanned_items := 0
 		for item_idx, item in items {
 			if !pending[item_idx] {
@@ -6965,29 +7035,41 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 				break
 			}
 			scanned_items++
-			tc.ownership_param_current_item = item_idx
-			tc.cur_file = item.file
-			tc.cur_module = item.module
-			if !isnil(tc.body_resolve_memo) {
-				tc.body_resolve_memo.begin(item.range_lo, item.idx)
+			r.ownership_param_current_item = item_idx
+			r.cur_file = item.file
+			r.cur_module = item.module
+			if !isnil(r.body_resolve_memo) {
+				r.body_resolve_memo.begin(item.range_lo, item.idx)
 			}
-			tc.ownership_prescan_fn_owned_call_params(item.name, tc.a.nodes[item.idx])
+			r.ownership_prescan_fn_owned_call_params(item.name, r.a.nodes[item.idx])
 		}
-		tc.ownership_param_track_changes = false
-		if not_converged_idx >= 0 {
+		r.ownership_param_track_changes = false
+		check_worker_scope_leave(round_scope)
+		mut done := not_converged_idx >= 0
+		mut next_pending := pending
+		if !done {
+			mut changed_items := 0
+			for changed in r.ownership_param_changed_items {
+				if changed {
+					changed_items++
+				}
+			}
+			r.timing_profile('  [ttime]   ownership params round ${rounds}: ${scanned_items} scanned, ${changed_items} changed')
+			if changed_items == 0 {
+				done = true
+			} else {
+				next_pending = r.ownership_param_changed_items.clone()
+			}
+		}
+		if round_scope != unsafe { nil } {
+			tc.ownership_prescan_round_promote(r)
+			tc.ownership_merge_parallel_check_worker(r)
+			check_worker_scope_free(round_scope)
+		}
+		if done {
 			break
 		}
-		mut changed_items := 0
-		for changed in tc.ownership_param_changed_items {
-			if changed {
-				changed_items++
-			}
-		}
-		tc.timing_profile('  [ttime]   ownership params round ${rounds}: ${scanned_items} scanned, ${changed_items} changed')
-		if changed_items == 0 {
-			break
-		}
-		pending = tc.ownership_param_changed_items.clone()
+		pending = next_pending.clone()
 	}
 	tc.ownership_param_track_changes = false
 	tc.ownership_param_current_item = -1
