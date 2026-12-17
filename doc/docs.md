@@ -4873,6 +4873,7 @@ fn (c Color) str() string {
 ### Dumping expressions at runtime
 
 You can dump/trace the value of any V expression using `dump(expr)`.
+The expression and closing parenthesis can be on separate lines.
 For example, save this code sample as `factorial.v`, then run it with
 `v run factorial.v`:
 
