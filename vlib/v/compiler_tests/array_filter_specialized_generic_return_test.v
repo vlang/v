@@ -3,12 +3,12 @@ import v.tempname
 
 fn test_array_filter_uses_specialized_generic_call_return_type() {
 	exe_suffix := $if windows { '.exe' } $else { '' }
-	dir := os.join_path(os.vtmp_dir(), 'v3_array_filter_specialized_generic_return_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_array_filter_specialized_generic_return_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	src_path := os.join_path(dir, 'v3_array_filter_specialized_generic_return_test_program.v')
+	src_path := os.join_path(dir, 'v_array_filter_specialized_generic_return_test_program.v')
 	os.write_file(src_path, '
 import arrays { flat_map, flat_map_indexed, map_indexed }
 

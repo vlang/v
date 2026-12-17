@@ -1,0 +1,14 @@
+module main
+
+struct Empty {}
+
+struct Container {
+	value Empty
+	count int
+}
+
+const evaluated_size = $comptime(sizeof(Container)) // meta-error
+
+fn main() {
+	assert evaluated_size == sizeof(Container)
+}

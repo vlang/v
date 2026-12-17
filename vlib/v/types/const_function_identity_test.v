@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn test_const_cycle_check_still_checks_function_arguments() {
-	path := os.join_path(os.vtmp_dir(), 'v3_const_function_cycle_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_const_function_cycle_${os.getpid()}.v')
 	os.write_file(path, 'const answer = answer(answer)\nfn answer(x int) int { return x }\nfn main() {}\n')!
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -62,7 +62,7 @@ fn test_namespace_constant_keeps_its_type_and_storage_identity() {
 }
 
 fn test_namespace_constant_precedence_preserves_direct_calls_and_function_values() {
-	root := os.join_path(os.vtmp_dir(), 'v3_const_function_namespace_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_const_function_namespace_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dependency := os.join_path(root, 'answer.v')

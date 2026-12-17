@@ -11,6 +11,8 @@ Package Management Utilities:
 
   outdated  List all installed modules that need updates.
 
+  audit     Check installed modules for known security advisories.
+
   remove    Removes all listed PACKAGEs.
 
   search    Searches https://vpm.vlang.io/ for matching KEYWORDs and displays the details

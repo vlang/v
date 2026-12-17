@@ -3,10 +3,10 @@ module driver
 // Helpers for generated C, native source files, and compiler arguments.
 // Header contents and preprocessor output must never be passed here.
 
-// v3_c_skip_comment returns the position after the comment that starts at `start`
+// v_c_skip_comment returns the position after the comment that starts at `start`
 // in `text`, or `start` when none starts there. A comment that does not end ends
 // with the text.
-fn v3_c_skip_comment(text string, start int) int {
+fn v_c_skip_comment(text string, start int) int {
 	if start + 1 >= text.len || text[start] != `/` {
 		return start
 	}
@@ -21,9 +21,9 @@ fn v3_c_skip_comment(text string, start int) int {
 	return start
 }
 
-// v3_c_skip_literal returns the position after the string or character literal
+// v_c_skip_literal returns the position after the string or character literal
 // that starts at `start` in `text`. A literal ends with its line at the latest.
-fn v3_c_skip_literal(text string, start int) int {
+fn v_c_skip_literal(text string, start int) int {
 	quote := text[start]
 	mut i := start + 1
 	for i < text.len && text[i] != quote && text[i] != `\n` {
@@ -35,9 +35,9 @@ fn v3_c_skip_literal(text string, start int) int {
 	return if i < text.len && text[i] == quote { i + 1 } else { i }
 }
 
-// v3_c_skip_number returns the position after the number that starts at `start`
+// v_c_skip_number returns the position after the number that starts at `start`
 // in `text`. A number takes letters and dots, and a `'` between two of its digits.
-fn v3_c_skip_number(text string, start int) int {
+fn v_c_skip_number(text string, start int) int {
 	mut i := start
 	for i < text.len && (text[i].is_alnum() || text[i] in [`_`, `.`]
 		|| (text[i] == `'` && i + 1 < text.len && text[i + 1].is_alnum())) {
@@ -46,9 +46,9 @@ fn v3_c_skip_number(text string, start int) int {
 	return i
 }
 
-// v3_c_identifier_end returns the position after the identifier that starts at
+// v_c_identifier_end returns the position after the identifier that starts at
 // `start` in `text`, or `start` when none starts there.
-fn v3_c_identifier_end(text string, start int) int {
+fn v_c_identifier_end(text string, start int) int {
 	if start >= text.len || !(text[start] == `_` || text[start].is_letter()) {
 		return start
 	}
@@ -59,22 +59,22 @@ fn v3_c_identifier_end(text string, start int) int {
 	return i
 }
 
-// v3_c_identifiers returns the identifiers of the C `text`, in their order: what is
+// v_c_text_identifiers returns the identifiers of the C `text`, in their order: what is
 // in a comment or in a literal, or part of a number, is none.
-fn v3_c_identifiers(text string) []string {
+fn v_c_text_identifiers(text string) []string {
 	mut names := []string{}
 	mut i := 0
 	for i < text.len {
 		c := text[i]
 		if c == `/` {
-			after := v3_c_skip_comment(text, i)
+			after := v_c_skip_comment(text, i)
 			i = if after > i { after } else { i + 1 }
 		} else if c in [`"`, `'`] {
-			i = v3_c_skip_literal(text, i)
+			i = v_c_skip_literal(text, i)
 		} else if c.is_digit() {
-			i = v3_c_skip_number(text, i)
+			i = v_c_skip_number(text, i)
 		} else if c == `_` || c.is_letter() {
-			end := v3_c_identifier_end(text, i)
+			end := v_c_identifier_end(text, i)
 			names << text[i..end]
 			i = end
 		} else {

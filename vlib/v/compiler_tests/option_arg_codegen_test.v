@@ -3,10 +3,10 @@ import v.tempname
 
 fn option_arg_workspace(name string) (string, string) {
 	token := tempname.unique_token()
-	dir := os.join_path(os.vtmp_dir(), 'v3_option_arg_${token}')
+	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${token}')
 	os.mkdir(dir) or { panic(err) }
 	// Retained C files use the binary basename in the shared V temp directory.
-	bin := os.join_path(dir, 'v3_${name}_${token}') + $if windows { '.exe' } $else { '' }
+	bin := os.join_path(dir, 'v_${name}_${token}') + $if windows { '.exe' } $else { '' }
 	return dir, bin
 }
 
@@ -29,7 +29,7 @@ fn option_arg_compile(input string, bin string) string {
 fn option_arg_compile_and_run(name string, source string) (string, string) {
 	dir, bin := option_arg_workspace(name)
 	defer { os.rmdir_all(dir) or {} }
-	src := os.join_path(dir, 'v3_${name}.v')
+	src := os.join_path(dir, 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	c_source := option_arg_compile(src, bin)
 	run := os.exec([bin])
@@ -78,12 +78,12 @@ fn option_arg_c_case(generated string, name string) string {
 }
 
 fn option_arg_generated_c(name string, source string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_option_arg_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_option_arg_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	base := os.join_path(dir, 'v3_${name}')
+	base := os.join_path(dir, 'v_${name}')
 	src := base + '.v'
 	os.write_file(src, source) or { panic(err) }
 	c_path := base + '.c'

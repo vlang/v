@@ -258,8 +258,8 @@ fn test_vc_compat_matches_the_native_memory_file_qualifier() ! {
 	script := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.sh')
 	filter := os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk')
 	cc := os.getenv_opt('CC') or { 'cc' }
-	embedded := 'const char *embedded = "int v3_linux_memory_file(char* name);";\n'
-	main := 'int main(void) { return v3_linux_memory_file("vc") != 118 || embedded[0] != 105; }\n'
+	embedded := 'const char *embedded = "int v_linux_memory_file(char* name);";\n'
+	main := 'int main(void) { return v_linux_memory_file("vc") != 118 || embedded[0] != 105; }\n'
 	for definition_const in [false, true] {
 		for prototype_const in [false, true] {
 			// Only the historical const-definition/non-const-prototype pair is
@@ -269,7 +269,7 @@ fn test_vc_compat_matches_the_native_memory_file_qualifier() ! {
 			}
 			definition_type := if definition_const { 'const char*' } else { 'char*' }
 			prototype_type := if prototype_const { 'const char*' } else { 'char*' }
-			text := 'static int v3_linux_memory_file(${definition_type} name) { return name[0]; }\nint v3_linux_memory_file(${prototype_type} name);\n' +
+			text := 'static int v_linux_memory_file(${definition_type} name) { return name[0]; }\nint v_linux_memory_file(${prototype_type} name);\n' +
 				embedded + main
 			os.write_file(source, text)!
 			original := os.exec([cc, '-std=c99', '-fsyntax-only', source])
@@ -383,7 +383,7 @@ fn test_vc_compat_peak_rss_matches_i64_on_linux_and_macos() ! {
 	cc := os.getenv_opt('CC') or { 'cc' }
 	for spelling in ['long', 'long long'] {
 		for scope in ['V_PEAK_RSS_SCOPE', 'static', 'static inline'] {
-			text := 'typedef ${spelling} i64;\n#define V_PEAK_RSS_SCOPE\n${scope} long long v3_bench_peak_rss_kb(void) { return 42; }\ni64 v3_bench_peak_rss_kb(void);\n'
+			text := 'typedef ${spelling} i64;\n#define V_PEAK_RSS_SCOPE\n${scope} long long v_bench_peak_rss_kb(void) { return 42; }\ni64 v_bench_peak_rss_kb(void);\n'
 			os.write_file(source, text)!
 			original := os.exec([cc, '-std=c99', '-fsyntax-only', source])
 			assert (original.exit_code == 0) == (spelling == 'long long'), original.output
@@ -393,7 +393,7 @@ fn test_vc_compat_peak_rss_matches_i64_on_linux_and_macos() ! {
 		}
 	}
 	// Current snapshots and embedded source strings must pass through unchanged.
-	current := 'typedef long i64;\n#define V_PEAK_RSS_INT i64\n#define V_PEAK_RSS_SCOPE\nV_PEAK_RSS_SCOPE V_PEAK_RSS_INT v3_bench_peak_rss_kb(void) { return 42; }\ni64 v3_bench_peak_rss_kb(void);\nconst char *embedded = "V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) {";\n'
+	current := 'typedef long i64;\n#define V_PEAK_RSS_INT i64\n#define V_PEAK_RSS_SCOPE\nV_PEAK_RSS_SCOPE V_PEAK_RSS_INT v_bench_peak_rss_kb(void) { return 42; }\ni64 v_bench_peak_rss_kb(void);\nconst char *embedded = "V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) {";\n'
 	os.write_file(source, current)!
 	filtered := os.exec(['awk', '-f', os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat.awk'),
 		source])
@@ -440,7 +440,7 @@ fn test_vc_compat_runs_with_a_posix_shell_and_no_bash_in_path() ! {
 		os.symlink(path, os.join_path(bin, utility))!
 	}
 	source := os.join_path(root, 'snapshot with spaces.c')
-	text := 'V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) { return 42; }\n'
+	text := 'V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) { return 42; }\n'
 	os.write_file(source, text)!
 	compiler := os.join_path(root, 'compiler with spaces.sh')
 	os.write_file(compiler, '#!/bin/sh\noutput=$1\nshift\nprintf \'%s\\n\' "$@" > "$output.args"\ncat > "$output"\n')!

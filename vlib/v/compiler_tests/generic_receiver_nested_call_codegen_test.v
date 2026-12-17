@@ -108,7 +108,7 @@ fn main() {
 }
 
 fn test_generic_receiver_nested_calls_use_specialized_receiver_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_receiver_nested_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_receiver_nested_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_receiver_nested_write_project(root)

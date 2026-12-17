@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn fixed_array_write_project(name string, fixture_src string, main_src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_typedef_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_typedef_${name}_${tempname.unique_token()}')
 	fixture_dir := os.join_path(root, 'fixture')
 	os.mkdir_all(fixture_dir) or { panic(err) }
 	os.write_file(os.join_path(fixture_dir, 'arrays.c.v'), fixture_src) or { panic(err) }
@@ -56,7 +56,7 @@ fn main() {
 }
 
 fn test_fixed_array_typedefs_and_callback_layouts() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_array_typedef_runtime_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_array_typedef_runtime_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'callbacks.h')
@@ -456,4 +456,76 @@ fn second_size() int {
 	ambiguous := os.exec([@VEXE, '-b', 'c', '-o', ambiguous_bin, root])
 	assert ambiguous.exit_code != 0, ambiguous.output
 	assert ambiguous.output.contains('non-constant array bound `fx.max_name_size`'), ambiguous.output
+}
+
+fn test_struct_field_const_length_used_from_another_module() {
+	// fixture imports other, so other is the module the checker is in when the lengths are
+	// folded: every part of `2 * (n + 1)` must still be read in fixture.
+	root := fixed_array_write_project('foreign_field_len', 'module fixture
+
+import other
+
+pub const n = 4
+
+pub struct Holder {
+pub mut:
+	x [n]u8
+	y [2 * (n + 1)]u8
+}
+
+pub fn other_size() int {
+	return other.size()
+}
+', 'module main
+
+import user
+import fixture
+
+fn main() {
+	mut c := user.Carrier{}
+	c.fill(3)
+	println(c.total())
+	println(c.h.y.len)
+	println(fixture.other_size())
+}
+')
+	defer { os.rmdir_all(root) or {} }
+	// Another module declares a const of the same bare name, so `n` does not name one const
+	// program-wide; the field must keep the length of its own module's `n`.
+	for name, src in {
+		'other': 'module other
+pub const n = 2
+pub fn size() int {
+	return n
+}
+'
+		'user':  'module user
+import fixture
+pub struct Carrier {
+pub mut:
+	h fixture.Holder
+}
+pub fn (mut c Carrier) fill(v u8) {
+	for k in 0 .. fixture.n {
+		c.h.x[k] = v
+	}
+}
+pub fn (c Carrier) total() int {
+	mut t := 0
+	for v in c.h.x {
+		t += v
+	}
+	return t * 10 + c.h.x.len
+}
+'
+	} {
+		os.mkdir_all(os.join_path(root, name)) or { panic(err) }
+		os.write_file(os.join_path(root, name, '${name}.v'), src) or { panic(err) }
+	}
+	bin := os.join_path(root, 'out')
+	compile := os.exec([@VEXE, '-b', 'c', '-o', bin, root])
+	assert compile.exit_code == 0, compile.output
+	run := os.exec([bin])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '124\n10\n2', run.output
 }
