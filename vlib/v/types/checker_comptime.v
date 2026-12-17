@@ -1089,7 +1089,7 @@ fn (tc &TypeChecker) comptime_static_enum_decl_value_cases(enum_name u32) []Comp
 fn (tc &TypeChecker) comptime_static_enum_decl_value_cases_resolving(enum_name u32, stop_at string, mut resolving map[string]bool) []ComptimeStaticValueCase {
 	mut cur_mod := ''
 	if tc.top_level_idx.len > 0 {
-		indexes := tc.top_level_check_decl_indexes()
+		indexes := unsafe { tc.top_level_check_decl_indexes() }
 		if !isnil(indexes) && indexes.enum_decls_complete {
 			decl := indexes.enum_decls[enum_name] or { return []ComptimeStaticValueCase{} }
 			// The indexed declaration has the spelling `enum_name`, so it matches.
@@ -4550,7 +4550,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', child_id, child.pos)
 			return
 		}
-		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil {
+		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil
+			|| tc.expr_is_null_pointer_value(child_id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', id, tc.node_value_diagnostic_pos(child_id))
 			return
 		}
@@ -17471,7 +17472,7 @@ fn (mut tc TypeChecker) restore_return_alias_for_in_bindings(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) return_alias_decl_binding_type(node flat.Node, index int) Type {
-	cached_type_ref0 := tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index))
+	cached_type_ref0 := unsafe { tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index)) }
 	if !isnil(cached_type_ref0) && cached_type_ref0 !is Unknown && cached_type_ref0 !is Void {
 		return *cached_type_ref0
 	}
@@ -20256,7 +20257,7 @@ fn (mut tc TypeChecker) pointer_binding_state_after_loop_post(loop_node flat.Nod
 	if post.kind == .postfix && post.op in [.inc, .dec] && post.children_count == 1 {
 		target_id := tc.a.child(post, 0)
 		if tc.a.node(target_id).kind == .ident {
-			cached_type_ref1 := tc.cached_expr_type_ref(target_id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(target_id) }
 			if !isnil(cached_type_ref1) {
 				// Rechecking a scalar counter cannot change pointer identities. The
 				// post has already been checked for diagnostics above the loop body.

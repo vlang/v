@@ -3223,7 +3223,7 @@ fn check_strict_iso_generated_c(path string, prefs &pref.Preferences) {
 	}
 }
 
-const c_std_downgrade_doc = 'https://github.com/vlang/v/blob/master/docs/gnu-extensions.md#per-compiler-downgrades'
+const c_std_downgrade_doc = 'https://github.com/vlang/v/blob/master/doc/gnu-extensions.md#per-compiler-downgrades'
 
 fn report_c_std_downgrade(compiler string, requested int, supported int, error_on_downgrade bool, warn bool) {
 	message := '${compiler} compatibility policy maps requested C${requested} to C${supported}'
@@ -11439,6 +11439,8 @@ fn literal_output_node_supports_console(a &flat.FlatAst, id flat.NodeId, target_
 fn is_minimal_literal_output_builtin_file(path string) bool {
 	return os.file_name(path) in [
 		'array.v',
+		// array.v allocates and flags array storage with the helpers in here.
+		'array_alignment.v',
 		'array_d_gcboehm_opt.v',
 		'array_notd_gcboehm_opt.v',
 		'builtin.v',

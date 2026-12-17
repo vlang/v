@@ -291,3 +291,13 @@ fn test_bimap_invariant_under_rounds() {
 		}
 	}
 }
+
+fn test_bimap_equality_compares_pairs() {
+	mut a := new_bimap[string, int]()
+	mut b := new_bimap[string, int]()
+	a.set('x', 1)!
+	b.set('x', 2)!
+	assert (a == b) == false, 'the same key with another value is not equal'
+	assert b.delete('x')
+	assert (a == b) == false, 'different sizes are not equal'
+}

@@ -85,7 +85,7 @@ pub fn ioctl(fd int, request u64, arg voidptr) int {
 // set_state applies the flags in the `new_state` to the descriptor `fd`.
 pub fn set_state(fd int, new_state Termios) int {
 	mut x := new_state
-	return tcsetattr(0, C.TCSANOW, mut x)
+	return tcsetattr(fd, C.TCSANOW, mut x)
 }
 
 // disable_echo disables echoing characters as they are typed, when that Termios state is later set with termios.set_state(fd,t).

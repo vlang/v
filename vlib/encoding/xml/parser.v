@@ -92,9 +92,20 @@ fn parse_attributes_with_entities(attribute_contents string, entities map[string
 		if key in attributes {
 			return error('Duplicate XML attribute: ${key}')
 		}
-		value := attribute_contents.substr_unsafe(value_start, value_start + value_end)
+		raw_value := attribute_contents.substr_unsafe(value_start, value_start + value_end)
+		// XML 1.0 3.3.3: a literal tab, CR, LF or CRLF in an attribute value is read as a space.
+		// Character references such as `&#9;` are decoded afterwards, so they keep their character.
+		value := if raw_value.contains_any('\t\r\n') {
+			raw_value.replace('\r\n', ' ').replace_each(['\t', ' ', '\r', ' ', '\n', ' '])
+		} else {
+			raw_value
+		}
 		if !value.contains_u8(`&`) && value.is_pure_ascii() {
-			attributes[key] = if borrow_text { value } else { value.clone() }
+			attributes[key] = if borrow_text && value.len == raw_value.len && value.str == raw_value.str {
+				value
+			} else {
+				value.clone()
+			}
 		} else {
 			attributes[key] = unescape_text(value, entities: entities)!
 		}
@@ -871,22 +882,44 @@ fn parse_node_with_entities(
 	}
 }
 
+// read_tag_contents reads an opening tag up to its closing `>`. A `>` inside a quoted
+// attribute value does not close the tag: XML allows it there, unescaped.
 fn read_tag_contents(first_char u8, mut reader XMLInput) !string {
 	if first_char == `>` {
 		return ''
 	}
+	mut quote := u8(0)
 	if reader.stream == nil {
 		start := reader.position - 1
-		_, terminated := reader.advance_until(`>`)
-		if !terminated {
-			return error('XML tag not closed. Expected ">".')
+		mut ch := first_char
+		for {
+			if quote != 0 {
+				if ch == quote {
+					quote = 0
+				}
+			} else if ch == `"` || ch == `'` {
+				quote = ch
+			} else if ch == `>` {
+				return reader.source.substr_unsafe(start, reader.position - 1)
+			}
+			if reader.position >= reader.source.len {
+				return error('XML tag not closed. Expected ">".')
+			}
+			ch = reader.source[reader.position]
+			reader.position++
 		}
-		return reader.source.substr_unsafe(start, reader.position - 1)
 	}
 	mut contents := strings.new_builder(default_string_builder_cap)
 	mut local_buf := [u8(0)]
 	mut ch := first_char
-	for ch != `>` {
+	for quote != 0 || ch != `>` {
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			}
+		} else if ch == `"` || ch == `'` {
+			quote = ch
+		}
 		contents.write_u8(ch)
 		ch = next_input_byte(mut reader, mut local_buf) or {
 			return eof_error(err, 'XML tag not closed. Expected ">".')

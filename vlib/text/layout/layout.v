@@ -291,6 +291,34 @@ pub fn layout_paragraph_profiled(ctx &shape.Context, cps []rune, base_dir shape.
 	return layout_paragraph_inner(ctx, cps, base_dir, fs, em_px, options, mut prof)
 }
 
+// free_shaped_run releases the codepoint lists of a shaped run and the run's
+// glyph list. Script tags are shared strings and stay.
+@[manualfree]
+fn free_shaped_run(mut run shape.ShapedRun) {
+	for mut g in run.glyphs {
+		unsafe {
+			g.cps.free()
+			g.base.free()
+		}
+	}
+	unsafe { run.glyphs.free() }
+}
+
+// free_bidi_result releases the arrays of a bidi result the caller owns.
+@[manualfree]
+fn free_bidi_result(mut bidi shape.BidiResult) {
+	for mut seq in bidi.sequences {
+		unsafe { seq.free() }
+	}
+	unsafe {
+		bidi.sequences.free()
+		bidi.levels.free()
+		bidi.visible.free()
+		bidi.visual_order.free()
+	}
+}
+
+@[manualfree]
 fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Direction, fs &shape.FontSet,
 	em_px f64, options &LayoutOptions, mut prof Profiler) Line {
 	seg_start := prof.begin()
@@ -311,8 +339,14 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 	// this the parts draw as two or three glyphs with two or three
 	// advances where one syllable belongs.
 	decomposed, origin := shape.compose_hangul_runs(decomposed_nfd, decomposed_origin)
+	// compose_hangul_runs answers new arrays. The scratch of this call is
+	// released as it goes: a build without a garbage collector would leak it.
+	unsafe {
+		decomposed_nfd.free()
+		decomposed_origin.free()
+	}
 
-	bidi := shape.resolve_paragraph(ctx.properties, decomposed, base_dir)
+	mut bidi := shape.resolve_paragraph(ctx.properties, decomposed, base_dir)
 	prof.end(.segment, seg_start, cps.len)
 
 	// Shape each isolating run sequence on its own, then look the shaped codepoints up. The
@@ -350,11 +384,17 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 			sub_idx << i
 		}
 		re_start := prof.begin()
-		visual := indic_visual(ctx, sub, mut sub_idx)
+		mut visual := indic_visual(ctx, sub, mut sub_idx)
 		prof.end(.reorder, re_start, sub.len)
 		seg2_start := prof.begin()
-		shaped := ctx.shaper.shape_arabic(ctx.properties, visual)
-		mut run := []shape.Glyph{}
+		mut shaped := ctx.shaper.shape_arabic(ctx.properties, visual)
+		// indic_visual answers sub itself when it cannot split the run.
+		if visual.data != sub.data {
+			unsafe { visual.free() }
+		}
+		// Without a garbage collector a grown buffer leaks, and a shaped glyph
+		// usually draws as one glyph.
+		mut run := []shape.Glyph{cap: shaped.glyphs.len}
 		// The script of the run, which is what the font resolves its features
 		// under. It is the first script that names one rather than the first
 		// glyph's: Common, Inherited and Unknown have no features of their own,
@@ -366,7 +406,10 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 			script = font.ot_script_tag(options.script)
 		} else if shaped.glyphs.len > 0 {
 			script = shaped.glyphs[0].script
-			for g in shaped.glyphs {
+			// Indexed loops over the shaped glyphs: under -ownership `for g in`
+			// deep-copies every glyph's codepoint lists.
+			for gi in 0 .. shaped.glyphs.len {
+				g := shaped.glyphs[gi]
 				if g.script != 'Zyyy' && g.script != 'Zinh' && g.script != 'Zzzz' {
 					script = g.script
 					break
@@ -374,7 +417,8 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 			}
 		}
 		lang := options.language
-		for g in shaped.glyphs {
+		for gi in 0 .. shaped.glyphs.len {
+			g := shaped.glyphs[gi]
 			// A shaped index counts the restored non-joiners too, so it is an offset
 			// into sub_idx rather than into the sequence; without a restoration the
 			// two are the same list.
@@ -411,6 +455,7 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 				run << out
 			}
 		}
+		free_shaped_run(mut shaped)
 		// The font's own substitutions, before anything is placed. A ligature or a mark
 		// composition is a property of the text's order, not of where it ends up on the line, so
 		// it has to happen while the run is still in logical order. Kerning goes through the
@@ -422,6 +467,11 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 		mut run_glyphs := substitute_gsub_in_fonts(run, em_px, script, lang, options.features,
 			options.vertical)
 		prof.end(.gsub, gs_start, run.len)
+		unsafe {
+			run.free()
+			sub.free()
+			sub_idx.free()
+		}
 		// The vertical swap runs per run rather than over the whole line, because the
 		// vertical kern that follows it needs the run's script and must not cross a
 		// run boundary: a pair from two scripts has no single table to ask. The swap
@@ -439,7 +489,9 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 		for glyph in run_glyphs {
 			placed << glyph
 		}
+		unsafe { run_glyphs.free() }
 	}
+	free_glyph_memo(mut glyph_memo)
 
 	// Spacing goes onto the advances before anything is positioned, rather than onto the positions
 	// afterwards. place_glyphs walks the run accumulating advances into x, and measure_line takes
@@ -459,6 +511,7 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 		paragraph_level: bidi.paragraph_level
 		vertical:        options.vertical
 	}
+
 	// Tabs expand after placing and before marks anchor: the pen the stops
 	// are read against is the placed one, and a mark on a letter after a tab
 	// anchors from the letter's moved position rather than its unmoved one.
@@ -485,5 +538,13 @@ fn layout_paragraph_inner(ctx &shape.Context, cps []rune, base_dir shape.Directi
 		}
 	}
 	prof.end(.place, pl2_start, line.glyphs.len)
+	// The line holds copies of the placed glyphs, so the scratch of this
+	// call can go.
+	unsafe {
+		placed.free()
+		origin.free()
+		decomposed.free()
+	}
+	free_bidi_result(mut bidi)
 	return line
 }

@@ -41,7 +41,7 @@ v-tools).
 | Mutate an argument | `fn f(mut x T)`, called as `f(mut x)` | `x = ...` on a plain one |
 | Mutate the receiver | `fn (mut t T)` | `fn (mut t &T)` (rejected) |
 | Select or repeat code at compile time | `$if`, `$for` | a runtime `if` |
-| Execute a V function at compile time | `$comptime(expression)` | an ordinary call |
+| Execute a V function at compile time | `$f(args)` or `$comptime(expression)` | an ordinary call |
 | State what a caller must supply | `requires` | a comment |
 | State what a function promises | `ensures` over `result` | a comment |
 

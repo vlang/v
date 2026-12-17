@@ -709,6 +709,20 @@ fn test_int_range_overflow_rejected() {
 	}
 }
 
+fn test_int_round_trips_full_width() {
+	// `int` is 64-bit on this build, so its bounds are not i32's.
+	for value in [int(0), 1, -1, max_int, min_int] {
+		bytes := cbor.encode[int](value, cbor.EncodeOpts{ initial_cap: 9 })!
+		got := cbor.decode[int](bytes, cbor.DecodeOpts{})!
+		assert got == value, 'int round trip failed for ${value}'
+	}
+	// A value just past i32's range is still rejected by the i32 target.
+	too_wide := cbor.encode[i64](i64(max_i32) + 1, cbor.EncodeOpts{ initial_cap: 9 })!
+	if _ := cbor.decode[i32](too_wide, cbor.DecodeOpts{}) {
+		assert false, 'expected i32 range error'
+	}
+}
+
 fn test_negative_to_unsigned_rejected() {
 	bytes := cbor.encode[i64](-1, cbor.EncodeOpts{ initial_cap: 1 })!
 	if _ := cbor.decode[u64](bytes, cbor.DecodeOpts{}) {

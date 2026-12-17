@@ -656,3 +656,156 @@ fn test_subscription_id_accepts_strings_and_numbers_only() {
 		assert subscription_id_of(notification) == none
 	}
 }
+
+fn test_split_json_payloads_reencodes_batched_envelopes() {
+	body := '[{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}},' +
+		'{"jsonrpc":"2.0","id":7,"method":"ping"},' +
+		'{"jsonrpc":"2.0","id":7,"result":{"ok":true}}]'
+	messages := split_json_payloads(body)!
+	assert messages.len == 3
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	request := decode_request(messages[1])!
+	assert request.id == '7'
+	assert request.method == 'ping'
+	assert decode_response(messages[2])!.result == '{"ok":true}'
+}
+
+fn test_connect_validates_the_endpoint_and_builds_an_http_client() {
+	if _ := connect('') {
+		assert false, 'an empty endpoint must be rejected'
+	} else {
+		assert err.msg().contains('empty url')
+	}
+	if _ := connect('ftp://example.com/mcp') {
+		assert false, 'a non-http endpoint must be rejected'
+	} else {
+		assert err.msg().contains('http://')
+	}
+	mut client := connect('http://127.0.0.1:1/mcp')!
+	assert client.transport is HttpTransport
+	client.close()
+}
+
+fn test_send_notification_writes_to_the_transport() {
+	mut transport := &MockTransport{
+		incoming: [
+			new_response(1, InitializeResult{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				server_info:      Implementation{
+					name:    'mock-server'
+					version: '1.0.0'
+				}
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{})
+	client.initialize()!
+	client.send_notification(new_notification('notifications/progress', {
+		'progress': '1'
+	}))!
+	assert transport.sent.len == 3
+	sent := decode_notification(transport.sent[2])!
+	assert sent.method == 'notifications/progress'
+	assert sent.params == '{"progress":"1"}'
+
+	// The initialized notification is sent by the handshake itself.
+	client.send_notification(new_notification('notifications/initialized', empty)) or {
+		assert err.msg().contains('sent automatically')
+		return
+	}
+	assert false, 'notifications/initialized must be rejected'
+}
+
+fn test_read_negotiated_version_reads_the_initialize_result() {
+	body := new_response(1, InitializeResult{
+		protocol_version: protocol_version_2026_07_28
+		capabilities:     '{}'
+		server_info:      Implementation{
+			name:    's'
+			version: '1'
+		}
+	}, ResponseError{}).encode()
+	assert read_negotiated_version(body) == protocol_version_2026_07_28
+
+	// Unreadable envelopes and results that are not InitializeResults yield ''.
+	assert read_negotiated_version('not json') == ''
+	assert read_negotiated_version('{"jsonrpc":"2.0","id":1,"result":"nope"}') == ''
+	assert read_negotiated_version(new_response(1, map[string]string{
+		'a': 'b'
+	},
+		ResponseError{}).encode()) == ''
+}
+
+fn test_client_listen_accepts_a_bare_subscription_filter() {
+	mut transport := &MockTransport{
+		incoming: [
+			discover_response_json(),
+			build_notification_message(listen_acknowledged_method,
+				'{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":2}}'),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})
+	filter := client.listen(SubscriptionFilter{
+		tools_list_changed: true
+	})!
+	assert filter.tools_list_changed
+	request := decode_request(transport.sent[1])!
+	assert request.method == 'subscriptions/listen'
+	assert request.params.contains('"toolsListChanged":true')
+}
+
+struct FailingWriter {}
+
+fn (mut w FailingWriter) write(_ []u8) !int {
+	return error('mcp test: the stdio writer is broken')
+}
+
+fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
+	mut server := new_server(name: 'drain', version: '1')
+	work := chan string{cap: 4}
+	work <- new_request(1, 'ping', empty).encode()
+	work <- new_request(2, 'ping', empty).encode()
+	work <- new_request(3, 'ping', empty).encode()
+	work.close()
+	mut output := &StdioOutput{
+		writer: &FailingWriter{}
+	}
+	server.handle_stdio_messages(work, mut output, stdio_session_id, .stdio) or {
+		assert err.msg().contains('stdio writer is broken')
+		return
+	}
+	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_stdio_server_serves_a_process_until_its_input_ends() {
+	request := new_request(1, 'ping', empty).encode()
+	stdin_path := os.join_path(os.vtmp_dir(), 'mcp_stdio_${os.getpid()}.in')
+	os.write_file(stdin_path, request + '\n')!
+	defer {
+		os.rm(stdin_path) or {}
+	}
+	mut process := os.new_process(os.executable())
+	process.set_args([stdio_listen_probe, 'server'])
+	process.set_stdin_path(stdin_path)
+	process.set_redirect_stdio()
+	process.run()
+	timer := time.new_stopwatch()
+	mut output := ''
+	for process.is_alive() {
+		output += process.stdout_read()
+		if timer.elapsed() > 30 * time.second {
+			process.signal_kill()
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	output += process.stdout_read()
+	process.wait()
+	code := process.code
+	process.close()
+	assert code == 0, output
+	assert decode_response(output.trim_space())!.result == '{}'
+}

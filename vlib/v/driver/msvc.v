@@ -276,17 +276,17 @@ fn msvc_translate_cl_args(args []string, target_os string, generated bool, use_d
 		// Any other gcc-style option (`-W...`, `-f...`, `-m...`, `-pthread`,
 		// `-municode`, `-M...`) has no MSVC equivalent that V relies on.
 	}
-	if selected_standard != '' {
-		compile << selected_standard
-	}
+	// In C11 mode libatomic_ops asserts alignment with `__alignof__(*(addr))`, an
+	// expression, while MSVC's `__alignof` only takes a type. The bundled Boehm objects
+	// compile separately from the program, so they keep MSVC's default C mode.
+	mut boehm_object := false
 	if !generated && selected_standard in ['/std:c11', '/std:c17'] && inputs.len == 1 {
-		// In C11 mode libatomic_ops uses GNU __alignof__ in its alignment assertions.
-		// These objects compile separately from V's generated MSVC compatibility macros.
 		source := '/' + inputs[0].replace('\\', '/')
-		if source.ends_with('/thirdparty/libatomic_ops/atomic_ops.c')
-			|| source.ends_with('/thirdparty/libgc/gc.c') {
-			compile << '/D__alignof__=__alignof'
-		}
+		boehm_object = source.ends_with('/thirdparty/libatomic_ops/atomic_ops.c')
+			|| source.ends_with('/thirdparty/libgc/gc.c')
+	}
+	if selected_standard != '' && !boehm_object {
+		compile << selected_standard
 	}
 	if generated && !has_cpp {
 		// C11 mode also enables MSVC's conforming preprocessor. It defines `__STDC__`,

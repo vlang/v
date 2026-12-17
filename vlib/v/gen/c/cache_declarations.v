@@ -65,7 +65,7 @@ fn (mut g FlatGen) emit_cache_owned_const(name string, val_id flat.NodeId, owner
 		&& (definition.starts_with('static const ${ct} ${cname} = ')
 			|| definition.starts_with('const ${ct} ${cname} = ')) {
 		value := definition.trim_space().all_after(' = ').all_before_last(';')
-		scalar_macro = '#define ${cname} (${value})'
+		scalar_macro = '#define ${cname} ${const_macro_value(ct, value)}'
 		g.writeln(scalar_macro)
 	}
 	// V enforces constness. Uniform writable C storage gives declaration-only

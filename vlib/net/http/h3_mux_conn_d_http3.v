@@ -788,7 +788,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		}
 		.response_headers {
 			stream_id := ev.stream_id or { return }
-			mut s := c.lookup_stream(stream_id)
+			mut s := unsafe { c.lookup_stream(stream_id) }
 			if s == unsafe { nil } {
 				return
 			}
@@ -802,7 +802,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		}
 		.response_trailers {
 			stream_id := ev.stream_id or { return }
-			mut s := c.lookup_stream(stream_id)
+			mut s := unsafe { c.lookup_stream(stream_id) }
 			if s == unsafe { nil } {
 				return
 			}
@@ -815,7 +815,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		}
 		.response_data {
 			stream_id := ev.stream_id or { return }
-			mut s := c.lookup_stream(stream_id)
+			mut s := unsafe { c.lookup_stream(stream_id) }
 			if s == unsafe { nil } {
 				return
 			}
@@ -828,7 +828,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		}
 		.response_ended {
 			stream_id := ev.stream_id or { return }
-			mut s := c.lookup_stream(stream_id)
+			mut s := unsafe { c.lookup_stream(stream_id) }
 			if s == unsafe { nil } {
 				return
 			}
@@ -841,7 +841,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 		}
 		.request_error {
 			stream_id := ev.stream_id or { return }
-			mut s := c.lookup_stream(stream_id)
+			mut s := unsafe { c.lookup_stream(stream_id) }
 			if s == unsafe { nil } {
 				return
 			}
@@ -870,6 +870,7 @@ fn (mut c H3MuxConn) dispatch_h3_event(ev quic.H3Event) {
 // lookup_stream returns the H3MuxStream registered for `stream_id`, or a
 // nil pointer if none is (e.g. an event for a stream this connection never
 // admitted, or one that already finished and was deregistered).
+@[unsafe]
 fn (mut c H3MuxConn) lookup_stream(stream_id u64) &H3MuxStream {
 	c.qmu.lock()
 	defer {

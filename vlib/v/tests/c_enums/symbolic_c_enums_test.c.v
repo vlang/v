@@ -209,8 +209,7 @@ fn test_forward_c_derived_enum_copies() {
 	assert int(ImportedCopy.first) == 7
 }
 
-@[comptime]
-fn symbolic_enum_offset(value int) int {
+comptime fn symbolic_enum_offset(value int) int {
 	return value + 1
 }
 
@@ -364,8 +363,7 @@ fn test_symbolic_operators_preserve_grouping_and_storage_width() {
 
 // The loop keeps these helpers out of reach of the checker's straight-line enum folding,
 // so only compile-time evaluation can compute them inside a C-symbolic initializer.
-@[comptime]
-fn triangular(n int) int {
+comptime fn triangular(n int) int {
 	mut total := 0
 	for i in 1 .. n + 1 {
 		total += i
@@ -413,8 +411,7 @@ const argument = 4
 
 type Local = u16
 
-@[comptime]
-fn offset(value int) int {
+comptime fn offset(value int) int {
 	return value + 1000
 }
 

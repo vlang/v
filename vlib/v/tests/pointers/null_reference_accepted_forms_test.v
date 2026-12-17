@@ -1,6 +1,7 @@
 // The null constants `nil`, `0` and `voidptr(0)` are rejected where they are converted
 // implicitly to a reference outside `unsafe` (see
 // vlib/v/checker/tests/null_constant_as_reference_err.vv). These forms stay valid.
+// Functions that return a null `&T` must be `@[unsafe]`, and are called from `unsafe` blocks.
 struct Node {
 	x int
 }
@@ -12,16 +13,19 @@ mut:
 	handle voidptr = voidptr(0)
 }
 
+@[unsafe]
 fn null_node() &Node {
 	return unsafe { nil }
 }
 
+@[unsafe]
 fn null_node_in_unsafe_block() &Node {
 	unsafe {
 		return voidptr(0)
 	}
 }
 
+@[unsafe]
 fn null_node_from_unsafe_expr() &Node {
 	return unsafe { voidptr(0) }
 }
@@ -47,15 +51,16 @@ fn node_from_handle(handle voidptr) &Node {
 	return handle
 }
 
+@[unsafe]
 fn null_of[T]() &T {
 	return unsafe { nil }
 }
 
 fn test_explicit_unsafe_null_references() {
-	assert isnil(null_node())
-	assert isnil(null_node_in_unsafe_block())
-	assert isnil(null_node_from_unsafe_expr())
-	assert isnil(null_of[Node]())
+	assert isnil(unsafe { null_node() })
+	assert isnil(unsafe { null_node_in_unsafe_block() })
+	assert isnil(unsafe { null_node_from_unsafe_expr() })
+	assert isnil(unsafe { null_of[Node]() })
 	mut p := &Node{
 		x: 1
 	}
@@ -85,7 +90,7 @@ fn test_comparisons_with_null_constants() {
 	assert n != unsafe { nil }
 	assert n != nil
 	assert n != 0
-	p := null_node()
+	p := unsafe { null_node() }
 	assert p == voidptr(0)
 	assert p == unsafe { nil }
 	assert p == nil
