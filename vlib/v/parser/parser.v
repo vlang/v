@@ -1875,6 +1875,11 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
 		p.a.formatter_sources[int(attr_id)] = p.pending_decl_attr_sources.join('\n')
 	}
+	if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'deprecated') {
+		// Mirror the attribute on the declaration itself: backends and tools
+		// that only need "is this deprecated" should not scan directives.
+		p.a.nodes[int(id)].flags |= flat.node_flag_deprecated
+	}
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
