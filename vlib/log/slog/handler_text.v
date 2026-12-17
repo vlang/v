@@ -1,6 +1,6 @@
 // TextHandler writes records in the traditional human readable log format.
 // With no attributes it emits exactly the same bytes as the legacy Log methods.
-module log
+module slog
 
 import context
 import io
@@ -14,7 +14,7 @@ pub struct TextHandler {
 // new_text_handler returns a text handler writing to 'writer'.
 pub fn new_text_handler(writer io.Writer, opts HandlerOptions) &TextHandler {
 	return &TextHandler{
-		cfg: make_config(make_shared(writer, opts, opts.level), [], [])
+		cfg: make_config(make_shared(writer, opts, opts.level))
 	}
 }
 
@@ -23,7 +23,7 @@ pub fn new_text_handler(writer io.Writer, opts HandlerOptions) &TextHandler {
 pub fn new_text_handler_var(writer io.Writer, opts HandlerOptions, level_var &LevelVar) &TextHandler {
 	mut s := make_shared(writer, opts, level_var.get())
 	s.level_var = level_var
-	return &TextHandler{ cfg: make_config(s, [], []) }
+	return &TextHandler{ cfg: make_config(s) }
 }
 
 pub fn (h &TextHandler) enabled(level Level) bool {
@@ -31,24 +31,16 @@ pub fn (h &TextHandler) enabled(level Level) bool {
 }
 
 pub fn (h &TextHandler) handle(ctx context.Context, r Record) ! {
-	// Run user callbacks outside the handler lock: a ReplaceAttr callback may
-	// log through the same handler and would otherwise deadlock.
-	cfg_fields := h.cfg.apply_replace(h.cfg.groups, h.cfg.attrs)
-	call_fields := h.cfg.apply_replace(r.groups, r.attrs)
-	mut fixed_fields := []Attr{cap: r.fixed.len}
-	for i in 0 .. r.fixed.len {
-		a := h.cfg.apply_one(r.groups, r.fixed.items[i])
-		if a.key != '' {
-			fixed_fields << a
-		}
-	}
-	h.render_and_write(r, cfg_fields, fixed_fields, call_fields)
+	// ReplaceAttr is user code: run it before taking the handler lock so a
+	// callback that logs re-entrantly cannot deadlock.
+	batches := h.cfg.replaced_batches(r)
+	h.render_and_write(r, batches)
 }
 
 // render_and_write formats the record and writes it while holding the shared
 // handler lock, so loggers sharing one writer cannot interleave their output.
 // ReplaceAttr callbacks already ran in handle, outside the lock.
-fn (h &TextHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) {
+fn (h &TextHandler) render_and_write(r Record, batches []AttrBatch) {
 	mut s := h.cfg.st
 	s.mu.lock()
 	defer { s.mu.unlock() }
@@ -72,19 +64,11 @@ fn (h &TextHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields [
 	append_byte(mut s.buf, ' ')
 	append_str(mut s.buf, r.msg)
 
-	for a in cfg_fields {
-		if !is_reserved_key(a.key) {
-			append_attr(mut s.buf, h.cfg.groups, a)
-		}
-	}
-	for a in fixed_fields {
-		if !is_reserved_key(a.key) {
-			append_attr(mut s.buf, r.groups, a)
-		}
-	}
-	for a in call_fields {
-		if !is_reserved_key(a.key) {
-			append_attr(mut s.buf, r.groups, a)
+	for b in batches {
+		for a in b.attrs {
+			if !is_reserved_key(a.key) {
+				append_attr(mut s.buf, b.groups, a)
+			}
 		}
 	}
 	append_byte(mut s.buf, '\n')
@@ -92,25 +76,19 @@ fn (h &TextHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields [
 }
 
 pub fn (h &TextHandler) set_level(level Level) {
-	mut s := h.cfg.st
-	s.mu.lock()
-	defer { s.mu.unlock() }
-	s.level = level
-	if v := s.level_var {
-		v.set(level)
-	}
+	h.cfg.set_level(level)
 }
 
 pub fn (h &TextHandler) with_attrs(attrs []Attr) Handler {
-	c := make_config(h.cfg.st, concat_attrs(h.cfg.all_attrs(), attrs), h.cfg.groups)
-	return &TextHandler{ cfg: c }
+	return &TextHandler{
+		cfg: h.cfg.with_attrs(attrs)
+	}
 }
 
 pub fn (h &TextHandler) with_group(name string) Handler {
-	mut groups := h.cfg.groups.clone()
-	groups << name
-	c := make_config(h.cfg.st, h.cfg.all_attrs(), groups)
-	return &TextHandler{ cfg: c }
+	return &TextHandler{
+		cfg: h.cfg.with_group(name)
+	}
 }
 
 fn append_attr(mut buf []u8, groups []string, a Attr) {

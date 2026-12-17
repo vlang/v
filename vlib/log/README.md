@@ -86,46 +86,49 @@ Fields with those reserved names are ignored, and all string keys and values are
 The plain logging methods retain their text format. `fatal_with` panics like `fatal`.
 Use `ThreadSafeLog` when multiple threads share a logger.
 
-## Structured logging with RecordLogger
+## Structured logging with log.slog
 
-`RecordLogger` is a richer, slog-style API. It keeps the typed attributes,
-pluggable handlers, derived loggers and context aware logging separate from the
-legacy `Log` type, while preserving the exact text format of the plain methods.
+The `log.slog` submodule provides `RecordLogger`, a richer slog-style API with
+typed attributes, pluggable handlers, derived loggers and context aware logging.
+It lives in a separate module, so programs that only `import log` do not link it
+(or its `context` and `rand` dependencies). Its text handler keeps the exact text
+format of the plain `log` methods, and its `Level` type is `log.Level`.
 
 ```v
-import log
+import log.slog
 import os
 
 fn main() {
 	// A handler decides both the format and the destination.
-	h := log.new_text_handler(os.stderr(), log.HandlerOptions{})
+	h := slog.new_text_handler(os.stderr(), slog.HandlerOptions{})
 
 	// Derived loggers share the handler, so they stay thread safe.
-	req_log := log.new_logger(h).with(log.str_attr('service', 'api'))
+	req_log := slog.new_logger(h).with(slog.str_attr('service', 'api'))
 
-	req_log.info('request started', log.int_attr('port', 8080))
-	req_log.warn('slow response', log.float_attr('seconds', 1.5))
+	req_log.info('request started', slog.int_attr('port', 8080))
+	req_log.warn('slow response', slog.float_attr('seconds', 1.5))
 
 	// a JSON handler writes newline delimited JSON with stable field order.
-	jh := log.new_json_handler(os.stderr(), log.HandlerOptions{})
-	log.new_logger(jh).info('done', log.bool_attr('ok', true))
+	jh := slog.new_json_handler(os.stderr(), slog.HandlerOptions{})
+	slog.new_logger(jh).info('done', slog.bool_attr('ok', true))
 }
 ```
 
-`set_level` controls both the legacy logger and the global `RecordLogger`;
-`set_record_level`/`set_record_logger` are available when the two need
-different configuration.
+As in Go's `log/slog`, `with_group` only qualifies attributes added after it:
+`l.with(slog.str_attr('req', 'r1')).with_group('sub').info('m', slog.int_attr('n', 1))`
+writes `"req":"r1","sub":{"n":1}`. Groups without attributes are omitted.
 
-The package-level `log.info`, `log.warn`, ... functions keep their plain
-`fn (string)` signatures. For structured package-level logging, use the global
-`RecordLogger` returned by `get_record_logger` (JSON lines on stderr by default,
-created on first use; replace it with `set_record_logger`):
+The global `RecordLogger` returned by `slog.get_record_logger` writes JSON lines
+on stderr. It is created on first use and follows the level of the default `log`
+logger (`log.set_level`) until `slog.set_record_level` gives it its own level;
+replace it with `slog.set_record_logger`. The package-level `log.info`,
+`log.warn`, ... functions keep their plain `fn (string)` signatures.
 
 ```v
-import log
+import log.slog
 
 fn main() {
-	log.get_record_logger().info('user signed in', log.str_attr('user', 'alice'))
+	slog.get_record_logger().info('user signed in', slog.str_attr('user', 'alice'))
 }
 ```
 

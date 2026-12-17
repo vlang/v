@@ -4,95 +4,110 @@
 // logger can be shared by many threads. Deriving a logger with `with` or
 // `with_group` returns a new logger that shares its handler (and therefore its
 // writer and scratch buffer) with the original.
-module log
+module slog
 
 import context
+
+// HandlerRef and ContextRef keep the interface values of a RecordLogger
+// behind a pointer, so derived loggers share them instead of copying an
+// interface value (which -autofree cannot clone).
+@[heap]
+struct HandlerRef {
+	handler Handler
+}
+
+@[heap]
+struct ContextRef {
+	ctx context.Context
+}
 
 // RecordLogger logs structured records through a Handler.
 pub struct RecordLogger {
 pub:
 	name string
 mut:
-	handler Handler
-	attrs   []Attr
-	empty   []Attr
-	groups  []string
-	ctx     context.Context
+	href   &HandlerRef
+	attrs  []Attr
+	empty  []Attr
+	groups []string
+	cref   &ContextRef
 }
 
 // new_logger returns a logger that sends records to `handler`.
 pub fn new_logger(handler Handler) &RecordLogger {
-	return &RecordLogger{
-		handler: handler
-		empty:   []Attr{}
-		ctx:     context.background()
-	}
+	return new_named_logger('', handler)
 }
 
 // new_named_logger returns a logger whose name is included in each record.
 pub fn new_named_logger(name string, handler Handler) &RecordLogger {
 	return &RecordLogger{
-		name:    name
-		handler: handler
-		empty:   []Attr{}
-		ctx:     context.background()
+		name:  name
+		href:  &HandlerRef{
+			handler: handler
+		}
+		empty: []Attr{}
+		cref:  &ContextRef{
+			ctx: context.background()
+		}
 	}
 }
 
 // with returns a derived logger that adds `attrs` to every record.
 pub fn (l &RecordLogger) with(attrs ...Attr) &RecordLogger {
-	return &RecordLogger{
-		name:    l.name
-		handler: l.handler.with_attrs(attrs)
-		attrs:   concat_attrs(l.attrs, attrs)
-		empty:   l.empty
-		groups:  l.groups
-		ctx:     l.ctx
-	}
+	return l.with_attrs(attrs)
 }
 
 // with_attrs is like with, but takes a prebuilt slice (no variadic allocation).
 pub fn (l &RecordLogger) with_attrs(attrs []Attr) &RecordLogger {
 	return &RecordLogger{
-		name:    l.name
-		handler: l.handler.with_attrs(attrs)
-		attrs:   concat_attrs(l.attrs, attrs)
-		empty:   l.empty
-		groups:  l.groups
-		ctx:     l.ctx
+		name:   l.name
+		href:   &HandlerRef{
+			handler: l.href.handler.with_attrs(attrs)
+		}
+		attrs:  concat_attrs(l.attrs, attrs)
+		empty:  l.empty
+		groups: l.groups
+		cref:   l.cref
 	}
 }
 
-// with_group returns a derived logger whose attributes are nested under
-// `name`.
+// with_group returns a derived logger whose later attributes (added with
+// `with` or passed to the logging methods) are nested under `name`.
+// Attributes added before the call stay outside of the group.
 pub fn (l &RecordLogger) with_group(name string) &RecordLogger {
 	mut groups := l.groups.clone()
-	groups << name
+	if name != '' {
+		groups << name
+	}
 	return &RecordLogger{
-		name:    l.name
-		handler: l.handler.with_group(name)
-		attrs:   l.attrs
-		empty:   l.empty
-		groups:  groups
-		ctx:     l.ctx
+		name:   l.name
+		href:   &HandlerRef{
+			handler: l.href.handler.with_group(name)
+		}
+		attrs:  l.attrs
+		empty:  l.empty
+		groups: groups
+		cref:   l.cref
 	}
 }
 
 // with_context returns a derived logger carrying `ctx` on each record.
 pub fn (l &RecordLogger) with_context(ctx context.Context) &RecordLogger {
 	return &RecordLogger{
-		name:    l.name
-		handler: l.handler
-		attrs:   l.attrs
-		empty:   l.empty
-		groups:  l.groups
-		ctx:     ctx
+		name:   l.name
+		href:   l.href
+		attrs:  l.attrs
+		empty:  l.empty
+		groups: l.groups
+		cref:   &ContextRef{
+			ctx: ctx
+		}
 	}
 }
 
 // enabled reports whether the handler would log at `level`.
 pub fn (l &RecordLogger) enabled(level Level) bool {
-	return l.handler.enabled(level)
+	return l.href.handler.enabled(level)
 }
 
 // log emits a record at `level` with the given attributes.
@@ -101,7 +116,7 @@ pub fn (l &RecordLogger) log(level Level, msg string, attrs ...Attr) {
 }
 
 fn (l &RecordLogger) send_if(level Level, msg string, attrs []Attr) {
-	if !l.handler.enabled(level) {
+	if !l.href.handler.enabled(level) {
 		return
 	}
 	l.send(level, msg, attrs)
@@ -109,7 +124,7 @@ fn (l &RecordLogger) send_if(level Level, msg string, attrs []Attr) {
 
 // log_attrs emits a record using the zero allocation attribute builder.
 pub fn (l &RecordLogger) log_attrs(level Level, msg string, attrs &Attrs) {
-	if !l.handler.enabled(level) {
+	if !l.href.handler.enabled(level) {
 		return
 	}
 	l.send_built(level, msg, attrs.values())
@@ -123,7 +138,7 @@ fn (l &RecordLogger) send(level Level, msg string, attrs []Attr) {
 		groups: l.groups
 		logger: l.name
 	}
-	l.handler.handle(l.ctx, r) or {}
+	l.href.handler.handle(l.cref.ctx, r) or {}
 }
 
 fn (l &RecordLogger) send_built(level Level, msg string, attrs []Attr) {
@@ -133,7 +148,7 @@ fn (l &RecordLogger) send_built(level Level, msg string, attrs []Attr) {
 // log_fixed emits a record using a stack only fixed attribute list. Unlike the
 // variadic methods this builds no slice at the call site.
 pub fn (l &RecordLogger) log_fixed(level Level, msg string, attrs &FixedAttrs) {
-	if !l.handler.enabled(level) {
+	if !l.href.handler.enabled(level) {
 		return
 	}
 	// len is private, but a derived handler or internal caller could still
@@ -152,7 +167,7 @@ pub fn (l &RecordLogger) log_fixed(level Level, msg string, attrs &FixedAttrs) {
 		groups: l.groups
 		logger: l.name
 	}
-	l.handler.handle(l.ctx, r) or {}
+	l.href.handler.handle(l.cref.ctx, r) or {}
 }
 
 // debug logs a debug record.
@@ -178,7 +193,7 @@ pub fn (l &RecordLogger) error(msg string, attrs ...Attr) {
 // fatal logs a fatal record and panics, regardless of the configured level.
 @[noreturn]
 pub fn (l &RecordLogger) fatal(msg string, attrs ...Attr) {
-	if l.handler.enabled(.fatal) {
+	if l.href.handler.enabled(.fatal) {
 		l.send(.fatal, msg, attrs)
 	}
 	panic('${l.name}: ${msg}')
@@ -186,7 +201,7 @@ pub fn (l &RecordLogger) fatal(msg string, attrs ...Attr) {
 
 // debug_context logs a debug record using `ctx`.
 pub fn (l &RecordLogger) debug_context(ctx context.Context, msg string, attrs ...Attr) {
-	if !l.handler.enabled(.debug) {
+	if !l.href.handler.enabled(.debug) {
 		return
 	}
 	l.send_context(ctx, .debug, msg, attrs)
@@ -194,7 +209,7 @@ pub fn (l &RecordLogger) debug_context(ctx context.Context, msg string, attrs ..
 
 // info_context logs an info record using `ctx`.
 pub fn (l &RecordLogger) info_context(ctx context.Context, msg string, attrs ...Attr) {
-	if !l.handler.enabled(.info) {
+	if !l.href.handler.enabled(.info) {
 		return
 	}
 	l.send_context(ctx, .info, msg, attrs)
@@ -202,7 +217,7 @@ pub fn (l &RecordLogger) info_context(ctx context.Context, msg string, attrs ...
 
 // warn_context logs a warning record using `ctx`.
 pub fn (l &RecordLogger) warn_context(ctx context.Context, msg string, attrs ...Attr) {
-	if !l.handler.enabled(.warn) {
+	if !l.href.handler.enabled(.warn) {
 		return
 	}
 	l.send_context(ctx, .warn, msg, attrs)
@@ -210,7 +225,7 @@ pub fn (l &RecordLogger) warn_context(ctx context.Context, msg string, attrs ...
 
 // error_context logs an error record using `ctx`.
 pub fn (l &RecordLogger) error_context(ctx context.Context, msg string, attrs ...Attr) {
-	if !l.handler.enabled(.error) {
+	if !l.href.handler.enabled(.error) {
 		return
 	}
 	l.send_context(ctx, .error, msg, attrs)
@@ -224,5 +239,5 @@ fn (l &RecordLogger) send_context(ctx context.Context, level Level, msg string, 
 		groups: l.groups
 		logger: l.name
 	}
-	l.handler.handle(ctx, r) or {}
+	l.href.handler.handle(ctx, r) or {}
 }

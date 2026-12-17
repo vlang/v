@@ -1,8 +1,9 @@
-module log
+module slog
 
 import context
 import io
 import json2
+import log
 import math
 import sync
 import time
@@ -29,6 +30,10 @@ fn iattr(k string, v i64) Attr {
 	return Attr{ key: k, value: v }
 }
 
+fn fattr(k string, v f64) Attr {
+	return Attr{ key: k, value: v }
+}
+
 fn strip_timestamp(s string) string {
 	if s.len > 26 && s[4] == u8(45) {
 		return s[26..]
@@ -43,7 +48,7 @@ fn test_text_handler_plain_matches_legacy_format() {
 	nl.info('hello')
 
 	mut old_cap := &Capture{}
-	mut old := Log{}
+	mut old := log.Log{}
 	old.set_output_stream(io.Writer(old_cap))
 	old.info('hello')
 
@@ -88,8 +93,8 @@ fn test_with_and_group() {
 	th := new_text_handler(io.Writer(tcap), HandlerOptions{ color: false })
 	tl := new_logger(th).with(sattr('service', 'api')).with_group('http')
 	tl.info('done', iattr('status', 200))
-	assert tcap.text().contains('http.status=200')
-	assert tcap.text().contains('http.service=api')
+	assert tcap.text().contains(' service=api http.status=200'), tcap.text()
+	assert !tcap.text().contains('http.service'), tcap.text()
 }
 
 fn test_level_filtering() {
@@ -287,7 +292,7 @@ fn test_local_time_matches_legacy_for_plain_formats() {
 	new_logger(th).info('m')
 
 	mut ocap := &Capture{}
-	mut old := Log{}
+	mut old := log.Log{}
 	old.set_output_stream(io.Writer(ocap))
 	old.set_local_time(true)
 	old.set_time_format(.tf_ss)
@@ -320,7 +325,36 @@ fn test_json_with_group_nests_attributes() {
 	bh := new_json_handler(io.Writer(bcap), HandlerOptions{})
 	new_logger(bh).with(sattr('service', 'api')).with_group('http').info('done', iattr('status', 200))
 	bout := bcap.text()
-	assert bout.contains('"http":{"service":"api","status":200}'), bout
+	assert bout.contains('"service":"api","http":{"status":200}'), bout
+}
+
+// with_group only qualifies attributes added after it, like Go's slog.
+fn test_with_group_keeps_earlier_attributes_outside() {
+	mut cap := &Capture{}
+	h := new_json_handler(io.Writer(cap), HandlerOptions{})
+	new_logger(h).with(sattr('req', 'r1')).with_group('sub').warn('w', fattr('f', 1.5))
+	out := cap.text().trim_space()
+	assert out.ends_with(',"msg":"w","req":"r1","sub":{"f":1.5}}'), out
+
+	mut ncap := &Capture{}
+	nh := new_json_handler(io.Writer(ncap), HandlerOptions{})
+	new_logger(nh).with(sattr('a', '1')).with_group('g').with(sattr('b', '2')).with_group('h').with(sattr('c',
+		'3')).info('m', iattr('d', 4))
+	nout := ncap.text().trim_space()
+	assert nout.ends_with(',"msg":"m","a":"1","g":{"b":"2","h":{"c":"3","d":4}}}'), nout
+	_ = json2.decode[json2.Any](nout) or { panic('bad json: ${nout}') }
+
+	// a group with no attributes is omitted
+	mut ecap := &Capture{}
+	eh := new_json_handler(io.Writer(ecap), HandlerOptions{})
+	new_logger(eh).with(sattr('a', '1')).with_group('g').info('m')
+	assert ecap.text().trim_space().ends_with(',"msg":"m","a":"1"}'), ecap.text()
+
+	mut tcap := &Capture{}
+	th := new_text_handler(io.Writer(tcap), HandlerOptions{ color: false })
+	new_logger(th).with(sattr('a', '1')).with_group('g').with(sattr('b', '2')).with_group('h').info('m',
+		iattr('d', 4))
+	assert tcap.text().ends_with(' m a=1 g.b=2 g.h.d=4\n'), tcap.text()
 }
 
 fn test_replace_attr_applies_to_nested_group_members() {

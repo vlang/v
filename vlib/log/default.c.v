@@ -4,13 +4,7 @@
 @[has_globals]
 module log
 
-import sync
-
 __global default_logger &Logger
-// default_record_logger is created lazily by current_record_logger, so programs
-// that never use structured logging do not pay for it.
-__global default_record_logger &RecordLogger
-__global default_record_mu sync.Mutex
 
 // TODO: remove this hack, when the language has a way to access the raw pointer to an interface value directly:
 @[typedef]
@@ -22,7 +16,6 @@ mut:
 // init will be called before the user's main program starts, to initialize the default logger
 fn init() {
 	default_logger = new_thread_safe_log()
-	default_record_mu.init()
 	at_exit(deinit) or {}
 }
 

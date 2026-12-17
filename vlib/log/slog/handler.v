@@ -4,10 +4,11 @@
 // handlers (created with with_attrs / with_group) share the underlying writer
 // and scratch buffer, so logging remains safe when several loggers are used
 // concurrently.
-module log
+module slog
 
 import context
 import io
+import log
 import sync
 
 // LevelVar.mu guards LevelVar.level so runtime level changes are safe when
@@ -82,13 +83,27 @@ mut:
 	level     Level = .info
 	level_var ?&LevelVar
 	tags      [6]string
+	// follow_log_level makes the handler use the level of the default `log`
+	// logger. It is set for the lazily created global RecordLogger and cleared
+	// by set_level.
+	follow_log_level bool
 }
 
-// config is per-handler immutable state (attributes and group path).
-struct HandlerConfig {
-	st     &HandlerShared
-	attrs  []Attr
+// AttrBatch is a list of attributes together with the group path under which
+// they are rendered.
+struct AttrBatch {
 	groups []string
+	attrs  []Attr
+}
+
+// HandlerConfig is per-handler immutable state: the attributes added with
+// with_attrs, each batch keeping the group path that was active when it was
+// added (like Go's slog, with_group only qualifies later attributes), and the
+// current group path used for record attributes.
+struct HandlerConfig {
+	st      &HandlerShared
+	batches []AttrBatch
+	groups  []string
 }
 
 fn make_shared(writer io.Writer, opts HandlerOptions, level Level) &HandlerShared {
@@ -116,20 +131,75 @@ fn make_shared(writer io.Writer, opts HandlerOptions, level Level) &HandlerShare
 	return s
 }
 
-fn (c HandlerConfig) all_attrs() []Attr {
-	// Handlers only read these attributes, so sharing the slice is safe and
-	// avoids allocating a clone for every record.
-	return c.attrs
-}
-
 // is_reserved_key reports whether `key` would collide with a built-in record
 // field. Such user fields are ignored so a record cannot spoof its metadata.
 fn is_reserved_key(key string) bool {
 	return key in ['time', 'level', 'msg']
 }
 
-fn make_config(st &HandlerShared, attrs []Attr, groups []string) HandlerConfig {
-	return HandlerConfig{ st: st, attrs: attrs, groups: groups }
+fn make_config(st &HandlerShared) HandlerConfig {
+	return HandlerConfig{
+		st: st
+	}
+}
+
+// with_attrs returns a config that also renders `attrs` under the current
+// group path.
+fn (c HandlerConfig) with_attrs(attrs []Attr) HandlerConfig {
+	if attrs.len == 0 {
+		return c
+	}
+	mut batches := []AttrBatch{cap: c.batches.len + 1}
+	batches << c.batches
+	batches << AttrBatch{
+		groups: c.groups
+		attrs:  attrs.clone()
+	}
+	return HandlerConfig{
+		st:      c.st
+		batches: batches
+		groups:  c.groups
+	}
+}
+
+// with_group returns a config whose later attributes are nested under `name`.
+fn (c HandlerConfig) with_group(name string) HandlerConfig {
+	if name == '' {
+		return c
+	}
+	mut groups := c.groups.clone()
+	groups << name
+	return HandlerConfig{
+		st:      c.st
+		batches: c.batches
+		groups:  groups
+	}
+}
+
+// replaced_batches runs ReplaceAttr over the handler attributes and appends
+// the record attributes (fixed and call site ones) as the last batch. It runs
+// user code, so callers must invoke it OUTSIDE the handler mutex.
+fn (c HandlerConfig) replaced_batches(r &Record) []AttrBatch {
+	mut out := []AttrBatch{cap: c.batches.len + 1}
+	for b in c.batches {
+		out << AttrBatch{
+			groups: b.groups
+			attrs:  c.apply_replace(b.groups, b.attrs)
+		}
+	}
+	mut rec := []Attr{cap: r.fixed.len + r.attrs.len}
+	for i in 0 .. r.fixed.len {
+		a := c.apply_one(r.groups, r.fixed.items[i])
+		if a.key != '' {
+			rec << a
+		}
+	}
+	rec << c.apply_replace(r.groups, r.attrs)
+	out << AttrBatch{
+		groups: r.groups
+		attrs:  rec
+	}
+	return out
 }
 
 fn concat_attrs(a []Attr, b []Attr) []Attr {
@@ -145,6 +215,9 @@ fn (c HandlerConfig) enabled(level Level) bool {
 	defer { s.mu.unlock() }
 	// The Level enum is ordered from least to most verbose, so a message is
 	// enabled when the configured threshold is at least as verbose as it.
+	if s.follow_log_level {
+		return int(log.get_level()) >= int(level)
+	}
 	if v := s.level_var {
 		return int(v.get()) >= int(level)
 	}
@@ -207,6 +280,19 @@ fn apply_attr_tree(groups []string, replace ReplaceAttr, a Attr) Attr {
 	}
 }
 
+// set_level changes the shared minimum level and stops following the level
+// of the default `log` logger.
+fn (c HandlerConfig) set_level(level Level) {
+	mut s := c.st
+	s.mu.lock()
+	defer { s.mu.unlock() }
+	s.level = level
+	s.follow_log_level = false
+	if v := s.level_var {
+		v.set(level)
+	}
+}
+
 // set_handler_level changes the minimum level of a handler.
 pub fn set_handler_level(h Handler, level Level) {
 	h.set_level(level)
@@ -220,7 +306,7 @@ pub struct DiscardHandler {
 // new_discard_handler returns a handler that discards all records.
 pub fn new_discard_handler() &DiscardHandler {
 	return &DiscardHandler{
-		cfg: make_config(make_shared(io.Writer(io.discard), HandlerOptions{}, Level.disabled), [], [])
+		cfg: make_config(make_shared(io.Writer(io.discard), HandlerOptions{}, Level.disabled))
 	}
 }
 
@@ -233,13 +319,15 @@ pub fn (h &DiscardHandler) handle(ctx context.Context, r Record) ! {}
 pub fn (h &DiscardHandler) set_level(level Level) {}
 
 pub fn (h &DiscardHandler) with_attrs(attrs []Attr) Handler {
-	return &DiscardHandler{ cfg: make_config(h.cfg.st, h.cfg.all_attrs(), h.cfg.groups) }
+	return &DiscardHandler{
+		cfg: h.cfg.with_attrs(attrs)
+	}
 }
 
 pub fn (h &DiscardHandler) with_group(name string) Handler {
-	mut groups := h.cfg.groups.clone()
-	groups << name
-	return &DiscardHandler{ cfg: make_config(h.cfg.st, h.cfg.all_attrs(), groups) }
+	return &DiscardHandler{
+		cfg: h.cfg.with_group(name)
+	}
 }
 
 // MultiHandler fans records out to several handlers.

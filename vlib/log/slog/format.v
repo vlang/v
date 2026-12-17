@@ -1,5 +1,5 @@
 // Shared formatting helpers for the built-in handlers.
-module log
+module slog
 
 import time
 

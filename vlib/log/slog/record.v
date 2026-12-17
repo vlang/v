@@ -1,5 +1,5 @@
 // Log records passed to handlers.
-module log
+module slog
 
 import time
 

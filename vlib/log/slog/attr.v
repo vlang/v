@@ -3,7 +3,7 @@
 // An Attr is a typed key/value pair. It is a plain value type: building one does
 // not allocate. Use the constructors below (`str_attr`, `int_attr`, `bool_attr`, ...) to create
 // attributes, and pass them to a RecordLogger's logging methods.
-module log
+module slog
 
 import time
 

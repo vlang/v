@@ -1,5 +1,5 @@
 // JSONHandler writes one JSON object per record (newline delimited JSON).
-module log
+module slog
 
 import context
 import io
@@ -14,7 +14,7 @@ pub struct JSONHandler {
 // new_json_handler returns a JSON handler writing to 'writer'.
 pub fn new_json_handler(writer io.Writer, opts HandlerOptions) &JSONHandler {
 	return &JSONHandler{
-		cfg: make_config(make_shared(writer, opts, opts.level), [], [])
+		cfg: make_config(make_shared(writer, opts, opts.level))
 	}
 }
 
@@ -22,7 +22,7 @@ pub fn new_json_handler(writer io.Writer, opts HandlerOptions) &JSONHandler {
 pub fn new_json_handler_var(writer io.Writer, opts HandlerOptions, level_var &LevelVar) &JSONHandler {
 	mut s := make_shared(writer, opts, level_var.get())
 	s.level_var = level_var
-	return &JSONHandler{ cfg: make_config(s, [], []) }
+	return &JSONHandler{ cfg: make_config(s) }
 }
 
 pub fn (h &JSONHandler) enabled(level Level) bool {
@@ -32,22 +32,14 @@ pub fn (h &JSONHandler) enabled(level Level) bool {
 pub fn (h &JSONHandler) handle(ctx context.Context, r Record) ! {
 	// ReplaceAttr is user code: run it before taking the handler lock so a
 	// callback that logs re-entrantly cannot deadlock.
-	cfg_fields := h.cfg.apply_replace(h.cfg.groups, h.cfg.attrs)
-	call_fields := h.cfg.apply_replace(r.groups, r.attrs)
-	mut fixed_fields := []Attr{cap: r.fixed.len}
-	for i in 0 .. r.fixed.len {
-		a := h.cfg.apply_one(r.groups, r.fixed.items[i])
-		if a.key != '' {
-			fixed_fields << a
-		}
-	}
-	h.render_and_write(r, cfg_fields, fixed_fields, call_fields)
+	batches := h.cfg.replaced_batches(r)
+	h.render_and_write(r, batches)
 }
 
 // render_and_write formats the record and writes it while holding the shared
 // handler lock, so loggers sharing one writer cannot interleave their output.
 // ReplaceAttr callbacks already ran in handle, outside the lock.
-fn (h &JSONHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields []Attr, call_fields []Attr) {
+fn (h &JSONHandler) render_and_write(r Record, batches []AttrBatch) {
 	mut s := h.cfg.st
 	s.mu.lock()
 	defer { s.mu.unlock() }
@@ -80,89 +72,80 @@ fn (h &JSONHandler) render_and_write(r Record, cfg_fields []Attr, fixed_fields [
 		}
 	}
 
-	if same_groups(h.cfg.groups, r.groups) {
-		mut all_fields := []Attr{cap: cfg_fields.len + fixed_fields.len + call_fields.len}
-		all_fields << cfg_fields
-		all_fields << fixed_fields
-		all_fields << call_fields
-		emit_grouped(mut s.buf, h.cfg.groups, all_fields)
-	} else {
-		emit_grouped(mut s.buf, h.cfg.groups, cfg_fields)
-		mut rec_fields := []Attr{cap: fixed_fields.len + call_fields.len}
-		rec_fields << fixed_fields
-		rec_fields << call_fields
-		emit_grouped(mut s.buf, r.groups, rec_fields)
-	}
+	emit_batches(mut s.buf, batches)
 	append_byte(mut s.buf, '}')
 	append_byte(mut s.buf, '\n')
 	s.writer.write(s.buf) or {}
 }
 
-// same_groups reports whether two group paths are equal.
-fn same_groups(a []string, b []string) bool {
-	if a.len != b.len {
-		return false
-	}
-	for i in 0 .. a.len {
-		if a[i] != b[i] {
-			return false
+// emit_batches appends every attribute batch under its group path
+// (`"g1":{"g2":{...}}`). Consecutive batches share the groups they have in
+// common, so attributes added before a with_group stay outside of it. Groups
+// are opened lazily, so a group without renderable fields is not emitted.
+fn emit_batches(mut buf []u8, batches []AttrBatch) {
+	mut open := []string{}
+	// The top level object already holds time, level and msg.
+	mut first := false
+	for b in batches {
+		mut has_fields := false
+		for a in b.attrs {
+			if !is_reserved_key(a.key) {
+				has_fields = true
+				break
+			}
+		}
+		if !has_fields {
+			continue
+		}
+		mut common := 0
+		for common < open.len && common < b.groups.len && open[common] == b.groups[common] {
+			common++
+		}
+		for open.len > common {
+			append_byte(mut buf, '}')
+			open.delete_last()
+			first = false
+		}
+		for g in b.groups[common..] {
+			if !first {
+				append_byte(mut buf, ',')
+			}
+			append_json_string(mut buf, g)
+			append_byte(mut buf, ':')
+			append_byte(mut buf, '{')
+			open << g
+			first = true
+		}
+		for a in b.attrs {
+			if is_reserved_key(a.key) {
+				continue
+			}
+			if !first {
+				append_byte(mut buf, ',')
+			}
+			first = false
+			append_json_attr(mut buf, a.key, a.value)
 		}
 	}
-	return true
-}
-
-// emit_grouped appends attrs nested under path (`"g1":{"g2":{...}}`), or flat
-// when the path is empty. Sections without renderable fields are skipped, so
-// an all-reserved section emits no empty object.
-fn emit_grouped(mut buf []u8, path []string, attrs []Attr) {
-	mut fields := []Attr{cap: attrs.len}
-	for a in attrs {
-		if !is_reserved_key(a.key) {
-			fields << a
-		}
-	}
-	if fields.len == 0 {
-		return
-	}
-	append_byte(mut buf, ',')
-	for g in path {
-		append_json_string(mut buf, g)
-		append_byte(mut buf, ':')
-		append_byte(mut buf, '{')
-	}
-	mut first := true
-	for a in fields {
-		if !first {
-			append_byte(mut buf, ',')
-		}
-		first = false
-		append_json_attr(mut buf, a.key, a.value)
-	}
-	for _ in path {
+	for _ in open {
 		append_byte(mut buf, '}')
 	}
 }
 
 pub fn (h &JSONHandler) set_level(level Level) {
-	mut s := h.cfg.st
-	s.mu.lock()
-	defer { s.mu.unlock() }
-	s.level = level
-	if v := s.level_var {
-		v.set(level)
-	}
+	h.cfg.set_level(level)
 }
 
 pub fn (h &JSONHandler) with_attrs(attrs []Attr) Handler {
-	c := make_config(h.cfg.st, concat_attrs(h.cfg.all_attrs(), attrs), h.cfg.groups)
-	return &JSONHandler{ cfg: c }
+	return &JSONHandler{
+		cfg: h.cfg.with_attrs(attrs)
+	}
 }
 
 pub fn (h &JSONHandler) with_group(name string) Handler {
-	mut groups := h.cfg.groups.clone()
-	groups << name
-	c := make_config(h.cfg.st, h.cfg.all_attrs(), groups)
-	return &JSONHandler{ cfg: c }
+	return &JSONHandler{
+		cfg: h.cfg.with_group(name)
+	}
 }
 
 // append_json_string writes a quoted, JSON escaped string directly into the
@@ -336,4 +319,12 @@ fn append_json_attr(mut buf []u8, key string, v Value) {
 			append_byte(mut buf, '}')
 		}
 	}
+}
+
+// hex_digit returns the lowercase hex digit for a nibble 0..15.
+fn hex_digit(n u8) u8 {
+	if n < 10 {
+		return u8(48) + n
+	}
+	return u8(97) + (n - 10)
 }
