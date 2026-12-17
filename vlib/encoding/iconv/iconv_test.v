@@ -95,9 +95,13 @@ fn test_utf32_range() {
 	// U+10FFFF is the last valid code point, U+110000 is not.
 	valid := [u8(0xFF), 0xFF, 0x10, 0x00]
 	assert iconv.encoding_to_vstring(valid, 'UTF-32LE')! == rune(0x10FFFF).str()
-	invalid := [u8(0x00), 0x00, 0x11, 0x00]
-	if _ := iconv.encoding_to_vstring(invalid, 'UTF-32LE') {
-		assert false, 'U+110000 must be rejected'
+	// Only the Windows converter is implemented in V; other systems use the
+	// system libiconv, and macOS libiconv accepts U+110000.
+	$if windows {
+		invalid := [u8(0x00), 0x00, 0x11, 0x00]
+		if _ := iconv.encoding_to_vstring(invalid, 'UTF-32LE') {
+			assert false, 'U+110000 must be rejected'
+		}
 	}
 }
 
