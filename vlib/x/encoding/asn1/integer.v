@@ -328,7 +328,7 @@ fn Integer.decode_with_rule(bytes []u8, loc int, rule EncodingRule) !(Integer, i
 		if content_pos + length > bytes.len {
 			return error('Not enought bytes to read on')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	// buf := trim_bytes(payload)!
