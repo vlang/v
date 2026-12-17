@@ -46,9 +46,10 @@ For `import foo.bar`, in order:
 4. `vlib/` of the V source tree, for the standard library.
 5. Members declared by the nearest workspace root's `workspaces` list, matched
    by their `v.mod` names. A declared member takes priority over an installed copy.
-6. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
-   which replaces `~/.vmodules` rather than adding to it. `v install` and `v link`
-   put packages here.
+6. The directories in `VMODULES`, or the default from `os.vmodules_dir()`.
+   Unix root uses `/var/lib/v/vmodules`. Other users get `~/.vmodules` with an
+   existing home or `.vmodules` under `os.vtmp_dir()` otherwise. `v install` and
+   `v link` put packages here.
 7. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 

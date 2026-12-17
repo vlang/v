@@ -206,6 +206,7 @@ fn (mut q GoroutineQueue) push(gp &Goroutine) {
 	q.size++
 }
 
+@[unsafe]
 fn (mut q GoroutineQueue) pop() &Goroutine {
 	if q.head == nil {
 		return unsafe { nil }
@@ -230,6 +231,7 @@ fn (mut l GoroutineList) push(gp &Goroutine) {
 	l.count++
 }
 
+@[unsafe]
 fn (mut l GoroutineList) pop() &Goroutine {
 	if l.head == nil {
 		return unsafe { nil }

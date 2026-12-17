@@ -32,7 +32,9 @@ v vendor             # copy the installed dependency graph into vendor/
 
 ## Where modules go
 
-`~/.vmodules`, or `$VMODULES` when it is set. A module is stored under its name
+`$VMODULES` overrides the default module directory. Unix root defaults to
+`/var/lib/v/vmodules`. Other users default to `~/.vmodules` with an existing home
+or `.vmodules` under `os.vtmp_dir()` otherwise. A module is stored under its name
 with `.` replaced by the path separator, so `prantlf.json` becomes
 `~/.vmodules/prantlf/json`. `v install --local` installs into the project's own
 root instead, the folder holding its `v.mod`, so the project gets checkouts of its

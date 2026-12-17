@@ -52,7 +52,7 @@ pub fn chan_make(elem_size int, buf_size int) &Chan {
 // Returns true if the value was sent.
 // Translated from Go's chansend() in chan.go.
 pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
-	if c == nil {
+	if c == unsafe { nil } {
 		if !block {
 			return false
 		}
@@ -70,8 +70,8 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 	}
 
 	// Fast path: try to find a waiting receiver
-	sg := ch.recvq.dequeue()
-	if sg != nil {
+	sg := unsafe { ch.recvq.dequeue() }
+	if sg != unsafe { nil } {
 		// Found a waiting receiver - send directly
 		ch.mu.release()
 		send_direct(sg, ep, ch.elemsize)
@@ -82,7 +82,7 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 	if ch.qcount < ch.dataqsiz {
 		// Put data in buffer
 		dst := chan_buf(ch, ch.sendx)
-		C.memcpy(dst, ep, ch.elemsize)
+		unsafe { C.memcpy(dst, ep, ch.elemsize) }
 		ch.sendx++
 		if ch.sendx == ch.dataqsiz {
 			ch.sendx = 0
@@ -98,12 +98,12 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 	}
 
 	// Block: enqueue ourselves on the send wait queue
-	gp := get_current_g()
-	if gp == nil {
+	gp := unsafe { get_current_g() }
+	if gp == unsafe { nil } {
 		panic('goroutines: chan_send with no current goroutine')
 	}
 	mut mysg := &Sudog{
-		g:    gp
+		g:    unsafe { gp }
 		elem: ep
 		c:    voidptr(ch)
 	}
@@ -121,7 +121,7 @@ pub fn chan_send(c &Chan, ep voidptr, block bool) bool {
 // Returns (received, ok). ok is false if channel is closed and empty.
 // Translated from Go's chanrecv() in chan.go.
 pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
-	if c == nil {
+	if c == unsafe { nil } {
 		if !block {
 			return false, false
 		}
@@ -133,8 +133,8 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 	ch.mu.acquire()
 
 	// Fast path: try to find a waiting sender
-	sg := ch.sendq.dequeue()
-	if sg != nil {
+	sg := unsafe { ch.sendq.dequeue() }
+	if sg != unsafe { nil } {
 		// Buffered rendezvous also updates the ring indices and must hold mu.
 		recv_direct(ch, sg, ep)
 		ch.mu.release()
@@ -144,8 +144,8 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 	// Buffered channel with data available
 	if ch.qcount > 0 {
 		src := chan_buf(ch, ch.recvx)
-		if ep != nil {
-			C.memcpy(ep, src, ch.elemsize)
+		if ep != unsafe { nil } {
+			unsafe { C.memcpy(ep, src, ch.elemsize) }
 		}
 		ch.recvx++
 		if ch.recvx == ch.dataqsiz {
@@ -158,8 +158,8 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 
 	if ch.closed {
 		ch.mu.release()
-		if ep != nil {
-			C.memset(ep, 0, ch.elemsize)
+		if ep != unsafe { nil } {
+			unsafe { C.memset(ep, 0, ch.elemsize) }
 		}
 		return true, false
 	}
@@ -170,12 +170,12 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 	}
 
 	// Block: enqueue ourselves on the recv wait queue
-	gp := get_current_g()
-	if gp == nil {
+	gp := unsafe { get_current_g() }
+	if gp == unsafe { nil } {
 		panic('goroutines: chan_recv with no current goroutine')
 	}
 	mut mysg := &Sudog{
-		g:    gp
+		g:    unsafe { gp }
 		elem: ep
 		c:    voidptr(ch)
 	}
@@ -188,7 +188,7 @@ pub fn chan_recv(c &Chan, ep voidptr, block bool) (bool, bool) {
 // chan_close closes the channel.
 // Translated from Go's closechan() in chan.go.
 pub fn chan_close(c &Chan) {
-	if c == nil {
+	if c == unsafe { nil } {
 		panic('close of nil channel')
 	}
 
@@ -204,12 +204,12 @@ pub fn chan_close(c &Chan) {
 
 	// Wake all waiting receivers
 	for {
-		mut sg := ch.recvq.dequeue()
-		if sg == nil {
+		mut sg := unsafe { ch.recvq.dequeue() }
+		if sg == unsafe { nil } {
 			break
 		}
-		if sg.elem != nil {
-			C.memset(sg.elem, 0, ch.elemsize)
+		if sg.elem != unsafe { nil } {
+			unsafe { C.memset(sg.elem, 0, ch.elemsize) }
 		}
 		sg.success = false
 		goready(sg.g)
@@ -217,8 +217,8 @@ pub fn chan_close(c &Chan) {
 
 	// Wake all waiting senders (they will panic)
 	for {
-		mut sg := ch.sendq.dequeue()
-		if sg == nil {
+		mut sg := unsafe { ch.sendq.dequeue() }
+		if sg == unsafe { nil } {
 			break
 		}
 		sg.success = false
@@ -231,8 +231,8 @@ pub fn chan_close(c &Chan) {
 // send_direct sends data directly from sender to a waiting receiver.
 // Translated from Go's send() in chan.go.
 fn send_direct(sg &Sudog, ep voidptr, elem_size u16) {
-	if sg.elem != nil {
-		C.memcpy(sg.elem, ep, elem_size)
+	if sg.elem != unsafe { nil } {
+		unsafe { C.memcpy(sg.elem, ep, elem_size) }
 	}
 	mut s := unsafe { sg }
 	s.success = true
@@ -243,16 +243,16 @@ fn send_direct(sg &Sudog, ep voidptr, elem_size u16) {
 fn recv_direct(ch &Chan, sg &Sudog, ep voidptr) {
 	if ch.dataqsiz == 0 {
 		// Unbuffered: copy directly from sender
-		if ep != nil {
-			C.memcpy(ep, sg.elem, ch.elemsize)
+		if ep != unsafe { nil } {
+			unsafe { C.memcpy(ep, sg.elem, ch.elemsize) }
 		}
 	} else {
 		// Buffered: take from buffer, then copy sender's data into buffer
-		buf_elem := chan_buf(ch, ch.recvx)
-		if ep != nil {
-			C.memcpy(ep, buf_elem, ch.elemsize)
+		buf_elem := chan_buf(ch, unsafe { ch }.recvx)
+		if ep != unsafe { nil } {
+			unsafe { C.memcpy(ep, buf_elem, ch.elemsize) }
 		}
-		C.memcpy(buf_elem, sg.elem, ch.elemsize)
+		unsafe { C.memcpy(buf_elem, sg.elem, ch.elemsize) }
 		unsafe {
 			ch.recvx++
 			if ch.recvx == ch.dataqsiz {
@@ -269,12 +269,12 @@ fn recv_direct(ch &Chan, sg &Sudog, ep voidptr) {
 // chan_buf returns a pointer to the i-th slot in the buffer.
 // Translated from Go's chanbuf() in chan.go.
 fn chan_buf(c &Chan, i u32) voidptr {
-	return voidptr(uint(c.buf) + uint(i) * uint(c.elemsize))
+	return unsafe { voidptr(uint(c.buf) + uint(i) * uint(c.elemsize)) }
 }
 
 // chan_len returns the number of elements in the channel buffer.
 pub fn chan_len(c &Chan) int {
-	if c == nil {
+	if c == unsafe { nil } {
 		return 0
 	}
 	return int(c.qcount)
@@ -282,7 +282,7 @@ pub fn chan_len(c &Chan) int {
 
 // chan_cap returns the capacity of the channel buffer.
 pub fn chan_cap(c &Chan) int {
-	if c == nil {
+	if c == unsafe { nil } {
 		return 0
 	}
 	return int(c.dataqsiz)

@@ -112,7 +112,7 @@ pub fn violation_opts(text string, opts ParseOpts) ?ParseError {
 // whichever of the two starts earlier.
 fn earliest_violation(text string, opts ParseOpts) &ParseError {
 	lexed := lex(text).violation
-	strict := validate(text, opts)
+	strict := unsafe { validate(text, opts) }
 	if lexed == nil {
 		return strict
 	}
@@ -149,7 +149,7 @@ pub fn is_valid_opts(text string, opts ParseOpts) bool {
 	if lexed.violation != nil {
 		return false
 	}
-	return validate(text, opts) == nil
+	return unsafe { validate(text, opts) } == nil
 }
 
 // parse_text parses the JSONC document in `text` and returns a `Doc`. Validation

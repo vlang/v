@@ -3,12 +3,14 @@ module sync
 import time
 
 fn timer_thread_entry(args_ptr voidptr) u32 {
-	args := &TimerThreadArgs(args_ptr)
+	args := unsafe { &TimerThreadArgs(args_ptr) }
 	$if prealloc {
-		scope := prealloc_scope_begin()
+		scope := unsafe { prealloc_scope_begin() }
 		defer {
-			prealloc_scope_end(scope)
-			prealloc_thread_cleanup()
+			unsafe {
+				prealloc_scope_end(scope)
+				prealloc_thread_cleanup()
+			}
 		}
 	}
 	run_timer(args.duration, args.output, args.stop, args.done)

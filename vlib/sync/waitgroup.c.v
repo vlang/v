@@ -50,7 +50,7 @@ fn new_waitgroup_thread_args(wg &WaitGroup, f fn ()) &WaitGroupThreadArgs {
 	args.wg = wg
 	args.f = f
 	$if prealloc {
-		args.prealloc_scope = prealloc_scope_retain_current()
+		args.prealloc_scope = unsafe { prealloc_scope_retain_current() }
 	}
 	return args
 }
@@ -58,7 +58,9 @@ fn new_waitgroup_thread_args(wg &WaitGroup, f fn ()) &WaitGroupThreadArgs {
 fn free_waitgroup_thread_args(args &WaitGroupThreadArgs) {
 	$if prealloc {
 		scope := args.prealloc_scope
-		prealloc_scope_release(scope)
+		unsafe {
+			prealloc_scope_release(scope)
+		}
 	}
 	unsafe {
 		free(args)

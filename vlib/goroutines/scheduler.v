@@ -23,7 +23,7 @@ module goroutines
 // This is the equivalent of Go's `newproc` function.
 // Called by the compiler for `go expr()`.
 pub fn goroutine_create(f voidptr, arg voidptr, arg_size int) {
-	mut pp := get_current_p()
+	mut pp := unsafe { get_current_p() }
 	gp := newproc1(f, arg, mut pp)
 	// Put on global run queue so any M can pick it up.
 	// This is simpler than local queue + work stealing and avoids
@@ -37,16 +37,16 @@ pub fn goroutine_create(f voidptr, arg voidptr, arg_size int) {
 // Translated from Go's newproc1 in proc.go.
 fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 	// Try to get a dead G from the local P's free list first
-	mut gp := if pp != nil {
+	mut gp := if pp != unsafe { nil } {
 		gfget(mut pp)
 	} else {
 		unsafe { &Goroutine(nil) }
 	}
-	if gp == nil {
+	if gp == unsafe { nil } {
 		// Try global free list
 		gp = gfget_global()
 	}
-	if gp == nil {
+	if gp == unsafe { nil } {
 		// Allocate a new G
 		gp = &Goroutine{}
 		allgs_mu.acquire()
@@ -57,9 +57,9 @@ fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 	// Allocate or reuse stack. Windows fibers allocate their own stacks.
 	gp.stack_size = default_stack_size
 	$if !windows {
-		if gp.stack == nil {
+		if gp.stack == unsafe { nil } {
 			stack_size := default_stack_size
-			gp.stack = malloc(stack_size)
+			gp.stack = unsafe { malloc(stack_size) }
 			gp.stack_size = stack_size
 		}
 	}
@@ -68,7 +68,7 @@ fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 	gp.fn_arg = arg
 	gp.status = .runnable
 	gp.preempt = false
-	gp.external = pp == nil
+	gp.external = pp == unsafe { nil }
 	gp.local = false
 	gp.wake_at = 0
 
@@ -85,14 +85,14 @@ fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 // It calls the user function, then cleans up and returns to the scheduler.
 // Equivalent to Go's goexit -> goexit0.
 fn goroutine_trampoline(arg voidptr) {
-	mut gp := &Goroutine(arg)
+	mut gp := unsafe { &Goroutine(arg) }
 
 	// Call the actual function
-	if gp.fn_ptr != nil {
+	if gp.fn_ptr != unsafe { nil } {
 		$if is_coroutine ? {
 			if gp.local {
 				// Compiler-generated detached wrappers use the pthread callback ABI.
-				LocalStart(gp.fn_ptr)(gp.fn_arg)
+				unsafe { LocalStart(gp.fn_ptr)(gp.fn_arg) }
 			} else {
 				call_goroutine_fn(gp.fn_ptr, gp.fn_arg)
 			}
@@ -107,8 +107,10 @@ fn goroutine_trampoline(arg voidptr) {
 
 // call_goroutine_fn calls the goroutine's function pointer with the given argument.
 fn call_goroutine_fn(fn_ptr voidptr, arg voidptr) {
-	cb := GoFn(fn_ptr)
-	cb(arg)
+	unsafe {
+		cb := GoFn(fn_ptr)
+		cb(arg)
+	}
 }
 
 // goexit0 handles goroutine cleanup after the user function returns.
@@ -121,13 +123,13 @@ fn goexit0(mut gp Goroutine) {
 
 	gp.status = .dead
 	gp.m = unsafe { nil }
-	gp.fn_ptr = nil
-	gp.fn_arg = nil
+	gp.fn_ptr = unsafe { nil }
+	gp.fn_arg = unsafe { nil }
 	gp.wait_reason = ''
 	gp.preempt = false
 
 	// Dissociate G from M
-	if mp != nil {
+	if mp != unsafe { nil } {
 		mp.curg = unsafe { nil }
 		// The native context (a fiber on Windows) is still running, so it cannot be
 		// released here. Hand it to this M before the G can be reused; execute()
@@ -136,14 +138,14 @@ fn goexit0(mut gp Goroutine) {
 	}
 
 	// Reuse must wait until the scheduler is no longer running on this G's stack.
-	if mp != nil {
+	if mp != unsafe { nil } {
 		mp.handoff_g = &gp
 		mp.handoff = .exited
 	}
 
 	// Switch back to the scheduler (g0 context).
 	// This returns to schedule_loop via execute's context_switch.
-	if mp != nil && mp.g0 != nil {
+	if mp != unsafe { nil } && mp.g0 != unsafe { nil } {
 		context_set(&mp.g0.context)
 	}
 }
@@ -153,18 +155,18 @@ fn goexit0(mut gp Goroutine) {
 // Translated from Go's schedule() in proc.go.
 pub fn schedule() {
 	mut mp := get_current_m()
-	if mp == nil {
+	if mp == unsafe { nil } {
 		return
 	}
 	mut pp := mp.p
-	if pp == nil {
+	if pp == unsafe { nil } {
 		return
 	}
 	pp.sched_tick++
 
 	// Find a runnable goroutine
-	gp, _ := find_runnable(mut mp, mut pp)
-	if gp == nil {
+	gp, _ := unsafe { find_runnable(mut mp, mut pp) }
+	if gp == unsafe { nil } {
 		// No work found - park this M
 		park_m(mut mp)
 		return
@@ -177,30 +179,31 @@ pub fn schedule() {
 // find_runnable finds a runnable goroutine to execute.
 // Tries: local queue, global queue, work stealing from other P's.
 // Translated from Go's findRunnable() in proc.go.
+@[unsafe]
 fn find_runnable(mut mp Machine, mut pp Processor) (&Goroutine, bool) {
 	// Check global queue every Nth tick for fairness (Go uses 61)
 	if pp.sched_tick % global_queue_check_interval == 0 {
 		gp := glob_runq_get()
-		if gp != nil {
+		if gp != unsafe { nil } {
 			return gp, false
 		}
 	}
 
 	// Try local run queue first
-	gp, inherit := runq_get(mut pp)
-	if gp != nil {
+	gp, inherit := unsafe { runq_get(mut pp) }
+	if gp != unsafe { nil } {
 		return gp, inherit
 	}
 
 	// Try global run queue
 	gp2 := glob_runq_get()
-	if gp2 != nil {
+	if gp2 != unsafe { nil } {
 		return gp2, false
 	}
 
 	// Try to steal work from other P's
-	gp3 := steal_work(mut pp)
-	if gp3 != nil {
+	gp3 := unsafe { steal_work(mut pp) }
+	if gp3 != unsafe { nil } {
 		return gp3, false
 	}
 
@@ -210,7 +213,7 @@ fn find_runnable(mut mp Machine, mut pp Processor) (&Goroutine, bool) {
 // execute runs a goroutine on the current M.
 // Translated from Go's execute() in proc.go.
 fn execute(mut mp Machine, mut pp Processor, gp &Goroutine) {
-	if gp == nil {
+	if gp == unsafe { nil } {
 		panic('goroutines: execute called with nil G')
 	}
 	mut g := unsafe { gp }
@@ -228,9 +231,9 @@ fn execute(mut mp Machine, mut pp Processor, gp &Goroutine) {
 	// The scheduler loop will be re-entered
 
 	// If the goroutine exited, release its context now that it no longer runs.
-	if mp.dead_context != nil {
+	if mp.dead_context != unsafe { nil } {
 		context_release_dead(mp.dead_context)
-		mp.dead_context = nil
+		mp.dead_context = unsafe { nil }
 	}
 	mut handed := mp.handoff_g
 	action := mp.handoff
@@ -242,7 +245,7 @@ fn execute(mut mp Machine, mut pp Processor, gp &Goroutine) {
 		.parked {
 			handed.status = .waiting
 			// Do not touch handed after unlocking: a waker may immediately run it.
-			if unlock != nil {
+			if unlock != unsafe { nil } {
 				unlock.release()
 			}
 		}
@@ -279,7 +282,7 @@ fn wake_p() {
 	}
 	// Get an idle P
 	pp := pid_get()
-	if pp == nil {
+	if pp == unsafe { nil } {
 		gsched.mu.release()
 		return
 	}
@@ -296,11 +299,11 @@ fn park_m(mut mp Machine) {
 	// wake_p does nothing while an M is spinning. A goroutine queued after this M's last
 	// look at the global queue, but before it stopped spinning, would then never run:
 	// check again under the lock that glob_runq_put takes.
-	if mp.p != nil && !gsched.runq.empty() {
+	if mp.p != unsafe { nil } && !gsched.runq.empty() {
 		gsched.mu.release()
 		return
 	}
-	if mp.p != nil {
+	if mp.p != unsafe { nil } {
 		pid_put(mp.p)
 		mp.p = unsafe { nil }
 	}
@@ -317,7 +320,7 @@ fn park_m(mut mp Machine) {
 	// wakes without wiring). Acquiring unconditionally would strand the wired
 	// P: it never returns to the idle list, so npidle deflates until no new
 	// M can start and queued goroutines never run.
-	if mp.p == nil {
+	if mp.p == unsafe { nil } {
 		acquire_p(mut mp)
 	}
 }
@@ -327,7 +330,7 @@ fn acquire_p(mut mp Machine) {
 	gsched.mu.acquire()
 	mut pp := pid_get()
 	gsched.mu.release()
-	if pp != nil {
+	if pp != unsafe { nil } {
 		wire_p(mut mp, mut pp)
 	}
 }
@@ -346,7 +349,7 @@ fn start_m(pp &Processor) {
 
 	// Try to get an idle M first
 	mut mp := gsched.midle
-	if mp != nil {
+	if mp != unsafe { nil } {
 		gsched.midle = mp.sched_link
 		gsched.nmidle--
 		gsched.mu.release()
@@ -423,10 +426,10 @@ fn schedule_loop(mut mp Machine) {
 			return
 		}
 		mut pp := mp.p
-		if pp == nil {
+		if pp == unsafe { nil } {
 			acquire_p(mut mp)
 			pp = mp.p
-			if pp == nil {
+			if pp == unsafe { nil } {
 				// No P available, park
 				park_m(mut mp)
 				continue
@@ -434,8 +437,8 @@ fn schedule_loop(mut mp Machine) {
 		}
 		pp.sched_tick++
 
-		gp, _ := find_runnable(mut mp, mut pp)
-		if gp == nil {
+		gp, _ := unsafe { find_runnable(mut mp, mut pp) }
+		if gp == unsafe { nil } {
 			// No work - try spinning briefly before parking
 			if !mp.spinning {
 				mp.spinning = true
@@ -444,8 +447,8 @@ fn schedule_loop(mut mp Machine) {
 			// Spin a bit
 			mut found := false
 			for _ in 0 .. 20 {
-				gp2, _ := find_runnable(mut mp, mut pp)
-				if gp2 != nil {
+				gp2, _ := unsafe { find_runnable(mut mp, mut pp) }
+				if gp2 != unsafe { nil } {
 					mp.spinning = false
 					C.goroutines_atomic_fetch_sub_i32(&gsched.nmspinning, 1)
 					execute(mut mp, mut pp, gp2)
@@ -476,6 +479,7 @@ fn schedule_loop(mut mp Machine) {
 
 // steal_work tries to steal goroutines from other P's run queues.
 // Translated from Go's stealWork() in proc.go.
+@[unsafe]
 fn steal_work(mut thisp Processor) &Goroutine {
 	n := gsched.allp.len
 	if n <= 1 {
@@ -490,9 +494,9 @@ fn steal_work(mut thisp Processor) &Goroutine {
 			continue
 		}
 		// Try to steal half of the target's run queue
-		mut target := pp
-		gp := runq_steal(mut target, mut thisp)
-		if gp != nil {
+		mut target := unsafe { pp }
+		gp := unsafe { runq_steal(mut target, mut thisp) }
+		if gp != unsafe { nil } {
 			return gp
 		}
 	}
@@ -501,13 +505,14 @@ fn steal_work(mut thisp Processor) &Goroutine {
 
 // runq_steal steals half of pp's local run queue.
 // Translated from Go's runqgrab/runqsteal in proc.go.
+@[unsafe]
 fn runq_steal(mut pp Processor, mut thisp Processor) &Goroutine {
 	h := C.goroutines_atomic_load_u32(&pp.runq_head)
 	t := C.goroutines_atomic_load_u32(&pp.runq_tail)
 	n := t - h
 	if n == 0 {
-		next := &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runnext)))
-		if next != nil
+		next := unsafe { &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runnext))) }
+		if next != unsafe { nil }
 			&& C.goroutines_atomic_take_ptr(voidptr(&pp.runnext), voidptr(next)) {
 			return next
 		}
@@ -517,11 +522,11 @@ fn runq_steal(mut pp Processor, mut thisp Processor) &Goroutine {
 		return unsafe { nil }
 	}
 	steal := n - n / 2
-	mut batch := [local_queue_size]&Goroutine{init: nil}
+	mut batch := [local_queue_size]&Goroutine{init: unsafe { nil }}
 	// Snapshot before claiming: advancing head permits the producer to reuse slots.
 	// Do not mutate the Gs' intrusive queue links until the claim succeeds.
 	for i := u32(0); i < steal; i++ {
-		batch[i] = &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[(h + i) % local_queue_size])))
+		batch[i] = unsafe { &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[(h + i) % local_queue_size]))) }
 	}
 	mut expected := h
 	if !C.goroutines_atomic_cas_u32(&pp.runq_head, &expected, h + steal) {
@@ -542,7 +547,7 @@ fn glob_runq_put(gp &Goroutine) {
 
 fn glob_runq_get() &Goroutine {
 	gsched.mu.acquire()
-	gp := gsched.runq.pop()
+	gp := unsafe { gsched.runq.pop() }
 	gsched.mu.release()
 	return gp
 }
@@ -554,8 +559,8 @@ fn glob_runq_get() &Goroutine {
 // Translated from Go's runqput() in proc.go.
 fn runq_put(mut pp Processor, gp &Goroutine, next bool) {
 	if next {
-		old := &Goroutine(C.goroutines_atomic_exchange_ptr(voidptr(&pp.runnext), voidptr(gp)))
-		if old != nil {
+		old := unsafe { &Goroutine(C.goroutines_atomic_exchange_ptr(voidptr(&pp.runnext), voidptr(gp))) }
+		if old != unsafe { nil } {
 			runq_put(mut pp, old, false)
 		}
 		return
@@ -592,9 +597,9 @@ fn runq_put_slow(mut pp Processor, gp &Goroutine, _h u32, _t u32) {
 		if n == 0 {
 			break
 		}
-		mut claimed := [local_queue_size]&Goroutine{init: nil}
+		mut claimed := [local_queue_size]&Goroutine{init: unsafe { nil }}
 		for i := u32(0); i < n; i++ {
-			claimed[i] = &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[(hh + i) % local_queue_size])))
+			claimed[i] = unsafe { &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[(hh + i) % local_queue_size]))) }
 		}
 		mut expect := hh
 		if C.goroutines_atomic_cas_u32(&pp.runq_head, &expect, hh + n) {
@@ -608,19 +613,20 @@ fn runq_put_slow(mut pp Processor, gp &Goroutine, _h u32, _t u32) {
 
 	gsched.mu.acquire()
 	for !batch.empty() {
-		gsched.runq.push_back(batch.pop())
+		gsched.runq.push_back(unsafe { batch.pop() })
 	}
 	gsched.mu.release()
 }
 
 // runq_get gets a G from the local run queue.
 // Translated from Go's runqget() in proc.go.
+@[unsafe]
 fn runq_get(mut pp Processor) (&Goroutine, bool) {
 	// Check runnext first (fast path). Claim it with CAS, so a concurrent
 	// runq_put to this P cannot make us both take the same goroutine.
 	// On failure another thread won, fall through to the regular queue.
-	next := &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runnext)))
-	if next != nil
+	next := unsafe { &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runnext))) }
+	if next != unsafe { nil }
 		&& C.goroutines_atomic_take_ptr(voidptr(&pp.runnext), voidptr(next)) {
 		return next, true
 	}
@@ -633,7 +639,7 @@ fn runq_get(mut pp Processor) (&Goroutine, bool) {
 			return unsafe { nil }, false
 		}
 		// Copy before publishing free space: a producer may reuse this slot after CAS.
-		gp := &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[h % local_queue_size])))
+		gp := unsafe { &Goroutine(C.goroutines_atomic_load_ptr(voidptr(&pp.runq[h % local_queue_size]))) }
 		if C.goroutines_atomic_cas_u32(&pp.runq_head, &h, h + 1) {
 			return gp, false
 		}
@@ -644,7 +650,7 @@ fn runq_get(mut pp Processor) (&Goroutine, bool) {
 // Idle P list operations
 fn pid_get() &Processor {
 	pp := gsched.pidle
-	if pp != nil {
+	if pp != unsafe { nil } {
 		gsched.pidle = pp.link
 		gsched.npidle--
 		mut p := unsafe { pp }
@@ -667,8 +673,8 @@ fn pid_put(pp &Processor) {
 fn gfput(mut pp Processor, gp &Goroutine) {
 	mut g := unsafe { gp }
 	g.status = .dead
-	g.fn_ptr = nil
-	g.fn_arg = nil
+	g.fn_ptr = unsafe { nil }
+	g.fn_arg = unsafe { nil }
 	g.sched_link = unsafe { nil }
 	if g.external {
 		gfput_global(g)
@@ -678,20 +684,20 @@ fn gfput(mut pp Processor, gp &Goroutine) {
 }
 
 fn gfget(mut pp Processor) &Goroutine {
-	return pp.g_free.pop()
+	return unsafe { pp.g_free.pop() }
 }
 
 fn gfput_global(gp &Goroutine) {
 	gsched.g_free_mu.acquire()
-	gsched.g_free.push(gp)
+	gsched.g_free.push(unsafe { gp })
 	gsched.g_free_count++
 	gsched.g_free_mu.release()
 }
 
 fn gfget_global() &Goroutine {
 	gsched.g_free_mu.acquire()
-	gp := gsched.g_free.pop()
-	if gp != nil {
+	gp := unsafe { gsched.g_free.pop() }
+	if gp != unsafe { nil } {
 		gsched.g_free_count--
 	}
 	gsched.g_free_mu.release()
@@ -701,18 +707,21 @@ fn gfget_global() &Goroutine {
 // assign_goid allocates a unique goroutine ID.
 // Uses per-P caching to avoid contention (like Go's goidcache).
 fn assign_goid(mut pp Processor) u64 {
-	if pp != nil && pp.goid_cache < pp.goid_cache_end {
+	if pp != unsafe { nil } && pp.goid_cache < pp.goid_cache_end {
 		id := pp.goid_cache
-		pp.goid_cache++
-
+		unsafe {
+			pp.goid_cache++
+		}
 		return id
 	}
 	// Refill cache from global counter
 	batch := u64(16)
 	id := C.goroutines_atomic_fetch_add_u64(&gsched.goid_gen, batch)
-	if pp != nil {
-		pp.goid_cache = id + 1
-		pp.goid_cache_end = id + batch
+	if pp != unsafe { nil } {
+		unsafe {
+			pp.goid_cache = id + 1
+			pp.goid_cache_end = id + batch
+		}
 	}
 	return id
 }
@@ -743,7 +752,7 @@ fn proc_yield(count int) {
 // get_current_m returns the M for the current OS thread.
 // Uses thread-local storage via C _Thread_local (see tls.c).
 fn get_current_m() &Machine {
-	return &Machine(C.goroutines_get_current_m())
+	return unsafe { &Machine(C.goroutines_get_current_m()) }
 }
 
 fn set_current_m(mp &Machine) {
@@ -752,18 +761,20 @@ fn set_current_m(mp &Machine) {
 
 // get_current_p returns the worker P, if any, for the current OS thread.
 // The main scheduler's private P cannot run work submitted to the worker pool.
+@[unsafe]
 fn get_current_p() &Processor {
 	mp := get_current_m()
-	if mp == nil || mp.local {
+	if mp == unsafe { nil } || mp.local {
 		return unsafe { nil }
 	}
 	return mp.p
 }
 
 // get_current_g returns the currently running G.
+@[unsafe]
 pub fn get_current_g() &Goroutine {
 	mp := get_current_m()
-	if mp == nil {
+	if mp == unsafe { nil } {
 		return unsafe { nil }
 	}
 	return mp.curg

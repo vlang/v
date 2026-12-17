@@ -168,7 +168,11 @@ fn optimize_memory(mut m ssa.Module) {
 		}
 		memory_roots(m, fi, mut roots)
 		incoming.clear()
-		for blk_id in m.funcs[fi].blocks {
+		// A single-predecessor block inherits what its predecessor knows, so
+		// visit every block after its immediate dominator, not in layout order
+		// (which can place a successor first).
+		order := dominator_preorder(m, fi)
+		for blk_id in order {
 			known.clear()
 			if entries := incoming[blk_id] {
 				known << entries
@@ -332,4 +336,37 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 			}
 		}
 	}
+}
+
+// dominator_preorder lists a function's blocks so that each comes after its
+// immediate dominator. Blocks the tree does not reach keep layout order.
+fn dominator_preorder(m &ssa.Module, fi int) []int {
+	blocks := m.funcs[fi].blocks
+	mut order := []int{cap: blocks.len}
+	if m.target.arch != 'arm64' || blocks.len == 0 {
+		for b in blocks {
+			order << int(b)
+		}
+		return order
+	}
+	mut seen := map[int]bool{}
+	mut stack := [int(blocks[0])]
+	for stack.len > 0 {
+		b := stack.pop()
+		if seen[b] {
+			continue
+		}
+		seen[b] = true
+		order << b
+		children := m.blocks[b].dom_tree
+		for i := children.len - 1; i >= 0; i-- {
+			stack << int(children[i])
+		}
+	}
+	for b in blocks {
+		if !seen[int(b)] {
+			order << int(b)
+		}
+	}
+	return order
 }
