@@ -509,9 +509,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	assert !v_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
 	assert v_c_link_plan_has_overrides(['-x'], false)
 	assert v_c_link_plan_has_overrides(['-x', 'c++', object], false)
-	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	// Resetting the language before any input leaves the compiler choice unchanged.
 	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
-	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+	// Bare C-family inputs are now compiled separately, even before a reset.
+	assert v_c_link_plan_has_overrides(['-x', 'c++', 'helper.c', '-xnone', object], false)
+	assert v_c_link_plan_has_overrides(['-xobjective-c', 'helper.cpp', '-xnone', object], false)
+	assert v_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
 		false)
 	assert v_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
 	assert v_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
@@ -525,8 +528,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)
 	}
-	manifest := c_link_plan_path(cache_dir, flags, &object_flags, '', '', false, '', [],
-		target, compiler, false, mut stats)
+	user_flags := CObjectFlagPlan{
+		primary_compiler: compiler
+		common_flags:     c_object_compile_support_flags(flags)
+	}
+	manifest := c_link_plan_path(cache_dir, flags, &object_flags, &user_flags, '', '', false, '',
+		[], target, compiler, false, mut stats)
 	defer {
 		os.rm(manifest) or {}
 	}
@@ -1256,7 +1263,7 @@ fn native_environment_keys(compiler string) []string {
 	return [
 		identity,
 		c_object_manifest_path('/cache', '/probe.o', compiler, [], target, mut stats),
-		c_link_plan_path('/cache', [], &flags, '', '', false, '', [], target, compiler, false, mut stats),
+		c_link_plan_path('/cache', [], &flags, &flags, '', '', false, '', [], target, compiler, false, mut stats),
 		c_object_cache_name('/probe.o', compiler, [], [], target, false, mut stats),
 		v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
 	]
@@ -1667,6 +1674,23 @@ fn test_macos_tcc_accepts_generated_c_objects_but_rejects_foreign_objects() {
 	assert v_tcc_link_has_incompatible_objects(resolved, [], '/tools/tcc.exe')
 	os.write_file(request, 'prebuilt object')!
 	assert v_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
+}
+
+fn test_macos_tcc_counts_bare_c_inputs_beside_generated_objects() ! {
+	root := os.join_path(os.vtmp_dir(), 'tcc_mixed_inputs_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'helper.c')
+	request := os.join_path(root, 'helper.o')
+	os.write_file(source, 'int helper(void) { return 42; }\n')!
+	tcc := '/tools/tcc.exe'
+	resolved := ['cached_helper.o', 'cached_shim.o']
+	assert !v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.cpp'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, '-include', 'shim.c'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], 'clang')
+	os.write_file(request, 'prebuilt object')!
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
 }
 
 fn native_inputs_of(a &flat.FlatAst, user_c_flags []string) cgen.CacheNativeInputs {

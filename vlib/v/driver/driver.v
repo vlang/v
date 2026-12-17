@@ -899,13 +899,31 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	object_flag_plan := c_object_flag_plan(flags, environment_c_flags, primary_compiler_flags,
 		optimization_flags, c_compiler)
+	// C the program adds itself (`#flag file.c`, ...) is compiled as user
+	// code, without the vendored Mbed TLS search dirs that net.mbedtls and
+	// crypto.ecdsa publish: with them first, it would silently resolve
+	// `#include <mbedtls/...>` to the vendored 3.6 headers instead of an
+	// installed system Mbed TLS (#32422). The vendored `.o` builds below keep
+	// the full flags, and the program's own `-I` dirs are untouched (even
+	// ones naming the vendored tree), so its own headers still win.
+	mut user_common_compile_flags := optimization_flags.clone()
+	vroot := if stats.vroot != '' { stats.vroot } else { @VEXEROOT }
+	user_common_compile_flags << without_mbedtls_vendored_include_dirs(c_object_compile_support_flags(flags),
+		vroot)
+	user_c_object_flag_plan := CObjectFlagPlan{
+		environment_flags:      environment_c_flags
+		primary_compiler:       c_compiler
+		primary_compiler_flags: primary_compiler_flags
+		common_flags:           user_common_compile_flags
+	}
 	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v_c_link_plan_has_overrides(flags, false)
 		&& !v_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
-		c_link_plan_path(cache_dir, flags, &object_flag_plan, c_std, cxx_std, no_std, pic_flag,
+		c_link_plan_path(cache_dir, flags, &object_flag_plan, &user_c_object_flag_plan,
+			c_std, cxx_std, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
 	} else {
 		''
@@ -936,7 +954,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					continue
 				}
 				c_source_from_object_file(clean) or { continue }
-			} else if clean.ends_with('.mm') {
+			} else if c_flag_is_c_source_file(clean) {
 				clean
 			} else {
 				continue
@@ -1032,7 +1050,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
 			stats.requests++
 			language := c_source_language(clean, active_language)
-			object_path := ensure_c_source_object(clean, active_language, &compile_plan, c_std, cxx_std,
+			object_path := ensure_c_source_object(clean, active_language, &user_c_object_flag_plan, c_std, cxx_std,
 				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
 				uncached_dir, mut stats)!
 			append_c_link_object(mut prepared, object_path, active_language)
@@ -1041,7 +1059,20 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			}
 			add_c_language_runtime_link_flags(mut prepared, flags, language, target)
 		} else if c_flag_is_c_source_file(clean) {
-			prepared << flag
+			// Bare C-family sources are user code: compile each one now with
+			// the user plan (no vendored Mbed TLS dirs, see above) and link
+			// the object, instead of compiling them together with the
+			// generated program unit under the full flags.
+			stats.requests++
+			language := c_source_language(clean, active_language)
+			object_path := ensure_c_source_object(clean, active_language, &user_c_object_flag_plan, c_std, cxx_std,
+				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+				uncached_dir, mut stats)!
+			append_c_link_object(mut prepared, object_path, active_language)
+			if c_generated_native_source_context(clean, uncached_dir) {
+				os.rm(clean) or {}
+			}
+			add_c_language_runtime_link_flags(mut prepared, flags, language, target)
 		} else {
 			prepared << flag
 		}
@@ -1090,7 +1121,7 @@ fn v_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
 			return true
 		}
 		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
-			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
+			&& (c_flag_is_object_file(flag) || c_flag_is_c_source_file(flag)) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }
@@ -1098,15 +1129,18 @@ fn v_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
 	return false
 }
 
-fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
+fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, user_object_flags &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
 	compiler_path, compiler_version := c_object_compiler_identity(compiler, mut stats)
 	mut hash := u64(1469598103934665603)
 	for identity in ['v3-c-link-plan-key-v10', os.getwd(), flags.join('\x00'),
 		object_flags.environment_flags.join('\x00'), object_flags.primary_compiler,
 		object_flags.primary_compiler_flags.join('\x00'), object_flags.common_flags.join('\x00'),
-		c_std, cxx_std, no_std.str(), pic_flag, target_args.join('\x00'), compiler_path,
-		compiler_version, target.os, target.arch, target.abi, target.endian, target.pointer_bits.str(),
-		target.object_format, use_platform_non_c_compiler.str()] {
+		user_object_flags.environment_flags.join('\x00'), user_object_flags.primary_compiler,
+		user_object_flags.primary_compiler_flags.join('\x00'),
+		user_object_flags.common_flags.join('\x00'), c_std, cxx_std, no_std.str(), pic_flag,
+		target_args.join('\x00'), compiler_path, compiler_version, target.os, target.arch, target.abi,
+		target.endian, target.pointer_bits.str(), target.object_format,
+		use_platform_non_c_compiler.str()] {
 		hash = c_hash_bytes(hash, identity.bytes())
 		hash = c_hash_bytes(hash, [u8(0xff)])
 	}
@@ -2955,6 +2989,90 @@ fn c_source_from_object_file(obj_path string) ?string {
 	return none
 }
 
+// mbedtls_vendored_include_path reports whether a C flag operand or joined
+// flag value names a search dir inside V's own vendored Mbed TLS tree
+// (`thirdparty/mbedtls` under `vroot`). Such dirs must reach only the
+// compilations of the vendored sources themselves -- never C the program
+// adds itself (#32422): with them first, a program that also uses an
+// installed system Mbed TLS would silently compile its own C against the
+// vendored 3.6 headers instead of the system ones. The match is anchored to
+// `vroot`: an app-owned `thirdparty/mbedtls` tree (e.g. under the program's
+// own `@DIR`) is user code and must be preserved.
+fn mbedtls_vendored_include_path(arg string, vroot string) bool {
+	if vroot.len == 0 {
+		return false
+	}
+	mut path := arg.trim_space().replace('\\', '/').trim(' \t\r\n"\'')
+	// Strip a joined search-dir prefix (`-I<dir>`, `-isystem<dir>`, ...)
+	// so the remainder is the directory itself. Longest prefixes first so
+	// `-iwithprefixbefore` is not cut as `-iwithprefix`.
+	for prefix in ['-iwithprefixbefore', '-iwithprefix', '-isystem', '-iquote', '-idirafter', '-iprefix',
+		'-I'] {
+		if path.starts_with(prefix) && path.len > prefix.len {
+			path = path[prefix.len..].trim_space().trim(' \t\r\n"\'')
+			if path.starts_with('=') {
+				path = path[1..]
+			}
+			break
+		}
+	}
+	path = path.trim_right('/')
+	if path.len == 0 {
+		return false
+	}
+	vendored := os.join_path(vroot, 'thirdparty', 'mbedtls').replace('\\', '/').trim_right('/')
+	if vendored.len == 0 {
+		return false
+	}
+	if path == vendored || path.starts_with(vendored + '/') {
+		return true
+	}
+	// The same tree through symlinks (e.g. a symlinked checkout): compare
+	// real paths when the candidate exists, without failing when it does not.
+	if os.is_dir(path) {
+		real_path := os.real_path(path).replace('\\', '/').trim_right('/')
+		real_vendored := os.real_path(os.join_path(vroot, 'thirdparty', 'mbedtls')).replace('\\',
+			'/').trim_right('/')
+		if real_path == real_vendored || real_path.starts_with(real_vendored + '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// without_mbedtls_vendored_include_dirs drops the vendored Mbed TLS search
+// dirs that net.mbedtls and crypto.ecdsa publish from a C flag list. Those
+// modules mark their dirs at the source by spelling them in joined form
+// (`#flag -I@VEXEROOT/thirdparty/mbedtls/include`), so only joined `-I<dir>`
+// flags inside V's vendored tree are dropped. A program's own `#flag -I <dir>`
+// (separate operand) is kept even when it names the vendored tree: that is
+// how user C opts in to the vendored headers. Every other flag, including an
+// app-owned `thirdparty/mbedtls` tree, stays untouched.
+fn without_mbedtls_vendored_include_dirs(flags []string, vroot string) []string {
+	mut out := []string{cap: flags.len}
+	mut i := 0
+	for i < flags.len {
+		flag := flags[i]
+		clean := flag.trim_space()
+		if c_flag_consumes_next_operand(clean) || clean in c_flags_with_other_operands {
+			// `-I <dir>` and other operands are kept as written.
+			out << flag
+			if i + 1 < flags.len {
+				out << flags[i + 1]
+			}
+			i += 2
+			continue
+		}
+		if clean.len > 2 && clean.starts_with('-I') && mbedtls_vendored_include_path(clean, vroot) {
+			i++
+			continue
+		}
+		out << flag
+		i++
+	}
+	return out
+}
+
 // c_object_absent_inputs returns the paths that have to stay absent for an object
 // that is not there to be built from `source_file` again: the object, and the
 // sources that c_source_from_object_file would take first.
@@ -2972,8 +3090,8 @@ fn c_object_absent_inputs(obj_path string, source_file string) []string {
 }
 
 // v_tcc_link_has_incompatible_objects keeps foreign objects off macOS TinyCC.
-// Missing .o requests backed by C sources are built by the selected compiler;
-// their resolved cache objects are compatible when that compiler is TinyCC.
+// Bare C sources and missing .o requests backed by C sources are built by the
+// selected compiler. Their objects are compatible when that compiler is TinyCC.
 fn v_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags []string, compiler string) bool {
 	mut resolved_count := 0
 	for idx in c_link_input_indices(resolved_flags) {
@@ -2990,6 +3108,12 @@ fn v_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags 
 	mut compiled_count := 0
 	for idx in c_link_input_indices(requested_flags) {
 		path := requested_flags[idx].trim_space()
+		// prepare_c_flags_for_link also compiles bare C inputs alongside
+		// requested objects. Non-C language overrides are checked by the caller.
+		if path.ends_with('.c') {
+			compiled_count++
+			continue
+		}
 		if !c_flag_is_object_file(path) {
 			continue
 		}
