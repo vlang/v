@@ -5001,7 +5001,7 @@ fn c_inline_asm_goto_branch_label_operand_index(instruction string, arch string,
 		|| name.starts_with('b.') || name.starts_with('cb') || name.starts_with('tb')) {
 		return operand_count - 1
 	}
-	if arch in ['rv64', 'riscv64'] {
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		// Far jumps put the target before their optional scratch register.
 		if name in ['tail', 'jump'] {
 			return 0
@@ -5473,7 +5473,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 		}
 	}
 	// RISC-V's floating-point registers overlap V's forward-label spelling (`f1`).
-	if arch in ['rv64', 'riscv64'] && operand.len > 1 && operand[0] == `f`
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] && operand.len > 1 && operand[0] == `f`
 		&& operand[1..].bytes().all(it.is_digit()) && operand[1..].int() < 32 {
 		return lower_c_inline_asm_atoms(operand, arch, aliases, is_extended)
 	}
@@ -5564,7 +5564,7 @@ fn lower_c_inline_asm_address(source string, arch string, aliases map[string]boo
 		return if arch == 'loongarch64' { '${base}, ${offset}' } else { '${offset}(${base})' }
 	}
 	if !is_c_inline_asm_x86_arch(arch)
-		&& arch !in ['rv64', 'riscv64'] {
+		&& arch !in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')

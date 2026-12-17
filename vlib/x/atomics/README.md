@@ -18,10 +18,10 @@ The `sync` and `builtin` modules continue to use their existing C atomics.
 | s390x | native `cs`/`csg` | `bcr 15,0` when non-relaxed |
 | loongarch64 | native `ll`/`sc` | `dbar 0` when non-relaxed |
 | sparc64 | native `cas`/`casx` | `membar #Sync` when non-relaxed |
-| rv32 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
-| wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
+| rv32 | native `lr`/`sc` for 32-bit; C fallback for 64-bit | fences per ordering |
+| wasm32 | plain accesses: wasm without shared memory is single-threaded | orderings have no effect |
 
-The C fallback (all word operations on rv32, and the 64-bit operations on arm32 and ppc) reuses
+The C fallback (the 64-bit operations on rv32, arm32 and ppc) reuses
 the existing bundled C atomic headers and `libatomic` linkage; it does not remove or alter any
 existing C atomic path.
 
