@@ -28,6 +28,8 @@ fn test_roundtrip_empty_input() {
 fn test_roundtrip_small_text() {
 	src := 'hello world\n'.bytes()
 	check_bzip2_roundtrip(src)
+	// The round-trip helper borrows the input.
+	unsafe { src.free() }
 }
 
 fn test_roundtrip_binary_data() {
@@ -36,38 +38,68 @@ fn test_roundtrip_binary_data() {
 		src[i] = u8((i * 17 + 13) & 0xff)
 	}
 	check_bzip2_roundtrip(src, block_size: 1)
+	// The test owns the generated input.
+	unsafe { src.free() }
 }
 
 fn test_roundtrip_long_runs() {
-	src := 'a'.repeat(2000).bytes()
+	src := []u8{len: 2000, init: `a`}
 	check_bzip2_roundtrip(src)
+	// The round-trip helper borrows the input.
+	unsafe { src.free() }
 }
 
 fn test_decompress_known_python_vector_empty() {
 	bz2 := must_decode_hex('425a683917724538509000000000')
 	plain := decompress(bz2) or { panic(err) }
 	assert plain == []u8{}
+	// The test owns the encoded input and decoded output.
+	unsafe {
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_hello() {
 	bz2 :=
 		must_decode_hex('425a68393141592653594eece83600000251800010400006449080200031064c4101a7a9a580bb9431f8bb9229c28482776741b0')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain.bytestr() == 'hello world\n'
+	text := plain.bytestr()
+	assert text == 'hello world\n'
+	// The decoded bytes and their string copy are separate allocations.
+	unsafe {
+		text.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_text() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359dc01b0d8000002d9800010410120080a00cc20200021a4d3688cd0806800e28a3de49f0b16b10d177245385090dc01b0d8')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain.bytestr() == '1.test\ncopy &copy;\n'
+	text := plain.bytestr()
+	assert text == '1.test\ncopy &copy;\n'
+	// The decoded bytes and their string copy are separate allocations.
+	unsafe {
+		text.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_known_python_vector_repeated_a() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359ca3d8dfb000000010420000400200021008283177245385090ca3d8dfb')
 	plain := decompress(bz2) or { panic(err) }
-	assert plain == 'a'.repeat(200).bytes()
+	expected := []u8{len: 200, init: `a`}
+	assert plain == expected
+	// The test owns the input, output, and expected bytes.
+	unsafe {
+		expected.free()
+		plain.free()
+		bz2.free()
+	}
 }
 
 fn test_decompress_rejects_invalid_header() {
@@ -117,13 +149,16 @@ fn test_block_output_limit_guard() {
 fn test_find_rle1_block_end_for_four_byte_runs() {
 	end := find_rle1_block_end(four_byte_runs, 0, 100000)
 	assert end == 80000
-	at_limit := rle1_encode(four_byte_runs[0..end])
+	over_limit_job := spawn rle1_encode(four_byte_runs[..end + 4])
+	at_limit := rle1_encode(four_byte_runs[..end])
+	over_limit := over_limit_job.wait()
 	assert at_limit.len == 100000
-	// The encoder returns a new buffer for each size check.
-	unsafe { at_limit.free() }
-	over_limit := rle1_encode(four_byte_runs[0..end + 4])
 	assert over_limit.len > 100000
-	unsafe { over_limit.free() }
+	// The encoder returns a new buffer for each size check.
+	unsafe {
+		at_limit.free()
+		over_limit.free()
+	}
 }
 
 fn test_roundtrip_block_size_1_four_byte_runs() {

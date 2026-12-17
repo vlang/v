@@ -77,7 +77,7 @@ fn (mut b Builder) generate_native_shortest_float_body(func_id int, value_type T
 	finish := b.m.add_block(func_id, 'float_string_finish')
 	b.block_instr1(.jmp, finite, b.void_type, ValueID(format))
 	precision := b.block_instr1(.load, format, b.i32_type, p_slot)
-	general_ref := b.m.add_value(.func_ref, b.str_type, 'v3_f64_general', b.fn_ids['v3_f64_general'])
+	general_ref := b.m.add_value(.func_ref, b.str_type, 'v_f64_general', b.fn_ids['v_f64_general'])
 	s := b.block_instr4(.call, format, b.str_type, general_ref, x, precision, zero32)
 	b.block_instr2(.store, format, b.void_type, s, s_slot)
 	data_field := b.block_struct_field_ptr(format, s_slot, b.str_type, 0)
@@ -105,8 +105,9 @@ fn (mut b Builder) generate_native_shortest_float_body(func_id int, value_type T
 		return
 	}
 	auto_precision := b.m.get_or_add_const(b.i32_type, '-1')
-	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v3_float_decimal', b.fn_ids['v3_float_decimal'])
-	result := b.block_instr4(.call, finish, b.str_type, decimal_ref, chosen, auto_precision, negative)
+	decimal_ref := b.m.add_value(.func_ref, b.str_type, 'v_float_decimal', b.fn_ids['v_float_decimal'])
+	result := b.m.add_instr(.call, finish, b.str_type, [decimal_ref, chosen, auto_precision, negative,
+		b.m.get_or_add_const(b.i1_type, '0')])
 	b.block_instr2(.call, finish, b.void_type, free_ref, data)
 	b.block_instr1(.ret, finish, b.void_type, result)
 }
@@ -120,6 +121,7 @@ fn (mut b Builder) generate_native_float_decimal_body(func_id int) {
 	source := b.func_add_argument(func_id, b.str_type, 'source')
 	precision := b.func_add_argument(func_id, b.i32_type, 'precision')
 	negative32 := b.func_add_argument(func_id, b.i32_type, 'negative')
+	check_fit := b.func_add_argument(func_id, b.i1_type, 'check_fit')
 	negative := b.block_instr1(.zext, entry, b.i64_type, negative32)
 	requested := b.block_instr1(.sext, entry, b.i64_type, precision)
 	source_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.str_type))
@@ -205,6 +207,17 @@ fn (mut b Builder) generate_native_float_decimal_body(func_id int) {
 	decimal_point := b.block_instr1(.load, position, b.i64_type, point_slot)
 	final_exp := b.block_instr1(.load, position, b.i64_type, exponent_slot)
 	decimal_pos := b.block_instr2(.add, position, b.i64_type, decimal_point, final_exp)
+	// The shortest %g string has no fractional trailing zeros. Signal a
+	// rounding retry with an empty string before allocating output storage.
+	digit_count := b.block_instr1(.load, position, b.i64_type, count_slot)
+	remaining := b.block_instr2(.sub, position, b.i64_type, digit_count, decimal_pos)
+	excess := b.block_instr2(.gt, position, b.i1_type, remaining, requested)
+	retry := b.block_instr2(.and_, position, b.i1_type, check_fit, excess)
+	round := b.m.add_block(func_id, 'float_decimal_round')
+	render := b.m.add_block(func_id, 'float_decimal_render')
+	b.block_instr3(.br, position, b.void_type, retry, ValueID(round), ValueID(render))
+	b.block_instr1(.ret, round, b.void_type, b.m.add_value(.string_literal, b.str_type, '', 0))
+	position = render
 	whole_positive := b.block_instr2(.gt, position, b.i1_type, decimal_pos, zero)
 	whole_ready, whole := b.native_float_choice(func_id, position, b.i64_type, whole_positive,
 		decimal_pos, one)
@@ -214,8 +227,6 @@ fn (mut b Builder) generate_native_float_decimal_body(func_id int) {
 	mut auto_fraction := b.m.add_block(func_id, 'float_decimal_auto_fraction')
 	allocate := b.m.add_block(func_id, 'float_decimal_allocate')
 	b.block_instr3(.br, position, b.void_type, auto, ValueID(auto_fraction), ValueID(allocate))
-	digit_count := b.block_instr1(.load, auto_fraction, b.i64_type, count_slot)
-	remaining := b.block_instr2(.sub, auto_fraction, b.i64_type, digit_count, decimal_pos)
 	has_remaining := b.block_instr2(.gt, auto_fraction, b.i1_type, remaining, zero)
 	auto_ready, auto_digits := b.native_float_choice(func_id, auto_fraction, b.i64_type,
 		has_remaining, remaining, one)

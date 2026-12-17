@@ -112,8 +112,9 @@ see also `v help build`.
    -freestanding
       Build the executable without implicit libc linkage. It uses `-nostdlib`,
       without a garbage collector, and takes its
-      process entry point, syscalls and memory allocator from the bare builtin
-      implementation (see `-bare-builtin-dir`).
+      syscalls and memory allocator from the bare builtin implementation (see
+      `-bare-builtin-dir`). The C backend generates the process entry point for
+      the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
 
@@ -160,6 +161,9 @@ see also `v help build`.
          __malloc(n uint) &C.void
             Allocates n bytes of memory and returns the pointer to the first
             byte.
+         __malloc_align(n uint, align uint) &C.void
+            Like malloc, but the returned pointer is a multiple of align,
+            which is a power of two.
          @[export: 'free']
          __free(ptr &C.void)
             Free the block of memory ptr allocated by malloc.
@@ -194,9 +198,10 @@ see also `v help build`.
          __exit(code int)
             Exit with code code. code is allowed to be ignored.
 
-         The implementation also defines the process entry point, `_start`.
-         The module declaration should be `builtin`. The default Linux
-         implementation can be found in `vlib/builtin/linux_bare`.
+         A custom implementation also provides the process entry point,
+         `_start`: the C backend never generates its own entry beside a custom
+         bare directory. The module declaration should be `builtin`. The default
+         Linux implementation can be found in `vlib/builtin/linux_bare`.
 
    -cross
       Produce portable C, like `-os cross` (see the `-os` entry below), but as a
@@ -346,6 +351,16 @@ see also `v help build`.
       unless you plan to link with -lgc later.
 
 # Memory management
+   -explicit-alloc
+      Require an allocator context for allocating application functions, including
+      array and map growth, string construction, and allocations hidden in callees.
+      Mark allocating functions with @[allocator], import arena, and pass an
+      arena.Allocator at entry points. Calls inside an allocator context forward
+      it automatically; a call with no supplied or enclosing allocator is an error.
+      The C backend supports the ordinary heap and scoped arenas with -gc none or
+      Boehm GC. This mode reads imported function bodies instead of module caches.
+      See doc/allocator-contexts.md for the contract, lifetime rules, and limits.
+
    -autofree
       Free memory used in functions automatically.
 
@@ -546,8 +561,27 @@ see also `v help build`.
       you use -no-rsp, V will pass the C compiler options directly to the C
       compiler, on the command line, without writing an .rsp file first.
 
+   -std <standard>
+      Select c89, c90, c99, c11, c17, c23, or a corresponding gnu spelling.
+      Both "-std VALUE" and "-std=VALUE" are accepted. Default: gnu11.
+
+   -c-extensions <iso|gnu>
+      Override the extension mode independently of the C language version.
+      Without -std, the ISO override selects c11.
+
+   -cxx-std <standard>
+      Select c++11, c++14, c++17, c++20, c++23 or the gnu++ equivalent for
+      C++ helper objects. Default: gnu++17.
+
+   -error-c-std-downgrade
+      Reject a compiler-specific C-standard fallback instead of warning.
+
+   -strict-c
+      Shorthand for -c-extensions=iso -error-c-std-downgrade.
+      This does not imply -pedantic-errors or complete ISO runtime support.
+
    -no-std
-      By default, V passes -std=c99 to the C backend, but some compilers do
+      By default, V passes -std=gnu11 to the C backend, but some compilers do
       not support that, even though they may be able to compile the produced
       code, or have other options that can be tuned to allow it.
       Passing -no-std will remove that flag, and you can then use -cflags ''
@@ -595,6 +629,12 @@ see also `v help build`.
       `u8(-1)` or `u32(i64(-5))`. Triggers a panic instead of truncating or reinterpreting
       the value. Only code outside vlib is checked, since the standard library relies on
       truncating casts. Functions tagged with `@[ignore_overflow]` are not checked.
+
+   -orm-schema <file>
+      Check ORM statements against a database schema snapshot: tables and columns
+      must exist, nullable columns should map to option fields, and column types
+      should match the V field types. Write a snapshot with `v orm dump`, or with
+      `schema_snapshot()` from `db.sqlite`, `db.pg` or `db.mysql` and `orm.schema`.
 
 Linux standalone C dependencies:
   -freestanding and -no-system-libc retain declared C libraries. Static pkg-config

@@ -35,17 +35,31 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 		source := os.join_path(@VEXEROOT, 'vlib', 'builtin', 'testdata', 'freestanding_tls', 'main.v')
 		base := [@VEXE, '-freestanding', '-ldflags', '-static', '-gc', 'none', '-enable-globals',
 			'-d', 'vlibc']
+		msan_job := os.getenv('GITHUB_JOB') == 'sanitize-memory-clang'
+		// Exercise the TLS offset with production optimization in the MSan shard.
+		roles := if msan_job { ['default', 'offset'] } else { ['default', 'offset', 'prod'] }
 		mut original := []u8{}
 		mut tls := -1
-		for role in ['default', 'offset', 'prod'] {
+		for role in roles {
 			program := os.join_path(work, role)
 			mut command := base.clone()
-			if role == 'prod' { command << '-prod' }
+			if role == 'prod' || (msan_job && role == 'offset') { command << '-prod' }
 			if role == 'offset' {
+				linker := $if arm64 {
+					// AArch64 GNU ld assumes PT_TLS starts at an aligned address.
+					// LLD applies the first-byte offset to its TLS relocations.
+					os.find_abs_path_of_executable('ld.lld') or {
+						eprintln('The AArch64 TLS offset fixture requires ld.lld')
+						continue
+					}
+					'-fuse-ld=lld '
+				} $else {
+					''
+				}
 				script := os.join_path(os.dir(source), 'offset.ld')
 				// This fixture places TLS among readonly sections deliberately;
 				// suppress the linker's unrelated default RELRO grouping.
-				command << ['-ldflags', '-Wl,-T,${script} -Wl,-z,norelro']
+				command << ['-ldflags', '${linker}-Wl,-T,${script} -Wl,-z,norelro']
 			}
 			command << ['-o', program, source]
 			compiled := os.exec(command)
@@ -65,18 +79,20 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 			}
 		}
 		for role in ['filesz', 'alignment', 'overflow', 'mapping_failure'] {
-			mut data := original.clone()
-			match role {
+			offset, replacement := match role {
 				'filesz' {
-					memsz := binary.little_endian_u64_at(data, tls + 40)
-					binary.little_endian_put_u64_at(mut data, memsz + 1, tls + 32)
+					tls + 32, binary.little_endian_u64_at(original, tls + 40) + 1
 				}
-				'alignment' { binary.little_endian_put_u64_at(mut data, 3, tls + 48) }
-				'overflow' { binary.little_endian_put_u64_at(mut data, ~u64(0), tls + 40) }
-				else { binary.little_endian_put_u64_at(mut data, u64(1) << 62, tls + 40) }
+				'alignment' { tls + 48, u64(3) }
+				'overflow' { tls + 40, ~u64(0) }
+				else { tls + 40, u64(1) << 62 }
 			}
+			previous := binary.little_endian_u64_at(original, offset)
+			binary.little_endian_put_u64_at(mut original, replacement, offset)
 			program := os.join_path(work, role)
-			os.write_file_array(program, data)!
+			os.write_file_array(program, original)!
+			// Restore the field so the next fixture starts from the default image.
+			binary.little_endian_put_u64_at(mut original, previous, offset)
 			os.chmod(program, 0o700)!
 			result := os.exec([program])
 			assert result.exit_code == 127, '${role}: ${result.output}'
@@ -84,7 +100,7 @@ fn test_linux_freestanding_tls_initialization_clone_and_invalid_images() ! {
 		}
 		rejected := os.exec([...base, '-cc', 'tcc', '-o', os.join_path(work, 'unsupported'), source])
 		assert rejected.exit_code != 0
-		assert rejected.output.contains('requires a C compiler with native TLS support'), rejected.output
+		assert rejected.output.contains('-freestanding requires a C compiler with native TLS support'), rejected.output
 	}
 }
 

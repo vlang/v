@@ -1,6 +1,6 @@
 ---
 name: v-memory
-description: V's memory model - GC modes (-gc boehm, -gc none, -prealloc), the optional -ownership checking that catches use-after-move, what unsafe unlocks, and the C interop rules. Use when choosing a GC mode, when a program leaks or grows without bound, when deciding whether unsafe is worth it, when passing a V pointer to C, or when a move or borrow error appears. Does not cover general language rules (see v-lang), data structure choice (see v-lang's structs and maps section), profiling (see v-workflow), scripting a task in V (see v-scripts), or the wider command surface (see v-tools).
+description: V memory, GC modes, allocator contexts, ownership, unsafe code and C interop.
 license: MIT
 ---
 
@@ -59,6 +59,51 @@ is fine for a test run. It also needs `clang` or `gcc` with the
 ThreadSanitizer runtime, and prefers `clang`, because gcc does not instrument
 copies of whole struct values such as strings and arrays, so it misses races on
 them.
+
+## Require an allocator at function boundaries
+
+Use `@[allocator]` for an allocating function and choose an `arena.Allocator` at its entry
+point. Direct calls inside another annotated function forward its allocator implicitly.
+Build with `-explicit-alloc` to check application functions that lack a context, including
+buffer growth and allocations inside callees. Keep argument construction inside the context
+as well. Arguments are evaluated before the called function selects its allocator.
+
+```v compile
+import arena
+
+@[allocator]
+fn values(n int) []int {
+	return []int{len: n, init: index}
+}
+
+@[allocator]
+fn work() {
+	assert values(3) == [0, 1, 2]
+}
+
+fn main() {
+	work(arena.heap_allocator())
+}
+```
+
+An annotated function requires an allocator even without the strict flag.
+
+```v failcompile
+import arena
+
+@[allocator]
+fn work() {
+	_ = [1, 2, 3]
+}
+
+fn main() {
+	work()
+}
+```
+
+See `doc/allocator-contexts.md` for scope restoration, arena lifetimes, function values,
+and supported modes. `allocator_context_test.v` here checks the strict flag's accepted and
+rejected forms.
 
 ## Check before you optimise
 

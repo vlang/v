@@ -1,7 +1,7 @@
 ## Description
 
 `db` is a namespace that contains several useful modules
-for operating with databases (SQLite, MySQL, MSQL, etc.)
+for operating with databases (SQLite, MySQL, MSSQL, Oracle, etc.)
 
 ## Common Driver Interface
 
@@ -30,6 +30,9 @@ compiled in only when their C client libraries are enabled:
 
 For backend-specific features, continue using `db.pg`, `db.mysql`, `db.sqlite`, or
 `db.mssql` directly.
+
+`db.oracle` is a separate, experimental Oracle Database driver built on Oracle Instant
+Client. It implements the ORM connection interfaces, but not the common `Driver` interface.
 
 ## Shared connection pool
 

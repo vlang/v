@@ -1,0 +1,28 @@
+interface Reader {
+	read() int
+}
+
+interface UnsafeReader {
+	@[unsafe]
+	read() int
+}
+
+struct Device[T] {
+	reading T
+}
+
+@[unsafe]
+fn (d Device[T]) read() T {
+	return d.reading
+}
+
+fn consume(r Reader) {
+	println(r.read())
+}
+
+fn main() {
+	device := Device[int]{ reading: 7 }
+	reader := UnsafeReader(device)
+	consume(reader)
+	consume(device)
+}

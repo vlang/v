@@ -6,7 +6,7 @@ import v.tempname
 // includes nothing. Both are decided inside the disposable worker that renders the
 // prototypes in scoped mode, which is what ordinary builds use.
 fn test_linked_source_and_library_declarations_keep_their_prototype() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_linked_extern_prototype_codegen_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_linked_extern_prototype_codegen_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -70,7 +70,7 @@ fn main() {
 // `#postinclude` is emitted after every declaration and call site, so it can never
 // declare anything for them and the prototype has to stay.
 fn test_postinclude_keeps_its_prototype() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_postinclude_prototype_codegen_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_postinclude_prototype_codegen_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

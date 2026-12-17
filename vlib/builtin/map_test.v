@@ -1148,6 +1148,42 @@ fn test_small_map_reads_after_tombstones_and_growth() {
 	assert ints[7] == ''
 }
 
+fn test_try_put_within_capacity() {
+	mut m := map[string]int{}
+	k := 'a'
+	v := 1
+	// An empty map has no storage yet: try_put never allocates it.
+	assert !m.try_put(k, v)
+	assert m.len == 0
+	m.reserve(4)
+	mut inserted := []string{}
+	for i in 0 .. 100 {
+		key := 'key_${i}'
+		if m.try_put(key, i) {
+			inserted << key
+		} else {
+			break
+		}
+	}
+	assert inserted.len > 0
+	// The refused key was not added, and the map kept everything else.
+	assert m.len == inserted.len
+	assert 'key_${inserted.len}' !in m
+	for i, key in inserted {
+		assert m[key] == i
+	}
+	// An update of an existing key succeeds even at full capacity.
+	first := inserted[0]
+	assert m.try_put(first, 12345)
+	assert m[first] == 12345
+	assert m.len == inserted.len
+	// After the map grows, a new key fits again.
+	m.reserve(u32(m.len * 2 + 1))
+	assert m.try_put('after_growth', 7)
+	assert m['after_growth'] == 7
+	assert m.len == inserted.len + 1
+}
+
 fn test_small_map_lookup_thresholds_and_deleted_slots() {
 	for size in 1 .. 10 {
 		mut values := map[string]int{}

@@ -207,7 +207,7 @@ type LocalShape = lib.Shape
 '
 
 fn private_field_errors() ![]string {
-	root := os.join_path(os.vtmp_dir(), 'v3_private_field_visibility_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_private_field_visibility_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'lib'))!
 	defer {
 		os.rmdir_all(root) or {}

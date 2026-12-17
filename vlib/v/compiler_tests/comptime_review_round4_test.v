@@ -3,8 +3,8 @@ import os
 import v.cmdexec
 import v.tempname
 
-const v3_bin = @VEXE
-const round4_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_round4_${tempname.unique_token()}')
+const v_bin = @VEXE
+const round4_fixture_dir = os.join_path(os.vtmp_dir(), 'v_round4_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir(round4_fixture_dir) or { panic(err) }
@@ -21,7 +21,7 @@ fn run_round4_compiler(compiler string, args []string) os.Result {
 }
 
 fn round4_tmp_path(name string) string {
-	return os.join_path(round4_fixture_dir, 'v3_round4_${name}')
+	return os.join_path(round4_fixture_dir, 'v_round4_${name}')
 }
 
 fn round4_write_file(root string, rel string, src string) {
@@ -77,7 +77,7 @@ fn round4_check_rejections(name string, cases []Round4Rejection) {
 			case.source)
 	}
 	round4_write_file(root, 'main.v', 'module main\n\n${imports.join('\n')}\n\nfn main() {}\n')
-	result := run_round4_compiler(v3_bin, [root, '-json-errors', '-b', 'c', '-o',
+	result := run_round4_compiler(v_bin, [root, '-json-errors', '-b', 'c', '-o',
 		os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -152,7 +152,7 @@ fn round4_check_main_runtime(name string, cases []Round4RuntimeCase, extra_files
 }
 
 fn round4_check_runtime_outputs(name string, cases []Round4RuntimeCase, files map[string]string) {
-	bin_path := round4_compile_good_project(v3_bin, name, files, '')
+	bin_path := round4_compile_good_project(v_bin, name, files, '')
 	for case in cases {
 		out := round4_run_binary(case.name, bin_path, case.name)
 		assert out == case.expected, '${case.name}: expected ${case.expected}\n${out}'
@@ -2031,7 +2031,7 @@ fn main() {
 }
 
 fn test_cross_module_dynamic_field_selector_uses_qualified_type() {
-	out := round4_run_good_project(v3_bin, 'cross_module_dynamic_field_selector_type', {
+	out := round4_run_good_project(v_bin, 'cross_module_dynamic_field_selector_type', {
 		'v.mod':     "Module { name: 'cross_module_dynamic_field_selector_type' }\n"
 		'pkg/pkg.v': 'module pkg
 
@@ -2071,7 +2071,7 @@ fn main() {
 }
 
 fn test_selective_imported_enum_alias_resolves_underlying_enum() {
-	out := round4_run_good_project(v3_bin, 'selective_enum_alias', {
+	out := round4_run_good_project(v_bin, 'selective_enum_alias', {
 		'v.mod':           "Module { name: 'selective_enum_alias' }\n"
 		'colors/colors.v': 'module colors
 
@@ -2850,7 +2850,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 		Round4RuntimeCase{'define_builtin_cached_local', "fn main() {
 	d := false
 	_ = d
-	\$if \$d('v3_parser_cached_d_regression', true) {
+	\$if \$d('v_parser_cached_d_regression', true) {
 		println('ok')
 	} \$else {
 		println('wrong')
@@ -2874,7 +2874,7 @@ fn test_comptime_pseudo_values_and_define_shadowing() {
 }
 
 fn test_raw_string_comptime_match_literals_are_normalized() {
-	out := round4_run_good(v3_bin, 'raw_string_comptime_match_literals', "fn main() {
+	out := round4_run_good(v_bin, 'raw_string_comptime_match_literals', "fn main() {
 	\$match r'abc' {
 		'abc' { println('subject') }
 		\$else { println('wrong-subject') }
@@ -2962,7 +2962,7 @@ fn main() {
 }
 
 fn test_vmod_file_comptime_condition_without_project_is_compile_error() {
-	round4_run_bad(v3_bin, 'vmod_file_comptime_condition_without_project', "fn main() {
+	round4_run_bad(v_bin, 'vmod_file_comptime_condition_without_project', "fn main() {
 	\$if @VMOD_FILE == '' {}
 }
 ",
@@ -2970,7 +2970,7 @@ fn test_vmod_file_comptime_condition_without_project_is_compile_error() {
 }
 
 fn test_comptime_const_values_persist_across_module_files_without_leaking() {
-	out := round4_run_good_project(v3_bin, 'comptime_const_values_across_files', {
+	out := round4_run_good_project(v_bin, 'comptime_const_values_across_files', {
 		'v.mod':      "Module { name: 'comptime_const_values_across_files' }\n"
 		'a_consts.v': "module main
 
@@ -3118,7 +3118,7 @@ fn C.HeaderSoaItem_SOA_free(&C.HeaderSoaItem_SOA)
 }
 
 fn test_generic_reflection_compile_error_waits_for_selected_branch() {
-	round4_run_bad(v3_bin, 'generic_reflection_selected_compile_error', "struct App {}
+	round4_run_bad(v_bin, 'generic_reflection_selected_compile_error', "struct App {}
 
 fn (app App) present() {
 	_ = app
@@ -3275,7 +3275,7 @@ fn main() {
 }
 ', 'ok'},
 	])
-	imported_out := round4_run_good_project(v3_bin, 'empty_imported_deferred_reflection_loops', {
+	imported_out := round4_run_good_project(v_bin, 'empty_imported_deferred_reflection_loops', {
 		'v.mod':            "Module { name: 'empty_imported_deferred_reflection_loops' }\n"
 		'pkg/pkg.v':        'module pkg
 

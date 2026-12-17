@@ -23,7 +23,7 @@ const backend_family_files = ['plain.v', 'feature.wasm.v', 'feature.c.v', 'featu
 	'promo_notd_wasm32_emscripten.c.v', 'member_test.v']
 
 fn backend_fixture_dir(tag string, names []string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_pref_backend_${tag}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_pref_backend_${tag}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	for name in names {

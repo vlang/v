@@ -6,18 +6,32 @@ import time
 // entries and inserts beyond capacity evict the stalest entry first. It is
 // single-threaded; share it across threads behind a mutex or channel.
 // It covers the `functools.lru_cache` / .NET `MemoryCache` use case.
+// Recency is maintained in O(1) through a map of keys to node indices and a
+// doubly linked list of node indices.
 pub struct Lru[K, V] {
 mut:
 	cap   int
-	items map[K]V
-	order []K // least-recently-used first; most-recently-used last
+	items map[K]int
+	nodes []LruNode[K, V]
+	free  []int
+	head  int = -1 // least-recently-used node index
+	tail  int = -1 // most-recently-used node index
+}
+
+struct LruNode[K, V] {
+mut:
+	key   K
+	value V
+	prev  int = -1
+	next  int = -1
 }
 
 // new_lru creates an Lru holding at most cap entries.
 pub fn new_lru[K, V](cap int) Lru[K, V] {
 	assert cap > 0, 'cache.new_lru: cap must be positive'
 	return Lru[K, V]{
-		cap: cap
+		cap:   cap
+		items: map[K]int{}
 	}
 }
 
@@ -27,15 +41,17 @@ pub fn (mut c Lru[K, V]) get(key K) ?V {
 	if key !in c.items {
 		return none
 	}
-	c.touch(key)
-	return c.items[key]
+	index := c.items[key]
+	c.touch_index(index)
+	return c.nodes[index].value
 }
 
 // get_or_compute returns the cached value, computing and storing it on a miss.
 pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) V {
 	if key in c.items {
-		c.touch(key)
-		return c.items[key]
+		index := c.items[key]
+		c.touch_index(index)
+		return c.nodes[index].value
 	}
 	v := f()
 	c.put(key, v)
@@ -45,16 +61,29 @@ pub fn (mut c Lru[K, V]) get_or_compute(key K, f fn () V) V {
 // put stores value, evicting least-recently-used entries while over capacity.
 pub fn (mut c Lru[K, V]) put(key K, value V) {
 	if key in c.items {
-		c.items[key] = value
-		c.touch(key)
+		index := c.items[key]
+		c.nodes[index].value = value
+		c.touch_index(index)
 		return
 	}
-	c.items[key] = value
-	c.order << key
-	for c.order.len > c.cap {
-		lru := c.order[0]
-		c.order.delete(0)
-		c.items.delete(lru)
+	mut index := 0
+	if c.free.len > 0 {
+		index = c.free.pop()
+		c.nodes[index].key = key
+		c.nodes[index].value = value
+		c.nodes[index].prev = -1
+		c.nodes[index].next = -1
+	} else {
+		index = c.nodes.len
+		c.nodes << LruNode[K, V]{
+			key:   key
+			value: value
+		}
+	}
+	c.items[key] = index
+	c.append_to_tail(index)
+	if c.items.len > c.cap {
+		c.evict_oldest()
 	}
 }
 
@@ -63,15 +92,16 @@ pub fn (mut c Lru[K, V]) delete(key K) bool {
 	if key !in c.items {
 		return false
 	}
+	index := c.items[key]
+	c.unlink(index)
 	c.items.delete(key)
-	i := c.order.index(key)
-	c.order.delete(i)
+	c.release_node(index)
 	return true
 }
 
 // len returns the number of cached entries.
 pub fn (c &Lru[K, V]) len() int {
-	return c.order.len
+	return c.items.len
 }
 
 // contains reports whether key is cached, without affecting recency.
@@ -79,11 +109,55 @@ pub fn (c &Lru[K, V]) contains(key K) bool {
 	return key in c.items
 }
 
-// touch moves key to the most-recently-used end. The key must be present.
-fn (mut c Lru[K, V]) touch(key K) {
-	i := c.order.index(key)
-	c.order.delete(i)
-	c.order << key
+// touch_index moves an existing node to the most-recently-used end.
+fn (mut c Lru[K, V]) touch_index(index int) {
+	if index == c.tail {
+		return
+	}
+	c.unlink(index)
+	c.append_to_tail(index)
+}
+
+fn (mut c Lru[K, V]) unlink(index int) {
+	prev := c.nodes[index].prev
+	next := c.nodes[index].next
+	if prev != -1 {
+		c.nodes[prev].next = next
+	} else {
+		c.head = next
+	}
+	if next != -1 {
+		c.nodes[next].prev = prev
+	} else {
+		c.tail = prev
+	}
+	c.nodes[index].prev = -1
+	c.nodes[index].next = -1
+}
+
+fn (mut c Lru[K, V]) append_to_tail(index int) {
+	c.nodes[index].prev = c.tail
+	c.nodes[index].next = -1
+	if c.tail != -1 {
+		c.nodes[c.tail].next = index
+	} else {
+		c.head = index
+	}
+	c.tail = index
+}
+
+fn (mut c Lru[K, V]) release_node(index int) {
+	empty := [1]LruNode[K, V]{}
+	c.nodes[index] = empty[0]
+	c.free << index
+}
+
+fn (mut c Lru[K, V]) evict_oldest() {
+	oldest := c.head
+	key := c.nodes[oldest].key
+	c.unlink(oldest)
+	c.items.delete(key)
+	c.release_node(oldest)
 }
 
 // TtlEntry is one cached value with its millisecond expiry timestamp.

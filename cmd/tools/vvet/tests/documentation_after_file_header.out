@@ -1,0 +1,3 @@
+cmd/tools/vvet/tests/documentation_after_file_header.vv:5: warning: Function documentation seems to be missing for "pub fn missing()".
+cmd/tools/vvet/tests/documentation_after_file_header.vv:15: warning: Function documentation seems to be missing for "pub fn separated()".
+cmd/tools/vvet/tests/documentation_after_file_header.vv:20: warning: A function name is missing from the documentation of "pub fn misplaced()".

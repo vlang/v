@@ -38,7 +38,7 @@ fn net_ssl_do(req &Request, port int, method Method, host_name string, path stri
 		)!
 		ssl_conn.dial(host_name, port) or {
 			retries++
-			if is_no_need_retry_error(err.code()) || retries >= req.max_retries {
+			if is_no_need_retry(err) || retries >= req.max_retries {
 				return err
 			}
 			continue
@@ -70,6 +70,7 @@ fn (req &Request) h2_do(mut ssl_conn ssl.SSLConn, method Method, host_name strin
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	mut conn := new_h2_conn(ssl_conn)
 	return req.h2_exchange(mut conn, method, host_name, port, path, data, header)!
 }
@@ -126,6 +127,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 	defer {
 		ssl_conn.shutdown() or {}
 	}
+	ssl_conn.set_write_timeout(req.write_timeout)
 	ssl_conn.write_string(req_headers) or { return err }
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),
@@ -149,7 +151,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 // carry another request (see ReceivedResponseInfo.reusable).
 fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Response, bool) {
 	ssl_conn.write_string(raw) or {
-		return error('http.transport: TLS connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: TLS connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),

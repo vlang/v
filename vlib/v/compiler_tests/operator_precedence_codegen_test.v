@@ -55,7 +55,7 @@ fn test_operator_precedence_boundaries() {
 		PrecedenceCase{'int(true || false && false)', '1'},
 	]
 
-	dir := os.join_path(os.vtmp_dir(), 'v3_prec_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_prec_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

@@ -215,7 +215,9 @@ $if amd64 || arm64 {
 		tid        u32
 	}
 
-	fn (t &VlibcThread) bare_stack_header() &BareThreadStackHeader {
+	// The header lives in the stack mapping. Pass the handle by value so the
+	// temporary handle used during thread creation can stay on the stack.
+	fn (t VlibcThread) bare_stack_header() &BareThreadStackHeader {
 		return unsafe { &BareThreadStackHeader(u64(t.stack) + t.stack_size - sizeof(BareThreadStackHeader)) }
 	}
 

@@ -1,5 +1,11 @@
 module builtin
 
+$if windows && !msvc {
+	// On Windows GCC/TCC, Boehm's WRAP_MARK_SOME path calls signal() while the
+	// world is stopped, which can deadlock with the C heap (#31518).
+	#flag -DNO_WRAP_MARK_SOME=1
+}
+
 $if musl ?|| (linux && no_system_libc ?) {
 	// Save registers through the collector's portable backend on these runtimes.
 	#flag -DNO_GETCONTEXT=1
