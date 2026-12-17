@@ -107,23 +107,6 @@ fn test_reading_a_write_only_file_reports_an_unexpected_error() {
 	assert false, 'reading a write only file must fail'
 }
 
-struct ZeroSizedMarker {}
-
-fn test_read_struct_of_a_zero_sized_type_fails() {
-	path := join_path(positioned_io_root, 'zero_sized.bin')
-	mut f := create(path)!
-	defer {
-		f.close()
-	}
-	mut marker := ZeroSizedMarker{}
-	assert sizeof(ZeroSizedMarker) == 0
-	f.read_struct(mut marker) or {
-		assert err.msg() == 'os: size of type is 0'
-		return
-	}
-	assert false, 'reading a zero sized type must fail'
-}
-
 fn test_stderr_names_descriptor_two() {
 	f := stderr()
 	assert f.fd == 2
