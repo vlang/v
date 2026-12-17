@@ -1893,10 +1893,13 @@ pub fn (a array) pointers() []voidptr {
 	return res
 }
 
-// vbytes on`voidptr` makes a V []u8 structure from a C style memory buffer.
-// NOTE: the data is reused, NOT copied!
+// vbytes on `voidptr` makes a V []u8 structure from a C style memory buffer.
+// The bytes are borrowed. A negative length causes a panic.
 @[unsafe]
 pub fn (data voidptr) vbytes(len int) []u8 {
+	if len < 0 {
+		panic_n('vbytes: negative length: ', len)
+	}
 	res := array{
 		element_size: 1
 		data:         data
@@ -1907,7 +1910,7 @@ pub fn (data voidptr) vbytes(len int) []u8 {
 }
 
 // vbytes on `&u8` makes a V []u8 structure from a C style memory buffer.
-// NOTE: the data is reused, NOT copied!
+// The bytes are borrowed. A negative length causes a panic.
 @[unsafe]
 pub fn (data &u8) vbytes(len int) []u8 {
 	return unsafe { voidptr(data).vbytes(len) }
