@@ -67,7 +67,7 @@ fn main() {
 }
 
 fn test_sizeof_selector_qualifies_global_without_rewriting_locals_or_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sizeof_global_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sizeof_global_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	sizeof_global_write_project(root)

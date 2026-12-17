@@ -15,10 +15,10 @@ fn c_variadic_call_lines(generated string, names []string) []string {
 }
 
 fn test_c_variadic_calls_emit_real_args_without_v_pack_array() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_variadic_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_variadic_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_c_variadic.v')
+	src := os.join_path(root, 'v_c_variadic.v')
 	os.write_file(src, "module main
 
 import time
@@ -55,7 +55,7 @@ fn main() {
 ") or {
 		panic(err)
 	}
-	bin := os.join_path(root, 'v3_c_variadic')
+	bin := os.join_path(root, 'v_c_variadic')
 	compile := os.exec([@VEXE, '-enable-globals', '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin])
@@ -84,10 +84,10 @@ fn main() {
 }
 
 fn test_voidptr_variadic_alias_scalars_promote_before_boxing() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_variadic_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_variadic_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_c_variadic_alias.v')
+	src := os.join_path(root, 'v_c_variadic_alias.v')
 	os.write_file(src, 'module main
 
 type Small = u8
@@ -103,7 +103,7 @@ fn main() {
 ') or {
 		panic(err)
 	}
-	bin := os.join_path(root, 'v3_c_variadic_alias')
+	bin := os.join_path(root, 'v_c_variadic_alias')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin])

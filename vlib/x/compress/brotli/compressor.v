@@ -69,14 +69,12 @@ fn has_specialized_periodic_run(data []u8, period_limit int) bool {
 	if data.len > 0x8000 {
 		return false
 	}
-	mut i := 0
-	for i < data.len {
-		periodic_run := find_periodic_run(data, i, period_limit)
-		if periodic_run.period > 0 && periodic_run.length >= periodic_run.period * 2
-			&& periodic_run.length >= 64 && periodic_run.period >= 32 {
+	// A run of period 32 or more is at least 64 bytes long, so only the period
+	// matters; measuring every run would make this scan quadratic.
+	for i in 0 .. data.len {
+		if find_periodic_period(data, i, period_limit) >= 32 {
 			return true
 		}
-		i++
 	}
 	return false
 }
@@ -273,7 +271,7 @@ pub fn compress(data []u8, params CompressParams) ![]u8 {
 	return best
 }
 
-fn decode_stream(data []u8, dictionary []u8) !DecodedStream {
+fn decode_stream(data []u8, dictionary []u8, max_output_size u64) !DecodedStream {
 	if data.len == 1 && data[0] == 6 {
 		return DecodedStream{ data: []u8{}, consumed: 1 }
 	}
@@ -335,6 +333,9 @@ fn decode_stream(data []u8, dictionary []u8) !DecodedStream {
 			continue
 		}
 		mlen := read_meta_block_length(mut br, mnibbles)!
+		if u64(out.len) + u64(mlen) > max_output_size {
+			return error('brotli: output exceeds max_output_size')
+		}
 		is_uncompressed := !is_last && br.read_bit()! == 1
 		if is_uncompressed {
 			out = decode_uncompressed_meta_block(mut br, mut out, mlen)!

@@ -101,12 +101,15 @@ fn test_option_payload_type_cache_does_not_survive_into_the_next_generation() {
 fn value() ?First { return First{} }
 fn main() { _ := value() or { First{} } }
 ')
+	mut first_ast := g.a
+	defer { first_ast.free_parents() }
 	assert first.contains('typedef struct __v_option_main__First { bool ok; main__First value; }')
 	first_type_count := g.tc.structs.len + g.tc.sum_types.ids.len
 	second := generate_option_layout_reuse_source(mut g, 'struct Second { s string }
 fn value() ?Second { return Second{} }
 fn main() { _ := value() or { Second{} } }
 ')
+	defer { g.a.free_parents() }
 	// Equal type counts must still rebuild the payload index for the new checker.
 	assert g.tc.structs.len + g.tc.sum_types.ids.len == first_type_count
 	assert second.contains('typedef struct __v_option_main__Second { intptr_t ok; main__Second value; }')

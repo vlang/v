@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_optional_pointer_nil_return_is_success_payload() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_optional_pointer_nil_return_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_optional_pointer_nil_return_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_optional_pointer_nil_return_input')
+	bin := os.join_path(dir, 'v_optional_pointer_nil_return_input')
 	src := bin + '.v'
 	os.write_file(src, "struct T {
 	x int
@@ -83,10 +83,10 @@ fn main() {
 	assert !compile.output.contains('C compilation failed'), compile.output
 
 	c_code := os.read_file(bin + '.c') or { panic(err) }
-	assert c_code.contains('return (__v_option_main__Tptr){.ok = true, .value = NULL};'), c_code
+	assert c_code.contains('return (__v_option_main__Tptr){.ok = true, .value = V_NULL};'), c_code
 	assert c_code.contains('__v_option_main__Tptr _t')
 		&& c_code.contains('= (__v_option_main__Tptr){.ok = true, .value =')
-		&& c_code.contains('NULL};'), c_code
+		&& c_code.contains('V_NULL};'), c_code
 
 	assert c_code.contains('return (__v_option_main__Tptr){.ok = false};'), c_code
 	assert c_code.contains('return (__v_result_main__Tptr){.ok = false, .err = (IError)'), c_code

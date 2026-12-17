@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn orm_null_text_gen_c(name string, src string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -16,7 +16,7 @@ fn orm_null_text_gen_c(name string, src string) string {
 }
 
 fn orm_null_text_compile_project(name string, files map[string]string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
@@ -245,11 +245,12 @@ fn main() {
 	// `int` is 64-bit on 64-bit targets, where `Stmt.bind_int` uses the int64 API.
 	$if x64 {
 		assert !c_code.contains('sqlite3_bind_int('), c_code
+		assert !c_code.contains('sqlite3_column_int('), c_code
 	} $else {
 		assert c_code.contains('sqlite3_bind_int('), c_code
+		assert c_code.contains('sqlite3_column_int('), c_code
 	}
 	assert c_code.contains('sqlite3_bind_int64('), c_code
-	assert c_code.contains('sqlite3_column_int('), c_code
 	assert c_code.contains('sqlite3_column_int64('), c_code
 	assert c_code.contains('orm__append_field_value_data_T_v_int('), c_code
 	assert c_code.contains('orm__append_field_value_data_T_u32('), c_code

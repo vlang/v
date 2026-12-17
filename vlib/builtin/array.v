@@ -184,6 +184,26 @@ fn (mut a array) mark_aligned_fixed_array_buffer() {
 	unsafe { a.flags.set(.nofree | array_flag_retained_aligned_fixed) }
 }
 
+// own_grown_buffers lets ensure_cap free each buffer that `a` outgrows. -autofree
+// calls it for a local array that it proved is never copied, sliced or borrowed.
+// A garbage collector already reclaims those buffers, so it changes nothing then.
+@[inline]
+fn (mut a array) own_grown_buffers() {
+	$if gcboehm ? {
+		return
+	} $else $if vgc ? {
+		return
+	} $else {
+		unsafe { a.flags.set(.noslices) }
+	}
+}
+
+// share_grown_buffers undoes own_grown_buffers before the array is returned.
+@[inline]
+fn (mut a array) share_grown_buffers() {
+	unsafe { a.flags.clear(.noslices) }
+}
+
 @[inline]
 fn (mut a array) set_managed_flags(is_slice bool) {
 	unsafe {
@@ -458,8 +478,11 @@ pub fn (mut a array) ensure_cap(required int) {
 	new_data := a.alloc_array_data_like_uninit(new_size)
 	if a.data != unsafe { nil } {
 		unsafe { vmemcpy(new_data, a.data, u64(a.len) * u64(a.element_size)) }
-		// TODO: the old data may be leaked when no GC is used (ref-counting?)
-		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.buffer_has_slices() {
+		// Without a GC the old data leaks unless the array is `.noslices`; -autofree
+		// sets that on local arrays that it proved unshared (own_grown_buffers).
+		// TODO: the remaining arrays need reference counting.
+		if a.flags.has(.noslices) && !a.flags.has(.is_slice) && !a.flags.has(.nofree)
+			&& !a.buffer_has_slices() {
 			unsafe {
 				$if prealloc {
 					prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size))
@@ -593,6 +616,22 @@ pub fn (mut a array) insert(i int, val voidptr) {
 		a.set_unsafe(i, val)
 	}
 	a.len++
+}
+
+// try_insert inserts `val` at index `i`, but only when the array already has
+// spare capacity. It never allocates: it returns false and leaves the array
+// unchanged when `i` is out of range, when `a.len == a.cap`, or when the array
+// is a slice sharing its spare capacity with another array.
+pub fn (mut a array) try_insert(i int, val voidptr) bool {
+	if i < 0 || i > a.len || a.len >= a.cap || a.flags.has(.is_slice) {
+		return false
+	}
+	unsafe {
+		vmemmove(a.get_unsafe(i + 1), a.get_unsafe(i), u64(a.len - i) * u64(a.element_size))
+		a.set_unsafe(i, val)
+	}
+	a.len++
+	return true
 }
 
 // insert_many is used internally to implement inserting many values
@@ -759,12 +798,15 @@ pub fn (mut a array) reset() {
 	unsafe { vmemset(a.data, 0, a.len * a.element_size) }
 }
 
-// trim trims the array length to `index` without modifying the allocated data.
-// If `index` is greater than `len` nothing will be changed.
+// trim shortens the array to `index` elements. It panics if `index` is negative.
+// If `index` is at least the current length, the array is unchanged.
 // Example: mut a := [1,2,3,4]; a.trim(3); assert a.len == 3
 pub fn (mut a array) trim(index int) {
+	if index < 0 {
+		panic('array.trim: negative length')
+	}
 	if index < a.len {
-		if index >= 0 && a.needs_unique_shrink() {
+		if a.needs_unique_shrink() {
 			a.delete_many(index, a.len - index)
 			return
 		}
@@ -1312,6 +1354,21 @@ fn (mut a array) push(val voidptr) {
 	a.len++
 }
 
+// try_push appends `val` to the array, but only when it already has spare
+// capacity. It never allocates: it returns false and leaves the array
+// completely unchanged (length and contents) when `a.len == a.cap`, or when the
+// array is a slice sharing its spare capacity with another array.
+pub fn (mut a array) try_push(val voidptr) bool {
+	if a.len < 0 || a.len >= a.cap || a.flags.has(.is_slice) {
+		return false
+	}
+	unsafe {
+		copy_element_to(&u8(a.data) + u64(a.element_size) * u64(a.len), val, a.element_size)
+	}
+	a.len++
+	return true
+}
+
 // push_many implements the functionality for pushing another array.
 // `val` is array.data and user facing usage is `a << [1,2,3]`
 @[unsafe]
@@ -1347,6 +1404,29 @@ pub fn (mut a array) push_many(val voidptr, size int) {
 		}
 	}
 	a.len = int(new_len)
+}
+
+// push_string_bytes appends the bytes of `s` to the `[]u8` array `a`, like `a << s.bytes()`
+// without the temporary array. The compiler lowers that append to this call.
+fn (mut a array) push_string_bytes(s string) {
+	if s.len == 0 {
+		return
+	}
+	src := uint(s.str)
+	src_end := src + uint(s.len)
+	data := uint(a.data)
+	header := uint(&a)
+	if (src < header + uint(sizeof(array)) && src_end > header)
+		|| (a.data != unsafe { nil } && src < data + uint(a.cap)
+			&& src_end > data - uint(a.offset)) {
+		// Include the prefix kept before data after drop or pop_left in the storage range.
+		// An unsafe string view may overlap that storage or the array header.
+		// Growing or unsharing can mutate either: snapshot the bytes before appending.
+		tmp := s.bytes()
+		a.push_many(tmp.data, tmp.len)
+		return
+	}
+	a.push_many(s.str, s.len)
 }
 
 // reverse_in_place reverses existing array data, modifying original array.
@@ -1390,10 +1470,12 @@ pub fn (a array) reverse() array {
 @[unsafe]
 pub fn (a &array) free() {
 	$if prealloc {
-		if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
-			unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+		if !prealloc_heap_active() {
+			if !a.flags.has(.is_slice) && !a.flags.has(.nofree) && !a.buffer_has_retained_fixed_views() {
+				unsafe { prealloc_discard_pages(a.data, uint(a.cap) * uint(a.element_size)) }
+			}
+			return
 		}
-		return
 	}
 	// A slice is a borrowed view into another array's buffer; its `.data` points
 	// into (not at the start of) that buffer. Freeing it resolves back to the
@@ -1577,7 +1659,7 @@ pub fn (a array) last_index(value voidptr) int
 @[direct_array_access; unsafe]
 pub fn (mut a []string) free() {
 	$if prealloc {
-		return
+		if !prealloc_heap_active() { return }
 	}
 	for mut s in a {
 		unsafe { s.free() }
