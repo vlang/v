@@ -315,7 +315,7 @@ statement expressions in ordinary generated source produce a diagnostic; macro d
 are not checked. These builds use a complete generated
 translation unit rather than split cached modules. Full pedantic C89 support remains incomplete:
 V's 64-bit integers, mixed declarations and several other constructs require later standards
-or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
+or compiler extensions. See [GNU extension limits](gnu-extensions.md).
 
 Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
 MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
