@@ -185,9 +185,10 @@ fn two_folders(root string) !string {
 	outside := root + '_outside'
 	os.rmdir_all(root) or {}
 	os.rmdir_all(outside) or {}
-	os.mkdir_all(os.join_path(root, 'd1'))!
-	os.mkdir_all(os.join_path(root, 'd2'))!
-	os.mkdir_all(outside)!
+	os.mkdir(root)!
+	os.mkdir(os.join_path(root, 'd1'))!
+	os.mkdir(os.join_path(root, 'd2'))!
+	os.mkdir(outside)!
 	os.write_file(os.join_path(root, 'd1', 'inner.txt'), '1')!
 	os.write_file(os.join_path(root, 'd2', 'inner.txt'), '2')!
 	os.write_file(os.join_path(outside, 'secret.txt'), 's')!
@@ -268,13 +269,14 @@ fn swap_with_context(ctx voidptr, path string) {
 }
 
 // What the doc comments of walk and walk_with_context say about a file that the callback
-// replaces by a folder before the walk reaches it: on Windows it is still reported as the
-// entry that its folder listed, and not entered; elsewhere it is looked at again and entered.
+// replaces by a folder before the walk reaches it: on Windows, and on Linux where the listing
+// says what an entry is, it is still reported as the entry that its folder listed, and not entered;
+// elsewhere it is looked at again and entered.
 fn test_walks_handle_a_file_that_became_a_folder_as_documented() {
 	root := in_troot('became_folder')
 	for with_context in [false, true] {
 		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
+		os.mkdir(root)!
 		os.write_file(os.join_path_single(root, 'one.txt'), '1')!
 		os.write_file(os.join_path_single(root, 'two.txt'), '2')!
 		mut s := &Swapper{
@@ -289,6 +291,13 @@ fn test_walks_handle_a_file_that_became_a_folder_as_documented() {
 		$if windows {
 			assert s.paths.filter(it == s.other) == [s.other], 'with_context: ${with_context}'
 			assert born !in s.paths, 'with_context: ${with_context}'
+		} $else $if linux {
+			// Whether it is entered depends on whether the listing of this file system says what
+			// an entry is: walk_linux_test.c.v tells the two apart. It is reported once unless
+			// `walk` entered it, which reports no folder.
+			reported := s.paths.filter(it == s.other).len == 1
+			entered := born in s.paths
+			assert reported == (with_context || !entered), 'with_context: ${with_context}'
 		} $else {
 			assert born in s.paths, 'with_context: ${with_context}'
 		}
@@ -323,13 +332,14 @@ fn link_swap_with_context(ctx voidptr, path string) {
 }
 
 // What the doc comments of walk and walk_with_context say about an entry that was listed as a
-// link and that the callback replaces by a folder before the walk reaches it: on Windows it is
-// reported as the entry that its folder listed, and not entered; elsewhere it is looked at
+// link and that the callback replaces by a folder before the walk reaches it: on Windows, and
+// on Linux where the listing says what an entry is, it is reported as the entry that its folder
+// listed, and not entered; elsewhere it is looked at
 // again and entered. What is behind the links is never reported.
 fn test_walks_handle_a_link_that_became_a_folder_as_documented() {
 	root := in_troot('link_became_folder')
 	target := in_troot('link_became_folder_target')
-	os.mkdir_all(target)!
+	os.mkdir(target)!
 	os.write_file(os.join_path_single(target, 'behind.txt'), 'behind')!
 	one := os.join_path_single(root, 'one')
 	two := os.join_path_single(root, 'two')
@@ -342,7 +352,7 @@ fn test_walks_handle_a_link_that_became_a_folder_as_documented() {
 		remove_dir_link(one)
 		remove_dir_link(two)
 		os.rmdir_all(root) or {}
-		os.mkdir_all(root)!
+		os.mkdir(root)!
 		linked := make_dir_link(target, one) && make_dir_link(target, two)
 		$if windows {
 			assert linked
@@ -363,6 +373,13 @@ fn test_walks_handle_a_link_that_became_a_folder_as_documented() {
 		$if windows {
 			assert s.paths.filter(it == s.other) == [s.other], 'with_context: ${with_context}'
 			assert born !in s.paths, 'with_context: ${with_context}'
+		} $else $if linux {
+			// Whether it is entered depends on whether the listing of this file system says what
+			// an entry is: walk_linux_test.c.v tells the two apart. It is reported once unless
+			// `walk` entered it, which reports no folder.
+			reported := s.paths.filter(it == s.other).len == 1
+			entered := born in s.paths
+			assert reported == (with_context || !entered), 'with_context: ${with_context}'
 		} $else {
 			assert born in s.paths, 'with_context: ${with_context}'
 		}
@@ -588,7 +605,8 @@ fn test_walk_with_context_reports_a_folder_before_it_lists_it() {
 	root := in_troot('grows')
 	grow := os.join_path_single(root, 'grow')
 	os.rmdir_all(root) or {}
-	os.mkdir_all(grow)!
+	os.mkdir(root)!
+	os.mkdir(grow)!
 	os.write_file(os.join_path_single(grow, 'old_in_grow.txt'), 'x')!
 	mut g := &Grower{
 		grow: grow

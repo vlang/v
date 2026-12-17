@@ -1,7 +1,7 @@
 import os
 
-const direct_array_access_v3_dir = os.dir(os.dir(@FILE))
-const direct_array_access_vlib_dir = os.dir(direct_array_access_v3_dir)
+const direct_array_access_v_dir = os.dir(os.dir(@FILE))
+const direct_array_access_vlib_dir = os.dir(direct_array_access_v_dir)
 
 fn direct_array_access_specialized_fn_body(c_source string, marker string) string {
 	mut search_from := 0
@@ -42,19 +42,19 @@ fn direct_array_access_matching_lines(c_source string) string {
 }
 
 fn test_direct_array_access_survives_generic_specialization() {
-	root := os.join_path(os.temp_dir(), 'v3_direct_array_access_specialization_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_direct_array_access_specialization_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 
-	v3_bin := os.join_path(root, 'v3')
+	v_bin := os.join_path(root, 'v3')
 	// The plain build, which the test runner serves with its shared compiler: compiler builds
 	// use `-prealloc` by default.
 	build :=
 		os.exec([@VEXE, '-gc', 'none', '-path', '${direct_array_access_vlib_dir}' + '|@vlib|@vmodules',
-			'-o', v3_bin, '${direct_array_access_v3_dir}' + '/v.v'])
+			'-o', v_bin, '${direct_array_access_v_dir}' + '/v.v'])
 	assert build.exit_code == 0, build.output
 
 	source_path := os.join_path(root, 'main.v')
@@ -70,7 +70,7 @@ fn main() {
 		panic(err)
 	}
 	c_path := os.join_path(root, 'main.c')
-	gen := os.exec([v3_bin, source_path, '-b', 'c', '-o', c_path])
+	gen := os.exec([v_bin, source_path, '-b', 'c', '-o', c_path])
 	assert gen.exit_code == 0, gen.output
 	c_source := os.read_file(c_path) or { panic(err) }
 	body := direct_array_access_specialized_fn_body(c_source, 'at_T_v_int(')

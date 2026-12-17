@@ -25,59 +25,59 @@ mut:
 // The memo of the running wave loop, or nil outside of one. Only the thread
 // that runs resolve_imports reads and writes it: the pool tasks that the loop
 // starts (parse chunks, header scans) resolve no module directory.
-__global v3_import_dir_memo &ImportDirMemo
+__global v_import_dir_memo &ImportDirMemo
 
 // begin_import_dir_memo starts the memo of a wave loop.
 fn begin_import_dir_memo() {
-	v3_import_dir_memo = &ImportDirMemo{}
+	v_import_dir_memo = &ImportDirMemo{}
 }
 
 // end_import_dir_memo drops the memo: what follows the wave loop reads the
 // directories again.
 fn end_import_dir_memo() {
-	v3_import_dir_memo = unsafe { nil }
+	v_import_dir_memo = unsafe { nil }
 }
 
 // module_dir_v_files returns the V sources of `dir` that this build compiles.
 // Callers only read the list.
 fn module_dir_v_files(prefs &pref.Preferences, dir string) []string {
-	if isnil(v3_import_dir_memo) {
+	if isnil(v_import_dir_memo) {
 		return prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir, prefs.user_defines,
 			prefs.backend, prefs.target))
 	}
-	if files := v3_import_dir_memo.v_files[dir] {
+	if files := v_import_dir_memo.v_files[dir] {
 		return files
 	}
 	files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(dir, prefs.user_defines,
 		prefs.backend, prefs.target))
-	v3_import_dir_memo.v_files[dir] = files
+	v_import_dir_memo.v_files[dir] = files
 	return files
 }
 
 // import_dir_real_path is os.real_path for the paths that import resolution
 // compares.
 fn import_dir_real_path(path string) string {
-	if isnil(v3_import_dir_memo) {
+	if isnil(v_import_dir_memo) {
 		return os.real_path(path)
 	}
-	if real := v3_import_dir_memo.real_paths[path] {
+	if real := v_import_dir_memo.real_paths[path] {
 		return real
 	}
 	real := os.real_path(path)
-	v3_import_dir_memo.real_paths[path] = real
+	v_import_dir_memo.real_paths[path] = real
 	return real
 }
 
 // module_dir_symlinks is flat.scan_listed_symlinks for a module directory.
 fn module_dir_symlinks(dir string) flat.ListedSymlinks {
-	if isnil(v3_import_dir_memo) {
+	if isnil(v_import_dir_memo) {
 		return flat.scan_listed_symlinks(dir)
 	}
-	if listed := v3_import_dir_memo.symlinks[dir] {
+	if listed := v_import_dir_memo.symlinks[dir] {
 		return listed
 	}
 	listed := flat.scan_listed_symlinks(dir)
-	v3_import_dir_memo.symlinks[dir] = listed
+	v_import_dir_memo.symlinks[dir] = listed
 	return listed
 }
 
@@ -91,7 +91,7 @@ struct ImportWarm {
 mut:
 	// What resolving the module and its identity looked up, as the resolver's
 	// path cache holds it.
-	lookups    map[string]string
+	lookups    map[string]V3ImportResolution
 	dir        string
 	found      bool
 	real_dir   string
@@ -119,7 +119,7 @@ fn import_warm_thread(arg voidptr) voidptr {
 	warm.real_dir = os.real_path(warm.dir)
 	warm.files = prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(warm.dir, prefs.user_defines,
 		prefs.backend, prefs.target))
-	warm.source_dir = v3_directory_source_root_of(warm.dir, warm.real_dir)
+	warm.source_dir = v_directory_source_root_of(warm.dir, warm.real_dir)
 	if warm.source_dir != warm.dir {
 		warm.source_real_dir = os.real_path(warm.source_dir)
 		warm.source_files = prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(warm.source_dir,
@@ -145,8 +145,8 @@ const import_warm_min_requests = 4
 // run. Only a build of the compiler's own tree asks for this: nothing there
 // reads the path cache afterwards (a diagnostics server would), so the lookups
 // that a task adds to it ahead of the loop are never seen.
-fn warm_import_resolutions(a &flat.FlatAst, prefs &pref.Preferences, requests []EagerSelfhostImport, project_root string, mut module_path_cache map[string]string, mut module_identity_cache map[string]string) {
-	if requests.len < import_warm_min_requests || isnil(v3_import_dir_memo)
+fn warm_import_resolutions(a &flat.FlatAst, prefs &pref.Preferences, requests []EagerSelfhostImport, project_root string, mut module_path_cache map[string]V3ImportResolution, mut module_identity_cache map[string]string) {
+	if requests.len < import_warm_min_requests || isnil(v_import_dir_memo)
 		|| isnil(a.worker_pool) || a.worker_pool.size() == 0 {
 		return
 	}
@@ -167,10 +167,10 @@ fn warm_import_resolutions(a &flat.FlatAst, prefs &pref.Preferences, requests []
 			force_sync: i == 0
 		}
 	}
-	mut memo := v3_import_dir_memo
-	v3_import_dir_memo = unsafe { nil }
+	mut memo := v_import_dir_memo
+	v_import_dir_memo = unsafe { nil }
 	a.worker_pool.run(tasks)
-	v3_import_dir_memo = memo
+	v_import_dir_memo = memo
 	for warm in warms {
 		for key, value in warm.lookups {
 			if key !in module_path_cache {
@@ -180,7 +180,11 @@ fn warm_import_resolutions(a &flat.FlatAst, prefs &pref.Preferences, requests []
 		importing_dir := if warm.importing_file.len > 0 { os.dir(warm.importing_file) } else { '' }
 		path_key := '${importing_dir}\n${warm.path}'
 		if path_key !in module_path_cache {
-			module_path_cache[path_key] = warm.dir
+			module_path_cache[path_key] = V3ImportResolution{
+				module_name:    warm.path
+				importing_file: warm.importing_file
+				dir:            warm.dir
+			}
 		}
 		if !warm.found {
 			continue

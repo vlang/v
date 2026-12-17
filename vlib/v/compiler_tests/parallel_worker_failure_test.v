@@ -45,7 +45,7 @@ fn generate_parallel_failure_c(source string, stage string) string {
 // test_parallel_worker_launch_failures_fall_back_synchronously verifies that
 // every compiler phase produces the same output when all helper launches fail.
 fn test_parallel_worker_launch_failures_fall_back_synchronously() {
-	root := os.join_path(os.vtmp_dir(), 'v3_parallel_failure_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_parallel_failure_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')

@@ -436,25 +436,25 @@ pub fn (mut rb RingBuffer[T]) pop_many(mut result []T) {
 
 // is_empty checks if the buffer is empty.
 @[inline]
-pub fn (rb RingBuffer[T]) is_empty() bool {
+pub fn (rb &RingBuffer[T]) is_empty() bool {
 	return rb.occupied() == 0
 }
 
 // is_full checks if the buffer is full.
 @[inline]
-pub fn (rb RingBuffer[T]) is_full() bool {
+pub fn (rb &RingBuffer[T]) is_full() bool {
 	return rb.occupied() >= rb.capacity
 }
 
 // capacity returns the total capacity of the buffer.
 @[inline]
-pub fn (rb RingBuffer[T]) capacity() u32 {
+pub fn (rb &RingBuffer[T]) capacity() u32 {
 	return rb.capacity
 }
 
 // occupied returns the number of occupied slots.
 @[inline]
-pub fn (rb RingBuffer[T]) occupied() u32 {
+pub fn (rb &RingBuffer[T]) occupied() u32 {
 	// Memory barrier for weak memory models
 	$if !x64 && !x32 {
 		C.atomic_thread_fence(C.memory_order_acquire)
@@ -475,7 +475,7 @@ pub fn (rb RingBuffer[T]) occupied() u32 {
 
 // remaining returns the number of free slots.
 @[inline]
-pub fn (rb RingBuffer[T]) remaining() u32 {
+pub fn (rb &RingBuffer[T]) remaining() u32 {
 	return rb.capacity - rb.occupied()
 }
 
@@ -576,7 +576,7 @@ pub fn (mut rb RingBuffer[T]) clear() bool {
 // - pop_fail_count:       Times consumers failed to reserve items
 // - pop_wait_prev_count:  Times consumers waited for predecessors
 // - pop_waiting_count:    Current number of consumers in waiting state
-pub fn (rb RingBuffer[T]) stat() RingBufferStat {
+pub fn (rb &RingBuffer[T]) stat() RingBufferStat {
 	$if debug_ringbuffer ? {
 		return RingBufferStat{
 			push_full_count:      C.atomic_load_u32(&rb.push_full_count)

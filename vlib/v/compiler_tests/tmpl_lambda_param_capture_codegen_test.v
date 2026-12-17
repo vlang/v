@@ -8,7 +8,7 @@ import v.tempname
 // wrong shadowed one) and reject otherwise valid template code. Only the real outer local `items`
 // is captured.
 fn test_template_iife_does_not_capture_lambda_parameters() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_lambda_param_capture_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_lambda_param_capture_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tlp' }\n") or { panic(err) }

@@ -1,0 +1,7 @@
+vlib/v/tests/embedded_interface_conflicting_parameter_err.vv:9:1: error: interface `Reader` has conflicting signatures for embedded method `read`
+    7 | }
+    8 |
+    9 | interface Reader {
+      | ~~~~~~~~~~~~~~~~~~
+   10 |     IntReader
+   11 |     StringReader

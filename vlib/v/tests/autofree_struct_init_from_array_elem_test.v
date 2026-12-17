@@ -60,6 +60,38 @@ fn test_copy_outlives_the_array() {
 	assert c.tags == ['tt']
 }
 
+fn nested_update_outlives_array(s string) Holder {
+	columns := [Column{text(s), [text('t')], 1}]
+	return Holder{
+		s: text('h')
+		c: Column{
+			...columns[0]
+			n: 2
+		}
+	}
+}
+
+fn test_nested_copy_outlives_the_array() {
+	h := nested_update_outlives_array('p')
+	assert h.s == 'hh'
+	assert h.c.name == 'pp'
+	assert h.c.tags == ['tt']
+	assert h.c.n == 2
+}
+
+fn field_outlives_array(s string) Holder {
+	columns := [Column{text(s), [text('t')], 1}]
+	return Holder{
+		c: columns[0]
+	}
+}
+
+fn test_field_copy_outlives_the_array() {
+	h := field_outlives_array('q')
+	assert h.c.name == 'qq'
+	assert h.c.tags == ['tt']
+}
+
 // A type with its own free() and a handle field but no clone() can't be copied,
 // so the literal still moves it out of the array: destroying both the struct and
 // the array frees it once.
