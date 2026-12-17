@@ -107,6 +107,38 @@ fn test_units_keep_working_directory_changes_apart() ! {
 	assert ts.test_units(paths) == paths
 }
 
+fn test_units_batch_files_that_name_process_calls_only_in_comments() ! {
+	root := batch_test_root('comments')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	files := {
+		'a_test.v': 'module util\nfn test_a() {}\n'
+		// Comments run nothing, declare nothing and pick no cache.
+		'b_test.v': 'module util\n// checks the exit code; never calls chdir or setenv\nfn test_b() {}\n'
+		'c_test.v': 'module util\n/* no #flag here,\n   no @[console] and no os.args */\nfn test_c() {} // after_each\n'
+		'd_test.v': 'module util\n// a testsuite_begin would run first\n// built with -nocache or V3CACHE elsewhere\nfn test_d() {}\n'
+		// The calls themselves keep a file apart.
+		'e_test.v': 'module util\nfn test_e() {\n\texit(0) // the exit code\n}\n'
+		'f_test.v': "module util\nfn test_f() {\n\targs := ['-nocache'] // the cache\n\tassert args.len == 1\n}\n"
+		// `//*/` ends a block comment, so the exit() after it is real code.
+		'g_test.v': 'module util\n/*\nfn old() {}\n//*/\n\nfn test_g() {\n\texit(0)\n}\n'
+	}
+	mut paths := []string{}
+	for name, source in files {
+		path := os.join_path(root, name)
+		os.write_file(path, source)!
+		paths << path
+	}
+	mut ts := TestSession{
+		vexe:              os.executable()
+		will_compile:      true
+		exec_mode:         .compile_and_run
+		build_environment: build_constraint.new_environment(['macos'], [])
+	}
+	assert ts.test_units(paths) == [paths[..4].join('\n'), paths[4], paths[5], paths[6]]
+}
+
 fn test_units_group_files_by_vflags_and_accept_ownership_markers() ! {
 	root := batch_test_root('vflags')!
 	defer {
@@ -219,6 +251,27 @@ fn test_code_text_blanks_string_literals_but_keeps_code() {
 	assert code.contains("// it's a comment")
 	assert code.contains("`'`")
 	assert test_file_top_level_names(code.split_into_lines()) == ['a', 'c']
+}
+
+fn test_text_blanks_comments_and_keeps_what_it_is_asked_to() {
+	source := "a := 'x' // exit(1)\nb /* chdir /* nested */ setenv */ c\nd := '// in a string'\n"
+	assert test_text(source) == "a := ' '           \nb                                 c\nd := '              '\n"
+	assert test_text(source, keep_strings: true) == "a := 'x'           \nb                                 c\nd := '// in a string'\n"
+	assert test_text(source, keep_comments: true) == test_code_text(source)
+	assert test_text(source, keep_strings: true, keep_comments: true) == source
+	assert test_text('x / y') == 'x / y'
+	// `//*/` closes a block comment, as in the scanner; the code after it stays.
+	assert test_text('/*\nfn old() {}\n//*/\nexit(0)\n') == '  \n           \n    \nexit(0)\n'
+	assert test_text('/* a /*/ exit(0)') == '         exit(0)'
+}
+
+fn test_only_code_and_strings_and_vflags_choose_the_own_cache() {
+	assert test_chooses_own_cache("args := ['-nocache']")
+	assert test_chooses_own_cache("x := os.getenv('V3CACHE')")
+	assert test_chooses_own_cache('// vtest vflags: -nocache')
+	assert !test_chooses_own_cache('// a build with -nocache')
+	assert !test_chooses_own_cache('/* V3CACHE */ fn f() {}')
+	assert !test_chooses_own_cache('fn f() {}')
 }
 
 fn test_units_batch_internal_tests_of_one_module_without_name_clashes() ! {

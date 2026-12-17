@@ -550,8 +550,11 @@ fn new_map_update_init(update &map, n int, key_bytes int, value_bytes int, keys 
 
 // move moves the map to a new location in memory and resets the old location
 // to an empty map.
+// The existing storage is transferred without cloning, including with -autofree.
+@[manualfree]
 pub fn (mut m map) move() map {
-	r := *m
+	// Assign the header directly because copying *m under -autofree clones the map.
+	r := map{ data: m.data }
 	if m.data == unsafe { nil } || m.data == &map_empty_data {
 		m.data = &map_empty_data
 	} else {
@@ -812,6 +815,73 @@ fn (mut m VMapData) set_general(key voidptr, value voidptr) {
 	m.count++
 }
 
+// try_put stores `value` under `key`, but only when the map can do it without
+// growing or rehashing its own storage. Updating a key that already exists always
+// succeeds, even at full capacity. Inserting a new key succeeds only when the
+// dense key/value storage and the metadata table both have a free slot. It
+// returns false and leaves the map unchanged otherwise. The map's storage never
+// grows, but like any insertion, a new string key is still cloned by the map.
+fn (mut m VMapData) try_put(key voidptr, value voidptr) bool {
+	if m.metas == unsafe { nil } {
+		return false
+	}
+	mut index, mut meta := m.key_to_index(key)
+	index, meta = m.meta_less(index, meta)
+	for meta == unsafe { m.metas[index] } {
+		kv_index := int(unsafe { m.metas[index + 1] })
+		pkey := unsafe { m.key_values.key(kv_index) }
+		if m.keys_equal(key, pkey) {
+			unsafe {
+				pval := m.key_values.value(kv_index)
+				vmemcpy(pval, value, m.value_bytes)
+			}
+			return true
+		}
+		index += 2
+		meta += probe_inc
+	}
+	// A new key would make set_general() expand the metadata table.
+	if u32(5) * u32(m.count) > u32(2) * m.even_index {
+		return false
+	}
+	if m.key_values.len >= m.key_values.cap {
+		return false
+	}
+	// meta_greater() shifts entries up to the first free slot, and may grow the
+	// metadata tail. Find that slot first, so a refusal leaves the map untouched.
+	mut free_index := index
+	mut free_meta := meta
+	for unsafe { m.metas[free_index] } != 0 {
+		resident := unsafe { m.metas[free_index] }
+		if free_meta > resident {
+			free_meta = resident
+		}
+		free_index += 2
+		free_meta += probe_inc
+	}
+	if free_index >= m.even_index + m.extra_metas {
+		return false
+	}
+	if ((free_meta >> hashbits) - 1) << 1 == m.extra_metas {
+		return false
+	}
+	kv_index := m.key_values.len
+	unsafe {
+		pkey := m.key_values.key(kv_index)
+		pvalue := m.key_values.value(kv_index)
+		m.clone_fn(pkey, key)
+		m.remember_string_key(pkey)
+		vmemcpy(pvalue, value, m.value_bytes)
+	}
+	m.meta_greater(index, meta, u32(kv_index))
+	if m.key_values.deletes != 0 {
+		unsafe { m.key_values.all_deleted[kv_index] = 0 }
+	}
+	m.key_values.len++
+	m.count++
+	return true
+}
+
 // expand doubles the hash table. The staged header borrows the keys and values.
 @[manualfree]
 fn (mut m VMapData) expand() {
@@ -832,7 +902,9 @@ fn (mut m VMapData) expand() {
 	if grown.cached_hashbits == 0 {
 		grown.shift += max_cached_hashbits
 		grown.cached_hashbits = max_cached_hashbits
-		grown.rehash()
+		// The old table must remain valid if hashing or allocation panics.
+		// Rebuild in fresh storage and release the old block only after installation.
+		grown.rehash(0)
 	} else {
 		grown.cached_rehash(old_metas, old_cap, old_extra)
 		grown.cached_hashbits--
@@ -854,12 +926,12 @@ fn (mut m VMapData) expand() {
 // to their hash value into the newly sized key-value container.
 // Rehashes are performed when the load_factor is going to surpass
 // the max_load_factor in an operation.
-fn (mut m VMapData) rehash() {
+fn (mut m VMapData) rehash(old_meta_bytes u32) {
 	meta_bytes := sizeof(u32) * (m.even_index + 2 + m.extra_metas)
-	m.reserve_metas(meta_bytes)
+	m.reserve_metas(old_meta_bytes, meta_bytes)
 }
 
-fn (mut m VMapData) reserve_metas(meta_bytes u32) {
+fn (mut m VMapData) reserve_metas(old_meta_bytes u32, meta_bytes u32) {
 	if isnil(m.metas) {
 		fresh := unsafe { malloc_noscan(int(meta_bytes)) }
 		if isnil(fresh) { _memory_panic(@FN, int(meta_bytes)) }
@@ -869,7 +941,10 @@ fn (mut m VMapData) reserve_metas(meta_bytes u32) {
 		}
 	} else {
 		unsafe {
-			x := v_realloc(byteptr(m.metas), int(meta_bytes))
+			// v_realloc cannot know the old block size, and under -prealloc it
+			// copies the whole new size from the old block. Pass the real old
+			// size so realloc_data copies only bytes that actually exist.
+			x := realloc_data(byteptr(m.metas), int(old_meta_bytes), int(meta_bytes))
 			m.metas = &u32(x)
 			vmemset(m.metas, 0, int(meta_bytes))
 		}
@@ -888,6 +963,13 @@ fn (mut m VMapData) reserve_metas(meta_bytes u32) {
 // reserve ensures that the map can store at least `n` entries without rehashing.
 pub fn (mut m map) reserve(n u32) {
 	m.data.reserve(n)
+}
+
+// try_put stores `value` under `key` only when the map can do it without growing
+// or rehashing its storage. Updating an existing key always succeeds. It returns
+// false and leaves the map unchanged when a new key does not fit.
+pub fn (mut m map) try_put(key voidptr, value voidptr) bool {
+	return m.data.try_put(key, value)
 }
 
 // reserve_growth_fits reports whether the metadata table can still double
@@ -1683,7 +1765,7 @@ fn (mut m VMapData) delete_compacted(index int) {
 			}
 		}
 	}
-	staged.rehash()
+	staged.rehash(0) // staged.metas is nil, so there is no old block to copy
 	old_storage := m.key_values
 	old_metas := m.metas
 	m.key_values = staged.key_values

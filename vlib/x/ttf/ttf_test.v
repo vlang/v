@@ -1,5 +1,6 @@
 // vtest build: !docker-ubuntu-musl
-import x.ttf
+module ttf
+
 import os
 import strings
 
@@ -161,7 +162,7 @@ fn save_raw_data_as_array(buf_bin []u8, file_name string) {
 }
 
 fn test_main() {
-	mut tf := ttf.TTF_File{}
+	mut tf := TTF_File{}
 	$if create_data ? {
 		tf.buf = os.read_bytes(font_path) or { panic(err) }
 		println('TrueTypeFont file [${font_path}] len: ${tf.buf.len}')
@@ -182,7 +183,7 @@ fn test_main() {
 	device_dpi := 72
 	scale := f32(font_size * device_dpi) / f32(72 * int(tf.units_per_em))
 
-	mut bmp := ttf.BitMap{
+	mut bmp := BitMap{
 		tf:       &tf
 		buf:      unsafe { malloc(sz) }
 		buf_size: sz

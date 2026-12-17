@@ -25,7 +25,7 @@ fn (mut g FlatGen) gen_temporary_bytes_chain(node &flat.Node, resolved string) b
 		if selected != name && g.cname(selected) != g.cname(name) { return false }
 	}
 	if _ := g.fn_value_call_param_types(callee_id) { return false }
-	base := '__v3_internal_symbol_bytes_chain_${g.tmp_count}'
+	base := '__internal_symbol_bytes_chain_${g.tmp_count}'
 	g.tmp_count++
 	g.write('({ Array${if is_builder { '*' } else { '' }} ${base}_source = ')
 	g.gen_call_args(name, &inner, 1)

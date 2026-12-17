@@ -7,7 +7,7 @@ import v.types
 
 // parse_and_transform reads parse and transform input for v3 tests.
 fn parse_and_transform(source string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_struct_default_transform_test.v')
+	src := os.join_path(os.temp_dir(), 'v_struct_default_transform_test.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)

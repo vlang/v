@@ -44,7 +44,7 @@ fn main() {
 '
 
 fn test_sort_calls_the_less_than_of_an_alias() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_alias_sort_operator_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_alias_sort_operator_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

@@ -22,7 +22,7 @@ pub mut:
 // (`-show-timings`) or by V3 (`-show-timings -stats`).
 pub fn parse_stage_measurements(output string) !StageMeasurements {
 	if output.contains(' MB RSS') {
-		return parse_v3_stage_measurements(output)
+		return parse_v_stage_measurements(output)
 	}
 
 	mut result := StageMeasurements{
@@ -56,7 +56,7 @@ pub fn parse_stage_measurements(output string) !StageMeasurements {
 	return result
 }
 
-fn parse_v3_stage_measurements(output string) !StageMeasurements {
+fn parse_v_stage_measurements(output string) !StageMeasurements {
 	mut result := StageMeasurements{
 		vlines: parse_vlines(output)
 	}
@@ -70,7 +70,7 @@ fn parse_v3_stage_measurements(output string) !StageMeasurements {
 		}
 		label := parts[..parts.len - 1].join(' ')
 		ms := int(parts.last().f64())
-		rss_mb := rss_mb_from_v3_line(line)
+		rss_mb := rss_mb_from_v_line(line)
 		match true {
 			label == 'parse setup/cache' {
 				// v3 scans while setting up its parse pipeline, so this is the
@@ -99,7 +99,7 @@ fn parse_v3_stage_measurements(output string) !StageMeasurements {
 	return result
 }
 
-fn rss_mb_from_v3_line(line string) int {
+fn rss_mb_from_v_line(line string) int {
 	rss_end := line.index(' MB RSS') or { return 0 }
 	return line[..rss_end].trim_space().all_after_last(' ').int()
 }

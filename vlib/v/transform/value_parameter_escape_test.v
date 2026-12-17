@@ -3,6 +3,78 @@ module transform
 import v.flat
 import v.types
 
+fn test_builtin_array_clone_borrows_its_header_but_keeps_element_provenance() {
+	for builtin in [false, true] {
+		mut a := flat.FlatAst.new()
+		mut tc := types.TypeChecker.new(&a)
+		mut t := new_transformer(mut a, &tc, map[string]bool{})
+		owner := t.make_ident('owner')
+		tc.register_synth_type(owner, types.Type(types.Struct{ name_id: flat.source_type_id('Page') }))
+		array_type := types.Type(types.Array{
+			elem_type: types.Type(types.Pointer{ base_type: types.Type(types.int_) })
+		})
+		field := t.make_selector(owner, 'data', flat.source_type_id('[]&int'))
+		tc.register_synth_type(field, array_type)
+		method := t.make_selector(field, 'clone', 0)
+		start := a.children.len
+		a.children << method
+		call := a.add_node(flat.Node{ kind: .call, children_start: start, children_count: 1 })
+		tc.register_synth_type(call, array_type)
+		tc.fn_param_types['array.clone'] = [types.Type(types.Pointer{ base_type: array_type })]
+		tc.fn_ret_types['array.clone'] = array_type
+		tc.fn_type_modules['array.clone'] = if builtin { 'builtin' } else { 'main' }
+		t.set_resolved_call_entry(int(call), 'array.clone')
+		assert t.escape_aggregate_address_sources(call, map[string][]string{}, map[string]string{}) == if builtin {
+			[]string{}
+		} else {
+			['owner']
+		}
+		payload_sources := t.escape_aggregate_address_sources(call, {
+			'owner': ['element']
+		}, map[string]string{})
+		assert payload_sources == ['element'], '${builtin}: ${payload_sources}'
+		assert t.escape_aggregate_address_sources(call, {
+			'owner': ['owner']
+		}, map[string]string{}) == ['owner']
+	}
+}
+
+fn test_builtin_array_clone_keeps_dereferenced_payload_provenance() {
+	for through_field in [false, true] {
+		mut a := flat.FlatAst.new()
+		mut tc := types.TypeChecker.new(&a)
+		mut t := new_transformer(mut a, &tc, map[string]bool{})
+		array_type := types.Type(types.Array{
+			elem_type: types.Type(types.Pointer{ base_type: types.Type(types.int_) })
+		})
+		base_type := if through_field {
+			types.Type(types.Struct{ name_id: flat.source_type_id('Page') })
+		} else {
+			array_type
+		}
+		pointer := t.make_ident('pointer')
+		tc.register_synth_type(pointer, types.Type(types.Pointer{ base_type: base_type }))
+		mut receiver := t.make_prefix(.mul, pointer)
+		tc.register_synth_type(receiver, base_type)
+		if through_field {
+			receiver = t.make_selector(receiver, 'data', flat.source_type_id('[]&int'))
+			tc.register_synth_type(receiver, array_type)
+		}
+		method := t.make_selector(receiver, 'clone', 0)
+		start := a.children.len
+		a.children << method
+		call := a.add_node(flat.Node{ kind: .call, children_start: start, children_count: 1 })
+		tc.register_synth_type(call, array_type)
+		tc.fn_param_types['array.clone'] = [types.Type(types.Pointer{ base_type: array_type })]
+		tc.fn_ret_types['array.clone'] = array_type
+		tc.fn_type_modules['array.clone'] = 'builtin'
+		t.set_resolved_call_entry(int(call), 'array.clone')
+		assert t.escape_aggregate_address_sources(call, {
+			'pointer': ['element']
+		}, map[string]string{}) == ['element']
+	}
+}
+
 fn test_address_into_separate_backing_does_not_escape_its_value_header() {
 	for container in ['[]u8', 'string', 'map[int]u8', '[2]u8', '&[2]u8'] {
 		mut a := flat.FlatAst.new()

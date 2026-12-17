@@ -36,7 +36,7 @@ pub fn (g &GSet[T]) elements() []T {
 }
 
 // == checks whether two GSets contain the exact same elements.
-pub fn (l GSet[T]) == (r GSet[T]) bool {
+pub fn (l &GSet[T]) == (r &GSet[T]) bool {
 	if l.main_set.len != r.main_set.len {
 		return false
 	}

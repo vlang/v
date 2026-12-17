@@ -327,7 +327,7 @@ fn repo_relative_path(repo_root string, path string) string {
 }
 
 fn fixture_binary_path(index int) string {
-	return os.join_path(os.vtmp_dir(), 'v3_checker_fixture_${os.getpid()}_${index}')
+	return os.join_path(os.vtmp_dir(), 'v_checker_fixture_${os.getpid()}_${index}')
 }
 
 fn fixture_output_path(index int) string {

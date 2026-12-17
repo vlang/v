@@ -4,7 +4,7 @@ import v.tempname
 // Slicing a fixed array must evaluate the slice bounds exactly once, so
 // side-effecting bound expressions are not run multiple times in the generated C.
 fn test_fixed_array_slice_evaluates_bounds_once() {
-	root := os.join_path(os.vtmp_dir(), 'v3_fixed_slice_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fixed_slice_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 
@@ -20,9 +20,9 @@ fn main() {
 	println(s.len)
 }
 '
-	src_file := os.join_path(root, 'v3_fixed_slice.v')
+	src_file := os.join_path(root, 'v_fixed_slice.v')
 	os.write_file(src_file, src) or { panic(err) }
-	bin := os.join_path(root, 'v3_fixed_slice_bin')
+	bin := os.join_path(root, 'v_fixed_slice_bin')
 	compile := os.exec([@VEXE, '-keepc', src_file, '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin])
