@@ -13574,6 +13574,14 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 			ownership_add_conditional_move_source(mut moved_sources, name, '')
 			return true
 		}
+		// Under `-autofree` a branch that yields a parameter or another name the function
+		// doesn't own gives the result its own copy, so dropping the result doesn't free
+		// the caller's value.
+		if tc.autofree_mode && node.kind == .ident
+			&& tc.ownership_autofree_clone_branch_name(expr_id, id, source_type) {
+			tc.ownership_mark_owned(lhs_name, source_type, pos)
+			return true
+		}
 	}
 	if tc.ownership_sum_value_creates_owner(id, lhs_type) {
 		tc.ownership_mark_owned(lhs_name, lhs_type, pos)
@@ -13593,6 +13601,30 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 		return true
 	}
 	return false
+}
+
+// ownership_autofree_clone_branch_name marks the branch value at `expr_id` (`id` once
+// unwrapped) to be cloned into the conditional's result. Pointer sums, types without a
+// usable clone, and a type with its own `free()` but no `clone()` are left as they are.
+fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId, id flat.NodeId, typ Type) bool {
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	mut pointer_sums := map[u32]bool{}
+	if tc.ownership_owned_storage_contains_pointer_sum(typ, 0, mut pointer_sums) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(id, typ) {
+		return false
+	}
+	mut seen := map[u64]bool{}
+	if _ := tc.ownership_default_clone_missing_method_inner(typ, true, mut seen) {
+		return false
+	}
+	mut st := tc.ownership_state()
+	st.borrowed_projection_actions[int(expr_id)] = .clone_value
+	st.borrowed_projection_actions[int(id)] = .clone_value
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_collect_named_conditional_move_sources(name string, mut moved_sources []OwnershipConditionalMoveSource) bool {
