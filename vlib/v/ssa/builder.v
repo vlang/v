@@ -14182,6 +14182,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 						&& b.is_int_type(rhs_value_type) && !rhs_literal_kept_narrow {
 						width = int_max(width, b.scalar_type_width(rhs_value_type))
 					}
+					// The checker types a literal outside the operand's range as i64 or u64
+					// (`x + -(+0xffff_ffff)` beside a u32 is -4294967295), but where
+					// literal_is_32_bit_in_c lists it the C backend still writes it without
+					// `LL`, so C computes the operation in the 32-bit operand's own type.
+					if lhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(lhs_id, b.is_unsigned_type(rhs_value_type)) {
+						result = rhs_value_type
+					} else if rhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(rhs_id, b.is_unsigned_type(lhs_value_type)) {
+						result = lhs_value_type
+					}
 					if width > b.scalar_type_width(result) {
 						unsigned := b.is_unsigned_type(lhs_value_type)
 							&& (node.op in [.left_shift, .right_shift, .right_shift_unsigned]
@@ -14374,6 +14385,36 @@ fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) boo
 	value := strconv.parse_uint(text, base, 64) or { return false }
 	limit := if base == 10 || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
 	return value <= limit
+}
+
+// literal_fits_32_bit_operand reports whether the value of the integer literal expression `id`
+// (a literal under parentheses, plus and minus signs) is in the range of a 32-bit operand,
+// unsigned when `unsigned` is set, as the checker's int_literal_promoted_infix_type decides it.
+fn (b &Builder) literal_fits_32_bit_operand(id flat.NodeId, unsigned bool) bool {
+	mut negative := false
+	mut cur := id
+	for b.valid_node_id(cur) {
+		node := b.a.nodes[int(cur)]
+		if node.kind == .int_literal {
+			text := node.value_text().replace('_', '')
+			magnitude := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or {
+				return false
+			}
+			if unsigned {
+				return magnitude == 0 || (!negative && magnitude <= 0xffff_ffff)
+			}
+			return magnitude <= if negative { u64(0x8000_0000) } else { u64(0x7fff_ffff) }
+		}
+		if node.children_count == 0 || !(node.kind == .paren
+			|| (node.kind == .prefix && node.op in [.plus, .minus])) {
+			return false
+		}
+		if node.kind == .prefix && node.op == .minus {
+			negative = !negative
+		}
+		cur = b.a.child(&node, 0)
+	}
+	return false
 }
 
 // is_untyped_numeric_comparison_operand follows literal arithmetic and constant
