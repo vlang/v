@@ -9219,6 +9219,8 @@ these hooks run before `main` and after it returns. They must not depend on V's 
 initialized. Both are builtin attributes and require no user-defined attribute schema.
 MSVC ignores these attributes.
 
+A flag enum's `all(mask)` evaluates the mask once and checks that every bit of the mask is set.
+
 ```v
 // @[flag] enables Enum types to be used as bitfields
 
