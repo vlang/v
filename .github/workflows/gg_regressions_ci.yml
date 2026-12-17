@@ -153,6 +153,18 @@ jobs:
             timeout --signal=TERM --kill-after=15s 10m \
             ./v gret -t ./gg-regression-images/vgret.v_examples.toml -v ./gg-sample_images ./gg-regression-images
 
+      - name: Keep the failed screenshots
+        if: steps.compare.outcome != 'success'
+        uses: actions/upload-artifact@v7
+        with:
+          name: gg-regression-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ env.VTMP }}/fail.png
+            ${{ env.VTMP }}/diff.png
+            gg-sample_images/
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Upload regression to imgur
         if: steps.compare.outcome != 'success'
         run: |

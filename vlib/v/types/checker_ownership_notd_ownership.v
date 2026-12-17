@@ -102,8 +102,8 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
-// ownership_ierror_string_fields returns no field clones without ownership checking.
-pub fn (tc &TypeChecker) ownership_ierror_string_fields(_ Type) ?[]string {
+// ownership_ierror_clone_fields returns no field clones without ownership checking.
+pub fn (tc &TypeChecker) ownership_ierror_clone_fields(_ Type) ?[]string {
 	return none
 }
 

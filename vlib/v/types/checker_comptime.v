@@ -2710,7 +2710,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
-					tc.ownership_consume_expr(elem_id, 'array element', elem_id)
+					tc.ownership_consume_array_literal_element(elem_id)
 				}
 			} else if node.kind == .map_init {
 				for j := 0; j < node.children_count; j += 2 {
@@ -12957,8 +12957,8 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	field_names.sort()
 	mut has_comparison := false
 	for i := where_idx + 1; i + 1 < tokens.len; i++ {
-		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
-			'ilike'] {
+		if tokens[i + 1] !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is',
+			'like', 'ilike'] {
 			continue
 		}
 		has_comparison = true
@@ -12976,7 +12976,7 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	}
 	for i := where_idx + 1; i + 2 < tokens.len; i++ {
 		op := tokens[i + 1]
-		if op !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
+		if op !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
 			continue
 		}
 		rhs := tokens[i + 2]
@@ -13491,6 +13491,16 @@ fn (mut tc TypeChecker) check_sql_order_by_constraint(id flat.NodeId, node flat.
 			}
 		}
 		if field_name in field_names {
+			continue
+		}
+		// A no-arg SQL function such as `random()` is a valid ORDER BY
+		// expression; it is not a struct field.
+		if field_name.ends_with('()') && field_name.len > 2 {
+			continue
+		}
+		// Tokens may be split as `random ( )` instead of `random()`.
+		// Calls with arguments are not lowered, so they stay an error.
+		if i + 4 < tokens.len && tokens[i + 3] == '(' && tokens[i + 4] == ')' {
 			continue
 		}
 		message :=
@@ -16266,6 +16276,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		} $else {
 			tc.check_node(rhs_id)
 		}
+		tc.track_prealloc_scope_decl(lhs_node.value, rhs_id)
 		tc.fn_context.undefined_variable_context_depth--
 		tc.mut_binding_value_id = saved_mut_binding_value_id
 		tc.expected_expr_id = saved_expected_expr_id
@@ -18263,6 +18274,20 @@ fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node
 			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
 			|| rhs_type.source_type_id() == flat.source_type_unknown
 		if invalid_return_count {
+			// A generic receiver's method may only have a return type after
+			// specialization. Do not mark the declared values as invalid here.
+			if tc.cur_fn_is_generic_template() && rhs.kind == .call {
+				if callee := tc.nonempty_child_of_kind(&rhs, 0, .selector) {
+					receiver_type := tc.resolve_type(tc.a.child(callee, 0))
+					if receiver_type is Unknown && receiver_type.generic
+						&& tc.active_generic_param_id(receiver_type.placeholder) {
+						for lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, unknown_type('generic method return'), tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
+					}
+				}
+			}
 			if call_name := tc.assignment_rhs_call_name(rhs_id) {
 				if tc.should_diagnose(id) {
 					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
@@ -19329,6 +19354,12 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		lhs_id := tc.a.child(&node, i)
 		rhs_id := tc.a.child(&node, i + 1)
 		lhs_node := tc.a.nodes[int(lhs_id)]
+		if tc.ident_is_global_binding(lhs_node.value) {
+			rhs_node := tc.a.nodes[int(rhs_id)]
+			if rhs_node.kind == .ident {
+				tc.warn_prealloc_scope_escape(.assignment_mismatch, rhs_node.value, rhs_id, rhs_node.pos)
+			}
+		}
 		effective_lhs_id := tc.unwrap_paren_expr_id(lhs_id)
 		effective_lhs_node := tc.a.node(effective_lhs_id)
 		if tc.record_invalid_literal_assign_lhs(lhs_id, node.op) {

@@ -59,6 +59,11 @@ can reject the read if the element or a nested struct defines `free()` without
 Structs with an integer, pointer or function field may hold a resource handle
 and retain their move semantics. A borrowed read leaves the slot intact.
 
+A closure that captures a cloneable owning value by value receives its own copy.
+Reclaiming the closure leaves the original value usable. A capture from a
+`@[manualfree]` function keeps its explicit transfer, as does a resource with a
+custom destructor and no compatible `clone()` method.
+
 ## Borrows and last use
 
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
@@ -157,9 +162,11 @@ Cleanup in nested blocks and on a failed propagation stays in that variant.
 
 Returning a borrowed `IError` field and cloning an `[]IError` array give the
 destination independent error objects. A copy keeps the concrete error type.
-The compiler can duplicate plain error structs that contain only strings and
-scalar fields. Other errors with owned storage need a compatible `clone()`
-method. The checker considers all possible implementations when the concrete
+Without a `clone()` method, the compiler copies an error struct field by
+field. Strings, arrays, fixed arrays, options, and nested plain structs of
+these values are duplicated. Shared fields keep their handle. A borrowed error
+constant, a map, interface, sum type, union, or a custom `free()` needs a
+compatible `clone()` method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
 ## Temporary method receivers

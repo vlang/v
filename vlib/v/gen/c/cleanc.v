@@ -7576,11 +7576,13 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 					'dragonfly', 'ios']
 					&& normalized_c_include_arg_path(include_arg) == root + '/vlib/v/cmdexec/cmdexec_poll.h')
 		}
+		'os/os_structs_dirent_default.c.v' { return include_arg == '<dirent.h>' }
 		'time/time_windows.c.v' {
 			return include_arg == '<time.h>'
 				|| normalized_c_include_arg_path(include_arg) == root + '/vlib/time/ticks_windows_api.h'
 		}
 		'sync/sync_windows.c.v' { return include_arg in ['<synchapi.h>', '<time.h>'] }
+		'os/sleeping.c.v' { return include_arg == '<time.h>' }
 		'runtime/used_memory_windows.c.v' { return include_arg == '<psapi.h>' }
 		'crypto/rand/internal/rand_windows.c.v' { return include_arg == '<bcrypt.h>' }
 		'time/timerfd.c.v' { return include_arg == '<sys/timerfd.h>' }
@@ -7592,6 +7594,7 @@ fn (g &FlatGen) core_native_source_header_is_redeclared(root string, source stri
 		'v/gen/fastc/unit_compile_nix.c.v' { return include_arg == '<signal.h>' }
 		'v/eval/runtime_dirs.c.v' { return include_arg in ['<dirent.h>', '<errno.h>'] }
 		'v/eval/runtime_os.c.v' { return include_arg in ['<errno.h>', '<stdio.h>'] }
+		'os/signal_linux.c.v' { return include_arg == '<signal.h>' }
 		'v/diagserver/diagserver_nix.c.v' {
 			return include_arg in ['<errno.h>', '<signal.h>', '<sys/file.h>', '<sys/wait.h>',
 				'<unistd.h>']
@@ -13270,6 +13273,78 @@ fn c_flag_strip_start_markers(flag string) (string, bool) {
 	return result, at_start
 }
 
+// c_flag_resolve_env_values expands each $env once, keeping the value in its
+// original argument even when it contains spaces or another literal $env.
+fn c_flag_resolve_env_values(raw string) ?string {
+	if !raw.contains('\$env(') {
+		return raw
+	}
+	marker := "\$env('"
+	mut result := strings.new_builder(raw.len)
+	mut quote := u8(0)
+	// paren depth inside a `$first_existing(...)`/`$when_first_existing(...)`
+	// argument; those macros quote the path they select themselves.
+	mut existing_depth := 0
+	for i := 0; i < raw.len; i++ {
+		ch := raw[i]
+		if quote == 0 && existing_depth == 0 && ch == `$`
+			&& (raw[i..].starts_with('\$first_existing(')
+				|| raw[i..].starts_with('\$when_first_existing(')) {
+			open_idx := raw.index_after('(', i) or { return none }
+			result.write_string(raw[i..open_idx + 1])
+			existing_depth = 1
+			i = open_idx
+			continue
+		}
+		if ch == `$` && raw[i..].starts_with('\$env(') {
+			if !raw[i..].starts_with(marker) {
+				return none
+			}
+			start := i + marker.len
+			end := raw.index_after("')", start) or { return none }
+			if end <= start {
+				return none
+			}
+			name := raw[start..end]
+			for c in name {
+				if !c.is_alnum() && c != `_` {
+					return none
+				}
+			}
+			value := os.getenv(name)
+			if value == '' {
+				return none
+			}
+			if existing_depth > 0 {
+				result.write_string(value)
+			} else if quote == `"` {
+				result.write_string(value.replace('\\', '\\\\').replace('"', '\\"'))
+			} else if quote == `'` {
+				result.write_string(value.replace("'", "'\\''"))
+			} else {
+				result.write_string(c_flag_quote_macro_value(value))
+			}
+			i = end + 1
+			continue
+		}
+		if ch in [`'`, `"`] && (quote == `'` || !c_flag_quote_is_escaped(raw, i)) {
+			if quote == 0 {
+				quote = ch
+			} else if quote == ch {
+				quote = 0
+			}
+		} else if existing_depth > 0 && quote == 0 {
+			if ch == `(` {
+				existing_depth++
+			} else if ch == `)` {
+				existing_depth--
+			}
+		}
+		result.write_u8(ch)
+	}
+	return result.str()
+}
+
 // c_flag_args_with_start_marker resolves a `#flag` directive without its start
 // markers, and reports whether it had one.
 fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, target pref.Target, compile_values map[string]string) ([]string, bool) {
@@ -13280,10 +13355,8 @@ fn c_flag_args_with_start_marker(raw string, vroot string, source_file string, t
 	defaults_expanded := c_expand_default_define_macros(without_comment, compile_values) or {
 		return []string{}, false
 	}
-	environment_expanded := if defaults_expanded.contains('\$env(') {
-		util.resolve_env_value(defaults_expanded, true) or { return []string{}, false }
-	} else {
-		defaults_expanded
+	environment_expanded := c_flag_resolve_env_values(defaults_expanded) or {
+		return []string{}, false
 	}
 	clean := c_expand_existing_path_macros(environment_expanded, vroot, source_file) or {
 		return []string{}, false
@@ -25430,10 +25503,10 @@ fn (mut g FlatGen) heap_tracking_fallback_decls() {
 	// Weak fallbacks keep ordinary builds linkable. Tracking builds require the
 	// user hooks and must not receive definitions in the same translation unit.
 	if g.object_file_mode {
-		g.writeln('static void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('static void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('static void vheap_free(void* p) { (void)p; }')
 	} else {
-		g.writeln('V_WEAK void vheap_alloc(void* p, u64 n) { (void)p; (void)n; }')
+		g.writeln('V_WEAK void vheap_alloc(void* p, uint64_t n) { (void)p; (void)n; }')
 		g.writeln('V_WEAK void vheap_free(void* p) { (void)p; }')
 	}
 }

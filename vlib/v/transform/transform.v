@@ -871,6 +871,9 @@ mut:
 	// are freed, and the final `return a` of such an array (collect_grow_owned_arrays).
 	grow_owned_decls   map[int]string
 	grow_owned_returns map[int]string
+	// grow_owned_enabled makes transform_stmts look for such arrays in every
+	// statement list of the current function body.
+	grow_owned_enabled bool
 	// Keep native live metadata last so ordinary transform fields retain their offsets.
 	live_metadata       &LiveMetadata = unsafe { nil }
 	live_reload_runtime bool
@@ -13272,10 +13275,15 @@ fn (mut t Transformer) transform_fn_body(fn_idx int) {
 	mut new_body := entry_stmts.clone()
 	outer_grow_owned_decls := t.grow_owned_decls
 	outer_grow_owned_returns := t.grow_owned_returns
-	t.collect_grow_owned_arrays(body_ids)
+	outer_grow_owned_enabled := t.grow_owned_enabled
+	t.grow_owned_decls = map[int]string{}
+	t.grow_owned_returns = map[int]string{}
+	t.grow_owned_enabled = !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& !t.cur_fn_value_semantics
 	defer {
 		t.grow_owned_decls = outer_grow_owned_decls
 		t.grow_owned_returns = outer_grow_owned_returns
+		t.grow_owned_enabled = outer_grow_owned_enabled
 	}
 	// Structural pre-passes need lexical lookups; statement lowering records locals
 	// in declaration order, so its live scope can resolve callable shadows directly.
@@ -13649,6 +13657,9 @@ pub fn (mut t Transformer) transform_stmts(ids []NodeId) []NodeId {
 		t.comptime_array_locals_shared = saved_comptime_arrays_shared
 		t.comptime_scalar_locals_shared = saved_comptime_shared
 		t.cur_stmt_list = outer_stmt_list
+	}
+	if t.grow_owned_enabled {
+		t.collect_grow_owned_arrays(ids)
 	}
 	had_base_smartcasts := t.smartcast_stack.len > 0
 	base_smartcasts := if had_base_smartcasts {
@@ -24786,6 +24797,22 @@ fn (mut t Transformer) transform_index_storage(id NodeId, node Node) NodeId {
 	// `typ = node.value when empty` fixup the rebuild would) instead of copying the node.
 	mut index_typ := node.typ
 	elem_type := t.index_expr_type(id, node)
+	// Cgen emits wide string bounds helpers after markused, including for
+	// specialized generic functions. Keep their panic formatters only on demand.
+	if elem_type == flat.source_type_u8 && new_children.len == 2 {
+		idx_type := t.normalized_node_type(new_children[1])
+		if idx_type in [transform_source_type_i128, transform_source_type_u128]
+			&& t.unaliased_value_type(new_children[0]) == flat.source_type_string {
+			if idx_type == transform_source_type_i128 {
+				t.mark_fn_used('string.at_i128')
+				t.mark_fn_used('i128.str')
+			} else {
+				t.mark_fn_used('string.at_u128')
+			}
+			t.mark_fn_used('u128.str')
+			t.mark_fn_used('Array_u8__bytestr')
+		}
+	}
 	if elem_type == flat.source_type_u8 || (node.value_text() == 'range' && elem_type != 0)
 		|| (index_typ == 0 && elem_type != 0) {
 		index_typ = elem_type

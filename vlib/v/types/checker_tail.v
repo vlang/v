@@ -2058,7 +2058,7 @@ fn (mut tc TypeChecker) returned_receiver_local_storage_source(id flat.NodeId, s
 		if tc.ownership_borrowed_alias_source(name, false) != none {
 			return tc.returned_receiver_local_storage_name(name)
 		}
-		projected_type := tc.returned_receiver_projection_type(tc.resolve_type(id), suffix) or {
+		projected_type := tc.returned_receiver_projection_type_with_boundary(tc.resolve_type(id), suffix, true) or {
 			return tc.returned_receiver_local_storage_name(name)
 		}
 		if projected_type is Pointer {
@@ -2409,6 +2409,10 @@ fn (tc &TypeChecker) returned_binding_history_has_no_local_sources_scoped(id fla
 }
 
 fn (tc &TypeChecker) returned_receiver_projection_type(typ Type, suffix string) ?Type {
+	return tc.returned_receiver_projection_type_with_boundary(typ, suffix, false)
+}
+
+fn (tc &TypeChecker) returned_receiver_projection_type_with_boundary(typ Type, suffix string, stop_at_pointer bool) ?Type {
 	$if ownership ? {
 		mut clean := unalias_type(typ)
 		for clean is OptionType || clean is ResultType {
@@ -2418,7 +2422,9 @@ fn (tc &TypeChecker) returned_receiver_projection_type(typ Type, suffix string) 
 				unalias_type((clean as ResultType).base_type)
 			}
 		}
-		if suffix.len == 0 {
+		// Storage beyond a pointer field belongs to the pointee. Borrowed aliases of
+		// local storage are checked before resolving the types along this path.
+		if suffix.len == 0 || (stop_at_pointer && clean is Pointer) {
 			return clean
 		}
 		if suffix.starts_with('.') {
@@ -2426,17 +2432,19 @@ fn (tc &TypeChecker) returned_receiver_projection_type(typ Type, suffix string) 
 			base := unwrap_all_pointers(clean)
 			if base is Struct {
 				field_type := tc.struct_field_type(base.source_type_id(), field)?
-				return tc.returned_receiver_projection_type(field_type, rest)
+				// A custom destructor can own the storage behind a pointer field.
+				stop := stop_at_pointer && !tc.ownership_type_has_explicit_drop(base.source_type_id())
+				return tc.returned_receiver_projection_type_with_boundary(field_type, rest, stop)
 			}
 			if base is Interface {
 				field_type := tc.interface_field_type(base.source_type_id(), field)?
-				return tc.returned_receiver_projection_type(field_type, rest)
+				return tc.returned_receiver_projection_type_with_boundary(field_type, rest, stop_at_pointer)
 			}
 			if base is SumType {
 				field_type := tc.sum_shared_field_type(base, field) or {
 					tc.sum_unique_variant_field_type(base, field) or { return none }
 				}
-				return tc.returned_receiver_projection_type(field_type, rest)
+				return tc.returned_receiver_projection_type_with_boundary(field_type, rest, stop_at_pointer)
 			}
 			return none
 		}
@@ -2446,15 +2454,15 @@ fn (tc &TypeChecker) returned_receiver_projection_type(typ Type, suffix string) 
 		}
 		if clean is Array || clean is ArrayFixed {
 			elem := if clean is Array { clean.elem_type } else { (clean as ArrayFixed).elem_type }
-			return tc.returned_receiver_projection_type(elem, rest)
+			return tc.returned_receiver_projection_type_with_boundary(elem, rest, stop_at_pointer)
 		}
 		if clean is Map {
-			return tc.returned_receiver_projection_type(clean.value_type, rest)
+			return tc.returned_receiver_projection_type_with_boundary(clean.value_type, rest, stop_at_pointer)
 		}
 		if clean is MultiReturn {
 			slot := ownership_index_segment_int(index) or { return none }
 			if slot >= 0 && slot < clean.types.len {
-				return tc.returned_receiver_projection_type(clean.types[slot], rest)
+				return tc.returned_receiver_projection_type_with_boundary(clean.types[slot], rest, stop_at_pointer)
 			}
 		}
 	}
@@ -2480,6 +2488,60 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 	payload := if expected is ResultType { *expected.base_type } else { expected }
 	return tc.record_null_constant_reference_error(.return_mismatch, tc.a.child(&node, 0),
 		payload)
+}
+
+// scope_lint_name_is reports whether the resolved call `name` is `short`,
+// either bare or as the last `.`-separated segment. It does not allocate.
+@[inline]
+fn scope_lint_name_is(name string, short string) bool {
+	if !name.ends_with(short) {
+		return false
+	}
+	return name.len == short.len || name[name.len - short.len - 1] == `.`
+}
+
+// track_prealloc_scope_decl records locals that were allocated from malloc
+// while a prealloc scope or a pushed arena was routing allocations. It feeds
+// the escape warning emitted at return/global-store sites. Scope and arena
+// handles themselves are not tracked: returning them is the constructor pattern.
+fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.NodeId) {
+	if !tc.fn_context.scope_open || lhs_name.len == 0 || lhs_name == '_' {
+		return
+	}
+	rhs := tc.a.node(rhs_id)
+	if rhs.kind != .call {
+		return
+	}
+	name := tc.resolved_call_name(rhs_id) or { return }
+	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
+		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
+		tc.fn_context.scope_alloc_locals[lhs_name] = true
+	}
+}
+
+// track_prealloc_scope_call follows whether allocations are currently routed
+// to a scope: `prealloc_scope_begin` and `arena.Arena.push` open one; ending,
+// freeing, resetting or popping it stops the routing. Allocations made while
+// it was open stay tracked.
+fn (mut tc TypeChecker) track_prealloc_scope_call(name string) {
+	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push' {
+		tc.fn_context.scope_open = true
+	} else if tc.fn_context.scope_open && (scope_lint_name_is(name, 'prealloc_scope_end')
+		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.pop') {
+		tc.fn_context.scope_open = false
+	}
+}
+
+// warn_prealloc_scope_escape emits the shared diagnostic for a scope-derived
+// value that is about to outlive its function.
+fn (mut tc TypeChecker) warn_prealloc_scope_escape(kind TypeErrorKind, name string, id flat.NodeId, pos token.Pos) {
+	if tc.fn_context.scope_alloc_locals.len == 0 || !tc.should_diagnose(id) {
+		return
+	}
+	if name in tc.fn_context.scope_alloc_locals {
+		tc.record_warning_at(kind, '`${name}` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends', id, pos)
+	}
 }
 
 // check_return validates check return state for types.
@@ -2702,6 +2764,17 @@ fn (mut tc TypeChecker) check_return(id flat.NodeId, node flat.Node) {
 				tc.check_node(child_id)
 				tc.record_error_at(.return_mismatch, '`${child.value}` cannot be referenced outside `unsafe` blocks as it might be stored on stack. Consider declaring `${clean_base.name().all_after_last('.')}` as `@[heap]`.', child_id, child.pos)
 				return
+			}
+		}
+		if child.kind == .ident && tc.unsafe_depth == 0 {
+			tc.warn_prealloc_scope_escape(.return_mismatch, child.value, child_id, child.pos)
+		}
+		if child.kind == .prefix && child.op == .amp && child.children_count > 0
+			&& tc.unsafe_depth == 0 {
+			value_id := tc.a.child(child, 0)
+			value := tc.a.node(value_id)
+			if value.kind == .ident {
+				tc.warn_prealloc_scope_escape(.return_mismatch, value.value, value_id, value.pos)
 			}
 		}
 		raw_child_type := tc.resolve_type(child_id)
@@ -4864,6 +4937,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		tc.record_chained_bare_generic_struct_method_inference_error(id, node, info)
 		if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
 			tc.remember_resolved_call(id, info.name)
+			tc.track_prealloc_scope_call(info.name)
 		}
 		if info.return_type !is Void && info.return_type !is Unknown {
 			tc.remember_expr_type(id, info.return_type)
@@ -18072,7 +18146,15 @@ fn (mut tc TypeChecker) array_map_return_elem_type(node flat.Node) Type {
 	// `[]unknown` type and poison generic inference at their call site. Lambda
 	// bodies are checked separately with their own parameter scope.
 	if arg.kind !in [.lambda_expr, .fn_literal] {
+		// This only finds the element type; the argument is checked again with the call,
+		// so its scopes mustn't take ownership drop slots here as well.
+		$if ownership ? {
+			tc.ownership_begin_suppressed_checks()
+		}
 		tc.check_node(arg_id)
+		$if ownership ? {
+			tc.ownership_end_suppressed_checks()
+		}
 	}
 	mut elem_type := tc.cached_expr_type(arg_id) or { tc.resolve_type(arg_id) }
 	if elem_type is Unknown && arg.kind == .selector && arg.children_count > 0 {
@@ -20524,6 +20606,31 @@ pub fn (tc &TypeChecker) err_block_holds(id flat.NodeId) bool {
 		if node.kind == .if_expr && node.children_count > 2 && tc.a.child(node, 2) == child
 			&& tc.a.node(child).kind != .if_expr && tc.a.child_node(node, 0).kind == .decl_assign
 			&& tc.failure_has_error(tc.a.child(node, 0)) {
+			return true
+		}
+		child = parent
+		parent = tc.direct_parent_id(child)
+	}
+	return false
+}
+
+// option_failure_block_holds reports whether `id` is inside the `or {}` block or
+// the failed `if` guard `else` block of an Option, where no `err` is bound.
+fn (tc &TypeChecker) option_failure_block_holds(id flat.NodeId) bool {
+	mut child := id
+	mut parent := tc.direct_parent_id(child)
+	for tc.valid_node_id(parent) {
+		node := tc.a.node(parent)
+		if node.kind in [.fn_decl, .fn_literal, .lambda_expr, .file] {
+			return false
+		}
+		if node.kind == .or_expr && node.children_count > 1 && tc.a.child(node, 1) == child
+			&& !tc.failure_has_error(tc.a.child(node, 0)) {
+			return true
+		}
+		if node.kind == .if_expr && node.children_count > 2 && tc.a.child(node, 2) == child
+			&& tc.a.node(child).kind != .if_expr && tc.a.child_node(node, 0).kind == .decl_assign
+			&& !tc.failure_has_error(tc.a.child(node, 0)) {
 			return true
 		}
 		child = parent

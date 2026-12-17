@@ -2225,6 +2225,14 @@ fn (mut t Transformer) collect_interface_boxed_types_range(start int, end int) {
 				}
 			}
 		}
+		// A `!T` function boxes each error it returns into IError. Record
+		// those boxes so a generic error type's msg() and code() are specialized.
+		if node.kind == .fn_decl && source_type_shape(node.typ).has(.result_type)
+			&& t.has_ierror_interface() {
+			for i in 0 .. node.children_count {
+				t.collect_ierror_return_boxes(t.child(node, i))
+			}
+		}
 		if node.kind in [.fn_literal, .lambda_expr] {
 			return_type := t.interface_box_fn_literal_return_type(NodeId(idx), node) or { continue }
 			if interface_box_expected_type(return_type) {
@@ -2561,6 +2569,26 @@ fn (mut t Transformer) collect_interface_struct_default_boxes(struct_type_id u32
 		if interface_box_expected_type(field_type) {
 			t.collect_interface_boxed_value(field.default_expr, field_type)
 		}
+	}
+}
+
+// collect_ierror_return_boxes marks the IError-compatible types returned by a
+// `!T` function's return statements as boxed into IError. Nested functions
+// are skipped; their own declarations are scanned on their own.
+fn (mut t Transformer) collect_ierror_return_boxes(id NodeId) {
+	node := t.checked_node(id) or { return }
+	if node.kind in [.fn_decl, .fn_literal, .lambda_expr] { return }
+	if node.kind == .return_stmt {
+		if node.children_count == 1 {
+			typ := t.return_ierror_expr_type(t.first_child(node))
+			if typ != 0 && !t.is_builtin_ierror_interface_name(typ) {
+				t.mark_interface_boxed_type(transform_identity_ierror, t.trim_pointer_type(typ))
+			}
+		}
+		return
+	}
+	for i in 0 .. node.children_count {
+		t.collect_ierror_return_boxes(t.child(node, i))
 	}
 }
 
@@ -10758,6 +10786,34 @@ fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_id
 					if lhs.kind == .ident && lhs.value_text() != '_' && !t.generic_arg_is_unresolved(value_type) {
 						t.annotate(lhs_id, value_type)
 						t.set_var_type_with_raw(lhs.value_text(), t.normalize_type_alias(value_type), value_type)
+					}
+				}
+			} else {
+				// A method's arity may be unknown until the generic body is cloned.
+				// Reject a known mismatch before it reaches declaration codegen.
+				rhs := t.node_value(rhs_id)
+				if rhs.kind == .call && rhs.children_count > 0
+					&& t.first_child_node(rhs).kind == .selector {
+					ret_id := t.get_call_return_type(rhs_id, rhs)
+					if ret_id != 0 && !t.generic_arg_is_unresolved(ret_id) {
+						ret_type := t.tc.parse_type(ret_id)
+						if ret_type !is types.Unknown {
+							count := if items := multi_return_types_from_type(ret_type, 0) {
+								items.len
+							} else if ret_type is types.Void {
+								0
+							} else {
+								1
+							}
+							if count != lhs_ids.len {
+								message := 'assignment mismatch: expected ${lhs_ids.len} values, got ${count}'
+								if t.only_collects_diagnostics() {
+									t.tc.record_transform_error(clone_id, rhs.pos, message)
+								} else {
+									t.record_monomorph_error(message)
+								}
+							}
+						}
 					}
 				}
 			}

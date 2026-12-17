@@ -23,14 +23,17 @@ fn test_aligned_array_header_initializes_retained_views() {
 
 fn test_managed_array_alignment_does_not_depend_on_allocation_alignment() {
 	assert sizeof(ArrayDataHeader) <= uint(array_data_header_size())
+	assert sizeof(ArrayGrowLink) <= uint(array_grow_link_size()) || !array_grow_links_enabled()
 	// Model allocators with weaker alignment by testing every possible low nibble.
 	allocation := unsafe { malloc(128) }
 	for offset in 0 .. 16 {
 		raw := unsafe { allocation + offset }
 		data := init_array_data(raw)
 		assert uint(data) % 16 == 0
-		assert uint(data) - uint(raw) >= uint(array_data_header_size())
-		assert uint(data) - uint(raw) <= uint(array_data_header_size()) + 15
+		// -autofree without a GC also reserves an ArrayGrowLink before the header.
+		prefix := uint(array_data_header_size() + array_grow_link_size())
+		assert uint(data) - uint(raw) >= prefix
+		assert uint(data) - uint(raw) <= prefix + 15
 		a := array{
 			data:         data
 			len:          1

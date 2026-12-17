@@ -21,6 +21,10 @@ enum IndexCheckKind {
 	array_set
 	string_at
 	fixed_array
+	slice_order
+	slice_end
+	slice_start
+	delete_last
 }
 
 // register_bounds_panic_stub registers the cold panic helper of bounds checks.
@@ -41,12 +45,18 @@ fn (mut b Builder) generate_bounds_panic_body(func_id int) {
 	int_str_ref := b.m.add_value(.func_ref, b.str_type, 'int_str', b.runtime_fn_id('int_str'))
 	plus_ref := b.m.add_value(.func_ref, b.str_type, 'string__plus', b.runtime_fn_id('string__plus'))
 	panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', b.runtime_fn_id('panic'))
-	// Message parts of array__get, array__set, string__at and v_fixed_index.
+	// Message parts of array__get, array__set, string__at, v_fixed_index and
+	// array__slice, and of array__delete_last. A part with two entries prints
+	// only `index`, a part with one entry is the whole message.
 	parts := [
 		['array.get: index out of range (i,a.len):', ', ', ''],
 		['array.set: index out of range (i,a.len):', ', ', ''],
 		['string index out of range(idx,s.len):', ', ', ''],
 		['fixed array index out of range (index: ', ', len: ', ')'],
+		['array.slice: invalid slice index (start>end):', ', ', ''],
+		['array.slice: slice bounds out of range (', ' >= ', ')'],
+		['array.slice: slice bounds out of range (start<0):', ''],
+		['array.delete_last: array is empty'],
 	]
 	mut cur := entry
 	for i, part in parts {
@@ -59,13 +69,20 @@ fn (mut b Builder) generate_bounds_panic_body(func_id int) {
 			b.block_instr3(.br, cur, b.void_type, is_kind, ValueID(message_block), ValueID(next))
 			cur = next
 		}
-		index_text := b.block_instr2(.call, message_block, b.str_type, int_str_ref, index)
-		len_text := b.block_instr2(.call, message_block, b.str_type, int_str_ref, length)
 		mut message := b.m.add_value(.string_literal, b.str_type, part[0], 0)
-		for piece in [index_text, b.m.add_value(.string_literal, b.str_type, part[1], 0), len_text] {
+		mut pieces := []ValueID{}
+		if part.len > 1 {
+			pieces << b.block_instr2(.call, message_block, b.str_type, int_str_ref, index)
+		}
+		if part.len > 2 {
+			len_text := b.block_instr2(.call, message_block, b.str_type, int_str_ref, length)
+			pieces << b.m.add_value(.string_literal, b.str_type, part[1], 0)
+			pieces << len_text
+		}
+		for piece in pieces {
 			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, piece)
 		}
-		if part[2].len > 0 {
+		if part.len > 2 && part[2].len > 0 {
 			suffix := b.m.add_value(.string_literal, b.str_type, part[2], 0)
 			message = b.block_instr3(.call, message_block, b.str_type, plus_ref, message, suffix)
 		}
@@ -159,15 +176,44 @@ fn (mut b Builder) emit_index_bounds_check(index ValueID, length ValueID, kind I
 	} else {
 		b.emit2(.uge, b.i1_type, index64, length64)
 	}
+	b.emit_bounds_failure_branch(fn_id, out_of_range, kind, index64, length64)
+}
+
+// emit_bounds_failure_branch branches to a cold call of the bounds panic helper
+// when `failed` is true, and continues in a new block otherwise.
+fn (mut b Builder) emit_bounds_failure_branch(fn_id int, failed ValueID, kind IndexCheckKind, index ValueID, length ValueID) {
 	fail := b.m.add_block(b.cur_func, 'bounds_fail')
 	ok := b.m.add_block(b.cur_func, 'bounds_ok')
-	b.emit3(.br, b.void_type, out_of_range, ValueID(fail), ValueID(ok))
+	b.emit3(.br, b.void_type, failed, ValueID(fail), ValueID(ok))
 	b.cur_block = fail
 	fn_ref := b.m.add_value(.func_ref, b.void_type, bounds_panic_fn_name, fn_id)
 	kind_value := b.m.get_or_add_const(b.i64_type, '${int(kind)}')
-	b.emit4(.call, b.void_type, fn_ref, kind_value, index64, length64)
+	b.emit4(.call, b.void_type, fn_ref, kind_value, index, length)
 	b.emit0(.unreachable, b.void_type)
 	b.cur_block = ok
+}
+
+// range_needs_bounds_check reports whether the slice `a[lo..hi]` in `node` is
+// checked; `a#[lo..hi]` clamps its bounds instead.
+@[inline]
+fn (b &Builder) range_needs_bounds_check(node &flat.Node) bool {
+	return node.op != .gated_index && b.index_needs_bounds_check(node)
+}
+
+// emit_slice_bounds_check panics like `array.slice` of the C backend unless
+// `0 <= start <= end <= length`. The checks run in the same order as there.
+fn (mut b Builder) emit_slice_bounds_check(start ValueID, end ValueID, length ValueID) {
+	fn_id := b.runtime_fn_lookup(bounds_panic_fn_name) or { return }
+	start64 := b.coerce_int_value(start, b.i64_type)
+	end64 := b.coerce_int_value(end, b.i64_type)
+	length64 := b.coerce_int_value(length, b.i64_type)
+	order := b.emit2(.gt, b.i1_type, start64, end64)
+	b.emit_bounds_failure_branch(fn_id, order, .slice_order, start64, end64)
+	past_end := b.emit2(.gt, b.i1_type, end64, length64)
+	b.emit_bounds_failure_branch(fn_id, past_end, .slice_end, end64, length64)
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	negative := b.emit2(.lt, b.i1_type, start64, zero)
+	b.emit_bounds_failure_branch(fn_id, negative, .slice_start, start64, zero)
 }
 
 fn (b &Builder) arm64_zero_index(index ValueID) bool {
@@ -300,4 +346,103 @@ fn (mut b Builder) build_index_lvalue_addr(lhs_id flat.NodeId, lhs flat.Node, op
 	addr := b.build_lvalue_addr(lhs_id)
 	b.index_store_pending = false
 	return addr
+}
+
+// emit_delete_last_check panics like `array.delete_last` of the C backend when
+// the array with the length `length` is empty.
+fn (mut b Builder) emit_delete_last_check(length ValueID) {
+	fn_id := b.runtime_fn_lookup(bounds_panic_fn_name) or { return }
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	empty := b.emit2(.eq, b.i1_type, length, zero)
+	b.emit_bounds_failure_branch(fn_id, empty, .delete_last, zero, zero)
+}
+
+// node_contains_call reports whether evaluating the expression `id` can call a
+// function, which may resize or replace an array that is being stored into.
+fn (b &Builder) node_contains_call(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= b.a.nodes.len {
+		return false
+	}
+	node := b.a.nodes[int(id)]
+	if node.kind == .call {
+		return true
+	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if b.node_contains_call(b.a.child(&node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// is_array_header_path reports whether `id` names the storage of a dynamic
+// array through variables, fields, call-free indexes and dereferences, so that
+// its address can be taken without side effects.
+fn (b &Builder) is_array_header_path(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= b.a.nodes.len {
+		return false
+	}
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.ident {
+			name := node.value_text()
+			return b.vars.has(name) || name in b.global_vars
+		}
+		.paren, .selector {
+			return node.children_count > 0 && b.is_array_header_path(b.a.child(&node, 0))
+		}
+		.index {
+			return node.children_count == 2 && node.value_text() != 'range'
+				&& !b.node_contains_call(b.a.child(&node, 1))
+				&& b.is_array_header_path(b.a.child(&node, 0))
+		}
+		.prefix {
+			return node.op == .mul && node.children_count > 0
+				&& !b.node_contains_call(b.a.child(&node, 0))
+		}
+		else {}
+	}
+	return false
+}
+
+// build_array_store_after_rhs builds `a[i] = rhs` when `rhs` calls a function.
+// Like `array_set` of the C backend, the address of the array and the index are
+// taken first, while the length and the data pointer are read after `rhs`, which
+// can grow, shrink or reallocate the array. It returns false when the store is
+// not such an array store and nothing was emitted.
+fn (mut b Builder) build_array_store_after_rhs(lhs_id flat.NodeId, lhs flat.Node, rhs_id flat.NodeId) bool {
+	if lhs.kind != .index || lhs.children_count != 2 || lhs.value_text() == 'range'
+		|| !b.node_contains_call(rhs_id) {
+		return false
+	}
+	base_id := b.a.child(&lhs, 0)
+	type_name := b.checked_expr_type_name(base_id)
+	shape := flat.source_type_shape(type_name)
+	if !shape.has(.array_type) || shape.has(.map_type) || shape.has(.pointer)
+		|| b.is_fixed_array_type_name(type_name) || !b.is_array_header_path(base_id) {
+		return false
+	}
+	array_ptr_type := b.m.type_store.get_ptr(b.array_type)
+	b.check_wide_integer_index(lhs)
+	mut array_ptr := b.build_lvalue_addr(base_id)
+	if b.value_type(array_ptr) == b.m.type_store.get_ptr(array_ptr_type) {
+		array_ptr = b.emit1(.load, array_ptr_type, array_ptr)
+	}
+	if b.value_type(array_ptr) != array_ptr_type {
+		// The address computation has no side effects, so the regular path can
+		// rebuild it.
+		return false
+	}
+	index := b.build_expr(b.a.child(&lhs, 1))
+	rhs := b.build_expr(rhs_id)
+	if b.index_needs_bounds_check(&lhs) {
+		b.emit_index_bounds_check(index, b.array_ptr_len(array_ptr), .array_set)
+	}
+	elem_type := b.index_elem_type(lhs_id, lhs)
+	addr := b.build_array_data_index_addr(array_ptr, index, elem_type)
+	b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs, b.deref_type(addr)), addr)
+	return true
 }

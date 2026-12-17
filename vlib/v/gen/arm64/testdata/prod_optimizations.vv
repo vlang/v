@@ -1,0 +1,120 @@
+module main
+
+struct Node {
+	next  &Node = unsafe { nil }
+	value int
+}
+
+// A reassigned pointer local walks the list.
+@[noinline]
+fn list_sum(head &Node) int {
+	mut sum := 0
+	mut node := unsafe { head }
+	for node != unsafe { nil } {
+		sum += node.value
+		node = node.next
+	}
+	return sum
+}
+
+// Fields of by-value parameters are read inside loops.
+@[noinline]
+fn mix(seed u64, parts []u32, text string) u64 {
+	mut hash := seed
+	for i in 0 .. parts.len {
+		hash = (hash ^ u64(parts[i])) * 1_099_511_628_211
+	}
+	for i in 0 .. text.len {
+		hash = (hash ^ u64(text[i])) * 1_099_511_628_211
+	}
+	return hash
+}
+
+struct Wide {
+mut:
+	a int
+	b int
+	c int
+	d int
+	e int
+	f int
+	g int
+	h int
+	i int
+	j int
+}
+
+@[noinline]
+fn bump(mut arr []Wide) {
+	arr[0].a += 1000
+}
+
+// Copies of an earlier copy keep the bytes it had before later writes.
+@[noinline]
+fn stale_copies(mut arr []Wide) string {
+	y := arr[0]
+	arr[0].a = 99
+	z := y
+	y2 := arr[0]
+	bump(mut arr)
+	z2 := y2
+	p := unsafe { &arr[0] }
+	y3 := *p
+	arr[0].a = 77
+	z3 := y3
+	y4 := arr[0]
+	arr[0] = Wide{
+		a: 42
+		b: 43
+	}
+	z4 := y4
+	mut s := 0
+	for _ in 0 .. 3 {
+		y5 := arr[0]
+		arr[0].a += 5
+		w := y5
+		s += w.a
+	}
+	return '${z.a} ${z.b} ${z2.a} ${z3.a} ${z4.a} ${z4.b} ${s}'
+}
+
+fn main() {
+	mut head := &Node{value: 1}
+	for i in 2 .. 6 {
+		head = &Node{next: head, value: i}
+	}
+	println(list_sum(head))
+	println(mix(7, [u32(1), 2, 3], 'abc'))
+	// Variable-length copies of every small size, overlapping or not.
+	mut sum := u64(0)
+	for n in 0 .. 70 {
+		for d in [-3, -1, 1, 5, 17] {
+			mut buf := []u8{len: 128, init: u8(index * 7 + 1)}
+			unsafe { C.memmove(&buf[40 + d], &buf[40], n) }
+			for i, b in buf {
+				sum = sum * 31 + u64(b) * u64(i + 1)
+			}
+			mut dst := []u8{len: 128}
+			unsafe { C.memcpy(&dst[3], &buf[11], n) }
+			for i, b in dst {
+				sum = sum * 31 + u64(b) * u64(i + 1)
+			}
+		}
+	}
+	println(sum)
+	src := 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ'
+	mut joined := 0
+	for n in 0 .. 40 {
+		a := src[n % 7..n % 7 + n]
+		s := '${a}-${a}+${a}'
+		if s == a + '-' + a + '+' + a {
+			joined += s.len
+		}
+	}
+	println(joined)
+	mut wide := [Wide{
+		a: 1
+		b: 2
+	}]
+	println(stale_copies(mut wide))
+}

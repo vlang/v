@@ -1696,7 +1696,9 @@ fn test_fastc_pkgconfig_preserves_the_argument_and_flag_boundaries() ! {
 }
 
 fn test_darwin_canvas_calls_use_the_native_owner() {
-	$if !macos { return }
+	$if !macos {
+		return
+	}
 	root := os.join_path(os.vtmp_dir(), 'canvas_native_${os.getpid()}')
 	canvas := os.join_path(root, 'vlib', 'gg', 'canvas')
 	os.mkdir_all(canvas) or { panic(err) }
@@ -1704,9 +1706,15 @@ fn test_darwin_canvas_calls_use_the_native_owner() {
 	source := os.join_path(canvas, 'text_darwin.c.v')
 	os.write_file(source, 'module canvas') or { panic(err) }
 	ctx := FastcNativeSourceContext{
-		references: { 'canvas_release': true }
-		declaration_paths: { 'canvas_release': [source] }
+		references:        {
+			'canvas_release': true
+		}
+		declaration_paths: {
+			'canvas_release': [source]
+		}
 	}
-	decls := fastc_native_bridge_declarations({'C.canvas_release': FastcFunctionSignature{}}, ctx, root)
+	decls := fastc_native_bridge_declarations({
+		'C.canvas_release': FastcFunctionSignature{}
+	}, ctx, root)
 	assert 'canvas_release' in decls
 }

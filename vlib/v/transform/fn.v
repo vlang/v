@@ -12673,6 +12673,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 	mut capture_pointer_value_aliases := map[string]bool{}
 	mut capture_mut_pointer_params := map[string]bool{}
 	mut capture_is_ref_param := map[string]bool{}
+	mut capture_ids := map[string]NodeId{}
 	mut body_ids := []NodeId{}
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
@@ -12784,6 +12785,7 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 					capture_type = normalized_capture_type
 				}
 				capture_names << child.value
+				capture_ids[child.value] = child_id
 				is_ref_capture := child.is_mut && !is_pointer_type(capture_type)
 					&& !t.is_fn_pointer_type_name(capture_type)
 				capture_types[child.value] = if is_ref_capture {
@@ -13053,6 +13055,18 @@ fn (mut t Transformer) lift_fn_literal(_id NodeId, node Node) NodeId {
 		} else if capture_by_ref[capture_name] or { false } && is_pointer_type(context_field_type) {
 			value = t.make_prefix(.amp, value)
 			t.annotate(value, context_field_type)
+		}
+		// The checker asks for a copy when the closure must not share the local's
+		// storage (`-autofree`, where the local stays usable and owned).
+		if !is_pointer_type(context_field_type) {
+			if capture_id := capture_ids[capture_name] {
+				if t.borrowed_projection_clone_required(capture_id, context_field_type) {
+					value = t.make_compiler_default_borrowed_clone_value(value, context_field_type,
+						true)
+					context_fields << t.make_named_field_init(capture_name, value, context_field_type)
+					continue
+				}
+			}
 		}
 		if is_array_type(t.comptime_normalize_type_alias_chain(context_field_type)) {
 			value = if capture_array_param_snapshots[capture_name] or { false } {
@@ -13444,6 +13458,14 @@ fn (mut t Transformer) try_lower_smartcast_target_receiver_method_call(_call_id 
 	base_id := t.first_child(fn_node)
 	method_name := t.resolve_smartcast_target_receiver_method(base_id, fn_node.value) or {
 		return none
+	}
+	// The checker bound the call to an open generic method (`GFail[T].msg`), whose
+	// specialization does not exist yet. Leave it to generic specialization, as
+	// try_lower_receiver_method_call does, instead of binding to a promoted method.
+	if !isnil(t.tc) {
+		if resolved := t.tc.resolved_call_name(_call_id) {
+			if t.receiver_method_name_is_open_generic(resolved) { return none }
+		}
 	}
 	if array_method_stays_in_cgen(fn_node.value) {
 		array_method := t.array_builtin_method_name(fn_node.value) or { '' }
@@ -17909,6 +17931,11 @@ fn (t &Transformer) get_call_return_type(id NodeId, node Node) u32 {
 	}
 	if node.children_count > 0 {
 		fn_node := t.a.node(t.first_child(node))
+		// Flag predicates have no ordinary function declaration to supply a return type.
+		if is_selector(fn_node) && fn_node.value in ['has', 'all', 'is_empty']
+			&& t.is_flag_enum_type(t.node_or_lvalue_type(t.first_child(fn_node))) {
+			return flat.source_type_bool
+		}
 		if fn_node.kind == .ident {
 			local_type := t.var_type(fn_node.value)
 
@@ -18470,6 +18497,8 @@ fn (mut t Transformer) clone_result_error(source NodeId) NodeId {
 // clone_owned_ierror gives `err` an independent error object, preserving its concrete type.
 fn (mut t Transformer) clone_owned_ierror(err NodeId) NodeId {
 	t.mark_fn_used('string__clone')
+	// An error type without a clone() method is copied field by field.
+	t.mark_fn_used('array__clone_to_depth')
 	cloned := t.make_call_typed('__v_clone_owned_ierror', [err], source_type_id('IError'))
 	if isnil(t.tc) { return cloned }
 	for concrete_source_id_3 in t.tc.ierror_impl_names() {

@@ -383,6 +383,34 @@ fn test_option_only_link_preparation_does_not_probe_or_compile() {
 	}
 }
 
+fn test_bundled_libgc_only_caps_o3() {
+	mut stats := CObjectCacheStats{}
+	for compiler in ['gcc', 'clang', 'tcc', 'cl'] {
+		stats.tinycc_compilers[compiler] = compiler == 'tcc'
+		for source in ['thirdparty/libgc/gc.c', '/v/thirdparty/libgc/gc.c', 'other/gc.c'] {
+			for level in ['', '-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
+				mut flags := ['-I', '-O3']
+				if level != '' {
+					flags << level
+				}
+				_, args := c_source_object_command(source, 'c', &V3NativeObjectMode{
+					c_compiler:   compiler
+					no_std:       true
+					object_flags: CObjectFlagPlan{
+						common_flags: flags
+					}
+				}, mut stats)
+				capped := compiler in ['gcc', 'clang'] && source != 'other/gc.c' && level == '-O3'
+				mut expected := ['-I', '-O3']
+				if level != '' {
+					expected << if capped { '-O2' } else { level }
+				}
+				assert args[args.index('-I')..args.index('-x')] == expected
+			}
+		}
+	}
+}
+
 fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	root := os.join_path(os.vtmp_dir(), 'v link manifest ${os.getpid()}_${time.now().unix_nano()}')
 	os.mkdir(root)!
@@ -430,7 +458,7 @@ fn test_link_plan_tracks_objects_not_object_named_option_operands() {
 	// A file used only as an option operand must not become a required object.
 	os.rm(operand)!
 	assert valid_c_link_plan(manifest, mut read_stats) != none
-	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v8'))!
+	os.write_file(manifest, payload.replace(c_link_plan_manifest_format, 'format=v3-c-link-plan-v9'))!
 	assert valid_c_link_plan(manifest, mut read_stats) == none
 	os.write_file(manifest, payload)!
 	os.rm(object)!
@@ -481,9 +509,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 	assert !v_c_link_plan_has_overrides(['-x', 'c', 'helper.c', '-xnone', object], false)
 	assert v_c_link_plan_has_overrides(['-x'], false)
 	assert v_c_link_plan_has_overrides(['-x', 'c++', object], false)
-	// A macOS main unit selects Objective-C for itself alone; its helpers keep their plan.
+	// Resetting the language before any input leaves the compiler choice unchanged.
 	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', '-x', 'none', object], false)
-	assert !v_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
+	// Bare C-family inputs are now compiled separately, even before a reset.
+	assert v_c_link_plan_has_overrides(['-x', 'c++', 'helper.c', '-xnone', object], false)
+	assert v_c_link_plan_has_overrides(['-xobjective-c', 'helper.cpp', '-xnone', object], false)
+	assert v_c_link_plan_has_overrides(['-x', 'objective-c', 'main.c', '-xnone', object, 'a.m'],
 		false)
 	assert v_c_link_plan_has_overrides(['-xobjective-c', 'main.c', object], false)
 	assert v_c_link_plan_has_overrides(['-x', 'objective-c', 'bridge.mm'], false)
@@ -497,8 +528,12 @@ fn test_link_preparation_preserves_option_pairs_beside_real_objects() {
 		primary_compiler: compiler
 		common_flags:     c_object_compile_support_flags(flags)
 	}
-	manifest := c_link_plan_path(cache_dir, flags, &object_flags, '', '', false, '', [],
-		target, compiler, false, mut stats)
+	user_flags := CObjectFlagPlan{
+		primary_compiler: compiler
+		common_flags:     c_object_compile_support_flags(flags)
+	}
+	manifest := c_link_plan_path(cache_dir, flags, &object_flags, &user_flags, '', '', false, '',
+		[], target, compiler, false, mut stats)
 	defer {
 		os.rm(manifest) or {}
 	}
@@ -1228,7 +1263,7 @@ fn native_environment_keys(compiler string) []string {
 	return [
 		identity,
 		c_object_manifest_path('/cache', '/probe.o', compiler, [], target, mut stats),
-		c_link_plan_path('/cache', [], &flags, '', '', false, '', [], target, compiler, false, mut stats),
+		c_link_plan_path('/cache', [], &flags, &flags, '', '', false, '', [], target, compiler, false, mut stats),
 		c_object_cache_name('/probe.o', compiler, [], [], target, false, mut stats),
 		v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '', '', [], false, ''),
 	]
@@ -1639,6 +1674,23 @@ fn test_macos_tcc_accepts_generated_c_objects_but_rejects_foreign_objects() {
 	assert v_tcc_link_has_incompatible_objects(resolved, [], '/tools/tcc.exe')
 	os.write_file(request, 'prebuilt object')!
 	assert v_tcc_link_has_incompatible_objects(resolved, [request], '/tools/tcc.exe')
+}
+
+fn test_macos_tcc_counts_bare_c_inputs_beside_generated_objects() ! {
+	root := os.join_path(os.vtmp_dir(), 'tcc_mixed_inputs_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'helper.c')
+	request := os.join_path(root, 'helper.o')
+	os.write_file(source, 'int helper(void) { return 42; }\n')!
+	tcc := '/tools/tcc.exe'
+	resolved := ['cached_helper.o', 'cached_shim.o']
+	assert !v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.cpp'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, '-include', 'shim.c'], tcc)
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], 'clang')
+	os.write_file(request, 'prebuilt object')!
+	assert v_tcc_link_has_incompatible_objects(resolved, [request, 'shim.c'], tcc)
 }
 
 fn native_inputs_of(a &flat.FlatAst, user_c_flags []string) cgen.CacheNativeInputs {

@@ -80,8 +80,8 @@ fn compiler_define_is_enabled(args []string, name string) bool {
 }
 
 // full_compiler_build_args returns the options that build the full compiler a `-b fastc` (or
-// other optional backend) compilation is handed to. A `-prod` compiler builds an optimized one:
-// otherwise `vprod -b fastc` would generate C with an unoptimized helper.
+// other optional backend) compilation is handed to. For `-b fastc`, a `-prod` compiler builds an
+// optimized one: otherwise `vprod -b fastc` would generate C with an unoptimized helper.
 fn full_compiler_build_args(ownership bool, is_prod bool) []string {
 	mut build_args := ['-all-backends', '-gc', 'none', '-prealloc', '-nocache']
 	if is_prod {
@@ -104,9 +104,12 @@ fn launch_full_compiler(args []string) {
 			exit(1)
 		}
 	}
+	// Only FastC needs an optimized helper: it generates the C of the program. A
+	// `-prod` build of the whole compiler takes minutes (and is too large for the
+	// MinGW assembler), so `vprod -b wasm` and the other backends keep a plain helper.
 	mut is_prod := false
 	$if prod {
-		is_prod = true
+		is_prod = selected_backend(args) == 'fastc'
 	}
 	build_args := full_compiler_build_args(ownership_checker_is_compiled()
 		|| ownership_compiler_is_required(compiler_args_before_program(args)), is_prod)

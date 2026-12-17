@@ -424,7 +424,7 @@ fn tcc_atomic_arg(prefs &pref.Preferences, tcc_path string, tcc_includes string)
 		return ''
 	}
 	wrapv_flag := c_wrapv_flag(prefs.normalized_target_os())
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := native_object_cache_dir()
 	signature := modulecache.file_signature(atomic_s)
 	if signature.len == 0 {
 		return atomic_s
@@ -899,13 +899,31 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 	}
 	object_flag_plan := c_object_flag_plan(flags, environment_c_flags, primary_compiler_flags,
 		optimization_flags, c_compiler)
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	// C the program adds itself (`#flag file.c`, ...) is compiled as user
+	// code, without the vendored Mbed TLS search dirs that net.mbedtls and
+	// crypto.ecdsa publish: with them first, it would silently resolve
+	// `#include <mbedtls/...>` to the vendored 3.6 headers instead of an
+	// installed system Mbed TLS (#32422). The vendored `.o` builds below keep
+	// the full flags, and the program's own `-I` dirs are untouched (even
+	// ones naming the vendored tree), so its own headers still win.
+	mut user_common_compile_flags := optimization_flags.clone()
+	vroot := if stats.vroot != '' { stats.vroot } else { @VEXEROOT }
+	user_common_compile_flags << without_mbedtls_vendored_include_dirs(c_object_compile_support_flags(flags),
+		vroot)
+	user_c_object_flag_plan := CObjectFlagPlan{
+		environment_flags:      environment_c_flags
+		primary_compiler:       c_compiler
+		primary_compiler_flags: primary_compiler_flags
+		common_flags:           user_common_compile_flags
+	}
+	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	can_use_plan := v_native_compiler_cacheable_in_root(c_compiler, stats.vroot)
 		&& !v_c_link_plan_has_overrides(flags, false)
 		&& !v_c_link_plan_has_overrides(environment_c_flags, true)
 	mut plan_path := if can_use_plan {
-		c_link_plan_path(cache_dir, flags, &object_flag_plan, c_std, cxx_std, no_std, pic_flag,
+		c_link_plan_path(cache_dir, flags, &object_flag_plan, &user_c_object_flag_plan,
+			c_std, cxx_std, no_std, pic_flag,
 			target_args, target, c_compiler, use_platform_non_c_compiler, mut stats)
 	} else {
 		''
@@ -936,7 +954,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 					continue
 				}
 				c_source_from_object_file(clean) or { continue }
-			} else if clean.ends_with('.mm') {
+			} else if c_flag_is_c_source_file(clean) {
 				clean
 			} else {
 				continue
@@ -1032,7 +1050,7 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 		} else if !clean.starts_with('-') && clean.ends_with('.mm') {
 			stats.requests++
 			language := c_source_language(clean, active_language)
-			object_path := ensure_c_source_object(clean, active_language, &compile_plan, c_std, cxx_std,
+			object_path := ensure_c_source_object(clean, active_language, &user_c_object_flag_plan, c_std, cxx_std,
 				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
 				uncached_dir, mut stats)!
 			append_c_link_object(mut prepared, object_path, active_language)
@@ -1041,7 +1059,20 @@ fn prepare_c_flags_for_link(flags []string, environment_c_flags []string, primar
 			}
 			add_c_language_runtime_link_flags(mut prepared, flags, language, target)
 		} else if c_flag_is_c_source_file(clean) {
-			prepared << flag
+			// Bare C-family sources are user code: compile each one now with
+			// the user plan (no vendored Mbed TLS dirs, see above) and link
+			// the object, instead of compiling them together with the
+			// generated program unit under the full flags.
+			stats.requests++
+			language := c_source_language(clean, active_language)
+			object_path := ensure_c_source_object(clean, active_language, &user_c_object_flag_plan, c_std, cxx_std,
+				no_std, pic_flag, target_args, target, c_compiler, use_platform_non_c_compiler,
+				uncached_dir, mut stats)!
+			append_c_link_object(mut prepared, object_path, active_language)
+			if c_generated_native_source_context(clean, uncached_dir) {
+				os.rm(clean) or {}
+			}
+			add_c_language_runtime_link_flags(mut prepared, flags, language, target)
 		} else {
 			prepared << flag
 		}
@@ -1090,7 +1121,7 @@ fn v_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
 			return true
 		}
 		if language !in ['', 'c', 'none'] && !flag.starts_with('-')
-			&& (c_flag_is_object_file(flag) || flag.ends_with('.mm')) {
+			&& (c_flag_is_object_file(flag) || c_flag_is_c_source_file(flag)) {
 			return true
 		}
 		i += if c_flag_consumes_next_operand(flag) { 2 } else { 1 }
@@ -1098,22 +1129,25 @@ fn v_c_link_plan_has_overrides(flags []string, reaches_every_helper bool) bool {
 	return false
 }
 
-fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
+fn c_link_plan_path(cache_dir string, flags []string, object_flags &CObjectFlagPlan, user_object_flags &CObjectFlagPlan, c_std string, cxx_std string, no_std bool, pic_flag string, target_args []string, target pref.Target, compiler string, use_platform_non_c_compiler bool, mut stats CObjectCacheStats) string {
 	compiler_path, compiler_version := c_object_compiler_identity(compiler, mut stats)
 	mut hash := u64(1469598103934665603)
-	for identity in ['v3-c-link-plan-key-v9', os.getwd(), flags.join('\x00'),
+	for identity in ['v3-c-link-plan-key-v10', os.getwd(), flags.join('\x00'),
 		object_flags.environment_flags.join('\x00'), object_flags.primary_compiler,
 		object_flags.primary_compiler_flags.join('\x00'), object_flags.common_flags.join('\x00'),
-		c_std, cxx_std, no_std.str(), pic_flag, target_args.join('\x00'), compiler_path,
-		compiler_version, target.os, target.arch, target.abi, target.endian, target.pointer_bits.str(),
-		target.object_format, use_platform_non_c_compiler.str()] {
+		user_object_flags.environment_flags.join('\x00'), user_object_flags.primary_compiler,
+		user_object_flags.primary_compiler_flags.join('\x00'),
+		user_object_flags.common_flags.join('\x00'), c_std, cxx_std, no_std.str(), pic_flag,
+		target_args.join('\x00'), compiler_path, compiler_version, target.os, target.arch, target.abi,
+		target.endian, target.pointer_bits.str(), target.object_format,
+		use_platform_non_c_compiler.str()] {
 		hash = c_hash_bytes(hash, identity.bytes())
 		hash = c_hash_bytes(hash, [u8(0xff)])
 	}
 	return os.join_path(cache_dir, 'link_${hash.hex()}.manifest')
 }
 
-const c_link_plan_manifest_format = 'format=v3-c-link-plan-v9'
+const c_link_plan_manifest_format = 'format=v3-c-link-plan-v10'
 
 fn valid_c_link_plan(plan_path string, mut stats CObjectCacheStats) ?CLinkPlan {
 	content := os.read_file(plan_path) or { return none }
@@ -2341,11 +2375,17 @@ struct V3NativeObjectMode {
 	use_platform_non_c_compiler bool
 }
 
+// is_bundled_libgc_source reports whether this native unit is the bundled
+// Boehm collector, whose separate object needs a compiler-specific -O cap.
+fn is_bundled_libgc_source(source_file string) bool {
+	return source_file == 'thirdparty/libgc/gc.c'
+		|| source_file.ends_with('/thirdparty/libgc/gc.c')
+}
+
 // Bundled Boehm requires atomic builtins that TinyCC does not implement. Its
 // separately built object uses the platform compiler on hosted Linux.
 fn c_source_needs_boehm_platform_compiler(source_file string, target pref.Target, compiler string, mut stats CObjectCacheStats) bool {
-	if target.os != 'linux' || !(source_file == 'thirdparty/libgc/gc.c'
-		|| source_file.ends_with('/thirdparty/libgc/gc.c'))
+	if target.os != 'linux' || !is_bundled_libgc_source(source_file)
 		|| !c_object_compiler_is_tinycc(compiler, mut stats) {
 		return false
 	}
@@ -2399,6 +2439,17 @@ fn c_source_object_command(source_file string, source_language string, mode &V3N
 	args << '-w'
 	// A C helper does not inherit a standard intended for the C++ main unit.
 	args << c_language_standard_flags(mode.object_flags.flags_for_compiler(compiler), is_cpp)
+	if is_bundled_libgc_source(source_file) && compiler_kind != 'tcc' && !c_compiler_is_msvc(compiler) {
+		// GCC -O3 can increase retained heap after collection (#31910).
+		// Replace only -O3, preserving lower levels and option operands.
+		for i := 0; i < args.len; i++ {
+			if c_flag_consumes_next_operand(args[i]) {
+				i++
+			} else if args[i] == '-O3' {
+				args[i] = '-O2'
+			}
+		}
+	}
 	if platform_gc && target.arch == 'arm64' {
 		// TinyCC's linker does not provide GCC's outlined atomic helpers.
 		args << '-mno-outline-atomics'
@@ -2458,7 +2509,7 @@ fn compile_c_object_with_manifest(obj_path string, source_file string, compiler 
 	cache_dir := if resolved_cache_dir != '' {
 		resolved_cache_dir
 	} else {
-		path := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+		path := native_object_cache_dir()
 		ensure_native_object_cache_dir(path)!
 		os.real_path(path)
 	}
@@ -2938,6 +2989,90 @@ fn c_source_from_object_file(obj_path string) ?string {
 	return none
 }
 
+// mbedtls_vendored_include_path reports whether a C flag operand or joined
+// flag value names a search dir inside V's own vendored Mbed TLS tree
+// (`thirdparty/mbedtls` under `vroot`). Such dirs must reach only the
+// compilations of the vendored sources themselves -- never C the program
+// adds itself (#32422): with them first, a program that also uses an
+// installed system Mbed TLS would silently compile its own C against the
+// vendored 3.6 headers instead of the system ones. The match is anchored to
+// `vroot`: an app-owned `thirdparty/mbedtls` tree (e.g. under the program's
+// own `@DIR`) is user code and must be preserved.
+fn mbedtls_vendored_include_path(arg string, vroot string) bool {
+	if vroot.len == 0 {
+		return false
+	}
+	mut path := arg.trim_space().replace('\\', '/').trim(' \t\r\n"\'')
+	// Strip a joined search-dir prefix (`-I<dir>`, `-isystem<dir>`, ...)
+	// so the remainder is the directory itself. Longest prefixes first so
+	// `-iwithprefixbefore` is not cut as `-iwithprefix`.
+	for prefix in ['-iwithprefixbefore', '-iwithprefix', '-isystem', '-iquote', '-idirafter', '-iprefix',
+		'-I'] {
+		if path.starts_with(prefix) && path.len > prefix.len {
+			path = path[prefix.len..].trim_space().trim(' \t\r\n"\'')
+			if path.starts_with('=') {
+				path = path[1..]
+			}
+			break
+		}
+	}
+	path = path.trim_right('/')
+	if path.len == 0 {
+		return false
+	}
+	vendored := os.join_path(vroot, 'thirdparty', 'mbedtls').replace('\\', '/').trim_right('/')
+	if vendored.len == 0 {
+		return false
+	}
+	if path == vendored || path.starts_with(vendored + '/') {
+		return true
+	}
+	// The same tree through symlinks (e.g. a symlinked checkout): compare
+	// real paths when the candidate exists, without failing when it does not.
+	if os.is_dir(path) {
+		real_path := os.real_path(path).replace('\\', '/').trim_right('/')
+		real_vendored := os.real_path(os.join_path(vroot, 'thirdparty', 'mbedtls')).replace('\\',
+			'/').trim_right('/')
+		if real_path == real_vendored || real_path.starts_with(real_vendored + '/') {
+			return true
+		}
+	}
+	return false
+}
+
+// without_mbedtls_vendored_include_dirs drops the vendored Mbed TLS search
+// dirs that net.mbedtls and crypto.ecdsa publish from a C flag list. Those
+// modules mark their dirs at the source by spelling them in joined form
+// (`#flag -I@VEXEROOT/thirdparty/mbedtls/include`), so only joined `-I<dir>`
+// flags inside V's vendored tree are dropped. A program's own `#flag -I <dir>`
+// (separate operand) is kept even when it names the vendored tree: that is
+// how user C opts in to the vendored headers. Every other flag, including an
+// app-owned `thirdparty/mbedtls` tree, stays untouched.
+fn without_mbedtls_vendored_include_dirs(flags []string, vroot string) []string {
+	mut out := []string{cap: flags.len}
+	mut i := 0
+	for i < flags.len {
+		flag := flags[i]
+		clean := flag.trim_space()
+		if c_flag_consumes_next_operand(clean) || clean in c_flags_with_other_operands {
+			// `-I <dir>` and other operands are kept as written.
+			out << flag
+			if i + 1 < flags.len {
+				out << flags[i + 1]
+			}
+			i += 2
+			continue
+		}
+		if clean.len > 2 && clean.starts_with('-I') && mbedtls_vendored_include_path(clean, vroot) {
+			i++
+			continue
+		}
+		out << flag
+		i++
+	}
+	return out
+}
+
 // c_object_absent_inputs returns the paths that have to stay absent for an object
 // that is not there to be built from `source_file` again: the object, and the
 // sources that c_source_from_object_file would take first.
@@ -2955,8 +3090,8 @@ fn c_object_absent_inputs(obj_path string, source_file string) []string {
 }
 
 // v_tcc_link_has_incompatible_objects keeps foreign objects off macOS TinyCC.
-// Missing .o requests backed by C sources are built by the selected compiler;
-// their resolved cache objects are compatible when that compiler is TinyCC.
+// Bare C sources and missing .o requests backed by C sources are built by the
+// selected compiler. Their objects are compatible when that compiler is TinyCC.
 fn v_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags []string, compiler string) bool {
 	mut resolved_count := 0
 	for idx in c_link_input_indices(resolved_flags) {
@@ -2973,6 +3108,12 @@ fn v_tcc_link_has_incompatible_objects(resolved_flags []string, requested_flags 
 	mut compiled_count := 0
 	for idx in c_link_input_indices(requested_flags) {
 		path := requested_flags[idx].trim_space()
+		// prepare_c_flags_for_link also compiles bare C inputs alongside
+		// requested objects. Non-C language overrides are checked by the caller.
+		if path.ends_with('.c') {
+			compiled_count++
+			continue
+		}
 		if !c_flag_is_object_file(path) {
 			continue
 		}
@@ -6207,9 +6348,18 @@ fn c_executable_bin_file_for_target(path string, target_os string, is_shared boo
 	return with_executable_postfix(path, target_os)
 }
 
-fn c_compiler_output_name_for_target(target_os string, is_shared bool, is_o bool) string {
+// c_compiler_output_name_for_target is the name of the file that the C compiler
+// writes in the build directory, which is moved to `bin_file` afterwards. A
+// Windows DLL is written with its own name, since the linker puts that name in
+// the DLL's export table, and programs linked against the DLL look for it by
+// that name. GNU ld takes the name from the LIBRARY line of a .def file
+// instead, but lld (llvm-mingw) and MSVC always use the name of the file.
+fn c_compiler_output_name_for_target(target_os string, is_shared bool, is_o bool, bin_file string) string {
 	if is_o && pref.normalized_os(target_os) == 'windows' {
 		return 'out.obj'
+	}
+	if is_shared && pref.normalized_os(target_os) == 'windows' {
+		return os.base(bin_file)
 	}
 	if !is_shared && !is_o && pref.normalized_os(target_os) == 'windows' {
 		return 'out.exe'
@@ -7523,15 +7673,20 @@ fn v_program_executable_link_signature(link_ld_flags []string, links_with_tcc bo
 // to the short root: close enough to MAX_PATH that tcc's own file names would overflow it.
 const v_cc_dir_short_root_len = 240
 
+// v_max_path is MAX_PATH on Windows: a path that tcc writes must be shorter than it,
+// since that includes the terminating NUL.
+const v_max_path = 260
+
 // v_short_build_dir returns `dir` unchanged, except on Windows when `dir` is too long for
-// tcc and for a CreateProcess working folder: then it returns a short name for it under
-// `%LOCALAPPDATA%\v3cc`, which only the user can write to. The bool reports whether the
-// directory moved.
-fn v_short_build_dir(dir string) (string, bool) {
+// tcc and for a CreateProcess working folder, or when `output_name` (the file that the C
+// compiler writes in `dir`, or '' for none) would be too long in it: then it returns a
+// short name for it under `%LOCALAPPDATA%\v3cc`, which only the user can write to. The
+// bool reports whether the directory moved.
+fn v_short_build_dir(dir string, output_name string) (string, bool) {
 	if os.user_os() != 'windows' {
 		return dir, false
 	}
-	return v_short_build_dir_for(dir, true, v_short_build_root())
+	return v_short_build_dir_for(dir, output_name, true, v_short_build_root())
 }
 
 // v_short_build_root returns the per-user folder that long build directories move to,
@@ -7548,15 +7703,52 @@ fn v_short_build_root() string {
 // short root `root`, so that both hosts can be checked on either one. The directory keeps
 // its place when the root is missing or would not make it short enough. The new name is a
 // digest of the old one, so that it stays unique without the length of the output's name.
-fn v_short_build_dir_for(dir string, windows_host bool, root string) (string, bool) {
-	if !windows_host || dir.len < v_cc_dir_short_root_len || root == '' {
+// A Windows DLL is written with its own name, which can be long enough to overflow MAX_PATH
+// in a directory that is itself short enough, so the whole path of `output_name` counts too.
+// A directory that moves only for `output_name` keeps its place when the name does not fit
+// in the short root either, since moving would not help; v_staged_output_for handles that.
+fn v_short_build_dir_for(dir string, output_name string, windows_host bool, root string) (string, bool) {
+	if !windows_host || root == '' {
+		return dir, false
+	}
+	dir_too_long := dir.len >= v_cc_dir_short_root_len
+	if !dir_too_long && v_output_fits_in(dir, output_name) {
 		return dir, false
 	}
 	short := root + '\\' + sha256.sum(dir.bytes()).hex()[..16]
 	if short.len >= v_cc_dir_short_root_len {
 		return dir, false
 	}
+	if !dir_too_long && !v_output_fits_in(short, output_name) {
+		return dir, false
+	}
 	return short, true
+}
+
+// v_output_fits_in reports whether the C compiler can write `output_name` in `dir` within
+// MAX_PATH. An empty `output_name` (no output) always fits.
+fn v_output_fits_in(dir string, output_name string) bool {
+	return output_name == '' || dir.len + 1 + output_name.len < v_max_path
+}
+
+// v_staged_output_for is the path that the C compiler writes its output to: `output_name`
+// in the build directory `dir`, which is moved to `bin_file` afterwards. On a Windows host,
+// when that path is too long for MAX_PATH even after v_short_build_dir, which only happens
+// to a DLL with a very long name, a new DLL may use its final path directly. Always stage
+// replacements so that a failed link cannot truncate an existing DLL. TinyCC rejects an
+// overlong staging path before starting the link.
+fn v_staged_output_for(dir string, output_name string, bin_file string, windows_host bool) string {
+	if !windows_host || v_output_fits_in(dir, output_name) || os.exists(bin_file) {
+		return os.join_path_single(dir, output_name)
+	}
+	return bin_file
+}
+
+// v_compiler_output_too_long reports whether `path`, which the C compiler writes, is too long
+// for it. tcc is not long-path aware (see doc/windows_long_paths.md), so on a Windows host
+// it cannot write a path that reaches MAX_PATH, including a staged replacement DLL.
+fn v_compiler_output_too_long(path string, is_tcc bool, windows_host bool) bool {
+	return windows_host && is_tcc && path.len >= v_max_path
 }
 
 // v3_cc_dir_name returns the name of the hidden C build directory beside the output `base`.
@@ -10260,7 +10452,8 @@ fn v_implicit_tcc_preflight(vroot string, tcc_path string, bundled_tcc string, b
 	}
 	// tcc runs with this as its working folder, and CreateProcess cannot start one past
 	// MAX_PATH, so a long temp root moves the probe to the short root.
-	dir, _ := v_short_build_dir(os.join_path(os.vtmp_dir(), 'v_tcc_preflight_${tempname.unique_token()}'))
+	dir, _ := v_short_build_dir(os.join_path(os.vtmp_dir(), 'v_tcc_preflight_${tempname.unique_token()}'),
+		'')
 	v_mkdir_all_shared(dir) or { return none }
 	defer {
 		cleanup_c_build_dir(dir)
@@ -12039,7 +12232,7 @@ $if !skip_fastc ? {
 		if !uses_prestarted {
 			// tcc runs in this directory, so a long output path moves it to the short root.
 			build_dir, _ = v_short_build_dir(os.join_path_single(os.dir(os.real_path(bin_file)),
-				'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'))
+				'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'), '')
 		}
 		if !uses_prestarted {
 			v_mkdir_all_shared(build_dir) or { return V3FastCCompileResult{} }
@@ -12048,7 +12241,7 @@ $if !skip_fastc ? {
 			cleanup_c_build_dir(build_dir)
 		}
 		source_file := os.join_path_single(build_dir, 'src.c')
-		staged_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), false, false)
+		staged_output_name := c_compiler_output_name_for_target(prefs.normalized_target_os(), false, false, '')
 		staged_binary := os.join_path_single(build_dir, staged_output_name)
 		unit_prefix := os.join_path_single(build_dir, 'src')
 		mut rendering_units := fastc.FastcRenderingCUnits{}
@@ -14412,7 +14605,7 @@ pub fn run(args []string) {
 						mut anticipated_compile_args := c_object_compile_flags(anticipated_cc_args)
 						anticipated_compile_args << c_object_compile_flags(user_c_flags)
 						prestart_dir, _ := v_short_build_dir(os.join_path_single(os.dir(os.real_path(bin_file)),
-							'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'))
+							'.${os.file_name(bin_file)}.fastc.${tempname.unique_token()}'), '')
 						prestart_workers << spawn fastc.fastc_prestart_c_units(tcc_path, anticipated_compile_args, prestart_dir, prestart_jobs)
 					}
 				}
@@ -16658,7 +16851,8 @@ pub fn run(args []string) {
 			finish_meta_expressions(mut a)
 			pre_tc.refresh_node_indexes(a)
 		}
-		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+		if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+			|| pre_tc.has_nosuspend_contracts() {
 			if cache_state.manager.enabled && !cache_state.force_source {
 				// Allocation contracts inspect V callee bodies, which cache headers omit.
 				trace_v_cache_fallback('allocation contracts need the original function bodies')
@@ -16669,6 +16863,7 @@ pub fn run(args []string) {
 				pre_tc.check_required_allocators(false, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(false)
+			pre_tc.check_nosuspend_contracts(false, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -16704,11 +16899,16 @@ pub fn run(args []string) {
 					pre_tc.monomorphize_for_diagnostics = false
 				}
 			}
+			// The check-only tree is never lowered, but both contract scanners
+			// resolve the calls a lowering would introduce (overloaded
+			// operators, string interpolation) themselves, so this scan
+			// agrees with the lowered one a build runs.
 			pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 			if require_allocator {
 				pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 			}
 			pre_tc.check_ffi_lifetime_contracts(true)
+			pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 			if pre_tc.errors.len > 0 {
 				restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 					&pruned_declarations, checker_notices_printed)
@@ -16775,7 +16975,11 @@ pub fn run(args []string) {
 				script_args << run_args
 				runner.set_script_args(script_args)
 				runner.run_files(a) or {
-					eprintln('error: ${err.msg()}')
+					if message := runner.panic_message() {
+						eprintln('V panic: ${message}')
+					} else {
+						eprintln('error: ${err.msg()}')
+					}
 					exit(1)
 				}
 				b.step('eval')
@@ -17765,12 +17969,14 @@ pub fn run(args []string) {
 	// Function-local smartcasts are not backend metadata. Their empty backing
 	// map may have been replaced inside a transform or specialization arena.
 	pre_tc.reset_codegen_smartcasts()
-	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts() {
+	if require_allocator || pre_tc.has_noalloc_contracts() || pre_tc.has_ffi_lifetime_contracts()
+		|| pre_tc.has_nosuspend_contracts() {
 		pre_tc.check_noalloc_contracts(true, noalloc_unsupported_modes)
 		if require_allocator {
 			pre_tc.check_required_allocators(true, os.join_path(prefs.vroot, 'vlib'), allocator_unsupported_modes)
 		}
 		pre_tc.check_ffi_lifetime_contracts(true)
+		pre_tc.check_nosuspend_contracts(true, noalloc_unsupported_modes)
 		if pre_tc.errors.len > 0 {
 			restart_v_for_checker_errors_of_pruned_build(&cache_state.manager, pre_tc.errors,
 				&pruned_declarations, checker_notices_printed)
@@ -18395,20 +18601,21 @@ pub fn run(args []string) {
 		mut cc_dir_moved := false
 		mut cc_src := output_file
 		mut cc_out := ''
-		cc_output_name := if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
+		mut cc_output_name := if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
 			os.file_name(bin_file)
 		} else {
-			c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared, is_o)
+			c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared, is_o,
+				bin_file)
 		}
+		mut cc_out_is_final := false
 		if !c_only {
 			cc_dir = os.join_path_single(v_output_dir(bin_file), v3_cc_dir_name(os.base(bin_file),
 				is_c_debug, tempname.unique_token()))
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
-			// Only a dir this long moves to the short root; shorter dirs keep their place,
-			// since moving them can break builds that work today. A flag with a relative path
+			// A long output name may also require a shorter directory. A flag with a relative path
 			// that leaves the directory names a file beside the output, so the dir stays then.
 			if program_executable_output_dir.len == 0 {
-				cc_dir, cc_dir_moved = v_short_build_dir(cc_dir)
+				cc_dir, cc_dir_moved = v_short_build_dir(cc_dir, cc_output_name)
 			}
 			if is_c_debug {
 				// The directory of an earlier `-cg` build of this output is replaced when this
@@ -18427,7 +18634,18 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			cc_src = os.join_path_single(cc_dir, 'src.c')
-			cc_out = os.join_path_single(cc_dir, cc_output_name)
+			cc_out = v_staged_output_for(cc_dir, cc_output_name, os.abs_path(bin_file),
+				os.user_os() == 'windows')
+			if cc_out != os.join_path_single(cc_dir, cc_output_name) {
+				// The C compiler runs in cc_dir, so it is given the whole path.
+				cc_output_name = cc_out
+				cc_out_is_final = true
+			}
+			if v_compiler_output_too_long(cc_out, effective_tcc, os.user_os() == 'windows') {
+				eprintln('error: tcc cannot write ${cc_out}: the path has ${cc_out.len} characters, and tcc only supports paths with fewer than ${v_max_path}. Use a shorter output path or name, or another C compiler, such as `-cc gcc`.')
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
+			}
 		}
 		cache_state.c_build_dir = cc_dir
 		mut published_c_source := cc_src
@@ -20390,8 +20608,8 @@ Please install the corresponding development package/libraries and make sure the
 			v_record_unchanged_build(unchanged_build_cache_dir, unchanged_build_cache_key, staged_binary, mut
 				unchanged_build_preparation, v_unchanged_build_native_inputs(&program_link_inputs,
 					&receipt_headers, !cache_state.manager.enabled || native_inputs.user_supplied.len > 0,
-					&c_object_cache_stats, [cc_dir, cache_state.manager.dir,
-						os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs'), unchanged_build_cache_dir]))
+					&c_object_cache_stats, [cc_dir, cache_state.manager.dir, native_object_cache_dir(),
+						unchanged_build_cache_dir]))
 		}
 		if target.os == 'wasm32_emscripten' && !is_shared && !is_o {
 			publish_emscripten_companions(staged_binary, bin_file, verbose || show_cc) or {
@@ -20400,19 +20618,22 @@ Please install the corresponding development package/libraries and make sure the
 				exit(1)
 			}
 		}
-		print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
 		if is_c_debug {
 			// From here until the directory that was set aside is let go, a signal waits:
-			// which sources belong to the executable in place changes with this move.
+			// which sources belong to the executable in place changes with this move (or
+			// has changed already, when the C compiler wrote the output where it stays).
 			v3_begin_c_debug_dir_publication()
 		}
-		os.mv(staged_binary, bin_file) or {
-			eprintln('failed to finalize ${bin_file}: ${err}')
-			if is_c_debug {
-				v3_end_c_debug_dir_publication(cc_dir, false)
+		if !(cc_out_is_final && staged_binary == cc_out) {
+			print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
+			os.mv(staged_binary, bin_file) or {
+				eprintln('failed to finalize ${bin_file}: ${err}')
+				if is_c_debug {
+					v3_end_c_debug_dir_publication(cc_dir, false)
+				}
+				cleanup_c_build_dir(cc_dir)
+				exit(1)
 			}
-			cleanup_c_build_dir(cc_dir)
-			exit(1)
 		}
 		if is_c_debug {
 			v3_keep_new_c_debug_dir(cc_dir)
@@ -20656,6 +20877,13 @@ fn v_is_tcc_compilation_failure(c_compiler string, output string) bool {
 	return false
 }
 
+// native_object_cache_dir returns the folder of cached third-party and native helper
+// objects: `<VTMP>/v3_thirdparty_objs`, or the shared folder a test session names there when
+// it cannot link it.
+fn native_object_cache_dir() string {
+	return testsession.object_cache_dir(os.vtmp_dir())
+}
+
 // v_cache_artifact_dir_names are the fixed-name persistent caches a build links
 // artifacts out of. Module caches have a hexadecimal root key suffix.
 const v_cache_artifact_dir_names = ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache',
@@ -20741,6 +20969,16 @@ fn v_cache_artifact_directories() []string {
 				&& canonical !in directories {
 				directories << canonical
 			}
+		}
+	}
+	// A test session that could not link its object cache names the shared one instead,
+	// which the driver accepts like the link.
+	objects := native_object_cache_dir()
+	if objects != os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs') && os.is_dir(objects) {
+		canonical := os.real_path(objects)
+		if roots.any(canonical != it && v_path_is_within(canonical, it))
+			&& canonical !in directories {
+			directories << canonical
 		}
 	}
 	return directories

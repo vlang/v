@@ -329,13 +329,45 @@ fn main() {}
 '
 		},
 		MandatoryAllocatorCase{
-			name:     'annotated_variadic'
+			name:     'variadic_forwarding'
+			accepted: true
+			source:   'import arena
+@[allocator]
+fn count(values ...int) int { assert allocator.is_current(); return values.len }
+@[allocator]
+fn exercise() int {
+	assert count() == 0
+	assert count(1) == 1
+	assert count(1, 2, 3) == 3
+	values := [4, 5]
+	assert count(...values) == 2
+	assert count(arena.heap_allocator(), 6, 7) == 2
+	assert allocator.is_current()
+	return count(8)
+}
+fn main() { if exercise(arena.heap_allocator()) != 1 { panic("wrong count") } }
+'
+		},
+		MandatoryAllocatorCase{
+			name:     'variadic_method_forwarding'
+			accepted: true
+			source:   'import arena
+struct Writer { base int }
+@[allocator]
+fn (w Writer) count(values ...int) int { assert allocator.is_current(); return w.base + values.len }
+@[allocator]
+fn exercise(w Writer) int { return w.count(1, 2) }
+fn main() { if exercise(arena.heap_allocator(), Writer{base: 1}) != 3 { panic("wrong count") } }
+'
+		},
+		MandatoryAllocatorCase{
+			name:     'missing_at_variadic_entry'
 			accepted: false
 			strict:   false
 			source:   'import arena
 @[allocator]
 fn count(values ...int) int { return values.len }
-fn main() { _ = count(arena.heap_allocator(), 1, 2) }
+fn main() { _ = count(1, 2) }
 '
 		},
 		MandatoryAllocatorCase{
@@ -454,6 +486,16 @@ fn early(n int) int {
 fn returned_values(n int) []int { return []int{len: n, init: index} }
 
 @[allocator]
+fn sum(values ...int) int {
+	assert allocator.is_current()
+	mut total := 0
+	for value in values {
+		total += value
+	}
+	return total
+}
+
+@[allocator]
 fn fail() { assert allocator.is_current(); panic("allocator panic") }
 
 @[allocator]
@@ -484,6 +526,10 @@ fn exercise() {
 	assert early(target.allocator(), 1) == 1 && allocator.is_current()
 	returned := returned_values(target.allocator(), 5)
 	assert target.owns(returned.data) && returned[4] == 4
+	assert sum() == 0 && sum(1, 2, 3) == 6
+	numbers := [4, 5]
+	assert sum(...numbers) == 9
+	assert sum(target.allocator(), 6, 7) == 13 && allocator.is_current()
 	mut recovery := Recovery{}
 	catch_failure(caller.allocator(), target.allocator(), mut recovery)
 	assert recovery.message == "allocator panic"

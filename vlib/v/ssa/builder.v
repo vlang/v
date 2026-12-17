@@ -10840,6 +10840,8 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				}
 				b.sum_guard_variants.delete(addr)
 			}
+		} else if lhs.kind == .index && node.op == .assign && parallel_values.len == 0
+			&& b.build_array_store_after_rhs(lhs_id, lhs, rhs_id) {
 		} else if lhs.kind == .selector || lhs.kind == .index
 			|| (lhs.kind == .prefix && lhs.op == .mul) {
 			addr := if lhs.kind == .selector {
@@ -10910,6 +10912,10 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 	for i < node.children_count {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
+		if node.op == .assign && b.build_array_store_after_rhs(lhs_id, b.a.nodes[int(lhs_id)], rhs_id) {
+			i += 2
+			continue
+		}
 		addr := b.build_index_lvalue_addr(lhs_id, b.a.nodes[int(lhs_id)], node.op)
 		if node.op == .assign {
 			rhs_val := b.build_expr(rhs_id)
@@ -14105,6 +14111,14 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				lhs = b.coerce_int_value(lhs, common)
 				rhs = b.coerce_int_value(rhs, common)
 			} else if b.is_float_type(b.value_type(lhs)) || b.is_float_type(b.value_type(rhs)) {
+				// Untyped constant arithmetic is evaluated before rounding to f32.
+				if b.value_type(lhs) == b.f64_type && b.value_type(rhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(lhs_id, false, 0) {
+					lhs = b.coerce_numeric_value(lhs, b.f32_type)
+				} else if b.value_type(rhs) == b.f64_type && b.value_type(lhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(rhs_id, false, 0) {
+					rhs = b.coerce_numeric_value(rhs, b.f32_type)
+				}
 				lhs_float_literal := b.is_float_literal_expr(lhs_id)
 				rhs_float_literal := b.is_float_literal_expr(rhs_id)
 				if lhs_float_literal && !rhs_float_literal && b.is_float_type(b.value_type(rhs)) {
@@ -14167,6 +14181,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 					if node.op !in [.left_shift, .right_shift, .right_shift_unsigned]
 						&& b.is_int_type(rhs_value_type) && !rhs_literal_kept_narrow {
 						width = int_max(width, b.scalar_type_width(rhs_value_type))
+					}
+					// The checker types a literal outside the operand's range as i64 or u64
+					// (`x + -(+0xffff_ffff)` beside a u32 is -4294967295), but where
+					// literal_is_32_bit_in_c lists it the C backend still writes it without
+					// `LL`, so C computes the operation in the 32-bit operand's own type.
+					if lhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(lhs_id, b.is_unsigned_type(rhs_value_type)) {
+						result = rhs_value_type
+					} else if rhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(rhs_id, b.is_unsigned_type(lhs_value_type)) {
+						result = lhs_value_type
 					}
 					if width > b.scalar_type_width(result) {
 						unsigned := b.is_unsigned_type(lhs_value_type)
@@ -14360,6 +14385,68 @@ fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) boo
 	value := strconv.parse_uint(text, base, 64) or { return false }
 	limit := if base == 10 || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
 	return value <= limit
+}
+
+// literal_fits_32_bit_operand reports whether the value of the integer literal expression `id`
+// (a literal under parentheses, plus and minus signs) is in the range of a 32-bit operand,
+// unsigned when `unsigned` is set, as the checker's int_literal_promoted_infix_type decides it.
+fn (b &Builder) literal_fits_32_bit_operand(id flat.NodeId, unsigned bool) bool {
+	mut negative := false
+	mut cur := id
+	for b.valid_node_id(cur) {
+		node := b.a.nodes[int(cur)]
+		if node.kind == .int_literal {
+			text := node.value_text().replace('_', '')
+			magnitude := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or {
+				return false
+			}
+			if unsigned {
+				return magnitude == 0 || (!negative && magnitude <= 0xffff_ffff)
+			}
+			return magnitude <= if negative { u64(0x8000_0000) } else { u64(0x7fff_ffff) }
+		}
+		if node.children_count == 0 || !(node.kind == .paren
+			|| (node.kind == .prefix && node.op in [.plus, .minus])) {
+			return false
+		}
+		if node.kind == .prefix && node.op == .minus {
+			negative = !negative
+		}
+		cur = b.a.child(&node, 0)
+	}
+	return false
+}
+
+// is_untyped_numeric_comparison_operand follows literal arithmetic and constant
+// initializers without crossing typed casts or ordinary local bindings.
+fn (b &Builder) is_untyped_numeric_comparison_operand(id flat.NodeId, in_const bool, depth int) bool {
+	if !b.valid_node_id(id) || depth > 64 { return false }
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.int_literal, .float_literal { return true }
+		.paren, .prefix {
+			return node.children_count == 1 && (node.kind == .paren || node.op in [
+				.plus,
+				.minus,
+			])
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+		}
+		.infix {
+			return node.children_count == 2 && node.op in [.plus, .minus, .mul, .div, .mod]
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 1), in_const, depth + 1)
+		}
+		.ident, .selector {
+			if !in_const && node.kind == .ident && b.vars.get(node.value_text()) != none {
+				return false
+			}
+			if value := b.global_constant_expr(node) {
+				return b.is_untyped_numeric_comparison_operand(value, true, depth + 1)
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 fn (b &Builder) is_float_literal_expr(id flat.NodeId) bool {
@@ -14664,6 +14751,18 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
 	}
 	from_type := b.value_type(value)
+	if child.kind == .prefix && child.op == .amp && b.is_pointer_type(target_type)
+		&& b.m.type_store.types[target_type].elem_type != b.array_type
+		&& b.storage_points_to_array(value) && b.tc != unsafe { nil } {
+		target := types.unalias_type(b.tc.parse_type(target_name_id))
+		if target is types.Pointer && types.unalias_type(target.base_type) !is types.Void {
+			// A typed cast from &array points at the elements. A voidptr or
+			// array pointer cast still addresses the header.
+			data_ptr := b.get_field_ptr(value, 'data')
+			data := b.emit1(.load, b.deref_type(data_ptr), data_ptr)
+			return b.emit1(.bitcast, target_type, data)
+		}
+	}
 	if child.kind == .array_literal && b.is_fixed_array_type_name(target_name_id)
 		&& b.is_fixed_array_type_name(checked_name_source_id) && b.is_pointer_type(from_type)
 		&& b.is_pointer_type(target_type) && target_type != from_type {
@@ -15763,8 +15862,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		// A callable struct field takes precedence over method-name fallbacks.
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
-	// Function values from an array, map, or another call are called indirectly.
-	if fn_node.kind in [.index, .prefix, .call] && b.is_function_value_expr(fn_node_id) {
+	// An expression returned by another call is a callee value. Lowering may
+	// have overwritten its source annotation with the enclosing call's result.
+	if fn_node.kind == .call
+		|| (fn_node.kind in [.index, .prefix] && b.is_function_value_expr(fn_node_id)) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -17147,6 +17248,7 @@ fn (mut b Builder) build_array_len_mutator_call(base_id flat.NodeId, method stri
 	if method == 'delete_last' {
 		len32 := b.block_load_native_int(b.cur_block, len_ptr)
 		len64 := b.emit1(.zext, b.i64_type, len32)
+		b.emit_delete_last_check(len64)
 		one := b.m.get_or_add_const(b.i64_type, '1')
 		new_len := b.emit2(.sub, b.i64_type, len64, one)
 		new_len32 := b.coerce_numeric_value(new_len, b.deref_type(len_ptr))
@@ -18749,6 +18851,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		} else {
 			container_len = b.load_struct_field_from_value(base, b.array_type, 'len')
 		}
+		// A checked slice panics on a negative bound instead of counting it from
+		// the end, like `array.slice` and `string.substr` of the C backend.
+		checked := b.range_needs_bounds_check(&node)
 		mut start := b.m.get_or_add_const(b.i64_type, '0')
 		if node.children_count > 1 {
 			start_node := b.a.child_node(&node, 1)
@@ -18756,7 +18861,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				start = b.m.get_or_add_const(b.i64_type, '0')
 			} else {
 				start = b.build_expr(b.a.child(&node, 1))
-				start = b.normalize_range_bound(start, container_len)
+				start = if checked {
+					b.coerce_int_value(start, b.i64_type)
+				} else {
+					b.normalize_range_bound(start, container_len)
+				}
 			}
 		}
 		mut end := b.m.get_or_add_const(b.i64_type, '0')
@@ -18766,7 +18875,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				end = container_len
 			} else {
 				end = b.build_expr(b.a.child(&node, 2))
-				end = b.normalize_range_bound(end, container_len)
+				end = if checked {
+					b.coerce_int_value(end, b.i64_type)
+				} else {
+					b.normalize_range_bound(end, container_len)
+				}
 			}
 		} else {
 			end = container_len
@@ -18780,14 +18893,21 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		if base_typ == b.str_type {
 			for substr_name in ['string.substr', 'string__substr', 'substr'] {
 				if substr_id := b.runtime_fn_lookup(substr_name) {
+					// `string.substr` checks the bounds itself.
 					substr_ref := b.m.add_value(.func_ref, b.str_type, substr_name, substr_id)
 					return b.emit4(.call, b.str_type, substr_ref, base, start, end)
 				}
+			}
+			if checked {
+				b.emit_slice_bounds_check(start, end, container_len)
 			}
 			data := b.load_struct_field_from_value(base, b.str_type, 'str')
 			slice_data := b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, start)
 			slice_len := b.emit2(.sub, b.i64_type, end, start)
 			return b.emit_make_owned_string(b.cur_block, slice_data, slice_len)
+		}
+		if checked {
+			b.emit_slice_bounds_check(start, end, container_len)
 		}
 		fn_ref := b.m.add_value(.func_ref, b.array_type, 'array_slice', b.runtime_fn_id('array_slice'))
 		return b.emit4(.call, b.array_type, fn_ref, base, start, end)
@@ -18857,12 +18977,17 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 	}
 	actual_elem_size := if elem_size > 0 { elem_size } else { 8 }
 	length := b.fixed_array_len_value(b.fixed_array_len_text(type_name_id))
+	checked := b.range_needs_bounds_check(&node)
 	mut start := b.m.get_or_add_const(b.i64_type, '0')
 	if node.children_count > 1 {
 		start_node := b.a.child_node(&node, 1)
 		if start_node.kind != .empty {
 			start = b.build_expr(b.a.child(&node, 1))
-			start = b.normalize_range_bound(start, length)
+			start = if checked {
+				b.coerce_int_value(start, b.i64_type)
+			} else {
+				b.normalize_range_bound(start, length)
+			}
 		}
 	}
 	mut end := length
@@ -18870,12 +18995,19 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 		end_node := b.a.child_node(&node, 2)
 		if end_node.kind != .empty {
 			end = b.build_expr(b.a.child(&node, 2))
-			end = b.normalize_range_bound(end, length)
+			end = if checked {
+				b.coerce_int_value(end, b.i64_type)
+			} else {
+				b.normalize_range_bound(end, length)
+			}
 		}
 	}
 	if node.op == .gated_index {
 		start = b.clamp_range_bound(start, length)
 		end = b.clamp_range_bound(end, length)
+	}
+	if checked {
+		b.emit_slice_bounds_check(start, end, length)
 	}
 	count := b.emit2(.sub, b.i64_type, end, start)
 	base_addr := b.build_lvalue_addr(base_id)

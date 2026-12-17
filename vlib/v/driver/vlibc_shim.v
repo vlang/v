@@ -62,7 +62,7 @@ fn v_build_vlibc_shim(dir string, cc string, target pref.Target, target_args []s
 	// Give identical emitted C a stable source path for the native dependency
 	// manifest. Includes still undergo the usual toolchain dependency scan.
 	content := os.read_file(source)!
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_thirdparty_objs')
+	cache_dir := native_object_cache_dir()
 	ensure_native_object_cache_dir(cache_dir)!
 	resolved_cache_dir := os.real_path(cache_dir)
 	cached_source := os.join_path(resolved_cache_dir, 'vlibc_' + sha256.hexhash(content) + '.c')

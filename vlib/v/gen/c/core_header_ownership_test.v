@@ -12,6 +12,8 @@ fn test_core_header_ownership_preserves_application_and_thirdparty_headers() {
 	g.a = &a
 	g.compiler_vroot = '/vroot'
 	g.set_target(pref.host_target())
+	assert g.core_native_header_is_redeclared('/vroot/vlib/os/sleeping.c.v', '<time.h>')
+	assert !g.core_native_header_is_redeclared('/project/os/sleeping.c.v', '<time.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/builtin/builtin_windows.c.v', '"/vroot/vlib/builtin/core_windows.h"')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/time/time_windows.c.v', '"/vroot/vlib/time/ticks_windows_api.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/builtin/builtin_windows.c.v', '"/project/vlib/builtin/core_windows.h"')
@@ -28,10 +30,14 @@ fn test_core_header_ownership_preserves_application_and_thirdparty_headers() {
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/workers/thread_nix.c.v', '"/project/vlib/v/pthread_helper.h"')
 	assert !g.core_native_header_is_redeclared('/project/v/workers/thread_nix.c.v', '"/vroot/vlib/v/pthread_helper.h"')
+	assert g.core_native_header_is_redeclared('/vroot/vlib/os/os_structs_dirent_default.c.v', '<dirent.h>')
+	assert !g.core_native_header_is_redeclared('/project/os/os_structs_dirent_default.c.v', '<dirent.h>')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v', '"/vroot/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert !g.core_native_header_is_redeclared('/project/v/cmdexec/cmdexec_pipe.c.v', '"/vroot/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v', '"/project/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert !g.core_native_header_is_redeclared('/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v', '<poll.h>')
+	assert g.core_native_header_is_redeclared('/vroot/vlib/os/signal_linux.c.v', '<signal.h>')
+	assert !g.core_native_header_is_redeclared('/project/os/signal_linux.c.v', '<signal.h>')
 	a.cached_header_sources['/cache/cmdexec.vh'] = '/vroot/vlib/v/cmdexec/cmdexec_pipe.c.v'
 	assert g.core_native_header_is_redeclared('/cache/cmdexec.vh', '"/vroot/vlib/v/cmdexec/cmdexec_poll.h"')
 	assert g.core_native_header_is_redeclared('/vroot/vlib/v/gen/fastc/unit_compile_nix.c.v', '<signal.h>')

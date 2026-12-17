@@ -42,9 +42,9 @@ module ecdsa
 // headers this file binds against, so re-deriving a minimal list is
 // whack-a-mole on two independent axes, not one.
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/library
+#flag -I@VEXEROOT/thirdparty/mbedtls/library
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/include
 
 #flag windows -DWIN32_LEAN_AND_MEAN
 
@@ -53,11 +53,11 @@ module ecdsa
 // The bundled entropy provider calls CryptAcquireContextA/CryptGenRandom.
 #flag windows -ladvapi32
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
 
 #flag @VEXEROOT/thirdparty/mbedtls/library/aes.o
 

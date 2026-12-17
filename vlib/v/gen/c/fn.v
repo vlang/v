@@ -18145,6 +18145,10 @@ fn (mut g FlatGen) bare_builtin_hook_forward_decls() {
 	g.writeln('void bare_panic(string msg);')
 	g.writeln('string bare_backtrace(void);')
 	g.writeln('void* __malloc(size_t n);')
+	g.writeln('void* __malloc_align(size_t n, size_t align);')
+	g.writeln('void* __calloc(size_t nmemb, size_t size);')
+	g.writeln('void __free(void* ptr);')
+	g.writeln('void __exit(${g.int_ct} code);')
 }
 
 // forward_decls supports forward decls handling for FlatGen.

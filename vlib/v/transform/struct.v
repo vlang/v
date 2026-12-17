@@ -1399,10 +1399,23 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 		}
 	}
 
-	cleanup_base := !isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
-		&& t.tc.ownership_assoc_base_moves_value(base_id)
+	// The checker asks for a copy of the base when it must stay where it is (-autofree
+	// copying a variable that its owner still uses and frees).
+	clone_base := !is_pointer_type(base_type) && t.borrowed_projection_clone_required(base_id, base_type)
+	cleanup_base := clone_base || (!isnil(t.tc) && t.tc.autofree_enabled() && !t.cur_fn_manualfree
+		&& t.tc.ownership_assoc_base_moves_value(base_id))
 	mut drop_fields := map[string]bool{}
-	if cleanup_base {
+	if clone_base {
+		// Every replaced field of the copy is owned by the copy alone.
+		for i in 1 .. node.children_count {
+			field := t.a.child_node(node, i)
+			field_type := field_types[field.value] or { u32(0) }
+			if is_field_init(field) && field_type != 0
+				&& t.compiler_default_clone_type_needs_work(field_type) {
+				drop_fields[field.value] = true
+			}
+		}
+	} else if cleanup_base {
 		// Decide which old fields survive in a replacement before lowering mutates the source AST.
 		base_key := t.expr_key(base_id)
 		for i in 1 .. node.children_count {
@@ -1452,6 +1465,8 @@ fn (mut t Transformer) transform_assoc_expr(id NodeId, node Node) NodeId {
 	base := if is_pointer_type(base_type) && transformed_base_type_shape.has(.pointer)
 		&& !base_is_loaded_pointer_value {
 		t.make_prefix(.mul, transformed_base)
+	} else if clone_base {
+		t.clone_borrowed_projection(base_id, transformed_base, base_type)
 	} else {
 		transformed_base
 	}

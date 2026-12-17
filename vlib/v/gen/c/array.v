@@ -114,6 +114,8 @@ fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 fn (mut g FlatGen) string_index_helper(index_id flat.NodeId) string {
 	index_type := cgen_unalias_type(g.usable_expr_type(index_id))
 	return match index_type.source_type_id() {
+		cgen_i128_source_type { 'string__at_i128' }
+		cgen_u128_source_type { 'string__at_u128' }
 		flat.source_type_i64, flat.source_type_isize { 'string__at_i64' }
 		flat.source_type_u8, flat.source_type_u16, flat.source_type_u32, flat.source_type_u64,
 		cgen_uint_source_type {

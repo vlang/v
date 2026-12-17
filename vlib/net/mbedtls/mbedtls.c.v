@@ -1,14 +1,14 @@
 module mbedtls
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/library
-#flag -I @VEXEROOT/thirdparty/mbedtls/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/library
+#flag -I@VEXEROOT/thirdparty/mbedtls/include
 #flag windows -DWIN32_LEAN_AND_MEAN
 // The Windows entropy provider uses the CryptoAPI in Advapi32.
 #flag windows -ladvapi32
 // #flag -D _FILE_OFFSET_BITS=64
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
 
 $if macos && arm64 && tinyc {
 	// Ensure mbedtls disables unsupported ARM asm paths for tinycc on Apple Silicon.
