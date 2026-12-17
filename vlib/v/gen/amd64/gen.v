@@ -96,8 +96,9 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 	// users maps function addresses and their bitcasts to the instructions using them.
 	mut users := map[int][]int{}
 	for instr_idx, instr in g.m.instrs {
-		for operand in instr.operands {
-			if operand <= 0 || operand >= g.m.values.len {
+		for operand_idx, operand in instr.operands {
+			if operand <= 0 || operand >= g.m.values.len
+				|| ssa_operand_is_block(instr.op, operand_idx) {
 				continue
 			}
 			operand_value := g.m.values[operand]
@@ -242,6 +243,18 @@ fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string) ! {
 	}
 }
 
+// ssa_operand_is_block reports whether operand `index` of an `op` instruction is a
+// block index rather than a value id: the targets of `jmp`, `br` and `switch_`, and
+// the incoming blocks of `phi`. A block index can equal the id of a function address.
+fn ssa_operand_is_block(op ssa.OpCode, index int) bool {
+	return match op {
+		.jmp { true }
+		.br { index > 0 }
+		.switch_, .phi { index % 2 == 1 }
+		else { false }
+	}
+}
+
 // c_function_address_reaches_v reports whether a C function address may be called
 // from V. Direct calls and addresses passed straight back to C keep their C
 // convention; any other use may end in an indirect call with the V convention.
@@ -259,8 +272,8 @@ fn (g &Gen) c_function_address_reaches_v(value_id int, instr_values map[int]int,
 		}
 		for instr_idx in users[current] {
 			instr := g.m.instrs[instr_idx]
-			for operand in instr.operands {
-				if operand != current {
+			for operand_idx, operand in instr.operands {
+				if operand != current || ssa_operand_is_block(instr.op, operand_idx) {
 					continue
 				}
 				// A direct C call (callee or argument) keeps the C convention, since
