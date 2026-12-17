@@ -187,7 +187,7 @@ pub mut:
 fn (mut q GoroutineQueue) push_back(gp &Goroutine) {
 	mut g := unsafe { gp }
 	g.sched_link = unsafe { nil }
-	if q.tail != unsafe { nil } {
+	if q.tail != nil {
 		q.tail.sched_link = g
 	} else {
 		q.head = g
@@ -200,19 +200,19 @@ fn (mut q GoroutineQueue) push(gp &Goroutine) {
 	mut g := unsafe { gp }
 	g.sched_link = q.head
 	q.head = g
-	if q.tail == unsafe { nil } {
+	if q.tail == nil {
 		q.tail = g
 	}
 	q.size++
 }
 
 fn (mut q GoroutineQueue) pop() &Goroutine {
-	if q.head == unsafe { nil } {
+	if q.head == nil {
 		return unsafe { nil }
 	}
 	gp := q.head
 	q.head = gp.sched_link
-	if q.head == unsafe { nil } {
+	if q.head == nil {
 		q.tail = unsafe { nil }
 	}
 	q.size--
@@ -220,7 +220,7 @@ fn (mut q GoroutineQueue) pop() &Goroutine {
 }
 
 fn (q &GoroutineQueue) empty() bool {
-	return q.head == unsafe { nil }
+	return q.head == nil
 }
 
 fn (mut l GoroutineList) push(gp &Goroutine) {
@@ -231,7 +231,7 @@ fn (mut l GoroutineList) push(gp &Goroutine) {
 }
 
 fn (mut l GoroutineList) pop() &Goroutine {
-	if l.head == unsafe { nil } {
+	if l.head == nil {
 		return unsafe { nil }
 	}
 	gp := l.head
@@ -241,7 +241,7 @@ fn (mut l GoroutineList) pop() &Goroutine {
 }
 
 fn (l &GoroutineList) empty() bool {
-	return l.head == unsafe { nil }
+	return l.head == nil
 }
 
 // Global scheduler instance

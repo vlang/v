@@ -26,8 +26,8 @@ pub fn gopark(reason string) {
 fn gopark_unlock(reason string, held_lock &SpinLock) {
 	mut unlock := unsafe { held_lock }
 	mut mp := get_current_m()
-	if mp == unsafe { nil } || mp.curg == unsafe { nil } {
-		if unlock != unsafe { nil } {
+	if mp == nil || mp.curg == nil {
+		if unlock != nil {
 			unlock.release()
 		}
 		return
@@ -36,7 +36,7 @@ fn gopark_unlock(reason string, held_lock &SpinLock) {
 	gp.wait_reason = reason
 	if is_main_g(gp) {
 		gp.status = .waiting
-		if unlock != unsafe { nil } {
+		if unlock != nil {
 			unlock.release()
 		}
 		// The main thread has no scheduler context. The semaphore also retains
@@ -58,7 +58,7 @@ fn gopark_unlock(reason string, held_lock &SpinLock) {
 // The caller must synchronize with the goroutine's completed park operation.
 // Translated from Go's goready() in proc.go.
 pub fn goready(gp &Goroutine) {
-	if gp == unsafe { nil } {
+	if gp == nil {
 		return
 	}
 	if is_main_g(gp) {
@@ -81,7 +81,7 @@ pub fn goready(gp &Goroutine) {
 
 	// Put it on the current P's local run queue, or global if no P
 	mut pp := get_current_p()
-	if pp != unsafe { nil } {
+	if pp != nil {
 		runq_put(mut pp, g, true)
 	} else {
 		glob_runq_put(g)
@@ -95,11 +95,11 @@ pub fn goready(gp &Goroutine) {
 // Translated from Go's Gosched() / goschedImpl() in proc.go.
 pub fn gosched() {
 	mut mp := get_current_m()
-	if mp == unsafe { nil } {
+	if mp == nil {
 		return
 	}
 	mut gp := mp.curg
-	if gp == unsafe { nil } {
+	if gp == nil {
 		return
 	}
 	if is_main_g(gp) {
@@ -108,7 +108,7 @@ pub fn gosched() {
 		return
 	}
 	pp := mp.p
-	if pp == unsafe { nil } {
+	if pp == nil {
 		return
 	}
 
@@ -151,7 +151,7 @@ pub fn (mut q WaitQ) enqueue(s &Sudog) {
 	mut sg := unsafe { s }
 	sg.next = unsafe { nil }
 	sg.prev = q.last
-	if q.last != unsafe { nil } {
+	if q.last != nil {
 		q.last.next = sg
 	} else {
 		q.first = sg
@@ -161,11 +161,11 @@ pub fn (mut q WaitQ) enqueue(s &Sudog) {
 
 pub fn (mut q WaitQ) dequeue() &Sudog {
 	sg := q.first
-	if sg == unsafe { nil } {
+	if sg == nil {
 		return unsafe { nil }
 	}
 	q.first = sg.next
-	if q.first != unsafe { nil } {
+	if q.first != nil {
 		q.first.prev = unsafe { nil }
 	} else {
 		q.last = unsafe { nil }
@@ -177,5 +177,5 @@ pub fn (mut q WaitQ) dequeue() &Sudog {
 }
 
 pub fn (q &WaitQ) empty() bool {
-	return q.first == unsafe { nil }
+	return q.first == nil
 }

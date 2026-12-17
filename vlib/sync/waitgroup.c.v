@@ -37,20 +37,20 @@ mut:
 struct WaitGroupThreadArgs {
 mut:
 	wg             &WaitGroup
-	f              fn () = unsafe { nil }
+	f              fn () = nil
 	prealloc_scope voidptr
 }
 
 fn new_waitgroup_thread_args(wg &WaitGroup, f fn ()) &WaitGroupThreadArgs {
 	// Keep the wait group and captured callback context visible to tracing collectors.
 	mut args := unsafe { &WaitGroupThreadArgs(vcalloc(int(sizeof(WaitGroupThreadArgs)))) }
-	if args == unsafe { nil } {
+	if args == nil {
 		panic('could not allocate waitgroup thread arguments')
 	}
 	args.wg = wg
 	args.f = f
 	$if prealloc {
-		args.prealloc_scope = unsafe { prealloc_scope_retain_current() }
+		args.prealloc_scope = prealloc_scope_retain_current()
 	}
 	return args
 }
@@ -58,9 +58,7 @@ fn new_waitgroup_thread_args(wg &WaitGroup, f fn ()) &WaitGroupThreadArgs {
 fn free_waitgroup_thread_args(args &WaitGroupThreadArgs) {
 	$if prealloc {
 		scope := args.prealloc_scope
-		unsafe {
-			prealloc_scope_release(scope)
-		}
+		prealloc_scope_release(scope)
 	}
 	unsafe {
 		free(args)

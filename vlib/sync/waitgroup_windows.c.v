@@ -5,14 +5,12 @@ module sync
 fn C.v_sync_thread_create_detached(voidptr, voidptr) int
 
 fn waitgroup_thread_entry(args_ptr voidptr) u32 {
-	args := unsafe { &WaitGroupThreadArgs(args_ptr) }
+	args := &WaitGroupThreadArgs(args_ptr)
 	$if prealloc {
-		scope := unsafe { prealloc_scope_begin() }
+		scope := prealloc_scope_begin()
 		defer {
-			unsafe {
-				prealloc_scope_end(scope)
-				prealloc_thread_cleanup()
-			}
+			prealloc_scope_end(scope)
+			prealloc_thread_cleanup()
 		}
 	}
 	args.f()

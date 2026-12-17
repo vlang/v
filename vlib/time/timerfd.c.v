@@ -15,7 +15,7 @@ module time
 // 	it_value:    C.timespec{1, 0}
 // 	it_interval: C.timespec{1, 0}
 // }
-// C.timerfd_settime(tfd, 0, &spec, unsafe { nil })
+// C.timerfd_settime(tfd, 0, &spec,  nil )
 // // ... register tfd for readability; on the event:
 // mut expirations := u64(0)
 // C.read(tfd, &expirations, 8) // re-levels the fd; > 1 reports missed ticks

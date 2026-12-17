@@ -36,7 +36,7 @@ fn (d Dec64) get_string_64(neg bool, i_n_digit int, i_pad_digit int) string {
 	}
 
 	mut buf := []u8{len: (out_len + 6 + 1 + 1 + fw_zeros)} // sign + mant_len + . +  e + e_sign + exp_len(2) + \0}
-	unsafe { buf.flags |= .noslices }
+	buf.flags |= .noslices
 	defer { unsafe { buf.free() } }
 	mut i := 0
 
@@ -82,10 +82,9 @@ fn (d Dec64) get_string_64(neg bool, i_n_digit int, i_pad_digit int) string {
 	// fix issue #22424
 	// no decimal digits needed, end here
 	// if i_n_digit == 0 {
-	//	unsafe {
-	//		buf[i] = 0
+	//		//		buf[i] = 0
 	//		return tos(&u8(&buf[0]), i)
-	//	}
+	//	
 	//}
 
 	if out_len > 1 || fw_zeros > 0 {
@@ -389,7 +388,7 @@ pub fn f64_to_str_pad(f f64, n_digit int) string {
 	neg := (u >> (mantbits64 + expbits64)) != 0
 	mant := u & ((u64(1) << mantbits64) - u64(1))
 	exp := (u >> mantbits64) & ((u64(1) << expbits64) - u64(1))
-	// unsafe { println("s:${neg} mant:${mant} exp:${exp} float:${f} byte:${u1.u:016x}") }
+	//  println("s:${neg} mant:${mant} exp:${exp} float:${f} byte:${u1.u:016x}") 
 
 	// Exit early for easy cases.
 	if exp == maxexp64 {

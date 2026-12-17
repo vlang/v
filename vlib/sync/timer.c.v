@@ -22,7 +22,7 @@ mut:
 fn new_timer_thread_args(duration time.Duration, output chan time.Time, stop chan chan bool, done chan bool) &TimerThreadArgs {
 	// Keep the channels visible to tracing collectors until the detached worker finishes.
 	mut args := unsafe { &TimerThreadArgs(vcalloc(int(sizeof(TimerThreadArgs)))) }
-	if args == unsafe { nil } {
+	if args == nil {
 		panic('could not allocate timer thread arguments')
 	}
 	args.duration = duration
@@ -30,7 +30,7 @@ fn new_timer_thread_args(duration time.Duration, output chan time.Time, stop cha
 	args.stop = stop
 	args.done = done
 	$if prealloc {
-		args.prealloc_scope = unsafe { prealloc_scope_retain_current() }
+		args.prealloc_scope = prealloc_scope_retain_current()
 	}
 	return args
 }
@@ -38,9 +38,7 @@ fn new_timer_thread_args(duration time.Duration, output chan time.Time, stop cha
 fn free_timer_thread_args(args &TimerThreadArgs) {
 	$if prealloc {
 		scope := args.prealloc_scope
-		unsafe {
-			prealloc_scope_release(scope)
-		}
+		prealloc_scope_release(scope)
 	}
 	unsafe {
 		free(args)
