@@ -1,5 +1,42 @@
 module main
 
+struct Prim {
+	name string
+}
+
+struct Arr {
+	elem_type &Ty = unsafe { nil }
+}
+
+struct Ptr {
+	base_type &Ty = unsafe { nil }
+}
+
+type Ty = Arr | Prim | Ptr
+
+// Inlined into its caller, the `none` exit of this recursive helper used to
+// lose its phi copy when block merging collapsed a chain of jumps.
+fn arr_of(t Ty) ?Arr {
+	match t {
+		Arr { return t }
+		Ptr { return arr_of(*t.base_type) }
+		else {}
+	}
+	return none
+}
+
+@[noinline]
+fn elem_name(t Ty) string {
+	if a := arr_of(t) {
+		e := *a.elem_type
+		if e is Prim {
+			return e.name
+		}
+		return 'nested'
+	}
+	return 'none'
+}
+
 struct Node {
 	next  &Node = unsafe { nil }
 	value int
@@ -117,4 +154,13 @@ fn main() {
 		b: 2
 	}]
 	println(stale_copies(mut wide))
+	elem := Ty(Prim{
+		name: 'int'
+	})
+	arr := Ty(Arr{
+		elem_type: &elem
+	})
+	println(elem_name(arr))
+	println(elem_name(Ty(Ptr{ base_type: &arr })))
+	println(elem_name(elem))
 }
