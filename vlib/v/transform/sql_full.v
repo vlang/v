@@ -11,8 +11,8 @@ import v.flat
 const sql_full_max_depth = 64
 
 fn sql_has_full_feature(tokens []string) bool {
-	// A full query must start with SELECT or WITH. A later top-level SELECT
-	// can be the final statement after an INSERT, whose effects must be kept.
+	// A full query must start with SELECT or WITH. Callers pass a single
+	// statement's tokens; a nested SELECT must be a parenthesized subquery.
 	if tokens.len == 0 || tokens[0] !in ['select', 'with'] {
 		return false
 	}
@@ -660,6 +660,22 @@ fn (mut t Transformer) try_full_sql_tokens(tokens []string, db_expr flat.NodeId)
 	if select_idx >= tokens.len {
 		return none
 	}
+	// A multi-statement block goes through the statement parser, which hands
+	// each SELECT its own tokens; lowering the whole block as one query would
+	// render the following statements as part of its last clause.
+	if sql_stmt_end(tokens, select_idx + 1) < tokens.len {
+		return none
+	}
+	stmt := t.sql_full_select_stmt(tokens, select_idx) or { return none }
+	return t.try_full_sql_select(tokens, stmt, db_expr)
+}
+
+// sql_full_select_stmt builds the result metadata (model and selected fields)
+// for a full-SQL SELECT whose `select` keyword is at `select_idx`.
+fn (t &Transformer) sql_full_select_stmt(tokens []string, select_idx int) ?SqlTransformStmt {
+	if select_idx >= tokens.len || tokens[select_idx] != 'select' {
+		return none
+	}
 	// Find the FROM table after the SELECT keyword.
 	mut from_idx := -1
 	for i := select_idx + 1; i < tokens.len; i++ {
@@ -693,12 +709,11 @@ fn (mut t Transformer) try_full_sql_tokens(tokens []string, db_expr flat.NodeId)
 			fields << tokens[i]
 		}
 	}
-	mut stmt := SqlTransformStmt{
+	return SqlTransformStmt{
 		kind:   .select
 		table:  model
 		fields: fields
 	}
-	return t.try_full_sql_select(tokens, stmt, db_expr)
 }
 
 // try_full_sql_select lowers a SELECT statement that needs full-SQL features.
@@ -709,7 +724,7 @@ fn (mut t Transformer) try_full_sql_select(tokens []string, stmt SqlTransformStm
 	}
 	// Dynamic statements carry a runtime where_expr that the plan cannot hold;
 	// leave them to the legacy transform (see try_full_sql_tokens).
-	if tokens.len > 0 && tokens[0] == 'dynamic' {
+	if stmt.is_dynamic || (tokens.len > 0 && tokens[0] == 'dynamic') {
 		return none
 	}
 	ctes, select_idx := sql_full_ctes(mut t, tokens, 0) or { return none }

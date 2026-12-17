@@ -73,6 +73,9 @@ struct SqlTransformStmt {
 	offset          string
 	aggregate       string
 	aggregate_field string
+	// tokens holds a SELECT statement's own tokens, so full-SQL lowering does
+	// not read the following statements of a multi-statement block.
+	tokens []string
 }
 
 struct SqlTransformDynamicData {
@@ -164,7 +167,7 @@ fn (mut t Transformer) transform_sql_expr(_id NodeId, node Node) NodeId {
 	mut last := flat.empty_node
 	for i, stmt in stmts {
 		if stmt.kind == .select {
-			if full := t.try_full_sql_select(node.value.split(' '), stmt, db_expr) {
+			if full := t.try_full_sql_select(stmt.tokens, stmt, db_expr) {
 				transformed_full := t.transform_expr(full)
 				if i + 1 < stmts.len {
 					t.pending_stmts << t.make_expr_stmt(transformed_full)
@@ -199,9 +202,11 @@ fn (mut t Transformer) transform_multi_sql_expr(stmts []SqlTransformStmt, db_exp
 	t.pending_stmts << t.make_decl_assign_typed(err_name, t.make_ierror_none(), source_type_id('IError'))
 	for i, stmt in stmts {
 		pending_start := t.pending_stmts.len
-		call := t.sql_stmt_call(stmt, db_expr) or {
-			t.pending_stmts = t.pending_stmts[..pending_start].clone()
-			return none
+		call := t.try_full_sql_select(stmt.tokens, stmt, db_expr) or {
+			t.sql_stmt_call(stmt, db_expr) or {
+				t.pending_stmts = t.pending_stmts[..pending_start].clone()
+				return none
+			}
 		}
 		mut body := t.take_pending_since(pending_start)
 		transform_pending_start := t.pending_stmts.len
@@ -2122,8 +2127,16 @@ fn (t &Transformer) parse_sql_transform_stmts(tokens []string) ?[]SqlTransformSt
 			is_dynamic := tokens[i] == 'dynamic'
 			start := if is_dynamic { i + 1 } else { i }
 			end := sql_stmt_end(tokens, if is_dynamic { i + 2 } else { i + 1 })
-			stmt := t.parse_sql_select_stmt(tokens[start..end], is_dynamic) or { return none }
-			stmts << stmt
+			stmt_tokens := tokens[start..end]
+			stmt := t.parse_sql_select_stmt(stmt_tokens, is_dynamic) or {
+				// Full-SQL statements are lowered from `stmt.tokens` later.
+				if is_dynamic || !sql_has_full_feature(stmt_tokens) { return none }
+				t.sql_full_select_stmt(stmt_tokens, 0) or { return none }
+			}
+			stmts << SqlTransformStmt{
+				...stmt
+				tokens: stmt_tokens
+			}
 			i = end
 			continue
 		}
@@ -2160,9 +2173,20 @@ fn sql_stmt_end(tokens []string, start int) int {
 				depth--
 			}
 		}
-		if depth == 0 && sql_token_starts_stmt(tokens, i) { return i }
+		if depth == 0 && sql_token_starts_stmt(tokens, i) && !sql_token_follows_set_op(tokens, i) {
+			return i
+		}
 	}
 	return tokens.len
+}
+
+// sql_token_follows_set_op reports whether tokens[idx] is the right-hand SELECT
+// of `union`, `union all`, `intersect` or `except`, which continues the query.
+fn sql_token_follows_set_op(tokens []string, idx int) bool {
+	if idx < 1 || tokens[idx] != 'select' { return false }
+	prev := tokens[idx - 1]
+	if prev in ['union', 'intersect', 'except'] { return true }
+	return prev == 'all' && idx >= 2 && tokens[idx - 2] == 'union'
 }
 
 fn sql_token_starts_stmt(tokens []string, idx int) bool {

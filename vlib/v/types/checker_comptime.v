@@ -13023,7 +13023,8 @@ fn (mut tc TypeChecker) check_sql_order_by_constraint(id flat.NodeId, node flat.
 			continue
 		}
 		// Tokens may be split as `random ( )` instead of `random()`.
-		if i + 3 < tokens.len && tokens[i + 3] == '(' {
+		// Calls with arguments are not lowered, so they stay an error.
+		if i + 4 < tokens.len && tokens[i + 3] == '(' && tokens[i + 4] == ')' {
 			continue
 		}
 		message :=

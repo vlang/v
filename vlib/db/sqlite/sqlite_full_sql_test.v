@@ -420,3 +420,64 @@ fn test_group_by_resolves_mapped_identifiers() {
 	}!
 	assert rows.len == 3, 'plan mapped query should return 3 rows, got ${rows.len}'
 }
+
+struct FullSqlOther {
+	id   int @[primary; sql: serial]
+	name string
+}
+
+fn test_group_by_followed_by_select_keeps_statements_apart() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+	sql db {
+		create table FullSqlOther
+	}!
+	other := FullSqlOther{
+		name: 'other'
+	}
+	sql db {
+		insert other into FullSqlOther
+	}!
+	rows := sql db {
+		select from FullSqlItem where id > 0 group by title
+		select from FullSqlOther where id > 0
+	}!
+	assert rows.len == 1
+	assert rows[0].name == 'other'
+}
+
+fn test_insert_followed_by_full_select() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+	item := FullSqlItem{
+		title: 'delta'
+	}
+	rows := sql db {
+		insert item into FullSqlItem
+		select from FullSqlItem where id in (select id from FullSqlItem where title == 'delta')
+	}!
+	assert rows.len == 1
+	assert rows[0].title == 'delta'
+	assert rows[0].id == 4
+}
+
+fn test_group_by_after_plain_select_in_block() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	setup_full_sql_items(mut db)
+	rows := sql db {
+		select from FullSqlItem where id == 1
+		select title from FullSqlItem where id > 1 group by title order by title desc
+	}!
+	assert rows.len == 2
+	assert rows[0].title == 'gamma'
+	assert rows[1].title == 'beta'
+}
