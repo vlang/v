@@ -572,3 +572,48 @@ fn caller(p &int) &int { return outer()(p) }
 		assert tc.errors.len == 0, tc.errors.str()
 	}
 }
+
+fn test_ownership_prescan_rounds_keep_shared_interner_types() {
+	$if ownership ? {
+		// The driver turns scoped workers off for programs with missing imports, so
+		// a round must not get its own arena: its fork shares tc's interner, and types
+		// interned during the round would be freed while tc still refers to them.
+		for scoped in [false, true] {
+			mut p := parser.Parser.new(pref.new_preferences())
+			a := p.parse_text('interned.v', 'module main
+fn leaf(p &int, m map[u16][]i8) &int { return p }
+fn middle(p &int, m map[u16][]i8) &int { return leaf(p, m) }
+fn outer(p &int, q []map[i8]&u16) &int {
+	mut local := map[u32][]&i16{}
+	local[1] = []&i16{}
+	return middle(p, map[u16][]i8{})
+}
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			mut tc := TypeChecker.new(a)
+			tc.scope_parallel_check_workers = scoped
+			tc.collect(a)
+			items := tc.ownership_fn_scan_items()
+			assert items.len == 3
+			tc.ownership_prescan_fn_returns(items, 4)
+			tc.ownership_prescan_owned_call_params(items, 4)
+			assert tc.errors.len == 0, tc.errors.str()
+			$if prealloc {
+				// Reuse any arena storage that a round may have released.
+				reuse := unsafe { prealloc_scope_begin() }
+				mut junk := []string{}
+				for i in 0 .. 4000 {
+					junk << 'x'.repeat(48) + i.str()
+				}
+				assert junk.len == 4000
+				unsafe { prealloc_scope_end(reuse) }
+			}
+			for name in ['leaf', 'middle', 'outer'] {
+				assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
+			}
+			assert tc.parse_type(flat.source_type_id('map[u16][]i8')).name() == 'map[u16][]i8'
+			assert tc.parse_type(flat.source_type_id('[]map[i8]&u16')).name() == '[]map[i8]&u16'
+			assert tc.parse_type(flat.source_type_id('map[u32][]&i16')).name() == 'map[u32][]&i16'
+		}
+	}
+}

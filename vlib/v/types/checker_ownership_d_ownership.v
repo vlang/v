@@ -4537,11 +4537,12 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 		// One round allocates a fresh set of maps for every function. Keep those
 		// scratch allocations in a disposable arena, and promote only the inferred
 		// results before releasing it; otherwise a round over ~18k functions stays
-		// live for the whole compilation in a `-prealloc` compiler.
+		// live for the whole compilation in a `-prealloc` compiler. The round can
+		// only use its own arena when forks get private interners; otherwise types
+		// interned by the round would be freed while tc's interner still holds them.
 		mut r := tc
-		mut round_scope := voidptr(0)
-		$if prealloc {
-			round_scope = unsafe { prealloc_scope_begin() }
+		round_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
+		if round_scope != unsafe { nil } {
 			r = tc.ownership_prescan_round_fork()
 			// Retain dependencies recorded in earlier rounds: later rounds scan only
 			// pending functions, so callers that are not scanned this round must
@@ -4585,11 +4586,9 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				changed_items << item_idx
 			}
 		}
-		$if prealloc {
-			// Detach before building the next round's state so those allocations
-			// go to the parent arena; the scope's storage stays readable until freed.
-			unsafe { prealloc_scope_leave(round_scope) }
-		}
+		// Detach before building the next round's state so those allocations
+		// go to the parent arena; the scope's storage stays readable until freed.
+		check_worker_scope_leave(round_scope)
 		mut done := not_converged_idx >= 0
 		mut next_pending := pending
 		if !done {
@@ -4619,11 +4618,11 @@ fn (mut tc TypeChecker) ownership_prescan_fn_returns(items []OwnershipFnScanItem
 				}
 			}
 		}
-		$if prealloc {
+		if round_scope != unsafe { nil } {
 			tc.ownership_return_edges = r.ownership_return_edges.clone()
 			tc.ownership_prescan_round_promote(r)
 			tc.ownership_merge_parallel_check_worker(r)
-			unsafe { prealloc_scope_free_after(round_scope) }
+			check_worker_scope_free(round_scope)
 		}
 		if done {
 			break
@@ -7019,9 +7018,9 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 	for {
 		rounds++
 		mut r := tc
-		mut round_scope := voidptr(0)
-		$if prealloc {
-			round_scope = unsafe { prealloc_scope_begin() }
+		// See ownership_prescan_fn_returns: a round arena needs private fork interners.
+		round_scope := check_worker_scope_begin(tc.scope_parallel_check_workers)
+		if round_scope != unsafe { nil } {
 			r = tc.ownership_prescan_round_fork()
 		}
 		r.ownership_param_changed_items = []bool{len: items.len}
@@ -7045,9 +7044,7 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 			r.ownership_prescan_fn_owned_call_params(item.name, r.a.nodes[item.idx])
 		}
 		r.ownership_param_track_changes = false
-		$if prealloc {
-			unsafe { prealloc_scope_leave(round_scope) }
-		}
+		check_worker_scope_leave(round_scope)
 		mut done := not_converged_idx >= 0
 		mut next_pending := pending
 		if !done {
@@ -7064,10 +7061,10 @@ fn (mut tc TypeChecker) ownership_prescan_owned_call_params(items []OwnershipFnS
 				next_pending = r.ownership_param_changed_items.clone()
 			}
 		}
-		$if prealloc {
+		if round_scope != unsafe { nil } {
 			tc.ownership_prescan_round_promote(r)
 			tc.ownership_merge_parallel_check_worker(r)
-			unsafe { prealloc_scope_free_after(round_scope) }
+			check_worker_scope_free(round_scope)
 		}
 		if done {
 			break
