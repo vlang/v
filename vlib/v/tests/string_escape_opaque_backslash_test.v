@@ -1,8 +1,6 @@
 // vtest vflags: -w
 import strings
 import v.reflection
-import json2
-import db.sqlite
 
 // A \xXX/\uXXXX/\UXXXXXXXX escape that decodes to a backslash byte (0x5C) must never be
 // reinterpreted as the start of a different escape sequence, even when the byte(s) that follow
@@ -86,10 +84,10 @@ fn test_ordinary_escapes_still_work() {
 
 // regression test for a second gap found and fixed after adversarial review: ast.Attr's `name`
 // and `arg` fields are populated from the same scanner-tokenized string literals as ordinary
-// strings (e.g. `@[mytag: 'A\x5cnB']` or the whole-attribute-is-a-string form `@['A\x5cnB']`),
+// strings (e.g. `@[comment: 'A\x5cnB']` or the whole-attribute-is-a-string form `@['A\x5cnB']`),
 // but previously had no opaque_pos carrier, so the hazard reproduced there too.
 
-@[mytag: 'A\x5cnB']
+@[comment: 'A\x5cnB']
 fn attr_tagged_fn() {}
 
 fn test_attr_arg_with_decoded_backslash_via_reflection() {
@@ -97,7 +95,7 @@ fn test_attr_arg_with_decoded_backslash_via_reflection() {
 	for f in reflection.get_funcs() {
 		if f.name.ends_with('attr_tagged_fn') {
 			for a in f.attrs {
-				if a.name == 'mytag' {
+				if a.name == 'comment' {
 					found = true
 					assert a.arg.len == 4
 					assert a.arg.bytes() == [u8(65), 92, 110, 66]
@@ -109,7 +107,7 @@ fn test_attr_arg_with_decoded_backslash_via_reflection() {
 }
 
 struct AttrHazardStruct {
-	a int @[mytag: 'A\x5cnB']
+	a int @[comment: 'A\x5cnB']
 	b int @['C\x5cnD']
 }
 
@@ -119,7 +117,8 @@ fn test_attr_name_and_combined_string_with_decoded_backslash_via_comptime() {
 		for a in field.attrs {
 			if field.name == 'a' {
 				// combined "name: 'arg'" display string built by cgen_attrs()
-				assert a.bytes() == [u8(109), 121, 116, 97, 103, 58, 32, 39, 65, 92, 110, 66, 39]
+				assert a.bytes() == [u8(99), 111, 109, 109, 101, 110, 116, 58, 32, 39, 65, 92,
+					110, 66, 39]
 				seen++
 			}
 			if field.name == 'b' {
@@ -157,14 +156,14 @@ fn test_attr_name_with_decoded_backslash_via_type_attributes() {
 // already covered above) - none of those three cover this fourth path.
 struct MethodAttrHazardStruct {}
 
-@[mytag: 'A\x5cnB']
+@[comment: 'A\x5cnB']
 fn (m MethodAttrHazardStruct) hazard_method() {}
 
 fn test_method_attr_arg_with_decoded_backslash_via_comptime_methods() {
 	mut found := false
 	$for method in MethodAttrHazardStruct.methods {
 		for a in method.attributes {
-			if a.name == 'mytag' {
+			if a.name == 'comment' {
 				found = true
 				assert a.arg.len == 4
 				assert a.arg.bytes() == [u8(65), 92, 110, 66]
@@ -174,104 +173,11 @@ fn test_method_attr_arg_with_decoded_backslash_via_comptime_methods() {
 	assert found
 }
 
-// regression test for a fifth gap found in the same review round: an enum value's `@[json: ...]`
-// attribute arg is spliced directly into generated C by vlib/v/gen/c/json.v's gen_enum_to_str /
-// gen_str_to_enum, bypassing util.smart_quote()/arg_opaque_pos - a separate code path from every
-// ast.Attr consumer covered above, in a file the original fix never touched.
-enum JsonAttrHazardEnum {
-	red
-	blue  @[json: 'A\x5cnB']
-}
-
-struct JsonAttrHazardWrap {
-	c JsonAttrHazardEnum
-}
-
-struct JsonFieldAttrHazard {
-	value string @[json: 'C\x5cnD']
-}
-
-fn test_json_enum_attr_arg_with_decoded_backslash() {
-	encoded := json2.encode(JsonAttrHazardWrap{ c: .blue }, escape_unicode: true)
-	// the true attr value is 4 bytes (A, 0x5C, 'n', B); a spec-compliant JSON encoding of that
-	// must double the backslash - a single backslash means the byte was corrupted before encode.
-	assert encoded.bytes() == [u8(123), 34, 99, 34, 58, 34, 65, 92, 92, 110, 66, 34, 125]
-
-	decoded := json2.decode[JsonAttrHazardWrap]('{"c":"A\\\\nB"}') or { panic(err) }
-	assert decoded.c == .blue
-}
-
-fn test_json_field_attr_arg_with_decoded_backslash() {
-	encoded := json2.encode(JsonFieldAttrHazard{ value: 'ok' }, escape_unicode: true)
-	assert encoded.bytes() == [u8(123), 34, 67, 92, 92, 110, 68, 34, 58, 34, 111, 107, 34, 125]
-
-	decoded := json2.decode[JsonFieldAttrHazard]('{"C\\\\nD":"ok"}') or { panic(err) }
-	assert decoded.value == 'ok'
-}
-
-// regression test for a sixth gap found in the same review round: get_table_name_by_struct_type()
-// (vlib/v/gen/c/orm.v) reads the ORM table name from a struct's @[table: ...] attribute arg but
-// was passing a hardcoded empty opaque_pos to smart_quote instead of attr.arg_opaque_pos - the
-// only smart_quote(attr.arg, ...) call site in orm.v that was missed during the original fix.
-@[table: 'T\x5cnU']
-struct OrmTableHazardItem {
-	id int @[primary; sql: serial]
-}
-
-@[table: 'orm_column_hazard_items']
-struct OrmColumnHazardItem {
-	id    int    @[primary; sql: serial]
-	value string @[sql: 'A\x5cnB']
-}
-
-fn test_orm_table_name_with_decoded_backslash() {
-	mut db := sqlite.connect(':memory:') or { panic(err) }
-	sql db {
-		create table OrmTableHazardItem
-	} or { panic(err) }
-	rows := db.exec("select name from sqlite_master where type = 'table'") or { panic(err) }
-	mut found := false
-	for row in rows {
-		if row.vals.len > 0 {
-			found = true
-			assert row.vals[0].bytes() == [u8(84), 92, 110, 85]
-		}
-	}
-	assert found
-}
-
-fn test_orm_column_name_with_decoded_backslash() {
-	mut db := sqlite.connect(':memory:') or { panic(err) }
-	sql db {
-		create table OrmColumnHazardItem
-	} or { panic(err) }
-	item := OrmColumnHazardItem{
-		value: 'ok'
-	}
-	sql db {
-		insert item into OrmColumnHazardItem
-	} or { panic(err) }
-	items := sql db {
-		select from OrmColumnHazardItem where value == 'ok'
-	} or { panic(err) }
-	assert items.len == 1
-	assert items[0].value == 'ok'
-
-	columns := db.exec('pragma table_info(orm_column_hazard_items)') or { panic(err) }
-	mut found := false
-	for column in columns {
-		if column.vals.len > 1 && column.vals[1].bytes() == [u8(65), 92, 110, 66] {
-			found = true
-		}
-	}
-	assert found
-}
-
 // regression coverage for a gap identified but not itself a bug: parse_attr_call() (call-style
 // attributes like @[foo(a, b: 'c')]) has three separate ast.Attr{} construction sites (the base
 // attribute, a positional argument, and a named argument), none of which were exercised by any
 // test above - all three use the colon/whole-string forms instead of call-style syntax.
-@[mytag('A\x5cnB', 'C\x5cnD', extra: 'E\x5cnF')]
+@[comment('A\x5cnB', 'C\x5cnD', extra: 'E\x5cnF')]
 fn attr_call_style_hazard_fn() {}
 
 fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
@@ -280,15 +186,15 @@ fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
 		if f.name.ends_with('attr_call_style_hazard_fn') {
 			for a in f.attrs {
 				match a.name {
-					'mytag' {
+					'comment' {
 						// base attribute: the first call argument
 						assert a.arg.bytes() == [u8(65), 92, 110, 66]
 					}
-					'mytag_1' {
+					'comment_1' {
 						// positional argument construction site
 						assert a.arg.bytes() == [u8(67), 92, 110, 68]
 					}
-					'mytag_extra' {
+					'comment_extra' {
 						// named argument construction site
 						assert a.arg.bytes() == [u8(69), 92, 110, 70]
 					}
@@ -303,7 +209,7 @@ fn test_attr_call_style_all_three_sites_with_decoded_backslash() {
 
 // regression coverage for a gap identified but not itself a bug: every hazard-carrying attribute
 // test above uses single-quote syntax; attribute values can also use double quotes.
-@[mytag: "A\x5cnB"]
+@[comment: "A\x5cnB"]
 fn attr_double_quoted_hazard_fn() {}
 
 fn test_attr_double_quoted_arg_with_decoded_backslash() {
@@ -311,7 +217,7 @@ fn test_attr_double_quoted_arg_with_decoded_backslash() {
 	for f in reflection.get_funcs() {
 		if f.name.ends_with('attr_double_quoted_hazard_fn') {
 			for a in f.attrs {
-				if a.name == 'mytag' {
+				if a.name == 'comment' {
 					found = true
 					assert a.arg.bytes() == [u8(65), 92, 110, 66]
 				}

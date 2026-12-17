@@ -2,7 +2,7 @@ import os
 import v.cmdexec
 import v.tempname
 
-const selfhost_regression_dir = os.join_path(os.real_path(os.vtmp_dir()), 'v3_selfhost_transform_${tempname.unique_token()}')
+const selfhost_regression_dir = os.join_path(os.real_path(os.vtmp_dir()), 'v_selfhost_transform_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir(selfhost_regression_dir) or { panic(err) }
@@ -19,8 +19,8 @@ fn compile_selfhost_regression(source string, output string) os.Result {
 }
 
 fn selfhost_regression_run(name string, source string) string {
-	src := os.join_path(selfhost_regression_dir, 'v3_selfhost_regression_${name}.v')
-	bin := os.join_path(selfhost_regression_dir, 'v3_selfhost_regression_${name}')
+	src := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}.v')
+	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}')
 	os.write_file(src, source) or { panic(err) }
 	compile := compile_selfhost_regression(src, bin)
 	assert compile.exit_code == 0, compile.output
@@ -203,7 +203,7 @@ fn main() {
 
 fn test_static_method_pseudo_variables_use_source_name() {
 	name := 'static_method_pseudo_vars'
-	src := os.join_path(selfhost_regression_dir, 'v3_selfhost_regression_${name}.v')
+	src := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_${name}.v')
 	source_path_literal := src.replace('\\', '\\\\')
 	out := selfhost_regression_run(name, 'struct Cache__static__State {}
 
@@ -472,7 +472,7 @@ fn main() {
 // method and a value-branch argument makes the ordering guards snapshot the type name as a
 // receiver (`void __order_snapshot_0 = shapes__Box;`).
 fn test_module_qualified_static_assoc_call_with_branch_argument() {
-	root := os.join_path(selfhost_regression_dir, 'v3_selfhost_regression_static_assoc')
+	root := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_static_assoc')
 	os.mkdir_all(os.join_path(root, 'shapes')) or { panic(err) }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'selfhost_regression_static_assoc' }\n") or {
 		panic(err)
@@ -521,7 +521,7 @@ fn main() {
 	println("\${c.w}-\${c.h}")
 }
 ') or { panic(err) }
-	bin := os.join_path(selfhost_regression_dir, 'v3_selfhost_regression_static_assoc_bin')
+	bin := os.join_path(selfhost_regression_dir, 'v_selfhost_regression_static_assoc_bin')
 	compile := compile_selfhost_regression(main_path, bin)
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

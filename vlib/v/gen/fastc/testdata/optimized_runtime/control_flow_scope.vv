@@ -1,0 +1,18 @@
+module main
+__global finished int
+fn branch(fail bool) int {
+	defer { finished++ }
+	if fail { goto cleanup }
+	return 7
+	cleanup:
+	return 9
+}
+fn main() {
+	mut total := 0
+	value := 100
+	unsafe { value := 3; total += value }
+	unsafe { value := 4; total += value }
+	assert total == 7 && value == 100
+	assert branch(false) == 7 && finished == 1
+	assert branch(true) == 9 && finished == 2
+}

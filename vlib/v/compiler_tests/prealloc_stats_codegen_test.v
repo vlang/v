@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_prealloc_stats_i64_atomics_are_defined() {
-	root := os.join_path(os.vtmp_dir(), 'v3_prealloc_stats_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_prealloc_stats_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')

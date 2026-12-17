@@ -224,6 +224,7 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.continue_labels = map[string]BlockID{}
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
+	w.defer_body_enabled = map[flat.NodeId]bool{}
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}
@@ -280,7 +281,7 @@ fn (mut b Builder) run_function_jobs(mut jobs []FunctionJob) {
 	thread_count := b.function_worker_count(jobs.len)
 	if thread_count == 0 {
 		for job in jobs {
-			b.build_function(b.a.nodes[job.node_index], job.module_name)
+			b.build_function(job.node_index, job.module_name)
 		}
 		return
 	}
@@ -360,7 +361,7 @@ fn (mut worker FunctionWorker) build_job(job FunctionJob) FunctionFragment {
 	m.fragment_value_start = m.values.len
 	m.function_consts.clear()
 	b.spawn_counter = 0
-	b.build_function(b.a.nodes[job.node_index], job.module_name)
+	b.build_function(job.node_index, job.module_name)
 	if m.target.ptr_size == 8 {
 		// Per function work that only touches the function's own range belongs
 		// in the worker instead of a serial pass over the whole program.

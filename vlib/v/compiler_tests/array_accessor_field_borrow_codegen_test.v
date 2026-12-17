@@ -5,11 +5,11 @@ import v.tempname
 
 const array_accessor_borrow_vexe = @VEXE
 const array_accessor_borrow_tests_dir = os.dir(@FILE)
-const array_accessor_borrow_v3_dir = os.dir(array_accessor_borrow_tests_dir)
-const array_accessor_borrow_vlib_dir = os.dir(array_accessor_borrow_v3_dir)
-const array_accessor_borrow_v3_src = os.join_path(array_accessor_borrow_v3_dir, 'v.v')
+const array_accessor_borrow_v_dir = os.dir(array_accessor_borrow_tests_dir)
+const array_accessor_borrow_vlib_dir = os.dir(array_accessor_borrow_v_dir)
+const array_accessor_borrow_v_src = os.join_path(array_accessor_borrow_v_dir, 'v.v')
 
-const array_accessor_borrow_tmp_dir = os.join_path(os.vtmp_dir(), 'v3_array_accessor_borrow_${tempname.unique_token()}')
+const array_accessor_borrow_tmp_dir = os.join_path(os.vtmp_dir(), 'v_array_accessor_borrow_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir(array_accessor_borrow_tmp_dir) or { panic(err) }
@@ -20,7 +20,7 @@ fn testsuite_end() {
 }
 
 fn tmp_array_accessor_borrow_path(name string) string {
-	return os.join_path(array_accessor_borrow_tmp_dir, 'v3_${name}')
+	return os.join_path(array_accessor_borrow_tmp_dir, 'v_${name}')
 }
 
 fn tmp_array_accessor_borrow_executable_path(name string) string {
@@ -38,7 +38,7 @@ fn assert_clean_borrow_build(compile os.Result) {
 	assert !compile.output.contains('C compilation failed'), compile.output
 }
 
-fn run_v3_array_accessor_borrow_module(name string, module_src string, main_src string) string {
+fn run_v_array_accessor_borrow_module(name string, module_src string, main_src string) string {
 	proj_dir := tmp_array_accessor_borrow_path(name)
 	mod_dir := os.join_path(proj_dir, 'mymod')
 	os.mkdir_all(mod_dir) or { panic(err) }
@@ -60,7 +60,7 @@ fn run_v3_array_accessor_borrow_module(name string, module_src string, main_src 
 // the element type owns heap data and has no `clone()` method. This mirrors the HPACK
 // dynamic table (`net.http` / `net.quic`) that `v new --web` pulls in via `veb`.
 fn test_first_last_field_borrow_in_main_and_imported_module() {
-	output := run_v3_array_accessor_borrow_module('field_borrows', 'module mymod\n\nstruct Entry {\n\tname  string\n\tvalue string\n\tsize  int\n}\n\npub struct Tbl {\nmut:\n\tentries []Entry\n\ttotal   int\n}\n\npub fn (mut t Tbl) add(name string, value string) {\n\tsz := name.len + value.len + 32\n\tfor t.entries.len > 0 && t.total + sz > 100 {\n\t\tt.total -= t.entries.last().size\n\t\tt.entries.delete_last()\n\t}\n\tt.entries.insert(0, Entry{ name: name, value: value, size: sz })\n\tt.total += sz\n}\n\npub fn (t &Tbl) total() int {\n\treturn t.total\n}\n', "module main
+	output := run_v_array_accessor_borrow_module('field_borrows', 'module mymod\n\nstruct Entry {\n\tname  string\n\tvalue string\n\tsize  int\n}\n\npub struct Tbl {\nmut:\n\tentries []Entry\n\ttotal   int\n}\n\npub fn (mut t Tbl) add(name string, value string) {\n\tsz := name.len + value.len + 32\n\tfor t.entries.len > 0 && t.total + sz > 100 {\n\t\tt.total -= t.entries.last().size\n\t\tt.entries.delete_last()\n\t}\n\tt.entries.insert(0, Entry{ name: name, value: value, size: sz })\n\tt.total += sz\n}\n\npub fn (t &Tbl) total() int {\n\treturn t.total\n}\n', "module main
 
 import mymod
 
@@ -134,22 +134,22 @@ fn main() {
 // The in-place borrow only fires with the ownership checker (`-d ownership`); it is where
 // the accessor would otherwise take its independent-clone path. These cases exercise that
 // path directly. The build compiler must itself embed the ownership checker.
-fn build_v3_array_accessor_borrow_ownership() ?string {
+fn build_v_array_accessor_borrow_ownership() ?string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
 	if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(array_accessor_borrow_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(array_accessor_borrow_v_src) {
 		return os.real_path(shared)
 	}
-	v3_bin := tmp_array_accessor_borrow_executable_path('array_accessor_borrow_ownership')
-	if os.is_executable(v3_bin) {
-		return v3_bin
+	v_bin := tmp_array_accessor_borrow_executable_path('array_accessor_borrow_ownership')
+	if os.is_executable(v_bin) {
+		return v_bin
 	}
 	build :=
 		os.exec([array_accessor_borrow_vexe, '-gc', 'none', '-d', 'ownership', '-path',
-			'${array_accessor_borrow_vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin,
-			array_accessor_borrow_v3_src])
+			'${array_accessor_borrow_vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin,
+			array_accessor_borrow_v_src])
 	if build.exit_code != 0 {
-		os.rm(v3_bin) or {}
+		os.rm(v_bin) or {}
 	}
 	if build.output.contains('ownership support is not compiled into this v3 executable') {
 		// The bootstrap compiler running this test lacks the ownership checker, so it
@@ -157,22 +157,22 @@ fn build_v3_array_accessor_borrow_ownership() ?string {
 		return none
 	}
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
-fn compile_v3_ownership_program(v3_bin string, name string, src string, extra_args string) os.Result {
+fn compile_v3_ownership_program(v_bin string, name string, src string, extra_args string) os.Result {
 	src_path := '${tmp_array_accessor_borrow_path(name)}.v'
 	bin_path := tmp_array_accessor_borrow_path('${name}_bin')
 	os.write_file(src_path, src) or { panic(err) }
-	return os.exec([v3_bin, '-ownership', '-d', 'ownership', '-no-parallel',
+	return os.exec([v_bin, '-ownership', '-d', 'ownership', '-no-parallel',
 		...(os.split_args(extra_args) or { panic(err) }), '-o', bin_path, src_path])
 }
 
-fn compile_v3_uncloneable_array_ownership_program(v3_bin string, name string, src string, extra_args string) os.Result {
+fn compile_v_uncloneable_array_ownership_program(v_bin string, name string, src string, extra_args string) os.Result {
 	e_decl := 'struct E {'
 	assert src.count(e_decl) == 1
 	uncloneable_src := 'interface Drop {\nmut:\n\tdrop()\n}\n\n' + src.replace_once(e_decl, 'struct E implements Drop {') + '\nfn (mut value E) drop() {}\n'
-	return compile_v3_ownership_program(v3_bin, name, uncloneable_src, extra_args)
+	return compile_v3_ownership_program(v_bin, name, uncloneable_src, extra_args)
 }
 
 // These consumers can borrow the element for the string field read.
@@ -318,8 +318,8 @@ fn check_string_consumers() {
 // a pointer, or a nested pointer would let the borrow outlive the array.
 // The nested pointer case uses an aggregate with no destructor.
 fn test_owned_array_element_escapes_are_rejected() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_array_element_escapes', "struct E {
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_array_element_escapes', "struct E {
 	name string
 	size int
 }
@@ -425,8 +425,8 @@ fn assert_independent_array_element_errors(compile os.Result, locations []string
 }
 
 fn test_owned_string_consumers_reject_mutating_overloads() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_string_consumers_with_mutating_overloads', "struct E {
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_string_consumers_with_mutating_overloads', "struct E {
 	name string
 }
 
@@ -538,7 +538,7 @@ fn main() {
 }
 
 fn test_owned_borrows_with_explicit_mutating_calls_are_rejected() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
 	src := "struct E {
 	name string
 }
@@ -660,7 +660,7 @@ fn main() {
 }
 
 " + array_accessor_borrow_mutating_siblings_src
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_borrows_with_mutating_calls', src, '-nocolor')
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_borrows_with_mutating_calls', src, '-nocolor')
 	// Locations include the prepended Drop interface.
 	assert_independent_array_element_errors(compile, ['16:9', '30:18', '39:9', '64:53', '69:10',
 		'80:48', '90:45', '148:10', '152:24', '156:28', '160:22', '164:24', '168:21', '172:31',
@@ -668,8 +668,8 @@ fn main() {
 }
 
 fn test_owned_field_overloaded_comparison_and_index_are_rejected() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_field_overloaded_operators', "struct Name {
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_field_overloaded_operators', "struct Name {
 	text string
 }
 
@@ -713,8 +713,8 @@ fn main() {
 }
 
 fn test_owned_comparison_and_membership_reject_mutating_equality() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_mutating_equality_overloads', "struct Name {
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_mutating_equality_overloads', "struct Name {
 	text string
 }
 
@@ -1016,7 +1016,7 @@ fn check_mutating_siblings() {
 // Indexing and chained length reads can borrow the original element. A length
 // read can also share an initializer or call with stable fields or arguments.
 fn test_owned_array_accessor_consumers_run() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
 	src := array_accessor_borrow_string_consumers_src + "
 struct E {
 	name string
@@ -1198,7 +1198,7 @@ fn main() {
 	check_string_consumers()
 }
 "
-	compile := compile_v3_ownership_program(v3_bin, 'owned_array_accessor_consumers', src, '-enable-globals')
+	compile := compile_v3_ownership_program(v_bin, 'owned_array_accessor_consumers', src, '-enable-globals')
 	assert_clean_borrow_build(compile)
 	bin_path := tmp_array_accessor_borrow_path('owned_array_accessor_consumers_bin')
 	run := os.exec([bin_path])
@@ -1207,8 +1207,8 @@ fn main() {
 }
 
 fn test_owned_scalar_borrows_with_implicit_mutations_are_rejected() {
-	v3_bin := build_v3_array_accessor_borrow_ownership() or { return }
-	compile := compile_v3_uncloneable_array_ownership_program(v3_bin, 'owned_scalar_implicit_mutations', "struct E {
+	v_bin := build_v_array_accessor_borrow_ownership() or { return }
+	compile := compile_v_uncloneable_array_ownership_program(v_bin, 'owned_scalar_implicit_mutations', "struct E {
 	name string
 }
 

@@ -1,0 +1,14 @@
+vlib/v/checker/tests/operator_overloading_comparison_return_type.vv:5:27: error: operator `==` must return `bool`
+    3 | }
+    4 |
+    5 | fn (a Token) == (b Token) int {
+      |                           ~~~
+    6 |     return a.n - b.n
+    7 | }
+vlib/v/checker/tests/operator_overloading_comparison_return_type.vv:11:26: error: operator `<` must return `bool`
+    9 | type Truth = bool
+   10 |
+   11 | fn (a Token) < (b Token) Truth {
+      |                          ~~~~~
+   12 |     return Truth(a.n < b.n)
+   13 | }
