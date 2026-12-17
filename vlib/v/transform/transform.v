@@ -8619,6 +8619,8 @@ fn (t &Transformer) try_heap_escaping_amp(node Node, rhs_id NodeId) bool {
 	amp_child := t.first_child(rhs)
 	amp_node := t.node_value(amp_child)
 	if amp_node.kind != .ident { return false }
+	// A static local lives for the whole program, so its address never needs a heap copy.
+	if t.local_is_static(amp_node.value_text()) { return false }
 	// The source local was moved to the heap at its declaration: the alias is now just that
 	// `&T` pointer (handled below), regardless of its rewritten pointer type. Under a
 	// smartcast `&v` is the address of the narrowed value inside `v`, not of `v` itself.
@@ -15443,6 +15445,11 @@ fn (t &Transformer) selector_root_is_local(id NodeId) bool {
 	}
 	root_type := t.automatic_local_type(cur.value_text()) or { return false }
 	return root_type != 0 && !address_expr_base_is_indirect_storage(root_type)
+}
+
+fn (t &Transformer) local_is_static(name string) bool {
+	i := t.var_type_index(name)
+	return i >= 0 && t.var_types[i].is_static_local
 }
 
 fn (t &Transformer) automatic_local_type(name string) ?u32 {
