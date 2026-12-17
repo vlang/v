@@ -286,9 +286,23 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 }
 
 fn test_formatter_keeps_generic_anonymous_return_layout() {
-	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	source := 'comptime fn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
 	out := vfmt('anon_struct_return', source)
 	assert out == source, out
+}
+
+fn test_formatter_keeps_comptime_fn_syntax() {
+	source := 'comptime fn word(bits int) type {\n\treturn u32\n}\n\npub comptime fn twice(x int) int {\n\treturn x * 2\n}\n\n@[inline]\ncomptime fn last[T](a []T) T {\n\treturn a[a.len - 1]\n}\n\ntype Word = \$word(32)\n\nstruct Packet {\n\tdata \$word(64)\n}\n\nconst x = \$twice(3) + \$last[int]([1, 2])\n'
+	out := vfmt('comptime_fn_syntax', source)
+	assert out == source, out
+}
+
+fn test_formatter_rewrites_comptime_attribute_to_keyword() {
+	source := '@[comptime]\nfn word() type {\n\treturn u32\n}\n\n@[comptime; inline]\npub fn twice(x int) int {\n\treturn x * 2\n}\n'
+	expected := 'comptime fn word() type {\n\treturn u32\n}\n\n@[inline]\npub comptime fn twice(x int) int {\n\treturn x * 2\n}\n'
+	out := vfmt('comptime_attribute_to_keyword', source)
+	assert out == expected, out
+	assert vfmt('comptime_attribute_to_keyword_twice', out) == out
 }
 
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {

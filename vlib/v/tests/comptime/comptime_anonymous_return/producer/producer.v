@@ -1,8 +1,7 @@
 module producer
 
 // point_type returns a struct declared in this module.
-@[comptime]
-pub fn point_type() type {
+pub comptime fn point_type() type {
 	return struct {
 	pub:
 		x int
@@ -10,8 +9,7 @@ pub fn point_type() type {
 }
 
 // box_type exposes a generic anonymous layout to another module.
-@[comptime]
-pub fn box_type[T]() type {
+pub comptime fn box_type[T]() type {
 	return struct {
 	pub:
 		value T

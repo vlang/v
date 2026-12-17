@@ -4295,9 +4295,13 @@ fn (mut g Gen) fn_decl(id flat.NodeId) {
 	// A declaration's position starts at its name, after `pub fn (receiver) `.
 	is_inline := contracts.len == 0 && n.kind == .fn_decl && g.braced_body_is_inline(g.source_line_start(n.pos.offset),
 		body, g.a.formatter_node_ends[int(id)] or { n.pos.end })
-	g.emit_attrs(id)
+	is_comptime := n.kind == .fn_decl && g.decl_has_bare_attr(id, 'comptime')
+	g.emit_attrs_except(id, if is_comptime { 'comptime' } else { '' })
 	if n.op == .arrow {
 		g.write('pub ')
+	}
+	if is_comptime {
+		g.write('comptime ')
 	}
 	mut recv := flat.empty_node
 	if params.len > 0 && g.a.node(params[0]).op == .dot {
@@ -5741,10 +5745,23 @@ fn (mut g Gen) directive_stmt(id flat.NodeId) {
 }
 
 fn (mut g Gen) emit_attrs(id flat.NodeId) {
+	g.emit_attrs_except(id, '')
+}
+
+// decl_has_bare_attr reports whether declaration `id` has the argument-free attribute `name`.
+fn (g &Gen) decl_has_bare_attr(id flat.NodeId, name string) bool {
+	attrs := g.attrs[int(id)] or { return false }
+	return name in attrs
+}
+
+// emit_attrs_except writes the attributes of declaration `id`, leaving out the
+// bare attribute `skip`, which the declaration spells as a keyword instead.
+fn (mut g Gen) emit_attrs_except(id flat.NodeId, skip string) {
 	if source := g.attr_sources[int(id)] {
 		groups := formatter_attribute_groups(source)
 		if groups.len > 0 {
-			parts_by_group := groups.map(formatter_attribute_parts(it))
+			parts_by_group := groups.map(formatter_attribute_parts(it).filter(skip == ''
+				|| it.trim_space() != skip))
 			mut schema_names := map[string]bool{}
 			mut has_repeated_schema := false
 			for parts in parts_by_group {
@@ -5781,7 +5798,7 @@ fn (mut g Gen) emit_attrs(id flat.NodeId) {
 			return
 		}
 	}
-	attrs := g.attrs[int(id)] or { []string{} }
+	attrs := (g.attrs[int(id)] or { []string{} }).filter(skip == '' || it != skip)
 	if attrs.len > 0 {
 		g.writeln('@[${attrs.join('; ')}]')
 	}
