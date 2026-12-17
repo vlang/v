@@ -987,6 +987,64 @@ fn test_wasm32_script_constants_reset_module_scope_after_imported_file() {
 	assert false, 'missing script result global'
 }
 
+fn test_cross_module_default_params_do_not_add_an_interface_receiver() {
+	dir := os.join_path(os.vtmp_dir(), 'ssa_cross_module_default_params_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	defaults_source := os.join_path(dir, 'defaults.v')
+	main_source := os.join_path(dir, 'main.v')
+	os.write_file(defaults_source, 'module defaults
+@[params]
+pub struct Params {
+	mode u32 = 0o777
+}
+pub fn describe(path string, params Params) int {
+	return path.len + int(params.mode)
+}
+')!
+	os.write_file(main_source, 'module main
+import defaults
+fn main() {
+	_ := defaults.describe("/tmp")
+}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_files([defaults_source, main_source])
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	mut found := false
+	for function in m.funcs {
+		if function.name != 'main' {
+			continue
+		}
+		for block_id in function.blocks {
+			for value_id in m.blocks[block_id].instrs {
+				instruction := m.instrs[m.values[value_id].index]
+				if instruction.op != .call {
+					continue
+				}
+				callee_value := m.values[instruction.operands[0]]
+				if callee_value.name != 'defaults.describe' {
+					continue
+				}
+				callee := m.funcs[callee_value.index]
+				assert instruction.operands.len == callee.params.len + 1
+				for i, param in callee.params {
+					assert m.values[instruction.operands[i + 1]].typ == m.values[param].typ
+				}
+				found = true
+			}
+		}
+	}
+	assert found
+}
+
 fn native_thread_test_module(name string, source string, detached bool) &Module {
 	path := os.join_path(os.vtmp_dir(), 'v_ssa_thread_${name}_${os.getpid()}.v')
 	defer { os.rm(path) or {} }

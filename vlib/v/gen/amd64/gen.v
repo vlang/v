@@ -87,12 +87,33 @@ pub fn Gen.new_with_options(m &ssa.Module, opts GenOptions) &Gen {
 pub fn (g &Gen) validate_c_extern_calls() ! {
 	// Reject unsupported signatures before a function address is stored or passed
 	// elsewhere and its C provenance is lost by an indirect call.
+	mut instr_values := map[int]int{}
+	for value in g.m.values {
+		if value.kind == .instruction {
+			instr_values[value.index] = value.id
+		}
+	}
+	// users maps function addresses and their bitcasts to the instructions using them.
+	mut users := map[int][]int{}
+	for instr_idx, instr in g.m.instrs {
+		for operand in instr.operands {
+			if operand <= 0 || operand >= g.m.values.len {
+				continue
+			}
+			operand_value := g.m.values[operand]
+			if operand_value.kind == .func_ref || (operand_value.kind == .instruction
+				&& operand_value.index >= 0 && operand_value.index < g.m.instrs.len
+				&& g.m.instrs[operand_value.index].op == .bitcast) {
+				users[operand] << instr_idx
+			}
+		}
+	}
 	for value in g.m.values {
 		if value.kind != .func_ref || value.index < 0 || value.index >= g.m.funcs.len {
 			continue
 		}
 		function := g.m.funcs[value.index]
-		if !function.is_c_extern {
+		if !function.is_c_extern || !g.c_function_address_reaches_v(value.id, instr_values, users) {
 			continue
 		}
 		if g.is_aggregate_type(function.typ) {
@@ -104,23 +125,33 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 				return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
 			}
 		}
+		// Some uses (e.g. a `spawn` packet store) give the address a non-function
+		// type, so fall back to the declaration's own signature.
+		mut ret_type := function.typ
+		mut param_types := function.params.map(g.m.values[it].typ)
 		if value.typ > 0 && value.typ < g.m.type_store.types.len {
 			signature := g.m.type_store.types[value.typ]
 			if signature.kind == .func_t {
-				return_type := g.m.type_store.types[signature.ret_type]
-				if function.is_variadic || return_type.kind == .float_t
-					|| (return_type.kind == .int_t && return_type.width < 64) {
-					return error('amd64: C function addresses with variadic, floating-point or narrow integer return conventions are not supported yet: ${function.name}')
-				}
-				for param_type in signature.params {
-					g.validate_c_callback_type(param_type, function.name)!
-					if g.is_aggregate_type(param_type) {
-						return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
-					}
-					if g.is_float_type(param_type) {
-						return error('amd64: C function addresses with floating-point arguments are not supported yet: ${function.name}')
-					}
-				}
+				ret_type = signature.ret_type
+				param_types = signature.params.clone()
+			}
+		}
+		if ret_type > 0 && ret_type < g.m.type_store.types.len {
+			return_type := g.m.type_store.types[ret_type]
+			if function.is_variadic || return_type.kind == .float_t
+				|| (return_type.kind == .int_t && return_type.width < 64) {
+				return error('amd64: C function addresses with variadic, floating-point or narrow integer return conventions are not supported yet: ${function.name}')
+			}
+		} else if function.is_variadic {
+			return error('amd64: C function addresses with variadic, floating-point or narrow integer return conventions are not supported yet: ${function.name}')
+		}
+		for param_type in param_types {
+			g.validate_c_callback_type(param_type, function.name)!
+			if g.is_aggregate_type(param_type) {
+				return error('amd64: C aggregate arguments are not supported yet: ${function.name}')
+			}
+			if g.is_float_type(param_type) {
+				return error('amd64: C function addresses with floating-point arguments are not supported yet: ${function.name}')
 			}
 		}
 	}
@@ -130,13 +161,18 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 			continue
 		}
 		callee := g.m.values[instr.operands[0]]
+		// A callback returned by C is called from V without C provenance.
 		g.validate_c_callback_type(instr.typ, callee.name)!
 		if g.is_aggregate_type(instr.typ) {
 			return error('amd64: C aggregate return values are not supported yet: ${callee.name}')
 		}
 		for arg_index in 1 .. instr.operands.len {
 			param_type := g.call_param_type(instr, arg_index - 1)
-			g.validate_c_callback_type(param_type, callee.name)!
+			if !g.is_c_function_address_value(instr.operands[arg_index]) {
+				// V functions passed to C keep the V convention: narrow integer
+				// arguments and returns are not extended, so they stay rejected.
+				g.validate_c_callback_type(param_type, callee.name)!
+			}
 			if g.is_aggregate_type(param_type) {
 				return error('amd64: C aggregate arguments are not supported yet: ${callee.name}')
 			}
@@ -144,6 +180,40 @@ pub fn (g &Gen) validate_c_extern_calls() ! {
 	}
 }
 
+fn (g &Gen) is_c_function_address_value(value_id int) bool {
+	mut current := value_id
+	for _ in 0 .. 16 {
+		if current <= 0 || current >= g.m.values.len {
+			return false
+		}
+		value := g.m.values[current]
+		if value.kind == .func_ref {
+			if value.index < 0 || value.index >= g.m.funcs.len {
+				return false
+			}
+			function := g.m.funcs[value.index]
+			return function.is_c_extern && function.name.starts_with('C.')
+		}
+		if value.kind != .instruction || value.index < 0 || value.index >= g.m.instrs.len {
+			return false
+		}
+		instr := g.m.instrs[value.index]
+		if instr.op == .bitcast {
+			current = instr.operands[0]
+			continue
+		}
+		if instr.op == .assign && instr.operands.len > 1 {
+			current = instr.operands.last()
+			continue
+		}
+		return false
+	}
+	return false
+}
+
+// validate_c_callback_type rejects callback signatures whose C convention cannot be
+// lowered. Callbacks use the V-internal convention, which neither extends narrow
+// integers nor passes floats or aggregates the way C does.
 fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string) ! {
 	if typ_id <= 0 || typ_id >= g.m.type_store.types.len {
 		return
@@ -170,6 +240,46 @@ fn (g &Gen) validate_c_callback_type(typ_id ssa.TypeID, name string) ! {
 		}
 		g.validate_c_callback_type(param_type, name)!
 	}
+}
+
+// c_function_address_reaches_v reports whether a C function address may be called
+// from V. Direct calls and addresses passed straight back to C keep their C
+// convention; any other use may end in an indirect call with the V convention.
+fn (g &Gen) c_function_address_reaches_v(value_id int, instr_values map[int]int, users map[int][]int) bool {
+	mut pending := [value_id]
+	mut seen := map[int]bool{}
+	for pending.len > 0 {
+		current := pending.pop()
+		if current in seen {
+			continue
+		}
+		seen[current] = true
+		if seen.len > 64 {
+			return true
+		}
+		for instr_idx in users[current] {
+			instr := g.m.instrs[instr_idx]
+			for operand in instr.operands {
+				if operand != current {
+					continue
+				}
+				// A direct C call (callee or argument) keeps the C convention, since
+				// gen_call routes it through gen_c_extern_call. Bitcast callees,
+				// `go`/`spawn` and indirect calls are validated.
+				if instr.op in [.call, .call_sret] && g.call_is_c_extern(instr) {
+					continue
+				}
+				if instr.op == .bitcast {
+					if result := instr_values[instr_idx] {
+						pending << result
+						continue
+					}
+				}
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // gen emits all functions, data, and relocations for the module.
