@@ -205,3 +205,160 @@ fn test_select_expression_is_a_bool() {
 	assert closed_ok.str() == 'false'
 	assert '${closed_ok}' == 'false'
 }
+
+const num_iterations = 10000
+
+// A result keeps the error a channel was closed with; an option only reports none.
+fn get_val_from_chan(ch chan i64) !i64 {
+	r := <-ch!
+	return r
+}
+
+fn get_opt_val_from_chan(ch chan i64) ?i64 {
+	r := <-ch?
+	return r
+}
+
+// this function gets an array of channels for `i64`
+fn do_rec_calc_send(chs []chan i64, mut sem sync.Semaphore) {
+	mut msg := ''
+	for {
+		mut s := get_val_from_chan(chs[0]) or {
+			msg = err.msg()
+			break
+		}
+		s++
+		chs[1] <- s
+	}
+	assert msg == 'channel closed'
+	sem.post()
+}
+
+fn test_channel_array_mut() {
+	mut chs := [chan i64{}, chan i64{cap: 10}]
+	mut sem := sync.new_semaphore()
+	spawn do_rec_calc_send(chs, mut sem)
+	mut t := i64(100)
+	for _ in 0 .. num_iterations {
+		chs[0] <- t
+		t = <-chs[1]
+	}
+	chs[0].close()
+	sem.wait()
+	assert t == 100 + num_iterations
+}
+
+fn test_channel_close_with_error_propagates_after_buffer_drain() {
+	ch := chan i64{cap: 1}
+	ch <- i64(7)
+	ch.close(error('async failure'))
+	buffered := <-ch
+	assert buffered == i64(7)
+	_ := get_val_from_chan(ch) or {
+		assert err.msg() == 'async failure'
+		return
+	}
+	assert false
+}
+
+fn test_channel_close_propagates_none_through_an_option() {
+	ch := chan i64{cap: 1}
+	ch <- i64(7)
+	ch.close(error('async failure'))
+	assert get_opt_val_from_chan(ch) or { -1 } == i64(7)
+	assert get_opt_val_from_chan(ch) or { -1 } == i64(-1)
+}
+
+fn do_rec(ch chan int, resch chan i64) {
+	mut sum := i64(0)
+	for _ in 0 .. 2000 {
+		sum += <-ch
+	}
+	resch <- sum
+}
+
+fn do_send(ch chan int) {
+	for i in 0 .. 2000 {
+		ch <- i
+	}
+}
+
+fn test_channel_multi_unbuffered() {
+	ch := chan int{}
+	resch := chan i64{}
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	mut sum := i64(0)
+	for _ in 0 .. 4 {
+		sum += <-resch
+	}
+	assert sum == i64(4) * 2000 * (2000 - 1) / 2
+}
+
+fn test_channel_multi_buffered() {
+	ch := chan int{cap: 100}
+	resch := chan i64{}
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_rec(ch, resch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	spawn do_send(ch)
+	mut sum := i64(0)
+	for _ in 0 .. 4 {
+		sum += <-resch
+	}
+	assert sum == i64(4) * 2000 * (2000 - 1) / 2
+}
+
+fn do_rec_i64(ch chan i64, sumch chan i64) {
+	mut sum := i64(0)
+	for _ in 0 .. 30000 {
+		sum += <-ch
+	}
+	sumch <- sum
+}
+
+fn do_send_int(ch chan int) {
+	for i in 0 .. 30000 {
+		ch <- i
+	}
+}
+
+fn test_select() {
+	chi := chan int{cap: 10}
+	recch := chan i64{cap: 10}
+	chsum := chan i64{}
+	spawn do_rec_i64(recch, chsum)
+	spawn do_send_int(chi)
+	mut sum := i64(0)
+	mut sl := i64(0)
+	for _ in 0 .. 60000 + recch.cap {
+		select {
+			ri := <-chi {
+				sum += ri
+			}
+			recch <- sl {
+				sl++
+			}
+		}
+	}
+	// Use Gauß' formula
+	expected_sum := i64(30000) * (30000 - 1) / 2
+	assert sum == expected_sum
+
+	mut sumrec := <-chsum
+	// Empty receive buffer
+	for _ in 0 .. recch.cap {
+		sumrec += <-recch
+	}
+	assert sumrec == i64(30000 + recch.cap) * (30000 + recch.cap - 1) / 2
+}

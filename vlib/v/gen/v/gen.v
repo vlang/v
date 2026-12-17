@@ -1082,7 +1082,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 		}
 		.ident {
 			ident_value := n.value_text()
-			if n.typ_text() == '__v3_formatter_raw' {
+			if n.typ_text() == '__v_formatter_raw' {
 				source := g.a.formatter_sources[int(id)] or { ident_value }
 				g.write(source.trim_space())
 			} else {
@@ -1303,7 +1303,7 @@ fn (mut g Gen) expr(id flat.NodeId) {
 			g.write('/* ${n.kind} */')
 		}
 	}
-	if (n.kind == .sql_expr || n.typ_text() == '__v3_formatter_raw') && int(id) in g.a.formatter_sources {
+	if (n.kind == .sql_expr || n.typ_text() == '__v_formatter_raw') && int(id) in g.a.formatter_sources {
 		g.skip_comments_before(n.pos.end + 1)
 	} else if g.suppress_trailing_comments == 0 {
 		g.emit_trailing_comments(n.pos.end)
@@ -1694,8 +1694,8 @@ fn (mut g Gen) call_expr(id flat.NodeId) {
 	if children.len == 0 {
 		return
 	}
-	if n.value.starts_with('__v3_formatter_isreftype:') && children.len == 2 {
-		form := n.value.all_after('__v3_formatter_isreftype:')
+	if n.value.starts_with('__v_formatter_isreftype:') && children.len == 2 {
+		form := n.value.all_after('__v_formatter_isreftype:')
 		arg := g.a.node(children[1])
 		if form == 'bracket' {
 			g.write('isreftype[${g.type_text(arg.value_text())}]()')
@@ -2712,8 +2712,12 @@ fn (mut g Gen) block_expr(id flat.NodeId) {
 		g.comma_exprs(n)
 		return
 	}
-	prefix := if n.value == 'unsafe' { 'unsafe ' } else { '' }
-	is_compact := if n.value == 'unsafe' {
+	prefix := match n.value {
+		'unsafe' { 'unsafe ' }
+		'comptime' { '\$comptime ' }
+		else { '' }
+	}
+	is_compact := if prefix.len > 0 {
 		stmts.len <= 1 && g.source_block_is_compact(n)
 			&& !g.has_comment_between(n.pos.offset, n.pos.end)
 	} else {
@@ -5957,27 +5961,100 @@ fn (mut g Gen) emit_comments_before(limit int) {
 }
 
 fn (mut g Gen) emit_trailing_comments(end int) {
+	mut prev_end := end
 	for g.comment_i < g.comments.len {
 		comment := g.comments[g.comment_i]
 		if g.trailing_comment_limit >= 0 && comment.pos.offset >= g.trailing_comment_limit {
 			return
 		}
-		if comment.pos.offset < end || g.source_line(comment.pos.offset) != g.source_line(end)
+		if comment.pos.offset < prev_end || g.source_line(comment.pos.offset) != g.source_line(prev_end)
 			|| comment.pos.offset > g.source.len
-			|| g.source[end..comment.pos.offset].trim_space().len > 0 {
+			|| g.source[prev_end..comment.pos.offset].trim_space().len > 0 {
 			return
 		}
-		if g.out.len > 0 && g.out.last_n(1) == '\n' {
+		had_newline := g.out.len > 0 && g.out.last_n(1) == '\n'
+		if had_newline {
 			g.out.go_back(1)
 			g.on_newline = false
 		}
 		if g.out.len > 0 && g.out.last_n(1) !in [' ', '\t', '\n'] {
 			g.write(' ')
 		}
-		g.write_comment(comment.text)
+		// A block comment with code after it on its closing line, as in `f(x /* c */, y)`,
+		// stays inline when the caller has not already ended the statement with a newline.
+		if !had_newline && comment.text.starts_with('/*') && g.code_follows_on_line(comment.pos.end) {
+			g.write_inline_block_comment(comment.text)
+		} else {
+			g.write_comment(comment.text)
+		}
 		g.source_end = comment.pos.end
+		prev_end = comment.pos.end
 		g.comment_i++
 	}
+}
+
+// write_inline_block_comment emits a block comment without a trailing newline so code that
+// follows it on the same line stays on that line.
+fn (mut g Gen) write_inline_block_comment(text string) {
+	if !text.contains('\n') {
+		g.write(text)
+		return
+	}
+	lines := text.split('\n')
+	for i, line in lines {
+		if i == 0 {
+			g.writeln(line)
+		} else if i + 1 < lines.len {
+			g.writeln_verbatim(line)
+		} else {
+			g.out.write_string(line)
+			g.on_newline = false
+		}
+	}
+}
+
+// code_follows_on_line reports whether non-comment code follows `offset` on the same line,
+// skipping any intervening whitespace and subsequent block comments.
+fn (g &Gen) code_follows_on_line(offset int) bool {
+	if offset < 0 || offset > g.source.len {
+		return false
+	}
+	mut i := offset
+	for i < g.source.len {
+		ch := g.source[i]
+		if ch == ` ` || ch == `\t` || ch == `\r` {
+			i++
+			continue
+		}
+		if ch == `\n` {
+			return false
+		}
+		if ch == `/` && i + 1 < g.source.len && g.source[i + 1] == `/` {
+			return false
+		}
+		if ch == `/` && i + 1 < g.source.len && g.source[i + 1] == `*` {
+			mut depth := 1
+			i += 2
+			for i < g.source.len && depth > 0 {
+				if g.source[i] == `/` && i + 1 < g.source.len && g.source[i + 1] == `*`
+					&& !(i + 2 < g.source.len && g.source[i + 2] == `/`) {
+					depth++
+					i += 2
+				} else if g.source[i] == `*` && i + 1 < g.source.len && g.source[i + 1] == `/` {
+					depth--
+					i += 2
+				} else {
+					i++
+				}
+			}
+			if depth > 0 {
+				return false
+			}
+			continue
+		}
+		return true
+	}
+	return false
 }
 
 fn (mut g Gen) emit_header_trailing_comments(header_end int, body_start int) {

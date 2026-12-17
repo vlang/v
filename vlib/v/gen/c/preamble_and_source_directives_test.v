@@ -889,7 +889,7 @@ fn test_map_equality_fallback_does_not_infer_value_type_from_size() {
 	mut g := FlatGen.new()
 	g.map_equality_fallback_decls()
 	c_code := g.sb.str()
-	assert c_code.contains('v3_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
+	assert c_code.contains('v_map_value_eq(void* a, void* b, int value_bytes) { return memcmp(a, b, value_bytes) == 0; }')
 	assert !c_code.contains('value_bytes == sizeof(map)')
 	assert !c_code.contains('value_bytes == sizeof(string)')
 }
@@ -997,7 +997,7 @@ fn test_manual_windows_crt_declares_compiler_environment_setup() {
 	g.compiler_vexe = 'C:/v/v.exe'
 	g.compiler_vroot = 'C:/v'
 	g.gen_compiler_vexe_env_setup()
-	assert g.sb.str().contains('_putenv_s("VEXE", v3_vexe);')
+	assert g.sb.str().contains('_putenv_s("VEXE", v_vexe);')
 }
 
 fn test_manual_header_preflight_matches_portable_no_builtin_and_object_generation() {
@@ -1308,7 +1308,7 @@ fn test_multiline_inlined_c_function_definition_is_collected() {
 }
 
 fn test_header_backed_declarations_do_not_get_a_second_prototype() {
-	root := os.join_path(os.vtmp_dir(), 'v3_postinclude_prototype_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_postinclude_prototype_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1344,7 +1344,7 @@ fn test_header_backed_declarations_do_not_get_a_second_prototype() {
 }
 
 fn test_include_preserves_header_without_scanning_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'v3_unscanned_header_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_unscanned_header_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1378,7 +1378,7 @@ fn test_include_preserves_header_without_scanning_declarations() {
 }
 
 fn test_include_from_cflag_directory_keeps_portable_spelling() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cflag_header_include_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cflag_header_include_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1401,7 +1401,7 @@ fn test_include_from_cflag_directory_keeps_portable_spelling() {
 }
 
 fn test_preinclude_does_not_scan_macro_state() {
-	root := os.join_path(os.vtmp_dir(), 'v3_preinclude_macro_state_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_preinclude_macro_state_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -1757,7 +1757,7 @@ fn test_cocoa_nsfont_binding_respects_ordered_conditional_directives() {
 }
 
 fn test_c_struct_declared_in_platform_binding_stays_header_owned() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_struct_source_owner_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_struct_source_owner_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -1856,7 +1856,7 @@ fn test_darwin_task_api_runs_with_headerless_and_explicit_sdk_bindings() ! {
 		return
 	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
-	root := os.join_path(os.vtmp_dir(), 'v3_mach_task_api_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mach_task_api_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.c.v')
@@ -2049,7 +2049,7 @@ fn test_preprocessor_scan_tracks_comments_after_source_code() {
 // not make the file look header backed there and swallow the prototype of a
 // declaration that only a linked C source can supply.
 fn test_target_inactive_include_does_not_claim_header_ownership() {
-	root := os.join_path(os.vtmp_dir(), 'v3_inactive_include_ownership_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_inactive_include_ownership_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {

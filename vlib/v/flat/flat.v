@@ -14,8 +14,8 @@ pub type TextId = u32
 
 pub const empty_node = NodeId(-1)
 const parent_page_size = 1024
-pub const method_value_borrow_receiver_marker = '__v3_method_value_borrow_receiver'
-pub const method_value_clone_receiver_marker_prefix = '__v3_method_value_clone_receiver:'
+pub const method_value_borrow_receiver_marker = '__v_method_value_borrow_receiver'
+pub const method_value_clone_receiver_marker_prefix = '__v_method_value_clone_receiver:'
 
 // Attribute kind sidecars preserve the public kind in the low bits and distinguish a
 // whole-string key from a keyed argument after legacy attribute strings are unquoted.
@@ -425,6 +425,10 @@ pub const node_flag_static_type_method = u8(2)
 // node_flag_embed_payload marks the string literal holding the bytes that
 // `$embed_file` materialized (see Node.is_embed_payload()).
 pub const node_flag_embed_payload = u8(4)
+// node_flag_generic_value_param marks a specialized by-value generic parameter.
+// A pointer substituted for T retains value equality instead of reference-parameter identity.
+// The bit is shared with the string-literal-only flag above.
+pub const node_flag_generic_value_param = u8(4)
 // node_flag_freed_assignment marks an assignment annotated with `@[freed]`.
 pub const node_flag_freed_assignment = u8(8)
 // node_flag_unsafe_interface_method marks an interface method declared `@[unsafe]`.
@@ -651,7 +655,7 @@ pub fn (n &Node) is_static_type_method() bool {
 // single source line.
 @[inline]
 pub fn (n &Node) is_embed_payload() bool {
-	return (n.flags & node_flag_embed_payload) != 0
+	return n.kind == .string_literal && (n.flags & node_flag_embed_payload) != 0
 }
 
 const veb_template_input_type = 'template_input'
@@ -706,6 +710,12 @@ pub fn (n &Node) needs_implicit_slice_clone() bool {
 @[inline]
 pub fn (n &Node) is_mut_builtin_pointer_param() bool {
 	return (n.flags & node_flag_mut_builtin_pointer_param) != 0
+}
+
+// is_generic_value_param reports whether this parameter was specialized from a bare type parameter.
+@[inline]
+pub fn (n &Node) is_generic_value_param() bool {
+	return n.kind == .param && (n.flags & node_flag_generic_value_param) != 0
 }
 
 // set_freed_assignment updates the assignment's `@[freed]` marker.
@@ -2089,6 +2099,10 @@ fn (mut a FlatAst) free_parent_pages() {
 
 @[direct_array_access]
 fn (mut a FlatAst) index_parent_range(from int, to int) {
+	if a.parents_fork_own == 0 && !a.parents_rewritten {
+		a.index_dense_parent_range(from, to)
+		return
+	}
 	n := a.nodes.len
 	for parent_idx in from .. to {
 		node := unsafe { &a.nodes[parent_idx] }
@@ -2104,6 +2118,38 @@ fn (mut a FlatAst) index_parent_range(from int, to int) {
 				continue
 			}
 			a.note_parent(child, NodeId(parent_idx))
+		}
+	}
+}
+
+// index_dense_parent_range is index_parent_range for a dense index without
+// rewritten edges. There note_parent records a parent unless the node has one,
+// and the arrays cannot change while the range is indexed, so their bases and
+// lengths are read once instead of for every edge.
+@[direct_array_access]
+fn (mut a FlatAst) index_dense_parent_range(from int, to int) {
+	n := a.nodes.len
+	children_len := a.children.len
+	nodes := unsafe { &Node(a.nodes.data) }
+	children := unsafe { &NodeId(a.children.data) }
+	mut parents := unsafe { &NodeId(a.parents.data) }
+	for parent_idx in from .. to {
+		node := unsafe { &nodes[parent_idx] }
+		start := int(node.children_start)
+		end := start + int(node.children_count)
+		if node.children_count <= 0 || start < 0 || end > children_len {
+			continue
+		}
+		for slot in start .. end {
+			cidx := int(unsafe { children[slot] })
+			if u64(cidx) >= u64(n) || cidx == parent_idx {
+				continue
+			}
+			unsafe {
+				if parents[cidx] == empty_node {
+					parents[cidx] = NodeId(parent_idx)
+				}
+			}
 		}
 	}
 }

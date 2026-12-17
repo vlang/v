@@ -106,6 +106,39 @@ fn test_default_output_resolves_extensionless_sources_and_symlinks_safely() {
 	assert default_bin_file_for_input(root) == os.join_path_single(os.real_path(root), os.file_name(root))
 }
 
+fn test_default_output_for_project_directory_avoids_child_directory_collision() {
+	root := implicit_output_test_root()!
+	defer {
+		os.rmdir_all(root) or { panic(err) }
+	}
+	project_dir := os.join_path(root, 'foo')
+	child_dir := os.join_path(project_dir, 'foo')
+	os.mkdir_all(child_dir)!
+	real_project_dir := os.real_path(project_dir)
+	os.write_file(os.join_path(child_dir, 'foo.v'), 'module foo\n')!
+
+	expected := os.join_path(real_project_dir, 'foo.out')
+	base := default_bin_file_for_input(project_dir)
+	assert project_executable_path(base, 'linux') == expected
+	assert project_executable_path(base + '.exe', 'windows') == base + '.exe'
+	os.mkdir_all(base + '.exe')!
+	assert project_executable_path(base + '.exe', 'windows') == expected + '.exe'
+	os.rmdir_all(base + '.exe')!
+
+	// If the fallback name is also a directory, keep choosing a free name.
+	os.mkdir_all(expected)!
+	assert project_executable_path(base, 'linux') == expected + '.out'
+
+	os.write_file(os.join_path(project_dir, 'main.v'), 'module main\n\nimport foo\n\nfn main() {\n\tprintln(foo.message())\n\texit(42)\n}\n')!
+	os.write_file(os.join_path(child_dir, 'foo.v'), "module foo\n\npub fn message() string {\n\treturn 'DIR_OUTPUT_RAN'\n}\n")!
+	os.rmdir_all(expected)!
+	run := implicit_output_compile(['run', project_dir])
+	assert run.exit_code == 42, run.output
+	assert run.output.contains('DIR_OUTPUT_RAN'), run.output
+	assert os.is_dir(child_dir)
+	assert !os.exists(expected)
+}
+
 fn test_compiling_extensionless_input_preserves_source_and_existing_run_output() {
 	root := implicit_output_test_root()!
 	defer {
@@ -247,14 +280,14 @@ fn test_nearest_vroot_for_path_finds_the_enclosing_checkout() {
 // A build that restarts itself after its checker printed warnings, for example to
 // leave the module cache, must tell the new process, or the warnings appear twice.
 fn test_restart_forwards_printed_checker_notices_once() {
-	assert v3_internal_checker_notices_printed_flag !in v3_restart_diagnostics_flags([])
-	v3_checker_notices_printed(true)
-	assert v3_restart_diagnostics_flags([]) == [v3_internal_checker_notices_printed_flag]
-	assert v3_restart_diagnostics_flags(['-nocache', v3_internal_checker_notices_printed_flag]) == []string{}
-	v3_parser_diagnostics_printed(true)
-	assert v3_restart_diagnostics_flags(['file.v']) == [
-		v3_internal_parser_diagnostics_printed_flag,
-		v3_internal_checker_notices_printed_flag,
+	assert v_internal_checker_notices_printed_flag !in v_restart_diagnostics_flags([])
+	v_checker_notices_printed(true)
+	assert v_restart_diagnostics_flags([]) == [v_internal_checker_notices_printed_flag]
+	assert v_restart_diagnostics_flags(['-nocache', v_internal_checker_notices_printed_flag]) == []string{}
+	v_parser_diagnostics_printed(true)
+	assert v_restart_diagnostics_flags(['file.v']) == [
+		v_internal_parser_diagnostics_printed_flag,
+		v_internal_checker_notices_printed_flag,
 	]
 }
 
@@ -287,7 +320,7 @@ fn test_default_selfhost_job_count() {
 }
 
 fn test_self_build_current_hash_is_empty_without_git_metadata() {
-	root := os.join_path(os.vtmp_dir(), 'v3_self_build_hash_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_self_build_hash_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -296,10 +329,10 @@ fn test_self_build_current_hash_is_empty_without_git_metadata() {
 	assert self_build_current_hash(root) == ''
 }
 
-fn test_v3_parallel_c_job_count() {
+fn test_v_parallel_c_job_count() {
 	// A developer may export V3_PARALLEL_CC_JOBS globally; the default-cap
 	// assertions below must not see it.
-	assert v3_parallel_cc_max_jobs == 8
+	assert v_parallel_cc_max_jobs == 8
 	name := 'V3_PARALLEL_CC_JOBS'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -307,16 +340,16 @@ fn test_v3_parallel_c_job_count() {
 		restore_driver_environment(name, old_value, was_set)
 	}
 	os.unsetenv(name)
-	assert v3_parallel_c_job_count(0, false, false, false) == 1
-	assert v3_parallel_c_job_count(24, false, false, false) == v3_parallel_cc_max_jobs
-	assert v3_parallel_c_job_count(24, true, false, false) == v3_parallel_cc_max_jobs
-	assert v3_parallel_c_job_count(16, true, true, false) == v3_parallel_cc_max_jobs
-	assert v3_parallel_c_job_count(1, true, true, true) == 1
-	assert v3_parallel_c_job_count(4, true, true, true) == 4
-	assert v3_parallel_c_job_count(16, true, true, true) == bsd_selfhost_parallel_cc_job_limit
+	assert v_parallel_c_job_count(0, false, false, false) == 1
+	assert v_parallel_c_job_count(24, false, false, false) == v_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(24, true, false, false) == v_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(16, true, true, false) == v_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(1, true, true, true) == 1
+	assert v_parallel_c_job_count(4, true, true, true) == 4
+	assert v_parallel_c_job_count(16, true, true, true) == bsd_selfhost_parallel_cc_job_limit
 }
 
-fn test_v3_parallel_c_job_count_env_override_only_raises_the_cap() {
+fn test_v_parallel_c_job_count_env_override_only_raises_the_cap() {
 	name := 'V3_PARALLEL_CC_JOBS'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -324,39 +357,39 @@ fn test_v3_parallel_c_job_count_env_override_only_raises_the_cap() {
 		restore_driver_environment(name, old_value, was_set)
 	}
 	os.setenv(name, '16', true)
-	assert v3_parallel_c_job_count(24, false, false, false) == 16
+	assert v_parallel_c_job_count(24, false, false, false) == 16
 	// Still bounded by the jobs actually available.
-	assert v3_parallel_c_job_count(12, false, false, false) == 12
-	assert v3_parallel_c_job_count(3, false, false, false) == 3
+	assert v_parallel_c_job_count(12, false, false, false) == 12
+	assert v_parallel_c_job_count(3, false, false, false) == 3
 	// A value below the default cap does not lower it.
 	os.setenv(name, '1', true)
-	assert v3_parallel_c_job_count(24, false, false, false) == v3_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(24, false, false, false) == v_parallel_cc_max_jobs
 	// Non-numeric / empty values fall back to the default.
 	os.setenv(name, 'lots', true)
-	assert v3_parallel_c_job_count(24, false, false, false) == v3_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(24, false, false, false) == v_parallel_cc_max_jobs
 	os.unsetenv(name)
-	assert v3_parallel_c_job_count(24, false, false, false) == v3_parallel_cc_max_jobs
+	assert v_parallel_c_job_count(24, false, false, false) == v_parallel_cc_max_jobs
 }
 
-fn test_v3_parallel_c_unit_count() {
-	assert v3_parallel_c_unit_count(2, false, false, false, false) == 2 * v3_parallel_cc_units_per_job
-	assert v3_parallel_c_unit_count(2, true, false, true, false) == 2 * v3_parallel_cc_units_per_job
-	assert v3_parallel_c_unit_count(2, true, true, false, false) == 2 * v3_parallel_cc_units_per_job
-	assert v3_parallel_c_unit_count(2, true, true, true, false) == 2
-	assert v3_parallel_c_unit_count(2, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
-	assert v3_parallel_c_unit_count(4, true, true, true, false) == 4
-	assert v3_parallel_c_unit_count(4, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
-	assert v3_parallel_c_unit_count(8, true, true, true, false) == 8
-	assert v3_parallel_c_unit_count(8, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
+fn test_v_parallel_c_unit_count() {
+	assert v_parallel_c_unit_count(2, false, false, false, false) == 2 * v_parallel_cc_units_per_job
+	assert v_parallel_c_unit_count(2, true, false, true, false) == 2 * v_parallel_cc_units_per_job
+	assert v_parallel_c_unit_count(2, true, true, false, false) == 2 * v_parallel_cc_units_per_job
+	assert v_parallel_c_unit_count(2, true, true, true, false) == 2
+	assert v_parallel_c_unit_count(2, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
+	assert v_parallel_c_unit_count(4, true, true, true, false) == 4
+	assert v_parallel_c_unit_count(4, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
+	assert v_parallel_c_unit_count(8, true, true, true, false) == 8
+	assert v_parallel_c_unit_count(8, true, true, true, true) == bsd_selfhost_parallel_cc_unit_count
 }
 
-fn test_v3_large_prod_c_unit_uses_the_compiled_unit_size() {
-	assert !v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold - 1)
-	assert v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold)
-	assert !v3_parallel_c_unit_is_large(v3_large_prod_c_unit_threshold - 1, 0, true)
-	assert v3_parallel_c_unit_is_large(v3_large_prod_c_unit_threshold, 0, true)
-	assert !v3_parallel_c_unit_is_large(v3_large_prod_c_unit_threshold - 100, 99, false)
-	assert v3_parallel_c_unit_is_large(v3_large_prod_c_unit_threshold - 100, 100, false)
+fn test_v_large_prod_c_unit_uses_the_compiled_unit_size() {
+	assert !v_is_large_prod_c_unit(v_large_prod_c_unit_threshold - 1)
+	assert v_is_large_prod_c_unit(v_large_prod_c_unit_threshold)
+	assert !v_parallel_c_unit_is_large(v_large_prod_c_unit_threshold - 1, 0, true)
+	assert v_parallel_c_unit_is_large(v_large_prod_c_unit_threshold, 0, true)
+	assert !v_parallel_c_unit_is_large(v_large_prod_c_unit_threshold - 100, 99, false)
+	assert v_parallel_c_unit_is_large(v_large_prod_c_unit_threshold - 100, 100, false)
 }
 
 fn test_configure_selfhost_parallelism_uses_bsd_limit() {
@@ -384,7 +417,7 @@ fn test_configure_selfhost_parallelism_uses_bsd_limit() {
 	}
 }
 
-fn test_v3_environment_coverage_dir_reads_vcovdir() {
+fn test_v_environment_coverage_dir_reads_vcovdir() {
 	name := 'VCOVDIR'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -392,13 +425,13 @@ fn test_v3_environment_coverage_dir_reads_vcovdir() {
 		restore_driver_environment(name, old_value, was_set)
 	}
 	os.unsetenv(name)
-	assert v3_environment_coverage_dir() == ''
-	path := os.join_path(os.temp_dir(), 'v3_environment_coverage_${os.getpid()}')
+	assert v_environment_coverage_dir() == ''
+	path := os.join_path(os.temp_dir(), 'v_environment_coverage_${os.getpid()}')
 	os.setenv(name, path, true)
-	assert v3_environment_coverage_dir() == os.real_path(path)
+	assert v_environment_coverage_dir() == os.real_path(path)
 }
 
-fn test_v3_environment_run_only_reads_vtest_only_fn() {
+fn test_v_environment_run_only_reads_vtest_only_fn() {
 	name := 'VTEST_ONLY_FN'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -406,12 +439,12 @@ fn test_v3_environment_run_only_reads_vtest_only_fn() {
 		restore_driver_environment(name, old_value, was_set)
 	}
 	os.unsetenv(name)
-	assert v3_environment_run_only() == []
+	assert v_environment_run_only() == []
 	os.setenv(name, 'test_one,test_two', true)
-	assert v3_environment_run_only() == ['test_one', 'test_two']
+	assert v_environment_run_only() == ['test_one', 'test_two']
 }
 
-fn test_v3_environment_show_test_stats_reads_vtest_show_asserts() {
+fn test_v_environment_show_test_stats_reads_vtest_show_asserts() {
 	name := 'VTEST_SHOW_ASSERTS'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -419,13 +452,13 @@ fn test_v3_environment_show_test_stats_reads_vtest_show_asserts() {
 		restore_driver_environment(name, old_value, was_set)
 	}
 	os.unsetenv(name)
-	assert !v3_environment_show_test_stats()
+	assert !v_environment_show_test_stats()
 	os.setenv(name, '1', true)
-	assert v3_environment_show_test_stats()
+	assert v_environment_show_test_stats()
 }
 
 fn test_single_moduleless_test_does_not_duplicate_a_resolvable_same_dir_module() {
-	root := os.join_path(os.temp_dir(), 'v3_same_dir_test_import_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_same_dir_test_import_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	module_dir := os.join_path(root, 'vlib', 'sample')
 	os.mkdir_all(module_dir)!
@@ -443,7 +476,7 @@ fn test_single_moduleless_test_does_not_duplicate_a_resolvable_same_dir_module()
 }
 
 fn test_single_moduleless_test_keeps_an_unresolvable_same_dir_fixture_module() {
-	root := os.join_path(os.temp_dir(), 'v3_same_dir_test_fixture_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_same_dir_test_fixture_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -460,7 +493,7 @@ fn test_single_moduleless_test_keeps_an_unresolvable_same_dir_fixture_module() {
 }
 
 fn test_single_moduleless_test_keeps_a_keyword_same_dir_fixture_module() {
-	root := os.join_path(os.temp_dir(), 'v3_same_dir_keyword_fixture_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_same_dir_keyword_fixture_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -482,7 +515,7 @@ fn test_single_moduleless_test_keeps_a_keyword_same_dir_fixture_module() {
 }
 
 fn test_main_module_test_includes_an_implicit_main_source() {
-	root := os.join_path(os.temp_dir(), 'v3_implicit_main_test_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_implicit_main_test_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -497,29 +530,29 @@ fn test_main_module_test_includes_an_implicit_main_source() {
 	assert same_dir_module_source_files(mut a, test_file, 'main', prefs) == [module_file]
 }
 
-fn test_v3_diagnostic_color_option() {
+fn test_v_diagnostic_color_option() {
 	defer {
-		apply_v3_diagnostic_color_option('-color')
+		apply_v_diagnostic_color_option('-color')
 	}
-	apply_v3_diagnostic_color_option('-nocolor')
+	apply_v_diagnostic_color_option('-nocolor')
 	assert ansi.red('error') == 'error'
-	apply_v3_diagnostic_color_option('-color')
+	apply_v_diagnostic_color_option('-color')
 	assert ansi.red('error') == '\x1b[31merror\x1b[39m'
 }
 
-fn test_v3_default_diagnostic_color_uses_environment() {
+fn test_v_default_diagnostic_color_uses_environment() {
 	name := 'VCOLORS'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
 	defer {
 		restore_driver_environment(name, old_value, was_set)
-		apply_v3_diagnostic_color_option('-color')
+		apply_v_diagnostic_color_option('-color')
 	}
 	os.setenv(name, 'never', true)
-	apply_v3_default_diagnostic_color()
+	apply_v_default_diagnostic_color()
 	assert ansi.red('error') == 'error'
 	os.setenv(name, 'always', true)
-	apply_v3_default_diagnostic_color()
+	apply_v_default_diagnostic_color()
 	assert ansi.red('error') == '\x1b[31merror\x1b[39m'
 }
 
@@ -550,7 +583,7 @@ fn test_embedded_vroot_uses_baked_root_for_a_moved_compiler() {
 }
 
 fn test_impure_v_diagnostics_inspect_ast_nodes_in_every_pure_v_file() {
-	root := os.join_path(os.temp_dir(), 'v3_impure_v_ast_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_impure_v_ast_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -569,7 +602,7 @@ fn test_impure_v_diagnostics_inspect_ast_nodes_in_every_pure_v_file() {
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
 	a := p.parse_files([clean_file, c_file, js_file, allowed_c_file, allowed_js_file])
-	diagnostics := v3_impure_v_diagnostics(a)
+	diagnostics := v_impure_v_diagnostics(a)
 	assert !diagnostics.any(it.file == clean_file), diagnostics.str()
 	assert diagnostics.any(it.file == c_file && it.message.starts_with('C code will not be allowed')), diagnostics.str()
 
@@ -581,7 +614,7 @@ fn test_impure_v_diagnostics_inspect_ast_nodes_in_every_pure_v_file() {
 }
 
 fn test_wayland_gg_precheck_inspects_parsed_imports_in_every_user_file() {
-	root := os.join_path(os.temp_dir(), 'v3_wayland_imports_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_wayland_imports_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -599,7 +632,7 @@ fn test_wayland_gg_precheck_inspects_parsed_imports_in_every_user_file() {
 	mut p := parser.Parser.new(prefs)
 	mut a := p.parse_files([comment_file, string_file, gg_file, sapp_file])
 	assert !parsed_files_import_linux_gg(mut a, [comment_file, string_file])
-	directory_files := v3_directory_user_files(mut a, root, prefs, false, false)!
+	directory_files := v_directory_user_files(mut a, root, prefs, false, false)!
 	assert directory_files.len == 4
 	assert parsed_files_import_linux_gg(mut a, directory_files)
 	assert parsed_files_import_linux_gg(mut a, [sapp_file])
@@ -613,80 +646,80 @@ fn test_linux_wayland_only_session_matches_established_compiler_detection() {
 	assert !is_linux_wayland_only_session('linux', '', '', 'x11')
 }
 
-fn test_v3_run_only_cache_identity_distinguishes_patterns() {
-	assert v3_run_only_cache_identity([]) == ''
-	first := v3_run_only_cache_identity(['test_one'])
-	second := v3_run_only_cache_identity(['test_two'])
+fn test_v_run_only_cache_identity_distinguishes_patterns() {
+	assert v_run_only_cache_identity([]) == ''
+	first := v_run_only_cache_identity(['test_one'])
+	second := v_run_only_cache_identity(['test_two'])
 	assert first != second
-	left := v3_run_only_cache_identity(['a', 'bc'])
-	right := v3_run_only_cache_identity(['ab', 'c'])
+	left := v_run_only_cache_identity(['a', 'bc'])
+	right := v_run_only_cache_identity(['ab', 'c'])
 	assert left != right
 }
 
-fn test_v3_effective_warns_are_errors_includes_prod() {
-	assert !v3_effective_warns_are_errors(false, false)
-	assert v3_effective_warns_are_errors(true, false)
-	assert v3_effective_warns_are_errors(false, true)
-	assert v3_effective_warns_are_errors(true, true)
+fn test_v_effective_warns_are_errors_includes_prod() {
+	assert !v_effective_warns_are_errors(false, false)
+	assert v_effective_warns_are_errors(true, false)
+	assert v_effective_warns_are_errors(false, true)
+	assert v_effective_warns_are_errors(true, true)
 }
 
-fn test_v3_test_openssl_probe_matches_windows_ci_suppression() {
-	assert !v3_test_openssl_probe_allowed('windows-test', 'windows')
-	assert v3_test_openssl_probe_allowed('', 'windows')
-	assert v3_test_openssl_probe_allowed('linux-test', 'linux')
+fn test_v_test_openssl_probe_matches_windows_ci_suppression() {
+	assert !v_test_openssl_probe_allowed('windows-test', 'windows')
+	assert v_test_openssl_probe_allowed('', 'windows')
+	assert v_test_openssl_probe_allowed('linux-test', 'linux')
 }
 
-fn test_v3_test_openssl_probe_uses_version_subcommand() {
-	probe := v3_test_openssl_dependency_probe('openssl', 'openssl')
+fn test_v_test_openssl_probe_uses_version_subcommand() {
+	probe := v_test_openssl_dependency_probe('openssl', 'openssl')
 	assert probe.command == 'openssl'
 	assert probe.args == ['version']
 	assert probe.pkgconfig_name == 'openssl'
 }
 
-fn test_v3_test_standard_dependency_probes_match_test_runner() {
-	node := v3_test_standard_dependency_probe('present_node') or { panic('missing Node probe') }
+fn test_v_test_standard_dependency_probes_match_test_runner() {
+	node := v_test_standard_dependency_probe('present_node') or { panic('missing Node probe') }
 	assert node.command == 'node'
 	assert node.args == ['--version']
 	assert node.pkgconfig_name == ''
 
-	python := v3_test_standard_dependency_probe('present_python') or {
+	python := v_test_standard_dependency_probe('present_python') or {
 		panic('missing Python probe')
 	}
 	assert python.command == 'python'
 	assert python.args == ['--version']
 	assert python.pkgconfig_name == 'python3'
 
-	ruby := v3_test_standard_dependency_probe('present_ruby') or { panic('missing Ruby probe') }
+	ruby := v_test_standard_dependency_probe('present_ruby') or { panic('missing Ruby probe') }
 	assert ruby.command == 'ruby'
 	assert ruby.args == ['--version']
 	assert ruby.pkgconfig_name == 'ruby'
 
-	go_probe := v3_test_standard_dependency_probe('present_go') or { panic('missing Go probe') }
+	go_probe := v_test_standard_dependency_probe('present_go') or { panic('missing Go probe') }
 	assert go_probe.command == 'go'
 	assert go_probe.args == ['version']
 	assert go_probe.pkgconfig_name == ''
 }
 
-fn test_v3_test_started_redis_accepts_an_unrewritten_process_title() {
+fn test_v_test_started_redis_accepts_an_unrewritten_process_title() {
 	// `set-proc-title no` keeps the original command line, which does not show the port.
-	assert v3_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server /tmp/redis.conf')
-	assert v3_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server *:6379')
+	assert v_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server /tmp/redis.conf')
+	assert v_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server *:6379')
 }
 
-fn test_v3_test_started_redis_matches_the_whole_port() {
-	assert !v3_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server *:63790')
-	assert !v3_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server 127.0.0.1:54321')
+fn test_v_test_started_redis_matches_the_whole_port() {
+	assert !v_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server *:63790')
+	assert !v_test_process_line_is_server('started_redis', ' 1234 ?        Ssl    0:10 redis-server 127.0.0.1:54321')
 }
 
-fn test_v3_test_started_defines_match_their_process_names() {
-	assert v3_test_process_line_is_server('started_mysqld', ' 1234 ?        Ssl    0:10 /usr/sbin/mysqld')
-	assert v3_test_process_line_is_server('started_postgres', ' 1234 ?        Ss     0:10 postgres -D /var/lib/postgres')
-	assert v3_test_process_line_is_server('started_mssql', ' 1234 ?        Ssl    0:10 /opt/mssql/bin/sqlservr')
-	assert !v3_test_process_line_is_server('started_mysqld', ' 1234 ?        Ssl    0:10 redis-server *:6379')
-	assert !v3_test_process_line_is_server('started_unknown', ' 1234 ?        Ssl    0:10 redis-server *:6379')
+fn test_v_test_started_defines_match_their_process_names() {
+	assert v_test_process_line_is_server('started_mysqld', ' 1234 ?        Ssl    0:10 /usr/sbin/mysqld')
+	assert v_test_process_line_is_server('started_postgres', ' 1234 ?        Ss     0:10 postgres -D /var/lib/postgres')
+	assert v_test_process_line_is_server('started_mssql', ' 1234 ?        Ssl    0:10 /opt/mssql/bin/sqlservr')
+	assert !v_test_process_line_is_server('started_mysqld', ' 1234 ?        Ssl    0:10 redis-server *:6379')
+	assert !v_test_process_line_is_server('started_unknown', ' 1234 ?        Ssl    0:10 redis-server *:6379')
 }
 
-fn test_v3_test_build_defines_populates_referenced_standard_dependencies() {
+fn test_v_test_build_defines_populates_referenced_standard_dependencies() {
 	name := 'VBUILD_DEFINES'
 	old_value := os.getenv(name)
 	was_set := name in os.environ()
@@ -695,17 +728,17 @@ fn test_v3_test_build_defines_populates_referenced_standard_dependencies() {
 	}
 	os.unsetenv(name)
 	for define in ['present_node', 'present_python', 'present_ruby', 'present_go'] {
-		probe := v3_test_standard_dependency_probe(define) or {
+		probe := v_test_standard_dependency_probe(define) or {
 			assert false, 'missing dependency probe for ${define}'
 			continue
 		}
-		defines := v3_test_build_defines('${define}?', [])
-		assert (define in defines) == v3_test_dependency_probe_present(probe)
+		defines := v_test_build_defines('${define}?', [])
+		assert (define in defines) == v_test_dependency_probe_present(probe)
 	}
 }
 
-fn test_v3_build_constraints_are_evaluated_only_for_direct_tests() {
-	root := os.join_path(os.temp_dir(), 'v3_test_constraint_routing_${os.getpid()}')
+fn test_v_build_constraints_are_evaluated_only_for_direct_tests() {
+	root := os.join_path(os.temp_dir(), 'v_test_constraint_routing_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -716,104 +749,104 @@ fn test_v3_build_constraints_are_evaluated_only_for_direct_tests() {
 	os.write_file(malformed_file, '// vtest build: ((malformed\nmodule main\n')!
 	os.write_file(false_test_file, '// vtest build: windows && linux\nmodule main\n')!
 	target := pref.host_target()
-	assert !v3_direct_test_input_is_incompatible(false, malformed_file, 'c', target, 'clang', false, [])
-	assert v3_direct_test_input_is_incompatible(true, false_test_file, 'c', target, 'clang', false, [])
+	assert !v_direct_test_input_is_incompatible(false, malformed_file, 'c', target, 'clang', false, [])
+	assert v_direct_test_input_is_incompatible(true, false_test_file, 'c', target, 'clang', false, [])
 }
 
-fn test_v3_test_sqlite_present_uses_bundled_windows_source() {
-	root := os.join_path(os.temp_dir(), 'v3_test_sqlite_present_${os.getpid()}')
+fn test_v_test_sqlite_present_uses_bundled_windows_source() {
+	root := os.join_path(os.temp_dir(), 'v_test_sqlite_present_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'thirdparty', 'sqlite'))!
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	assert !v3_test_sqlite_present('windows', root)
+	assert !v_test_sqlite_present('windows', root)
 	os.write_file(os.join_path(root, 'thirdparty', 'sqlite', 'sqlite3.c'), '')!
-	assert v3_test_sqlite_present('windows', root)
+	assert v_test_sqlite_present('windows', root)
 }
 
-fn test_v3_prod_c_optimization_flags_skip_lto_for_tcc() {
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, false, '') == [
+fn test_v_prod_c_optimization_flags_skip_lto_for_tcc() {
+	assert v_prod_c_optimization_flags(true, false, false, false, false, false, false, '') == [
 		'-O3',
 		'-flto',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, true, false, false, '') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, true, false, false, '') == [
 		'-O2',
 		'-flto',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, true, true, false, '') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, true, true, false, '') == [
 		'-O2',
 		'-flto',
 		'-mllvm',
 		'-inline-threshold=75',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, true, '') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, false, false, true, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(true, false, true, false, false, false, false, '') == [
+	assert v_prod_c_optimization_flags(true, false, true, false, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, true, false, false, false, '') == [
+	assert v_prod_c_optimization_flags(true, false, false, true, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_optimization_flags(false, false, false, false, false, false, false, '') == []
-	assert v3_prod_c_optimization_flags(true, true, false, false, false, false, false, '') == []
-	assert !v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold - 1)
-	assert v3_is_large_prod_c_unit(v3_large_prod_c_unit_threshold)
+	assert v_prod_c_optimization_flags(false, false, false, false, false, false, false, '') == []
+	assert v_prod_c_optimization_flags(true, true, false, false, false, false, false, '') == []
+	assert !v_is_large_prod_c_unit(v_large_prod_c_unit_threshold - 1)
+	assert v_is_large_prod_c_unit(v_large_prod_c_unit_threshold)
 }
 
-fn test_v3_prod_c_optimization_flags_explicit_level() {
+fn test_v_prod_c_optimization_flags_explicit_level() {
 	// An explicit -O level is honored verbatim, without -prod and without -flto.
 	for level in ['0', '1', '2', '3', 's', 'z'] {
-		assert v3_prod_c_optimization_flags(false, false, false, false, false, false, false, level) == [
+		assert v_prod_c_optimization_flags(false, false, false, false, false, false, false, level) == [
 			'-O' + level,
 		]
 	}
 	// With -prod the explicit level replaces the default but keeps -flto.
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, false, '1') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, false, false, false, '1') == [
 		'-O1',
 		'-flto',
 	]
 	// The large-TU carve-out applies only to the -prod default, never to an
 	// explicit level: the user asked for exactly this.
-	assert v3_prod_c_optimization_flags(true, false, false, false, true, true, false, '3') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, true, true, false, '3') == [
 		'-O3',
 		'-flto',
 	]
 	// -no-prod-options drops the automatic flags but keeps the explicit level,
 	// and the -flto exclusions still apply to it.
-	assert v3_prod_c_optimization_flags(true, true, false, false, false, false, false, 's') == [
+	assert v_prod_c_optimization_flags(true, true, false, false, false, false, false, 's') == [
 		'-Os',
 	]
-	assert v3_prod_c_optimization_flags(true, false, true, false, false, false, false, '2') == [
+	assert v_prod_c_optimization_flags(true, false, true, false, false, false, false, '2') == [
 		'-O2',
 	]
-	assert v3_prod_c_optimization_flags(true, false, false, false, false, false, true, '2') == [
+	assert v_prod_c_optimization_flags(true, false, false, false, false, false, true, '2') == [
 		'-O2',
 	]
 }
 
-fn test_v3_c_flag_opt_level_reads_standalone_levels() {
+fn test_v_c_flag_opt_level_reads_standalone_levels() {
 	// Only a standalone -O flag carries a level: prefixes, suffixes and
 	// -D values that merely mention one do not.
 	for level in ['0', '1', '2', '3', 's', 'z'] {
-		assert v3_c_flag_opt_level('-O' + level) == level
+		assert v_c_flag_opt_level('-O' + level) == level
 	}
 	for not_a_level in ['', '-O', '-O4', '-Ofast', '-O2x', '-DNAME=-O2', '-o', '-g'] {
-		assert v3_c_flag_opt_level(not_a_level) == '', not_a_level
+		assert v_c_flag_opt_level(not_a_level) == '', not_a_level
 	}
 }
 
-fn test_v3_prod_c_object_optimization_flags_keep_cached_objects_out_of_lto() {
-	assert v3_prod_c_object_optimization_flags(true, false, false, false, false, '') == [
+fn test_v_prod_c_object_optimization_flags_keep_cached_objects_out_of_lto() {
+	assert v_prod_c_object_optimization_flags(true, false, false, false, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_object_optimization_flags(true, false, false, true, false, '') == [
+	assert v_prod_c_object_optimization_flags(true, false, false, true, false, '') == [
 		'-O3',
 	]
-	assert v3_prod_c_object_optimization_flags(false, false, false, false, false, '') == []
-	assert v3_prod_c_object_optimization_flags(true, true, false, false, false, '') == []
-	assert v3_prod_c_object_optimization_flags(false, false, false, false, false, '2') == [
+	assert v_prod_c_object_optimization_flags(false, false, false, false, false, '') == []
+	assert v_prod_c_object_optimization_flags(true, true, false, false, false, '') == []
+	assert v_prod_c_object_optimization_flags(false, false, false, false, false, '2') == [
 		'-O2',
 	]
 }
@@ -829,7 +862,7 @@ fn test_effective_c_compiler_name_detects_path_valued_tcc() {
 
 fn test_effective_c_compiler_name_detects_tcc_with_windows_executable_suffix() {
 	$if windows {
-		root := os.join_path(os.vtmp_dir(), 'v3_effective_tcc_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_effective_tcc_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		defer {
@@ -862,8 +895,8 @@ fn test_effective_c_compiler_name_detects_tcc_with_windows_executable_suffix() {
 	}
 }
 
-fn test_v3_windows_batch_command_uses_windows_quoting() {
-	command := v3_windows_batch_command('C:\\Program Files\\LLVM\\clang.exe', [
+fn test_v_windows_batch_command_uses_windows_quoting() {
+	command := v_windows_batch_command('C:\\Program Files\\LLVM\\clang.exe', [
 		'-IC:\\SDK Files\\include',
 		'-DNAME="V compiler"',
 		'100% ready!',
@@ -875,8 +908,8 @@ fn test_v3_windows_batch_command_uses_windows_quoting() {
 	assert !command.contains("'C:\\Program Files")
 }
 
-fn test_v3_posix_shell_command_quotes_every_argument() {
-	command := v3_posix_shell_command('clang', [r'/tmp/proj\name', 'plain', "it's"])
+fn test_v_posix_shell_command_quotes_every_argument() {
+	command := v_posix_shell_command('clang', [r'/tmp/proj\name', 'plain', "it's"])
 	assert command == "'clang' '/tmp/proj\\name' 'plain' 'it'\\''s'"
 }
 
@@ -1048,19 +1081,19 @@ fn test_js_test_selection_is_disabled_on_every_target() {
 			assert !pref.is_test_file_for_platform(js_test, backend, target)
 			assert pref.get_test_v_files_from_dir_for_target(root, [], backend, target) == [native_test]
 			for is_test_command in [false, true] {
-				assert v3_direct_test_input_is_incompatible(is_test_command, js_test, backend,
+				assert v_direct_test_input_is_incompatible(is_test_command, js_test, backend,
 					target, 'clang', false, [])
 			}
-			assert !v3_direct_test_input_is_incompatible(false, native_test, backend, target,
+			assert !v_direct_test_input_is_incompatible(false, native_test, backend, target,
 				'clang', false, [])
-			assert !v3_direct_test_input_is_incompatible(false, js_source, backend, target,
+			assert !v_direct_test_input_is_incompatible(false, js_source, backend, target,
 				'clang', false, [])
 		}
 	}
 	// Other backend-qualified tests keep their existing selection rules.
 	assert pref.is_test_file_for_backend('native_test.c.v', 'c')
 	assert pref.is_test_file_for_backend('native_test.wasm.v', 'wasm')
-	assert !v3_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
+	assert !v_direct_test_input_is_incompatible(false, os.join_path(root, 'missing_test.js.v'),
 		'c', pref.host_target(), 'clang', false, [])
 }
 
@@ -1287,7 +1320,7 @@ fn test_custom_environment_facts_and_defines_are_kept() {
 
 fn test_prod_build_facts_distinguish_implicit_and_explicit_tcc() {
 	bundled_tcc := os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')
-	if !v3_usable_tcc_compiler(bundled_tcc, @VEXEROOT) {
+	if !v_usable_tcc_compiler(bundled_tcc, @VEXEROOT) {
 		eprintln('> skipping: no usable bundled tcc at ${bundled_tcc}')
 		return
 	}

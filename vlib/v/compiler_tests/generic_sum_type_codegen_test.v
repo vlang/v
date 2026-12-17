@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn generic_sum_type_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_sum_type_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_sum_type_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }

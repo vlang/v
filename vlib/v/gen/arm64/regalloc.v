@@ -33,7 +33,7 @@ const flags_home_base = 32
 // An address consumed by the next load or store needs no register or spill.
 const folded_address_home = 48
 
-// The next ADD reads a shifted register or uses MADD directly.
+// The next instruction consumes a shifted register or uses MADD directly.
 const folded_product_home = 49
 
 // A single-use aggregate load can fold into the following store.
@@ -73,6 +73,95 @@ fn float_home_reg(home int) int {
 	return home - float_home_base
 }
 
+// RegallocStats summarises the register allocation of one function.
+pub struct RegallocStats {
+pub mut:
+	name       string
+	intervals  int
+	int_regs   int
+	float_regs int
+	stack      int
+	evictions  int
+	folded     int
+	pairs      int
+}
+
+// stats_line formats a statistics row. The plain key=value layout keeps the
+// output easy to parse for the benchmark harness.
+fn (stats &RegallocStats) stats_line(backend string) string {
+	return '${backend} regalloc ${stats.name} intervals=${stats.intervals} int_regs=${stats.int_regs} float_regs=${stats.float_regs} stack=${stats.stack} evictions=${stats.evictions} folded=${stats.folded} pairs=${stats.pairs}'
+}
+
+// enable_regalloc_stats turns on per-function register allocation statistics.
+// The table is indexed by function number: parallel workers write distinct
+// entries of the same slice, so no locking is needed. `detailed` also prints a
+// row per function; otherwise only the total is printed.
+pub fn (mut g Gen) enable_regalloc_stats(detailed bool) {
+	g.regalloc_stats_enabled = true
+	g.regalloc_stats_detailed = detailed
+	if g.regalloc_stats.len == 0 {
+		g.regalloc_stats = []RegallocStats{len: g.m.funcs.len}
+	}
+}
+
+// print_regalloc_stats writes the total line, and one line per function in
+// detailed mode.
+fn (g &Gen) print_regalloc_stats() {
+	mut total := RegallocStats{
+		name: 'total'
+	}
+	eprintln('arm64 register allocation:')
+	for stats in g.regalloc_stats {
+		if stats.name == '' {
+			continue
+		}
+		if g.regalloc_stats_detailed {
+			eprintln(stats.stats_line('arm64'))
+		}
+		total.intervals += stats.intervals
+		total.int_regs += stats.int_regs
+		total.float_regs += stats.float_regs
+		total.stack += stats.stack
+		total.evictions += stats.evictions
+		total.folded += stats.folded
+		total.pairs += stats.pairs
+	}
+	eprintln(total.stats_line('arm64'))
+}
+
+// record_regalloc_stats stores the result of one function's allocation.
+fn (mut g Gen) record_regalloc_stats(func &ssa.Function, pairs int) {
+	index := g.cur_func_index
+	g.regalloc_stats[index].name = func.name
+	g.regalloc_stats[index].intervals = g.ra_integers.len + g.ra_floats.len
+	g.regalloc_stats[index].pairs = pairs + g.saved_float_pairs
+	for iv in g.ra_integers {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].int_regs++
+		}
+	}
+	for iv in g.ra_floats {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].float_regs++
+		}
+	}
+	mut seen := []bool{len: g.value_homes.len}
+	for home_index in g.value_home_ids {
+		if seen[home_index] {
+			continue
+		}
+		seen[home_index] = true
+		home := int(g.value_homes[home_index])
+		if home > last_allocatable_reg && home < float_home_base {
+			g.regalloc_stats[index].folded++
+		}
+	}
+}
+
 struct LiveInterval {
 	value int
 mut:
@@ -90,6 +179,7 @@ struct ParamUse {
 mut:
 	count      int
 	needs_slot bool
+	stored     bool
 }
 
 // RaLink is a node of the per-interval lists of use and definition blocks.
@@ -343,6 +433,15 @@ fn (g &Gen) regalloc_interval_index(val_id int) int {
 	return g.ra_interval[index] - 1
 }
 
+// An AND used only for its zero flag can use TST without a result register.
+fn (g &Gen) can_test_mask(instr ssa.Instruction) bool {
+	if instr.op != .and_ || instr.operands.len != 2 { return false }
+	mask := g.m.values[instr.operands[1]]
+	if mask.kind != .constant || g.is_float_type(mask.typ) { return false }
+	if _ := logical_imm_bits(u64(parse_arm64_int(mask.name))) { return true }
+	return false
+}
+
 // branch_condition matches the CSET conditions in gen_instr, including
 // the ordered float comparisons where NaN must fail both LT and LE.
 fn (g &Gen) branch_condition(id int) ?u32 {
@@ -351,6 +450,8 @@ fn (g &Gen) branch_condition(id int) ?u32 {
 		return none
 	}
 	instr := g.m.instrs[value.index]
+	if g.can_test_mask(instr) { return cond_ne }
+	if _ := g.empty_string_operand(instr) { return cond_eq }
 	return match instr.op {
 		.eq { cond_eq }
 		.ne { cond_ne }
@@ -437,7 +538,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			// Even positions separate operand reads from result writes. Calls
 			// clobber x14-x17 only between those events. Atomic retry loops
 			// also need their operands intact while using x14-x16 as scratch.
-			if instr.op in [.call, .call_indirect, .call_sret] && !g.array_get_is_inline(instr) {
+			if instr.op in [.call, .call_indirect, .call_sret] && !g.call_is_inline(instr) {
 				g.ra_clobbers << 2 * pos
 			} else if instr.op in [.atomic_xchg, .atomic_add, .atomic_sub, .cmpxchg] {
 				g.ra_clobbers << 2 * pos - 1
@@ -611,12 +712,12 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.ra_live.clear()
 	for iv in g.ra_list {
 		// Keep an unused scalar return in x0 instead of reserving a slot
-		// and spilling it. Inlined array access preserves the incoming x0.
+		// and spilling it. Inline operations preserve the incoming x0.
 		if iv.uses == 0 && !iv.crosses && iv.folded_home == 0 {
 			value := g.m.values[iv.value]
 			if value.kind == .instruction && !g.is_float_type(value.typ) {
 				call := g.m.instrs[value.index]
-				if call.op in [.call, .call_indirect] && !g.array_get_is_inline(call) {
+				if call.op in [.call, .call_indirect] && !g.call_is_inline(call) {
 					g.regalloc_assign_home(iv.value, 1, 0)
 					continue
 				}
@@ -734,7 +835,10 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
-	g.coalesce_phi_copies(func)
+	g.coalesce_copies(func)
+	if g.regalloc_stats_enabled {
+		g.record_regalloc_stats(func, pairs)
+	}
 	return pairs
 }
 
@@ -772,10 +876,54 @@ fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
 	return true
 }
 
-// A loop update often computes a value solely to copy it to the phi
-// register in the very next instruction. Write it there directly.
-fn (mut g Gen) coalesce_phi_copies(func &ssa.Function) {
+// A representation-preserving cast needs no move when the source
+// register is already reserved for the entire lifetime of the result.
+fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
+	home := g.value_home_reg(src)
+	if home < 14 || home > last_allocatable_reg || g.m.values[src].kind != .instruction {
+		return false
+	}
+	// A volatile register is safe only if the allocator also proved the
+	// cast result survives without a call or atomic clobber.
+	dest := g.value_home_reg(iv.value)
+	if home < first_allocatable_reg && (dest < 14 || dest >= first_allocatable_reg) {
+		return false
+	}
+	index := g.regalloc_interval_index(src)
+	if index < 0 || g.ra_list[index].start >= iv.start || g.ra_list[index].end < iv.end {
+		return false
+	}
+	src_type := g.m.values[src].typ
+	dst_type := g.m.values[iv.value].typ
+	op := g.m.instrs[g.m.values[iv.value].index].op
+	if op == .bitcast {
+		if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
+			|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
+			|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
+			return false
+		}
+	} else {
+		// Typed loads and calls already extend to the full register width.
+		// Only share when the requested extension preserves those high bits.
+		if g.narrow_int_width(src_type) == 0 || g.is_signed_int_type(src_type) != (op == .sext)
+			|| g.m.instrs[g.m.values[src].index].op !in [.load, .call, .call_indirect]
+			|| g.m.type_store.types[dst_type].kind != .int_t || g.m.type_store.types[dst_type].width != 64 {
+			return false
+		}
+	}
+	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
+	return true
+}
+
+fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 	for iv in g.ra_live {
+		value := g.m.values[iv.value]
+		if value.kind == .instruction && g.m.instrs[value.index].op in [.bitcast, .sext, .zext] {
+			cast := g.m.instrs[value.index]
+			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
+		}
+		// Write a loop update directly to its phi register when the next
+		// instruction is the only use and just copies it there.
 		if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { continue }
 		bi := g.ra_value_block[iv.value - g.slot_value_base]
 		ids := g.m.blocks[func.blocks[bi]].instrs
@@ -952,7 +1100,10 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				if arg.kind == .argument && arg.index >= 0 && arg.index < g.param_uses.len {
 					g.param_uses[arg.index].count++
 					// Initial stores may share the prologue spill with a local.
-					if !incoming_live || instr.op == .phi || (instr.op == .store && i == 0) {
+					if instr.op == .store && i == 0 {
+						g.param_uses[arg.index].stored = true
+					}
+					if !incoming_live || instr.op == .phi || g.param_uses[arg.index].stored {
 						g.param_uses[arg.index].needs_slot = true
 					}
 				}
@@ -974,10 +1125,12 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			value := g.m.values[operand]
 			if value.kind == .instruction && !g.is_float_type(value.typ)
 				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
-					&& !g.array_get_is_inline(g.m.instrs[value.index]))) {
-				// Compute an immediate return in x0, or keep a call result there
-				// when the next instruction reads it before any argument setup.
-				g.ra_list[index].folded_home = 1
+					&& !g.call_is_inline(g.m.instrs[value.index]))) {
+				// Leave converted call results available to coalesce_copies so
+				// CSET and narrow extensions can write the phi register directly.
+				if instr.op != .assign || (!g.is_bool_type(value.typ) && g.narrow_int_width(value.typ) == 0) {
+					g.ra_list[index].folded_home = 1
+				}
 			}
 		}
 		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
@@ -987,6 +1140,12 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			if g.can_fold_address(operand, instr) {
 				g.ra_list[index].folded_home = folded_address_home
 			}
+		} else if i == 0 && instr.op in [.eq, .ne] && g.ra_list[index].start == pos - 1
+			&& g.is_zero_const(instr.operands[1]) {
+			value := g.m.values[operand]
+			if value.kind == .instruction && g.can_test_mask(g.m.instrs[value.index]) {
+				g.ra_list[index].folded_home = flags_home_base + int(cond_ne)
+			}
 		} else if instr.op in [.zext, .sext] && g.ra_list[index].start == pos - 1 {
 			src := g.m.values[operand]
 			if src.kind == .instruction && g.m.instrs[src.index].op == .load
@@ -994,16 +1153,28 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 				&& g.m.instrs[src.index].operands.len == 1 {
 				g.ra_list[index].folded_home = extended_load_home
 			}
-		} else if instr.op == .add && i == 1 && g.ra_list[index].start == pos - 1
-			&& instr.operands[0] != operand_id && !g.is_float_type(instr.typ) {
-			// Narrow products must wrap before being added to a wider base.
+		} else if instr.op in [.add, .sub, .and_, .or_, .xor] && g.ra_list[index].start == pos - 1
+			&& instr.operands[0] != instr.operands[1] && (i == 1 || instr.op != .sub)
+			&& !g.is_float_type(instr.typ) {
+			// Narrow results must wrap before a wider operation reads them.
 			value := g.m.values[operand]
 			if value.kind == .instruction {
 				producer := g.m.instrs[value.index]
 				typ := g.m.type_store.types[value.typ]
-				if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
-					&& (producer.op == .mul || (producer.op == .shl
-						&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64)) {
+				// Narrow right shifts already use X registers without wrapping.
+				// Keep their width-specific limit on the immediate count.
+				if typ.kind == .int_t && typ.width in [8, 16, 32]
+					&& producer.op in [.lshr, .ashr] && producer.operands.len == 2
+					&& instr.op in [.and_, .or_, .xor]
+					&& g.m.values[instr.operands[1 - i]].kind != .constant
+					&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < u32(typ.width) {
+					g.ra_list[index].folded_home = folded_product_home
+				} else if typ.kind == .int_t && typ.width == 64 && producer.operands.len == 2
+					&& ((producer.op == .mul && instr.op == .add && i == 1)
+						|| (producer.op in [.shl, .lshr, .ashr]
+							&& (g.unsigned_imm12(producer.operands[1]) or { 64 }) < 64
+							&& (i == 1 || g.m.values[instr.operands[1]].kind != .constant
+								|| (instr.op == .and_ && g.extract_width(producer, instr.operands[1]) > 0)))) {
 					g.ra_list[index].folded_home = folded_product_home
 				}
 			}
@@ -1065,9 +1236,6 @@ fn (mut g Gen) ensure_regalloc_tables(func &ssa.Function) {
 }
 
 fn (mut g Gen) reset_regalloc_tables(func &ssa.Function) {
-	for iv in g.ra_list {
-		g.ra_interval[iv.value - g.slot_value_base] = 0
-	}
 	for blk_id in func.blocks {
 		g.ra_block_index[int(blk_id) - g.block_offset_base] = 0
 	}
@@ -1290,6 +1458,9 @@ fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int
 			}
 		}
 		if active[furthest].uses < iv.uses || (active[furthest].uses == iv.uses && active[furthest].end > iv.end) {
+			if g.regalloc_stats_enabled {
+				g.regalloc_stats[g.cur_func_index].evictions++
+			}
 			victim := active[furthest]
 			g.value_homes[victim.value - g.slot_value_base] = 0
 			g.regalloc_assign_home(iv.value, victim.reg, home_base)
@@ -1331,9 +1502,15 @@ fn instruction_writes_rd(word u32) bool {
 	return match top {
 		// add, sub, and, orr, eor, mul, variable shifts, div, csel/cset,
 		// sign and zero extends
-		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1 { true }
+		0x8b, 0xcb, 0x0b, 0x4b, 0x8a, 0xaa, 0xca, 0x9b, 0x1b, 0x9a, 0x93, 0x53, 0xd3, 0x91, 0xd1,
+		0x11, 0x51 {
+			true
+		}
 		// MOVZ and MOVN define all bits. MOVK (0xf2) needs its original destination.
 		0x92, 0xb2, 0xd2 { true }
+		// CLZ Wd/Wn or Xd/Xn and FMOV Wd, Sn finish scalar bit counts.
+		0x5a, 0xda { word & 0x7ffffc00 == 0x5ac01000 }
+		0x1e { word & 0xfffffc00 == 0x1e260000 }
 		// LDR Xt, literal
 		0x58 { true }
 		// LDAR writes its low five-bit destination.

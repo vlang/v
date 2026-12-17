@@ -7,7 +7,7 @@ import v.pref
 // collected_checker parses `source` as the only file of a program and collects
 // its declarations.
 fn collected_checker(name string, source string) &TypeChecker {
-	path := os.join_path(os.vtmp_dir(), 'v3_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())

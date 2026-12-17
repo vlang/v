@@ -4,9 +4,9 @@ fn C.exit(int)
 fn C.puts(&u8) int
 fn C.free(voidptr)
 
-fn v3_aligned_memdup(src voidptr, size i64, alignment u64) voidptr { return unsafe { nil } }
+fn v_aligned_memdup(src voidptr, size i64, alignment u64) voidptr { return unsafe { nil } }
 
-fn v3_heap_array(value []i64) &[]i64 { return unsafe { nil } }
+fn v_heap_array(value []i64) &[]i64 { return unsafe { nil } }
 
 fn pointer_slots(data voidptr) &voidptr {
 	return unsafe { &voidptr(data) }
@@ -23,7 +23,7 @@ fn check_aligned() {
 	source[1] = 2
 	source[2] = 3
 	source[3] = 4
-	copy := &u8(v3_aligned_memdup(&source[0], 4, 64))
+	copy := &u8(v_aligned_memdup(&source[0], 4, 64))
 	if uint(copy) == 0 || uint(copy) % 64 != 0 { C.exit(1) }
 	unsafe {
 		if copy[0] != 1 || copy[1] != 2 || copy[2] != 3 || copy[3] != 4 { C.exit(2) }
@@ -31,16 +31,16 @@ fn check_aligned() {
 	}
 	if source[1] != 2 { C.exit(3) }
 	C.free(copy)
-	small := v3_aligned_memdup(&source[0], 4, 1)
+	small := v_aligned_memdup(&source[0], 4, 1)
 	if uint(small) == 0 || uint(small) % 8 != 0 { C.exit(4) }
 	C.free(small)
-	invalid := v3_aligned_memdup(&source[0], 4, 24)
+	invalid := v_aligned_memdup(&source[0], 4, 24)
 	if uint(invalid) != 0 { C.exit(5) }
 }
 
 fn check_array() {
 	mut values := [i64(11), i64(22)]
-	mut boxed := v3_heap_array(values)
+	mut boxed := v_heap_array(values)
 	if boxed.len != 2 || boxed[0] != 11 || boxed[1] != 22 { C.exit(1) }
 	values[0] = 33
 	if boxed[0] != 33 { C.exit(2) }

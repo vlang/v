@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_closure_library_frontier_checks_reached_body_and_preserves_roots() {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_closure_defer_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_closure_defer_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := os.join_path(root, 'main.v')

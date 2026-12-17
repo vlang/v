@@ -24,7 +24,7 @@ fn test_cached_dependencies_preserve_dispatch_and_module_test_functions() ! {
 	defer { os.rmdir_all(root) or {} }
 	// These cover local io.Writer implementations, indirect json2.Any receivers,
 	// and sqlite's calls back into the orm module under test.
-	for test_file in ['io/buffered_writer_test.v', 'json2/tests/decode_any_alias_test.v',
+	for test_file in ['io/reader_and_writer_test.v', 'json2/tests/any_and_attributes_test.v',
 		'orm/row_mapping_conversion_test.v'] {
 		// Each input builds twice. The no-GC sanitizer jobs share dependency objects.
 		cache_name := if share_cache { 'shared' } else { os.base(test_file) }

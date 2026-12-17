@@ -116,6 +116,9 @@ v -gc boehm run main.v      # default; tracing GC
 v -gc none -prod build.c.v  # no GC, for a static binary
 ```
 
+Portable C program output (`-cross`) omits Boehm by default. To keep Boehm in
+the generated source, add `-gc boehm` (see [the regression test](../../cross_gc_test.v)).
+
 `-gc none` removes the collector entirely, which means no cycles, no finalisers
 and no freeing of unreachable memory. It is a real constraint, not a switch to
 flip casually. See [v-memory](../../v-memory/SKILL.md).

@@ -100,7 +100,7 @@ fn glob_match_wildcard(name string, pattern string) bool {
 	return true
 }
 
-fn glob_match(dir string, pattern string, next_pattern string, mut matches []string) []string {
+fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut matches []string) []string {
 	mut subdirs := []string{}
 	if is_file(dir) {
 		return subdirs
@@ -110,7 +110,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 	mut pat := pattern
 	if pat == '*' {
 		mode = GlobMatch.any
-		if next_pattern != pattern && next_pattern != '' {
+		if !is_last && next_pattern != '' {
 			for file in files {
 				if is_dir('${dir}/${file}') {
 					subdirs << '${dir}/${file}'
@@ -171,7 +171,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 		if hit {
 			if is_dir(fpath) {
 				subdirs << fpath
-				if next_pattern == pattern && next_pattern != '' {
+				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
 			} else {
@@ -200,7 +200,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	mut subdirs := [cwd]
 	for i := first; i < steps.len; i++ {
 		step := steps[i]
-		step2 := if i + 1 == steps.len { step } else { steps[i + 1] }
+		is_last := i + 1 == steps.len
+		step2 := if is_last { step } else { steps[i + 1] }
 		if step == '' {
 			continue
 		}
@@ -214,7 +215,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
 				}
 			}
-			if i + 1 != steps.len {
+			if !is_last {
 				if dd !in subdirs {
 					subdirs << dd
 				}
@@ -223,7 +224,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		mut subs := []string{}
 		for sd in subdirs {
 			// The folders walked already carry the start folder in front.
-			subs << glob_match(sd.replace('//', '/'), step, step2, mut matches)
+			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, mut matches)
 		}
 		subdirs = subs.clone()
 	}
@@ -360,6 +361,15 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if vlibc ? {
+		names, e := vlibc_list_dir(path)
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('ls() couldnt open dir "${path}": ' + posix_get_error_msg(code),
+				code)
+		}
+		return names
+	}
 	$if freestanding || syscalls {
 		return fsys_ls(path)
 	}
@@ -396,6 +406,14 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		return
 	}
 	apath := real_path(path)
+	$if vlibc ? {
+		e := vlibc_mkdir(apath, u32(params.mode))
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('mkdir "${path}": ' + posix_get_error_msg(code), code)
+		}
+		return
+	}
 	$if freestanding || syscalls {
 		e := bf_mkdir(apath, u64(params.mode))
 		if e != 0 {
@@ -654,6 +672,9 @@ pub fn getpid() int {
 		return bf_getpid()
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ?&& !i386 {
+			return int(vlibc_sys_getpid())
+		}
 		return C.getpid()
 	}
 }
@@ -664,18 +685,27 @@ pub fn getppid() int {
 	$if freestanding || syscalls {
 		return bf_getppid()
 	}
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getppid())
+	}
 	return C.getppid()
 }
 
 // getuid returns the real user ID of the calling process.
 @[inline]
 pub fn getuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getuid())
+	}
 	return C.getuid()
 }
 
 // geteuid returns the effective user ID of the calling process.
 @[inline]
 pub fn geteuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_geteuid())
+	}
 	return C.geteuid()
 }
 

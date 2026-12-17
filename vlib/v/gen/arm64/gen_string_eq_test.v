@@ -39,8 +39,8 @@ fn test_native_string_eq_branches_to_shared_result() {
 			asm_b_cond(cond_eq, 3),
 			asm_bl(0),
 			asm_cmp_imm_w(Reg(0), 0),
-			asm_cset_eq(Reg(0)),
-			asm_str_imm(Reg(0), sp, 7),
+			asm_cset_eq(Reg(8)),
+			asm_str_imm(Reg(8), sp, 7),
 		]
 		assert g.macho.relocs.len == 1
 		assert g.macho.symbols[g.macho.relocs[0].sym_idx].name == '_memcmp'

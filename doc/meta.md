@@ -34,6 +34,19 @@ fn main() {
 }
 ```
 
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
+}
+```
+
 The arguments and everything the evaluation reads must be available during compilation.
 Constants and values created by the evaluated functions are available. Runtime parameters and
 runtime local variables are not available, even when their initializers happen to be literals.
@@ -86,6 +99,10 @@ fn main() {
 
 Ordinary calls outside constant and enum initializers still execute at runtime. Use `$comptime(...)`
 at an individual call site when evaluation is required there.
+
+An enum initializer can read a member of an enum declared later, including an implicitly
+numbered member. Compile-time evaluation follows these dependencies by member. A reference
+back to a different member is valid if the initializers do not form a cycle.
 
 C values are known only to the C compiler. In an initializer that reads a `C.` name, the parts
 reading it are left to the C compiler, and each other part containing an `@[comptime]` call is
@@ -369,8 +386,8 @@ Conversions of type aliases implementing `IError` to interfaces produce a compil
 during evaluation. This applies to aliases of scalar and aggregate types.
 A native pointer cannot be transferred from the compiler process to the generated program.
 
-Compile-time execution evaluates values. Type-valued functions and an AST macro API are outside
-this interface.
+A function [returning a type](#returning-a-type) can supply the type for a declaration.
+The evaluator cannot generate syntax trees.
 
 ## Testing meta code
 

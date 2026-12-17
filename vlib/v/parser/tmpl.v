@@ -136,35 +136,22 @@ fn find_tmpl_balanced_end(line string, start int, open u8, close u8) int {
 	}
 	mut depth := 0
 	mut i := start
-	mut in_single_quote := false
-	mut in_double_quote := false
+	mut quote := u8(0)
 	for i < line.len {
 		ch := line[i]
 		if ch == `\\` {
 			i += 2
 			continue
 		}
-		if in_single_quote {
-			if ch == `'` {
-				in_single_quote = false
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
 			}
 			i++
 			continue
 		}
-		if in_double_quote {
-			if ch == `"` {
-				in_double_quote = false
-			}
-			i++
-			continue
-		}
-		if ch == `'` {
-			in_single_quote = true
-			i++
-			continue
-		}
-		if ch == `"` {
-			in_double_quote = true
+		if ch in [`'`, `"`, `\``] {
+			quote = ch
 			i++
 			continue
 		}
@@ -1342,6 +1329,11 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 	}
 	source.writeln(tmpl_str_end)
 	source.writeln(output.finish)
+	if 'gcboehm' !in p.prefs.user_defines && 'vgc' !in p.prefs.user_defines
+		&& 'autofree' !in p.prefs.user_defines {
+		// join copies the bytes. Free only the array storage since chunks can be borrowed.
+		source.writeln('unsafe { (&array(&${bname}_parts)).free() }')
+	}
 	return source.str(), lines
 }
 
@@ -1527,24 +1519,24 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 			}
 			return p.add_val_id(5, '')
 		}
-		if params.text.len > 0 {
-			if p.prefs.is_fmt {
-				// vfmt keeps the directive and its argument list verbatim. Lowering to the
-				// generated function call here would rewrite `$html('x', a)` into a call to
-				// a compiler-private function that does not exist in the source.
-				end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
-				source := p.s.src[call_start..end]
-				id := p.a.add_node(flat.Node{
-					kind:  .ident
-					value: source
-					typ:   flat.source_type_id('__v3_formatter_raw')
-					pos:   token.new_span(p.cur_file_id, call_start, end)
-				})
-				p.a.formatter_sources[int(id)] = source
-				return id
-			}
-			return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
+		if p.prefs.is_fmt {
+			// vfmt keeps the directive and its argument list verbatim. Lowering to the
+			// generated function call here would rewrite `$html('x', a)` into a call to
+			// a compiler-private function that does not exist in the source.
+			end := clamp_source_offset(p.prev_tok_end, p.s.src.len)
+			source := p.s.src[call_start..end]
+			id := p.a.add_node(flat.Node{
+				kind:  .ident
+				value: source
+				typ:   flat.source_type_id('__v_formatter_raw')
+				pos:   token.new_span(p.cur_file_id, call_start, end)
+			})
+			p.a.formatter_sources[int(id)] = source
+			return id
 		}
+		// Every `$html` template is a function: without `@params` it is a zero-argument
+		// function and cannot see the caller's locals.
+		return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
 	}
 	typ := match mode {
 		.veb { 'veb' }

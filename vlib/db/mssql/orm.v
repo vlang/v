@@ -12,9 +12,10 @@ pub fn (mut conn Connection) select(config orm.SelectConfig, data orm.QueryData,
 	// T-SQL emits OFFSET before FETCH NEXT, while the query builder appends the
 	// limit value before the offset value, so swap the last two bound values.
 	mut params := mssql_bind(where_with_tenant)
-	params << mssql_select_data_params(config, data)
+	select_params, pagination_params := mssql_select_data_params(config, data)
+	params << select_params
 
-	res := conn.exec(query, params)!
+	res := conn.exec_with_pagination(query, params, pagination_params)!
 	mut ret := [][]orm.Primitive{}
 	for row in res.rows {
 		mut row_data := []orm.Primitive{}
@@ -140,7 +141,7 @@ fn check_savepoint_name(name string) ! {
 	}
 }
 
-fn mssql_select_data_params(config orm.SelectConfig, data orm.QueryData) []?string {
+fn mssql_select_data_params(config orm.SelectConfig, data orm.QueryData) ([]?string, int) {
 	mut params := mssql_bind(data)
 	if config.has_limit && config.has_offset && params.len >= 2 {
 		last := params.len - 1
@@ -148,7 +149,7 @@ fn mssql_select_data_params(config orm.SelectConfig, data orm.QueryData) []?stri
 		params[last] = params[last - 1]
 		params[last - 1] = tmp
 	}
-	return params
+	return params, int(config.has_limit) + int(config.has_offset)
 }
 
 fn mssql_bind(d orm.QueryData) []?string {

@@ -1221,7 +1221,22 @@ fn (t &Transformer) if_expr_branch_result_type(node Node) u32 {
 		else_type := if else_node.kind == .if_expr {
 			t.if_expr_result_type(else_id, else_node)
 		} else {
-			t.stmt_value_type(else_id)
+			mut contexts := t.smartcast_contexts_from_is_exprs(t.none_eq_chain_smartcasts(t.first_child(node)))
+			// Do not reuse entry narrowing for a binding written before the tail.
+			if else_node.kind == .block && else_node.children_count > 1 {
+				for i := contexts.len - 1; i >= 0; i-- {
+					name := contexts[i].expr_name
+					if t.node_assigns_local(else_id, name)
+						|| (name.contains('.') && t.operand_writes_storage(else_id)) {
+						contexts.delete(i)
+					}
+				}
+			}
+			if contexts.len == 0 {
+				t.stmt_value_type(else_id)
+			} else {
+				t.stmt_value_type_with_smartcasts(else_id, contexts)
+			}
 		}
 		if else_type != 0 {
 			result = t.merge_translated_if_expr_types(node, result, t.normalize_type_alias(else_type))
@@ -1852,14 +1867,50 @@ fn (mut t Transformer) if_value_branch_block(branch_id NodeId, target_name strin
 		stmt_ids << t.child(branch, i)
 	}
 	mut result := []NodeId{}
+	// transform_stmts drops the narrowing that an exiting guard or an assert adds when it
+	// returns, so collect it before lowering and apply it to the branch value, unless the
+	// branch assigns the variable.
+	mut prefix_smartcasts := []IsExprInfo{}
 	if stmt_ids.len > 1 {
+		for id in stmt_ids[..stmt_ids.len - 1] {
+			prefix_smartcasts << t.post_if_exit_smartcasts(id)
+			prefix_smartcasts << t.post_assert_smartcasts(id)
+		}
+		event_start := t.smartcast_event_id
 		for stmt in t.transform_stmts(stmt_ids[..stmt_ids.len - 1]) {
 			result << stmt
 		}
+		if prefix_smartcasts.len > 0 {
+			prefix_smartcasts = prefix_smartcasts.filter(t.smartcast_restore_state_since(event_start,
+				it.expr_name) == .unchanged)
+		}
 	}
-
 	tail_id := stmt_ids[stmt_ids.len - 1]
 	tail := t.node_value(tail_id)
+	// A branch yielding the original sum must keep its storage. Narrowing the
+	// subject here would rebox its payload and break borrowed reference identity.
+	if prefix_smartcasts.len > 0 && tail.kind == .expr_stmt && tail.children_count > 0 {
+		target := t.trim_pointer_type(target_type_id)
+		if t.is_sum_type_name(target) {
+			key := t.expr_key(t.first_child(tail))
+			prefix_smartcasts = prefix_smartcasts.filter(it.expr_name != key
+				|| t.trim_pointer_type(it.sum_type_name) != target)
+		}
+	}
+	mut base_smartcasts := []SmartcastContext{}
+	if prefix_smartcasts.len > 0 {
+		base_smartcasts = t.smartcast_stack.clone()
+		for info in prefix_smartcasts {
+			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+		}
+	}
+	defer {
+		if prefix_smartcasts.len > 0 {
+			t.clear_node_type_memo()
+			t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
+		}
+	}
+
 	if tail.kind == .return_stmt {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
@@ -1986,16 +2037,8 @@ fn (mut t Transformer) transform_is_condition(cond_id NodeId) NodeId {
 	return t.transform_is_expr(cond_id, cond)
 }
 
-// transform_and_chain_smartcasts handles conditions like
-// `x is T && x.field > 0` where the second operand should see x
-// narrowed to T through a smartcast.
-//
-// It walks a left-associative chain of .logical_and nodes. When a
-// term is an is_expr it pushes a smartcast so subsequent terms
-// (and the then-branch) see the narrowed type.
-//
-// Currently passes through unchanged but is structured to detect
-// the pattern for future expansion.
+// transform_and_chain_smartcasts lowers short-circuit operands under the
+// narrowing implied by the left operand, true for && and false for ||.
 fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	if cond_id < 0 { return cond_id }
 	cond := t.node_value(cond_id)
@@ -2014,7 +2057,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		[]IsExprInfo{}
+		t.none_eq_chain_smartcasts(lhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2435,7 +2478,8 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.chained_is_expr_subject_type(expr_id, ek, cond.source_value_id(),
+				result)
 			stn_id := t.sum_type_for_is_expr(expr_type, cond.source_value_id())
 			if stn_id != 0 {
 				result << IsExprInfo{
@@ -2464,6 +2508,7 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		}
 	}
 	if cond.kind == .infix && cond.op == .logical_and && cond.children_count >= 2 {
+		// The right operand sees the left operand's narrowing through `result`.
 		t.collect_is_exprs(t.first_child(cond), mut result)
 		t.collect_is_exprs(t.child(cond, 1), mut result)
 	}
@@ -2518,13 +2563,16 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 	if is_paren(cond) {
 		return t.extract_else_branch_smartcasts(t.first_child(cond))
 	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		return t.none_eq_chain_smartcasts(cond_id)
+	}
 	if cond.kind == .prefix && cond.op == .not && cond.children_count > 0 {
 		inner := t.child_value(cond, 0)
 		if inner.kind == .is_expr && inner.children_count > 0 {
 			expr_id := t.first_child(inner)
 			ek := t.expr_key(expr_id)
 			if ek.len > 0 && inner.source_value_id() != 0 {
-				expr_type := t.original_expr_type(expr_id)
+				expr_type := t.is_expr_subject_type(expr_id, inner.source_value_id())
 
 				stn_id := t.sum_type_for_is_expr(expr_type, inner.source_value_id())
 				if stn_id != 0 {
@@ -2544,6 +2592,24 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 		if info := t.option_none_cmp_info(cond) { return [info] }
 	}
 	return []IsExprInfo{}
+}
+
+// none_eq_chain_smartcasts carries none checks through the false path of ||.
+// A negated sum type check must not turn &value into a pointer to its payload.
+fn (t &Transformer) none_eq_chain_smartcasts(cond_id NodeId) []IsExprInfo {
+	if cond_id < 0 {
+		return []IsExprInfo{}
+	}
+	cond := t.node_value(cond_id)
+	if is_paren(cond) {
+		return t.none_eq_chain_smartcasts(t.first_child(cond))
+	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		mut contexts := t.none_eq_chain_smartcasts(t.first_child(cond))
+		contexts << t.none_eq_chain_smartcasts(t.child(cond, 1))
+		return contexts
+	}
+	return t.extract_none_eq_exprs(cond_id)
 }
 
 // extract_none_eq_exprs returns option-unwrap contexts that apply to the ELSE
@@ -2572,7 +2638,7 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.is_expr_subject_type(expr_id, cond.source_value_id())
 
 			return IsExprInfo{
 				type_texts:    t.var_type_texts
@@ -2590,6 +2656,49 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		return t.extract_is_expr(t.child(cond, 1))
 	}
 	return IsExprInfo{}
+}
+
+// is_expr_subject_type returns the type whose runtime tag an `is` condition tests,
+// for branch smartcasts.
+fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+	if sc := t.find_smartcast_for_expr(expr_id) {
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+	}
+	if narrowed := t.narrowed_sum_interface_for_is(expr_id) {
+		if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+			return narrowed
+		}
+	}
+	return t.original_expr_type(expr_id)
+}
+
+// chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+// Condition lowering installs the narrowing of an earlier operand on the same subject
+// before it lowers a later one, so branch contexts must test under that narrowing too.
+fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pattern_id u32, earlier []IsExprInfo) u32 {
+	for i := earlier.len - 1; i >= 0; i-- {
+		info := earlier[i]
+		if info.expr_name != key { continue }
+		sc := SmartcastContext{
+			type_texts:    t.var_type_texts
+			expr_name:     info.expr_name
+			variant_name:  info.variant_name
+			sum_type_name: info.sum_type_name
+		}
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+		if t.is_sum_stored_is_subject(expr_id) {
+			narrowed := t.smartcast_target_type(sc)
+			if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+				return narrowed
+			}
+		}
+		return t.original_expr_type(expr_id)
+	}
+	return t.is_expr_subject_type(expr_id, pattern_id)
 }
 
 // sum_type_for_is_expr supports sum type for is expr handling for Transformer.

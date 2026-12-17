@@ -563,7 +563,7 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 	} else {
 		a.lowered = w.transform_pure_items_serial(*items)
 	}
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		mut cost := i64(0)
 		for it in *items {
 			cost += i64(it.cost) + 1
@@ -2200,6 +2200,15 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 	// batch, rather than mutating storage another worker may be reading.
 	t.ensure_private_signature_maps()
 	t.tc.ensure_private_transform_signatures()
+	// Every batch's checker copies the receiver/method suffix index. Rebuilt with
+	// room for three entries per signature, it holds few enough that each copy
+	// compacted it entry by entry. A compacted copy keeps the entries and their
+	// order, so copy it once here and let the batches copy that. The checker is
+	// shared as `&TypeChecker`, but no batch reads it yet.
+	unsafe {
+		mut master_tc := &types.TypeChecker(voidptr(t.tc))
+		master_tc.receiver_method_suffix_index = master_tc.receiver_method_suffix_index.clone()
+	}
 	t.tc.freeze_type_cache_for_forks()
 	defer {
 		t.tc.unfreeze_type_cache_after_forks()
@@ -2242,7 +2251,7 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 		// The batch reads this transformer's reflection index for the nodes below
 		// it, instead of indexing the whole arena again in every batch.
 		t.ensure_comptime_method_index()
-		scope := transform_worker_scope_begin(true)
+		scope := t.begin_mono_batch_scratch()
 		// The batch runs on this thread while this transformer is idle. Most
 		// batches never look up a parent, so the base index is built on demand.
 		mut wast := shared_region_view_lazy_parents(t.a, base_nodes, t.a.nodes.cap, base_children,
@@ -2432,10 +2441,29 @@ fn (mut t Transformer) run_scoped_monomorphize_specs(specs []PendingGenericFnSpe
 				t.promote_scoped_node_to_current(idx, scope)
 			}
 		}
-		transform_worker_scope_free(scope)
 		start = end
 	}
 	return true
+}
+
+// begin_mono_batch_scratch makes the arena of a serial specialization batch
+// current. The batches of a drain run one after another and publish everything
+// that outlives them before the next one starts, so they rewind one arena
+// instead of mapping and faulting in a new one each.
+fn (mut t Transformer) begin_mono_batch_scratch() voidptr {
+	if t.mono_batch_scratch != unsafe { nil }
+		&& transform_worker_scope_reenter(t.mono_batch_scratch, monomorph_batch_arena_keep_bytes) {
+		return t.mono_batch_scratch
+	}
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = transform_worker_scope_begin(true)
+	return t.mono_batch_scratch
+}
+
+// free_mono_batch_scratch releases the arena of the serial specialization batches.
+fn (mut t Transformer) free_mono_batch_scratch() {
+	transform_worker_scope_free(t.mono_batch_scratch)
+	t.mono_batch_scratch = unsafe { nil }
 }
 
 // ScopedTextInterval caches the last address interval known to hold no block
@@ -3867,7 +3895,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	t.end_shared_tables_for_helpers(share_flags)
 	t.node_context_read_only = false
 	t.timing_profile('  [ttime]   shared pool.run  ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci, arg in args {
 			items_arg := unsafe { &[]FnWorkItem(arg.items_ptr) }
 			t.timing_profile('  [ttime]     chunk ${ci:2} items=${items_arg.len:4} cost=${arg.cost:8} master=${arg.is_master} ${f64(arg.elapsed_us) / 1000.0:7.2f} ms')
@@ -3972,7 +4000,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		unsafe { t.a.discard_unused_capacity() }
 	}
 	t.timing_profile('  [ttime]     mg compact     ${f64(mwsw.elapsed().microseconds()) / 1000.0:7.2f} ms (regions: ${compactions.len})')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci in 0 .. thread_count {
 			ww := unsafe { &Transformer(args[ci + 1].worker) }
 			t.timing_profile('  [ttime]     mg region ${ci}: nodes [${node_starts[ci + 1]}, ${ww.a.nodes.len}) cap ${node_starts[ci + 2]} children [${child_starts[ci + 1]}, ${ww.a.children.len}) cap ${child_starts[ci + 2]} merged ${args[ci + 1].merged}')

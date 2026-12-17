@@ -4,7 +4,7 @@ import x.templating.html as sh
 
 fn test_html_alias_aware() {
 	name := '<x>'
-	out := $html('tmpl_html/alias.html')
+	out := $html('tmpl_html/alias.html', name)
 	assert out.trim_space() == '<p>&lt;x&gt;</p>'
 	assert sh.raw('<b>ok</b>') == '<b>ok</b>'
 }

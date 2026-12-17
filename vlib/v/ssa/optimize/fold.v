@@ -62,6 +62,11 @@ fn constant_fold(mut m ssa.Module) bool {
 					continue
 				}
 
+				if m.target.arch == 'arm64' && rhs.kind == .constant && lhs.kind != .constant
+					&& rewrite_arm64_bound(mut m, val_id, instr, rhs) {
+					changed = true
+					continue
+				}
 				if rewrite_power_of_two(mut m, val_id, instr, lhs, rhs) {
 					changed = true
 					continue
@@ -266,9 +271,11 @@ fn fold_integer_cast(mut m ssa.Module, val_id ssa.ValueID, operand_id ssa.ValueI
 	value := integer_constant_value(m, operand) or { return false }
 	mut raw := u64(value)
 	if op == .bitcast {
-		// Mixed signed and unsigned comparisons can introduce a cast even
-		// for zero. A full-width integer bitcast preserves all 64 bits.
-		if typ.width != 64 || m.type_store.types[operand.typ].width != 64 { return false }
+		// Same-width integer casts preserve the low bits. Canonicalize them
+		// below using the destination signedness, just like ARM64 codegen.
+		if typ.width !in [8, 16, 32, 64] || m.type_store.types[operand.typ].width != typ.width {
+			return false
+		}
 	} else if op != .trunc {
 		// The extension opcode selects how to fill the high bits, independent
 		// of the signedness attached to the source constant.
@@ -456,6 +463,40 @@ fn branch_fold(mut m ssa.Module) bool {
 		}
 	}
 	return changed
+}
+
+// Select an equivalent bound that fits CMP's shifted 12-bit immediate.
+// Zero comparisons also expose CBZ and sign-bit branches to the backend.
+fn rewrite_arm64_bound(mut m ssa.Module, id ssa.ValueID, instr ssa.Instruction, rhs ssa.Value) bool {
+	if instr.op !in [.lt, .ge, .le, .gt, .ult, .uge, .ule, .ugt] { return false }
+	n := integer_constant_value(m, rhs) or { return false }
+	mut bound := i64(0)
+	mut op := instr.op
+	if (n == 0 && op in [.ule, .ugt]) || (n == 1 && op in [.ult, .uge]) {
+		op = if op in [.ule, .ult] { ssa.OpCode.eq } else { ssa.OpCode.ne }
+	} else if n == -1 && op in [.le, .gt] {
+		op = if op == .le { ssa.OpCode.lt } else { ssa.OpCode.ge }
+	} else {
+		// x <= 65535 becomes x < 65536. Move strict bounds the other way.
+		if n <= 4096 || n > 0xfff001 { return false }
+		bound = if op in [.le, .gt, .ule, .ugt] { n + 1 } else { n - 1 }
+		if bound & 4095 != 0 || bound > 0xfff000
+			|| canonical_integer_bits(u64(bound), m.type_store.types[rhs.typ]) != bound {
+			return false
+		}
+		op = match op {
+			.lt { ssa.OpCode.le }
+			.ge { ssa.OpCode.gt }
+			.le { ssa.OpCode.lt }
+			.gt { ssa.OpCode.ge }
+			.ult { ssa.OpCode.ule }
+			.uge { ssa.OpCode.ugt }
+			.ule { ssa.OpCode.ult }
+			else { ssa.OpCode.uge }
+		}
+	}
+	m.rewrite_instruction(id, op, [instr.operands[0], m.get_or_add_const(rhs.typ, bound.str())])
+	return true
 }
 
 // rewrite_power_of_two applies the strength reductions of Go's generic rules

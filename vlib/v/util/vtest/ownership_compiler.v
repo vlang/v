@@ -45,8 +45,8 @@ fn shared_ownership_compiler() ?string {
 	if shared == '' || !os.is_file(shared) || !os.is_executable(shared) {
 		return none
 	}
-	v3_src := os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')
-	if os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) != os.real_path(v3_src) {
+	v_src := os.join_path(@VEXEROOT, 'vlib', 'v', 'v.v')
+	if os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) != os.real_path(v_src) {
 		return none
 	}
 	return os.real_path(shared)

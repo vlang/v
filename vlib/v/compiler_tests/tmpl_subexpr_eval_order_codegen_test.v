@@ -6,7 +6,7 @@ import v.tempname
 // reading `s.n` sees the bumped value (`1`), and a template placed before a side effect
 // still renders first (`0`). Hoisting would have rendered every template up front.
 fn test_tmpl_subexpr_preserves_evaluation_order() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_subexpr_order_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_subexpr_order_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tmplord' }\n") or { panic(err) }
