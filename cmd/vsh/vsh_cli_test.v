@@ -313,6 +313,13 @@ fn test_vsh_cli_exit_codes_and_fallback_modes() {
 	assert r_refuse_chk.stderr.contains('fallback reason: unadapted_module'), r_refuse_chk.stderr
 	assert !os.exists(marker), '--mode=interpret --check must not compile or run'
 
+	explained := run_vsh(vsh_bin, [vroot_flag, vexe_flag, '--mode=interpret', '--explain', fb_vsh], '')
+	assert explained.exit_code == 5
+	assert explained.stderr.contains('vsh: route=refused')
+	assert !explained.stderr.contains('route=compile')
+	assert explained.stderr.contains('fallback reason: unadapted_module')
+	assert !os.exists(marker)
+
 	// Compiled fallback route propagates exact script exit(n).
 	r_fb_exit := run_vsh(vsh_bin, [vroot_flag, vexe_flag, '-e',
 		'import math\nprintln(int(math.floor(9.4)))\nexit(9)'], '')

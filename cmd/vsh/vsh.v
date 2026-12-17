@@ -368,7 +368,8 @@ fn main() {
 		}
 		script.CompileRequired {
 			if opts.explain {
-				eprintln('vsh: route=compile')
+				route := if opts.mode == .interpret { 'refused' } else { 'compile' }
+				eprintln('vsh: route=${route}')
 				print_reasons(prep.reasons)
 			}
 			if opts.mode == .interpret {
