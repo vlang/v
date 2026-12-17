@@ -3,16 +3,9 @@ import encoding.utf8
 // The case tables special-case individual code points and ranges. Converting a
 // rune that is already in its final case must leave it unchanged, for every
 // code point in and around those ranges. 0..0x30000 holds every mapped code
-// point below the fullwidth block, which is checked separately.
+// point, including the fullwidth block at 0xff00..0x10000.
 fn test_case_conversion_is_idempotent() {
 	for cp in 0 .. 0x30000 {
-		r := rune(cp).str()
-		lower := utf8.to_lower(r)
-		assert utf8.to_lower(lower) == lower, 'lower at ${cp:x}'
-		upper := utf8.to_upper(r)
-		assert utf8.to_upper(upper) == upper, 'upper at ${cp:x}'
-	}
-	for cp in 0xff00 .. 0x10000 {
 		r := rune(cp).str()
 		lower := utf8.to_lower(r)
 		assert utf8.to_lower(lower) == lower, 'lower at ${cp:x}'

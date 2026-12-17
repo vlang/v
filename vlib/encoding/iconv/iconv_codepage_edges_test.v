@@ -8,26 +8,32 @@ fn test_codepage_name_variants() {
 	assert iconv.encoding_to_vstring(ascii, 'CP1252')! == 'abc'
 	assert iconv.encoding_to_vstring(ascii, '1252')! == 'abc'
 
-	assert iconv.vstring_to_encoding('abc', 'CP_OEMCP')! == ascii
-	assert iconv.encoding_to_vstring(ascii, 'CP_OEMCP')! == 'abc'
-
 	wide := iconv.vstring_to_encoding('abc', 'WCHAR_T')!
-	assert wide == [u8(97), 0, 98, 0, 99, 0]
 	assert iconv.encoding_to_vstring(wide, 'WCHAR_T')! == 'abc'
+	$if windows {
+		// CP_OEMCP is an alias handled only by the Windows implementation, and
+		// WCHAR_T is UTF-16 there (libiconv uses a 4-byte wchar_t elsewhere).
+		assert iconv.vstring_to_encoding('abc', 'CP_OEMCP')! == ascii
+		assert iconv.encoding_to_vstring(ascii, 'CP_OEMCP')! == 'abc'
+		assert wide == [u8(97), 0, 98, 0, 99, 0]
+	}
 }
 
-fn test_utf32_surrogate_pairs_and_invalid_code_points() {
+fn test_utf32_astral_and_invalid_code_points() {
 	emoji_le := [u8(0x00), 0xF6, 0x01, 0x00] // U+1F600 little endian
 	assert iconv.encoding_to_vstring(emoji_le, 'UTF-32LE')! == '😀'
 	emoji_be := [u8(0x00), 0x01, 0xF6, 0x00]
 	assert iconv.encoding_to_vstring(emoji_be, 'UTF-32BE')! == '😀'
 
-	// U+110000 is above the Unicode range and cannot be converted.
-	invalid := [u8(0x00), 0x00, 0x11, 0x00]
-	if _ := iconv.encoding_to_vstring(invalid, 'UTF-32LE') {
-		assert false, 'an out of range code point was accepted'
-	} else {
-		assert err.msg().contains('invalid UTF-32')
+	$if windows {
+		// U+110000 is above the Unicode range. The Windows implementation
+		// validates UTF-32 itself; libiconv elsewhere has its own behaviour.
+		invalid := [u8(0x00), 0x00, 0x11, 0x00]
+		if _ := iconv.encoding_to_vstring(invalid, 'UTF-32LE') {
+			assert false, 'an out of range code point was accepted'
+		} else {
+			assert err.msg().contains('invalid UTF-32')
+		}
 	}
 }
 
