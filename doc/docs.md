@@ -12034,7 +12034,8 @@ Option and result globals can also be declared by type, such as `__global curren
 and `__global status !int`, and assigned or reassigned later.
 Global map references can be initialized with empty or populated map literals, such as
 `&map[string]bool{}` or `&{'enabled': true}`. The referenced map is allocated and initialized
-before the declaring module's `init()` function runs.
+before the declaring module's `init()` function runs. A global array initializer can
+use `index` in its `init:` expression, as in `[]int{len: 2, init: index + 10}`.
 Use `const` after `__global` (or inside the `__global ( ... )` block) when the symbol
 must stay a true C-level constant. Non-extern const globals currently require an explicit
 initializer that can be emitted directly in C global scope.

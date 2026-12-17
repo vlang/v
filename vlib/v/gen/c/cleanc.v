@@ -28413,10 +28413,11 @@ fn (mut g FlatGen) queue_global_array_init(target string, val_id flat.NodeId, ty
 		if trimmed_space(init_expr).len == 0 {
 			return false
 		}
+		counter := g.cname('index')
 		if _ := array_fixed_type(unalias_type(typ.elem_type)) {
-			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int index = 0; index < ${target}.len; index++) { memcpy(array_get(${target}, index), ${init_expr}, sizeof(${elem_ct})); } }')
+			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int ${counter} = 0; ${counter} < ${target}.len; ${counter}++) { memcpy(array_get(${target}, ${counter}), ${init_expr}, sizeof(${elem_ct})); } }')
 		} else {
-			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int index = 0; index < ${target}.len; index++) { *((${elem_ct}*)array_get(${target}, index)) = ${init_expr}; } }')
+			g.queue_runtime_init('\t{ ${target} = ${allocation}; for (int ${counter} = 0; ${counter} < ${target}.len; ${counter}++) { *((${elem_ct}*)array_get(${target}, ${counter})) = ${init_expr}; } }')
 		}
 		return true
 	}
