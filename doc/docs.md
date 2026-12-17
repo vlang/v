@@ -10800,10 +10800,12 @@ See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 #### `$html` for escaped HTML templates
 
 `$html('path/to/template.html')` renders a template and returns a trusted
-`html.Html` value (a `string` alias). `${expr}` interpolations are HTML-escaped.
-`$html` has one value syntax: `@{expr}` is veb's spelling and is rejected with a
-diagnostic — write `${expr}` instead. To emit trusted markup, mark it explicitly
-with `html.raw(...)`:
+`html.Html` value. `Html` is a nominal struct, not a `string` alias: a plain `string`
+cannot be passed where `html.Html` is expected. Use `h.str()` to get the underlying
+string, and `html.raw(s)` to construct a trusted value. `${expr}` interpolations are
+HTML-escaped. `$html` has one value syntax: `@{expr}` is veb's spelling and is
+rejected with a diagnostic — write `${expr}` instead. To emit trusted markup, mark it
+explicitly with `html.raw(...)`:
 
 ```v ignore
 import x.templating.html
