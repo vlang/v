@@ -1,0 +1,56 @@
+struct Node {
+	val int
+}
+
+fn unsafe_block_nil() &Node {
+	return unsafe { nil }
+}
+
+fn return_in_unsafe_block() &Node {
+	unsafe {
+		return nil
+	}
+}
+
+fn null_cast() &Node {
+	return unsafe { &Node(0) }
+}
+
+fn pair() (&Node, int) {
+	return unsafe { nil }, 1
+}
+
+fn result_ref() !&Node {
+	return unsafe { nil }
+}
+
+// The forms below stay quiet.
+
+@[unsafe]
+fn marked_unsafe() &Node {
+	return unsafe { nil }
+}
+
+fn option_ref() ?&Node {
+	return none
+}
+
+fn raw_pointer() voidptr {
+	return unsafe { nil }
+}
+
+fn c_string() &u8 {
+	return unsafe { nil }
+}
+
+fn main() {
+	_ := unsafe_block_nil()
+	_ := return_in_unsafe_block()
+	_ := null_cast()
+	_, _ := pair()
+	_ := result_ref() or { panic(err) }
+	_ := unsafe { marked_unsafe() }
+	_ := option_ref()
+	_ := raw_pointer()
+	_ := c_string()
+}

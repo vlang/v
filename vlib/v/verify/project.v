@@ -138,7 +138,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut unsupported_modules := map[string]string{}
 	for node in a.nodes {
 		if node.kind == .directive && node.value.starts_with('@attributes:') {
-			attributes[node.value.all_after(':').int()] = flat.node_payload_at(node.payload).generic_params
+			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
 		}
 	}
 	for raw in a.file_node_ids {

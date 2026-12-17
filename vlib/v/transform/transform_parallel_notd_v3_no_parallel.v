@@ -451,6 +451,7 @@ fn receiver_suffix_index_thread(mut build ReceiverSuffixIndexBuild) {
 // start_receiver_suffix_index builds the receiver-method suffix index: at once,
 // or for a compiler build on a helper thread that only reads the signature
 // tables, which the caller must not change before finish_receiver_suffix_index.
+@[unsafe]
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	if !t.receiver_suffix_index_beside_prepare {
 		t.rebuild_receiver_method_suffix_index()
@@ -2759,7 +2760,7 @@ fn (mut t Transformer) promote_scoped_node_to_current(idx int, scope voidptr) {
 	}
 	if node.payload == 0 { return }
 	// Resolve the payload once instead of once per metadata accessor.
-	payload := flat.node_payload_at(node.payload)
+	payload := unsafe { flat.node_payload_at(node.payload) }
 	old_params := payload.generic_params
 	call_args := payload.call_type_args.ids
 	has_debugger_types := node.kind == .debugger_stmt && payload.debugger_value_types.ids.len > 0

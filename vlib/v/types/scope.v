@@ -155,7 +155,7 @@ pub fn (mut s Scope) reset(parent &Scope) {
 // binding_scope returns the nearest scope from this one up to, but not
 // including, `stop` (the whole chain when `stop` is nil) that binds `id`, and
 // the index of that binding.
-@[direct_array_access; inline]
+@[direct_array_access; inline; unsafe]
 fn (s &Scope) binding_scope(id u32, stop &Scope) (&Scope, int) {
 	if id == 0 {
 		return unsafe { nil }, -1
@@ -191,14 +191,14 @@ pub fn (s &Scope) contains_id(id u32) bool {
 
 // contains_before_id reports whether a scope below stop binds the given name.
 pub fn (s &Scope) contains_before_id(id u32, stop &Scope) bool {
-	_, i := s.binding_scope(id, stop)
+	_, i := unsafe { s.binding_scope(id, stop) }
 	return i >= 0
 }
 
 // lookup_id returns the nearest visible type binding for the name `id`.
 @[direct_array_access]
 pub fn (s &Scope) lookup_id(id u32) ?Type {
-	scope, i := s.binding_scope(id, unsafe { nil })
+	scope, i := unsafe { s.binding_scope(id, nil) }
 	if i < 0 {
 		return none
 	}
@@ -209,7 +209,7 @@ pub fn (s &Scope) lookup_id(id u32) ?Type {
 // one up to, but not including, `stop` (the whole chain when `stop` is nil).
 @[direct_array_access]
 pub fn (s &Scope) lookup_before_id(id u32, stop &Scope) ?Type {
-	scope, i := s.binding_scope(id, stop)
+	scope, i := unsafe { s.binding_scope(id, stop) }
 	if i < 0 {
 		return none
 	}
@@ -225,7 +225,7 @@ pub fn (s &Scope) binds_own_id(id u32) bool {
 // lookup_owner_id returns the nearest scope that owns a visible binding for `id`.
 @[direct_array_access]
 pub fn (s &Scope) lookup_owner_id(id u32) ?ScopeBindingOwner {
-	scope, i := s.binding_scope(id, unsafe { nil })
+	scope, i := unsafe { s.binding_scope(id, nil) }
 	if i < 0 {
 		return none
 	}
@@ -379,7 +379,7 @@ pub fn (s &Scope) nearest_binding_owned_by_id(id u32, owner ScopeBindingOwner) b
 	if owner.scope == unsafe { nil } || owner.index < 0 {
 		return false
 	}
-	scope, i := s.binding_scope(id, unsafe { nil })
+	scope, i := unsafe { s.binding_scope(id, nil) }
 	if i < 0 {
 		return false
 	}

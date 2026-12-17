@@ -180,6 +180,7 @@ fn (tc &TypeChecker) mark_calls_outside_check_items(items []CheckWorkItem, mut t
 
 // prepared_result_calls returns what the check prepared for the scan for
 // unhandled Results, when it did for the AST as it is now, or nil.
+@[unsafe]
 fn (tc &TypeChecker) prepared_result_calls() &CheckTailPrepared {
 	tail := tc.check_tail
 	if isnil(tail) || !tail.result_calls_ready || tail.nodes_len != tc.a.nodes.len
