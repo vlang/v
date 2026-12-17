@@ -11,6 +11,11 @@ disable it. Deadline-only reads and nonblocking reads continue to use readiness
 polling, as do sockets that do not support the receive-timeout option.
 POSIX network waits backed by select reject descriptors at or above `FD_SETSIZE`.
 
+On Windows, processes started by the program do not inherit the sockets that `net`, `net.unix`,
+`picoev` and `fasthttp` open, nor the ones they accept, so a closed port is free again even while
+such a process is running. TLS client connections that the TLS library opens itself are still
+inherited. `net.new_socket_handle` opens a bare socket with the same property.
+
 A deadline set with `set_read_deadline`, `set_write_deadline` or `set_accept_deadline` takes
 precedence over the matching timeout for as long as it is set: a UDP read with a 400 ms deadline
 waits 400 ms even under the 100 ms default timeout, and a TCP accept, whose timeout is infinite by

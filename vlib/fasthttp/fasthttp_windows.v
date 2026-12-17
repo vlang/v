@@ -159,7 +159,7 @@ fn create_server_socket(server &Server) !C.SOCKET {
 	// family, and a configured host may resolve to a different family than
 	// server.family (e.g. an IPv4 host with the default family: .ip6).
 	addr := resolve_bind_addr(server.host, server.family, server.port)!
-	server_fd := C.WSASocketW(i32(addr.family()), i32(net.SocketType.tcp), 0, nil, 0, u32(C.WSA_FLAG_OVERLAPPED))
+	server_fd := C.WSASocketW(i32(addr.family()), i32(net.SocketType.tcp), 0, nil, 0, u32(C.WSA_FLAG_OVERLAPPED) | wsa_flag_no_handle_inherit)
 	if server_fd == iocp_invalid_socket {
 		return error(wsa_error_message('WSASocketW'))
 	}
