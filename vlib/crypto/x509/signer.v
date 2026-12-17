@@ -57,11 +57,11 @@ pub:
 	// ECDSA, or a DER RSAPublicKey for RSA.
 	public_key []u8
 	// sign_fn signs the DER bytes of a to-be-signed structure.
-	sign_fn SignFn = unsafe { nil }
+	sign_fn SignFn = nil
 }
 
 fn (signer Signer) validate() ! {
-	if signer.sign_fn == unsafe { nil } {
+	if signer.sign_fn == nil {
 		return error('x509: signer has no signing function')
 	}
 	if signer.public_key.len == 0 {
