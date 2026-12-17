@@ -9,6 +9,23 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Dots
+
+#### Dot
+A dot uniquely identifies one event as `(actor, counter)`. `new_dot(actor, counter)`
+creates a dot, `next()` returns the next counter for the same actor (or an error
+when the counter is exhausted), and `==` compares actor and counter. Dots are the
+building blocks for causal contexts and dotted version vectors.
+
+```v nofmt
+import datatypes.crdt
+
+first := crdt.new_dot('node_a', 1)
+second := first.next() or { panic(err) }
+println(first == crdt.new_dot('node_a', 1)) // true
+println(second.counter) // 2
+```
+
 ### Clocks
 
 #### VClock (Vector Clock)
