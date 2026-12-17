@@ -33,6 +33,7 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 	mut changed := false
 	mut groups := []FieldGroup{}
 	mut dead := map[ssa.ValueID]bool{}
+	mut whole_loads := []ssa.ValueID{}
 	for fi in 0 .. m.funcs.len {
 		func := m.funcs[fi]
 		if func.blocks.len < 2 {
@@ -84,120 +85,172 @@ fn hoist_immutable_struct_fields(mut m ssa.Module) {
 				}
 			}
 		}
-		for slot in slots {
-			init := single_store_struct_slot(m, slot) or { continue }
-			init_block := m.instrs[m.values[init].index].block
-			// A copy of `*src` read only field by field needs none of its
-			// other bytes: load those fields from `src` at the copy instead.
-			mut src := ssa.ValueID(0)
-			copied := m.values[m.instrs[m.values[init].index].operands[0]]
-			if copied.kind == .instruction && m.instrs[copied.index].op == .load
-				&& m.instrs[copied.index].operands.len == 1
-				&& memory_unchanged_between(m, init_block, m.instrs[m.values[init].index].operands[0], init) {
-				src = m.instrs[copied.index].operands[0]
-			}
-			groups.clear()
-			for use in m.values[slot].uses {
-				u := m.values[use]
-				if u.kind != .instruction {
+		// Forwarding a copy of a copy leaves the outer copy read only by
+		// fields, so repeat until no copy is dropped.
+		for _ in 0 .. 4 {
+			mut forwarded := false
+			for slot in slots {
+				if slot in dead {
 					continue
 				}
-				gep := m.instrs[u.index]
-				if gep.op != .get_element_ptr {
-					if use != init {
-						src = 0
+				init := single_store_struct_slot(m, slot) or { continue }
+				init_block := m.instrs[m.values[init].index].block
+				// A copy of `*src` read only field by field needs none of its
+				// other bytes: load those fields from `src` at the copy instead.
+				mut src := ssa.ValueID(0)
+				copied := m.values[m.instrs[m.values[init].index].operands[0]]
+				if copied.kind == .instruction && m.instrs[copied.index].op == .load
+					&& m.instrs[copied.index].operands.len == 1
+					&& memory_unchanged_between(m, init_block, m.instrs[m.values[init].index].operands[0], init) {
+					src = m.instrs[copied.index].operands[0]
+				}
+				groups.clear()
+				whole_loads.clear()
+				slot_elem := m.type_store.types[m.values[slot].typ].elem_type
+				for use in m.values[slot].uses {
+					u := m.values[use]
+					if u.kind != .instruction {
+						continue
 					}
-					continue
-				}
-				offset := integer_constant_value(m, m.values[gep.operands[1]]) or {
-					src = 0
-					continue
-				}
-				ptr := m.type_store.types[u.typ]
-				if ptr.kind != .ptr_t || !memory_is_scalar(m, ptr.elem_type) {
-					src = 0
-					continue
-				}
-				mut gi := -1
-				for i, g in groups {
-					if g.offset == offset && g.typ == u.typ {
-						gi = i
-						break
+					gep := m.instrs[u.index]
+					if gep.op != .get_element_ptr {
+						if use != init {
+							// A whole read can take the source itself while it is unchanged.
+							if gep.op == .load && u.typ == slot_elem {
+								whole_loads << use
+							} else {
+								src = 0
+							}
+						}
+						continue
 					}
-				}
-				if gi < 0 {
-					groups << FieldGroup{
-						offset:   offset
-						typ:      u.typ
-						template: use
-					}
-					gi = groups.len - 1
-				}
-				for reader in u.uses {
-					r := m.values[reader]
-					if r.kind != .instruction || m.instrs[r.index].op != .load
-						|| r.typ != ptr.elem_type {
+					offset := integer_constant_value(m, m.values[gep.operands[1]]) or {
 						src = 0
 						continue
 					}
-					groups[gi].loads << reader
-					if in_loop[m.instrs[r.index].block] == stamp {
-						groups[gi].in_loop = true
+					ptr := m.type_store.types[u.typ]
+					if ptr.kind != .ptr_t || !memory_is_scalar(m, ptr.elem_type) {
+						src = 0
+						continue
+					}
+					field_size := m.type_size(ptr.elem_type)
+					for reader in u.uses {
+						r := m.values[reader]
+						// A field may be read as another scalar of the same size
+						// (an enum as its integer type); keep each reader's type.
+						if r.kind != .instruction || m.instrs[r.index].op != .load
+							|| !memory_is_scalar(m, r.typ) || m.type_size(r.typ) != field_size {
+							src = 0
+							continue
+						}
+						addr_typ := if r.typ == ptr.elem_type {
+							u.typ
+						} else {
+							m.type_store.get_ptr(r.typ)
+						}
+						mut gi := -1
+						for i, g in groups {
+							if g.offset == offset && g.typ == addr_typ {
+								gi = i
+								break
+							}
+						}
+						if gi < 0 {
+							groups << FieldGroup{
+								offset:   offset
+								typ:      addr_typ
+								template: use
+							}
+							gi = groups.len - 1
+						}
+						groups[gi].loads << reader
+						if in_loop[m.instrs[r.index].block] == stamp {
+							groups[gi].in_loop = true
+						}
 					}
 				}
-			}
-			mut at := m.blocks[init_block].instrs.index(init)
-			if at < 0 {
-				continue
-			}
-			// Replacing every read lets the copy die; keep wide records copied.
-			forward := src != 0 && groups.len <= hoist_forward_fields
-			if !forward && m.instrs[m.values[slot].index].block != entry {
-				continue
-			}
-			base := if forward { src } else { slot }
-			for g in groups {
-				// A single read outside loops gains nothing from a register.
-				if g.loads.len == 0 || (!forward && g.loads.len < 2 && !g.in_loop) {
+				mut at := m.blocks[init_block].instrs.index(init)
+				if at < 0 {
 					continue
 				}
-				template := m.instrs[m.values[g.template].index]
-				elem := m.type_store.types[g.typ].elem_type
-				addr := m.add_instr(.get_element_ptr, init_block, g.typ, [base, template.operands[1]])
-				value := m.add_instr(.load, init_block, elem, [addr])
-				// add_instr appended both; move them right after the initializer.
-				count := m.blocks[init_block].instrs.len
-				m.blocks[init_block].instrs.trim(count - 2)
-				m.blocks[init_block].instrs.insert(at + 1, addr)
-				m.blocks[init_block].instrs.insert(at + 2, value)
-				at += 2
-				for load in g.loads {
-					m.replace_uses(load, value)
-					if forward {
-						dead[load] = true
+				if src != 0 {
+					copied_id := m.instrs[m.values[init].index].operands[0]
+					for wl in whole_loads {
+						if !memory_unchanged_between(m, m.instrs[m.values[wl].index].block,
+							copied_id, wl) {
+							src = 0
+							break
+						}
 					}
 				}
+				// Replacing every read lets the copy die; keep wide records copied.
+				forward := src != 0 && groups.len <= hoist_forward_fields
+				if !forward && m.instrs[m.values[slot].index].block != entry {
+					continue
+				}
+				base := if forward { src } else { slot }
+				for g in groups {
+					// A single read outside loops gains nothing from a register.
+					if g.loads.len == 0 || (!forward && g.loads.len < 2 && !g.in_loop) {
+						continue
+					}
+					template := m.instrs[m.values[g.template].index]
+					elem := m.type_store.types[g.typ].elem_type
+					addr := m.add_instr(.get_element_ptr, init_block, g.typ, [base,
+						template.operands[1]])
+					value := m.add_instr(.load, init_block, elem, [addr])
+					// add_instr appended both; move them right after the initializer.
+					count := m.blocks[init_block].instrs.len
+					m.blocks[init_block].instrs.trim(count - 2)
+					m.blocks[init_block].instrs.insert(at + 1, addr)
+					m.blocks[init_block].instrs.insert(at + 2, value)
+					at += 2
+					for load in g.loads {
+						m.replace_uses(load, value)
+						if forward {
+							dead[load] = true
+						}
+					}
+					changed = true
+				}
+				if forward {
+					// Whole reads load the unchanged source right where they were.
+					for wl in whole_loads {
+						wl_block := m.instrs[m.values[wl].index].block
+						pos := m.blocks[wl_block].instrs.index(wl)
+						fresh := insert_instr_at(mut m, wl_block, pos, .load, m.values[wl].typ, [
+							src,
+						])
+						m.replace_uses(wl, fresh)
+						dead[wl] = true
+					}
+					// Nothing reads the copy now: drop it with its field addresses.
+					for use in m.values[slot].uses {
+						dead[use] = true
+					}
+					dead[slot] = true
+					value := m.instrs[m.values[init].index].operands[0]
+					if m.values[value].uses.len == 1 {
+						dead[value] = true
+					}
+					forwarded = true
+				}
+			}
+			if dead.len > 0 {
 				changed = true
-			}
-			if forward {
-				// Nothing reads the copy now: drop it with its field addresses.
-				for use in m.values[slot].uses {
-					dead[use] = true
+				// Keep use lists exact for the next round.
+				for id, _ in dead {
+					m.detach_instruction_uses(id)
 				}
-				dead[slot] = true
-				value := m.instrs[m.values[init].index].operands[0]
-				if m.values[value].uses.len == 1 {
-					dead[value] = true
+				for blk in func.blocks {
+					m.blocks[blk].instrs = m.blocks[blk].instrs.filter(it !in dead)
 				}
+				slots = slots.filter(it !in dead)
+				dead.clear()
 			}
-		}
-		if dead.len > 0 {
-			// Use lists still name the removed instructions.
-			changed = true
-			for blk in func.blocks {
-				m.blocks[blk].instrs = m.blocks[blk].instrs.filter(it !in dead)
+			if !forwarded {
+				break
 			}
-			dead.clear()
 		}
 	}
 	if changed {
@@ -315,35 +368,145 @@ fn instruction_readers(m &ssa.Module, id ssa.ValueID) []ssa.ValueID {
 	return m.values[id].uses
 }
 
-// memory_unchanged_between reports whether `first` precedes `later` in
-// `block` with no instruction between them that may write memory, so a
-// load from the address `first` read returns the same bytes at `later`.
+// memory_unchanged_between reports whether nothing may write memory after
+// `first` and before `later`, so a load from the address `first` read returns
+// the same bytes at `later`. `later` is in `block`. Across blocks, `first`'s
+// block must dominate it and the check covers every block on a path between
+// them, as dominance-based GVN does for loads. A path that runs through
+// `block` again without passing `first` makes the answer false.
 fn memory_unchanged_between(m &ssa.Module, block int, first ssa.ValueID, later ssa.ValueID) bool {
-	if m.values[first].kind != .instruction || m.instrs[m.values[first].index].block != block {
+	if m.values[first].kind != .instruction {
 		return false
 	}
-	mut seen := false
-	for id in m.blocks[block].instrs {
-		if id == later {
-			return seen
-		}
-		if id == first {
-			seen = true
+	// Stores to this function's locals cannot reach memory outside them.
+	src := m.instrs[m.values[first].index].operands[0]
+	src_root := pointer_root(m, src)
+	first_block := m.instrs[m.values[first].index].block
+	if first_block == block {
+		return no_memory_write_in(m, block, first, later, src_root)
+	}
+	if !block_dominates(m, first_block, block)
+		|| !no_memory_write_in(m, first_block, first, 0, src_root)
+		|| !no_memory_write_in(m, block, 0, later, src_root) {
+		return false
+	}
+	mut work := m.blocks[block].preds.clone()
+	mut seen := map[int]bool{}
+	for work.len > 0 {
+		b := int(work.pop())
+		if b == first_block || seen[b] {
 			continue
 		}
-		if !seen {
+		if b == block || seen.len >= 64 || !no_memory_write_in(m, b, 0, 0, src_root) {
+			return false
+		}
+		seen[b] = true
+		work << m.blocks[b].preds
+	}
+	return true
+}
+
+// no_memory_write_in reports whether no instruction of `block` after `from`
+// (or from its start for 0) and before `to` (or to its end for 0) may write memory.
+fn no_memory_write_in(m &ssa.Module, block int, from ssa.ValueID, to ssa.ValueID, src_root ssa.ValueID) bool {
+	mut active := from == 0
+	for id in m.blocks[block].instrs {
+		if id == to && to != 0 {
+			return active
+		}
+		if id == from && from != 0 {
+			active = true
+			continue
+		}
+		if !active {
 			continue
 		}
 		v := m.values[id]
 		if v.kind != .instruction {
 			continue
 		}
-		op := m.instrs[v.index].op
-		if op == .store || memory_operation_may_write(op) {
+		ins := m.instrs[v.index]
+		if ins.op == .store {
+			if ins.operands.len == 2 && stores_to_other_local(m, ins.operands[1], src_root) {
+				continue
+			}
+			return false
+		}
+		if memory_operation_may_write(ins.op) {
 			return false
 		}
 	}
-	return false
+	return to == 0 && active
+}
+
+// pointer_root follows address arithmetic and casts back to the value a
+// pointer is derived from.
+fn pointer_root(m &ssa.Module, ptr ssa.ValueID) ssa.ValueID {
+	mut cur := ptr
+	for _ in 0 .. 8 {
+		v := m.values[cur]
+		if v.kind != .instruction {
+			return cur
+		}
+		ins := m.instrs[v.index]
+		if ins.op !in [.get_element_ptr, .bitcast, .add] || ins.operands.len == 0 {
+			return cur
+		}
+		cur = ins.operands[0]
+	}
+	return cur
+}
+
+// stores_to_other_local reports whether `address` points into a local of the
+// function that cannot be the memory behind `src_root`: the source comes
+// from an argument, a global or a different local.
+fn stores_to_other_local(m &ssa.Module, address ssa.ValueID, src_root ssa.ValueID) bool {
+	root := pointer_root(m, address)
+	r := m.values[root]
+	if r.kind != .instruction || m.instrs[r.index].op != .alloca || root == src_root {
+		return false
+	}
+	s := m.values[src_root]
+	if s.kind in [.argument, .global] {
+		return true
+	}
+	if s.kind == .instruction && m.instrs[s.index].op == .alloca {
+		return true
+	}
+	// No pointer can reach a local whose address is only used to access it.
+	return alloca_does_not_escape(m, root, 0)
+}
+
+// alloca_does_not_escape reports whether a local's address is used only to
+// load or store through it, directly or via field addresses.
+fn alloca_does_not_escape(m &ssa.Module, ptr ssa.ValueID, depth int) bool {
+	if depth > 2 || m.values[ptr].uses.len > 64 {
+		return false
+	}
+	for use in m.values[ptr].uses {
+		u := m.values[use]
+		if u.kind != .instruction {
+			return false
+		}
+		ins := m.instrs[u.index]
+		match ins.op {
+			.load {}
+			.store {
+				if ins.operands.len != 2 || ins.operands[0] == ptr {
+					return false
+				}
+			}
+			.get_element_ptr {
+				if ins.operands[0] != ptr || !alloca_does_not_escape(m, use, depth + 1) {
+					return false
+				}
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // comes_after reports whether `later` follows `first` in `block`.
