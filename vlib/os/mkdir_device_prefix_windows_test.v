@@ -128,6 +128,38 @@ fn test_mkdir_all_makes_the_missing_parents() {
 	assert os.ls('\\\\?\\${folder}')!.len == places(folder).len
 }
 
+// Windows does not tidy what follows `\\?\`, and mkdir doesn't either.
+fn test_mkdir_refuses_dots_and_doubled_separators_after_the_exact_prefix() {
+	folder := new_folder('untidy')!
+	os.mkdir(os.join_path(folder, 'there'))!
+	for tail in ['there\\..\\a', '\\a', 'there\\\\a', 'a\\\\'] {
+		mut code := 0
+		os.mkdir('\\\\?\\${folder}\\${tail}') or { code = err.code() }
+		assert code == 123, tail // ERROR_INVALID_NAME
+	}
+	assert os.ls(folder)! == ['there']
+	assert os.ls(os.join_path(folder, 'there'))! == []
+}
+
+// Without a prefix the error names the full path, also when mkdir got a relative one.
+fn test_the_error_names_the_full_path_without_a_prefix() {
+	folder := new_folder('message')!
+	os.chdir(folder)!
+	mut message := ''
+	os.mkdir('missing\\a') or { message = err.msg() }
+	assert message.contains('"${folder}\\missing\\a"'), message
+}
+
+fn test_mkdir_all_passes_the_error_code_on() {
+	folder := new_folder('code')!
+	for place in places(folder) {
+		mut code := 0
+		os.mkdir_all('${place.start}bad*\\a') or { code = err.code() }
+		assert code == 123, place.start // ERROR_INVALID_NAME
+	}
+	assert os.ls(folder)! == []
+}
+
 // Without a prefix `NUL` is a device in every folder, so there is nothing to make.
 fn test_a_device_name_is_a_folder_name_after_a_prefix() {
 	for index, prefix in ['\\\\?\\', '\\\\.\\'] {

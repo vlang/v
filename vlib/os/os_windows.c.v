@@ -1281,7 +1281,8 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 
 // mkdir creates a new directory with the specified path.
 // After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
-// and `..` or a doubled separator is an error. A `/` in such a path still counts as `\`.
+// and `..` or a doubled separator between names is an error. A `/` in such a path still counts
+// as `\`.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return

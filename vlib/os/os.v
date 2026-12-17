@@ -1411,8 +1411,8 @@ pub fn mkdir_all(opath string, params MkdirParams) ! {
 	}
 	path_parts := path[root_len..].trim_left(path_separator).split(path_separator)
 	for subdir in path_parts {
-		// Windows takes no doubled separator after `\\?\`. A path that is only a root has one empty
-		// part, which is tried, so that a missing root is an error.
+		// After `\\?\` Windows takes no doubled separator between names. A path that is only a root
+		// has one empty part, which is tried, so that a missing root is an error.
 		if subdir == '' && path_parts.len > 1 {
 			continue
 		}
