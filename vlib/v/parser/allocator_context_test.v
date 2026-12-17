@@ -17,7 +17,7 @@ fn build(n int) int { return n }
 	assert functions.len == 1
 	function := functions[0]
 	assert formatted.child_node(&function, 0).value == 'n'
-	assert !formatted.nodes.any(it.value == 'allocator' || it.value.starts_with('__v3_allocator_selection_'))
+	assert !formatted.nodes.any(it.value == 'allocator' || it.value.starts_with('__v_allocator_selection_'))
 
 	mut compiler := Parser.new(pref.new_preferences())
 	compiled := compiler.parse_text('allocator_compiler.v', source)
@@ -108,7 +108,7 @@ fn optional_work(n int) int { return n + 1 }
 		assert a.child_node(&function, 1).value == 'n'
 		assert a.nodes.any(it.kind == .directive && it.generic_params().contains('allocator'))
 		// Only the enabled body should establish an allocator selection.
-		assert a.nodes.any(it.value.starts_with('__v3_allocator_selection_')) == enabled
+		assert a.nodes.any(it.value.starts_with('__v_allocator_selection_')) == enabled
 	}
 }
 

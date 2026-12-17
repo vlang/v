@@ -17,7 +17,7 @@ fn check_static_c_receiver_fixture(root string, flags []string) os.Result {
 }
 
 fn test_static_c_declarations_are_not_receiver_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_static_c_receivers_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_static_c_receivers_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'bridge'))!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'static_c_receivers' }\n")!
@@ -76,7 +76,7 @@ fn ${probe}() { value := ${initializer}; ${body} }
 }
 
 fn test_static_c_declarations_do_not_hide_actual_receiver_methods() {
-	root := os.join_path(os.vtmp_dir(), 'v3_static_c_receiver_choices_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_static_c_receiver_choices_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'bridge'))!
 	os.mkdir_all(os.join_path(root, 'actual'))!
 	defer { os.rmdir_all(root) or {} }

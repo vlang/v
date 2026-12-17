@@ -106,6 +106,27 @@ fn declared_fns(source string) map[string]bool {
 	return fns
 }
 
+// Match the driver's is_test_file_for_any_backend rule. A backend or architecture
+// suffix can follow _test, including on parallel-only probes.
+fn is_variant_test_file(entry string) bool {
+	if entry.ends_with('_test.v') {
+		return true
+	}
+	if !entry.ends_with('.v') {
+		return false
+	}
+	base := entry[..entry.len - 2]
+	return base.contains('.') && base.all_before_last('.').ends_with('_test')
+}
+
+fn test_variant_sources_exclude_tests_but_keep_backend_implementations() {
+	assert is_variant_test_file('worker_test.v')
+	assert is_variant_test_file('worker_notd_v3_no_parallel_test.c.v')
+	assert is_variant_test_file('worker_test.arm64.v')
+	assert !is_variant_test_file('worker.c.v')
+	assert !is_variant_test_file('worker_test_helper.c.v')
+}
+
 // sibling_module_sources returns the serial-build view of every non-test `.v` file
 // in the variant pair's directory (its module) other than the two variant files.
 fn sibling_module_sources(parallel_path string, serial_path string) []string {
@@ -113,7 +134,7 @@ fn sibling_module_sources(parallel_path string, serial_path string) []string {
 	mut sources := []string{}
 	for entry in os.ls(dir) or { panic(err) } {
 		path := os.join_path(dir, entry)
-		if !entry.ends_with('.v') || entry.ends_with('_test.v') || path == parallel_path
+		if !entry.ends_with('.v') || is_variant_test_file(entry) || path == parallel_path
 			|| path == serial_path || entry.ends_with('_notd_v3_no_parallel.v') {
 			continue
 		}

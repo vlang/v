@@ -20,10 +20,14 @@ fn test_string_to_ansi_not_null_terminated_frees_its_wide_buffer() {
 	unsafe { free(probe) }
 	assert C.rename_heap_live_count() == 0
 	C.rename_heap_watch(size)
-	mut last := []u8{}
+	expected := text.bytes()
 	for _ in 0 .. calls {
-		last = string_to_ansi_not_null_terminated(text)
+		actual := string_to_ansi_not_null_terminated(text)
+		assert actual == expected
+		// With no collector the caller owns each returned array.
+		unsafe { actual.free() }
 	}
 	assert C.rename_heap_live_count() == 0, 'live wide buffers after the calls'
-	assert last == text.bytes()
+	// Release the test's reference bytes as well.
+	unsafe { expected.free() }
 }

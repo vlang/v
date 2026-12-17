@@ -77,8 +77,10 @@ fn test_maximum_value_and_partial_groups() {
 	assert decode('s8W-!')! == four_bytes
 }
 
+const full_group_overflows = ['s8W-"', 'uuuuu', 'z s8W-"']!
+
 fn test_decode_rejects_full_group_overflow() {
-	for text in ['s8W-"', 'uuuuu', 'z s8W-"'] {
+	for text in full_group_overflows {
 		if _ := decode(text) {
 			assert false, text
 		} else {
@@ -87,8 +89,10 @@ fn test_decode_rejects_full_group_overflow() {
 	}
 }
 
+const partial_group_overflows = ['uu', 'uuu', 'uuuu', 's8W-', 's8W-!uu']!
+
 fn test_decode_rejects_partial_group_overflow() {
-	for text in ['uu', 'uuu', 'uuuu', 's8W-', 's8W-!uu'] {
+	for text in partial_group_overflows {
 		if _ := decode(text) {
 			assert false, text
 		} else {
@@ -126,22 +130,26 @@ fn test_whitespace_inside_groups_and_around_shortcuts() {
 	assert decode(' \t\n\r\f\v')!.len == 0
 }
 
+const misplaced_shortcuts = ['!z', '!!z', '!!!z', '!!!!z', '! \tz']!
+const invalid_tails = ['!', 'z!', '!!!!! !']!
+const invalid_characters = ['v', 'y', '\x80', '<~z~>']!
+
 fn test_decode_rejects_misplaced_shortcuts_and_short_tails() {
-	for text in ['!z', '!!z', '!!!z', '!!!!z', '! \tz'] {
+	for text in misplaced_shortcuts {
 		if _ := decode(text) {
 			assert false, text
 		} else {
 			assert err.msg().contains('z inside group')
 		}
 	}
-	for text in ['!', 'z!', '!!!!! !'] {
+	for text in invalid_tails {
 		if _ := decode(text) {
 			assert false, text
 		} else {
 			assert err.msg().contains('invalid trailing group')
 		}
 	}
-	for text in ['v', 'y', '\x80', '<~z~>'] {
+	for text in invalid_characters {
 		if _ := decode(text) {
 			assert false, text
 		} else {

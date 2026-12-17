@@ -10,13 +10,13 @@ fn new_amd64_asm_parser() &Parser {
 
 fn parse_amd64_asm_diagnostics(name string, source string) []Diagnostic {
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_${name}.v', source)
+	p.parse_text('v_asm_${name}.v', source)
 	return p.diagnostics
 }
 
 fn test_inline_asm_lock_without_instruction_reports_error() {
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_lock_missing_instruction.v', 'fn main() {
+	p.parse_text('v_asm_lock_missing_instruction.v', 'fn main() {
 	asm amd64 {
 		lock')
 	// The fixture is deliberately truncated, so an `unexpected eof` diagnostic accompanies the
@@ -107,7 +107,7 @@ fn test_inline_asm_prefix_named_labels_keep_mnemonic_position() {
 '
 	}
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_prefix_named_labels.v', source)
+	p.parse_text('v_asm_prefix_named_labels.v', source)
 	assert p.diagnostics.len == inline_asm_prefixes_before_mnemonic.len, p.diagnostics.str()
 	for i, label in inline_asm_prefixes_before_mnemonic {
 		diagnostic := p.diagnostics[i]
@@ -131,11 +131,37 @@ fn test_inline_asm_encoding_prefixes_keep_mnemonic_position() {
 		}
 	}
 	mut p := new_amd64_asm_parser()
-	p.parse_text('v3_asm_encoding_prefixes.v', source)
+	p.parse_text('v_asm_encoding_prefixes.v', source)
 	assert p.diagnostics.len == prefixes.len, p.diagnostics.str()
 	for i, prefix in prefixes {
 		diagnostic := p.diagnostics[i]
 		assert diagnostic.line == 3 + i * 5, '${prefix}: ${diagnostic}'
 		assert diagnostic.message == 'The lock prefix cannot be used on this instruction', '${prefix}: ${diagnostic}'
 	}
+}
+
+fn test_cross_asm_requires_matching_architecture_guard() {
+	mut prefs := pref.new_preferences()
+	prefs.target = pref.target_from('linux', 'amd64') or { panic(err) }
+	prefs.output_cross_c = true
+	prefs.supports_inline_asm = false
+	mut p := Parser.new(prefs)
+	p.parse_text('cross_guard.v', r'fn main() {
+		$if arm64 {
+			asm arm64 { mov x0, x1 }
+		} $else {
+			asm arm64 { mov x0, x1 }
+		}
+		$if linux {
+			asm arm64 { mov x0, x1 }
+		}
+		asm arm64 { mov x0, x1 }
+	}')
+	assert p.diagnostics.filter(it.message.contains('asm arm64')).len == 3, p.diagnostics.str()
+}
+
+fn test_cross_asm_pair_requires_an_exclusive_choice() {
+	assert cross_condition_limits_asm_pair('((linux && (amd64 || arm64)) && true)')
+	assert !cross_condition_limits_asm_pair('((amd64 || arm64) || i386)')
+	assert !cross_condition_limits_asm_pair('!(amd64 || arm64)')
 }

@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn test_declared_c_globals_keep_their_types_in_both_selector_paths() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_global_selector_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_global_selector_${os.getpid()}.c.v')
 	os.write_file(path, 'module main
 type Pixel = u8
 @[c_extern]
@@ -53,7 +53,7 @@ fn main() {
 }
 
 fn test_declared_uppercase_c_pointer_assignments_and_indexing() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_global_pointer_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_global_pointer_${os.getpid()}.c.v')
 	os.write_file(path, '@[translated]
 module main
 type Pixel = u8
@@ -78,7 +78,7 @@ fn main() {
 }
 
 fn test_declared_uppercase_c_pointer_is_not_an_integer_macro() {
-	path := os.join_path(os.vtmp_dir(), 'v3_c_global_pointer_mismatch_${os.getpid()}.c.v')
+	path := os.join_path(os.vtmp_dir(), 'v_c_global_pointer_mismatch_${os.getpid()}.c.v')
 	os.write_file(path, 'module main
 type Pixel = u8
 @[c_extern]

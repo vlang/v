@@ -60,7 +60,7 @@ fn (mut p Parser) add_allocator_context_parameter(mut params []flat.NodeId, has_
 
 fn (mut p Parser) allocator_context_prologue(offset int) []flat.NodeId {
 	pos := token.new_pos(p.cur_file_id, offset)
-	selection_name := '__v3_allocator_selection_${offset}'
+	selection_name := '__v_allocator_selection_${offset}'
 	allocator := p.add_node(flat.Node{ kind: .ident, value: 'allocator', pos: pos })
 	enter := p.add_node(flat.Node{
 		kind:           .selector

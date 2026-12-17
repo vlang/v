@@ -96,18 +96,18 @@ fn (mut conn RecordingConnection) execute(query string) ![]orm.Row {
 	if query.starts_with('RELEASE SAVEPOINT ') {
 		conn.release_savepoint(query.all_after('RELEASE SAVEPOINT ').all_before(';'))
 	}
-	if query.starts_with('INSERT INTO temp."v3_migrations_transaction_') {
+	if query.starts_with('INSERT INTO temp."v_migrations_transaction_') {
 		conn.sqlite_probe_rows++
 	}
 	if query.starts_with('ROLLBACK TO SAVEPOINT ') {
 		conn.rollback_to_savepoint(query.all_after('ROLLBACK TO SAVEPOINT ').all_before(';'))
 	}
-	if query.starts_with('SELECT COUNT(*) FROM temp."v3_migrations_transaction_') {
+	if query.starts_with('SELECT COUNT(*) FROM temp."v_migrations_transaction_') {
 		return [orm.Row{
 			vals: [conn.sqlite_probe_rows.str()]
 		}]
 	}
-	if query.starts_with('DELETE FROM temp."v3_migrations_transaction_') {
+	if query.starts_with('DELETE FROM temp."v_migrations_transaction_') {
 		conn.sqlite_probe_rows = 0
 	}
 	if query == 'SET search_path TO other_schema;' {
@@ -592,7 +592,7 @@ fn test_failed_migration_rolls_back_schema_and_history() {
 	assert false
 }
 
-fn test_context_supports_v3_orm_sql_blocks() {
+fn test_context_supports_v_orm_sql_blocks() {
 	mut db := sqlite.connect(':memory:')!
 	defer {
 		db.close() or {}
@@ -628,9 +628,9 @@ fn test_mutating_runner_holds_dialect_lock_around_callbacks() {
 		runner.migrate()!
 		match dialect {
 			.sqlite {
-				assert recorder.queries[0].starts_with('CREATE TEMP TABLE temp."v3_migrations_transaction_')
+				assert recorder.queries[0].starts_with('CREATE TEMP TABLE temp."v_migrations_transaction_')
 				assert recorder.queries[1] == 'BEGIN IMMEDIATE;'
-				assert recorder.queries.last().starts_with('DROP TABLE IF EXISTS temp."v3_migrations_transaction_')
+				assert recorder.queries.last().starts_with('DROP TABLE IF EXISTS temp."v_migrations_transaction_')
 				assert 'ORM BEGIN' !in recorder.queries
 				assert 'ORM COMMIT' in recorder.queries
 			}
@@ -752,7 +752,7 @@ fn test_postgresql_open_transaction_is_rejected_in_every_mode_without_being_fini
 	for mode in [TransactionMode.automatic, .always, .never] {
 		mut recorder := &RecordingConnection{
 			in_transaction: true
-			savepoints:     ['v3_migrations_transaction_probe']
+			savepoints:     ['v_migrations_transaction_probe']
 		}
 		mut runner := new(mut recorder, []Migration{}, Config{
 			dialect:          .pg
@@ -783,9 +783,9 @@ fn test_mysql_open_transaction_is_rejected_in_every_mode_without_being_finished(
 		assert recorder.in_transaction
 		assert recorder.queries.len == 3
 		assert recorder.queries[0] == 'SELECT @@autocommit;'
-		assert recorder.queries[1].starts_with('ORM SAVEPOINT v3_migrations_transaction_probe_')
+		assert recorder.queries[1].starts_with('ORM SAVEPOINT v_migrations_transaction_probe_')
 		probe := recorder.queries[1].all_after('ORM SAVEPOINT ')
-		assert probe != 'v3_migrations_transaction_probe'
+		assert probe != 'v_migrations_transaction_probe'
 		assert recorder.queries[2] == 'ORM RELEASE SAVEPOINT ${probe}'
 	}
 }
@@ -1289,15 +1289,15 @@ fn test_sqlite_failed_lock_acquisition_cleans_up_transaction_probe() {
 	assert !runner.sqlite_lock_active
 	assert runner.sqlite_transaction_probe == ''
 	assert recorder.queries.len == 3
-	assert recorder.queries[0].starts_with('CREATE TEMP TABLE temp."v3_migrations_transaction_')
+	assert recorder.queries[0].starts_with('CREATE TEMP TABLE temp."v_migrations_transaction_')
 	assert recorder.queries[1] == 'BEGIN IMMEDIATE;'
-	assert recorder.queries[2].starts_with('DROP TABLE IF EXISTS temp."v3_migrations_transaction_')
+	assert recorder.queries[2].starts_with('DROP TABLE IF EXISTS temp."v_migrations_transaction_')
 
 	recorder.fail_sqlite_lock = false
 	runner.migrate()!
 	assert runner.sqlite_transaction_probe == ''
-	assert recorder.queries.filter(it.starts_with('CREATE TEMP TABLE temp."v3_migrations_transaction_')).len == 2
-	assert recorder.queries.filter(it.starts_with('DROP TABLE IF EXISTS temp."v3_migrations_transaction_')).len == 2
+	assert recorder.queries.filter(it.starts_with('CREATE TEMP TABLE temp."v_migrations_transaction_')).len == 2
+	assert recorder.queries.filter(it.starts_with('DROP TABLE IF EXISTS temp."v_migrations_transaction_')).len == 2
 }
 
 fn test_sqlite_failed_lock_commit_rolls_back_and_cleans_up_transaction_probe() {
@@ -1323,7 +1323,7 @@ fn test_sqlite_failed_lock_commit_rolls_back_and_cleans_up_transaction_probe() {
 	commit_index := recorder.queries.index('ORM COMMIT')
 	rollback_index := recorder.queries.index('ORM ROLLBACK')
 	probe_drops :=
-		recorder.queries.filter(it.starts_with('DROP TABLE IF EXISTS temp."v3_migrations_transaction_'))
+		recorder.queries.filter(it.starts_with('DROP TABLE IF EXISTS temp."v_migrations_transaction_'))
 	assert probe_drops.len == 1
 	probe_drop_index := recorder.queries.index(probe_drops[0])
 	assert commit_index > recorder.queries.index('migration callback;')

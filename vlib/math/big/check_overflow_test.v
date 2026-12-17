@@ -31,7 +31,7 @@ fn test_checked_add_and_sub() {
 fn test_checked_mul() {
 	assert big.integer_from_u64(max_u64) * big.integer_from_u64(max_u64) == square_of_all_ones(64)
 	// below the Karatsuba limit, between the Karatsuba and Toom-3 limits, above the Toom-3 limit
-	for bits in [u32(600), 6000, 24000] {
+	for bits in [u32(600), 6000, 24000]! {
 		a := all_ones(bits)
 		assert a * a == square_of_all_ones(bits), 'square of 2^${bits} - 1'
 		assert a * big.integer_from_int(5) == a.left_shift(2) + a, '5 * (2^${bits} - 1)'
@@ -40,7 +40,7 @@ fn test_checked_mul() {
 
 fn test_checked_div() {
 	seven := big.integer_from_int(7)
-	for bits in [u32(64), 600, 6000] {
+	for bits in [u32(64), 600, 6000]! {
 		divisor := all_ones(bits) - big.integer_from_int(12345)
 		quotient := all_ones(bits + 130)
 		remainder := all_ones(bits - 3)
@@ -62,7 +62,7 @@ fn test_checked_pow() {
 
 fn test_checked_shifts_and_bits() {
 	a := all_ones(250)
-	for amount in [u32(1), 59, 60, 61, 125, 600] {
+	for amount in [u32(1), 59, 60, 61, 125, 600]! {
 		assert a.left_shift(amount).right_shift(amount) == a
 		assert a.left_shift(amount) == a * big.one_int.left_shift(amount)
 	}

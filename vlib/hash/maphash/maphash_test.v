@@ -58,7 +58,7 @@ fn test_make_seed_does_not_advance_global_rand() {
 	expected := rand.u64()
 	rand.seed([u32(123), 456])
 	_ := make_seed()
-	mut workers := []thread Seed{}
+	mut workers := []thread Seed{cap: 8}
 	for _ in 0 .. 8 {
 		workers << spawn make_seed()
 	}

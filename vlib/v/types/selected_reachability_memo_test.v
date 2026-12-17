@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn test_selected_reachability_keeps_nested_scope_and_loop_receiver_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_reachability_scope_memo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_reachability_scope_memo_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dep := os.join_path(root, 'dep.v')
@@ -50,7 +50,7 @@ fn main() { dep.entry() }
 }
 
 fn test_selected_reachability_preserves_an_existing_memo_phase() {
-	root := os.join_path(os.vtmp_dir(), 'v3_reachability_existing_memo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_reachability_existing_memo_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dep := os.join_path(root, 'dep.v')
@@ -96,7 +96,7 @@ fn main() { for item in [dep.make()] { item.method() } }
 }
 
 fn test_selected_declaration_resolve_memo_caches_only_its_function_range() {
-	root := os.join_path(os.vtmp_dir(), 'v3_reachability_decl_memo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_reachability_decl_memo_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')
@@ -133,7 +133,7 @@ fn second() { for item in [make()] { item.method() } }
 }
 
 fn test_selected_reachability_rebinds_previsited_branch_tail_receiver() {
-	root := os.join_path(os.vtmp_dir(), 'v3_reachability_branch_memo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_reachability_branch_memo_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	dep := os.join_path(root, 'dep.v')
