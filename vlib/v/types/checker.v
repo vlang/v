@@ -880,7 +880,6 @@ mut:
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
 	// prealloc/arena scope escape lint state
-	scope_handle_locals              map[string]bool
 	scope_alloc_locals               map[string]bool
 	scope_open                       bool
 	local_decl_rhs_indexed           bool
@@ -952,7 +951,6 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.pointer_alias_backward_goto_targets.clear()
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
-	ctx.scope_handle_locals.clear()
 	ctx.scope_alloc_locals.clear()
 	ctx.scope_open = false
 	ctx.bool_condition_exprs.clear()
@@ -1013,7 +1011,6 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		pointer_alias_backward_goto_targets:      src.pointer_alias_backward_goto_targets.clone()
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
-		scope_handle_locals:                      src.scope_handle_locals.clone()
 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
 		scope_open:                               src.scope_open
 		local_decl_rhs_indexed:                   src.local_decl_rhs_indexed

@@ -2482,15 +2482,22 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 		payload)
 }
 
-fn scope_lint_name_matches(name string, short string) bool {
-	return name == short || name.ends_with('.${short}')
+// scope_lint_name_is reports whether the resolved call `name` is `short`,
+// either bare or as the last `.`-separated segment. It does not allocate.
+@[inline]
+fn scope_lint_name_is(name string, short string) bool {
+	if !name.ends_with(short) {
+		return false
+	}
+	return name.len == short.len || name[name.len - short.len - 1] == `.`
 }
 
-// track_prealloc_scope_decl records locals that hold a scope handle or that
-// were allocated from malloc while a scope was open. It feeds the escape
-// warning emitted at return/global-store sites.
+// track_prealloc_scope_decl records locals that were allocated from malloc
+// while a prealloc scope or a pushed arena was routing allocations. It feeds
+// the escape warning emitted at return/global-store sites. Scope and arena
+// handles themselves are not tracked: returning them is the constructor pattern.
 fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.NodeId) {
-	if lhs_name.len == 0 || lhs_name == '_' {
+	if !tc.fn_context.scope_open || lhs_name.len == 0 || lhs_name == '_' {
 		return
 	}
 	rhs := tc.a.node(rhs_id)
@@ -2498,43 +2505,33 @@ fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.N
 		return
 	}
 	name := tc.resolved_call_name(rhs_id) or { return }
-	if scope_lint_name_matches(name, 'prealloc_scope_begin')
-		|| name == 'arena.new' || name == 'arena.Arena.new' {
-		tc.fn_context.scope_handle_locals[lhs_name] = true
-		tc.fn_context.scope_open = true
-		return
-	}
-	if !tc.fn_context.scope_open {
-		return
-	}
-	for malloc_name in ['malloc', 'malloc_noscan', 'vcalloc', 'vcalloc_noscan'] {
-		if scope_lint_name_matches(name, malloc_name) {
-			tc.fn_context.scope_alloc_locals[lhs_name] = true
-			return
-		}
+	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
+		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
+		tc.fn_context.scope_alloc_locals[lhs_name] = true
 	}
 }
 
-// track_prealloc_scope_call closes the current scope when it is ended, freed
-// or rewound. Leaving a scope does not invalidate its allocations, so it is
-// deliberately not treated as a close here.
+// track_prealloc_scope_call follows whether allocations are currently routed
+// to a scope: `prealloc_scope_begin` and `arena.Arena.push` open one; ending,
+// freeing, resetting or popping it stops the routing. Allocations made while
+// it was open stay tracked.
 fn (mut tc TypeChecker) track_prealloc_scope_call(name string) {
-	for close_name in ['prealloc_scope_end', 'prealloc_scope_free_after', 'arena.Arena.reset',
-		'arena.Arena.free'] {
-		if scope_lint_name_matches(name, close_name) {
-			tc.fn_context.scope_open = false
-			return
-		}
+	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push' {
+		tc.fn_context.scope_open = true
+	} else if tc.fn_context.scope_open && (scope_lint_name_is(name, 'prealloc_scope_end')
+		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.pop') {
+		tc.fn_context.scope_open = false
 	}
 }
 
 // warn_prealloc_scope_escape emits the shared diagnostic for a scope-derived
 // value that is about to outlive its function.
 fn (mut tc TypeChecker) warn_prealloc_scope_escape(kind TypeErrorKind, name string, id flat.NodeId, pos token.Pos) {
-	if !tc.should_diagnose(id) {
+	if tc.fn_context.scope_alloc_locals.len == 0 || !tc.should_diagnose(id) {
 		return
 	}
-	if name in tc.fn_context.scope_handle_locals || name in tc.fn_context.scope_alloc_locals {
+	if name in tc.fn_context.scope_alloc_locals {
 		tc.record_warning_at(kind, '`${name}` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends', id, pos)
 	}
 }
