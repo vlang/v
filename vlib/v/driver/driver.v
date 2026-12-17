@@ -11439,6 +11439,8 @@ fn literal_output_node_supports_console(a &flat.FlatAst, id flat.NodeId, target_
 fn is_minimal_literal_output_builtin_file(path string) bool {
 	return os.file_name(path) in [
 		'array.v',
+		// array.v allocates and flags array storage with the helpers in here.
+		'array_alignment.v',
 		'array_d_gcboehm_opt.v',
 		'array_notd_gcboehm_opt.v',
 		'builtin.v',
