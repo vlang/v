@@ -427,6 +427,59 @@ int main(int argc, char **argv) {
 	assert !os.exists(os.join_path(root, '.vself_bootstrap_v2'))
 }
 
+// The stand-in PowerShell reports its own path and arguments and then fails, which ends the
+// bootstrap before it needs a C compiler.
+fn test_windows_self_bootstrap_falls_back_to_pwsh() ! {
+	$if !windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vself pwsh ${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.join_path(root, 'vc'))!
+	os.write_file(os.join_path(root, 'vc', 'v_win.c'), '')!
+	source := os.join_path(root, 'shell.v')
+	os.write_file(source, "import os
+
+println('ran ' + os.file_name(os.executable()) + ' with ' + os.args[1..].join('|'))
+exit(3)
+")!
+	pwsh := os.join_path(root, 'powershell 7', 'pwsh.exe')
+	powershell := os.join_path(root, 'windows powershell', 'powershell.exe')
+	empty := os.join_path(root, 'empty')
+	for folder in [os.dir(pwsh), os.dir(powershell), empty] {
+		os.mkdir_all(folder)!
+	}
+	build := os.exec([vexe, '-o', pwsh, source])
+	assert build.exit_code == 0, build.output
+	os.cp(pwsh, powershell)!
+	tool := vself_test_tool()
+	old_env := os.environ()
+	defer {
+		for name in ['PATH', 'VEXE', 'VFLAGS'] {
+			if name in old_env {
+				os.setenv(name, old_env[name], true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	// No compiler is there, so the first self-build fails and the bootstrap starts.
+	os.setenv('VEXE', os.join_path(root, 'v.exe'), true)
+	os.setenv('VFLAGS', '', true)
+	filter := os.join_path(root, 'cmd', 'tools', 'vc_compat_uint.ps1')
+	arguments := 'with -NoProfile|-ExecutionPolicy|Bypass|-File|${filter}|-Source|'
+	for path, expected in {
+		os.dir(pwsh):                            'ran pwsh.exe ${arguments}'
+		'${os.dir(pwsh)};${os.dir(powershell)}': 'ran powershell.exe ${arguments}'
+		empty:                                   'neither powershell.exe nor pwsh.exe'
+	} {
+		os.setenv('PATH', path, true)
+		result := os.exec([tool, 'self', '-o', os.join_path(root, 'replacement.exe')])
+		assert result.exit_code != 0, result.output
+		assert result.output.contains(expected), result.output
+	}
+}
+
 fn test_arm64_self_build_preserves_native_options_and_full_cli() {
 	$if windows {
 		return

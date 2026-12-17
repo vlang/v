@@ -4,6 +4,7 @@ import os
 import v.pref
 import v.util.recompilation
 import v.util.vflags
+import v.util.winpath
 
 const args_ = arguments()
 const is_debug = args_.contains('-debug')
@@ -873,7 +874,8 @@ fn bootstrap_self_build(vroot string, args []string, final_binary string) ! {
 	}
 	if os.user_os() == 'windows' {
 		filter := os.join_path(vroot, 'cmd', 'tools', 'vc_compat_uint.ps1')
-		run_cmd('powershell -NoProfile -ExecutionPolicy Bypass -File ${os.quoted_path(filter)} -Source ${os.quoted_path(vc_source)} -Destination ${os.quoted_path(compat_source)}')!
+		powershell := winpath.find_powershell()!
+		run_cmd('${os.quoted_path(powershell)} -NoProfile -ExecutionPolicy Bypass -File ${os.quoted_path(filter)} -Source ${os.quoted_path(vc_source)} -Destination ${os.quoted_path(compat_source)}')!
 		vc_source = compat_source
 	}
 	cc := os.getenv_opt('CC') or {
