@@ -6,6 +6,9 @@ Install a package from VPM with:
 v install ui2
 ```
 
+When `v install` encounters a malformed project manifest, it prints the
+manifest path and the parser error without requiring `-v`.
+
 `v install -v` reports each candidate module's dependency count and list when it has
 dependencies. The resolver can report a module more than once while backtracking.
 
@@ -160,6 +163,31 @@ packages using the same columns;
 `Resolvable` there considers direct root requirements when available. Commit-based upgrade checks
 retain their previous behavior.
 
+## Auditing installed modules
+
+`v audit` matches installed module versions against a JSON advisory feed. It skips
+modules whose versions it cannot determine and prints one line per advisory match.
+It exits with status 1 if any advisory matches, the feed cannot be loaded or parsed,
+or a requested module is missing. Otherwise it exits with status 0.
+
+```sh
+v audit                      # installed modules with known versions
+v audit vsl markdown         # only these modules
+v audit --advisories advisories.json
+```
+
+Each entry names a module and a semantic-version range:
+
+```json
+[{"id": "V-2026-0001", "module": "vsl", "affected": ">=0.1.0 <0.1.50",
+  "severity": "high", "summary": "...", "url": "..."}]
+```
+
+`--advisories` takes a local path or an HTTP(S) URL; without it the configured
+registry's `/advisories.json` is used. The in-tree registry serves that route
+from `.vpm-registry/advisories.json`, answering with an empty array when the
+file is absent.
+
 ## Root metadata, release policy and vendoring
 
 Project commands include the root manifest's `dev_dependencies` alongside `dependencies`.
@@ -170,8 +198,10 @@ checks every regular and development requirement on a package, including exact v
 dependency modules are excluded. `v update --latest` widens a development requirement in
 `dev_dependencies`, keeping it separate from regular requirements in `v.mod`.
 
-Only the root manifest supplies `dependency_overrides`. Global `package: ref` selectors apply
-throughout the graph; `parent>package: ref` selectors apply on that parent's requiring edge.
+The root manifest and every workspace member manifest may supply
+`dependency_overrides`; the root is parsed first and wins on duplicate selectors.
+Global `package: ref` selectors apply throughout the graph; `parent>package: ref`
+selectors apply on that parent's requiring edge.
 A conditional `parent@range>package: version` selector applies when the override version
 satisfies `range`; it does not select by the parent's own version.
 A matching scoped selector takes precedence. Use `-` as the selected ref to remove an edge.
@@ -196,6 +226,32 @@ Manifest `catalog: { package: 'range' }` and `workspaces: ['path/*']` metadata a
 available through `v.vmod.Manifest` and preserved by `vmod.encode`. Catalog keys may
 be quoted. Duplicate keys, malformed values and non-string workspaces are errors.
 These fields store metadata without expanding dependency aliases.
+
+When a root manifest declares `workspaces`, vpm treats the root and every matching
+member directory that contains a `v.mod` as one project:
+
+```text
+Module {
+	name: 'myapp'
+	workspaces: ['packages/*', 'tools']
+	dependencies: ['foo']
+}
+```
+
+Member globs expand relative to the workspace root (absolute patterns are used
+as-is). Only directories holding a `v.mod` become members. Empty patterns, `.`,
+and the root itself are skipped. Matches are de-duplicated and sorted, so
+aggregation order is deterministic. Running `v install`, `v update`, `v outdated`,
+`v why`, `v mod graph`, or `v vendor` from a member directory or any subdirectory
+anchors to the workspace root: dependencies of the root and all members resolve,
+install, and lock together, with `v.mod.lock` (and `vendor/`) written at the root.
+Only manifests whose constraints actually widened are rewritten, so an unaffected
+member keeps its `v.mod` byte-identical. `v update --latest` widens each manifest
+separately: root and member constraints land in the `v.mod` that declares them.
+The compiler resolves workspace siblings by manifest name, so a member imports
+another member (or the root imports a member) without installing it first.
+Declared workspace members take precedence over installed copies in `VMODULES`
+or `~/.vmodules`. The standard library and explicit `-path` choices retain priority.
 Registry-qualified dependency keys remain distinct in lock data.
 
 The candidate search behind `resolve_with_pubgrub` is test-only: it delegates to the consistent

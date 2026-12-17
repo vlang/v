@@ -10,7 +10,7 @@ import v.tempname
 import v.transform
 import v.types
 
-const markused_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_markused_fixtures_${tempname.unique_token()}')
+const markused_fixture_dir = os.join_path(os.vtmp_dir(), 'v_markused_fixtures_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir_all(markused_fixture_dir) or { panic(err) }
@@ -26,7 +26,7 @@ fn parse_checked_source(name string, source string) (&flat.FlatAst, &types.TypeC
 }
 
 fn parse_checked_source_with_unknown_calls(name string, source string, diagnose_unknown_calls bool) (&flat.FlatAst, &types.TypeChecker) {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_${name}.v')
+	src := os.join_path(markused_fixture_dir, 'v_markused_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -47,7 +47,7 @@ fn parse_checked_source_with_unknown_calls(name string, source string, diagnose_
 }
 
 fn parse_checked_project(name string, files map[string]string, main_file string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(markused_fixture_dir, 'v3_markused_${name}')
+	root := os.join_path(markused_fixture_dir, 'v_markused_${name}')
 	os.rmdir_all(root) or {}
 	for rel, source in files {
 		path := os.join_path(root, rel)
@@ -85,7 +85,7 @@ fn parse_checked_project(name string, files map[string]string, main_file string)
 }
 
 fn parse_checked_project_in_order(name string, rels []string, sources []string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(markused_fixture_dir, 'v3_markused_${name}')
+	root := os.join_path(markused_fixture_dir, 'v_markused_${name}')
 	os.rmdir_all(root) or {}
 	mut paths := []string{}
 	for i, rel in rels {
@@ -411,7 +411,7 @@ fn main() {
 // test_prepared_markused_scans_runtime_helpers_after_semantic_check validates
 // that declaration preparation never captures incomplete semantic results.
 fn test_prepared_markused_scans_runtime_helpers_after_semantic_check() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_prepared_runtime_helpers.v')
+	src := os.join_path(markused_fixture_dir, 'v_markused_prepared_runtime_helpers.v')
 	os.write_file(src, '
 fn maybe_map() ?map[string]int {
 	return none
@@ -441,7 +441,7 @@ fn main() {
 }
 
 fn test_prepared_markused_combines_exact_and_lowered_dependencies() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_prepared_exact_edges.v')
+	src := os.join_path(markused_fixture_dir, 'v_markused_prepared_exact_edges.v')
 	os.write_file(src, '
 fn direct_target() {}
 fn callback_target() {}
@@ -576,17 +576,17 @@ fn main() {
 }
 
 fn test_nested_dynamic_array_drops_unresolved_default_call() {
-	source := os.join_path(markused_fixture_dir, 'v3_markused_nested_dynamic_default_${os.getpid()}.c.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_nested_dynamic_default_${os.getpid()}')
+	source := os.join_path(markused_fixture_dir, 'v_markused_nested_dynamic_default_${os.getpid()}.c.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_nested_dynamic_default_${os.getpid()}')
 	defer {
 		os.rm(source) or {}
 		os.rm(bin) or {}
 	}
 	os.write_file(source, '
-fn C.v3_markused_missing_default_symbol() int
+fn C.v_markused_missing_default_symbol() int
 
 fn default_value() int {
-	return C.v3_markused_missing_default_symbol()
+	return C.v_markused_missing_default_symbol()
 }
 
 struct Box {
@@ -897,8 +897,8 @@ fn run_markused_default_batch(name string, declarations string, binding string, 
 }
 
 fn test_generic_omitted_field_defaults_compile_and_run() {
-	source := os.join_path(markused_fixture_dir, 'v3_markused_generic_defaults_${os.getpid()}.c.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_generic_defaults_run_${os.getpid()}')
+	source := os.join_path(markused_fixture_dir, 'v_markused_generic_defaults_${os.getpid()}.c.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_generic_defaults_run_${os.getpid()}')
 	defer {
 		os.rm(source) or {}
 		os.rm(bin) or {}
@@ -939,8 +939,8 @@ type OuterAlias = Outer[Inner]
 		assert ran.output.trim_space() == 'ok', ran.output
 	}
 	os.write_file(source, '
-fn C.v3_generic_defaults_unused_symbol() int
-fn default_value() int { return C.v3_generic_defaults_unused_symbol() }
+fn C.v_generic_defaults_unused_symbol() int
+fn default_value() int { return C.v_generic_defaults_unused_symbol() }
 struct Inner { value int = default_value() }
 struct Outer[T] { inner T }
 struct ExplicitWrapper[T] { outer Outer[T] = Outer[T]{} }
@@ -966,7 +966,7 @@ fn main() {
 }
 
 fn test_imported_generic_omitted_defaults_compile_and_run() {
-	root := os.join_path(markused_fixture_dir, 'v3_markused_imported_generic_defaults_${os.getpid()}')
+	root := os.join_path(markused_fixture_dir, 'v_markused_imported_generic_defaults_${os.getpid()}')
 	bin := root + '_run'
 	defer {
 		os.rmdir_all(root) or {}
@@ -1096,15 +1096,15 @@ fn make() int { return 9 }
 }
 
 fn test_array_initializers_link_without_unused_defaults() {
-	source := os.join_path(markused_fixture_dir, 'v3_markused_unused_array_defaults_${os.getpid()}.c.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_unused_array_defaults_run_${os.getpid()}')
+	source := os.join_path(markused_fixture_dir, 'v_markused_unused_array_defaults_${os.getpid()}.c.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_unused_array_defaults_run_${os.getpid()}')
 	defer {
 		os.rm(source) or {}
 		os.rm(bin) or {}
 	}
 	os.write_file(source, '
-fn C.v3_markused_unused_array_default_symbol() int
-fn default_value() int { return C.v3_markused_unused_array_default_symbol() }
+fn C.v_markused_unused_array_default_symbol() int
+fn default_value() int { return C.v_markused_unused_array_default_symbol() }
 struct Box { value int = default_value() }
 type FixedAlias = [2]Box
 type Rows = []Box
@@ -2106,8 +2106,8 @@ fn test_top_level_fn_value_roots_helper() {
 }
 
 fn test_top_level_fn_value_compile_keeps_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_top_level_fn_value_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_top_level_fn_value_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_top_level_fn_value_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_top_level_fn_value_input')
 	os.write_file(src, '
 fn helper() int {
 	return 41
@@ -2281,10 +2281,10 @@ fn main() {
 
 fn test_local_ident_reference_does_not_root_dead_function() {
 	mut a, mut tc := parse_checked_source('local_ident_shadow_dead_fn_cgen', '
-fn C.v3_dead_local_shadow_should_not_link() int
+fn C.v_dead_local_shadow_should_not_link() int
 
 fn unused() int {
-	return C.v3_dead_local_shadow_should_not_link()
+	return C.v_dead_local_shadow_should_not_link()
 }
 
 fn echo(unused int) int {
@@ -2307,15 +2307,15 @@ fn main() {
 	mut g := cgen.FlatGen.new()
 	c_code := g.gen_with_used_options(a, used, tc, true)
 	assert !c_code.contains('unused('), c_code
-	assert !c_code.contains('v3_dead_local_shadow_should_not_link'), c_code
+	assert !c_code.contains('v_dead_local_shadow_should_not_link'), c_code
 }
 
 fn test_local_fn_value_call_does_not_root_shadowed_dead_function() {
 	mut a, mut tc := parse_checked_source('local_fn_value_shadow_dead_fn_cgen', '
-fn C.v3_dead_local_fn_value_shadow_should_not_link() int
+fn C.v_dead_local_fn_value_shadow_should_not_link() int
 
 fn unused() int {
-	return C.v3_dead_local_fn_value_shadow_should_not_link()
+	return C.v_dead_local_fn_value_shadow_should_not_link()
 }
 
 fn used() int {
@@ -2338,7 +2338,7 @@ fn main() {
 	c_code := g.gen_with_used_options(a, used, tc, true)
 	assert c_code.contains('used('), c_code
 	assert !c_code.contains('int unused(void)'), c_code
-	assert !c_code.contains('v3_dead_local_fn_value_shadow_should_not_link'), c_code
+	assert !c_code.contains('v_dead_local_fn_value_shadow_should_not_link'), c_code
 }
 
 fn test_flag_default_value_lowering_keeps_escape_helper() {
@@ -2493,7 +2493,7 @@ fn main() {
 	mut g := cgen.FlatGen.new()
 	c_code := g.gen_with_used_options(a, used, tc, true)
 	assert c_code.contains('string__plus('), c_code
-	assert c_code.contains('v3_map_str('), c_code
+	assert c_code.contains('v_map_str('), c_code
 	assert c_code.contains('f64__str('), c_code
 }
 
@@ -2590,8 +2590,8 @@ fn main() {
 
 // test_map_literal_compile_keeps_new_map_runtime_helper validates this v3 regression case.
 fn test_map_literal_compile_keeps_new_map_runtime_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_map_literal_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_map_literal_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_map_literal_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_map_literal_input')
 	os.write_file(src, '
 fn make_map() map[string]int {
 	return map[string]int{}
@@ -2609,8 +2609,8 @@ fn main() {
 
 // test_optional_map_or_compile_keeps_new_map_runtime_helper validates this v3 regression case.
 fn test_optional_map_or_compile_keeps_new_map_runtime_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_option_map_or_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_option_map_or_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_option_map_or_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_option_map_or_input')
 	os.write_file(src, '
 fn maybe_map() ?map[string]int {
 	return none
@@ -2629,8 +2629,8 @@ fn main() {
 
 // test_return_local_address_compile_keeps_memdup_runtime_helper validates this v3 regression case.
 fn test_return_local_address_compile_keeps_memdup_runtime_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_return_local_address_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_return_local_address_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_return_local_address_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_return_local_address_input')
 	os.write_file(src, '
 struct Box {
 	x int
@@ -2655,8 +2655,8 @@ fn main() {
 
 // test_print_bool_compile_keeps_formatter_runtime_helper validates this v3 regression case.
 fn test_print_bool_compile_keeps_formatter_runtime_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_print_bool_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_print_bool_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_print_bool_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_print_bool_input')
 	os.write_file(src, '
 fn main() {
 	println(true)
@@ -2668,8 +2668,8 @@ fn main() {
 
 // test_print_signed_width_compile_keeps_str_runtime_helpers validates this v3 regression case.
 fn test_print_signed_width_compile_keeps_str_runtime_helpers() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_print_signed_width_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_print_signed_width_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_print_signed_width_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_print_signed_width_input')
 	os.write_file(src, "
 fn main() {
 	println(i8(-5))
@@ -2691,8 +2691,8 @@ fn main() {
 
 // test_string_plus_compile_keeps_plus_runtime_helper validates this v3 regression case.
 fn test_string_plus_compile_keeps_plus_runtime_helper() {
-	src := os.join_path(markused_fixture_dir, 'v3_markused_string_plus_input.v')
-	bin := os.join_path(markused_fixture_dir, 'v3_markused_string_plus_input')
+	src := os.join_path(markused_fixture_dir, 'v_markused_string_plus_input.v')
+	bin := os.join_path(markused_fixture_dir, 'v_markused_string_plus_input')
 	os.write_file(src, '
 fn main() {
 	flag := true

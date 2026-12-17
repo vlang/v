@@ -2,12 +2,12 @@ import os
 import v.tempname
 
 fn test_fixed_slot_spread_variadic_call_rejects_trailing_args() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_variadic_call_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_fixed_slot_spread_variadic_trailing')
+	bin := os.join_path(dir, 'v_fixed_slot_spread_variadic_trailing')
 	src := bin + '.v'
 	os.write_file(src, 'fn take(first int, rest ...int) int {
 	return first * 1000 + rest[0] * 100 + rest[1] * 10 + rest[2]
@@ -26,12 +26,12 @@ fn main() {
 }
 
 fn test_variadic_calls_expand_fixed_slots_and_forward_arrays() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_variadic_call_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_variadic_arrays')
+	bin := os.join_path(dir, 'v_variadic_arrays')
 	src := bin + '.v'
 	os.write_file(src, 'interface Displayable {
 	display() string
@@ -93,12 +93,12 @@ fn main() {
 }
 
 fn test_source_var_with_generated_variadic_prefix_is_not_forwarded() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_variadic_call_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_variadic_call_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_source_varargs_prefix')
+	bin := os.join_path(dir, 'v_source_varargs_prefix')
 	src := bin + '.v'
 	os.write_file(src, 'interface Any {}
 

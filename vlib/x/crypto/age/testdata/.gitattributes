@@ -1,0 +1,2 @@
+# Testkit vectors are byte-exact; CRLF vectors must keep their line endings.
+* -text

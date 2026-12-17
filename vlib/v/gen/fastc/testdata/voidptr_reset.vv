@@ -1,0 +1,36 @@
+module main
+
+struct Handles {
+mut:
+	mapping voidptr
+	file_handle voidptr
+	typed &int = unsafe { nil }
+}
+
+fn (mut handles Handles) close() {
+	handles.mapping = nil
+	handles.file_handle = nil
+	unsafe {
+		handles.typed = nil
+	}
+}
+
+fn main() {
+	value := 42
+	mut handles := Handles{
+		mapping: voidptr(&value)
+		file_handle: voidptr(&value)
+		typed: &value
+	}
+	assert !isnil(handles.mapping)
+	assert !isnil(handles.file_handle)
+	assert *handles.typed == 42
+	handles.close()
+	assert isnil(handles.mapping)
+	assert isnil(handles.file_handle)
+	assert isnil(handles.typed)
+	mut local := voidptr(&value)
+	local = nil
+	assert isnil(local)
+	println("voidptr resets work")
+}

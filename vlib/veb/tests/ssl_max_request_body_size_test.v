@@ -43,8 +43,8 @@ fn testsuite_begin() {
 		timeout_in_seconds:    2
 		max_request_body_size: limit
 		ssl_config:            ssl.SSLConnectConfig{
-			cert:     os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert', 'server.crt')
-			cert_key: os.join_path(@VMODROOT, 'examples', 'ssl_server', 'cert', 'server.key')
+			cert:     os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_cert.pem')
+			cert_key: os.join_path(@VMODROOT, 'vlib', 'net', 'testdata', 'localhost_test_key.pem')
 		}.SSLConnectConfig
 	)
 	_ := <-app.started
