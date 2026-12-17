@@ -399,6 +399,40 @@ fn test_resp2_null_bulk_string_and_resp3_null_rejection() {
 	assert false, 'RESP3 null frame was accepted in RESP2 mode'
 }
 
+fn test_resp_null_markers_are_still_accepted() {
+	for frame in ['$-1\r\n', '*-1\r\n'] {
+		mut db := protocol_db_with_response(frame, 2)!
+		assert db.read_response()! is RedisNull
+		db.close() or {}
+	}
+}
+
+fn test_resp_lengths_below_null_are_protocol_errors() {
+	// -1 is the RESP null marker; any other negative length used to reach an
+	// allocation (e.g. `[]u8{len: -2}`) and panic the process.
+	for frame in ['$-2\r\n', '*-2\r\n', '%-2\r\n', '~-2\r\n', '>-2\r\n'] {
+		mut db := protocol_db_with_response(frame, 3)!
+		if value := db.read_response() {
+			assert false, 'invalid length in ${frame} was accepted: ${value}'
+		} else {
+			assert err is ProtocolError
+		}
+		db.close() or {}
+	}
+}
+
+fn test_resp_lengths_above_the_maximum_are_protocol_errors() {
+	for frame in ['$${max_bulk_string_len + 1}\r\n', '*${max_aggregate_len + 1}\r\n'] {
+		mut db := protocol_db_with_response(frame, 2)!
+		if value := db.read_response() {
+			assert false, 'oversized length in ${frame} was accepted: ${value}'
+		} else {
+			assert err is ProtocolError
+		}
+		db.close() or {}
+	}
+}
+
 fn protocol_send_fragmented_empty_suffix(mut server net.TcpConn) {
 	defer { server.close() or {} }
 	// Give the reader time to consume the first terminator byte on its own.

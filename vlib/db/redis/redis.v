@@ -59,6 +59,8 @@ pub struct RedisNull {}
 const cmd_buf_pre_allocate_len = 4096 // Initial buffer size for command building
 const resp_buf_pre_allocate_len = 8192 // Initial buffer size for response reading
 const max_skip = 64 // Max non-prefix bytes to skip when resynchronizing
+const max_bulk_string_len = 512 * 1024 * 1024 // 512 MiB: Redis' default proto-max-bulk-len
+const max_aggregate_len = 1024 * 1024 // Max elements in one array/map/set/push frame
 
 // DB represents a Redis database connection
 pub struct DB {
@@ -634,9 +636,21 @@ pub fn (mut db DB) expire(key string, seconds int) !bool {
 	}
 }
 
+// resp_length validates a length read from a RESP header. -1 is the null
+// marker; any other negative value or a value above `max` is a protocol error,
+// so an untrusted header can never reach an allocation unchecked.
+fn resp_length(kind string, length i64, max i64) !i64 {
+	if length < -1 {
+		return ProtocolError{ message: '`${kind}()`: invalid length ${length}' }
+	}
+	if length > max {
+		return ProtocolError{ message: '`${kind}()`: length ${length} exceeds the maximum of ${max}' }
+	}
+	return length
+}
+
 // read_response_bulk_string handles Redis bulk string responses (format: $<length>\r\n<data>\r\n)
 fn (mut db DB) read_response_bulk_string() !RedisValue {
-	mut data_length := i64(-1)
 	mut chunk := []u8{len: 1}
 
 	db.resp_buf.clear()
@@ -661,7 +675,8 @@ fn (mut db DB) read_response_bulk_string() !RedisValue {
 		return ProtocolError{ message: '`read_response_bulk_string()`: bulk string header too short' }
 	}
 
-	data_length = db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64()
+	data_length := resp_length('read_response_bulk_string', db.resp_buf[0..db.resp_buf.len -
+		2].bytestr().i64(), max_bulk_string_len)!
 
 	// -1 -> NULL bulk string
 	if data_length == -1 {
@@ -724,6 +739,9 @@ fn (mut db DB) read_header() !string {
 fn (mut db DB) read_exact_payload(n int) ![]u8 {
 	if n < 0 {
 		return ProtocolError{ message: 'invalid payload length ${n}' }
+	}
+	if n > max_bulk_string_len {
+		return ProtocolError{ message: 'payload length ${n} exceeds the maximum of ${max_bulk_string_len}' }
 	}
 	mut data_buf := []u8{len: n + 2}
 	mut total_read := 0
@@ -824,7 +842,7 @@ fn (mut db DB) read_resp3_verbatim_payload() !RedisVerbatim {
 // Try to return map[string]RedisValue when keys are string-like, otherwise return RedisMap
 fn (mut db DB) read_resp3_map_payload() !RedisValue {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_map_payload', header.i64(), max_aggregate_len)!
 	if count == -1 {
 		return RedisNull{}
 	}
@@ -866,7 +884,7 @@ fn (mut db DB) read_resp3_map_payload() !RedisValue {
 // key is encountered, this treats it as an error (attributes are expected to be string-keyed).
 fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_attr_payload', header.i64(), max_aggregate_len)!
 	if count == -1 {
 		return RedisNull{}
 	}
@@ -895,7 +913,7 @@ fn (mut db DB) read_resp3_attr_payload() !RedisValue {
 // read_resp3_set_payload handles RESP3 set (~)
 fn (mut db DB) read_resp3_set_payload() !RedisSet {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_set_payload', header.i64(), max_aggregate_len)!
 	if count == -1 {
 		return RedisSet{
 			elements: []RedisValue{}
@@ -913,7 +931,7 @@ fn (mut db DB) read_resp3_set_payload() !RedisSet {
 // read_resp3_push_payload handles RESP3 push (>) - array-like
 fn (mut db DB) read_resp3_push_payload() !RedisPush {
 	header := db.read_header()!
-	count := header.i64()
+	count := resp_length('read_resp3_push_payload', header.i64(), max_aggregate_len)!
 	if count == -1 {
 		return RedisPush{
 			elements: []RedisValue{}
@@ -983,7 +1001,6 @@ fn (mut db DB) read_response_simple_string() !string {
 
 // read_response_array handles Redis array responses (format: *<length>\r\n<elements>)
 fn (mut db DB) read_response_array() !RedisValue {
-	mut array_len := i64(-1)
 	mut chunk := []u8{len: 1}
 
 	db.resp_buf.clear()
@@ -1008,7 +1025,8 @@ fn (mut db DB) read_response_array() !RedisValue {
 		return ProtocolError{ message: '`read_response_array()`: array header too short' }
 	}
 
-	array_len = db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64() // 排除\r\n
+	array_len := resp_length('read_response_array', db.resp_buf[0..db.resp_buf.len - 2].bytestr().i64(),
+		max_aggregate_len)!
 
 	if array_len == -1 {
 		return RedisNull{}
