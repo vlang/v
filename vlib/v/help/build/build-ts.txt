@@ -16,6 +16,15 @@ supported yet; unsupported constructs emit `undefined` with a `ts:` warning.
 For more general build help, see also `v help build`.
 
 # Interfacing the TypeScript Backend code generation, passing options to it:
+   -es <version>
+      Select the ECMAScript target of the generated code, with the same
+      values and default as the JS backend: 5, 2015 ... 2022, or latest
+      (default), also accepting the es5, es2015 ... spellings and es6 = 2015.
+      ES5 lowers let/const, arrow functions and for-of; `**` and
+      Array.includes require 2016, Object.values requires 2017. Type
+      annotations are unaffected: ES5 output is still TypeScript. Other
+      backends accept and ignore the flag.
+
    -prod, -d no_jsdoc
       Do not create any JSDoc/TSDoc comments
 
