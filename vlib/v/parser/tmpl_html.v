@@ -686,7 +686,7 @@ fn (mut p Parser) ensure_typed_template(alias string, path string, params Templa
 		src.writeln('\t_ = ${name}')
 	}
 	src.write_string(body)
-	src.writeln('return ${alias}.Html(${bname})')
+	src.writeln('return ${alias}.raw(${bname})')
 	src.writeln('}')
 	p.generated_template_sources << GeneratedTemplateSource{
 		source:        src.str()

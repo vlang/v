@@ -1812,6 +1812,7 @@ mut:
 	known_states [512]i8
 }
 
+@[unsafe]
 fn new_fn_return_name_cache() &FnReturnNameCache {
 	$if autofree ? {
 		return unsafe { nil }
@@ -3277,7 +3278,7 @@ fn (mut t Transformer) prepare() {
 	// The four index builders below read neither the receiver-method suffix
 	// index nor anything a signature change would touch, so a compiler build
 	// makes that index beside them (see start_receiver_suffix_index).
-	suffix_index_build := t.start_receiver_suffix_index()
+	suffix_index_build := unsafe { t.start_receiver_suffix_index() }
 	if !t.defer_pre_scan_indexes {
 		t.rebuild_variadic_suffix_index()
 	}
@@ -3311,7 +3312,7 @@ fn (mut t Transformer) prepare() {
 	t.variant_short_name_cache = &AliasCache{}
 	t.selector_type_cache = &SelectorTypeCache{}
 	t.resolved_call_return_cache = &ResolvedCallReturnCache{}
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	t.variant_match_cache = &VariantMatchCache{}
 	t.alias_target_cache = &AliasTargetCache{}
 	t.noreturn_names = new_noreturn_name_list(t.a)
@@ -6159,7 +6160,7 @@ fn (mut w Transformer) install_fresh_worker_caches() {
 	w.variant_short_name_cache = &AliasCache{}
 	w.selector_type_cache = &SelectorTypeCache{}
 	w.resolved_call_return_cache = &ResolvedCallReturnCache{}
-	w.fn_return_name_cache = new_fn_return_name_cache()
+	w.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	w.variant_match_cache = &VariantMatchCache{}
 	w.alias_target_cache = &AliasTargetCache{}
 	w.resolved_call_decl_cache = &ResolvedCallDeclCache{}
@@ -21693,6 +21694,16 @@ fn (mut t Transformer) transform_expr_stmt(id NodeId, node Node) []NodeId {
 	if lowered := t.try_lower_map_index_append_stmt(child_id) { return lowered }
 	if lowered := t.try_lower_map_index_postfix_stmt(child_id) { return lowered }
 	if lowered := t.try_lower_nested_map_index_postfix_stmt(child_id) { return lowered }
+	if child.kind == .postfix && child.op in [.inc, .dec] && child.children_count == 1 {
+		lhs_id := t.first_child(child)
+		if is_selector(t.node_value(lhs_id)) {
+			op := if child.op == .inc { Op.plus_assign } else { Op.minus_assign }
+			assign := t.make_assign_op(lhs_id, t.make_int_literal(1), op)
+			if lowered := t.try_lower_sum_shared_field_assign(t.node_value(assign)) {
+				return lowered
+			}
+		}
+	}
 	if lowered := t.try_lower_array_append_stmt(child_id) { return lowered }
 	if lowered := t.try_lower_ignored_owned_array_pop_stmt(child_id, child) { return lowered }
 	if lowered := t.try_lower_flag_enum_stmt(child_id) { return [lowered] }
@@ -24518,6 +24529,9 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 			lowered := t.lower_array_init_to_runtime(id, array_node)
 			if lowered != id { return lowered }
 		}
+		if t.is_fixed_array_type(clean_value_id) {
+			if lowered := t.transform_fixed_array_init_expr(node) { return lowered }
+		}
 		if is_map_type(clean_value_id) {
 			map_node := Node{
 				kind:           .map_init
@@ -24541,6 +24555,18 @@ fn (mut t Transformer) transform_struct_init(id NodeId, node Node) NodeId {
 
 			if t.is_lowered_optional_struct_init(node) { return id }
 			payload_type := t.optional_base_type(optional_target_id)
+			array_type := t.normalize_type_alias(payload_type)
+			if is_array_type(array_type) {
+				if node.children_count == 0 {
+					return t.make_optional_none(optional_target_id)
+				}
+				mut payload_node := node
+				payload_node.kind = .array_init
+				payload_node.set_source_value_id(raw_base(array_type))
+				payload_node.typ = array_type
+				payload := t.lower_array_init_to_runtime(id, payload_node)
+				return t.make_optional_some(payload, optional_target_id)
+			}
 			if t.is_fixed_array_type(payload_type) {
 				if node.children_count == 0 {
 					return t.make_optional_none(optional_target_id)

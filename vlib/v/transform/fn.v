@@ -10234,7 +10234,14 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
 	t.pending_stmts = outer_pending
-	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), t.make_block_skip_scope_drops(some_stmts), t.make_empty())
+	mut some_body := t.make_block_skip_scope_drops(some_stmts)
+	if pointer_payload {
+		is_nil := t.make_infix(.eq, value, t.a.add(.nil_literal))
+		nil_text := t.make_string_literal('${option_prefix}&nil)')
+		nil_body := t.make_block_skip_scope_drops([t.make_named_assign(res_name, nil_text)])
+		some_body = t.make_block_skip_scope_drops([t.make_if(is_nil, nil_body, some_body)])
+	}
+	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), some_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -10396,9 +10403,12 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id NodeId, node Node) ?Node
 	}
 	base := t.stable_expr_for_reuse(base_id)
 	arg_id := t.a.children[node.children_start + 1]
-	masked := t.make_infix(.amp, base, t.transform_expr(arg_id))
-	if fn_node.value == 'has' { return t.make_infix(.ne, masked, t.make_int_literal(0)) }
-	return t.make_infix(.eq, masked, t.transform_expr(arg_id))
+	mask := t.transform_expr(arg_id)
+	if fn_node.value == 'has' {
+		return t.make_infix(.ne, t.make_infix(.amp, base, mask), t.make_int_literal(0))
+	}
+	missing := t.make_infix(.amp, t.make_prefix(.bit_not, base), mask)
+	return t.make_infix(.eq, missing, t.make_int_literal(0))
 }
 
 struct CompilerDefaultCloneCallInfo {
@@ -17838,6 +17848,10 @@ fn (mut t Transformer) lower_normalized_string_literal_compare(node Node) ?NodeI
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, selector.value) != method
 		|| !t.call_resolved_to_method(call_id, method) {
+		return none
+	}
+	// Older vlib checkouts may not provide this lowering helper.
+	if !t.is_known_fn_name(helper) {
 		return none
 	}
 	// A fresh receiver would need an ownership drop; keep the ordinary path for it.

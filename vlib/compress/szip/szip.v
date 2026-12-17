@@ -765,7 +765,7 @@ pub fn (mut z Zip) read_entry_buf(buf voidptr, in_bsize int) !int {
 		}
 		return error('szip: ${err.msg()}')
 	}
-	if in_bsize < data.len || (data.len > 0 && buf == unsafe { nil }) {
+	if in_bsize < data.len || (data.len > 0 && buf == nil) {
 		return error('szip: cannot read properly data from entry')
 	}
 	n := data.len
@@ -855,7 +855,7 @@ fn (mut z Zip) seal(i int) ! {
 	mut method := u16(0)
 	// The uncompressed bytes are released below, so the payload takes over
 	// whichever buffer is kept instead of copying it.
-	mut payload := unsafe { contents }
+	mut payload := contents
 	if level > 0 && contents.len > 0 {
 		compressed := deflate.compress(contents, format: .raw_deflate, level: level) or {
 			return error('szip: compress failed: ${err.msg()}')

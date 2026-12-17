@@ -881,6 +881,31 @@ fn test_a_zero_sized_buffer_is_both_empty_and_full() ! {
 	}
 }
 
+fn test_linked_list_insert_in_the_middle() {
+	mut list := LinkedList[int]{}
+	list.push_many([1, 2, 3, 4])
+	list.insert(2, 99)!
+	assert list.len() == 5
+	assert list.array() == [1, 2, 99, 3, 4]
+}
+
+fn test_doubly_linked_list_delete_out_of_bounds_is_a_noop() {
+	mut list := DoublyLinkedList[int]{}
+	list.push_back(1)
+	list.push_back(2)
+	list.delete(-1)
+	list.delete(2)
+	assert list.array() == [1, 2]
+	assert list.len() == 2
+}
+
+fn test_doubly_linked_list_string_array_str() {
+	mut list := DoublyLinkedList[[]string]{}
+	list.push_back(['a'])
+	list.push_back(['b'])
+	assert list.str() == "[['a'], ['b']]"
+}
+
 // A linear congruential generator rather than rand, so the sequence is the same
 // on every run and a failure can be reproduced from the step number alone.
 fn test_an_interleaved_sequence_matches_a_naive_reference() {

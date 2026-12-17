@@ -332,7 +332,7 @@ mut:
 }
 
 fn bounded_sink_accept(chunk []u8, userdata voidptr) int {
-	mut sink := unsafe { &BoundedSink(userdata) }
+	mut sink := &BoundedSink(userdata)
 	if sink.seen + chunk.len > sink.limit {
 		return 0
 	}

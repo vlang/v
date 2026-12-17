@@ -20,8 +20,12 @@ const cli_fixtures = [
 	CliFixture{ name: 'default_help', run: default_help },
 	CliFixture{ name: 'default_help_flag_no_command', run: default_help_flag_no_command },
 	CliFixture{ name: 'default_version_flag_no_command', run: default_version_flag_no_command },
+	CliFixture{ name: 'help_subcommand', run: help_subcommand },
+	CliFixture{ name: 'invalid_int_value', run: invalid_int_value, exit_code: 1 },
 	CliFixture{ name: 'long_description', run: long_description },
 	CliFixture{ name: 'no_execute', run: no_execute },
+	CliFixture{ name: 'value_flag_consumes_flag', run: value_flag_consumes_flag, exit_code: 1 },
+	CliFixture{ name: 'version_subcommand', run: version_subcommand },
 ]
 
 fn testsuite_begin() {
@@ -146,4 +150,59 @@ fn no_execute() {
 		name: 'foo'
 	)
 	cmd.parse(['', 'cmd', 'foo'])
+}
+
+fn help_subcommand() {
+	mut app := Command{
+		name:        'app'
+		description: 'root app'
+		commands:    [
+			Command{
+				name:        'sub'
+				description: 'a subcommand'
+			},
+		]
+	}
+	app.setup()
+	app.parse(['app', 'help', 'sub'])
+}
+
+fn version_subcommand() {
+	mut app := Command{
+		name:    'app'
+		version: '1.0.0'
+	}
+	app.add_command(Command{
+		name:    'sub'
+		version: '2.0.0'
+	})
+	app.setup()
+	app.parse(['app', 'version', 'sub'])
+}
+
+fn invalid_int_value() {
+	mut cmd := Command{
+		name: 'app'
+	}
+	cmd.add_flag(Flag{
+		flag: .int
+		name: 'count'
+	})
+	cmd.parse(['app', '-count', 'abc'])
+}
+
+fn value_flag_consumes_flag() {
+	mut cmd := Command{
+		name: 'app'
+	}
+	cmd.add_flag(Flag{
+		flag: .string
+		name: 'output'
+	})
+	cmd.add_flag(Flag{
+		flag:   .bool
+		name:   'verbose'
+		abbrev: 'v'
+	})
+	cmd.parse(['app', '-output', '-verbose'])
 }

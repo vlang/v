@@ -14,11 +14,11 @@ pub mut:
 
 // connect to db
 pub fn (mut conn Connection) connect(conn_str string) !bool {
-	conn_str_c := unsafe { &C.SQLCHAR(conn_str.str) }
+	conn_str_c := &C.SQLCHAR(conn_str.str)
 	mut retcode := C.SQLRETURN(C.SQL_SUCCESS)
 	// Allocate environment handle
 	retcode = C.SQLAllocHandle(C.SQLSMALLINT(C.SQL_HANDLE_ENV), C.SQLHANDLE(C.SQL_NULL_HANDLE),
-		unsafe { &C.SQLHANDLE(&conn.henv) })
+		&C.SQLHANDLE(&conn.henv))
 	check_error(retcode, 'SQLAllocHandle(SQL_HANDLE_ENV)', C.SQLHANDLE(conn.henv),
 		C.SQLSMALLINT(C.SQL_HANDLE_ENV))!
 
@@ -30,7 +30,7 @@ pub fn (mut conn Connection) connect(conn_str string) !bool {
 
 	// Allocate connection handle
 	retcode = C.SQLAllocHandle(C.SQLSMALLINT(C.SQL_HANDLE_DBC), C.SQLHANDLE(conn.henv),
-		unsafe { &C.SQLHANDLE(&conn.hdbc) })
+		&C.SQLHANDLE(&conn.hdbc))
 	check_error(retcode, 'SQLAllocHandle(SQL_HANDLE_DBC)', C.SQLHANDLE(conn.hdbc),
 		C.SQLSMALLINT(C.SQL_HANDLE_DBC))!
 

@@ -33,9 +33,9 @@ pub mut:
 	// keep-alive, as the specification recommends.
 	ping_interval time.Duration
 	// on_message is called for every application message received.
-	on_message MessageHandler = unsafe { nil }
+	on_message MessageHandler = nil
 	// on_disconnect is called once when the connection ends.
-	on_disconnect DisconnectHandler = unsafe { nil }
+	on_disconnect DisconnectHandler = nil
 }
 
 // Client is an MQTT client over any net.Connection, such as TCP or TLS.
@@ -235,7 +235,7 @@ pub fn (mut c Client) disconnect() ! {
 
 fn (c &Client) notify_disconnect(reason ?IError) {
 	handler := c.options.on_disconnect
-	if handler != unsafe { nil } {
+	if handler != nil {
 		handler(reason)
 	}
 }
@@ -373,7 +373,7 @@ fn (mut c Client) route_ack(p Packet) {
 // deliver calls the message handler.
 fn (mut c Client) deliver(p Publish) {
 	handler := c.options.on_message
-	if handler != unsafe { nil } {
+	if handler != nil {
 		handler(p.topic, p.payload)
 	}
 }

@@ -172,7 +172,7 @@ pub fn (t Time) strftime(fmt string) string {
 		C.gmtime_r(voidptr(&strftime_unix), &tm)
 	}
 	mut buf := [1024]char{}
-	fmt_c := unsafe { &char(strftime_fmt.str) }
+	fmt_c := &char(strftime_fmt.str)
 	C.strftime(&buf[0], uint(sizeof(buf)), fmt_c, &tm)
 	return unsafe { cstring_to_vstring(&buf[0]) }
 }

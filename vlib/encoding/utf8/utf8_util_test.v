@@ -537,3 +537,29 @@ fn test_fullwidth_latin_round_trip() {
 	assert utf8.to_upper(upper) == upper
 	assert utf8.to_lower(lower) == lower
 }
+
+fn test_cyrillic_letters_with_hook_or_tail_keep_their_letter() {
+	// U+04C1..U+04CE pair an odd capital with the next even small letter,
+	// unlike the rest of U+048A..U+04FF; U+04C0 and U+04CF are a pair.
+	upper := 'ӁӃӅӇӉӋӍӀ'
+	lower := 'ӂӄӆӈӊӌӎӏ'
+	assert utf8.to_upper(lower) == upper
+	assert utf8.to_lower(upper) == lower
+	assert utf8.to_upper(upper) == upper
+	assert utf8.to_lower(lower) == lower
+	assert utf8.to_upper(lower) == lower.to_upper()
+	assert utf8.to_lower(upper) == upper.to_lower()
+}
+
+fn test_georgian_case_mapping() {
+	mkhedruli := 'ქართული'
+	mtavruli := 'ᲥᲐᲠᲗᲣᲚᲘ'
+	assert utf8.to_upper(mkhedruli) == mtavruli
+	assert utf8.to_lower(mtavruli) == mkhedruli
+	asomtavruli := 'ႠႡႢჇჍ'
+	nuskhuri := 'ⴀⴁⴂⴧⴭ'
+	assert utf8.to_lower(asomtavruli) == nuskhuri
+	assert utf8.to_upper(nuskhuri) == asomtavruli
+	assert utf8.to_upper(mkhedruli) == mkhedruli.to_upper()
+	assert utf8.to_lower(asomtavruli) == asomtavruli.to_lower()
+}

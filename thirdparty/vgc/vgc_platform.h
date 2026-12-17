@@ -421,8 +421,20 @@ static void vgc_call_with_registers_spilled(vgc_spill_fn fn, void* arg) {
       return n;
   }
 #elif defined(__linux__) || defined(__ANDROID__) || defined(__FreeBSD__) || defined(__DragonFly__) || defined(__NetBSD__) || defined(__OpenBSD__)
-  #include <link.h>
-  #if defined(__GLIBC__) && !defined(__USE_GNU)
+  #if defined(__TINYC__) && defined(__linux__)
+    // glibc's <link.h> pulls in <bits/link.h>, whose audit structs use __int128_t, which TinyCC
+    // does not support. The ELF types and the declaration below are all that is needed.
+    #include <elf.h>
+    #if UINTPTR_MAX > 0xFFFFFFFFu
+      #define ElfW(type) Elf64_##type
+    #else
+      #define ElfW(type) Elf32_##type
+    #endif
+    #define VGC_OWN_DL_PHDR_INFO 1
+  #else
+    #include <link.h>
+  #endif
+  #if (defined(__GLIBC__) && !defined(__USE_GNU)) || defined(VGC_OWN_DL_PHDR_INFO)
     // glibc declares dl_iterate_phdr and struct dl_phdr_info only with _GNU_SOURCE, which V's
     // C output does not define before its first libc header. Declare the function, and read the
     // leading fields of the struct through a copy of its layout.

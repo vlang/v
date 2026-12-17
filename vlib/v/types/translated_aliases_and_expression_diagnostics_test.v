@@ -38,6 +38,8 @@ fn check_memory_scope() {
 	mut values := [3, 5]!
 	pointer := unsafe { &values[1] }
 	println(unsafe { pointer[-1] })
+	println(pointer[0])
+	println(unsafe { values[-1] })
 }
 '
 	'global_shadow':   '@[has_globals]
@@ -171,6 +173,7 @@ fn test_translated_memory_rules_are_local_to_the_source_file() {
 	for diagnostics in translated_scope_diagnostics('memory_scope')! {
 		assert diagnostics.contains('field `count`'), diagnostics
 		assert diagnostics.contains('is immutable'), diagnostics
+		assert diagnostics.contains('pointer indexing is only allowed in `unsafe` blocks'), diagnostics
 		assert diagnostics.contains('negative index `-1`'), diagnostics
 	}
 }

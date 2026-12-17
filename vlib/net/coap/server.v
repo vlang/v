@@ -51,7 +51,7 @@ pub:
 	address string
 mut:
 	conn    &net.UdpConn = unsafe { nil }
-	handler Handler      = unsafe { nil }
+	handler Handler      = nil
 	mu      &sync.Mutex  = unsafe { nil }
 	stopped bool
 	next_id u16

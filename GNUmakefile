@@ -284,7 +284,11 @@ endif
 
 all: latest_vc latest_tcc latest_legacy
 ifdef WIN32
-	powershell -NoProfile -ExecutionPolicy Bypass -File "$(VROOT)/cmd/tools/vc_compat_uint.ps1" -Source "$(VC)/$(VCFILE)" -Destination "$(VC)/v_win_compat.c"
+# Like makev.bat, use pwsh only when powershell is not on PATH.
+	if command -v powershell > /dev/null 2>&1; then ps=powershell; \
+	elif command -v pwsh > /dev/null 2>&1; then ps=pwsh; \
+	else echo "Neither powershell nor pwsh was found on PATH; one is needed to prepare the vc snapshot"; exit 1; fi; \
+	$$ps -NoProfile -ExecutionPolicy Bypass -File "$(VROOT)/cmd/tools/vc_compat_uint.ps1" -Source "$(VC)/$(VCFILE)" -Destination "$(VC)/v_win_compat.c"
 	$(CC) $(CPPFLAGS) $(BOOTSTRAP_VC_CC_CFLAGS) $(VC_BOOTSTRAP_DEFINE) -std=c99 -municode -w -o v1$(EXE_EXT) "$(VC)/v_win_compat.c" $(LDFLAGS) -lws2_32 -lbcrypt || cmd/tools/cc_compilation_failed_windows.sh
 	$(RM) "$(VC)/v_win_compat.c"
 else

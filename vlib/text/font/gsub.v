@@ -336,6 +336,7 @@ pub fn (g &Gsub) substitute(lookups []u16, items []Ligatable) []Ligatable {
 // It has to be a parameter and not a separate entry point that pre-filters the list, because a MultipleSubst
 // rule changes the length of the list as it runs: 46 of Noto Nastaliq's 68 `init` rules turn one glyph into
 // several, so a mask built from the input list would be addressing the wrong glyphs a few rules in.
+@[manualfree]
 pub fn (g &Gsub) substitute_forms(lookups []u16, items []Ligatable, want ?JoiningForm) []Ligatable {
 	if lookups.len == 0 || items.len == 0 {
 		return items
@@ -364,7 +365,9 @@ pub fn (g &Gsub) substitute_forms(lookups []u16, items []Ligatable, want ?Joinin
 		}
 		mut hits := g.first_coverage_hits(li, out)
 		out = g.substitute_one_filtered(li, mut out, want, mut hits)
+		hits.release()
 	}
+	set.release()
 	return out
 }
 
@@ -856,9 +859,14 @@ pub fn (g &Gsub) lookups_for(script string, feature string) []u16 {
 // empty language is the default, which is what every line shaped before the
 // language control existed. A language the font does not tag falls back to
 // the default the way HarfBuzz falls back, rather than to nothing.
+@[manualfree]
 pub fn (g &Gsub) lookups_for_lang(script string, lang string, feature string) []u16 {
-	for tag in ot_script_tags_in_order(script) {
-		if out := g.lookups_in_script(tag, lang, feature) {
+	tags := ot_script_tags_in_order(script)
+	defer {
+		unsafe { tags.free() }
+	}
+	for i in 0 .. tags.len {
+		if out := g.lookups_in_script(tags[i], lang, feature) {
 			return out
 		}
 	}
@@ -873,27 +881,33 @@ pub fn (g &Gsub) lookups_for_lang(script string, lang string, feature string) []
 //
 // A language the font tags but that names no rule for the feature answers
 // nothing: the language system was found, so there is no wider net to cast.
+//
+// The loops index rather than iterate: under -ownership `for s in g.scripts`
+// deep-copies every script record, and the lookups returned would be a copy
+// made for every feature of every run.
 fn (g &Gsub) lookups_in_script(tag string, lang string, feature string) ?[]u16 {
-	for s in g.scripts {
+	for si in 0 .. g.scripts.len {
+		s := g.scripts[si]
 		if s.tag != tag {
 			continue
 		}
 		if lang != '' {
 			want := ot_lang_tag(lang)
-			for l in s.langs {
+			for li in 0 .. s.langs.len {
+				l := s.langs[li]
 				if ot_lang_tag(l.tag) == want {
-					for f in l.features {
-						if f.tag == feature {
-							return f.lookups
+					for fi in 0 .. l.features.len {
+						if l.features[fi].tag == feature {
+							return l.features[fi].lookups
 						}
 					}
 					return []u16{}
 				}
 			}
 		}
-		for f in s.features {
-			if f.tag == feature {
-				return f.lookups
+		for fi in 0 .. s.features.len {
+			if s.features[fi].tag == feature {
+				return s.features[fi].lookups
 			}
 		}
 	}
