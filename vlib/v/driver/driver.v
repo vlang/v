@@ -12099,7 +12099,9 @@ $if !skip_fastc ? {
 		} else {
 			'-O0'
 		}, '-Werror=implicit-function-declaration', '-Wno-incompatible-function-pointer-types',
-			'-Wno-typedef-redefinition']
+			'-Wno-typedef-redefinition', '-fbracket-depth=4096']
+		// FastC lowers expressions to nested statement expressions, which exceed Clang's
+		// default nesting limit of 256 brackets in large programs.
 		if wrapv_flag != '' { compile_flags << wrapv_flag }
 		if sdk_root != '' { compile_flags << ['-isysroot', sdk_root] }
 		if is_debug { compile_flags << '-g' }
