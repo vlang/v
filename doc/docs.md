@@ -315,7 +315,7 @@ statement expressions in ordinary generated source produce a diagnostic; macro d
 are not checked. These builds use a complete generated
 translation unit rather than split cached modules. Full pedantic C89 support remains incomplete:
 V's 64-bit integers, mixed declarations and several other constructs require later standards
-or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
+or compiler extensions. See [GNU extension limits](gnu-extensions.md).
 
 Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
 MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
@@ -982,6 +982,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 Use `uint` for pointer addresses and C `size_t` values to preserve
 the full unsigned range. Existing spellings still compile with deprecation warnings.
 Pointer subtraction returns `int`, including in translated C code.
+An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
+and `true` for every other value.
 
 ### 128-bit integers
 
@@ -2148,6 +2150,8 @@ Assigning a fixed size array to a new variable copies its elements. For example,
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
 
+A type alias for a fixed size array accepts the same `init:` field as the underlying type.
+
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
@@ -2174,6 +2178,8 @@ anums := fnums[..] // same as `anums := fnums[0..fnums.len]`
 println(anums) // => [1, 10, 100]
 println(typeof(anums).name) // => []int
 ```
+
+You can also index the value directly where a function returns a fixed size array.
 
 Whole fixed size arrays and their ranges can be passed to mutable array parameters.
 These arguments borrow the original elements, so writes through either the array parameter
@@ -4871,6 +4877,7 @@ fn (c Color) str() string {
 ### Dumping expressions at runtime
 
 You can dump/trace the value of any V expression using `dump(expr)`.
+The expression and closing parenthesis can be on separate lines.
 For example, save this code sample as `factorial.v`, then run it with
 `v run factorial.v`:
 
@@ -5196,6 +5203,8 @@ enum Feature {
 ```
 
 Operations are not allowed on enum variables; they must be explicitly cast to `int`.
+String conversion uses the member name when one exists. A plain enum value with no
+matching member is formatted as a signed integer.
 
 Enums can have methods, just like structs.
 
@@ -6010,6 +6019,9 @@ represent a value, or an error returned from a function.
 Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
+
+An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
+creates a present array. The empty option initializer `?[]int{}` creates `none`.
 
 ```v
 struct User {
@@ -9219,6 +9231,8 @@ these hooks run before `main` and after it returns. They must not depend on V's 
 initialized. Both are builtin attributes and require no user-defined attribute schema.
 MSVC ignores these attributes.
 
+A flag enum's `all(mask)` evaluates the mask once and checks that every bit of the mask is set.
+
 ```v
 // @[flag] enables Enum types to be used as bitfields
 
@@ -10807,10 +10821,12 @@ See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 #### `$html` for escaped HTML templates
 
 `$html('path/to/template.html')` renders a template and returns a trusted
-`html.Html` value (a `string` alias). `${expr}` interpolations are HTML-escaped.
-`$html` has one value syntax: `@{expr}` is veb's spelling and is rejected with a
-diagnostic — write `${expr}` instead. To emit trusted markup, mark it explicitly
-with `html.raw(...)`:
+`html.Html` value. `Html` is a nominal struct, not a `string` alias: a plain `string`
+cannot be passed where `html.Html` is expected. Use `h.str()` to get the underlying
+string, and `html.raw(s)` to construct a trusted value. `${expr}` interpolations are
+HTML-escaped. `$html` has one value syntax: `@{expr}` is veb's spelling and is
+rejected with a diagnostic — write `${expr}` instead. To emit trusted markup, mark it
+explicitly with `html.raw(...)`:
 
 ```v ignore
 import x.templating.html
@@ -11452,6 +11468,40 @@ For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil }
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
+
+A function that returns a reference must not return a null one, because its callers
+expect a valid value. The compiler rejects a function that is not `@[unsafe]` and returns
+`unsafe { nil }`, a `nil` inside an `unsafe` block, or a null cast such as `&Node(0)`
+as a non-option reference. Return `?&T` with `none` instead, or mark the function
+`@[unsafe]` so that its callers have to check the result inside `unsafe`.
+`voidptr`, `&u8`, `&char` and C struct (`&C.T`) results are not affected.
+Dereferencing such a null value, like `*unsafe { nil }`, is an error too.
+
+```v
+struct Item {
+	id int
+}
+
+fn find(items []&Item, id int) ?&Item {
+	for item in items {
+		if item.id == id {
+			return item
+		}
+	}
+	return none
+}
+
+@[unsafe]
+fn find_or_nil(items []&Item, id int) &Item {
+	return find(items, id) or { unsafe { nil } }
+}
+
+items := [&Item{
+	id: 1
+}]
+assert find(items, 2) == none
+assert isnil(unsafe { find_or_nil(items, 2) })
+```
 
 ```v
 struct Node {

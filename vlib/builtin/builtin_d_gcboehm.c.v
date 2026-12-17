@@ -382,6 +382,15 @@ fn C.GC_get_heap_usage_safe(pheap_size &uint, pfree_bytes &uint, punmapped_bytes
 	ptotal_bytes &uint)
 fn C.GC_get_memory_use() uint
 
+// Heap statistics and growth, used by servers that tune the collector (viltrum).
+// Declared here, next to the linked collector, so that they get prototypes also
+// where the program uses system headers (always on Windows).
+fn C.GC_get_heap_size() uint
+fn C.GC_get_free_bytes() uint
+fn C.GC_get_unmapped_bytes() uint
+fn C.GC_get_gc_no() uint
+fn C.GC_expand_hp(n uint) int
+
 pub struct C.GC_stack_base {
 	mem_base voidptr
 	// reg_base voidptr

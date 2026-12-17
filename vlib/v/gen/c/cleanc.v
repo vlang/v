@@ -15860,7 +15860,7 @@ fn (g &FlatGen) pointer_variant_expr_creates_owned_value(id flat.NodeId) bool {
 fn (g &FlatGen) selector_declared_type(id flat.NodeId) ?types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.sel_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.sel_gens[slot] == memo.generation && memo.sel_ids[slot] == idx {
@@ -15961,7 +15961,7 @@ fn (g &FlatGen) sum_type_name_for_type(base_type0 &types.Type) ?u32 {
 	}
 	// The answer depends on the nominal name and the current module only. Selector
 	// emission asks for the same few receivers many times per body.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.sum_name_queries.len == 0 {
 		return g.sum_type_name_for_nominal(clean)
 	}

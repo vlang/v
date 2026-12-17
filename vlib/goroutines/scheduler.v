@@ -23,7 +23,7 @@ module goroutines
 // This is the equivalent of Go's `newproc` function.
 // Called by the compiler for `go expr()`.
 pub fn goroutine_create(f voidptr, arg voidptr, arg_size int) {
-	mut pp := get_current_p()
+	mut pp := unsafe { get_current_p() }
 	gp := newproc1(f, arg, mut pp)
 	// Put on global run queue so any M can pick it up.
 	// This is simpler than local queue + work stealing and avoids
@@ -165,7 +165,7 @@ pub fn schedule() {
 	pp.sched_tick++
 
 	// Find a runnable goroutine
-	gp, _ := find_runnable(mut mp, mut pp)
+	gp, _ := unsafe { find_runnable(mut mp, mut pp) }
 	if gp == unsafe { nil } {
 		// No work found - park this M
 		park_m(mut mp)
@@ -179,6 +179,7 @@ pub fn schedule() {
 // find_runnable finds a runnable goroutine to execute.
 // Tries: local queue, global queue, work stealing from other P's.
 // Translated from Go's findRunnable() in proc.go.
+@[unsafe]
 fn find_runnable(mut mp Machine, mut pp Processor) (&Goroutine, bool) {
 	// Check global queue every Nth tick for fairness (Go uses 61)
 	if pp.sched_tick % global_queue_check_interval == 0 {
@@ -189,7 +190,7 @@ fn find_runnable(mut mp Machine, mut pp Processor) (&Goroutine, bool) {
 	}
 
 	// Try local run queue first
-	gp, inherit := runq_get(mut pp)
+	gp, inherit := unsafe { runq_get(mut pp) }
 	if gp != unsafe { nil } {
 		return gp, inherit
 	}
@@ -201,7 +202,7 @@ fn find_runnable(mut mp Machine, mut pp Processor) (&Goroutine, bool) {
 	}
 
 	// Try to steal work from other P's
-	gp3 := steal_work(mut pp)
+	gp3 := unsafe { steal_work(mut pp) }
 	if gp3 != unsafe { nil } {
 		return gp3, false
 	}
@@ -436,7 +437,7 @@ fn schedule_loop(mut mp Machine) {
 		}
 		pp.sched_tick++
 
-		gp, _ := find_runnable(mut mp, mut pp)
+		gp, _ := unsafe { find_runnable(mut mp, mut pp) }
 		if gp == unsafe { nil } {
 			// No work - try spinning briefly before parking
 			if !mp.spinning {
@@ -446,7 +447,7 @@ fn schedule_loop(mut mp Machine) {
 			// Spin a bit
 			mut found := false
 			for _ in 0 .. 20 {
-				gp2, _ := find_runnable(mut mp, mut pp)
+				gp2, _ := unsafe { find_runnable(mut mp, mut pp) }
 				if gp2 != unsafe { nil } {
 					mp.spinning = false
 					C.goroutines_atomic_fetch_sub_i32(&gsched.nmspinning, 1)
@@ -478,6 +479,7 @@ fn schedule_loop(mut mp Machine) {
 
 // steal_work tries to steal goroutines from other P's run queues.
 // Translated from Go's stealWork() in proc.go.
+@[unsafe]
 fn steal_work(mut thisp Processor) &Goroutine {
 	n := gsched.allp.len
 	if n <= 1 {
@@ -493,7 +495,7 @@ fn steal_work(mut thisp Processor) &Goroutine {
 		}
 		// Try to steal half of the target's run queue
 		mut target := unsafe { pp }
-		gp := runq_steal(mut target, mut thisp)
+		gp := unsafe { runq_steal(mut target, mut thisp) }
 		if gp != unsafe { nil } {
 			return gp
 		}
@@ -503,6 +505,7 @@ fn steal_work(mut thisp Processor) &Goroutine {
 
 // runq_steal steals half of pp's local run queue.
 // Translated from Go's runqgrab/runqsteal in proc.go.
+@[unsafe]
 fn runq_steal(mut pp Processor, mut thisp Processor) &Goroutine {
 	h := C.goroutines_atomic_load_u32(&pp.runq_head)
 	t := C.goroutines_atomic_load_u32(&pp.runq_tail)
@@ -544,7 +547,7 @@ fn glob_runq_put(gp &Goroutine) {
 
 fn glob_runq_get() &Goroutine {
 	gsched.mu.acquire()
-	gp := gsched.runq.pop()
+	gp := unsafe { gsched.runq.pop() }
 	gsched.mu.release()
 	return gp
 }
@@ -610,13 +613,14 @@ fn runq_put_slow(mut pp Processor, gp &Goroutine, _h u32, _t u32) {
 
 	gsched.mu.acquire()
 	for !batch.empty() {
-		gsched.runq.push_back(batch.pop())
+		gsched.runq.push_back(unsafe { batch.pop() })
 	}
 	gsched.mu.release()
 }
 
 // runq_get gets a G from the local run queue.
 // Translated from Go's runqget() in proc.go.
+@[unsafe]
 fn runq_get(mut pp Processor) (&Goroutine, bool) {
 	// Check runnext first (fast path). Claim it with CAS, so a concurrent
 	// runq_put to this P cannot make us both take the same goroutine.
@@ -680,7 +684,7 @@ fn gfput(mut pp Processor, gp &Goroutine) {
 }
 
 fn gfget(mut pp Processor) &Goroutine {
-	return pp.g_free.pop()
+	return unsafe { pp.g_free.pop() }
 }
 
 fn gfput_global(gp &Goroutine) {
@@ -692,7 +696,7 @@ fn gfput_global(gp &Goroutine) {
 
 fn gfget_global() &Goroutine {
 	gsched.g_free_mu.acquire()
-	gp := gsched.g_free.pop()
+	gp := unsafe { gsched.g_free.pop() }
 	if gp != unsafe { nil } {
 		gsched.g_free_count--
 	}
@@ -757,6 +761,7 @@ fn set_current_m(mp &Machine) {
 
 // get_current_p returns the worker P, if any, for the current OS thread.
 // The main scheduler's private P cannot run work submitted to the worker pool.
+@[unsafe]
 fn get_current_p() &Processor {
 	mp := get_current_m()
 	if mp == unsafe { nil } || mp.local {
@@ -766,6 +771,7 @@ fn get_current_p() &Processor {
 }
 
 // get_current_g returns the currently running G.
+@[unsafe]
 pub fn get_current_g() &Goroutine {
 	mp := get_current_m()
 	if mp == unsafe { nil } {

@@ -89,7 +89,13 @@ fn (g &Gen) direct_descriptor_plan(call ssa.Instruction) DescriptorPlan {
 	plan := g.descriptor_plan(f)
 	if plan.count == 0 { return plan }
 	for i, param in f.params {
-		if g.m.values[param].typ != g.m.values[call.operands[i + 1]].typ { return DescriptorPlan{} }
+		param_typ := g.m.values[param].typ
+		arg_typ := g.m.values[call.operands[i + 1]].typ
+		// A large parameter read in place has the pointer type the ABI passes.
+		if param_typ != arg_typ && (g.m.type_store.types[param_typ].kind != .ptr_t
+			|| g.m.type_store.types[param_typ].elem_type != arg_typ || !g.is_large_struct_type(arg_typ)) {
+			return DescriptorPlan{}
+		}
 	}
 	for i in 0 .. plan.count {
 		id := call.operands[plan.args[i].index + 1]

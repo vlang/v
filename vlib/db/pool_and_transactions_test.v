@@ -841,10 +841,13 @@ fn test_pool_waiter_discards_invalid_released_connection() {
 	}
 }
 
-struct NilPoolFactory {}
+// NilPoolFactory hands out its nil driver field, like a broken driver factory would.
+struct NilPoolFactory {
+	driver &Driver = unsafe { nil }
+}
 
 fn (factory NilPoolFactory) connect() !&Driver {
-	return unsafe { nil }
+	return factory.driver
 }
 
 struct GatedPoolFactory {
