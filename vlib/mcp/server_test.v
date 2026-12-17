@@ -2090,6 +2090,21 @@ fn serve_stdio_lines(mut server Server, lines chan string, mut capture StdioCapt
 	}
 }
 
+fn test_stdio_server_answers_the_final_frame_without_a_newline() {
+	mut server := new_server(name: 'final-frame', version: '1')
+	lines := chan string{cap: 4}
+	lines <- '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}'
+	lines.close()
+	mut capture := &StdioCapture{}
+	serve_stdio_lines(mut server, lines, mut capture)
+
+	replies := capture.output.split_into_lines()
+	assert replies.len == 1
+	response := decode_response(replies[0])!
+	assert response.id == '1'
+	assert response.error.code == 0
+}
+
 fn test_stdio_server_reports_one_oversized_frame_and_resumes() {
 	mut server := new_server(name: 'bounded', version: '1', max_stdio_frame_bytes: 512)
 	lines := chan string{cap: 4}
