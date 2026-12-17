@@ -17776,6 +17776,7 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
+		g.source_file = input_file
 		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {
@@ -17816,6 +17817,7 @@ pub fn run(args []string) {
 		g.enable_doc = !is_prod && 'no_jsdoc' !in user_defines
 		g.sourcemap = 'no_sourcemap' !in user_defines
 		g.es_version = es_version
+		g.source_file = input_file
 		g.is_test = is_test_command || is_v_test_file(input_file, backend, target)
 		g.gen()
 		g.write(output_file) or {

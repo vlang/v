@@ -67,6 +67,10 @@ mut:
 	// modules holds every non-main module key seen during collection, for
 	// module-qualified value resolution (`mymod__Color`).
 	modules map[string]bool
+	// decl_attrs maps a declaration's node index to the attributes the parser
+	// recorded in its `@attributes:` directive, so JSDoc can report e.g.
+	// `@deprecated`.
+	decl_attrs map[int][]string
 	// emitted marks reachable JS names before emission so forward calls
 	// resolve; done tracks names already written to skip duplicates.
 	emitted  map[string]bool
@@ -99,6 +103,9 @@ pub mut:
 	// `//# sourceMappingURL=` comment, mapping generated lines back to the
 	// original V source. Enabled by default; disable with `-d no_sourcemap`.
 	sourcemap bool = true
+	// source_file is the main V input the map names and embeds. The driver
+	// sets it; the flat AST alone cannot tell the user's file from builtin ones.
+	source_file string
 	// sourcemap_lines records, for each emitted output line, the 1-based V
 	// source line it came from (0 = unknown). It is parallel to `out`.
 	sourcemap_lines []int
@@ -155,7 +162,7 @@ pub fn (mut g Gen) gen() {
 			}
 			last_ns = mod
 		}
-		g.emit_fn(node, mod)
+		g.emit_fn(idx, node, mod)
 	}
 	// Type and enum declarations come after the functions that reference
 	// them: only referenced enums are emitted, and calls run last anyway.
@@ -218,7 +225,10 @@ pub fn (g &Gen) source_line(pos token.Pos) int {
 pub fn (mut g Gen) write(path string) ! {
 	mut content := g.out.str()
 	if g.sourcemap {
-		content += '\n//# sourceMappingURL=' + os.file_name(path) + '.map\n'
+		if !content.ends_with('\n') {
+			content += '\n'
+		}
+		content += '//# sourceMappingURL=' + os.file_name(path) + '.map\n'
 	}
 	os.write_file(path, content)!
 	if g.sourcemap {
@@ -227,25 +237,50 @@ pub fn (mut g Gen) write(path string) ! {
 }
 
 // render_sourcemap builds the JSON sourcemap for the emitted output. The
-// `sources` entry is the input file's base name; mappings are line-level.
+// `sources`/`sourcesContent` entries name and embed the V input, so a debugger
+// can show it without reading the original file; mappings are line-level.
 pub fn (g &Gen) render_sourcemap(path string) string {
-	mut b := strings.new_builder(256)
+	mut source_name := os.file_name(path)
+	mut source_text := ''
+	if g.source_file != '' {
+		source_name = os.file_name(g.source_file)
+		source_text = os.read_file(g.source_file) or { '' }
+	}
+	mut b := strings.new_builder(256 + source_text.len)
 	b.writeln('{')
 	b.writeln('  "version": 3,')
-	b.writeln('  "file": "${os.file_name(path)}",')
+	b.writeln('  "file": "${json_escape_string(os.file_name(path))}",')
 	b.writeln('  "sourceRoot": "",')
-	mut source_name := os.file_name(path)
-	for _, file in g.a.source_files {
-		if file.name != '' {
-			source_name = os.file_name(file.name)
-			break
-		}
-	}
-	b.writeln('  "sources": ["${source_name}"],')
+	b.writeln('  "sources": ["${json_escape_string(source_name)}"],')
+	b.writeln('  "sourcesContent": ["${json_escape_string(source_text)}"],')
 	b.writeln('  "names": [],')
 	b.writeln('  "mappings": "${g.encode_mappings()}"')
 	b.writeln('}')
 	return b.str()
+}
+
+// json_escape_string escapes `s` for a JSON string literal, as the sourcemap's
+// file/sources/sourcesContent entries need.
+pub fn json_escape_string(s string) string {
+	mut out := strings.new_builder(s.len + 8)
+	for ch in s {
+		if ch == `"` {
+			out.write_string('\\"')
+		} else if ch == `\\` {
+			out.write_string('\\\\')
+		} else if ch == `\n` {
+			out.write_string('\\n')
+		} else if ch == `\r` {
+			out.write_string('\\r')
+		} else if ch == `\t` {
+			out.write_string('\\t')
+		} else if ch < 0x20 {
+			out.write_string('\\u${ch:04x}')
+		} else {
+			out.write_u8(ch)
+		}
+	}
+	return out.str()
 }
 
 // encode_mappings turns sourcemap_lines into the VLQ-encoded mappings string.
@@ -371,6 +406,16 @@ fn (mut g Gen) collect_candidates() {
 				if key !in g.candidates {
 					g.candidates[key] = i
 					g.cand_order << key
+				}
+			}
+			.directive {
+				// The parser records declaration attributes in a directive
+				// naming the declaration it belongs to.
+				if node.value.starts_with('@attributes:') {
+					attrs := node.generic_params()
+					if attrs.len > 0 {
+						g.decl_attrs[node.value['@attributes:'.len..].int()] = attrs
+					}
 				}
 			}
 			.struct_decl {
@@ -589,7 +634,7 @@ fn (g &Gen) resolve_ident_call(name string, cur_mod string) ?string {
 
 // ---- functions ----
 
-fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
+fn (mut g Gen) emit_fn(idx int, node flat.Node, module_ string) {
 	g.current_src_line = g.source_line(node.pos)
 	name := g.fn_js_name(module_, node.value)
 	if name in g.done {
@@ -644,11 +689,10 @@ fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
 		}
 	}
 	if g.enable_doc {
-		// TODO: thread `is_deprecated` from the flat attributes once they are
-		// exposed there; V1 read it off `ast.FnDecl.is_deprecated`.
 		// TODO: emit preceding V doc comments verbatim above the synthesized
 		// block; `FlatAst.comments` retains them for vfmt (see `v.gen.v`).
-		g.doc.gen_fn(name, params, js_type(flat.source_type_name(node.typ)), false)
+		g.doc.gen_fn(name, params, js_type(flat.source_type_name(node.typ)),
+			g.decl_is_deprecated(idx))
 		g.sync_doc_lines()
 	}
 	if g.is_typescript {
@@ -665,6 +709,18 @@ fn (mut g Gen) emit_fn(node flat.Node, module_ string) {
 	}
 	g.writeln('}')
 	g.writeln('')
+}
+
+// decl_is_deprecated reports whether the declaration at `idx` carries a
+// `@[deprecated]` attribute, recorded by the parser in an `@attributes:`
+// directive node.
+fn (g &Gen) decl_is_deprecated(idx int) bool {
+	for attr in g.decl_attrs[idx] {
+		if attr.all_before(':').trim_space() == 'deprecated' {
+			return true
+		}
+	}
+	return false
 }
 
 // fn_js_name mangles a candidate to its JavaScript name: plain for main,

@@ -50,6 +50,9 @@ fn test_ts_backend_emits_annotations() {
 	assert source.contains('let total: number = add(20, 22);'), source
 	assert source.contains('@function add'), source
 	assert source.contains('main();'), source
+	// Both backends write the sourcemap companion by default.
+	assert os.exists(output + '.map'), output
+	assert os.read_file(output + '.map')!.contains('"sourcesContent": ['), output
 	// `-prod` suppresses the doc blocks but keeps the annotations.
 	prod_output := os.join_path(root, 'annotated_prod.ts')
 	prod := cmdexec.run_with_timeout(vexe, ['-no-retry-compilation', '-nocache', '-cc', cc, '-prod',

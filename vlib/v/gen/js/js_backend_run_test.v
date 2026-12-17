@@ -33,8 +33,16 @@ fn js_child_environment() map[string]string {
 // together with what the backend printed. The compile step is kept separate
 // from the run step so a failure names whether the backend or node is at fault.
 fn js_compile(program string, output_js string) (int, string, string) {
+	return js_compile_extra(program, output_js, [])
+}
+
+// js_compile_extra is js_compile with additional compiler options.
+fn js_compile_extra(program string, output_js string, extra []string) (int, string, string) {
 	mut compiler := os.new_process(@VEXE)
-	compiler.set_args(['-b', 'js', '-silent', '-o', output_js, program])
+	mut args := ['-b', 'js', '-silent']
+	args << extra
+	args << ['-o', output_js, program]
+	compiler.set_args(args)
 	compiler.set_environment(js_child_environment())
 	compiler.set_redirect_stdio_merged()
 	compiler.run()
@@ -179,4 +187,54 @@ fn test_js_backend_decodes_v_string_escapes_before_emission() {
 	run := js_run_program(root, 'literal_escapes.js.v', source, [])!
 	assert run.exit_code == 0, run.output
 	assert run.output == '\x07😀é\nquote: " and slash: \\ out\nfrom eval\n'
+}
+
+fn test_js_backend_emits_deprecated_attribute() {
+	root := js_new_fixture_root('deprecated')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	program := js_write_fixture(root, 'deprecated.v', '@[deprecated]
+fn old() int {
+	return 1
+}
+
+fn main() {
+	println(old())
+}
+')!
+	output := os.join_path(root, 'deprecated.js')
+	code, message, _ := js_compile(program, output)
+	assert code == 0, message
+	source := os.read_file(output)!
+	assert source.contains('@deprecated'), source
+}
+
+fn test_js_backend_sourcemap_embeds_the_source() {
+	root := js_new_fixture_root('sourcemap')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	program := js_write_fixture(root, 'mapped.v', "fn main() {\n\tprintln('mapped')\n}\n")!
+	output := os.join_path(root, 'mapped.js')
+	code, message, _ := js_compile(program, output)
+	assert code == 0, message
+	source := os.read_file(output)!
+	// The URL comment follows a real newline, never an escaped one.
+	assert source.ends_with('.map\n'), source
+	assert !source.contains('\\n//# sourceMappingURL'), source
+	map_text := os.read_file(output + '.map')!
+	assert map_text.contains('"version": 3'), map_text
+	assert map_text.contains('"sources": ["mapped.v"]'), map_text
+	assert map_text.contains('"sourcesContent": ["fn main()'), map_text
+	// The embedded source is escaped: the map keeps its fixed line count.
+	assert map_text.split_into_lines().len == 9, map_text
+	// One mapping entry per emitted line.
+	entries := map_text.all_after('"mappings": "').all_before('"').split(';')
+	assert entries.len == source.split_into_lines().len - 1, '${entries.len} mappings'
+	no_map := os.join_path(root, 'nomap.js')
+	no_map_code, no_map_message, _ := js_compile_extra(program, no_map, ['-d', 'no_sourcemap'])
+	assert no_map_code == 0, no_map_message
+	assert !os.exists(no_map + '.map')
+	assert !os.read_file(no_map)!.contains('sourceMappingURL')
 }
