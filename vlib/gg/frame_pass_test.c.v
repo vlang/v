@@ -6,6 +6,8 @@ module gg
 import sokol.gfx
 
 $if gcboehm ? {
+	#include <gc.h>
+
 	fn C.GC_get_total_bytes() uint
 	fn C.GC_get_gc_no() uint
 }

@@ -5,7 +5,7 @@ import v.pref
 import v.types
 
 fn parse_match_generic_pattern_source(src string) &flat.FlatAst {
-	path := os.join_path(os.temp_dir(), 'v3_match_generic_pattern_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_match_generic_pattern_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -155,7 +155,7 @@ fn after() int {
 }
 
 fn check_source_errors(name string, src string) []types.TypeError {
-	path := os.join_path(os.temp_dir(), 'v3_generic_sum_checker_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_generic_sum_checker_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
@@ -286,7 +286,7 @@ fn main() {}
 }
 
 fn test_generic_sum_type_checker_accepts_qualified_generic_variant_pattern() {
-	root := os.join_path(os.temp_dir(), 'v3_generic_sum_checker_qualified_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_generic_sum_checker_qualified_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	foo_path := os.join_path(root, 'foo', 'foo.v')
 	main_path := os.join_path(root, 'main.v')

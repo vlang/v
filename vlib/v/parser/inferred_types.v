@@ -2,10 +2,10 @@ module parser
 
 import v.flat
 
-// shift_inferred_type_id is `shift_inferred_type` for an interned node
-// annotation; other spellings keep their ID without reading their bytes.
+// shift_inferred_type_id relocates expression IDs embedded in a type annotation
+// when a parser worker or a synthetic import moves the enclosing module.
 @[inline]
-fn shift_inferred_type_id(typ u32, shift int) u32 {
+pub fn shift_inferred_type_id(typ u32, shift int) u32 {
 	if !flat.source_type_query(typ).has(.inferred_witness) {
 		return typ
 	}

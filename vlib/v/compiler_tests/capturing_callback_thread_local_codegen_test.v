@@ -24,7 +24,7 @@ fn capturing_callback_spawn_wrapper(c_source string, caller string) string {
 }
 
 fn test_capturing_callbacks_use_owned_capture_contexts() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_capturing_callbacks_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_capturing_callbacks_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	src := os.join_path(dir, 'main.v')
@@ -127,10 +127,10 @@ fn main() {
 	literal_wrapper := capturing_callback_spawn_wrapper(c_source, literal)
 	named := capturing_callback_c_body(c_source, 'check_named_callback')
 	named_wrapper := capturing_callback_spawn_wrapper(c_source, named)
-	destroy := 'closure__closure_try_destroy((void*)__v3_spawn_args->f);'
-	assert literal_wrapper.contains(' = __v3_spawn_args->f'), literal_wrapper
+	destroy := 'closure__closure_try_destroy((void*)__v_spawn_args->f);'
+	assert literal_wrapper.contains(' = __v_spawn_args->f'), literal_wrapper
 	assert literal_wrapper.contains(destroy), literal_wrapper
-	assert named_wrapper.contains(' = __v3_spawn_args->f'), named_wrapper
+	assert named_wrapper.contains(' = __v_spawn_args->f'), named_wrapper
 	assert !named_wrapper.contains(destroy), named_wrapper
 
 	for name in ['worker', 'literal', 'named'] {

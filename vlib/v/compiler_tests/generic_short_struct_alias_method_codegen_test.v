@@ -3,7 +3,7 @@ import v.cmdexec
 import v.tempname
 
 fn test_generic_short_struct_and_alias_method_compile_without_fallback() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_compat_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_compat_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	vlib_dir := os.dir(os.dir(os.dir(@FILE)))
