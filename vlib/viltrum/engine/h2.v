@@ -147,6 +147,10 @@ const h2_preface_line = 16 // 'PRI * HTTP/2.0\r\n'
 // window we keep.
 fn (mut w Worker) h2_open(mut c Conn) {
 	if isnil(c.h2_keep) {
+		// with 100 streams at once (gRPC) a connection takes ~100 KB: a thousand opening
+		// together made a dozen world-stop collections, 10-20 ms each, before this
+		// grew the heap ahead of them; the cost is their warmup garbage kept in RSS
+		gc_headroom()
 		c.h2_keep = &H2Conn{ // cold: once per pooled Conn
 			dec: http2.new_decoder(http2.default_table_size)
 			enc: http2.new_encoder(http2.default_table_size)
@@ -1120,6 +1124,7 @@ fn (mut w Worker) h2_park_names(mut c Conn, id u32) {
 	w.ctx.fd = c.fd
 	w.ctx.gen = c.gen
 	w.ctx.stream_id = id
+	w.ctx.proto = 2
 	w.ctx.park_serial = next_serial(c.h2.park_seq)
 }
 

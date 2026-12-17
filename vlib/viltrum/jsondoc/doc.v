@@ -24,8 +24,10 @@ pub const max_depth = 512
 
 // Node is one value. For a string, off and n are where its bytes are (in the source when
 // raw, else in strs); for an array or object, where its children are in kids (an
-// object's members as key node, value node pairs) and how many items or members it has.
+// object's members as key node, value node pairs), how many items or members it has, and
+// in num its room in kids once changed (0 from parse: just its children; edit.v).
 struct Node {
+mut:
 	kind Kind
 	raw  bool
 	n    u32

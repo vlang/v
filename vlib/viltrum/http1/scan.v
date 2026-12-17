@@ -1,6 +1,8 @@
 module http1
 
-$if !tinyc {
+// SSE2 masks for the head scans in parse.v. An `_amd64` file name would say the same,
+// but V 0.5.2 does not read that suffix on `.c.v` files, so it is a compile-time if.
+$if amd64 && !tinyc {
 	#flag -msse2
 	#include <emmintrin.h>
 
