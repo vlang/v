@@ -624,10 +624,20 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 			}
 		}
 	}
-	if end - start >= 4 && tokens[start].tok == .key_sizeof && tokens[start + 1].tok == .lpar && tokens[end - 1].tok == .rpar {
+	if end - start >= 4 && tokens[start].tok == .key_sizeof && tokens[start + 1].tok == .lpar
+		&& tokens[end - 1].tok == .rpar
+		&& (fastc_matching_rpar(tokens, start + 1) or { -1 }) == end - 1 {
+		// Only a whole `sizeof(...)`; `sizeof(a) == sizeof(b)` is a comparison.
 		return flat.source_type_int
 	}
-	if end - start >= 8 && tokens[start].lit == 'typeof' {
+	if end - start >= 6 && tokens[start].lit == 'typeof' {
+		if tokens[start + 1].tok == .lpar && tokens[end - 2].tok == .dot && tokens[end - 1].lit == 'name' {
+			if close := fastc_matching_delimiter_before(tokens, start + 1, end, .lpar, .rpar) {
+				if close == end - 3 {
+					return flat.source_type_string
+				}
+			}
+		}
 		if reflection_type := fastc_typeof_generic_field_type(tokens, start, end) {
 			return reflection_type
 		}
@@ -699,7 +709,9 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				cast_type := cast_type_source_id
 
 				close := fastc_matching_rpar_before(tokens, open, end) or { break }
-				if flat.source_type_query(cast_type).has(.c_array_prefix) && close == end - 1 {
+				if close == end - 1 && (flat.source_type_query(cast_type).has(.c_array_prefix)
+					|| (fastc_is_pointer_type(cast_type)
+						&& fastc_typed_option_payload(fastc_trim_pointer_type(cast_type)) != none)) {
 					return cast_type
 				}
 			}
@@ -731,6 +743,12 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				return global_type
 			}
 		}
+	}
+	if end - start in [3, 5] && tokens[end - 1].tok == .name
+		&& g.static_function_key_for_call(tokens[start..end], end - start - 1) != none {
+		// A static method used as a value (`Codec.new`) is a function address, as a
+		// function name is.
+		return flat.source_type_voidptr
 	}
 	for init_open in start + 1 .. end {
 		if tokens[init_open].tok == .lcbr {
@@ -875,8 +893,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 							&& g.generic_type_source_uses_parameter(source.return_type_source, source.type_param) {
 							arguments := fastc_call_arguments(tokens, call_open_index, close) or { [][]FastcExpressionToken{} }
 							if parameter < arguments.len {
-								actual := g.infer_expression_type(arguments[parameter]) or { u32(0) }
-								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], fastc_normalize_inferred_type(actual))
+								argument := arguments[parameter]
+								inferred := g.infer_expression_type(argument) or { u32(0) }
+								actual := g.generic_argument_type_for_expression(argument, inferred)
+								concrete := fastc_infer_generic_type_from_parameter(signature.parameter_types.ids[parameter], actual)
 								if concrete != 0 {
 									return fastc_specialized_generic_result_type(signature.return_type, concrete)
 								}
@@ -899,6 +919,11 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 							return ret
 						}
 					}
+					if callable := g.constant_callable_signature(g.module_name, name) {
+						if callable.callable_index_depth == 0 && callable.return_type != 0 {
+							return callable.return_type
+						}
+					}
 					if primitive := fastc_primitive_c_type(name) {
 						return flat.source_type_id(primitive)
 					}
@@ -908,6 +933,11 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 				}
 				if call_name_index == start + 2 && tokens[start].lit in g.imports {
 					module_name := g.imports[tokens[start].lit]
+					if callable := g.constant_callable_signature(module_name, name) {
+						if callable.callable_index_depth == 0 && callable.return_type != 0 {
+							return callable.return_type
+						}
+					}
 					type_key := fastc_type_key(module_name, name)
 					if fastc_source_type_key_exists(g.declared_types, type_key) {
 						return flat.source_type_id(fastc_c_declared_type_name(type_key))
@@ -1035,11 +1065,11 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		if signature := g.functions[function_key] {
 			return g.specialized_method_return_type(method_receiver_type, function_key, signature)
 		}
-		// A generic method call names its specialization (`d.step_mono_int(...)`), which
-		// is registered only as a mono signature. Without its type, `or { return err }`
-		// after a `!` method would not bind `err`.
+		// A specialized generic method (`d.fill_mono_Reader(...)`) is registered on demand.
 		if signature := g.mono_functions[function_key] {
-			return signature.return_type
+			if signature.return_type != 0 {
+				return signature.return_type
+			}
 		}
 		if field := g.struct_field_metadata(receiver_type, tokens[i].lit) {
 			if field.is_function && field.fn_return_type != 0 {

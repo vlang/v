@@ -99,6 +99,60 @@ fn test_native_field_type_lookup_preserves_containers_through_pointer_receivers(
 	assert b.field_type_name(flat.source_type_id('&Checker'), 'missing') == u32(0)
 }
 
+fn test_fixed_array_tuple_fields_store_array_values() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_fixed_array_tuple_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn pair() ([3]u8, [3]u8) {
+	return [u8(10), 11, 12]!, [u8(20), 21, 22]!
+}
+
+fn main() {}
+')!
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'arm64'
+	mut p := parser.Parser.new(prefs)
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	f := m.funcs.filter(it.name == 'pair')[0]
+	mut array_stores := 0
+	for block in f.blocks {
+		for id in m.blocks[block].instrs {
+			instr := m.instrs[m.values[id].index]
+			if instr.op != .store {
+				continue
+			}
+			dest := m.values[instr.operands[1]]
+			if dest.kind != .instruction {
+				continue
+			}
+			field := m.instrs[dest.index]
+			if field.op != .get_element_ptr {
+				continue
+			}
+			base_type := m.type_store.types[m.values[field.operands[0]].typ]
+			if base_type.kind != .ptr_t || base_type.elem_type != f.typ {
+				continue
+			}
+			address_type := m.type_store.types[dest.typ]
+			value := m.values[instr.operands[0]]
+			actual_type := m.type_store.types[value.typ]
+			assert actual_type.kind == .array_t
+			assert value.typ == address_type.elem_type
+			array_stores++
+		}
+	}
+	assert array_stores == 2
+}
+
 // test_bench_runtime_stubs_include_macos_rss_helper validates this v3 regression case.
 fn test_bench_runtime_stubs_include_macos_rss_helper() {
 	assert 'bench.macos_rss_kb' in bench_runtime_stub_names
@@ -170,6 +224,54 @@ fn test_char_literal_value_decodes_unicode_and_escapes() {
 	for value, want in expected {
 		assert char_literal_value(value) == want, value
 	}
+}
+
+fn test_64_bit_integer_constant_casts_use_the_target_type() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_i64_constant_casts_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'fn high_bit() u64 { return u64(9223372036854775808) }
+fn signed_high_bit() i64 { return i64(u64(9223372036854775808)) }
+fn unsigned_again() u64 { return u64(i64(u64(0xffff_ffff_ffff_ffff))) }
+fn dynamic_cast(value i64) u64 { return u64(value) }
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target: TargetData{ ptr_size: 8 }
+	})
+
+	names := {
+		'high_bit':        '9223372036854775808'
+		'signed_high_bit': '-9223372036854775808'
+		'unsigned_again':  '18446744073709551615'
+	}
+	mut found := 0
+	for f in m.funcs {
+		if f.name !in names && f.name != 'dynamic_cast' {
+			continue
+		}
+		last := m.blocks[f.blocks[0]].instrs.last()
+		ret := m.instrs[m.values[last].index]
+		assert ret.op == .ret
+		result := m.values[ret.operands[0]]
+		typ := m.type_store.types[result.typ]
+		assert typ.kind == .int_t && typ.width == 64
+		assert typ.is_unsigned == (f.name != 'signed_high_bit')
+		if f.name == 'dynamic_cast' {
+			assert result.kind == .instruction && m.instrs[result.index].op == .bitcast
+		} else {
+			assert result.kind == .constant, f.name
+			assert result.name == names[f.name], f.name
+		}
+		found++
+	}
+	assert found == 4
 }
 
 fn test_rune_literals_use_rune_width() {
@@ -267,19 +369,18 @@ fn test_builtin_ownership_drop_names_are_ssa_intrinsics() {
 		tc: tc
 	}
 	for name in ['drop_owned', 'drop_owned_T_string', 'builtin.drop_owned',
-		'builtin__drop_owned_T_array', 'drop_owned_v3_interface',
-		'builtin.drop_owned_v3_interface_T_Foo'] {
+		'builtin__drop_owned_T_array', 'drop_owned_v_interface', 'builtin.drop_owned_v_interface_T_Foo'] {
 		assert b.ownership_drop_intrinsic_name(name)
 	}
 }
 
-// test_v3_pthread_create_uses_the_sync_fallback validates this v3 regression case.
-fn test_v3_pthread_create_uses_the_sync_fallback() {
+// test_v_pthread_create_uses_the_sync_fallback validates this v3 regression case.
+fn test_v_pthread_create_uses_the_sync_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	mut found := false
 	for f in m.funcs {
-		if f.name != 'v3_pthread_create' {
+		if f.name != 'v_pthread_create_with_stack' {
 			continue
 		}
 		assert f.blocks.len > 0
@@ -381,9 +482,9 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	for f in m.funcs {
-		if f.name == 'v3_modulecache_file_metadata' {
+		if f.name == 'v_modulecache_file_metadata' {
 			assert !f.is_c_extern
-			assert f.params.len == 8
+			assert f.params.len == 9
 			assert f.blocks.len == 1
 			return
 		}
@@ -444,7 +545,7 @@ fn test_wasm32_and_native_string_layouts() {
 fn test_wasm32_global_constant_initializers() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_wasm_global_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
+	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -458,15 +559,17 @@ fn test_wasm32_global_constant_initializers() {
 		target: TargetData{ ptr_size: 4 }
 	})
 	expected := {
-		'nested':         i64(44)
-		'signed':         i64(-128)
-		'wrapped':        i64(4)
-		'folded':         i64(41)
-		'half':           i64(9223372036854775807)
-		'oversized64':    i64(0)
-		'oversized32':    i64(0)
-		'narrow_signed':  i64(-1)
-		'narrow_logical': i64(125)
+		'nested':           i64(44)
+		'signed':           i64(-128)
+		'wrapped':          i64(4)
+		'folded':           i64(41)
+		'half':             i64(9223372036854775807)
+		'oversized64':      i64(0)
+		'oversized32':      i64(0)
+		// Shifts use the width of the left operand, as at runtime: `i8 >> 8` shifts out every bit.
+		'narrow_signed':    i64(0)
+		'narrow_sign_kept': i64(-1)
+		'narrow_logical':   i64(125)
 	}
 	mut found := 0
 	for global in m.globals {
@@ -795,7 +898,7 @@ fn test_used_main_function_does_not_retain_same_named_module_function() {
 		if library_used {
 			used['library.parse'] = true
 		}
-		mut b := Builder{ used_fns: used, a: p.a }
+		mut b := Builder{ m: Module.new(), used_fns: used, a: p.a }
 		b.prepare_used_fn_lookups()
 		b.collect_export_fn_shadows()
 		assert b.source_fn_is_used('parse', 'main')
@@ -826,7 +929,7 @@ fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 }
 
 fn test_native_enum_registration_evaluates_escaped_initializer_references() {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_escaped_enum_initializers_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_escaped_enum_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'module models\nenum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -885,7 +988,7 @@ fn test_wasm32_script_constants_reset_module_scope_after_imported_file() {
 }
 
 fn native_thread_test_module(name string, source string, detached bool) &Module {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_thread_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_thread_${name}_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, source) or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -1241,7 +1344,7 @@ return values[1] }
 	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
 		target: TargetData{ ptr_size: 4 }
 	})
-	assert !m.funcs.any(it.name in ['v3_native_map_hash_key', 'v3_native_map_index'])
+	assert !m.funcs.any(it.name in ['v_native_map_hash_key', 'v_native_map_index'])
 	source := m.funcs.filter(it.name == 'map__get')[0]
 	assert source.params.len == 1
 	lookup := m.funcs.filter(it.name == 'lookup')[0]
@@ -1258,4 +1361,17 @@ return values[1] }
 		}
 	}
 	assert runtime_call_found
+}
+
+fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn run() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn main() {}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	m := build_with_used(p.a, {
+		'main': true
+		'run':  true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.run')
 }

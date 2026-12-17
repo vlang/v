@@ -75,3 +75,62 @@ fn main() {
 	a := IBaz[int](DerivedStruct[int]{})
 	assert a.method(1) == 1
 }
+
+interface NamedResult {
+	name string
+}
+
+struct NamedValue {
+	name string
+}
+
+struct Model {
+mut:
+	result string
+}
+
+fn (model Model) get_foo() NamedResult {
+	return NamedValue{
+		name: 'interface value'
+	}
+}
+
+fn (mut model Model) run() {
+	value := model.get_foo()
+	model.result = value.name
+}
+
+fn dispatch[T](mut model T) {
+	$for method in T.methods {
+		if method.name == 'run' {
+			$if method.typ is fn() {
+				model.$method()
+				return
+			}
+		}
+	}
+}
+
+fn test_comptime_method_dispatch_preserves_interface_return_values() {
+	mut model := Model{}
+	dispatch(mut model)
+	assert model.result == 'interface value'
+}
+
+pub struct Event {}
+
+pub struct ViewBase {}
+
+pub fn (vb ViewBase) point_inside(e Event) {}
+
+pub struct ContainerBase {
+	ViewBase
+}
+
+interface Focusable {
+	point_inside(Event)
+}
+
+fn test_interface_and_embedded_struct_build() {
+	assert true
+}

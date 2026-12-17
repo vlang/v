@@ -32,7 +32,8 @@
   optimization)* ([demo video](https://www.youtube.com/watch?v=pvP6wmcl_Sc))
 - Easy to develop: V compiles itself in less than a second
 - Performance: as fast as C (V's main backend compiles to human-readable C)
-- Safety: no null, no globals, no undefined behavior (wip), immutability by default
+- Safety: no null, no globals, immutability by default, and
+  [defined integer overflow behavior](doc/docs.md#checked-integer-arithmetic)
 - C to V translation ([Translating DOOM demo video](https://www.youtube.com/watch?v=6oXrz3oRoEg))
 - Hot code reloading
 - [Flexible memory management](https://vlang.io/#memory). GC by default, manual via `v -gc none`,
@@ -105,6 +106,11 @@ make
 
 That should be it, and you should find your V executable at `[path to V repo]/v`.
 `[path to V repo]` can be anywhere.
+
+By default, `make` builds a bootstrap compiler from the C snapshot and uses it to compile
+`cmd/v` once. If the bootstrap needs a different C compiler or flags, `make` rebuilds
+`cmd/v` to honor your settings. Run `make BOOTSTRAP_STAGES=3` to always rebuild the compiler
+with itself.
 
 On Unix-like systems, `make` and the `v self` bootstrap fallback stream compatibility fixes
 for older `vc/v.c` snapshots to the C compiler. These match the peak RSS helper's return type
@@ -382,8 +388,8 @@ shell/editor after that, so that it can pick up the new PATH variable.
 - [Zed](https://github.com/lv37/zed-v)
 
 
-To bring IDE functions for the V programming languages to your editor, check out
-[v-analyzer](https://github.com/vlang/v-analyzer). It provides language server capabilities.
+Use `v ls --install` to install [VLS](https://github.com/vlang/vls), the V language server.
+See `v help ls` for update and source build options.
 
 `v ls --check` reports whether the VLS launcher has an installed, executable language server.
 It exits successfully when none is installed. Use `--path` to check a specific executable.
@@ -413,19 +419,31 @@ compiler is Clang and `llvm-profdata` is available. Clang's reported installatio
 resolved executable directory are searched before `PATH` and macOS `xcrun` for the profile tool,
 keeping LLVM versions together.
 Both `-cc clang` and `-cc=clang` select that toolchain; the last compiler option takes precedence.
-It builds an instrumented compiler, trains it on
+You can also select a system Clang with an absolute path such as `-cc /usr/bin/cc` on macOS.
+V builds an instrumented compiler, trains it on
 uncached self-compilation, then builds the optimized compiler. This takes longer to build the
 production compiler. Other C toolchains and failed PGO attempts use a regular production build.
 Use `v -prod -parallel-cc self` to skip PGO and compile the generated C units in parallel.
 Explicit `-no-prod-options` or profile-related `-cflags` also skip automatic PGO.
 
+Pass `-pgo` after `self` to require profiling, including when using `-parallel-cc`.
+For example, build a separate production compiler with PGO and full LTO on Linux:
+
+```bash
+./v self -prod -cc clang -parallel-cc -pgo \
+  -cflags '-flto' -cflags '-fuse-ld=lld' -o v-pgo
+```
+
+This example uses Clang, LLD and a matching `llvm-profdata`. Add `-cflags '-mcpu=native'`
+for a compiler tuned to the build host. The instrumented build skips LTO and the final compiler
+uses the requested C flags. Explicit `-pgo` reports a failure if it cannot complete profiling.
+
 Use `v -native file.v` or `v -b native file.v` to select the native backend for the target
 architecture: `-b amd64` (`-b x64` remains an alias) for AMD64, or `-b arm64` for ARM64.
 Without `-arch`, the target defaults to the compiler's host architecture. Pass `-arch arm64`
-or `-arch amd64` to select a different target. The same backend platform requirements apply:
-macOS ARM64 and Linux AMD64 support executables; Linux ARM64 supports object output only,
-such as `v -b native -arch arm64 -o hello_world.o hello_world.v` on Linux.
-On Linux AMD64, `v -b amd64 -o hello_world.o hello_world.v` also emits an ELF object.
+or `-arch amd64` to select a different target. macOS ARM64 and Linux AMD64 support executables.
+Linux ARM64 links executables with a Linux AArch64 C toolchain and builds C objects named by
+`#flag` from adjacent sources. On Linux, select an ELF object with `-o hello_world.o`.
 Use `v -b arm64 self` or `v -b amd64 self` to rebuild
 the full compiler with the selected native backend. A backend-specific `self x2` replaces
 the compiler twice, so the second build runs the compiler produced by the first native

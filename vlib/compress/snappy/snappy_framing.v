@@ -146,6 +146,8 @@ pub fn (mut enc StreamEncoder) write(buf []u8) !int {
 	return buf.len
 }
 
+// read copies up to buf.len bytes of the encoded stream into buf, returning
+// the number of bytes copied. It completes what `write` and `close` produced.
 pub fn (mut enc StreamEncoder) read(mut buf []u8) !int {
 	if enc.out.len == 0 {
 		if enc.closed {

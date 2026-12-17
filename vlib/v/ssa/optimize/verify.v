@@ -266,7 +266,7 @@ fn verify_instruction(m &ssa.Module, func_id int, blk_id int, val_id int, instr 
 		}
 	}
 	match instr.op {
-		.add, .sub, .mul, .sdiv, .udiv, .srem, .urem {
+		.add, .sub, .mul, .umulh, .sdiv, .udiv, .srem, .urem {
 			errors << verify_binary_op(m, func_id, blk_id, val_id, instr)
 		}
 		.fadd, .fsub, .fmul, .fdiv, .frem {
