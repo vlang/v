@@ -374,7 +374,6 @@ fn (integer Integer) subtract(subtrahend Integer) Integer {
 	} else {
 		subtract_digit_array(subtrahend.digits, integer.digits, mut result.digits)
 	}
-
 	return result
 }
 
