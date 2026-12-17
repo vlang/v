@@ -124,7 +124,35 @@ empty array explicitly gives the program an empty `os.args`.
 
 An interpreted `exit(code)` stops the current run without terminating an embedding application.
 Read `runner.exit_code()` afterward; the CLI forwards that status to its caller. Each new run
-resets the exit code to zero.
+resets the exit code to zero. `runner.exit_status()` also reports whether `exit` was called, which
+distinguishes `exit(0)` from a normal return, and `runner.panic_status()` reports whether the run
+stopped in `panic` or a failed `assert`, with its message.
+
+`run_checked` runs a parsed program with an `ExecutionContext` and classifies the result:
+
+```v
+import v.eval
+import v.parser
+import v.pref
+
+fn main() {
+	prefs := pref.new_preferences()
+	mut p := parser.Parser.new(prefs)
+	a := p.parse_text('main.v', 'import os\nfn main() { println(os.args[1])\n exit(3) }')
+	mut runner := eval.new(prefs)
+	outcome := runner.run_checked(a, eval.ExecutionContext{
+		args:           ['main.v', 'input.v']
+		capture_output: true
+	})
+	assert outcome.kind == .exited
+	assert outcome.exit_code == 3
+	assert runner.stdout() == 'input.v\n'
+}
+```
+
+The context's arguments become `os.args`; an empty list stays empty. The outcome kind is `.ok`,
+`.exited`, `.panic_` (with the panic message), or `.runtime_error` (with the error message).
+Afterwards the evaluator's previous output capture and script arguments are restored.
 
 ## Runtime control flow
 

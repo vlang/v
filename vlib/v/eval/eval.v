@@ -337,6 +337,9 @@ mut:
 	runtime_os_next_process   int
 	runtime_os_errno          int
 	runtime_exit_code         int
+	runtime_exited            bool
+	runtime_panicked          bool
+	runtime_panic_message     string
 	comptime_steps            u64
 	comptime_limit            u64
 	comptime_functions        map[int]bool
@@ -422,7 +425,12 @@ pub fn (mut e Eval) run_files(a &flat.FlatAst) ![]Value {
 	return e.run_program() or {
 		if err is RuntimeExit {
 			e.runtime_exit_code = err.status
+			e.runtime_exited = true
 			return []Value{}
+		}
+		if err is RuntimePanic {
+			e.runtime_panicked = true
+			e.runtime_panic_message = err.message
 		}
 		return err
 	}
@@ -458,6 +466,9 @@ fn (mut e Eval) reset(a &flat.FlatAst) {
 	e.close_runtime_os_files()
 	e.close_runtime_os_dirs()
 	e.runtime_exit_code = 0
+	e.runtime_exited = false
+	e.runtime_panicked = false
+	e.runtime_panic_message = ''
 	e.runtime_os_errno = 0
 	e.a = unsafe { a }
 	e.stdout_data = ''
@@ -1679,7 +1690,7 @@ fn (mut e Eval) exec_stmt(id flat.NodeId) !FlowSignal {
 				if node.children_count > 1 {
 					msg = e.display_string(e.eval_expr(e.child(node, 1))!)!
 				}
-				return error('v.eval: ${msg}')
+				return runtime_assertion_failure(msg)
 			}
 			return normal_flow()
 		}
@@ -6053,7 +6064,7 @@ fn (mut e Eval) maybe_call_builtin(module_name string, fn_name string, args []Va
 				}
 			}
 			'panic' {
-				return error(e.display_string(args[0] or { Value('panic') })!)
+				return runtime_panic(e.display_string(args[0] or { Value('panic') })!)
 			}
 			else {}
 		}
