@@ -122,6 +122,43 @@ fn test_decompress_rejects_crc_mismatch() {
 	assert false
 }
 
+fn test_decompress_concatenated_streams() {
+	first := compress('first '.bytes(), block_size: 1)!
+	second := compress('second'.bytes(), block_size: 9)!
+	empty := compress([]u8{})!
+	mut joined := first.clone()
+	joined << empty
+	joined << second
+	assert decompress(joined)!.bytestr() == 'first second'
+	// Zero bytes after the last stream are still accepted.
+	joined << [u8(0), 0]
+	assert decompress(joined)!.bytestr() == 'first second'
+}
+
+fn test_decompress_rejects_garbage_after_a_stream() {
+	mut data := compress('hello'.bytes())!
+	data << 'BZ'.bytes()
+	_ := decompress(data) or {
+		assert err.msg().contains('trailing non-zero bits')
+		return
+	}
+	assert false
+}
+
+fn test_decompress_checks_the_crc_of_a_later_stream() {
+	mut data := compress('first'.bytes())!
+	second := compress('second'.bytes())!
+	start := data.len
+	data << second
+	// Corrupt the stored block CRC field of the second stream.
+	data[start + 10] ^= 0x01
+	_ := decompress(data) or {
+		assert err.msg().contains('crc mismatch')
+		return
+	}
+	assert false
+}
+
 fn test_selector_count_limit_boundaries() {
 	below_limit := selector_count_from_symbol_count(900050) or { panic(err) }
 	at_limit := selector_count_from_symbol_count(900100) or { panic(err) }

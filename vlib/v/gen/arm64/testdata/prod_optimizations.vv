@@ -42,6 +42,43 @@ fn owner_at(names []string, i int) ?Owner {
 	}
 }
 
+// Many-arm matches become a binary search over the case values.
+@[noinline]
+fn sparse_code(x int) int {
+	return match x {
+		-100 { 1 }
+		-7 { 2 }
+		0 { 3 }
+		3 { 4 }
+		9 { 5 }
+		1000 { 6 }
+		1 << 40 { 7 }
+		else { 0 }
+	}
+}
+
+struct PassInfo {
+	name string
+	a    int
+	b    int
+	pad  [6]u64
+}
+
+@[noinline]
+fn pass_inner(x int, info PassInfo, y int, other PassInfo) int {
+	return info.a + other.b * 10 + x + y * 100
+}
+
+// Both records are passed on in place, with argument registers shuffled
+// around the incoming pointers.
+@[noinline]
+fn pass_outer(first PassInfo, second PassInfo) int {
+	if first.a == 99 {
+		return -1
+	}
+	return pass_inner(5, second, 7, first)
+}
+
 struct Prim {
 	name string
 }
@@ -157,6 +194,25 @@ fn stale_copies(mut arr []Wide) string {
 	return '${z.a} ${z.b} ${z2.a} ${z3.a} ${z4.a} ${z4.b} ${s}'
 }
 
+struct Lexer {
+mut:
+	lit string
+}
+
+// lex merges string literals and a slice in one value and stores it into a
+// receiver field: the store must stay even though `lex` reads only `len`.
+@[noinline]
+fn (mut l Lexer) lex(src string, c u8) int {
+	l.lit = if c == `a` {
+		'alpha'
+	} else if c == `b` {
+		src[1..]
+	} else {
+		''
+	}
+	return l.lit.len
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -216,4 +272,23 @@ fn main() {
 		name: 'none'
 	} }
 	println('${owner.index} ${owner.gen} ${owner.name} ${owner.key} ${missing.name}')
+	mut codes := []int{}
+	for x in [-101, -100, -8, -7, -1, 0, 1, 3, 9, 10, 1000, 1 << 40, (1 << 40) + 1] {
+		codes << sparse_code(x)
+	}
+	println(codes.str())
+	pa := PassInfo{
+		name: 'a'
+		a:    1
+		b:    2
+	}
+	pb := PassInfo{
+		name: 'b'
+		a:    3
+		b:    4
+	}
+	println('${pass_outer(pa, pb)} ${pass_outer(pb, pa)}')
+	mut lx := Lexer{}
+	n := lx.lex('xyz', `b`)
+	println('${n} ${lx.lit} ${lx.lex('q', `a`)} ${lx.lit} ${lx.lex('q', `c`)}|${lx.lit}|')
 }

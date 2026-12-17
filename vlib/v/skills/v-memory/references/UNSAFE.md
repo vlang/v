@@ -64,6 +64,40 @@ x := &Box(unsafe { nil })
 assert isnil(x)
 ```
 
+## Returning a null reference
+
+A function that is not `@[unsafe]` cannot return a null non-option reference, even
+from inside an `unsafe` block.
+
+```v failcompile
+struct Box {}
+
+fn find_box() &Box {
+	return unsafe { nil }
+}
+
+println(isnil(find_box()))
+```
+
+Return `?&T` and `none` for a missing value. Mark the function `@[unsafe]` only when a nil
+result is a deliberate sentinel; its callers then call it inside `unsafe`.
+
+```v
+struct Box {}
+
+fn find_box() ?&Box {
+	return none
+}
+
+@[unsafe]
+fn box_or_nil() &Box {
+	return unsafe { nil }
+}
+
+assert find_box() == none
+assert isnil(unsafe { box_or_nil() })
+```
+
 ## The discipline
 
 The V repository's own rule, and a good one:
