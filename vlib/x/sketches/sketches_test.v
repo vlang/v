@@ -66,3 +66,15 @@ fn test_space_saving_topk() {
 	assert top[1].key == 'b'
 	assert ss.count('a') == 100
 }
+
+fn test_space_saving_saturates() {
+	mut ss := new_space_saving(1)!
+	ss.add('a', max_u64)
+	ss.add('a', 5)
+	assert ss.count('a') == max_u64
+	ss.add('b', 7)
+	assert ss.count('b') == max_u64
+	top := ss.top(0)
+	assert top.len == 1
+	assert top[0].count == max_u64
+}

@@ -113,3 +113,17 @@ fn test_compact_signatures() {
 	assert one.len == 2
 	assert one[0] <= one[1]
 }
+
+fn test_one_permutation_signature_deduplicates() {
+	sig := one_permutation_signature[string](['a', 'b', 'cc'], MinHashConfig{ seed: 9 },
+		fn (s string) u64 {
+			return u64(s.len)
+		}, 0)
+	assert sig.len == 2
+	assert sig[0] != sig[1]
+}
+
+fn test_word_shingles_are_single_words() {
+	s := shingles('a b c', ShingleConfig{ mode: .word, k: 2 })
+	assert s == ['a', 'b', 'c']
+}

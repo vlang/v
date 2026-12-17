@@ -71,10 +71,12 @@ pub fn new_document_index(docs []string, conf DocumentConfig) !DocumentIndex {
 	}
 }
 
+// len returns the number of indexed documents.
 pub fn (idx &DocumentIndex) len() int {
 	return idx.signatures.len
 }
 
+// signature returns a copy of the MinHash signature of document `i`.
 pub fn (idx &DocumentIndex) signature(i int) ![]u64 {
 	if i < 0 || i >= idx.signatures.len {
 		return error('document index out of range')
@@ -82,6 +84,7 @@ pub fn (idx &DocumentIndex) signature(i int) ![]u64 {
 	return idx.signatures[i].clone()
 }
 
+// shingle_set returns a copy of the unique shingles of document `i`.
 pub fn (idx &DocumentIndex) shingle_set(i int) ![]string {
 	if i < 0 || i >= idx.doc_shingles.len {
 		return error('document index out of range')

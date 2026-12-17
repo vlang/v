@@ -11,8 +11,8 @@ and the V standard library.
   seeded universal hash family.
 - `LSHIndex`: banded buckets for candidate retrieval without all-pairs
   comparison.
-- `DocumentIndex`: word or character k-gram shingling, signatures, exact and
-  estimated Jaccard, and ranked similar-document queries.
+- `DocumentIndex`: word (single-word) or character k-gram shingling,
+  signatures, exact and estimated Jaccard, and ranked similar-document queries.
 - `simhash`: 64-bit Rademacher-hyperplane fingerprints for cosine similarity.
 - `stable_hash` / `EuclideanIndex`: p-stable LSH for L1 and L2 distance.
 - Compact signatures: b-bit MinHash and one-permutation hashing.

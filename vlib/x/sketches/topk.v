@@ -15,6 +15,7 @@ mut:
 	counts []u64
 }
 
+// new_space_saving returns a SpaceSaving tracker that keeps at most `capacity` keys.
 pub fn new_space_saving(capacity int) !SpaceSaving {
 	if capacity < 1 {
 		return error('capacity must be at least 1')
@@ -32,6 +33,8 @@ fn min_index(counts []u64) int {
 	return best
 }
 
+// add records `count` occurrences of `key`. When the tracker is full, it
+// replaces the key with the smallest count. Counts saturate instead of wrapping.
 pub fn (mut s SpaceSaving) add(key string, count u64) {
 	// A zero-weight observation must not insert or evict a real one.
 	if count == 0 {
@@ -39,7 +42,7 @@ pub fn (mut s SpaceSaving) add(key string, count u64) {
 	}
 	for i in 0 .. s.keys.len {
 		if s.keys[i] == key {
-			s.counts[i] += count
+			s.counts[i] = saturating_add(s.counts[i], count)
 			return
 		}
 	}
@@ -51,9 +54,10 @@ pub fn (mut s SpaceSaving) add(key string, count u64) {
 	idx := min_index(s.counts)
 	min_count := s.counts[idx]
 	s.keys[idx] = key
-	s.counts[idx] = min_count + count
+	s.counts[idx] = saturating_add(min_count, count)
 }
 
+// count returns the tracked (over)estimate for `key`, or 0 if it is not tracked.
 pub fn (s &SpaceSaving) count(key string) u64 {
 	for i in 0 .. s.keys.len {
 		if s.keys[i] == key {
@@ -63,6 +67,8 @@ pub fn (s &SpaceSaving) count(key string) u64 {
 	return 0
 }
 
+// top returns the `k` most frequent tracked keys, largest count first.
+// A `k` of 0 or less returns every tracked key.
 pub fn (s &SpaceSaving) top(k int) []TopKResult {
 	mut pairs := []TopKResult{len: s.keys.len}
 	for i in 0 .. s.keys.len {

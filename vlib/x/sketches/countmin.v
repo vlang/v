@@ -28,6 +28,7 @@ fn saturating_add(a u64, b u64) u64 {
 	return a + b
 }
 
+// new_countmin returns a CountMin sketch with `depth` rows of `width` counters.
 pub fn new_countmin(width int, depth int, seed u64) !CountMin {
 	if width < 1 || depth < 1 {
 		return error('width and depth must be positive')
@@ -44,6 +45,7 @@ pub fn new_countmin(width int, depth int, seed u64) !CountMin {
 	}
 }
 
+// add records `count` occurrences of `value`.
 pub fn (mut c CountMin) add(value string, count u64) {
 	for row in 0 .. c.depth {
 		h := hash.sum64_string(value, row_seed(c.seed, row))
@@ -52,6 +54,7 @@ pub fn (mut c CountMin) add(value string, count u64) {
 	}
 }
 
+// estimate returns an upper bound for the number of times `value` was added.
 pub fn (c &CountMin) estimate(value string) u64 {
 	mut best := max_counter
 	for row in 0 .. c.depth {

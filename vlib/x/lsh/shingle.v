@@ -7,6 +7,8 @@ pub enum ShingleMode {
 	char
 }
 
+// ShingleConfig selects how documents are split into shingles. Word mode makes
+// single-word shingles; `k` is the gram length in character mode only.
 pub struct ShingleConfig {
 pub:
 	mode  ShingleMode = .word
@@ -18,8 +20,9 @@ fn is_word_rune(r rune) bool {
 	return utf8.is_letter(r) || utf8.is_number(r) || r == `_`
 }
 
-// shingles extracts unique, lowercased word or character k-gram tokens from a
-// document. Both modes are Unicode-aware and preserve first-seen order.
+// shingles extracts unique, lowercased words (word mode) or character k-grams
+// (char mode) from a document. Both modes are Unicode-aware and preserve
+// first-seen order.
 pub fn shingles(doc string, conf ShingleConfig) []string {
 	text := if conf.lower { utf8.to_lower(doc) } else { doc }
 	mut seen := map[string]bool{}

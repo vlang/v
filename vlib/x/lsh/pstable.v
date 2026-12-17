@@ -52,6 +52,8 @@ mut:
 	tables []map[i64][]string
 }
 
+// new_euclidean_index returns an EuclideanIndex with `num_tables` hash tables.
+// `bucket_width` must be positive.
 pub fn new_euclidean_index(num_tables int, bucket_width f64, norm StableNorm, seed u64) !EuclideanIndex {
 	if num_tables < 1 {
 		return error('num_tables must be at least 1')
@@ -72,6 +74,7 @@ pub fn new_euclidean_index(num_tables int, bucket_width f64, norm StableNorm, se
 	}
 }
 
+// insert adds the vector `vec` under `id` to every table.
 pub fn (mut idx EuclideanIndex) insert(id string, vec []f64) {
 	for t in 0 .. idx.num_tables {
 		h := stable_hash(vec, idx.norm, table_seed(idx.seed, t), idx.bucket_width)
@@ -79,6 +82,7 @@ pub fn (mut idx EuclideanIndex) insert(id string, vec []f64) {
 	}
 }
 
+// query returns the unique ids that share a bucket with `vec` in any table.
 pub fn (idx &EuclideanIndex) query(vec []f64) ![]string {
 	mut seen := map[string]bool{}
 	mut out := []string{}

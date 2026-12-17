@@ -36,7 +36,8 @@ pub fn bbit_jaccard(a []u64, b []u64, bits int) f64 {
 }
 
 // one_permutation_signature takes the k smallest values from a single seeded
-// permutation, trading accuracy for much smaller signatures.
+// permutation, trading accuracy for much smaller signatures. Like MinHasher,
+// it treats `items` as a set: duplicate hash values count once.
 pub fn one_permutation_signature[T](items []T, conf MinHashConfig, hash_fn fn (T) u64, k int) []u64 {
 	mut rng := new_prng(conf.seed)
 	a := rng.below(universal_prime - 1) + 1
@@ -46,6 +47,13 @@ pub fn one_permutation_signature[T](items []T, conf MinHashConfig, hash_fn fn (T
 		values[i] = permute(hash_fn(item), a, b)
 	}
 	values.sort()
+	mut uniq := []u64{cap: values.len}
+	for v in values {
+		if uniq.len == 0 || uniq[uniq.len - 1] != v {
+			uniq << v
+		}
+	}
+	values = uniq
 	n := if k > 0 && k < values.len { k } else { values.len }
 	return values[..n].clone()
 }

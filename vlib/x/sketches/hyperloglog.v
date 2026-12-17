@@ -12,6 +12,8 @@ mut:
 	registers []u8
 }
 
+// new_hyperloglog returns a HyperLogLog with 2^`precision` registers.
+// `precision` must be in 4..20.
 pub fn new_hyperloglog(precision int, seed u64) !HyperLogLog {
 	if precision < 4 || precision > 20 {
 		return error('precision must be in 4..20')
@@ -45,6 +47,7 @@ fn pow2_neg(n int) f64 {
 	return v
 }
 
+// add records `value` in the sketch.
 pub fn (mut h HyperLogLog) add(value string) {
 	h.add_hash(hash.sum64_string(value, h.seed))
 }
