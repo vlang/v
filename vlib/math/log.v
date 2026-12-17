@@ -72,9 +72,9 @@ pub fn log2(x f64) f64 {
 	return log(frac) * (1.0 / ln2) + f64(expn)
 }
 
-// log1p returns log(1+x)
+// log1p returns log(1+x), preserving the sign of zero.
 pub fn log1p(x f64) f64 {
-	if is_inf(x, 1) {
+	if x == 0.0 || is_inf(x, 1) {
 		return x
 	}
 	if x == -1.0 {
