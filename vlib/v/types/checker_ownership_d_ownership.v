@@ -358,6 +358,9 @@ mut:
 	scope_frames                   []OwnershipScopeFrame
 	suppressed_checks              int
 	path_active                    bool
+	// borrowed_branch_depth counts the conditionals being collected whose branches only
+	// borrow names or yield literals (see ownership_conditional_branches_only_borrow).
+	borrowed_branch_depth int
 	// library_body_depth counts the function bodies being checked inside a standard library
 	// function, which keeps V's value semantics (see ownership_file_keeps_value_semantics).
 	library_body_depth int
@@ -13964,6 +13967,21 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 	if !tc.valid_node_id(if_id) {
 		return false
 	}
+	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
+		&& tc.ownership_conditional_branches_only_borrow(if_id, 0) {
+		// No branch makes the result an owner, so it stays a borrow and a branch that
+		// yields a name the function doesn't own needs no copy.
+		tc.ownership_state().borrowed_branch_depth++
+		marked := tc.ownership_collect_conditional_branches(lhs_name, if_id, lhs_type, pos, mut
+			moved_sources)
+		tc.ownership_state().borrowed_branch_depth--
+		return marked
+	}
+	return tc.ownership_collect_conditional_branches(lhs_name, if_id, lhs_type, pos, mut
+		moved_sources)
+}
+
+fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, if_id flat.NodeId, lhs_type Type, pos flat.NodeId, mut moved_sources []OwnershipConditionalMoveSource) bool {
 	node := tc.a.nodes[int(if_id)]
 	match node.kind {
 		.if_expr {
@@ -14252,11 +14270,75 @@ fn (mut tc TypeChecker) ownership_collect_expr_result(lhs_name string, expr_id f
 	return false
 }
 
+// ownership_conditional_branches_only_borrow reports whether every branch of the `if` or
+// `match` expression `id`, including nested ones, yields a literal or a plain name that the
+// function doesn't own, as in `if flag { text } else { "literal" }`. Such a result is never
+// an owner, so -autofree doesn't need to copy a borrowed branch value into it.
+fn (tc &TypeChecker) ownership_conditional_branches_only_borrow(id flat.NodeId, depth int) bool {
+	if depth > 16 || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	match node.kind {
+		.if_expr {
+			if node.children_count < 3 {
+				return false
+			}
+			then_tail := tc.branch_tail_expr_id(tc.a.child(&node, 1))
+			else_id := tc.a.child(&node, 2)
+			else_tail := if tc.valid_node_id(else_id) && tc.a.nodes[int(else_id)].kind == .if_expr {
+				else_id
+			} else {
+				tc.branch_tail_expr_id(else_id)
+			}
+			return tc.ownership_conditional_branches_only_borrow(then_tail, depth + 1)
+				&& tc.ownership_conditional_branches_only_borrow(else_tail, depth + 1)
+		}
+		.match_stmt {
+			mut branches := 0
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				if !tc.valid_node_id(branch_id) || tc.a.nodes[int(branch_id)].kind != .match_branch {
+					continue
+				}
+				branches++
+				if !tc.ownership_conditional_branches_only_borrow(tc.branch_tail_expr_id(branch_id),
+					depth + 1) {
+					return false
+				}
+			}
+			return branches > 0
+		}
+		.paren {
+			return node.children_count == 1
+				&& tc.ownership_conditional_branches_only_borrow(tc.a.child(&node, 0), depth + 1)
+		}
+		.string_literal {
+			return true
+		}
+		.ident {
+			name := node.value
+			if name.len == 0 || name == '_' {
+				return false
+			}
+			st := tc.ownership
+			if st == unsafe { nil } {
+				return false
+			}
+			return name !in st.owned_vars && tc.ownership_owned_descendant_names(name).len == 0
+		}
+		else {
+			return false
+		}
+	}
+}
+
 // ownership_autofree_clone_branch_name marks the branch value at `expr_id` (`id` once
 // unwrapped) to be cloned into the conditional's result. Pointer sums, types without a
 // usable clone, and a type with its own `free()` but no `clone()` are left as they are.
 fn (mut tc TypeChecker) ownership_autofree_clone_branch_name(expr_id flat.NodeId, id flat.NodeId, typ Type) bool {
-	if !tc.ownership_type_requires_destruction(typ) {
+	if tc.ownership_state().borrowed_branch_depth > 0
+		|| !tc.ownership_type_requires_destruction(typ) {
 		return false
 	}
 	mut pointer_sums := map[u32]bool{}
