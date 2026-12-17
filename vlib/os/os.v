@@ -1580,7 +1580,7 @@ pub fn temp_dir() string {
 }
 
 // vtmp_dir returns the path to a folder, that is writable to V programs, *and* specific to the OS user.
-// It can be overridden by setting the env variable `VTMP`.
+// Set `VTMP` to override cache and temporary directory defaults.
 // Note: This function ensures that the returned directory exists and panics if directory creation fails.
 pub fn vtmp_dir() string {
 	mut vtmp := getenv('VTMP')
@@ -1589,6 +1589,19 @@ pub fn vtmp_dir() string {
 		return vtmp
 	}
 	uid := getuid()
+	$if !windows {
+		cache := vtmp_cache_path(uid)
+		if cache != '' {
+			// A read-only home or cache must not prevent compilation.
+			mkdir_all(cache, mode: 0o700) or {}
+			if is_dir(cache) && is_writable(cache) {
+				setenv('VTMP', cache, true)
+				return cache
+			}
+			// This temporary path was not returned.
+			unsafe { cache.free() }
+		}
+	}
 	tmp := temp_dir()
 	name := 'v_${uid}'
 	vtmp = join_path_single(tmp, name)
@@ -1602,9 +1615,33 @@ pub fn vtmp_dir() string {
 	return vtmp
 }
 
+fn vtmp_cache_path(uid int) string {
+	xdg := getenv('XDG_CACHE_HOME')
+	// The path returned by join_path_single owns a separate buffer.
+	defer { unsafe { xdg.free() } }
+	if is_abs_path(xdg) {
+		return join_path_single(xdg, 'v/tmp')
+	}
+	if uid == 0 {
+		return '/var/cache/v/tmp'
+	}
+	home := home_dir()
+	defer { unsafe { home.free() } }
+	if is_abs_path(home) && is_dir(home) {
+		return join_path_single(home, '.cache/v/tmp')
+	}
+	return ''
+}
+
 fn default_vmodules_path() string {
+	$if !windows {
+		if getuid() == 0 {
+			// root's HOME is /root; keep modules out of it
+			return '/var/lib/v/vmodules'
+		}
+	}
 	hdir := home_dir()
-	if hdir != '' {
+	if hdir != '' && is_dir(hdir) {
 		return join_path_single(hdir, '.vmodules')
 	}
 	// In some hermetic CI/sandbox environments HOME/USERPROFILE is intentionally
@@ -1612,7 +1649,7 @@ fn default_vmodules_path() string {
 	return join_path_single(vtmp_dir(), '.vmodules')
 }
 
-// vmodules_dir returns the path to a folder, where v stores its global modules.
+// vmodules_dir returns the first module path, honoring VMODULES before platform defaults.
 pub fn vmodules_dir() string {
 	paths := vmodules_paths()
 	if paths.len > 0 {

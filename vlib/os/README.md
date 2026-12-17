@@ -4,6 +4,15 @@
 command line arguments, reading/writing files, listing folders,
 handling processes etc.
 
+`os.vtmp_dir()` honors `VTMP` first. Unix builds prefer an absolute `XDG_CACHE_HOME`
+with `v/tmp` appended. Otherwise they try `~/.cache/v/tmp` for an existing home or
+`/var/cache/v/tmp` for root. Windows and systems without a usable cache use
+`v_<uid>` under `os.temp_dir()`.
+
+`VMODULES` overrides the global module directory. The default is `~/.vmodules` for an
+existing home or `.vmodules` under `os.vtmp_dir()` otherwise. Unix root uses
+`/var/lib/v/vmodules`.
+
 See [Named pipes](fifo.md) for client/server FIFO endpoints.
 
 On Windows, when `Process.is_alive()` detects that the child has exited, it records the
