@@ -4879,7 +4879,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			return true, false, false
 		}
 		expr_id := tc.a.child(&node, 0)
-		if tc.ownership_expr_is_fresh_string(expr_id) {
+		if tc.ownership_expr_is_fresh_string(expr_id)
+			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id) {
 			return true, true, false
 		}
 		wraps_buffer := tc.ownership_string_wraps_fresh_local_buffer(fn_node, expr_id)
@@ -4900,6 +4901,78 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_param_interp_allocates reports a single-part interpolation, such as
+// `'${n}'` or `'${counts[key]}'`, whose part is a parameter of `fn_node` or an element of
+// one, and whose type has a builtin `str()` that allocates. The return prescan runs before
+// the body is checked, so the part's type comes from the parameter declaration.
+fn (mut tc TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.Node, id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) && tc.a.node(cur).kind == .paren && tc.a.node(cur).children_count > 0 {
+		cur = tc.a.child(tc.a.node(cur), 0)
+	}
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind != .string_interp || node.children_count != 1 {
+		return false
+	}
+	mut part_id := tc.a.child(node, 0)
+	part := tc.a.node(part_id)
+	if part.kind == .directive && part.value_text() == 'string_interp_format'
+		&& part.children_count > 0 {
+		part_id = tc.a.child(part, 0)
+	}
+	typ := tc.ownership_prescan_param_value_type(fn_node, part_id, 0) or { return false }
+	return tc.ownership_interp_part_str_is_new(typ, 0)
+}
+
+// ownership_prescan_param_value_type returns the type of a parameter of `fn_node` read by
+// `id`, directly or through an array or map index, while the body is not checked yet.
+fn (mut tc TypeChecker) ownership_prescan_param_value_type(fn_node flat.Node, id flat.NodeId, depth int) ?Type {
+	if depth > 8 || !tc.valid_node_id(id) {
+		return none
+	}
+	typ := tc.resolve_type(id)
+	if typ !is Unknown {
+		return typ
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.paren {
+			if node.children_count == 0 {
+				return none
+			}
+			return tc.ownership_prescan_param_value_type(fn_node, tc.a.child(node, 0), depth + 1)
+		}
+		.ident {
+			for i in 0 .. fn_node.children_count {
+				param := tc.a.child_node(&fn_node, i)
+				if param.kind == .param && param.value == node.value && node.value.len > 0 {
+					return tc.parse_type(param.typ)
+				}
+			}
+			return none
+		}
+		.index {
+			if node.value == 'range' || node.children_count < 2 {
+				return none
+			}
+			container := tc.ownership_prescan_param_value_type(fn_node, tc.a.child(node, 0),
+				depth + 1)?
+			clean := unalias_type(container)
+			match clean {
+				Array { return *clean.elem_type }
+				Map { return *clean.value_type }
+				else { return none }
+			}
+		}
+		else {
+			return none
+		}
+	}
 }
 
 // ownership_string_wraps_fresh_local_buffer reports whether `id` makes a string with
