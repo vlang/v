@@ -541,7 +541,7 @@ fn utf32_to_utf16(src &u8, src_len int, is_src_little_endian bool, is_dst_little
 				dptr[dst_idx] = t
 			}
 			dst_idx++
-		} else if c <= 0xEFFFF {
+		} else if c <= 0x10FFFF {
 			t = u16((0xD800 + (c >> 10) - 0x40)) // high
 
 			if !is_dst_little_endian {
@@ -600,8 +600,11 @@ fn utf16_to_utf32(src &u8, src_len int, is_src_little_endian bool, is_dst_little
 				if !is_src_little_endian {
 					w2 = reverse_u16(w2)
 				}
+				src_idx++
 				if w2 >= 0xDC00 && w2 <= 0xDFFF {
-					t = (w2 & 0x03FF) + (((w1 & 0x03FF) + 0x40) << 10)
+					// The arithmetic is 32-bit: the composed code point does
+					// not fit in a u16.
+					t = u32(w2 & 0x03FF) + ((u32(w1 & 0x03FF) + 0x40) << 10)
 					if !is_dst_little_endian {
 						t = reverse_u32(t)
 					}
@@ -725,8 +728,11 @@ fn conv(tocode string, fromcode string, src &u8, src_len int) ![]u8 {
 				return error('WideCharToMultiByte fail: src contain zero unicode character')
 			}
 			unsafe { dst.grow_len(dst_len) }
-			C.WideCharToMultiByte(dst_codepage, 0, unicode.data, unicode.len, dst.data, dst.len, 0,
-				0)
+			// cchWideChar counts UTF-16 code units, not bytes.
+			if C.WideCharToMultiByte(dst_codepage, 0, unicode.data, unicode.len / 2,
+				dst.data, dst.len, 0, 0) == 0 {
+				return error('WideCharToMultiByte fail')
+			}
 		}
 	}
 

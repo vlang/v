@@ -1,4 +1,5 @@
 import os
+import v.util.winpath
 
 fn test_vc_compat_cache_bridge_preserves_the_first_publisher_when_links_are_denied() ! {
 	$if !linux {
@@ -511,9 +512,9 @@ fn test_vc_compat_bridges_only_snapshots_without_native_uint() ! {
 		os.write_file(source, original)!
 		mut filtered := ''
 		$if windows {
-			checked := os.exec(['powershell', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
-				os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat_uint.ps1'), '-Source', source,
-				'-Destination', output])
+			checked := os.exec([winpath.find_powershell()!, '-NoProfile', '-ExecutionPolicy', 'Bypass',
+				'-File', os.join_path(@VEXEROOT, 'cmd', 'tools', 'vc_compat_uint.ps1'), '-Source',
+				source, '-Destination', output])
 			assert checked.exit_code == 0, checked.output
 			filtered = os.read_file(output)!
 		} $else {
@@ -564,7 +565,7 @@ fn test_vc_compat_relocates_native_includes_without_expanding_headers() ! {
 
 fn test_windows_vc_compat_relocates_includes_and_preserves_snapshot_bytes() ! {
 	powershell := $if windows {
-		os.find_abs_path_of_executable('powershell')!
+		winpath.find_powershell()!
 	} $else {
 		os.find_abs_path_of_executable('pwsh') or { return }
 	}
@@ -646,7 +647,7 @@ try {
 
 fn test_windows_vc_compat_protects_source_type_scratch_arrays_from_small_macro() ! {
 	powershell := $if windows {
-		os.find_abs_path_of_executable('powershell')!
+		winpath.find_powershell()!
 	} $else {
 		os.find_abs_path_of_executable('pwsh') or { return }
 	}

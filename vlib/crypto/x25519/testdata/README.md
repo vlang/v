@@ -5,4 +5,4 @@
 `531e301a6b5dddf7313a106bca1dd1dc04aed310`. It is licensed under the Apache License 2.0;
 see `LICENSE` in this folder.
 
-`curve25519_test.v` in the parent folder runs every vector.
+`x25519_test.v` in the parent folder runs every vector.

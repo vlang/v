@@ -42,7 +42,7 @@ pub fn Length.new(v int) !Length {
 pub fn Length.from_bytes(bytes []u8) !(Length, []u8) {
 	length, next := Length.decode(bytes)!
 	if next < bytes.len {
-		rest := unsafe { bytes[next..] }
+		rest := bytes[next..]
 		return length, rest
 	}
 	if next == bytes.len {

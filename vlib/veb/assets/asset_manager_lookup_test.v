@@ -125,13 +125,14 @@ fn test_minify_js_joins_lines_with_a_space() {
 	assert assets.minify_js('') == ''
 }
 
-fn test_minifiers_only_drop_blank_lines() {
-	// NOTE: neither minifier touches anything else. A `//` comment survives, a
-	// `/* */` comment survives, and attribute order is preserved: both are
-	// still `TODO: implement proper minification` upstream. This asserts what
-	// the code does today rather than what a minifier should do.
+fn test_minifiers_drop_blank_lines_and_js_line_comments() {
+	// NOTE: neither minifier does full minification. A `/* */` comment survives
+	// in CSS, and attribute order is preserved: both are still
+	// `TODO: implement proper minification` upstream. This asserts what the
+	// code does today rather than what a minifier should do.
 	css := 'a {\n  /* keep */\n  color: red;\n}\n'
 	assert assets.minify_css(css) == 'a { /* keep */ color: red; }'
+	// A `//` line comment is dropped so it cannot swallow the next line.
 	js := '// note\nvar a = 1;\n'
-	assert assets.minify_js(js) == '// note var a = 1;'
+	assert assets.minify_js(js) == 'var a = 1;'
 }
