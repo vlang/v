@@ -10931,6 +10931,8 @@ fn main() {
 V can bring in values at compile time from environment variables.
 `$env('ENV_VAR')` can also be used in top-level `#flag` and `#include` statements:
 `#flag linux -I $env('JAVA_HOME')/include`.
+In a `#flag`, spaces in an environment value stay within one compiler argument.
+V expands each `$env` in the directive once, including inside a quoted path.
 
 #### `$d`
 

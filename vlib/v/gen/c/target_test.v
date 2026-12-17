@@ -61,6 +61,64 @@ fn test_c_directive_environment_macros_are_expanded() {
 	assert c_include_arg('"\$env(\'${name}\')/include/header.h"', '', '') == '"v3-sdk/include/header.h"'
 }
 
+fn test_c_directive_env_path_with_spaces_stays_a_single_argument() {
+	name := 'V3_C_DIRECTIVE_ENV_SPACED_TEST'
+	old_value := os.getenv(name)
+	was_set := name in os.environ()
+	defer {
+		if was_set {
+			os.setenv(name, old_value, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+	value := os.join_path(os.vtmp_dir(), 'sdk with spaces')
+	os.setenv(name, value, true)
+
+	args := c_flag_args("-I\$env('${name}')/include -L\$env('${name}')/lib", '', '', pref.host_target())
+	assert args == ['-I${value}/include', '-L${value}/lib'], args.str()
+	quoted := c_flag_args('-I"\$env(\'${name}\')/include" -lm', '', '', pref.host_target())
+	assert quoted == ['-I${value}/include', '-lm'], quoted.str()
+	marker := "\$env('${name}')"
+	os.setenv(name, marker, true)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == ['-I${marker}']
+	assert c_flag_args("-I\$env('bad-name')", '', '', pref.host_target()) == []
+	os.unsetenv(name)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == []
+}
+
+fn test_c_directive_env_value_inside_first_existing_is_not_quoted() {
+	name := 'V3_C_DIRECTIVE_ENV_FIRST_EXISTING_TEST'
+	old_value := os.getenv(name)
+	was_set := name in os.environ()
+	root := os.join_path(os.vtmp_dir(), 'c_directive_first_existing_${os.getpid()}')
+	defer {
+		if was_set {
+			os.setenv(name, old_value, true)
+		} else {
+			os.unsetenv(name)
+		}
+		os.rmdir_all(root) or {}
+	}
+	target := pref.host_target()
+	mut dir_names := ['sdk with spaces']
+	$if !windows {
+		dir_names << 'sdk\\back'
+	}
+	for dir_name in dir_names {
+		value := os.join_path(root, dir_name)
+		os.mkdir_all(os.join_path(value, 'inc')) or { panic(err) }
+		os.setenv(name, value, true)
+		inc := '${value}/inc'
+		args := c_flag_args("-I \$first_existing(\$env('${name}')/inc, /nonexistent_v3_dir)", '',
+			'', target)
+		assert args == ['-I', inc], args.str()
+		when_args := c_flag_args("-I \$when_first_existing(/nonexistent_v3_dir, \$env('${name}')/inc)",
+			'', '', target)
+		assert when_args == ['-I', inc], when_args.str()
+	}
+}
+
 fn test_c_flag_default_define_macros_stay_single_arguments() {
 	target := pref.host_target()
 	assert c_flag_args("-DNUMBER=\$d('N', 1234 ) ##", '', '', target) == [
