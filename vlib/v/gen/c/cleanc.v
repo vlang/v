@@ -13257,8 +13257,20 @@ fn c_flag_resolve_env_values(raw string) ?string {
 	marker := "\$env('"
 	mut result := strings.new_builder(raw.len)
 	mut quote := u8(0)
+	// paren depth inside a `$first_existing(...)`/`$when_first_existing(...)`
+	// argument; those macros quote the path they select themselves.
+	mut existing_depth := 0
 	for i := 0; i < raw.len; i++ {
 		ch := raw[i]
+		if quote == 0 && existing_depth == 0 && ch == `$`
+			&& (raw[i..].starts_with('\$first_existing(')
+				|| raw[i..].starts_with('\$when_first_existing(')) {
+			open_idx := raw.index_after('(', i) or { return none }
+			result.write_string(raw[i..open_idx + 1])
+			existing_depth = 1
+			i = open_idx
+			continue
+		}
 		if ch == `$` && raw[i..].starts_with('\$env(') {
 			if !raw[i..].starts_with(marker) {
 				return none
@@ -13278,7 +13290,9 @@ fn c_flag_resolve_env_values(raw string) ?string {
 			if value == '' {
 				return none
 			}
-			if quote == `"` {
+			if existing_depth > 0 {
+				result.write_string(value)
+			} else if quote == `"` {
 				result.write_string(value.replace('\\', '\\\\').replace('"', '\\"'))
 			} else if quote == `'` {
 				result.write_string(value.replace("'", "'\\''"))
@@ -13293,6 +13307,12 @@ fn c_flag_resolve_env_values(raw string) ?string {
 				quote = ch
 			} else if quote == ch {
 				quote = 0
+			}
+		} else if existing_depth > 0 && quote == 0 {
+			if ch == `(` {
+				existing_depth++
+			} else if ch == `)` {
+				existing_depth--
 			}
 		}
 		result.write_u8(ch)
