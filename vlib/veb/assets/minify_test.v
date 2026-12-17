@@ -47,3 +47,12 @@ fn test_minify_js_keeps_block_comments_containing_slashes() {
 	// Quotes inside a block comment do not open a string.
 	assert assets.minify_js("/* don't */ a() // note\nb()") == "/* don't */ a() b()"
 }
+
+fn test_minify_js_keeps_slashes_in_multi_line_template_literals() {
+	// The text of a template literal that spans lines is not code, so a `//`
+	// on a later line must not be cut off as a comment.
+	assert assets.minify_js('let t = `a\nhttp://x`\nz()') == 'let t = `a http://x` z()'
+	assert assets.minify_js('let s = `\n  <a href="//cdn.x/y">\n` // note\nz()') == 'let s = ` <a href="//cdn.x/y"> ` z()'
+	// Code after the closing backtick is scanned again.
+	assert assets.minify_js('let t = `a\nb` // note\nz()') == 'let t = `a b` z()'
+}

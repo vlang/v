@@ -302,12 +302,14 @@ pub fn minify_css(css string) string {
 // js_before_line_comment returns the code part of one JS line: a `//` comment
 // marker outside a quoted string or a `/* ... */` block comment ends it, so a
 // joined line cannot be swallowed by the comment of the line before it.
-// `in_block_start` says whether a block comment is open at the start of the line;
-// the second return value says whether one is still open at its end. Block
-// comments themselves are kept. Regex literals are not distinguished.
-fn js_before_line_comment(line string, in_block_start bool) (string, bool) {
+// `in_block_start` and `in_template_start` say whether a block comment or a
+// template literal is open at the start of the line; the second and third
+// return values say whether one is still open at its end. Block comments
+// themselves are kept. Regex literals and `${}` inside template literals are
+// not distinguished.
+fn js_before_line_comment(line string, in_block_start bool, in_template_start bool) (string, bool, bool) {
 	mut in_block := in_block_start
-	mut quote := u8(0)
+	mut quote := if in_template_start { u8(`\``) } else { u8(0) }
 	mut i := 0
 	for i < line.len {
 		c := line[i]
@@ -340,11 +342,11 @@ fn js_before_line_comment(line string, in_block_start bool) (string, bool) {
 			i += 2
 			continue
 		} else if c == `/` && i + 1 < line.len && line[i + 1] == `/` {
-			return line[..i], false
+			return line[..i], false, false
 		}
 		i++
 	}
-	return line, in_block
+	return line, in_block, quote == `\``
 }
 
 // TODO: implement proper minification
@@ -361,9 +363,12 @@ pub fn minify_js(js string) string {
 	}
 
 	mut in_block_comment := false
+	mut in_template := false
 	for line in lines {
-		code, still_in_block := js_before_line_comment(line, in_block_comment)
+		code, still_in_block, still_in_template := js_before_line_comment(line, in_block_comment,
+			in_template)
 		in_block_comment = still_in_block
+		in_template = still_in_template
 		trimmed := code.trim_space()
 		if trimmed != '' {
 			if sb.len > 0 {
