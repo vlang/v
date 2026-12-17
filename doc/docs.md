@@ -1944,7 +1944,9 @@ users.sort(a.name > b.name) // reverse sort by User.name string field
 ```
 
 V also supports custom sorting, through the `sort_with_compare` array method.
-Which expects a comparing function which will define the sort order.
+The comparison function takes two pointers to the array element type and returns an `int`.
+For arrays of pointers, an inline comparator can also take the pointer elements
+directly as `mut` parameters.
 Useful for sorting on multiple fields at the same time by custom sorting rules.
 The code below sorts the array ascending on `name` and descending `age`.
 
@@ -2152,6 +2154,7 @@ Elements that contain references can still share the data they point to.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
+Fixed size arrays support `first()` and `last()` to read their first and last elements.
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
@@ -5687,7 +5690,8 @@ An explicit pointer pattern such as `item is &T` requires `*item` to copy the st
 Mapping an array variant inside a `match` branch infers the result element type from the mapper.
 
 Assignments to common struct fields also work through sum type array elements, including
-compound assignments after filtering or smart casting other elements.
+compound assignments after filtering or smart casting other elements. An increment
+or decrement of a common field updates the field in the active variant.
 
 A sum type instance can hold a value of several different types. Use the `type`
 keyword to declare a sum type:
@@ -6019,6 +6023,8 @@ represent a value, or an error returned from a function.
 Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
+An optional pointer can hold a present nil pointer. Printing it displays `&nil`
+as the payload without reading the pointed-to value.
 
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
@@ -11425,6 +11431,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,
@@ -12068,7 +12075,8 @@ Option and result globals can also be declared by type, such as `__global curren
 and `__global status !int`, and assigned or reassigned later.
 Global map references can be initialized with empty or populated map literals, such as
 `&map[string]bool{}` or `&{'enabled': true}`. The referenced map is allocated and initialized
-before the declaring module's `init()` function runs.
+before the declaring module's `init()` function runs. A global array initializer can
+use `index` in its `init:` expression, as in `[]int{len: 2, init: index + 10}`.
 Use `const` after `__global` (or inside the `__global ( ... )` block) when the symbol
 must stay a true C-level constant. Non-extern const globals currently require an explicit
 initializer that can be emitted directly in C global scope.
@@ -12673,6 +12681,8 @@ read that value even when the V binding was declared without `mut`.
 
 Parameter names in `C.` function declarations may start with uppercase letters, as in C headers.
 The lowercase naming rule still applies to parameters of ordinary V functions.
+On Darwin ARM64, an `f32` passed as an unnamed argument to a C variadic function
+is promoted to `f64`.
 
 Fields of a C struct returned by value can be accessed directly on the call, for example
 `C.get_point(5).row`, without first assigning the result to a variable.

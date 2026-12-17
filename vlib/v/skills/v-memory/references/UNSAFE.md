@@ -43,6 +43,17 @@ fn main() {
 }
 ```
 
+## Negative pointer offsets
+
+An index can be negative when the pointer and the resulting address refer to
+elements of the same allocation.
+
+```v
+values := [3, 5, 7]!
+// The pointer starts at the second element, so offset -1 reads the first.
+assert unsafe { (&values[1])[-1] } == 3
+```
+
 ## Casting nil to a typed pointer
 
 The compiler rejects a direct cast from `nil` to a typed pointer outside `unsafe`.

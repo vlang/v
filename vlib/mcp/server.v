@@ -1335,6 +1335,9 @@ fn (s &Server) replay_events_after(session_id string, last_event_id int) []Logge
 // also the only transport that can push notifications for a live
 // `subscriptions/listen` stream.
 pub fn (mut s Server) serve_stdio() ! {
+	$if windows {
+		set_stdin_binary_mode()
+	}
 	mut stdout := os.stdout()
 	mut source := StdinReader{}
 	mut sink := StdioWriter{
@@ -1721,22 +1724,36 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			continue
 		}
 		bytes_read := reader.read(mut chunk) or {
+			if err is os.Eof || err is io.Eof {
+				s.flush_stdio_framer(mut framer, work, session_id)
+				work.close()
+				handler.wait()!
+				return s.finish_stdio_stream(mut output)
+			}
 			work.close()
 			handler.wait()!
-			if err is os.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
-			if err is io.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
 			return err
 		}
 		if bytes_read == 0 {
+			s.flush_stdio_framer(mut framer, work, session_id)
 			work.close()
 			handler.wait()!
 			return s.finish_stdio_stream(mut output)
 		}
 		framer.chunk = chunk[..bytes_read]
+	}
+}
+
+// flush_stdio_framer hands the frame the stream ended without a delimiter for
+// to the handler, so a client that writes its last message and closes the pipe
+// still gets an answer. It must run before the work channel is closed.
+fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan string, session_id string) {
+	final := framer.flush()
+	if final == '' {
+		return
+	}
+	if !s.deliver_stdio_response(final, session_id) {
+		work <- final
 	}
 }
 

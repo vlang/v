@@ -10234,7 +10234,14 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
 	t.pending_stmts = outer_pending
-	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), t.make_block_skip_scope_drops(some_stmts), t.make_empty())
+	mut some_body := t.make_block_skip_scope_drops(some_stmts)
+	if pointer_payload {
+		is_nil := t.make_infix(.eq, value, t.a.add(.nil_literal))
+		nil_text := t.make_string_literal('${option_prefix}&nil)')
+		nil_body := t.make_block_skip_scope_drops([t.make_named_assign(res_name, nil_text)])
+		some_body = t.make_block_skip_scope_drops([t.make_if(is_nil, nil_body, some_body)])
+	}
+	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), some_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -11142,7 +11149,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	}
 	array_builtin_method := t.array_builtin_method_name(fn_node.value) or { '' }
 	if fn_node.value !in ['clone', 'reverse', 'contains', 'index', 'last_index', 'join', 'any',
-		'all', 'count', 'equals', 'prepend', 'insert', 'push_many', 'str', 'to_fixed_size', 'wait'] {
+		'all', 'count', 'equals', 'prepend', 'insert', 'push_many', 'str', 'to_fixed_size', 'wait',
+		'first', 'last'] {
 		if fn_node.value !in ['filter', 'map', 'sort', 'sorted', 'sort_with_compare',
 			'sorted_with_compare'] && array_builtin_method.len == 0 {
 			mut early_base_type := t.node_or_lvalue_type(base_id)
@@ -11336,6 +11344,16 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 		// fixed array to a dynamic array for builtin lowering.
 		if exact_call := t.lower_checker_selected_receiver_method(call_id, node, base_id, array_builtin_method) {
 			return exact_call
+		}
+		if fn_node.value in ['first', 'last'] {
+			elem_type := fixed_array_elem_type(clean_base_type)
+			index := if fn_node.value == 'first' {
+				t.make_int_literal(0)
+			} else {
+				t.make_infix(.minus, t.make_fixed_array_len_expr(clean_base_type), t.make_int_literal(1))
+			}
+			receiver := t.stable_expr_for_reuse(base_id)
+			return t.make_index(receiver, index, elem_type)
 		}
 		if fn_node.value == 'map' {
 			return t.lower_array_map_call(node, fn_node, clean_base_type, lowered_base)

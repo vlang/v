@@ -32,6 +32,7 @@ println(stack)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] BiMap (bidirectional map)
+- [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
@@ -115,6 +116,20 @@ and a value already mapped to another key returns an error and leaves the map un
 `delete_value(value) bool` remove both sides of the mapping, and `clear()` resets the map.
 `keys()` returns keys in insertion order, `values()` returns values in the corresponding
 key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
+
+## MultiMap
+
+`new_multimap[K, V]()` creates an empty map from keys to ordered lists of values.
+Keys must be valid V map key types; duplicate values for one key are preserved in
+insertion order and keys with no values are not stored. `add(key, value)` and
+`add_all(key, values)` append values, `get(key)` returns an independent copy of
+the values (or an empty array if absent), and `contains(key)`,
+`contains_value(key, value)`, `value_count(key)`, `len()` (total values),
+`key_count()`, `is_empty()`, and `keys()` (insertion order) inspect the map.
+`remove_one(key, value)` removes the first matching value and deletes the key
+when empty; `remove_all(key)` removes the key and returns its values. `clear()`
+resets the map, and `copy()` returns an independent copy of the map and all value
+lists.
 
 ## SlotMap
 

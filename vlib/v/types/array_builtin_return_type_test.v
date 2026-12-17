@@ -83,6 +83,8 @@ fn test_fixed_array_methods_keep_their_receiver_gate() {
 		typ := tc.resolve_type_nonliteral(call)
 		if method == 'filter' || method == 'clone' {
 			assert typ.name() == '[]int', method
+		} else if method in ['first', 'last'] {
+			assert typ.name() == 'int', method
 		} else {
 			assert typ is Unknown, method
 		}
