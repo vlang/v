@@ -17461,17 +17461,12 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(') != 0)')
 		}
 		'all' {
-			g.write('((')
+			// A mask bit is missing exactly when it is set in the complemented receiver.
+			g.write('((~(')
 			g.gen_flag_enum_receiver(base_id, receiver_type)
-			g.write(' & (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write(')) == (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write('))')
+			g.write(') & (')
+			g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
+			g.write(')) == 0)')
 		}
 		'set' {
 			g.gen_flag_enum_receiver(base_id, receiver_type)
