@@ -294,6 +294,9 @@ fn (app &DeclarativeLanguage) languages(mut ctx DeclarativeTagContext) Result {
 	return ctx.text('languages')
 }
 
+// Helpers beside a tag provider may return anything, including a bare `!`.
+fn (app &DeclarativeLanguage) validate_language() ! {}
+
 @[OpenApiTagProvider]
 fn (app &DeclarativeLanguage) openapi_tags() []OpenApiTagConfig {
 	return [
