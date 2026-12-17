@@ -1,0 +1,23 @@
+// 32- and 64-bit arithmetic wraps in the program: C does not promote these types to a wider
+// one, as it does 8- and 16-bit types. A count that wraps is still known and reported.
+const wrapped_sum = u32(4294967295) + u32(9)
+const wrapped_difference = u32(3) - u32(4294967291)
+const wrapped_product = u32(65536) * u32(65536) + 8
+const wrapped_negation = -u32(4294967288)
+const wrapped_inverse = ~u32(4294967287)
+const wrapped_signed = i32(2147483647) + i32(9)
+const wrapped_sum_64 = u64(18446744073709551615) + u64(9)
+
+fn main() {
+	// Each of these is 8, too large for a `u8`.
+	println(u8(1) << wrapped_sum)
+	println(u8(1) << wrapped_difference)
+	println(u8(1) << wrapped_product)
+	println(u8(1) << wrapped_negation)
+	println(u8(1) << wrapped_inverse)
+	println(u8(1) << (u32(4294967295) + u32(9)))
+	println(u8(1) << ~u32(4294967287))
+	println(u8(1) << wrapped_sum_64)
+	// -2147483640.
+	println(u8(1) << wrapped_signed)
+}

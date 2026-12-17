@@ -1,0 +1,14 @@
+// A 128-bit enum's members take the values the C backend gives them: `first = 2 ** 3` is 8
+// and `next` is 9, so of the three shift counts only `Count.big` is reported.
+enum Count as u128 {
+	first = 2 ** 3
+	next
+	big   = 64
+	small = 3
+}
+
+fn main() {
+	println(u64(1) << u64(Count.next))
+	println(u64(1) << u64(Count.big))
+	println(u64(1) << u64(Count.small))
+}

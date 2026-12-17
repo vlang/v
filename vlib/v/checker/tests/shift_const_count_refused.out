@@ -1,0 +1,28 @@
+vlib/v/checker/tests/shift_const_count_refused.vv:37:22: notice: condition is always true
+   35 |     println(u64(1) << u64(box.bad))
+   36 |     println(u64(1) << u128(shift_const_values.large))
+   37 |     println(u8(1) << if true {
+      |                         ~~~~
+   38 |         max_u16 := 1
+   39 |         max_u16
+vlib/v/checker/tests/shift_const_count_refused.vv:43:22: notice: condition is always true
+   41 |         0
+   42 |     })
+   43 |     println(u8(1) << if true {
+      |                         ~~~~
+   44 |         {
+   45 |             max_u16 := 1
+vlib/v/checker/tests/shift_const_count_refused.vv:101:22: notice: condition is always true
+   99 |     println(shift_by_branch_local[u8](1))
+  100 |     // Still reported: both branches are one expression.
+  101 |     println(u8(1) << if true { 9 } else { 0 })
+      |                         ~~~~
+  102 | }
+  103 |
+vlib/v/checker/tests/shift_const_count_refused.vv:101:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   99 |     println(shift_by_branch_local[u8](1))
+  100 |     // Still reported: both branches are one expression.
+  101 |     println(u8(1) << if true { 9 } else { 0 })
+      |                      ~~~~~~~~~~~~~~~~~~~~~~~~
+  102 | }
+  103 |

@@ -1,0 +1,48 @@
+const first = 64
+
+enum Count as u128 {
+	wide  = u128(1) << 64
+	after_wide
+	large = 64
+	after_large
+}
+
+enum ShadowedCount as u128 {
+	first    = 0
+	selected = first + 1
+}
+
+enum NarrowCount as u128 {
+	first    = 0
+	selected = i64(u8(1) - u8(2)) + i64(2)
+}
+
+enum ShadowedPowerCount as u128 {
+	first    = i64(3) ** i64(-1)
+	selected = first + 1
+}
+
+enum NarrowPowerCount as u128 {
+	first    = i64(3) ** i64(-1)
+	selected = i64(u8(1) - u8(2)) + i64(2)
+}
+
+@[flag]
+enum CountFlag as u128 {
+	large = 6
+	after_large
+}
+
+fn main() {
+	println(u64(1) << u128(Count.wide))
+	println(u64(1) << u8(Count.wide))
+	println(u64(1) << u128(Count.after_wide))
+	println(u64(1) << u64(Count.large))
+	println(u64(1) << u64(Count.after_large))
+	println(u64(1) << u64(ShadowedCount.selected))
+	println(u64(1) << u64(NarrowCount.selected))
+	println(u64(1) << u64(ShadowedPowerCount.selected))
+	println(u64(1) << u64(NarrowPowerCount.selected))
+	println(u64(1) << u64(CountFlag.large))
+	println(u64(1) << u64(CountFlag.after_large))
+}

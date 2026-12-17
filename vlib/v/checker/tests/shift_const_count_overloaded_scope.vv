@@ -1,0 +1,39 @@
+import v.checker.tests.shift_const_values
+
+type Count = u8
+
+type LocalCount = u8
+
+type MaybeCount = u8 | string
+
+fn (a LocalCount) + (_ LocalCount) LocalCount {
+	return LocalCount(0)
+}
+
+const four = u8(4)
+const local_four = LocalCount(4)
+const local_sum = local_four + local_four
+const plain_four = 4
+const plain_eight = plain_four * 2
+
+fn param_shadow(local_four u8, plain_four string) {
+	_ = local_four
+	_ = plain_four
+	println(u8(1) << local_sum)
+	println(u8(1) << plain_eight)
+}
+
+fn smartcast_shadow(local_four MaybeCount) {
+	if local_four is u8 {
+		println(u8(1) << local_sum)
+	}
+}
+
+fn main() {
+	_ = Count(four)
+	param_shadow(1, 'text')
+	smartcast_shadow(u8(1))
+	println(u8(1) << shift_const_values.aliased)
+	println(u8(1) << shift_const_values.from_private)
+	println(u8(1) << shift_const_values.product)
+}

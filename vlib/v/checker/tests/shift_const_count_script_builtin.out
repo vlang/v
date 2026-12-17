@@ -1,0 +1,5 @@
+vlib/v/checker/tests/shift_const_count_script_builtin.vv:11:18: error: shift count for type `u8` too large (maximum: 7 bits)
+    9 | println(u8(1) << shift_const_values.inverted)
+   10 | // Still reported: a module's constant that is too large.
+   11 | println(u8(1) << shift_const_values.eight)
+      |                  ~~~~~~~~~~~~~~~~~~~~~~~~

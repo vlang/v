@@ -1,0 +1,62 @@
+vlib/v/checker/tests/shift_const_count_wrapped.vv:13:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   11 | fn main() {
+   12 |     // Each of these is 8, too large for a `u8`.
+   13 |     println(u8(1) << wrapped_sum)
+      |                      ~~~~~~~~~~~
+   14 |     println(u8(1) << wrapped_difference)
+   15 |     println(u8(1) << wrapped_product)
+vlib/v/checker/tests/shift_const_count_wrapped.vv:14:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   12 |     // Each of these is 8, too large for a `u8`.
+   13 |     println(u8(1) << wrapped_sum)
+   14 |     println(u8(1) << wrapped_difference)
+      |                      ~~~~~~~~~~~~~~~~~~
+   15 |     println(u8(1) << wrapped_product)
+   16 |     println(u8(1) << wrapped_negation)
+vlib/v/checker/tests/shift_const_count_wrapped.vv:15:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   13 |     println(u8(1) << wrapped_sum)
+   14 |     println(u8(1) << wrapped_difference)
+   15 |     println(u8(1) << wrapped_product)
+      |                      ~~~~~~~~~~~~~~~
+   16 |     println(u8(1) << wrapped_negation)
+   17 |     println(u8(1) << wrapped_inverse)
+vlib/v/checker/tests/shift_const_count_wrapped.vv:16:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   14 |     println(u8(1) << wrapped_difference)
+   15 |     println(u8(1) << wrapped_product)
+   16 |     println(u8(1) << wrapped_negation)
+      |                      ~~~~~~~~~~~~~~~~
+   17 |     println(u8(1) << wrapped_inverse)
+   18 |     println(u8(1) << (u32(4294967295) + u32(9)))
+vlib/v/checker/tests/shift_const_count_wrapped.vv:17:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   15 |     println(u8(1) << wrapped_product)
+   16 |     println(u8(1) << wrapped_negation)
+   17 |     println(u8(1) << wrapped_inverse)
+      |                      ~~~~~~~~~~~~~~~
+   18 |     println(u8(1) << (u32(4294967295) + u32(9)))
+   19 |     println(u8(1) << ~u32(4294967287))
+vlib/v/checker/tests/shift_const_count_wrapped.vv:18:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   16 |     println(u8(1) << wrapped_negation)
+   17 |     println(u8(1) << wrapped_inverse)
+   18 |     println(u8(1) << (u32(4294967295) + u32(9)))
+      |                      ~~~~~~~~~~~~~~~~~~~~~~~~~~
+   19 |     println(u8(1) << ~u32(4294967287))
+   20 |     println(u8(1) << wrapped_sum_64)
+vlib/v/checker/tests/shift_const_count_wrapped.vv:19:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   17 |     println(u8(1) << wrapped_inverse)
+   18 |     println(u8(1) << (u32(4294967295) + u32(9)))
+   19 |     println(u8(1) << ~u32(4294967287))
+      |                      ~~~~~~~~~~~~~~~~
+   20 |     println(u8(1) << wrapped_sum_64)
+   21 |     // -2147483640.
+vlib/v/checker/tests/shift_const_count_wrapped.vv:20:19: error: shift count for type `u8` too large (maximum: 7 bits)
+   18 |     println(u8(1) << (u32(4294967295) + u32(9)))
+   19 |     println(u8(1) << ~u32(4294967287))
+   20 |     println(u8(1) << wrapped_sum_64)
+      |                      ~~~~~~~~~~~~~~
+   21 |     // -2147483640.
+   22 |     println(u8(1) << wrapped_signed)
+vlib/v/checker/tests/shift_const_count_wrapped.vv:22:19: error: invalid negative shift count
+   20 |     println(u8(1) << wrapped_sum_64)
+   21 |     // -2147483640.
+   22 |     println(u8(1) << wrapped_signed)
+      |                      ~~~~~~~~~~~~~~
+   23 | }

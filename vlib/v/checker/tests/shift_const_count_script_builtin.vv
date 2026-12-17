@@ -1,0 +1,11 @@
+import v.checker.tests.shift_const_values
+
+// A script's top-level variable named like a builtin constant does not change the type of
+// that builtin in a module's constant initializer: both counts are u32 arithmetic that
+// gives 3, where i64 arithmetic would give counts too large for a `u8`.
+max_u32 := i64(7)
+_ = max_u32
+println(u8(1) << shift_const_values.wrapped_sum)
+println(u8(1) << shift_const_values.inverted)
+// Still reported: a module's constant that is too large.
+println(u8(1) << shift_const_values.eight)

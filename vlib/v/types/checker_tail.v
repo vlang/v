@@ -5879,6 +5879,7 @@ fn (mut tc TypeChecker) check_instantiated_generic_diagnostics(call_id flat.Node
 }
 
 fn (mut tc TypeChecker) check_instantiated_generic_compile_errors(call_id flat.NodeId, call flat.Node, instantiation GenericCompileErrorInstantiation) {
+	tc.check_instantiated_const_shift_count(instantiation)
 	mut calls := []flat.NodeId{}
 	tc.collect_instantiated_diagnostics(instantiation.decl_id, instantiation, true, mut calls)
 	for id in calls {

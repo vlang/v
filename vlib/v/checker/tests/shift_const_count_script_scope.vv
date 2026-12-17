@@ -1,0 +1,11 @@
+import v.checker.tests.shift_const_values
+
+// A script's top-level variables are not constants, and a module's constant initializer
+// does not see them: both counts are valid.
+max_u16 := 1
+println(u8(1) << max_u16)
+four := u8(4)
+_ = four
+println(u8(1) << shift_const_values.from_private)
+// Still reported: a module's constant that is too large.
+println(u8(1) << shift_const_values.too_big)
