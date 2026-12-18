@@ -25924,7 +25924,31 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 		if inner in tc.structs { return wasm_supported_struct(tc, inner) }
 		return false
 	}
+	if tc.sum_types.contains(name_id) {
+		return wasm_sumtype_supported(tc, name_id, 0)
+	}
 	return wasm_struct_fields_supported(tc, type_id, 0)
+}
+
+// wasm_sumtype_supported reports whether every variant of a sum type has a
+// wasm lowering. The variants come from the checker's source type bindings and
+// are validated with the struct field rules, because a sum type value is an
+// aggregate holding one variant payload.
+fn wasm_sumtype_supported(tc &types.TypeChecker, name_id u32, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	variants := tc.sum_types.type_ids(name_id) or { return false }
+	if variants.len == 0 {
+		return false
+	}
+	for variant in variants {
+		parsed := tc.parse_canonical_type_cached(variant)
+		if !wasm_struct_field_supported(tc, *parsed, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn wasm_struct_fields_supported(tc &types.TypeChecker, type_id u32, depth int) bool {
@@ -25955,6 +25979,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		}
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
+		}
+		types.SumType {
+			return wasm_sumtype_supported(tc, typ.name_id, depth)
 		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)

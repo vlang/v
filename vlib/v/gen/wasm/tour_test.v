@@ -19,6 +19,27 @@ struct Point {
 	y int
 }
 
+type Shape = Circle | Square
+
+struct Circle {
+	r int
+}
+
+struct Square {
+	s int
+}
+
+struct Canvas {
+	shape Shape
+}
+
+fn area(sh Shape) int {
+	match sh {
+		Circle { return sh.r * 3 }
+		Square { return sh.s * 4 }
+	}
+}
+
 fn fib(n int) int {
 	if n < 2 {
 		return n
@@ -48,6 +69,19 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	c := Shape(Circle{
+		r: 2
+	})
+	sq := Shape(Square{
+		s: 3
+	})
+	println("tour sumtype=\${area(c)} \${area(sq)}")
+	canvas := Canvas{
+		shape: Shape(Circle{
+			r: 4
+		})
+	}
+	println("tour sumtype field=\${area(canvas.shape)}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -60,6 +94,8 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour sumtype=6 12',
+	'tour sumtype field=12',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]

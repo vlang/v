@@ -686,6 +686,22 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.ResultType {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
 		}
+		// A sum type is an aggregate payload plus a type index. Validate every
+		// variant the way struct fields are validated, so a sum type whose
+		// variant holds an unlifted type stays refused.
+		types.SumType {
+			variants := tc.sum_types.type_ids(typ.name_id) or { return false }
+			if variants.len == 0 {
+				return false
+			}
+			for variant in variants {
+				parsed := tc.parse_canonical_type_cached(variant)
+				if !wasm_aggregate_param_ok(tc, *parsed, depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
 		else {
 			return false
 		}
