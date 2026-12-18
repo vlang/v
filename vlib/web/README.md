@@ -27,7 +27,7 @@ The web target is a family, not a single code generator:
 documents, media, networking, workers, devices, identity, and PWA surfaces. The `select_*`
 helpers choose the best available option for a category:
 
-```v
+```v ignore
 caps := web.detect_capabilities()
 gpu := web.select_gpu(caps)
 storage := web.select_storage(caps)
