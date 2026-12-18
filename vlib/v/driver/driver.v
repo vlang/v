@@ -3510,13 +3510,11 @@ fn c_error_report_url(is_test bool) string {
 		return ''
 	}
 	url := os.getenv(c_error_report_url_env).trim_space().trim_right('/')
-	if url != '' && url != default_c_error_report_url {
-		return url
-	}
-	if is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '' {
+	if url == default_c_error_report_url
+		&& (is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '') {
 		return ''
 	}
-	return default_c_error_report_url
+	return url
 }
 
 fn c_error_report_diagnostic(output string) string {

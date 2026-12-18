@@ -8754,11 +8754,14 @@ v env -json
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
 
+C compiler failures are reported locally. To send a report with the primary
+C diagnostic and toolchain metadata, set `V_C_ERROR_BUG_REPORT_URL` to a report
+endpoint. `V_C_ERROR_BUG_REPORT_DISABLED=1` disables sending even when a URL is set.
+
 If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
-V prints a dependency hint
-instead of uploading an automatic C compiler bug report. Install the development files that
-provide the named headers or correct your C compiler's include path. The build still fails.
-Other C compilation errors continue through the usual diagnostic and reporting path.
+V prints a local dependency hint and skips reporting even when a URL is configured.
+Install the development files that provide the named headers or correct your C compiler's
+include path. The build still fails.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
