@@ -45,11 +45,12 @@ fn test_build_project_manifest() ! {
 	defer {
 		os.rmdir_all(out_dir) or {}
 	}
-	count := build_manifest(BuildOptions{
+	summary := build_manifest(BuildOptions{
 		manifest_path: os.join_path(@DIR, 'testdata', 'project.vcompute')
 		out_dir:       out_dir
 	})!
-	assert count == 2
+	assert summary.built == 2
+	assert summary.cached == 0
 
 	slang_meta_path := os.join_path(out_dir, 'vector_add', 'program.vmeta')
 	assert os.exists(slang_meta_path)
@@ -88,6 +89,26 @@ fn test_build_project_manifest() ! {
 	spirv_artifact := os.join_path(os.dir(wgsl_meta_path), spirv_target.artifact_path)
 	assert os.exists(spirv_artifact)
 	assert sha256.hexhash(os.read_file(spirv_artifact)!) == spirv_target.artifact_hash
+}
+
+fn test_build_reuses_cached_artifacts() ! {
+	_ := os.find_abs_path_of_executable('slangc') or { return }
+	_ := os.find_abs_path_of_executable('naga') or { return }
+	out_dir := os.join_path(os.temp_dir(), 'vcompute_cache_${os.getpid()}')
+	defer {
+		os.rmdir_all(out_dir) or {}
+	}
+	opts := BuildOptions{
+		manifest_path: os.join_path(@DIR, 'testdata', 'project.vcompute')
+		out_dir:       out_dir
+	}
+	first := build_manifest(opts)!
+	assert first.built == 2
+	assert first.cached == 0
+	assert os.is_dir(os.join_path(out_dir, '.cache'))
+	second := build_manifest(opts)!
+	assert second.built == 0, 'a second build recompiled instead of using the cache'
+	assert second.cached == 2
 }
 
 $if vulkan ? {

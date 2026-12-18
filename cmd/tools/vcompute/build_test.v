@@ -1,5 +1,6 @@
 module main
 
+import compute
 import crypto.sha256
 import os
 
@@ -87,4 +88,32 @@ fn test_source_info_hashes_source() ! {
 	assert info.compiler == 'slangc'
 	assert info.compiler_version == '1.2.3'
 	assert info.source_hash == sha256.hexhash('shader text')
+}
+
+fn test_cache_directory_changes_with_source() ! {
+	dir := os.join_path(os.temp_dir(), 'vcompute_cache_key_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	source := os.join_path(dir, 'add.slang')
+	os.write_file(source, 'one')!
+	spec := compute.ProgramSpec{
+		name:    'add'
+		source:  'add.slang'
+		entries: ['main']
+		targets: ['spirv']
+	}
+	opts := BuildOptions{
+		cache_dir: os.join_path(dir, 'cache')
+	}
+	first := cache_directory(spec, source, dir, opts)
+	assert first.starts_with(os.join_path(dir, 'cache'))
+	os.write_file(source, 'two')!
+	second := cache_directory(spec, source, dir, opts)
+	assert first != second, 'the cache key ignored the source contents'
+	disabled := cache_directory(spec, source, dir, BuildOptions{
+		use_cache: false
+	})
+	assert disabled == ''
 }

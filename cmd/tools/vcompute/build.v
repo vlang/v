@@ -10,7 +10,21 @@ struct BuildOptions {
 	out_dir        string
 	slangc         string
 	wgsl_validator string
+	cache_dir      string
+	use_cache      bool = true
 }
+
+// BuildSummary reports how many programs were compiled and how many were
+// restored from the artifact cache.
+struct BuildSummary {
+pub mut:
+	built  int
+	cached int
+}
+
+// cache_format_version is bumped whenever the cache layout or key inputs
+// change.
+const cache_format_version = 1
 
 // target_extension returns the artifact file extension for a Slang target.
 fn target_extension(target string) string {
@@ -92,20 +106,24 @@ fn target_info(format string, artifact_name string, artifact_path string) !compu
 	}
 }
 
-// build_manifest builds every program declared in the manifest and returns the
-// number of programs built. Sources are resolved against the manifest
-// directory; the default output directory is build/compute beside it.
-fn build_manifest(opts BuildOptions) !int {
+// build_manifest builds every program declared in the manifest and reports
+// how many were compiled or restored from cache. Sources are resolved against
+// the manifest directory; the default output directory is build/compute beside
+// it.
+fn build_manifest(opts BuildOptions) !BuildSummary {
 	manifest := compute.read_manifest(opts.manifest_path)!
 	manifest_dir := os.dir(os.abs_path(opts.manifest_path))
 	out_root := output_root(opts.manifest_path, opts.out_dir)
 	os.mkdir_all(out_root)!
-	mut built := 0
+	mut summary := BuildSummary{}
 	for program in manifest.programs {
-		build_program(program, manifest_dir, out_root, opts)!
-		built++
+		if build_program(program, manifest_dir, out_root, opts)! {
+			summary.built++
+		} else {
+			summary.cached++
+		}
 	}
-	return built
+	return summary
 }
 
 // output_root returns the --out directory, or build/compute beside the
@@ -118,15 +136,22 @@ fn output_root(manifest_path string, out_dir string) string {
 }
 
 // build_program builds one program, writes its program.vmeta, and prints a
-// one-line summary.
+// one-line summary. It returns true when the program was compiled and false
+// when it was restored from cache.
 fn build_program(program compute.ProgramSpec, manifest_dir string, out_root string,
-	opts BuildOptions) ! {
+	opts BuildOptions) !bool {
 	source_path := os.join_path(manifest_dir, program.source)
 	if !os.exists(source_path) {
 		return error('source of program ${program.name} does not exist: ${source_path}')
 	}
 	program_dir := os.join_path(out_root, program.name)
 	os.mkdir_all(program_dir)!
+	cache_dir := cache_directory(program, source_path, out_root, opts)
+	if cache_dir != '' && os.is_dir(cache_dir) {
+		copy_tree(cache_dir, program_dir)!
+		println('${program.name}: cached')
+		return false
+	}
 	meta := match os.file_ext(program.source) {
 		'.slang' { build_slang_program(program, source_path, program_dir, opts)! }
 		'.wgsl' { build_wgsl_program(program, source_path, program_dir, opts)! }
@@ -135,7 +160,56 @@ fn build_program(program compute.ProgramSpec, manifest_dir string, out_root stri
 	meta_path := os.join_path(program_dir, 'program.vmeta')
 	meta.validate()!
 	os.write_file(meta_path, meta.encode_pretty())!
+	if cache_dir != '' {
+		copy_tree(program_dir, cache_dir)!
+	}
 	println('${program.name}: ${meta.entry_points.len} entry point(s), ${meta.targets.len} target(s)')
+	return true
+}
+
+// cache_directory returns the cache folder for one program, or an empty string
+// when caching is disabled. The key covers the program declaration, its source
+// contents and the version of the tool that compiles it.
+fn cache_directory(program compute.ProgramSpec, source_path string, out_root string,
+	opts BuildOptions) string {
+	if !opts.use_cache {
+		return ''
+	}
+	root := if opts.cache_dir != '' {
+		os.abs_path(opts.cache_dir)
+	} else {
+		os.join_path(out_root, '.cache')
+	}
+	tool := if os.file_ext(program.source) == '.slang' {
+		slangc := resolve_tool(opts.slangc, 'SLANGC', 'slangc', '--slangc') or { '' }
+		if slangc != '' { tool_version(slangc, ['-version']) or { '' } } else { '' }
+	} else {
+		naga := resolve_tool(opts.wgsl_validator, 'NAGA', 'naga', '--wgsl-validator') or { '' }
+		if naga != '' { wgsl_validator_version(naga) } else { '' }
+	}
+	source_hash := sha256.hexhash(os.read_file(source_path) or { '' })
+	key := sha256.hexhash([cache_format_version.str(), program.name, program.source,
+		program.entries.join(','), program.targets.join(','), source_hash, tool].join('\n'))
+	return os.join_path(root, key)
+}
+
+// copy_tree copies `source` into `target`, keeping files whose content is
+// already identical so a cache hit does not rewrite unchanged artifacts.
+fn copy_tree(source string, target string) ! {
+	os.mkdir_all(target)!
+	for name in os.ls(source)! {
+		source_path := os.join_path(source, name)
+		target_path := os.join_path(target, name)
+		if os.is_dir(source_path) {
+			copy_tree(source_path, target_path)!
+			continue
+		}
+		content := os.read_file(source_path)!
+		if os.exists(target_path) && os.read_file(target_path)! == content {
+			continue
+		}
+		os.write_file(target_path, content)!
+	}
 }
 
 // build_slang_program compiles every entry point of a Slang program for every

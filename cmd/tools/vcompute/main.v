@@ -11,6 +11,8 @@ mut:
 	out_dir        string
 	slangc         string
 	wgsl_validator string
+	cache_dir      string
+	no_cache       bool
 }
 
 fn main() {
@@ -32,16 +34,18 @@ fn run(args []string) int {
 			println('ok: ${count} program(s)')
 		}
 		'build' {
-			count := build_manifest(BuildOptions{
+			summary := build_manifest(BuildOptions{
 				manifest_path:  opts.manifest
 				out_dir:        opts.out_dir
 				slangc:         opts.slangc
 				wgsl_validator: opts.wgsl_validator
+				cache_dir:      opts.cache_dir
+				use_cache:      !opts.no_cache
 			}) or {
 				eprintln('error: ${err.msg()}')
 				return 1
 			}
-			println('built: ${count} program(s)')
+			println('built: ${summary.built} program(s), ${summary.cached} cached')
 		}
 		else {
 			eprintln('error: unknown command ${opts.command}')
@@ -80,7 +84,7 @@ fn parse_args(args []string) !Options {
 	mut i := 1
 	for i < args.len {
 		arg := args[i]
-		if arg in ['--out', '--slangc', '--wgsl-validator'] {
+		if arg in ['--out', '--slangc', '--wgsl-validator', '--cache'] {
 			if i + 1 >= args.len {
 				return error('flag ${arg} requires a value')
 			}
@@ -89,10 +93,17 @@ fn parse_args(args []string) !Options {
 				opts.out_dir = value
 			} else if arg == '--slangc' {
 				opts.slangc = value
-			} else {
+			} else if arg == '--wgsl-validator' {
 				opts.wgsl_validator = value
+			} else {
+				opts.cache_dir = value
 			}
 			i += 2
+			continue
+		}
+		if arg == '--no-cache' {
+			opts.no_cache = true
+			i++
 			continue
 		}
 		if arg.starts_with('-') {
