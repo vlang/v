@@ -224,3 +224,42 @@ fn test_fastc_later_units_drop_implementation_defines() {
 	head := '#define SOKOL_GLCORE 1\n#define SOKOL_APP_IMPL\n# define STB_IMAGE_IMPLEMENTATION\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n#include "/v/vlib/sokol/c/sokol_v_post.h"\n#include "/v/vlib/sokol/c/sokol_v_post.c"\n'
 	assert fastc_without_implementation_defines(head) == '#define SOKOL_GLCORE 1\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n#include "/v/vlib/sokol/c/sokol_v_post.h"\n'
 }
+
+// Witty reads its version with `$d('app_version_string', '...')`; `-d name=value` must
+// replace the default.
+fn test_fastc_comptime_d_uses_define_values() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_comptime_d_values_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+const version = \$d('app_version_string', 'dev')
+const count = \$d('count', 3)
+const enabled = \$d('enabled', false)
+const fallback = \$d('fallback', 'default')
+
+fn main() {
+	println(version)
+	println(count + 1)
+	println(enabled)
+	println(fallback)
+}
+") or { panic(err) }
+	program := os.join_path(root, 'program')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-d',
+		'app_version_string=1.3.0-x+abc', '-d', 'count=7', '-d', 'enabled=true', '-o', program,
+		root], os.real_path(os.join_path(@DIR, '../../../..')), {
+		'VEXE':                   @VEXE
+		'VFLAGS':                 ''
+		'VOSARGS':                ''
+		'V_MACOS_V3_NO_FALLBACK': '1'
+	})
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.output.trim_space() == '1.3.0-x+abc\n8\ntrue\ndefault', run.output
+}
