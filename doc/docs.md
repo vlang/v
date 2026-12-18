@@ -2330,6 +2330,9 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+For nested maps, initialize the outer entry before updating a field through its inner map.
+A lookup for a missing outer key produces a temporary map. Assigning a field through that
+lookup discards the write. Assign the inner map at the outer key first to retain the update.
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
 
