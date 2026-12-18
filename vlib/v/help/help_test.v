@@ -58,6 +58,10 @@ fn test_build_help_describes_opt_in_c_error_reports() {
 	assert res.output.contains('To opt in to sending the primary C'), res.output
 	assert res.output.contains('V_C_ERROR_BUG_REPORT_DISABLED=1 disables sending even when a URL is set'), res.output
 	assert !res.output.contains('metadata to https://bugs.vlang.io.'), res.output
+	// Every mention of the receiver must name its real endpoint; a POST to the bare host
+	// returns HTTP 404, and only the exact endpoint URL is skipped for tests and CI.
+	assert res.output.contains('https://bugs.vlang.io/bug-report'), res.output
+	assert res.output.count('https://bugs.vlang.io') == res.output.count('https://bugs.vlang.io/bug-report'), res.output
 }
 
 fn test_unknown_topic() {
