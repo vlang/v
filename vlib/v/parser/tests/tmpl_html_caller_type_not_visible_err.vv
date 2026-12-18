@@ -1,0 +1,9 @@
+import x.templating.html
+
+struct Card {
+	name string
+}
+
+fn main() {
+	println($html('tmpl_html_caller_type_not_visible_err.html', Card{ name: 'x' }))
+}

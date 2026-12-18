@@ -123,14 +123,21 @@ mut:
 	module_features              u8
 	public_predicates            map[flat.NodeId]flat.NodeId
 	dynamic_predicates           map[flat.NodeId]bool
-	has_veb_template             bool
-	generated_template_sources   []GeneratedTemplateSource
-	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
-	typed_template_counter       int               // monotonic id for collision-free typed-template fn names
-	emitted_typed_templates      map[string]bool   // typed-template fns already emitted in this file
-	html_template_stack          []string          // active `@html`/`$html` typed templates, for cycle detection
-	in_generated_template        bool              // parsing generated template source, not a user file
-	pending_template_diagnostics []TemplateDiagnostic
+	has_veb_template              bool
+	emitted_typed_templates       map[string]bool                     // typed-template fns already emitted
+	template_requests             map[string]TemplateRequest          // typed-template identity key -> deferred request
+	template_headers              map[string]TemplateHeaderCacheEntry // real template path -> parsed header
+	template_identity_cache       map[string]string                   // (template path, mode) -> identity key
+	tmpl_import_cache             map[string]string                   // (real template path, import text) -> resolved module dir
+	reported_template_diagnostics map[string]bool                     // header diagnostics already reported before emission
+	deferred_header_diagnostics   map[string]TemplateDiagnostic       // header diagnostics waiting for finalize
+	html_template_stack           []string // active `@html`/`$html` typed templates, for cycle detection
+	has_template_module_import    bool     // caller file needs the hidden internal template module import
+	template_module_call_alias    string   // per-file alias of the hidden internal template module
+	typed_template_sources        map[string]RegisteredTemplateSource // typed template source path -> registered token.File
+	finalizing_typed_templates    bool // emitting deferred typed templates after parse
+	in_generated_template         bool // parsing generated template source, not a user file
+	pending_template_diagnostics  []TemplateDiagnostic
 	may_have_local_types         bool
 	cur_struct                   string   // receiver type name of the current method, for `@STRUCT`
 	cur_method_is_static         bool     // distinguishes `Type.method()` from `(x Type) method()` for `@LOCATION`
@@ -271,6 +278,9 @@ pub mut:
 	// no_source_digests leaves the SHA-256 of each parsed source out (see
 	// token.File.index_line_starts). The driver enables this for ordinary builds.
 	no_source_digests bool
+	// defer_typed_templates leaves $html template emission to an explicit
+	// finalize_typed_templates call, so the driver can merge parallel workers first.
+	defer_typed_templates bool
 	// quick_source_sums records the quick_sum of each parsed source instead of
 	// its SHA-256 (see token.File.index_lines_with_quick_sum).
 	quick_source_sums bool
@@ -393,8 +403,13 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		comptime_local_values:          map[string]string{}
 		imported_module_names:          map[string]bool{}
 		imported_module_aliases:        map[string]string{}
-		typed_template_names:           map[string]string{}
 		emitted_typed_templates:        map[string]bool{}
+		template_requests:              map[string]TemplateRequest{}
+		template_headers:               map[string]TemplateHeaderCacheEntry{}
+		template_identity_cache:        map[string]string{}
+		tmpl_import_cache:              map[string]string{}
+		reported_template_diagnostics:  map[string]bool{}
+		deferred_header_diagnostics:    map[string]TemplateDiagnostic{}
 		file_method_names:              map[string]bool{}
 		local_binding_counts:           map[string]int{}
 		global_names:                   map[string]bool{}
@@ -670,6 +685,9 @@ fn (mut p Parser) parse_into_source(path string, source string) {
 		}
 	}
 	p.parse_buffer(path, p.a.source_buffers.last())
+	if !p.defer_typed_templates {
+		p.finalize_typed_templates()
+	}
 }
 
 // borrowed_source retains a source buffer already owned by a parallel parse batch.
@@ -686,10 +704,9 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	}
 	p.module_features = 0
 	p.has_veb_template = false
-	p.generated_template_sources.clear()
-	p.typed_template_names.clear()
-	p.emitted_typed_templates.clear()
 	p.html_template_stack.clear()
+	p.has_template_module_import = false
+	p.template_module_call_alias = ''
 	p.may_have_local_types = source_has_struct_or_union(stable_src)
 	p.unsupported_inline_asm_guards.clear()
 	if !p.prefs.supports_inline_asm && !p.supports_c_inline_asm_lowering()
@@ -849,14 +866,11 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 			ids << implicit_os_id
 		}
 	}
-	// Typed templates used anywhere in this file become top-level functions here, after
-	// the file body is parsed. Appending them to `ids` keeps them in the file node, so
-	// the checker and codegen see ordinary declarations.
-	if !p.prefs.is_fmt {
-		for decl in p.generated_template_sources {
-			ids << p.parse_top_level_from_source(decl.source, decl.template_path,
-				decl.call_pos, decl.source_lines, decl.mode, decl.helper, decl.signature)
-		}
+	// The caller file only gets a hidden import of the internal typed-template module;
+	// the generated template functions themselves live in separate synthetic files of
+	// that module, after the caller file's marker/trailing pair.
+	if !p.prefs.is_fmt && p.has_template_module_import {
+		ids << p.add_hidden_template_module_import()
 	}
 	// Keep generated function declarations inside their source file's node span.
 	if !p.prefs.is_fmt && p.module_features & invariant_feature != 0 {
@@ -910,6 +924,9 @@ pub fn (mut p Parser) parse_text(name string, src string) &flat.FlatAst {
 	// every source buffer so those views remain valid through later phases.
 	p.a.source_buffers << src.clone()
 	p.parse_buffer(name, p.a.source_buffers.last())
+	if !p.defer_typed_templates {
+		p.finalize_typed_templates()
+	}
 	return p.a
 }
 

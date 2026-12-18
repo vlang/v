@@ -66,6 +66,11 @@ fn test_html_import_in_style_is_literal() {
 	assert out.contains('@import url("x.css");')
 }
 
+fn test_html_header_import_is_not_rendered() {
+	out := $html('tmpl_html/header_import.html', 'x').str()
+	assert out.trim_space() == '<p>x</p>'
+}
+
 fn test_html_on_txt_keeps_html_directive_literal() {
 	out := $html('tmpl_html/at_html_literal.txt').str()
 	assert out.contains("@html('card.html', item)")
@@ -84,4 +89,10 @@ fn test_docs_example_untyped_page() {
 
 fn test_docs_example_typed_page() {
 	assert $html('tmpl_html/docs_typed.html', '<b>', 3).str().trim_space() == '<h1>&lt;b&gt;</h1><p>3</p>'
+}
+
+fn test_html_css_import_after_content_is_literal() {
+	out := $html('tmpl_html/css_import_literal.html').str()
+	assert out.contains('<p>ok</p>')
+	assert out.contains('@import "x.css";')
 }

@@ -19,11 +19,13 @@ fn test_typed_template_partials_compile_in_parallel_parse() {
 	}
 
 	write_tmpl_parallel_file(root, 'v.mod', "Module { name: 'tmpl_parallel' }\n")!
-	write_tmpl_parallel_file(root, 'templates/layouts/base.html', r"@params page &Page, content string
+	write_tmpl_parallel_file(root, 'templates/layouts/base.html', r"@import web { Page }
+@params page &Page, content string
 @html('../partials/head.html', page)
 ${content}
 ")!
-	write_tmpl_parallel_file(root, 'templates/partials/head.html', r"@params page &Page
+	write_tmpl_parallel_file(root, 'templates/partials/head.html', r"@import web { Page }
+@params page &Page
 <head>${page.title}</head>
 ")!
 	write_tmpl_parallel_file(root, 'web/a.v', r"module web
@@ -56,4 +58,31 @@ fn main() {
 
 	result := os.exec([@VEXE, '-nocache', '-nocolor', '-check', root])
 	assert result.exit_code == 0, result.output
+}
+
+fn test_template_header_diagnostic_is_reported_once_in_parallel_parse() {
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_html_parallel_diag_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+
+	write_tmpl_parallel_file(root, 'v.mod', "Module { name: 'tmpl_parallel_diag' }\n")!
+	write_tmpl_parallel_file(root, 'templates/bad.html', '<p>ok</p>\n@params name string\n')!
+	padding := '/*' + ' '.repeat(70 * 1024) + '*/\n'
+	for name in ['a', 'b', 'c', 'd'] {
+		write_tmpl_parallel_file(root, '${name}.v', "module main
+import x.templating.html
+
+${padding}
+fn ${name}() {
+	println(\$html('templates/bad.html', 'x'))
+}
+")!
+	}
+	write_tmpl_parallel_file(root, 'main.v', 'module main\n\nfn main() {\n\ta()\n\tb()\n\tc()\n\td()\n}\n')!
+
+	result := os.exec([@VEXE, '-gc', 'none', '-nocache', '-nocolor', '-check', root])
+	assert result.exit_code != 0
+	assert result.output.count('`@params` must be in the template header') == 1, result.output
 }
