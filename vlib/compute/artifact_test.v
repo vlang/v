@@ -47,7 +47,8 @@ fn test_load_program_verifies_artifacts() ! {
 	metadata := artifact_metadata('add.spv', sha256.hexhash(artifact_data))
 	metadata_path := write_metadata_file(dir, metadata)!
 	loaded := load_program(metadata_path)!
-	assert loaded == metadata
+	assert loaded.base_dir == dir
+	assert loaded.encode() == metadata.encode()
 }
 
 fn test_load_program_rejects_wrong_hash() ! {

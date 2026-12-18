@@ -24,6 +24,7 @@ pub:
 // CommandKind identifies one recorded device command.
 pub enum CommandKind {
 	begin_pass
+	set_pipeline
 	bind_buffer
 	dispatch
 	end_pass
@@ -33,10 +34,11 @@ pub enum CommandKind {
 // are set.
 pub struct Command {
 pub:
-	kind       CommandKind
-	buffer_id  int
-	binding    string
-	workgroups []u32
+	kind        CommandKind
+	pipeline_id int
+	buffer_id   int
+	binding     string
+	workgroups  []u32
 }
 
 // Backend is the implementation contract behind a Device. Buffers, programs
@@ -55,6 +57,7 @@ mut:
 	destroy_pipeline(id int) !
 	submit(commands []Command) !int
 	wait_event(id int) !
+	close() !
 }
 
 // Device is the host-side entry point: it owns a backend and creates the
@@ -79,6 +82,12 @@ pub fn (d Device) info() DeviceInfo {
 // supports reports whether the device advertises `capability`.
 pub fn (d Device) supports(capability Capability) bool {
 	return capability in d.info().capabilities
+}
+
+// close releases the backend and every resource it still owns. Waiting on
+// outstanding events first is the caller's responsibility.
+pub fn (mut d Device) close() ! {
+	d.backend.close()!
 }
 
 // buffer allocates a device buffer of `size` bytes.
@@ -253,6 +262,10 @@ pub fn (mut c CommandBuffer) set_pipeline(pipeline Pipeline) ! {
 		return error('compute: pipeline was freed')
 	}
 	c.pipeline = pipeline
+	c.commands << Command{
+		kind:        .set_pipeline
+		pipeline_id: pipeline.id
+	}
 }
 
 // bind_buffer binds `buffer` to the pipeline resource named `name`. When the

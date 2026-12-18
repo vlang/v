@@ -167,3 +167,10 @@ pub fn (mut b SoftwareBackend) wait_event(id int) ! {
 		return error('compute: unknown event id ${id}')
 	}
 }
+
+// close drops every host-memory object the backend owns.
+pub fn (mut b SoftwareBackend) close() ! {
+	b.buffers.clear()
+	b.programs.clear()
+	b.pipelines.clear()
+}

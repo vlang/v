@@ -93,12 +93,17 @@ them to the backend.
 tests and tooling. It reports `host_memory` but not `execute`, so it rejects
 dispatches instead of pretending to run shaders.
 
+`compute.vulkan` (in `vulkan/`) is a real Vulkan compute backend. It is
+compiled only with `-d vulkan` and needs the Vulkan headers and loader; see its
+README for the required `CFLAGS`/`LDFLAGS`.
+
 ## Limits
 
-This is an early contract, not a working GPU runtime. There is no real
-hardware backend and no shader execution yet: the software backend only moves
-bytes. Reflection is supplied by the shader toolchain rather than inferred
-from the shader source. A program currently records at most one artifact per
-target format, WGSL sources do not carry reflected resource bindings, and
-Slang reflection is recorded per entry point rather than per target.
+This is an early contract, not a complete GPU programming model. The default
+build has no executing backend: the software backend only moves bytes, and the
+Vulkan backend is opt-in. Reflection is supplied by the shader toolchain rather
+than inferred from the shader source. A program currently records at most one
+artifact per target format, WGSL sources do not carry reflected resource
+bindings, and Slang reflection is recorded per entry point rather than per
+target.
 

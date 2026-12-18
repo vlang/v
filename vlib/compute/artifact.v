@@ -56,9 +56,8 @@ pub fn verify_artifact(base_dir string, target TargetInfo) ! {
 // the metadata.
 pub fn load_program(metadata_path string) !ProgramMetadata {
 	metadata := read_metadata(metadata_path)!
-	base_dir := os.dir(metadata_path)
 	for target in metadata.targets {
-		verify_artifact(base_dir, target)!
+		verify_artifact(metadata.base_dir, target)!
 	}
 	return metadata
 }

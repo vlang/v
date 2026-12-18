@@ -59,6 +59,9 @@ pub mut:
 	source         SourceInfo
 	targets        []TargetInfo
 	entry_points   []EntryPointInfo
+	// base_dir is the directory the metadata was read from. Artifact paths are
+	// relative to it. It is never part of the serialized document.
+	base_dir string @[json: '-']
 }
 
 // decode_metadata parses one metadata document and validates it against the
@@ -71,9 +74,12 @@ pub fn decode_metadata(text string) !ProgramMetadata {
 	return meta
 }
 
-// read_metadata reads and validates a metadata document from disk.
+// read_metadata reads and validates a metadata document from disk. The
+// returned metadata remembers the document's directory as its artifact base.
 pub fn read_metadata(path string) !ProgramMetadata {
-	return decode_metadata(os.read_file(path)!)
+	mut metadata := decode_metadata(os.read_file(path)!)!
+	metadata.base_dir = os.dir(path)
+	return metadata
 }
 
 // encode returns the compact JSON representation of the metadata.

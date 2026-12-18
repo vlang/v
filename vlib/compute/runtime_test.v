@@ -189,6 +189,14 @@ fn (mut b RecordingBackend) wait_event(id int) ! {
 	}
 }
 
+fn (mut b RecordingBackend) close() ! {
+	lock b.state {
+		b.state.calls << RecordedCall{
+			name: 'close'
+		}
+	}
+}
+
 // calls returns a snapshot of the recorded calls in order.
 fn (b RecordingBackend) calls() []RecordedCall {
 	mut calls := []RecordedCall{}
@@ -687,24 +695,29 @@ fn test_full_pass_records_and_submits() ! {
 	submissions := rec.submissions()
 	assert submissions.len == 1
 	submitted := submissions[0]
-	assert submitted.len == 4
+	assert submitted.len == 5
 	assert submitted[0].kind == .begin_pass
-	assert submitted[1].kind == .bind_buffer
-	assert submitted[2].kind == .dispatch
-	assert submitted[3].kind == .end_pass
+	assert submitted[1].kind == .set_pipeline
+	assert submitted[2].kind == .bind_buffer
+	assert submitted[3].kind == .dispatch
+	assert submitted[4].kind == .end_pass
 	assert submitted[0] == Command{
 		kind: .begin_pass
 	}
 	assert submitted[1] == Command{
+		kind:        .set_pipeline
+		pipeline_id: pipeline.id
+	}
+	assert submitted[2] == Command{
 		kind:      .bind_buffer
 		buffer_id: buffer.id
 		binding:   'values'
 	}
-	assert submitted[2] == Command{
+	assert submitted[3] == Command{
 		kind:       .dispatch
 		workgroups: [u32(4), 2, 1]
 	}
-	assert submitted[3] == Command{
+	assert submitted[4] == Command{
 		kind: .end_pass
 	}
 	event.wait()!
