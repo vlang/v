@@ -561,7 +561,9 @@ fn incremental_region_names_its_place(region string) bool {
 			}
 		} else if c == `$` {
 			if string_bytes_equal_at(region, i + 1, 'tmpl')
-				|| string_bytes_equal_at(region, i + 1, 'embed_file') {
+				|| string_bytes_equal_at(region, i + 1, 'embed_file')
+				|| string_bytes_equal_at(region, i + 1, 'embed_dir')
+				|| string_bytes_equal_at(region, i + 1, 'embed_files') {
 				return true
 			}
 		}

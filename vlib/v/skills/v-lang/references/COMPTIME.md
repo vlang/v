@@ -19,6 +19,7 @@ import inside one is safe.
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
+| `$embed_dir`, `$embed_files` | inline a directory or glob as an `EmbeddedFS` |
 | `$tmpl` | render a template |
 | `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
@@ -285,6 +286,12 @@ fn main() {
 	println(help.to_string())
 }
 ```
+
+`$embed_dir('assets')` and `$embed_files('assets/**/*.png')` return an
+`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
+Names starting with `.` or `_` are skipped unless `all` is passed, and `-prod`
+carries the bytes just like `$embed_file`. The file list is fixed at build time;
+in a development build the contents are still read from disk.
 
 ## Verification
 
