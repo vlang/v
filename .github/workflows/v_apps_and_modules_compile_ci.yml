@@ -380,7 +380,8 @@ jobs:
       - name: Apply gitly first-run compatibility fixes
         shell: pwsh
         run: |
-          # Remove this patch when the ci/windows-first-run branch includes the fixes.
+          # Remove this patch when the ci/windows-first-run branch includes the fixes
+          # (including the dropped `orm` field attributes, which V never consumed).
           git -C gitly apply --check ../.github/gitly_windows_first_run.patch
           if ($LASTEXITCODE -eq 0) {
             git -C gitly apply ../.github/gitly_windows_first_run.patch
