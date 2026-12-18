@@ -4120,8 +4120,7 @@ fn (t &Transformer) subtree_has_comptime_field_selector(id NodeId) bool {
 }
 
 fn (mut t Transformer) make_comptime_enum_value(item EnumValueMeta) NodeId {
-	// Use the original member so a high flag bit keeps the enum's unsigned representation.
-	if item.value_from_c || t.is_flag_enum_type(item.enum_name) {
+	if item.value_from_c {
 		return t.add_typed_value(.enum_val, '${item.enum_name_text()}.${item.name}', item.enum_name)
 	}
 	literal := t.make_int_literal_typed(item.value.str(), flat.source_type_i64)
