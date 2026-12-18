@@ -47,6 +47,13 @@ pub fn in_local_coroutine() bool {
 	return mp != unsafe { nil } && mp.local
 }
 
+// in_local_scheduler reports whether the caller can yield to the local coroutine
+// scheduler: a local coroutine, or the main goroutine that drives it. Callers on
+// other OS threads get false and keep their blocking behavior.
+pub fn in_local_scheduler() bool {
+	return on_local_scheduler_thread()
+}
+
 // current_closure_lifetime_slot returns the active lifetime slot on the current
 // coroutine, or nil when the caller is running on its OS thread's stack.
 @[unsafe]
