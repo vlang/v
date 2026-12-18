@@ -698,16 +698,26 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			// A generic template can leave selector dispatch unresolved until its
 			// parameter has a concrete type. An exact String projection still names
 			// the builtin method below; an identifier can name a shadowing function.
+			mut resolved_name := ''
 			if resolved := tc.resolved_call_name(id) {
-				if resolved != 'string.clone' { return false }
+				if resolved !in ['string.clone', 'array.clone'] { return false }
+				resolved_name = resolved
 			} else if callee.kind != .selector {
 				return false
 			}
 			if typ := tc.ownership_param_projection_type(receiver, parameter, param_type) {
-				if typ is String {
+				if typ is String && resolved_name != 'array.clone' {
 					return tc.ownership_fn_declared_in_builtin('string.clone')
 				}
+				// A clone of an array of scalars copies all of its storage. The
+				// clone of other arrays can share the storage of the elements.
+				clean := unalias_type(typ)
+				if resolved_name == 'array.clone' && clean is Array {
+					return ownership_type_has_no_storage(*clean.elem_type)
+						&& tc.ownership_fn_declared_in_builtin('array.clone')
+				}
 			}
+			if resolved_name == 'array.clone' { return false }
 		}
 		// Forwarding a borrowed parameter is safe only when the resolved callee
 		// also reads or copies it. Bound recursion so recursive calls stay conservative.
@@ -1089,4 +1099,13 @@ fn (tc &TypeChecker) ownership_projection_is_container_length(id flat.NodeId) bo
 // ownership_independent_call_result checks the complete return value before receiver cleanup.
 pub fn (mut tc TypeChecker) ownership_independent_call_result(id flat.NodeId) bool {
 	return tc.ownership_independent_call_storage(id, []flat.NodeId{})
+}
+
+// ownership_type_has_no_storage reports whether a value of typ has no heap storage,
+// so a byte copy of it is independent.
+fn ownership_type_has_no_storage(typ Type) bool {
+	return match unalias_type(typ) {
+		Primitive, Char, Rune, Enum { true }
+		else { false }
+	}
 }
