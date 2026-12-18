@@ -291,16 +291,7 @@ printf '0.4.12\n' > .vvmrc
 
 Use the version number from the `v --version` banner. Redirecting the entire banner
 to the file would make V search for an executable named after the banner.
-
-V starts the search in the target directory or the directory containing the
-source file. The first `.vvmrc` it finds applies to commands such as `v file.v`,
-`v run file.v` and `v -check file.v`. Commands dispatched directly to separate
-tools, including `v fmt`, `v test`, `v vet`, `v doc` and `v repl`, use the current
-installation.
-
-If the requested compiler is missing, V prints a warning naming the pin file
-and requested version and continues with the current compiler.
-Set `V_SKIP_VVMRC=1` to bypass the pin.
+The scope, search, and error rules are described above.
 
 ### Installing and switching versions
 
@@ -312,6 +303,8 @@ these locations in order.
 2. `/usr/lib/v/0.4.12/bin/v` and `/usr/local/bin/v0.4.12`.
 3. `0.4.12/bin/v` and `versions/0.4.12/bin/v` under each of `VVM_HOME` and
    `VVM_DIR`, when set.
+
+On Windows, V skips the `/usr/lib/v` and `/usr/local/bin` locations.
 
 ### GitHub Actions
 

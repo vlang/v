@@ -5,20 +5,24 @@ Write the version number from the compiler banner on a single line.
   printf '0.4.12\n' > .vvmrc
 
 Both 0.4.12 and v0.4.12 are accepted. The aliases latest and current
-keep using the currently running compiler.
+keep using the currently running compiler, as does a pin that matches the
+running compiler's version or commit.
 
-For commands such as v file.v, v run file.v and v -check file.v, V searches
-upward from the target directory for the nearest .vvmrc. The search stops
-at .git, .hg, .svn and .v.mod.stop. Commands dispatched directly to tools
-such as v fmt, v test, v vet, v doc and v repl use the current installation.
+V searches upward from the target path (or the working directory) for the
+nearest .vvmrc. The search stops at .git, .hg, .svn and .v.mod.stop.
+V hands the complete command to the pinned compiler before dispatching
+tools, so builds, v run, v test, v fmt, v vet, v doc and other tools all use
+the pinned version. Only version, doctor, up, self, symlink, wipe-cache and
+the module commands (install, update, list, remove, ...) ignore the pin.
 
 For a pin of 0.4.12, V looks for 0.4.12 or v0.4.12 on PATH, then checks
-/usr/lib/v/0.4.12/bin/v and /usr/local/bin/v0.4.12. It also checks
-0.4.12/bin/v and versions/0.4.12/bin/v under each of VVM_HOME and VVM_DIR
-when set.
+/usr/lib/v/0.4.12/bin/v and /usr/local/bin/v0.4.12 (not on Windows). It
+also checks 0.4.12/bin/v and versions/0.4.12/bin/v under each of VVM_HOME
+and VVM_DIR when set.
 
-If V cannot find the requested compiler, it prints a warning and continues
-with the current compiler. Set V_SKIP_VVMRC=1 to bypass the pin.
+If V cannot find the pinned compiler, the command stops with an error.
+Install the pinned compiler, or set V_SKIP_VVMRC=1 to bypass the pin and
+use the running compiler.
 
 See doc/docs.md for examples with GitHub Actions and Docker and guidance
 on choosing a prebuilt binary.
