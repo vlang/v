@@ -148,15 +148,18 @@ fn test_fastc_accepts_safe_nil_forms_of_vlib() {
 	}
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 
+type Callback = fn ()
+
 struct Args {
 mut:
-	f fn () = nil
+	f  fn () = nil
+	cb Callback = nil
 }
 
 fn main() {
 	args := &Args{}
 	if args != nil {
-		println(isnil(args.f))
+		println(isnil(args.f) && isnil(args.cb))
 	}
 	buf := &u8(nil)
 	println(buf == nil)
@@ -212,4 +215,11 @@ fn main() {
 }
 ') or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == '8\n1\n3\n-1'
+}
+
+// Linux sokol builds select sokol_app.h's implementation with `#define SOKOL_APP_IMPL`.
+// Only the first C unit keeps it, so the other units do not define sokol's functions again.
+fn test_fastc_later_units_drop_implementation_defines() {
+	head := '#define SOKOL_GLCORE 1\n#define SOKOL_APP_IMPL\n# define STB_IMAGE_IMPLEMENTATION\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n'
+	assert fastc_without_implementation_defines(head) == '#define SOKOL_GLCORE 1\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n'
 }

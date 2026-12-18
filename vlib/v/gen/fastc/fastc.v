@@ -4522,6 +4522,9 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 				text = if g > 0 { units.extern_texts[e] } else { units.define_texts[e] }
 			}
 		}
+		if g > 0 && text.contains('_IMPL') {
+			text = fastc_without_implementation_defines(text)
+		}
 		out.write_string(text)
 	}
 	if units.prototype_start < units.prototype_end && units.prototype_texts.len > 0
@@ -4561,6 +4564,29 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 		out.write_string(pieces[k])
 	}
 	return fastc_take_string(mut out)
+}
+
+// fastc_without_implementation_defines drops `#define NAME_IMPL` and `#define
+// NAME_IMPLEMENTATION` lines, which make a single-header library such as sokol_app.h
+// define its functions. Only the first unit defines them; the other units see the
+// header's declarations and link against the first.
+fn fastc_without_implementation_defines(text string) string {
+	mut out := strings.new_builder(text.len)
+	for line in text.split_into_lines() {
+		clean := line.trim_space()
+		if clean.starts_with('#') {
+			directive := clean[1..].trim_left(' \t')
+			if directive.starts_with('define') {
+				name := directive['define'.len..].trim_space().all_before(' ').all_before('\t')
+				if name.ends_with('_IMPL') || name.ends_with('_IMPLEMENTATION') {
+					continue
+				}
+			}
+		}
+		out.write_string(line)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // fastc_mono_unit_bytes is roughly how much generic instance code forms one unit.
