@@ -7,6 +7,30 @@ import v.pref
 import v.transform
 import v.types
 
+fn test_qualified_selector_names_require_an_identifier_root() {
+	mut a := flat.FlatAst.new()
+	mut b := Builder{ a: &a }
+	for kind in [flat.NodeKind.ident, .index, .call, .prefix, .paren] {
+		root := a.add_node(flat.Node{ kind: kind, value: 'root' })
+		start := a.children.len
+		a.children << root
+		field := a.add_node(flat.Node{ kind: .selector, value: 'field', children_start: start, children_count: 1 })
+		nested_start := a.children.len
+		a.children << field
+		nested := a.add_node(flat.Node{ kind: .selector, value: 'nested', children_start: nested_start, children_count: 1 })
+		assert b.selector_qualified_name(a.nodes[field]) == if kind == .ident {
+			'root.field'
+		} else {
+			''
+		}
+		assert b.selector_qualified_name(a.nodes[nested]) == if kind == .ident {
+			'root.field.nested'
+		} else {
+			''
+		}
+	}
+}
+
 fn test_native_noreturn_calls_terminate_only_their_control_flow_edges() {
 	m := native_thread_test_module('noreturn', 'module main
 fn C.exit(int)
@@ -73,6 +97,60 @@ fn test_native_field_type_lookup_preserves_containers_through_pointer_receivers(
 		assert flat.source_type_name(b.field_type_name(flat.source_type_id(receiver), 'ids')) == 'map[string][]int'
 	}
 	assert b.field_type_name(flat.source_type_id('&Checker'), 'missing') == u32(0)
+}
+
+fn test_fixed_array_tuple_fields_store_array_values() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_fixed_array_tuple_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main
+fn pair() ([3]u8, [3]u8) {
+	return [u8(10), 11, 12]!, [u8(20), 21, 22]!
+}
+
+fn main() {}
+')!
+	mut prefs := pref.new_preferences()
+	prefs.backend = 'arm64'
+	mut p := parser.Parser.new(prefs)
+	mut a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	tc.annotate_types()
+	assert tc.errors.len == 0, tc.errors.str()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	f := m.funcs.filter(it.name == 'pair')[0]
+	mut array_stores := 0
+	for block in f.blocks {
+		for id in m.blocks[block].instrs {
+			instr := m.instrs[m.values[id].index]
+			if instr.op != .store {
+				continue
+			}
+			dest := m.values[instr.operands[1]]
+			if dest.kind != .instruction {
+				continue
+			}
+			field := m.instrs[dest.index]
+			if field.op != .get_element_ptr {
+				continue
+			}
+			base_type := m.type_store.types[m.values[field.operands[0]].typ]
+			if base_type.kind != .ptr_t || base_type.elem_type != f.typ {
+				continue
+			}
+			address_type := m.type_store.types[dest.typ]
+			value := m.values[instr.operands[0]]
+			actual_type := m.type_store.types[value.typ]
+			assert actual_type.kind == .array_t
+			assert value.typ == address_type.elem_type
+			array_stores++
+		}
+	}
+	assert array_stores == 2
 }
 
 // test_bench_runtime_stubs_include_macos_rss_helper validates this v3 regression case.
@@ -148,6 +226,54 @@ fn test_char_literal_value_decodes_unicode_and_escapes() {
 	}
 }
 
+fn test_64_bit_integer_constant_casts_use_the_target_type() {
+	path := os.join_path(os.vtmp_dir(), 'ssa_i64_constant_casts_${os.getpid()}.v')
+	defer { os.rm(path) or {} }
+	os.write_file(path, 'fn high_bit() u64 { return u64(9223372036854775808) }
+fn signed_high_bit() i64 { return i64(u64(9223372036854775808)) }
+fn unsigned_again() u64 { return u64(i64(u64(0xffff_ffff_ffff_ffff))) }
+fn dynamic_cast(value i64) u64 { return u64(value) }
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	a := p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
+		target: TargetData{ ptr_size: 8 }
+	})
+
+	names := {
+		'high_bit':        '9223372036854775808'
+		'signed_high_bit': '-9223372036854775808'
+		'unsigned_again':  '18446744073709551615'
+	}
+	mut found := 0
+	for f in m.funcs {
+		if f.name !in names && f.name != 'dynamic_cast' {
+			continue
+		}
+		last := m.blocks[f.blocks[0]].instrs.last()
+		ret := m.instrs[m.values[last].index]
+		assert ret.op == .ret
+		result := m.values[ret.operands[0]]
+		typ := m.type_store.types[result.typ]
+		assert typ.kind == .int_t && typ.width == 64
+		assert typ.is_unsigned == (f.name != 'signed_high_bit')
+		if f.name == 'dynamic_cast' {
+			assert result.kind == .instruction && m.instrs[result.index].op == .bitcast
+		} else {
+			assert result.kind == .constant, f.name
+			assert result.name == names[f.name], f.name
+		}
+		found++
+	}
+	assert found == 4
+}
+
 fn test_rune_literals_use_rune_width() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_rune_literals_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
@@ -202,15 +328,15 @@ fn test_native_c_tm_uses_the_platform_abi_layout() {
 
 // test_native_task_basic_info_uses_the_platform_abi_layout validates this v3 regression case.
 fn test_native_task_basic_info_uses_the_platform_abi_layout() {
-	abi := native_c_struct_abi('C.task_basic_info', 8) or { panic('missing task info ABI') }
+	abi := native_c_struct_abi('C.task_basic_info', TargetData{ ptr_size: 8 }) or { panic('missing task info ABI') }
 	assert abi.field_names[1] == 'resident_size'
 	assert abi.field_types_text() == ['u64', 'u64', 'u64', 'i32', 'i32', 'i32', 'i32', 'i32', 'i32']
-	assert native_c_struct_abi('C.other', 8) == none
+	assert native_c_struct_abi('C.other', TargetData{ ptr_size: 8 }) == none
 }
 
 // test_native_rusage_uses_the_platform_abi_layout validates this v3 regression case.
 fn test_native_rusage_uses_the_platform_abi_layout() {
-	abi := native_c_struct_abi('C.rusage', 8) or { panic('missing rusage ABI') }
+	abi := native_c_struct_abi('C.rusage', TargetData{ ptr_size: 8 }) or { panic('missing rusage ABI') }
 	assert abi.field_names[4] == 'ru_maxrss'
 	assert abi.field_types_text().len == 18
 	assert abi.field_types_text().all(it == 'i64')
@@ -226,7 +352,7 @@ fn test_native_darwin_pthread_types_use_the_platform_abi_layout() {
 		'C.pthread_condattr_t':   '[2]u64'
 	}
 	for name, field_type in expected {
-		abi := native_c_struct_abi(name, 8) or { panic('missing ${name} ABI') }
+		abi := native_c_struct_abi(name, TargetData{ ptr_size: 8 }) or { panic('missing ${name} ABI') }
 		assert abi.field_names == ['opaque']
 		assert abi.field_types_text() == [field_type]
 	}
@@ -243,19 +369,18 @@ fn test_builtin_ownership_drop_names_are_ssa_intrinsics() {
 		tc: tc
 	}
 	for name in ['drop_owned', 'drop_owned_T_string', 'builtin.drop_owned',
-		'builtin__drop_owned_T_array', 'drop_owned_v3_interface',
-		'builtin.drop_owned_v3_interface_T_Foo'] {
+		'builtin__drop_owned_T_array', 'drop_owned_v_interface', 'builtin.drop_owned_v_interface_T_Foo'] {
 		assert b.ownership_drop_intrinsic_name(name)
 	}
 }
 
-// test_v3_pthread_create_uses_the_sync_fallback validates this v3 regression case.
-fn test_v3_pthread_create_uses_the_sync_fallback() {
+// test_v_pthread_create_uses_the_sync_fallback validates this v3 regression case.
+fn test_v_pthread_create_uses_the_sync_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	mut found := false
 	for f in m.funcs {
-		if f.name != 'v3_pthread_create' {
+		if f.name != 'v_pthread_create_with_stack' {
 			continue
 		}
 		assert f.blocks.len > 0
@@ -357,9 +482,9 @@ fn test_native_modulecache_metadata_helper_uses_hash_fallback() {
 	a := &flat.FlatAst{}
 	m := build(a)
 	for f in m.funcs {
-		if f.name == 'v3_modulecache_file_metadata' {
+		if f.name == 'v_modulecache_file_metadata' {
 			assert !f.is_c_extern
-			assert f.params.len == 8
+			assert f.params.len == 9
 			assert f.blocks.len == 1
 			return
 		}
@@ -420,7 +545,7 @@ fn test_wasm32_and_native_string_layouts() {
 fn test_wasm32_global_constant_initializers() {
 	path := os.join_path(os.vtmp_dir(), 'ssa_wasm_global_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
-	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
+	os.write_file(path, 'const base = 10\n__global nested = int(u8(u16(300)))\n__global signed = int(i8(128))\n__global wrapped = int(u8(250) + u8(10))\n__global folded = base * 4 + 1\n__global half = u64(18446744073709551615) / u64(2)\n__global fractional = 1.5 + 2.0\n__global oversized64 = u64(1) << u64(64)\n__global oversized32 = u32(1) << u64(32)\n__global narrow_signed = int(i8(-1) >> u64(8))\n__global narrow_sign_kept = int(i8(-1) >> u64(7))\n__global narrow_logical = int(i8(-5) >>> 1)\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -434,15 +559,17 @@ fn test_wasm32_global_constant_initializers() {
 		target: TargetData{ ptr_size: 4 }
 	})
 	expected := {
-		'nested':         i64(44)
-		'signed':         i64(-128)
-		'wrapped':        i64(4)
-		'folded':         i64(41)
-		'half':           i64(9223372036854775807)
-		'oversized64':    i64(0)
-		'oversized32':    i64(0)
-		'narrow_signed':  i64(-1)
-		'narrow_logical': i64(125)
+		'nested':           i64(44)
+		'signed':           i64(-128)
+		'wrapped':          i64(4)
+		'folded':           i64(41)
+		'half':             i64(9223372036854775807)
+		'oversized64':      i64(0)
+		'oversized32':      i64(0)
+		// Shifts use the width of the left operand, as at runtime: `i8 >> 8` shifts out every bit.
+		'narrow_signed':    i64(0)
+		'narrow_sign_kept': i64(-1)
+		'narrow_logical':   i64(125)
 	}
 	mut found := 0
 	for global in m.globals {
@@ -759,6 +886,31 @@ fn test_used_function_names_preserve_method_receivers() ! {
 	assert !m.funcs.any(it.name == 'os.CommandArgs.close')
 }
 
+fn test_used_main_function_does_not_retain_same_named_module_function() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn parse() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn parse() int { return 17 }\nfn main() { parse() }\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	for library_used in [false, true] {
+		mut used := {
+			'parse': true
+		}
+		if library_used {
+			used['library.parse'] = true
+		}
+		mut b := Builder{ m: Module.new(), used_fns: used, a: p.a }
+		b.prepare_used_fn_lookups()
+		b.collect_export_fn_shadows()
+		assert b.source_fn_is_used('parse', 'main')
+		assert b.source_fn_is_used('parse', 'library') == library_used
+	}
+	m := build_with_used(p.a, {
+		'parse': true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'parse' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.parse')
+}
+
 fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 	b := Builder{
 		enum_values: {
@@ -777,7 +929,7 @@ fn test_enum_lookup_keeps_exact_keyword_members_before_fallback() {
 }
 
 fn test_native_enum_registration_evaluates_escaped_initializer_references() {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_escaped_enum_initializers_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_escaped_enum_initializers_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, 'module models\nenum Kind { struct = 4 next = int(Kind.@struct) + 6 @none = 11 reverse = int(Kind.none) + 2 type = 17 @type = 23 plain_exact = int(Kind.type) + 3 escaped_exact = int(Kind.@type) + 3 }\n')!
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -835,8 +987,66 @@ fn test_wasm32_script_constants_reset_module_scope_after_imported_file() {
 	assert false, 'missing script result global'
 }
 
+fn test_cross_module_default_params_do_not_add_an_interface_receiver() {
+	dir := os.join_path(os.vtmp_dir(), 'ssa_cross_module_default_params_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	defaults_source := os.join_path(dir, 'defaults.v')
+	main_source := os.join_path(dir, 'main.v')
+	os.write_file(defaults_source, 'module defaults
+@[params]
+pub struct Params {
+	mode u32 = 0o777
+}
+pub fn describe(path string, params Params) int {
+	return path.len + int(params.mode)
+}
+')!
+	os.write_file(main_source, 'module main
+import defaults
+fn main() {
+	_ := defaults.describe("/tmp")
+}
+')!
+	mut p := parser.Parser.new(pref.new_preferences())
+	mut a := p.parse_files([defaults_source, main_source])
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	mut tc := types.TypeChecker.new(a)
+	tc.collect(a)
+	_ = tc.check_semantics_opt(false)
+	assert tc.errors.len == 0, tc.errors.str()
+	tc.annotate_types()
+	transform.transform(mut a, tc)
+	m := build_with_used(a, map[string]bool{}, tc)
+	mut found := false
+	for function in m.funcs {
+		if function.name != 'main' {
+			continue
+		}
+		for block_id in function.blocks {
+			for value_id in m.blocks[block_id].instrs {
+				instruction := m.instrs[m.values[value_id].index]
+				if instruction.op != .call {
+					continue
+				}
+				callee_value := m.values[instruction.operands[0]]
+				if callee_value.name != 'defaults.describe' {
+					continue
+				}
+				callee := m.funcs[callee_value.index]
+				assert instruction.operands.len == callee.params.len + 1
+				for i, param in callee.params {
+					assert m.values[instruction.operands[i + 1]].typ == m.values[param].typ
+				}
+				found = true
+			}
+		}
+	}
+	assert found
+}
+
 fn native_thread_test_module(name string, source string, detached bool) &Module {
-	path := os.join_path(os.vtmp_dir(), 'v3_ssa_thread_${name}_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_ssa_thread_${name}_${os.getpid()}.v')
 	defer { os.rm(path) or {} }
 	os.write_file(path, source) or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -882,7 +1092,7 @@ fn main() { job := spawn stop(); job.wait() }
 	assert 'pthread_create' in native_thread_function_calls(m, main_function)
 	for block_id in main_function.blocks {
 		block := m.blocks[block_id]
-		if block.name.starts_with('thread_failed_') {
+		if block.name.starts_with('thread_failed') {
 			continue
 		}
 		for value_id in block.instrs {
@@ -1192,7 +1402,7 @@ return values[1] }
 	m := build_with_options(a, map[string]bool{}, &tc, BuildOptions{
 		target: TargetData{ ptr_size: 4 }
 	})
-	assert !m.funcs.any(it.name in ['v3_native_map_hash_key', 'v3_native_map_index'])
+	assert !m.funcs.any(it.name in ['v_native_map_hash_key', 'v_native_map_index'])
 	source := m.funcs.filter(it.name == 'map__get')[0]
 	assert source.params.len == 1
 	lookup := m.funcs.filter(it.name == 'lookup')[0]
@@ -1209,4 +1419,17 @@ return values[1] }
 		}
 	}
 	assert runtime_call_found
+}
+
+fn test_used_bare_name_does_not_materialize_unlowered_imported_body() {
+	mut p := parser.Parser.new(pref.new_preferences())
+	p.parse_text('library.v', 'module library\nfn run() { unreachable_generic_call() }\n')
+	p.parse_text('main.v', 'module main\nfn main() {}\n')
+	assert p.diagnostics.len == 0, p.diagnostics.str()
+	m := build_with_used(p.a, {
+		'main': true
+		'run':  true
+	}, unsafe { nil })
+	assert m.funcs.any(it.name == 'main' && it.blocks.len > 0)
+	assert !m.funcs.any(it.name == 'library.run')
 }

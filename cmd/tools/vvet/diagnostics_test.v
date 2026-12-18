@@ -1,9 +1,21 @@
+module main
+
 import os
+
+const vet_exe = os.executable()
+
+fn testsuite_begin() {
+	// Use the vet entry point already compiled into this test binary. Each
+	// invocation still gets its own process, including its own exit status.
+	if os.args.len > 1 && os.args[1] == 'vet' {
+		main()
+		exit(0)
+	}
+}
 
 // Regression for #28692: diagnostics from earlier files must survive parsing
 // later files, including result-returning functions with escaped newlines.
 fn test_vet_multifile_diagnostics() {
-	vexe := os.getenv('VEXE')
 	// Vet ignores paths inside VTMP, so use the system temporary directory.
 	tmp := os.join_path(os.temp_dir(), 'vvet_multifile_${os.getpid()}')
 	os.rmdir_all(tmp) or {}
@@ -27,25 +39,26 @@ fn test_vet_multifile_diagnostics() {
 		if paths.len !in [2, 64] {
 			continue
 		}
-		for j, file in paths[..2] {
-			res := os.exec([vexe, 'vet', '-nocolor', file])
-			assert res.exit_code == 0, res.output
-			assert_vet_diagnostics(res.output, [warnings[j]])
+		if paths.len == 2 {
+			for j, file in paths {
+				res := os.exec([vet_exe, 'vet', '-nocolor', file])
+				assert res.exit_code == 0, res.output
+				assert_vet_diagnostics(res.output, [warnings[j]])
+			}
 		}
-		res := os.exec([vexe, 'vet', '-nocolor', '${tmp}'])
+		res := os.exec([vet_exe, 'vet', '-nocolor', tmp])
 		assert res.exit_code == 0, res.output
 		assert_vet_diagnostics(res.output, warnings)
-		werror := os.exec([vexe, 'vet', '-nocolor', '-W', '${tmp}'])
+		werror := os.exec([vet_exe, 'vet', '-nocolor', '-W', tmp])
 		assert werror.exit_code == 1, werror.output
 		assert_vet_diagnostics(werror.output, errors)
-		hidden := os.exec([vexe, 'vet', '-nocolor', '-hide-warnings', '${tmp}'])
+		hidden := os.exec([vet_exe, 'vet', '-nocolor', '-hide-warnings', tmp])
 		assert hidden.exit_code == 0, hidden.output
 		assert hidden.output.trim_space() == '', hidden.output
 	}
 }
 
 fn test_vet_multifile_notices_and_errors() {
-	vexe := os.getenv('VEXE')
 	tmp := os.join_path(os.temp_dir(), 'vvet_multifile_mixed_${os.getpid()}')
 	os.rmdir_all(tmp) or {}
 	os.mkdir_all(tmp)!
@@ -61,13 +74,12 @@ fn test_vet_multifile_notices_and_errors() {
 		expected << "${path}:4: notice: Use `s == ''` instead of `s.len == 0`"
 		expected << '${path}:4: error: Looks like you have trailing whitespace.'
 	}
-	res := os.exec([vexe, 'vet', '-nocolor', '${tmp}'])
+	res := os.exec([vet_exe, 'vet', '-nocolor', tmp])
 	assert res.exit_code == 1, res.output
 	assert_vet_diagnostics(res.output, expected)
 }
 
 fn test_vet_multifile_analysis_diagnostics() {
-	vexe := os.getenv('VEXE')
 	tmp := os.join_path(os.temp_dir(), 'vvet_multifile_analysis_${os.getpid()}')
 	os.rmdir_all(tmp) or {}
 	os.mkdir_all(tmp)!
@@ -85,9 +97,23 @@ fn test_vet_multifile_analysis_diagnostics() {
 		source += '}\n'
 		os.write_file(path, source)!
 	}
-	res := os.exec([vexe, 'vet', '-nocolor', '-r', '-I', '${tmp}'])
+	res := os.exec([vet_exe, 'vet', '-nocolor', '-r', '-I', tmp])
 	assert res.exit_code == 0, res.output
 	assert_vet_diagnostics(res.output, expected)
+}
+
+fn test_vet_line_diagnostics_with_mixed_line_endings() {
+	path := os.join_path(os.temp_dir(), 'vvet_line_endings_${os.getpid()}.v')
+	defer {
+		os.rm(path) or {}
+	}
+	os.write_file(path, 'module main\r\n\nfn main() {\r\n\tprintln(1) \r\r\n} ')!
+	result := os.exec([vet_exe, 'vet', '-nocolor', path])
+	assert result.exit_code == 1, result.output
+	assert_vet_diagnostics(result.output, [
+		'${path}:4: error: Looks like you have trailing whitespace.',
+		'${path}:6: error: Looks like you have trailing whitespace.',
+	])
 }
 
 fn assert_vet_diagnostics(output string, expected []string) {
@@ -98,4 +124,78 @@ fn assert_vet_diagnostics(output string, expected []string) {
 	actual.sort()
 	sorted_expected.sort()
 	assert actual == sorted_expected, output
+}
+
+// filter_test covers the line-filtering rules that `v vet` uses to suppress
+// false positive trailing-whitespace and space-indentation diagnostics inside
+// comments and multi line assignments.
+// `Vet::vet_file`/`vet_line` and the whole diagnostics pipeline are not unit
+// testable here without spawning a nested `v` process.
+
+// new_filtered_lines mirrors the map that `vet_file` builds: both ErrorType
+// keys start empty and are filled in as comments and assignments are scanned.
+fn new_filtered_lines() FilteredLines {
+	mut fl := FilteredLines{}
+	fl[.space_indent] = map[int]bool{}
+	fl[.trailing_space] = map[int]bool{}
+	return fl
+}
+
+fn test_comments_single_line_comment_filters_nothing() {
+	mut fl := new_filtered_lines()
+	fl.comments(false, 1, 3)
+	assert fl[.space_indent].len == 0
+	assert fl[.trailing_space].len == 0
+}
+
+fn test_comments_multiline_comment_hides_the_indented_body() {
+	mut fl := new_filtered_lines()
+	// A `/* ... */` comment spanning lines 1..3 filters only the inner lines.
+	fl.comments(true, 1, 3)
+	assert fl[.space_indent].len == 2
+	assert fl[.space_indent][2]
+	assert fl[.space_indent][3]
+	assert !fl[.space_indent].keys().any(it in [1, 4])
+	assert fl[.trailing_space].len == 0
+}
+
+fn test_comments_adjacent_span_filters_only_the_last_line() {
+	mut fl := new_filtered_lines()
+	fl.comments(true, 5, 6)
+	assert fl[.space_indent].len == 1
+	assert fl[.space_indent][6]
+	assert fl[.trailing_space].len == 0
+}
+
+fn test_assigns_single_line_assignment_filters_nothing() {
+	mut fl := new_filtered_lines()
+	fl.assigns(5, 5)
+	assert fl[.space_indent].len == 0
+	assert fl[.trailing_space].len == 0
+}
+
+fn test_assigns_multiline_marks_the_ends_and_the_continuations() {
+	mut fl := new_filtered_lines()
+	// start=5, end=9: the continuation lines 6..8 get both kinds, while the
+	// first line keeps trailing_space and the last line space_indent.
+	fl.assigns(5, 9)
+	assert fl[.trailing_space].len == 4
+	assert fl[.trailing_space][5]
+	assert fl[.trailing_space][6]
+	assert fl[.trailing_space][7]
+	assert fl[.trailing_space][8]
+	assert fl[.space_indent].len == 4
+	assert fl[.space_indent][6]
+	assert fl[.space_indent][7]
+	assert fl[.space_indent][8]
+	assert fl[.space_indent][9]
+}
+
+fn test_assigns_two_line_assignment_keeps_both_endpoints() {
+	mut fl := new_filtered_lines()
+	fl.assigns(5, 6)
+	assert fl[.trailing_space].len == 1
+	assert fl[.trailing_space][5]
+	assert fl[.space_indent].len == 1
+	assert fl[.space_indent][6]
 }

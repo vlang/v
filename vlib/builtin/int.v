@@ -13,10 +13,12 @@ pub fn ptr_str(ptr voidptr) string {
 	return buf1
 }
 
-// The legacy receiver keeps existing isize method calls working during migration.
-// str returns the string equivalent of x.
-pub fn (x isize) str() string {
-	return i64(x).str()
+$if !fastc_backend ? {
+	// The legacy receiver keeps C backend method calls working during migration.
+	// str returns the string equivalent of x.
+	pub fn (x isize) str() string {
+		return i64(x).str()
+	}
 }
 
 // str returns the string equivalent of x.
@@ -170,6 +172,9 @@ pub fn (nn int) hex_full() string {
 pub fn (n int) str() string {
 	$if new_int ? {
 		return impl_i64_to_string(n)
+	} $else $if native ? {
+		// Use the native integer formatting helper when `new_int` is off.
+		return impl_i64_to_string(i64(n))
 	} $else {
 		return n.str_l(11)
 	}

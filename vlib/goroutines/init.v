@@ -11,6 +11,7 @@ import runtime
 // init initializes the goroutine scheduler.
 // Creates P's (one per CPU core by default) and the initial M.
 // Translated from Go's schedinit() + procresize().
+@[markused]
 fn init() {
 	// Determine number of processors
 	n := runtime.nr_cpus()
@@ -64,6 +65,10 @@ fn init() {
 	// Set the current thread's M
 	set_current_m(m0)
 
+	$if is_coroutine ? {
+		init_local_scheduler()
+	}
+
 	// The main thread does not run the scheduling loop. Keep every P available
 	// to workers, including on a machine with only one processor.
 	for i in 0 .. gomaxprocs {
@@ -104,7 +109,7 @@ pub fn shutdown() {
 	// Wake all idle M's so they can exit
 	gsched.mu.acquire()
 	mut mp := gsched.midle
-	for mp != unsafe { nil } {
+	for mp != nil {
 		mp.park.post()
 		mp = mp.sched_link
 	}

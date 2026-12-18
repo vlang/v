@@ -1,0 +1,269 @@
+module jsondoc
+
+import time
+
+// decode fills out from the value, reading what viltrum.jsonenc writes:
+//
+// - struct fields from object members by name, or the field's @[json: 'name'];
+//   @[skip] leaves a field alone, @[required] makes a missing member an error, and an
+//   embedded struct reads its fields from the same object;
+// - option fields (`?int`, `?Tag`): none for null, else the value;
+// - arrays item by item, maps with string or integer keys member by member;
+// - enums by name (or the value's @[json: 'name']) or by number;
+// - sum types: an object by its `"_type"` member (without one, the first struct
+//   variant), any other value by the first variant of its kind;
+// - time.Time from RFC 3339 text; strings, numbers and bools as they are, aliases too.
+//
+// A member that is missing or null leaves its field as it was; an unknown member is
+// ignored. The error names where the value did not fit, such as
+// `tags[2]: expected a string, got int`. Strings are copied, so out outlives the Doc.
+// shortcut: no pointer fields and no @[raw] strings (the Doc keeps no source text);
+// add them when someone needs them.
+pub fn (v Value) decode[T](mut out T) ! {
+	decode_value(v, mut out, '')!
+}
+
+fn decode_value[T](v Value, mut out T, path string) ! {
+	k := v.kind()
+	// options and pointers first: the checks below also hold for them
+	$if T is $option || T is $pointer {
+		return error(at(path, 'unsupported field type ${T.name}')) // cold: an error
+	} $else $if T is time.Time {
+		if k != .string {
+			return mismatch(path, 'an RFC 3339 time', k)
+		}
+		out = time.parse_rfc3339(v.as_string()) or {
+			return error(at(path, 'expected an RFC 3339 time')) // cold: an error
+		}
+	} $else $if T.unaliased_typ is string {
+		if k != .string {
+			return mismatch(path, 'a string', k)
+		}
+		// a local first: V casts T(call) by taking the call's address, which clang rejects
+		s := v.as_string().clone() // cold: decode copies, so the value outlives the Doc
+		out = T(s)
+	} $else $if T.unaliased_typ is bool {
+		if k != .bool {
+			return mismatch(path, 'true or false', k)
+		}
+		out = T(v.as_bool())
+	} $else $if T.unaliased_typ is $int {
+		if k != .int {
+			return mismatch(path, 'an integer', k)
+		}
+		n := v.as_int()
+		x := T(n)
+		// it must convert back to the same number, and an unsigned type takes no sign
+		if i64(x) != n || (n < 0 && x > 0) {
+			return error(at(path, 'integer out of range'))
+		}
+		out = x
+	} $else $if T.unaliased_typ is $float {
+		if k != .int && k != .float {
+			return mismatch(path, 'a number', k)
+		}
+		out = T(v.as_f64())
+	} $else $if T is $enum {
+		decode_enum(v, mut out, path)!
+	} $else $if T is $array {
+		if k != .array {
+			return mismatch(path, 'an array', k)
+		}
+		decode_array(v, mut out, path)!
+	} $else $if T is $map {
+		if k != .object {
+			return mismatch(path, 'an object', k)
+		}
+		decode_map(v, mut out, path)!
+	} $else $if T is $sumtype {
+		decode_sum(v, mut out, path)!
+	} $else $if T is $struct {
+		if k != .object {
+			return mismatch(path, 'an object', k)
+		}
+		decode_fields(v, mut out, path)!
+	} $else {
+		return error(at(path, 'unsupported field type ${T.name}')) // cold: an error
+	}
+}
+
+fn decode_fields[T](v Value, mut out T, path string) ! {
+	$for field in T.fields {
+		name := json_name(field.name, field.attrs)
+		$if field.is_embed {
+			decode_value(v, mut out.$(field.name), path)!
+		} $else {
+			if name != '' {
+				fpath := if path == '' { name } else { path + '.' + name } // cold: decode is opt-in
+				if fv := v.get(name) {
+					$if field.typ is $option {
+						if fv.kind() == .null {
+							out.$(field.name) = none
+						} else {
+							mut x := $zero(field.typ.payload_type)
+							decode_value(fv, mut x, fpath)!
+							out.$(field.name) = x
+						}
+					} $else {
+						if fv.kind() != .null {
+							decode_value(fv, mut out.$(field.name), fpath)!
+						}
+					}
+				} else if 'required' in field.attrs {
+					return error(at(fpath, 'required')) // cold: an error
+				}
+			}
+		}
+	}
+}
+
+fn decode_array[E](v Value, mut out []E, path string) ! {
+	n := v.len()
+	mut items := []E{cap: n} // cold: decode builds what it returns
+	for i in 0 .. n {
+		// into a local, not mut items[i]: V 0.5.2 writes a sum type item to a copy
+		mut item := $zero(E)
+		decode_value(v.at(i), mut item, '${path}[${i}]')! // cold: decode is opt-in
+		items << item
+	}
+	unsafe {
+		out = items // items is new and not kept, so no copy is needed
+	}
+}
+
+fn decode_map[K, E](v Value, mut out map[K]E, path string) ! {
+	mut m := map[K]E{} // cold: decode builds what it returns
+	for i in 0 .. v.len() {
+		name := v.key(i)
+		ipath := if path == '' { name } else { path + '.' + name } // cold: decode is opt-in
+		mut item := $zero(E)
+		decode_value(v.value(i), mut item, ipath)!
+		$if K is string {
+			m[name.clone()] = item // cold: decode copies, so the key outlives the Doc
+		} $else $if K is $int {
+			n :=
+				name.parse_int(10, 64) or { return error(at(ipath, 'expected an integer key')) } // cold: an error
+			key := K(n)
+			if i64(key) != n || (n < 0 && key > 0) {
+				return error(at(ipath, 'integer key out of range')) // cold: an error
+			}
+			m[key] = item
+		} $else {
+			return error(at(path, 'unsupported map key type ${K.name}')) // cold: an error
+		}
+	}
+	unsafe {
+		out = m // m is new and not kept, so no copy is needed
+	}
+}
+
+fn decode_enum[T](v Value, mut out T, path string) ! {
+	k := v.kind()
+	if k == .string {
+		s := v.as_string()
+		$for member in T.values {
+			name := json_name(member.name, member.attrs)
+			if name == s {
+				out = member.value
+				return
+			}
+		}
+		return error(at(path, 'unknown value "${s}"')) // cold: an error
+	}
+	if k == .int {
+		n := v.as_int()
+		$for member in T.values {
+			if i64(member.value) == n {
+				out = member.value
+				return
+			}
+		}
+		return error(at(path, 'unknown value ${n}')) // cold: an error
+	}
+	return mismatch(path, 'a name', k)
+}
+
+// decode_sum picks the variant as jsonenc writes them: a struct with its type name in
+// "_type", any other value as it is.
+fn decode_sum[T](v Value, mut out T, path string) ! {
+	k := v.kind()
+	mut tname := ''
+	if k == .object {
+		if t := v.get('_type') {
+			if t.kind() == .string {
+				tname = t.as_string()
+			}
+		}
+	}
+	$for variant in T.variants {
+		mut x := $zero(variant.typ)
+		if fits(x, k, tname) {
+			decode_value(v, mut x, path)!
+			out = T(x)
+			return
+		}
+	}
+	if tname != '' {
+		return error(at(path, 'unknown _type "${tname}"')) // cold: an error
+	}
+	return mismatch(path, 'one of ${T.name}', k) // cold: an error
+}
+
+// fits reports whether a value of kind k (and _type tname) is read as a T.
+fn fits[T](_ T, k Kind, tname string) bool {
+	$if T is time.Time {
+		return k == .string
+	} $else $if T.unaliased_typ is string {
+		return k == .string
+	} $else $if T is $enum {
+		return k == .string || k == .int
+	} $else $if T.unaliased_typ is bool {
+		return k == .bool
+	} $else $if T.unaliased_typ is $int {
+		return k == .int
+	} $else $if T.unaliased_typ is $float {
+		return k == .int || k == .float
+	} $else $if T is $array {
+		return k == .array
+	} $else $if T is $map {
+		return k == .object && tname == ''
+	} $else $if T is $struct {
+		return k == .object && (tname == '' || tname == short_name(T.name))
+	}
+	return false
+}
+
+// short_name drops the module from a type name, as jsonenc's "_type" does.
+fn short_name(s string) string {
+	return s.all_after_last('.') // cold: sum types only
+}
+
+// json_name is a field's member name, or '' when @[skip] leaves it out, read as
+// jsonenc reads them for writing. One result, not two: V master miscompiles a
+// multi-return assigned in $for.
+fn json_name(name string, attrs []string) string {
+	mut key := name
+	for a in attrs {
+		if a == 'skip' {
+			return ''
+		}
+		if a.starts_with('json:') {
+			key = a[5..].trim(' ') // cold: attributes, not request data
+			if key.len > 1 && (key[0] == `'` || key[0] == `"`) && key[key.len - 1] == key[0] {
+				key = key[1..key.len - 1] // cold: attributes, not request data
+			}
+			if key == '-' {
+				return ''
+			}
+		}
+	}
+	return key
+}
+
+fn mismatch(path string, want string, got Kind) IError {
+	return error(at(path, 'expected ${want}, got ${got}')) // cold: an error
+}
+
+fn at(path string, msg string) string {
+	return if path == '' { msg } else { '${path}: ${msg}' } // cold: an error
+}

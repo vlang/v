@@ -1,6 +1,380 @@
 module image
 
 import image.color
+import io
+
+struct BytesReader {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r BytesReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+fn fake_decode(mut r PeekReader) !Image {
+	mut header := []u8{len: 5}
+	n := r.read(mut header)!
+	assert n == 5
+	assert header.bytestr() == 'VIMG1'
+	mut img := new_rgba(rect(0, 0, 1, 1))
+	img.set_rgba(0, 0, color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+	return img
+}
+
+fn fake_decode_config(mut r PeekReader) !Config {
+	mut header := []u8{len: 5}
+	n := r.read(mut header)!
+	assert n == 5
+	assert header.bytestr() == 'VIMG1'
+	return Config{
+		color_model: color.rgba_model
+		width:       1
+		height:      1
+	}
+}
+
+fn test_match_with_wildcard() {
+	assert match_magic('V?MG', 'VIMG'.bytes())
+	assert match_magic('V?MG', 'VXMG'.bytes())
+	assert !match_magic('V?MG', 'VIM'.bytes())
+	assert !match_magic('V?MG', 'WIMG'.bytes())
+}
+
+fn test_buffered_reader_delivers_bytes_before_pending_eof() {
+	mut reader := BufferedPeekReader{
+		reader: BytesReader{ data: 'abc'.bytes() }
+	}
+	if _ := reader.peek(4) {
+		assert false, 'accepted an incomplete peek'
+	} else {
+		assert err is io.Eof
+	}
+	mut buf := []u8{len: 5}
+	assert reader.read(mut buf)! == 3
+	assert buf[..3].bytestr() == 'abc'
+	if _ := reader.read(mut buf) {
+		assert false, 'lost the pending EOF'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_register_decode_and_decode_config() {
+	register_format('vtest', 'VIMG?', fake_decode, fake_decode_config)
+
+	mut reader := BytesReader{
+		data: 'VIMG1payload'.bytes()
+	}
+	img, name := decode(reader)!
+	assert name == 'vtest'
+	assert img.bounds() == rect(0, 0, 1, 1)
+	assert img.at(0, 0) == color.Color(color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+
+	mut config_reader := BytesReader{
+		data: 'VIMG1payload'.bytes()
+	}
+	config, config_name := decode_config(config_reader)!
+	assert config_name == 'vtest'
+	assert config.width == 1
+	assert config.height == 1
+
+	mut unknown_reader := BytesReader{
+		data: 'NOPE'.bytes()
+	}
+	if _, _ := decode(unknown_reader) {
+		assert false, 'decode should reject unknown formats'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+// FixedSrc serves a fixed buffer and reports EOF once it is drained.
+struct FixedSrc {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r FixedSrc) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	n := copy(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+// DripSrc hands out at most two bytes per call, so BufferedPeekReader has to
+// refill from the underlying reader instead of getting the whole payload at once.
+struct DripSrc {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r DripSrc) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return io.Eof{}
+	}
+	mut n := if buf.len < 2 {
+		buf.len
+	} else {
+		2
+	}
+	if n > r.data.len - r.pos {
+		n = r.data.len - r.pos
+	}
+	for i in 0 .. n {
+		buf[i] = r.data[r.pos + i]
+	}
+	r.pos += n
+	return n
+}
+
+fn payload_decode(mut r PeekReader) !Image {
+	mut header := []u8{len: 4}
+	n := r.read(mut header)!
+	assert n == 4
+	mut img := new_rgba(rect(0, 0, 1, 1))
+	img.set_rgba(0, 0, color.RGBA{
+		r: 10
+		g: 20
+		b: 30
+		a: 255
+	})
+	return img
+}
+
+fn payload_decode_config(mut r PeekReader) !Config {
+	mut header := []u8{len: 4}
+	n := r.read(mut header)!
+	assert n == 4
+	return Config{
+		color_model: color.rgba_model
+		width:       1
+		height:      1
+	}
+}
+
+fn exploding_decode(mut _r PeekReader) !Image {
+	return error('decoder exploded')
+}
+
+fn peek_fixture_bytes(text string) []u8 {
+	// Only static strings are passed here, and the test readers and assertions never modify them.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
+fn test_peek_leaves_the_reader_where_it_was() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('HELLOWORLD')
+	})
+	assert r.peek(5)! == peek_fixture_bytes('HELLO')
+	mut buf := []u8{len: 5}
+	assert r.read(mut buf)! == 5
+	assert buf == peek_fixture_bytes('HELLO')
+	assert r.peek(5)! == peek_fixture_bytes('WORLD')
+	mut rest := []u8{len: 5}
+	assert r.read(mut rest)! == 5
+	assert rest == peek_fixture_bytes('WORLD')
+	if _ := r.peek(1) {
+		assert false, 'peek past the end succeeded'
+	}
+}
+
+// The bytes a peek buffered stay buffered, so a read that stopped short of the
+// buffer length is still visible to the next peek, and the peek that follows a
+// read sees the unconsumed bytes rather than the whole stream again.
+fn test_peek_and_read_share_one_buffered_cursor() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('HELLOWORLD')
+	})
+	mut head := []u8{len: 3}
+	assert r.read(mut head)! == 3
+	assert head == peek_fixture_bytes('HEL')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
+	assert r.peek(7)! == peek_fixture_bytes('LOWORLD')
+	mut tail := []u8{len: 4}
+	assert r.read(mut tail)! == 4
+	assert tail == peek_fixture_bytes('LOWO')
+	assert r.peek(3)! == peek_fixture_bytes('RLD')
+	if _ := r.peek(4) {
+		assert false, 'peek past the end succeeded'
+	}
+}
+
+fn test_read_refills_from_a_reader_that_returns_tiny_chunks() {
+	mut r := as_reader(DripSrc{
+		data: peek_fixture_bytes('ABCDEFGH')
+	})
+	assert r.peek(4)! == peek_fixture_bytes('ABCD')
+	mut buf := []u8{len: 8}
+	mut total := 0
+	for total < 8 {
+		n := r.read(mut buf[total..]) or { break }
+		assert n > 0
+		total += n
+	}
+	assert total == 8
+	assert buf == peek_fixture_bytes('ABCDEFGH')
+}
+
+fn test_peek_of_zero_bytes_returns_an_empty_slice() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	assert r.peek(0)!.len == 0
+	assert r.peek(0)!.len == 0
+	assert r.peek(1)! == peek_fixture_bytes('A')
+}
+
+fn test_peek_past_the_end_of_the_reader_errors() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	if _ := r.peek(3) {
+		assert false, 'peek beyond EOF succeeded'
+	} else {
+		assert err is io.Eof
+	}
+	mut empty := as_reader(FixedSrc{
+		data: []u8{}
+	})
+	if _ := empty.peek(1) {
+		assert false, 'peek of an empty reader succeeded'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_read_with_an_empty_buffer_reads_nothing() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	mut buf := []u8{}
+	assert r.read(mut buf)! == 0
+	assert r.peek(2)! == peek_fixture_bytes('AB')
+}
+
+fn test_read_stops_at_the_end_of_the_underlying_reader() {
+	mut r := as_reader(FixedSrc{
+		data: peek_fixture_bytes('AB')
+	})
+	mut buf := []u8{len: 4}
+	assert r.read(mut buf)! == 2
+	if _ := r.read(mut buf) {
+		assert false, 'read past EOF succeeded'
+	} else {
+		assert err is io.Eof
+	}
+}
+
+fn test_match_magic_wildcards_and_lengths() {
+	// NOTE: a zero length magic matches the zero bytes that peek(0) returns, so
+	// an empty magic would match every payload.
+	assert match_magic('', []u8{})
+	assert match_magic('A', peek_fixture_bytes('A'))
+	assert match_magic('?', peek_fixture_bytes('A'))
+	assert match_magic('??', peek_fixture_bytes('AB'))
+	assert match_magic('A?', peek_fixture_bytes('AB'))
+	assert match_magic('A?C', peek_fixture_bytes('ABC'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABD'))
+	assert !match_magic('A?C', peek_fixture_bytes('AB'))
+	assert !match_magic('A?C', peek_fixture_bytes('ABCD'))
+	assert !match_magic('A', peek_fixture_bytes('B'))
+	assert !match_magic('AB', [])
+}
+
+fn test_sniff_uses_the_magic_length_of_each_registered_format() {
+	// 'short' is registered first and its magic is a prefix of the payload, so
+	// a later, longer magic is never reached.
+	register_format('short', 'SH', payload_decode, payload_decode_config)
+	register_format('long', 'SHORTER!', payload_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: peek_fixture_bytes('SHORTLY')
+	}
+	img, name := decode(reader)!
+	assert name == 'short'
+	assert img.bounds() == rect(0, 0, 1, 1)
+
+	mut config_reader := FixedSrc{
+		data: peek_fixture_bytes('SHORTLY')
+	}
+	config, config_name := decode_config(config_reader)!
+	assert config_name == 'short'
+	assert config.width == 1
+	assert config.height == 1
+	assert config.color_model == color.rgba_model
+}
+
+fn test_sniff_skips_registered_formats_that_do_not_match() {
+	register_format('alpha', 'ZZZZ', payload_decode, payload_decode_config)
+	register_format('beta', 'QR', payload_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: peek_fixture_bytes('QRSOMETHING')
+	}
+	_, name := decode(reader)!
+	assert name == 'beta'
+}
+
+fn test_decode_reports_an_unknown_format_for_an_empty_reader() {
+	mut reader := FixedSrc{
+		data: []u8{}
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode accepted an empty reader'
+	} else {
+		assert err.msg() == err_format
+	}
+	if _, _ := decode_config(reader) {
+		assert false, 'decode_config accepted an empty reader'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+fn test_decode_reports_an_unknown_format_for_a_short_reader() {
+	mut reader := FixedSrc{
+		data: 'AB'.bytes()
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode accepted a reader shorter than every magic'
+	} else {
+		assert err.msg() == err_format
+	}
+}
+
+fn test_decode_propagates_the_decoder_error() {
+	register_format('boom', 'BOOM', exploding_decode, payload_decode_config)
+
+	mut reader := FixedSrc{
+		data: 'BOOM!'.bytes()
+	}
+	if _, _ := decode(reader) {
+		assert false, 'decode swallowed the decoder error'
+	} else {
+		assert err.msg() == 'decoder exploded'
+	}
+}
 
 fn rect_in(f Rectangle, g Rectangle) bool {
 	if !f.inside(g) {
@@ -470,4 +844,628 @@ fn test_planar_sub_images_share_pixel_storage() {
 		assert alpha_sub.nycbcra_at(0, 0).ycbcr.cr == 73
 		assert alpha_sub.nycbcra_at(0, 0).a == 84
 	}
+}
+
+// A width of 4 and a height of 4, so `opaque` has to look at 16 pixels across
+// more than one row to prove it walks the stride rather than the first row.
+const types_rect = rect(1, 2, 5, 6)
+
+fn opaque_uniform() color.Color {
+	return color.Color(color.RGBA{
+		r: 1
+		g: 2
+		b: 3
+		a: 255
+	})
+}
+
+fn test_uniform_constants_and_helpers() {
+	br, bg, bb, ba := black.rgba()
+	assert br == 0 && bg == 0 && bb == 0 && ba == 0xffff
+	wr, wg, wb, wa := white.rgba()
+	assert wr == 0xffff && wg == 0xffff && wb == 0xffff && wa == 0xffff
+	tr, tg, tb, ta := transparent.rgba()
+	assert tr == 0 && tg == 0 && tb == 0 && ta == 0
+	or_, og, ob, oa := opaque.rgba()
+	assert or_ == 0xffff && og == 0xffff && ob == 0xffff && oa == 0xffff
+
+	u := new_uniform(opaque_uniform())
+	r, g, b, a := u.rgba()
+	assert r == 0x0101
+	assert g == 0x0202
+	assert b == 0x0303
+	assert a == 0xffff
+	assert u.rgba64_at(-7, 9) == color.RGBA64{
+		r: 0x0101
+		g: 0x0202
+		b: 0x0303
+		a: 0xffff
+	}
+	assert u.at(-100, 100) == opaque_uniform()
+	assert u.at(0, 0) == opaque_uniform()
+	assert u.convert(color.opaque) == opaque_uniform()
+	assert u.opaque()
+	assert !transparent.opaque()
+	assert opaque.opaque()
+	assert u.bounds() == rect(-1_000_000_000, -1_000_000_000, 1_000_000_000, 1_000_000_000)
+
+	// The uniform model maps every input onto the uniform color.
+	model := u.color_model()
+	assert model.convert(color.opaque)! == opaque_uniform()
+	assert model.convert(color.transparent)! == opaque_uniform()
+	assert transparent.color_model().convert(color.opaque)! == color.transparent
+}
+
+fn test_uniform_color_model_of_the_named_constants() {
+	assert black.color_model().convert(color.opaque)! == color.Color(color.Gray16{})
+	assert white.color_model().convert(color.opaque)! == color.Color(color.Gray16{
+		y: 0xffff
+	})
+}
+
+fn test_rgba_out_of_bounds_is_a_no_op() {
+	mut img := new_rgba(types_rect)
+	assert img.rgba_at(0, 0) == color.RGBA{}
+	assert img.rgba_at(100, 100) == color.RGBA{}
+	assert img.at(0, 0) == color.Color(color.RGBA{})
+	assert img.rgba64_at(0, 0) == color.RGBA64{}
+	// A fresh image is zeroed, so every alpha channel is 0 and it is not opaque.
+	assert !img.opaque()
+
+	img.set(0, 0, color.opaque)
+	img.set_rgba(100, 100, color.RGBA{
+		r: 1
+		g: 2
+		b: 3
+		a: 4
+	})
+	img.set_rgba64(100, 100, color.RGBA64{
+		r: 1
+		g: 2
+		b: 3
+		a: 4
+	})
+	assert img.pix[0] == 0
+	assert img.pix.len == 64
+}
+
+fn test_rgba_opaque_walks_every_row() {
+	mut img := new_rgba(types_rect)
+	for y in types_rect.min.y .. types_rect.max.y {
+		for x in types_rect.min.x .. types_rect.max.x {
+			img.set_rgba(x, y, color.RGBA{
+				r: x
+				g: y
+				b: 0
+				a: 0xff
+			})
+		}
+	}
+	assert img.opaque()
+	img.set_rgba(types_rect.max.x - 1, types_rect.max.y - 1, color.RGBA{
+		r: 0
+		g: 0
+		b: 0
+		a: 0xfe
+	})
+	assert !img.opaque()
+}
+
+fn test_rgba_sub_image_of_a_disjoint_rectangle_is_empty() {
+	mut img := new_rgba(types_rect)
+	img.set_rgba(1, 2, color.RGBA{
+		r: 9
+		g: 8
+		b: 7
+		a: 255
+	})
+	sub := img.sub_image(rect(100, 100, 110, 110))
+	assert sub.rect == Rectangle{}
+	assert sub.pix.len == 0
+	assert sub.stride == 0
+	assert sub.opaque()
+}
+
+fn test_empty_images_are_opaque() {
+	assert new_rgba(Rectangle{}).opaque()
+	assert new_rgba64(Rectangle{}).opaque()
+	assert new_nrgba(Rectangle{}).opaque()
+	assert new_nrgba64(Rectangle{}).opaque()
+	assert new_alpha(Rectangle{}).opaque()
+	assert new_alpha16(Rectangle{}).opaque()
+	assert new_cmyk(Rectangle{}).opaque()
+	assert new_gray(Rectangle{}).opaque()
+	assert new_gray16(Rectangle{}).opaque()
+	assert new_ycbcr(Rectangle{}, .ratio_420).opaque()
+	assert new_nycbcra(Rectangle{}, .ratio_420).opaque()
+	assert new_paletted(Rectangle{}, color.Palette{
+		colors: [
+			color.opaque,
+		]
+	}).opaque()
+}
+
+fn test_rgba64_stores_big_endian_channels() {
+	mut img := new_rgba64(types_rect)
+	assert img.rgba64_at(1, 2) == color.RGBA64{}
+	assert img.at(9, 9) == color.Color(color.RGBA64{})
+
+	img.set_rgba64(1, 2, color.RGBA64{
+		r: 0x1234
+		g: 0x5678
+		b: 0x9abc
+		a: 0xdef0
+	})
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		r: 0x1234
+		g: 0x5678
+		b: 0x9abc
+		a: 0xdef0
+	}
+	i := img.pix_offset(1, 2)
+	assert img.pix[i] == 0x12
+	assert img.pix[i + 1] == 0x34
+	assert img.pix[i + 6] == 0xde
+	assert img.pix[i + 7] == 0xf0
+
+	sub := img.sub_image(rect(200, 200, 210, 210))
+	assert sub.rect == Rectangle{}
+	assert sub.pix.len == 0
+}
+
+fn test_rgba64_opaque_needs_both_bytes_of_alpha() {
+	mut img := new_rgba64(types_rect)
+	for y in types_rect.min.y .. types_rect.max.y {
+		for x in types_rect.min.x .. types_rect.max.x {
+			img.set_rgba64(x, y, color.RGBA64{
+				r: 0
+				g: 0
+				b: 0
+				a: 0xffff
+			})
+		}
+	}
+	assert img.opaque()
+
+	// A single 0xfe00 in the high byte alone still reads as "not opaque".
+	img.set_rgba64(types_rect.max.x - 1, types_rect.max.y - 1, color.RGBA64{
+		a: 0xfffe
+	})
+	assert !img.opaque()
+}
+
+fn test_nrgba_unpremultiplies_when_storing_rgba64() {
+	mut img := new_nrgba(types_rect)
+	assert img.nrgba_at(0, 0) == color.NRGBA{}
+	img.set_rgba64(1, 2, color.RGBA64{
+		r: 0x8000
+		g: 0x8000
+		b: 0x8000
+		a: 0x8000
+	})
+	assert img.nrgba_at(1, 2) == color.NRGBA{
+		r: 0xff
+		g: 0xff
+		b: 0xff
+		a: 0x80
+	}
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		r: 0x8080
+		g: 0x8080
+		b: 0x8080
+		a: 0x8080
+	}
+	assert !img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_nrgba64_unpremultiplies_when_storing_rgba64() {
+	mut img := new_nrgba64(types_rect)
+	img.set_rgba64(1, 2, color.RGBA64{
+		r: 0x4000
+		g: 0x8000
+		b: 0xc000
+		a: 0x8000
+	})
+	// The un-premultiplied blue channel is 0x18002 and is truncated to u16.
+	assert img.nrgba64_at(1, 2) == color.NRGBA64{
+		r: 0x7fff
+		g: 0xffff
+		b: 0x7ffe
+		a: 0x8000
+	}
+}
+
+fn test_alpha_images() {
+	mut img := new_alpha(types_rect)
+	assert img.color_model() == color.alpha_model
+	assert img.alpha_at(0, 0) == color.Alpha{}
+	assert img.rgba64_at(0, 0) == color.RGBA64{}
+	img.set_rgba64(1, 2, color.RGBA64{
+		r: 0x1234
+		g: 0x1234
+		b: 0x1234
+		a: 0x5678
+	})
+	assert img.alpha_at(1, 2) == color.Alpha{
+		a: 0x56
+	}
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		r: 0x5656
+		g: 0x5656
+		b: 0x5656
+		a: 0x5656
+	}
+	assert !img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_alpha16_images() {
+	mut img := new_alpha16(types_rect)
+	assert img.color_model() == color.alpha16_model
+	assert img.alpha16_at(0, 0) == color.Alpha16{}
+	img.set_alpha16(1, 2, color.Alpha16{
+		a: 0xabcd
+	})
+	assert img.alpha16_at(1, 2) == color.Alpha16{
+		a: 0xabcd
+	}
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		r: 0xabcd
+		g: 0xabcd
+		b: 0xabcd
+		a: 0xabcd
+	}
+	assert !img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_gray_images_are_always_opaque() {
+	mut img := new_gray(types_rect)
+	assert img.color_model() == color.gray_model
+	assert img.opaque()
+	assert img.gray_at(9, 9) == color.Gray{}
+	img.set_gray(1, 2, color.Gray{
+		y: 0x80
+	})
+	assert img.gray_at(1, 2) == color.Gray{
+		y: 0x80
+	}
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		r: 0x8080
+		g: 0x8080
+		b: 0x8080
+		a: 0xffff
+	}
+	assert img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_gray16_images_are_always_opaque() {
+	mut img := new_gray16(types_rect)
+	assert img.color_model() == color.gray16_model
+	assert img.opaque()
+	assert img.gray16_at(9, 9) == color.Gray16{}
+	assert img.rgba64_at(1, 2) == color.RGBA64{
+		a: 0xffff
+	}
+	img.set_gray16(1, 2, color.Gray16{
+		y: 0xbeef
+	})
+	assert img.gray16_at(1, 2) == color.Gray16{
+		y: 0xbeef
+	}
+	assert img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_cmyk_images() {
+	mut img := new_cmyk(types_rect)
+	assert img.color_model() == color.cmyk_model
+	assert img.cmyk_at(0, 0) == color.CMYK{}
+	// CMYK{0,0,0,0} is white: no ink on white paper.
+	assert img.rgba64_at(0, 0) == color.RGBA64{
+		r: 0xffff
+		g: 0xffff
+		b: 0xffff
+		a: 0xffff
+	}
+	img.set_cmyk(1, 2, color.CMYK{
+		c: 1
+		m: 2
+		y: 3
+		k: 4
+	})
+	assert img.cmyk_at(1, 2) == color.CMYK{
+		c: 1
+		m: 2
+		y: 3
+		k: 4
+	}
+	assert img.rgba64_at(1, 2).a == 0xffff
+	assert img.opaque()
+	assert img.sub_image(Rectangle{}).rect == Rectangle{}
+}
+
+fn test_paletted_image_edges() {
+	empty := new_paletted(types_rect, color.Palette{})
+	assert empty.at(1, 2) == color.transparent
+	assert empty.color_index_at(1, 2) == 0
+	assert empty.color_index_at(100, 100) == 0
+	assert empty.opaque()
+	assert empty.sub_image(Rectangle{}).palette.colors.len == 0
+
+	pal := color.Palette{
+		colors: [
+			color.opaque,
+			color.transparent,
+		]
+	}
+	mut img := new_paletted(types_rect, pal)
+	assert img.color_model() == color.Model(pal)
+	assert img.color_index_at(100, 100) == 0
+	img.set_color_index(1, 2, 1)
+	assert img.at(1, 2) == color.transparent
+	assert img.color_index_at(1, 2) == 1
+	assert !img.opaque()
+	img.set_color_index(1, 2, 0)
+	img.set_color_index(2, 2, 1)
+	assert !img.opaque()
+	img.set_color_index(2, 2, 0)
+	// Every referenced palette entry is now opaque.
+	for y in types_rect.min.y .. types_rect.max.y {
+		for x in types_rect.min.x .. types_rect.max.x {
+			img.set_color_index(x, y, 0)
+		}
+	}
+	assert img.opaque()
+
+	// set stores the nearest palette index.
+	img.set(3, 3, color.opaque)
+	assert img.color_index_at(3, 3) == 0
+	img.set(3, 3, color.transparent)
+	assert img.color_index_at(3, 3) == 1
+
+	sub := img.sub_image(Rectangle{})
+	assert sub.rect == Rectangle{}
+	assert sub.palette.colors.len == 2
+	assert sub.opaque()
+}
+
+fn test_ycbcr_subsample_ratio_names() {
+	assert YCbCrSubsampleRatio.ratio_444.str() == 'YCbCrSubsampleRatio444'
+	assert YCbCrSubsampleRatio.ratio_422.str() == 'YCbCrSubsampleRatio422'
+	assert YCbCrSubsampleRatio.ratio_420.str() == 'YCbCrSubsampleRatio420'
+	assert YCbCrSubsampleRatio.ratio_440.str() == 'YCbCrSubsampleRatio440'
+	assert YCbCrSubsampleRatio.ratio_411.str() == 'YCbCrSubsampleRatio411'
+	assert YCbCrSubsampleRatio.ratio_410.str() == 'YCbCrSubsampleRatio410'
+}
+
+// A 4x4 rectangle gives every ratio a non-trivial chroma plane, so the strides
+// and buffer sizes are checked per ratio rather than only for the default.
+fn test_ycbcr_buffer_layout_per_subsample_ratio() {
+	mut sizes := map[string]int{}
+	sizes['YCbCrSubsampleRatio444'] = 16
+	sizes['YCbCrSubsampleRatio422'] = 12
+	sizes['YCbCrSubsampleRatio420'] = 6
+	sizes['YCbCrSubsampleRatio440'] = 8
+	sizes['YCbCrSubsampleRatio411'] = 8
+	sizes['YCbCrSubsampleRatio410'] = 4
+	mut c_strides := map[string]int{}
+	c_strides['YCbCrSubsampleRatio444'] = 4
+	c_strides['YCbCrSubsampleRatio422'] = 3
+	c_strides['YCbCrSubsampleRatio420'] = 3
+	c_strides['YCbCrSubsampleRatio440'] = 4
+	c_strides['YCbCrSubsampleRatio411'] = 2
+	c_strides['YCbCrSubsampleRatio410'] = 2
+
+	for ratio in [YCbCrSubsampleRatio.ratio_444, .ratio_422, .ratio_420, .ratio_440, .ratio_411,
+		.ratio_410] {
+		name := ratio.str()
+		mut img := new_ycbcr(types_rect, ratio)
+		assert img.y.len == 16
+		assert img.y_stride == 4
+		assert img.cb.len == sizes[name]
+		assert img.cr.len == sizes[name]
+		assert img.c_stride == c_strides[name]
+		assert img.color_model() == color.ycbcr_model
+		assert img.bounds() == types_rect
+		assert img.opaque()
+		assert img.ycbcr_at(0, 0) == color.YCbCr{}
+
+		sub := img.sub_image(Rectangle{})
+		assert sub.rect == Rectangle{}
+		assert sub.subsample_ratio == ratio
+		assert sub.c_stride == 0
+		assert sub.y.len == 0
+
+		mut with_alpha := new_nycbcra(types_rect, ratio)
+		assert with_alpha.color_model() == color.nycbcra_model
+		assert with_alpha.bounds() == types_rect
+		assert with_alpha.a.len == 16
+		assert with_alpha.a_stride == 4
+		// types_rect.min is (1,2), so the alpha offset of the origin is 0.
+		assert with_alpha.a_offset(1, 2) == 0
+		assert with_alpha.a_offset(2, 2) == 1
+		assert with_alpha.a_offset(1, 3) == 4
+		assert with_alpha.nycbcra_at(0, 0) == color.NYCbCrA{}
+		assert !with_alpha.opaque()
+		alpha_sub := with_alpha.sub_image(Rectangle{})
+		assert alpha_sub.ycbcr.rect == Rectangle{}
+		assert alpha_sub.ycbcr.subsample_ratio == ratio
+		assert alpha_sub.a.len == 0
+	}
+}
+
+fn test_nycbcra_opaque_walks_the_alpha_plane() {
+	mut img := new_nycbcra(types_rect, .ratio_444)
+	for y in types_rect.min.y .. types_rect.max.y {
+		for x in types_rect.min.x .. types_rect.max.x {
+			img.a[img.a_offset(x, y)] = 0xff
+		}
+	}
+	assert img.opaque()
+	img.a[img.a_offset(types_rect.max.x - 1, types_rect.max.y - 1)] = 0xfe
+	assert !img.opaque()
+}
+
+// A rectangle whose origin is not the zero point, so offsets and mod results
+// cannot pass by accident on a rect anchored at (0,0).
+const geom_rect = rect(3, 5, 11, 13)
+
+fn test_point_vector_arithmetic() {
+	assert pt(3, 4).mul(2) == pt(6, 8)
+	assert pt(3, 4).mul(-1) == pt(-3, -4)
+	assert pt(3, 4).mul(0) == pt(0, 0)
+	assert pt(7, -7).div(2) == pt(3, -3)
+	assert pt(9, 9).div(3) == pt(3, 3)
+	assert pt(3, 4).eq(pt(3, 4))
+	assert !pt(3, 4).eq(pt(3, 5))
+	assert !pt(3, 4).eq(pt(4, 4))
+	assert pt(0, 0).add(pt(0, 0)) == pt(0, 0)
+	assert pt(1, 2).sub(pt(1, 2)) == pt(0, 0)
+}
+
+fn test_point_mod_maps_any_point_into_the_rectangle() {
+	points := [pt(0, 0), pt(-1, -1), pt(11, 13), pt(12, 14), pt(-7, 9), pt(100, -100), geom_rect.min,
+		geom_rect.max]
+	for p in points {
+		q := p.mod(geom_rect)
+		assert q.in_rect(geom_rect)
+		// mod wraps by the rectangle size, so the result only depends on the
+		// offset from the minimum corner.
+		assert p.mod(geom_rect).eq(q)
+	}
+	assert pt(3, 5).mod(geom_rect) == pt(3, 5)
+	// The max corner is outside the half-open rectangle, so it wraps to min.
+	assert pt(11, 13).mod(geom_rect) == pt(3, 5)
+	assert pt(-1, -1).mod(geom_rect) == pt(7, 7)
+}
+
+fn test_rectangle_str_and_size() {
+	assert geom_rect.str() == '(3,5)-(11,13)'
+	assert geom_rect.size() == pt(8, 8)
+	assert rect(0, 0, 5, 7).size() == pt(5, 7)
+	assert Rectangle{}.str() == '(0,0)-(0,0)'
+	assert Rectangle{}.size() == pt(0, 0)
+	assert Rectangle{}.dx() == 0
+	assert Rectangle{}.dy() == 0
+	assert geom_rect.add(pt(1, 1)) == rect(4, 6, 12, 14)
+	assert geom_rect.sub(pt(1, 1)) == rect(2, 4, 10, 12)
+	assert geom_rect.add(pt(0, 0)) == geom_rect
+}
+
+fn test_rectangle_canon_orders_min_before_max() {
+	assert geom_rect.canon() == geom_rect
+	assert Rectangle{}.canon() == Rectangle{}
+	swapped := Rectangle{
+		min: pt(5, 5)
+		max: pt(1, 1)
+	}
+	assert swapped.canon() == rect(1, 1, 5, 5)
+	assert !swapped.canon().empty()
+	both := Rectangle{
+		min: pt(9, 2)
+		max: pt(4, 8)
+	}
+	assert both.canon() == rect(4, 2, 9, 8)
+	assert both.canon().dx() == 5
+	assert both.canon().dy() == 6
+}
+
+fn test_rectangle_inset_grows_and_collapses() {
+	assert geom_rect.inset(0) == geom_rect
+	assert geom_rect.inset(2) == rect(5, 7, 9, 11)
+	assert geom_rect.inset(-2) == rect(1, 3, 13, 15)
+
+	// Inset past half the width collapses the axis onto its midpoint.
+	collapsed := geom_rect.inset(100)
+	assert collapsed.dx() == 0
+	assert collapsed.dy() == 0
+	assert collapsed.min == pt(7, 9)
+	assert collapsed.max == pt(7, 9)
+
+	// An inset rectangle of a non-empty rectangle stays inside it.
+	assert geom_rect.inset(3).inside(geom_rect)
+	// ... and a negative inset contains it.
+	assert geom_rect.inside(geom_rect.inset(-3))
+}
+
+fn test_rectangle_inset_collapses_one_axis_at_a_time() {
+	wide := rect(0, 0, 10, 2)
+	// 2n == dy exactly, so the height collapses while the width survives.
+	inset := wide.inset(1)
+	assert inset.dx() == 8
+	assert inset.dy() == 0
+	assert inset.min.y == 1
+	assert inset.max.y == 1
+
+	tall := rect(0, 0, 2, 10)
+	inset_tall := tall.inset(1)
+	assert inset_tall.dx() == 0
+	assert inset_tall.dy() == 8
+}
+
+fn test_rectangle_is_itself_an_image() {
+	assert geom_rect.bounds() == geom_rect
+	assert geom_rect.color_model() == color.alpha16_model
+	assert geom_rect.at(3, 5) == color.opaque
+	assert geom_rect.at(10, 12) == color.opaque
+	assert geom_rect.at(2, 5) == color.transparent
+	assert geom_rect.at(11, 13) == color.transparent
+	assert geom_rect.at(-1, -1) == color.transparent
+
+	assert geom_rect.rgba64_at(3, 5) == color.RGBA64{
+		r: 0xffff
+		g: 0xffff
+		b: 0xffff
+		a: 0xffff
+	}
+	assert geom_rect.rgba64_at(11, 13) == color.RGBA64{}
+	assert geom_rect.rgba64_at(-1, -1) == color.RGBA64{}
+}
+
+fn test_empty_rectangle_relations() {
+	assert Rectangle{}.inside(geom_rect)
+	assert geom_rect.inside(geom_rect)
+	assert !geom_rect.inside(Rectangle{})
+	assert !Rectangle{}.overlaps(geom_rect)
+	assert !geom_rect.overlaps(Rectangle{})
+	// Sharing only an edge is not an overlap.
+	assert !geom_rect.overlaps(rect(11, 5, 14, 13))
+	assert !geom_rect.overlaps(rect(0, 0, 3, 13))
+	assert geom_rect.overlaps(rect(10, 12, 20, 20))
+	assert !geom_rect.overlaps(geom_rect.add(pt(100, 0)))
+	// Equality treats every empty rectangle as equal to every other.
+	assert Rectangle{
+		min: pt(1, 1)
+		max: pt(1, 1)
+	}.eq(Rectangle{
+		min: pt(9, 9)
+		max: pt(8, 8)
+	})
+	assert !Rectangle{
+		min: pt(1, 1)
+		max: pt(1, 1)
+	}.eq(geom_rect)
+}
+
+fn test_rectangle_self_operations_are_the_identity() {
+	assert geom_rect.intersect(geom_rect) == geom_rect
+	assert geom_rect.union(geom_rect) == geom_rect
+	assert geom_rect.intersect(geom_rect.add(pt(100, 0))) == Rectangle{}
+	assert geom_rect.union(rect(0, 0, 1, 1)) == rect(0, 0, 11, 13)
+	assert Rectangle{}.union(geom_rect) == geom_rect
+	assert geom_rect.union(Rectangle{}) == geom_rect
+	assert Rectangle{}.intersect(geom_rect) == Rectangle{}
+}
+
+fn test_point_in_rect_half_open_on_both_axes() {
+	assert pt(3, 5).in_rect(geom_rect)
+	assert pt(10, 12).in_rect(geom_rect)
+	assert !pt(11, 12).in_rect(geom_rect)
+	assert !pt(10, 13).in_rect(geom_rect)
+	assert !pt(2, 5).in_rect(geom_rect)
+	assert !pt(3, 4).in_rect(geom_rect)
+	assert !pt(3, 5).in_rect(Rectangle{})
 }

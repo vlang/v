@@ -1,7 +1,26 @@
 module mcp
 
+import net.http
 import os
 import time
+
+const stdio_listen_probe = '--vtest-mcp-stdio-listen'
+
+fn testsuite_begin() {
+	if os.args.len != 3 || os.args[1] != stdio_listen_probe {
+		return
+	}
+	match os.args[2] {
+		'server' { serve_stdio_listen_probe() or { panic(err) } }
+		'client' { run_stdio_listen_probe() or { panic(err) } }
+		'oversized' {
+			println('x'.repeat(12 * 1024))
+			println('{"jsonrpc":"2.0","method":"ping"}')
+		}
+		else { panic('expected server or client mode') }
+	}
+	exit(0)
+}
 
 struct MockTransport {
 mut:
@@ -117,20 +136,19 @@ fn test_parse_sse_messages_reads_json_rpc_events() {
 }
 
 fn test_stdio_messages_handle_partial_reads() {
-	payload := new_notification('notifications/initialized', empty).encode()
-	frame := encode_stdio_message(payload)
-	assert frame.ends_with('\n')
-	mut buffer := frame[..frame.len - 1]
-
-	try_extract_stdio_message(buffer) or { assert err.msg() == NoFrameError{}.msg() }
-
-	buffer += frame[frame.len - 1..]
-	extracted := try_extract_stdio_message(buffer)!
-	buffer = extracted.remaining
-	message := extracted.message
-
-	assert buffer == ''
-	assert decode_notification(message)!.method == 'notifications/initialized'
+	first := new_notification('first', empty).encode()
+	second := new_notification('second', empty).encode()
+	third := new_notification('third', empty).encode()
+	mut framer := new_stdio_framer(first.len + 1)
+	framer.chunk = '${first}\r'.bytes()
+	assert framer.next()! == ''
+	framer.chunk = '\n${second}\n${third[..12]}'.bytes()
+	assert framer.next()! == first
+	assert framer.next()! == second
+	assert framer.next()! == ''
+	framer.chunk = '${third[12..]}\n'.bytes()
+	assert framer.next()! == third
+	assert framer.next()! == ''
 }
 
 fn test_stdio_messages_strip_embedded_newlines() {
@@ -140,14 +158,116 @@ fn test_stdio_messages_strip_embedded_newlines() {
 }
 
 fn test_stdio_messages_skip_blank_lines() {
-	first := encode_stdio_message(new_notification('a', empty).encode())
-	second := encode_stdio_message(new_notification('b', empty).encode())
-	buffer := first + '\n\n' + second
+	payload := new_notification('ping', empty).encode()
+	mut framer := new_stdio_framer(0)
+	framer.chunk = []u8{len: 100_000, init: `\n`}
+	assert framer.next()! == ''
+	framer.chunk = ' \t \r\n \t'.bytes()
+	assert framer.next()! == ''
+	assert framer.pending.len == 0
+	framer.chunk = '\n \t${payload} \t\r\n'.bytes()
+	assert framer.next()! == payload
+	assert framer.next()! == ''
+}
 
-	frame_a := try_extract_stdio_message(buffer)!
-	assert decode_notification(frame_a.message)!.method == 'a'
-	frame_b := try_extract_stdio_message(frame_a.remaining)!
-	assert decode_notification(frame_b.message)!.method == 'b'
+fn test_stdio_messages_flush_a_final_frame_without_a_delimiter() {
+	payload := new_notification('ping', empty).encode()
+	mut framer := new_stdio_framer(0)
+	framer.chunk = payload[..10].bytes()
+	assert framer.next()! == ''
+	framer.chunk = payload[10..].bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == payload
+	assert framer.flush() == ''
+	// a frame that holds only whitespace is not a message
+	framer.chunk = ' \t\r'.bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == ''
+}
+
+fn test_stdio_messages_flush_discards_an_oversized_frame() {
+	mut framer := new_stdio_framer(4)
+	framer.chunk = 'xxxxx'.bytes()
+	framer.next() or { assert err.code() == invalid_request.code }
+	assert framer.flush() == ''
+}
+
+fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
+	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
+	data := payload.bytes()
+	mut framer := new_stdio_framer(payload.len)
+	for start := 0; start < payload.len; start += 4096 {
+		end := if start + 4096 < payload.len { start + 4096 } else { payload.len }
+		framer.chunk = data[start..end]
+		assert framer.next()! == ''
+	}
+	framer.chunk = '\n'.bytes()
+	assert framer.next()! == payload
+}
+
+fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
+	mut framer := new_stdio_framer(64)
+	framer.chunk = []u8{len: 64, init: `x`}
+	assert framer.next()! == ''
+	framer.chunk = ' '.bytes()
+	framer.next() or { assert err.code() == invalid_request.code }
+	assert framer.pending.len == 0
+	capacity := framer.pending.cap
+	chunk := []u8{len: 4096, init: `x`}
+	for _ in 0 .. 64 {
+		framer.chunk = chunk
+		assert framer.next()! == ''
+		assert framer.pending.cap == capacity
+	}
+	framer.chunk = '\r\n{}\n'.bytes()
+	assert framer.next()! == '{}'
+
+	mut whitespace := new_stdio_framer(4)
+	whitespace.chunk = ' \t \t'.bytes()
+	assert whitespace.next()! == ''
+	assert whitespace.pending.len == 0
+	whitespace.chunk = ' \n{}\n'.bytes()
+	whitespace.next() or { assert err.code() == invalid_request.code }
+	assert whitespace.next()! == '{}'
+}
+
+fn test_stdio_process_rejects_an_oversized_frame_and_reads_the_next_frame() {
+	mut client := connect_stdio(os.executable(), [stdio_listen_probe, 'oversized'],
+		max_stdio_frame_bytes: 64
+	)!
+	defer {
+		client.close()
+	}
+	message := client.transport.receive() or {
+		assert err.code() == invalid_request.code
+		assert err.msg() == 'mcp.stdio: frame exceeds 64 bytes'
+		''
+	}
+	assert message == ''
+	assert decode_notification(client.transport.receive()!)!.method == 'ping'
+}
+
+fn test_stdio_stdin_stays_readable_past_a_control_sub_byte() {
+	$if !windows {
+		return
+	}
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'server'], 0)!
+	defer {
+		transport.close()
+	}
+	// In text mode the CRT treats 0x1A as end of file: everything after it,
+	// including this initialize, would never reach the server.
+	transport.process.stdin_write('x\x1a\n')
+	transport.send('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}')!
+	mut answered := false
+	for _ in 0 .. 50 {
+		message := transport.receive() or { break }
+		if message.contains('"id":1') {
+			answered = true
+			break
+		}
+	}
+	assert answered, 'the server stopped reading stdin at the 0x1A byte'
 }
 
 fn test_close_delegates_to_the_transport() {
@@ -510,32 +630,19 @@ fn test_client_listen_rechecks_protocol_after_discovery_downgrade() {
 }
 
 fn test_external_stdio_client_returns_after_acknowledgment() {
-	root := os.join_path(os.vtmp_dir(), 'mcp_listen_consumer_${os.getpid()}')
-	os.mkdir_all(root)!
-	defer { os.rmdir_all(root) or {} }
-	server := os.join_path(root, 'server' + $if windows { '.exe' } $else { '' })
-	consumer := os.join_path(root, 'consumer' + $if windows { '.exe' } $else { '' })
-	for source, binary in {
-		'listen_server.v':   server
-		'listen_consumer.v': consumer
-	} {
-		path := os.join_path(@VEXEROOT, 'vlib/mcp/testdata', source)
-		built := os.exec([@VEXE, '-o', binary, path])
-		assert built.exit_code == 0, built.output
-	}
-	mut process := os.new_process(consumer)
-	process.set_args([server])
+	mut process := os.new_process(os.executable())
+	process.set_args([stdio_listen_probe, 'client'])
 	process.set_redirect_stdio()
 	process.run()
-	deadline := time.now().add(30 * time.second)
+	timer := time.new_stopwatch()
 	mut timed_out := false
 	for process.is_alive() {
-		if time.now() > deadline {
+		if timer.elapsed() >= 30 * time.second {
 			timed_out = true
 			process.signal_kill()
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	process.wait()
 	output := process.stdout_slurp() + process.stderr_slurp()
@@ -543,6 +650,38 @@ fn test_external_stdio_client_returns_after_acknowledgment() {
 	process.close()
 	assert !timed_out, 'stdio listen did not return after acknowledgment: ${output}'
 	assert code == 0, output
+}
+
+fn serve_stdio_listen_probe() ! {
+	mut server := new_server(name: 'listen-regression', version: '1')
+	server.add_tool(Tool{ name: 'ping' }, fn (_ Context, _ string) !ToolResult {
+		return tool_text_result('pong')
+	})!
+	server.serve_stdio()!
+}
+
+fn run_stdio_listen_probe() ! {
+	mut client := connect_stdio(os.executable(), [stdio_listen_probe, 'server'], ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})!
+	defer { client.close() }
+	filter := client.listen(SubscriptionListenParams{
+		notifications: SubscriptionFilter{ tools_list_changed: true }
+	})!
+	if !filter.tools_list_changed {
+		return error('the acknowledgment did not include the requested tools filter')
+	}
+	notifications := client.take_notifications()
+	if notifications.len != 1 {
+		return error('expected one notification after the acknowledgment, got ${notifications.len}')
+	}
+	if subscription_id_of(notifications[0]) or { '' } != '2' {
+		return error('the notification did not carry subscription ID 2')
+	}
+	response := client.request_message('tools/list', empty_object)!
+	if response.error.code != 0 || !response.result.contains('ping') {
+		return error('the follow-up tools/list request did not return the ping tool: ${response}')
+	}
 }
 
 fn test_subscription_id_accepts_strings_and_numbers_only() {
@@ -562,4 +701,191 @@ fn test_subscription_id_accepts_strings_and_numbers_only() {
 		}
 		assert subscription_id_of(notification) == none
 	}
+}
+
+fn test_split_json_payloads_reencodes_batched_envelopes() {
+	body := '[{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}},' +
+		'{"jsonrpc":"2.0","id":7,"method":"ping"},' +
+		'{"jsonrpc":"2.0","id":7,"result":{"ok":true}}]'
+	messages := split_json_payloads(body)!
+	assert messages.len == 3
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	request := decode_request(messages[1])!
+	assert request.id == '7'
+	assert request.method == 'ping'
+	assert decode_response(messages[2])!.result == '{"ok":true}'
+}
+
+fn test_connect_validates_the_endpoint_and_builds_an_http_client() {
+	if _ := connect('') {
+		assert false, 'an empty endpoint must be rejected'
+	} else {
+		assert err.msg().contains('empty url')
+	}
+	if _ := connect('ftp://example.com/mcp') {
+		assert false, 'a non-http endpoint must be rejected'
+	} else {
+		assert err.msg().contains('http://')
+	}
+	mut client := connect('http://127.0.0.1:1/mcp')!
+	assert client.transport is HttpTransport
+	client.close()
+}
+
+fn test_send_notification_writes_to_the_transport() {
+	mut transport := &MockTransport{
+		incoming: [
+			new_response(1, InitializeResult{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				server_info:      Implementation{
+					name:    'mock-server'
+					version: '1.0.0'
+				}
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{})
+	client.initialize()!
+	client.send_notification(new_notification('notifications/progress', {
+		'progress': '1'
+	}))!
+	assert transport.sent.len == 3
+	sent := decode_notification(transport.sent[2])!
+	assert sent.method == 'notifications/progress'
+	assert sent.params == '{"progress":"1"}'
+
+	// The initialized notification is sent by the handshake itself.
+	client.send_notification(new_notification('notifications/initialized', empty)) or {
+		assert err.msg().contains('sent automatically')
+		return
+	}
+	assert false, 'notifications/initialized must be rejected'
+}
+
+fn test_read_negotiated_version_reads_the_initialize_result() {
+	body := new_response(1, InitializeResult{
+		protocol_version: protocol_version_2026_07_28
+		capabilities:     '{}'
+		server_info:      Implementation{
+			name:    's'
+			version: '1'
+		}
+	}, ResponseError{}).encode()
+	assert read_negotiated_version(body) == protocol_version_2026_07_28
+
+	// Unreadable envelopes and results that are not InitializeResults yield ''.
+	assert read_negotiated_version('not json') == ''
+	assert read_negotiated_version('{"jsonrpc":"2.0","id":1,"result":"nope"}') == ''
+	assert read_negotiated_version(new_response(1, map[string]string{
+		'a': 'b'
+	},
+		ResponseError{}).encode()) == ''
+}
+
+fn test_client_listen_accepts_a_bare_subscription_filter() {
+	mut transport := &MockTransport{
+		incoming: [
+			discover_response_json(),
+			build_notification_message(listen_acknowledged_method,
+				'{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":2}}'),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})
+	filter := client.listen(SubscriptionFilter{
+		tools_list_changed: true
+	})!
+	assert filter.tools_list_changed
+	request := decode_request(transport.sent[1])!
+	assert request.method == 'subscriptions/listen'
+	assert request.params.contains('"toolsListChanged":true')
+}
+
+struct FailingWriter {}
+
+fn (mut w FailingWriter) write(_ []u8) !int {
+	return error('mcp test: the stdio writer is broken')
+}
+
+fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
+	mut server := new_server(name: 'drain', version: '1')
+	work := chan string{cap: 4}
+	work <- new_request(1, 'ping', empty).encode()
+	work <- new_request(2, 'ping', empty).encode()
+	work <- new_request(3, 'ping', empty).encode()
+	work.close()
+	mut output := &StdioOutput{
+		writer: &FailingWriter{}
+	}
+	server.handle_stdio_messages(work, mut output, stdio_session_id, .stdio) or {
+		assert err.msg().contains('stdio writer is broken')
+		return
+	}
+	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_stdio_server_serves_a_process_until_its_input_ends() {
+	request := new_request(1, 'ping', empty).encode()
+	stdin_path := os.join_path(os.vtmp_dir(), 'mcp_stdio_${os.getpid()}.in')
+	os.write_file(stdin_path, request + '\n')!
+	defer {
+		os.rm(stdin_path) or {}
+	}
+	mut process := os.new_process(os.executable())
+	process.set_args([stdio_listen_probe, 'server'])
+	process.set_stdin_path(stdin_path)
+	process.set_redirect_stdio()
+	process.run()
+	timer := time.new_stopwatch()
+	mut output := ''
+	for process.is_alive() {
+		output += process.stdout_read()
+		if timer.elapsed() > 30 * time.second {
+			process.signal_kill()
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	output += process.stdout_read()
+	process.wait()
+	code := process.code
+	process.close()
+	assert code == 0, output
+	assert decode_response(output.trim_space())!.result == '{}'
+}
+
+fn accept_modes_for(value string) AcceptModes {
+	return parse_accept(http.new_header(key: .accept, value: value))
+}
+
+fn test_parse_accept_q_zero_refuses_a_media_type() {
+	json_refused := accept_modes_for('application/json;q=0')
+	assert !json_refused.json
+	all_refused := accept_modes_for('*/*;q=0')
+	assert !all_refused.json
+	assert !all_refused.sse
+}
+
+fn test_parse_accept_specific_ranges_override_wildcards() {
+	json_only := accept_modes_for('*/*;q=0, application/json')
+	assert json_only.json
+	assert !json_only.sse
+	assert !json_only.prefers_sse()
+	sse_only := accept_modes_for('application/json;q=0, */*')
+	assert !sse_only.json
+	assert sse_only.sse
+	assert sse_only.prefers_sse()
+}
+
+fn test_parse_accept_prefers_the_higher_q_value() {
+	sse_preferred := accept_modes_for('text/event-stream;q=0.9, application/json;q=0.5')
+	assert sse_preferred.json
+	assert sse_preferred.sse
+	assert sse_preferred.prefers_sse()
+	equal := accept_modes_for('application/json, text/event-stream')
+	assert equal.json
+	assert equal.sse
+	assert !equal.prefers_sse()
 }

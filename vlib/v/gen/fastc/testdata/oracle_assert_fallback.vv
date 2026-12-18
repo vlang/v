@@ -1,0 +1,32 @@
+module main
+fn fail() !int { return error("entry missing") }
+fn negative() int {
+	return fail() or {
+		assert err.msg() == "entry missing"
+		-1
+	}
+}
+fn positive() int {
+	return fail() or {
+		assert err.msg() == "entry missing", "unexpected error"
+		+42
+	}
+}
+fn dereferenced(default &int) int {
+	return fail() or {
+		assert err.msg() == "entry missing"
+		*default
+	}
+}
+fn main() {
+	default := 42
+	assert negative() == -1
+	assert positive() == 42
+	assert dereferenced(&default) == 42
+	assert (20
+		+ 22) == 42
+	bytes := 20
+		+ 22
+	assert bytes == 42
+	println("assert fallback boundaries work")
+}

@@ -1,0 +1,9 @@
+module main
+fn main() {
+	value := 21
+	first := fn /* /*/ [value] () int { return value + 1 }
+	second := fn /* //*/ [value] () int { return value * 2 }
+	assert first() == 22
+	assert second() == 42
+	println("capture comment closures work")
+}

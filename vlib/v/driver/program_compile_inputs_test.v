@@ -5,18 +5,25 @@ import time
 import v.modulecache
 
 fn test_compiled_sources_are_the_operands_that_a_compiler_knows_as_sources() {
-	assert v3_compiled_sources(['-O2', '-o', 'out', 'src.c', '/cache/module.o', '-I', '/inc/extra.c',
+	assert v_compiled_sources(['-O2', '-o', 'out', 'src.c', '/cache/module.o', '-I', '/inc/extra.c',
 		'-lm', '-x', 'objective-c', 'main.m', '-x', 'none', '-MF', 'deps.d', '-include', '/inc/force.h',
 		'/lib/libfoo.a']) == ['src.c', 'main.m']
-	assert v3_compiled_sources(['-o', 'out', '/cache/main.o', '/cache/os.o', '-lm']) == []
+	assert v_compiled_sources(['-o', 'out', '/cache/main.o', '/cache/os.o', '-lm']) == []
+	// A language given with `-x` makes a header, or any other operand, a unit of its own.
+	assert v_compiled_sources(['-o', 'out', 'src.c', '-x', 'c', '/p/native.h', '-x', 'none',
+		'/lib/libfoo.a']) == ['src.c', '/p/native.h']
+	assert v_compiled_sources(['-xc', 'native.inc', '-xnone', 'src.c']) == [
+		'native.inc',
+		'src.c',
+	]
 }
 
 fn test_dependency_file_names_what_a_compiler_read() {
 	text := 'out: src.c /usr/include/stdio.h \\\n /usr/include/with\\ space.h \\\n  /usr/include/hash\\#mark.h /usr/include/dollar$$.h\n\n/usr/include/stdio.h:\n'
-	assert v3_parse_dependency_file(text) == ['src.c', '/usr/include/stdio.h',
+	assert v_parse_dependency_file(text) == ['src.c', '/usr/include/stdio.h',
 		'/usr/include/with space.h', '/usr/include/hash#mark.h', '/usr/include/dollar$.h']
-	assert v3_parse_dependency_file('') == []
-	assert v3_parse_dependency_file('out.o: \\\r\n a.c b.h\r\n') == ['a.c', 'b.h']
+	assert v_parse_dependency_file('') == []
+	assert v_parse_dependency_file('out.o: \\\r\n a.c b.h\r\n') == ['a.c', 'b.h']
 }
 
 fn test_include_search_is_read_from_what_a_compiler_prints() {
@@ -32,7 +39,7 @@ ignoring duplicate directory "/usr/include"
 End of search list.
 # 0 "/dev/null"
 '
-	search := v3_parse_include_search(gcc) or {
+	search := v_parse_include_search(gcc) or {
 		assert false, 'the search list of GCC is not read'
 		return
 	}
@@ -47,7 +54,7 @@ End of search list.
  /Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks (framework directory)
 End of search list.
 '
-	frameworks := v3_parse_include_search(clang) or {
+	frameworks := v_parse_include_search(clang) or {
 		assert false, 'the search list of Clang is not read'
 		return
 	}
@@ -58,9 +65,9 @@ End of search list.
 		'/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk/System/Library/Frameworks',
 	]
 	// An answer without its end is none, and neither is one in another language.
-	assert v3_parse_include_search('#include <...> search starts here:\n /usr/include\n') == none
-	assert v3_parse_include_search('#include <...> Suche beginnt hier:\n /usr/include\nEnde der Suchliste.\n') == none
-	assert v3_include_search_args(['-O2', '-o', 'out', 'src.c', '-I/a', '-I', '/b', '-isystem',
+	assert v_parse_include_search('#include <...> search starts here:\n /usr/include\n') == none
+	assert v_parse_include_search('#include <...> Suche beginnt hier:\n /usr/include\nEnde der Suchliste.\n') == none
+	assert v_include_search_args(['-O2', '-o', 'out', 'src.c', '-I/a', '-I', '/b', '-isystem',
 		'/c', '-lm', '-std=gnu11', '-m64', '-nostdinc', '-Wl,-s', '-D', 'X=1', '-MF', '-Iignored',
 		'-iframework', '/f']) == ['-I/a', '-I', '/b', '-isystem', '/c', '-std=gnu11', '-m64',
 		'-nostdinc', '-iframework', '/f']
@@ -79,29 +86,29 @@ const char *text = "#include \"in_a_string.h\"";
 #include MACRO_NAME
 #include "local.h"
 '
-	// What a file asks `__has_include` about is told by v3_has_include_names.
-	assert v3_quoted_include_names(source) == ['local.h', 'sub/other.h', 'next.h', 'objc.h']
+	// What a file asks `__has_include` about is told by v_has_include_names.
+	assert v_quoted_include_names(source) == ['local.h', 'sub/other.h', 'next.h', 'objc.h']
 }
 
 fn test_include_names_of_a_framework_are_those_of_its_headers() {
-	assert v3_include_name_below('sys/types.h', false) or { '' } == 'sys/types.h'
-	assert v3_include_name_below('Cocoa.framework/Headers/Cocoa.h', true) or { '' } == 'Cocoa/Cocoa.h'
-	assert v3_include_name_below('A.framework/Versions/C/Headers/sub/b.h', true) or { '' } == 'A/sub/b.h'
-	assert v3_include_name_below('A.framework/PrivateHeaders/p.h', true) or { '' } == 'A/p.h'
-	assert v3_include_name_below('A.framework/Resources/x.h', true) == none
-	assert v3_include_name_below('plain/x.h', true) == none
-	assert v3_include_path_below('Cocoa/Cocoa.h', true) or { '' } == 'Cocoa.framework/Headers/Cocoa.h'
-	assert v3_include_path_below('A/sub/b.h', false) or { '' } == 'A/sub/b.h'
-	assert v3_include_path_below('stdio.h', true) == none
+	assert v_include_name_below('sys/types.h', false) or { '' } == 'sys/types.h'
+	assert v_include_name_below('Cocoa.framework/Headers/Cocoa.h', true) or { '' } == 'Cocoa/Cocoa.h'
+	assert v_include_name_below('A.framework/Versions/C/Headers/sub/b.h', true) or { '' } == 'A/sub/b.h'
+	assert v_include_name_below('A.framework/PrivateHeaders/p.h', true) or { '' } == 'A/p.h'
+	assert v_include_name_below('A.framework/Resources/x.h', true) == none
+	assert v_include_name_below('plain/x.h', true) == none
+	assert v_include_path_below('Cocoa/Cocoa.h', true) or { '' } == 'Cocoa.framework/Headers/Cocoa.h'
+	assert v_include_path_below('A/sub/b.h', false) or { '' } == 'A/sub/b.h'
+	assert v_include_path_below('stdio.h', true) == none
 }
 
 fn test_header_inputs_record_only_compiler_reported_paths() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_opaque_headers_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_opaque_headers_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'opaque.h')
 	os.write_file(header, '#include "not_reported.h"\n__DATE__\n')!
-	inputs := v3_header_inputs([header], '', time.utc().unix() + 10)
+	inputs := v_header_inputs([header], '', time.utc().unix() + 10)
 	assert inputs.files == [header]
 	assert inputs.missing.len == 0
 	assert !inputs.mentions_time
@@ -113,7 +120,7 @@ fn test_headers_that_a_compiler_read_are_inputs_of_its_executable() {
 		return
 	}
 	compiler := os.find_abs_path_of_executable('cc') or { return }
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_compile_inputs_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_compile_inputs_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -131,24 +138,24 @@ fn test_headers_that_a_compiler_read_are_inputs_of_its_executable() {
 	os.write_file(os.join_path(build_dir, 'src.c'), unit)!
 	manager := modulecache.new_manager(os.join_path(root, 'cache'), 'salt', true, '', '')
 	args := ['-I${first}', '-I', second, '-I${absent}', '-o', 'out', 'src.c', '-MD', '-MF',
-		v3_program_dependency_file]
+		v_program_dependency_file]
 	compiled := os.exec([compiler, '-I${first}', '-I', second, '-I${absent}', '-o',
 		os.join_path(build_dir, 'out'), os.join_path(build_dir, 'src.c'), '-MD', '-MF',
-		os.join_path(build_dir, v3_program_dependency_file)])
+		os.join_path(build_dir, v_program_dependency_file)])
 	assert compiled.exit_code == 0, compiled.output
 	if modulecache.file_metadata_signature(header) == '' {
 		// This file system cannot tell a later edit apart: nothing is kept for it.
 		return
 	}
 	// The compiler is asked once where it searches, in a language that is read here.
-	search := v3_include_search(&manager, compiler, args, build_dir) or {
+	search := v_include_search(&manager, compiler, args, build_dir) or {
 		assert false, 'the compiler does not tell where it searches'
 		return
 	}
 	assert first in search.dirs && second in search.dirs && absent in search.absent
 	assert search.dirs.index(first) < search.dirs.index(second)
 	assert os.ls(manager.dir)!.filter(it.starts_with('include_search_')).len == 1
-	again := v3_include_search(&manager, compiler, args, build_dir) or {
+	again := v_include_search(&manager, compiler, args, build_dir) or {
 		assert false, 'the answer of the compiler is not kept'
 		return
 	}
@@ -225,23 +232,23 @@ fn test_an_executable_is_not_kept_of_a_compilation_that_cannot_be_repeated() {
 }
 
 fn test_parts_of_the_name_of_a_time_macro_are_the_words_that_can_be_pasted_to_it() {
-	assert v3_c_time_name_parts('const char *t = JOIN(__TI, ME__);') == ['ME__', '__TI']
+	assert v_c_time_name_parts('const char *t = JOIN(__TI, ME__);') == ['ME__', '__TI']
 	// A comment, a literal and a number hold no identifier, and a longer word
 	// is no part of a name.
-	assert v3_c_time_name_parts('/* __TI ME__ */ // __DA\nconst char *t = "__TI"; char c = \'_\'; int __TIMER, x__TI, n = 0x__TI, m = 1\'000;') == []
-	assert v3_c_time_name_parts('int _ = 1, T, I, M, E;') == ['E', 'I', 'M', 'T', '_']
+	assert v_c_time_name_parts('/* __TI ME__ */ // __DA\nconst char *t = "__TI"; char c = \'_\'; int __TIMER, x__TI, n = 0x__TI, m = 1\'000;') == []
+	assert v_c_time_name_parts('int _ = 1, T, I, M, E;') == ['E', 'I', 'M', 'T', '_']
 	// A line that a backslash continues is two words here, and one name there.
-	assert v3_c_time_name_parts('__TI\\\nME__') == ['ME__', '__TI']
-	assert v3_c_time_name_parts('__TIME__ __DATE__') == []
-	assert v3_time_names_can_be_built(['ME__', '__TI'])
-	assert v3_time_names_can_be_built(['E', 'I', 'M', 'T', '_'])
-	assert v3_time_names_can_be_built(['DATE', '__'])
-	assert v3_time_names_can_be_built(['STAMP__', '__TIME'])
+	assert v_c_time_name_parts('__TI\\\nME__') == ['ME__', '__TI']
+	assert v_c_time_name_parts('__TIME__ __DATE__') == []
+	assert v_time_names_can_be_built(['ME__', '__TI'])
+	assert v_time_names_can_be_built(['E', 'I', 'M', 'T', '_'])
+	assert v_time_names_can_be_built(['DATE', '__'])
+	assert v_time_names_can_be_built(['STAMP__', '__TIME'])
 	// What the headers of a C library hold as words of their own makes no name.
-	assert !v3_time_names_can_be_built(['A', 'T', '__', '__T'])
-	assert !v3_time_names_can_be_built(['E', 'P', 'S', 'T', '_D', '_T'])
-	assert !v3_time_names_can_be_built(['__TI'])
-	assert !v3_time_names_can_be_built([]string{})
+	assert !v_time_names_can_be_built(['A', 'T', '__', '__T'])
+	assert !v_time_names_can_be_built(['E', 'P', 'S', 'T', '_D', '_T'])
+	assert !v_time_names_can_be_built(['__TI'])
+	assert !v_time_names_can_be_built([]string{})
 	mut inputs := V3HeaderInputs{}
 	inputs.add_time_of('#define HEAD __TI\n')
 	inputs.add_time_of('const char *t = JOIN(HEAD, ME__);\n')
@@ -250,7 +257,7 @@ fn test_parts_of_the_name_of_a_time_macro_are_the_words_that_can_be_pasted_to_it
 	assert inputs.mentions_time
 	// The parts are written down with the headers, and read back.
 	mut read_back := V3HeaderInputs{}
-	for line in v3_header_inputs_text(&inputs).split_into_lines() {
+	for line in v_header_inputs_text(&inputs).split_into_lines() {
 		assert read_back.read_line(line)
 	}
 	assert read_back.time_parts == inputs.time_parts && read_back.mentions_time
@@ -266,6 +273,12 @@ fn test_header_existence_probe_accepts_clang_and_tcc_dependency_modes() {
 	if os.is_file(tcc) { compilers << tcc }
 	for compiler in compilers {
 		assert checker_fixture_header_exists('<stdio.h>', @FILE, compiler), compiler
-		assert !checker_fixture_header_exists('<v3_header_probe_missing_6811.h>', @FILE, compiler), compiler
+		assert !checker_fixture_header_exists('<v_header_probe_missing_6811.h>', @FILE, compiler), compiler
 	}
+}
+
+fn test_compile_time_scan_ignores_string_literals_and_comments() {
+	assert v_c_mentions_compile_time('static const char *now = __TIMESTAMP__;')
+	assert !v_c_mentions_compile_time('const char *name = "__TIMESTAMP__"; /* __DATE__ */')
+	assert v_headerless_c_cache_issue(['-DNOW=__TIME__'], 'unit.c', '.', 'unit.o: unit.c', '').contains('time of its compilation')
 }

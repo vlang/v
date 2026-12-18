@@ -55,12 +55,12 @@ pub fn (mut rb RingBuffer[T]) pop_many(n u64) ![]T {
 }
 
 // is_empty returns `true` if the ring buffer is empty, `false` otherwise.
-pub fn (rb RingBuffer[T]) is_empty() bool {
+pub fn (rb &RingBuffer[T]) is_empty() bool {
 	return rb.reader == rb.writer // if reader equals writer it means that no value to read has been written before. It follows that the buffer is empty.
 }
 
 // is_full returns `true` if the ring buffer is full, `false` otherwise.
-pub fn (rb RingBuffer[T]) is_full() bool {
+pub fn (rb &RingBuffer[T]) is_full() bool {
 	if rb.writer + 1 == rb.reader {
 		return true
 	} else if rb.writer == rb.content.len - 1 && rb.reader == 0 {
@@ -71,7 +71,7 @@ pub fn (rb RingBuffer[T]) is_full() bool {
 }
 
 // capacity returns the capacity of the ring buffer.
-pub fn (rb RingBuffer[T]) capacity() int {
+pub fn (rb &RingBuffer[T]) capacity() int {
 	return rb.content.cap - 1 // reduce by one because of the extra element explained in function `new_ringbuffer()`
 }
 
@@ -82,28 +82,16 @@ pub fn (mut rb RingBuffer[T]) clear() {
 	}
 }
 
-// occupied returns the occupied capacity of the buffer.
-pub fn (rb RingBuffer[T]) occupied() int {
-	mut reader := rb.reader
-	mut v := 0
-	if rb.is_empty() {
-		return v
+// occupied returns the number of buffered elements in constant time.
+pub fn (rb &RingBuffer[T]) occupied() int {
+	if rb.writer >= rb.reader {
+		return rb.writer - rb.reader
 	}
-	for {
-		reader++
-		if reader > rb.content.len - 1 {
-			reader = 0
-		}
-		v++
-		if reader == rb.writer {
-			break
-		}
-	}
-	return v
+	return rb.content.len - rb.reader + rb.writer
 }
 
 // remaining returns the remaining capacity of the buffer.
-pub fn (rb RingBuffer[T]) remaining() int {
+pub fn (rb &RingBuffer[T]) remaining() int {
 	return rb.capacity() - rb.occupied()
 }
 

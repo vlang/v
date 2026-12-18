@@ -130,6 +130,10 @@ pub fn query_unescape(s string) !string {
 	return unescape(s, .encode_query_component)
 }
 
+fn query_unescape_for_parse_query(s string) !string {
+	return unescape_with_query_compatibility(s, .encode_query_component, true)
+}
+
 // path_unescape does the inverse transformation of path_escape,
 // converting each 3-byte encoded substring of the form '%AB' into the
 // hex-decoded byte 0xAB. It returns an error if any % is not followed
@@ -144,7 +148,13 @@ pub fn path_unescape(s string) !string {
 // unescape unescapes a string; the mode specifies
 // which section of the URL string is being unescaped.
 fn unescape(s_ string, mode EncodingMode) !string {
+	return unescape_with_query_compatibility(s_, mode, false)
+}
+
+fn unescape_with_query_compatibility(s_ string, mode EncodingMode, preserve_parse_query_literals bool) !string {
 	mut s := s_
+	mut repaired := strings.new_builder(0)
+	mut pending_write_pos := 0
 	// Count %, check that they're well-formed.
 	mut n := 0
 	mut has_plus := false
@@ -157,10 +167,20 @@ fn unescape(s_ string, mode EncodingMode) !string {
 				}
 				n++
 				if i + 2 >= s.len || !ishex(s[i + 1]) || !ishex(s[i + 2]) {
-					if mode == .encode_query_component && i + 1 < s.len {
-						s = s[..i] + '%25' + s[(i + 1)..]
-						i += 4 // skip the %25 and the next character
-						continue
+					if preserve_parse_query_literals && mode == .encode_query_component
+						&& i + 1 < s.len {
+						// `%c` is a formatter marker as well as a hex prefix; preserve it
+						// only when the following pair is not a valid escape.
+						is_format_marker := s[i + 1] == `c`
+							&& (i + 2 >= s.len || !ishex(s[i + 2]))
+						if !ishex(s[i + 1]) || is_format_marker {
+							repaired.write_string(s[pending_write_pos..i])
+							repaired.write_string('%25')
+							repaired.write_byte(s[i + 1])
+							pending_write_pos = i + 2
+							i += 2
+							continue
+						}
 					}
 					s = s[i..]
 					if s.len > 3 {
@@ -174,8 +194,7 @@ fn unescape(s_ string, mode EncodingMode) !string {
 				// But https://tools.ietf.org/html/rfc6874#section-2
 				// introduces %25 being allowed to escape a percent sign
 				// in IPv6 scoped-address literals. Yay.
-				if i + 3 >= s.len && mode == .encode_host && unhex(s[i + 1]) < 8
-					&& s[i..i + 3] != '%25' {
+				if mode == .encode_host && unhex(s[i + 1]) < 8 && s[i..i + 3] != '%25' {
 					return error(error_msg(err_msg_escape, s[i..i + 3]))
 				}
 				if mode == .encode_zone {
@@ -208,6 +227,11 @@ fn unescape(s_ string, mode EncodingMode) !string {
 			}
 		}
 	}
+	if pending_write_pos > 0 {
+		repaired.write_string(s[pending_write_pos..])
+		// A repair can expose an adjacent literal `%`; validate the composed bytes again.
+		return unescape(repaired.str(), mode)
+	}
 	if n == 0 && !has_plus {
 		return '${s}' // TODO: `return s` once an autofree bug is fixed
 	}
@@ -222,18 +246,19 @@ fn unescape(s_ string, mode EncodingMode) !string {
 				if i + 2 >= s.len {
 					return error(error_msg('unescape: invalid escape sequence', ''))
 				}
-				t.write_string(((unhex(s[i + 1]) << u8(4)) | unhex(s[i + 2])).ascii_str())
+				// write_byte avoids a 2-byte malloc per decoded byte from ascii_str().
+				t.write_byte((unhex(s[i + 1]) << u8(4)) | unhex(s[i + 2]))
 				i += 2
 			}
 			`+` {
 				if mode == .encode_query_component {
-					t.write_string(' ')
+					t.write_byte(` `)
 				} else {
-					t.write_string('+')
+					t.write_byte(`+`)
 				}
 			}
 			else {
-				t.write_string(s[i].ascii_str())
+				t.write_byte(s[i])
 			}
 		}
 	}
@@ -519,8 +544,9 @@ fn parse_url(rawurl string, via_request bool) !URL {
 			}
 		}
 	}
-	if ((url.scheme != '' || !via_request) && !rest.starts_with('///')) && rest.starts_with('//')
-		&& rest.len > 2 {
+	// A scheme-less `//` stays a path, so a request for `//` can still be served.
+	if (url.scheme != '' || (!via_request && !rest.starts_with('///'))) && rest.starts_with('//')
+		&& (rest.len > 2 || url.scheme != '') {
 		authority, r := split(rest[2..], `/`, false)
 		rest = r
 		a := parse_authority(authority)!
@@ -628,14 +654,20 @@ pub fn (mut u URL) set_path(p string) !bool {
 // In general, code should call escaped_path instead of
 // reading u.raw_path directly.
 pub fn (u &URL) escaped_path() string {
-	if u.raw_path != '' && valid_encoded_path(u.raw_path) {
-		unescape(u.raw_path, .encode_path) or { return '' }
+	if u.raw_path != '' && valid_encoded_path(u.raw_path)
+		&& raw_path_decodes_to(u.raw_path, u.path) {
 		return u.raw_path
 	}
 	if u.path == '*' {
 		return '*' // don't escape (Issue 11202)
 	}
 	return escape(u.path, .encode_path)
+}
+
+// raw_path_decodes_to reports whether raw_path is a valid escaping of path.
+fn raw_path_decodes_to(raw_path string, path string) bool {
+	decoded := unescape(raw_path, .encode_path) or { return false }
+	return decoded == path
 }
 
 // valid_encoded_path reports whether s is a valid encoded path.
@@ -809,12 +841,12 @@ fn parse_query_values(mut m Values, query string) !bool {
 			value = key[i + 1..]
 			key = key[..i]
 		}
-		k := query_unescape(key) or {
+		k := query_unescape_for_parse_query(key) or {
 			had_error = true
 			continue
 		}
 		key = k
-		v := query_unescape(value) or {
+		v := query_unescape_for_parse_query(value) or {
 			had_error = true
 			continue
 		}
@@ -875,7 +907,11 @@ fn resolve_path(base string, ref string) string {
 	}
 	mut dst := []string{}
 	src := full.split('/')
-	for _, elem in src {
+	for i, elem in src {
+		// The root slash is added below. All other empty segments belong to the path.
+		if i == 0 && elem == '' {
+			continue
+		}
 		match elem {
 			'.' {
 				// drop
@@ -895,7 +931,7 @@ fn resolve_path(base string, ref string) string {
 		// Add final slash to the joined path.
 		dst << ''
 	}
-	return '/' + dst.join('/').trim_left('/')
+	return '/' + dst.join('/')
 }
 
 // is_abs reports whether the URL is absolute.
@@ -913,11 +949,13 @@ pub fn (u &URL) parse(ref string) !URL {
 }
 
 // resolve_reference resolves a URI reference to an absolute URI from
-// an absolute base URI u, per RFC 3986 Section 5.2. The URI reference
+// an absolute base URI u, per RFC 3986 Section 5.2. A reference without a path
+// or query inherits the base query. A bare `?` sets an empty query. The URI reference
 // may be relative or absolute. resolve_reference always returns a new
 // URL instance, even if the returned URL is identical to either the
 // base or reference. If ref is an absolute URL, then resolve_reference
 // ignores base and returns a copy of ref.
+// Resolving dot segments preserves empty segments, including those next to the root.
 pub fn (u &URL) resolve_reference(ref &URL) !URL {
 	mut url := *ref
 	if ref.scheme == '' {
@@ -937,7 +975,8 @@ pub fn (u &URL) resolve_reference(ref &URL) !URL {
 		url.path = ''
 		return url
 	}
-	if ref.path == '' && ref.raw_query == '' {
+	if ref.path == '' && !ref.force_query && ref.raw_query == '' {
+		url.force_query = u.force_query
 		url.raw_query = u.raw_query
 		if ref.fragment == '' {
 			url.fragment = u.fragment
@@ -1015,10 +1054,12 @@ pub fn split_host_port(hostport string) (string, string) {
 
 // valid_userinfo reports whether s is a valid userinfo string per RFC 3986
 // Section 3.2.1:
+// ```
 // userinfo    = *( unreserved / pct-encoded / sub-delims / ':' )
 // unreserved  = ALPHA / DIGIT / '-' / '.' / '_' / '~'
 // sub-delims  = '!' / '$' / '&' / ''' / '(' / ')'
-// / '*' / '+' / ',' / ';' / '='
+//             / '*' / '+' / ',' / ';' / '='
+// ```
 //
 // It doesn't validate pct-encoded. The caller does that via fn unescape.
 pub fn valid_userinfo(s string) bool {

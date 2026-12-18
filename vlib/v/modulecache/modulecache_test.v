@@ -3,6 +3,7 @@ module modulecache
 import os
 import time
 import crypto.sha256
+import v.cmdexec
 import v.flat
 import v.parser
 import v.pref
@@ -10,7 +11,7 @@ import v.types as vtypes
 import v.util.cache_refresh
 
 fn test_delegated_compilers_share_the_primary_isolated_cache() {
-	root := os.join_path(os.vtmp_dir(), 'v3_primary_isolated_cache_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_primary_isolated_cache_${os.getpid()}')
 	previous := os.environ()
 	defer {
 		for name in ['V3CACHE', 'VTMP', 'V3_TEST_ISOLATE_CACHE', 'VEXE', 'V3_PRIMARY_VEXE'] {
@@ -34,17 +35,20 @@ fn test_delegated_compilers_share_the_primary_isolated_cache() {
 }
 
 fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
-	primary := os.real_path(@VEXE)
-	vroot := os.dir(primary)
-	root := os.join_path(os.vtmp_dir(), 'v3_ownership_dispatch_${os.getpid()}')
-	name := 'vup_ownership_${os.getpid()}'
+	vroot := os.real_path(@VEXEROOT)
+	// The isolated cache adds two directory hashes and temporary object names.
+	// Use the system temp folder to keep those paths outside the nested test session.
+	root := os.join_path(os.temp_dir(), 'v3own_${os.getpid()}')
+	// Mark this temporary vlib module as test data, not a library inventory entry.
+	name := 'tests_o_${os.getpid()}'
 	module_root := os.join_path(vroot, 'vlib', name)
 	os.mkdir_all(module_root)!
 	os.mkdir_all(root)!
+	views := ['vlib', 'thirdparty']
 	previous := os.environ()
 	variables := ['V3CACHE', 'VTMP', 'V3_TEST_ISOLATE_CACHE', 'VEXE', 'V3_PRIMARY_VEXE', 'VFLAGS',
 		'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_REFRESH_ENTRY',
-		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC', 'V_MACOS_V3_NO_FALLBACK']
+		'V3_CACHE_REFRESH_PROJECT_FLAGS', 'V_SKIP_VVMRC', 'VTOOLS_CACHE_DIR']
 	defer {
 		for variable in variables {
 			if variable in previous {
@@ -53,18 +57,44 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 				os.unsetenv(variable)
 			}
 		}
+		// Remove the directory links before cleaning up the fixture.
+		for directory in views {
+			link := os.join_path(root, directory)
+			if os.is_link(link) { os.rm(link) or {} }
+		}
 		os.rmdir_all(module_root) or {}
 		os.rmdir_all(root) or {}
 	}
+	// Refresh finds modules and bundled TinyCC beside the launcher. Link their
+	// directories into the fixture so the private launcher can stay outside the checkout.
+	mut staged := true
+	for directory in views {
+		os.symlink(os.join_path(vroot, directory), os.join_path(root, directory)) or {
+			staged = false
+			break
+		}
+	}
+	mut primary := os.real_path(@VEXE)
+	if staged {
+		// Keep the on-demand ownership compiler build in non-production mode.
+		primary = os.join_path(os.real_path(root), 'v' + $if windows { '.exe' } $else { '' })
+		build := cmdexec.run_in_merged_with_env(@VEXE, ['-gc', 'none', '-d', 'skip_fastc', '-o',
+			primary, os.join_path(vroot, 'cmd', 'v')], vroot, {
+			'VFLAGS': ''
+		})
+		assert build.exit_code == 0, build.output
+	}
+	cache_vroot := if staged { os.real_path(root) } else { vroot }
 	os.unsetenv('V3CACHE')
-	os.setenv('VTMP', os.join_path(root, 'cache'), true)
+	os.setenv('VTMP', root, true)
 	os.setenv('V3_TEST_ISOLATE_CACHE', '1', true)
 	os.setenv('VEXE', primary, true)
+	// Avoid queuing the fixture's compiler behind other test workers.
+	os.setenv('VTOOLS_CACHE_DIR', os.join_path(root, 'tools'), true)
 	// A fresh primary invocation must replace an unrelated parent's identity,
 	// and its ownership helper must retain that replacement after exec.
 	os.setenv('V3_PRIMARY_VEXE', os.join_path(root, 'stale-parent'), true)
 	os.setenv('V_SKIP_VVMRC', '1', true)
-	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
 	for variable in ['VFLAGS', 'CFLAGS', 'LDFLAGS', 'V3_CACHE_REFRESH', 'V3_CACHE_REFRESH_ENTRY',
 		'V3_CACHE_REFRESH_PROJECT_FLAGS'] {
 		os.unsetenv(variable)
@@ -74,39 +104,57 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 	entry := os.join_path(root, 'main.v')
 	os.write_file(entry, 'import ${name}\nfn main() { println(${name}.value())\n' +
 		'println(\$env("VEXE"))\nprintln(\$env("V3_PRIMARY_VEXE")) }\n')!
+	sanitizer_glibc := $if linux && glibc ? {
+		os.getenv('GITHUB_JOB') in ['sanitize-address-clang-without-gc', 'sanitize-memory-clang']
+	} $else {
+		false
+	}
+	program := os.join_path(root, 'program' + $if windows { '.exe' } $else { '' })
 	mut builds := [][]string{}
 	for mode in ['-ownership', '-autofree'] {
 		for prod in [false, true] {
-			mut args := ['-cc', 'cc', '-gc', 'none', mode]
-			if prod { args << '-prod' }
-			args << ['-o', os.join_path(root, 'program'), 'run', entry]
+			// Bundled TinyCC rejects -prod, so exercise the Windows production
+			// dispatch with GCC.
+			cc := $if windows { if prod { 'gcc' } else { 'tcc' } } $else { 'cc' }
+			mut args := ['-cc', cc, '-gc', 'none', mode]
+			if sanitizer_glibc { args << '-glibc' }
+			if prod {
+				// Exercise production cache records without optimizing the fixture.
+				args << ['-prod', '-no-prod-options', '-cflags', '-O0']
+			}
+			args << ['-o', program, 'run', entry]
 			cold := os.exec([primary, ...args])
 			assert cold.exit_code == 0, cold.output
 			lines := cold.output.trim_space().split_into_lines()
 			assert lines.len >= 3 && lines.last() == primary, cold.output
 			helper := lines[lines.len - 2]
 			assert helper != primary && helper.contains('v3_ownership') && os.is_file(helper), cold.output
-			matching := cache_refresh.collect(vroot, primary)!.filter(it.module == name
+			matching := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name
 				&& mode in it.args && ('-prod' in it.args) == prod)
-			if mode == '-autofree' {
-				// Autofree keeps full local metadata in a monolithic build.
+			if mode == '-autofree' || prod || $if windows { true } $else { false } {
+				// Autofree builds are monolithic. Production builds bypass the module
+				// cache so that the C optimizer can inline imported bodies. Windows
+				// builds cache no module objects: the bundled TinyCC caches them only
+				// on Linux and macOS, and MinGW gcc is outside the native cache contract.
 				assert matching.len == 0
 			} else {
-				assert matching.len > 0
+				assert matching.len > 0, 'missing cache records from ${mode} (prod=${prod}): ${cold.output}'
 			}
-			assert cache_refresh.collect(vroot, helper)!.len == 0
+			assert cache_refresh.collect(cache_vroot, helper)!.len == 0
 			builds << args
 		}
 	}
-	requests := cache_refresh.collect(vroot, primary)!.filter(it.module == name)
-	assert requests.len == builds.filter('-ownership' in it).len, requests.str()
+	requests := cache_refresh.collect(cache_vroot, primary)!.filter(it.module == name)
+	// Only the development -ownership build caches the module.
+	expected_requests := $if windows { 0 } $else { 1 }
+	assert requests.len == expected_requests, requests.str()
 	os.write_file(source, 'module ${name}\npub fn value() int { return 2 }\n')!
 	cache_refresh.refresh(primary, requests)!
 	for args in builds {
 		warm := os.exec([primary, ...args[..args.len - 2], '-show-timings', entry])
 		assert warm.exit_code == 0, warm.output
 		assert !warm.output.contains('Caching module '), warm.output
-		run := os.exec([os.join_path(root, 'program')])
+		run := os.exec([program])
 		assert run.exit_code == 0, run.output
 		lines := run.output.trim_space().split_into_lines()
 		assert lines.len == 3 && lines[0] == '2' && lines.last() == primary, run.output
@@ -114,7 +162,7 @@ fn test_ownership_dispatch_refreshes_the_primary_isolated_cache() ! {
 }
 
 fn test_cached_vmod_roots_stop_at_project_boundaries() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_vmod_boundary_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_vmod_boundary_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -144,7 +192,7 @@ fn test_cached_vmod_roots_stop_at_project_boundaries() {
 }
 
 fn test_cached_relative_flag_paths_preserve_path_selection_expressions() {
-	base_dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_flags')
+	base_dir := os.join_path(os.vtmp_dir(), 'v_modulecache_flags')
 	value := r"darwin -I$when_first_existing('/opt/local/include','/opt/homebrew/include') -L$first_existing('/opt/local/lib','/opt/homebrew/lib')"
 	assert cached_resolve_flag_value(value, '', os.join_path(base_dir, 'source.v')) == value
 }
@@ -152,11 +200,199 @@ fn test_cached_relative_flag_paths_preserve_path_selection_expressions() {
 fn test_cached_dependency_inputs_restore_empty_variable_value() {
 	expected_head := 'format=test\n'
 	stamp := expected_head + 'dependency=fixed\tvalue\n' + 'dependency=external-root-owner:c:0\t\n'
-	restored := cached_dependency_inputs_from_stamp(stamp, expected_head, {
+	restored := cached_dependency_inputs_from_stamp('', stamp, expected_head, {
 		'fixed': 'value'
 	}, ['external-root-owner:']) or { panic('expected cache dependency restore') }
 	assert 'external-root-owner:c:0' in restored
 	assert restored['external-root-owner:c:0'] == ''
+}
+
+// Stamps name the headers in the cache relative to it, so a copy of the cache at
+// another path stays valid, while a changed header still invalidates it.
+fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_relocated_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	original := os.join_path(root, 'original')
+	copy := os.join_path(root, 'copy')
+	os.mkdir_all(original)!
+	os.write_file(os.join_path(original, 'dep.vh'), 'pub fn f()\n')!
+	signature := file_signature(os.join_path(original, 'dep.vh'))
+	stamp := object_entry_stamp(original, 'salt', 'source', {
+		os.join_path(original, 'dep.vh'): signature
+	}, 'compile')
+	assert stamp.contains('dependency=${cache_dir_dependency_prefix}dep.vh\t')
+	assert !stamp.contains(original)
+	expected := entry_stamp('salt', 'source')
+	assert object_stamp_valid(original, stamp, expected)
+	os.cp_all(original, copy, true)!
+	os.rmdir_all(original)!
+	assert object_stamp_valid(copy, stamp, expected)
+	assert object_stamp_dependencies_match(copy, stamp, {
+		os.join_path(copy, 'dep.vh'): signature
+	})
+	assert cgen_entry_stamp(original, 'salt', 'source', {
+		os.join_path(original, 'dep.vh'): signature
+	}, 'generation') == cgen_entry_stamp(copy, 'salt', 'source', {
+		os.join_path(copy, 'dep.vh'): signature
+	}, 'generation')
+	os.write_file(os.join_path(copy, 'dep.vh'), 'pub fn f(x int)\n')!
+	assert !object_stamp_valid(copy, stamp, expected)
+}
+
+fn test_object_stamp_lines_are_all_checked() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_stamp_lines_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	mut inputs := map[string]string{}
+	for name in ['a.vh', 'b.vh', 'native.h'] {
+		path := os.join_path(root, name)
+		os.write_file(path, name)!
+		inputs[path] = file_signature(path)
+	}
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	expected := entry_stamp('salt', 'source')
+	assert object_stamp_valid(root, stamp, expected)
+	assert object_stamp_dependencies_match(root, stamp, inputs)
+	assert object_stamp_dependencies_match(root, stamp, map[string]string{})
+	lines := stamp.trim_right('\n').split('\n')
+	dependencies := lines.filter(it.starts_with('dependency='))
+	assert dependencies.len == 3
+	// The last line counts without its line end, too.
+	assert object_stamp_valid(root, stamp.trim_right('\n'), expected)
+	assert object_stamp_dependencies_match(root, stamp.trim_right('\n'), inputs)
+	for i, dependency in dependencies {
+		rest := lines.filter(it != dependency)
+		path := dependency.all_after('=').all_before('\t')
+		signature := dependency.all_after('\t').all_before('\t')
+		metadata := dependency.all_after_last('\t')
+		// Without it, with it twice, and with another signature.
+		assert object_stamp_valid(root, rest.join('\n') + '\n', expected)
+		assert !object_stamp_dependencies_match(root, rest.join('\n') + '\n', inputs), dependency
+		mut doubled := lines.clone()
+		doubled.insert(lines.index(dependency), dependency)
+		assert !object_stamp_dependencies_match(root, doubled.join('\n') + '\n', inputs), dependency
+		mut replaced := doubled.clone()
+		replaced.delete(lines.index(dependencies[(i + 1) % dependencies.len]) +
+			if lines.index(dependencies[(i + 1) % dependencies.len]) > lines.index(dependency) {
+				1
+			} else {
+				0
+			})
+		assert !object_stamp_dependencies_match(root, replaced.join('\n') + '\n', inputs), dependency
+		other := lines.map(if it == dependency {
+			'dependency=${path}\t0123\t${metadata}'
+		} else {
+			it
+		})
+		assert !object_stamp_dependencies_match(root, other.join('\n'), inputs), dependency
+		// Metadata that proves nothing leaves the decision to the contents.
+		unknown := lines.map(if it == dependency {
+			'dependency=${path}\t${signature}\t'
+		} else {
+			it
+		})
+		assert object_stamp_valid(root, unknown.join('\n'), expected), dependency
+		changed := lines.map(if it == dependency { 'dependency=${path}\t0123\tother' } else { it })
+		assert !object_stamp_valid(root, changed.join('\n'), expected), dependency
+		for broken in ['dependency=${path}', 'dependency=${path}\t${signature}',
+			'dependency=\t${signature}\t${metadata}', 'dependency=${path}\t\t${metadata}', 'other=1'] {
+			text := lines.map(if it == dependency { broken } else { it }).join('\n')
+			assert !object_stamp_valid(root, text, expected), broken
+			assert !object_stamp_dependencies_match(root, text, inputs), broken
+		}
+	}
+	compile := lines.filter(it.starts_with('compile='))[0]
+	for broken in [lines.filter(it != compile), [...lines, compile],
+		lines.map(if it == compile { 'compile=' } else { it })] {
+		assert !object_stamp_valid(root, broken.join('\n'), expected), broken.str()
+	}
+	assert !object_stamp_valid(root, stamp, entry_stamp('salt', 'other'))
+	os.write_file(os.join_path(root, 'b.vh'), 'changed')!
+	assert !object_stamp_valid(root, stamp, expected)
+}
+
+// Two programs can share an object only when the object's dependencies cover both builds.
+fn test_object_variants_keep_the_inputs_of_each_program() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_stamp_inputs_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	manager := Manager{
+		dir:            root
+		enabled:        true
+		salt:           'salt'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	source := os.join_path(root, 'lib.v')
+	os.write_file(source, 'module lib\n')!
+	mut inputs := map[string]string{}
+	for name in ['common', 'first', 'second'] {
+		path := os.join_path(root, '${name}.vh')
+		os.write_file(path, 'module ${name}\n')!
+		inputs[path] = file_signature(path)
+	}
+	common := os.join_path(root, 'common.vh')
+	first := os.join_path(root, 'first.vh')
+	second := os.join_path(root, 'second.vh')
+	first_program := {
+		common: inputs[common]
+		first:  inputs[first]
+	}
+	second_program := {
+		common: inputs[common]
+		second: inputs[second]
+	}
+	mut objects := []string{}
+	for program in [first_program, second_program] {
+		entry := manager.object_publish_entry('lib', [source], 'flags', program)
+		os.write_file(entry.object, 'object')!
+		manager.write_stamp('lib', [source], program, 'flags')!
+		objects << entry.object
+	}
+	assert objects[0] != objects[1]
+	for i, program in [first_program, second_program] {
+		entry := manager.reusable_object('lib', [source], 'flags', program) or {
+			panic('no object for ${program.keys()}')
+		}
+		assert entry.object == objects[i]
+	}
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	// A variant with more dependencies can serve a program without an exact variant.
+	combined := manager.object_publish_entry('lib', [source], 'flags', inputs)
+	os.write_file(combined.object, 'combined object')!
+	manager.write_stamp('lib', [source], inputs, 'flags')!
+	common_only := {
+		common: inputs[common]
+	}
+	reused := manager.reusable_object('lib', [source], 'flags', common_only) or {
+		panic('no object for common dependency')
+	}
+	assert reused.object == combined.object
+	other := manager.object_publish_entry('lib', [source], 'other flags', second_program)
+	os.write_file(other.object, 'other object')!
+	manager.write_stamp('lib', [source], second_program, 'other flags')!
+	assert manager.reusable_object('lib', [source], 'other flags', first_program) == none
+	separate := manager.reusable_object('lib', [source], 'other flags', second_program) or {
+		panic('no object for the other compiler flags')
+	}
+	assert separate.object == other.object
+	assert !os.read_file(other.object_stamp)!.contains('first.vh')
+	// A changed input invalidates the variants that used it and leaves the other variant usable.
+	os.write_file(first, 'module first\nfn changed() {}\n')!
+	assert manager.reusable_object('lib', [source], 'flags', first_program) == none
+	assert manager.reusable_object('lib', [source], 'flags', inputs) == none
+	surviving := manager.reusable_object('lib', [source], 'flags', second_program) or {
+		panic('the second variant should still be reusable')
+	}
+	assert surviving.object == objects[1]
+	os.write_file(source, 'module lib\nfn changed() {}\n')!
+	assert manager.reusable_object('lib', [source], 'flags', second_program) == none
 }
 
 fn test_native_declaration_api_macro_definition_is_not_localized() {
@@ -235,20 +471,22 @@ fn test_cached_file_line_uses_source_file_name() {
 	source := 'return [@FILE, @FILE_LINE, @LINE]'
 	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
 	rewritten := cached_embedded_source_paths(source, '', source_file, 5)
-	assert rewritten == "return ['${os.real_path(source_file)}', 'origin.v:5', '5']"
+	// The path is a V string literal, so a Windows `\` separator is escaped.
+	file_literal := os.real_path(source_file).replace('\\', '\\\\')
+	assert rewritten == "return ['${file_literal}', 'origin.v:5', '5']"
 }
 
 fn test_without_duplicate_static_string_definitions_keeps_new_literals() {
 	existing := '#include <Cocoa/Cocoa.h>
-static string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
+static string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
 static inline int native_value(void) { return 42; }
 '
-	source := 'static string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
-static string _v3_lit_1_44bd54d473cd3d44 = {"/", 1, 1};
+	source := 'static string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};
+static string _v_lit_1_44bd54d473cd3d44 = {"/", 1, 1};
 '
 	cleaned := without_duplicate_static_string_definitions(source, existing)
-	assert !cleaned.contains('_v3_lit_1_44bd55d473cd3ef7')
-	assert cleaned.contains('_v3_lit_1_44bd54d473cd3d44')
+	assert !cleaned.contains('_v_lit_1_44bd55d473cd3ef7')
+	assert cleaned.contains('_v_lit_1_44bd54d473cd3d44')
 }
 
 fn test_cached_runtime_literal_rewrite_preserves_const_storage_and_sharing() {
@@ -269,13 +507,13 @@ fn test_cached_runtime_literal_rewrite_preserves_const_storage_and_sharing() {
 }
 
 fn test_static_const_body_literals_are_preserved_and_deduplicated() {
-	first := 'static const string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
-	second := 'static const string _v3_lit_1_44bd54d473cd3d44 = {"/", 1, 1};\n'
-	source := first + second + 'void main__main(void) { println(_v3_lit_1_44bd54d473cd3d44); }\n'
+	first := 'static const string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
+	second := 'static const string _v_lit_1_44bd54d473cd3d44 = {"/", 1, 1};\n'
+	source := first + second + 'void main__main(void) { println(_v_lit_1_44bd54d473cd3d44); }\n'
 	assert static_string_definitions(source) == first + second
-	assert without_duplicate_static_string_definitions(source, first) == second + 'void main__main(void) { println(_v3_lit_1_44bd54d473cd3d44); }\n'
+	assert without_duplicate_static_string_definitions(source, first) == second + 'void main__main(void) { println(_v_lit_1_44bd54d473cd3d44); }\n'
 	assert materialize_cached_body_string_definitions('// V3CACHE_BASELINE ' + first + second) == first + second
-	assert !prune_unreferenced_static_string_definitions(source).contains('_v3_lit_1_44bd55d473cd3ef7')
+	assert !prune_unreferenced_static_string_definitions(source).contains('_v_lit_1_44bd55d473cd3ef7')
 }
 
 // split_literal_definition is how cgen writes a literal too long for one C source
@@ -290,7 +528,7 @@ fn test_split_literal_definitions_are_kept_or_dropped_whole() {
 		'cccc'])
 	used_symbol := cached_c_string_symbol('ddddeeee')
 	used := split_literal_definition(used_symbol, ['dddd', 'eeee'])
-	short := 'static const string _v3_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
+	short := 'static const string _v_lit_1_44bd55d473cd3ef7 = {".", 1, 1};\n'
 	body := 'void f(void) { println(${used_symbol}); }\n'
 	source := unused + short + used + body
 	assert prune_unreferenced_static_string_definitions(source) == used + body
@@ -614,7 +852,7 @@ fn test_source_signature_cache_content_requires_stable_metadata() {
 }
 
 fn test_cached_source_signature_keeps_per_file_sha256_digests() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_source_digests_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_source_digests_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -662,7 +900,7 @@ fn restore_file_metadata(old string, was_set bool) {
 }
 
 fn test_file_change_signature_falls_back_to_the_contents() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_change_signature_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_change_signature_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -691,7 +929,7 @@ fn test_file_change_signature_falls_back_to_the_contents() {
 }
 
 fn test_cached_source_signature_tracks_vmod_edits_without_file_metadata() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_vmod_no_metadata_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_vmod_no_metadata_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -721,7 +959,7 @@ fn test_cached_source_signature_tracks_vmod_edits_without_file_metadata() {
 // file's metadata identical. os.utime sets whole-second times, which reproduces
 // that on any file system.
 fn test_cached_source_signature_tracks_edits_within_a_coarse_timestamp_step() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_coarse_mtime_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_coarse_mtime_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -743,7 +981,7 @@ fn test_cached_source_signature_tracks_edits_within_a_coarse_timestamp_step() {
 }
 
 fn test_version_pseudo_signature_ignores_build_clock() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_version_pseudo_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_version_pseudo_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -795,8 +1033,33 @@ fn test_source_uses_pseudo_in_quoted_compile_time_paths() {
 	assert source_uses_pseudo(r"module m\n\npub const root = 'root ${@VMODROOT}'", roots)
 }
 
+fn test_declaration_source_lines_match_as_trimmed_lines() {
+	// Lines are compared without their surrounding space, as `trim_space` leaves them.
+	source := 'module m\n\n  pub const answer= 42 \t\nconst width \r\n\t__global counter = 0\nconst (\n\tcount = 1\n)\n'
+	assert declaration_source_named_line_start(source, .const_decl, ['answer'])? == 10
+	assert declaration_source_named_line_start(source, .const_decl, ['missing', 'answer'])? == 10
+	// `const width` is followed by nothing but space, which the line does not keep.
+	assert declaration_source_named_line_start(source, .const_decl, ['width']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['count']) == none
+	assert declaration_source_named_line_start(source, .const_decl, ['answe']) == none
+	assert declaration_source_named_line_start(source, .global_decl, ['counter'])? == source.index('\t__global')?
+	assert declaration_source_named_line_start(source, .global_decl, ['answer']) == none
+	line_end := source.index_after_('\n', 10)
+	assert declaration_source_line_matches(source, 10, line_end, .const_decl)
+	assert !declaration_source_line_matches(source, 10, line_end, .fn_decl)
+	assert !declaration_source_line_matches(source, 0, 8, .const_decl)
+	fns := '\t pub fn f() {}\nfn\nfn g() {}'
+	assert declaration_source_line_matches(fns, 0, fns.index_after_('\n', 0), .fn_decl)
+	// `fn` alone ends the line: the trimmed line is not `fn ` followed by a name.
+	second := fns.index_after_('\n', 0) + 1
+	assert !declaration_source_line_matches(fns, second, second + 2, .fn_decl)
+	assert declaration_source_line_matches(fns, second + 3, fns.len, .fn_decl)
+	assert !declaration_source_line_matches(fns, 2, fns.len + 1, .fn_decl)
+	assert declaration_source_line_matches('\$if macos {', 0, 11, .comptime_if)
+}
+
 fn test_vmodhash_changes_cached_source_signature_without_source_edits() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_vmodhash_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_vmodhash_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, '.git', 'refs', 'heads')) or { panic(err) }
 	defer {
@@ -870,7 +1133,7 @@ fn test_cached_global_text_round_trips_qualifiers() {
 
 	// And the reparse half: what a warm build reads back has to carry the
 	// qualifiers the original declaration did.
-	path := os.join_path(os.vtmp_dir(), 'v3_cached_global_round_trip_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_cached_global_round_trip_${os.getpid()}.v')
 	os.write_file(path, 'module beaconmod\n\n${text}\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -939,7 +1202,7 @@ fn test_module_header_preserves_module_attributes() {
 // "generic" marked the header of nearly every module as one that needs its
 // sources, so a warm build parsed `builtin` and the rest of them again.
 fn test_module_header_of_importing_module_needs_no_source_bodies() {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_imports_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_imports_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -996,14 +1259,41 @@ pub fn describe(s Square) string {
 
 // header_of_source returns the header of the module `name` whose only file has
 // the text `source`.
-fn header_of_source(root string, name string, source string) string {
+fn header_of_source(root string, name string, source string, user_defines ...string) string {
 	path := os.join_path(root, '${name}.v')
 	os.write_file(path, source) or { panic(err) }
-	mut p := parser.Parser.new(pref.new_preferences())
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << user_defines
+	mut p := parser.Parser.new(prefs)
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	tc := vtypes.TypeChecker.new(a)
 	return module_header(a, &tc, name, '', map[string]string{})
+}
+
+fn test_module_header_keeps_the_full_body_of_a_generic_function_with_lifetimes() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_lifetimes_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	header := header_of_source(root, 'borrow', "module borrow
+
+pub fn borrow_value['a, T](value &'a T) &'a T {
+	_ = 'a string containing }'
+	return value
+}
+
+pub fn later[T](value T) T {
+	return value
+}
+", 'ownership')
+	assert header.contains('return value\n}\n\npub fn later[T]'), header
+	path := os.join_path(root, 'borrow.vh')
+	os.write_file(path, header)!
+	mut prefs := pref.new_preferences()
+	prefs.user_defines << 'ownership'
+	mut p := parser.Parser.new(prefs)
+	_ = p.parse_file(path)
+	assert p.diagnostics.len == 0, p.diagnostics.str()
 }
 
 fn test_cached_struct_c_string_default_remains_a_c_string() ! {
@@ -1029,7 +1319,7 @@ fn test_cached_c_string_spelling_keeps_escapes_and_quotes() {
 }
 
 fn test_cached_struct_field_attributes_round_trip_without_warnings() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_cached_field_attrs_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cached_field_attrs_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'options.v')
@@ -1072,7 +1362,7 @@ pub:
 }
 
 fn test_cached_constant_tables_are_typed_declarations() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cached_const_declarations_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cached_const_declarations_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	header := header_of_source(root, 'tables', 'module tables
@@ -1090,6 +1380,7 @@ pub const cast_width = i64(3)
 	os.write_file(path, header)!
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
+	defer { a.free_parents() }
 	assert p.diagnostics.len == 0, p.diagnostics.str()
 	mut tc := vtypes.TypeChecker.new(a)
 	tc.collect(a)
@@ -1105,7 +1396,7 @@ pub const cast_width = i64(3)
 // and the object of the module was compiled before the program did, so the header
 // says that the call is there.
 fn test_module_header_says_that_the_code_of_the_module_calls_recover() {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_recover_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_recover_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1165,7 +1456,7 @@ pub fn recover_later(s State) bool {
 // The stamp of a header answers for it in a build that does not read the header
 // itself to decide how to parse the module.
 fn test_cached_entry_keeps_the_recover_flag_of_its_header() {
-	root := os.join_path(os.vtmp_dir(), 'v3_header_recover_entry_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_header_recover_entry_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1244,7 +1535,7 @@ struct FakePkgConfig {
 // use_fake_pkg_config puts a fake pkg-config first in PATH and clears the
 // variables that would redirect its search.
 fn use_fake_pkg_config(name string) FakePkgConfig {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	packages := os.join_path(root, 'packages')
 	os.mkdir_all(packages) or { panic(err) }
@@ -1410,7 +1701,7 @@ fn test_pkg_config_answers_do_not_persist_for_an_unlistable_search_directory() {
 }
 
 fn program_executable_fixture(name string) (string, Manager, string, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_modulecache_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	source := os.join_path(root, 'main.v')
@@ -1452,13 +1743,15 @@ fn test_program_executable_is_restored_for_the_inputs_that_linked_it() {
 		return
 	}
 	assert cached.notices == 'notices\nof the build\n'
-	restored := os.join_path(root, 'restored')
+	// Windows tells executables apart by their extension.
+	exe_ext := $if windows { '.exe' } $else { '' }
+	restored := os.join_path(root, 'restored${exe_ext}')
 	assert cached.restore(restored)
 	assert os.read_file(restored)! == 'first executable'
 	assert os.is_executable(restored)
 	// The restored file has the permissions of one that a linker creates: all
 	// that the umask of the caller leaves.
-	reference := os.join_path(root, 'reference')
+	reference := os.join_path(root, 'reference${exe_ext}')
 	mut created := os.open_file(reference, 'w', 0o777)!
 	created.close()
 	assert os.stat(restored)!.mode & 0o777 == os.stat(reference)!.mode & 0o777
@@ -1633,4 +1926,194 @@ fn test_real_source_paths_are_resolved_once_until_they_are_frozen() {
 	assert manager.real_source_path(late) == os.real_path(other)
 	manager.remember_source_path('late_given.v', '/resolved/late_given.v')
 	assert manager.real_source_path('late_given.v') == os.real_path('late_given.v')
+}
+
+fn pkg_condition_lines(details SourceSignatureDetails) []string {
+	return details.validation.filter(it.starts_with('pkg=') || it == pkg_conditions_evaluated_line)
+}
+
+// A source depends on the answer of a `$pkgconfig` condition only when a build
+// evaluates the condition. Once a build that parsed the sources recorded which
+// ones it evaluated, later builds neither ask about the others nor change their
+// signature over them, also after the files are touched without being changed.
+fn test_source_signature_depends_on_the_evaluated_pkgconfig_conditions() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_conditions')
+	defer {
+		fake.restore()
+	}
+	asked := 'v3-asked-${os.getpid()}'
+	untaken := 'v3-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'conditions.v')
+	source := "module conditions\n\n\$if \$pkgconfig('${asked}') {\n} \$else \$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	cache_dir := fake.cache_dir
+	// Before any build parsed the file, the text decides.
+	textual := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(textual) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+	// A build that parsed it evaluated only the first condition.
+	pref.note_pkgconfig_condition(asked)
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line, 'pkg=${asked}\t0']
+	assert narrowed.signature != textual.signature
+	assert narrowed.source_digests == textual.source_digests
+	// A later build reads that record without asking about the other package.
+	asked_before := fake.invocations().len
+	later := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert later.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// Touched but unchanged, the file still depends on the same answers.
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert touched.signature == narrowed.signature
+	assert '--exists ${untaken}' !in fake.invocations()[asked_before..]
+	// An edit makes the text decide again, until a build parses the file.
+	os.write_file(path, source + '// edited\n')!
+	os.utime(path, int(time.now().unix() - 200), int(time.now().unix() - 200))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	edited := cached_source_signature_details_resolved(cache_dir, 'conditions', [path], '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(edited) == ['pkg=${asked}\t0', 'pkg=${untaken}\t0']
+}
+
+// Which conditions a build evaluates also depends on the environment. A record
+// whose environment no longer holds does not narrow the answers of touched files.
+fn test_touched_sources_with_a_changed_environment_depend_on_every_pkgconfig_condition() {
+	$if windows {
+		return
+	}
+	fake := use_fake_pkg_config('pkgconfig_condition_env')
+	variable := 'V3_PKGCONFIG_CONDITION_ENV_${os.getpid()}'
+	defer {
+		os.unsetenv(variable)
+		fake.restore()
+	}
+	os.setenv(variable, 'first', true)
+	untaken := 'v3-env-untaken-${os.getpid()}'
+	path := os.join_path(fake.root, 'environment.v')
+	source := "module conditions\n\nconst value = \$env('${variable}')\n\n\$if \$pkgconfig('${untaken}') {\n}\n"
+	os.write_file(path, source)!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	parsed := &ParsedSources{
+		paths: {
+			path: true
+		}
+	}
+	narrowed := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, parsed)
+	assert pkg_condition_lines(narrowed) == [pkg_conditions_evaluated_line]
+	os.setenv(variable, 'second', true)
+	os.write_file(path, source)!
+	os.utime(path, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([path]) == '' {
+		return
+	}
+	touched := cached_source_signature_details_resolved(fake.cache_dir, 'environment',
+		[path], '', '', &PkgConfigProbes{}, unsafe { nil })
+	assert pkg_condition_lines(touched) == ['pkg=${untaken}\t0']
+}
+
+// The record of a source signature tells which module each file declares, as
+// long as the files are as they were when it was written.
+fn test_source_signature_record_tells_the_declared_modules() {
+	root := os.join_path(os.vtmp_dir(), 'v_modulecache_declared_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	first := os.join_path(root, 'first.v')
+	second := os.join_path(root, 'second.v')
+	os.write_file(first, '// a comment\nmodule sample\n\npub fn first() {}\n')!
+	os.write_file(second, 'fn main() {}\n')!
+	os.utime(first, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	os.utime(second, int(time.now().unix() - 100), int(time.now().unix() - 100))!
+	if source_files_metadata_signature([first, second]) == '' {
+		return
+	}
+	m := Manager{
+		dir:          os.join_path(root, 'cache')
+		enabled:      true
+		salt:         'declared'
+		pkg_probes:   &PkgConfigProbes{}
+		source_paths: &SourcePaths{}
+	}
+	assert m.recorded_declared_modules([first, second]) == none
+	details := m.source_signature_details([second, first])
+	assert details.declared_modules.len == 2
+	recorded := m.recorded_declared_modules([second, first]) or { panic('no record') }
+	assert recorded == {
+		os.real_path(first):  'sample'
+		os.real_path(second): ''
+	}
+	os.write_file(second, 'module other\n')!
+	os.utime(second, int(time.now().unix() - 50), int(time.now().unix() - 50))!
+	assert m.recorded_declared_modules([first, second]) == none
+}
+
+fn test_cached_directive_text_keeps_include_ordering_directives() {
+	source_file := os.join_path(os.vtmp_dir(), 'nested', 'origin.v')
+	for directive in ['preinclude', 'postinclude'] {
+		system := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('<X11/Xlib.h>')
+		}
+		assert cached_directive_text(system, '/v', source_file) == '#${directive} <X11/Xlib.h>'
+		expanded := flat.Node{
+			kind:  .directive
+			value: directive
+			typ:   flat.source_type_id('"@VEXEROOT/vlib/macos/objc_bridge.h"')
+		}
+		assert cached_directive_text(expanded, '/v', source_file) == '#${directive} "/v/vlib/macos/objc_bridge.h"'
+	}
+}
+
+fn test_source_fact_names_keep_spaces_and_separators() {
+	names := ['REVIEW VALUE', 'A|B', 'PLAIN']
+	assert decode_source_fact_names(encode_source_fact_names(names))? == names
+	assert decode_source_fact_names('')? == []string{}
+	if _ := decode_source_fact_names('zz') {
+		assert false, 'a field that is not hexadecimal was read'
+	}
+}
+
+fn test_write_atomic_with_long_stamp_name() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_stamp_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	// The final file fits the ordinary Windows path limit, but repeating the
+	// basename and appending a per-writer suffix needlessly exceeds it.
+	name := 's'.repeat(240 - root.len - 1 - '.stamp'.len) + '.stamp'
+	path := os.join_path(root, name)
+	assert path.len == 240
+	write_atomic(path, 'first')!
+	assert os.read_file(path)! == 'first'
+	write_atomic(path, 'second')!
+	assert os.read_file(path)! == 'second'
+	assert os.ls(root)! == [name]
 }

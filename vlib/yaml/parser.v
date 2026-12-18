@@ -3,28 +3,214 @@ module yaml
 import strconv
 import strings
 
+// Block parsing uses several stack frames per collection, so keep this limit
+// conservative for platforms with small process and worker stacks.
+const max_nesting_depth = 64
+// Bound repeated work when aliases share large or duplicated subtrees.
+const max_alias_expanded_nodes = u64(1_000_000)
+// Leave formatting headroom while limiting output amplification beyond input.
+const max_alias_expanded_output_extra = u64(16 * 1024 * 1024)
+
+struct AliasExpansionBudget {
+	max_nodes       u64
+	max_output_size u64
+mut:
+	nodes     u64
+	json_size u64
+	yaml_size u64
+}
+
+fn (mut budget AliasExpansionBudget) count_node() ! {
+	if budget.nodes >= budget.max_nodes {
+		return error('yaml: alias expansion exceeds the maximum node count')
+	}
+	budget.nodes++
+}
+
+fn (mut budget AliasExpansionBudget) add_json_size(size u64) ! {
+	if size > budget.max_output_size - budget.json_size {
+		return error('yaml: alias expansion exceeds the maximum output size')
+	}
+	budget.json_size += size
+}
+
+fn (mut budget AliasExpansionBudget) add_yaml_size(size u64) ! {
+	if size > budget.max_output_size - budget.yaml_size {
+		return error('yaml: alias expansion exceeds the maximum output size')
+	}
+	budget.yaml_size += size
+}
+
+fn increment_nesting_depth(depth int) !int {
+	if depth >= max_nesting_depth {
+		return error('yaml: exceeded the maximum nesting depth')
+	}
+	return depth + 1
+}
+
 struct Parser {
 mut:
-	lines           []string
-	idx             int
-	anchors         map[string]Any
-	directives_done bool
+	lines                []string
+	idx                  int
+	depth                int
+	source_len           u64
+	has_aliases          bool
+	anchors              map[string]Any
+	inline_document_line int = -1
 }
 
 fn (mut p Parser) parse() !Any {
-	p.skip_ignorable()
-	if p.idx >= p.lines.len {
-		return null
+	p.skip_trivia(true)
+	if p.idx < p.lines.len && has_document_marker(p.lines[p.idx], '---') {
+		inline := p.lines[p.idx][3..].trim_left(' \t')
+		if strip_comments(inline).trim_space() == '' {
+			p.idx++
+			p.skip_trivia(false)
+		} else {
+			p.inline_document_line = p.idx
+			p.lines[p.idx] = inline
+		}
 	}
-	indent := p.line_indent(p.idx)!
-	if indent < 0 {
-		return null
+	mut root := Any(null)
+	if p.idx < p.lines.len && !p.at_document_boundary(p.idx) {
+		root = p.parse_node(p.line_indent(p.idx)!)!
 	}
-	return p.parse_node(indent)
+	p.skip_trivia(false)
+	if p.idx < p.lines.len {
+		line := p.lines[p.idx]
+		if has_document_marker(line, '---') {
+			return error('yaml: multiple documents are not supported on line ${p.idx + 1}')
+		}
+		if !has_document_marker(line, '...') {
+			return error('yaml: unexpected trailing content on line ${p.idx + 1}')
+		}
+		p.finish_document()!
+	}
+	p.validate_aliases(root)!
+	return root
+}
+
+fn (mut p Parser) finish_document() ! {
+	for p.idx < p.lines.len {
+		line := p.lines[p.idx]
+		if !has_document_marker(line, '...') || strip_comments(line)[3..].trim_space() != '' {
+			return error('yaml: unexpected content after document end on line ${p.idx + 1}')
+		}
+		p.idx++
+		p.skip_trivia(false)
+	}
+}
+
+fn (p &Parser) validate_aliases(root Any) ! {
+	if p.has_aliases {
+		mut budget := AliasExpansionBudget{
+			max_nodes:       max_alias_expanded_nodes
+			max_output_size: p.source_len + max_alias_expanded_output_extra
+		}
+		validate_alias_expansion(root, 0, 0, mut budget)!
+	}
+}
+
+// validate_alias_expansion bounds the semantic tree produced by aliases before
+// recursive serializers or decoders can expand shared values without limit.
+fn validate_alias_expansion(value Any, parent_depth int, yaml_indent u64, mut budget AliasExpansionBudget) ! {
+	budget.count_node()!
+	match value {
+		[]Any {
+			depth := increment_nesting_depth(parent_depth)!
+			budget.add_json_size(2)!
+			if value.len == 0 {
+				budget.add_yaml_size(2)!
+				return
+			}
+			mut first := true
+			for item in value {
+				if !first {
+					budget.add_json_size(1)!
+					budget.add_yaml_size(1)!
+				}
+				first = false
+				budget.add_yaml_size(add_output_sizes(yaml_indent, 2, budget.max_output_size))!
+				validate_alias_expansion(item, depth, yaml_indent + 2, mut budget)!
+			}
+		}
+		map[string]Any {
+			depth := increment_nesting_depth(parent_depth)!
+			budget.add_json_size(2)!
+			if value.len == 0 {
+				budget.add_yaml_size(2)!
+				return
+			}
+			mut first := true
+			for key, item in value {
+				if !first {
+					budget.add_yaml_size(1)!
+					budget.add_json_size(1)!
+				}
+				first = false
+				key_size := escaped_string_size(key, budget.max_output_size)
+				budget.add_json_size(add_output_sizes(key_size, 1, budget.max_output_size))!
+				yaml_prefix := add_output_sizes(yaml_indent, key_size, budget.max_output_size)
+				budget.add_yaml_size(add_output_sizes(yaml_prefix, 2, budget.max_output_size))!
+				validate_alias_expansion(item, depth, yaml_indent + 2, mut budget)!
+			}
+		}
+		string {
+			size := escaped_string_size(value, budget.max_output_size)
+			budget.add_json_size(size)!
+			budget.add_yaml_size(size)!
+		}
+		bool {
+			size := if value { u64(4) } else { u64(5) }
+			budget.add_json_size(size)!
+			budget.add_yaml_size(size)!
+		}
+		Null {
+			budget.add_json_size(4)!
+			budget.add_yaml_size(4)!
+		}
+		f64, i64, int, u64 {
+			size := u64(value.str().len)
+			budget.add_json_size(size)!
+			budget.add_yaml_size(size)!
+		}
+	}
+}
+
+// escaped_string_size matches write_json_escaped_string, used by both YAML
+// and JSON emitters, without allocating an encoded copy of the string.
+fn add_output_sizes(left u64, right u64, limit u64) u64 {
+	if right > limit || left > limit - right {
+		return limit + 1
+	}
+	return left + right
+}
+
+fn escaped_string_size(value string, limit u64) u64 {
+	mut size := add_output_sizes(u64(value.len), 2, limit)
+	if size > limit {
+		return size
+	}
+	for i in 0 .. value.len {
+		c := value[i]
+		if c < 0x20 {
+			size = add_output_sizes(size, if c in [`\b`, `\f`, `\n`, `\r`, `\t`] {
+				1
+			} else {
+				5
+			}, limit)
+		} else if c in [`"`, `\\`] {
+			size = add_output_sizes(size, 1, limit)
+		}
+		if size > limit {
+			return size
+		}
+	}
+	return size
 }
 
 fn (mut p Parser) parse_node(indent int) !Any {
-	p.skip_ignorable()
+	p.skip_trivia(false)
 	if p.idx >= p.lines.len {
 		return null
 	}
@@ -34,9 +220,17 @@ fn (mut p Parser) parse_node(indent int) !Any {
 	}
 	content := p.current_content()!
 	if content.starts_with('-') && (content.len == 1 || content[1] == ` `) {
+		p.depth = increment_nesting_depth(p.depth)!
+		defer {
+			p.depth--
+		}
 		return p.parse_sequence(current_indent)
 	}
 	if split_mapping_entry(content).ok {
+		p.depth = increment_nesting_depth(p.depth)!
+		defer {
+			p.depth--
+		}
 		return p.parse_mapping(current_indent)
 	}
 	d := extract_decorators(content)
@@ -51,7 +245,7 @@ fn (mut p Parser) parse_node(indent int) !Any {
 	if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		p.idx++
 		full := p.collect_flow_continuation(d.rest)!
-		return p.register_anchor(d.anchor, parse_flow_value(full)!)
+		return p.register_anchor(d.anchor, parse_flow_value(full, mut p)!)
 	}
 	p.idx++
 	if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
@@ -84,7 +278,7 @@ fn (mut p Parser) gather_plain_continuation(initial string, base_indent int) str
 			p.idx++
 			continue
 		}
-		if trimmed == '---' || trimmed == '...' {
+		if p.at_document_boundary(p.idx) {
 			break
 		}
 		line_indent := p.line_indent(p.idx) or { break }
@@ -114,8 +308,8 @@ fn (mut p Parser) gather_plain_continuation(initial string, base_indent int) str
 fn (mut p Parser) parse_mapping(indent int) !Any {
 	mut result := map[string]Any{}
 	for p.idx < p.lines.len {
-		p.skip_ignorable()
-		if p.idx >= p.lines.len {
+		p.skip_trivia(false)
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 			break
 		}
 		current_indent := p.line_indent(p.idx)!
@@ -129,6 +323,9 @@ fn (mut p Parser) parse_mapping(indent int) !Any {
 		entry := split_mapping_entry(content)
 		if !entry.ok {
 			return error('yaml: expected a mapping entry on line ${p.idx + 1}')
+		}
+		if entry.key in result {
+			return error("yaml: duplicate mapping key '${entry.key}' on line ${p.idx + 1}")
 		}
 		p.idx++
 		result[entry.key] = p.parse_mapping_value(entry.rest, indent)!
@@ -145,6 +342,10 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		next_indent := p.peek_next_indent()
 		if next_indent > indent {
 			p.parse_node(next_indent)!
+		} else if next_indent == indent && p.peek_next_is_sequence_entry() {
+			// YAML 1.2 §8.2.3: a block sequence may sit at the same
+			// indentation as the key it is the value of (`key:\n- item`).
+			p.parse_node(indent)!
 		} else {
 			null
 		}
@@ -152,7 +353,7 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 		Any(p.parse_block_scalar(indent, d.rest)!)
 	} else if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		full := p.collect_flow_continuation(d.rest)!
-		parse_flow_value(full)!
+		parse_flow_value(full, mut p)!
 	} else if d.rest.len > 0 && (d.rest[0] == `"` || d.rest[0] == `'`) {
 		quoted := p.gather_quoted_continuation(d.rest)!
 		parse_scalar(quoted)!
@@ -165,8 +366,8 @@ fn (mut p Parser) parse_mapping_value(rest_in string, indent int) !Any {
 fn (mut p Parser) parse_sequence(indent int) !Any {
 	mut items := []Any{}
 	for p.idx < p.lines.len {
-		p.skip_ignorable()
-		if p.idx >= p.lines.len {
+		p.skip_trivia(false)
+		if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 			break
 		}
 		current_indent := p.line_indent(p.idx)!
@@ -181,6 +382,15 @@ fn (mut p Parser) parse_sequence(indent int) !Any {
 			break
 		}
 		rest := if content.len == 1 { '' } else { content[1..].trim_space() }
+		if rest == '-' || rest.starts_with('- ') {
+			// `- - a` is a compact nested sequence: it starts at the column of the
+			// inner `-`, which is where its next entries line up. Blank out the
+			// outer `-` and parse the line again from that column.
+			col := indent + content.len - rest.len
+			p.lines[p.idx] = ' '.repeat(col) + p.lines[p.idx][col..]
+			items << p.parse_sequence(col)!
+			continue
+		}
 		p.idx++
 		items << p.parse_sequence_item(rest, indent)!
 	}
@@ -203,16 +413,20 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 		Any(p.parse_block_scalar(indent, d.rest)!)
 	} else if d.rest.starts_with('[') || d.rest.starts_with('{') {
 		full := p.collect_flow_continuation(d.rest)!
-		parse_flow_value(full)!
+		parse_flow_value(full, mut p)!
 	} else {
 		entry := split_mapping_entry(d.rest)
 		if entry.ok {
+			p.depth = increment_nesting_depth(p.depth)!
+			defer {
+				p.depth--
+			}
 			mut result := map[string]Any{}
 			child_indent := indent + 2
 			result[entry.key] = p.parse_mapping_value(entry.rest, child_indent)!
 			for p.idx < p.lines.len {
-				p.skip_ignorable()
-				if p.idx >= p.lines.len {
+				p.skip_trivia(false)
+				if p.idx >= p.lines.len || p.at_document_boundary(p.idx) {
 					break
 				}
 				current_indent := p.line_indent(p.idx)!
@@ -226,6 +440,9 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 				next_entry := split_mapping_entry(content)
 				if !next_entry.ok {
 					break
+				}
+				if next_entry.key in result {
+					return error("yaml: duplicate mapping key '${next_entry.key}' on line ${p.idx + 1}")
 				}
 				p.idx++
 				result[next_entry.key] = p.parse_mapping_value(next_entry.rest, child_indent)!
@@ -241,8 +458,10 @@ fn (mut p Parser) parse_sequence_item(rest_in string, indent int) !Any {
 	return p.register_anchor(d.anchor, value)
 }
 
-fn (p &Parser) resolve_alias(name string) Any {
-	return p.anchors[name] or { null }
+fn (mut p Parser) resolve_alias(name string) !Any {
+	value := p.anchors[name] or { return error("yaml: undefined alias '*${name}'") }
+	p.has_aliases = true
+	return value
 }
 
 // register_anchor associates `value` with `anchor` when the latter is set,
@@ -346,6 +565,9 @@ fn (mut p Parser) collect_flow_continuation(initial string) !string {
 	mut sb := strings.new_builder(initial.len * 2)
 	sb.write_string(initial)
 	for p.idx < p.lines.len && bal.unbalanced() {
+		if p.at_document_boundary(p.idx) {
+			break
+		}
 		line := p.lines[p.idx]
 		segment := if bal.in_single || bal.in_double { line } else { strip_comments(line) }
 		trimmed := segment.trim_space()
@@ -442,30 +664,25 @@ fn apply_chomp(body string, chomp u8, stripped_trailing int) string {
 	}
 }
 
-// is_ignorable_line returns true when `trimmed` is content the parser must
-// skip over: blank lines, document markers, and directive lines that occur
-// before the first body line. Directives (`%YAML`, `%TAG`, …) become plain
-// text once `directives_done` flips, so the skip is conditional on that flag.
-fn (p &Parser) is_ignorable_line(trimmed string) bool {
-	return trimmed == '' || trimmed == '---' || trimmed == '...'
-		|| (trimmed.starts_with('%') && !p.directives_done)
+fn has_document_marker(line string, marker string) bool {
+	return line.starts_with(marker) && (line.len == 3 || line[3] in [` `, `\t`])
 }
 
-fn (mut p Parser) skip_ignorable() {
+fn (p &Parser) at_document_boundary(index int) bool {
+	if index == p.inline_document_line {
+		return false
+	}
+	line := p.lines[index]
+	return has_document_marker(line, '---') || has_document_marker(line, '...')
+}
+
+fn (mut p Parser) skip_trivia(allow_directives bool) {
 	for p.idx < p.lines.len {
-		line := p.lines[p.idx]
-		trimmed := strip_comments(line).trim_space()
-		if p.is_ignorable_line(trimmed) {
-			p.idx++
-			continue
+		trimmed := strip_comments(p.lines[p.idx]).trim_space()
+		if trimmed != '' && !(allow_directives && trimmed.starts_with('%')) {
+			break
 		}
-		// `--- <inline>` (or `---\t…`) folds the document marker away and
-		// keeps the inline content as the document body at column 0.
-		if (line.starts_with('--- ') || line.starts_with('---\t')) && line.len > 4 {
-			p.lines[p.idx] = line[4..]
-		}
-		p.directives_done = true
-		break
+		p.idx++
 	}
 }
 
@@ -473,14 +690,34 @@ fn (p &Parser) peek_next_indent() int {
 	mut i := p.idx
 	for i < p.lines.len {
 		line := p.lines[i]
-		trimmed := strip_comments(line).trim_space()
-		if p.is_ignorable_line(trimmed) {
+		if p.at_document_boundary(i) {
+			break
+		}
+		if strip_comments(line).trim_space() == '' {
 			i++
 			continue
 		}
 		return p.line_indent(i) or { -1 }
 	}
 	return -1
+}
+
+// peek_next_is_sequence_entry reports whether the next non-ignorable line is a
+// block sequence entry (`- item` or a bare `-`).
+fn (p &Parser) peek_next_is_sequence_entry() bool {
+	mut i := p.idx
+	for i < p.lines.len {
+		if p.at_document_boundary(i) {
+			return false
+		}
+		trimmed := strip_comments(p.lines[i]).trim_space()
+		if trimmed == '' {
+			i++
+			continue
+		}
+		return trimmed == '-' || trimmed.starts_with('- ')
+	}
+	return false
 }
 
 fn (p &Parser) current_content() !string {
@@ -925,6 +1162,9 @@ fn (mut p Parser) gather_quoted_continuation(initial string) !string {
 	}
 	mut buf := initial.bytes()
 	for p.idx < p.lines.len {
+		if p.at_document_boundary(p.idx) {
+			break
+		}
 		buf << `\n`
 		buf << p.lines[p.idx].bytes()
 		p.idx++
@@ -1011,7 +1251,14 @@ fn strip_comments(line string) string {
 }
 
 fn fold_block_scalar(lines []string) string {
-	mut out := ''
+	// Build the folded body in one buffer. Repeated string concatenation here
+	// allocated a fresh, ever-growing string for every line, making a folded
+	// scalar with many lines quadratic in both time and allocated bytes.
+	mut size := 0
+	for line in lines {
+		size += line.len + 1
+	}
+	mut out := strings.new_builder(size)
 	mut pending_newlines := 0
 	mut started := false
 	for line in lines {
@@ -1019,20 +1266,27 @@ fn fold_block_scalar(lines []string) string {
 			pending_newlines++
 			continue
 		}
-		if !started {
-			out = '\n'.repeat(pending_newlines) + line
-			started = true
-		} else if pending_newlines > 0 {
-			out += '\n'.repeat(pending_newlines) + line
+		if started {
+			if pending_newlines > 0 {
+				for _ in 0 .. pending_newlines {
+					out.write_u8(`\n`)
+				}
+			} else {
+				out.write_u8(` `)
+			}
 		} else {
-			out += ' ' + line
+			for _ in 0 .. pending_newlines {
+				out.write_u8(`\n`)
+			}
+			started = true
 		}
+		out.write_string(line)
 		pending_newlines = 0
 	}
-	if pending_newlines > 0 {
-		out += '\n'.repeat(pending_newlines)
+	for _ in 0 .. pending_newlines {
+		out.write_u8(`\n`)
 	}
-	return out
+	return out.str()
 }
 
 fn is_block_scalar(value string) bool {

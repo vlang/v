@@ -38,25 +38,43 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	n_blocks := m.blocks.len
 	mut df := [][]int{len: n_blocks}
 	mut df_blocks := []int{}
-	mut visited_stamp := []int{len: n_blocks}
+	mut def_stamp := []int{len: n_blocks}
+	mut live_stamp := []int{len: n_blocks}
+	mut live_work := []int{}
 	mut has_phi_stamp := []int{len: n_blocks}
+	// Block ids are unique across functions, so these are never reset.
+	mut last_frontier_target := []int{len: n_blocks, init: -1}
+	mut visited := []bool{len: n_blocks}
 	mut stamp := 0
 
 	for fi in 0 .. m.funcs.len {
 		mut promotable := []int{}
+		mut fields := []FieldSlot{}
 		func := m.funcs[fi]
+		if m.target.arch == 'arm64' { share_struct_slots(mut m, &func) }
 		// First assign a compact slot to every promotable alloca.
 		for blk_id in func.blocks {
 			blk := m.blocks[blk_id]
-			for val_id in blk.instrs {
+			for vi, val_id in blk.instrs {
 				val := m.values[val_id]
 				if val.kind != .instruction {
 					continue
 				}
 				instr := m.instrs[val.index]
 				if instr.op == .alloca {
-					if is_promotable(m, val_id) {
+					if is_promotable(m, val_id, blk_id == func.blocks[0], vi) {
 						promotable << val_id
+					} else if m.target.arch == 'arm64' && instr.operands.len == 0 {
+						start := fields.len
+						if !collect_field_slots(m, val_id, mut fields) {
+							fields.trim(start)
+							continue
+						}
+						for field in fields[start..] {
+							if field.address == field.representative {
+								promotable << field.address
+							}
+						}
 					}
 				}
 			}
@@ -76,8 +94,13 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 		for slot, alloc_id in promotable {
 			ctx.alloc_slots[alloc_id] = slot
 		}
+		// All addresses of one field share the same reaching definition.
+		for field in fields {
+			ctx.alloc_slots[field.address] = ctx.alloc_slots[field.representative]
+		}
 		// Collect definition blocks without linear duplicate scans. Instructions
 		// from one block are contiguous, so one last-block stamp per slot suffices.
+		mut incoming_reads := [][]int{len: promotable.len}
 		mut last_def_block := []int{len: promotable.len, init: -1}
 		for blk_id in func.blocks {
 			for val_id in m.blocks[blk_id].instrs {
@@ -86,6 +109,15 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				instr := m.instrs[val.index]
+				// Only a load before the first store needs the incoming value.
+				if instr.op == .load && instr.operands.len > 0 {
+					if slot := ctx.alloc_slots[instr.operands[0]] {
+						if last_def_block[slot] != blk_id {
+							array2d_append(mut incoming_reads, slot, blk_id)
+						}
+					}
+					continue
+				}
 				if instr.op != .store || instr.operands.len < 2 {
 					continue
 				}
@@ -98,11 +130,35 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 			}
 		}
 
-		compute_dominance_frontier_flat(m, fi, &dom, cfg, mut df, mut df_blocks)
+		compute_dominance_frontier_flat(m, fi, &dom, cfg, mut df, mut df_blocks, mut last_frontier_target)
 
 		// Insert phis at iterated dominance frontiers of each promotable alloca.
 		for slot in 0 .. promotable.len {
 			stamp++
+			// Pruned SSA. Walk backwards from exposed loads, stopping at
+			// definitions. A block that both reads and writes is itself a seed.
+			if incoming_reads[slot].len == 0 || ctx.defs[slot].len == 0
+				|| (ctx.defs[slot].len == 1 && df[ctx.defs[slot][0]].len == 0) {
+				continue
+			}
+			for block in ctx.defs[slot] {
+				def_stamp[block] = stamp
+			}
+			for block in incoming_reads[slot] {
+				if live_stamp[block] != stamp {
+					live_stamp[block] = stamp
+					live_work << block
+				}
+			}
+			for live_work.len > 0 {
+				block := live_work.pop()
+				for pred in cfg.preds[block] {
+					if def_stamp[pred] != stamp && live_stamp[pred] != stamp {
+						live_stamp[pred] = stamp
+						live_work << pred
+					}
+				}
+			}
 			mut worklist := ctx.defs[slot].clone()
 			for worklist.len > 0 {
 				b := worklist.pop()
@@ -110,15 +166,14 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 					continue
 				}
 				for d in df[b] {
-					if has_phi_stamp[d] != stamp {
+					if live_stamp[d] == stamp && has_phi_stamp[d] != stamp {
 						first_phi_in_block := ctx.phi_placements[d].len == 0
 						map2d_append(mut ctx.phi_placements, d, slot)
 						if first_phi_in_block {
 							ctx.phi_blocks << d
 						}
 						has_phi_stamp[d] = stamp
-						if visited_stamp[d] != stamp {
-							visited_stamp[d] = stamp
+						if def_stamp[d] != stamp {
 							worklist << d
 						}
 					}
@@ -143,7 +198,7 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 
 		// Rename: walk the dominator tree, threading reaching definitions.
 		if func.blocks.len > 0 {
-			rename_blocks(mut m, func.blocks[0], mut ctx, dom, cfg)
+			rename_blocks(mut m, func.blocks[0], mut ctx, dom, cfg, mut visited)
 		}
 		for d in df_blocks {
 			df[d] = []
@@ -156,29 +211,169 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
-// is_promotable returns true if every use of the alloca is a direct load/store,
-// i.e. the pointer never escapes. Array- and pointer-backed slots stay in memory.
-fn is_promotable(m &ssa.Module, alloc_id int) bool {
-	if alloc_id > 0 && alloc_id < m.values.len {
-		alloc_typ_id := m.values[alloc_id].typ
-		if alloc_typ_id > 0 && alloc_typ_id < m.type_store.types.len {
-			alloc_typ := m.type_store.types[alloc_typ_id]
-			if alloc_typ.kind == .ptr_t {
-				elem_typ_id := alloc_typ.elem_type
-				if elem_typ_id > 0 && elem_typ_id < m.type_store.types.len {
-					elem_typ := m.type_store.types[elem_typ_id]
-					// Keep pointer-, array- and aggregate-backed slots in memory.
-					// Promoting them to SSA values would require the backend to
-					// thread by-value aggregates through phi copies, which the v3
-					// arm64 lowering does not yet handle reliably.
-					if elem_typ.kind in [.ptr_t, .array_t, .struct_t] {
-						return false
+// A private struct can share its source slot when its only write initializes
+// it and all other accesses are reads of the value or its fields.
+fn immutable_struct_init(m &ssa.Module, slot ssa.ValueID, entry int) ?ssa.ValueID {
+	v := m.values[slot]
+	if v.kind != .instruction || v.uses.len > 32 { return none }
+	alloc := m.instrs[v.index]
+	if alloc.op != .alloca || alloc.block != entry || alloc.operands.len != 0 { return none }
+	mut init := ssa.ValueID(0)
+	for id in v.uses {
+		u := m.values[id]
+		if u.kind != .instruction { return none }
+		op := m.instrs[u.index]
+		match op.op {
+			.store {
+				if init != 0 || op.operands[1] != slot || op.operands[0] == slot { return none }
+				init = id
+			}
+			.get_element_ptr {
+				if op.operands.len != 2 || op.operands[0] != slot || op.operands[1] == slot {
+					return none
+				}
+				for use in u.uses {
+					reader := m.values[use]
+					if reader.kind != .instruction || m.instrs[reader.index].op != .load {
+						return none
 					}
 				}
 			}
+			.load {}
+			else { return none }
 		}
 	}
+	if init == 0 { return none }
+	// The initializer must dominate every read, including on loop backedges.
+	block := m.instrs[m.values[init].index].block
+	for id in v.uses {
+		if id == init { continue }
+		mut b := m.instrs[m.values[id].index].block
+		for b != block {
+			if b < 0 || m.blocks[b].idom == b { return none }
+			b = m.blocks[b].idom
+		}
+	}
+	for id in m.blocks[block].instrs {
+		if id == init { return init }
+		if id in v.uses { return none }
+	}
+	return none
+}
 
+// Inlining a by-value parameter can leave a load and a store between two
+// immutable slots of identical type. Redirect the reads before promotion.
+fn share_struct_slots(mut m ssa.Module, f &ssa.Function) {
+	if f.blocks.len == 0 { return }
+	entry := f.blocks[0]
+	if m.blocks[entry].preds.len != 0 { return }
+	for bid in f.blocks {
+		for i := m.blocks[bid].instrs.len - 1; i >= 0; i-- {
+			id := m.blocks[bid].instrs[i]
+			v := m.values[id]
+			if v.kind != .instruction { continue }
+			store := m.instrs[v.index]
+			if store.op != .store { continue }
+			value := m.values[store.operands[0]]
+			if value.kind != .instruction || m.type_store.types[value.typ].kind != .struct_t {
+				continue
+			}
+			load := m.instrs[value.index]
+			if load.op != .load { continue }
+			src := load.operands[0]
+			dst := store.operands[1]
+			if src == dst || m.values[src].typ != m.values[dst].typ { continue }
+			ptr := m.type_store.types[m.values[src].typ]
+			if ptr.kind != .ptr_t || ptr.elem_type != value.typ { continue }
+			if (immutable_struct_init(m, dst, entry) or { continue }) != id { continue }
+			// A store in a loop could change the source after the copy.
+			init := immutable_struct_init(m, src, entry) or { continue }
+			if m.instrs[m.values[init].index].block != entry { continue }
+			m.detach_instruction_uses(id)
+			m.blocks[bid].instrs.delete(i)
+			m.replace_uses(dst, src)
+		}
+	}
+}
+
+struct FieldSlot {
+	address        int
+	representative int
+	offset         int
+	size           int
+}
+
+// Split small private aggregates into independent SSA variables. Keep the
+// original GEPs until DCE so no address needs to move across a control edge.
+fn collect_field_slots(m &ssa.Module, id int, mut fields []FieldSlot) bool {
+	local := m.values[id]
+	if local.uses.len == 0 || local.uses.len > 32 { return false }
+	ptr := m.type_store.types[local.typ]
+	if ptr.kind != .ptr_t || m.type_store.types[ptr.elem_type].kind != .struct_t { return false }
+	start := fields.len
+	for addr in local.uses {
+		v := m.values[addr]
+		if v.kind != .instruction { return false }
+		gep := m.instrs[v.index]
+		if gep.op != .get_element_ptr || gep.operands.len != 2 || gep.operands[0] != id {
+			return false
+		}
+		index := m.values[gep.operands[1]]
+		if index.kind != .constant { return false }
+		offset := integer_constant_value(m, index) or { return false }
+		typ := m.type_store.types[v.typ]
+		if typ.kind != .ptr_t || !memory_is_scalar(m, typ.elem_type) { return false }
+		size := m.type_size(typ.elem_type)
+		if size !in [1, 2, 4, 8] || offset < 0 || offset > m.type_size(ptr.elem_type) - size {
+			return false
+		}
+		for use in v.uses {
+			user := m.values[use]
+			if user.kind != .instruction { return false }
+			op := m.instrs[user.index]
+			if op.op == .load && op.operands.len == 1 && user.typ == typ.elem_type { continue }
+			if op.op != .store || op.operands.len != 2 || op.operands[1] != addr
+				|| op.operands[0] == addr || m.values[op.operands[0]].typ != typ.elem_type {
+				return false
+			}
+		}
+		mut representative := int(addr)
+		for field in fields[start..] {
+			if offset == field.offset && m.values[field.address].typ == v.typ {
+				representative = field.representative
+				break
+			}
+			if offset < field.offset + field.size && field.offset < offset + size { return false }
+		}
+		fields << FieldSlot{ address: int(addr), representative: representative, offset: int(offset), size: size }
+	}
+	return true
+}
+
+// is_promotable requires direct, non-escaping accesses. ARM64 can also
+// forward immutable pointers and structs when the initializer dominates all reads.
+fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
+	alloc := m.values[alloc_id]
+	mut elem := ssa.TypeID(0)
+	if alloc.typ > 0 && alloc.typ < m.type_store.types.len {
+		typ := m.type_store.types[alloc.typ]
+		if typ.kind == .ptr_t && typ.elem_type > 0 && typ.elem_type < m.type_store.types.len {
+			elem = typ.elem_type
+		}
+	}
+	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
+	// ARM64 promotes reassigned pointer locals like scalars, so loop cursors
+	// such as `p = p.next` live in registers. Structs keep the single-store rule.
+	ptr_local := elem != 0 && m.type_store.types[elem].kind == .ptr_t
+	if ptr_local && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
+		return false
+	}
+	single_store := elem != 0 && m.type_store.types[elem].kind == .struct_t
+	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
+		return false
+	}
+	mut initializer := ssa.ValueID(0)
+	mut init_block := -1
 	for u in m.values[alloc_id].uses {
 		if u >= m.values.len {
 			continue
@@ -190,7 +385,8 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
-				if instr.operands.len == 0 || instr.operands[0] != alloc_id {
+				if instr.operands.len == 0 || instr.operands[0] != alloc_id
+					|| ((single_store || ptr_local) && user.typ != elem) {
 					return false
 				}
 			}
@@ -198,19 +394,72 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
 					return false
 				}
+				if ptr_local && (instr.operands.len != 2 || instr.operands[0] == alloc_id
+					|| m.values[instr.operands[0]].typ != elem) {
+					return false
+				}
+				if single_store {
+					src := m.values[instr.operands[0]]
+					if initializer != 0
+						|| instr.operands.len != 2 || instr.operands[0] == alloc_id || src.typ != elem
+						|| (m.type_store.types[elem].kind == .struct_t && src.kind !in [
+							.argument,
+							.instruction,
+						]) {
+						return false
+					}
+					initializer = u
+					init_block = instr.block
+				}
 			}
 			else {
 				return false
 			}
 		}
 	}
+	if single_store {
+		if initializer == 0 { return false }
+		// A branch or loop can create a fresh local on each visit. Require
+		// immediate initialization on every path through the allocation.
+		if !entry {
+			block := m.instrs[alloc.index].block
+			ids := m.blocks[block].instrs
+			if init_block != block || position + 1 >= ids.len || ids[position + 1] != initializer {
+				return false
+			}
+		}
+		// Inlining hoists the slot, but its only store can stay inside
+		// the caller's branch. Check dominance there as well as local order.
+		mut local_read := false
+		for u in alloc.uses {
+			if u == initializer { continue }
+			mut block := m.instrs[m.values[u].index].block
+			if block == init_block {
+				local_read = true
+				continue
+			}
+			if entry && init_block == m.instrs[alloc.index].block { continue }
+			for block != init_block {
+				if block < 0 || m.blocks[block].idom == block { return false }
+				block = m.blocks[block].idom
+			}
+		}
+		if local_read {
+			ids := m.blocks[init_block].instrs
+			start := if init_block == m.instrs[alloc.index].block { position + 1 } else { 0 }
+			for i in start .. ids.len {
+				if ids[i] == initializer { return true }
+				if ids[i] in alloc.uses { return false }
+			}
+			return false
+		}
+	}
 	return true
 }
 
 // compute_dominance_frontier_flat supports compute dominance frontier flat handling for optimize.
-fn compute_dominance_frontier_flat(m &ssa.Module, func_idx int, dom &DomInfo, cfg &CfgData, mut df [][]int, mut df_blocks []int) {
+fn compute_dominance_frontier_flat(m &ssa.Module, func_idx int, dom &DomInfo, cfg &CfgData, mut df [][]int, mut df_blocks []int, mut last_frontier_target []int) {
 	func := m.funcs[func_idx]
-	mut last_frontier_target := []int{len: m.blocks.len, init: -1}
 	for blk_id in func.blocks {
 		if blk_id < 0 || blk_id >= m.blocks.len {
 			continue
@@ -282,12 +531,11 @@ mut:
 }
 
 // rename_blocks supports rename blocks handling for optimize.
-fn rename_blocks(mut m ssa.Module, root_blk int, mut ctx Mem2RegCtx, dom DomInfo, cfg &CfgData) {
+fn rename_blocks(mut m ssa.Module, root_blk int, mut ctx Mem2RegCtx, dom DomInfo, cfg &CfgData, mut visited []bool) {
 	mut work := []RenameFrame{}
 	work << RenameFrame{
 		blk_id: root_blk
 	}
-	mut visited := []bool{len: m.blocks.len}
 
 	for work.len > 0 {
 		fi := work.len - 1

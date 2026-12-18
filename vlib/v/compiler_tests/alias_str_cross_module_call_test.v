@@ -65,7 +65,7 @@ fn main() {
 '
 
 fn test_alias_str_method_is_used_for_a_local_from_another_module() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_alias_str_cross_module_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_alias_str_cross_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'm')) or { panic(err) }
 	defer {
@@ -75,7 +75,7 @@ fn test_alias_str_method_is_used_for_a_local_from_another_module() {
 	src := os.join_path(dir, 'main.v')
 	os.write_file(src, alias_main) or { panic(err) }
 	exe := os.join_path(dir, 'main.exe')
-	build := os.exec([vexe, '-new-compiler', '-o', exe, src])
+	build := os.exec([vexe, '-o', exe, src])
 	assert build.exit_code == 0, build.output
 	run := os.exec([exe])
 	assert run.exit_code == 0, run.output

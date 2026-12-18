@@ -1,7 +1,9 @@
 @[has_globals]
 module os
 
-#flag -lpthread
+$if !freestanding {
+	#flag -lpthread
+}
 
 fn C.pthread_self() uint
 
@@ -12,18 +14,23 @@ __global g_main_thread_id = signal_thread_id()
 
 @[inline]
 fn signal_thread_id() u64 {
-	$if vlibc ? {
-		$if freestanding {
-			return u64(vlibc_sys_gettid())
-		}
+	// `$else` keeps pthread_self out of freestanding builds, whose native backends
+	// would otherwise still emit the unreachable call
+	$if vlibc ?&& freestanding {
+		return u64(vlibc_sys_gettid())
+	} $else $if freestanding || syscalls {
+		return bf_gettid()
+	} $else {
+		return u64(C.pthread_self())
 	}
-	return u64(C.pthread_self())
 }
 
 // is_main_thread returns whether the current thread is the main thread.
 pub fn is_main_thread() bool {
 	return g_main_thread_id == signal_thread_id()
 }
+
+#include <signal.h>
 
 @[typedef]
 pub struct C.sigset_t {}

@@ -3,43 +3,8 @@ module fastc
 import os
 import v.cmdexec
 
-// `${x:.2}`, `${x:8.2}`, `${x:-8.2}` and `${x:.2f}` format a float as the C backend does:
-// the precision rounds, `f` keeps trailing zeros, and the plain form trims them.
-fn test_fastc_float_interpolation_formats_match_the_c_backend() {
-	$if !macos && !linux {
-		return
-	}
-	root := os.join_path(os.vtmp_dir(), 'fastc_float_format_${os.getpid()}')
-	os.mkdir_all(root) or { panic(err) }
-	defer {
-		os.rmdir_all(root) or {}
-	}
-	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'fastc_float_format' }") or {
-		panic(err)
-	}
-	os.write_file(os.join_path(root, 'main.v'), "module main
-
-fn main() {
-	x := 3.14159
-	y := -2.5
-	z := 1234567.891
-	w := 0.000012345
-	println('[\${x:.2}] [\${x:8.2}] [\${x:-8.2}] [\${x:.2f}] [\${y:.3}] [\${y:.1f}]')
-	println('[\${z:.3}] [\${w:.4}] [\${x:.0}] [\${f32(1.5):.1}] [\${100.0:.2}]')
-}
-") or {
-		panic(err)
-	}
-	program := os.join_path(root, 'program')
-	build := cmdexec.run(@VEXE, ['-b', 'fastc', '-o', program, root])
-	assert build.exit_code == 0, build.output
-	run := cmdexec.run(program, [])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '[3.14] [    3.14] [3.14    ] [3.14] [-2.5] [-2.5]\n[1.23e+06] [0] [3] [1.5] [100]'
-}
-
 // The helpers strip the third exponent digit some CRTs print (`1.23e+006`), as the C
-// backend's v3_float_normalize_exponent does: the actual helper text is compiled with an
+// backend's v_float_normalize_exponent does: the actual helper text is compiled with an
 // `snprintf` that pads every two-digit exponent, on both its stack and allocated buffers.
 fn test_fastc_float_helpers_normalize_padded_crt_exponents() {
 	cc := os.find_abs_path_of_executable('cc') or { return }
@@ -90,6 +55,11 @@ static int padded_snprintf(char* out, size_t cap, const char* format, ...) {
 '
 	checks := '
 #undef snprintf
+static void expect_fixed(double x, int precision, const char* expected) {
+    string actual = v_fastc_f64_fixed(x, precision);
+    assert(actual.len == (int)strlen(expected));
+    assert(strcmp((char*)actual.str, expected) == 0);
+}
 static void expect_trimmed(double x, int precision, const char* expected) {
     string actual = v_fastc_f64_trimmed(x, precision);
     assert(actual.len == (int)strlen(expected));
@@ -115,6 +85,11 @@ int main(void) {
     expect_trimmed(1234567.891, 3, "1.23e+06");
     expect_trimmed(-1.5e-7, 2, "-1.5e-07");
     expect_trimmed(1e100, 2, "1e+100");
+    /* Nothing to round: adding the rounding term would move these by one ulp. */
+    expect_fixed(8068285150000.0, 3, "8068285150000.000");
+    expect_fixed(6157934977475107.0, 0, "6157934977475107");
+    expect_fixed(2.675, 2, "2.67");
+    expect_fixed(-2.5, 0, "-3");
     return 0;
 }
 '

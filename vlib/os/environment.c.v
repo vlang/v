@@ -20,64 +20,85 @@ pub fn getenv(key string) string {
 // Returns `none` if the environment variable does not exist.
 @[manualfree]
 pub fn getenv_opt(key string) ?string {
-	unsafe {
-		$if windows {
-			kw := key.to_wide()
-			defer {
-				unsafe { free(voidptr(kw)) }
+	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
+		// Syscall-only runtimes supply their own environment storage.
+		v, found := fsys_getenv(key)
+		return if found { v } else { none }
+	} $else {
+		// Hosted builds keep reading libc's live environment even when `-d vlibc`
+		// is set: vlibc has no mutable environment table yet, and its helpers
+		// read the startup snapshot from /proc/self/environ, which cannot see
+		// os.setenv/os.unsetenv changes. Reads and writes must use the same table.
+		unsafe {
+			$if windows {
+				kw := key.to_wide()
+				defer {
+					unsafe { free(voidptr(kw)) }
+				}
+				s := C._wgetenv(kw)
+				if s == 0 {
+					return none
+				}
+				return string_from_wide(s)
+			} $else {
+				s := C.getenv(&char(key.str))
+				if s == nil {
+					return none
+				}
+				// Note: C.getenv *requires* that the result be copied.
+				return cstring_to_vstring(s)
 			}
-			s := C._wgetenv(kw)
-			if s == 0 {
-				return none
-			}
-			return string_from_wide(s)
-		} $else {
-			s := C.getenv(&char(key.str))
-			if s == nil {
-				return none
-			}
-			// Note: C.getenv *requires* that the result be copied.
-			return cstring_to_vstring(s)
 		}
 	}
 }
 
 // setenv sets the value of an environment variable with `name` to `value`.
 pub fn setenv(name string, value string, overwrite bool) int {
-	$if windows {
-		format := '${name}=${value}'.to_wide()
-		defer {
-			unsafe { free(voidptr(format)) }
+	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
+		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+			return fsys_environment_set(name, value, overwrite)
+		} $else {
+			return -1
 		}
-		if overwrite {
-			unsafe {
-				return C._wputenv(format)
+	} $else {
+		$if windows {
+			format := '${name}=${value}'.to_wide()
+			defer {
+				unsafe { free(voidptr(format)) }
 			}
-		} else {
-			if getenv(name).len == 0 {
+			if overwrite || getenv_opt(name) == none {
 				unsafe {
 					return C._wputenv(format)
 				}
 			}
-		}
-		return -1
-	} $else {
-		unsafe {
-			return C.setenv(&char(name.str), &char(value.str), overwrite)
+			// Like POSIX setenv, keeping an existing variable (even an empty one) succeeds.
+			return 0
+		} $else {
+			unsafe {
+				return C.setenv(&char(name.str), &char(value.str), overwrite)
+			}
 		}
 	}
 }
 
 // unsetenv clears an environment variable with `name`.
 pub fn unsetenv(name string) int {
-	$if windows {
-		format := '${name}='.to_wide()
-		defer {
-			unsafe { free(voidptr(format)) }
+	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
+		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+			return fsys_environment_unset(name)
+		} $else {
+			return -1
 		}
-		return C._wputenv(format)
 	} $else {
-		return C.unsetenv(&char(name.str))
+		$if windows {
+			format := '${name}='.to_wide()
+			defer {
+				unsafe { free(voidptr(format)) }
+			}
+			return C._wputenv(format)
+		} $else {
+			return C.unsetenv(&char(name.str))
+		}
 	}
 }
 
@@ -88,31 +109,44 @@ pub fn unsetenv(name string) int {
 pub fn environ() map[string]string {
 	// TODO how to declare Virtual C globals?
 	// const C.environ &&char
-	mut res := map[string]string{}
-	$if windows {
-		estrings := C.GetEnvironmentStringsW()
-		res = environ_from_wide_block(estrings)
-		if estrings != unsafe { nil } {
-			C.FreeEnvironmentStringsW(estrings)
+	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
+		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+			return fsys_environment_all()
 		}
+		$if linux {
+			return fsys_proc_environ_map()
+		}
+		return bf_environ()
 	} $else {
-		// if anything belongs to an unsafe block, this abomination absolutely does.
-		start := unsafe { &&char(voidptr(C.environ)) }
-		mut i := 0
-		for {
-			x := unsafe { start[i] }
-			if x == 0 {
-				break
+		mut res := map[string]string{}
+		$if windows {
+			estrings := C.GetEnvironmentStringsW()
+			res = environ_from_wide_block(estrings)
+			if estrings != unsafe { nil } {
+				C.FreeEnvironmentStringsW(estrings)
 			}
-			eline := unsafe { cstring_to_vstring(x) }
-			eq_index := eline.index_u8(`=`)
-			if eq_index > 0 {
-				res[eline[0..eq_index]] = eline[eq_index + 1..]
+		} $else {
+			// As in getenv_opt, hosted builds read libc's live table even with
+			// `-d vlibc`, so the map reflects setenv/unsetenv mutations.
+			// if anything belongs to an unsafe block, this abomination absolutely does.
+			start := unsafe { &&char(voidptr(C.environ)) }
+			if start == unsafe { nil } { return res }
+			mut i := 0
+			for {
+				x := unsafe { start[i] }
+				if x == 0 {
+					break
+				}
+				eline := unsafe { cstring_to_vstring(x) }
+				eq_index := eline.index_u8(`=`)
+				if eq_index > 0 {
+					res[eline[0..eq_index]] = eline[eq_index + 1..]
+				}
+				i++
 			}
-			i++
 		}
+		return res
 	}
-	return res
 }
 
 // environ_from_wide_block reads a NUL-separated Windows UTF-16 environment block.

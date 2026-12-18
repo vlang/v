@@ -1,0 +1,5 @@
+import crypto.subtle
+
+mut key := [u8(1), 2, 3]
+subtle.secure_zero(mut key)
+println(key)

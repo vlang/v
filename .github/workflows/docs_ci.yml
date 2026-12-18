@@ -5,16 +5,10 @@ name: Docs CI
 ### early warning, if they break it.
 
 on:
-  push:
-    branches:
-      - master
-    paths-ignore:
-      - '**.yml'
-      - '!**/docs_ci.yml'
-      - 'cmd/tools/vrepl.v'
+  workflow_call:
 
 concurrency:
-  group: docs-${{ github.workflow }}-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
+  group: docs-docs_ci-${{ github.ref == 'refs/heads/master' && github.sha || github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -32,9 +26,21 @@ jobs:
         with:
           profile: docs
       - name: Build V
-        run: make
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: false
       - name: Install dependencies (some examples show how to use sqlite and the x11 clipboard)
         run: ./v retry -- sudo apt install --quiet -y libx11-dev libpq-dev libssl-dev sqlite3 libsqlite3-dev
+      - name: Install DuckDB for the db.duckdb examples
+        run: |
+          dir="$RUNNER_TEMP/duckdb"
+          mkdir -p "$dir"
+          curl --fail --location --retry 3 -o "$dir/duckdb.tar.gz" \
+            https://github.com/duckdb/duckdb/releases/download/v2.0.1/duckdb-shared-libs-linux-amd64.tar.gz
+          echo "e25502612fed533a243b61f23a2a574daad030e7e88906222a5f0ab30d06769e  $dir/duckdb.tar.gz" | sha256sum --check --strict
+          tar -xzf "$dir/duckdb.tar.gz" -C "$dir"
+          echo "LIBDUCKDB_DIR=$dir" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=$dir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - name: Check markdown line length & code examples
         run: ./v check-md -hide-warnings .
         ## NB: -hide-warnings is used here, so that the output is less noisy,
@@ -50,7 +56,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Build V
-        run: make
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: false
 
       - name: Checkout commit before this push
         uses: actions/checkout@v7
@@ -74,14 +82,17 @@ jobs:
         with:
           persist-credentials: false
       - name: Build V
-        run: make
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: false
       - name: Check doc comment dots for some key modules
-        run: ./v run cmd/tools/find_doc_comments_with_no_dots.v \
-          vlib/builtin/ vlib/arrays/ vlib/flag/ \
-          vlib/bitfield/ vlib/term/ vlib/strings/ \
-          vlib/rand/ vlib/compress/ vlib/clipboard/ \
-          vlib/time/ \
-          vlib/os
+        run: |
+          ./v run cmd/tools/find_doc_comments_with_no_dots.v \
+            vlib/builtin/ vlib/arrays/ vlib/flag/ \
+            vlib/bitfield/ vlib/term/ vlib/strings/ \
+            vlib/rand/ vlib/compress/ vlib/clipboard/ \
+            vlib/time/ \
+            vlib/os
 
   report-wrong-examples-in-doc-comments:
     runs-on: ubuntu-24.04
@@ -91,6 +102,8 @@ jobs:
         with:
           persist-credentials: false
       - name: Build V
-        run: make
+        uses: ./.github/actions/setup-v
+        with:
+          symlink: false
       - name: Check examples in the doc comments for all vlib modules
         run: VJOBS=1 ./v doc -check-examples -f none vlib/

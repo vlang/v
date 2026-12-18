@@ -43,6 +43,11 @@ fn dial_connection(config Config) !&net.TcpConn {
 				conn.close() or {}
 				return ConnectionError{ message: 'connect timeout' }
 			}
+			if !select_fd_is_supported(socket.handle) {
+				conn.close() or {}
+				last_error = 'socket handle ${socket.handle} cannot be used with select'
+				continue
+			}
 			mut set := C.fd_set{}
 			C.FD_ZERO(&set)
 			C.FD_SET(socket.handle, &set)
@@ -50,7 +55,7 @@ fn dial_connection(config Config) !&net.TcpConn {
 				tv_sec:  u64(remaining / time.second)
 				tv_usec: u64((remaining % time.second).microseconds())
 			}
-			ready := C.select(socket.handle + 1, unsafe { nil }, &set, unsafe { nil }, &timeout)
+			ready := C.select(socket.handle + 1, nil, &set, nil, &timeout)
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
 			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {
@@ -66,4 +71,8 @@ fn dial_connection(config Config) !&net.TcpConn {
 		return conn
 	}
 	return ConnectionError{ message: last_error }
+}
+
+fn select_fd_is_supported(fd int) bool {
+	return $if windows { fd >= 0 } $else { fd >= 0 && fd < C.FD_SETSIZE }
 }

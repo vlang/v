@@ -21,6 +21,8 @@ mut:
 	// The paths where a file that is not there would be read instead of, or along
 	// with, one of the files.
 	missing []string
+	// The libraries of `-l` that no directory of the search holds.
+	unresolved []string
 	// Why the inputs of the command cannot all be told, or '' when they can.
 	unknown string
 	// An option of the linker that is not known, or '': what it makes the linker
@@ -30,7 +32,7 @@ mut:
 	// build and leaves it: what it names depends on where the output goes.
 	relative_paths bool
 	// The parts of the name of a macro for the time of the compilation that the
-	// command or generated unit has: see v3_c_time_name_parts.
+	// command or generated unit has: see v_c_time_name_parts.
 	time_parts []string
 	// Why a possible time dependency prevents executable reuse, or ''.
 	time_question string
@@ -73,9 +75,9 @@ mut:
 	relative_paths bool
 }
 
-// v3_compiler_options_with_value are the options of a C compiler driver whose next
+// v_compiler_options_with_value are the options of a C compiler driver whose next
 // argument is a value that names no input of the link.
-const v3_compiler_options_with_value = ['-o', '-x', '-arch', '-target', '-u', '-e', '-install_name',
+const v_compiler_options_with_value = ['-o', '-x', '-arch', '-target', '-u', '-e', '-install_name',
 	'-current_version', '-compatibility_version', '-MF', '-MT', '-MQ', '-D', '-U', '-Xclang',
 	'-Xassembler', '-Xpreprocessor', '-mllvm', '-z', '-stack_size', '-rpath', '-I', '-isystem',
 	'-iquote', '-idirafter', '-isysroot', '-syslibroot', '-B', '-undefined', '-pagezero_size',
@@ -84,17 +86,17 @@ const v3_compiler_options_with_value = ['-o', '-x', '-arch', '-target', '-u', '-
 	'-multiply_defined', '-iprefix', '-iwithprefix', '-iwithprefixbefore', '-imultilib', '-dumpbase',
 	'-dumpdir', '-aux-info', '-A', '-iframework', '--sysroot', '-include', '-imacros']
 
-// v3_compiled_source_suffixes are the endings by which a C compiler driver knows a
+// v_compiled_source_suffixes are the endings by which a C compiler driver knows a
 // file that it compiles. A file of any other name goes to the linker.
-const v3_compiled_source_suffixes = ['.c', '.m', '.mm', '.M', '.cc', '.cp', '.cxx', '.cpp', '.c++',
+const v_compiled_source_suffixes = ['.c', '.m', '.mm', '.M', '.cc', '.cp', '.cxx', '.cpp', '.c++',
 	'.C', '.i', '.ii', '.mi', '.mii', '.s', '.S', '.sx', '.h', '.hh', '.hpp', '.H', '.ll', '.bc']
 
 // The options of a linker, by their names without the dashes that start them: GNU
 // ld takes one of its long options with one dash or with two.
 
-// v3_linker_flag_options take no value, or one that is attached to them with `=`,
+// v_linker_flag_options take no value, or one that is attached to them with `=`,
 // and name no input.
-const v3_linker_flag_options = ['sort-common', 'icf', 's', 'S', 'x', 'X', 'E', 'i', 'r', 'g', 'n',
+const v_linker_flag_options = ['sort-common', 'icf', 's', 'S', 'x', 'X', 'E', 'i', 'r', 'g', 'n',
 	'N', 'q', 't', 'w', 'v', 'V', 'M', 'd', 'dc', 'dp', 'O0', 'O1', 'O2', 'O3', '(', ')', 'strip-all',
 	'strip-debug', 'discard-all', 'discard-locals', 'export-dynamic', 'no-export-dynamic', 'gc-sections',
 	'no-gc-sections', 'as-needed', 'no-as-needed', 'whole-archive', 'no-whole-archive', 'start-group',
@@ -124,9 +126,9 @@ const v3_linker_flag_options = ['sort-common', 'icf', 's', 'S', 'x', 'X', 'E', '
 	'arch_errors_fatal', 'keep_private_externs', 'data_in_code_info', 'no_data_in_code_info',
 	'reproducible']
 
-// v3_linker_value_options maps an option to the number of arguments that follow it
+// v_linker_value_options maps an option to the number of arguments that follow it
 // and that name no file for the linker to read.
-const v3_linker_value_options = {
+const v_linker_value_options = {
 	'o':                           1
 	'output':                      1
 	'e':                           1
@@ -225,38 +227,38 @@ const v3_linker_value_options = {
 	'mcpu':                        1
 }
 
-// v3_linker_output_options make the linker write a file besides the executable: a
+// v_linker_output_options make the linker write a file besides the executable: a
 // map, a list of what it read, an object, an import library, a trace. A build
 // that takes a kept executable links nothing, and would not write it. The list
 // holds the options that are known to do so; a linker has more than anyone lists.
-const v3_linker_output_options = ['Map', 'map', 'dependency-file', 'dependency_info', 'object_path_lto',
+const v_linker_output_options = ['Map', 'map', 'dependency-file', 'dependency_info', 'object_path_lto',
 	'out-implib', 'output-def', 'pdb', 'reproduce', 'time-trace', 'print-archive-stats',
 	'print-symbol-order', 'lto-obj-path', 'thinlto-index-only', 'save-temps', 'dot', 'debug_snapshot',
 	'snapshot_dir', 'bitcode_symbol_map']
 
-// v3_compiler_output_options make a compiler driver write a file besides what it
+// v_compiler_output_options make a compiler driver write a file besides what it
 // compiles: the headers that it read, its temporaries, data for a profile.
-const v3_compiler_output_options = ['-MD', '-MMD', '-MF', '-MJ', '-M', '-MM', '-save-temps',
-	'--coverage', '-ftest-coverage', '-fprofile-arcs', '-gsplit-dwarf', '-ftime-trace', '-fstack-usage',
+const v_compiler_output_options = ['-MD', '-MMD', '-MF', '-MJ', '-M', '-MM', '-save-temps', '--coverage',
+	'-ftest-coverage', '-fprofile-arcs', '-gsplit-dwarf', '-ftime-trace', '-fstack-usage',
 	'-fcallgraph-info', '-aux-info', '--serialize-diagnostics', '-serialize-diagnostics',
 	'-index-store-path', '-fsave-optimization-record', '-save-stats']
 
-// v3_compiler_output_option_prefixes start the options of v3_compiler_output_options
+// v_compiler_output_option_prefixes start the options of v_compiler_output_options
 // that hold their value.
-const v3_compiler_output_option_prefixes = ['-save-temps=', '-ftime-trace=', '-fdump-',
+const v_compiler_output_option_prefixes = ['-save-temps=', '-ftime-trace=', '-fdump-',
 	'-fsave-optimization-record=', '-foptimization-record-file=', '-fopt-info', '-save-stats=',
 	'-fcallgraph-info=']
 
-// v3_output_environment_names are the variables that make a compiler driver write a
-// file besides what it compiles, as an option of v3_compiler_output_options does.
-const v3_output_environment_names = ['DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES', 'CC_PRINT_OPTIONS',
+// v_output_environment_names are the variables that make a compiler driver write a
+// file besides what it compiles, as an option of v_compiler_output_options does.
+const v_output_environment_names = ['DEPENDENCIES_OUTPUT', 'SUNPRO_DEPENDENCIES', 'CC_PRINT_OPTIONS',
 	'CC_PRINT_HEADERS', 'CC_LOG_DIAGNOSTICS']
 
-// v3_option_writes_a_file reports whether `arg`, an argument of a compiler driver,
+// v_option_writes_a_file reports whether `arg`, an argument of a compiler driver,
 // is known to make it write a file besides what it compiles. `-Wp,` hands the
 // preprocessor its options: `-Wp,-MD,<file>` writes what it read.
-fn v3_option_writes_a_file(arg string) bool {
-	if arg in v3_compiler_output_options || v3_compiler_output_option_prefixes.any(arg.starts_with(it)) {
+fn v_option_writes_a_file(arg string) bool {
+	if arg in v_compiler_output_options || v_compiler_output_option_prefixes.any(arg.starts_with(it)) {
 		return true
 	}
 	if arg.starts_with('-Wp,') {
@@ -269,31 +271,31 @@ fn v3_option_writes_a_file(arg string) bool {
 	return false
 }
 
-// v3_linker_plain_file_options take a file that the linker reads as it is: a list
+// v_linker_plain_file_options take a file that the linker reads as it is: a list
 // of symbols, an order, a plugin.
-const v3_linker_plain_file_options = ['version-script', 'dynamic-list', 'export-dynamic-symbol-list',
+const v_linker_plain_file_options = ['version-script', 'dynamic-list', 'export-dynamic-symbol-list',
 	'retain-symbols-file', 'symbol-ordering-file', 'call-graph-ordering-file', 'just-symbols',
 	'plugin', 'exported_symbols_list', 'unexported_symbols_list', 'reexported_symbols_list',
 	'order_file', 'interposable_list', 'alias_list', 'dtrace', 'lto_library', 'bundle_loader',
 	'add_ast_path']
 
-// v3_linker_input_file_options take a file that the linker reads like one that the
+// v_linker_input_file_options take a file that the linker reads like one that the
 // command names without an option: a library, an archive, a linker script.
-const v3_linker_input_file_options = ['T', 'script', 'dT', 'default-script', 'force_load', 'load_hidden',
+const v_linker_input_file_options = ['T', 'script', 'dT', 'default-script', 'force_load', 'load_hidden',
 	'reexport_library', 'weak_library', 'needed_library', 'upward_library', 'lazy_library',
 	'merge_library']
 
-const v3_linker_framework_options = ['framework', 'weak_framework', 'needed_framework',
+const v_linker_framework_options = ['framework', 'weak_framework', 'needed_framework',
 	'reexport_framework', 'upward_framework', 'lazy_framework']
 
-// v3_linker_library_prefixes start an option that names a library with it.
-const v3_linker_library_prefixes = ['-weak-l', '-reexport-l', '-needed-l', '-upward-l', '-hidden-l',
+// v_linker_library_prefixes start an option that names a library with it.
+const v_linker_library_prefixes = ['-weak-l', '-reexport-l', '-needed-l', '-upward-l', '-hidden-l',
 	'-lazy-l', '-merge-l']
 
-// v3_compiler_options_for_the_linker maps the options that a C compiler driver
+// v_compiler_options_for_the_linker maps the options that a C compiler driver
 // hands to the linker as they are, with the arguments that follow them, to the
 // number of those arguments.
-const v3_compiler_options_for_the_linker = {
+const v_compiler_options_for_the_linker = {
 	'-L':                       1
 	'-l':                       1
 	'-F':                       1
@@ -312,13 +314,13 @@ const v3_compiler_options_for_the_linker = {
 	'-sectcreate':              3
 }
 
-// v3_compiler_option_values returns the number of arguments after the option `arg`
+// v_compiler_option_values returns the number of arguments after the option `arg`
 // of a C compiler driver that belong to it, and are no arguments of their own.
-fn v3_compiler_option_values(arg string) int {
-	if arg in v3_compiler_options_with_value || c_flag_consumes_next_operand(arg) {
+fn v_compiler_option_values(arg string) int {
+	if arg in v_compiler_options_with_value || c_flag_consumes_next_operand(arg) {
 		return 1
 	}
-	return v3_compiler_options_for_the_linker[arg] or { 0 }
+	return v_compiler_options_for_the_linker[arg] or { 0 }
 }
 
 // V3LinkerArgument is one argument of the command of the linker, as the command of
@@ -356,7 +358,7 @@ fn (mut c V3LinkCommand) path_outside_the_build(path string) ?string {
 	if os.is_abs_path(path) {
 		return path
 	}
-	if !v3_relative_path_leaves_its_directory(path) {
+	if !v_relative_path_leaves_its_directory(path) {
 		return none
 	}
 	if c.build_dir.len == 0 {
@@ -367,9 +369,9 @@ fn (mut c V3LinkCommand) path_outside_the_build(path string) ?string {
 	return os.norm_path(os.join_path(c.build_dir, path))
 }
 
-// v3_relative_path_leaves_its_directory reports whether a relative path names
+// v_relative_path_leaves_its_directory reports whether a relative path names
 // something outside the directory that it is relative to.
-fn v3_relative_path_leaves_its_directory(path string) bool {
+fn v_relative_path_leaves_its_directory(path string) bool {
 	return path == '..' || path.starts_with('../') || path.contains('/../') || path.ends_with('/..')
 }
 
@@ -387,25 +389,25 @@ fn (mut c V3LinkCommand) add_linker_option(name string, value string, has_value 
 	} else {
 		''
 	}
-	if name in v3_linker_flag_options {
+	if name in v_linker_flag_options {
 		return 0
 	}
-	if name in v3_linker_output_options {
+	if name in v_linker_output_options {
 		c.unknown = 'the linker option `-${name}` writes a file besides the executable'
 		return taken
 	}
-	if name in v3_linker_value_options {
-		return if has_value { 0 } else { v3_linker_value_options[name] }
+	if name in v_linker_value_options {
+		return if has_value { 0 } else { v_linker_value_options[name] }
 	}
-	if name in v3_linker_plain_file_options {
+	if name in v_linker_plain_file_options {
 		c.add_file(operand, false)
 		return taken
 	}
-	if name in v3_linker_input_file_options {
+	if name in v_linker_input_file_options {
 		c.add_file(operand, true)
 		return taken
 	}
-	if name in v3_linker_framework_options {
+	if name in v_linker_framework_options {
 		c.frameworks << operand
 		return taken
 	}
@@ -454,13 +456,13 @@ enum V3AttachedOption {
 	value
 }
 
-// v3_attached_linker_option tells what the argument `arg` of a linker names when
+// v_attached_linker_option tells what the argument `arg` of a linker names when
 // it is an option with its value attached, and returns the value with it.
-fn v3_attached_linker_option(arg string) (V3AttachedOption, string) {
+fn v_attached_linker_option(arg string) (V3AttachedOption, string) {
 	if arg.starts_with('--') || arg.len < 3 || arg[0] != `-` {
 		return V3AttachedOption.no_option, ''
 	}
-	if library_prefix := v3_linker_library_prefix(arg) {
+	if library_prefix := v_linker_library_prefix(arg) {
 		return V3AttachedOption.library, arg[library_prefix.len..]
 	}
 	if arg.starts_with('-L') {
@@ -475,7 +477,7 @@ fn v3_attached_linker_option(arg string) (V3AttachedOption, string) {
 	if arg.starts_with('-R') {
 		return V3AttachedOption.runtime_path, arg[2..]
 	}
-	if arg.starts_with('-T') && !arg.contains('=') && arg[1..] !in v3_linker_value_options {
+	if arg.starts_with('-T') && !arg.contains('=') && arg[1..] !in v_linker_value_options {
 		return V3AttachedOption.script, arg[2..]
 	}
 	if arg[1] in [`z`, `m`, `O`] || (arg[1] == `G` && arg[2].is_digit()) {
@@ -488,7 +490,7 @@ fn v3_attached_linker_option(arg string) (V3AttachedOption, string) {
 // add_attached_linker_option records an option of a linker that has its value
 // attached to it, and reports whether `arg` is one.
 fn (mut c V3LinkCommand) add_attached_linker_option(arg string) bool {
-	kind, value := v3_attached_linker_option(arg)
+	kind, value := v_attached_linker_option(arg)
 	match kind {
 		.no_option {
 			return false
@@ -538,7 +540,7 @@ fn (mut c V3LinkCommand) add_linker_arguments(linker_args []V3LinkerArgument) {
 			// the compiler driver names, is not there, and has no name of a library
 			// is what the command writes.
 			if argument.forwarded || !os.is_abs_path(arg) || os.is_file(arg)
-				|| v3_path_is_link_input(arg) {
+				|| v_path_is_link_input(arg) {
 				c.add_file(arg, true)
 			}
 			continue
@@ -563,8 +565,8 @@ fn (mut c V3LinkCommand) add_linker_arguments(linker_args []V3LinkerArgument) {
 	}
 }
 
-fn v3_linker_library_prefix(arg string) ?string {
-	for prefix in v3_linker_library_prefixes {
+fn v_linker_library_prefix(arg string) ?string {
+	for prefix in v_linker_library_prefixes {
 		if arg.starts_with(prefix) && arg.len > prefix.len {
 			return prefix
 		}
@@ -572,13 +574,13 @@ fn v3_linker_library_prefix(arg string) ?string {
 	return none
 }
 
-// v3_parse_link_command reads the arguments of a command that compiles and links a
+// v_parse_link_command reads the arguments of a command that compiles and links a
 // program for what the link reads. The compiler driver compiles a file that it
 // knows as a source by its name, and hands every other file to the linker,
 // whatever its name ends with, in the place that it has in the command, along
 // with what `-Wl,` and `-Xlinker` hand over and with the options that it takes for
 // the linker itself.
-fn v3_parse_link_command(args []string, build_dir string) V3LinkCommand {
+fn v_parse_link_command(args []string, build_dir string) V3LinkCommand {
 	mut command := V3LinkCommand{
 		build_dir: build_dir
 	}
@@ -608,18 +610,18 @@ fn v3_parse_link_command(args []string, build_dir string) V3LinkCommand {
 			continue
 		}
 		if arg[0] != `-` || arg == '-' {
-			if os.file_ext(arg) in v3_compiled_source_suffixes {
+			if os.file_ext(arg) in v_compiled_source_suffixes {
 				command.add_file(arg, false)
 			} else {
 				linker_args << V3LinkerArgument{arg, false}
 			}
 			continue
 		}
-		if v3_option_writes_a_file(arg) {
+		if v_option_writes_a_file(arg) {
 			// A build that takes a kept executable compiles nothing, and would
 			// not write it.
 			command.unknown = 'the option `${arg}` writes a file besides the executable'
-			i += v3_compiler_option_values(arg)
+			i += v_compiler_option_values(arg)
 			continue
 		}
 		if arg == '-specs' || arg.starts_with('-specs=') || arg.starts_with('--specs=') {
@@ -630,7 +632,7 @@ fn v3_parse_link_command(args []string, build_dir string) V3LinkCommand {
 			}
 			continue
 		}
-		if values := v3_compiler_options_for_the_linker[arg] {
+		if values := v_compiler_options_for_the_linker[arg] {
 			linker_args << V3LinkerArgument{arg, false}
 			for _ in 0 .. values {
 				if i < args.len {
@@ -640,12 +642,12 @@ fn v3_parse_link_command(args []string, build_dir string) V3LinkCommand {
 			}
 			continue
 		}
-		values := v3_compiler_option_values(arg)
+		values := v_compiler_option_values(arg)
 		if values > 0 {
 			i += values
 			continue
 		}
-		kind, _ := v3_attached_linker_option(arg)
+		kind, _ := v_attached_linker_option(arg)
 		if kind in [.library, .library_dir, .framework_dir, .script] {
 			// The driver hands these to the linker as they are.
 			linker_args << V3LinkerArgument{arg, false}
@@ -660,20 +662,20 @@ fn v3_parse_link_command(args []string, build_dir string) V3LinkCommand {
 	return command
 }
 
-// v3_link_library_names returns the file names that a linker gives the library
+// v_link_library_names returns the file names that a linker gives the library
 // `name` of `-l`: `-l:file` names the file itself.
-fn v3_link_library_names(name string) []string {
+fn v_link_library_names(name string) []string {
 	if name.starts_with(':') {
 		return [name[1..]]
 	}
 	return ['lib${name}.dylib', 'lib${name}.tbd', 'lib${name}.so', 'lib${name}.a']
 }
 
-const v3_archive_magic = '!<arch>\n'
-const v3_thin_archive_magic = '!<thin>\n'
+const v_archive_magic = '!<arch>\n'
+const v_thin_archive_magic = '!<thin>\n'
 
-// v3_read_file_start returns up to `limit` bytes from the start of a file.
-fn v3_read_file_start(path string, limit int) []u8 {
+// v_read_file_start returns up to `limit` bytes from the start of a file.
+fn v_read_file_start(path string, limit int) []u8 {
 	mut file := os.open(path) or { return []u8{} }
 	defer {
 		file.close()
@@ -683,9 +685,9 @@ fn v3_read_file_start(path string, limit int) []u8 {
 	return buffer[..count]
 }
 
-// v3_linker_script_words returns the words of a linker script: its keywords, the
+// v_linker_script_words returns the words of a linker script: its keywords, the
 // files and libraries that it names, and its parentheses, without comments.
-fn v3_linker_script_words(text string) []string {
+fn v_linker_script_words(text string) []string {
 	mut words := []string{}
 	mut i := 0
 	for i < text.len {
@@ -709,16 +711,16 @@ fn v3_linker_script_words(text string) []string {
 	return words
 }
 
-// v3_link_file_is_binary reports whether `start`, the first bytes of a file that a
+// v_link_file_is_binary reports whether `start`, the first bytes of a file that a
 // linker reads, are those of an object, an archive or a library in a binary format,
 // or of a text stub of a library, and not those of a linker script.
-fn v3_link_file_is_binary(start []u8) bool {
+fn v_link_file_is_binary(start []u8) bool {
 	if start.len == 0 || start.any(it == 0) {
 		return true
 	}
 	text := start.bytestr()
 	// An archive starts with text, and so does a stub of a library of an SDK.
-	return text.starts_with(v3_archive_magic) || text.starts_with('---')
+	return text.starts_with(v_archive_magic) || text.starts_with('---')
 		|| text.starts_with('BC\xc0\xde')
 }
 
@@ -729,19 +731,19 @@ fn v3_link_file_is_binary(start []u8) bool {
 // second can when it does nothing but name them. What a file is shows in what it
 // holds: a linker reads a script whatever its name ends with.
 fn (mut command V3LinkCommand) expand_link_file(path string) {
-	start := v3_read_file_start(path, 4096)
-	if start.len >= v3_thin_archive_magic.len
-		&& start[..v3_thin_archive_magic.len].bytestr() == v3_thin_archive_magic {
+	start := v_read_file_start(path, 4096)
+	if start.len >= v_thin_archive_magic.len
+		&& start[..v_thin_archive_magic.len].bytestr() == v_thin_archive_magic {
 		command.unknown = '`${path}` is a thin archive: its members are other files'
 		return
 	}
-	if v3_link_file_is_binary(start) {
+	if v_link_file_is_binary(start) {
 		return
 	}
 	// Text where an object or a library is expected is a linker script, as glibc
 	// has for libc.
 	text := os.read_file(path) or { return }
-	words := v3_linker_script_words(text)
+	words := v_linker_script_words(text)
 	mut i := 0
 	for i < words.len {
 		word := words[i]
@@ -771,7 +773,7 @@ fn (mut command V3LinkCommand) expand_link_file(path string) {
 	}
 }
 
-// v3_program_link_inputs returns what the command `args` reads to link a program.
+// v_program_link_inputs returns what the command `args` reads to link a program.
 // `linker_dir` is the directory of the archives and objects that TinyCC links
 // without being asked to, and `default_library_dirs` are the directories that the
 // linker searches after those of `-L`.
@@ -780,12 +782,13 @@ fn (mut command V3LinkCommand) expand_link_file(path string) {
 // directory of the search: the file where there is one, the path where there is
 // none, and the directory itself where that is not there. A library that is
 // installed, removed or replaced in any of them changes what the link reads.
-fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs []string, build_dir string) V3ProgramLinkInputs {
-	mut command := v3_parse_link_command(args, build_dir)
+fn v_program_link_inputs(args []string, linker_dir string, default_library_dirs []string, build_dir string) V3ProgramLinkInputs {
+	mut command := v_parse_link_command(args, build_dir)
 	mut files := map[string]bool{}
 	mut missing := map[string]bool{}
 	mut expanded := map[string]bool{}
 	mut resolved_libraries := map[string]bool{}
+	mut library_files := map[string][]string{}
 	if linker_dir.len > 0 {
 		for name in os.ls(linker_dir) or { []string{} } {
 			if name.ends_with('.a') || name.ends_with('.o') {
@@ -835,8 +838,10 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 					missing[dir] = true
 					continue
 				}
-				for name in v3_link_library_names(library) {
-					command.files << os.join_path_single(dir, name)
+				for name in v_link_library_names(library) {
+					path := os.join_path_single(dir, name)
+					command.files << path
+					library_files[library] << path
 				}
 			}
 		}
@@ -872,7 +877,12 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 	}
 	inputs.files.sort()
 	inputs.missing.sort()
-	for name in v3_output_environment_names {
+	for library in command.libraries {
+		if !library_files[library].any(files[it]) && library !in inputs.unresolved {
+			inputs.unresolved << library
+		}
+	}
+	for name in v_output_environment_names {
 		if os.getenv(name).len > 0 && inputs.unknown.len == 0 {
 			inputs.unknown = 'the variable `${name}` makes the compiler write a file besides the executable'
 		}
@@ -883,10 +893,10 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 	mut words := args.clone()
 	words << os.getenv('CCC_OVERRIDE_OPTIONS')
 	for word in words {
-		if v3_c_mentions_compile_time(word) {
+		if v_c_mentions_compile_time(word) {
 			inputs.time_question = 'the command names a macro for the time of the compilation'
 		}
-		for part in v3_c_time_name_parts(word) {
+		for part in v_c_time_name_parts(word) {
 			if part !in inputs.time_parts {
 				inputs.time_parts << part
 			}
@@ -903,10 +913,10 @@ fn v3_program_link_inputs(args []string, linker_dir string, default_library_dirs
 	return inputs
 }
 
-// v3_parse_library_search_dirs reads the directories of libraries from what a C
+// v_parse_library_search_dirs reads the directories of libraries from what a C
 // compiler prints for `-print-search-dirs`: `libraries: =/a:/b` for GCC and Clang,
 // a `libraries:` line followed by one directory a line for TinyCC.
-fn v3_parse_library_search_dirs(output string) []string {
+fn v_parse_library_search_dirs(output string) []string {
 	mut dirs := []string{}
 	mut in_libraries := false
 	for line in output.split_into_lines() {
@@ -929,18 +939,18 @@ fn v3_parse_library_search_dirs(output string) []string {
 	return dirs
 }
 
-// v3_default_link_library_dirs returns the directories that `linker` searches for
+// v_default_link_library_dirs returns the directories that `linker` searches for
 // a library of `-l` after those of `-L`: those of LIBRARY_PATH, those that it
 // reports itself, and those of the system. What a compiler reports is asked once
 // for a module cache, which belongs to one compiler: the answer is kept in it.
 // Only directories with an absolute path are of use: TinyCC gives its own relative
 // to the directory that it runs in.
-fn v3_default_link_library_dirs(manager &modulecache.Manager, linker string, base_args []string, sdk_root string, build_dir string) []string {
+fn v_default_link_library_dirs(manager &modulecache.Manager, linker string, base_args []string, sdk_root string, build_dir string) []string {
 	mut candidates := []string{}
 	for dir in os.getenv('LIBRARY_PATH').split(os.path_delimiter) {
 		// A relative directory is one of the directory that the linker runs in.
 		if dir.len > 0 && !os.is_abs_path(dir) && build_dir.len > 0
-			&& v3_relative_path_leaves_its_directory(dir) {
+			&& v_relative_path_leaves_its_directory(dir) {
 			candidates << os.norm_path(os.join_path(build_dir, dir))
 		} else {
 			candidates << dir
@@ -952,17 +962,17 @@ fn v3_default_link_library_dirs(manager &modulecache.Manager, linker string, bas
 	record := os.join_path_single(manager.dir, 'link_library_dirs_${c_hash_bytes(u64(1469598103934665603), [
 		'v3-link-library-dirs-3',
 		os.real_path(linker),
-		v3_cache_file_identity(linker),
+		v_cache_file_identity(linker),
 		base_args.join('\n'),
-		v3_link_environment_signature(),
+		v_link_environment_signature(),
 	].join('\x01').bytes()).hex()}')
 	reported := os.read_file(record) or {
 		mut query := base_args.clone()
 		query << '-print-search-dirs'
 		// GCC names what it prints in the language of the user.
-		result := v3_run_in_c_locale(linker, query, '')
+		result := v_run_in_c_locale(linker, query, '')
 		answer := if result.exit_code == 0 {
-			v3_parse_library_search_dirs(result.output).join('\n') + '\n'
+			v_parse_library_search_dirs(result.output).join('\n') + '\n'
 		} else {
 			''
 		}
@@ -991,41 +1001,45 @@ fn v3_default_link_library_dirs(manager &modulecache.Manager, linker string, bas
 	return dirs
 }
 
-// v3_link_environment_names are the variables of the environment that a C compiler
+// v_link_environment_names are the variables of the environment that a C compiler
 // driver, its preprocessor or its linker reads for what it searches, reads or
 // writes into its output. TinyCC reads the first three.
-const v3_link_environment_names = ['LIBRARY_PATH', 'CPATH', 'C_INCLUDE_PATH', 'OBJC_INCLUDE_PATH',
+const v_link_environment_names = ['LIBRARY_PATH', 'CPATH', 'C_INCLUDE_PATH', 'OBJC_INCLUDE_PATH',
 	'COMPILER_PATH', 'GCC_EXEC_PREFIX', 'LD_RUN_PATH', 'LD_LIBRARY_PATH', 'GNUTARGET', 'LDEMULATION',
 	'SDKROOT', 'MACOSX_DEPLOYMENT_TARGET', 'DEVELOPER_DIR', 'TOOLCHAINS', 'CCC_OVERRIDE_OPTIONS',
 	'SOURCE_DATE_EPOCH', 'ZERO_AR_DATE', 'CPLUS_INCLUDE_PATH', 'INCLUDE', 'LIB', 'LIBPATH', 'CL',
 	'_CL_', 'LINK', '_LINK_', 'VCINSTALLDIR', 'VCToolsInstallDir', 'VCToolsVersion', 'WindowsSdkDir',
 	'WindowsSDKVersion', 'UniversalCRTSdkDir', 'UCRTVersion']
 
-// v3_link_environment_signature returns the part of the environment that decides,
+// v_link_environment_signature returns the part of the environment that decides,
 // along with its arguments, what a command that compiles and links a program
 // reads and makes. It belongs to the identity of an executable that a later build
 // or native object that a later build may take in place of running the command: the files that the command read can
 // all be as they were while the environment sends it to others.
-fn v3_link_environment_signature() string {
-	mut parts := []string{cap: v3_link_environment_names.len}
-	for name in v3_link_environment_names {
+fn v_link_environment_signature() string {
+	mut parts := []string{cap: v_link_environment_names.len}
+	for name in v_link_environment_names {
 		if value := os.getenv_opt(name) {
 			parts << '${name}=${value}'
 		}
 	}
+	$if macos {
+		// Apple's system compiler driver selects Xcode through this symlink.
+		parts << os.real_path('/var/db/xcode_select_link')
+	}
 	return parts.join('\x00')
 }
 
-// v3_link_search_args returns the arguments of a command that links with a C
+// v_link_search_args returns the arguments of a command that links with a C
 // compiler driver which change where the driver looks for libraries: they belong
-// to the question that v3_default_link_library_dirs asks it.
-fn v3_link_search_args(args []string) []string {
+// to the question that v_default_link_library_dirs asks it.
+fn v_link_search_args(args []string) []string {
 	mut search := []string{}
 	mut i := 0
 	for i < args.len {
 		arg := args[i].trim_space()
 		i++
-		values := v3_compiler_option_values(arg)
+		values := v_compiler_option_values(arg)
 		if values > 0 {
 			if arg in ['-isysroot', '--sysroot', '-target', '-arch', '-B'] && i < args.len {
 				search << [arg, args[i].trim_space()]
@@ -1043,10 +1057,10 @@ fn v3_link_search_args(args []string) []string {
 	return search
 }
 
-// v3_run_in_c_locale runs `program` like cmdexec.run_in_merged, with the messages
+// v_run_in_c_locale runs `program` like cmdexec.run_in_merged, with the messages
 // of the program in the language that this compiler reads them in: GCC prints
 // where it searches in the language of the user.
-fn v3_run_in_c_locale(program string, args []string, work_folder string) os.Result {
+fn v_run_in_c_locale(program string, args []string, work_folder string) os.Result {
 	return cmdexec.run_in_merged_with_env(program, args, work_folder, {
 		'LC_ALL':   'C'
 		'LANGUAGE': 'C'
@@ -1059,9 +1073,9 @@ fn v3_run_in_c_locale(program string, args []string, work_folder string) os.Resu
 // compiler driver adds by itself, and whatever an option that is not known here
 // makes the linker read.
 
-// v3_linker_report_file is where the linker writes what it read, in the directory
+// v_linker_report_file is where the linker writes what it read, in the directory
 // of the build.
-const v3_linker_report_file = 'v3_program_link.report'
+const v_linker_report_file = 'v_program_link.report'
 
 // V3LinkerReport is the kind of account that a linker gives of its inputs.
 enum V3LinkerReport {
@@ -1075,28 +1089,28 @@ enum V3LinkerReport {
 	dependency_file
 }
 
-// v3_linker_report_args returns the arguments that make the linker of a compiler
-// driver write its report to v3_linker_report_file in the directory that the
+// v_linker_report_args returns the arguments that make the linker of a compiler
+// driver write its report to v_linker_report_file in the directory that the
 // command runs in. The name is relative: a compiler driver takes an argument for
 // the linker apart at each comma, and the path of a directory can hold one.
-fn v3_linker_report_args(report V3LinkerReport) []string {
+fn v_linker_report_args(report V3LinkerReport) []string {
 	return match report {
 		.no_report { []string{} }
-		.dependency_info { ['-Wl,-dependency_info,${v3_linker_report_file}'] }
-		.dependency_file { ['-Wl,--dependency-file=${v3_linker_report_file}'] }
+		.dependency_info { ['-Wl,-dependency_info,${v_linker_report_file}'] }
+		.dependency_file { ['-Wl,--dependency-file=${v_linker_report_file}'] }
 	}
 }
 
-// v3_linker_probe_args returns the arguments among `search_args` that choose a
+// v_linker_probe_args returns the arguments among `search_args` that choose a
 // linker: an empty program is linked with those, and not with the ones that
 // take its libraries or its start files away.
-fn v3_linker_probe_args(search_args []string) []string {
+fn v_linker_probe_args(search_args []string) []string {
 	return search_args.filter(it !in ['-static', '-static-pie', '-nostdlib'])
 }
 
-// v3_output_names_unknown_option reports whether `output`, what a command that
+// v_output_names_unknown_option reports whether `output`, what a command that
 // links printed, says that the linker does not know the option of `report`.
-fn v3_output_names_unknown_option(report V3LinkerReport, output string) bool {
+fn v_output_names_unknown_option(report V3LinkerReport, output string) bool {
 	option := match report {
 		.no_report { return false }
 		.dependency_info { 'dependency_info' }
@@ -1111,10 +1125,10 @@ fn v3_output_names_unknown_option(report V3LinkerReport, output string) bool {
 	return false
 }
 
-// v3_output_names_linker_report reports whether `output`, what a command that
+// v_output_names_linker_report reports whether `output`, what a command that
 // links printed, names the option of `report` at all. A linker that fails over an
 // option names it, in whatever language it speaks.
-fn v3_output_names_linker_report(report V3LinkerReport, output string) bool {
+fn v_output_names_linker_report(report V3LinkerReport, output string) bool {
 	return match report {
 		.no_report { false }
 		.dependency_info { output.contains('dependency_info') }
@@ -1122,42 +1136,42 @@ fn v3_output_names_linker_report(report V3LinkerReport, output string) bool {
 	}
 }
 
-// v3_linker_report_record returns the file of the module cache that keeps which
+// v_linker_report_record returns the file of the module cache that keeps which
 // report the linker of `compiler` gives. What chooses the linker is part of its
 // name: the compiler, the arguments that choose one, the variables that GCC finds
 // its programs by, and those by which the compiler of an Apple toolchain, which
 // is one file for all of them, finds the toolchain to run. A linker that is
 // another one all the same is found out by the link that fails over the option:
-// see v3_forget_linker_report.
-fn v3_linker_report_record(manager &modulecache.Manager, compiler string, search_args []string, target_os string) string {
-	identity := ['v3-linker-report-4', os.real_path(compiler), v3_cache_file_identity(compiler),
-		target_os, v3_linker_probe_args(search_args).join('\n'), os.getenv('COMPILER_PATH'),
+// see v_forget_linker_report.
+fn v_linker_report_record(manager &modulecache.Manager, compiler string, search_args []string, target_os string) string {
+	identity := ['v3-linker-report-4', os.real_path(compiler), v_cache_file_identity(compiler),
+		target_os, v_linker_probe_args(search_args).join('\n'), os.getenv('COMPILER_PATH'),
 		os.getenv('GCC_EXEC_PREFIX'), os.getenv('DEVELOPER_DIR'), os.getenv('TOOLCHAINS'),
 		os.getenv('SDKROOT')]
 	return os.join_path_single(manager.dir, 'linker_report_${c_hash_bytes(u64(1469598103934665603), identity.join('\x00').bytes()).hex()}')
 }
 
-// v3_forget_linker_report records that the linker of `compiler` gives no report
+// v_forget_linker_report records that the linker of `compiler` gives no report
 // after all: a command that asked for one failed over the option.
-fn v3_forget_linker_report(manager &modulecache.Manager, compiler string, search_args []string, target_os string) {
+fn v_forget_linker_report(manager &modulecache.Manager, compiler string, search_args []string, target_os string) {
 	if manager.ensure_dir() {
-		os.write_file(v3_linker_report_record(manager, compiler, search_args, target_os),
+		os.write_file(v_linker_report_record(manager, compiler, search_args, target_os),
 			'no\n') or {}
 	}
 }
 
-// v3_linker_report tells which report the linker of `compiler` gives when it runs
+// v_linker_report tells which report the linker of `compiler` gives when it runs
 // with `search_args`, the arguments that choose a linker and its libraries. It
 // finds out by linking an empty program in `cc_dir`, once for a module cache: the
 // answer is kept there. A linker that says that it does not know the option is
 // not asked again; a link that fails for another reason is.
-fn v3_linker_report(manager &modulecache.Manager, compiler string, search_args []string, target_os string, cc_dir string) V3LinkerReport {
+fn v_linker_report(manager &modulecache.Manager, compiler string, search_args []string, target_os string, cc_dir string) V3LinkerReport {
 	candidate := if target_os == 'macos' {
 		V3LinkerReport.dependency_info
 	} else {
 		V3LinkerReport.dependency_file
 	}
-	record := v3_linker_report_record(manager, compiler, search_args, target_os)
+	record := v_linker_report_record(manager, compiler, search_args, target_os)
 	if kept := os.read_file(record) {
 		if kept == 'yes\n' {
 			return candidate
@@ -1166,23 +1180,23 @@ fn v3_linker_report(manager &modulecache.Manager, compiler string, search_args [
 			return .no_report
 		}
 	}
-	source := os.join_path_single(cc_dir, 'v3_link_probe.c')
-	output := os.join_path_single(cc_dir, 'v3_link_probe.out')
-	report := os.join_path_single(cc_dir, v3_linker_report_file)
+	source := os.join_path_single(cc_dir, 'v_link_probe.c')
+	output := os.join_path_single(cc_dir, 'v_link_probe.out')
+	report := os.join_path_single(cc_dir, v_linker_report_file)
 	defer {
 		os.rm(source) or {}
 		os.rm(output) or {}
 		os.rm(report) or {}
 	}
 	os.write_file(source, 'int main(void) { return 0; }\n') or { return .no_report }
-	mut args := v3_linker_probe_args(search_args)
-	args << v3_linker_report_args(candidate)
+	mut args := v_linker_probe_args(search_args)
+	args << v_linker_report_args(candidate)
 	args << ['-o', os.file_name(output), os.file_name(source)]
-	result := v3_run_in_c_locale(compiler, args, cc_dir)
+	result := v_run_in_c_locale(compiler, args, cc_dir)
 	mut answer := ''
 	if result.exit_code == 0 && os.file_size(report) > 0 {
 		answer = 'yes\n'
-	} else if v3_output_names_unknown_option(candidate, result.output) {
+	} else if v_output_names_unknown_option(candidate, result.output) {
 		answer = 'no\n'
 	}
 	if answer.len > 0 && manager.ensure_dir() {
@@ -1191,10 +1205,10 @@ fn v3_linker_report(manager &modulecache.Manager, compiler string, search_args [
 	return if answer == 'yes\n' { candidate } else { V3LinkerReport.no_report }
 }
 
-// v3_read_linker_report returns the files that a linker read and the paths where
+// v_read_linker_report returns the files that a linker read and the paths where
 // it found none, from the report that it wrote to `path`, or none when there is no
 // report to read.
-fn v3_read_linker_report(report V3LinkerReport, path string) ?([]string, []string) {
+fn v_read_linker_report(report V3LinkerReport, path string) ?([]string, []string) {
 	mut found := []string{}
 	mut not_found := []string{}
 	match report {
@@ -1203,7 +1217,7 @@ fn v3_read_linker_report(report V3LinkerReport, path string) ?([]string, []strin
 		}
 		.dependency_file {
 			text := os.read_file(path) or { return none }
-			found = v3_parse_dependency_file(text)
+			found = v_parse_dependency_file(text)
 		}
 		.dependency_info {
 			// A record is a byte that tells its kind and a path that ends with a
@@ -1259,7 +1273,7 @@ fn (mut inputs V3ProgramLinkInputs) add_linker_report(report V3LinkerReport, pat
 	if report == .no_report || inputs.unknown.len > 0 {
 		return
 	}
-	found, not_found := v3_read_linker_report(report, path) or {
+	found, not_found := v_read_linker_report(report, path) or {
 		inputs.unknown = 'the linker did not tell what it read'
 		return
 	}
@@ -1269,11 +1283,11 @@ fn (mut inputs V3ProgramLinkInputs) add_linker_report(report V3LinkerReport, pat
 	}
 	for name in found {
 		file := inputs.reported_path(name, cc_dir) or { continue }
-		if known[file] || !os.exists(file) || v3_is_deep_in_a_system_root(file, system_roots) {
+		if known[file] || !os.exists(file) || v_is_deep_in_a_system_root(file, system_roots) {
 			continue
 		}
 		known[file] = true
-		identity := v3_file_identity_from_before(file, before) or {
+		identity := v_file_identity_from_before(file, before) or {
 			inputs.unknown = '`${file}` cannot be told apart from a changed file'
 			return
 		}
@@ -1286,7 +1300,7 @@ fn (mut inputs V3ProgramLinkInputs) add_linker_report(report V3LinkerReport, pat
 	}
 	for name in not_found {
 		file := inputs.reported_path(name, cc_dir) or { continue }
-		if absent[file] || file.contains_any('\n') || system_roots.any(file.starts_with(it + '/')) {
+		if absent[file] || file.contains_any('\n') || system_roots.any(v_path_is_below(file, it)) {
 			continue
 		}
 		absent[file] = true
@@ -1305,23 +1319,38 @@ fn (mut inputs V3ProgramLinkInputs) reported_path(name string, cc_dir string) ?s
 		return none
 	}
 	if os.is_abs_path(name) {
-		return if name.starts_with(cc_dir + '/') { none } else { name }
+		return if v_path_is_below(name, cc_dir) { none } else { name }
 	}
-	if !v3_relative_path_leaves_its_directory(name) {
+	if !v_relative_path_leaves_its_directory(name) {
 		return none
 	}
 	inputs.relative_paths = true
 	return os.norm_path(os.join_path(cc_dir, name))
 }
 
-// v3_is_deep_in_a_system_root reports whether `path` is a file that a linker takes
+// v_is_deep_in_a_system_root reports whether `path` is a file that a linker takes
 // from a system root without being asked for it by name: a member of
 // `usr/lib/system`, which the library of the system is made of.
-fn v3_is_deep_in_a_system_root(path string, system_roots []string) bool {
+fn v_is_deep_in_a_system_root(path string, system_roots []string) bool {
 	for root in system_roots {
-		if path.starts_with(os.join_path(root, 'usr', 'lib', 'system') + '/') {
+		if v_path_is_below(path, os.join_path(root, 'usr', 'lib', 'system')) {
 			return true
 		}
 	}
 	return false
+}
+
+// v_path_is_below reports whether `path` names a file below the directory `dir`.
+// The parts of a Windows path can be separated by `\` as well as by `/`.
+fn v_path_is_below(path string, dir string) bool {
+	$if windows {
+		normalized_dir := dir.replace('\\', '/')
+		normalized_path := path.replace('\\', '/')
+		return normalized_path.len > normalized_dir.len
+			&& normalized_path.starts_with(normalized_dir)
+			&& (normalized_path[normalized_dir.len] == `/` || normalized_dir.ends_with('/'))
+	} $else {
+		return path.len > dir.len && path.starts_with(dir)
+			&& (path[dir.len] == `/` || dir.ends_with('/'))
+	}
 }

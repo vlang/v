@@ -38,9 +38,13 @@ pub fn (c &Client) upload_file(key string, local_path string, opts PutOptions) !
 // generated on-the-fly (network sources, decompressors, anything you don't
 // want to materialise on disk):
 //
-//   mut up := c.start_multipart('key', s3.PutOptions{ content_type: 'application/octet-stream' })!
-//   for chunk in chunks { up.upload(chunk)! }
-//   up.complete()!
+// ```v ignore
+// mut up := c.start_multipart('key', s3.PutOptions{ content_type: 'application/octet-stream' })!
+// for chunk in chunks {
+// 	up.upload(chunk)!
+// }
+// up.complete()!
+// ```
 //
 // On error, `complete()` / `upload()` return without aborting. The caller
 // must invoke `abort()` themselves so that `defer { up.abort() or {} }`
@@ -63,10 +67,9 @@ mut:
 pub fn (c &Client) start_multipart(key string, opts PutOptions) !MultipartUploader {
 	upload_id := c.initiate_multipart(key, opts)!
 	return MultipartUploader{
-		// `unsafe { c }` is required to store the receiver's pointer in the
-		// returned struct — V's borrow checker forbids this implicitly, even
-		// though `Client` is `@[heap]` so the lifetime is safe.
-		client:      unsafe { c }
+		// The receiver's pointer is stored in the returned struct; `Client` is
+		// `@[heap]`, so the lifetime is safe.
+		client:      c
 		key:         key
 		upload_id:   upload_id
 		opts:        opts

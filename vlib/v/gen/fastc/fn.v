@@ -14,6 +14,9 @@ fn (mut g Parser) run() !string {
 	g.parse_top_level_items(false)!
 	generated := fastc_take_string(mut g.out)
 	g.drain_pending_mono()!
+	for prototype in g.anon_prototypes {
+		g.protos.write_string(prototype)
+	}
 	return generated
 }
 
@@ -74,7 +77,7 @@ fn (mut g Parser) reset_lookup_memos() {
 	g.nonlocal_name_type_memo = flat.TypeTextBindings{}
 	g.resolved_name_memo = map[string]string{}
 	g.declared_type_key_memo = map[u32]FastcMemoEntry{}
-	g.type_memo = map[i64]u32{}
+	g.type_memo = map[i64]FastcTypeMemoEntry{}
 	g.method_key_memo = map[u32]map[string]string{}
 	g.field_memo = map[u32]map[string]&FastcStructField{}
 	g.last_field = unsafe { nil }
@@ -225,6 +228,11 @@ fn (mut g Parser) parse_c_directive() ! {
 	if c_directive.starts_with('insert ') {
 		c_directive = 'include ' + c_directive['insert '.len..]
 	}
+	// Ordinary headers already precede the generated V declarations.
+	preinclude := c_directive.starts_with('preinclude ')
+	if preinclude {
+		c_directive = 'include ' + c_directive['preinclude '.len..]
+	}
 	if c_directive.starts_with('include ') {
 		remainder := c_directive['include '.len..]
 		qualifier := remainder.all_before(' ')
@@ -238,18 +246,33 @@ fn (mut g Parser) parse_c_directive() ! {
 	if c_directive == '' {
 		return g.unsupported('empty C directive')
 	}
+	if c_directive.starts_with('if') {
+		// `#if`, `#ifdef` and `#ifndef` open a C conditional.
+		g.c_conditional_depth++
+	} else if c_directive.starts_with('endif') && g.c_conditional_depth > 0 {
+		g.c_conditional_depth--
+	}
+	mut lines := ['#${c_directive}']
 	if c_directive.starts_with('include ')
 		&& c_directive.contains('/thirdparty/stdatomic/nix/atomic.h')
 		&& g.prefs.target.arch == 'arm64' && g.prefs.ccompiler in ['tinyc', 'tcc'] {
 		// TinyCC emits C99 extern-inline ARM64 support functions in each split
 		// unit. Weak definitions let the linker share those identical helpers.
 		// glibc can define __attribute__ as an empty macro for TinyCC.
-		g.out.writeln('#define inline __attribute((weak)) inline')
-		g.out.writeln('#${c_directive}')
-		g.out.writeln('#undef inline')
+		lines = ['#define inline __attribute((weak)) inline', '#${c_directive}', '#undef inline']
+	}
+	// A top-level preinclude goes to a list of its own, with the lines written around it, and
+	// generate_source_pieces writes that list before the GC thread redirects, as the C backend
+	// writes its preincludes before its own. One inside a C conditional, or of an Objective-C
+	// implementation file, stays in place as an ordinary include.
+	if preinclude && g.c_conditional_depth == 0
+		&& !fastc_native_implementation_include('#${c_directive}') {
+		g.preinclude_lines << lines
 		return
 	}
-	g.out.writeln('#${c_directive}')
+	for line in lines {
+		g.out.writeln(line)
+	}
 }
 
 fn fastc_c_flag_args(raw string, vroot string, source_file string) ![]string {
@@ -384,7 +407,10 @@ fn fastc_pkgconfig_flags(raw string) ![]string {
 	if args.len == 0 {
 		return error('fastc parser requires a package name after `#pkgconfig`')
 	}
-	result := cmdexec.run('pkg-config', args)
+	// Native directive resolution can run after FastC has reserved a large
+	// source graph. Use the lightweight POSIX spawn path instead of forking
+	// the compiler's address space just to query package flags.
+	result := os.exec(['pkg-config', ...args])
 	if result.exit_code != 0 {
 		return error('fastc parser cannot resolve `#pkgconfig ${raw}`: ${result.output.trim_space()}')
 	}
@@ -394,10 +420,12 @@ fn fastc_pkgconfig_flags(raw string) ![]string {
 }
 
 // fastc_flag_is_native_input reports whether a flag is a native source or link input.
+// A `.def` file names DLL exports for Windows TinyCC to import (math's fma).
 pub fn fastc_flag_is_native_input(flag string) bool {
 	return !flag.starts_with('-') && (flag.ends_with('.c') || flag.ends_with('.m') || flag.ends_with('.mm') || flag.ends_with('.o')
 		|| flag.ends_with('.a') || flag.ends_with('.obj') || flag.ends_with('.lib')
-		|| flag.ends_with('.dylib') || flag.ends_with('.so') || flag.contains('.so.'))
+		|| flag.ends_with('.def') || flag.ends_with('.dylib') || flag.ends_with('.so')
+		|| flag.contains('.so.'))
 }
 
 // fastc_deduplicate_native_files keeps shared helper definitions out of the link twice.
@@ -450,7 +478,9 @@ fn fastc_flag_is_skippable(flag string) bool {
 			i += 2
 			continue
 		}
-		if part.starts_with('-l') || part.starts_with('-L') || part.starts_with('-Wl') || part.starts_with('-rpath') || part.starts_with('-I') || part.starts_with('-F') || part in [
+		// `-ffp-contract=` only changes floating point code generation; TinyCC never
+		// contracts, and Clang honors it.
+		if part.starts_with('-l') || part.starts_with('-L') || part.starts_with('-Wl') || part.starts_with('-rpath') || part.starts_with('-I') || part.starts_with('-F') || part.starts_with('-ffp-contract=') || part in [
 			'-pthread',
 			'-fobjc-arc',
 			'-fno-objc-arc',
@@ -462,6 +492,11 @@ fn fastc_flag_is_skippable(flag string) bool {
 		if part in ['-framework', '-weak_framework', '-weak_library', '-Xlinker'] {
 			// Skip the operand that names the framework/library too.
 			i += 2
+			continue
+		}
+		// Warning options such as `-Wno-psabi` only change diagnostics.
+		if part.starts_with('-W') && part.len > 2 {
+			i++
 			continue
 		}
 		// Bare native inputs are resolved and passed to the TinyCC driver.
@@ -546,6 +581,9 @@ fn (mut g Parser) skip_attribute() !bool {
 	mut condition_value := true
 	mut at_item_start := true
 	mut has_noalloc := false
+	mut has_allocator := false
+	mut has_ffi := false
+	mut has_nosuspend := false
 	for depth > 0 {
 		if g.tok == .eof {
 			return g.unsupported('unfinished attribute')
@@ -568,6 +606,16 @@ fn (mut g Parser) skip_attribute() !bool {
 		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'noalloc' {
 			has_noalloc = true
 		}
+		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'allocator' {
+			has_allocator = true
+		}
+		if depth == 1 && at_item_start && g.tok == .name
+			&& g.lit in ['nonnull', 'noescape', 'len_of', 'returns_owned', 'returns_borrowed'] {
+			has_ffi = true
+		}
+		if depth == 1 && at_item_start && g.tok == .name && g.lit == 'nosuspend' {
+			has_nosuspend = true
+		}
 		if depth == 1 && at_item_start && g.tok == .key_unsafe {
 			// `@[unsafe]` marks the whole function body as an unsafe region.
 			g.next_declaration_is_unsafe = true
@@ -584,7 +632,10 @@ fn (mut g Parser) skip_attribute() !bool {
 		}
 		g.next()
 	}
-	if has_noalloc {
+	if has_allocator {
+		return g.unsupported('@[allocator] contexts; use the C backend')
+	}
+	if has_noalloc || has_nosuspend {
 		// FastC emits C without the allocation-contract checker. Only foreign
 		// declarations may carry trusted contracts on this backend.
 		mut look := g.s
@@ -596,7 +647,27 @@ fn (mut g Parser) skip_attribute() !bool {
 			next = look.scan()
 		}
 		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
+			if has_noalloc && has_nosuspend {
+				return g.unsupported('@[noalloc, nosuspend] contracts; use the C backend')
+			} else if has_nosuspend {
+				return g.unsupported('@[nosuspend] contracts; use the C backend')
+			}
 			return g.unsupported('@[noalloc] contracts; use the C backend')
+		}
+	}
+	if has_ffi {
+		// FastC emits C without the FFI lifetime checker. Only foreign
+		// declarations may carry trusted contracts on this backend.
+		mut look := g.s
+		mut next := g.tok
+		for next == .semicolon || next == .attribute {
+			next = if next == .attribute { fastc_skip_attribute(mut look)! } else { look.scan() }
+		}
+		if next in [.key_pub, .key_static] {
+			next = look.scan()
+		}
+		if next != .key_fn || look.scan() != .name || look.lit != 'C' || look.scan() != .dot {
+			return g.unsupported('@[ffi] contracts; use the C backend')
 		}
 	}
 	return if has_condition { condition_value } else { true }
@@ -605,6 +676,7 @@ fn (mut g Parser) skip_attribute() !bool {
 fn (mut g Parser) skip_top_level_declaration() ! {
 	body_declaration := g.tok in [.key_struct, .key_union, .key_enum, .key_interface]
 	type_declaration := g.tok == .key_type
+	global_declaration := g.tok == .key_global
 	mut brace_depth := 0
 	mut paren_depth := 0
 	mut bracket_depth := 0
@@ -614,7 +686,9 @@ fn (mut g Parser) skip_top_level_declaration() ! {
 			&& bracket_depth == 0 && previous in [.name, .number, .string, .char, .rpar, .rsbr,
 			.rcbr, .not, .question, .key_true, .key_false, .key_none]
 			&& g.tok in [.key_fn, .key_pub, .key_const, .key_global, .key_struct, .key_union,
-				.key_enum, .key_interface, .key_type] {
+				.key_enum, .key_interface, .key_type]
+			&& !(global_declaration && previous == .name && g.tok == .key_fn) {
+			// A `fn` right after a global's name is its function type.
 			return
 		}
 		previous = g.tok
@@ -644,6 +718,11 @@ fn (mut g Parser) skip_top_level_declaration() ! {
 			if type_declaration && g.tok == .pipe {
 				continue
 			}
+			// A constant or global value can continue on the next line with a leading
+			// binary operator (`|| other`); no top-level item starts with one.
+			if !body_declaration && !type_declaration && fastc_token_continues_top_level_value(g.tok) {
+				continue
+			}
 			return
 		}
 		g.next()
@@ -661,6 +740,11 @@ fn (mut g Parser) temporary_name(_ string) string {
 	return name
 }
 
+// callback_signature_key separates callback metadata from emitted C temporary names.
+fn (mut g Parser) callback_signature_key() string {
+	return g.current_function + ':' + g.temporary_name('callback_signature')
+}
+
 fn (g &Parser) temporary_namespace(kind string) string {
 	mut index := 0
 	for {
@@ -668,7 +752,7 @@ fn (g &Parser) temporary_namespace(kind string) string {
 		prefix := namespace + '_'
 		mut collision := false
 		for local_name in g.locals.keys() {
-			if fastc_c_identifier(local_name).starts_with(prefix) {
+			if fastc_c_value_identifier(local_name).starts_with(prefix) {
 				collision = true
 				break
 			}
@@ -794,6 +878,7 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 	g.last_function_c_name = ''
 	g.type_memo.clear()
 	g.locals = map[string]FastcLocal{}
+	if g.option_origins.len > 0 { g.option_origins = map[string]FastcOptionOrigin{} }
 	g.temp_id = 0
 	g.direct_array_access = g.pending_direct_array_access
 	g.pending_direct_array_access = false
@@ -870,7 +955,7 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		} else {
 			receiver_type
 		}
-		params << '${fastc_output_c_type(flat.source_type_name(receiver_parameter_type))} ${fastc_c_identifier(receiver_name)}'
+		params << '${fastc_output_c_type(flat.source_type_name(receiver_parameter_type))} ${fastc_c_value_identifier(receiver_name)}'
 		g.type_memo.clear()
 		g.locals[receiver_name] = FastcLocal{
 			is_mut:       receiver_is_mut
@@ -934,6 +1019,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 	}
 	g.expect(.lpar)!
 	params << g.parse_parameters(function_key, params.len)!
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
+	}
 	mut return_type := flat.source_type_void
 	mut return_types := []u32{}
 	mut return_types_are_functions := []bool{}
@@ -942,6 +1030,9 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		if g.tok in [.not, .question] {
 			return_type = flat.source_type_id(if g.tok == .not { '__v_result' } else { 'Option' })
 			g.next()
+			if fastc_is_explicit_void_payload(g.tok, g.lit) {
+				g.next()
+			}
 			if g.tok in [.lcbr, .semicolon] {
 				option_return_type = flat.source_type_void
 			} else if g.tok == .lpar {
@@ -957,23 +1048,18 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 			return_type = g.parse_type()!
 		}
 	}
+	if fastc_signature_has_contract(g.s, g.tok) {
+		return g.unsupported('function contracts; use the C backend')
+	}
 	return_type_is_function := g.pending_fn_pointer
 	is_program_main := !is_static_method && receiver_type == 0 && g.module_name in ['', 'main']
 		&& name == 'main'
 	// A test build runs its tests from a main of its own; the program's is an ordinary function.
 	is_main := is_program_main && !g.prefs.is_test
-	is_module_init := !is_static_method && receiver_type == u32(0) && name == 'init'
-	is_module_cleanup := !is_static_method && receiver_type == u32(0) && name == 'cleanup'
 	if is_main {
 		if params.len > 0 {
 			return g.unsupported('main function with parameters')
 		}
-	}
-	if is_module_init && params.len > 0 {
-		return g.unsupported('module `init` with parameters')
-	}
-	if is_module_cleanup && params.len > 0 {
-		return g.unsupported('module `cleanup` with parameters')
 	}
 	if g.tok == .semicolon {
 		g.next()
@@ -1125,6 +1211,16 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 		// without raising an error, so detect a type-parameter token right after `[`
 		// and force the body to be stubbed.
 		mut force_stub := false
+		// A parameter typed by a type parameter (`config &T`) is erased to `voidptr`; its
+		// members (`config.field`) have no C spelling until the function is specialized.
+		mut erased_params := []string{}
+		for param in params {
+			param_type := param.all_before_last(' ').trim_space()
+			if param_type in ['voidptr', 'voidptr*', 'voidptr *'] {
+				erased_params << param.all_after_last(' ').trim_left('*')
+			}
+		}
+		mut prev_was_erased_param := false
 		mut prev_was_lsbr := false
 		mut prev_was_type_param := false
 		mut prev_was_sizeof := false
@@ -1168,6 +1264,10 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 			if sizeof_depth > 0 && body_tok == .name && body_end.lit in type_params {
 				force_stub = true
 			}
+			if prev_was_erased_param && body_tok == .dot {
+				force_stub = true
+			}
+			prev_was_erased_param = body_tok == .name && body_end.lit in erased_params
 			prev_was_lsbr = body_tok == .lsbr
 			prev_was_type_param = body_tok == .name && body_end.lit in type_params
 			prev_was_sizeof = body_tok == .key_sizeof
@@ -1287,7 +1387,9 @@ fn (mut g Parser) emit_export_wrapper(function_key string, c_name string, params
 	}
 	return_type := g.export_c_abi_type(abi.return_type)
 	c_params := if wrapper_params.len == 0 { 'void' } else { wrapper_params.join(', ') }
-	g.protos.writeln('${return_type} ${export_name}(${c_params});')
+	prototype := '${return_type} ${export_name}(${c_params});'
+	g.protos.writeln(prototype)
+	g.export_prototypes << prototype
 	g.write_line('${return_type} ${export_name}(${c_params}) {')
 	g.indent++
 	call := '${c_name}(${arguments.join(', ')})'
@@ -1488,6 +1590,7 @@ fn (mut g Parser) skip_c_function_declaration() ! {
 fn (mut g Parser) parse_script() ! {
 	g.type_memo.clear()
 	g.locals = map[string]FastcLocal{}
+	if g.option_origins.len > 0 { g.option_origins = map[string]FastcOptionOrigin{} }
 	g.has_main = true
 	main_name := fastc_c_main_name(g.prefs)
 	g.protos.writeln('int ${main_name}(void);')
@@ -1571,7 +1674,7 @@ fn (mut g Parser) parse_parameters(function_key string, parameter_offset int) ![
 				blank_index++
 				'_fastc_unused_${blank_index}'
 			} else {
-				fastc_c_identifier(parameter_name)
+				fastc_c_value_identifier(parameter_name)
 			}
 			if is_fn_pointer {
 				// Declare a real function pointer with the type's prototype, so `f(x)`
@@ -1680,7 +1783,7 @@ fn (mut g Parser) peek_fn_pointer_signature() {
 	if tok in [.not, .question] {
 		return_type = flat.source_type_id(if tok == .not { '__v_result' } else { 'Option' })
 		value_tok := look.scan()
-		if fastc_is_void_return_boundary(value_tok) {
+		if fastc_is_void_return_boundary(value_tok) || fastc_is_explicit_void_payload(value_tok, look.lit) {
 			g.pending_fn_option_value_type = flat.source_type_void
 		} else {
 			g.pending_fn_option_value_type = g.peek_option_value_type(mut look, value_tok)
@@ -1795,9 +1898,86 @@ fn fastc_primitive_c_type_id(raw_type u32) ?u32 {
 	return none
 }
 
+// fastc_scalar_zero_literal_type returns the C type of `name{}` for a number, bool,
+// rune or pointer type, whose zero value is a plain `0`.
+fn fastc_scalar_zero_literal_type(name string) ?string {
+	if name in ['string', 'array', 'map', 'chan', 'Option', '__v_result'] {
+		return none
+	}
+	mapped := fastc_primitive_c_type(name) or { return none }
+	if mapped in ['string', 'array', 'map', 'chan', 'Option', '__v_result'] {
+		return none
+	}
+	return fastc_output_c_type(mapped)
+}
+
+// fastc_primitive_c_type accepts V primitive spellings, excluding removed aliases.
+// The emitter still uses its private C storage identities internally.
+// It is asked about most identifiers of every expression, so it compares the
+// spelling directly: interning each probed name contended on the shared type table.
 fn fastc_primitive_c_type(raw_type string) ?string {
-	mapped := fastc_primitive_c_type_id(flat.source_type_id(raw_type)) or { return none }
-	return flat.source_type_name(mapped)
+	match raw_type.len {
+		2 {
+			if raw_type == 'i8' { return 'i8' }
+			if raw_type == 'u8' { return 'u8' }
+		}
+		3 {
+			match raw_type[0] {
+				`f` {
+					if raw_type == 'f32' { return 'f32' }
+					if raw_type == 'f64' { return 'f64' }
+				}
+				`i` {
+					if raw_type == 'i16' { return 'i16' }
+					if raw_type == 'i32' { return 'i32' }
+					if raw_type == 'i64' { return 'i64' }
+					if raw_type == 'int' { return 'int' }
+				}
+				`u` {
+					if raw_type == 'u16' { return 'u16' }
+					if raw_type == 'u32' { return 'u32' }
+					if raw_type == 'u64' { return 'u64' }
+				}
+				`m` {
+					if raw_type == 'map' { return 'map' }
+				}
+				`a` {
+					if raw_type == 'any' { return 'voidptr' }
+				}
+				else {}
+			}
+		}
+		4 {
+			if raw_type == 'bool' { return 'bool' }
+			if raw_type == 'char' { return 'char' }
+			if raw_type == 'rune' { return 'rune' }
+			if raw_type == 'chan' { return 'chan' }
+			if raw_type == 'uint' { return 'usize' }
+		}
+		5 {
+			if raw_type == 'array' { return 'array' }
+		}
+		6 {
+			if raw_type == 'string' { return 'string' }
+			if raw_type == 'Option' { return 'Option' }
+		}
+		7 {
+			if raw_type == 'voidptr' { return 'voidptr' }
+			if raw_type == 'byteptr' { return 'byteptr' }
+			if raw_type == 'charptr' { return 'charptr' }
+		}
+		10 {
+			if raw_type == '__v_result' { return '__v_result' }
+		}
+		11 {
+			if raw_type == 'int_literal' { return 'i64' }
+		}
+		13 {
+			if raw_type == 'float_literal' { return 'f64' }
+		}
+		else {}
+	}
+	return none
 }
 
 fn fastc_expression_tokens_contain(tokens []FastcExpressionToken, wanted token.Token) bool {
@@ -1851,4 +2031,9 @@ fn fastc_all_true(values []bool) bool {
 		}
 	}
 	return true
+}
+
+fn fastc_removed_integer_type(name string) string {
+	replacement := if name == 'isize' { 'int' } else { 'uint' }
+	return 'type `${name}`; use `${replacement}` instead'
 }

@@ -2,6 +2,19 @@ module pref
 
 import os
 
+fn test_native_backend_selection_uses_normalized_target_architecture() {
+	for arch in ['amd64', 'x64', 'x86_64', ' AMD64 '] {
+		assert native_backend_for_arch(arch) == 'amd64', arch
+	}
+	for arch in ['arm64', 'aarch64', ' ARM64 '] {
+		assert native_backend_for_arch(arch) == 'arm64', arch
+	}
+	for arch in ['x86', 'arm32', 'riscv64', 'unknown'] {
+		assert native_backend_for_arch(arch) == 'native', arch
+	}
+	assert native_backend() == native_backend_for_arch(host_arch())
+}
+
 fn test_target_from_normalizes_and_derives_platform_properties() {
 	target := target_from('darwin', 'x86_64') or { panic(err) }
 	assert target.os == 'macos'
@@ -145,14 +158,18 @@ fn test_native_int_flag_matches_ssa_width_without_changing_c_targets() {
 	mut prefs := new_preferences()
 	prefs.target = target_from('macos', 'arm64') or { panic(err) }
 	prefs.backend = 'arm64'
-	assert !comptime_optional_flag_value(prefs, 'new_int')
-	prefs.user_defines << 'new_int'
-	assert !comptime_optional_flag_value(prefs, 'new_int')
+	assert comptime_optional_flag_value(prefs, 'new_int')
+	prefs.target = target_from('linux', 'amd64') or { panic(err) }
+	for backend in ['amd64', 'x64'] {
+		prefs.backend = backend
+		assert comptime_optional_flag_value(prefs, 'new_int')
+	}
 	prefs.backend = 'c'
 	assert comptime_optional_flag_value(prefs, 'new_int')
-	prefs.user_defines.clear()
 	prefs.target = target_from('linux', 'arm32') or { panic(err) }
 	assert !comptime_optional_flag_value(prefs, 'new_int')
+	prefs.user_defines << 'new_int'
+	assert comptime_optional_flag_value(prefs, 'new_int')
 }
 
 fn test_prod_comptime_flag_uses_target_preferences() {
@@ -184,7 +201,7 @@ fn test_c_compiler_comptime_flags_use_effective_compiler() {
 }
 
 fn test_source_selection_uses_target_os_and_arch() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -238,7 +255,7 @@ fn test_source_selection_uses_target_os_and_arch() {
 }
 
 fn test_source_selection_excludes_tests_whose_stem_ends_in_d() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_test_source_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_test_source_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -258,7 +275,7 @@ fn test_source_selection_excludes_tests_whose_stem_ends_in_d() {
 }
 
 fn test_termux_source_selection_keeps_android_common_files_distinct() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_termux_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_termux_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -285,7 +302,7 @@ fn test_termux_source_selection_keeps_android_common_files_distinct() {
 }
 
 fn test_emscripten_source_and_test_selection_is_target_specific() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_emscripten_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_emscripten_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -312,7 +329,7 @@ fn test_emscripten_source_and_test_selection_is_target_specific() {
 }
 
 fn test_remaining_native_os_source_selection_is_target_specific() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_os_target_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_os_target_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -390,7 +407,7 @@ fn test_architecture_suffixes_are_still_c_backend_tests() {
 fn test_native_backend_tests_answer_to_both_spellings() {
 	assert is_test_file_for_backend('foo_test.native.v', 'native')
 	assert is_test_file_for_backend('foo_test.native.v', 'arm64')
-	assert is_test_file_for_backend('foo_test.native.v', 'x64')
+	assert is_test_file_for_backend('foo_test.native.v', 'amd64')
 	assert !is_test_file_for_backend('foo_test.native.v', 'c')
 	assert !is_test_file_for_backend('foo_test.native.v', 'fastc')
 	assert !is_test_file_for_backend('foo_test.native.v', 'js')
@@ -398,7 +415,7 @@ fn test_native_backend_tests_answer_to_both_spellings() {
 	for arch in ['amd64', 'arm64'] {
 		target := target_from('linux', arch) or { panic(err) }
 		assert is_test_file_for_platform('foo_test.native.v', 'arm64', target), 'native test on ${arch}'
-		assert is_test_file_for_platform('foo_test.native.v', 'x64', target), 'native test on ${arch}'
+		assert is_test_file_for_platform('foo_test.native.v', 'amd64', target), 'native test on ${arch}'
 		assert !is_test_file_for_platform('foo_test.native.v', 'c', target), 'native test on ${arch}'
 	}
 	// The other spelling still names the architecture, so it stays a C-backend test and never
@@ -409,7 +426,7 @@ fn test_native_backend_tests_answer_to_both_spellings() {
 }
 
 fn test_native_backend_test_files_are_selected_from_a_directory() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_backend_pref_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_backend_pref_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

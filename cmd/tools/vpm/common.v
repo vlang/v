@@ -100,14 +100,9 @@ fn registry_http_get(url string) !http.Response {
 	return vpm_http_request(.get, url, '', true)
 }
 
-// registry_validates_tls reports whether a registry request should validate
-// TLS certificates. Registry records are security-relevant whether or not a
-// token is configured, so HTTPS requests validate them; HTTP and ordinary VPM
-// requests keep the transport's existing behaviour.
-fn registry_validates_tls(registry_request bool, url string) bool {
-	if !registry_request {
-		return false
-	}
+// registry_validates_tls reports whether `url` should check the server certificate.
+// Every HTTPS URL does. HTTP and unparseable URLs do not.
+fn registry_validates_tls(_registry_request bool, url string) bool {
 	parsed := urllib.parse(url) or { return false }
 	return parsed.scheme.to_lower() == 'https'
 }
@@ -461,25 +456,21 @@ fn get_all_modules_for_search_from_server(server_url string) ![]string {
 }
 
 fn extract_modules_from_search_response(s string) []string {
+	package_prefix := '/packages/'
 	mut read_len := 0
 	mut modules := []string{}
 	for read_len < s.len {
-		mut start_token := '<a class="package-card__title hover:underline cursor-pointer" href="/packages/'
-		end_token := '">'
-		// get the start index of the module entry
-		mut start_index := s.index_after(start_token, read_len) or { -1 }
-		if start_index == -1 {
-			break
+		start := s.index_after('<a ', read_len) or { break }
+		end := s.index_after('>', start) or { break }
+		read_len = end + 1
+		anchor := s[start..end]
+		path := anchor.find_between(' href="', '"')
+		if path.len <= package_prefix.len || !path.starts_with(package_prefix) {
+			continue
 		}
-		start_index += start_token.len
-
-		// get the index of the end of module entry
-		end_index := s.index_after(end_token, start_index) or { break }
-		m := s[start_index..end_index]
-		modules << m
-		read_len = end_index
-		if read_len >= s.len {
-			break
+		classes := anchor.find_between(' class="', '"').split_any(' \t\r\n')
+		if 'package-card__title' in classes {
+			modules << path[package_prefix.len..]
 		}
 	}
 	return modules
@@ -681,8 +672,11 @@ fn ensure_vmodules_dir_exist() {
 	if !os.is_dir(settings.vmodules_path) {
 		println('Creating `${settings.vmodules_path}`...')
 		os.mkdir(settings.vmodules_path) or {
-			vpm_error(err.msg(), verbose: true)
-			exit(1)
+			// Another installer can create the shared module store after our check.
+			if !os.is_dir(settings.vmodules_path) {
+				vpm_error(err.msg(), verbose: true)
+				exit(1)
+			}
 		}
 	}
 	verbose_println_more(@FILE_LINE, @FN, 'settings.vmodules_path: ${settings.vmodules_path}')

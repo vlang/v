@@ -18,7 +18,7 @@ mut:
 
 fn collect_encoded(context voidptr, data voidptr, size i32) {
 	// stb invokes this synchronously while the context and byte span are valid.
-	mut encoded := unsafe { &EncodedImage(context) }
+	mut encoded := &EncodedImage(context)
 	encoded.bytes << unsafe { (&u8(data)).vbytes(int(size)) }
 }
 

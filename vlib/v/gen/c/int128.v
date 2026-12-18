@@ -7,8 +7,8 @@ import v.types { unalias_type }
 //
 // The C type names `u128` and `i128` come from `prim_c_type`, which already
 // falls through by size. What they mean is decided by the helper header
-// (`int128_helpers.h`, embedded below): the compiler's own `__int128` where it
-// exists, a two-u64 struct everywhere else.
+// (`int128_helpers.h`, embedded below): the compiler's own `__int128` where the
+// toolchain supports it, a two-u64 struct everywhere else.
 //
 // Every 128-bit operation is emitted as a call to a `__v_u128_*` / `__v_i128_*`
 // helper, never as a C operator. That keeps one code path for both
@@ -16,10 +16,10 @@ import v.types { unalias_type }
 // tests as the native one.
 
 // int128_portable reports whether this build must use the struct
-// representation. The header decides for itself from `__SIZEOF_INT128__`, which
-// the compilers that have the native type set; `-d v3_no_native_int128` forces
-// the fallback so the MSVC code path can be built and run on a host with no
-// MSVC.
+// representation. The header uses `__SIZEOF_INT128__` outside the MSVC ABI,
+// whose runtime lacks the native division helpers. `-d v3_no_native_int128`
+// forces the fallback so the MSVC code path can be built and run on another
+// host.
 fn (g &FlatGen) int128_portable() bool {
 	return 'v3_no_native_int128' in g.compile_defines
 }
@@ -101,6 +101,19 @@ fn (mut g FlatGen) gen_int128_infix(id flat.NodeId, node flat.Node, lhs_id flat.
 	}
 	lhs_signed := int128_signedness(lhs_type)
 	rhs_signed := int128_signedness(rhs_type)
+	if lhs_signed != none || rhs_signed != none {
+		result_type := unalias_type(g.usable_expr_type(id))
+		if result_type.is_float() && op in [.plus, .minus, .mul, .div] {
+			// A 128-bit operand of a float expression is converted to the float type
+			// first: C cannot convert the struct representation by itself.
+			g.write('(')
+			g.gen_int128_float_operand(lhs_id, lhs_type, result_type)
+			g.write(' ${g.op_str(op)} ')
+			g.gen_int128_float_operand(rhs_id, rhs_type, result_type)
+			g.write(')')
+			return true
+		}
+	}
 	if op in int128_shift_ops {
 		lhs_kind := lhs_signed or { return false }
 		helper := match op {
@@ -154,6 +167,35 @@ fn (mut g FlatGen) gen_int128_infix(id flat.NodeId, node flat.Node, lhs_id flat.
 	g.gen_int128_operand(rhs_id, rhs_type, signed)
 	g.write(')')
 	return true
+}
+
+// gen_int128_float_operand writes one operand of a float expression that has a
+// 128-bit operand: the 128-bit one through the conversion helper of the float
+// type, the float one as it is.
+fn (mut g FlatGen) gen_int128_float_operand(id flat.NodeId, operand_type types.Type, float_type types.Type) {
+	if int128_signedness(operand_type) != none {
+		g.gen_int128_cast(float_type, id)
+	} else {
+		g.gen_expr_with_expected_type(id, float_type)
+	}
+}
+
+// int128_float_expr_uses_helpers reports whether a float expression converts a
+// 128-bit value. The conversion is a helper call, also when the operands are
+// constants, so such a constant is initialized at run time, not by a C static
+// initializer.
+fn (g &FlatGen) int128_float_expr_uses_helpers(id flat.NodeId, node flat.Node) bool {
+	if node.kind !in [.infix, .cast_expr] || !unalias_type(g.usable_expr_type(id)).is_float() {
+		return false
+	}
+	if node.kind == .cast_expr && node.children_count == 1 {
+		return int128_signedness(g.usable_expr_type(g.a.child(&node, 0))) != none
+	}
+	if node.kind == .infix && node.children_count == 2 && node.op in [.plus, .minus, .mul, .div] {
+		return int128_signedness(g.usable_expr_type(g.a.child(&node, 0))) != none
+			|| int128_signedness(g.usable_expr_type(g.a.child(&node, 1))) != none
+	}
+	return false
 }
 
 // gen_int128_operand writes one operand of a 128-bit helper call, widening a
@@ -401,9 +443,17 @@ fn (mut g FlatGen) gen_int128_cast(target_type types.Type, source_id flat.NodeId
 		g.write(')'.repeat(open_count))
 		return true
 	}
+	if target_type is types.Alias && unalias_type(target_type).is_float() {
+		// A float alias converts like its base type: the struct representation has
+		// no C cast to `double` or `float`.
+		return g.gen_int128_cast(*unalias_type(target_type), source_id)
+	}
 	// A 128-bit source narrowing into a narrower primitive or a float.
 	if target_type is types.Primitive && target_type.props.has(.float) {
-		g.write(if source? { '__v_i128_to_f64' } else { '__v_u128_to_f64' })
+		// f32 has helpers of its own: converting through f64 rounds twice, and the
+		// first rounding can move a value onto an f32 midpoint.
+		width := if target_type.size == 32 { 'f32' } else { 'f64' }
+		g.write(int128_helper(source?, 'to_${width}'))
 		g.write('(')
 		g.gen_expr(source_id)
 		g.write(')')

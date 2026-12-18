@@ -44,9 +44,7 @@ pub enum TemplateType {
 }
 
 // ExtensionConfig is the JSON representation accepted by
-// `ManagerParams.extension_config_file`.
-//
-// Example:
+// `ManagerParams.extension_config_file`, for example:
 //
 // ```json
 // {
@@ -718,20 +716,19 @@ fn (compiled &CompiledTemplate) segment_text(start int, len int) string {
 // historical `_#includehtml` alias. The alias is accepted for compatibility but
 // still passes through the allow-list based HTML escaping path.
 fn write_placeholder_value(mut out strings.Builder, name string, placeholders &map[string]string, template_type TemplateType) bool {
-	unsafe {
-		if raw_value := placeholders[name] {
-			rendered_value := render_value(raw_value, name.ends_with(include_html_key_suffix),
-				template_type)
-			out.write_string(rendered_value)
-			return true
-		}
-		include_html_name := name + include_html_key_suffix
-		if raw_html := placeholders[include_html_name] {
-			rendered_html := render_value(raw_html, true, template_type)
-			out.write_string(rendered_html)
-			return true
-		}
+	if raw_value := placeholders[name] {
+		rendered_value := render_value(raw_value, name.ends_with(include_html_key_suffix),
+			template_type)
+		out.write_string(rendered_value)
+		return true
 	}
+	include_html_name := name + include_html_key_suffix
+	if raw_html := placeholders[include_html_name] {
+		rendered_html := render_value(raw_html, true, template_type)
+		out.write_string(rendered_html)
+		return true
+	}
+
 	return false
 }
 

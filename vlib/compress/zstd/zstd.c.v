@@ -16,11 +16,13 @@ $if tinyc {
 	#flag -DXXH_NO_PREFETCH
 }
 
-#include "zstd.c"	// msvc can't compile multiple source files, so included
+#flag @VMODROOT/thirdparty/zstd/zstd.o
 
-const frame_header_size_max = 18
 const content_size_unknown = u64(-1)
 const content_size_error = u64(-2)
+// max_decompressed_size caps the allocation for a single-shot decompression
+// (and for load_array), so a crafted frame header cannot request terabytes.
+const max_decompressed_size = u64(1 << 30) // 1 GiB
 
 const buf_in_size = 1024 * 1024
 const buf_out_size = 1024 * 1024
@@ -423,8 +425,8 @@ pub:
 	strategy      Strategy = .default
 }
 
-// compresses an array of bytes using zstd and returns the compressed bytes in a new array
-// extra compression parameters can be set by `params`
+// compresses an array of bytes using zstd and returns the compressed bytes in a new array.
+// Extra compression parameters can be set by `params`.
 // Example: b := 'abcdef'.repeat(1000).bytes(); cmpr := zstd.compress(b, compression_level: 10)!; assert cmpr.len < b.len; dc := zstd.decompress(cmpr)!; assert b == dc
 pub fn compress(data []u8, params CompressParams) ![]u8 {
 	dst_capacity := C.ZSTD_compressBound(data.len)
@@ -445,17 +447,21 @@ pub:
 	window_log_max int
 }
 
-// decompresses an array of bytes using zstd and returns the decompressed bytes in a new array
-// extra decompression parameters can be set by `params`
+// decompresses an array of bytes using zstd and returns the decompressed bytes in a new array.
+// Extra decompression parameters can be set by `params`.
+// The declared content size is capped at 1 GiB, so crafted frames cannot force huge allocations.
 // Example: b := 'abcdef'.repeat(1000).bytes(); cmpr := zstd.compress(b, compression_level: 10)!; assert cmpr.len < b.len; dc := zstd.decompress(cmpr)!; assert b == dc
 pub fn decompress(data []u8, params DecompressParams) ![]u8 {
-	dst_capacity := C.ZSTD_getFrameContentSize(data.data, frame_header_size_max)
+	dst_capacity := C.ZSTD_getFrameContentSize(data.data, data.len)
 	if dst_capacity == content_size_unknown {
 		return error('The size cannot be determined, try use streaming mode to decompress data?')
 	} else if dst_capacity == content_size_error {
 		return error('An error occurred (e.g. invalid magic number, srcSize too small)')
 	} else if dst_capacity == 0 {
 		return error('The frame is valid but empty')
+	}
+	if dst_capacity > max_decompressed_size {
+		return error('The declared content size ${dst_capacity} exceeds the maximum of ${max_decompressed_size} bytes')
 	}
 	mut dst := []u8{len: int(dst_capacity)}
 	decompressed_size := C.ZSTD_decompress(dst.data, dst.len, data.data, data.len)
@@ -492,10 +498,10 @@ pub fn (mut c CCtx) set(c_param CParameter, val int) ! {
 }
 
 // compress_stream2 do stream compress on `input`, and store compressed data in `output`.
-// `mode`:
-// 	.zstd_e_continue => continue stream compression.
-// 	.zstd_e_flush => flush data
-// 	.zstd_e_end => it is the last frame
+// `mode` can be:
+// - `.zstd_e_continue` => continue stream compression.
+// - `.zstd_e_flush` => flush data
+// - `.zstd_e_end` => it is the last frame
 pub fn (mut c CCtx) compress_stream2(output &OutBuffer, input &InBuffer, mode EndDirective) !uint {
 	res := C.ZSTD_compressStream2(c.ctx, output, input, mode)
 	check_error(res)!
@@ -547,22 +553,26 @@ pub fn (mut d DCtx) free_dctx() uint {
 }
 
 // store_array compress an `array`'s data, and store it to file `fname`.
-// extra compression parameters can be set by `params`
+// Extra compression parameters can be set by `params`.
 // WARNING: Because struct padding, some data in struct may be marked unused.
 // So, when `store_array`, it will cause memory fsanitize fail with 'use-of-uninitialized-value'.
 // It can be safely ignored.
 // For example, following struct may cause memory fsanitize fail:
+// ```v ignore
 // struct MemoryTrace {
 // 	operation u8
 // 	address   u64
 // 	size      u8
 // }
-// By changing it into following , you can pass the memory fsanitize check :
+// ```
+// By changing it into following, you can pass the memory fsanitize check:
+// ```v ignore
 // struct MemoryTrace {
 // 	operation u64
 // 	address   u64
 // 	size      u64
 // }
+// ```
 pub fn store_array[T](fname string, array []T, params CompressParams) ! {
 	mut fout := os.open_file(fname, 'wb')!
 	mut cctx := new_cctx(params)!
@@ -606,6 +616,7 @@ pub fn store_array[T](fname string, array []T, params CompressParams) ! {
 
 // load_array return an array which data is decompressed from a file `fname`.
 // extra decompression parameters can be set by `params`
+// The declared array size is capped at 1 GiB, so crafted files cannot force huge allocations.
 pub fn load_array[T](fname string, params DecompressParams) ![]T {
 	mut fin := os.open_file(fname, 'rb')!
 	mut dctx := new_dctx(params)!
@@ -631,6 +642,15 @@ pub fn load_array[T](fname string, params DecompressParams) ![]T {
 	output.pos = 0
 	last_ret = dctx.decompress_stream(output, input)!
 	len := binary.little_endian_u64(len_buf)
+	// The declared length comes from the compressed file, so bound it before
+	// allocating anything.
+	if len > u64(max_int) {
+		return error('The declared array length ${len} does not fit in int')
+	}
+	element_size := u64(sizeof(T))
+	if element_size > 0 && len > max_decompressed_size / element_size {
+		return error('The declared array size ${len} * ${element_size} bytes exceeds the maximum of ${max_decompressed_size} bytes')
+	}
 	// then, read the array.data from file
 	mut result := []T{len: int(len)}
 	output.dst = result.data

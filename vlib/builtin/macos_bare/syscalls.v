@@ -82,6 +82,7 @@ $if !i386 {
 		eremote         = 71
 		enolck          = 77
 		enosys          = 78
+		eoverflow       = 84
 	}
 
 	// The x86_64 syscall class is stripped by the arm64 syscall helpers.
@@ -155,6 +156,7 @@ $if !i386 {
 
 	const mac_f_getpath = u64(50)
 
+	@[no_profile; no_trace]
 	fn bsd_split(rc_in u64, er_in u64) (i64, VlibcErrno) {
 		if er_in != 0 {
 			return i64(-1), unsafe { VlibcErrno(er_in) }
@@ -162,22 +164,27 @@ $if !i386 {
 		return i64(rc_in), VlibcErrno.enoerror
 	}
 
+	// On arm64 the BSD class is masked off in V before x16 is loaded, and the
+	// kernel's error carry flag turns into a mask (`adc` then `sub` from xzr)
+	// that keeps x0, the errno, only on failure: the trampolines need neither a
+	// logical immediate nor a branch, which keeps them in the subset the native
+	// arm64 backend lowers as well as the C backend.
+	@[no_profile; no_trace]
 	fn sys_call0(scn u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				; x0
 				  x1
 				  x16
@@ -207,25 +214,25 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn mac_sys_call0_pair(scn u64) (u64, u64, u64) {
 		mut first := u64(0)
 		mut second := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				svc 0x80
 				mov first, x0
 				mov second, x1
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (first)
 				  =r (second)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				; x0
 				  x1
 				  x16
@@ -257,23 +264,23 @@ $if !i386 {
 		return first, second, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call1(scn u64, arg1 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				; x0
 				  x1
@@ -305,24 +312,24 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call2(scn u64, arg1 u64, arg2 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				mov x1, arg2
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				  r (arg2)
 				; x0
@@ -356,25 +363,25 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call3(scn u64, arg1 u64, arg2 u64, arg3 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				mov x1, arg2
 				mov x2, arg3
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				  r (arg2)
 				  r (arg3)
@@ -412,26 +419,26 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call4(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				mov x1, arg2
 				mov x2, arg3
 				mov x3, arg4
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				  r (arg2)
 				  r (arg3)
@@ -474,13 +481,14 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call5(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64, arg5 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				mov x1, arg2
 				mov x2, arg3
@@ -488,13 +496,12 @@ $if !i386 {
 				mov x4, arg5
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				  r (arg2)
 				  r (arg3)
@@ -542,13 +549,14 @@ $if !i386 {
 		return res, err
 	}
 
+	@[no_profile; no_trace]
 	fn sys_call6(scn u64, arg1 u64, arg2 u64, arg3 u64, arg4 u64, arg5 u64, arg6 u64) (u64, u64) {
 		mut res := u64(0)
 		mut err := u64(0)
 		$if arm64 {
+			num := scn & 0xffffff
 			asm volatile arm64 {
-				mov x16, scn
-				and x16, x16, #0xffffff
+				mov x16, num
 				mov x0, arg1
 				mov x1, arg2
 				mov x2, arg3
@@ -557,13 +565,12 @@ $if !i386 {
 				mov x5, arg6
 				svc 0x80
 				mov res, x0
-				mov err, xzr
-				b.cc '1f'
-				mov err, x0
-				1:
+				adc err, xzr, xzr
+				sub err, xzr, err
+				and err, err, x0
 				; =r (res)
 				  =r (err)
-				; r (scn)
+				; r (num)
 				  r (arg1)
 				  r (arg2)
 				  r (arg3)
