@@ -15301,7 +15301,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_riscv64 ? {
+		$if !skip_ssa && !skip_riscv64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15339,7 +15339,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_loongarch64 ? {
+		$if !skip_ssa && !skip_loongarch64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15375,7 +15375,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ppc64le ? {
+		$if !skip_ssa && !skip_ppc64le ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15412,7 +15412,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_arm32 ? {
+		$if !skip_ssa && !skip_arm32 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15449,7 +15449,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_s390x ? {
+		$if !skip_ssa && !skip_s390x ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
