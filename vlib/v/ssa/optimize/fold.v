@@ -537,3 +537,126 @@ fn rewrite_power_of_two(mut m ssa.Module, val_id ssa.ValueID, instr ssa.Instruct
 	}
 	return true
 }
+
+struct DomCondFrame {
+	block int
+mut:
+	child    int
+	undo_len int
+}
+
+// fold_dominated_branches replaces the condition of an ARM64 branch with a
+// constant when a dominating branch already decided it: a block entered only
+// through the true edge of `br c` knows `c` is true in every block it
+// dominates (GCC's and LLVM's "dominating condition" simplification). Inlined
+// helpers repeat the same bounds and option checks after a join, and memory
+// forwarding plus CSE make those conditions the same value. branch_fold then
+// turns the branch into a jump. Expects dominators for the current CFG.
+fn fold_dominated_branches(mut m ssa.Module) bool {
+	if m.target.arch != 'arm64' {
+		return false
+	}
+	bool_t := m.type_store.get_int(1)
+	yes := m.get_or_add_const(bool_t, '1')
+	no := m.get_or_add_const(bool_t, '0')
+	mut known := map[ssa.ValueID]bool{}
+	mut undo := []ssa.ValueID{}
+	mut changed := false
+	for fi in 0 .. m.funcs.len {
+		if m.funcs[fi].blocks.len == 0 {
+			continue
+		}
+		known.clear()
+		undo.clear()
+		mut stack := [DomCondFrame{
+			block: m.funcs[fi].blocks[0]
+		}]
+		for stack.len > 0 {
+			top := stack.len - 1
+			blk := stack[top].block
+			if stack[top].child == 0 && dom_cond_fold(mut m, blk, known, yes, no) {
+				changed = true
+			}
+			children := m.blocks[blk].dom_tree
+			if stack[top].child < children.len {
+				child := int(children[stack[top].child])
+				stack[top].child++
+				mark := undo.len
+				dom_cond_learn(m, blk, child, mut known, mut undo)
+				stack << DomCondFrame{
+					block:    child
+					undo_len: mark
+				}
+				continue
+			}
+			for undo.len > stack[top].undo_len {
+				known.delete(undo.pop())
+			}
+			stack.delete_last()
+		}
+	}
+	return changed
+}
+
+// dom_cond_fold rewrites the condition of `blk`'s branch when it is known.
+fn dom_cond_fold(mut m ssa.Module, blk int, known map[ssa.ValueID]bool, yes ssa.ValueID, no ssa.ValueID) bool {
+	if m.blocks[blk].instrs.len == 0 || known.len == 0 {
+		return false
+	}
+	term_id := m.blocks[blk].instrs.last()
+	term := m.instrs[m.values[term_id].index]
+	if term.op != .br || term.operands.len < 3 {
+		return false
+	}
+	value := known[term.operands[0]] or { return false }
+	m.rewrite_instruction(term_id, .br, [if value { yes } else { no }, term.operands[1],
+		term.operands[2]])
+	return true
+}
+
+// dom_cond_learn records what `child` knows when it is entered only through
+// one edge of `parent`'s conditional branch.
+fn dom_cond_learn(m &ssa.Module, parent int, child int, mut known map[ssa.ValueID]bool, mut undo []ssa.ValueID) {
+	if m.blocks[child].preds.len != 1 || m.blocks[parent].instrs.len == 0 {
+		return
+	}
+	term := m.instrs[m.values[m.blocks[parent].instrs.last()].index]
+	if term.op != .br || term.operands.len < 3 || term.operands[1] == term.operands[2] {
+		return
+	}
+	cond := term.operands[0]
+	if m.values[cond].kind != .instruction {
+		return
+	}
+	value := if int(term.operands[1]) == child {
+		true
+	} else if int(term.operands[2]) == child {
+		false
+	} else {
+		return
+	}
+	dom_cond_note(mut known, mut undo, cond, value)
+	// `x == 0` and `x != 0` on a bool also decide `x`, which branch_fold may
+	// branch on directly.
+	cmp := m.instrs[m.values[cond].index]
+	if cmp.op in [.eq, .ne] && cmp.operands.len == 2 {
+		typ := m.type_store.types[m.values[cmp.operands[0]].typ]
+		rhs := m.values[cmp.operands[1]]
+		if typ.kind == .int_t && typ.width == 1 && rhs.kind == .constant && rhs.name == '0'
+			&& m.values[cmp.operands[0]].kind == .instruction {
+			dom_cond_note(mut known, mut undo, cmp.operands[0], if cmp.op == .eq {
+				!value
+			} else {
+				value
+			})
+		}
+	}
+}
+
+fn dom_cond_note(mut known map[ssa.ValueID]bool, mut undo []ssa.ValueID, cond ssa.ValueID, value bool) {
+	if cond in known {
+		return
+	}
+	known[cond] = value
+	undo << cond
+}

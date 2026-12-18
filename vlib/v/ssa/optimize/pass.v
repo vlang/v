@@ -231,6 +231,10 @@ fn (p MemoryPass) label() string {
 
 fn (p MemoryPass) run(mut m ssa.Module, mut _ctx PassContext) {
 	optimize_memory(mut m)
+	if m.target.arch == 'arm64' {
+		// Forwarding makes repeated loads, and the compares on them, the same.
+		common_subexpression_elimination(mut m)
+	}
 	// Once CSE and forwarding leave one tested value per chain block.
 	balance_equality_chains(mut m)
 }
@@ -250,7 +254,7 @@ fn (p SimplifyPhi2Pass) run(mut m ssa.Module, mut _ctx PassContext) {
 		simplify_phi_nodes(mut m)
 		return
 	}
-	mut threaded := false
+	mut threaded := fold_dominated_branches(mut m)
 	for func in m.funcs {
 		for block in func.blocks {
 			if block != func.blocks[0] && thread_boolean_join(mut m, block) {
