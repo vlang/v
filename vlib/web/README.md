@@ -14,7 +14,7 @@ The web target is a family, not a single code generator:
 | Module | Purpose |
 | --- | --- |
 | `web` | Capability detection, canvas lookup, secure-context helpers |
-| `web.fs` | Memory and browser filesystem backends |
+| `web.fs` | Memory VFS and OPFS helpers |
 | `web.gpu` | WebGL2 and WebGPU surface helpers |
 | `web.worker` | Worker creation and messaging |
 | `web.codec` | WebCodecs audio/video wrappers |
