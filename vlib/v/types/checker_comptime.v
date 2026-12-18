@@ -8501,8 +8501,10 @@ fn (tc &TypeChecker) comptime_condition_type_operand(id u32) ?u32 {
 	suffix := '.pointee_type'
 	if !name.ends_with(suffix) { return tc.instance_type_text(clean) }
 	base := tc.comptime_condition_type_operand(flat.source_type_id(name[..name.len - suffix.len]))?
-	typ := tc.comptime_type_match_type(base)
-	pointee := if typ is OptionType { unalias_type(typ.base_type) } else { typ }
+	mut pointee := unalias_type(tc.parse_type(base))
+	if pointee is OptionType {
+		pointee = unalias_type(pointee.base_type)
+	}
 	if pointee is Pointer { return pointee.base_type.source_type_id() }
 	return none
 }
