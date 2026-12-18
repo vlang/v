@@ -11,6 +11,14 @@ const test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 
+// The hooks wrap two calls of the generated code: the TLS handshake, which can then be told to
+// ask for a retry, and closesocket, whose failures are counted.
+#include "@VMODROOT/vlib/net/mbedtls/testdata/client_socket_windows_hooks.h"
+
+fn C.v_mbedtls_test_ask_for_retries(ssl &C.mbedtls_ssl_context, code int, times int)
+fn C.v_mbedtls_test_retries_not_asked_yet() int
+fn C.v_mbedtls_test_failed_close_count() int
+
 fn is_inheritable(handle int) bool {
 	mut flags := u32(0)
 	assert C.GetHandleInformation(voidptr(uint(handle)), voidptr(&flags)), 'handle ${handle} is not valid'
@@ -47,7 +55,8 @@ fn accept_one(mut listener mbedtls.SSLListener) {
 }
 
 // check_dial makes a full TLS connection to `host` and sends some data both ways.
-fn check_dial(family net.AddrFamily, host string) ! {
+// With `retry_code` set, the first two handshake calls of the client return that code.
+fn check_dial(family net.AddrFamily, host string, retry_code int) ! {
 	before := open_socket_count()
 	port := free_port(family)!
 	saddr := if family == .ip6 { '[::1]:${port}' } else { '127.0.0.1:${port}' }
@@ -58,10 +67,13 @@ fn check_dial(family net.AddrFamily, host string) ! {
 	})!
 	server := spawn accept_one(mut listener)
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
+	// Without a code this takes back what an earlier, failed check may have left.
+	C.v_mbedtls_test_ask_for_retries(&conn.ssl, retry_code, if retry_code != 0 { 2 } else { 0 })
 	conn.dial(host, port) or {
 		listener.shutdown() or {}
 		return error('dialing `${host}` failed: ${err}')
 	}
+	assert C.v_mbedtls_test_retries_not_asked_yet() == 0
 	inheritable := is_inheritable(conn.handle)
 	mut second_dial := ''
 	conn.dial(host, free_port(family)!) or { second_dial = err.msg() }
@@ -78,18 +90,23 @@ fn check_dial(family net.AddrFamily, host string) ! {
 }
 
 fn test_dialed_ip_socket_is_not_inheritable() ! {
-	check_dial(.ip, '127.0.0.1')!
+	check_dial(.ip, '127.0.0.1', 0)!
 }
 
 fn test_dialed_ip6_socket_is_not_inheritable() ! {
-	check_dial(.ip6, '::1')!
-	check_dial(.ip6, '[::1]')!
+	check_dial(.ip6, '::1', 0)!
+	check_dial(.ip6, '[::1]', 0)!
+}
+
+fn test_dial_goes_on_when_the_handshake_asks_for_a_retry() ! {
+	check_dial(.ip, '127.0.0.1', C.MBEDTLS_ERR_SSL_WANT_READ)!
+	check_dial(.ip, '127.0.0.1', C.MBEDTLS_ERR_SSL_WANT_WRITE)!
 }
 
 fn test_dial_tries_every_address_of_a_host() ! {
 	// localhost has an IPv6 and an IPv4 address, and only one of them has a listener.
-	check_dial(.ip, 'localhost')!
-	check_dial(.ip6, 'localhost')!
+	check_dial(.ip, 'localhost', 0)!
+	check_dial(.ip6, 'localhost', 0)!
 }
 
 // accept_and_close accepts one connection on either listener and returns the family of that one.
@@ -121,12 +138,15 @@ fn test_dial_takes_the_address_that_mbedtls_takes_and_a_failed_handshake_leaves_
 	server := spawn accept_and_close(mut listener6, mut listener4)
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
 	mut message := ''
+	failed_closes := C.v_mbedtls_test_failed_close_count()
 	conn.dial('localhost', port) or { message = err.msg() }
+	closed_twice := C.v_mbedtls_test_failed_close_count() - failed_closes
 	family := server.wait()!
 	listener4.close()!
 	listener6.close()!
 	assert message.contains('mbedtls_ssl_handshake failed'), message
 	assert conn.handle == 0
+	assert closed_twice == 0, 'the socket of the failed handshake was closed twice'
 	assert family == expected
 	assert open_socket_count() == before, 'the failed handshake left a socket open'
 }
@@ -134,8 +154,10 @@ fn test_dial_takes_the_address_that_mbedtls_takes_and_a_failed_handshake_leaves_
 fn check_failed_dial(host string, port int, code int) ! {
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
 	before := open_socket_count()
+	failed_closes := C.v_mbedtls_test_failed_close_count()
 	conn.dial(host, port) or {
 		assert err.code() == code, '`${host}`: ${err}'
+		assert C.v_mbedtls_test_failed_close_count() == failed_closes, '`${host}`: the failed dial closed something that is not an open socket'
 		assert open_socket_count() == before, '`${host}`: the failed dial left a socket open'
 		return
 	}
@@ -148,7 +170,12 @@ fn test_failed_dials_keep_the_mbedtls_error_codes_and_leave_no_socket() ! {
 	before := open_socket_count()
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	assert open_socket_count() == before + 1
+	handle := listener.sock.handle
 	listener.close()!
+	// The same for the counter of failed closes.
+	failed_closes := C.v_mbedtls_test_failed_close_count()
+	net.close(handle) or {}
+	assert C.v_mbedtls_test_failed_close_count() == failed_closes + 1
 
 	check_failed_dial('127.0.0.1', free_port(.ip)!, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
 	check_failed_dial('::1', free_port(.ip6)!, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
