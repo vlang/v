@@ -2564,7 +2564,12 @@ fn (mut b Builder) register_functions() {
 	if b.m.target.ptr_size == 8 { b.register_native_map_format_helpers() }
 	b.register_u8_runtime_stubs()
 	b.register_heap_tracking_stubs()
-	if b.m.target.ptr_size == 4 { b.register_at_exit_stub() } else { b.register_at_exit_runtime() }
+	if b.m.target.ptr_size == 4 {
+		b.register_at_exit_stub()
+		b.register_wasm_memdup_stub()
+	} else {
+		b.register_at_exit_runtime()
+	}
 	b.register_embed_file_interface_stubs()
 	b.register_pthread_compat_stubs()
 	b.register_prealloc_allocator_stubs()
@@ -7082,6 +7087,24 @@ fn (mut b Builder) generate_at_exit_stub_body(func_id int, result_type TypeID, p
 	}
 	result := b.block_option_value(entry, result_type, true, ValueID(0))
 	b.block_instr1(.ret, entry, b.void_type, result)
+}
+
+// register_wasm_memdup_stub gives the transform's interface and sum type
+// payload copies a wasm body. The C `memdup` lives in allocation.c.v, which the
+// wasm file family excludes, while the shared `__ssa_memdup` helper is already
+// lowered for every target.
+fn (mut b Builder) register_wasm_memdup_stub() {
+	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
+	if func_id := b.register_runtime_function('memdup', ptr_i8, [ptr_i8, b.i32_type]) {
+		entry := b.m.add_block(func_id, 'memdup_entry')
+		src := b.func_add_argument(func_id, ptr_i8, 'src')
+		size := b.func_add_argument(func_id, b.i32_type, 'size')
+		size64 := b.block_instr1(.zext, entry, b.i64_type, size)
+		helper_ref := b.m.add_value(.func_ref, ptr_i8, '__ssa_memdup',
+			b.fn_ids['__ssa_memdup'])
+		result := b.block_instr3(.call, entry, ptr_i8, helper_ref, src, size64)
+		b.block_instr1(.ret, entry, b.void_type, result)
+	}
 }
 
 fn (mut b Builder) register_pthread_compat_stubs() {

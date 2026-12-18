@@ -452,6 +452,49 @@ assert.ok(Number.isNaN(e.frem64(1, 0)));
 ')
 }
 
+fn test_ssa_wasm_interface_dispatch() {
+	dir := ssa_wasm_test_dir('interface')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('interface_${production}', '
+interface Adder {
+	add(x int) int
+}
+
+struct Base {
+	n int
+}
+
+fn (b Base) add(x int) int {
+	return b.n + x
+}
+
+fn apply(a Adder, x int) int {
+	return a.add(x)
+}
+
+pub fn probe() int {
+	b := Base{
+		n: 40
+	}
+	return apply(b, 2)
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'probe': 'probe'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'interface_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+assert.equal(e.probe(), 42);
+')
+}
+
 fn test_ssa_wasm_function_references_and_indirect_calls() {
 	dir := ssa_wasm_test_dir('indirect')
 	defer { os.rmdir_all(dir) or {} }
