@@ -5,11 +5,20 @@ module time
 
 import strings
 
-// C.timeval represents a C time value.
-pub struct C.timeval {
-pub:
-	tv_sec  u64
-	tv_usec u64
+$if macos || ios {
+	// C.timeval uses Darwin's signed time_t and suseconds_t field types.
+	pub struct C.timeval {
+	pub:
+		tv_sec  i64
+		tv_usec i32
+	}
+} $else {
+	// C.timeval represents a C time value.
+	pub struct C.timeval {
+	pub:
+		tv_sec  u64
+		tv_usec u64
+	}
 }
 
 type C.time_t = i64
@@ -122,7 +131,7 @@ pub fn ticks() i64 {
 	} $else {
 		ts := C.timeval{}
 		C.gettimeofday(&ts, 0)
-		return i64(ts.tv_sec * u64(1000) + (ts.tv_usec / u64(1_000)))
+		return i64(ts.tv_sec) * 1_000 + i64(ts.tv_usec) / 1_000
 	}
 	// t := i64(C.mach_absolute_time())
 	// # Nanoseconds elapsedNano = AbsoluteToNanoseconds( *(AbsoluteTime *) &t );
