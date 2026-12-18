@@ -75,7 +75,7 @@ fn check_nested() {
 '
 
 fn test_backed_enum_fixed_arrays_in_assert_messages() ! {
-	path := os.join_path(os.vtmp_dir(), 'v3_backed_enum_assert_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_backed_enum_assert_${os.getpid()}.v')
 	defer {
 		os.rm(path) or {}
 	}
@@ -85,7 +85,19 @@ fn main() {
 	check_nested()
 }
 ')!
-	result := os.exec([@VEXE, 'run', path])
+	mut args := [@VEXE]
+	$if linux {
+		job := os.getenv('GITHUB_JOB')
+		if job in ['sanitize-memory-clang', 'sanitize-address-clang-without-gc'] {
+			// Match the Ubuntu shard's GC mode.
+			args << ['-gc', 'none']
+		}
+		if job == 'sanitize-memory-clang' {
+			args << '-glibc'
+		}
+	}
+	args << ['run', path]
+	result := os.exec(args)
 	assert result.exit_code == 0, result.output
 	for line in [
 		'left value: small = [a, b, c]',

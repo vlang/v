@@ -21,7 +21,7 @@ fn test_snapshot_roundtrips_file_paths_with_commas() {
 	}
 
 	path := os.join_path(os.temp_dir(),
-		'v3_profiler_ipc_test_${os.getpid()}_${time.sys_mono_now()}.dat')
+		'v_profiler_ipc_test_${os.getpid()}_${time.sys_mono_now()}.dat')
 	defer {
 		os.rm(path) or {}
 	}

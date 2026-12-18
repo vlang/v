@@ -8,8 +8,14 @@ fn publish_source_types_in_parallel(names []string, ready chan bool, start chan 
 		id := source_type_id(name)
 		assert source_type_name(id) == name
 		assert source_type_shape(id).has(.map_type)
+		// Contending writers must all see the same fully packed syntax.
+		syntax := source_type_syntax(id)
+		assert syntax == source_type_syntax(id)
+		assert syntax.kind() == .map_type
+		assert syntax.args() == [source_type_id('string')]
+		assert source_type_name(syntax.base()) == name.all_after(']')
 		payload := node_payload_with_type_metadata([name], id, [id])
-		entry := node_payload_at(payload)
+		entry := unsafe { node_payload_at(payload) }
 		assert entry.generic_params == [name]
 		assert entry.enum_backing_type == id
 		assert entry.debugger_value_types.ids == [id]

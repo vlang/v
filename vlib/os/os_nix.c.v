@@ -100,7 +100,7 @@ fn glob_match_wildcard(name string, pattern string) bool {
 	return true
 }
 
-fn glob_match(dir string, pattern string, next_pattern string, mut matches []string) []string {
+fn glob_match(dir string, pattern string, next_pattern string, is_last bool, mut matches []string) []string {
 	mut subdirs := []string{}
 	if is_file(dir) {
 		return subdirs
@@ -110,7 +110,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 	mut pat := pattern
 	if pat == '*' {
 		mode = GlobMatch.any
-		if next_pattern != pattern && next_pattern != '' {
+		if !is_last && next_pattern != '' {
 			for file in files {
 				if is_dir('${dir}/${file}') {
 					subdirs << '${dir}/${file}'
@@ -171,7 +171,7 @@ fn glob_match(dir string, pattern string, next_pattern string, mut matches []str
 		if hit {
 			if is_dir(fpath) {
 				subdirs << fpath
-				if next_pattern == pattern && next_pattern != '' {
+				if is_last {
 					matches << '${fpath}${path_separator}'
 				}
 			} else {
@@ -200,7 +200,8 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 	mut subdirs := [cwd]
 	for i := first; i < steps.len; i++ {
 		step := steps[i]
-		step2 := if i + 1 == steps.len { step } else { steps[i + 1] }
+		is_last := i + 1 == steps.len
+		step2 := if is_last { step } else { steps[i + 1] }
 		if step == '' {
 			continue
 		}
@@ -214,7 +215,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 					if step == '.' || step == '/' { cwd } else { '${cwd}/${step}' }
 				}
 			}
-			if i + 1 != steps.len {
+			if !is_last {
 				if dd !in subdirs {
 					subdirs << dd
 				}
@@ -223,7 +224,7 @@ fn native_glob_pattern(pattern string, mut matches []string) ! {
 		mut subs := []string{}
 		for sd in subdirs {
 			// The folders walked already carry the start folder in front.
-			subs << glob_match(sd.replace('//', '/'), step, step2, mut matches)
+			subs << glob_match(sd.replace('//', '/'), step, step2, is_last, mut matches)
 		}
 		subdirs = subs.clone()
 	}
@@ -360,6 +361,15 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if vlibc ? {
+		names, e := vlibc_list_dir(path)
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('ls() couldnt open dir "${path}": ' + posix_get_error_msg(code),
+				code)
+		}
+		return names
+	}
 	$if freestanding || syscalls {
 		return fsys_ls(path)
 	}
@@ -396,6 +406,14 @@ pub fn mkdir(path string, params MkdirParams) ! {
 		return
 	}
 	apath := real_path(path)
+	$if vlibc ? {
+		e := vlibc_mkdir(apath, u32(params.mode))
+		if e != .enoerror {
+			code := int(e)
+			return error_with_code('mkdir "${path}": ' + posix_get_error_msg(code), code)
+		}
+		return
+	}
 	$if freestanding || syscalls {
 		e := bf_mkdir(apath, u64(params.mode))
 		if e != 0 {
@@ -418,13 +436,10 @@ pub fn execute(cmd string) Result {
 }
 
 fn execute_shell(cmd string) Result {
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${cmd}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_execute_shell(cmd)
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${cmd}") is not supported in freestanding builds' }
 	} $else {
 		// The C capture helper writes C int values, including on big-endian hosts.
 		mut pid := i32(0)
@@ -470,19 +485,15 @@ pub fn exec(args []string) Result {
 			output:    'exec requires at least one argument'
 		}
 	}
-	mut cargs := []&char{cap: args.len + 1}
-	for arg in args {
-		cargs << &char(arg.str)
-	}
-	cargs << &char(unsafe { nil })
-	$if freestanding || syscalls {
-		// execute_capture_nix.o links pipe/posix_spawn and is not linked in a
-		// freestanding build
-		return Result{
-			exit_code: -1
-			output:    'exec("${args[0]}") is not supported in freestanding builds'
-		}
+	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
+		return fsys_exec_capture(args, args[0])
+	} $else $if freestanding || syscalls {
+		return Result{ exit_code: -1, output: 'exec("${args[0]}") is not supported in freestanding builds' }
 	} $else {
+		mut cargs := []&char{cap: args.len + 1}
+		// Borrow argv entries until the native capture helper consumes them.
+		for i in 0 .. args.len { cargs << &char(args[i].str) }
+		cargs << &char(unsafe { nil })
 		// The C capture helper writes C int values, including on big-endian hosts.
 		mut pid := i32(0)
 		mut read_fd := i32(-1)
@@ -661,6 +672,9 @@ pub fn getpid() int {
 		return bf_getpid()
 	}
 	$if !freestanding && !syscalls {
+		$if vlibc ?&& !i386 {
+			return int(vlibc_sys_getpid())
+		}
 		return C.getpid()
 	}
 }
@@ -671,18 +685,27 @@ pub fn getppid() int {
 	$if freestanding || syscalls {
 		return bf_getppid()
 	}
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getppid())
+	}
 	return C.getppid()
 }
 
 // getuid returns the real user ID of the calling process.
 @[inline]
 pub fn getuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getuid())
+	}
 	return C.getuid()
 }
 
 // geteuid returns the effective user ID of the calling process.
 @[inline]
 pub fn geteuid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_geteuid())
+	}
 	return C.geteuid()
 }
 
@@ -715,7 +738,7 @@ pub fn posix_set_permission_bit(path_s string, mode u32, enable bool) {
 // get_long_path has no meaning for *nix, but has for windows, where `c:\folder\some~1` for example
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
-	return path
+	return path.clone()
 }
 
 fn C.sysconf(name i32) i64

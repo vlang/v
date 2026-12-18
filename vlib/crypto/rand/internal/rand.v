@@ -18,6 +18,9 @@ pub fn bytes(bytes_needed int) ![]u8 {
 		return error('can not read < 0 random bytes')
 	}
 	mut buffer := []u8{len: bytes_needed}
-	read(mut buffer)!
+	// Some OS sources reject an empty request (BCryptGenRandom on Windows).
+	if bytes_needed > 0 {
+		read(mut buffer)!
+	}
 	return buffer
 }

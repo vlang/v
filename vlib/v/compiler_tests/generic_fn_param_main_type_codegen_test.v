@@ -8,7 +8,7 @@ fn gfp_write_file(root string, rel string, source string) {
 }
 
 fn gfp_run_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }
@@ -48,4 +48,12 @@ fn test_fn_typed_generic_param_locks_nested_main_type_in_return() {
 		'main.v':    "module main\n\nimport mid\n\nstruct Context {\npub mut:\n\tname string\n}\n\nfn main() {\n\tc := Context{\n\t\tname: 'hi'\n\t}\n\tr := mid.transform[Context](fn (x Context) Context {\n\t\treturn Context{\n\t\t\tname: x.name + '!'\n\t\t}\n\t}, c)\n\tprintln('ret: ' + r.name)\n}\n"
 	})
 	assert out == 'ret: hi!'
+}
+
+fn test_sizeof_generic_argument_keeps_its_module() {
+	out := gfp_run_project('generic_sizeof_main_type', {
+		'peer/peer.v': 'module peer\n\npub struct Layout {\n\tx i64\n}\n\npub fn size_of[T](_ T) int {\n\treturn int(sizeof(T))\n}\n'
+		'main.v':      'module main\n\nimport peer\n\nstruct Layout {\n\tx i64\n\ty i64\n}\n\nfn main() {\n\tprintln(peer.size_of(Layout{}))\n\tprintln(int(sizeof(Layout)))\n}\n'
+	})
+	assert out == '16\n16'
 }

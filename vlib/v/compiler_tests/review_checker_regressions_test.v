@@ -3,8 +3,8 @@ import os
 import v.cmdexec
 import v.tempname
 
-const v3_bin = @VEXE
-const review_checker_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_review_checker_${tempname.unique_token()}')
+const v_bin = @VEXE
+const review_checker_fixture_dir = os.join_path(os.vtmp_dir(), 'v_review_checker_${tempname.unique_token()}')
 
 fn testsuite_begin() {
 	os.mkdir(review_checker_fixture_dir) or { panic(err) }
@@ -21,9 +21,9 @@ fn run_review_checker(compiler string, args []string) os.Result {
 }
 
 fn run_bad(compiler string, name string, src string, expected string) {
-	bad_src := os.join_path(review_checker_fixture_dir, 'v3_${name}.v')
+	bad_src := os.join_path(review_checker_fixture_dir, 'v_${name}.v')
 	os.write_file(bad_src, src) or { panic(err) }
-	bad_bin := os.join_path(review_checker_fixture_dir, 'v3_${name}')
+	bad_bin := os.join_path(review_checker_fixture_dir, 'v_${name}')
 	result := run_review_checker(compiler, ['${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert result.exit_code != 0, '${name}: expected failure, got success\n${result.output}'
 	assert result.output.contains(expected), '${name}: expected `${expected}` in\n${result.output}'
@@ -73,7 +73,7 @@ fn write_review_batch(name string, cases []ReviewFixture, runnable bool) string 
 
 fn check_review_rejections(name string, cases []ReviewFixture) {
 	root := write_review_batch(name, cases, false)
-	result := run_review_checker(v3_bin, [root, '-json-errors', '-b', 'c', '-o',
+	result := run_review_checker(v_bin, [root, '-json-errors', '-b', 'c', '-o',
 		os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
@@ -95,7 +95,7 @@ fn check_review_rejections(name string, cases []ReviewFixture) {
 
 fn compile_review_runtime(root string) string {
 	bin_path := os.join_path(root, 'program')
-	compile := run_review_checker(v3_bin, ['-enable-globals', root, '-b', 'c', '-o', bin_path])
+	compile := run_review_checker(v_bin, ['-enable-globals', root, '-b', 'c', '-o', bin_path])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
 	return bin_path
@@ -112,7 +112,7 @@ fn check_review_runtime(name string, cases []ReviewFixture) {
 }
 
 fn run_good_project(compiler string, name string, files map[string]string) string {
-	root := os.join_path(review_checker_fixture_dir, 'v3_${name}_project')
+	root := os.join_path(review_checker_fixture_dir, 'v_${name}_project')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -134,9 +134,9 @@ fn run_good_project(compiler string, name string, files map[string]string) strin
 }
 
 fn run_runtime_bad(compiler string, name string, src string) string {
-	bad_src := os.join_path(review_checker_fixture_dir, 'v3_${name}.v')
+	bad_src := os.join_path(review_checker_fixture_dir, 'v_${name}.v')
 	os.write_file(bad_src, src) or { panic(err) }
-	bad_bin := os.join_path(review_checker_fixture_dir, 'v3_${name}')
+	bad_bin := os.join_path(review_checker_fixture_dir, 'v_${name}')
 	compile := run_review_checker(compiler, ['${bad_src}', '-b', 'c', '-o', bad_bin])
 	assert compile.exit_code == 0, '${name}: compile failed\n${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed\n${compile.output}'
@@ -502,6 +502,7 @@ mut:
 	value int
 }
 
+@[unsafe]
 fn missing_item() &Item {
 	return &Item(unsafe { nil })
 }
@@ -511,7 +512,7 @@ fn main() {
 	for mut item in items {
 		item.value++
 	}
-	mut item := missing_item()
+	mut item := unsafe { missing_item() }
 	if item == unsafe { nil } {
 		println("nil")
 	}
@@ -591,7 +592,7 @@ fn main() {
 }
 
 fn test_generic_factory_can_initialize_its_own_noinit_struct_for_external_callers() {
-	out := run_good_project(v3_bin, 'generic_noinit_factory', {
+	out := run_good_project(v_bin, 'generic_noinit_factory', {
 		'factory/factory.v': 'module factory
 
 @[noinit]
@@ -619,7 +620,7 @@ fn main() {
 }
 
 fn test_orm_checker_resolves_module_qualified_table_fields() {
-	out := run_good_project(v3_bin, 'qualified_orm_table', {
+	out := run_good_project(v_bin, 'qualified_orm_table', {
 		'model/model.v': "module model
 
 import db.sqlite
@@ -661,7 +662,7 @@ fn main() {
 }
 
 fn test_immutable_fields_and_result_storage_are_rejected() {
-	run_bad(v3_bin, 'result_channel_element', 'fn main() {\n\t_ := chan !int{}\n}\n',
+	run_bad(v_bin, 'result_channel_element', 'fn main() {\n\t_ := chan !int{}\n}\n',
 		'cannot use chan with Result type')
 }
 
@@ -1282,13 +1283,13 @@ fn main() {
 }
 
 fn test_called_generic_functions_report_missing_return() {
-	run_bad(v3_bin, 'bad_generic_comptime_branch_missing_return',
+	run_bad(v_bin, 'bad_generic_comptime_branch_missing_return',
 		'fn f[T]() int {\n\t$if T is int {\n\t\treturn 1\n\t}\n}\nfn main() {\n\t_ := f[string]()\n}\n',
 		'missing return at end of function `f`')
 }
 
 fn test_return_panic_with_defer_evaluates_call_before_cleanup() {
-	out := run_runtime_bad(v3_bin, 'bad_return_panic_defer_order',
+	out := run_runtime_bad(v_bin, 'bad_return_panic_defer_order',
 		"fn f() int {\n\tdefer {\n\t\tprintln('cleanup-ran')\n\t}\n\treturn panic('boom')\n}\nfn main() {\n\t_ := f()\n}\n")
 	assert out.contains('boom')
 	assert !out.contains('cleanup-ran')
@@ -1305,10 +1306,10 @@ fn comptime_name_resolution_and_collection_lowering_fixtures() []ReviewFixture {
 		ReviewFixture{'builtin_fn_unrelated_const_suffix', 'import math\nfn main() {\n\t_ = math.pi\n\tprintln(f32(1).eq_epsilon(f32(1)))\n}\n', 'true'},
 		ReviewFixture{'good_vexeroot_insert_outside_vlib', '#insert "@VEXEROOT/vlib/v/compiler_tests/testdata/vexeroot_insert.h"
 
-fn C.v3_vexeroot_insert_value() int
+fn C.v_vexeroot_insert_value() int
 
 fn main() {
-	println(int_str(C.v3_vexeroot_insert_value()))
+	println(int_str(C.v_vexeroot_insert_value()))
 }
 ', '37'},
 		ReviewFixture{'good_generated_generic_function_name', 'fn identity[T](value T) T {
@@ -1373,7 +1374,7 @@ fn check_review_main_runtime(name string, files map[string]string, expected map[
 
 fn check_review_main_rejections(name string, files map[string]string, expected []string) {
 	root := write_review_sources(name, files)
-	result := run_review_checker(v3_bin, [root, '-b', 'c', '-o', os.join_path(root, 'program')])
+	result := run_review_checker(v_bin, [root, '-b', 'c', '-o', os.join_path(root, 'program')])
 	assert result.exit_code != 0, result.output
 	assert !result.output.contains('C compilation failed'), result.output
 	for diagnostic in expected {
@@ -1398,7 +1399,7 @@ fn increment(mut counter Counter) {
 
 fn test_review_shared_runtime_fixtures() {
 	check_review_main_runtime('runtime_batch', {
-		'recursive_str.v':            'type Scalar = bool | int | string
+		'recursive_str.v':           'type Scalar = bool | int | string
 
 fn (value Scalar) str() string {
 	return value.display()
@@ -1415,7 +1416,7 @@ fn case_recursive_str() {
 	println(Scalar(7).str())
 }
 '
-		'shared_global.v':            '@[has_globals]
+		'shared_global.v':           '@[has_globals]
 module main
 
 struct SharedCounter {
@@ -1435,7 +1436,7 @@ fn case_shared_global() {
 	println(value)
 }
 '
-		'unsafe_fixed.v':             'type Fixed = [2]u8
+		'unsafe_fixed.v':            'type Fixed = [2]u8
 
 fn case_unsafe_fixed() {
 	buf := Fixed([u8(65), 66]!)
@@ -1443,10 +1444,10 @@ fn case_unsafe_fixed() {
 	println(int_str(int((*ptr)[0])))
 }
 '
-		'enum_and_array.v':           '
-#insert "@DIR/v3_review_checker_insert.h"
+		'enum_and_array.v':          '
+#insert "@DIR/v_review_checker_insert.h"
 
-fn C.v3_review_checker_inserted() int
+fn C.v_review_checker_inserted() int
 
 const max_bytes = 32 * 1024 * 1024
 
@@ -1560,10 +1561,10 @@ fn case_enum_and_array() {
 	println(item_count([]))
 	println(shifted_value("a") or { "none" })
 	println(shifted_value("b") or { "none" })
-	println(C.v3_review_checker_inserted())
+	println(C.v_review_checker_inserted())
 }
 '
-		'nested_panic.v':             'struct StaticPanicNode[T] {
+		'nested_panic.v':            'struct StaticPanicNode[T] {
 	value T
 }
 
@@ -1582,7 +1583,7 @@ fn case_nested_panic() {
 	println("ok")
 }
 '
-		'mutable_callback.v':         review_callback_fixture + 'fn case_mutable_callback() {
+		'mutable_callback.v':        review_callback_fixture + 'fn case_mutable_callback() {
 	holder := Holder{
 		callback: increment
 	}
@@ -1593,10 +1594,10 @@ fn case_nested_panic() {
 	println(int_str(counter.value))
 }
 '
-		'v3_review_checker_insert.h': 'static inline int v3_review_checker_inserted(void) { return 6; }
+		'v_review_checker_insert.h': 'static inline int v_review_checker_inserted(void) { return 6; }
 '
 		// Keep the constant-match case in main so its Result unwrap uses main propagation.
-		'main.v':                     "const size_224 = 28
+		'main.v':                    "const size_224 = 28
 
 struct E {
 	size int

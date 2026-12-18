@@ -44,7 +44,7 @@ fn main() {
 '
 
 fn test_array_method_it_keeps_the_alias_of_the_elements() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_alias_str_array_it_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_alias_str_array_it_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {

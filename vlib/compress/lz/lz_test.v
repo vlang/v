@@ -2,39 +2,53 @@ module lz
 
 const sample_data = ('The quick brown fox jumps over the lazy dog. '.repeat(12) + 'aaaaaaaaabbbbbbbbbcccccccccdddddddddeeeeeeeee').bytes()
 
-fn test_roundtrip_all_formats() {
-	formats := [Format.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb]
+fn lz_roundtrip(data []u8, format Format) []u8 {
+	compressed := compress(data, format) or { panic(err) }
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { compressed.free() }
+	}
+	return decompress(compressed, format) or { panic(err) }
+}
+
+fn check_lz_formats(data []u8, formats []Format) {
+	mut jobs := []thread []u8{cap: formats.len}
 	for format in formats {
-		compressed := compress(sample_data, format)!
-		decompressed := decompress(compressed, format)!
-		assert decompressed == sample_data
+		jobs << spawn lz_roundtrip(data, format)
+	}
+	// Join before checking results so every worker finishes borrowing data.
+	for i, decoded in jobs.wait() {
+		assert decoded == data, 'round trip failed for ${formats[i]}'
+		// Each decoder returns a separate buffer.
+		unsafe { decoded.free() }
 	}
 }
 
+fn test_roundtrip_all_formats() {
+	check_lz_formats(sample_data, [.lz77, .lz78, .lzw, .lz4, .lzss, .lzma, .lzma2, .lzjb])
+}
+
+fn check_lz_api_roundtrip(encode fn ([]u8) ![]u8, decode fn ([]u8) ![]u8) ! {
+	compressed := encode(sample_data)!
+	defer {
+		// The round trip owns the compressed buffer.
+		unsafe { compressed.free() }
+	}
+	decompressed := decode(compressed)!
+	assert decompressed == sample_data
+	// The decoder returns a separate buffer.
+	unsafe { decompressed.free() }
+}
+
 fn test_format_specific_api_roundtrip() {
-	lz77_data := compress_lz77(sample_data)!
-	assert decompress_lz77(lz77_data)! == sample_data
-
-	lz78_data := compress_lz78(sample_data)!
-	assert decompress_lz78(lz78_data)! == sample_data
-
-	lzw_data := compress_lzw(sample_data)!
-	assert decompress_lzw(lzw_data)! == sample_data
-
-	lz4_data := compress_lz4(sample_data)!
-	assert decompress_lz4(lz4_data)! == sample_data
-
-	lzss_data := compress_lzss(sample_data)!
-	assert decompress_lzss(lzss_data)! == sample_data
-
-	lzma_data := compress_lzma(sample_data)!
-	assert decompress_lzma(lzma_data)! == sample_data
-
-	lzma2_data := compress_lzma2(sample_data)!
-	assert decompress_lzma2(lzma2_data)! == sample_data
-
-	lzjb_data := compress_lzjb(sample_data)!
-	assert decompress_lzjb(lzjb_data)! == sample_data
+	check_lz_api_roundtrip(compress_lz77, decompress_lz77)!
+	check_lz_api_roundtrip(compress_lz78, decompress_lz78)!
+	check_lz_api_roundtrip(compress_lzw, decompress_lzw)!
+	check_lz_api_roundtrip(compress_lz4, decompress_lz4)!
+	check_lz_api_roundtrip(compress_lzss, decompress_lzss)!
+	check_lz_api_roundtrip(compress_lzma, decompress_lzma)!
+	check_lz_api_roundtrip(compress_lzma2, decompress_lzma2)!
+	check_lz_api_roundtrip(compress_lzjb, decompress_lzjb)!
 }
 
 fn test_mismatched_format_fails() {
@@ -47,7 +61,8 @@ fn test_mismatched_format_fails() {
 }
 
 fn test_decoded_length_too_large_fails() {
-	mut corrupt := []u8{}
+	// Reserve the format byte and up to ten bytes for the length.
+	mut corrupt := []u8{cap: stream_magic.len + 1 + 10}
 	corrupt << stream_magic
 	corrupt << u8(Format.lz77)
 	encode_uvarint(mut corrupt, u64(max_int) + 1)
@@ -60,7 +75,8 @@ fn test_decoded_length_too_large_fails() {
 }
 
 fn test_match_offset_too_large_fails() {
-	mut corrupt := []u8{}
+	// Format, length, literal and match tag precede the ten-byte offset.
+	mut corrupt := []u8{cap: stream_magic.len + 5 + 10}
 	corrupt << stream_magic
 	corrupt << u8(Format.lz77)
 	encode_uvarint(mut corrupt, u64(4))
@@ -83,10 +99,10 @@ fn test_high_entropy_roundtrip_large_window_formats() {
 		state = state * 1664525 + 1013904223
 		data[i] = u8(state >> 24)
 	}
-
-	for format in [Format.lz4, .lzma, .lzma2] {
-		compressed := compress(data, format)!
-		decompressed := decompress(compressed, format)!
-		assert decompressed == data
+	defer {
+		// The round-trip helper borrows the generated input.
+		unsafe { data.free() }
 	}
+
+	check_lz_formats(data, [.lz4, .lzma, .lzma2])
 }

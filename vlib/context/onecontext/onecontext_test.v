@@ -9,18 +9,11 @@ import time
 // Windows job) still sees the cross-goroutine cancellation propagate in time;
 // callers asserting the negative pass a short probe so the test stays quick.
 fn eventually(ch chan int, within time.Duration) bool {
-	mut background := context.background()
-	mut timeout, cancel := context.with_timeout(mut background, within)
-	defer {
-		cancel()
-	}
-
-	tdone := timeout.done()
 	select {
 		_ := <-ch {
 			return true
 		}
-		_ := <-tdone {
+		within {
 			return false
 		}
 	}
@@ -82,7 +75,7 @@ fn test_merge_nominal() {
 		assert false
 	}
 
-	assert !eventually(ctx.done(), 30 * time.millisecond)
+	assert !eventually(ctx.done(), 10 * time.millisecond)
 	assert ctx.err() is none
 
 	cancel2()
@@ -139,7 +132,7 @@ fn test_merge_deadline_context_n() {
 
 	mut ctx, cancel := merge(ctx1, ...ctxs)
 
-	assert !eventually(ctx.done(), 30 * time.millisecond)
+	assert !eventually(ctx.done(), 10 * time.millisecond)
 	assert ctx.err() is none
 	cancel()
 	assert eventually(ctx.done(), 2 * time.second)

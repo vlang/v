@@ -269,9 +269,9 @@ fn test_update_receiver_is_explicitly_no_write() {
 fn test_update_authenticates_real_staging_before_every_upload_or_publication() {
 	source := workflow_source('update_tccbin.yml')
 	checkout_pin := '3d3c42e5aac5ba805825da76410c181273ba90b1'
-	upload_pin := '043fb46d1a93c77aae656e7c1c64a875d1fc6a0a'
+	upload_pin := 'cf430e030ddbb5b0abf93d22962f4752f3646cd9'
 	vc_lock := '0781dbf8ed16a8e9ebce3771a645b814456c0103'
-	cpa_pin := '82668f1fbd89d9c99487604f822cbf6716f124d3' // v1.7.0
+	cpa_pin := '30cde56b87a128507bebea9531205087890ee360' // v1.8.0
 	mut action_calls := 0
 	for raw_line in source.split_into_lines() {
 		mut line := raw_line.trim_space()

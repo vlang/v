@@ -31,6 +31,8 @@ pub mut:
 	stdin_path       string   // when non-empty, use this file as the child process's standard input
 	has_stdin_path   bool     // true after set_stdin_path is called
 	use_pgroup       bool     // when true, the process will create a new process group, enabling .signal_pgkill()
+	pgroup_fallback  bool     // Windows: use_pgroup was set but the child could not be put in a job object; .signal_pgkill() then reaches only the child itself and what shares its console group
+	use_setsid       bool     // Unix: when true, the child calls setsid() before exec: it leads a new session and a new process group (so .signal_pgkill() works, as with use_pgroup), without a controlling terminal; before a .signal_pgkill() right after .run(), wait until the child is running (e.g. reads a ready line), as it creates the session itself. Ignored on Windows.
 	stdio_fd         [3]int   // the stdio file descriptors for the child process, used only by the nix implementation
 	wdata            voidptr  // the WProcess; used only by the windows implementation
 	create_no_window bool     // sets a value indicating whether to start the process in a new window, The default is false; used only by the windows implementation
@@ -65,11 +67,13 @@ pub fn (mut p Process) set_args(pargs []string) {
 
 // set_work_folder - set the initial working folder for the new process.
 // If you do not set it, it will reuse the current working folder of the parent process.
+// On Windows, a name after `\\?\` is taken as it is. A process can't start in a folder whose name
+// ends in exactly one dot, or below one, so that is the same error as a missing folder.
 pub fn (mut p Process) set_work_folder(path string) {
 	if p.status != .not_started {
 		return
 	}
-	p.work_folder = real_path(path)
+	p.work_folder = real_path_keep_prefix(path)
 	return
 }
 

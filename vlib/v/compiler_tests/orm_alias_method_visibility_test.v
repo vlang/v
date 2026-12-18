@@ -356,7 +356,7 @@ const sql_alias_compile_and_check = [[]string{}, ['-check']]
 const sql_alias_public_module = sql_alias_visibility_module_source(true, true)
 
 fn check_sql_alias_query_batch(cases []SqlAliasQueryCase, label string, queries []SqlAliasVisibilityQuery, flag_sets [][]string, module_source string) ! {
-	dir := os.join_path(os.vtmp_dir(), 'v3_sql_alias_query_${label}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_sql_alias_query_${label}_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'aliases'))!
 	defer { os.rmdir_all(dir) or {} }
 	os.write_file(os.join_path(dir, 'aliases', 'aliases.v'), module_source)!

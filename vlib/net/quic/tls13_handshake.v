@@ -239,7 +239,7 @@ pub fn (mut h Tls13ClientHandshake) free() {
 	}
 	h.freed = true
 	h.ecdhe_private.free()
-	if h.verified_chain != unsafe { nil } {
+	if h.verified_chain != nil {
 		h.verified_chain.free()
 	}
 }

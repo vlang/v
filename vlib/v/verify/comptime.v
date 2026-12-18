@@ -1,0 +1,192 @@
+module verify
+
+import v.flat
+import v.pref
+
+const comptime_os_flags = ['macos', 'darwin', 'mac', 'ios', 'linux', 'windows', 'freebsd', 'openbsd',
+	'netbsd', 'dragonfly', 'android', 'termux', 'solaris', 'qnx', 'haiku', 'serenity', 'vinix',
+	'wasm32_emscripten', 'posix', 'unix', 'bsd', 'little_endian', 'big_endian']
+
+const comptime_arch_flags = ['amd64', 'arm64', 'aarch64', 'arm32', 'i386', 'x86', 'rv64', 'riscv64',
+	'rv32', 'riscv32', 's390x', 'ppc', 'ppc64', 'ppc64le', 'loongarch64', 'sparc64', 'wasm32',
+	'x64', 'x32']
+
+// comptime_fact decides a compile-time flag for the host C target. The result is
+// `true`, `false`, or the name of a Boolean atom for a choice outside the proof
+// model, such as the C compiler or a `-d` define. Every branch the atom allows
+// is verified, so the proof holds for each choice.
+fn comptime_fact(name string) string {
+	target := pref.host_target()
+	prefs := pref.Preferences{ target: target }
+	if name in comptime_os_flags {
+		return pref.comptime_flag_value(prefs, name).str()
+	}
+	if name in comptime_arch_flags {
+		// A target architecture can be disabled for an `$if` guarding inline
+		// assembly the selected C compiler cannot build, but it is never enabled
+		// for another architecture.
+		return if pref.comptime_flag_value(prefs, name) { 'ct_${name}' } else { 'false' }
+	}
+	match name {
+		// MSVC and MinGW only build for Windows hosts.
+		'msvc', 'mingw' {
+			return if target.os == 'windows' { 'ct_${name}' } else { 'false' }
+		}
+		// The verifier models the C backend, not the native code generators.
+		'native', 'builtin_write_buf_to_fd_should_use_c_write' {
+			return 'false'
+		}
+		else {}
+	}
+	return 'ct_${name}'
+}
+
+fn is_comptime_flag_name(name string) bool {
+	if name.len == 0 || !(name[0].is_letter() || name[0] == `_`) {
+		return false
+	}
+	return name.bytes().all(it.is_letter() || it.is_digit() || it == `_`)
+}
+
+fn comptime_strip_parens(text string) string {
+	mut c := text.trim_space()
+	for c.len >= 2 && c[0] == `(` && c[c.len - 1] == `)` {
+		mut depth := 0
+		mut wraps := true
+		for i, ch in c {
+			if ch == `(` {
+				depth++
+			} else if ch == `)` {
+				depth--
+				if depth == 0 && i != c.len - 1 {
+					wraps = false
+					break
+				}
+			}
+		}
+		if !wraps { break }
+		c = c[1..c.len - 1].trim_space()
+	}
+	return c
+}
+
+// Split at the first top-level occurrence of `op`, as the parser does.
+fn comptime_split(text string, op string) (string, string, bool) {
+	mut depth := 0
+	for i := 0; i + op.len <= text.len; i++ {
+		ch := text[i]
+		if ch == `(` {
+			depth++
+		} else if ch == `)` {
+			depth--
+		} else if depth == 0 && text[i..i + op.len] == op {
+			return text[..i], text[i + op.len..], true
+		}
+	}
+	return text, '', false
+}
+
+// comptime_condition translates a preserved `$if` condition into a Boolean
+// SMT term over `ct_` atoms, folding the facts fixed by the host target.
+fn comptime_condition(text string, mut atoms []string) !string {
+	c := comptime_strip_parens(text)
+	left_or, right_or, has_or := comptime_split(c, '||')
+	if has_or {
+		l := comptime_condition(left_or, mut atoms)!
+		r := comptime_condition(right_or, mut atoms)!
+		if l == 'true' || r == 'true' { return 'true' }
+		if l == 'false' { return r }
+		if r == 'false' { return l }
+		return '(or ${l} ${r})'
+	}
+	left_and, right_and, has_and := comptime_split(c, '&&')
+	if has_and {
+		l := comptime_condition(left_and, mut atoms)!
+		r := comptime_condition(right_and, mut atoms)!
+		if l == 'false' || r == 'false' { return 'false' }
+		if l == 'true' { return r }
+		if r == 'true' { return l }
+		return '(and ${l} ${r})'
+	}
+	if c.contains('==') || c.contains('!=') {
+		return error('compile-time comparisons are unsupported in verification')
+	}
+	if c.starts_with('!') {
+		return negate(comptime_condition(c[1..], mut atoms)!)
+	}
+	if c in ['true', 'false'] { return c }
+	// `name?` reads a user define, which the build may or may not pass.
+	name := if c.ends_with('?') { c[..c.len - 1].trim_space() } else { c }
+	if !is_comptime_flag_name(name) {
+		return error('unsupported compile-time condition `${text}`')
+	}
+	fact := if c.ends_with('?') { 'ct_${name}' } else { comptime_fact(name) }
+	if fact.starts_with('ct_') && fact !in atoms { atoms << fact }
+	return fact
+}
+
+// comptime_live_branches lists the branches of a statement `$if` chain that the
+// host target can compile, without translating them.
+fn (g &Generator) comptime_live_branches(id flat.NodeId) ![]flat.NodeId {
+	node := g.a.node(id)
+	if node.children_count !in [1, 2] {
+		return g.failure(node, 'unsupported compile-time conditional')
+	}
+	mut atoms := []string{}
+	condition := comptime_condition(node.value, mut atoms) or { return g.failure(node, err.msg()) }
+	mut live := []flat.NodeId{}
+	if condition != 'false' { live << g.a.child(node, 0) }
+	if condition != 'true' && node.children_count == 2 {
+		other := g.a.child(node, 1)
+		if g.a.node(other).kind == .comptime_if {
+			live << g.comptime_live_branches(other)!
+		} else {
+			live << other
+		}
+	}
+	return live
+}
+
+// comptime_branch verifies every branch of a statement `$if` that the target can
+// select. Undecided choices become unconstrained Boolean atoms, which the
+// solver may choose either way; the branches merge as an ordinary `if`.
+fn (mut g Generator) comptime_branch(node &flat.Node, mut state State) ! {
+	if node.children_count !in [1, 2] {
+		return g.failure(node, 'unsupported compile-time conditional')
+	}
+	mut atoms := []string{}
+	condition := comptime_condition(node.value, mut atoms) or { return g.failure(node, err.msg()) }
+	for atom in atoms {
+		declaration := '(declare-fun ${atom} () Bool)'
+		if declaration !in g.definitions { g.definitions << declaration }
+	}
+	then_id := g.a.child(node, 0)
+	if condition == 'true' {
+		g.statement(then_id, mut state)!
+		return
+	}
+	if condition == 'false' {
+		if node.children_count == 2 { g.comptime_else(g.a.child(node, 1), mut state)! }
+		return
+	}
+	mut yes := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, condition)
+	}
+	g.statement(then_id, mut yes)!
+	mut no := State{
+		bindings: state.bindings.clone()
+		path:     g.path_and(state.path, negate(condition))
+	}
+	if node.children_count == 2 { g.comptime_else(g.a.child(node, 1), mut no)! }
+	g.merge_states(node, condition, yes, no, mut state)!
+}
+
+fn (mut g Generator) comptime_else(id flat.NodeId, mut state State) ! {
+	other := g.a.node(id)
+	if other.kind == .comptime_if {
+		g.comptime_branch(other, mut state)!
+	} else {
+		g.statement(id, mut state)!
+	}
+}

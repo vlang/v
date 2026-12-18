@@ -2,6 +2,7 @@ struct Tag {
 	id string
 }
 
+@[unsafe]
 fn nil_tag() &Tag {
 	return unsafe { nil }
 }
@@ -103,7 +104,7 @@ fn test_nested_nil_operand_blocks_keep_every_statement() {
 fn test_comparing_against_a_nil_returning_call() {
 	empty := ?&Tag(none)
 	assert empty == unsafe { nil }
-	assert voidptr(nil_tag()) == unsafe { nil }
+	assert voidptr(unsafe { nil_tag() }) == unsafe { nil }
 }
 
 // The operand's statements keep the block scope they were written in. Splicing them into the

@@ -54,7 +54,7 @@ fn (mut dtp DTP) read() ![]u8 {
 }
 
 fn (mut dtp DTP) close() {
-	if dtp.conn != unsafe { nil } {
+	if dtp.conn != nil {
 		dtp.conn.close() or { panic(err) }
 	}
 }
@@ -149,7 +149,7 @@ pub fn (mut zftp FTP) login(user string, passwd string) !bool {
 
 // close closes the FTP connection.
 pub fn (mut zftp FTP) close() ! {
-	if zftp.conn != unsafe { nil } {
+	if zftp.conn != nil {
 		zftp.write('QUIT')!
 		zftp.conn.close()!
 	}

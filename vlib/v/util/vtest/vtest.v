@@ -2,6 +2,18 @@ module vtest
 
 import os
 
+// session_flags encodes compiler arguments for os.split_args on every platform.
+pub fn session_flags(args []string) string {
+	return args.map(session_argument(it)).join(' ')
+}
+
+fn session_argument(arg string) string {
+	if arg != '' && !arg.contains_any(' \t\r\n\\\'"') {
+		return arg
+	}
+	return '"' + arg.replace('\\', '\\\\').replace('"', '\\"') + '"'
+}
+
 // ownership_test_directive marks a test file that exercises the ownership or autofree mode in a
 // way that its path and its `// vtest vflags:` line do not show, for example by building the
 // ownership compiler or by passing `-ownership` to a compiler that it runs.
@@ -37,14 +49,19 @@ pub fn test_import_group(source string) string {
 			break
 		}
 		name := line['import '.len..].trim_space().all_before(' ')
-		if compiler_test_imports.any(name == it || name.starts_with('${it}.')) {
+		if compiler_test_imports.any(test_import_matches(name, it)) {
 			return 'compiler'
 		}
-		if network_test_imports.any(name == it || name.starts_with('${it}.')) {
+		if network_test_imports.any(test_import_matches(name, it)) {
 			group = 'network'
 		}
 	}
 	return group
+}
+
+fn test_import_matches(name string, module_name string) bool {
+	return name.starts_with(module_name)
+		&& (name.len == module_name.len || name[module_name.len] == `.`)
 }
 
 // skip_ownership_autofree_tests reports whether ownership/autofree test coverage is disabled.
@@ -62,11 +79,14 @@ pub fn skip_ownership_autofree_tests() bool {
 pub fn is_ownership_autofree_test(path string) bool {
 	normalized_path := path.replace('\\', '/').to_lower()
 	name := os.file_name(normalized_path)
-	if 'ownership' in normalized_path.split('/') || name.contains('ownership')
-		|| name.contains('autofree') {
+	if name.contains('ownership') || name.contains('autofree')
+		|| normalized_path.starts_with('ownership/') || normalized_path.contains('/ownership/') {
 		return true
 	}
 	source := os.read_file(path) or { return false }
+	if !source.contains('// vtest ') {
+		return false
+	}
 	for line in source.split_into_lines() {
 		if is_ownership_test_directive(line) {
 			return true
