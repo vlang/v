@@ -7157,7 +7157,12 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 		ct := g.optional_type_name(test_fn.ret)
 		tmp_name := '__test_opt_${idx}'
 		g.writeln('${ct} ${tmp_name} = ${test_fn.c_name}();')
-		g.writeln('if (!${tmp_name}.ok) {')
+		unreported := if test_fn.ret is types.OptionType {
+			' && __test_failures == __test_failures_before_${idx}'
+		} else {
+			''
+		}
+		g.writeln('if (!${tmp_name}.ok${unreported}) {')
 		g.indent++
 		message := if test_fn.ret is types.ResultType {
 			'IError__msg(&${tmp_name}.err)'

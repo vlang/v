@@ -122,6 +122,28 @@ fn test_failure() {
 	assert run.output.contains('fn test_failure failed propagation with error: bad result')
 }
 
+fn test_v_option_returning_test_reports_propagated_result_error() {
+	run_only := os.getenv('VTEST_ONLY_FN')
+	os.unsetenv('VTEST_ONLY_FN')
+	defer {
+		if run_only.len > 0 {
+			os.setenv('VTEST_ONLY_FN', run_only, true)
+		}
+	}
+	run := compile_and_run(v_bin, 'option_propagation', '_test.v', "fn fail() !int {
+	return error('result sentinel')
+}
+
+fn test_option_failure() ? {
+	value := fail()!
+	assert value == 42
+}
+")
+	assert run.exit_code != 0
+	assert run.output.contains('fn test_option_failure failed propagation with error: result sentinel'), run.output
+	assert run.output.count('failed propagation with error:') == 1, run.output
+}
+
 fn test_v_test_file_harness_measures_stats_durations() {
 	run_only := os.getenv('VTEST_ONLY_FN')
 	os.unsetenv('VTEST_ONLY_FN')

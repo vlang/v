@@ -3413,6 +3413,17 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 				g.cur_return_node_id = old_return_node_id
 				g.cur_return_drops = old_return_drops
 			}
+			if node.value == propagation_return_value && node.children_count == 1 && g.is_current_test_fn() {
+				value := g.a.child_node(&node, 0)
+				if value.kind == .none_expr && value.children_count == 1 {
+					err_name := g.tmp_name()
+					g.write('IError ${err_name} = ')
+					g.gen_expr(g.a.child(value, 0))
+					g.writeln(';')
+					g.gen_test_report_propagation_error(value, 'IError__msg(&${err_name})')
+					g.writeln('')
+				}
+			}
 			if g.gen_sum_local_transfer_return(node, id) {
 				return
 			}
@@ -12375,15 +12386,20 @@ fn (g &FlatGen) is_current_test_fn() bool {
 }
 
 fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) {
+	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
+	g.gen_test_report_propagation_error(node, message)
+	g.write('return;')
+}
+
+fn (mut g FlatGen) gen_test_report_propagation_error(node flat.Node, message string) {
 	position := g.a.source_position(node.pos) or {
-		g.write('__test_failures++; return;')
+		g.write('__test_failures++; ')
 		return
 	}
 	err_msg := g.tmp_name()
-	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
 	g.write('string ${err_msg} = ${message}; ')
 	g.write('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
-	g.write('__test_failures++; return;')
+	g.write('__test_failures++; ')
 }
 
 fn (mut g FlatGen) gen_or_error_binding(typ types.Type, source string) {
