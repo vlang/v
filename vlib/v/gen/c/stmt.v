@@ -7634,6 +7634,23 @@ fn (g &FlatGen) autofree_expr_is_fresh_string(id flat.NodeId) bool {
 	}
 }
 
+// gen_autofree_discard_decl_drop releases the hidden local of an ignored
+// declaration. `_ := call()` stores an owned call result where a bare discarded
+// call stores its temporary, so it needs the same explicit drop.
+fn (mut g FlatGen) gen_autofree_discard_decl_drop(lhs_id flat.NodeId, rhs_id flat.NodeId, typ types.Type) {
+	if !g.tc.autofree_mode || g.cur_fn_manualfree || g.a.nodes[int(rhs_id)].kind != .call {
+		return
+	}
+	if !g.tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	name := g.resolved_call_name(rhs_id) or { '' }
+	if !g.tc.ownership_discarded_call_is_owned(rhs_id, name) {
+		return
+	}
+	g.gen_ownership_drop_value(typ, g.decl_lhs_str(lhs_id), 0)
+}
+
 fn (mut g FlatGen) gen_autofree_discarded_owned_call(id flat.NodeId, node flat.Node) bool {
 	if !g.tc.autofree_mode || g.cur_fn_manualfree || node.kind != .call {
 		return false
@@ -9429,6 +9446,9 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				g.gen_decl_init_expr(rhs_id, rhs, v_type, ct, !lhs_is_defer_capture, boxed_optional)
 			}
 			g.writeln(';')
+			if lhs.kind == .ident && lhs.value == '_' {
+				g.gen_autofree_discard_decl_drop(lhs_id, rhs_id, v_type)
+			}
 			if lhs.kind == .ident {
 				owner := g.tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, v_type)
 				g.track_local_pointer_storage_decl(lhs, owner, v_type, ct)
@@ -10441,7 +10461,7 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 			g.gen_vrace_write(lhs_id)
 		}
 		if lhs.kind == .ident && lhs.value == '_' {
-			if !g.gen_race_blank_read(rhs_id) {
+			if !g.gen_race_blank_read(rhs_id) && !g.gen_autofree_discarded_owned_call(rhs_id, rhs_for_alias) {
 				g.write('(void)(')
 				g.gen_expr(rhs_id)
 				g.writeln(');')
