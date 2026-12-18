@@ -7595,7 +7595,7 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 		// Keep the postfix `!` type of inferred fixed-array literals. Their
 		// elements use the unwrapped literal, but a later slice copies fixed storage.
 		local_types[lhs_name] = tc.resolve_type(rhs_id)
-		owned_locals.delete(lhs_name)
+		tc.ownership_prescan_note_literal_owner(lhs_name, id, mut owned_locals)
 		return true
 	}
 	if node.kind == .array_init {
@@ -7616,7 +7616,7 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 			elem_idx++
 		}
 		local_types[lhs_name] = tc.resolve_type(id)
-		owned_locals.delete(lhs_name)
+		tc.ownership_prescan_note_literal_owner(lhs_name, id, mut owned_locals)
 		return true
 	}
 	if node.kind == .map_init {
@@ -7640,7 +7640,7 @@ fn (mut tc TypeChecker) ownership_prescan_assign_literal_to_name(lhs_name string
 			tc.ownership_prescan_mark_storage_from_expr(target_name, value_id, mut owned_locals, mut local_types)
 		}
 		local_types[lhs_name] = tc.resolve_type(id)
-		owned_locals.delete(lhs_name)
+		tc.ownership_prescan_note_literal_owner(lhs_name, id, mut owned_locals)
 		return true
 	}
 	if node.kind == .assoc {
@@ -7722,6 +7722,24 @@ fn (mut tc TypeChecker) ownership_prescan_transfer_assoc_base_to_name(lhs_name s
 		marked = true
 	}
 	return marked
+}
+
+// Under -autofree an array or map literal is new storage that its owner frees.
+// So a function that returns one (or a local that holds one) returns an owned
+// value, and its callers free it. A fixed array has no storage to free.
+fn (tc &TypeChecker) ownership_prescan_literal_is_owned(id flat.NodeId) bool {
+	return tc.autofree_mode && unalias_type(tc.resolve_type(id)) !is ArrayFixed
+}
+
+// ownership_prescan_note_literal_owner records whether the local `lhs_name`
+// owns the literal `id` that is assigned to it (see
+// ownership_prescan_literal_is_owned).
+fn (tc &TypeChecker) ownership_prescan_note_literal_owner(lhs_name string, id flat.NodeId, mut owned_locals map[string]bool) {
+	if tc.ownership_prescan_literal_is_owned(id) {
+		owned_locals[lhs_name] = true
+	} else {
+		owned_locals.delete(lhs_name)
+	}
 }
 
 fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, mut owned_locals map[string]bool, mut local_types map[string]Type) bool {
@@ -7812,7 +7830,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 			}
 			return tc.ownership_type_is_owned(tc.resolve_type(id))
 		}
-		.array_literal {
+		.array_literal, .array_init, .map_init {
 			for i in 0 .. node.children_count {
 				elem_id := tc.a.child(&node, i)
 				elem_owned := tc.ownership_prescan_expr_for_owned_calls(elem_id, mut owned_locals, mut local_types)
@@ -7820,17 +7838,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 					tc.ownership_prescan_consume_local(elem_id, mut owned_locals)
 				}
 			}
-			return false
-		}
-		.map_init {
-			for i in 0 .. node.children_count {
-				elem_id := tc.a.child(&node, i)
-				elem_owned := tc.ownership_prescan_expr_for_owned_calls(elem_id, mut owned_locals, mut local_types)
-				if elem_owned {
-					tc.ownership_prescan_consume_local(elem_id, mut owned_locals)
-				}
-			}
-			return false
+			return tc.ownership_prescan_literal_is_owned(id)
 		}
 		else {}
 	}
