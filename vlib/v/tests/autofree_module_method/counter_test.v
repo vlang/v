@@ -54,3 +54,54 @@ fn test_method_frees_locals() {
 	m.at_end()
 	assert unsafe { freed_sum } == 116
 }
+
+// A method in a module other than main with a `!` call at the base of two
+// selectors, followed by later `!` calls, frees only the locals declared so far.
+struct Kind {
+	kind int
+}
+
+struct Col {
+	name string
+	typ  Kind
+}
+
+struct Table {
+	columns []Col
+}
+
+fn (t Table) column(name string) !Col {
+	for c in t.columns {
+		if c.name == name {
+			return c
+		}
+	}
+	return error('no column ${name}')
+}
+
+fn check(n int) ! {
+	if n < 0 {
+		return error('negative')
+	}
+}
+
+fn (t Table) create(names []string, n int) !string {
+	mut count := 0
+	for name in names {
+		if t.column(name)!.typ.kind == 1 {
+			count++
+		}
+	}
+	check(n)!
+	label := 'index${count}'
+	check(n - 1)!
+	return '${label}'
+}
+
+fn test_method_propagation_under_selectors() {
+	t := Table{[Col{'a', Kind{1}}, Col{'b', Kind{2}}]}
+	assert t.create(['a', 'b'], 1)! == 'index1'
+	assert (t.create(['a', 'b'], -1) or { err.msg() }) == 'negative'
+	assert (t.create(['a', 'b'], 0) or { err.msg() }) == 'negative'
+	assert (t.create(['c'], 1) or { err.msg() }) == 'no column c'
+}
