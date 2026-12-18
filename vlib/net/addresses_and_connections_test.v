@@ -56,6 +56,25 @@ fn test_socket_error_message_appends_the_caller_context() {
 	assert false, 'socket_error_message(-1) should have failed'
 }
 
+fn test_addr_from_socket_handle_reports_the_getsockname_error() {
+	s := net.tcp_socket_from_handle_raw(-1)
+	net.addr_from_socket_handle(s.handle) or {
+		assert err.msg().starts_with('net: socket error:')
+		assert err.msg().ends_with('; addr_from_socket_handle failed')
+		return
+	}
+	assert false, 'addr_from_socket_handle() on an invalid socket should have failed'
+}
+
+fn test_socket_address_reports_the_getsockname_error() {
+	s := net.tcp_socket_from_handle_raw(-1)
+	s.address() or {
+		assert err.msg().ends_with('; addr_from_socket_handle failed')
+		return
+	}
+	assert false, 'Socket.address() on an invalid socket should have failed'
+}
+
 $if windows {
 	fn test_wsa_error_casts_known_windows_socket_codes() {
 		assert net.wsa_error(10057) == .wsaenotconn

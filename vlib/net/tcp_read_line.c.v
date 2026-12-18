@@ -68,7 +68,7 @@ pub fn (mut con TcpConn) read_line_max(max_line_len int) string {
 				break
 			}
 		}
-		if eol_idx > 0 {
+		if eol_idx >= 0 {
 			// At this point, we are sure that recv returned valid data,
 			// that contains *at least* one line.
 			// Ensure that the block till the first \n (including it)

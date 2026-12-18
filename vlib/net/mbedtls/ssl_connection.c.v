@@ -949,7 +949,7 @@ pub fn (mut s SSLConn) dial(hostname string, port int) ! {
 
 // addr retrieves the local ip address and port number for this connection
 pub fn (s &SSLConn) addr() !net.Addr {
-	return net.addr_from_socket_handle(s.handle)
+	return net.addr_from_socket_handle(s.handle)!
 }
 
 // peer_addr retrieves the ip address and port number used by the peer

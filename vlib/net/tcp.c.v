@@ -694,7 +694,7 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 	s.set_dualstack(true) or {
 		// Not ipv6, we dont care
 	}
-	addr := addr_from_socket_handle(sockfd)
+	addr := addr_from_socket_handle(sockfd)!
 	s.set_default_options(addr.family())!
 
 	return s
