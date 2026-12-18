@@ -167,9 +167,9 @@ fn (mut t IntervalTree[T]) remove_tree_node(idx int) int {
 	}
 	new_right, successor := t.remove_min_node(right)
 	t.nodes[idx].start = t.nodes[successor].start
-	old_entries := t.nodes[idx].entries
-	t.nodes[idx].entries = t.nodes[successor].entries
-	t.nodes[successor].entries = old_entries
+	// Copy instead of swapping: a shared buffer would be freed twice under
+	// -autofree, once on reassignment and once by release_node.
+	t.nodes[idx].entries = t.nodes[successor].entries.clone()
 	t.nodes[idx].right = new_right
 	t.release_node(successor)
 	t.update(idx)

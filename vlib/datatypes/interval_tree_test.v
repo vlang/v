@@ -6,7 +6,8 @@ fn test_interval_tree_empty_state_and_errors() ! {
 	assert tree.is_empty()
 	assert tree.query(0, 1)! == []string{}
 	assert tree.query(-10, -5)! == []string{}
-	assert !tree.remove(0, 1, 'missing')
+	removed := tree.remove(0, 1, 'missing')
+	assert !removed
 
 	if _ := tree.insert(6, 5, 'x') {
 		return error('expected reversed interval insert to fail')
@@ -60,14 +61,19 @@ fn test_interval_tree_same_start_duplicates_and_removal() ! {
 	assert tree.query(3, 5)! == ['first', 'second', 'short', 'long']
 	assert tree.query(7, 9)! == ['long']
 
-	assert tree.remove(2, 6, 'first')
-	assert !tree.remove(2, 6, 'first')
+	mut removed := tree.remove(2, 6, 'first')
+	assert removed
+	removed = tree.remove(2, 6, 'first')
+	assert !removed
 	assert tree.query(3, 5)! == ['second', 'short', 'long']
-	assert tree.remove(2, 6, 'second')
+	removed = tree.remove(2, 6, 'second')
+	assert removed
 	assert tree.query(3, 5)! == ['short', 'long']
-	assert tree.remove(2, 4, 'short')
+	removed = tree.remove(2, 4, 'short')
+	assert removed
 	assert tree.query(3, 5)! == ['long']
-	assert tree.remove(2, 10, 'long')
+	removed = tree.remove(2, 10, 'long')
+	assert removed
 	assert tree.is_empty()
 	assert tree.query(0, 100)! == []string{}
 
@@ -90,7 +96,8 @@ fn test_interval_tree_point_intervals() ! {
 	assert tree.query(4, 4)! == ['left']
 	assert tree.query(6, 6)! == ['right', 'far']
 	assert tree.query(5, 6)! == ['left', 'point', 'right', 'far']
-	assert tree.remove(5, 5, 'point')
+	removed := tree.remove(5, 5, 'point')
+	assert removed
 	assert tree.query(5, 5)! == ['left', 'right']
 	if _ := tree.insert(7, 6, 'bad') {
 		return error('expected reversed interval insert to fail')
@@ -116,7 +123,8 @@ fn test_interval_tree_negative_coordinates_and_max_end() ! {
 	assert tree.query(-1000, 0)! == [1, 2, 3, 4, 5]
 
 	tree.insert(-80, -75, 6)!
-	assert tree.remove(-80, -75, 6)
+	removed := tree.remove(-80, -75, 6)
+	assert removed
 	assert tree.query(-80, -75)! == []int{}
 }
 
@@ -132,15 +140,22 @@ fn test_interval_tree_removes_nodes_with_two_children_and_rebalances() ! {
 	}
 	// Remove all even-start nodes first, including two-child internal nodes.
 	for i in 0 .. 32 {
-		assert tree.remove(i64(i * 8), i64(i * 8 + 10), 'v${i * 2}')
+		removed := tree.remove(i64(i * 8), i64(i * 8 + 10), 'v${i * 2}')
+		assert removed
 	}
 	assert tree.len() == 32
 	for i in 0 .. 32 {
 		assert !tree.query(i64(i * 8 + 1), i64(i * 8 + 2))!.contains('v${i * 2}')
 		assert tree.query(i64(i * 8 + 5), i64(i * 8 + 6))!.contains('v${i * 2 + 1}')
 	}
+	// Values moved into a node by a two-child removal must stay intact.
+	assert tree.query(5, 6)! == ['v1']
+	for i in 1 .. 32 {
+		assert tree.query(i64(i * 8 + 5), i64(i * 8 + 6))! == ['v${i * 2 - 1}', 'v${i * 2 + 1}']
+	}
 	for i in 0 .. 32 {
-		assert tree.remove(i64(i * 8 + 4), i64(i * 8 + 14), 'v${i * 2 + 1}')
+		removed := tree.remove(i64(i * 8 + 4), i64(i * 8 + 14), 'v${i * 2 + 1}')
+		assert removed
 	}
 	assert tree.is_empty()
 	assert tree.len() == 0
@@ -171,10 +186,9 @@ fn test_interval_tree_larger_operations_match_reference() ! {
 		mut expected_count := 0
 		for i in 0 .. inserted {
 			start := i64((i * 37) % 101) - 30
-			entry := expected[i]
-			if start <= query_end && entry.end >= query_start {
+			if start <= query_end && expected[i].end >= query_start {
 				expected_count++
-				assert actual.contains(entry.value), 'missing ${entry.value} for [${query_start}, ${query_end}]'
+				assert actual.contains(expected[i].value), 'missing ${expected[i].value} for [${query_start}, ${query_end}]'
 			}
 		}
 		assert actual.len == expected_count
@@ -186,9 +200,12 @@ fn test_interval_tree_larger_operations_match_reference() ! {
 			continue
 		}
 		start := i64((i * 37) % 101) - 30
-		entry := expected[i]
-		assert tree.remove(start, entry.end, entry.value)
-		assert !tree.remove(start, entry.end, entry.value)
+		end := expected[i].end
+		value := expected[i].value.clone()
+		mut removed := tree.remove(start, end, value.clone())
+		assert removed
+		removed = tree.remove(start, end, value)
+		assert !removed
 		remaining--
 	}
 	assert tree.len() == remaining
@@ -202,10 +219,9 @@ fn test_interval_tree_larger_operations_match_reference() ! {
 				continue
 			}
 			start := i64((i * 37) % 101) - 30
-			entry := expected[i]
-			if start <= query_end && entry.end >= query_start {
+			if start <= query_end && expected[i].end >= query_start {
 				expected_count++
-				assert actual.contains(entry.value)
+				assert actual.contains(expected[i].value)
 			}
 		}
 		assert actual.len == expected_count
