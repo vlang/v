@@ -14035,6 +14035,13 @@ fn (t &Transformer) promoted_sizeof_value_type(node Node) ?u32 {
 
 fn (mut t Transformer) transform_sizeof_expr(id NodeId, node Node) NodeId {
 	if value_type := t.promoted_sizeof_value_type(node) { return t.make_sizeof_type(value_type) }
+	if node.children_count == 1 {
+		operand := t.unwrap_parens(t.first_child(node))
+		if t.node_value(operand).kind == .array_init {
+			array_type := t.node_type(operand)
+			if t.is_fixed_array_type(array_type) { return t.make_sizeof_type(array_type) }
+		}
+	}
 	contexts := t.smartcasts_for(t.sizeof_operand_name(node))
 	mut value_id := u32(0)
 	if contexts.len > 0 {
