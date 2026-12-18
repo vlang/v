@@ -366,6 +366,38 @@ fn chain_last(xs []int) int {
 	return n * 1000 + last
 }
 
+struct FieldBox {
+mut:
+	a int
+	b int
+	c []int
+}
+
+@[noinline]
+fn field_call(x int) int {
+	return x * 3
+}
+
+// The address of `p.b` is used before and after calls, with `p` from a join:
+// each access folds the offset into `p`'s register.
+@[noinline]
+fn fields_across_calls(x &FieldBox, y &FieldBox, pick bool) int {
+	mut p := unsafe { x }
+	if pick {
+		p = unsafe { y }
+	}
+	mut sum := p.b
+	sum += field_call(p.b)
+	unsafe {
+		p.b = sum
+	}
+	sum += field_call(p.a) + p.b
+	unsafe {
+		p.c << sum
+	}
+	return sum + p.c.len + p.b
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -483,4 +515,7 @@ fn main() {
 	println('${join_test(10, 2)} ${join_test(2, 10)} ${join_test(1, 2)} ${join_test(3, 2)}')
 	println('${fib_pair(0)} ${fib_pair(1)} ${fib_pair(10)} ${fib_pair(50)}')
 	println('${chain_count([3, -1, 4, 0, 5])} ${chain_last([3, -1, 4, 0, 5])} ${chain_last([])}')
+	mut fx := FieldBox{1, 2, []}
+	mut fy := FieldBox{10, 20, [5]}
+	println('${fields_across_calls(fx, fy, false)} ${fields_across_calls(fx, fy, true)} ${fx.b} ${fy.c}')
 }
