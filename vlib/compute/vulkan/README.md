@@ -47,9 +47,9 @@ the flag.
   and synchronous; asynchronous staging rings are future work.
 - Pipelines are built from the program's `spirv` target. A program without one
   cannot create a pipeline.
-- One descriptor set per pipeline, one queue, and one command buffer per
-  submission. Dispatch is asynchronous and completes when its event is waited
-  on.
+- One queue and one command buffer per submission; descriptor sets follow the
+  reflected set indices. Dispatch is asynchronous and completes when its event
+  is waited on.
 - Resources must not be released while an event that uses them is pending; the
   backend reports that as an error.
 

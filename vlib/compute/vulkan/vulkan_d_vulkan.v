@@ -139,16 +139,19 @@ struct VulkanProgram {
 // VulkanResource maps one reflected entry-point resource to its descriptor.
 struct VulkanResource {
 	name            string
+	group           u32
 	binding         u32
 	descriptor_type u32
 }
 
-// VulkanPipeline is one compute pipeline and the descriptor layout it owns.
+// VulkanPipeline is one compute pipeline and the descriptor set layouts it
+// owns, one per descriptor set index.
 struct VulkanPipeline {
-	handle     u64
-	layout     u64
-	set_layout u64
-	resources  []VulkanResource
+	handle      u64
+	layout      u64
+	set_layouts []u64
+	resources   []VulkanResource
+	group_count int
 }
 
 // VulkanEvent is one submitted command buffer and the fence that signals it.
@@ -981,18 +984,23 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	unsafe {
 		vmemcpy(code.data, source.str, source.len)
 	}
-	mut bindings := []C.VkDescriptorSetLayoutBinding{cap: entry_info.resources.len}
-	mut resources := []VulkanResource{cap: entry_info.resources.len}
+	mut group_count := 1
 	for resource in entry_info.resources {
 		if resource.binding < 0 {
 			return error('compute.vulkan: resource ${resource.name} has negative binding')
 		}
-		if resource.group_or_set != 0 {
-			return error('compute.vulkan: resource ${resource.name} uses descriptor set ' +
-				'${resource.group_or_set}; only set 0 is supported')
+		if resource.group_or_set < 0 {
+			return error('compute.vulkan: resource ${resource.name} has negative descriptor set')
 		}
+		if int(resource.group_or_set) + 1 > group_count {
+			group_count = int(resource.group_or_set) + 1
+		}
+	}
+	mut bindings := [][]C.VkDescriptorSetLayoutBinding{len: group_count, init: []C.VkDescriptorSetLayoutBinding{}}
+	mut resources := []VulkanResource{cap: entry_info.resources.len}
+	for resource in entry_info.resources {
 		descriptor_type := descriptor_type_for(resource.kind)
-		bindings << C.VkDescriptorSetLayoutBinding{
+		bindings[resource.group_or_set] << C.VkDescriptorSetLayoutBinding{
 			binding:         u32(resource.binding)
 			descriptorType:  descriptor_type
 			descriptorCount: 1
@@ -1000,6 +1008,7 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 		}
 		resources << VulkanResource{
 			name:            resource.name
+			group:           u32(resource.group_or_set)
 			binding:         u32(resource.binding)
 			descriptor_type: descriptor_type
 		}
@@ -1012,7 +1021,7 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	mut shader := u64(0)
 	check_result(C.vkCreateShaderModule(b.device, &shader_info, unsafe { nil }, &shader),
 		'vkCreateShaderModule')!
-	mut set_layout := u64(0)
+	mut set_layouts := []u64{len: group_count}
 	mut pipeline_layout := u64(0)
 	mut pipeline_handle := u64(0)
 	mut committed := false
@@ -1025,22 +1034,28 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 			if pipeline_layout != u64(0) {
 				C.vkDestroyPipelineLayout(b.device, pipeline_layout, unsafe { nil })
 			}
-			if set_layout != u64(0) {
-				C.vkDestroyDescriptorSetLayout(b.device, set_layout, unsafe { nil })
+			for set_layout in set_layouts {
+				if set_layout != u64(0) {
+					C.vkDestroyDescriptorSetLayout(b.device, set_layout, unsafe { nil })
+				}
 			}
 		}
 	}
-	set_layout_info := C.VkDescriptorSetLayoutCreateInfo{
-		sType:        vk_structure_type_descriptor_set_layout_create_info
-		bindingCount: u32(bindings.len)
-		pBindings:    bindings.data
+	for group in 0 .. group_count {
+		set_layout_info := C.VkDescriptorSetLayoutCreateInfo{
+			sType:        vk_structure_type_descriptor_set_layout_create_info
+			bindingCount: u32(bindings[group].len)
+			pBindings:    bindings[group].data
+		}
+		mut set_layout := u64(0)
+		check_result(C.vkCreateDescriptorSetLayout(b.device, &set_layout_info, unsafe { nil },
+			&set_layout), 'vkCreateDescriptorSetLayout')!
+		set_layouts[group] = set_layout
 	}
-	check_result(C.vkCreateDescriptorSetLayout(b.device, &set_layout_info, unsafe { nil },
-		&set_layout), 'vkCreateDescriptorSetLayout')!
 	layout_info := C.VkPipelineLayoutCreateInfo{
 		sType:          vk_structure_type_pipeline_layout_create_info
-		setLayoutCount: 1
-		pSetLayouts:    &set_layout
+		setLayoutCount: u32(set_layouts.len)
+		pSetLayouts:    set_layouts.data
 	}
 	check_result(C.vkCreatePipelineLayout(b.device, &layout_info, unsafe { nil },
 		&pipeline_layout), 'vkCreatePipelineLayout')!
@@ -1060,10 +1075,11 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	id := b.next_id
 	b.next_id++
 	b.pipelines[id] = VulkanPipeline{
-		handle:     pipeline_handle
-		layout:     pipeline_layout
-		set_layout: set_layout
-		resources:  resources
+		handle:      pipeline_handle
+		layout:      pipeline_layout
+		set_layouts: set_layouts
+		resources:   resources
+		group_count: group_count
 	}
 	committed = true
 	return id
@@ -1088,7 +1104,9 @@ pub fn (mut b VulkanBackend) destroy_pipeline(id int) ! {
 	}
 	C.vkDestroyPipeline(b.device, pipeline.handle, unsafe { nil })
 	C.vkDestroyPipelineLayout(b.device, pipeline.layout, unsafe { nil })
-	C.vkDestroyDescriptorSetLayout(b.device, pipeline.set_layout, unsafe { nil })
+	for set_layout in pipeline.set_layouts {
+		C.vkDestroyDescriptorSetLayout(b.device, set_layout, unsafe { nil })
+	}
 	b.pipelines.delete(id)
 }
 
@@ -1097,6 +1115,7 @@ pub fn (mut b VulkanBackend) destroy_pipeline(id int) ! {
 // dispatch.
 fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 	mut dispatch_count := 0
+	mut set_count := 0
 	mut current_pipeline := -1
 	mut storage_count := 0
 	mut uniform_count := 0
@@ -1110,6 +1129,7 @@ fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 			.dispatch {
 				dispatch_count++
 				pipeline := b.pipelines[current_pipeline] or { continue }
+				set_count += pipeline.group_count
 				for resource in pipeline.resources {
 					if resource.descriptor_type == vk_descriptor_type_uniform_buffer {
 						uniform_count++
@@ -1155,7 +1175,7 @@ fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 	}
 	pool_info := C.VkDescriptorPoolCreateInfo{
 		sType:         vk_structure_type_descriptor_pool_create_info
-		maxSets:       u32(dispatch_count)
+		maxSets:       u32(set_count)
 		poolSizeCount: u32(pool_sizes.len)
 		pPoolSizes:    pool_sizes.data
 	}
@@ -1287,15 +1307,20 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 						sampler: sampler
 					}
 				}
-				mut descriptor_set := u64(0)
-				allocate_info := C.VkDescriptorSetAllocateInfo{
-					sType:              vk_structure_type_descriptor_set_allocate_info
-					descriptorPool:     descriptor_pool
-					descriptorSetCount: 1
-					pSetLayouts:        &pipeline.set_layout
+				mut sets := []u64{len: pipeline.group_count}
+				for group in 0 .. pipeline.group_count {
+					mut set_layout := pipeline.set_layouts[group]
+					allocate_info := C.VkDescriptorSetAllocateInfo{
+						sType:              vk_structure_type_descriptor_set_allocate_info
+						descriptorPool:     descriptor_pool
+						descriptorSetCount: 1
+						pSetLayouts:        &set_layout
+					}
+					mut descriptor_set := u64(0)
+					check_result(C.vkAllocateDescriptorSets(b.device, &allocate_info,
+						&descriptor_set), 'vkAllocateDescriptorSets')!
+					sets[group] = descriptor_set
 				}
-				check_result(C.vkAllocateDescriptorSets(b.device, &allocate_info,
-					&descriptor_set), 'vkAllocateDescriptorSets')!
 				mut writes := []C.VkWriteDescriptorSet{cap: buffer_names.len + image_names.len}
 				for i, name in buffer_names {
 					resource := pipeline.resource_named(name) or {
@@ -1303,7 +1328,7 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 					}
 					writes << C.VkWriteDescriptorSet{
 						sType:           vk_structure_type_write_descriptor_set
-						dstSet:          descriptor_set
+						dstSet:          sets[resource.group]
 						dstBinding:      resource.binding
 						descriptorCount: 1
 						descriptorType:  resource.descriptor_type
@@ -1316,7 +1341,7 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 					}
 					writes << C.VkWriteDescriptorSet{
 						sType:           vk_structure_type_write_descriptor_set
-						dstSet:          descriptor_set
+						dstSet:          sets[resource.group]
 						dstBinding:      resource.binding
 						descriptorCount: 1
 						descriptorType:  resource.descriptor_type
@@ -1330,8 +1355,11 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 						u32(previous_barriers.len), previous_barriers.data, u32(0), unsafe { nil })
 				}
 				C.vkCmdBindPipeline(command_buffer, vk_pipeline_bind_point_compute, pipeline.handle)
-				C.vkCmdBindDescriptorSets(command_buffer, vk_pipeline_bind_point_compute,
-					pipeline.layout, 0, 1, &descriptor_set, 0, unsafe { nil })
+				for group in 0 .. pipeline.group_count {
+					mut set := sets[group]
+					C.vkCmdBindDescriptorSets(command_buffer, vk_pipeline_bind_point_compute,
+						pipeline.layout, u32(group), 1, &set, 0, unsafe { nil })
+				}
 				C.vkCmdDispatch(command_buffer, command.workgroups[0], command.workgroups[1],
 					command.workgroups[2])
 				previous_barriers = []C.VkBufferMemoryBarrier{cap: buffer_infos.len}

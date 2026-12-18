@@ -499,4 +499,82 @@ $if vulkan ? {
 			assert err.msg().contains('base directory')
 		}
 	}
+
+	// two_sets_metadata describes a shader whose resources live in sets 0 and 1.
+	fn two_sets_metadata(dir string, spirv string) !compute.ProgramMetadata {
+		return compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'slang'
+				compiler: 'slangc'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'two_sets.spv'
+					artifact_hash: sha256.hexhash(os.read_file(spirv)!)
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:           'main'
+					stage:          'compute'
+					workgroup_size: [u32(1), 1, 1]
+					resources:      [
+						compute.ResourceInfo{
+							name:         'a'
+							kind:         'structuredBuffer'
+							group_or_set: 0
+							binding:      0
+						},
+						compute.ResourceInfo{
+							name:         'b'
+							kind:         'structuredBuffer'
+							group_or_set: 1
+							binding:      0
+						},
+					]
+				},
+			]
+			base_dir:       dir
+		}
+	}
+
+	// test_vulkan_two_descriptor_sets dispatches a shader that writes through
+	// resources bound in two different descriptor sets.
+	fn test_vulkan_two_descriptor_sets() ! {
+		slangc := os.find_abs_path_of_executable('slangc') or {
+			println('compute.vulkan: slangc not found; skipping two-set test')
+			return
+		}
+		dir := os.join_path(os.temp_dir(), 'vulkan_two_sets_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		spirv := compile_shader(slangc, dir, 'two_sets')!
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(two_sets_metadata(dir, spirv)!)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut a := device.buffer(16, .storage)!
+		mut b := device.buffer(16, .storage)!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('a', a)!
+		commands.bind_buffer('b', b)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		assert bytes_u32(a.download()!)[0] == 1
+		assert bytes_u32(b.download()!)[0] == 2
+		a.release()!
+		b.release()!
+		pipeline.release()!
+		program.release()!
+	}
 }
