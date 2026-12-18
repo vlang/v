@@ -4926,7 +4926,15 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					&& !tc.ownership_effects_disabled() {
 					// Temporary literals need the same independent field copies as named
 					// aggregates, so a conditional copy keeps the source's cleanup owner.
-					if !tc.ownership_clone_autofree_aggregate_alias(value_id, expected, true) {
+					// A value stored in an option field is copied the same as one
+					// stored in a plain field.
+					clone_type := if expected is OptionType
+						&& tc.resolve_type(value_id) !is OptionType {
+						*expected.base_type
+					} else {
+						expected
+					}
+					if !tc.ownership_clone_autofree_aggregate_alias(value_id, clone_type, true) {
 						tc.ownership_consume_expr(value_id, 'struct field', value_id)
 					}
 				}
