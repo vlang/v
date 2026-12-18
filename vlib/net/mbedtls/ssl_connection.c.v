@@ -1147,8 +1147,8 @@ pub fn (mut s SSLConn) write_string(str string) !int {
 	return s.write_ptr(str.str, str.len)
 }
 
-// select_once_result is the outcome of one raw C.select call.
-enum select_once_result {
+// SelectOnceResult is the outcome of one raw C.select call.
+enum SelectOnceResult {
 	ready
 	not_ready
 	timed_out
@@ -1157,7 +1157,7 @@ enum select_once_result {
 
 // select_once makes one C.select call with the given timeval: nil waits
 // forever, otherwise the timeval is this call's literal timeout.
-fn select_once(handle int, test Select, timeval_timeout &C.timeval) !select_once_result {
+fn select_once(handle int, test Select, timeval_timeout &C.timeval) !SelectOnceResult {
 	set := C.fd_set{}
 
 	// (Re)arm the set on every call: select() leaves its contents
@@ -1184,19 +1184,19 @@ fn select_once(handle int, test Select, timeval_timeout &C.timeval) !select_once
 	if res < 0 {
 		if C.errno == C.EINTR {
 			// errno is 4, Spurious wakeup from signal, keep waiting
-			return select_once_result.interrupted
+			return SelectOnceResult.interrupted
 		}
 		net.socket_error(res)!
 		return error_with_code('net.mbedtls select, failed, res: ${res}', C.errno)
 	} else if res == 0 {
-		return select_once_result.timed_out
+		return SelectOnceResult.timed_out
 	}
 
 	res = C.FD_ISSET(handle, &set)
 	$if trace_ssl ? {
 		eprintln('${@METHOD} ---> res: ${res}')
 	}
-	return if res != 0 { select_once_result.ready } else { select_once_result.not_ready }
+	return if res != 0 { SelectOnceResult.ready } else { SelectOnceResult.not_ready }
 }
 
 // Select waits for an io operation (specified by parameter `test`) to be available
