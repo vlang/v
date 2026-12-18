@@ -5171,8 +5171,10 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			// caller's value itself, so the callee's mutations reach it (never a boxed copy).
 			actual_type := fastc_normalize_inferred_type(g.infer_expression_type(tokens[1..]) or { u32(0) })
 			actual_key := g.semantic_type_key(actual_type)
+			// An alias with methods, such as `strings.Builder` (`[]u8`), implements the
+			// interface itself.
 			if actual_type != u32(0) && !fastc_is_pointer_type(actual_type)
-				&& g.declared_kinds[actual_key] == .struct_ {
+				&& g.declared_kinds[actual_key] in [.struct_, .alias_] {
 				target := g.render_call_argument_expression(tokens[1..], actual_type) or {
 					return none
 				}
@@ -6133,6 +6135,14 @@ fn (g &Parser) render_array_lookup_option_expression(tokens []FastcExpressionTok
 	}
 }
 
+// fastc_enum_map_helper names the map key helper for an enum key: the integer helper of the
+// enum's storage size, which follows its backing type (`enum Key as u8`). Callers take its
+// address, so the selection is a dereferenced function pointer; it names every helper so each
+// C unit declares them.
+fn fastc_enum_map_helper(helper string, enum_c_name string) string {
+	return '(*(sizeof(${enum_c_name}) == 1 ? &builtin__map_${helper}_int_1 : sizeof(${enum_c_name}) == 2 ? &builtin__map_${helper}_int_2 : sizeof(${enum_c_name}) == 8 ? &builtin__map_${helper}_int_8 : &builtin__map_${helper}_int_4))'
+}
+
 fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string, string, string, string) {
 	if key_type_source_id == flat.source_type_string {
 		return 'builtin__map_hash_string', 'builtin__map_eq_string', 'builtin__map_clone_string', 'builtin__map_free_string'
@@ -6158,11 +6168,8 @@ fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string
 fn (g &Parser) map_runtime_functions(key_type_source_id u32) (string, string, string, string) {
 	mut resolved_type := g.underlying_alias_type(key_type_source_id)
 	if enum_key := g.underlying_enum_type_key(g.semantic_type_key(resolved_type)) {
-		resolved_type = if g.enum_flags[enum_key] {
-			flat.source_type_u64
-		} else {
-			flat.source_type_int
-		}
+		enum_c_name := fastc_c_declared_type_name(flat.source_type_name(enum_key))
+		return fastc_enum_map_helper('hash', enum_c_name), fastc_enum_map_helper('eq', enum_c_name), fastc_enum_map_helper('clone', enum_c_name), 'builtin__map_free_nop'
 	} else if key_type_source_id == flat.source_type_int {
 		// Only bare int is emitted at platform width. Enum and alias typedefs
 		// retain their declared C storage width, which the key callbacks must use.
@@ -6643,12 +6650,16 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		inner_source = array_expression.source
 	} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 		inner_source = defaulted_call.source
+	} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+		// `r.err?` on a field that every variant of the sum type declares.
+		inner_source = sum_field.source
 	}
 	if pointer_members := g.render_pointer_member_access_expression(inner_tokens, inner_source) {
 		inner_source = pointer_members.source
 	}
 	value_type := g.option_value_type_for_expression(inner_tokens)
 	temporary := '__vf_op'
+	container := g.option_container_c_type(inner_tokens, inner_source)
 	failure := if g.in_main {
 		deferred := g.deferred_scopes_source()
 		message := if (g.infer_expression_type(inner_tokens) or { u32(0) }) == fastc_type_result {
@@ -6661,6 +6672,10 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		// Checked indexing is represented by an Option lookup, but `!` reports
 		// a missing key or index as an error from a Result-returning function.
 		'${g.deferred_scopes_source()} return (__v_result){.err=${lookup_error}, .state=1};'
+	} else if g.return_type == fastc_type_result && container == 'Option' {
+		// An option propagated from a Result-returning function, such as a test function,
+		// fails with V's `none` error; Option has no error to return.
+		'${g.deferred_scopes_source()} return (__v_result){.err=builtin__error(_S("none")), .state=1};'
 	} else if g.return_type in [fastc_type_option, fastc_type_result] {
 		'return ${temporary};'
 	} else if g.prefs.is_test {
@@ -6674,7 +6689,7 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		g.option_value_expression(value_type, temporary)
 	}
 	return FastcRenderedExpression{
-		source: '({ ${g.option_container_c_type(inner_tokens, inner_source)} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
+		source: '({ ${container} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
 		typ:    value_type
 	}
 }
