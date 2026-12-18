@@ -2457,11 +2457,11 @@ fn (mut g Parser) render_expression_stream_token(mut expression_tokens []FastcEx
 	} else {
 		// Only legacy spellings need the extra context checks. Keep ordinary
 		// self-host names on the direct path above.
+		// __offsetof's second operand is a member, even if a local or function shares its name.
+		if stored_tok == .name && previous_token == .comma {
+			offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
+		}
 		if stored_tok == .name && previous_token != .dot && fastc_is_removed_integer_name(g.lit) {
-			// __offsetof's second operand is a member, even if a local shares its name.
-			if previous_token == .comma {
-				offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
-			}
 			if !offsetof_member && g.expression_name_is_type_argument(expression_tokens) {
 				return g.unsupported(fastc_removed_integer_type(g.lit))
 			}

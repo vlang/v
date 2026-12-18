@@ -3055,6 +3055,9 @@ fn (g &Parser) option_value_type_for_expression(tokens []FastcExpressionToken) u
 			if field := g.struct_field_metadata(receiver_type, tokens.last().lit) {
 				if field.option_value_type != 0 { return field.option_value_type }
 			}
+			if payload := g.sumtype_common_option_value_type(receiver_type, tokens.last().lit) {
+				return payload
+			}
 			receiver_layout := flat.source_type_name(fastc_trim_pointer_type(fastc_normalize_inferred_type(receiver_type)))
 			field_name := tokens.last().lit
 			if fields := g.struct_field_info[receiver_layout] {

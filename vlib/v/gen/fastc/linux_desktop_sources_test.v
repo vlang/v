@@ -164,3 +164,52 @@ fn main() {
 ') or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == 'true\ntrue'
 }
+
+// libxev's Linux backend reads `__offsetof(DynamicLoop, backend)` while a function `backend`
+// exists, and guards `if err := result.err {` on a field every result variant declares.
+fn test_fastc_offsetof_field_named_like_a_function_and_sum_option_field_guard() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_offsetof_sum_option_guard_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+struct Outer {
+	a       u64
+	backend int
+}
+
+fn backend() int {
+	return 1
+}
+
+struct Accepted {
+	err ?int
+}
+
+struct Closed {
+	err ?int
+}
+
+type Completion = Accepted | Closed
+
+fn code(c Completion) int {
+	if err := c.err {
+		return err
+	}
+	return -1
+}
+
+fn main() {
+	println(int(__offsetof(Outer, backend)))
+	println(backend())
+	println(code(Completion(Accepted{ err: 3 })))
+	println(code(Completion(Closed{})))
+}
+') or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == '8\n1\n3\n-1'
+}
