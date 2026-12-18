@@ -2128,3 +2128,52 @@ fn test_emoji_and_for_i_r_in_iterator() {
 		assert srunes[i] == r
 	}
 }
+
+fn test_ascii_word_ops_long_strings() {
+	long := 'The Quick Brown Fox Jumps Over The Lazy Dog 0123456789! '.repeat(20)
+	assert long.is_pure_ascii()
+	assert long.to_lower_ascii() == long.to_lower()
+	assert long.to_upper_ascii() == long.to_upper()
+	assert long.to_lower_ascii().len == long.len
+	assert long.to_upper_ascii().len == long.len
+}
+
+fn test_ascii_word_ops_non_ascii_boundaries() {
+	base := 'AbCdEfGh' // exactly one word
+	for pos in 0 .. base.len + 1 {
+		s := base[..pos] + 'Ä' + base[pos..]
+		assert !s.is_pure_ascii()
+		// bytes after the non-ASCII one are still folded exactly
+		assert s.to_lower_ascii() == base[..pos].to_lower() + 'Ä' + base[pos..].to_lower()
+		assert s.to_upper_ascii() == base[..pos].to_upper() + 'Ä' + base[pos..].to_upper()
+	}
+	assert 'abcdefgh'.is_pure_ascii()
+	assert !'abcdefgÄ'.is_pure_ascii()
+	assert !'Äbcdefgh'.is_pure_ascii()
+}
+
+fn test_ascii_case_matches_scalar() {
+	// includes high bytes and every case-range edge
+	alphabet := [0x61, 0x41, 0x7a, 0x5a, 0x30, 0x20, 0x7f, 0x80, 0xc3, 0xa4, 0x21]
+	for n in 0 .. 41 {
+		mut raw := []u8{len: n}
+		for i in 0 .. n {
+			raw[i] = u8(alphabet[(i * 7 + n) % alphabet.len])
+		}
+		s := raw.bytestr()
+		mut exp_lower := []u8{len: n}
+		mut exp_upper := []u8{len: n}
+		mut exp_ascii := true
+		for i in 0 .. n {
+			c := raw[i]
+			exp_lower[i] = if c >= `A` && c <= `Z` { c + 32 } else { c }
+			exp_upper[i] = if c >= `a` && c <= `z` { c - 32 } else { c }
+			if c >= 0x80 {
+				exp_ascii = false
+			}
+		}
+		assert s.to_lower_ascii() == exp_lower.bytestr(), 'lower n=${n}'
+		assert s.to_upper_ascii() == exp_upper.bytestr(), 'upper n=${n}'
+		assert s.is_pure_ascii() == exp_ascii, 'ascii n=${n}'
+	}
+}
