@@ -3349,6 +3349,9 @@ stuck in an infinite loop.
 
 Here `i` doesn't need to be declared with `mut` since it's always going to be mutable by definition.
 
+An unsigned counter in an inclusive loop stops at its type limit before `++` or `--`
+would wrap it. The counter can appear on either side of the comparison.
+
 #### Labelled break & continue
 
 `break` and `continue` control the innermost `for` loop by default.
