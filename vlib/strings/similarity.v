@@ -1,5 +1,7 @@
 module strings
 
+import simd
+
 @[inline]
 fn min(a int, b int, c int) int {
 	mut m := a
@@ -130,7 +132,31 @@ pub fn hamming_distance(a string, b string) int {
 	}
 	mut match_len := min2(a.len, b.len)
 	mut diff_count := abs2(a.len, b.len)
-	for i in 0 .. match_len {
+	mut i := 0
+	$if prod && !tinyc && !msvc && !native {
+		// SIMD fast path: xor 16 bytes at a time, map each differing byte to 1
+		// with minimum(x, 1) and accumulate the lanes. The unoptimized C output
+		// and the scalar backends are faster with the plain loop below.
+		ab := unsafe { a.str.vbytes(a.len) }
+		bb := unsafe { b.str.vbytes(b.len) }
+		one := simd.splat_u8x16(1)
+		mut acc := simd.splat_u8x16(0)
+		mut blocks := 0
+		for ; i + 16 <= match_len; i += 16 {
+			d := simd.load_u8x16_at(ab, i).xor(simd.load_u8x16_at(bb, i))
+			acc = acc + d.minimum(one)
+			blocks++
+			// A lane counts at most one per block, so 15 blocks leave every
+			// lane <= 15 and their u8 sum <= 240. Reduce before it can wrap.
+			if blocks == 15 {
+				diff_count += int(acc.sum())
+				acc = simd.splat_u8x16(0)
+				blocks = 0
+			}
+		}
+		diff_count += int(acc.sum())
+	}
+	for ; i < match_len; i++ {
 		if a[i] != b[i] {
 			diff_count++
 		}

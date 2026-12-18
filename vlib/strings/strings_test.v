@@ -947,6 +947,18 @@ fn test_hamming_distance() {
 	assert strings.hamming_distance('broom', 'shroom') == 5
 	assert strings.hamming_distance('flomax', 'volmax') == 3
 	assert strings.hamming_distance('ab', 'cd') == 2
+	// the vector fast path accumulates u8 lanes and reduces every 15 blocks
+	assert strings.hamming_distance('a'.repeat(240), 'b'.repeat(240)) == 240
+	assert strings.hamming_distance('a'.repeat(241), 'b'.repeat(241)) == 241
+	assert strings.hamming_distance('a'.repeat(481), 'b'.repeat(481)) == 481
+	assert strings.hamming_distance('a'.repeat(481), 'a'.repeat(481)) == 0
+	assert strings.hamming_distance('a'.repeat(300), 'a'.repeat(290)) == 10
+	assert strings.hamming_distance('\xff'.repeat(300), '\x00'.repeat(300)) == 300
+	mut flipped := 'a'.repeat(481).bytes()
+	for i := 0; i < flipped.len; i += 20 {
+		flipped[i] = `b`
+	}
+	assert strings.hamming_distance('a'.repeat(481), flipped.bytestr()) == 25
 }
 
 fn test_hamming_similarity() {
@@ -1376,6 +1388,19 @@ fn test_equal_fold() {
 	assert !equal_fold('abc', 'abd')
 	assert !equal_fold('Ä', 'ä'), 'non-ASCII is not folded'
 	assert equal_fold('Ä', 'Ä')
+	// the vector fast path folds 16-byte blocks; check the block boundaries
+	assert equal_fold('aBcDeFgHiJkLmNoP', 'AbCdEfGhIjKlMnOp')
+	assert equal_fold('aBcDeFgHiJkLmNoPq', 'AbCdEfGhIjKlMnOpQ')
+	assert equal_fold('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdef', 'abcdefghijklmnopqrstuvwxyzABCDEF')
+	assert equal_fold('AAAAAAAAAAAAAAAAA', 'aaaaaaaaaaaaaaaaa')
+	assert equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopQ')
+	assert !equal_fold('ABCDEFGHIJKLMNOPq', 'abcdefghijklmnopX')
+	assert !equal_fold('A'.repeat(17), 'a'.repeat(16) + 'b')
+	assert equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'X')
+	assert !equal_fold('A'.repeat(64) + 'x', 'a'.repeat(64) + 'y')
+	assert !equal_fold('A'.repeat(32) + 'x', 'a'.repeat(32) + 'y')
+	assert !equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'ä'), 'non-ASCII is not folded'
+	assert equal_fold('A'.repeat(15) + 'Ä', 'a'.repeat(15) + 'Ä')
 }
 
 fn test_last_index_any() {

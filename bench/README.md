@@ -94,3 +94,29 @@ Average key generation time:   9 µs
 Average sign time:            11 µs
 Average verify time:          30 µs
 ```
+
+## String SIMD (equal_fold, hamming_distance)
+
+Compares the `-prod` SIMD fast paths in `strings.equal_fold` and `strings.hamming_distance`
+against scalar reference loops on 1MB strings, 100 alternating rounds per case.
+
+```
+v -prod -cc gcc -cflags -fno-lto -o bench_simd.exe bench/bench_string_simd.v
+./bench_simd.exe
+```
+
+```
+equal_fold, equal-after-fold (1MB x 100):
+scalar                        187 ms  (acc 50)
+strings.equal_fold             31 ms  (acc 50)
+  speedup vs scalar: 6.03x
+
+hamming_distance, 10% differing (1MB x 100):
+scalar                        141 ms  (acc 5242900)
+strings.hamming_distance       16 ms  (acc 5242900)
+  speedup vs scalar: 8.81x
+```
+
+The SIMD paths are several times faster than the scalar loops: repeated runs on
+this machine measured about 6-11x for `equal_fold` and 7-12x for `hamming_distance`,
+with the spread coming from machine load rather than the code.

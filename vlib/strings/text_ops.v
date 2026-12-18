@@ -1,5 +1,7 @@
 module strings
 
+import simd
+
 // split_after splits s at every occurrence of sep, keeping sep at the end of
 // each piece (Go's strings.SplitAfter). The final piece has no separator.
 // An empty sep returns [s] (Go splits per UTF-8 sequence there; vlib keeps
@@ -29,7 +31,30 @@ pub fn equal_fold(a string, b string) bool {
 	if a.len != b.len {
 		return false
 	}
-	for i in 0 .. a.len {
+	mut i := 0
+	$if prod && !tinyc && !msvc && !native {
+		// SIMD fast path: fold both operands to lowercase 16 bytes at a time and
+		// compare the folded vectors. The unoptimized C output and the scalar
+		// backends are faster with the plain loop below, so they keep it.
+		ab := unsafe { a.str.vbytes(a.len) }
+		bb := unsafe { b.str.vbytes(b.len) }
+		upper_a := simd.splat_u8x16(`A`)
+		upper_z := simd.splat_u8x16(`Z`)
+		lower_bit := simd.splat_u8x16(32)
+		zero := simd.splat_u8x16(0)
+		for ; i + 16 <= a.len; i += 16 {
+			va := simd.load_u8x16_at(ab, i)
+			vb := simd.load_u8x16_at(bb, i)
+			fa := simd.select_u8x16(va.ge(upper_a).and(va.le(upper_z)), va + lower_bit, va)
+			fb := simd.select_u8x16(vb.ge(upper_a).and(vb.le(upper_z)), vb + lower_bit, vb)
+			// A mask reduction per block is scalar V code and much slower than
+			// comparing the folded vectors byte for byte.
+			if fa.xor(fb) != zero {
+				return false
+			}
+		}
+	}
+	for ; i < a.len; i++ {
 		mut ca := a[i]
 		mut cb := b[i]
 		if ca == cb {
