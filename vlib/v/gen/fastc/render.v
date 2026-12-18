@@ -6643,12 +6643,16 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		inner_source = array_expression.source
 	} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 		inner_source = defaulted_call.source
+	} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+		// `r.err?` on a field that every variant of the sum type declares.
+		inner_source = sum_field.source
 	}
 	if pointer_members := g.render_pointer_member_access_expression(inner_tokens, inner_source) {
 		inner_source = pointer_members.source
 	}
 	value_type := g.option_value_type_for_expression(inner_tokens)
 	temporary := '__vf_op'
+	container := g.option_container_c_type(inner_tokens, inner_source)
 	failure := if g.in_main {
 		deferred := g.deferred_scopes_source()
 		message := if (g.infer_expression_type(inner_tokens) or { u32(0) }) == fastc_type_result {
@@ -6661,6 +6665,10 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		// Checked indexing is represented by an Option lookup, but `!` reports
 		// a missing key or index as an error from a Result-returning function.
 		'${g.deferred_scopes_source()} return (__v_result){.err=${lookup_error}, .state=1};'
+	} else if g.return_type == fastc_type_result && container == 'Option' {
+		// An option propagated from a Result-returning function, such as a test function,
+		// fails with V's `none` error; Option has no error to return.
+		'${g.deferred_scopes_source()} return (__v_result){.err=builtin__error(_S("none")), .state=1};'
 	} else if g.return_type in [fastc_type_option, fastc_type_result] {
 		'return ${temporary};'
 	} else if g.prefs.is_test {
@@ -6674,7 +6682,7 @@ fn (g &Parser) render_option_propagation(inner_tokens []FastcExpressionToken) ?F
 		g.option_value_expression(value_type, temporary)
 	}
 	return FastcRenderedExpression{
-		source: '({ ${g.option_container_c_type(inner_tokens, inner_source)} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
+		source: '({ ${container} ${temporary} = (${inner_source}); if (${temporary}.state) { ${failure} } ${value}; })'
 		typ:    value_type
 	}
 }

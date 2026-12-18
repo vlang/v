@@ -5895,6 +5895,8 @@ fn (g &Parser) render_selfhost_special_expression(tokens []FastcExpressionToken,
 				inner_source = array_expression.source
 			} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 				inner_source = defaulted_call.source
+			} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+				inner_source = sum_field.source
 			}
 			value_type := g.option_value_type_for_expression(inner_tokens)
 			temporary := '__vf_op'

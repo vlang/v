@@ -207,14 +207,20 @@ fn code(c Completion) int {
 	return -1
 }
 
+fn propagated(c Completion) ?int {
+	return c.err?
+}
+
 fn main() {
 	println(int(__offsetof(Outer, backend)))
 	println(backend())
 	println(code(Completion(Accepted{ err: 3 })))
 	println(code(Completion(Closed{})))
+	println(propagated(Completion(Accepted{ err: 4 })) or { -2 })
+	println(propagated(Completion(Closed{})) or { -2 })
 }
 ') or { panic(err) }
-	assert fastc_linux_desktop_build_and_run(root) == '8\n1\n3\n-1'
+	assert fastc_linux_desktop_build_and_run(root) == '8\n1\n3\n-1\n4\n-2'
 }
 
 // Linux sokol builds select sokol_app.h's implementation with `#define SOKOL_APP_IMPL`.
