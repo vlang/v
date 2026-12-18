@@ -4,6 +4,10 @@ import compute
 import crypto.sha256
 import os
 
+$if vulkan ? {
+	import compute.vulkan
+}
+
 fn test_check_project_manifest() ! {
 	manifest := os.join_path(@DIR, 'testdata', 'project.vcompute')
 	count := check_manifest(manifest)!
@@ -61,4 +65,84 @@ fn test_build_project_manifest() ! {
 	wgsl_artifact := os.join_path(os.dir(wgsl_meta_path), wgsl_target.artifact_path)
 	assert os.exists(wgsl_artifact)
 	assert sha256.hexhash(os.read_file(wgsl_artifact)!) == wgsl_target.artifact_hash
+}
+
+$if vulkan ? {
+	// f32_bytes encodes floats as little-endian bytes for a shader buffer.
+	fn f32_bytes(values []f32) []u8 {
+		mut bits := []u32{len: values.len}
+		unsafe {
+			vmemcpy(bits.data, values.data, values.len * 4)
+		}
+		mut bytes := []u8{cap: bits.len * 4}
+		for value in bits {
+			bytes << u8(value & 0xff)
+			bytes << u8((value >> 8) & 0xff)
+			bytes << u8((value >> 16) & 0xff)
+			bytes << u8((value >> 24) & 0xff)
+		}
+		return bytes
+	}
+
+	// test_build_then_dispatch_on_vulkan builds the Slang fixture with the
+	// vcompute build code, loads the generated metadata and dispatches it on a
+	// real Vulkan device. It skips when slangc is not installed.
+	fn test_build_then_dispatch_on_vulkan() ! {
+		_ := os.find_abs_path_of_executable('slangc') or {
+			println('vcompute: slangc not found; skipping Vulkan pipeline test')
+			return
+		}
+		out_dir := os.join_path(os.temp_dir(), 'vcompute_vulkan_${os.getpid()}')
+		os.mkdir_all(out_dir)!
+		defer {
+			os.rmdir_all(out_dir) or {}
+		}
+		manifest := compute.read_manifest(os.join_path(@DIR, 'testdata', 'project.vcompute'))!
+		spec := manifest.program_named('vector_add') or {
+			return error('.vcompute fixture has no vector_add program')
+		}
+		program_dir := os.join_path(out_dir, spec.name)
+		os.mkdir_all(program_dir)!
+		metadata := build_slang_program(spec, os.join_path(@DIR, 'testdata', spec.source),
+			program_dir, BuildOptions{})!
+		meta_path := os.join_path(program_dir, 'program.vmeta')
+		os.write_file(meta_path, metadata.encode_pretty())!
+		loaded := compute.read_metadata(meta_path)!
+		assert loaded.entry_points[0].resources.len == 2
+		mut device := vulkan.new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(loaded)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut a := device.buffer(1024, .storage)!
+		mut b := device.buffer(1024, .storage)!
+		mut left := []f32{cap: 256}
+		mut right := []f32{cap: 256}
+		for i in 0 .. 256 {
+			left << f32(i) * 0.5
+			right << f32(i) * 0.25
+		}
+		a.upload(f32_bytes(left))!
+		b.upload(f32_bytes(right))!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('a', a)!
+		commands.bind_buffer('b', b)!
+		commands.dispatch([u32(4), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		mut expected := []f32{cap: 256}
+		for i in 0 .. 256 {
+			expected << left[i] + right[i]
+		}
+		got := a.download()!
+		assert got == f32_bytes(expected)
+		a.release()!
+		b.release()!
+		pipeline.release()!
+		program.release()!
+	}
 }
