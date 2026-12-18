@@ -1558,7 +1558,10 @@ pub fn temp_dir() string {
 				path = 'C:/tmp'
 			}
 		}
-		path = get_long_path(path) or { path }
+		long_path := get_long_path(path) or { path.clone() }
+		// Both are copies, so the old path has no other user.
+		unsafe { path.free() }
+		path = long_path
 	}
 	$if macos {
 		// avoid /var/folders/6j/cmsk8gd90pd.... on macs
