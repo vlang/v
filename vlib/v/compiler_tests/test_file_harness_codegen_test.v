@@ -138,10 +138,65 @@ fn test_option_failure() ? {
 	value := fail()!
 	assert value == 42
 }
+
+@[assert_continues]
+fn test_empty_after_assert() ? {
+	assert false
+	return none
+}
+
+fn test_catches_other_test() {
+	test_option_failure() or { return }
+	assert false
+}
 ")
 	assert run.exit_code != 0
 	assert run.output.contains('fn test_option_failure failed propagation with error: result sentinel'), run.output
-	assert run.output.count('failed propagation with error:') == 1, run.output
+	assert run.output.contains('fn test_empty_after_assert failed propagation with error: none'), run.output
+	assert run.output.count('failed propagation with error:') == 2, run.output
+
+	os.setenv('VTEST_ONLY_FN', 'test_catches_*', true)
+	defer { os.unsetenv('VTEST_ONLY_FN') }
+	filtered := compile_and_run_with_stats(v_bin, 'option_filter', '_test.v', "import os
+
+fn fail() ! {
+	return error('filtered result sentinel')
+}
+
+fn test_option_failure() ? {
+	fail()!
+}
+
+fn test_catches_other_test() {
+	test_option_failure() or { return }
+	assert false
+}
+
+fn catch_in_worker() {
+	test_option_failure() or { return }
+	assert false
+}
+
+fn test_catches_worker_failure() {
+	first := spawn catch_in_worker()
+	second := spawn catch_in_worker()
+	first.wait()
+	second.wait()
+}
+
+fn test_catches_recursive_failure() ? {
+	if os.getenv('VTEST_HARNESS_RECURSION') == '' {
+		os.setenv('VTEST_HARNESS_RECURSION', '1', true)
+		test_catches_recursive_failure() or { return }
+		assert false
+		return
+	}
+	fail()!
+}
+")
+	assert filtered.exit_code == 0, filtered.output
+	assert filtered.output.contains('3 passed, 3 total'), filtered.output
+	assert !filtered.output.contains('filtered result sentinel'), filtered.output
 }
 
 fn test_v_test_file_harness_measures_stats_durations() {

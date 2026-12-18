@@ -187,6 +187,9 @@ fn (mut g FlatGen) gen_test_failure_global() {
 		}
 		g.writeln('#include <setjmp.h>')
 		g.writeln('static int __test_failures = 0;')
+		g.needs_pthread_header = true
+		g.emit_thread_local_storage('__v_test_option_propagation_pending', 'int', '', '', 'static ')
+		g.writeln('static int __v_test_option_propagation_reported;')
 		g.writeln('static jmp_buf __v_test_jump_buffer;')
 		g.writeln('static int __v_test_jump_active = 0;')
 		g.writeln('void __v_test_fail_transfer(void) {')
@@ -6243,6 +6246,12 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.write_coverage_function_entry(node, generated_fn_name)
 	}
+	if g.is_current_option_test_fn() {
+		// Consume the harness entry marker. Recursive and other nested calls
+		// have their own activation and must return an Option as usual.
+		g.writeln('int __v_test_option_propagation_active = __v_test_option_propagation_pending;')
+		g.writeln('__v_test_option_propagation_pending = 0; (void)__v_test_option_propagation_active;')
+	}
 	g.gen_panic_owner_decl(g.uses_recover && g.node_defers(node_id))
 	g.gen_function_defer_prelude()
 	// A `@[_naked]` body has no compiler-generated frame for its own `ret` to
@@ -7003,6 +7012,9 @@ fn (mut g FlatGen) gen_test_main() {
 		g.indent--
 		g.writeln('}')
 		g.writeln('__v_test_jump_active = 0;')
+		if test_fn.ret is types.OptionType {
+			g.writeln('__v_test_option_propagation_pending = 0;')
+		}
 		g.gen_test_panic_frames_reset()
 		if hooks.after_each.len > 0 {
 			g.writeln('__v_test_jump_active = 1;')
@@ -7156,9 +7168,13 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
 		tmp_name := '__test_opt_${idx}'
+		if test_fn.ret is types.OptionType {
+			g.writeln('__v_test_option_propagation_reported = 0;')
+			g.writeln('__v_test_option_propagation_pending = 1;')
+		}
 		g.writeln('${ct} ${tmp_name} = ${test_fn.c_name}();')
 		unreported := if test_fn.ret is types.OptionType {
-			' && __test_failures == __test_failures_before_${idx}'
+			' && !__v_test_option_propagation_reported'
 		} else {
 			''
 		}
