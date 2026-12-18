@@ -143,10 +143,20 @@ pub fn fd_read(fd int, maxbytes int) (string, int) {
 @[typedef]
 pub struct C.fd_set {}
 
-pub struct C.timeval {
-pub:
-	tv_sec  u64
-	tv_usec u64
+$if macos || ios {
+	// C.timeval uses Darwin's signed time_t and suseconds_t field types.
+	pub struct C.timeval {
+	pub:
+		tv_sec  i64
+		tv_usec i32
+	}
+} $else {
+	// C.timeval represents a C time value.
+	pub struct C.timeval {
+	pub:
+		tv_sec  u64
+		tv_usec u64
+	}
 }
 
 fn C.select(ndfs i32, readfds &C.fd_set, writefds &C.fd_set, exceptfds &C.fd_set, timeout &C.timeval) i32

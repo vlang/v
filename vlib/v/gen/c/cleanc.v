@@ -23789,8 +23789,8 @@ fn (mut g FlatGen) headerless_statvfs_struct() {
 
 fn (mut g FlatGen) headerless_timeval_struct() {
 	g.writeln('#if !defined(__timeval_defined) && !defined(_STRUCT_TIMEVAL) && !defined(_TIMEVAL_DEFINED) && !defined(_TIMEVAL_DECLARED)')
-	g.writeln('#ifdef _WIN32')
-	g.writeln('struct timeval { long tv_sec; long tv_usec; };')
+	g.writeln('#ifdef __APPLE__')
+	g.writeln('struct timeval { long tv_sec; int tv_usec; };')
 	g.writeln('#else')
 	g.writeln('struct timeval { long tv_sec; long tv_usec; };')
 	g.writeln('#endif')

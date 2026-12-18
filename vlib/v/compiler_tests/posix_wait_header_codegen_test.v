@@ -1003,6 +1003,7 @@ fn main() {
 	assert program.c_code.contains('#define MOUSE_WHEELED 0x0004'), program.c_code
 	assert program.c_code.contains('#define VK_BACK 0x08'), program.c_code
 	assert program.c_code.contains('#define VK_RETURN 0x0d'), program.c_code
+	assert program.c_code.contains('struct timeval { long tv_sec; int tv_usec; };'), program.c_code
 	assert program.c_code.contains('struct timeval { long tv_sec; long tv_usec; };'), program.c_code
 	assert program.c_code.contains('typedef struct timeval timeval;'), program.c_code
 	assert program.c_code.contains('struct rusage { struct timeval ru_utime; struct timeval ru_stime; long ru_maxrss; long ru_ixrss; long ru_idrss;'), program.c_code
