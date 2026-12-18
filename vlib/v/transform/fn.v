@@ -10183,10 +10183,7 @@ fn (mut t Transformer) wrap_optional_string_conversion(expr NodeId, typ_id u32, 
 fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr NodeId, typ_id u32, is_ref bool, pointer_none_as_nil bool) NodeId {
 	opt_type := t.qualify_optional_type(typ_id)
 
-	mut value_type := t.optional_base_type(opt_type)
-	if !is_nonvoid_type(value_type) {
-		value_type = flat.source_type_int
-	}
+	value_type := t.optional_base_type(opt_type)
 	opt_name := t.new_temp('opt_str')
 	res_name := t.new_temp('opt_str_text')
 	t.pending_stmts << t.make_decl_assign_typed(opt_name, t.transform_optional_wrapper_expr(expr), opt_type)
@@ -10195,6 +10192,12 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	t.pending_stmts << t.make_decl_assign_typed(res_name, t.make_string_literal('${option_prefix}none)'), flat.source_type_string)
 	if is_ref || (pointer_payload && pointer_none_as_nil) {
 		t.pending_stmts << t.make_assign(t.make_ident(res_name), t.make_string_literal('${option_prefix}&nil)'))
+	}
+	if !is_nonvoid_type(value_type) {
+		ok := t.make_named_selector(opt_name, 'ok', flat.source_type_bool)
+		some := t.make_named_assign(res_name, t.make_string_literal('${option_prefix}0)'))
+		t.pending_stmts << t.make_if(ok, t.make_block_skip_scope_drops([some]), t.make_empty())
+		return t.make_ident(res_name)
 	}
 	value := t.make_named_selector(opt_name, 'value', value_type)
 	display_value := if pointer_payload {
