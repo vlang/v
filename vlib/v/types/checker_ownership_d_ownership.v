@@ -5685,6 +5685,31 @@ fn (tc &TypeChecker) ownership_reads_visible_value_parameter(id flat.NodeId) boo
 		&& owner.generation == param_owner.generation
 }
 
+// A function that returns a string can return its by-value string parameter on
+// one path and a new string on another, so -autofree gives the caller a copy of
+// the parameter: the caller then owns every result, and frees its argument and
+// the result separately.
+fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy(fn_name string, param_idx int, id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) !is String {
+		return false
+	}
+	return_type := tc.fn_ret_types[fn_name] or { return false }
+	return unalias_type(return_type) is String
+		&& tc.ownership_autofree_copies_parameter_storage(fn_name, param_idx, id, typ)
+}
+
+// ownership_autofree_returns_string_param_copy_in_body is
+// ownership_autofree_returns_string_param_copy for a return in the body of the
+// current function.
+fn (tc &TypeChecker) ownership_autofree_returns_string_param_copy_in_body(id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) !is String {
+		return false
+	}
+	return_type := tc.fn_ret_types[tc.ownership.cur_fn] or { return false }
+	return unalias_type(return_type) is String
+		&& tc.ownership_autofree_copies_string_parameter(id, typ)
+}
+
 fn (tc &TypeChecker) ownership_autofree_copies_string_parameter(id flat.NodeId, typ Type) bool {
 	if !tc.autofree_mode || typ !is String || !tc.ownership_reads_visible_value_parameter(id) {
 		return false
@@ -6768,6 +6793,12 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 	name := tc.ownership_expr_ident_name(expr_id)
 	if name.len > 0 {
 		for pi, pname in param_names {
+			if name == pname && tc.ownership_autofree_returns_string_param_copy(fn_name, pi,
+				expr_id, local_types[pname] or { Type(void_) }) {
+				tc.ownership_state().mark_fn_return_owned(fn_name)
+				tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+				return
+			}
 			if name == pname {
 				tc.ownership_add_fn_return_param(fn_name, pi)
 				tc.ownership_add_fn_return_param_slot(fn_name, pi, slot_idx)
@@ -19722,7 +19753,8 @@ fn (mut tc TypeChecker) ownership_mark_returned_value_param_projection(id flat.N
 	}
 	typ := tc.resolve_type(clean_id)
 	if !tc.ownership_expr_projects_value_param(clean_id) {
-		if !tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
+		if !(tc.ownership_autofree_copies_returned_receiver(st.cur_fn, clean_id, typ)
+			|| tc.ownership_autofree_returns_string_param_copy_in_body(clean_id, typ))
 			|| !tc.ownership_reads_visible_value_parameter(clean_id) {
 			return
 		}
