@@ -14587,7 +14587,15 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
 	return source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(clean), args_ids)))
 }
 
-fn (t &Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {
+fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {
+	clean := trimmed_transform_text(raw)
+	suffix := '.pointee_type'
+	if clean.ends_with(suffix) {
+		base := t.subst_comptime_type_test_operand(clean[..clean.len - suffix.len], args_ids)
+		if pointee := t.generic_comptime_type_member(source_type_id(base), 'pointee_type') {
+			return source_type_name(pointee)
+		}
+	}
 	if reflected_type, reflected_member := generic_comptime_typeof_operand(raw) {
 		if reflected_member == 'idx' {
 			substituted := source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(reflected_type), args_ids)))

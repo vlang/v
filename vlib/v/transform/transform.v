@@ -22398,7 +22398,11 @@ fn (mut t Transformer) comptime_type_matches(actual string, expected string) ?bo
 // resolution used by conditions without rendering known reflected field types.
 fn (mut t Transformer) comptime_type_matches_id(actual u32, expected u32) ?bool {
 	mut clean_actual_id := t.comptime_condition_actual_type_id(actual)
-	expected_id := t.trimmed_type_id(expected)
+	expected_id := if source_type_name(expected).ends_with('.pointee_type') {
+		t.comptime_condition_actual_type_id(expected)
+	} else {
+		t.trimmed_type_id(expected)
+	}
 	if clean_actual_id == 0 || expected_id == 0 || comptime_condition_is_unresolved_value_ident_id(clean_actual_id) {
 		return none
 	}
@@ -22669,6 +22673,13 @@ fn (t &Transformer) comptime_interface_type_known(clean_id u32) bool {
 
 fn (t &Transformer) comptime_condition_actual_type_id(raw u32) u32 {
 	mut clean_id := t.trimmed_type_id(raw)
+	name := source_type_name(clean_id)
+	suffix := '.pointee_type'
+	if name.ends_with(suffix) {
+		base := t.comptime_condition_actual_type_id(source_type_id(name[..name.len - suffix.len]))
+		pointer := t.comptime_normalize_type_alias_chain(base)
+		return if is_pointer_type(pointer) { raw_base(pointer) } else { u32(0) }
+	}
 	mut force_unaliased := false
 	if is_dotted_type(clean_id)
 		&& unqualified_type(clean_id) == comptime_unaliased_typ_member_id {
