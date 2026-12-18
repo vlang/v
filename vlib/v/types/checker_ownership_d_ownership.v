@@ -19911,6 +19911,10 @@ fn (mut tc TypeChecker) ownership_owned_dynamic_overlap_names(source_name string
 		if source_dynamic && ownership_storage_key_is_descendant(source_name, owned_name) {
 			continue
 		}
+		// `xs[*].field` reads a part of the element `xs[0]`, not the whole element.
+		if source_dynamic && ownership_storage_key_dynamic_projection_of(source_name, owned_name) {
+			continue
+		}
 		if ownership_storage_keys_overlap(source_name, owned_name) {
 			names << owned_name
 		}
@@ -20372,6 +20376,26 @@ fn ownership_storage_key_is_descendant(child string, parent string) bool {
 		return false
 	}
 	next := child[parent.len]
+	return next == `.` || next == `[`
+}
+
+// ownership_storage_key_dynamic_projection_of reports whether `pattern` (such as
+// `xs[*].a`) names a part of `key` (such as `xs[0]`) for some value of the index.
+fn ownership_storage_key_dynamic_projection_of(pattern string, key string) bool {
+	marker_idx := pattern.index('[*]') or { return false }
+	key_prefix := '${pattern[..marker_idx]}['
+	if !key.starts_with(key_prefix) {
+		return false
+	}
+	key_rest := key[key_prefix.len..]
+	key_close_idx := key_rest.index(']') or { return false }
+	key_after := key_rest[key_close_idx + 1..]
+	pattern_after := pattern[marker_idx + 3..]
+	if key_after.contains('[*]') || pattern_after.len <= key_after.len
+		|| !pattern_after.starts_with(key_after) {
+		return false
+	}
+	next := pattern_after[key_after.len]
 	return next == `.` || next == `[`
 }
 
