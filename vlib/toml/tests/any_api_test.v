@@ -80,12 +80,28 @@ fn test_empty_key_queries() {
 	assert doc.value('a').value('') == toml.Any(toml.Null{})
 }
 
-fn test_query_into_a_scalar_falls_back() {
-	doc := toml.parse_text('a = 1')!
-	// The document keeps the closest table when a query runs into a scalar.
-	value := doc.value('a.missing')
-	assert (value.as_map()['a'] or { toml.Any(0) }).int() == 1
-	assert doc.value('a').value('missing.path').int() == 1
+fn test_query_into_a_scalar_is_null() {
+	doc := toml.parse_text('a = 1\nb = [1, 2]\n[t]\nx = "s"')!
+	assert doc.value('a.missing') == toml.Any(toml.Null{})
+	assert doc.value('t.x.y') == toml.Any(toml.Null{})
+	assert doc.value('b[0].c') == toml.Any(toml.Null{})
+	if _ := doc.value_opt('a.missing') {
+		assert false
+	} else {
+		assert err.msg() == 'no value for key'
+	}
+	root := doc.to_any()
+	assert root.value('a.missing') == toml.Any(toml.Null{})
+	assert root.value('t.x.y') == toml.Any(toml.Null{})
+	assert doc.value('a').value('missing.path') == toml.Any(toml.Null{})
+	if _ := root.value_opt('a.missing') {
+		assert false
+	} else {
+		assert err.msg() == 'no value for key'
+	}
+	// Valid paths through tables and arrays still resolve.
+	assert doc.value('t.x').string() == 's'
+	assert root.value('b[1]').int() == 2
 }
 
 fn test_array_value_query() {

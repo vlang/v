@@ -7,7 +7,7 @@ mut:
 	count int
 }
 
-fn counting_inspector(value &ast.Value, data voidptr) ! {
+fn counting_inspector(_ &ast.Value, data voidptr) ! {
 	mut counter := unsafe { &Counter(data) }
 	counter.count++
 }

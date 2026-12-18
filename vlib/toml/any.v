@@ -379,7 +379,8 @@ fn (a Any) value_(value Any, key []string) Any {
 			return a.value_(any_value, key[1..])
 		}
 		else {
-			return value
+			// The path runs into a scalar before its last key: there is no value.
+			return null
 		}
 	}
 }

@@ -12,7 +12,7 @@ fn test_new_simple_reads_text() {
 	assert s.next() == `a`
 	assert s.next() == `b`
 	assert s.next() == end_of_text
-	s.free()
+	unsafe { s.free() }
 }
 
 fn test_new_simple_file_reads_a_file() {
@@ -25,7 +25,7 @@ fn test_new_simple_file_reads_a_file() {
 	assert s.next() == `x`
 	assert s.next() == `y`
 	assert s.next() == end_of_text
-	s.free()
+	unsafe { s.free() }
 }
 
 fn test_null_character_is_rejected() {

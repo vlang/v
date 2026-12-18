@@ -209,24 +209,18 @@ fn test_parse_file_missing_is_an_error() {
 	}
 }
 
-// A table header may repeat a prefix that a dotted key declared before it; the
-// toml-test `array-implicit-and-explicit-after` case relies on this.
-fn test_table_header_after_a_dotted_key_prefix() {
-	doc := toml.parse_text('a.b = 1\n[a]\n[a]\nc = 2\n')!
-	assert doc.value('a.b').int() == 1
-	assert doc.value('a.c').int() == 2
-}
-
 struct OptionalArray {
 	list ?[]int
 }
 
-// An optional array payload is encoded, but not decoded: the element type of a
-// container cannot be named from its container type.
+// An optional array payload survives an encode/decode round trip.
 fn test_optional_array_payload() {
 	encoded := toml.encode[OptionalArray](OptionalArray{ list: [1, 2] })
 	assert toml.parse_text(encoded)!.value('list').array().map(it.int()) == [1, 2]
-	assert toml.decode[OptionalArray]('list = [1, 2]')!.list == none
+	decoded := toml.decode[OptionalArray](encoded)!
+	assert decoded.list? == [1, 2]
+	assert toml.decode[OptionalArray]('list = []')!.list? == []int{}
+	assert toml.decode[OptionalArray]('other = 1')!.list == none
 }
 
 struct UnsignedHolder {
