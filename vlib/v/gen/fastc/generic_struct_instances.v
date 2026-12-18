@@ -748,8 +748,15 @@ fn (mut m FastcStructMono) scan_text(path string, source string, file_ctx FastcS
 	mut previous := token.Token.unknown
 	mut depth := 0
 	mut scope_depth := -1
+	inactive := fastc_inactive_comptime_blocks(source, path, m.prefs)
 	mut tok := s.scan()
 	for tok != .eof {
+		if tok == .lcbr && s.offset in inactive {
+			// An unselected compile-time branch instantiates nothing for this target.
+			tok = fastc_skip_balanced(mut s, tok, .lcbr, .rcbr)
+			previous = .rcbr
+			continue
+		}
 		if tok == .lcbr {
 			depth++
 		} else if tok == .rcbr {

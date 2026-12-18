@@ -154,7 +154,7 @@ fn test_wasm32_closures_run_under_emscripten() {
 	}
 	closure_wasm_build_c(root, ['-d', 'closure_pool_size=8'])
 	stub := os.join_path(root, 'stub.c')
-	os.write_file(stub, 'void v_install_segfault_handler(void* fallback, void* main_argv) {}\n') or {
+	os.write_file(stub, 'void v_install_segfault_handler(void* fallback, void* main_argv) {}\nvoid v_segfault_set_printing_backtrace(int active) {}\n') or {
 		panic(err)
 	}
 	js := os.join_path(root, 'probe.js')

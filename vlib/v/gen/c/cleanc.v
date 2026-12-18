@@ -1136,6 +1136,7 @@ mut:
 	local_pointer_storage_by_owner map[string]bool       // exact scope binding owner -> C storage is already a pointer
 	local_c_type_by_owner          flat.TypeTextBindings // exact scope binding owner -> emitted C declaration type
 	local_mutable_by_owner         map[string]bool
+	local_static_by_owner          map[string]bool
 	local_pointer_alias_by_owner   map[string]string     // exact scope binding owner -> stack local whose address is stored
 	local_pointer_alias_mut_param  map[string]bool       // exact scope binding owner -> alias source is a mut parameter
 	local_raw_type_by_owner        flat.TypeTextBindings // exact scope binding owner -> source-level raw type text
@@ -1903,6 +1904,14 @@ fn (mut g FlatGen) declare_local_mutability(owner types.ScopeBindingOwner, is_mu
 	}
 }
 
+fn (g &FlatGen) local_storage_is_static(name string) bool {
+	if g.local_static_by_owner.len == 0 {
+		return false
+	}
+	owner := g.local_storage_owner(name) or { return false }
+	return g.local_static_by_owner[owner.storage_key()]
+}
+
 fn (g &FlatGen) local_storage_is_mutable(name string) bool {
 	if name.len == 0 || g.local_mutable_by_owner.len == 0 {
 		return false
@@ -2171,6 +2180,7 @@ pub fn FlatGen.new() FlatGen {
 		local_pointer_storage_by_owner:     map[string]bool{}
 		local_c_type_by_owner:              flat.TypeTextBindings{}
 		local_mutable_by_owner:             map[string]bool{}
+		local_static_by_owner:              map[string]bool{}
 		local_pointer_alias_by_owner:       map[string]string{}
 		local_pointer_alias_mut_param:      map[string]bool{}
 		local_raw_type_by_owner:            flat.TypeTextBindings{}
@@ -4439,6 +4449,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	g.local_pointer_storage_by_owner.clear()
 	g.local_c_type_by_owner.clear()
 	g.local_mutable_by_owner.clear()
+	g.local_static_by_owner.clear()
 	g.local_pointer_alias_by_owner.clear()
 	g.local_pointer_alias_mut_param.clear()
 	g.local_raw_type_by_owner.clear()

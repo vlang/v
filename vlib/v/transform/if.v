@@ -609,7 +609,12 @@ fn (mut t Transformer) guard_else_block(else_id NodeId, tail GuardReturnTail) No
 
 // transform_else_if_expr transforms transform else if expr data for transform.
 fn (mut t Transformer) transform_else_if_expr(else_id NodeId, else_node Node) NodeId {
-	if expanded := t.try_expand_if_guard(else_id, else_node) { return t.make_block(expanded) }
+	if expanded := t.try_expand_if_guard(else_id, else_node) {
+		// The checker has no scope for this wrapper, only for the branches of the
+		// guard, so it must not consume a cleanup slot. Otherwise every later scope
+		// of the function gets the cleanup of the scope before it.
+		return t.make_block_skip_scope_drops(expanded)
+	}
 	outer_pending := t.take_pending()
 	new_if := t.transform_if_branches_with_smartcast(else_id, else_node)
 	mut local_pending := t.pending_stmts.clone()

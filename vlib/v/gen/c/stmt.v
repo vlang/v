@@ -19,6 +19,10 @@ const propagation_return_value = '__v_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
 const skip_scope_drops_block_value = '__v_skip_scope_drops'
 const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+// An `or` body annotated by the transformer with the scope-drop slots the checker
+// recorded for it, and an empty block that only consumes that many slots.
+const or_scope_slots_block_prefix = '__v_or_scope_slots:'
+const consume_scope_drops_block_prefix = '__v_consume_scope_drops:'
 
 struct CInlineAsmIO {
 	constraint string
@@ -1084,6 +1088,15 @@ fn (mut g FlatGen) gen_scope_ownership_drop_count(count int) {
 
 fn (g &FlatGen) block_consumes_scope_ownership_drops(block flat.Node) bool {
 	return block.value != skip_scope_drops_block_value
+}
+
+// or_body_scope_slot_count returns the scope-drop slots recorded for an `or` body
+// that codegen elides; an unannotated body has only its own slot.
+fn or_body_scope_slot_count(body flat.Node) int {
+	if body.value.starts_with(or_scope_slots_block_prefix) {
+		return body.value[or_scope_slots_block_prefix.len..].int()
+	}
+	return 1
 }
 
 fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
@@ -3755,6 +3768,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			}
 		}
 		.block {
+			if node.children_count == 0 && node.value.starts_with(consume_scope_drops_block_prefix) {
+				// The transformer dropped an `or` body; skip the slots the checker
+				// recorded for its scopes.
+				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
+				return
+			}
 			g.writeln('{')
 			g.push_scope()
 			is_unsafe := node.value == 'unsafe'
@@ -5009,7 +5028,7 @@ fn c_inline_asm_goto_branch_label_operand_index(instruction string, arch string,
 		|| name.starts_with('b.') || name.starts_with('cb') || name.starts_with('tb')) {
 		return operand_count - 1
 	}
-	if arch in ['rv64', 'riscv64'] {
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		// Far jumps put the target before their optional scratch register.
 		if name in ['tail', 'jump'] {
 			return 0
@@ -5481,7 +5500,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 		}
 	}
 	// RISC-V's floating-point registers overlap V's forward-label spelling (`f1`).
-	if arch in ['rv64', 'riscv64'] && operand.len > 1 && operand[0] == `f`
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] && operand.len > 1 && operand[0] == `f`
 		&& operand[1..].bytes().all(it.is_digit()) && operand[1..].int() < 32 {
 		return lower_c_inline_asm_atoms(operand, arch, aliases, is_extended)
 	}
@@ -5572,7 +5591,7 @@ fn lower_c_inline_asm_address(source string, arch string, aliases map[string]boo
 		return if arch == 'loongarch64' { '${base}, ${offset}' } else { '${offset}(${base})' }
 	}
 	if !is_c_inline_asm_x86_arch(arch)
-		&& arch !in ['rv64', 'riscv64'] {
+		&& arch !in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')
@@ -6267,6 +6286,9 @@ fn (g &FlatGen) local_address_source_name(id flat.NodeId, expected_base &types.T
 	if child.kind != .ident || child.value.len == 0 {
 		return none
 	}
+	if g.local_storage_is_static(child.value) {
+		return none
+	}
 	local_type := g.local_ident_type(child.value) or { return none }
 	if g.type_names_match(local_type, expected_base)
 		|| g.tc.c_type(local_type) == g.tc.c_type(expected_base) {
@@ -6457,6 +6479,9 @@ fn (mut g FlatGen) heap_local_address_expr(ret_id flat.NodeId, expected types.Ty
 			local_type = g.tc.resolve_type(child_id)
 		}
 	} else {
+		return none
+	}
+	if g.local_storage_is_static(root_name) {
 		return none
 	}
 	base_type := *ptr.base_type
@@ -8292,7 +8317,8 @@ fn (g &FlatGen) array_method_call_return_type(fn_node &flat.Node) ?types.Type {
 		'first', 'last', 'pop', 'pop_left' {
 			return *receiver_arr.elem_type
 		}
-		'filter', 'clone', 'reverse', 'sort', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sort', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth' {
 			return types.Type(receiver_arr)
 		}
 		else {
@@ -8742,6 +8768,12 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 	g.current_decl_is_mut = node.is_mut
 	defer {
 		g.current_decl_is_mut = old_decl_is_mut
+		if node.value == 'static' && node.children_count == 2 {
+			lhs := g.a.child_node(&node, 0)
+			if owner := g.local_storage_owner(lhs.value_text()) {
+				g.local_static_by_owner[owner.storage_key()] = true
+			}
+		}
 	}
 	if node.value == '__v_zeroed_stack_value_decl'
 		&& g.a.node(g.a.child(&node, 0)).value !in g.defer_capture_types {
@@ -11737,6 +11769,10 @@ fn (mut g FlatGen) gen_decl_or_expr(lhs flat.Node, or_node flat.Node) {
 		g.write('${val_ct} ${lhs_name} = ')
 		g.gen_expr_with_expected_type(expr_id, expr_type)
 		g.writeln(';')
+		// The or block is elided (a preceding none check proved the value
+		// present), but the checker still recorded scope-drop slots for it and
+		// for every scope nested in it.
+		g.take_scope_ownership_drop_count(or_body_scope_slot_count(or_body))
 		return
 	}
 	opt_ct := g.optional_type_name_for_expr(expr_id, expr_type)

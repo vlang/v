@@ -6611,7 +6611,7 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 		object_is_nil := t.make_infix(.eq, t.make_selector(value, '_object', flat.source_type_voidptr), t.make_int_literal(0))
 		tag_is_zero := t.make_infix(.eq, tag, t.make_int_literal(0))
 		nil_cond := t.make_infix(.logical_and, tag_is_zero, object_is_nil)
-		t.pending_stmts << t.make_if(nil_cond, t.make_block([
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(nil_cond, t.make_block([
 			t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 		]), t.make_empty())
 	}
@@ -6716,15 +6716,15 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 				seen_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('<circular>')),
 				])
-				seen_guard := t.make_if(seen, seen_body, t.make_block(live_body))
+				seen_guard := t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))
 				is_nil := t.make_infix(.eq, object_addr, t.make_int_literal(0))
 				nil_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 				])
-				then_body = [t.make_if(is_nil, nil_body, t.make_block([seen_guard]))]
+				then_body = [t.make_if_with_skip_ownership_drops(is_nil, nil_body, t.make_block([seen_guard]))]
 			}
 			cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-			t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 		}
 	}
 	result := t.make_ident(result_name)
@@ -6766,7 +6766,7 @@ fn (mut t Transformer) lower_ref_interface_str(expr NodeId, iface_name_id u32) N
 	t.unset_var_type(ptr_name)
 	then_body << t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), inner))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	result := t.make_ident(res_name)
 	t.annotate(result, flat.source_type_string)
 	return result
@@ -6907,7 +6907,7 @@ fn (mut t Transformer) request_auto_str_helper(expr NodeId, aggregate_id u32) No
 		t.make_call_stmt('autostr_addr_pop', []),
 	])
 	seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-	t.pending_stmts << t.make_if(seen, t.make_empty(), live_body)
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(seen, t.make_empty(), live_body)
 	return t.make_ident(result_name)
 }
 
@@ -7104,7 +7104,7 @@ fn (mut t Transformer) lower_ref_collection_str(expr NodeId, collection_type_id 
 	t.unset_var_type(ptr_name)
 	then_body << t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), value_str))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7149,10 +7149,10 @@ fn (mut t Transformer) lower_ref_str_guarded(expr NodeId, aggregate_id u32, pref
 			t.make_assign(t.make_ident(res_name), t.make_string_literal(circular_text)),
 		])
 		seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-		then_body = [t.make_if(seen, seen_body, t.make_block(live_body))]
+		then_body = [t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))]
 	}
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7178,11 +7178,11 @@ fn (mut t Transformer) lower_interface_smartcast_ref_str(expr NodeId, interface_
 	t.unset_var_type(ptr_name)
 	boxed_value := t.make_named_assign(res_name, value_str)
 	pointer_value := t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), value_str))
-	then_body << t.make_if(t.make_ident(boxed_name), t.make_block([boxed_value]), t.make_block([
+	then_body << t.make_if_with_skip_ownership_drops(t.make_ident(boxed_name), t.make_block([boxed_value]), t.make_block([
 		pointer_value,
 	]))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7261,10 +7261,10 @@ fn (mut t Transformer) lower_ref_value_str_with_custom_prefix(expr NodeId, typ_i
 			t.make_assign(t.make_ident(res_name), t.make_string_literal('&<circular>')),
 		])
 		seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-		then_body = [t.make_if(seen, seen_body, t.make_block(live_body))]
+		then_body = [t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))]
 	}
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 

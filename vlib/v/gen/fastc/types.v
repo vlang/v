@@ -600,6 +600,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		&& tokens[start + 2].tok == .name {
 		direct := g.infer_local_direct_member_type(tokens, start, end)
 		if direct != 0 { return direct }
+		if tokens[start].lit == 'C' && tokens[start + 2].lit == 'errno' {
+			// builtin declares `__global C.errno int`; `match C.errno {}` needs its type.
+			return flat.source_type_int
+		}
 	}
 	if tokens[start].tok == .question && tokens[end - 1].tok == .rpar {
 		for open in start + 2 .. end - 1 {
