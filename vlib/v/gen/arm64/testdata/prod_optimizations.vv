@@ -335,6 +335,37 @@ fn fib_pair(n int) int {
 	return a
 }
 
+// `m` merges `n` and `n + x`, then becomes the next `n`: one register can
+// hold both. In `chain_last`, `last = n` still reads the old `n` after `m`
+// is set, so `m` needs its own register.
+@[noinline]
+fn chain_count(xs []int) int {
+	mut n := 0
+	for x in xs {
+		mut m := n
+		if x > 0 {
+			m = n + x
+		}
+		n = m
+	}
+	return n
+}
+
+@[noinline]
+fn chain_last(xs []int) int {
+	mut n := 0
+	mut last := 0
+	for x in xs {
+		mut m := n
+		if x > 0 {
+			m = n + x
+		}
+		last = n
+		n = m
+	}
+	return n * 1000 + last
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -451,4 +482,5 @@ fn main() {
 	println('${guard_loops('', [])} ${guard_loops('12a', [3, 4, -1, 5])} ${guard_loops('x', [-1])}')
 	println('${join_test(10, 2)} ${join_test(2, 10)} ${join_test(1, 2)} ${join_test(3, 2)}')
 	println('${fib_pair(0)} ${fib_pair(1)} ${fib_pair(10)} ${fib_pair(50)}')
+	println('${chain_count([3, -1, 4, 0, 5])} ${chain_last([3, -1, 4, 0, 5])} ${chain_last([])}')
 }

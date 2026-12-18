@@ -848,6 +848,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
+	g.coalesce_phi_chains(func)
 	g.coalesce_copies(func)
 	if g.regalloc_stats_enabled {
 		g.record_regalloc_stats(func, pairs)
@@ -925,6 +926,119 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 		}
 	}
 	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
+	return true
+}
+
+// coalesce_phi_chains gives a phi `p` read only by `q = p` the register of
+// `q` when `q` is dead wherever `p` is set: on every path from a copy into
+// `p` to `q = p`, nothing reads `q` or touches its register. A loop counter
+// updated on some paths (`p = phi(q, q + 1)`, then `q = p` at the latch)
+// then needs no moves at all.
+fn (mut g Gen) coalesce_phi_chains(func &ssa.Function) {
+	mut defs := map[int][]PhiCopySite{}
+	mut reads := map[int]int{}
+	mut read_site := map[int]PhiCopySite{}
+	for bi, blk_id in func.blocks {
+		for k, id in g.m.blocks[blk_id].instrs {
+			v := g.m.values[id]
+			if v.kind != .instruction { continue }
+			instr := g.m.instrs[v.index]
+			for oi, op in instr.operands {
+				if op <= 0 || op >= g.m.values.len || g.m.values[op].kind != .phi_result {
+					continue
+				}
+				if instr.op == .assign && oi == 0 {
+					defs[int(op)] << PhiCopySite{bi, k}
+				} else if instr.is_value_operand(oi) {
+					reads[int(op)]++
+					read_site[int(op)] = PhiCopySite{bi, k}
+				}
+			}
+		}
+	}
+	for p, sites in defs {
+		if reads[p] or { 0 } != 1 { continue }
+		at := read_site[p] or { continue }
+		use := g.m.values[g.m.blocks[func.blocks[at.block]].instrs[at.index]]
+		copy := g.m.instrs[use.index]
+		if copy.op != .assign || copy.operands.len != 2 || int(copy.operands[1]) != p { continue }
+		q := int(copy.operands[0])
+		if q == p || g.m.values[q].typ != g.m.values[p].typ { continue }
+		home := g.value_home_reg(q)
+		if home == 0 || home > last_allocatable_reg || home == g.value_home_reg(p) { continue }
+		mut ok := true
+		for site in sites {
+			if !g.phi_dead_until_copy(func, site, at, q, p, home) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			g.regalloc_assign_home(p, home, 0)
+		}
+	}
+}
+
+struct PhiCopySite {
+	block int
+	index int
+}
+
+// phi_dead_until_copy walks every path from just after `from` to `to`
+// (the copy `q = p`) and reports whether none of them reads `q`, sets it,
+// reads or writes another value homed in `home`, leaves the function, or
+// runs an instruction other than plain arithmetic, loads and copies.
+fn (g &Gen) phi_dead_until_copy(func &ssa.Function, from PhiCopySite, to PhiCopySite, q int, p int, home int) bool {
+	mut seen := map[int]bool{}
+	mut work := [PhiCopySite{from.block, from.index + 1}]
+	for work.len > 0 {
+		site := work.pop()
+		ids := g.m.blocks[func.blocks[site.block]].instrs
+		mut reached := false
+		for k in site.index .. ids.len {
+			if site.block == to.block && k == to.index {
+				reached = true
+				break
+			}
+			v := g.m.values[ids[k]]
+			if v.kind != .instruction { return false }
+			instr := g.m.instrs[v.index]
+			if k == ids.len - 1 && instr.op in [.br, .jmp] {
+				if instr.op == .br && instr.operands.len > 0 && (int(instr.operands[0]) == q
+					|| g.value_home_reg(instr.operands[0]) == home) {
+					return false
+				}
+				break
+			}
+			if instr.op !in [.assign, .add, .sub, .and_, .or_, .xor, .shl, .lshr, .ashr, .mul,
+				.zext, .sext, .trunc, .bitcast, .get_element_ptr, .load, .eq, .ne, .lt, .gt, .le,
+				.ge, .ult, .ugt, .ule, .uge] {
+				return false
+			}
+			if instr.op == .assign && instr.operands.len == 2 && int(instr.operands[0]) == p {
+				// Another copy into `p` reads its source and writes the same
+				// register.
+				continue
+			}
+			if g.value_home_reg(ids[k]) == home { return false }
+			for op in instr.operands {
+				if int(op) == q || (op > 0 && op < g.m.values.len && g.value_home_reg(op) == home) {
+					return false
+				}
+			}
+		}
+		if reached { continue }
+		left, right := g.regalloc_successors(func.blocks[site.block])
+		if left < 0 && right < 0 { return false }
+		for succ in [left, right] {
+			if succ < 0 { continue }
+			bi := g.regalloc_block_index(succ)
+			if bi < 0 { return false }
+			if bi in seen { continue }
+			seen[bi] = true
+			work << PhiCopySite{bi, 0}
+		}
+	}
 	return true
 }
 
