@@ -58,13 +58,18 @@ fn test_build_project_manifest() ! {
 	assert wgsl_meta.source.compiler == 'naga'
 	assert wgsl_meta.entry_points.len == 1
 	assert wgsl_meta.entry_points[0].name == 'main'
-	assert wgsl_meta.targets.len == 1
-	wgsl_target := wgsl_meta.targets[0]
-	assert wgsl_target.format == 'wgsl'
+	assert wgsl_meta.entry_points[0].resources.len == 2
+	assert wgsl_meta.entry_points[0].workgroup_size == [u32(64), 1, 1]
+	wgsl_target := wgsl_meta.target('wgsl') or { panic('missing wgsl target') }
 	assert wgsl_target.artifact_path == 'wgsl/main.wgsl'
 	wgsl_artifact := os.join_path(os.dir(wgsl_meta_path), wgsl_target.artifact_path)
 	assert os.exists(wgsl_artifact)
 	assert sha256.hexhash(os.read_file(wgsl_artifact)!) == wgsl_target.artifact_hash
+	spirv_target := wgsl_meta.target('spirv') or { panic('missing spirv target') }
+	assert spirv_target.artifact_path == 'spirv/program.spv'
+	spirv_artifact := os.join_path(os.dir(wgsl_meta_path), spirv_target.artifact_path)
+	assert os.exists(spirv_artifact)
+	assert sha256.hexhash(os.read_file(spirv_artifact)!) == spirv_target.artifact_hash
 }
 
 $if vulkan ? {
@@ -142,6 +147,58 @@ $if vulkan ? {
 		assert got == f32_bytes(expected)
 		a.release()!
 		b.release()!
+		pipeline.release()!
+		program.release()!
+	}
+
+	// test_wgsl_dispatch_on_vulkan builds the WGSL fixture, translates it with
+	// naga and dispatches it on Vulkan. It skips when naga is not installed.
+	fn test_wgsl_dispatch_on_vulkan() ! {
+		_ := os.find_abs_path_of_executable('naga') or {
+			println('vcompute: naga not found; skipping WGSL Vulkan test')
+			return
+		}
+		out_dir := os.join_path(os.temp_dir(), 'vcompute_wgsl_vulkan_${os.getpid()}')
+		os.mkdir_all(out_dir)!
+		defer {
+			os.rmdir_all(out_dir) or {}
+		}
+		manifest := compute.read_manifest(os.join_path(@DIR, 'testdata', 'project.vcompute'))!
+		spec := manifest.program_named('blit') or {
+			return error('.vcompute fixture has no blit program')
+		}
+		program_dir := os.join_path(out_dir, spec.name)
+		os.mkdir_all(program_dir)!
+		metadata := build_wgsl_program(spec, os.join_path(@DIR, 'testdata', spec.source),
+			program_dir, BuildOptions{})!
+		meta_path := os.join_path(program_dir, 'program.vmeta')
+		os.write_file(meta_path, metadata.encode_pretty())!
+		loaded := compute.read_metadata(meta_path)!
+		mut device := vulkan.new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(loaded)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut src := device.buffer(256, .storage)!
+		mut dst := device.buffer(256, .storage)!
+		mut values := []f32{cap: 64}
+		for i in 0 .. 64 {
+			values << f32(i) + 0.5
+		}
+		src.upload(f32_bytes(values))!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('src', src)!
+		commands.bind_buffer('dst', dst)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		assert dst.download()! == f32_bytes(values)
+		src.release()!
+		dst.release()!
 		pipeline.release()!
 		program.release()!
 	}

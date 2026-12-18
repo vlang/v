@@ -10,4 +10,4 @@ targets = ["spirv"]
 name = "blit"
 source = "blit.wgsl"
 entries = ["main"]
-targets = ["wgsl"]
+targets = ["wgsl", "spirv"]

@@ -198,39 +198,55 @@ fn build_slang_program(program compute.ProgramSpec, source_path string, program_
 	}
 }
 
-// build_wgsl_program validates a WGSL program with naga, copies it for each
-// entry point, and assembles its metadata. WGSL sources support only the wgsl
-// target in Phase 1.
+// build_wgsl_program validates and translates a WGSL program with naga,
+// records its explicitly declared bindings and workgroup sizes, and assembles
+// its metadata. WGSL sources support the wgsl and spirv targets.
 fn build_wgsl_program(program compute.ProgramSpec, source_path string, program_dir string,
 	opts BuildOptions) !compute.ProgramMetadata {
 	for target in program.targets {
-		if target != 'wgsl' {
-			return error('program ${program.name}: a wgsl source supports only the wgsl target, ' +
-				'not ${target}')
+		if target !in ['wgsl', 'spirv'] {
+			return error('program ${program.name}: a wgsl source supports the wgsl and spirv ' +
+				'targets, not ${target}')
 		}
 	}
 	validator := resolve_tool(opts.wgsl_validator, 'NAGA', 'naga', '--wgsl-validator')!
 	version := wgsl_validator_version(validator)
-	validate_wgsl(validator, source_path)!
 	source_text := os.read_file(source_path)!
-	target_dir := os.join_path(program_dir, 'wgsl')
-	os.mkdir_all(target_dir)!
+	resources := parse_wgsl_bindings(source_text)
+	mut targets := []compute.TargetInfo{cap: program.targets.len}
+	if 'spirv' in program.targets {
+		spirv_dir := os.join_path(program_dir, 'spirv')
+		os.mkdir_all(spirv_dir)!
+		spirv_name := 'program.spv'
+		spirv_path := os.join_path(spirv_dir, spirv_name)
+		compile_wgsl(validator, source_path, spirv_path)!
+		targets << target_info('spirv', spirv_name, spirv_path)!
+	}
 	mut entry_points := []compute.EntryPointInfo{cap: program.entries.len}
 	for entry in program.entries {
-		os.write_file(os.join_path(target_dir, entry + '.wgsl'), source_text)!
 		entry_points << compute.EntryPointInfo{
 			name:                  entry
 			stage:                 'compute'
+			workgroup_size:        parse_wgsl_workgroup_size(source_text, entry)
+			resources:             resources
 			required_capabilities: []string{}
 		}
 	}
-	first_entry := program.entries[0]
-	artifact_name := first_entry + '.wgsl'
-	artifact_path := os.join_path(target_dir, artifact_name)
+	if 'wgsl' in program.targets {
+		target_dir := os.join_path(program_dir, 'wgsl')
+		os.mkdir_all(target_dir)!
+		for entry in program.entries {
+			os.write_file(os.join_path(target_dir, entry + '.wgsl'), source_text)!
+		}
+		first_entry := program.entries[0]
+		artifact_name := first_entry + '.wgsl'
+		targets << target_info('wgsl', artifact_name,
+			os.join_path(target_dir, artifact_name))!
+	}
 	return compute.ProgramMetadata{
 		schema_version: compute.metadata_schema_version
 		source:         source_info('wgsl', 'naga', version, source_path)!
-		targets:        [target_info('wgsl', artifact_name, artifact_path)!]
+		targets:        targets
 		entry_points:   entry_points
 	}
 }
