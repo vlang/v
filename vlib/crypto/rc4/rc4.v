@@ -71,6 +71,9 @@ pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 	if src.len == 0 {
 		return
 	}
+	if dst.len < src.len {
+		panic('crypto.rc4: output smaller than input')
+	}
 	if subtle.inexact_overlap(dst, src) {
 		panic('crypto.rc4: invalid buffer overlap')
 	}
