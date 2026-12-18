@@ -16309,7 +16309,7 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		return
 	}
 	$if ownership ? {
-		if tc.a.nodes[int(id)].kind in [.ident, .selector, .index] {
+		if tc.storage_path_has_ident_root(id) {
 			tc.ownership_begin_suppressed_checks()
 			tc.check_node(id)
 			tc.ownership_end_suppressed_checks()
@@ -16317,6 +16317,32 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		}
 	}
 	tc.check_node(id)
+}
+
+// storage_path_has_ident_root reports whether `id` is a variable, or fields and indexes
+// of one. The base of another path (such as `f()!.a`) is an expression with its own
+// ownership effects (a `!` takes a cleanup slot), so its check must not be
+// suppressed.
+fn (tc &TypeChecker) storage_path_has_ident_root(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		match node.kind {
+			.ident {
+				return true
+			}
+			.selector, .index {
+				if node.children_count == 0 {
+					return false
+				}
+				cur = tc.a.child(&node, 0)
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // check_multi_return_decl_lhs_name_conflicts reports variables of a multi-return
