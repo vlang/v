@@ -172,12 +172,15 @@ fn create_server_socket(server &Server) !C.SOCKET {
 	}
 
 	if C.v_fasthttp_bind(server_fd, voidptr(&addr), int(addr.len())) < 0 {
+		// Read the error before the close, which resets it.
+		msg := wsa_error_message('bind')
 		close_socket(server_fd)
-		return error(wsa_error_message('bind'))
+		return error(msg)
 	}
 	if C.v_fasthttp_listen(server_fd, max_connection_size) < 0 {
+		msg := wsa_error_message('listen')
 		close_socket(server_fd)
-		return error(wsa_error_message('listen'))
+		return error(msg)
 	}
 	return server_fd
 }

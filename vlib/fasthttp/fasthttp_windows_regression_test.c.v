@@ -479,6 +479,8 @@ fn test_listening_and_accepted_sockets_are_not_inheritable() ! {
 	assert !is_inheritable(accepted_fd), 'accepted'
 }
 
+// 10048 is WSAEADDRINUSE. Closing the failed socket resets the last WSA error,
+// so the message has to be built before the close.
 fn test_bind_failure_reports_the_wsa_error() ! {
 	mut taken := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer {
@@ -493,7 +495,7 @@ fn test_bind_failure_reports_the_wsa_error() ! {
 		close_socket(fd)
 		assert false, 'a port that is already listening was bound again'
 	} else {
-		assert err.msg().starts_with('bind failed with WSA error '), err.msg()
+		assert err.msg() == 'bind failed with WSA error 10048'
 	}
 }
 
