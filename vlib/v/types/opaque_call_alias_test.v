@@ -4,7 +4,7 @@ import v.parser
 import v.pref
 
 fn check_alias_source(name string, source string) TypeChecker {
-	path := 'v3_opaque_call_alias_${name}.v'
+	path := 'v_opaque_call_alias_${name}.v'
 	mut p := parser.Parser.new(pref.new_preferences())
 	p.keep_source_texts = true
 	a := p.parse_text(path, source)

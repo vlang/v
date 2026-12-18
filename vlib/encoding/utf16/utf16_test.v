@@ -121,8 +121,10 @@ fn test_helpers() {
 	assert rune_len(rune(0x1F600)) == 2
 }
 
+const invalid_runes = [rune(0xD800), 0xDFFF, 0x110000, 0x80000000, 0xFFFFFFFF]!
+
 fn test_rune_len_invalid_values_use_one_replacement_unit() {
-	for r in [rune(0xD800), 0xDFFF, 0x110000, 0x80000000, 0xFFFFFFFF]! {
+	for r in invalid_runes {
 		assert !is_valid_rune(r)
 		units := encode_rune(r)
 		assert units.len == 1
@@ -131,22 +133,26 @@ fn test_rune_len_invalid_values_use_one_replacement_unit() {
 	}
 }
 
+const single_unit_boundaries = [rune(0), 0xD7FF, 0xE000, 0xFFFF]!
+const surrogate_pair_boundaries = [rune(0x10000), 0x10FFFF]!
+const append_runes = [rune(0), 0xFFFF, 0x10000, 0x10FFFF, 0xD800, 0xFFFFFFFF]!
+
 fn test_scalar_boundaries_and_append() {
 	assert encode_rune(0) == [u16(0)]
 	assert encode_rune(0xD7FF) == [u16(0xD7FF)]
 	assert encode_rune(0xE000) == [u16(0xE000)]
 	assert encode_rune(0xFFFF) == [u16(0xFFFF)]
 	assert encode_rune(0x10000) == [u16(0xD800), 0xDC00]
-	for r in [rune(0), 0xD7FF, 0xE000, 0xFFFF]! {
+	for r in single_unit_boundaries {
 		assert is_valid_rune(r)
 		assert rune_len(r) == 1
 	}
-	for r in [rune(0x10000), 0x10FFFF]! {
+	for r in surrogate_pair_boundaries {
 		assert is_valid_rune(r)
 		assert rune_len(r) == 2
 	}
 	mut units := [u16(0x41)]
-	for r in [rune(0), 0xFFFF, 0x10000, 0x10FFFF, 0xD800, 0xFFFFFFFF]! {
+	for r in append_runes {
 		append_rune(mut units, r)
 	}
 	assert units == [u16(0x41), 0, 0xFFFF, 0xD800, 0xDC00, 0xDBFF, 0xDFFF, 0xFFFD, 0xFFFD]

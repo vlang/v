@@ -8,7 +8,7 @@ import v.tempname
 // lambda parameter `r`, so the inlined IIFE must capture it) and a no-arg `|| $tmpl(...)` bound to a
 // variable and called later.
 fn test_template_in_expression_lambda_bodies_are_lowered() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_lambda_body_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_lambda_body_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tlb' }\n") or { panic(err) }

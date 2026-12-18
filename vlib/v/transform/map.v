@@ -938,6 +938,22 @@ fn (t &Transformer) map_const_expr_for_ident(id NodeId) ?NodeId {
 	return expr_id
 }
 
+// returned_const_map recognizes direct reads of a constant map, including a
+// qualified import, without mistaking a local field or binding for a constant.
+fn (t &Transformer) returned_const_map(id NodeId) bool {
+	source_id := t.unwrap_parens(id)
+	node := t.node_value(source_id)
+	if node.kind == .ident {
+		// Lifted closure captures are registered as locals before lowering returns.
+		return t.var_type(node.value) == 0 && t.collection_const_expr_for_ident(source_id) != none
+	}
+	if node.kind != .selector || node.children_count != 1 { return false }
+	base := t.first_child_node(node)
+	if base.kind != .ident || t.var_type(base.value) != 0 { return false }
+	if base.value != 'main' && t.file_import_module(t.cur_file, base.value) == none { return false }
+	return t.const_expr_for_name('${base.value}.${node.value}') != none
+}
+
 fn (t &Transformer) sum_default_may_expand(typ_id u32) bool {
 	resolved_id := t.resolve_sum_name(t.normalize_type_alias(typ_id))
 	return resolved_id != 0
@@ -960,7 +976,7 @@ fn (t &Transformer) zero_value_expansion_estimate(id NodeId, type_name_id u32) i
 
 fn (mut t Transformer) comptime_zero_value_expansion_estimate(id NodeId, node Node) int {
 	if node.kind != .string_literal || node.children_count != 1
-		|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		|| node.value !in ['__v_comptime_zero', '__v_comptime_new'] {
 		return 0
 	}
 	target_type := t.comptime_type_expr_type(t.first_child(node)) or {
@@ -1663,17 +1679,37 @@ fn (mut t Transformer) make_map_get_expr(map_expr NodeId, base_type_id u32, key_
 	return result
 }
 
+// A replacement can outlive the assignment's scope, so give its destination
+// independent storage on a hit. A missing entry already supplies a fresh value.
+fn (mut t Transformer) owned_map_lookup_replacement(rhs NodeId, typ u32, index int) NodeId {
+	guard := '__map_fallback_${index}'
+	t.pending_stmts << t.make_decl_assign_typed(guard, t.make_bool_literal(false), flat.source_type_bool)
+	previous := t.map_fallback_index
+	t.map_fallback_index = index
+	value := t.transform_expr_for_type(rhs, typ)
+	t.map_fallback_index = previous
+	name := t.new_temp('map_replacement')
+	t.pending_stmts << t.make_decl_assign_typed(name, value, typ)
+	start := t.pending_stmts.len
+	clone := t.make_compiler_default_borrowed_clone_value(t.make_ident(name), typ, true)
+	mut body := t.pending_stmts[start..].clone()
+	t.pending_stmts.trim(start)
+	body << t.make_named_assign(name, clone)
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(t.make_prefix(.not, t.make_ident(guard)), t.make_block(body), t.make_empty())
+	return t.make_ident(name)
+}
+
 // make_map_lookup_value builds a map lookup and appends its setup. Map and struct
 // defaults can allocate, so construct them only for a missing key.
 fn (mut t Transformer) make_map_lookup_value(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, mut prelude []NodeId) NodeId {
-	return t.make_map_lookup(map_expr, base_type_id, key_name, value_type_id, false, mut
+	return t.make_map_lookup(map_expr, base_type_id, key_name, value_type_id, false, 0, mut
 		prelude)
 }
 
 // make_map_lookup builds a map lookup like make_map_lookup_value. With `insert_missing`,
 // a missing struct value is inserted, so writes through the result (`m[k].field++`)
 // update the stored entry.
-fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, mut prelude []NodeId) NodeId {
+fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_name string, value_type_id u32, insert_missing bool, fallback_index int, mut prelude []NodeId) NodeId {
 	if is_map_type(t.clean_map_type(value_type_id)) {
 		ptr_name := t.new_temp('map_value_ptr')
 		prelude << t.make_decl_assign_typed(ptr_name, t.make_map_get_check_expr(map_expr, base_type_id, key_name), flat.source_type_voidptr)
@@ -1681,9 +1717,12 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		found := t.make_prefix(.mul, t.cast_to(pointer_type, t.make_ident(ptr_name)))
 		cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
 		then_block := t.make_block([t.make_expr_stmt(found)])
-		else_block := t.make_block([
-			t.make_expr_stmt(t.zero_value_for_type(value_type_id)),
-		])
+		mut fallback_body := []NodeId{}
+		if fallback_index > 0 {
+			fallback_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
+		}
+		fallback_body << t.make_expr_stmt(t.zero_value_for_type(value_type_id))
+		else_block := t.make_block(fallback_body)
 		value := t.make_if(cond, then_block, else_block)
 		t.annotate(value, value_type_id)
 		// Nested indexing needs an addressable map base. Materializing the lazy
@@ -1717,10 +1756,12 @@ fn (mut t Transformer) make_map_lookup(map_expr NodeId, base_type_id u32, key_na
 		} else {
 			t.make_prefix(.amp, t.make_ident(zero_name))
 		}
-		initialize := t.make_block([
-			t.make_named_assign(zero_name, zero_value),
-			t.make_named_assign(ptr_name, fallback),
-		])
+		mut init_body := [t.make_named_assign(zero_name, zero_value),
+			t.make_named_assign(ptr_name, fallback)]
+		if fallback_index > 0 {
+			init_body << t.make_named_assign('__map_fallback_${fallback_index}', t.make_bool_literal(true))
+		}
+		initialize := t.make_block(init_body)
 		prelude << t.make_if_with_skip_ownership_drops(missing, initialize, t.make_empty())
 		pointer_type := pointer_to(value_type_id)
 		result := t.make_deref(t.cast_to(pointer_type, t.make_ident(ptr_name)), value_type_id)
@@ -1985,7 +2026,7 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	map_id := t.const_map_source_for_ident(base_id)
 	source_is_owned_temporary := !isnil(t.tc)
 		&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(map_type_id))
-		&& !base_type_shape_3.has(.pointer) && !t.expr_can_take_address(map_id)
+		&& !base_type_shape_3.has(.pointer) && t.expr_is_owned_temporary(map_id)
 	// Route a value `match`/`if` map-index base through value lowering (e.g.
 	// `(match n { First { make_map_first(n)! } ... })['key']`); otherwise the propagating
 	// arm tail is lowered in a value-less statement context and emits an empty expression.
@@ -2018,7 +2059,11 @@ fn (mut t Transformer) try_lower_map_index_expr(id NodeId, node Node) ?NodeId {
 	}
 	// The operand of `m[k].field++` writes to the entry, so a missing key inserts it.
 	value := t.make_map_lookup(map_expr, base_type, key_name, value_type,
-		int(id) == t.map_entry_lvalue_node, mut t.pending_stmts)
+		int(id) == t.map_entry_lvalue_node, if int(id) == t.map_fallback_index {
+			int(id)
+		} else {
+			0
+		}, mut t.pending_stmts)
 	if cleanup_key || source_is_owned_temporary {
 		result_name := t.new_temp('map_index_value')
 		t.pending_stmts << t.make_decl_assign_typed(result_name, value, value_type)
@@ -2072,7 +2117,7 @@ fn (mut t Transformer) lower_owned_map_index_move(source_id NodeId, map_expr Nod
 		children_count: 3
 		flags:          flat.node_flag_skip_ownership_drops
 	})
-	if !map_type_shape_4.has(.pointer) && !t.expr_can_take_address(source_id) {
+	if !map_type_shape_4.has(.pointer) && t.expr_is_owned_temporary(source_id) {
 		t.pending_stmts << t.make_call_stmt('drop_owned', [map_expr])
 	}
 	result := t.make_ident_typed(result_name, value_type_id)
@@ -2177,7 +2222,9 @@ fn (mut t Transformer) transform_map_index_or_expr(id NodeId, node Node) NodeId 
 		}
 		opt_else_stmts << t.lower_map_or_body_to_stmts(body_id, val_name, result_type, node.value, opt_err_expr)
 		opt_else_block := t.make_block(opt_else_stmts)
-		t.make_block([opt_decl, t.make_if(ok_cond, t.make_block(ok_stmts), opt_else_block)])
+		// Only the `or` body has a checker scope; the found branches don't take drop slots.
+		t.make_block_skip_scope_drops([opt_decl, t.make_if(ok_cond, t.make_block_skip_scope_drops(ok_stmts),
+			opt_else_block)])
 	} else {
 		mut found_stmts := []NodeId{}
 		acquired_value := if !move_found_value {
@@ -2195,7 +2242,8 @@ fn (mut t Transformer) transform_map_index_or_expr(id NodeId, node Node) NodeId 
 		if move_found_value {
 			found_stmts << t.make_clear_map_ptr_value(ptr_name, info.value_type)
 		}
-		t.make_block(found_stmts)
+		// Only the `or` body has a checker scope; the found branch doesn't take a drop slot.
+		t.make_block_skip_scope_drops(found_stmts)
 	}
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
@@ -2435,9 +2483,28 @@ fn (t &Transformer) map_key_expr_creates_owned_value(id NodeId, key_type_name_id
 			expr_id = t.first_child(expr)
 			continue
 		}
-		return expr.kind == .string_interp || (expr.kind == .infix && expr.op == .plus)
+		if expr.kind == .string_interp {
+			// `'${s}'` lowers to `s` itself, so the key temporary must not free it.
+			return !t.string_interp_lowers_to_borrowed_string(expr)
+		}
+		return expr.kind == .infix && expr.op == .plus
 	}
 	return false
+}
+
+// string_interp_lowers_to_borrowed_string reports whether, under -autofree, the
+// interpolation `node` has a single unformatted string part read from existing
+// storage, which the transform lowers to that string instead of a new one.
+fn (t &Transformer) string_interp_lowers_to_borrowed_string(node flat.Node) bool {
+	if node.children_count != 1 || isnil(t.tc) || !t.tc.autofree_enabled() {
+		return false
+	}
+	part := t.a.nodes[int(t.a.child(&node, 0))]
+	if part.kind == .directive {
+		return false
+	}
+	return part.kind in [.ident, .selector, .index, .prefix, .paren]
+		&& t.normalize_type_alias(t.node_type(t.a.child(&node, 0))) == flat.source_type_string
 }
 
 // Map literals consume named string storage, even though an identifier does not create a
@@ -2976,7 +3043,7 @@ fn (mut t Transformer) lower_map_index_compound_with_info(info MapIndexInfo, map
 			&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(rhs_type)) {
 			rhs_node := t.a.nodes[int(t.unwrap_parens(rhs_id))]
 			if t.map_key_expr_creates_owned_value(rhs_id, rhs_type)
-				|| (rhs_node.kind == .call && !t.expr_can_take_address(rhs_id)) {
+				|| (rhs_node.kind == .call && t.expr_is_owned_temporary(rhs_id)) {
 				staged_owned_string_name = t.new_temp('map_rhs')
 			}
 		}
@@ -3129,7 +3196,7 @@ fn (mut t Transformer) lower_map_index_append_with_info_and_prelude(info MapInde
 			|| (!isnil(t.tc)
 				&& t.tc.ownership_type_requires_destruction(t.tc.parse_type(staged_rhs_type))
 				&& (t.tc.ownership_expr_creates_owned_value(rhs_id)
-					|| (rhs_node.kind == .call && !t.expr_can_take_address(rhs_id))))
+					|| (rhs_node.kind == .call && t.expr_is_owned_temporary(rhs_id))))
 		mut rhs := t.transform_expr(rhs_id)
 		rhs_array_type := t.normalize_type_alias(staged_rhs_type)
 		rhs_elem_type := (if is_array_type(rhs_array_type) {
@@ -3357,7 +3424,7 @@ fn (mut t Transformer) lower_map_init_to_runtime(id NodeId, node Node) NodeId {
 			}
 		}
 		source_id := t.first_child(first)
-		source_is_owned_temporary := !t.expr_can_take_address(source_id)
+		source_is_owned_temporary := t.expr_is_owned_temporary(source_id)
 		source_expr := t.transform_expr(source_id)
 		init_call = t.make_compiler_default_map_clone_value(source_expr, map_type, source_is_owned_temporary)
 		start_i = 2

@@ -115,8 +115,7 @@ enum CopiedWidePower as u64 {
 	big = u64(WidePower.big)
 }
 
-@[comptime]
-fn wide_enum_power(base u64, exponent u64) u64 {
+comptime fn wide_enum_power(base u64, exponent u64) u64 {
 	return base ** exponent
 }
 

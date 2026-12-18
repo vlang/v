@@ -168,18 +168,60 @@ fn (mut tc TypeChecker) check_generic_fn_body(node flat.Node, fn_idx int, params
 // an unknown identifier of a statement that does not depend on the type
 // parameters: `arr` in `new_len := arr.len * n` is undefined whether `T` is
 // `int` or `string`.
+// Return arity is fixed by the declaration too. Concrete return types can be
+// checked here when the returned expression does not depend on a type parameter.
+// As in check_concrete_instance_members, calls and locals with unresolved
+// initializers can have provisional types. Defer them so the original method
+// or initializer diagnostic is preserved.
 fn (mut tc TypeChecker) check_generic_fn_body_visibility(node flat.Node, fn_idx int, params map[u32]bool) {
 	open := tc.check_generic_fn_body_as(node, fn_idx, map[u32]u32{})
 	dependent := tc.type_param_dependent_names(node, params)
 	mut statements := map[int]bool{}
 	for err in open.errors {
+		if err.kind == .return_mismatch && tc.generic_return_in_comptime_scope(err.node, fn_idx) {
+			continue
+		}
 		if is_visibility_error(err.msg)
+			|| is_generic_return_arity_error(err)
+			|| (is_concrete_return_error(err) && !type_id_names_any(node.typ, params)
+				&& tc.operand_is_plain(err.node)
+				&& !tc.value_is_type_tested(err.node, fn_idx)
+				&& tc.locals_have_plain_initializers(err.node, fn_idx, 0)
+				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
+					statements))
 			|| (err.kind == .unknown_ident
 				&& !tc.diagnostic_depends_on_type_params(err.node, fn_idx, dependent, params, mut
 					statements)) {
 			tc.errors << err
 		}
 	}
+}
+
+// A return inside a reflected loop or conditional may never be selected.
+// Leave those statements to the specialized body.
+fn (tc &TypeChecker) generic_return_in_comptime_scope(id flat.NodeId, fn_idx int) bool {
+	mut current := id
+	for _ in 0 .. 4096 {
+		if int(current) == fn_idx {
+			return false
+		}
+		node := tc.checked_node(current) or { return true }
+		if node.kind in [.comptime_for, .comptime_if] {
+			return true
+		}
+		current = tc.direct_parent_id(current)
+	}
+	return true
+}
+
+fn is_generic_return_arity_error(err TypeError) bool {
+	if err.kind != .return_mismatch {
+		return false
+	}
+	return err.msg == 'unexpected argument, current function does not return anything'
+		|| (err.msg.starts_with('expected ')
+			&& (err.msg.ends_with(' argument') || err.msg.ends_with(' arguments')
+				|| err.msg.contains(' argument, but got ') || err.msg.contains(' arguments, but got ')))
 }
 
 // is_visibility_error reports whether `msg` says that a module uses what is
@@ -236,7 +278,10 @@ fn (tc &TypeChecker) check_generic_fn_body_as(node flat.Node, fn_idx int, texts 
 // `keep_placeholders`, it keeps the types that are a type parameter itself too
 // (see placeholder_types).
 fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts map[u32]u32, keep_placeholders bool) &TypeChecker {
-	mut w := tc.fork_for_parallel_check()
+	// This checker waits for the fork, which reports only diagnostics and
+	// types: it reads the ownership summaries in place, copying one only
+	// before it records a fact there.
+	mut w := tc.fork_for_parallel_check_sharing_summaries()
 	w.keep_placeholder_types = keep_placeholders
 	w.fn_context.node_id = fn_idx
 	w.fn_context.concrete_generic_receiver_specialization =

@@ -83,7 +83,13 @@ fn test_vlibc_reaches_driver_without_full_compiler_dispatch() {
 			assert full_compiler_is_required(compiler_args_before_program(args)), args.str()
 		}
 	}
-	$if skip_ppc64le ?|| skip_ssa ? {
-		assert full_compiler_is_required(['-b', 'ppc64le', 'main.v'])
-	}
+}
+
+fn test_full_compiler_build_args_follow_the_launcher_optimization() {
+	assert full_compiler_build_args(false, false) == ['-all-backends', '-gc', 'none', '-prealloc',
+		'-nocache']
+	assert full_compiler_build_args(false, true) == ['-all-backends', '-gc', 'none', '-prealloc',
+		'-nocache', '-prod']
+	assert full_compiler_build_args(true, true) == ['-all-backends', '-gc', 'none', '-prealloc',
+		'-nocache', '-prod', '-d', 'ownership']
 }

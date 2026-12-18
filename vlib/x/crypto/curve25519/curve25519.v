@@ -4,11 +4,18 @@
 //
 // This module implements building block for elliptic-curve diffie-helman
 // key exchange (ECDH) mechanism through curve25519 curve.
+//
+// The module moved to `crypto.x25519`, which also does the curve arithmetic for this old path.
+// The types and methods here stay as they were, so that code that uses them keeps working.
+// Until this path is removed, a fix to the key handling belongs in both modules.
+// See README.md for how to switch.
+@[deprecated: 'use crypto.x25519 instead']
+@[deprecated_after: '2027-06-30']
 module curve25519
 
 import crypto.rand
 import crypto.subtle
-import crypto.ed25519.internal.edwards25519
+import crypto.x25519 as current
 
 // scalar_size is the size of the Curve25519 key
 const scalar_size = 32
@@ -57,7 +64,7 @@ pub fn PrivateKey.new_from_seed(seed []u8) !&PrivateKey {
 	if seed.len != scalar_size {
 		return error('invalid scalar size')
 	}
-	mut bytes := seed.clone()
+	mut bytes := seed[..scalar_size].clone()
 	clamp(mut bytes)!
 
 	if is_zero_point(bytes) || is_base_point(bytes) {
@@ -124,7 +131,8 @@ pub fn (pv PrivateKey) bytes() ![]u8 {
 	return pv.key.clone()
 }
 
-// free releases underlying key. Dont use the key after calling .free
+// free overwrites the underlying key with zeros, then releases it.
+// Dont use the key after calling .free
 @[unsafe]
 pub fn (mut pv PrivateKey) free() {
 	// when private key has been marked as done (freed),
@@ -133,7 +141,8 @@ pub fn (mut pv PrivateKey) free() {
 	if pv.done {
 		return
 	}
-	unsafe { pv.key.free() }
+	subtle.secure_zero(mut pv.key)
+	pv.key.free()
 	// sets flag to finish
 	pv.done = true
 }
@@ -146,7 +155,7 @@ mut:
 	key []u8
 }
 
-// new_from_bytes creates a new Curve25519 public key from provided bytes.
+// new_from_bytes creates a new Curve25519 public key from a copy of the provided bytes.
 pub fn PublicKey.new_from_bytes(bytes []u8) !&PublicKey {
 	if bytes.len != point_size {
 		return error('PublicKey.new: bad bytes length')
@@ -165,9 +174,9 @@ pub fn PublicKey.new_from_bytes(bytes []u8) !&PublicKey {
 		return error('PublicKey.new: get zeros bytes')
 	}
 
-	// otherwise, we can return it
+	// otherwise, we can return it. It is a copy, so later changes to bytes dont change the key.
 	return &PublicKey{
-		key: bytes
+		key: bytes[..point_size].clone()
 	}
 }
 
@@ -260,111 +269,9 @@ pub fn derive_shared_secret(mut local PrivateKey, remote PublicKey, opt SharedOp
 // outputs are 32-bytes length (for X25519).
 // scalar can be generated at random, for example with `crypto.rand` and point should
 // be either `base_point` or the output of another `x25519` call.
-@[direct_array_access]
+// scalar is not changed: the bits that RFC 7748 fixes are set and cleared while it is read.
 pub fn x25519(mut scalar []u8, point []u8) ![]u8 {
-	// likes the previous comment, we add zeroes point check here
-	// and reject if it happen.
-	if is_zero(point) || is_zero(scalar) {
-		return error('x25519: unallowed zeros/scalar point')
-	}
-	mut dst := []u8{len: 32}
-	// we do bytes clamping here, to make sure scalar was ready to use
-	clamp(mut scalar)!
-	return x25519_generic(mut dst, mut scalar, point)
-}
-
-@[direct_array_access; inline]
-fn x25519_generic(mut dst []u8, mut scalar []u8, point []u8) ![]u8 {
-	// we dont check arrays length here, its has been checked
-	// on the underlying scalar_mult routine
-	if is_base_point(point) {
-		scalar_base_mult(mut dst, mut scalar)!
-		// check for base_point result
-		if is_base_point(dst) {
-			return error('dst: get base_point')
-		}
-	} else {
-		scalar_mult(mut dst, mut scalar, point)!
-		// check for zeros point result
-		if is_zero_point(dst) {
-			return error('bad input point: low order point')
-		}
-	}
-	return dst
-}
-
-// scalar_base_mult performs scalar * base_point
-@[direct_array_access]
-fn scalar_base_mult(mut dst []u8, mut scalar []u8) ! {
-	scalar_mult(mut dst, mut scalar, base_point)!
-}
-
-// scalar_mult performs scalar multiplicatipn (scalar * point) on the curve25519 curve.
-// for performance reason, scalar marked as mutable.
-// scalar_mult is the main routine to perform scalar multiplication
-// between scalar key and point on the curve25519 curve.
-@[direct_array_access; inline]
-fn scalar_mult(mut dst []u8, mut scalar []u8, point []u8) ! {
-	if dst.len != point_size {
-		return error('bad dst length')
-	}
-	if scalar.len != scalar_size {
-		return error('scalar.lenght != 32')
-	}
-	if point.len != point_size {
-		return error('point.lenght != 32')
-	}
-	// Note: we  dont clamping scalar here, and responsible to the caller
-	// to do the clamping. Its assumed scalar has been clamped.
-	mut x1 := edwards25519.Element{}
-	mut x2 := edwards25519.Element{}
-	mut z2 := edwards25519.Element{}
-	mut x3 := edwards25519.Element{}
-	mut z3 := edwards25519.Element{}
-	mut tmp0 := edwards25519.Element{}
-	mut tmp1 := edwards25519.Element{}
-
-	x1.set_bytes(point[..])!
-	x2.one()
-	x3.set(x1)
-	z3.one()
-
-	mut swap := 0
-	for pos := 254; pos >= 0; pos-- {
-		mut b := scalar[pos / 8] >> u32(pos & 7)
-		b &= 1
-		swap = swap ^ int(b)
-		x2.swap(mut x3, swap)
-		z2.swap(mut z3, swap)
-		swap = int(b)
-
-		tmp0.subtract(x3, z3)
-		tmp1.subtract(x2, z2)
-		x2.add(x2, z2)
-		z2.add(x3, z3)
-		z3.multiply(tmp0, x2)
-		z2.multiply(z2, tmp1)
-		tmp0.square(tmp1)
-		tmp1.square(x2)
-		x3.add(z3, z2)
-		z2.subtract(z3, z2)
-		x2.multiply(tmp1, tmp0)
-		tmp1.subtract(tmp1, tmp0)
-		z2.square(z2)
-
-		z3.mult_32(tmp1, 121666)
-		x3.square(x3)
-		tmp0.add(tmp0, z3)
-		z3.multiply(x1, z2)
-		z2.multiply(tmp1, tmp0)
-	}
-
-	x2.swap(mut x3, swap)
-	z2.swap(mut z3, swap)
-
-	z2.invert(z2)
-	x2.multiply(x2, z2)
-	copy(mut dst, x2.bytes())
+	return current.x25519(scalar, point)
 }
 
 // Utility helpers

@@ -9,8 +9,8 @@ import v.types
 import v.util
 import v.workers
 
-const comptime_unsupported_late_generic_call = '__v3_comptime_unsupported_late_generic_call'
-const comptime_method_selector_marker = '__v3_comptime_method_selector'
+const comptime_unsupported_late_generic_call = '__v_comptime_unsupported_late_generic_call'
+const comptime_method_selector_marker = '__v_comptime_method_selector'
 const comptime_int_literal_type_id = source_type_id('int literal')
 const comptime_float_literal_type_id = source_type_id('float literal')
 const comptime_typ_member_id = source_type_id('typ')
@@ -3250,7 +3250,7 @@ fn (t &Transformer) subst_method_param_cond(cond string, var_name string, method
 				"''"
 			} else {
 				// Missing slots must not accidentally match a real type such as `void`.
-				'__v3_missing_method_param_type'
+				'__v_missing_method_param_type'
 			}
 			result = result[..start] + replacement + result[member_end..]
 			offset = start + replacement.len
@@ -3421,7 +3421,42 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 	}
 	enum_name := source_type_name(enum_name_id)
 	mut cur_mod := ''
-	for idx in 0 .. t.a.nodes.len {
+	mut scan_from := 0
+	// Enum, file and module nodes are top-level declarations: read the nodes the
+	// checker indexed through its index (same nodes, same order), then the nodes
+	// appended after them. An index that turns out not to be ordered within the
+	// nodes it covers is abandoned for a walk of every node, as before it was read.
+	if !isnil(t.tc) && t.tc.top_level_idx.len > 0 && t.tc.top_level_idx_nodes_len > 0
+		&& t.tc.top_level_idx_nodes_len <= t.a.nodes.len {
+		covered := t.tc.top_level_idx_nodes_len
+		mut previous := -1
+		mut ordered := true
+		for idx in t.tc.top_level_idx {
+			if idx <= previous || idx >= covered {
+				ordered = false
+				break
+			}
+			previous = idx
+			kind := t.a.nodes[idx].kind
+			if kind == .file {
+				cur_mod = ''
+			} else if kind == .module_decl {
+				cur_mod = t.a.nodes[idx].value
+			} else if kind == .enum_decl {
+				if values := t.enum_decl_value_metas_at(idx, cur_mod, enum_name, checked_enum,
+					checked_values)
+				{
+					return values
+				}
+			}
+		}
+		if ordered {
+			scan_from = covered
+		} else {
+			cur_mod = ''
+		}
+	}
+	for idx in scan_from .. t.a.nodes.len {
 		kind := t.a.nodes[idx].kind
 		if kind == .file {
 			cur_mod = ''
@@ -3431,92 +3466,106 @@ fn (t &Transformer) enum_decl_value_metas(enum_name_id u32) []EnumValueMeta {
 			cur_mod = t.a.nodes[idx].value
 			continue
 		}
-		if kind != .enum_decl { continue }
-		// This helper only reads AST nodes while the borrow is live.
-		node := unsafe { &t.a.nodes[idx] }
-		qualified := if qualifies_names(cur_mod) {
-			'${cur_mod}.${node.value}'
-		} else {
-			node.value
+		if kind != .enum_decl {
+			continue
 		}
-		if enum_name != qualified && (checked_enum || enum_name != node.value) { continue }
-		qualified_id := source_type_id(qualified)
-		is_flag := node.typ_text() == 'flag'
-		mut fields := []EnumDeclFieldValue{}
-		mut field_exprs := map[string]NodeId{}
-		for i in 0 .. node.children_count {
-			f := t.a.child_node(node, i)
-			if f.kind != .enum_field { continue }
-			expr_id := if f.children_count > 0 { t.first_child(f) } else { NodeId(-1) }
-			fields << EnumDeclFieldValue{
-				name:       f.value
-				expr_id:    expr_id
-				attrs:      f.generic_params().clone()
-				attr_kinds: f.attribute_kinds_id()
-				file_id:    f.pos.id
-			}
-			if expr_id >= 0 {
-				field_exprs[f.value] = expr_id
-			}
+		if values := t.enum_decl_value_metas_at(idx, cur_mod, enum_name, checked_enum, checked_values) {
+			return values
 		}
-		mut values := []EnumValueMeta{}
-		mut field_values := map[string]i64{}
-		mut resolving := map[string]bool{}
-		mut next_val := i64(0)
-		mut next_from_c := false
-		for f in fields {
-			mut val := next_val
-			mut from_c := next_from_c
-			mut materialized_value := i64(0)
-			mut has_materialized_value := false
-			if checked_value := checked_values[f.name] {
-				materialized_value = i64(checked_value)
-				has_materialized_value = true
-				from_c = false
-				if is_flag {
-					val = enum_flag_value_index(u64(checked_value)) or { next_val }
-				} else {
-					val = materialized_value
-				}
-			} else if !isnil(t.tc) {
-				from_c = true
-			} else if f.expr_id >= 0 {
-				if ev := t.enum_field_int_value_with_enum(f.expr_id, cur_mod, qualified_id, mut field_values, field_exprs, mut resolving) {
-					val = ev
-					from_c = false
-				} else {
-					from_c = true
-				}
-			}
-			if !from_c {
-				field_values[f.name] = val
-			}
-			values << EnumValueMeta{
-				name:                f.name
-				value_from_c:        from_c
-				value:               if has_materialized_value {
-					materialized_value
-				} else if is_flag {
-					i64(u64(1) << u64(val))
-				} else {
-					val
-				}
-				attrs:               f.attrs.clone()
-				attr_kinds:          f.attr_kinds
-				attribute_file_id:   f.file_id
-				attribute_module_id: if f.attrs.len > 0 {
-					source_type_id(cur_mod)
-				} else {
-					u32(0)
-				}
-				enum_name:           qualified_id
-			}
-			next_val = val + 1
-			next_from_c = from_c
-		}
-		return values
 	}
 	return []EnumValueMeta{}
+}
+
+// enum_decl_value_metas_at is enum_decl_value_metas for the enum declaration at
+// `idx`, declared in `cur_mod`: none when it is not the requested enum.
+fn (t &Transformer) enum_decl_value_metas_at(idx int, cur_mod string, enum_name string, checked_enum bool, checked_values map[string]i64) ?[]EnumValueMeta {
+	// This helper only reads AST nodes while the borrow is live.
+	node := unsafe { &t.a.nodes[idx] }
+	qualified := if cur_mod.len > 0 && cur_mod != 'main' && cur_mod != 'builtin' {
+		'${cur_mod}.${node.value}'
+	} else {
+		node.value
+	}
+	if enum_name != qualified && (checked_enum || enum_name != node.value) {
+		return none
+	}
+	qualified_id := flat.source_type_id(qualified)
+	is_flag := node.typ_text() == 'flag'
+	mut fields := []EnumDeclFieldValue{}
+	mut field_exprs := map[string]flat.NodeId{}
+	for i in 0 .. node.children_count {
+		f := t.a.child_node(node, i)
+		if f.kind != .enum_field {
+			continue
+		}
+		expr_id := if f.children_count > 0 { t.a.child(f, 0) } else { flat.NodeId(-1) }
+		fields << EnumDeclFieldValue{
+			name:       f.value
+			expr_id:    expr_id
+			attrs:      f.generic_params().clone()
+			attr_kinds: f.attribute_kinds_id()
+			file_id:    f.pos.id
+		}
+		if int(expr_id) >= 0 {
+			field_exprs[f.value] = expr_id
+		}
+	}
+	mut values := []EnumValueMeta{}
+	mut field_values := map[string]i64{}
+	mut resolving := map[string]bool{}
+	mut next_val := i64(0)
+	mut next_from_c := false
+	for f in fields {
+		mut val := next_val
+		mut from_c := next_from_c
+		mut materialized_value := i64(0)
+		mut has_materialized_value := false
+		if checked_value := checked_values[f.name] {
+			materialized_value = i64(checked_value)
+			has_materialized_value = true
+			from_c = false
+			if is_flag {
+				val = enum_flag_value_index(u64(checked_value)) or { next_val }
+			} else {
+				val = materialized_value
+			}
+		} else if !isnil(t.tc) {
+			from_c = true
+		} else if int(f.expr_id) >= 0 {
+			if ev := t.enum_field_int_value_with_enum(f.expr_id, cur_mod, qualified_id, mut field_values, field_exprs, mut resolving) {
+				val = ev
+				from_c = false
+			} else {
+				from_c = true
+			}
+		}
+		if !from_c {
+			field_values[f.name] = val
+		}
+		values << EnumValueMeta{
+			name:                f.name
+			value_from_c:        from_c
+			value:               if has_materialized_value {
+				materialized_value
+			} else if is_flag {
+				i64(u64(1) << u64(val))
+			} else {
+				val
+			}
+			attrs:               f.attrs.clone()
+			attr_kinds:          f.attr_kinds
+			attribute_file_id:   f.file_id
+			attribute_module_id: if f.attrs.len > 0 {
+				flat.source_type_id(cur_mod)
+			} else {
+				u32(0)
+			}
+			enum_name:           qualified_id
+		}
+		next_val = val + 1
+		next_from_c = from_c
+	}
+	return values
 }
 
 fn enum_flag_value_index(value u64) ?i64 {
@@ -4126,14 +4175,14 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		// The marker can share its loop-variable leaf with the discarded generic
 		// template. The marker itself is sufficient to recover the variant type
 		// after that leaf has been pruned.
 		if member := t.variant_type_member(t.first_child(node), var_name, true) {
 			target_id := t.variant_member_type(member, item)
 
-			return if node.value == '__v3_comptime_new' {
+			return if node.value == '__v_comptime_new' {
 				t.comptime_new_value(target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -5100,11 +5149,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := t.comptime_field_type_accessor(t.first_child(node), var_name, fm) or {
 			return t.clone_field_subst_children(node, var_name, fm, inner_vars)
 		}
-		return if node.value == '__v3_comptime_new' {
+		return if node.value == '__v_comptime_new' {
 			t.comptime_new_value(target)
 		} else {
 			t.comptime_zero_value(target)
@@ -5141,9 +5190,9 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if node.kind == .call && node.children_count == 2 {
 		callee := t.first_child_node(node)
 		arg := t.a.child_node(node, 1)
-		if callee.kind == .ident && callee.value == '__v3_isreftype' && arg.kind == .ident
+		if callee.kind == .ident && callee.value == '__v_isreftype' && arg.kind == .ident
 			&& arg.value == var_name {
-			return t.make_call('__v3_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
+			return t.make_call('__v_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
 		}
 	}
 	if node.kind == .ident && node.value == var_name { return t.make_field_data_literal(fm) }

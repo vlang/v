@@ -249,21 +249,41 @@ fn test_vector_pair_copy_preserves_tail_and_unaligned_slot() {
 	]
 }
 
+fn test_zero_aggregate_loops_over_large_vector_fills() {
+	mut m := ssa.Module.new()
+	large_array := m.type_store.get_array(m.type_store.get_int(64), 4097)
+	mut g := Gen.new(m)
+	g.emit_zero_aggregate(9, large_array, 0)
+	// 64 iterations of 512 bytes, then one word at the advanced pointer.
+	assert g.text_words.len == 23
+	assert g.text_words[0] == 0x4f00e410
+	assert g.text_words[1] == asm_mov_reg(Reg(12), Reg(9))
+	assert g.text_words[2] == asm_movz(Reg(13), 64)
+	for i in 0 .. 16 {
+		assert g.text_words[3 + i] == asm_stp_q_offset(16, 16, Reg(12), i32(i * 2))
+	}
+	assert g.text_words[19] == asm_add_imm(Reg(12), Reg(12), 512)
+	assert g.text_words[20] == asm_sub_imm(Reg(13), Reg(13), 1)
+	assert g.text_words[21] == asm_cbnz(Reg(13), -18)
+	assert g.text_words[22] == asm_str_imm(xzr, Reg(12), 0)
+}
+
 fn test_zero_aggregate_uses_address_fallback_past_immediate_range() {
 	mut m := ssa.Module.new()
 	i64_type := m.type_store.get_int(64)
 	large_array := m.type_store.get_array(i64_type, 4097)
 	mut g := Gen.new(m)
+	g.freestanding = true
 	g.emit_zero_aggregate(9, large_array, 0)
 	g.materialize_text()
-	// A zero vector and 32 pair stores cover the first 128 words.
+	// Without SIMD, 32 integer pairs cover the first 64 words.
 	pairs := 32
-	singles := 4096 - 4 * pairs
-	assert g.macho.text_data.len == (1 + pairs + singles + 3) * 4
-	assert read_u32_le(g.macho.text_data, 0) == 0x4f00e410
-	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_stp_q_offset(16, 16, Reg(9), 62)
-	assert read_u32_le(g.macho.text_data, (pairs + 1) * 4) == asm_str_imm(xzr, Reg(9), 128)
-	assert read_u32_le(g.macho.text_data, (pairs + singles) * 4) == asm_str_imm(xzr, Reg(9), 4095)
+	singles := 4096 - 2 * pairs
+	assert g.macho.text_data.len == (pairs + singles + 3) * 4
+	assert read_u32_le(g.macho.text_data, 0) == asm_stp_offset(xzr, xzr, Reg(9), 0)
+	assert read_u32_le(g.macho.text_data, (pairs - 1) * 4) == asm_stp_offset(xzr, xzr, Reg(9), 62)
+	assert read_u32_le(g.macho.text_data, pairs * 4) == asm_str_imm(xzr, Reg(9), 64)
+	assert read_u32_le(g.macho.text_data, (pairs + singles - 1) * 4) == asm_str_imm(xzr, Reg(9), 4095)
 	last := g.macho.text_data.len - 4
 	assert read_u32_le(g.macho.text_data, last) == asm_str(xzr, Reg(11))
 }
@@ -347,7 +367,7 @@ fn test_madd_folds_only_adjacent_single_use_full_width_products() {
 	}
 }
 
-fn test_indirect_return_pairs_words_and_copies_tail() {
+fn test_indirect_return_copies_three_words_with_ld1_st1() {
 	mut m := ssa.Module.new()
 	word := m.type_store.get_int(64)
 	typ := m.type_store.get_tuple([word, word, word])
@@ -363,12 +383,10 @@ fn test_indirect_return_pairs_words_and_copies_tail() {
 	g.cur_func_sret_offset = -8
 	g.set_stack_slot(arg, -32)
 	g.gen_instr(ret)
-	assert g.text_words[..5] == [
+	assert g.text_words[..3] == [
 		asm_ldr_imm(Reg(9), sp, 3),
-		asm_ldp_offset(Reg(10), Reg(11), fp, -4),
-		asm_stp_offset(Reg(10), Reg(11), Reg(9), 0),
-		asm_ldr_imm(Reg(10), sp, 2),
-		asm_str_imm(Reg(10), Reg(9), 2),
+		u32(0x0c4063f0), // ld1 {v16.1d-v18.1d}, [sp]
+		u32(0x0c006130), // st1 {v16.1d-v18.1d}, [x9]
 	]
 }
 
@@ -423,9 +441,11 @@ fn test_aggregate_copy_uses_vector_pairs_and_preserves_tails() {
 	]
 	g.text_words.clear()
 	g.emit_aggregate_words(9, -64, 8, false)
-	assert g.text_words.len == 4
-	assert g.text_words[2] == 0xad7f47b0 // ldp q16, q17, [fp, #-32]
-	assert g.text_words[3] == 0xad014530 // stp q16, q17, [x9, #32]
+	assert g.text_words == [
+		asm_sub_imm(Reg(12), fp, 64),
+		u32(0x4c402190), // ld1 {v16.16b-v19.16b}, [x12]
+		u32(0x4c002130), // st1 {v16.16b-v19.16b}, [x9]
+	]
 	g.text_words.clear()
 	g.emit_aggregate_words(9, -40, 4, true)
 	assert g.text_words.len == 4
@@ -437,17 +457,35 @@ fn test_aggregate_copy_uses_vector_pairs_and_preserves_tails() {
 	assert g.text_words[0] == asm_ldp_offset(Reg(10), Reg(11), Reg(9), 0)
 }
 
+fn test_vector_group_copies_exact_descriptor_sizes() {
+	mut m := ssa.Module.new()
+	mut g := Gen.new(m)
+	g.stack_size = 64
+	g.emit_aggregate_words(9, -64, 3, true)
+	assert g.text_words == [u32(0x0c406130), 0x0c0063f0]
+	g.text_words.clear()
+	g.emit_aggregate_words(9, -64, 6, false)
+	assert g.text_words == [u32(0x4c4063f0), 0x4c006130]
+}
+
 fn test_aggregate_copy_stops_before_vector_pair_offset_wraps() {
 	mut m := ssa.Module.new()
 	mut g := Gen.new(m)
 	g.stack_size = 1040
 	g.emit_aggregate_words(9, -1040, 129, true)
-	// One address calculation, 32 vector pairs each way, one scalar tail.
-	assert g.text_words.len == 67
-	assert g.text_words[63] == 0xad5f4530 // ldp q16, q17, [x9, #992]
-	assert g.text_words[64] == 0xad1f4590 // stp q16, q17, [x12, #992]
-	assert g.text_words[65] == asm_ldr_imm(Reg(10), Reg(9), 128)
-	assert g.text_words[66] == asm_str_imm(Reg(10), sp, 128)
+	// Four iterations advance both scratch pointers by 1024 bytes in total.
+	assert g.text_words.len == 15
+	assert g.text_words[0] == asm_sub_imm(Reg(12), fp, 1040)
+	assert g.text_words[1] == asm_mov_reg(Reg(13), Reg(9))
+	assert g.text_words[2] == asm_movz(Reg(10), 4)
+	for i in 0 .. 4 {
+		assert g.text_words[3 + i * 2] == 0x4cdf21b0 // ld1 {v16.16b-v19.16b}, [x13], #64
+		assert g.text_words[4 + i * 2] == 0x4c9f2190 // st1 {v16.16b-v19.16b}, [x12], #64
+	}
+	assert g.text_words[11] == asm_sub_imm(Reg(10), Reg(10), 1)
+	assert g.text_words[12] == asm_cbnz(Reg(10), -9)
+	assert g.text_words[13] == asm_ldr_imm(Reg(10), Reg(13), 0)
+	assert g.text_words[14] == asm_str_imm(Reg(10), Reg(12), 0)
 }
 
 fn test_aggregate_bitcast_copies_every_word() {
@@ -463,8 +501,10 @@ fn test_aggregate_bitcast_copies_every_word() {
 	g.set_stack_slot(source, -16)
 	g.set_stack_slot(result, -32)
 	g.gen_instr(result)
-	g.materialize_text()
-	assert g.macho.text_data.len == 16
+	assert g.text_words == [
+		asm_ldp_offset(Reg(8), Reg(9), fp, -2),
+		asm_stp_offset(Reg(8), Reg(9), fp, -4),
+	]
 }
 
 fn test_large_c_variadic_aggregate_passes_its_address() {
@@ -855,11 +895,9 @@ fn test_leaf_uses_incoming_argument_and_extended_load_across_edge() {
 		g.gen_func(f)
 		assert g.stack_size == 0
 		assert g.macho.unwind_saved_pairs['_extend'] == unwind_frameless
-		assert g.text_words.len == 3
-		assert g.text_words.last() == asm_ret()
-		start := g.block_offset(done)? / 4
-		load := if signed { asm_ldrsw(Reg(14), Reg(0)) } else { asm_ldr_w(Reg(14), Reg(0)) }
-		assert g.text_words[start..start + 2] == [load, asm_mov_reg(Reg(0), Reg(14))]
+		assert g.block_offset(done)? == 0
+		load := if signed { asm_ldrsw(Reg(0), Reg(0)) } else { asm_ldr_w(Reg(0), Reg(0)) }
+		assert g.text_words == [load, asm_ret()]
 	}
 }
 
@@ -897,4 +935,26 @@ fn test_local_aggregate_forwarding_excludes_c_calls() {
 		g.gen_func(f)
 		assert (g.stack_slot(value)? == g.alloca_slot(local)?) == !external
 	}
+}
+
+fn test_darwin_c_variadic_float32_is_promoted_before_storing() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{ os: 'macos', arch: 'arm64' }
+	f32_type := m.type_store.get_float(32)
+	external := m.new_function('printf', ssa.TypeID(0))
+	m.funcs[external].is_c_extern = true
+	m.funcs[external].is_variadic = true
+	m.funcs[external].variadic_start = 1
+	callee := m.add_value(.func_ref, ssa.TypeID(0), 'printf', external)
+	caller := m.new_function('caller', ssa.TypeID(0))
+	block := m.add_block(caller, 'entry')
+	format := m.add_value(.constant, m.type_store.get_int(64), '0', 0)
+	value := m.add_value(.constant, f32_type, '1.5', 0)
+	call := m.add_instr(.call, block, ssa.TypeID(0), [callee, format, value])
+	mut g := Gen.new(m)
+	g.reset_value_slots(&m.funcs[caller])
+	g.gen_call(int(call), m.instrs[m.values[call].index])
+	assert asm_fcvt_d_s(16, 16) in g.text_words
+	assert asm_fmov_x_d(Reg(8), 16) in g.text_words
+	assert asm_str(Reg(8), sp) in g.text_words
 }

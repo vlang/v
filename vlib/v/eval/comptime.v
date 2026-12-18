@@ -2,6 +2,7 @@ module eval
 
 import strconv
 import v.flat
+import v.token
 import v.types as vtypes
 import v.util
 
@@ -424,9 +425,11 @@ fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value 
 }
 
 fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source_type u32) !Value {
-	// Division and shifts use typed runtime helpers. Other scalar arithmetic
-	// keeps C's integer promotions until a conversion boundary is reached.
-	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power] {
+	// Division and shifts use typed runtime helpers. Cgen wraps `+`, `-` and `*` on
+	// i8, u8, i16 and u16 in their own type. Other scalar arithmetic keeps C's integer
+	// promotions until a conversion boundary is reached.
+	typ := if op in [.div, .mod, .left_shift, .right_shift, .right_shift_unsigned, .power]
+		|| (op in [.plus, .minus, .mul] && source_type != flat.source_type_char) {
 		source_type
 	} else {
 		comptime_promoted_integer_type(source_type)
@@ -505,7 +508,13 @@ fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source
 
 fn (e &Eval) comptime_prefix(op flat.Op, value Value, source_type u32) !Value {
 	if !e.comptime_mode { return e.apply_prefix(op, value) }
-	typ := comptime_promoted_integer_type(e.comptime_numeric_type(source_type))
+	// Cgen wraps a negation or complement of i8, u8, i16 and u16 in its own type.
+	numeric_type := e.comptime_numeric_type(source_type)
+	typ := if numeric_type == flat.source_type_char {
+		comptime_promoted_integer_type(numeric_type)
+	} else {
+		numeric_type
+	}
 	if value is i64 && comptime_is_integer_type(typ) && op in [.minus, .bit_not] {
 		result := if op == .minus { i64(u64(0) - u64(value)) } else { ~value }
 		return Value(e.comptime_integer_cast(result, typ))
@@ -988,4 +997,31 @@ fn (mut e Eval) exec_comptime_if(node &flat.Node) !FlowSignal {
 	selected := if e.comptime_type_condition(node.value)! { 0 } else { 1 }
 	if selected >= node.children_count { return normal_flow() }
 	return e.exec_stmt(e.child(node, selected))
+}
+
+fn (mut e Eval) add_comptime_field(builder u32, node &flat.Node) ! {
+	if node.children_count != 3 {
+		return error('vmeta: `add_field` expects a name and a type')
+	}
+	name := e.eval_expr(e.child(node, 1))!
+	if name !is string {
+		return error('vmeta: field name must be a string')
+	}
+	if name.len == 0 || name == '_' || token.Token.from_string_tinyv(name) != .name {
+		return error('vmeta: invalid field name `${name}`')
+	}
+	for i, ch in name {
+		if !ch.is_letter() && ch != `_` && (i == 0 || !ch.is_digit()) {
+			return error('vmeta: invalid field name `${name}`')
+		}
+	}
+	typ := e.eval_expr(e.child(node, 2))!
+	if typ !is TypeValue { return error('vmeta: expected a field type') }
+	if typ.name == builder {
+		return error('vmeta: a struct cannot contain itself')
+	}
+	if name in e.comptime_structs[builder] {
+		return error('vmeta: duplicate field `${name}`')
+	}
+	e.comptime_structs[builder][name] = typ.name
 }

@@ -256,9 +256,13 @@ and left alone; see `v skills update` below.
 
 ## Project-local compiler versions with `.vvmrc`
 
-If a project contains a `.vvmrc` file, commands like `v run .`, `v run file.v`,
-or `v file.v` will try to find and delegate to the requested V compiler version.
-This makes it easier to keep a project pinned to a known compiler release.
+If a project contains a `.vvmrc` file, V delegates the complete command to the
+requested compiler before dispatching tools. Builds, `run`, `test`, `fmt`, `vet`,
+`doc`, and other tools therefore use the project's compiler version.
+Commands that report on or maintain the running compiler and its modules ignore
+the pin and always use the running compiler: `version`, `doctor`, `up`, `self`,
+`symlink`, `wipe-cache`, and the module commands such as `install`, `update`,
+`list`, and `remove`.
 
 The file should contain one version per project, for example:
 
@@ -271,6 +275,11 @@ Both `0.4.12` and `v0.4.12` are accepted. The special aliases `latest` and
 
 V searches for `.vvmrc` from the target path upward and stops at repository and
 project boundaries such as `.git`, `.hg`, `.svn`, and `.v.mod.stop`.
+With no target path, the search starts in the working directory. The nearest
+`.vvmrc` wins, including in nested projects. A pin matching the running compiler
+uses it directly. A missing pinned compiler stops the command with an error.
+Install the requested compiler before retrying, or set `V_SKIP_VVMRC=1` to
+explicitly use the running compiler.
 
 ## The default compiler
 
@@ -306,7 +315,7 @@ statement expressions in ordinary generated source produce a diagnostic; macro d
 are not checked. These builds use a complete generated
 translation unit rather than split cached modules. Full pedantic C89 support remains incomplete:
 V's 64-bit integers, mixed declarations and several other constructs require later standards
-or compiler extensions. See [GNU extension limits](../docs/gnu-extensions.md).
+or compiler extensions. See [GNU extension limits](gnu-extensions.md).
 
 Compiler versions differ in the standards they implement. GCC/Clang receive the selected spelling.
 MSVC uses its C11/C17 switches and warns when C23 is mapped to C17. TinyCC maps requested
@@ -493,6 +502,7 @@ argument, e.g. `v new abc`.
     * [Stack and Heap](#stack-and-heap)
     * [Ownership](ownership.md)
 * [ORM](#orm)
+* [Dependency Injection](#dependency-injection)
 * [Writing documentation](#writing-documentation)
     * [Newlines in Documentation Comments](#newlines-in-documentation-comments)
 
@@ -516,6 +526,26 @@ argument, e.g. `v new abc`.
     * [Publish package](#publish-package)
 * [Advanced Topics](#advanced-topics)
     * [Attributes](#attributes)
+    * [Metaprogramming](#metaprogramming)
+        * [Running the examples](#running-the-examples)
+        * [Explicit compile-time expressions](#explicit-compile-time-expressions)
+        * [Compile-time functions](#compile-time-functions)
+        * [Conditional and short-circuit evaluation](#conditional-and-short-circuit-evaluation)
+        * [Compile-time validation](#compile-time-validation)
+        * [Computed array sizes and enum values](#computed-array-sizes-and-enum-values)
+        * [Generating lookup tables](#generating-lookup-tables)
+        * [Constructing arrays, maps and structs](#constructing-arrays-maps-and-structs)
+        * [Compile-time receiver methods](#compile-time-receiver-methods)
+        * [Compile-time closures](#compile-time-closures)
+        * [Compile-time generic functions](#compile-time-generic-functions)
+        * [Options and results during compilation](#options-and-results-during-compilation)
+        * [Compile-time custom errors](#compile-time-custom-errors)
+        * [Calling imported functions at compile time](#calling-imported-functions-at-compile-time)
+        * [Target layouts and static type queries](#target-layouts-and-static-type-queries)
+        * [Enum identity in compile-time type checks](#enum-identity-in-compile-time-type-checks)
+        * [Compile-time numeric behavior](#compile-time-numeric-behavior)
+        * [Compile-time strings and custom conversion](#compile-time-strings-and-custom-conversion)
+        * [Compile-time diagnostics and limits](#compile-time-diagnostics-and-limits)
     * [Conditional compilation](#conditional-compilation)
         * [Compile time pseudo variables](#compile-time-pseudo-variables)
         * [Compile time reflection](#compile-time-reflection)
@@ -595,6 +625,11 @@ a byte order mark outside a string or comment elsewhere in the file is rejected.
 Congratulations - you just wrote and executed your first V program!
 
 You can compile a program without execution with `v hello.v`.
+For a project directory, V normally names the executable after the directory.
+If the default executable path is a directory, V adds `.out` before any Windows `.exe`
+suffix until the path no longer names a directory. For example, on Linux, `v app/`
+writes `app/app.out` when `app/app/` exists.
+Use `-o` to choose a specific output path.
 See `v help` for all supported commands.
 
 From the example above, you can see that functions are declared with the `fn` keyword.
@@ -937,7 +972,9 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 > [!NOTE]
 > `int` is a platform-width signed integer: 64 bits on 64-bit targets and 32 bits on 32-bit
 > targets. Use `i32` or `i64` when you need a fixed width.
-> Integer literal casts to `int` are checked against the target platform's width.
+> Integer literals inferred as `int` or cast to `int` must fit the target platform's width.
+> For example, `n := 2147483648` is valid on a 64-bit target. On a 32-bit target, use
+> `n := i64(2147483648)`.
 > Native ARM64 builds use the same platform width for `int`, `min_int`, and `max_int`.
 > `uint` has the same width and is unsigned.
 
@@ -945,6 +982,8 @@ voidptr // this one is mostly used for [C interoperability](#v-and-c)
 Use `uint` for pointer addresses and C `size_t` values to preserve
 the full unsigned range. Existing spellings still compile with deprecation warnings.
 Pointer subtraction returns `int`, including in translated C code.
+An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
+and `true` for every other value.
 
 ### 128-bit integers
 
@@ -1474,6 +1513,9 @@ f2 := 456e+2 // 45600
 
 At runtime, integer arithmetic wraps on overflow, a shift by the bit width or more gives `0`,
 and a cast to a smaller integer type keeps the low bits.
+By default, dividing the minimum signed integer by `-1` returns that minimum value,
+and the corresponding remainder is `0`. Integer division and remainder by zero panic at runtime.
+These rules also apply to `/=` and `%=`.
 String interpolation preserves that integer width before formatting a wrapped result.
 
 Known excessive literal counts for `<<` and `>>` are rejected at compile time. For a direct
@@ -1849,6 +1891,9 @@ There are further built-in methods for arrays:
 * `a.insert(i, val)` inserts a new element `val` at index `i` and
   shifts all following elements to the right
 * `a.insert(i, [3, 4, 5])` inserts several elements
+* On the C backend, `a.try_push(val)` appends one element and `a.try_insert(i, val)` inserts
+  one element without growing the array. Both return `false` and leave the array unchanged
+  if it is full or is a slice. Insertion also fails if `i` is outside `0` through `a.len`.
 * `a.prepend(val)` inserts a value at the beginning, equivalent to `a.insert(0, val)`
 * `a.prepend(arr)` inserts elements of array `arr` at the beginning
 * `a.trim(new_len)` shortens the array to `new_len` elements. It panics for negative lengths
@@ -1899,7 +1944,9 @@ users.sort(a.name > b.name) // reverse sort by User.name string field
 ```
 
 V also supports custom sorting, through the `sort_with_compare` array method.
-Which expects a comparing function which will define the sort order.
+The comparison function takes two pointers to the array element type and returns an `int`.
+For arrays of pointers, an inline comparator can also take the pointer elements
+directly as `mut` parameters.
 Useful for sorting on multiple fields at the same time by custom sorting rules.
 The code below sorts the array ascending on `name` and descending `age`.
 
@@ -2097,14 +2144,18 @@ receives strings even when `values` is a generic array.
 Mapping a fixed size array preserves its length and uses the mapping expression or function
 return type as its element type. Filtering still produces a dynamic array.
 
-V also supports arrays with fixed size. Unlike ordinary arrays, their
-length is constant. You cannot append elements to them, nor shrink them.
+V also supports arrays with fixed size. Calling `sorted()` on a fixed size array
+returns a new ordinary array. Unlike ordinary arrays, fixed size arrays have a
+constant length. You cannot append elements to them, nor shrink them.
 You can only modify their elements in place.
 
 Assigning a fixed size array to a new variable copies its elements. For example, given an
 immutable `a` of type `[4]u16`, you can change `b[0]` after `mut b := a` without changing `a[0]`.
 Elements that contain references can still share the data they point to.
 
+A type alias for a fixed size array accepts the same `init:` field as the underlying type.
+
+Fixed size arrays support `first()` and `last()` to read their first and last elements.
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
@@ -2131,6 +2182,8 @@ anums := fnums[..] // same as `anums := fnums[0..fnums.len]`
 println(anums) // => [1, 10, 100]
 println(typeof(anums).name) // => []int
 ```
+
+You can also index the value directly where a function returns a fixed size array.
 
 Whole fixed size arrays and their ranges can be passed to mutable array parameters.
 These arguments borrow the original elements, so writes through either the array parameter
@@ -2219,6 +2272,13 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Internal map methods, such as `get`, are private and cannot be passed as function values.
+Use indexing (`m[key]`) and the public map operations to access entries.
+
+On the C backend, `m.try_put(key, value)` updates a mutable map without growing or rehashing
+its storage. Updating an existing entry succeeds even when the map is full. If a new entry
+would require growth or rehashing, it returns `false` and leaves the map unchanged.
+The map still clones new string keys.
 
 ```v
 mut m := map[string]int{} // a map with `string` keys and `int` values
@@ -3029,8 +3089,8 @@ for i, name in names {
 The `for value in arr` form is used for going through elements of an array.
 If an index is required, an alternative form `for index, value in arr` can be used.
 
-Note that the value is read-only.
-If you need to modify the array while looping, you need to declare the element as mutable:
+The loop value is read-only by default. To modify elements while looping, declare both the
+array and the loop value as mutable. A slice used directly in `for mut` follows the same rule.
 
 ```v
 mut numbers := [0, 1, 2]
@@ -3422,12 +3482,13 @@ For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}
 
 #### Recovering from panics
 
-In a program that calls `recover()`, a panic runs the pending `defer` blocks of
-every function on the stack, newest first. Calling `recover()` directly in one
-of these blocks stops the panic, and returns its message. The function that
-deferred the block then runs its other deferred blocks, and returns normally,
-with the zero value of its result type. `recover()` itself works like `recover`
-in Go.
+On supported C backend targets (the default), in a program that calls
+`recover()`, a panic runs the pending `defer` blocks of every function on the
+stack, newest first. Calling `recover()` directly in one of these blocks stops
+the panic, and returns its message. The function that deferred the block then
+runs its other deferred blocks, and returns normally, with the zero value of its
+result type. This is how `recover` works in Go, except that Go runs the deferred
+calls of every panic.
 
 ```v
 fn parse_age(s string) int {
@@ -3453,14 +3514,21 @@ fn main() {
 directly in a deferred block that runs because of the panic (for example, in a
 function that such a block calls). A block can also run cleanup code without
 calling `recover()` itself: the panic then goes on to the callers, and if
-nothing recovers it, the program prints the message and exits once all deferred
-blocks ran. Runtime errors that panic, like an array index out of range, can be
-recovered as well. Signals, like a segmentation fault, cannot.
+nothing recovers it, the program prints the message and exits once all pending
+deferred blocks ran. Runtime errors that panic, like an array index out of range,
+can be recovered as well. Signals, like a segmentation fault, cannot.
 
-Any call to `recover()` that `main` can reach counts, even one in a branch that
-is never taken. With `-no-skip-unused`, such a call in a function that nothing calls
-counts too. In a program without one, a panic runs no deferred blocks: the
-program prints the message and exits.
+The compiler enables panic recovery if a function it keeps calls `recover()`
+or takes `recover` as a function value. The code need never run. For example,
+a call in a branch that is never taken still counts. The compiler keeps a
+function if the program calls it, takes it as a function value, or marks it
+with `@[markused]`.
+
+With `-no-skip-unused`, the compiler keeps every function. The module cache,
+enabled by default on supported targets, can also make a call to `recover()`
+in an unused function of an imported module count. Use `-nocache` to disable
+the cache. When panic recovery is disabled, a panic prints the message and
+exits without running deferred blocks.
 
 ### Goto
 
@@ -3769,7 +3837,10 @@ This only works for functions that take a struct for the last argument.
 > [!NOTE]
 > Note the `[params]` tag is used to tell V, that the trailing struct parameter
 > can be omitted *entirely*, so that you can write `button := new_button()`.
-> Without it, you have to specify *at least* one of the field names, even if it
+> A struct with `@[required]` fields still needs those fields. You can supply them
+> by name after skipping optional parameters, as in `configure(value: 1)` for
+> `fn configure(opt ?int, config Config)`.
+> Without the `[params]` tag, you have to specify *at least* one of the field names, even if it
 > has its default value, otherwise the compiler will produce this error message,
 > when you call the function with no parameters:
 > `error: expected 1 arguments, but got 0`.
@@ -4352,6 +4423,9 @@ Lambda expressions in V are small anonymous functions, defined using
 the `|variables| expression` syntax. Note: this syntax is valid only inside calls to higher
 order functions.
 
+An array method's lambda parameter has its own scope. Reusing an enclosing local's name in
+`map`, `filter`, `any`, `all`, or `count` does not change that local's value or type.
+
 Here are some examples:
 ```v
 mut a := [1, 2, 3]
@@ -4439,6 +4513,10 @@ println(c()) // 2
 println(c()) // 3
 ```
 
+On wasm32, the C backend reserves 256 trampoline slots per closure signature by default.
+Use `-d closure_pool_size=512` to raise that limit to 512. Releasing a closure makes its
+slot available again. Creating a closure when all its slots are in use causes a panic.
+
 A callback's captured values remain available while the callback is stored in a
 struct field, including when that field is assigned through a pointer to the struct.
 
@@ -4492,6 +4570,12 @@ The only guarantee is that 600 (from the body of `f`) will be printed after all 
 This *may* change in V 1.0 .
 
 ## References
+
+An unsafe cast such as `&[]u8(bytes)` takes the address of an addressable dynamic
+array's header, including when the array is declared through a type alias. Appending
+to that array updates the header seen through the reference. If the operand produces
+a temporary array value, such as an `if` or `match` expression, the cast allocates a
+separate header that can outlive the cast.
 
 Pointers to concrete values can be passed to optional interface parameters when their types
 implement the interface. The option contains an interface value referring to the original object.
@@ -4618,8 +4702,8 @@ Global variables can infer their types from constants, including constants initi
 Global pointers to fixed-array literals are initialized at startup, including nested elements
 computed by function calls.
 
-Constant values can never be changed. You can also declare a single
-constant separately:
+Constant values can never be changed. Returning a map constant by value copies its entries
+into a separate map. You can also declare a single constant separately:
 
 ```v
 const e = 2.71828
@@ -4797,6 +4881,7 @@ fn (c Color) str() string {
 ### Dumping expressions at runtime
 
 You can dump/trace the value of any V expression using `dump(expr)`.
+The expression and closing parenthesis can be on separate lines.
 For example, save this code sample as `factorial.v`, then run it with
 `v run factorial.v`:
 
@@ -5056,6 +5141,7 @@ println(int(color)) // prints 1
 ```
 
 The enum type can be any integer type, but can be omitted, if it is `int`: `enum Color {`.
+An enum backed by `u64` can use unsigned constant expressions such as `u64(1) << 63`.
 When a struct field expects an enum, its value can use the short `.field` form, including
 inside parentheses in a collapsed struct call argument.
 
@@ -5121,6 +5207,8 @@ enum Feature {
 ```
 
 Operations are not allowed on enum variables; they must be explicitly cast to `int`.
+String conversion uses the member name when one exists. A plain enum value with no
+matching member is formatted as a signed integer.
 
 Enums can have methods, just like structs.
 
@@ -5268,6 +5356,10 @@ You can see the complete
 [example here](https://github.com/vlang/v/tree/master/examples/function_types.v).
 
 ### Interfaces
+
+An array boxed in an interface retains aliases in its element type. If `type Number = int`,
+a boxed `[]Number` satisfies `value is []Number` and the corresponding `match` branch.
+This also applies to nested arrays and fixed-size arrays.
 
 A mutable interface alias can use `mut value as OtherInterface` when its source is mutable.
 A narrowed interface value can be cast for an immediate scalar getter that only reads fields.
@@ -5563,7 +5655,8 @@ fn main() {
 
 #### Embedded interface
 
-Interfaces support embedding, just like structs:
+Interfaces support embedding, just like structs. When embedded interfaces declare a method
+with the same name, their signatures must match:
 
 ```v
 pub interface Reader {
@@ -5598,7 +5691,8 @@ An explicit pointer pattern such as `item is &T` requires `*item` to copy the st
 Mapping an array variant inside a `match` branch infers the result element type from the mapper.
 
 Assignments to common struct fields also work through sum type array elements, including
-compound assignments after filtering or smart casting other elements.
+compound assignments after filtering or smart casting other elements. An increment
+or decrement of a common field updates the field in the active variant.
 
 A sum type instance can hold a value of several different types. Use the `type`
 keyword to declare a sum type:
@@ -5619,6 +5713,10 @@ println(sum)
 
 The built-in method `type_name` returns the name of the currently held
 type.
+
+When a sum declares both an alias and its base type as variants, `is` distinguishes them,
+just as `match` and `type_name()` do. For example, if `type Version = string` and
+`type Value = Version | string`, a `Value('plain')` does not satisfy `value is Version`.
 
 You can construct a sum directly from a function when exactly one of its function alias
 variants has the same signature. If multiple aliases share the signature, cast the
@@ -5739,6 +5837,9 @@ fn main() {
 
 `as` will panic if `w` doesn't hold a `Mars` instance.
 A safer way is to use a smart cast.
+
+`as` does not dereference an ordinary struct pointer. Use `*p` to read a value from `p &T`;
+`p as T` is rejected when `T` is an ordinary struct.
 
 #### Smart casting
 
@@ -5923,6 +6024,11 @@ represent a value, or an error returned from a function.
 Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
+An optional pointer can hold a present nil pointer. Printing it displays `&nil`
+as the payload without reading the pointed-to value.
+
+An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
+creates a present array. The empty option initializer `?[]int{}` creates `none`.
 
 ```v
 struct User {
@@ -5991,6 +6097,9 @@ fn main() {
 
 An Option stores either a value or `none`. It has no error field and cannot carry an error as
 its failure state. A Result stores either a value or an `IError`.
+Compare an Option with `none` before unwrapping it. For example, `value() == none` checks an
+optional return value. In `value()? == none`, the `?` has already unwrapped the value, so the
+comparison is invalid.
 An `IError` may still be an ordinary Option payload, for example `?IError`.
 A concrete value implementing `IError` is also a successful Result payload when it is assignable
 to the declared payload type, including `!IError` and compatible interfaces. Otherwise, returning
@@ -6141,6 +6250,8 @@ Above, `http.get` returns a `!http.Response`. `resp` is only in scope for the fi
 V gives you the ability to define custom error types through the `IError` interface.
 The interface requires two methods: `msg() string` and `code() int`. Every type that
 implements these methods can be used as an error.
+This includes type aliases and enums with these methods; conversion to `IError` preserves
+their method dispatch and concrete type.
 
 When defining a custom error type it is recommended to embed the builtin `Error` default
 implementation. This provides an empty default implementation for both required methods,
@@ -6178,6 +6289,10 @@ is inferred from the callback.
 Cross-module privacy violations that do not depend on type parameters are diagnosed even
 in the program's unused generic functions and methods. Accesses that depend on type parameters
 are checked in concrete instances.
+
+Before instantiation, generic declarations check the number of explicit return values and
+compare simple values of known type with the declared concrete return type. Checks that
+depend on a type argument or on selection by `$if` or `$for` are deferred to instantiation.
 
 Generic method calls retain the declaring modules of their type arguments when selecting
 the concrete method, including methods returning Result or Option values.
@@ -6251,7 +6366,8 @@ Editor hover and definition queries resolve generic type parameters within their
 A later declaration using a module type with the same name resolves to that module type.
 
 Generic calls keep the identity of caller types even when an imported module declares a type
-with the same short name.
+with the same short name. This includes imported interfaces: a program's `Connection` struct
+remains the table type in ORM queries even though `orm` declares a `Connection` interface.
 This also applies to iteration over a generic struct's `[]T` field: each loop variable
 keeps the concrete element type, including aliases, enums, interfaces, module names,
 and pointer modifiers.
@@ -7497,6 +7613,18 @@ allocation, so allocation counters also observe warmed small-object allocations.
 platform C compiler unless `-cc` selects one explicitly. This option preserves compiler selection
 when GC is disabled or `-d dynamic_boehm` is enabled; an empty define value does not enable a flag.
 
+For programs whose live heap keeps growing, `-d gc_proportional_growth` makes the Boehm runtime
+grow the heap in proportion to its size when free space runs low. This avoids one full collection
+per 8 MiB of growth, at the cost of using up to about twice the live heap.
+
+With `-gc vgc`, `-d vgc_parallel_mark` enables helper threads for the mark phase (up to four).
+Mark bits are updated with 32-bit atomic compare-and-swap; only the shared work queue is locked,
+so this is opt-in because queue contention can cost more than it saves on small heaps. The
+GreenTea span queue (`-d vgc_greentea`) remains single-threaded.
+`-d vgc_mark_stats` makes the default marker update the mark-phase counters returned by
+`vgc_mark_stats()`; without it (and without `-d vgc_greentea`) they stay zero, so the default
+collector does not pay for them.
+
 The second way is autofree, it can be enabled with `-autofree`. It takes care of most objects
 (~90-100%): the compiler inserts necessary free calls automatically during compilation.
 Remaining small percentage of objects is freed via GC. The developer doesn't need to change
@@ -7506,13 +7634,22 @@ heavy GC tracing everything or expensive RC for each object.
 For developers willing to have more low-level control, memory can be managed manually with
 `-gc none`.
 
-Arena allocation is available via a `-prealloc` flag. Note: currently this mode is only
-suitable to speed up short lived, single-threaded, batch-like programs (like compilers).
+Arena allocation is available via a `-prealloc` flag. It uses thread-local
+bump arenas (16MB base blocks, 256KB scope blocks) plus a process-wide block
+pool, and suits batch-like programs (like compilers) best: `free()` is a
+no-op and memory is reclaimed in bulk at scope end or process exit.
+Request-scoped work should use `prealloc_scope_begin()` /
+`prealloc_scope_end()` (see `vlib/builtin/README.md`); that scope API is
+`unsafe` because a rewound or freed scope invalidates its pointers.
+`-prealloc` needs `_Thread_local` (bundled tcc is excluded on some CI jobs)
+and macOS support is partial.
 
-For scoped arenas, use the `arena` module: while an arena is pushed on a thread, all V
-allocations on that thread (strings, arrays, maps, ...) come from it, and they are released
-together by `reset()` or `free()`. This keeps memory bounded in long-running, multi-threaded
-programs built with `-gc none`. It also works with the default GC, but not with `-prealloc`.
+For scoped arenas, use the `arena` module: while an arena is pushed on a
+thread, all V allocations on that thread (strings, arrays, maps, ...) come
+from it, and they are released together by `reset()` or `free()`. This keeps
+memory bounded in long-running, multi-threaded programs built with `-gc none`.
+It also works with the default GC and with `-prealloc`, where a pushed arena
+is backed by a `prealloc_scope_*` arena.
 
 ```v
 import arena
@@ -8004,6 +8141,28 @@ sql db {
 
 For more examples and the docs, see [vlib/orm](https://github.com/vlang/v/tree/master/vlib/orm).
 
+### Checking ORM code against a database schema
+
+The compiler checks `sql db { ... }` statements against the V structs they name. To
+also check them against the database itself, pass a schema snapshot with
+`-orm-schema`:
+
+```sh
+v orm dump --sqlite mydb.sqlite -o orm-schema.txt
+v -orm-schema orm-schema.txt app.v
+```
+
+`v orm dump` reads the tables, columns, nullability and keys of a SQLite
+database. The `db.pg` and `db.mysql` drivers expose the same `schema_snapshot()`
+method, so a short program can dump their schemas too.
+
+With `-orm-schema`, the compiler reports a table or column that the model uses
+but the database does not have, and warns when a nullable column maps to a
+non-option field (its NULL value is silently dropped) or when a column type does
+not match the V field type. `v orm check --sqlite mydb.sqlite -check app.v`
+dumps the schema and runs the compiler in one step. Keep the snapshot in the
+repository and refresh it when migrations change.
+
 ### Troubleshooting compilation problems with SQLite
 
 On **any platform** (Windows, Linux, macOS), you can run:
@@ -8068,6 +8227,116 @@ instead of:
 import db.sqlite
 ```
 
+## Dependency Injection
+
+V ships a small dependency injection and service container in the `di`
+module, inspired by NestJS and Go's Fx/Dig/Wire. Services are registered
+by type or by named token, wired with `@[inject]` field attributes, and
+resolved with singleton, transient or request lifetimes, plus optional
+lifecycle hooks:
+
+```v
+import di
+
+struct Logger {
+pub mut:
+	prefix string = 'app'
+}
+
+struct UserService {
+pub mut:
+	logger &Logger @[inject]
+}
+
+fn main() {
+	mut c := di.new_container()
+	c.register[Logger](.singleton)!
+	c.register[UserService](.singleton)!
+	svc := c.resolve[UserService]()!
+	println(svc.logger.prefix) // app
+	c.dispose()!
+}
+```
+
+`register[T](lifetime)` registers `T` under its type name, derived with
+comptime metadata instead of runtime reflection. `register_named[T]`,
+`register_factory` and `use_instance` cover named bindings, manual
+factories and pre-built values such as test doubles.
+
+Typed registrations check the requested type before resolving or injecting a service.
+A type mismatch returns an error even for optional fields. With raw factories or
+`use_instance`, the caller must supply a pointer to the exact type that consumers expect.
+
+`@[inject]` resolves by field type name, `@[inject: 'token']` resolves
+by named token, while `@[inject: optional]` and `?&T` fields tolerate a
+missing provider. Only `&T` and `?&T` fields can be auto-wired.
+Interface fields cannot be rebuilt from a `voidptr`, so `inject` reports
+a guidance error for them; wire interfaces with an explicit factory:
+
+```v oksyntax
+c.register_factory('ctrl', .singleton, fn (mut cc di.Container) !voidptr {
+	mut ctrl := &Ctrl{}
+	ctrl.repo = cc.resolve_by_token[SqlRepo]('repo')!
+	return voidptr(ctrl)
+})!
+```
+
+Lifetimes:
+
+- `singleton`: one instance per container, shared with child scopes.
+- `transient`: a new instance on every resolve, never cached.
+- `request`: cached per scope (see below); behaves as transient on the root.
+
+`register[T]` also detects lifecycle interfaces with comptime checks:
+`on_init` runs after injection, `on_start` runs in `Container.start`,
+and `on_stop` runs in `Container.dispose` in reverse creation order:
+
+```v oksyntax
+pub interface Initializable {
+mut:
+	on_init() !
+}
+```
+
+Related services can be grouped into modules with visible exports and
+declared imports, then merged into one root container:
+
+```v oksyntax
+import di
+
+mut users := di.new_module('users')
+users.provide[UserService](.singleton)!
+users.export('UserService')!
+mut app := di.new_module('app')
+app.import_module('users')
+mut c := di.build_container([users, app])!
+```
+
+A resolution stack tracks the active chain, so dependency cycles fail
+with the full chain, e.g.
+`di: circular dependency detected: CycleA -> CycleB -> CycleA`.
+
+### Request scopes and veb
+
+`create_scope` returns a child container: singletons are shared with the
+parent, `request` instances are cached per scope, transients are never
+cached. A web server creates one scope per request, resolves its
+controllers from it, and disposes it afterwards. See `examples/veb/di/`
+for a runnable app:
+
+```v oksyntax
+mut scope := app.container.create_scope()
+defer {
+	scope.dispose() or {}
+}
+mut svc := scope.resolve[UserService]()!
+```
+
+`Container` performs no internal locking, so warm up singletons with
+`container.start()` before serving: handlers then only read the shared
+container, while `request` instances live and die inside their own scope.
+The full module documentation lives in `vlib/di/README.md`.
+
 ## Writing Documentation
 
 The way it works is very similar to Go. It's very simple: there's no need to
@@ -8129,6 +8398,9 @@ It's recommended to set up your editor, so that `v fmt -w` runs on every save.
 A vfmt run is usually pretty cheap (takes <30ms).
 
 Always run `v fmt -w file.v` before pushing your code.
+
+Formatting checks accept both LF and CRLF line endings. When rewriting a file with
+consistent CRLF line endings, `v fmt -w` preserves that style.
 
 The formatter checks syntax without requiring the code to pass semantic checks.
 For example, it preserves closure captures and loop binder mutability while you edit
@@ -8347,9 +8619,10 @@ v clean ./cmd/mytool    # one project folder
 v clean hello.v         # one source file
 ```
 
-For a directory the executable is named after the directory, and for a `.v`
-file after the file, which is exactly what the compiler does, so `v clean .`
-after a `v .` build removes the binary that build left:
+For a directory, `v clean` looks for the directory name. For a `.v` file, it uses the
+file name without the extension. It does not look for a fallback `.out` suffix when
+a child directory shares the project name. For a typical `v .` build, run `v clean .`
+to remove the binary:
 
 ```shell
 $ v clean .
@@ -8422,6 +8695,12 @@ v env -json
 `v env NAME` fails with an error naming the known settings if the name is not
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
+
+If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
+V prints a dependency hint
+instead of uploading an automatic C compiler bug report. Install the development files that
+provide the named headers or correct your C compiler's include path. The build still fails.
+Other C compilation errors continue through the usual diagnostic and reporting path.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
@@ -8940,6 +9219,10 @@ FFI lifetime contracts (`@[nonnull]`, `@[noescape]`, `@[len_of]`, `@[returns_own
 and V functions. Schemas are validated and call sites are checked where arguments are
 statically known. See [FFI lifetime contracts](ffi_lifetime.md).
 
+`@[nosuspend]` checks that a function's reachable code does not suspend: no `spawn`, channel
+operations, `select`, `lock`, or blocking calls such as `time.sleep` and `sync` waits.
+See [Suspension contracts](nosuspend.md) for conservative checks and foreign function contracts.
+
 An attribute is a compiler instruction specified inside `[]` right before a
 function/struct/enum declaration and applies only to the following declaration.
 Attributes with arguments support both `name: value` and call-style `name(value)` syntax.
@@ -8954,6 +9237,8 @@ function declarator, so definitions compile with GCC and Clang. When supported b
 these hooks run before `main` and after it returns. They must not depend on V's runtime being
 initialized. Both are builtin attributes and require no user-defined attribute schema.
 MSVC ignores these attributes.
+
+A flag enum's `all(mask)` evaluates the mask once and checks that every bit of the mask is set.
 
 ```v
 // @[flag] enables Enum types to be used as bitfields
@@ -9112,16 +9397,6 @@ fn inlined_function() {
 fn function() {
 }
 
-// Calls to this function in enum expressions can be evaluated at compile time,
-// when all call arguments are compile-time constants. Integer parameters, casts, and
-// return values use their declared integer widths. Unsigned u64 shifts and division retain
-// their high bits. Calls in const initializers also run at compile time,
-// including ordinary control flow and composite results.
-@[comptime]
-fn make_mask(value u32, shift u32) u32 {
-	return value << shift
-}
-
 // This function will NOT return to its callers.
 // Such functions can be used at the end of or blocks,
 // just like exit/1 or panic/1. Such functions can not
@@ -9200,6 +9475,9 @@ pub struct C.Foo {}
 // Used to add a custom calling convention to a function, available calling convention: stdcall, fastcall and cdecl.
 // This list also applies for type aliases (see below).
 // For C interop only.
+// V callback functions can use the same attribute. The C backend preserves it on
+// function prototypes, definitions, and callback typedefs on 32-bit x86 targets.
+// Targets with a single calling convention keep their native ABI.
 @[callconv: 'stdcall']
 fn C.DefWindowProc(hwnd int, msg int, lparam int, wparam int)
 
@@ -9232,6 +9510,688 @@ fn g() {
 fn main() {
 }
 ```
+
+See [Compile-time functions](#compile-time-functions) for functions declared with
+`comptime fn`.
+
+## Metaprogramming
+
+V can execute ordinary V code during compilation to prepare constants, generate lookup tables,
+and validate data. Use `$name(args)` to call a function at compile time, or
+`$comptime(expression)` to evaluate any other expression at compile time.
+The compiler embeds the resulting value or reports a compilation error.
+
+This section covers compile-time value evaluation. V also has
+[compile-time reflection](#compile-time-reflection) and
+[conditional compilation](#conditional-compilation) for inspecting types and selecting code.
+A `comptime fn` can also return a type for use in a declaration.
+See [Returning a type](meta.md#returning-a-type). The evaluator cannot generate syntax trees.
+
+### Running the examples
+
+The regular compiler evaluates compile-time expressions automatically. Each example is a
+separate program unless it specifies multiple files. Save a program as `main.v` and run it with
+the usual commands.
+
+```sh
+v run main.v
+v -o program main.v
+```
+
+Evaluation registers declarations and evaluates the requested expression without running the
+program's `init` functions or `main`.
+
+### Explicit compile-time expressions
+
+Prefix a call with `$` to run it during compilation: `$fibonacci(12)` is the same as
+`$comptime(fibonacci(12))`. The called function needs no `comptime` keyword. It can use ordinary
+control flow, including loops, recursion, and local mutation:
+
+```v
+fn fibonacci(n int) int {
+	if n < 2 {
+		return n
+	}
+	return fibonacci(n - 1) + fibonacci(n - 2)
+}
+
+const answer = $fibonacci(12)
+const next_answer = $comptime(answer + 1)
+
+fn main() {
+	assert answer == 144
+	assert next_answer == 145
+	assert $fibonacci(10) == 55
+}
+```
+
+Use `$comptime { ... }` to split a computation into steps. The last expression supplies the
+value of the block. Local bindings are scoped to the block.
+
+```v
+fn main() {
+	text := $comptime {
+		n := 6 * 7
+		n.str()
+	}
+	assert text == '42'
+}
+```
+
+Constants and values created by the evaluated functions are available to the evaluator.
+Runtime parameters and local variables are not available, even if initialized with literals.
+A [static type query](#target-layouts-and-static-type-queries) can still use a runtime binding's
+type without reading its value.
+
+### Compile-time functions
+
+A constant or enum initializer containing a call to a function declared with `comptime fn` is
+evaluated during compilation. The keyword is useful for functions intended to prepare constants:
+
+```v
+comptime fn twice(n int) int {
+	return n * 2
+}
+
+const answer = twice(21)
+
+enum Size {
+	large = twice(8)
+}
+
+fn main() {
+	assert answer == 42
+	assert int(Size.large) == 16
+	assert twice(5) == 10 // An ordinary call in runtime code.
+}
+```
+
+The keyword does not require every call to run during compilation. Use `$twice(5)`
+to request evaluation at an individual call site outside a constant or enum initializer.
+Initializers containing neither a `comptime fn` call nor an explicit request keep their normal
+runtime behavior. Initializers that depend on C values have
+[special rules](meta.md#functions-declared-with-comptime-fn).
+
+### Conditional and short-circuit evaluation
+
+For a constant or enum initializer that uses only V values, a `comptime fn` call or an explicit
+`$name(...)` or `$comptime(...)` request triggers evaluation of the whole initializer. Normal
+conditional and short-circuit rules apply, so an untaken branch does not execute its calls:
+
+```v
+comptime fn fail() bool {
+	panic('this call must not execute')
+}
+
+const left = false && fail()
+const right = true || fail()
+const choice = if false { $fail() } else { true }
+
+fn main() {
+	assert !left
+	assert right
+	assert choice
+}
+```
+
+All values needed to evaluate the initializer must be available during compilation. Skipping
+execution does not bypass ordinary type checking of the original source. Inside a function,
+`$comptime(...)` evaluates its requested expression; it does not make the whole function execute
+during compilation.
+
+### Compile-time validation
+
+A `$comptime(...)` statement can call a function returning no value, at module scope or inside
+a function. Its loops and assertions execute during compilation and add no runtime call:
+
+```v
+fn validate() {
+	mut total := 0
+	for i in 0 .. 4 {
+		total += i
+	}
+	assert total == 6
+}
+
+$validate()
+
+fn main() {
+	$validate()
+}
+```
+
+If the assertion fails, compilation fails at the request for evaluation.
+
+### Computed array sizes and enum values
+
+Computed integer constants are available early enough to determine fixed-array sizes, including
+struct fields. Enum initializers can also use computed values, and following members increment
+normally:
+
+```v
+fn power_of_two(n int) int {
+	mut value := 1
+	for _ in 0 .. n {
+		value *= 2
+	}
+	return value
+}
+
+const capacity = $power_of_two(3)
+
+struct Buffer {
+	data [capacity]u8
+}
+
+enum Size {
+	large = $power_of_two(4)
+	next
+}
+
+fn main() {
+	values := [capacity]int{}
+	assert values.len == 8
+	assert Buffer{}.data.len == 8
+	assert int(Size.large) == 16
+	assert int(Size.next) == 17
+}
+```
+
+### Generating lookup tables
+
+Nested loops and fixed-width bitwise operations can generate tables during compilation. This
+example builds the 256-entry CRC32 table for the IEEE polynomial:
+
+```v
+fn crc32_table(poly u32) [256]u32 {
+	mut table := [256]u32{}
+	for i in 0 .. 256 {
+		mut crc := u32(i)
+		for _ in 0 .. 8 {
+			crc = if crc & 1 == 1 { (crc >> 1) ^ poly } else { crc >> 1 }
+		}
+		table[i] = crc
+	}
+	return table
+}
+
+const ieee_table = $crc32_table(0xedb88320)
+
+fn main() {
+	assert ieee_table[0] == 0
+	assert ieee_table[1] == 0x77073096
+	assert ieee_table[255] == 0x2d02ef8d
+}
+```
+
+The table-building loops finish during compilation. A generator used only for compile-time
+evaluation is eligible for normal unused-code elimination.
+
+### Constructing arrays, maps and structs
+
+Compile-time functions can construct dynamic arrays, maps, structs, and nested combinations of
+them. Use normal V statements to build the result:
+
+```v
+struct Record {
+	items  []int
+	counts map[string]int
+}
+
+fn selected_squares(n int) []int {
+	mut values := []int{}
+	for i in 0 .. n {
+		if i == 1 {
+			continue
+		}
+		if i == 5 {
+			break
+		}
+		values << i * i
+	}
+	return values
+}
+
+fn build_record() Record {
+	mut counts := map[string]int{}
+	for word in ['red', 'blue', 'red'] {
+		counts[word] += 1
+	}
+	return Record{
+		items:  selected_squares(10)
+		counts: counts
+	}
+}
+
+const data = $build_record()
+
+fn main() {
+	assert data.items == [0, 4, 9, 16]
+	assert data.counts == {
+		'red':  2
+		'blue': 1
+	}
+}
+```
+
+The result must be a value the compiler can represent in the generated program. Precomputed
+aggregates follow the backend's normal literal storage, allocation, and initialization rules;
+compile-time computation does not guarantee allocation-free runtime storage for every collection.
+
+### Compile-time receiver methods
+
+Receiver methods participate in evaluation, including methods that mutate objects created by
+the evaluated function. Receiver methods can also be declared with `comptime fn`:
+
+```v
+struct Counter {
+mut:
+	value int
+}
+
+fn (mut c Counter) add(n int) {
+	c.value += n
+}
+
+comptime fn (c Counter) read() int {
+	return c.value
+}
+
+fn make_counter() Counter {
+	mut c := Counter{ value: 2 }
+	c.add(5)
+	return c
+}
+
+const counter = $make_counter()
+const total = counter.read()
+
+fn main() {
+	assert total == 7
+}
+```
+
+### Compile-time closures
+
+Closures can capture values created during evaluation and be called by the evaluated function:
+
+```v
+fn compute(n int) int {
+	bias := 3
+	add := fn [bias] (value int) int {
+		return value + bias
+	}
+	return add(n)
+}
+
+const result = $compute(4)
+
+fn main() {
+	assert result == 7
+}
+```
+
+Function values can be used during evaluation, but cannot escape as results embedded in the
+generated program. Return the computed data instead.
+
+### Compile-time generic functions
+
+Generic functions can execute with concrete type arguments. Requests that depend on a concrete
+generic type are evaluated when that type is available. `$if` uses the branch selected by the
+type checker:
+
+```v
+fn last[T](items []T) T {
+	return items[items.len - 1]
+}
+
+fn width[T]() int {
+	return $comptime(int(sizeof(T)))
+}
+
+fn choose[T]() int {
+	$if T is int {
+		return $comptime(42)
+	} $else {
+		return $comptime(7)
+	}
+}
+
+fn main() {
+	assert $last[int]([2, 3, 5]) == 5
+	assert $last[string](['V', 'meta']) == 'meta'
+	assert width[u16]() == 2
+	assert width[u64]() == 8
+	assert choose[int]() == 42
+	assert choose[string]() == 7
+}
+```
+
+Checked branch selection also respects parameter types, local types, and smartcasts. Knowing
+a runtime binding's type does not make its runtime value available to the evaluator.
+
+### Options and results during compilation
+
+Optional values (`?T`) can be embedded in both present and absent forms. An `or` block can also
+handle an option during evaluation. Handle a fallible function's result (`!T`) inside the
+compile-time expression before returning its payload:
+
+```v
+fn maybe(n int) ?int {
+	if n < 0 {
+		return none
+	}
+	return n * 2
+}
+
+fn checked(n int) !int {
+	if n < 0 {
+		return error('negative input')
+	}
+	return n * 3
+}
+
+const present = $maybe(4)
+const absent = $maybe(-1)
+const fallback = $comptime(maybe(-1) or { 9 })
+const successful = $comptime(checked(4) or { 9 })
+const recovered = $comptime(checked(-1) or { 9 })
+
+fn main() {
+	present_value := present or { 9 }
+	absent_value := absent or { 9 }
+	assert present_value == 8
+	assert absent_value == 9
+	assert fallback == 9
+	assert successful == 12
+	assert recovered == 9
+}
+```
+
+### Compile-time custom errors
+
+Pure V custom error methods, propagation with `!`, and recovery through `or` work inside an
+evaluated computation. The handler can inspect `err.msg()` and `err.code()`:
+
+```v
+struct ProbeError {}
+
+fn (e ProbeError) msg() string {
+	return 'probe failed'
+}
+
+fn (e ProbeError) code() int {
+	return 7
+}
+
+fn fail() !int {
+	return ProbeError{}
+}
+
+fn propagate() !int {
+	return fail()!
+}
+
+fn recover_value() int {
+	propagate() or { return err.code() + err.msg().len }
+	return -1
+}
+
+const recovered = $recover_value()
+
+fn main() {
+	assert recovered == 19
+	assert recovered == recover_value()
+}
+```
+
+This example handles the error before producing the integer result. Converting a type alias
+that implements `IError` to an interface is currently unsupported by the evaluator.
+
+### Calling imported functions at compile time
+
+Imported pure V functions can participate, including imports with aliases. A public function
+can call private helpers within its own module; access from the caller still follows ordinary
+visibility and constructor rules.
+
+Create a project with these three files. In `v.mod`:
+
+```text
+Module {
+	name: 'meta_example'
+}
+```
+
+In `helper/helper.v`:
+
+```v okfmt
+module helper
+
+fn square(n int) int {
+	return n * n
+}
+
+pub fn fold(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += square(i)
+	}
+	return total
+}
+```
+
+In `main.v`:
+
+```v okfmt
+module main
+
+import helper as source
+
+const total = $comptime(source.fold(6))
+
+fn main() {
+	assert total == 91
+}
+```
+
+Run `v run .` from the project directory. Calling an imported function that reaches an
+unsupported runtime operation fails compilation; it does not become a runtime initializer.
+
+### Target layouts and static type queries
+
+Supported layout queries such as `sizeof(voidptr)` use the target selected by `-os` and `-arch`.
+Evaluation also uses the selected target's source files and conditional branches.
+
+A type query can use a runtime binding's statically checked type without reading its value.
+This also applies to implicit array `it` bindings and channel receive variables:
+
+```v
+const pointer_bytes = $comptime(sizeof(voidptr))
+const scalar_bytes = $comptime(sizeof(u16))
+
+fn width(value string) int {
+	return $comptime(int(sizeof(value)))
+}
+
+fn main() {
+	assert pointer_bytes == sizeof(voidptr)
+	assert scalar_bytes == 2
+	assert width('') == int(sizeof(string))
+	values := [u16(1), 2]
+	assert values.all($comptime(int(sizeof(it))) == int(sizeof(u16)))
+}
+```
+
+Portable C output (`-os cross`) has no fixed target layout, so meta layout queries are rejected
+there. Layouts that depend on the selected C compiler are also rejected, including empty
+aggregates and aggregates containing empty fields.
+
+### Enum identity in compile-time type checks
+
+Enum types and their aliases retain their identity during generic type-group tests:
+
+```v
+enum Colour {
+	red
+}
+
+type Hue = Colour
+
+fn is_enum[T](value T) bool {
+	$if T is $enum {
+		return true
+	} $else {
+		return false
+	}
+}
+
+const colour_is_enum = $is_enum(Colour.red)
+const alias_is_enum = $is_enum(Hue(Colour.red))
+const integer_is_enum = $is_enum(7)
+
+fn main() {
+	assert colour_is_enum
+	assert alias_is_enum
+	assert !integer_is_enum
+}
+```
+
+### Compile-time numeric behavior
+
+Numeric evaluation follows V's runtime operator and conversion rules, including wrapping of
+`i8`, `u8`, `i16` and `u16` arithmetic in its own type, mixed widths and signs, typed shifts,
+unsigned division and comparisons, and `f32` rounding:
+
+```v
+fn wide(a u8, b u8) int {
+	return int(a) + int(b)
+}
+
+fn narrow(a u8, b u8) u8 {
+	return a + b
+}
+
+fn single_precision(a f32, b f32) f32 {
+	return a + b
+}
+
+const wide_sum = $wide(250, 10)
+const narrow_sum = $narrow(250, 10)
+const high = u64(0x8000000000000000)
+const high_half = $comptime(high / 2)
+const rounded = $single_precision(16777216.0, 1.0)
+
+fn main() {
+	assert wide_sum == 260
+	assert narrow_sum == 4
+	assert $comptime(high > 1)
+	assert high_half == u64(4611686018427387904)
+	assert wide_sum == wide(250, 10)
+	assert narrow_sum == narrow(250, 10)
+	assert rounded == single_precision(16777216.0, 1.0)
+	assert rounded == f32(16777216.0)
+}
+```
+
+Comparing compile-time and runtime results is useful when testing algorithms that depend on
+numeric widths, shifts, or floating-point rounding. Compile-time evaluation with
+`-check-overflow` is rejected because the evaluator cannot yet panic on overflow.
+
+### Compile-time strings and custom conversion
+
+Scalar and rune conversions, ordinary string interpolation, and pure V custom `str` methods
+can execute during compilation:
+
+```v
+struct Label {
+	name string
+}
+
+fn (label Label) str() string {
+	return 'tag: ' + label.name
+}
+
+fn render() string {
+	label := Label{ name: 'V' }
+	return label.str()
+}
+
+fn describe(n int) string {
+	return 'value: ${n}'
+}
+
+const text = $render()
+const description = $describe(7)
+const rune_text = $comptime(`界`.str())
+
+fn main() {
+	assert text == 'tag: V'
+	assert description == 'value: 7'
+	assert rune_text == '界'
+}
+```
+
+The evaluator also supports [formatted interpolation and aggregate
+conversion](meta.md#strings-and-formatting), including arrays, maps, and structs.
+
+### Compile-time diagnostics and limits
+
+Meta expressions remain subject to ordinary type, generic, visibility, and constructor checks.
+Successful evaluation cannot hide invalid arguments, inaccessible declarations, or invalid
+function bodies. Evaluation failures report the source location that requested evaluation.
+
+Runtime inputs are rejected. This example fails even when `add_one` is called with a literal:
+
+```v failcompile
+fn add_one(value int) int {
+	return $comptime(value + 1)
+}
+
+fn main() {
+	println(add_one(7))
+}
+```
+
+Instead, put `$add_one(7)` at the call site and let `add_one` return `value + 1`.
+The function's parameter is then created by the evaluator from the supplied compile-time input.
+
+A local variable in runtime code is also unavailable, even with a literal initializer:
+
+```v failcompile
+fn main() {
+	value := 7
+	println($comptime(value + 1))
+}
+```
+
+Panics, failed assertions, division by zero, invalid indexing or slicing, and exceeded evaluation
+limits are compilation errors. For example:
+
+```v failcompile
+fn divide(n int) int {
+	return 10 / n
+}
+
+const invalid = $divide(0)
+
+fn main() {
+	println(invalid)
+}
+```
+
+Evaluation has a default budget of **1,000,000 steps per expression** and a maximum recursive
+call depth of **64 frames**. Increase the step budget for larger computations with `-meta-limit`:
+
+```sh
+v -meta-limit 5000000 main.v
+```
+
+The evaluator supports pure V computation. It rejects access to mutable globals, operating-system
+builtins and host I/O, and native C calls. Native pointers, function values, and other objects
+that exist only inside the evaluator cannot escape as results in the generated program.
+
+For a focused reference and commands for checking the standalone examples, see
+[Compile-time execution](meta.md).
 
 ## Conditional compilation
 
@@ -9471,6 +10431,12 @@ fn main() {
 You can read [Enum](#enums) values and their attributes.
 
 ```v
+@[attribute: 'value']
+struct RED {}
+
+@[attribute: 'value']
+struct BLUE {}
+
 enum Color {
 	red   @[RED]  // first attribute
 	blue  @[BLUE] // second attribute
@@ -9497,11 +10463,11 @@ This also applies to copied members and implicit successors. The source enum may
 after an enum that copies its members. An explicit initializer with a value known to V restores
 compile-time evaluation for that member and its successors.
 Symbolic arithmetic preserves integer storage widths and V operator grouping, including logical
-right shifts and zero results for negative or out-of-range shift counts. Powers and `@[comptime]`
-function calls in enum initializers must be evaluable by V at compile time; they cannot depend on
+right shifts and zero results for negative or out-of-range shift counts. Powers and `comptime fn`
+calls in enum initializers must be evaluable by V at compile time; they cannot depend on
 C constants. Known calls are evaluated even when used beside a C constant in symbolic arithmetic.
-These helpers use [compile-time execution](meta.md#functions-marked-comptime), so their bodies can
-use ordinary control flow. Imported helpers resolve their constants and types in their
+These helpers use [compile-time execution](meta.md#functions-declared-with-comptime-fn), so their
+bodies can use ordinary control flow. Imported helpers resolve their constants and types in their
 declaration file and module; their arguments are evaluated in the calling enum's context.
 Integer-to-enum cast warnings require every member's
 numeric value to be known to V; they are omitted for enums containing C-derived members.
@@ -9510,7 +10476,14 @@ numeric value to be known to V; they are omitted for enums containing C-derived 
 
 You can read [Struct](#structs) attributes.
 
+A nested `$for attr in field.attributes` iterates only the current field's attributes.
+Generic calls inside an attribute `$if` branch are instantiated only for matching attributes.
+Fields without attributes do not instantiate calls in that loop.
+
 ```v
+@[attribute]
+struct COLOR {}
+
 @[COLOR]
 struct Foo {
 	a int
@@ -9523,7 +10496,7 @@ fn main() {
 }
 
 // Output:
-// StructAttribute{
+// VAttribute{
 //    name: 'COLOR'
 //    has_arg: false
 //    arg: ''
@@ -9806,6 +10779,9 @@ be embedded via `$tmpl('path/to/template.txt')`:
 the path can also come from a compile-time string expression like concatenation,
 `os.path_separator`, or `os.join_path(...)`.
 
+Inside a template interpolation, braces in string and rune literals are part of the literal.
+For example, `` ${'abc'.contains_u8(`{`)} `` renders `false`.
+
 ```v ignore
 fn build() string {
 	name := 'Peter'
@@ -9849,6 +10825,153 @@ numbers: [1, 2, 3]
 
 See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 
+#### `$html` for escaped HTML templates
+
+`$html('path/to/template.html')` renders a template and returns a trusted
+`html.Html` value. `Html` is a nominal struct, not a `string` alias: a plain `string`
+cannot be passed where `html.Html` is expected. Use `h.str()` to get the underlying
+string, and `html.raw(s)` to construct a trusted value. `${expr}` interpolations are
+HTML-escaped. `$html` has one value syntax: `@{expr}` is veb's spelling and is
+rejected with a diagnostic — write `${expr}` instead. To emit trusted markup, mark it
+explicitly with `html.raw(...)`:
+
+```v ignore
+import x.templating.html
+
+fn render(name string) html.Html {
+	return $html('page.html', name)
+}
+
+fn main() {
+	println(render('<b>'))
+}
+```
+
+page.html:
+
+```html
+@params name string
+<h1>${name}</h1>
+```
+
+output:
+
+```html
+<h1>&lt;b&gt;</h1>
+```
+
+To emit a literal `${...}`, write `$${...}`: `$$` is a literal dollar, and the
+following `{...}` is plain text. A `$` not followed by `{` is already literal (`$5`).
+HTML comments in `.html` templates, including multi-line comments, are literal:
+`${...}` and `@{...}` inside `<!-- ... -->` are not interpolated. In `.html`
+templates, `@(...)` and a bare `@name` are rejected like `@{...}`; write `@@` for a
+literal `@`. A `.txt`/`.svg` file passed to `$html` is compiled in simple text mode:
+`${...}` is still escaped, but `@html(...)` is literal and the `@` diagnostics above
+do not run. `@endif` and `@endfor` are accepted as aliases of `@end`.
+`@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
+`<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
+inside `<style>` is plain CSS.
+The module must be imported; it can be aliased (`import x.templating.html as thtml`),
+and the generated call uses that alias. Template bodies and `@params` are compiled
+in the caller's file, so they see the caller's imports too: a template that uses
+`html.raw`/`html.Html` needs the caller to import the module as `html` (or to use
+the same alias consistently). For a template shared by callers with different
+aliases, pass trusted values as params and keep one alias for the `html.Html`
+parameter type, or use a wrapper module. `$html` is a fixed spelling — there is no
+`$thtml.html`. `$html` is compile-time only: the path must be a string literal, a
+`const`/local with a known compile-time value, or a `+` of those. `$html` keeps
+HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is not active
+there. `$html` and `@html` name the template file exactly, extension included
+(`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a missing
+extension is reported with the intended name as a hint. Both resolve the path relative
+to the calling file (`$html`) or the including template (`@html`), then try that
+directory's `templates/` subdirectory, the nearest `templates/` root, and the nearest
+`v.mod` root. The veb `%key`
+translation shorthand is not expanded; use `${veb.tr(...)}` explicitly if you need
+it. `$tmpl` keeps its raw semantics.
+`x.templating.html` and `encoding.html` both bind the default alias `html`; import
+one of them with `as` when a file needs both.
+
+#### Typed templates: `@params` and `@html`
+
+Every `$html` template becomes a function. An `$html` template whose first non-comment,
+non-blank line is `@params` declares its parameter list; without `@params` the template
+is a zero-argument function and cannot see the caller's locals. Passing arguments to a
+template without `@params` is a compile-time error. The `@params` line is not rendered.
+Only one `@params` line is allowed; a second one is a compile-time error. A leading HTML
+comment may precede it; a trailing `//` comment on the `@params` line is ignored:
+
+```html
+@params name string, count int
+<h1>${name}</h1><p>${count}</p>
+```
+
+```v ignore
+import x.templating.html
+
+out := $html('page.html', '<b>', 3)
+// <h1>&lt;b&gt;</h1><p>3</p>
+```
+
+A `$html` template is emitted as a private function once per calling
+file, so calling it several times does not duplicate code. The parameters use
+ordinary V syntax on a single line, including a trailing `@[params]` struct for
+named slots. Multi-line `@params` declarations and `/* ... */` block comments are
+not supported:
+
+```html
+@params page &Page, layout Layout
+<main>${layout.content}</main>
+@if sidebar := layout.sidebar
+<aside>${sidebar}</aside>
+@end
+```
+
+```v ignore
+@[params]
+struct Layout {
+	title   string
+	content html.Html
+	sidebar ?html.Html
+}
+
+$html('layout.html', page, title: page.title, content: html.raw('<b>body</b>'))
+```
+
+Nested typed partials use `@html`:
+
+```html
+@params items []Card
+<ul>
+@for item in items
+@html('card.html', item)
+@end
+</ul>
+```
+
+A partial without `@params` is called with no arguments; to pass arguments it must
+declare `@params`. `$html` has no `@include`: that directive is a textual paste that
+reads the caller's locals, so `$html` rejects it. Use `@html(...)` for typed partials;
+`@include` remains available in `$tmpl`/`$veb.html`. `@html`
+resolves the path relative to the including template, with a fallback to the nearest
+`templates/` root, and is available in `$html` templates only. `@html` calls are
+line-based; a call spanning multiple lines is not supported. A nested `$html`/`$tmpl` call
+inside a template body (including `${...}`) is not supported: V does not parse a `$`
+intrinsic inside string interpolation, so the compiler reports it and asks for
+`@html`. `$tmpl` and `$veb.html` keep their untyped behavior; inside a `$tmpl` body use
+`@include`.
+
+An optional `?html.Html` is trusted when present and renders as an empty string when
+it is `none`, so `${layout.sidebar}` needs no `@if` guard. A `?string` is escaped, and
+a `none` of any type renders as an empty string.
+
+`${...}` inside `<script>` or `<style>` is HTML-escaped, not JS/CSS-string-escaped,
+so do not use it to build a JS/CSS string literal. Interpolate an already-safe literal
+with `${html.raw(js_literal)}` (the value is trusted and emitted verbatim), or build
+the script/style outside the template. `html.Html` and `veb.RawHtml` are distinct
+trust types: `$veb.html` trusts only `veb.RawHtml`, so an `html.raw(...)` value passed
+to `$veb.html` is escaped; convert explicitly when mixing the two primitives.
+
 #### `$env`
 
 ```v
@@ -9863,6 +10986,8 @@ fn main() {
 V can bring in values at compile time from environment variables.
 `$env('ENV_VAR')` can also be used in top-level `#flag` and `#include` statements:
 `#flag linux -I $env('JAVA_HOME')/include`.
+In a `#flag`, spaces in an environment value stay within one compiler argument.
+V expands each `$env` in the directive once, including inside a quoted path.
 
 #### `$d`
 
@@ -10220,6 +11345,10 @@ example.v:5    |   > main.test
 --------------------------------------------------
 ```
 
+The locations identify the active V call sites. Calls that have returned are removed,
+and each thread keeps its own stack. Evaluating a nested call in an argument records
+that argument's call site without adding a second frame for the same caller.
+
 ## Trace
 
 Another feature of `v.debug` is the possibility to add hook functions
@@ -10303,6 +11432,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,
@@ -10313,6 +11443,17 @@ can verify it.
 If you suspect your program does violate memory-safety, you have a head start on
 finding the cause: look at the `unsafe` blocks (and how they interact with
 surrounding code).
+
+### Checked unsafe mode
+
+`v -checked-unsafe ...` keeps the runtime bounds checks that `unsafe` blocks and
+`@[direct_array_access]` functions normally skip. Array, fixed array and string
+indexing inside `unsafe` still validates its index, so an out-of-bounds access
+panics instead of reading or writing adjacent memory. The mode is off by
+default, changes no semantics of valid accesses, and is meant for tests, fuzzing
+and hardening builds. It composes with `-gc none` and with sanitizer flags
+(`-cflags -fsanitize=address`), overrides `-no-bounds-checking`, and does not
+affect `C.` calls, which stay outside V's bounds information.
 
 > [!NOTE]
 > This is work in progress.
@@ -10328,12 +11469,47 @@ fields that can use the value `0`, understanding that it is unsafe, and that it 
 cause a panic.
 
 A null reference has to be written as `unsafe { nil }`: outside `unsafe`, the compiler
-rejects direct `nil`, `0` and `voidptr(0)` constants where a non-option reference is expected.
+rejects direct `nil`, `0`, `voidptr(0)`, `C.NULL` and compile-time zero constants
+where a non-option reference is expected.
 An explicit pointer cast also requires `unsafe` for a null reference.
 For example, the compiler rejects `&Node(nil)` and accepts `&Node(unsafe { nil })`.
 The same rule applies to explicitly typed global initializers when globals are enabled.
 Raw `voidptr` targets, C declarations, `.c.v` files and translated code retain their
 C interop rules. Comparisons with null values and optional references remain accepted.
+
+A function that returns a reference must not return a null one, because its callers
+expect a valid value. The compiler rejects a function that is not `@[unsafe]` and returns
+`unsafe { nil }`, a `nil` inside an `unsafe` block, or a null cast such as `&Node(0)`
+as a non-option reference. Return `?&T` with `none` instead, or mark the function
+`@[unsafe]` so that its callers have to check the result inside `unsafe`.
+`voidptr`, `&u8`, `&char` and C struct (`&C.T`) results are not affected.
+Dereferencing such a null value, like `*unsafe { nil }`, is an error too.
+
+```v
+struct Item {
+	id int
+}
+
+fn find(items []&Item, id int) ?&Item {
+	for item in items {
+		if item.id == id {
+			return item
+		}
+	}
+	return none
+}
+
+@[unsafe]
+fn find_or_nil(items []&Item, id int) &Item {
+	return find(items, id) or { unsafe { nil } }
+}
+
+items := [&Item{
+	id: 1
+}]
+assert find(items, 2) == none
+assert isnil(unsafe { find_or_nil(items, 2) })
+```
 
 ```v
 struct Node {
@@ -10900,7 +12076,8 @@ Option and result globals can also be declared by type, such as `__global curren
 and `__global status !int`, and assigned or reassigned later.
 Global map references can be initialized with empty or populated map literals, such as
 `&map[string]bool{}` or `&{'enabled': true}`. The referenced map is allocated and initialized
-before the declaring module's `init()` function runs.
+before the declaring module's `init()` function runs. A global array initializer can
+use `index` in its `init:` expression, as in `[]int{len: 2, init: index + 10}`.
 Use `const` after `__global` (or inside the `__global ( ... )` block) when the symbol
 must stay a true C-level constant. Non-extern const globals currently require an explicit
 initializer that can be emitted directly in C global scope.
@@ -10990,7 +12167,8 @@ that happens to collide will not stop your build.
 
 V also supports *static variables*, which are like *global variables*, but
 available only *inside* a single unsafe function (you can look at them as
-namespaced globals).
+namespaced globals). Taking the address of a static variable preserves its storage
+across calls.
 
 Note: their use is discouraged too, for reasons similar to why globals
 are discouraged. The feature is supported to enable translating existing
@@ -11083,6 +12261,11 @@ Example:
 v -os linux -cc cosmocc .
 ```
 
+For Emscripten, use `v -os wasm32_emscripten -cc emcc -o app.js .`.
+The generated launcher keeps its requested basename. Deploy its companion `.wasm` file
+and any generated data or worker files alongside it. An `.html` output also keeps the
+generated JavaScript file beside the HTML launcher.
+
 You will need to install Clang, LLD linker, and download a zip file with
 libraries and include files for Windows and Linux. V will provide you with a link.
 
@@ -11148,7 +12331,10 @@ by their absolute path on the machine that generated the file. The machine that 
 those files at the same paths, and a link also needs the native objects and
 library flags, which `-generate-c-project` exports. V's published `vc/v.c` and
 `vc/v_win.c` are generated this way, then rewritten by `cmd/tools/gen_vc` to
-paths relative to a V checkout, and `make` compiles them inside one.
+paths relative to a V checkout, and `make` compiles them inside one. `vc/v_win.c`
+requires checkout headers. The headers needed by `vc/v.c` depend on the target. With
+8-byte pointers it supplies its own libc declarations by default and skips helpers such
+as `vlib/os/fd_poll.h`; on 64-bit Linux it compiles without a V checkout.
 
 What is *not* portable, and is therefore decided while generating, for the host
 V runs on:
@@ -11373,6 +12559,8 @@ Use `v -native file.v` or `v -b native file.v` to select the native backend for 
 architecture. Without `-arch`, the target defaults to the compiler's host architecture.
 Pass `-arch amd64` to select `-b amd64` (`-b x64`), or `-arch arm64` to select `-b arm64`.
 The architecture option can appear before or after the native backend option.
+For Linux PPC64LE, use the C backend with `-os linux -arch ppc64le`.
+There is no native `-b ppc64le` backend.
 Explicit backend selection remains available, with the same platform requirements: macOS
 ARM64, Linux AMD64, and Linux ARM64 support executables. For example,
 `v -b native -arch arm64 hello_world.v` on Linux emits an ARM64 ELF executable.
@@ -11391,6 +12579,11 @@ was passed. For AMD64, `-prod` enables SSA optimization, scalar register
 allocation, and optimized C helpers. Very large AMD64 modules may skip the global SSA pass to
 bound compiler memory. The ARM64 backend retains its existing optimization behavior.
 ARM64 executable linking is silent by default; use `-stats` to display compiler stage timings.
+Pass `-show-regalloc-stats` to print register allocation totals.
+ARM64 reports live intervals, integer and floating-point register assignments, stack slots,
+evictions, folded values and saved pairs. Add `-v` for a breakdown by function on ARM64.
+AMD64 reports totals for functions, candidates, assignments, stack values and callee-saved
+registers. Its allocator only runs in `-prod` builds.
 ARM64 floating-point comparisons with NaN return false for `==`, `<`, `<=`, `>` and `>=`,
 and true for `!=`.
 ARM64 builds reject native source files included with `#include`, `#insert`, `#preinclude`, or
@@ -11421,18 +12614,14 @@ C callbacks passed to or returned from C functions support 64-bit integer and po
 arguments, and 64-bit integer, pointer, or void returns. Unsupported callback conventions,
 including floating-point, narrow integer, aggregate, and variadic signatures, produce a diagnostic.
 
-Native 128-bit integers currently support integer widening, copying, bitwise `&`, `|`, `^`,
-addition, subtraction, comparisons, and shifts with constant counts from 0 through 127.
+Native 128-bit integers support the arithmetic, bitwise and shift operators, comparisons,
+compound assignments such as `+=` and `<<=`, `++` and `--`, range iteration, and casts to and
+from the other integer, floating-point and pointer types. Literals may use all 128 bits.
 Signed scalar widening sign-extends for both `i128` and `u128`; unsigned scalar widening
 zero-extends.
-Signed `i128 >>` preserves the sign; `u128 >>` and `>>>` fill with zeroes.
-Multiplication, division, remainder, unary negation and complement, variable shifts,
-compound assignments, increment/decrement, narrowing casts, and conversions to or from
-floating-point values are unsupported and produce a diagnostic. Range iteration with 128-bit
-values is also unsupported. Array and string indices and slice bounds must use scalar integers.
-Integer literals must fit in a single 64-bit limb; construct larger values with shifts and
-bitwise operations.
-Use the C backend for the full set of 128-bit operations.
+Signed `i128 >>` preserves the sign; `u128 >>` and `>>>` fill with zeroes. As in the C backend,
+a shift count of 128 or more, or a negative count, shifts every bit out.
+Array and string indices and slice bounds must use scalar integers.
 
 ARM64 variable shifts return zero for negative counts or counts at or above the operand width.
 
@@ -11494,6 +12683,8 @@ read that value even when the V binding was declared without `mut`.
 
 Parameter names in `C.` function declarations may start with uppercase letters, as in C headers.
 The lowercase naming rule still applies to parameters of ordinary V functions.
+On Darwin ARM64, an `f32` passed as an unnamed argument to a C variadic function
+is promoted to `f64`.
 
 Fields of a C struct returned by value can be accessed directly on the call, for example
 `C.get_point(5).row`, without first assigning the result to a variable.
@@ -11617,7 +12808,8 @@ must have the same storage width and integer or floating-point representation.
 Platform-sized C ABI spellings, same-width integer signedness and character-pointer
 compatibility retain their existing rules, as do `voidptr`, explicit casts and unsafe calls.
 Pointer constants such as `C.NULL` and `C.INVALID_HANDLE_VALUE` retain their pointer type
-in assignments and comparisons.
+in assignments and comparisons. Converting `C.NULL` to a typed `&T` reference now
+requires `unsafe`, like `voidptr(0)` does.
 
 Ordinary V identifiers such as `near`, `far`, `pascal`, `cdecl`, `min`, and `max` can also be
 used when compiling for Windows. The C backend escapes these names to avoid Windows header
@@ -12350,6 +13542,11 @@ The C backend lowers `rv64` and `riscv64` blocks when building for `-arch riscv6
 Structured RISC-V assembly keeps destination-first operand order and lowers `[base]` and
 `[base + displacement]` to GNU memory operands. Floating-point registers such as `f1` retain
 their register names; quote a forward numeric label as `'1f'` to distinguish it from a register.
+
+The C backend also lowers structured assembly for `arm32`, `ppc64`, `ppc64le`, `s390x`,
+`loongarch64` and `sparc64`. Use the matching `-arch` target or guard the block with a
+compile-time condition such as `$if arm32 { ... }`. When the block targets another supported
+architecture, the diagnostic suggests the matching `-arch` option.
 
 The C backend also supports raw GNU assembly templates. In a `raw` block, V passes each
 double-quoted template string through unchanged and still checks the output, input, and clobber

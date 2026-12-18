@@ -24,7 +24,7 @@ pub fn (mut d DateCache) write(mut out []u8) {
 // text_now is the IMF-fixdate of the current second (29 bytes), formatted again only
 // when the second changes.
 fn (mut d DateCache) text_now() &u8 {
-	now := C.time(unsafe { nil })
+	now := C.time(nil)
 	if now != d.sec {
 		d.sec = now
 		d.format(now)

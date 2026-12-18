@@ -188,7 +188,7 @@ fn cached_auto_str_cc() ?string {
 	$if windows {
 		// No Windows build writes module objects: the bundled TinyCC caches them only on
 		// Linux and macOS, and a MinGW gcc outside /usr/bin is outside the native cache
-		// contract (see `v3_native_compiler_cacheable_in_root`).
+		// contract (see `v_native_compiler_cacheable_in_root`).
 		return none
 	}
 	return os.find_abs_path_of_executable('clang') or { return none }
@@ -225,7 +225,7 @@ fn test_cached_body_keeps_builtin_enum_stringifier_after_source_refresh() ! {
 	$if windows {
 		// No Windows build writes module objects: the bundled TinyCC caches them only on
 		// Linux and macOS, and a MinGW gcc outside /usr/bin is outside the native cache
-		// contract (see `v3_native_compiler_cacheable_in_root`).
+		// contract (see `v_native_compiler_cacheable_in_root`).
 		return
 	}
 	cc := os.find_abs_path_of_executable('clang') or { return }
@@ -285,7 +285,7 @@ fn test_cached_build_discovers_generics_and_retains_checker_metadata_in_parallel
 	$if windows {
 		// No Windows build writes module objects: the bundled TinyCC caches them only on
 		// Linux and macOS, and a MinGW gcc outside /usr/bin is outside the native cache
-		// contract (see `v3_native_compiler_cacheable_in_root`).
+		// contract (see `v_native_compiler_cacheable_in_root`).
 		eprintln('skipping cached checker lifetime test: Windows builds do not cache module objects')
 		return
 	}

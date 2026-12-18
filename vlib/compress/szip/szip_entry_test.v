@@ -29,7 +29,7 @@ const entry_specs = [
 	},
 	EntrySpec{
 		name:    'b.bin'
-		payload: 'x'.repeat(300).bytes()
+		payload: []u8{len: 300, init: `x`}
 	},
 	EntrySpec{
 		name:    'c.empty'

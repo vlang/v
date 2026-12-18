@@ -47,6 +47,17 @@ fn captured(nums []int, word string) {
 	assert got.len == 3 && got[2] == 'w'
 }
 
+fn interpolated_borrow(nums []int, word string) {
+	got := nums.map('\${word}')
+	assert got.len == 3 && got[0] == 'borrowed' && got[2] == 'borrowed'
+}
+
+fn mapped_bytes(words []string) {
+	got := words.map(it.bytes())
+	assert got.len == 2
+	assert got[0].len == 2 && got[0][0] == 97 && got[1][1] == 100
+}
+
 fn lengths(nums []int) int {
 	sizes := nums.map(it.str()).map(it.len)
 	return sizes.len
@@ -71,6 +82,9 @@ fn main() {
 	eprintln('BEGIN passthrough')
 	passthrough(words)
 	eprintln('END passthrough')
+	eprintln('BEGIN mapped_bytes')
+	mapped_bytes(words)
+	eprintln('END mapped_bytes')
 	people := [Person{'ann'.clone()}, Person{'bob'.clone()}]
 	eprintln('BEGIN fields')
 	fields(people)
@@ -79,6 +93,11 @@ fn main() {
 	eprintln('BEGIN captured')
 	captured(nums, word)
 	eprintln('END captured')
+	shared_word := 'borrowed'.clone()
+	eprintln('BEGIN interpolated_borrow')
+	interpolated_borrow(nums, shared_word)
+	eprintln('END interpolated_borrow')
+	assert shared_word == 'borrowed'
 	eprintln('BEGIN lengths')
 	l := lengths(nums)
 	eprintln('END lengths')
@@ -118,14 +137,16 @@ fn test_autofree_releases_map_results_and_fresh_mapped_values() {
 			'-d', 'trace_free', '-d', 'trace_malloc', ...mode, 'run', source])
 		assert out.exit_code == 0, '${mode}: ${out.output}'
 		for region, expected in {
-			'names':        4
-			'returned':     4
-			'interpolated': 4
-			'borrowed':     3
-			'passthrough':  3
-			'fields':       3
-			'captured':     4
-			'lengths':      5
+			'names':               4
+			'returned':            4
+			'interpolated':        4
+			'borrowed':            3
+			'passthrough':         3
+			'mapped_bytes':        3
+			'fields':              3
+			'captured':            4
+			'interpolated_borrow': 4
+			'lengths':             5
 		} {
 			trace := out.output.all_after('BEGIN ${region}\n').all_before('END ${region}\n')
 			assert trace.count('free ptr:') == expected, '${mode} ${region}: ${out.output}'

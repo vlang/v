@@ -665,11 +665,11 @@ fn probe_tos2() int {
 //	strconv__format_uint         builder.v:2424 -> generate_int_format_body (unsigned)
 //	strconv__f{32,64}_to_str_l[_with_dot] (8 names) builder.v:2430-2436
 //	                             -> generate_const_string_body (:2520), the constant "0.0"
-//	v3_string_pad                builder.v:2449 -> generate_string_pad_body (:2878)
-//	v3_char_string               builder.v:2455 -> a constant "?"
-//	v3_f64_fixed                 builder.v:2462 -> a constant "0.0"
-//	v3_int_zpad / v3_i64_zpad    builder.v:2469, :2476 -> generate_int_zpad_passthrough_body (:2959)
-//	v3_u64_zpad                  builder.v:2483 -> a constant "0"
+//	v_string_pad                builder.v:2449 -> generate_string_pad_body (:2878)
+//	v_char_string               builder.v:2455 -> a constant "?"
+//	v_f64_fixed                 builder.v:2462 -> a constant "0.0"
+//	v_int_zpad / v_i64_zpad    builder.v:2469, :2476 -> generate_int_zpad_passthrough_body (:2959)
+//	v_u64_zpad                  builder.v:2483 -> a constant "0"
 //	string__plus, string_plus_many  builder.v:3022-3035 -> generate_string_plus_body (:3079),
 //	                             generate_string_plus_many_body (:3121)
 //	bench runtime stubs          builder.v:2973 -> a constant 0
@@ -734,7 +734,7 @@ fn main() {
 		},
 		StubCase{
 			tag:     'interp_float_exp'
-			stub:    'v3_f64_exp - not registered for wasm'
+			stub:    'v_f64_exp - not registered for wasm'
 			source:  '
 fn main() {
 	println("[\${1.5:e}]")
@@ -745,7 +745,7 @@ fn main() {
 		},
 		StubCase{
 			tag:     'interp_float_general'
-			stub:    'v3_f64_general - not registered for wasm'
+			stub:    'v_f64_general - not registered for wasm'
 			source:  '
 fn main() {
 	println("[\${1.5:g}]")
@@ -863,7 +863,7 @@ fn main() {
 		},
 		StubCase{
 			tag:    'interp_pad'
-			stub:   'v3_string_pad / v3_char_string / v3_int_zpad / v3_i64_zpad / v3_u64_zpad'
+			stub:   'v_string_pad / v_char_string / v_int_zpad / v_i64_zpad / v_u64_zpad'
 			source: stub_source_interp
 			native: '[42]\n[42     ]\n[     42]\n[ab     ]\n[     ab]\n[00042]\n[Z]\n' +
 				'[Z      ]\n[00000042]\n[-00007]\n[00009]\n[0250]\n00042\n5\n' +
@@ -871,8 +871,8 @@ fn main() {
 		},
 		StubCase{
 			tag:     'interp_float_fixed'
-			refuses: 'wasm: unsupported external function ' + '`v3_f64_fixed`'
-			stub:    'v3_f64_fixed'
+			refuses: 'wasm: unsupported external function ' + '`v_f64_fixed`'
+			stub:    'v_f64_fixed'
 			source:  stub_source_interp_float
 			native:  '[1.50]\n[2]\n[     1.500]\n[1.500     ]\n[0.1250]\n' +
 				'[1234.6]\n649\n350\n1232\n'
@@ -887,7 +887,7 @@ fn main() {
 		},
 		StubCase{
 			tag:    'interp_plus_sign'
-			stub:   'v3_string_plus_sign (generate_plus_sign_body)'
+			stub:   'v_string_plus_sign (generate_plus_sign_body)'
 			source: '
 fn main() {
 	println("[\${42:+5}]")

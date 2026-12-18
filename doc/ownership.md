@@ -4,6 +4,10 @@ V has an optional ownership system inspired by Rust that tracks owned values and
 use-after-move bugs at compile time. It tracks strings and other owning values, including
 aggregates, and is enabled with the `-ownership` flag.
 
+Use [`-autofree`](autofree-semantics.md) for the experimental compatibility policy
+of the same checker. It infers cleanup while preserving ordinary V copies where possible.
+The default memory manager remains the GC.
+
 ## Quick start
 
 ```v okfmt
@@ -134,6 +138,29 @@ Signed numeric parsing preserves the caller's string while removing a leading si
 The standard MD5, SHA-1, SHA-2, SHA-3, BLAKE2, BLAKE3, Adler-32, CRC-32/64, FNV/FNV-1a and
 wyhash sum functions borrow their input bytes. For example, you can pass the same array to
 `sha256.sum(data)` and then `crc32.sum(data)` without cloning it.
+The read-only `crypto.md5.hexhash()` function borrows its source string as well.
+The read-only `crypto.sha256.hexhash()` function borrows its source string as well.
+The `encoding.html.escape()` and `encoding.html.unescape()` functions borrow their input strings.
+`strconv.atof64()` and `strconv.atof_quick()` borrow their input strings.
+The `time.parse()`, `time.parse_duration()` and `time.parse_format()` functions borrow strings.
+The `math.decimal.from_string()` parser borrows its input string.
+The `math.big.integer_from_string()` parser borrows its input string.
+The file path passed to `csv.new_reader_from_file()` is also borrowed; the reader owns
+the file contents rather than the path.
+Environment variable lookup, setting and removal also borrow their key and value strings.
+IPv4 address and CIDR parsers (`net.parse_ip` and `net.parse_cidr`) also borrow their input.
+The integer and floating-point endian readers in `encoding.binary` borrow their byte arrays.
+Hex encoding and decoding borrow their input byte array or string.
+Base64 encoding and decoding borrow their input byte array or string.
+CSV writers borrow the record array when serializing its fields.
+`os.exec()` borrows its command argument array, allowing callers to reuse it.
+The `net.html.parse()` and `net.html.parse_checked()` functions borrow their input markup.
+The `x.markdown` conversion and parser APIs borrow their source text, including `to_html`,
+`to_plaintext`, `Markdown.convert`, `Markdown.convert_plaintext`, and `Markdown.parse`.
+The `json2.decode`, `json2.decode_standard`, and `json2.decode_reuse` functions borrow their
+source text while producing independent decoded values.
+The standard `json2.encode` function borrows its input, so you can encode the same value twice.
+The standard `toml.encode` function borrows its input, so you can encode the same value twice.
 Arguments that may be returned, such as the fallback of `string.substr_or()`, transfer ownership
 instead. Use `.clone()` when the caller also needs to keep an owned fallback. User functions with
 by-value string parameters still consume owned strings. When a parameter takes ownership, a regular
@@ -271,6 +298,7 @@ A reference returned through a receiver call or an addressed range remains tied 
 storage and cannot escape the ownership scope of a local value. Caller-backed mutable parameters
 and explicit heap-pointer receivers can return such references. The check follows nested return
 aliases to their source regardless of call depth; unresolved alias cycles are rejected.
+When a method returns the address of an owned field, the caller's view keeps that field borrowed.
 The same rule applies to references returned inside options, results, arrays, struct fields,
 interfaces, or sum-type payloads.
 
@@ -438,6 +466,9 @@ fn main() {
 ```
 
 A lifetime is an apostrophe followed by a name, with no closing apostrophe.
+In a parameter or field declaration, `p &&'a int` gives a double reference a lifetime.
+In an expression such as `enabled && 'a b' in names`, the quoted text is a string.
+
 Single-quoted string literals (such as `'a'` and `'hello'`) and bitwise XOR (`^`)
 keep their existing spelling. The previous `^name` lifetime spelling is replaced.
 
@@ -486,9 +517,11 @@ println(*r)
 ```
 
 A local reference can stop borrowing after its last read. This also applies to a reference
-stored in a local struct with no cleanup. The checker considers the current branch and
-the code after the branches join. It keeps the borrow active when it cannot rule out a
-later read, for example through an alias, a deferred statement or a loop back edge.
+stored in a local struct with no cleanup. When a local pointer is copied directly with
+`t := s`, the owner can move or be reassigned after the last read of both references.
+The checker considers the current branch and the code after the branches join. It keeps
+the borrow active when it cannot rule out a later read, for example through an alias,
+a deferred statement or a loop back edge.
 
 ```v
 fn main() {
@@ -581,7 +614,10 @@ Atomic reference counting alone cannot protect the contents.
 
 V checks struct fields, sum variants, aliases, arrays, map keys and values, options, results
 and multiple return values recursively. Ordinary pointers, including those inside a struct,
-cannot establish safe cross-thread access. A closure literal is checked through its captures.
+cannot establish safe cross-thread access. When sending an explicit `unsafe { &value }` or
+passing it to a worker, the author must ensure its lifetime and prevent conflicting accesses.
+This also applies through an immutable local bound to that expression. The pointed-to value
+must still be Send and Sync. A closure literal is checked through its captures.
 Opaque function values and interfaces lack enough information to verify their contents.
 
 Struct authors can override inference independently for each property.
@@ -758,8 +794,8 @@ Under `-autofree`, the builtin array `.filter()` creates an owned result, includ
 selected elements that need cleanup. A local filter result is released at scope exit; returning
 it transfers its cleanup to the caller. Filtering keeps the source array alive.
 The builtin array `.map()` result is owned the same way. A fresh mapped value, such as
-`it.str()` or an interpolation, is stored without a copy; any other value that needs cleanup,
-such as `it`, a field of `it`, or a captured local, is cloned into the result.
+`it.str()` for an integer, goes directly into the result. A borrowed string, including a
+single string interpolation such as `'${word}'`, needs a separate copy for each element.
 Because an owned local array releases all of its elements, an element read from it that is
 returned or stored in another variable is copied, and `dst << src` with such a local appends
 copies of its elements.

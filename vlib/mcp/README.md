@@ -557,7 +557,7 @@ but `mount` returns an error.
 v test vlib/mcp
 ```
 
-`spec_compliance_test.v` and `spec_compliance_2026_test.v` cross-check wire
+`spec_compliance_test.v` cross-checks wire
 shapes against the [official 2025-11-25 schema][schema-2025] and
 [2026-07-28 schema][schema-2026]. Add a case there whenever a payload field
 changes.

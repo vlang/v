@@ -1207,8 +1207,10 @@ fn (t &Transformer) if_expr_branch_type_overrides(branch_typ_id u32, stale_typ_i
 fn (t &Transformer) if_expr_branch_result_type(node Node) u32 {
 	mut result := u32(0)
 	if node.children_count >= 2 {
-		then_smartcasts :=
+		mut then_smartcasts :=
 			t.smartcast_contexts_from_is_exprs(t.extract_all_is_exprs(t.first_child(node)))
+		// A guard binds a fresh variable even if an earlier scope used the same name.
+		then_smartcasts << t.if_guard_binding_smartcasts(t.first_child(node))
 		then_type := t.stmt_value_type_with_smartcasts(t.child(node, 1), then_smartcasts)
 
 		if then_type != 0 {
@@ -1221,7 +1223,22 @@ fn (t &Transformer) if_expr_branch_result_type(node Node) u32 {
 		else_type := if else_node.kind == .if_expr {
 			t.if_expr_result_type(else_id, else_node)
 		} else {
-			t.stmt_value_type(else_id)
+			mut contexts := t.smartcast_contexts_from_is_exprs(t.none_eq_chain_smartcasts(t.first_child(node)))
+			// Do not reuse entry narrowing for a binding written before the tail.
+			if else_node.kind == .block && else_node.children_count > 1 {
+				for i := contexts.len - 1; i >= 0; i-- {
+					name := contexts[i].expr_name
+					if t.node_assigns_local(else_id, name)
+						|| (name.contains('.') && t.operand_writes_storage(else_id)) {
+						contexts.delete(i)
+					}
+				}
+			}
+			if contexts.len == 0 {
+				t.stmt_value_type(else_id)
+			} else {
+				t.stmt_value_type_with_smartcasts(else_id, contexts)
+			}
 		}
 		if else_type != 0 {
 			result = t.merge_translated_if_expr_types(node, result, t.normalize_type_alias(else_type))
@@ -1268,6 +1285,131 @@ fn (t &Transformer) smartcast_contexts_from_is_exprs(infos []IsExprInfo) []Smart
 	return result
 }
 
+// if_guard_binding_smartcasts returns smartcast contexts that bind the variables of an
+// if-guard condition (`if x := rhs`) to the payload type of `rhs` while the then-branch
+// value is typed. The guard declares a fresh binding for its branch: without these
+// contexts the branch would resolve the name through the transformer's function-wide
+// bindings, where an earlier, out-of-scope variable with the same name (e.g. a
+// `for`-body local) may still be recorded, and the if-expression value temporary would
+// take that stale type instead of the guard's own type.
+fn (t &Transformer) if_guard_binding_smartcasts(cond_id NodeId) []SmartcastContext {
+	if cond_id < 0 {
+		return []SmartcastContext{}
+	}
+	cond := t.node_value(cond_id)
+	if cond.kind != .decl_assign || cond.children_count < 2 {
+		return []SmartcastContext{}
+	}
+	lhs_ids := t.multi_assign_lhs_ids(cond)
+	if lhs_ids.len == 0 {
+		return []SmartcastContext{}
+	}
+	rhs_id := t.child(cond, 1)
+	if lhs_ids.len == 1 {
+		lhs := t.node_value(lhs_ids[0])
+		if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
+			return []SmartcastContext{}
+		}
+		payload := t.if_guard_rhs_payload_source_id(rhs_id) or { return []SmartcastContext{} }
+		if payload == 0 || payload in [flat.source_type_void, flat.source_type_unknown] {
+			return []SmartcastContext{}
+		}
+		return [
+			SmartcastContext{
+				type_texts:    t.var_type_texts
+				expr_name:     lhs.value
+				variant_name:  payload
+				sum_type_name: t.var_type_text_id(option_unwrap_marker)
+			},
+		]
+	}
+	payloads := t.multi_return_types_for_expr(rhs_id, lhs_ids.len) or { return []SmartcastContext{} }
+	mut result := []SmartcastContext{cap: lhs_ids.len}
+	for i, lhs_id in lhs_ids {
+		if i >= payloads.len {
+			break
+		}
+		lhs := t.node_value(lhs_id)
+		if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
+			continue
+		}
+		payload := t.normalize_type_alias(payloads[i].source_type_id())
+		if payload == 0 || payload in [flat.source_type_void, flat.source_type_unknown] {
+			continue
+		}
+		result << SmartcastContext{
+			type_texts:    t.var_type_texts
+			expr_name:     lhs.value
+			variant_name:  payload
+			sum_type_name: t.var_type_text_id(option_unwrap_marker)
+		}
+	}
+	return result
+}
+
+// if_guard_rhs_payload_source_id returns the value type bound by a single-variable
+// if-guard `if x := rhs`: the option/result payload, or the map value, array element,
+// or channel element type for index and receive guards. It mirrors the bindings the
+// guard expansion declares (see try_expand_if_guard_with_tail).
+fn (t &Transformer) if_guard_rhs_payload_source_id(rhs_id NodeId) ?u32 {
+	if rhs_id < 0 {
+		return none
+	}
+	if elem := t.if_guard_channel_receive_elem_type(rhs_id) {
+		return elem
+	}
+	rhs_type := t.node_type(rhs_id)
+	if rhs_type == 0 {
+		return none
+	}
+	if t.is_optional_type_name(rhs_type) {
+		base := t.optional_base_type(t.qualify_optional_type(rhs_type))
+		if base == 0 || base == flat.source_type_void {
+			return none
+		}
+		return base
+	}
+	if rhs_type in [flat.source_type_void, flat.source_type_unknown] {
+		return none
+	}
+	return rhs_type
+}
+
+// if_guard_channel_receive_elem_type returns the element type bound by a channel
+// receive guard `if x := <-ch`, resolved like channel_receive_info: expression
+// wrappers are unwrapped and the element type comes from the checker's channel type.
+fn (t &Transformer) if_guard_channel_receive_elem_type(rhs_id NodeId) ?u32 {
+	if rhs_id < 0 {
+		return none
+	}
+	rhs := t.node_value(rhs_id)
+	if is_expr_wrapper(rhs) {
+		return t.if_guard_channel_receive_elem_type(t.first_child(rhs))
+	}
+	if rhs.kind != .prefix || rhs.op != .arrow || rhs.children_count == 0 {
+		return none
+	}
+	mut elem := u32(0)
+	if !isnil(t.tc) {
+		clean_type := types.unwrap_pointer(t.tc.resolve_type(t.first_child(rhs)))
+		if clean_type is types.Channel {
+			elem = t.normalize_type_alias(clean_type.elem_type.source_type_id())
+		}
+		if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+			if recv_type := t.tc.expr_type(rhs_id) {
+				elem = t.normalize_type_alias(recv_type.source_type_id())
+			}
+		}
+	}
+	if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+		elem = t.normalize_type_alias(rhs.typ)
+	}
+	if elem == 0 || elem in [flat.source_type_void, flat.source_type_unknown] {
+		return none
+	}
+	return elem
+}
+
 // stmt_value_type_with_smartcasts
 // supports helper handling in transform.
 fn (t &Transformer) stmt_value_type_with_smartcasts(id NodeId, contexts []SmartcastContext) u32 {
@@ -1295,6 +1437,30 @@ fn (t &Transformer) stmt_value_type_with_smartcasts(id NodeId, contexts []Smartc
 			return t.node_type_with_smartcasts(id, contexts)
 		}
 	}
+}
+
+// narrowed_collection_clone_type returns the type of a built-in `.clone()` whose receiver is
+// narrowed to an array, a map or a fixed array. Outside the branch the call is still typed as the
+// sum type or the interface of the receiver (`call_type`). It returns 0 for any other call, also
+// for an alias with a `clone` method of its own, which can return any type.
+fn (t &Transformer) narrowed_collection_clone_type(raw_type u32, narrowed_type u32, call_type u32) u32 {
+	if raw_type == 0 || narrowed_type == 0 || call_type != t.trim_pointer_type(raw_type) {
+		return 0
+	}
+	narrowed := t.trim_pointer_type(narrowed_type)
+	if narrowed == call_type { return 0 }
+	collection := t.normalize_type_alias(narrowed)
+	if !is_array_type(collection) && !source_type_shape(collection).has(.map_type)
+		&& !t.is_fixed_array_type(collection) {
+		return 0
+	}
+	if narrowed != collection {
+		// The lookup also finds the method of another alias of the same collection.
+		if method := t.resolve_alias_receiver_method(narrowed, 'clone') {
+			if t.receiver_method_matches_type_name(method, narrowed) { return 0 }
+		}
+	}
+	return narrowed
 }
 
 // node_type_with_smartcasts supports node type with smartcasts handling for Transformer.
@@ -1339,6 +1505,8 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 						&& t.normalize_type_alias(t.optional_base_type(call_type)) == t.normalize_type_alias(narrowed_base_type) {
 						return narrowed_base_type
 					}
+					narrowed_clone_type := t.narrowed_collection_clone_type(raw_base_type, narrowed_base_type, call_type)
+					if narrowed_clone_type != 0 { return narrowed_clone_type }
 				}
 			}
 			// `node_type` alone leaves a call's return type unresolved until the
@@ -1452,10 +1620,80 @@ fn (t &Transformer) node_type_with_smartcasts(id NodeId, contexts []SmartcastCon
 		.match_stmt {
 			return t.match_expr_type(node)
 		}
+		.infix {
+			if typ := t.infix_type_with_context_bindings(node, contexts) {
+				return typ
+			}
+			return t.node_type(id)
+		}
 		else {
 			return t.node_type(id)
 		}
 	}
+}
+
+// infix_type_with_context_bindings types an arithmetic or bitwise infix whose operand
+// is an identifier bound by `contexts` (e.g. an if-guard binding). The plain node type
+// would resolve that identifier through the function-wide bindings, where a stale
+// homonym from an earlier scope may still be recorded.
+fn (t &Transformer) infix_type_with_context_bindings(node Node, contexts []SmartcastContext) ?u32 {
+	if node.children_count < 2 || node.op !in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor,
+		.left_shift, .right_shift, .right_shift_unsigned] {
+		return none
+	}
+	left_id := t.first_child(node)
+	right_id := t.child(node, 1)
+	if !t.is_context_bound_ident(left_id, contexts) && !t.is_context_bound_ident(right_id, contexts) {
+		return none
+	}
+	left_type := t.node_type_with_smartcasts(left_id, contexts)
+	if node.op in [.left_shift, .right_shift, .right_shift_unsigned] {
+		if is_known_type(left_type) {
+			return left_type
+		}
+		return none
+	}
+	right_type := t.node_type_with_smartcasts(right_id, contexts)
+	if is_known_type(left_type)
+		&& (left_type == right_type || t.is_untyped_number_literal_for(right_id, left_type)) {
+		return left_type
+	}
+	if is_known_type(right_type) && t.is_untyped_number_literal_for(left_id, right_type) {
+		return right_type
+	}
+	return none
+}
+
+// is_context_bound_ident reports whether `id` is an identifier bound by `contexts`.
+fn (t &Transformer) is_context_bound_ident(id NodeId, contexts []SmartcastContext) bool {
+	if id < 0 {
+		return false
+	}
+	node := t.node_value(id)
+	if node.kind != .ident {
+		return false
+	}
+	for ctx in contexts {
+		if ctx.expr_name == node.value {
+			return true
+		}
+	}
+	return false
+}
+
+// is_untyped_number_literal_for reports whether `id` is a number literal that takes
+// the type `typ` of the other operand: an integer literal, or a float literal beside
+// a float operand.
+fn (t &Transformer) is_untyped_number_literal_for(id NodeId, typ u32) bool {
+	if id < 0 {
+		return false
+	}
+	kind := t.node_value(id).kind
+	if kind == .int_literal {
+		return true
+	}
+	return kind == .float_literal
+		&& t.normalize_type_alias(typ) in [flat.source_type_f32, flat.source_type_f64]
 }
 
 // find_smartcast_in_context resolves find smartcast in context information for transform.
@@ -1528,6 +1766,18 @@ fn (t &Transformer) merge_if_expr_types(current_id u32, next_id u32) u32 {
 		}
 		if t.optional_base_type(next_id) in [flat.source_type_void, flat.source_type_unknown] {
 			return current_id
+		}
+	}
+	// `if x is []int { x.clone() } else { x }`: a branch with a variant and one with its sum type.
+	if t.is_sum_type_name(next_id) && !t.is_sum_type_name(current_id)
+		&& t.sum_target_accepts_variant_type(next_id, current_id) {
+		return next_id
+	}
+	// A narrowed collection and its original interface also need a common result type.
+	if current_shape.has(.array_type) || current_shape.has(.map_type) || t.is_fixed_array_type(current_id) {
+		iface_id := t.resolve_interface_type_name(next_id)
+		if iface_id != 0 && t.interface_impl_satisfies_target(current_id, iface_id) {
+			return next_id
 		}
 	}
 	return current_id
@@ -1814,14 +2064,50 @@ fn (mut t Transformer) if_value_branch_block(branch_id NodeId, target_name strin
 		stmt_ids << t.child(branch, i)
 	}
 	mut result := []NodeId{}
+	// transform_stmts drops the narrowing that an exiting guard or an assert adds when it
+	// returns, so collect it before lowering and apply it to the branch value, unless the
+	// branch assigns the variable.
+	mut prefix_smartcasts := []IsExprInfo{}
 	if stmt_ids.len > 1 {
+		for id in stmt_ids[..stmt_ids.len - 1] {
+			prefix_smartcasts << t.post_if_exit_smartcasts(id)
+			prefix_smartcasts << t.post_assert_smartcasts(id)
+		}
+		event_start := t.smartcast_event_id
 		for stmt in t.transform_stmts(stmt_ids[..stmt_ids.len - 1]) {
 			result << stmt
 		}
+		if prefix_smartcasts.len > 0 {
+			prefix_smartcasts = prefix_smartcasts.filter(t.smartcast_restore_state_since(event_start,
+				it.expr_name) == .unchanged)
+		}
 	}
-
 	tail_id := stmt_ids[stmt_ids.len - 1]
 	tail := t.node_value(tail_id)
+	// A branch yielding the original sum must keep its storage. Narrowing the
+	// subject here would rebox its payload and break borrowed reference identity.
+	if prefix_smartcasts.len > 0 && tail.kind == .expr_stmt && tail.children_count > 0 {
+		target := t.trim_pointer_type(target_type_id)
+		if t.is_sum_type_name(target) {
+			key := t.expr_key(t.first_child(tail))
+			prefix_smartcasts = prefix_smartcasts.filter(it.expr_name != key
+				|| t.trim_pointer_type(it.sum_type_name) != target)
+		}
+	}
+	mut base_smartcasts := []SmartcastContext{}
+	if prefix_smartcasts.len > 0 {
+		base_smartcasts = t.smartcast_stack.clone()
+		for info in prefix_smartcasts {
+			t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
+		}
+	}
+	defer {
+		if prefix_smartcasts.len > 0 {
+			t.clear_node_type_memo()
+			t.smartcast_stack = t.non_invalidated_smartcasts(base_smartcasts)
+		}
+	}
+
 	if tail.kind == .return_stmt {
 		tail_stmts := t.transform_stmt(tail_id)
 		t.drain_pending(mut result)
@@ -1948,16 +2234,8 @@ fn (mut t Transformer) transform_is_condition(cond_id NodeId) NodeId {
 	return t.transform_is_expr(cond_id, cond)
 }
 
-// transform_and_chain_smartcasts handles conditions like
-// `x is T && x.field > 0` where the second operand should see x
-// narrowed to T through a smartcast.
-//
-// It walks a left-associative chain of .logical_and nodes. When a
-// term is an is_expr it pushes a smartcast so subsequent terms
-// (and the then-branch) see the narrowed type.
-//
-// Currently passes through unchanged but is structured to detect
-// the pattern for future expansion.
+// transform_and_chain_smartcasts lowers short-circuit operands under the
+// narrowing implied by the left operand, true for && and false for ||.
 fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	if cond_id < 0 { return cond_id }
 	cond := t.node_value(cond_id)
@@ -1976,7 +2254,7 @@ fn (mut t Transformer) transform_and_chain_smartcasts(cond_id NodeId) NodeId {
 	lhs_smartcasts := if cond.op == .logical_and {
 		t.extract_all_is_exprs(lhs_id)
 	} else {
-		[]IsExprInfo{}
+		t.none_eq_chain_smartcasts(lhs_id)
 	}
 	for info in lhs_smartcasts {
 		t.push_smartcast(info.expr_name, info.variant_name, info.sum_type_name)
@@ -2397,7 +2675,8 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.chained_is_expr_subject_type(expr_id, ek, cond.source_value_id(),
+				result)
 			stn_id := t.sum_type_for_is_expr(expr_type, cond.source_value_id())
 			if stn_id != 0 {
 				result << IsExprInfo{
@@ -2426,6 +2705,7 @@ fn (t &Transformer) collect_is_exprs(cond_id NodeId, mut result []IsExprInfo) {
 		}
 	}
 	if cond.kind == .infix && cond.op == .logical_and && cond.children_count >= 2 {
+		// The right operand sees the left operand's narrowing through `result`.
 		t.collect_is_exprs(t.first_child(cond), mut result)
 		t.collect_is_exprs(t.child(cond, 1), mut result)
 	}
@@ -2480,13 +2760,16 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 	if is_paren(cond) {
 		return t.extract_else_branch_smartcasts(t.first_child(cond))
 	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		return t.none_eq_chain_smartcasts(cond_id)
+	}
 	if cond.kind == .prefix && cond.op == .not && cond.children_count > 0 {
 		inner := t.child_value(cond, 0)
 		if inner.kind == .is_expr && inner.children_count > 0 {
 			expr_id := t.first_child(inner)
 			ek := t.expr_key(expr_id)
 			if ek.len > 0 && inner.source_value_id() != 0 {
-				expr_type := t.original_expr_type(expr_id)
+				expr_type := t.is_expr_subject_type(expr_id, inner.source_value_id())
 
 				stn_id := t.sum_type_for_is_expr(expr_type, inner.source_value_id())
 				if stn_id != 0 {
@@ -2506,6 +2789,24 @@ fn (t &Transformer) extract_else_branch_smartcasts(cond_id NodeId) []IsExprInfo 
 		if info := t.option_none_cmp_info(cond) { return [info] }
 	}
 	return []IsExprInfo{}
+}
+
+// none_eq_chain_smartcasts carries none checks through the false path of ||.
+// A negated sum type check must not turn &value into a pointer to its payload.
+fn (t &Transformer) none_eq_chain_smartcasts(cond_id NodeId) []IsExprInfo {
+	if cond_id < 0 {
+		return []IsExprInfo{}
+	}
+	cond := t.node_value(cond_id)
+	if is_paren(cond) {
+		return t.none_eq_chain_smartcasts(t.first_child(cond))
+	}
+	if cond.kind == .infix && cond.op == .logical_or && cond.children_count >= 2 {
+		mut contexts := t.none_eq_chain_smartcasts(t.first_child(cond))
+		contexts << t.none_eq_chain_smartcasts(t.child(cond, 1))
+		return contexts
+	}
+	return t.extract_none_eq_exprs(cond_id)
 }
 
 // extract_none_eq_exprs returns option-unwrap contexts that apply to the ELSE
@@ -2534,7 +2835,7 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		expr_id := t.first_child(cond)
 		ek := t.expr_key(expr_id)
 		if ek.len > 0 && cond.source_value_id() != 0 {
-			expr_type := t.original_expr_type(expr_id)
+			expr_type := t.is_expr_subject_type(expr_id, cond.source_value_id())
 
 			return IsExprInfo{
 				type_texts:    t.var_type_texts
@@ -2552,6 +2853,49 @@ fn (t &Transformer) extract_is_expr(cond_id NodeId) IsExprInfo {
 		return t.extract_is_expr(t.child(cond, 1))
 	}
 	return IsExprInfo{}
+}
+
+// is_expr_subject_type returns the type whose runtime tag an `is` condition tests,
+// for branch smartcasts.
+fn (t &Transformer) is_expr_subject_type(expr_id NodeId, pattern_id u32) u32 {
+	if sc := t.find_smartcast_for_expr(expr_id) {
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+	}
+	if narrowed := t.narrowed_sum_interface_for_is(expr_id) {
+		if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+			return narrowed
+		}
+	}
+	return t.original_expr_type(expr_id)
+}
+
+// chained_is_expr_subject_type returns the `is` subject type for a later `&&` operand.
+// Condition lowering installs the narrowing of an earlier operand on the same subject
+// before it lowers a later one, so branch contexts must test under that narrowing too.
+fn (t &Transformer) chained_is_expr_subject_type(expr_id NodeId, key string, pattern_id u32, earlier []IsExprInfo) u32 {
+	for i := earlier.len - 1; i >= 0; i-- {
+		info := earlier[i]
+		if info.expr_name != key { continue }
+		sc := SmartcastContext{
+			type_texts:    t.var_type_texts
+			expr_name:     info.expr_name
+			variant_name:  info.variant_name
+			sum_type_name: info.sum_type_name
+		}
+		if sum_type := t.smartcasted_sum_is_subject_type_in(expr_id, sc, pattern_id) {
+			return sum_type
+		}
+		if t.is_sum_stored_is_subject(expr_id) {
+			narrowed := t.smartcast_target_type(sc)
+			if t.is_pattern_tested_on_narrowed_interface(pattern_id, narrowed) {
+				return narrowed
+			}
+		}
+		return t.original_expr_type(expr_id)
+	}
+	return t.is_expr_subject_type(expr_id, pattern_id)
 }
 
 // sum_type_for_is_expr supports sum type for is expr handling for Transformer.

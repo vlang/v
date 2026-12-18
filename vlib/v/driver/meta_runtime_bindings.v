@@ -38,7 +38,7 @@ fn meta_collect_runtime_bindings(a &flat.FlatAst, id flat.NodeId, wanted map[int
 		bindings[int(id)] = context
 	}
 	node := a.node(id)
-	if node.kind == .paren && node.value == '__v3_comptime_value' {
+	if node.kind == .paren && node.value == '__v_comptime_value' {
 		return
 	}
 	match node.kind {

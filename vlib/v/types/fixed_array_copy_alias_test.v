@@ -10,7 +10,7 @@ struct Party { mut: inner &Hero = unsafe { nil } leader Hero team [2]Hero items 
 const fixed_array_copy_alias_error = 'aliases mutable data from an immutable value, clone it first (or use `unsafe`)'
 
 fn check_fixed_array_copy_source(name string, body string) TypeChecker {
-	path := 'v3_fixed_array_copy_alias_${name}.v'
+	path := 'v_fixed_array_copy_alias_${name}.v'
 	mut p := parser.Parser.new(pref.new_preferences())
 	p.keep_source_texts = true
 	a := p.parse_text(path, fixed_array_copy_types + body + '\nfn main() {}\n')

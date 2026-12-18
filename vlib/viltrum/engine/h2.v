@@ -49,7 +49,7 @@ mut:
 	trailer   []u8 // trailer fields as lines, sent after out
 	// a deferred response (Ctx.after): its timer is on the worker
 	waiting bool
-	cb      http1.Resume = unsafe { nil }
+	cb      http1.Resume = nil
 	arg     u64
 	method  http1.Method
 	// a park (Ctx.park): which one, and what its callback gets in c.resumed()
@@ -147,6 +147,10 @@ const h2_preface_line = 16 // 'PRI * HTTP/2.0\r\n'
 // window we keep.
 fn (mut w Worker) h2_open(mut c Conn) {
 	if isnil(c.h2_keep) {
+		// with 100 streams at once (gRPC) a connection takes ~100 KB: a thousand opening
+		// together made a dozen world-stop collections, 10-20 ms each, before this
+		// grew the heap ahead of them; the cost is their warmup garbage kept in RSS
+		gc_headroom()
 		c.h2_keep = &H2Conn{ // cold: once per pooled Conn
 			dec: http2.new_decoder(http2.default_table_size)
 			enc: http2.new_encoder(http2.default_table_size)
@@ -443,7 +447,7 @@ fn (mut h H2Conn) release(i int) {
 		// h2_st_end ran first wherever a stream can end; this is the backstop
 		h.streaming--
 		s.st = unsafe { nil }
-		s.st_data = unsafe { nil }
+		s.st_data = nil
 	}
 	if s.file_fd >= 0 {
 		http1.close_file(s.file_fd)
@@ -1120,6 +1124,7 @@ fn (mut w Worker) h2_park_names(mut c Conn, id u32) {
 	w.ctx.fd = c.fd
 	w.ctx.gen = c.gen
 	w.ctx.stream_id = id
+	w.ctx.proto = 2
 	w.ctx.park_serial = next_serial(c.h2.park_seq)
 }
 
@@ -1231,7 +1236,7 @@ fn (mut w Worker) h2_respond(mut c Conn, id u32, file_fd int, file_off i64, file
 	mut hend := p
 	for hend + 3 < out.len && !(out[hend + 2] == `\r` && out[hend + 3] == `\n`) {
 		q := unsafe { C.memchr(&u8(out.data) + hend + 2, `\r`, u64(out.len - hend - 2)) }
-		if q == unsafe { nil } {
+		if q == nil {
 			hend = out.len
 			break
 		}
@@ -1539,7 +1544,7 @@ fn (mut w Worker) h2_pump_frame(mut c Conn, i int) bool {
 		return false
 	}
 	if c.wbuf.cap - c.wbuf.len < http2.frame_header_len + k {
-		unsafe { c.wbuf.grow_cap(http2.frame_header_len + k) } // cold: the first file on this connection
+		c.wbuf.grow_cap(http2.frame_header_len + k) // cold: the first file on this connection
 	}
 	end := i64(k) == s.file_left
 	http2.write_frame_header(mut c.wbuf, k, http2.frame_data, if end {

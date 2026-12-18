@@ -89,10 +89,10 @@ fn check_implicit_tcc_preflight_preserves_semantic_errors() ! {
 		os.rmdir_all(dir) or {}
 	}
 	source := os.join_path(dir, 'main.v')
-	os.write_file(source, '#flag -lV3InvalidSourceMustNotLink\nfn main() { println(v3_missing_value) }\n')!
+	os.write_file(source, '#flag -lV3InvalidSourceMustNotLink\nfn main() { println(v_missing_value) }\n')!
 	invalid := cmdexec.run(vexe, ['-gc', 'none', '-nocache', source])
 	assert invalid.exit_code != 0, invalid.output
-	assert invalid.output.contains('v3_missing_value'), invalid.output
+	assert invalid.output.contains('v_missing_value'), invalid.output
 	assert !invalid.output.contains('implicit tcc could not be used'), invalid.output
 	old_forced := os.getenv_opt('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 	os.setenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE', 'injected for invalid source', true)
@@ -103,14 +103,14 @@ fn check_implicit_tcc_preflight_preserves_semantic_errors() ! {
 			os.unsetenv('V3_TEST_FORCE_IMPLICIT_TCC_FAILURE')
 		}
 	}
-	os.write_file(source, 'fn read_value[T](value T) { println(value.v3_missing_field) }\nfn main() { read_value(1) }\n')!
+	os.write_file(source, 'fn read_value[T](value T) { println(value.v_missing_field) }\nfn main() { read_value(1) }\n')!
 	forced := cmdexec.run(vexe, ['-gc', 'none', '-nocache', source])
 	assert forced.exit_code != 0, forced.output
-	assert forced.output.contains('v3_missing_field'), forced.output
+	assert forced.output.contains('v_missing_field'), forced.output
 	assert !forced.output.contains('implicit tcc could not be used'), forced.output
 	fallback := if os.user_os() == 'windows' { 'gcc' } else { 'cc' }
 	os.find_abs_path_of_executable(fallback) or { return }
-	os.write_file(source, 'fn main() { \$if tinyc { println(v3_invalid_tinyc_value) } \$else { answer := 40 + 2; println(answer) } }\n')!
+	os.write_file(source, 'fn main() { \$if tinyc { println(v_invalid_tinyc_value) } \$else { answer := 40 + 2; println(answer) } }\n')!
 	exe := os.join_path(dir, 'valid.exe')
 	valid := cmdexec.run(vexe, ['-v', '-gc', 'none', '-nocache', '-o', exe, source])
 	assert valid.exit_code == 0, valid.output

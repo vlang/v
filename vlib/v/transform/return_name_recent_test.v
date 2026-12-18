@@ -9,7 +9,7 @@ fn test_return_name_recent_reuses_composite_ids_and_equivalent_names() {
 	name := 'composite_result'.clone()
 	tc.register_generated_fn_return_type(name, tc.parse_type(flat.source_type_id('![]map[string]int')))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	for query in [name, name.clone(), name] {
 		assert t.checker_fn_return_type_name(query) or { panic('missing return type') } == flat.source_type_id('![]map[string]int')
 	}
@@ -24,7 +24,7 @@ fn test_return_name_recent_invalidates_same_count_signature_changes() {
 	later := 'later'.clone()
 	tc.register_generated_fn_return_type(name, types.Type(types.string_))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	assert t.checker_fn_return_type_name(name) or { panic('missing return type') } == flat.source_type_string
 	assert t.checker_fn_return_type_name(later) == none
 	tc.register_generated_fn_return_type(name, types.Type(types.bool_))
@@ -41,7 +41,7 @@ fn test_return_name_recent_retains_unknown_void_and_nil_checker_semantics() {
 	tc.register_generated_fn_return_type('unknown_result', types.Type(types.Unknown{}))
 	tc.register_generated_fn_return_type('void_result', types.Type(types.void_))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	for _ in 0 .. 2 {
 		assert t.checker_fn_return_type_name('unknown_result') or { panic('lost unknown type') } == flat.source_type_unknown
 		assert t.checker_fn_return_type_name('void_result') or { panic('lost void type') } == flat.source_type_void
@@ -68,7 +68,7 @@ fn test_return_name_recent_worker_private_storage_and_merge_clear() {
 	name := 'target'.clone()
 	tc.register_generated_fn_return_type(name, types.Type(types.string_))
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	t.fn_return_name_cache = new_fn_return_name_cache()
+	t.fn_return_name_cache = unsafe { new_fn_return_name_cache() }
 	assert t.checker_fn_return_type_name(name) or { panic('missing return type') } == flat.source_type_string
 	wtc := tc.fork_for_parallel_transform(&a)
 	w := t.fork_scoped_batch_worker(&a, wtc)

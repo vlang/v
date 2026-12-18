@@ -264,7 +264,7 @@ fn test_comptime_pkgconfig_function_keeps_dollar_prefix() {
 		// The deterministic probe below uses a POSIX shell helper.
 		assert true
 	} $else {
-		root := os.join_path(os.temp_dir(), 'v3_comptime_pkgconfig_${os.getpid()}')
+		root := os.join_path(os.temp_dir(), 'v_comptime_pkgconfig_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(root)!
 		old_path := os.getenv('PATH')
@@ -1790,5 +1790,13 @@ fn test_shared_sizeof_scan_preserves_deferred_sibling_constant_context() {
 		assert p.translated_sizeof_const_names[enabled_key]
 		assert p.translated_sizeof_const_names[choice_key]
 		assert p.translated_sizeof_type_names[p.translated_sizeof_type_key(flat.source_type_id('Choice'))]
+	}
+}
+
+fn test_comptime_block_requires_final_expression() {
+	for body in ['', 'n := 10'] {
+		mut p := Parser.new(pref.new_preferences())
+		p.parse_text('comptime_block.v', 'fn main() { x := $comptime { ${body} } }')
+		assert p.diagnostics.any(it.message == '`$comptime` block requires a final expression'), p.diagnostics.str()
 	}
 }

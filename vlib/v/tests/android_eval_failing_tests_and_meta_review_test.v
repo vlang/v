@@ -487,11 +487,23 @@ fn test_meta_type_return_diagnostics() ! {
 	meta_review_expect_batched_failures('type_missing_attribute', '', {
 		'missing_attribute': 'fn word() type { return u32 }\nfn main() {}'
 	}, {
-		'missing_attribute.v:1:': 'only `@[comptime]` functions can return `type`'
+		'missing_attribute.v:1:': 'only `comptime` functions can return `type`'
 	})!
 	meta_review_expect_batched_failures('type_value', '', {
 		'value_annotation': 'type Word = $comptime(42)\nfn main() {}'
 	}, {
 		'value_annotation.v:1:': 'expected a type'
+	})!
+}
+
+fn test_meta_struct_builder_diagnostics() ! {
+	meta_review_expect_batched_failures('struct_fields', "@[comptime]\nfn record(name string) type { mut s := $struct() s.add_field('x', int) s.add_field(name, int) return s }", {
+		'duplicate': "type Duplicate = $comptime(record('x'))\nfn main() {}"
+		'invalid':   "type Invalid = $comptime(record('1st'))\nfn main() {}"
+		'value':     "@[comptime]\nfn bad() type { mut s := $struct() s.add_field('x', 1) return s }\ntype Bad = $comptime(bad())\nfn main() {}"
+	}, {
+		'duplicate.v:1:': 'duplicate field'
+		'invalid.v:1:':   'invalid field name'
+		'value.v:3:':     'expected a field type'
 	})!
 }

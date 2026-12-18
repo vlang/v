@@ -467,6 +467,11 @@ const ambient_build_variables = ['CFLAGS', 'LDFLAGS', 'VCOVDIR', 'PKG_CONFIG_PAT
 
 const optional_compiler_target_flags = ['CFLAGS', 'LDFLAGS']
 
+// tools_built_without_coverage are the test runners. `-coverage <dir>` and `VCOVDIR` describe
+// the tests that they compile, which get both at runtime. The runner itself is built without
+// coverage, so that its own sources stay out of the reports and a new folder reuses its binary.
+const tools_built_without_coverage = ['vtest', 'vtest-self']
+
 // tool_cache_key derives the content address of a cached tool binary. Everything that can
 // change the produced executable without being visible in the recorded source manifest has
 // to be part of it: the V executable, the tool's own sources, and the build flags.
@@ -488,6 +493,9 @@ fn tool_cache_key(vexe string, tool_name string, tool_sources []string, build_ar
 	// coverage directory must not be handed back once that setting is gone.
 	for name in ambient_build_variables {
 		if options.optional_compiler && name in optional_compiler_target_flags {
+			continue
+		}
+		if name == 'VCOVDIR' && tool_name in tools_built_without_coverage {
 			continue
 		}
 		parts << 'env${tool_cache_field_separator}${name}${tool_cache_field_separator}${os.getenv(name)}'
@@ -1302,26 +1310,35 @@ fn unique_cache_path_token(attempt int) string {
 // tool_cache_build_lock_wait bounds the wait for another process building the same tool.
 const tool_cache_build_lock_wait = 30 * time.minute
 
-// tool_build_environment keeps target link inputs out of the host compiler bootstrap.
-fn tool_build_environment(optional_compiler bool) map[string]string {
+// tool_build_environment keeps target link inputs out of the host compiler bootstrap, and
+// coverage out of the test runners.
+fn tool_build_environment(tool_name string, optional_compiler bool) map[string]string {
 	mut environment := os.environ()
 	// A tool build already has any VFLAGS it needs in its explicit arguments.
 	environment['VFLAGS'] = ''
 	if optional_compiler {
-		$if windows {
-			// Windows looks up environment variables case-insensitively.
-			for name in environment.keys() {
-				if name.to_upper_ascii() in optional_compiler_target_flags {
-					environment.delete(name)
-				}
-			}
-		} $else {
-			for name in optional_compiler_target_flags {
+		delete_environment_variables(mut environment, optional_compiler_target_flags)
+	}
+	if tool_name in tools_built_without_coverage {
+		delete_environment_variables(mut environment, ['VCOVDIR'])
+	}
+	return environment
+}
+
+// delete_environment_variables removes the variables `names` from `environment`.
+fn delete_environment_variables(mut environment map[string]string, names []string) {
+	$if windows {
+		// Windows looks up environment variables case-insensitively.
+		for name in environment.keys() {
+			if name.to_upper_ascii() in names {
 				environment.delete(name)
 			}
 		}
+	} $else {
+		for name in names {
+			environment.delete(name)
+		}
 	}
-	return environment
 }
 
 // build_tool_binary compiles the tool into its cache slot and records its source closure.
@@ -1363,7 +1380,7 @@ fn build_tool_binary(vexe string, entry ToolCacheEntry) !string {
 	build_args << ['-dump-files', dumped, '-o', staged, entry.source]
 	mut process := os.new_process(vexe)
 	process.set_args(build_args)
-	process.set_environment(tool_build_environment(entry.optional_compiler))
+	process.set_environment(tool_build_environment(entry.name, entry.optional_compiler))
 	process.set_redirect_stdio_merged()
 	// Drain the pipe while the child is still running. Waiting first deadlocks as soon as
 	// the build produces more output than the pipe buffer holds -- a few hundred V
@@ -1773,7 +1790,7 @@ fn inspect_tool_cache_candidates() []string {
 	return lines
 }
 
-fn is_v3_cache_subdir(name string) bool {
+fn is_v_cache_subdir(name string) bool {
 	if name in ['v3_thirdparty_objs', 'v3_fastc_unit_cache', 'v3_fastc_link_cache', 'v3_crun_cache'] {
 		return true
 	}
@@ -3688,9 +3705,9 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 	vtmp_path := if opts.vtmp || opts.v3cache { tool_cache_wipe_place(os.vtmp_dir()) } else { '' }
 	// An empty `V3CACHE` names no folder; it is checked on the setting itself as well, since taken as
 	// a path it would be the working folder.
-	v3_setting := os.getenv('V3CACHE').trim_space()
-	configured_v3 := tool_cache_wipe_place(v3_setting)
-	v3_apart := opts.v3cache && v3_setting != '' && configured_v3 != ''
+	v_setting := os.getenv('V3CACHE').trim_space()
+	configured_v3 := tool_cache_wipe_place(v_setting)
+	v_apart := opts.v3cache && v_setting != '' && configured_v3 != ''
 		&& tool_cache_location(configured_v3) != tool_cache_location(vtmp_path)
 	mut tool_lines := []string{}
 	if opts.tools && (opts.dry_run || opts.verbose) {
@@ -3722,24 +3739,24 @@ fn (mut run ToolCacheWipeRun) wipe_passes(opts WipeCacheOptions) ![]string {
 		run.wipe_folder_around_tool_roots(vtmp_path, 'V tmp.c and tests', true, opts, mut lines)!
 	}
 	if opts.v3cache {
-		if v3_apart {
+		if v_apart {
 			run.wipe_folder_around_tool_roots(configured_v3, 'V3 cache', true, opts, mut lines)!
 		} else if !opts.vtmp {
-			run.wipe_v3_folders_in(vtmp_path, opts, mut lines)!
+			run.wipe_v_folders_in(vtmp_path, opts, mut lines)!
 		}
 	}
 	lines << tool_lines
 	return lines
 }
 
-// wipe_v3_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
-// `is_v3_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
+// wipe_v_folders_in wipes the V3 cache folders that VTMP, at `vtmp_path`, holds (see
+// `is_v_cache_subdir`), when V3CACHE names no folder of its own. One that another account owns is
 // left as it is, as in every other pass (see `tool_cache_wipe_takes`). VTMP is listed, and who owns
 // what in it told, through one opening of the folder it names, a link on the way and at its end
 // followed as builds follow them (see `names_and_others`). Every V3 cache folder is attempted, and
 // the first failure is reported afterwards.
-fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
-	mut v3_dirs := []string{}
+fn (mut run ToolCacheWipeRun) wipe_v_folders_in(vtmp_path string, opts WipeCacheOptions, mut lines []string) ! {
+	mut v_dirs := []string{}
 	mut left_any := false
 	if os.is_dir(vtmp_path) {
 		// A folder that another wipe removed meanwhile has nothing left to list.
@@ -3747,7 +3764,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 			return error('v wipe-cache: could not list V3 cache folders in ${vtmp_path}: ${err}')
 		}
 		for entry in entries {
-			if !is_v3_cache_subdir(entry) {
+			if !is_v_cache_subdir(entry) {
 				continue
 			}
 			candidate := os.join_path(vtmp_path, entry)
@@ -3762,12 +3779,12 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 				continue
 			}
 			if os.is_dir(candidate) || os.is_link(candidate) {
-				v3_dirs << candidate
+				v_dirs << candidate
 			}
 		}
 	}
 	mut first_error := ''
-	for dir in v3_dirs {
+	for dir in v_dirs {
 		run.wipe_folder_around_tool_roots(dir, 'V3 cache', false, opts, mut lines) or {
 			if first_error == '' {
 				first_error = err.msg()
@@ -3777,7 +3794,7 @@ fn (mut run ToolCacheWipeRun) wipe_v3_folders_in(vtmp_path string, opts WipeCach
 	if first_error != '' {
 		return error(first_error)
 	}
-	if v3_dirs.len > 0 || left_any {
+	if v_dirs.len > 0 || left_any {
 		return
 	}
 	lines << if opts.dry_run {

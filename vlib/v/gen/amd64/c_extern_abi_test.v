@@ -63,6 +63,8 @@ fn C.pointer(&C.Pair) i64
 fn C.labs(i64) i64
 fn C.strlen(&u8) u64
 fn C.pow(f64, f64) f64
+fn C.exp(f64) f64
+fn C.sqrtf(f32) f32
 fn C.strcmp(&u8, &u8) int
 fn C.printf(&u8, ...voidptr) int
 fn C.exit(int)
@@ -70,6 +72,7 @@ fn C.apply_integer(fn (i64) i64, i64) i64
 fn C.apply_pointer(fn (voidptr) voidptr, voidptr) voidptr
 fn C.apply_float(fn (f64) f64, f64) f64
 fn C.apply_narrow(fn (int) int, int) int
+fn C.apply_narrow_callback(fn (&u8, &u8) int, &u8, &u8) int
 fn C.apply_aggregate(fn (C.Pair) C.Pair) i64
 fn C.apply_variadic(fn (...i64) i64) i64
 fn C.apply_nested(fn (fn (f64) f64) i64) i64
@@ -80,12 +83,13 @@ fn integer_callback(x i64) i64 { return x }
 fn pointer_callback(x voidptr) voidptr { return x }
 fn float_callback(x f64) f64 { return x }
 fn narrow_callback(x int) int { return x }
+fn sign_callback(x int) int { if x < 0 { return 1 } return 2 }
 fn aggregate_callback(x C.Pair) C.Pair { return x }
 fn variadic_callback(x ...i64) i64 { return x.len }
 fn nested_callback(x fn (f64) f64) i64 { return 0 }
 fn nested_variadic_callback(x fn (...i64) i64) i64 { return 0 }
 struct Callbacks {
-    scalar fn (i64) i64
+    scalar  fn (i64) i64
     pointer fn (&u8) u64
 }
 fn main() {
@@ -158,18 +162,20 @@ fn test_unsupported_scalar_c_function_addresses_are_rejected() {
 }
 
 fn test_direct_c_scalar_calls_keep_their_calling_convention() {
-	c_reference_fixture("_ = C.pow(2.0, 3.0)\n_ = C.strcmp(c'a', c'b')\n_ = C.printf(c'%d', 1)").validate_c_extern_calls()!
+	c_reference_fixture("_ = C.pow(2.0, 3.0)\n_ = C.exp(2.0)\n_ = C.strcmp(c'a', c'b')\n_ = C.printf(c'%d', 1)").validate_c_extern_calls()!
 }
 
 fn test_c_callback_parameters_preserve_their_declared_signatures() {
 	for body in ['_ = C.apply_integer(integer_callback, 7)',
-		'_ = C.apply_pointer(pointer_callback, voidptr(0))'] {
+		'_ = C.apply_pointer(pointer_callback, voidptr(0))',
+		"_ = C.apply_narrow_callback(C.strcmp, c'a', c'b')"] {
 		g := c_reference_fixture(body)
 		mut found := false
 		for instr in g.m.instrs {
 			if instr.op == .call && instr.operands.len > 1 {
 				callee := g.m.values[instr.operands[0]]
-				if callee.name.trim_string_left('C.') in ['apply_integer', 'apply_pointer'] {
+				if callee.name.trim_string_left('C.') in ['apply_integer', 'apply_pointer',
+					'apply_narrow_callback'] {
 					assert g.m.type_store.types[g.call_param_type(instr, 0)].kind == .func_t
 					found = true
 				}
@@ -202,6 +208,47 @@ fn test_unsupported_c_callbacks_are_rejected_at_calls_and_addresses() {
 	}
 }
 
+fn test_c_function_addresses_passed_back_to_c_keep_their_convention() {
+	for body in ["_ = C.apply_narrow_callback(C.strcmp, c'a', c'b')", '_ = C.apply_float(C.exp, 1.0)'] {
+		c_reference_fixture(body).validate_c_extern_calls()!
+	}
+}
+
+fn test_c_function_addresses_called_from_v_keep_rejecting_narrow_returns() {
+	for body in ["cmp := C.strcmp\n_ = cmp(c'a', c'b')",
+		"callbacks := [C.strcmp]\n_ = callbacks[0](c'a', c'b')"] {
+		g := c_reference_fixture(body)
+		g.validate_c_extern_calls() or {
+			assert err.msg().contains('strcmp'), err.msg()
+			continue
+		}
+		assert false, 'a narrow C return called from V must produce a diagnostic: ${body}'
+	}
+}
+
+fn test_narrow_v_callbacks_passed_to_c_are_rejected() {
+	// V functions keep the V convention: a C caller only sets edi for an `int`,
+	// and the callee would read the unextended rdi.
+	g := c_reference_fixture('_ = C.apply_narrow(sign_callback, -13)')
+	g.validate_c_extern_calls() or {
+		assert err.msg().contains('unsupported C callback'), err.msg()
+		assert err.msg().contains('apply_narrow'), err.msg()
+		return
+	}
+	assert false, 'a narrow-integer V callback passed to C must produce a diagnostic'
+}
+
+fn test_c_function_addresses_spawned_from_v_are_validated() {
+	for body in ["spawn C.strcmp(c'a', c'b')", "go C.strcmp(c'a', c'b')"] {
+		g := c_reference_fixture(body)
+		g.validate_c_extern_calls() or {
+			assert err.msg().contains('strcmp'), err.msg()
+			continue
+		}
+		assert false, 'a narrow C return spawned from V must produce a diagnostic: ${body}'
+	}
+}
+
 fn test_unsupported_c_callback_results_are_rejected() {
 	for body in ['_ = C.make_callback()', 'callback := C.make_callback\n_ = callback'] {
 		g := c_reference_fixture(body)
@@ -220,6 +267,16 @@ fn test_unsupported_c_callback_results_are_rejected() {
 		}
 		assert false, 'unsupported returned C callback must produce a diagnostic'
 	}
+}
+
+fn test_called_c_callback_results_are_rejected() {
+	g := c_reference_fixture('cb := C.make_callback()\n_ = cb(2.0)')
+	g.validate_c_extern_calls() or {
+		assert err.msg().contains('unsupported C callback return convention: C.make_callback')
+			|| err.msg().contains('unsupported C callback return convention: make_callback'), err.msg()
+		return
+	}
+	assert false, 'a returned C float callback must produce a diagnostic'
 }
 
 fn test_supported_c_function_addresses_can_be_stored_and_called() {
@@ -268,6 +325,25 @@ fn test_supported_callbacks_cross_the_c_boundary_in_both_directions() {
 			assert link.exit_code == 0, link.output
 			result := os.exec([output])
 			assert result.exit_code == 0, result.output
+		}
+	}
+}
+
+fn test_c_variadic_float_promotion_in_registers_and_on_stack() {
+	$if linux && amd64 {
+		for optimize in [false, true] {
+			mut g := c_reference_fixture("x := f32(1.25)
+	if C.sqrtf(f32(4.0)) != f32(2.0) { C.exit(1) }
+	C.printf(c'%.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f %.2f', x, f64(2.5), f32(3.75), f32(4.5), f64(5.25), f32(6.5), f32(7.75), f32(8.5), x)")
+			g.optimize_runtime = optimize
+			g.validate_c_extern_calls()!
+			g.gen()
+			output := os.join_path(os.vtmp_dir(), 'amd64_c_varargs_${os.getpid()}_${optimize}')
+			defer { os.rm(output) or {} }
+			g.write_and_link(output)
+			result := os.exec([output])
+			assert result.exit_code == 0, result.output
+			assert result.output.trim_space() == '1.25 2.50 3.75 4.50 5.25 6.50 7.75 8.50 1.25'
 		}
 	}
 }

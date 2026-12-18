@@ -142,3 +142,18 @@ fn test_macho_string_literals_stay_contiguous_with_embedded_nul() {
 	assert data[const_file_off..const_file_off + 3].bytestr() == 'a\x00b'
 	assert data[const_file_off + 4..const_file_off + 7].bytestr() == 'a\x00c'
 }
+
+fn test_macos_and_windows_targets_require_object_output() {
+	path := os.join_path(os.vtmp_dir(), 'amd64_object_only_${os.getpid()}.v')
+	os.write_file(path, 'fn main() {\n\tprintln(1)\n}\n')!
+	defer {
+		os.rm(path) or {}
+	}
+	vexe := os.quoted_path(@VEXE)
+	for target_os in ['macos', 'windows'] {
+		// Without `-o file.o`, the object would be handed to the host linker.
+		res := os.execute('${vexe} -b amd64 -os ${target_os} -arch amd64 ${os.quoted_path(path)}')
+		assert res.exit_code != 0, res.output
+		assert res.output.contains('supports object output only for ${target_os}/amd64'), res.output
+	}
+}

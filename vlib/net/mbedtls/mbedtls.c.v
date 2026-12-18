@@ -1,14 +1,14 @@
 module mbedtls
 
-#flag -I @VEXEROOT/thirdparty/mbedtls/library
-#flag -I @VEXEROOT/thirdparty/mbedtls/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/library
+#flag -I@VEXEROOT/thirdparty/mbedtls/include
 #flag windows -DWIN32_LEAN_AND_MEAN
 // The Windows entropy provider uses the CryptoAPI in Advapi32.
 #flag windows -ladvapi32
 // #flag -D _FILE_OFFSET_BITS=64
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
-#flag -I @VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest
+#flag -I@VEXEROOT/thirdparty/mbedtls/3rdparty/everest/include/everest/kremlib
 
 $if macos && arm64 && tinyc {
 	// Ensure mbedtls disables unsupported ARM asm paths for tinycc on Apple Silicon.
@@ -252,7 +252,7 @@ fn C.mbedtls_x509_crt_parse_file(&C.mbedtls_x509_crt, &char) i32
 
 // mbedtls_x509_crt_verify validates a certificate chain against a trust anchor,
 // without requiring an mbedtls_ssl_context. f_vrfy/p_vrfy are an optional extra
-// verification callback; pass `unsafe { nil }` for both to use the library's
+// verification callback; pass `nil` for both to use the library's
 // default checks only.
 fn C.mbedtls_x509_crt_verify(&C.mbedtls_x509_crt, &C.mbedtls_x509_crt, &C.mbedtls_x509_crl, &char, &u32, fn (voidptr, &C.mbedtls_x509_crt, i32, &u32) i32, voidptr) i32
 

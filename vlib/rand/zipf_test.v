@@ -106,12 +106,12 @@ fn test_zipf_monotone_mass() {
 
 fn test_zipf_deterministic_under_seed() {
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
-	mut first := []int{}
+	mut first := []int{cap: 50}
 	for _ in 0 .. 50 {
 		first << zipf(s: 1.2, v: 1.0, n: 30)!
 	}
 	seed([u32(0x1234ABCD), u32(0x9E3779B9)])
-	mut second := []int{}
+	mut second := []int{cap: 50}
 	for _ in 0 .. 50 {
 		second << zipf(s: 1.2, v: 1.0, n: 30)!
 	}

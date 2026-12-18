@@ -40,6 +40,10 @@ fn main() {
 	ch <- Local{}
 	forward(ch, Local{})
 	_ = ch.try_push(Local{})
+	exclusive := Exclusive{}
+	refs := chan &Exclusive{cap: 1}
+	// The unsafe address cannot override the payload restriction.
+	refs <- unsafe { &exclusive }
 	a := arc.new(Exclusive{})
 	spawn see(a.clone())
 }
@@ -52,6 +56,7 @@ fn main() {
 		assert rejected.output.contains(message), rejected.output
 	}
 	assert rejected.output.count('channel send requires Send: Local') == 3, rejected.output
+	assert rejected.output.contains('channel send requires Sync: Exclusive'), rejected.output
 
 	// Check the forwarded calls separately so earlier errors do not skip specialization.
 	os.write_file(source, '@[no_send]
@@ -116,6 +121,12 @@ fn see(x arc.Arc[Handle]) { println(x.strong_count()) }
 fn main() {
 	shared d := Data{}
 	spawn worker(shared d)
+	local := View{}
+	// The channel stays local and the reference is read before the scope ends.
+	ptr := unsafe { &local }
+	refs := chan &View{cap: 1}
+	refs <- ptr
+	println(<-refs)
 	shared view := View{}
 	lock d; rlock view { d.x += view.x }
 	forward(Data{})

@@ -170,3 +170,24 @@ fn test_vartimemultiscalarmultmatchesbasemult() ! {
 		check_generator_sum(p, x, y, z, i == 0)
 	}
 }
+
+fn test_extended_coordinates_roundtrip() ! {
+	mut p := new_generator_point()
+	x, y, z, t := p.extended_coordinates()
+	mut q := Point{}
+	q.set_extended_coordinates(x, y, z, t)!
+	assert q.equal(p) == 1
+}
+
+fn test_set_extended_coordinates_rejects_off_curve() {
+	mut p := new_generator_point()
+	x, y, z, t := p.extended_coordinates()
+	mut bad_t := t
+	bad_t.zero()
+	mut q := Point{}
+	q.set_extended_coordinates(x, y, z, bad_t) or {
+		assert err.msg() == 'edwards25519: invalid point coordinates'
+		return
+	}
+	assert false, 'off-curve coordinates must be rejected'
+}

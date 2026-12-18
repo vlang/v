@@ -46,7 +46,7 @@ pub fn (mut c Context) html(status int, s string) {
 // empty body. 303 sends a browser's form POST on as a GET; 307 and 308 keep the method.
 pub fn (mut c Context) redirect(status int, location string) {
 	c.set_header('Location', location)
-	c.respond(status, '', unsafe { nil }, 0)
+	c.respond(status, '', nil, 0)
 }
 
 // --- cookies ---

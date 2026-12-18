@@ -1,8 +1,8 @@
 module http2
 
-// The Huffman code of HPACK (RFC 7541 Appendix B), for decoding string literals.
-// Peers Huffman-code most names and values; our encoder writes them raw, which the
-// format allows.
+// The Huffman code of HPACK (RFC 7541 Appendix B), which QPACK shares. Peers
+// Huffman-code most names and values; our HPACK encoder writes them raw, which the
+// format allows, and QPACK's codes them when that is shorter (huff_size, huff_encode).
 //
 // Decoding walks the code tree four bits at a time: huff_dec holds, for each of the
 // tree's 256 inner nodes and each nibble, the node the nibble leads to and the symbol
@@ -612,6 +612,42 @@ fn build_huff_dec() []HuffStep {
 		}
 	}
 	return steps
+}
+
+// huff_size is the length in bytes of s Huffman coded, lowercased when fold is set.
+@[direct_array_access]
+fn huff_size(s string, fold bool) int {
+	mut bits := 0
+	for k in 0 .. s.len {
+		bits += int(huff_len[fold_byte(s[k], fold)])
+	}
+	return (bits + 7) / 8
+}
+
+// huff_encode appends s Huffman coded, lowercased when fold is set: huff_size(s, fold)
+// bytes, the last padded with the high bits of EOS (ones).
+@[direct_array_access]
+fn huff_encode(mut out []u8, s string, fold bool) {
+	// bits above nbits are spent; the shift drops them off the top
+	mut acc := u64(0)
+	mut nbits := 0
+	for k in 0 .. s.len {
+		c := fold_byte(s[k], fold)
+		n := int(huff_len[c])
+		acc = (acc << u64(n)) | u64(huff_code[c])
+		nbits += n
+		for nbits >= 8 {
+			nbits -= 8
+			out << u8(acc >> u64(nbits))
+		}
+	}
+	if nbits > 0 {
+		out << u8(acc << u64(8 - nbits)) | u8(0xff >> nbits)
+	}
+}
+
+fn fold_byte(c u8, fold bool) u8 {
+	return if fold && c >= `A` && c <= `Z` { c + 32 } else { c }
 }
 
 // huff_decode appends the decoding of src[start..end] to out. False when it is not a

@@ -12,12 +12,12 @@ import v.tempname
 // unconditionally for such types.
 
 fn heap_attr_run_good(name string, src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_heap_attr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_heap_attr_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	out := os.join_path(dir, 'v3_${name}')
+	out := os.join_path(dir, 'v_${name}')
 	src_path := out + '.v'
 	os.write_file(src_path, src) or { panic(err) }
 	compile := cmdexec.run(@VEXE, [src_path, '-b', 'c', '-o', out])
@@ -32,12 +32,12 @@ fn heap_attr_run_good(name string, src string) string {
 // tests can inspect the generated storage/allocation shape directly instead
 // of inferring it indirectly from runtime behavior.
 fn heap_attr_generated_c(name string, src string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_heap_attr_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_heap_attr_${tempname.unique_token()}')
 	os.mkdir(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	base := os.join_path(dir, 'v3_${name}')
+	base := os.join_path(dir, 'v_${name}')
 	src_path := base + '.v'
 	c_path := base + '.c'
 	os.write_file(src_path, src) or { panic(err) }

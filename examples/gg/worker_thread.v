@@ -61,7 +61,9 @@ fn frame(mut app App) {
 		scale_factor = 1
 	}
 	text_cfg := gg.TextCfg{
-		size: 64 * int(scale_factor)
+		size:           56 * int(scale_factor)
+		align:          .center
+		vertical_align: .baseline
 	}
 
 	// Try a pop from the channel
@@ -72,12 +74,9 @@ fn frame(mut app App) {
 	}
 
 	label := '${app.counter}'
-	label_width := (f64(label.len * text_cfg.size) / 4.0)
-	label_height := (f64(1 * text_cfg.size) / 2.0)
-	mut x := f32(size.width) * 0.5 - label_width
-	mut y := f32(size.height) * 0.5 - label_height
-
-	app.gg.draw_text(int(x), int(y), label, text_cfg)
+	// Center the digits around the baseline using their approximate cap height.
+	baseline := size.height / 2 + text_cfg.size * 3 / 8
+	app.gg.draw_text(size.width / 2, baseline, label, text_cfg)
 
 	app.gg.end()
 }

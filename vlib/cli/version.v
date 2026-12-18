@@ -20,12 +20,9 @@ fn version_cmd() Command {
 
 fn print_version_for_command(cmd Command) ! {
 	if cmd.args.len > 0 {
-		for sub_cmd in cmd.commands {
-			if sub_cmd.name == cmd.args[0] {
-				target := unsafe { &sub_cmd }
-				print(target.version())
-				return
-			}
+		if sub_cmd := cmd.resolve_sub_command(cmd.args[0]) {
+			println(sub_cmd.version())
+			return
 		}
 		println('Invalid command: ${cmd.args.join(' ')}')
 	} else if cmd.parent != unsafe { nil } {

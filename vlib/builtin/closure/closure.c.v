@@ -86,6 +86,8 @@ mut:
 	free_lifetime_states     &ClosureLifetimeState = unsafe { nil }
 	next_lifetime_generation u64
 	lifetime_state_allocs    u64
+	// wasm32: the slot of each live closure, by trampoline (see closure_wasm32.c.v)
+	wasm_slots map[voidptr]voidptr
 }
 
 __global g_closure = closure_runtime_state()
@@ -135,6 +137,10 @@ pub const closure_thunk = $if cross ? {
         0xa6, 0x03, 0xc9, 0x7d,	// mtctr  %r14
         0x20, 0x04, 0x80, 0x4e,	// bctr
     ]!
+} $else $if mips64le {
+    // MIPS64LE has no closure thunk yet. Capturing closures are rejected before codegen;
+    // never fall through to the PowerPC32 negation branch below.
+    [u8(0)]!
 } $else $if !ppc64le && !amd64 && !i386 && !arm64 && !arm32 && !rv64 && !rv32 && !s390x && !loongarch64 {
     // ppc (32-bit PowerPC) - expressed as negation of all other arches for bootstrap compat
     [
@@ -245,6 +251,9 @@ pub const closure_thunk = $if cross ? {
 // (`vc/v.c`), V emits a fixed C array whose size is inferred from the first branch.
 const closure_get_data_bytes = $if cross ? {
     portable_closure_get_data_bytes()
+} $else $if mips64le {
+    // No MIPS get-data stub exists; keep foreign instructions out of mips64le C.
+    [u8(0)]!
 } $else $if !ppc64le && !amd64 && !i386 && !arm64 && !arm32 && !rv64 && !rv32 && !s390x && !loongarch64 {
     // ppc (32-bit PowerPC) - expressed as negation of all other arches for bootstrap compat
     [
@@ -350,6 +359,9 @@ fn closure_return_ptr(exec_ptr voidptr) voidptr {
 
 @[inline]
 fn closure_slot_meta(exec_ptr voidptr) &voidptr {
+	$if wasm32 {
+		return unsafe { &voidptr(g_closure.wasm_slots[exec_ptr] or { nil }) }
+	}
 	$if freestanding && linux && !native && arm64 {
 		return unsafe { &voidptr(&u8(exec_ptr) - g_closure.v_page_size) }
 	}
@@ -403,6 +415,9 @@ fn closure_register_page(exec_page_start voidptr) {
 fn closure_is_managed(exec_ptr voidptr) bool {
 	if isnil(exec_ptr) {
 		return false
+	}
+	$if wasm32 {
+		return exec_ptr in g_closure.wasm_slots
 	}
 	exec_addr := unsafe { uint(exec_ptr) }
 	mut page := g_closure.pages
@@ -570,6 +585,11 @@ fn closure_lifetime_track_no_lock(exec_ptr voidptr) {
 fn closure_slot_data(exec_ptr voidptr) voidptr {
 	unsafe {
 		mut p := closure_slot_meta(exec_ptr)
+		$if wasm32 {
+			if isnil(p) {
+				return nil
+			}
+		}
 		if is_ppc64() {
 			return p[2]
 		}
@@ -598,6 +618,10 @@ fn closure_release_no_lock(exec_ptr voidptr, generation u64) bool {
 			closure_mtx_lock_platform()
 		}
 		unsafe { free(data) }
+	}
+	$if wasm32 {
+		closure_wasm_release_slot(exec_ptr)
+		return true
 	}
 	unsafe {
 		mut p := closure_slot_meta(exec_ptr)
@@ -876,13 +900,11 @@ fn closure_alloc() {
 			unsafe { x += closure_size }
 		}
 		closure_memory_protect_platform(g_closure.closure_ptr, g_closure.v_page_size, .read_exec)
-		$if freestanding && (linux || macos) && !native && (amd64 || arm64) {
-			// Managed-slot validation reserves slot zero on every page. Keep later
-			// pages consistent so lifetime reclamation can reuse all published slots.
-			if g_closure.pages.next != unsafe { nil } {
-				g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
-				g_closure.closure_cap--
-			}
+		// Managed-slot validation reserves slot zero on every page. Keep later
+		// pages consistent so lifetime reclamation can reuse all published slots.
+		if g_closure.pages.next != unsafe { nil } {
+			g_closure.closure_ptr = unsafe { &u8(g_closure.closure_ptr) + closure_size }
+			g_closure.closure_cap--
 		}
 	}
 }
@@ -907,6 +929,13 @@ fn closure_init_body() {
 
 	// Initialize thread-safety lock
 	closure_mtx_lock_init_platform()
+
+	$if wasm32 {
+		// No executable pages: closures are trampolines of the pools the C backend
+		// emits (closure_wasm32.c.v).
+		g_closure.closure_get_data = closure_wasm_get_data
+		return
+	}
 
 	// Initial memory allocation
 	closure_alloc()
@@ -958,6 +987,10 @@ fn closure_create_with_data(func voidptr, data voidptr, owns_data bool) voidptr 
 // closure_create_with_data_and_drop creates an owned closure context with type-aware cleanup(INTERNAL COMPILER USE ONLY).
 @[direct_array_access]
 fn closure_create_with_data_and_drop(func voidptr, data voidptr, owns_data bool, drop_data voidptr) voidptr {
+	$if wasm32 {
+		// The C backend creates wasm32 closures with closure_create_in_pool.
+		panic('closure: a closure was created without a trampoline pool on wasm32')
+	}
 	closure_ensure_initialized()
 	closure_mtx_lock_platform()
 
@@ -1010,6 +1043,14 @@ fn closure_create_with_data_and_drop(func voidptr, data voidptr, owns_data bool,
 // closure_data returns the userdata pointer associated with a closure object.
 @[direct_array_access]
 fn closure_data(closure voidptr) voidptr {
+	$if wasm32 {
+		// The slot map can grow or lose other entries while a recursive
+		// closure refreshes its self-capture. Hold the lock through the read.
+		closure_mtx_lock_platform()
+		data := closure_slot_data(closure)
+		closure_mtx_unlock_platform()
+		return data
+	}
 	unsafe {
 		mut p := closure_slot_meta(closure_exec_ptr(closure))
 		$if ppc64 {

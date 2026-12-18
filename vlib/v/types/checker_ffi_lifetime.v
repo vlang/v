@@ -58,6 +58,7 @@ pub fn (tc &TypeChecker) has_ffi_lifetime_contracts() bool {
 // These checks are independent of the noalloc mode restriction: compiler-generated
 // allocation operations do not invalidate pointer/lifetime schemas.
 pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
+	if !lowered && tc.c_noescape_params.len > 0 { tc.c_noescape_params.clear() }
 	if !tc.has_ffi_lifetime_contracts() {
 		return
 	}
@@ -83,16 +84,20 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 		}
 		mut params := map[string]int{}
 		mut order := 0
+		mut variadic := false
 		for i in 0 .. node.children_count {
 			param := tc.a.child_node(&node, i)
 			if param.kind != .param {
 				continue
 			}
+			variadic = variadic || flat.source_type_shape(param.typ).has(.variadic)
 			if param.value !in params {
 				params[param.value] = order
 			}
 			order++
 		}
+		mut borrows := []bool{len: order}
+		mut returned := []int{}
 		for attribute in family {
 			name := attribute.all_before(':').trim_space()
 			if name !in ffi_lifetime_contract_names {
@@ -114,7 +119,13 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 						continue
 					}
 					for entry in names {
-						if entry !in params {
+						if position := params[entry] {
+							if name == 'noescape' {
+								borrows[position] = true
+							} else if name == 'returns_borrowed' {
+								returned << position
+							}
+						} else {
 							tc.record_transform_error(flat.NodeId(index), node.pos,
 								'@[ffi] `@[${name}]` names unknown parameter `${entry}`')
 						}
@@ -146,6 +157,15 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 				else {}
 			}
 		}
+		if !lowered && node.kind == .c_fn_decl && !variadic {
+			for position in returned {
+				borrows[position] = false
+			}
+			if borrows.contains(true) {
+				name := if node.value.starts_with('C.') { node.value } else { 'C.${node.value}' }
+				tc.c_noescape_params[name] = borrows
+			}
+		}
 	}
 	mut scan := FfiLifetimeScan{
 		tc:      &tc
@@ -169,6 +189,10 @@ pub fn (mut tc TypeChecker) check_ffi_lifetime_contracts(lowered bool) {
 			id:     flat.NodeId(index)
 			module: module_name
 			name:   name
+		}
+		// Different modules may declare the same C symbol with different contracts.
+		if !lowered && node.kind == .c_fn_decl && name in scan.functions {
+			tc.c_noescape_params.delete(name)
 		}
 		scan.functions[name] = decl
 		scan.functions['${module_name}\x01${node.value}'] = decl

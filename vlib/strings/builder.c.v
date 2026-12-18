@@ -196,6 +196,42 @@ pub fn (mut b Builder) write_string(s string) {
 	unsafe { b.write_ptr(s.str, s.len) }
 }
 
+// try_write_string appends the string `s` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `s` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write_string(s string) bool {
+	return b.try_write_ptr(s.str, s.len)
+}
+
+// try_write appends the bytes of `data` to the buffer, but only when the
+// buffer already has enough spare capacity. It never allocates: it returns
+// false and leaves the buffer unchanged when `data` does not fit, or when the
+// builder is a slice sharing its spare capacity with another array.
+@[inline]
+pub fn (mut b Builder) try_write(data []u8) bool {
+	return b.try_write_ptr(data.data, data.len)
+}
+
+// try_write_ptr appends `len` bytes from `ptr`, but only within the existing
+// capacity of the buffer. It never grows the buffer.
+@[inline]
+fn (mut b Builder) try_write_ptr(ptr &u8, len int) bool {
+	if len <= 0 {
+		return true
+	}
+	if ptr == unsafe { nil } || len > b.cap - b.len || b.flags.has(.is_slice) {
+		return false
+	}
+	// The source may borrow the builder's buffer, including unused capacity.
+	unsafe {
+		vmemmove(&u8(b.data) + b.len, ptr, len)
+		b.len += len
+	}
+	return true
+}
+
 // write_string_borrowed is an immediate compiler-only consumer of a checked view.
 // Neither the buffer nor the receiver header may overlap the borrowed bytes:
 // growth can free the buffer, and updating the header can change the source.

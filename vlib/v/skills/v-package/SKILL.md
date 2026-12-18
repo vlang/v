@@ -18,6 +18,7 @@ subcommand.
 v install <module>   # install a package
 v update             # update the installed packages
 v outdated           # which installed packages have a newer version
+v audit              # which installed packages match a security advisory
 v list               # what is installed
 v remove <module>    # remove a package
 v show <module>      # information about a package
@@ -31,7 +32,9 @@ v vendor             # copy the installed dependency graph into vendor/
 
 ## Where modules go
 
-`~/.vmodules`, or `$VMODULES` when it is set. A module is stored under its name
+`$VMODULES` overrides the default module directory. Unix root defaults to
+`/var/lib/v/vmodules`. Other users default to `~/.vmodules` with an existing home
+or `.vmodules` under `os.vtmp_dir()` otherwise. A module is stored under its name
 with `.` replaced by the path separator, so `prantlf.json` becomes
 `~/.vmodules/prantlf/json`. `v install --local` installs into the project's own
 root instead, the folder holding its `v.mod`, so the project gets checkouts of its
@@ -60,6 +63,25 @@ the lock, which is the check to run in CI; `--frozen` also never writes the file
 `v update` and `v remove` rewrite the entries of the packages they touch.
 `v install <module>` with a package name installs globally and records nothing.
 
+## Workspaces
+
+A root `v.mod` can declare members, and a member shares the root's install and
+lockfile:
+
+```v ignore
+Module {
+	name: 'root'
+	workspaces: ['packages/*', 'tools']
+}
+```
+
+Patterns are globs: missing directories are ignored, duplicates collapse, and
+the root is never its own member. From a member directory, `v install` without
+package names resolves to the workspace root, so every member uses one
+`v.mod.lock`; `v outdated` reports the root and every member together; and
+`dependency_overrides` merge, with the root winning a conflict. Imports also
+prefer a declared member over an installed copy of the same module name.
+
 ## Removing
 
 `v remove <module>` refuses two cases rather than guessing: a module outside the
@@ -82,6 +104,7 @@ there is seen without reinstalling. `v unlink` removes the symlink.
 v install <module>
 v update
 v outdated
+v audit
 v list
 v remove <module>
 v show <module>
