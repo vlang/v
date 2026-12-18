@@ -5162,6 +5162,9 @@ parameter whose alias has the same name as its underlying type in another module
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
 
+A function can return the address of a local map as a pointer type or a pointer alias.
+On the C backend, the map header remains valid after the function returns in either case.
+
 Numeric aliases use ordinary conversions for initialization:
 
 ```v

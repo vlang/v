@@ -15392,25 +15392,26 @@ fn (t &Transformer) return_child_target_type(child_index int, total_children int
 	return t.cur_fn_ret_type
 }
 
-// heap_copy_local_address_return supports heap copy local address return handling for Transformer.
+// heap_copy_local_address_return keeps a returned address of automatic storage alive.
 fn (mut t Transformer) heap_copy_local_address_return(child_id NodeId) ?NodeId {
-	if !is_pointer_type(t.cur_fn_ret_type) || child_id < 0 { return none }
+	if child_id < 0 { return none }
 	mut addr_id := child_id
 	mut ret_ptr_type := t.cur_fn_ret_type
 	node := t.node_value(child_id)
-	if node.kind == .cast_expr && is_pointer_type(node.source_value_id()) && node.children_count == 1 {
+	if node.kind == .cast_expr && node.children_count == 1 {
 		addr_id = t.first_child(node)
 		ret_ptr_type = node.source_value_id()
 	}
 	addr_node := t.node_value(addr_id)
-	if addr_node.kind != .prefix || addr_node.op != .amp || addr_node.children_count != 1 {
+	if addr_node.kind != .prefix || addr_node.op != .amp || addr_node.children_count != 1
+		|| !is_pointer_type(t.normalize_type_alias(t.cur_fn_ret_type)) {
 		return none
 	}
 	inner_id := t.first_child(addr_node)
 	inner := t.node_value(inner_id)
 	local_type := t.local_address_return_type(inner_id, inner) or { return none }
 	if local_type == 0 { return none }
-	ret_base_type := t.trim_pointer_type(ret_ptr_type)
+	ret_base_type := t.trim_pointer_type(t.normalize_type_alias(ret_ptr_type))
 	if ret_base_type == 0 { return none }
 	clean_local_type_comparison_type_id := t.normalize_type_alias(local_type)
 
