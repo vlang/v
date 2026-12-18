@@ -2775,6 +2775,17 @@ fn qualify_name_in_module(module_name string, name string) string {
 	return '${module_name}.${name}'
 }
 
+// ownership_cleanup_fn_name is the name that the checker records the drops of a
+// function under (TypeChecker.qualify_fn_name always adds the module). A method
+// name such as `Row.total` has a dot, but it does not have the module yet.
+fn ownership_cleanup_fn_name(module_name string, name string) string {
+	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin'
+		|| name.starts_with('${module_name}.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
 // gen_fn emits fn output for c.
 fn (mut g FlatGen) gen_fn(node flat.Node) {
 	g.reset_body_name_memo()
@@ -6278,7 +6289,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
