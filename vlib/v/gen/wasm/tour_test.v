@@ -48,6 +48,9 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	mut fixed := [3]int{}
+	fixed[1] = 42
+	println("tour fixed=\${fixed[1]} len=\${fixed.len}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -60,6 +63,7 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour fixed=42 len=3',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]

@@ -25895,6 +25895,24 @@ fn wasm_supported_array_elem(type_id u32) bool {
 	return type_id in wasm_supported_array_types
 }
 
+// wasm_supported_fixed_array reports whether a fixed array has an element type
+// the dynamic array allowlist already admits, so the same primitive set is the
+// single source of truth for both shapes.
+fn wasm_supported_fixed_array(type_id u32) bool {
+	syntax := flat.source_type_syntax(type_id)
+	if !syntax.fixed_array_type() {
+		return false
+	}
+	return wasm_supported_fixed_elem(syntax.raw_base())
+}
+
+fn wasm_supported_fixed_elem(elem u32) bool {
+	if elem == 0 {
+		return false
+	}
+	return flat.source_type_composition_one(flat.SourceTypeComposition.array, elem) in wasm_supported_array_types
+}
+
 // wasm_supported_struct reports whether every field of the named struct has a
 // wasm lowering: a primitive, a string, a pointer (an i32 on this target), or
 // another struct that satisfies the same rule. Structs are walked recursively
@@ -25956,6 +25974,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
 		}
+		types.ArrayFixed {
+			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
 		}
@@ -26005,7 +26026,8 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			// lowering yet, and a silent miscompile would be worse than this
 			// error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type)
+					|| wasm_supported_fixed_array(unsupported_type)) {
 				unsupported_type = 0
 			}
 			// Struct literals lower too, when every field has a lowering: the
