@@ -10746,9 +10746,17 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		}
 		if declared_storage_type > 0 {
 			rhs_val = b.coerce_value_for_type(rhs_val, declared_storage_type)
-			if b.is_int_type(declared_storage_type) || b.is_float_type(declared_storage_type)
-				|| b.is_pointer_type(declared_storage_type)
-				|| b.value_type(rhs_val) == declared_storage_type {
+			value_typ := b.value_type(rhs_val)
+			// A scalar declared type must not retype an aggregate value: an
+			// unresolved declared type falls back to i64, and promoting a
+			// 12-byte string to an 8-byte i64 slot corrupts the stack and makes
+			// the print path stringify the struct as an integer.
+			value_is_aggregate := value_typ > 0
+				&& b.m.type_store.types[value_typ].kind in [.struct_t, .array_t]
+			if value_typ == declared_storage_type
+				|| ((b.is_int_type(declared_storage_type)
+					|| b.is_float_type(declared_storage_type)
+					|| b.is_pointer_type(declared_storage_type)) && !value_is_aggregate) {
 				// `__map_val := make_ref()` declared as `Kind` holds the loaded
 				// `Kind`, not the `&Kind` it was initialized from.
 				rhs_type = declared_storage_type
