@@ -16464,6 +16464,12 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		arg_type := tc.resolve_type(arg_id)
 		tc.pop_scope()
 		if fn_type := fn_type_from_type(arg_type) {
+			if method == 'filter' && arg.kind in [.call, .paren] {
+				if read := tc.filter_factory_it_read(arg_id) {
+					tc.record_error_at(.call_arg_mismatch, 'a filter callback factory cannot use the implicit `it`', read, tc.a.node(read).pos)
+					return true
+				}
+			}
 			if fn_type.return_type is OptionType {
 				tc.record_error_at(.call_arg_mismatch, 'option needs to be unwrapped before using it in map/filter', arg_id, tc.method_call_name_pos(node, callee))
 			}
@@ -16508,6 +16514,29 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		tc.check_builtin_array_mutable_receiver(receiver_id)
 	}
 	return false
+}
+
+// filter_factory_it_read finds a read that would happen before the filter binds its element.
+fn (tc &TypeChecker) filter_factory_it_read(id flat.NodeId) ?flat.NodeId {
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == 'it' {
+		return id
+	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return none
+	}
+	// A nested array predicate binds its own `it`; its receiver is still evaluated here.
+	count := if node.kind == .call && tc.call_binds_implicit_it(node) {
+		1
+	} else {
+		node.children_count
+	}
+	for i in 0 .. count {
+		if found := tc.filter_factory_it_read(tc.a.child(node, i)) {
+			return found
+		}
+	}
+	return none
 }
 
 fn (tc &TypeChecker) array_dsl_it_method_value(id flat.NodeId) bool {

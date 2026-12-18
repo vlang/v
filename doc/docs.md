@@ -1911,6 +1911,9 @@ even_fn := nums.filter(fn (x int) bool {
 println(even_fn)
 ```
 
+When a call supplies the callback to `.filter()`, the call runs once before the loop.
+The implicit `it` is only available while evaluating each element's predicate.
+
 ```v
 words := ['hello', 'world']
 upper := words.map(it.to_upper())
