@@ -283,6 +283,34 @@ fn (a &OptAst) kind_plus_val(id int) int {
 	return n.kind + m.val
 }
 
+// The jump into each rotated loop is a copy of its test. Each loop runs zero
+// times for some inputs, its test calls or loads, and values it computes are
+// used after the loop.
+@[noinline]
+fn guard_digit(c u8) bool {
+	return c >= `0` && c <= `9`
+}
+
+@[noinline]
+fn guard_loops(s string, xs []int) string {
+	mut i := 0
+	for i < s.len && guard_digit(s[i]) {
+		i++
+	}
+	mut j := 0
+	mut sum := 0
+	for j < xs.len && xs[j] > 0 {
+		sum += xs[j]
+		j++
+	}
+	mut k := xs.len
+	for k > 0 {
+		k--
+		sum += k
+	}
+	return '${i} ${j} ${sum} ${k}'
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -396,4 +424,5 @@ fn main() {
 		nodes: [OptNode{1, 2}, OptNode{3, 4}]
 	}
 	println('${oa.kind_plus_val(1)} ${oa.kind_plus_val(5)} ${oa.kind_plus_val(-1)}')
+	println('${guard_loops('', [])} ${guard_loops('12a', [3, 4, -1, 5])} ${guard_loops('x', [-1])}')
 }
