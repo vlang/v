@@ -149,8 +149,13 @@ fn build_program(program compute.ProgramSpec, manifest_dir string, out_root stri
 	cache_dir := cache_directory(program, source_path, out_root, opts)
 	if cache_dir != '' && os.is_dir(cache_dir) {
 		copy_tree(cache_dir, program_dir)!
-		println('${program.name}: cached')
-		return false
+		cached_meta_path := os.join_path(program_dir, 'program.vmeta')
+		if _ := compute.load_program(cached_meta_path) {
+			println('${program.name}: cached')
+			return false
+		} else {
+			eprintln('${program.name}: ignoring damaged cache entry: ${err.msg()}')
+		}
 	}
 	meta := match os.file_ext(program.source) {
 		'.slang' { build_slang_program(program, source_path, program_dir, opts)! }

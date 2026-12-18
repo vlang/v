@@ -111,6 +111,29 @@ fn test_build_reuses_cached_artifacts() ! {
 	assert second.cached == 2
 }
 
+fn test_build_ignores_damaged_cache() ! {
+	_ := os.find_abs_path_of_executable('slangc') or { return }
+	_ := os.find_abs_path_of_executable('naga') or { return }
+	out_dir := os.join_path(os.temp_dir(), 'vcompute_bad_cache_${os.getpid()}')
+	defer {
+		os.rmdir_all(out_dir) or {}
+	}
+	opts := BuildOptions{
+		manifest_path: os.join_path(@DIR, 'testdata', 'project.vcompute')
+		out_dir:       out_dir
+	}
+	first := build_manifest(opts)!
+	assert first.built == 2
+	metas := os.walk_ext(os.join_path(out_dir, '.cache'), '.vmeta')
+	assert metas.len == 2
+	for path in metas {
+		os.write_file(path, 'not metadata')!
+	}
+	second := build_manifest(opts)!
+	assert second.built == 2, 'a damaged cache entry was trusted'
+	assert second.cached == 0
+}
+
 $if vulkan ? {
 	// f32_bytes encodes floats as little-endian bytes for a shader buffer.
 	fn f32_bytes(values []f32) []u8 {
