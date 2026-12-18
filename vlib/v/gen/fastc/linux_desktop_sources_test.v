@@ -373,3 +373,33 @@ fn main() {
 ") or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == 'first\ntrue\np7'
 }
+
+// Witty encodes keys into a `strings.Builder` passed as `mut io.Writer`. The alias implements
+// the interface, and the callee writes to the caller's builder.
+fn test_fastc_alias_implements_mut_interface_argument() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_alias_interface_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+import io
+import strings
+
+fn put(mut w io.Writer, s string) ! {
+	w.write(s.bytes())!
+}
+
+fn main() {
+	mut b := strings.new_builder(0)
+	put(mut b, 'hello') or { panic(err) }
+	put(mut b, ' world') or { panic(err) }
+	println(b.str())
+}
+") or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == 'hello world'
+}

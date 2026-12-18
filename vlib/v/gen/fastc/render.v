@@ -5171,8 +5171,10 @@ fn (g &Parser) render_call_argument_expression(tokens []FastcExpressionToken, ex
 			// caller's value itself, so the callee's mutations reach it (never a boxed copy).
 			actual_type := fastc_normalize_inferred_type(g.infer_expression_type(tokens[1..]) or { u32(0) })
 			actual_key := g.semantic_type_key(actual_type)
+			// An alias with methods, such as `strings.Builder` (`[]u8`), implements the
+			// interface itself.
 			if actual_type != u32(0) && !fastc_is_pointer_type(actual_type)
-				&& g.declared_kinds[actual_key] == .struct_ {
+				&& g.declared_kinds[actual_key] in [.struct_, .alias_] {
 				target := g.render_call_argument_expression(tokens[1..], actual_type) or {
 					return none
 				}

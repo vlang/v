@@ -5132,10 +5132,10 @@ fn fastc_generate_interface_dispatches(declared_kinds map[u32]FastcDeclaredTypeK
 					continue
 				}
 				receiver_key := candidate_key.all_before_last('.')
+				// Aliases with methods (`strings.Builder`) implement interfaces too.
 				if fastc_declared_kind_value(declared_kinds, receiver_key) in [
 					.interface_,
 					.enum_,
-					.alias_,
 				] || !fastc_declared_kind_exists(declared_kinds, receiver_key) {
 					continue
 				}
