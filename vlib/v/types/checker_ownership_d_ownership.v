@@ -3760,6 +3760,49 @@ fn (mut tc TypeChecker) ownership_autofree_guard_source(name string) ?string {
 	return source
 }
 
+// ownership_return_clones_sum_cast_of_borrowing_guard is
+// ownership_return_clones_borrowing_guard for the value of a sum type cast
+// (`return Sum(name)`). The sum type holds a copy of the value, so the value is
+// cloned the same as when it is returned without the cast.
+fn (mut tc TypeChecker) ownership_return_clones_sum_cast_of_borrowing_guard(expr_id flat.NodeId) bool {
+	id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind != .cast_expr || node.children_count != 1
+		|| unalias_type(tc.resolve_type(id)) !is SumType {
+		return false
+	}
+	value_id := tc.ownership_unwrap_expr(tc.a.child(&node, 0))
+	if !tc.valid_node_id(value_id) || tc.a.nodes[int(value_id)].kind != .ident {
+		return false
+	}
+	name := tc.a.nodes[int(value_id)].value
+	if !tc.autofree_mode || name == '' {
+		return false
+	}
+	mut st := tc.ownership_state()
+	if name in st.owned_vars {
+		return false
+	}
+	source := st.autofree_guard_sources['${st.cur_fn}\x01${name}'] or { return false }
+	if source in st.owned_vars {
+		return false
+	}
+	// Unlike a value returned as it is, the value is a copy even when it has a sum
+	// type with a pointer variant: the cast stores it in new storage.
+	typ := tc.resolve_type(value_id)
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if _ := tc.ownership_borrowed_copy_missing_clone(value_id, typ) {
+		return false
+	}
+	st.borrowed_projection_actions[int(value_id)] = .clone_value
+	return true
+}
+
 // ownership_return_clones_borrowing_guard marks `return name` as a copy when `name` is an
 // -autofree guard binding (see ownership_note_binding) of storage that the function
 // doesn't own, such as a field of a parameter. The binding borrows that storage, and the
@@ -15909,6 +15952,7 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 		// which stays in the closure context for later calls, and a local already stored
 		// in a field or an element (`f.value = value`).
 		if tc.ownership_return_clones_borrowing_guard(name, expr_id)
+			|| tc.ownership_return_clones_sum_cast_of_borrowing_guard(expr_id)
 			|| tc.ownership_return_clones_closure_capture(name, expr_id)
 			|| tc.ownership_return_clones_stored_local(name, expr_id) {
 			st.mark_fn_return_owned(st.cur_fn)
