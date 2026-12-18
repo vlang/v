@@ -85,6 +85,12 @@ fn test_validate_rejects_absolute_artifact_path() {
 	assert_metadata_rejected(metadata, 'artifact path must be relative')
 }
 
+fn test_validate_rejects_parent_dir_artifact_path() {
+	mut metadata := validate_fixture()
+	metadata.targets[0].artifact_path = '../escape.spv'
+	assert_metadata_rejected(metadata, 'must not contain ..')
+}
+
 fn test_validate_rejects_duplicate_target_format() {
 	mut metadata := validate_fixture()
 	metadata.targets << TargetInfo{

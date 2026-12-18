@@ -29,6 +29,12 @@ pub fn (m ProgramMetadata) validate() ! {
 		if os.is_abs_path(t.artifact_path) {
 			return error('compute metadata: target ${t.format} artifact path must be relative')
 		}
+		for part in t.artifact_path.replace('\\', '/').split('/') {
+			if part == '..' {
+				return error('compute metadata: target ${t.format} artifact path must not ' +
+					'contain ..')
+			}
+		}
 		if t.format in formats {
 			return error('compute metadata: duplicate target format ${t.format}')
 		}
@@ -80,6 +86,10 @@ pub fn (m Manifest) validate() ! {
 	for p in m.programs {
 		if p.name == '' {
 			return error('.vcompute manifest has a program without a name')
+		}
+		if p.name in ['.', '..'] || p.name.contains('/') || p.name.contains('\\')
+			|| p.name.contains(':') {
+			return error('.vcompute program name must be a plain file name: ${p.name}')
 		}
 		if p.name in names {
 			return error('.vcompute manifest has duplicate program ${p.name}')

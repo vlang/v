@@ -73,6 +73,12 @@ fn test_manifest_rejects_duplicate_program_names() {
 	assert_manifest_rejected(text, 'duplicate program add')
 }
 
+fn test_manifest_rejects_program_name_with_path_separator() {
+	text := manifest_toml(manifest_version, program_toml('../escape', 'shaders/add.slang',
+		'["main"]', '["spirv"]'))
+	assert_manifest_rejected(text, 'plain file name')
+}
+
 fn test_manifest_rejects_program_without_source() {
 	text := manifest_toml(manifest_version, program_toml('add', '', '["main"]', '["spirv"]'))
 	assert_manifest_rejected(text, 'has no source')

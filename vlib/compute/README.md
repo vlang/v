@@ -103,7 +103,7 @@ This is an early contract, not a complete GPU programming model. The default
 build has no executing backend: the software backend only moves bytes, and the
 Vulkan backend is opt-in. Reflection is supplied by the shader toolchain rather
 than inferred from the shader source. A program currently records at most one
-artifact per target format, WGSL sources do not carry reflected resource
-bindings, and Slang reflection is recorded per entry point rather than per
+artifact per target format, WGSL bindings come from the explicit declarations in
+the source, and Slang reflection is recorded per entry point rather than per
 target.
 
