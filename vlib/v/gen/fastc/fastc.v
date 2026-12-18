@@ -1685,6 +1685,9 @@ struct Parser {
 	has_startup_inits       bool
 	has_cleanup_hooks       bool
 mut:
+	// escaping_address_locals names the locals of the current function whose address
+	// outlives it (`field: &local`, `return &local`), which live on the heap as in V.
+	escaping_address_locals map[string]bool
 	uses_pthread_tls     bool
 	translated           bool
 	path                 string

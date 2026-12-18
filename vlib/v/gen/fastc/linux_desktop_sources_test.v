@@ -313,3 +313,63 @@ fn main() {
 ') or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == '1\n8\n8\n11'
 }
+
+// A local whose address a function stores in a returned struct or returns lives on the heap,
+// as in V: Witty's renderer reads such a config after the sender has returned.
+fn test_fastc_heap_allocates_locals_whose_address_escapes() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_escaping_locals_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+struct Config {
+mut:
+	name  string
+	value ?int
+}
+
+struct Message {
+	config &Config = unsafe { nil }
+}
+
+fn make(name string) Message {
+	mut c := Config{
+		name:  name
+		value: none
+	}
+	return Message{
+		config: &c
+	}
+}
+
+fn make_ptr(n int) &Config {
+	mut c := Config{
+		name: 'p\${n}'
+	}
+	return &c
+}
+
+fn scribble() int {
+	mut a := [64]u64{}
+	for i in 0 .. 64 {
+		a[i] = u64(0xdeadbeef)
+	}
+	return int(a[3] & 1)
+}
+
+fn main() {
+	m := make('first')
+	p := make_ptr(7)
+	_ = scribble()
+	println(m.config.name)
+	println(m.config.value == none)
+	println(p.name)
+}
+") or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == 'first\ntrue\np7'
+}
