@@ -1396,7 +1396,14 @@ fn fastc_map_field_default(typ u32, pointer_bits int, declared_kinds map[u32]Fas
 	}
 	key_type := key_type_source_id
 	value_type := value_type_source_id
-	hash_fn, eq_fn, clone_fn, free_fn := fastc_map_runtime_functions(fastc_output_c_type_id(key_type), pointer_bits)
+	mut hash_fn, mut eq_fn, mut clone_fn, free_fn := fastc_map_runtime_functions(fastc_output_c_type_id(key_type), pointer_bits)
+	enum_c_name := fastc_output_c_type(flat.source_type_name(key_type))
+	kind_key := declared_type_c_names.type_id(enum_c_name) or { key_type }
+	if declared_kinds[kind_key] == .enum_ {
+		hash_fn = fastc_enum_map_helper('hash', enum_c_name)
+		eq_fn = fastc_enum_map_helper('eq', enum_c_name)
+		clone_fn = fastc_enum_map_helper('clone', enum_c_name)
+	}
 	return '(builtin__new_map(sizeof(${fastc_output_c_type(flat.source_type_name(fastc_runtime_c_type_id(key_type)))}), sizeof(${fastc_output_c_type(flat.source_type_name(fastc_runtime_c_type_id(value_type)))}), &${hash_fn}, &${eq_fn}, &${clone_fn}, &${free_fn}))'
 }
 

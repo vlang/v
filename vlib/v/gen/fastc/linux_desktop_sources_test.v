@@ -403,3 +403,41 @@ fn main() {
 ") or { panic(err) }
 	assert fastc_linux_desktop_build_and_run(root) == 'hello world'
 }
+
+// Witty keeps its screens in a `map[ScreenKey]&Screen` with `enum ScreenKey as u8`; the map
+// hashes and compares the key's one byte.
+fn test_fastc_map_keys_of_sized_enums() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_sized_enum_map_keys_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+enum Key as u8 {
+	primary
+	alternate
+}
+
+struct Set {
+mut:
+	all map[Key]int
+}
+
+fn main() {
+	mut s := Set{}
+	s.all[.primary] = 10
+	s.all[.alternate] = 20
+	mut m := map[Key]string{}
+	m[.alternate] = 'alt'
+	println(s.all[.primary] or { -1 })
+	println(s.all[Key.alternate] or { -1 })
+	println(m[.alternate] or { 'none' })
+	println(s.all.len)
+}
+") or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == '10\n20\nalt\n2'
+}

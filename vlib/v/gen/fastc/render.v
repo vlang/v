@@ -6135,6 +6135,14 @@ fn (g &Parser) render_array_lookup_option_expression(tokens []FastcExpressionTok
 	}
 }
 
+// fastc_enum_map_helper names the map key helper for an enum key: the integer helper of the
+// enum's storage size, which follows its backing type (`enum Key as u8`). Callers take its
+// address, so the selection is a dereferenced function pointer; it names every helper so each
+// C unit declares them.
+fn fastc_enum_map_helper(helper string, enum_c_name string) string {
+	return '(*(sizeof(${enum_c_name}) == 1 ? &builtin__map_${helper}_int_1 : sizeof(${enum_c_name}) == 2 ? &builtin__map_${helper}_int_2 : sizeof(${enum_c_name}) == 8 ? &builtin__map_${helper}_int_8 : &builtin__map_${helper}_int_4))'
+}
+
 fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string, string, string, string) {
 	if key_type_source_id == flat.source_type_string {
 		return 'builtin__map_hash_string', 'builtin__map_eq_string', 'builtin__map_clone_string', 'builtin__map_free_string'
@@ -6160,11 +6168,8 @@ fn fastc_map_runtime_functions(key_type_source_id u32, pointer_bits int) (string
 fn (g &Parser) map_runtime_functions(key_type_source_id u32) (string, string, string, string) {
 	mut resolved_type := g.underlying_alias_type(key_type_source_id)
 	if enum_key := g.underlying_enum_type_key(g.semantic_type_key(resolved_type)) {
-		resolved_type = if g.enum_flags[enum_key] {
-			flat.source_type_u64
-		} else {
-			flat.source_type_int
-		}
+		enum_c_name := fastc_c_declared_type_name(flat.source_type_name(enum_key))
+		return fastc_enum_map_helper('hash', enum_c_name), fastc_enum_map_helper('eq', enum_c_name), fastc_enum_map_helper('clone', enum_c_name), 'builtin__map_free_nop'
 	} else if key_type_source_id == flat.source_type_int {
 		// Only bare int is emitted at platform width. Enum and alias typedefs
 		// retain their declared C storage width, which the key callbacks must use.
