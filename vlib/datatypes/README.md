@@ -169,13 +169,14 @@ invalid bounds return errors.
 
 ## Interval tree
 
-`new_interval_tree[T]()` creates an empty interval tree over half-open
-intervals `[start, end)` with values of type `T`. `insert(start, end, value)`
-adds an interval and errors when `start >= end`; intervals sharing a start are
-kept in insertion order. `remove(start, end, value) bool` removes one matching
-interval. `query(start, end) ![]T` returns the values of intervals overlapping
-`[start, end)`, ordered by interval start and then insertion order, and errors
-on an invalid range. `len()` and `is_empty()` inspect the tree. It is an
+`new_interval_tree[T]()` creates an empty interval tree over closed intervals
+`[start, end]` with values of type `T`. `insert(start, end, value)` adds an
+interval and errors when `start > end`; point intervals are allowed and
+intervals sharing a start are kept in insertion order.
+`remove(start, end, value) bool` removes one matching interval.
+`query(start, end) ![]T` returns the values of intervals overlapping the closed
+range `[start, end]`, ordered by interval start and then insertion order, and
+errors when `start > end`. `len()` and `is_empty()` inspect the tree. It is an
 augmented AVL tree, so insertions, removals and queries take O(log n + k) for
 `k` reported intervals.
 

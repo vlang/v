@@ -8,25 +8,16 @@ fn test_interval_tree_empty_state_and_errors() ! {
 	assert tree.query(-10, -5)! == []string{}
 	assert !tree.remove(0, 1, 'missing')
 
-	if _ := tree.insert(5, 5, 'x') {
-		return error('expected empty interval insert to fail')
-	} else {
-		assert err.msg() == 'datatypes: IntervalTree interval [5, 5) is invalid'
-	}
 	if _ := tree.insert(6, 5, 'x') {
 		return error('expected reversed interval insert to fail')
 	} else {
-		assert err.msg() == 'datatypes: IntervalTree interval [6, 5) is invalid'
+		assert err.msg() == 'datatypes: IntervalTree interval [6, 5] is invalid'
 	}
-	if _ := tree.query(5, 5) {
-		return error('expected empty query range to fail')
-	} else {
-		assert err.msg() == 'datatypes: IntervalTree query range [5, 5) is invalid'
-	}
+	assert tree.query(5, 5)! == []string{}
 	if _ := tree.query(6, 5) {
 		return error('expected reversed query range to fail')
 	} else {
-		assert err.msg() == 'datatypes: IntervalTree query range [6, 5) is invalid'
+		assert err.msg() == 'datatypes: IntervalTree query range [6, 5] is invalid'
 	}
 	assert tree.len() == 0
 	assert tree.is_empty()
@@ -40,18 +31,22 @@ fn test_interval_tree_overlap_and_half_open_boundaries() ! {
 	assert tree.len() == 3
 	assert !tree.is_empty()
 
-	// Half-open intervals: [1,5) does not touch [5,10) at 5, but [3,8)
-	// overlaps both sides.
-	assert tree.query(4, 5)! == ['a', 'c']
-	assert tree.query(5, 6)! == ['c', 'b']
+	// Closed intervals: [1,5], [5,10] and [3,8] all overlap at endpoint 5.
+	assert tree.query(4, 5)! == ['a', 'c', 'b']
+	assert tree.query(5, 6)! == ['a', 'c', 'b']
 	assert tree.query(4, 6)! == ['a', 'c', 'b']
-	assert tree.query(0, 1)! == []string{}
+	assert tree.query(0, 0)! == []string{}
+	assert tree.query(0, 1)! == ['a']
 	assert tree.query(0, 2)! == ['a']
 	assert tree.query(9, 20)! == ['b']
-	assert tree.query(10, 11)! == []string{}
+	assert tree.query(11, 20)! == []string{}
 	assert tree.query(0, 20)! == ['a', 'c', 'b']
-	// The query range may contain an interval or be contained by it.
-	assert tree.query(2, 3)! == ['a']
+	// Point queries include intervals that touch the point, and the query range
+	// may contain an interval or be contained by it.
+	assert tree.query(1, 1)! == ['a']
+	assert tree.query(5, 5)! == ['a', 'c', 'b']
+	assert tree.query(10, 10)! == ['b']
+	assert tree.query(2, 3)! == ['a', 'c']
 	assert tree.query(0, 100)! == ['a', 'c', 'b']
 	assert tree.query(6, 7)! == ['c', 'b']
 }
@@ -84,6 +79,26 @@ fn test_interval_tree_same_start_duplicates_and_removal() ! {
 	assert tree.query(-10, 10)! == ['negative', 'again']
 }
 
+fn test_interval_tree_point_intervals() ! {
+	mut tree := new_interval_tree[string]()
+	tree.insert(5, 5, 'point')!
+	tree.insert(4, 5, 'left')!
+	tree.insert(5, 6, 'right')!
+	tree.insert(6, 6, 'far')!
+	assert tree.len() == 4
+	assert tree.query(5, 5)! == ['left', 'point', 'right']
+	assert tree.query(4, 4)! == ['left']
+	assert tree.query(6, 6)! == ['right', 'far']
+	assert tree.query(5, 6)! == ['left', 'point', 'right', 'far']
+	assert tree.remove(5, 5, 'point')
+	assert tree.query(5, 5)! == ['left', 'right']
+	if _ := tree.insert(7, 6, 'bad') {
+		return error('expected reversed interval insert to fail')
+	} else {
+		assert err.msg() == 'datatypes: IntervalTree interval [7, 6] is invalid'
+	}
+}
+
 fn test_interval_tree_negative_coordinates_and_max_end() ! {
 	mut tree := new_interval_tree[int]()
 	tree.insert(-100, -90, 1)!
@@ -92,11 +107,11 @@ fn test_interval_tree_negative_coordinates_and_max_end() ! {
 	tree.insert(-30, -20, 4)!
 	tree.insert(-15, -5, 5)!
 	assert tree.query(-80, -75)! == []int{}
-	assert tree.query(-101, -100)! == []int{}
+	assert tree.query(-101, -100)! == [1]
 	assert tree.query(-100, -99)! == [1]
 	assert tree.query(-62, -61)! == [2, 3]
 	assert tree.query(-61, -60)! == [2, 3]
-	assert tree.query(-10, -9)! == [5]
+	assert tree.query(-10, -9)! == [3, 5]
 	assert tree.query(-25, 0)! == [3, 4, 5]
 	assert tree.query(-1000, 0)! == [1, 2, 3, 4, 5]
 
@@ -157,9 +172,9 @@ fn test_interval_tree_larger_operations_match_reference() ! {
 		for i in 0 .. inserted {
 			start := i64((i * 37) % 101) - 30
 			entry := expected[i]
-			if start < query_end && entry.end > query_start {
+			if start <= query_end && entry.end >= query_start {
 				expected_count++
-				assert actual.contains(entry.value), 'missing ${entry.value} for [${query_start}, ${query_end})'
+				assert actual.contains(entry.value), 'missing ${entry.value} for [${query_start}, ${query_end}]'
 			}
 		}
 		assert actual.len == expected_count
@@ -188,7 +203,7 @@ fn test_interval_tree_larger_operations_match_reference() ! {
 			}
 			start := i64((i * 37) % 101) - 30
 			entry := expected[i]
-			if start < query_end && entry.end > query_start {
+			if start <= query_end && entry.end >= query_start {
 				expected_count++
 				assert actual.contains(entry.value)
 			}

@@ -15,7 +15,7 @@ mut:
 	right   int = -1
 }
 
-// IntervalTree stores half-open intervals [start, end) with a value attached to
+// IntervalTree stores closed intervals [start, end] with a value attached to
 // each interval. It is an augmented AVL tree keyed by interval start, so
 // overlapping queries run in O(log n + k) for k reported intervals and updates
 // take O(log n). Intervals with the same start are kept in insertion order.
@@ -42,10 +42,10 @@ pub fn (t &IntervalTree[T]) is_empty() bool {
 	return t.count == 0
 }
 
-// insert adds the interval [start, end) with value. It errors when start >= end.
+// insert adds the interval [start, end] with value. It errors when start > end.
 pub fn (mut t IntervalTree[T]) insert(start i64, end i64, value T) ! {
-	if start >= end {
-		return error('datatypes: IntervalTree interval [${start}, ${end}) is invalid')
+	if start > end {
+		return error('datatypes: IntervalTree interval [${start}, ${end}] is invalid')
 	}
 	t.root = t.insert_node(t.root, start, end, value)
 	t.count++
@@ -102,7 +102,7 @@ fn (mut t IntervalTree[T]) release_node(idx int) {
 // remove removes one interval matching start, end and value. It returns false
 // when no such interval is stored.
 pub fn (mut t IntervalTree[T]) remove(start i64, end i64, value T) bool {
-	if start >= end {
+	if start > end {
 		return false
 	}
 	new_root, removed := t.remove_node(t.root, start, end, value)
@@ -188,12 +188,12 @@ fn (mut t IntervalTree[T]) remove_min_node(idx int) (int, int) {
 	return t.rebalance(idx), removed
 }
 
-// query returns values of intervals overlapping the half-open range [start, end).
+// query returns values of intervals overlapping the closed range [start, end].
 // Results are ordered by interval start and then insertion order. It errors when
-// start >= end.
+// start > end.
 pub fn (t &IntervalTree[T]) query(start i64, end i64) ![]T {
-	if start >= end {
-		return error('datatypes: IntervalTree query range [${start}, ${end}) is invalid')
+	if start > end {
+		return error('datatypes: IntervalTree query range [${start}, ${end}] is invalid')
 	}
 	mut result := []T{}
 	t.query_node(t.root, start, end, mut result)
@@ -206,19 +206,19 @@ fn (t &IntervalTree[T]) query_node(idx int, start i64, end i64, mut result []T) 
 	}
 	node := t.nodes[idx]
 	left := node.left
-	if left >= 0 && t.nodes[left].max_end > start {
+	if left >= 0 && t.nodes[left].max_end >= start {
 		t.query_node(left, start, end, mut result)
 	}
-	if node.start >= end {
+	if node.start > end {
 		return
 	}
 	for entry in node.entries {
-		if entry.end > start {
+		if entry.end >= start {
 			result << entry.value
 		}
 	}
 	right := node.right
-	if right >= 0 && t.nodes[right].max_end > start {
+	if right >= 0 && t.nodes[right].max_end >= start {
 		t.query_node(right, start, end, mut result)
 	}
 }
