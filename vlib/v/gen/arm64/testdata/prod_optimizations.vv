@@ -257,6 +257,32 @@ fn nest_loops(n int) int {
 	return t
 }
 
+struct OptNode {
+	kind int
+	val  int
+}
+
+struct OptAst {
+	nodes []OptNode
+}
+
+// opt_node returns an option that inlining merges as a 16-byte struct phi;
+// it is split into its state and pointer fields.
+@[inline]
+fn (a &OptAst) opt_node(id int) ?&OptNode {
+	if id < 0 || id >= a.nodes.len {
+		return none
+	}
+	return unsafe { &a.nodes[id] }
+}
+
+@[noinline]
+fn (a &OptAst) kind_plus_val(id int) int {
+	n := a.opt_node(id) or { return -1 }
+	m := a.opt_node(id) or { return -2 }
+	return n.kind + m.val
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -366,4 +392,8 @@ fn main() {
 		}
 	}
 	println('${found} ${ints.len} ${runes[`a`]} ${runes[`~`]} ${ints.clone()[-93]}')
+	oa := &OptAst{
+		nodes: [OptNode{1, 2}, OptNode{3, 4}]
+	}
+	println('${oa.kind_plus_val(1)} ${oa.kind_plus_val(5)} ${oa.kind_plus_val(-1)}')
 }
