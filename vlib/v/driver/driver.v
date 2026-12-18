@@ -83,6 +83,13 @@ $if !skip_riscv64 ? {
 $if !skip_riscv64 ? {
 	import v.gen.riscv64
 }
+$if !skip_riscv64 ? {
+	import v.gen.riscv64
+}
+
+$if !skip_ppc64le ? {
+	import v.gen.ppc64le
+}
 
 $if !skip_ssa ? {
 	import v.ssa
@@ -11597,6 +11604,12 @@ pub fn run(args []string) {
 				's390x' {
 					include_s390x = true
 				}
+				'riscv64', 'riscv', 'rv64' {
+					include_riscv64 = true
+				}
+				'ppc64le' {
+					include_ppc64le = true
+				}
 				'wasm', 'wasm32' {
 					include_wasm = true
 				}
@@ -11652,6 +11665,12 @@ pub fn run(args []string) {
 		's390x' {
 			include_s390x = true
 		}
+		'riscv64' {
+			include_riscv64 = true
+		}
+		'ppc64le' {
+			include_ppc64le = true
+		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -11704,6 +11723,12 @@ pub fn run(args []string) {
 	}
 	if !include_s390x {
 		user_defines << 'skip_s390x'
+	}
+	if !include_riscv64 {
+		user_defines << 'skip_riscv64'
+	}
+	if !include_ppc64le {
+		user_defines << 'skip_ppc64le'
 	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
