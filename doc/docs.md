@@ -1467,14 +1467,17 @@ assert `\xe2\x98\x85`.bytes() == [u8(0xe2), 0x98, 0x85]
 assert `\342\230\205`.bytes() == [u8(0xe2), 0x98, 0x85]
 ```
 
-A `rune` literal must decode to one Unicode character. The escape `\e` decodes to
-U+001B in a rune literal and in a C string literal. An ordinary V string preserves
-`\e` as a backslash followed by `e`. Use `\x1b` to put an escape byte in a V string.
+A `rune` literal must decode to one Unicode character. In a rune, `\e` decodes to
+U+001B. An ordinary V string preserves `\e` as a backslash followed by `e`. C string
+literals pass `\e` through to the C compiler, where it is an extension. Use `\x1b`
+for a portable escape byte in V strings and C strings.
 
 ```v
-assert '\e'.len == 2
+assert '\e'.bytes() == [u8(92), 101]
 assert `\e` == `\x1b`
 assert '\x1b'[0] == 27
+text := c'\x1b'
+assert unsafe { text[0] } == 27
 ```
 
 Also remember that strings are indexed as bytes, not runes, so beware:
