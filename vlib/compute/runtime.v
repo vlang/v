@@ -318,7 +318,7 @@ pub fn (mut c CommandBuffer) dispatch(workgroups []u32) ! {
 	}
 	c.commands << Command{
 		kind:       .dispatch
-		workgroups: workgroups
+		workgroups: workgroups.clone()
 	}
 }
 

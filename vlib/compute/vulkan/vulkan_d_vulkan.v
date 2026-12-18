@@ -396,6 +396,10 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	entry_info := program.metadata.entry_point(entry) or {
 		return error('compute.vulkan: program ${program_id} has no entry point ${entry}')
 	}
+	if program.metadata.base_dir == '' {
+		return error('compute.vulkan: program metadata has no base directory; load it with ' +
+			'compute.read_metadata')
+	}
 	target := program.metadata.target('spirv') or {
 		return error('compute.vulkan: program ${program_id} has no spirv target')
 	}

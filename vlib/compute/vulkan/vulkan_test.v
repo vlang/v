@@ -348,4 +348,36 @@ $if vulkan ? {
 		pipeline.release()!
 		program.release()!
 	}
+
+	fn test_vulkan_rejects_metadata_without_base_dir() ! {
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		metadata := compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'slang'
+				compiler: 'slangc'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'missing.spv'
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:  'main'
+					stage: 'compute'
+				},
+			]
+		}
+		mut program := device.program(metadata)!
+		if _ := device.pipeline(program, 'main') {
+			assert false, 'metadata without a base directory was accepted'
+		} else {
+			assert err.msg().contains('base directory')
+		}
+	}
 }

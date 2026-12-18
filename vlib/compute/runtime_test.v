@@ -730,6 +730,26 @@ fn test_full_pass_records_and_submits() ! {
 	}
 }
 
+fn test_dispatch_copies_workgroups() ! {
+	mut rec := new_recording_backend([])
+	mut device := new_device(rec)
+	program := device.program(runtime_program_metadata())!
+	pipeline := device.pipeline(program, 'main')!
+	buffer := device.buffer(16, .storage)!
+	mut commands := device.command_buffer()
+	commands.begin_compute_pass()!
+	commands.set_pipeline(pipeline)!
+	commands.bind_buffer('values', buffer)!
+	mut workgroups := [u32(4), 2, 1]
+	commands.dispatch(workgroups)!
+	workgroups[0] = 99
+	commands.end_compute_pass()!
+	mut event := device.submit(mut commands)!
+	event.wait()!
+	submitted := rec.submissions()[0]
+	assert submitted[3].workgroups == [u32(4), 2, 1], 'the command kept the caller array'
+}
+
 fn test_submit_rejects_empty_command_buffer() ! {
 	mut device := new_device(new_recording_backend([]))
 	mut cb := device.command_buffer()

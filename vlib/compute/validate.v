@@ -98,6 +98,9 @@ pub fn (m Manifest) validate() ! {
 		if p.source == '' {
 			return error('.vcompute program ${p.name} has no source')
 		}
+		if os.is_abs_path(p.source) {
+			return error('.vcompute program ${p.name} source must be relative: ${p.source}')
+		}
 		if os.file_ext(p.source) !in shader_source_extensions {
 			return error('.vcompute program ${p.name} has unsupported source ${p.source}')
 		}
