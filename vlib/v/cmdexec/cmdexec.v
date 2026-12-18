@@ -396,18 +396,22 @@ fn run_in_mode_with_env_timed(program string, args []string, work_folder string,
 		// read: a child that keeps writing must hit the bound just the same.
 		if timeout_ms > 0 && sw.elapsed().milliseconds() >= timeout_ms {
 			timed_out = true
-			// Kill the group first, so that descendants holding the pipes go
-			// away too, then the child itself, in case it had not reached its
-			// setpgid() yet when the group kill was delivered.
-			process.signal_pgkill()
+			// On Unix, signal the leader before the group: killing a shell's
+			// waiting child first can wake the shell and let it run the next
+			// command before the group signal reaches it. Windows needs the
+			// existing group notification while the leader is still alive.
+			$if windows {
+				process.signal_pgkill()
+			}
 			process.signal_kill()
-			// signal_kill() marks the process `.aborted` before it has been
-			// reaped, and wait() skips waitpid() for a process that is not
-			// running, which would leave a zombie behind until this process
-			// exits. Put it back into a waitable state, so that the wait()
-			// below actually reaps it.
+			// signal_kill() marks the leader aborted. Restore its running state
+			// so signal_pgkill() accepts it before wait() reaps the leader.
 			if process.status == .aborted {
 				process.status = .running
+			}
+			$if !windows {
+				// The unreaped leader still reserves the process group ID.
+				process.signal_pgkill()
 			}
 			break
 		}

@@ -246,3 +246,22 @@ fn test_run_in_with_timeout_drains_large_output_in_work_folder() ! {
 	assert result.output.count('o') >= 262144
 	assert result.output.count('e') >= 262144
 }
+
+fn test_run_with_timeout_does_not_resume_a_shell_after_killing_its_child() {
+	$if !windows {
+		marker := os.join_path(os.vtmp_dir(), 'v_cmdexec_shell_resume_${os.getpid()}.marker')
+		os.rm(marker) or {}
+		defer { os.rm(marker) or {} }
+		for _ in 0 .. 8 {
+			// Deliberately use `;`, not `&&`: a waiting shell can execute the
+			// next command if its child dies before the shell itself is killed.
+			result := run_with_timeout('sh', ['-c',
+				'echo started; sleep 5; echo finished; printf finished > "$1"', 'sh', marker], 500)
+			assert result.exit_code != 0, result.output
+			assert result.output.starts_with('started\n'), result.output
+			assert !result.output.contains('finished'), result.output
+			assert !os.exists(marker), 'a timed out shell resumed execution'
+			assert_no_unreaped_child('a timed out waiting shell')
+		}
+	}
+}
