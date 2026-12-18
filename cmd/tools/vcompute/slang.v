@@ -27,6 +27,7 @@ struct SlangBinding {
 
 // SlangType describes the shape and access of a parameter type.
 struct SlangType {
+	kind        string
 	base_shape  string @[json: 'baseShape']
 	access      string
 	result_type SlangResultType @[json: 'resultType']
@@ -75,7 +76,11 @@ fn parse_slang_reflection(text string) ![]compute.EntryPointInfo {
 			}
 			resources << compute.ResourceInfo{
 				name:         parameter.name
-				kind:         parameter.typ.base_shape
+				kind:         if parameter.typ.kind == 'samplerState' {
+					'samplerState'
+				} else {
+					parameter.typ.base_shape
+				}
 				access:       parameter.typ.access
 				group_or_set: binding.binding.space
 				binding:      binding.binding.index

@@ -13,6 +13,40 @@ pub enum BufferUsage {
 	staging
 }
 
+// TextureFormat is the pixel format of a 2D texture.
+pub enum TextureFormat {
+	rgba8_unorm
+	r32_float
+}
+
+// bytes_per_texel returns the storage size of one pixel.
+pub fn (format TextureFormat) bytes_per_texel() int {
+	return match format {
+		.rgba8_unorm { 4 }
+		.r32_float { 4 }
+	}
+}
+
+// SamplerFilter selects nearest or linear sampling.
+pub enum SamplerFilter {
+	nearest
+	linear
+}
+
+// SamplerAddressMode selects the behavior outside the 0..1 texture range.
+pub enum SamplerAddressMode {
+	clamp_to_edge
+	repeat
+	mirror_repeat
+}
+
+// SamplerDesc describes how a texture is sampled.
+pub struct SamplerDesc {
+pub:
+	filter  SamplerFilter      = .linear
+	address SamplerAddressMode = .clamp_to_edge
+}
+
 // DeviceInfo describes a device and the capabilities it reports.
 pub struct DeviceInfo {
 pub:
@@ -26,6 +60,8 @@ pub enum CommandKind {
 	begin_pass
 	set_pipeline
 	bind_buffer
+	bind_texture
+	bind_sampler
 	dispatch
 	end_pass
 }
@@ -37,6 +73,8 @@ pub:
 	kind        CommandKind
 	pipeline_id int
 	buffer_id   int
+	texture_id  int
+	sampler_id  int
 	binding     string
 	workgroups  []u32
 }
@@ -47,10 +85,16 @@ pub interface Backend {
 	name() string
 	info() DeviceInfo
 	read_buffer(id int, offset int, size int) ![]u8
+	read_texture(id int) ![]u8
 mut:
 	create_buffer(size int, usage BufferUsage) !int
 	destroy_buffer(id int) !
 	write_buffer(id int, offset int, data []u8) !
+	create_texture(width int, height int, format TextureFormat) !int
+	destroy_texture(id int) !
+	write_texture(id int, data []u8) !
+	create_sampler(desc SamplerDesc) !int
+	destroy_sampler(id int) !
 	register_program(metadata ProgramMetadata) !int
 	register_pipeline(program_id int, entry string) !int
 	destroy_program(id int) !
@@ -107,6 +151,31 @@ pub fn (mut d Device) buffer(size int, usage BufferUsage) !Buffer {
 // command_buffer creates an empty command buffer.
 pub fn (d Device) command_buffer() CommandBuffer {
 	return CommandBuffer{}
+}
+
+// texture allocates a 2D texture.
+pub fn (mut d Device) texture(width int, height int, format TextureFormat) !Texture {
+	if width <= 0 || height <= 0 {
+		return error('compute: texture dimensions must be positive, got ${width}x${height}')
+	}
+	id := d.backend.create_texture(width, height, format)!
+	return Texture{
+		width:   width
+		height:  height
+		format:  format
+		id:      id
+		backend: d.backend
+	}
+}
+
+// sampler creates a sampler that describes how textures are read.
+pub fn (mut d Device) sampler(desc SamplerDesc) !Sampler {
+	id := d.backend.create_sampler(desc)!
+	return Sampler{
+		desc:    desc
+		id:      id
+		backend: d.backend
+	}
 }
 
 // submit sends the recorded commands to the backend and returns an event that
@@ -195,6 +264,71 @@ fn (b Buffer) check_live() ! {
 	}
 }
 
+// Texture is a 2D image bound to shader resources. Upload and download are
+// explicit and use the texture's pixel format.
+pub struct Texture {
+pub:
+	width  int
+	height int
+	format TextureFormat
+mut:
+	id        int
+	backend   Backend
+	destroyed bool
+}
+
+// size returns the texture's pixel data size in bytes.
+pub fn (t Texture) size() int {
+	return t.width * t.height * t.format.bytes_per_texel()
+}
+
+// upload copies one image of pixel data into the texture.
+pub fn (mut t Texture) upload(data []u8) ! {
+	t.check_live()!
+	if data.len != t.size() {
+		return error('compute: texture upload has ${data.len} bytes, expected ${t.size()}')
+	}
+	t.backend.write_texture(t.id, data)!
+}
+
+// download reads the whole texture into host memory.
+pub fn (t Texture) download() ![]u8 {
+	t.check_live()!
+	return t.backend.read_texture(t.id)
+}
+
+// release frees the texture. Using it afterwards is an error.
+pub fn (mut t Texture) release() ! {
+	t.check_live()!
+	t.backend.destroy_texture(t.id)!
+	t.destroyed = true
+}
+
+fn (t Texture) check_live() ! {
+	if t.destroyed {
+		return error('compute: texture was already released')
+	}
+}
+
+// Sampler describes how a texture is sampled. It owns a backend handle.
+pub struct Sampler {
+pub:
+	desc SamplerDesc
+mut:
+	id        int
+	backend   Backend
+	destroyed bool
+}
+
+// release frees the sampler. Using it afterwards is an error.
+pub fn (mut s Sampler) release() ! {
+	if s.destroyed {
+		return error('compute: sampler was already released')
+	}
+	s.backend.destroy_sampler(s.id)!
+	s.destroyed = true
+}
+
 // Program is compiled metadata registered with a device. It is the source of
 // entry points and resource requirements for pipelines.
 pub struct Program {
@@ -269,8 +403,8 @@ pub fn (mut c CommandBuffer) set_pipeline(pipeline Pipeline) ! {
 }
 
 // bind_buffer binds `buffer` to the pipeline resource named `name`. When the
-// entry point has reflected resources, the name must match one of them and the
-// buffer must be large enough for it.
+// entry point has reflected resources, the name must match a buffer resource
+// and the buffer must be large enough for it.
 pub fn (mut c CommandBuffer) bind_buffer(name string, buffer Buffer) ! {
 	c.require_recording()!
 	if name == '' {
@@ -280,28 +414,78 @@ pub fn (mut c CommandBuffer) bind_buffer(name string, buffer Buffer) ! {
 		return error('compute: buffer was freed')
 	}
 	pipeline := c.pipeline or { return error('compute: bind_buffer before set_pipeline') }
-	if pipeline.entry.resources.len > 0 {
-		mut found := false
-		mut minimum_size := u64(0)
-		for resource in pipeline.entry.resources {
-			if resource.name == name {
-				found = true
-				minimum_size = resource.minimum_size
-				break
-			}
-		}
-		if !found {
-			return error('compute: entry point ${pipeline.entry.name} has no resource ${name}')
-		}
-		if u64(buffer.size) < minimum_size {
-			return error('compute: buffer for ${name} has ${buffer.size} bytes, needs at least ${minimum_size}')
-		}
+	resource := c.find_resource(pipeline, name, 'buffer')!
+	if u64(buffer.size) < resource.minimum_size {
+		return error('compute: buffer for ${name} has ${buffer.size} bytes, needs at least ${resource.minimum_size}')
 	}
 	c.commands << Command{
 		kind:      .bind_buffer
 		buffer_id: buffer.id
 		binding:   name
 	}
+}
+
+// bind_texture binds `texture` to the pipeline resource named `name`.
+pub fn (mut c CommandBuffer) bind_texture(name string, texture Texture) ! {
+	c.require_recording()!
+	if name == '' {
+		return error('compute: binding name must not be empty')
+	}
+	if texture.destroyed {
+		return error('compute: texture was released')
+	}
+	pipeline := c.pipeline or { return error('compute: bind_texture before set_pipeline') }
+	_ := c.find_resource(pipeline, name, 'texture')!
+	c.commands << Command{
+		kind:       .bind_texture
+		texture_id: texture.id
+		binding:    name
+	}
+}
+
+// bind_sampler binds `sampler` to the pipeline resource named `name`.
+pub fn (mut c CommandBuffer) bind_sampler(name string, sampler Sampler) ! {
+	c.require_recording()!
+	if name == '' {
+		return error('compute: binding name must not be empty')
+	}
+	if sampler.destroyed {
+		return error('compute: sampler was released')
+	}
+	pipeline := c.pipeline or { return error('compute: bind_sampler before set_pipeline') }
+	_ := c.find_resource(pipeline, name, 'sampler')!
+	c.commands << Command{
+		kind:       .bind_sampler
+		sampler_id: sampler.id
+		binding:    name
+	}
+}
+
+// find_resource returns the reflected resource `name` when it matches the
+// object `class` being bound. An entry point without reflected resources
+// returns a zero ResourceInfo.
+fn (c CommandBuffer) find_resource(pipeline Pipeline, name string, class string) !ResourceInfo {
+	if pipeline.entry.resources.len == 0 {
+		return ResourceInfo{}
+	}
+	for resource in pipeline.entry.resources {
+		if resource.name != name {
+			continue
+		}
+		is_texture := resource.kind.contains('texture')
+		is_sampler := resource.kind.contains('sampler')
+		matches := match class {
+			'buffer' { !is_texture && !is_sampler }
+			'texture' { is_texture }
+			'sampler' { is_sampler }
+			else { false }
+		}
+		if !matches {
+			return error('compute: resource ${name} is a ${resource.kind}, not a ${class}')
+		}
+		return resource
+	}
+	return error('compute: entry point ${pipeline.entry.name} has no resource ${name}')
 }
 
 // dispatch records a dispatch of `workgroups` workgroups.

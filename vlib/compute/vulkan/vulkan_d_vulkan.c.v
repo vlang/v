@@ -315,6 +315,132 @@ mut:
 	size      u64
 }
 
+@[typedef]
+pub struct C.VkOffset3D {
+mut:
+	x i32
+	y i32
+	z i32
+}
+
+@[typedef]
+pub struct C.VkImageSubresourceRange {
+mut:
+	aspectMask     u32
+	baseMipLevel   u32
+	levelCount     u32
+	baseArrayLayer u32
+	layerCount     u32
+}
+
+@[typedef]
+pub struct C.VkImageCreateInfo {
+mut:
+	sType                 u32
+	pNext                 voidptr
+	flags                 u32
+	imageType             u32
+	format                u32
+	extent                C.VkExtent3D
+	mipLevels             u32
+	arrayLayers           u32
+	samples               u32
+	tiling                u32
+	usage                 u32
+	sharingMode           u32
+	queueFamilyIndexCount u32
+	pQueueFamilyIndices   voidptr
+	initialLayout         u32
+}
+
+@[typedef]
+pub struct C.VkComponentMapping {
+mut:
+	r u32
+	g u32
+	b u32
+	a u32
+}
+
+@[typedef]
+pub struct C.VkImageViewCreateInfo {
+mut:
+	sType            u32
+	pNext            voidptr
+	flags            u32
+	image            u64
+	viewType         u32
+	format           u32
+	components       C.VkComponentMapping
+	subresourceRange C.VkImageSubresourceRange
+}
+
+@[typedef]
+pub struct C.VkSamplerCreateInfo {
+mut:
+	sType                   u32
+	pNext                   voidptr
+	flags                   u32
+	magFilter               u32
+	minFilter               u32
+	mipmapMode              u32
+	addressModeU            u32
+	addressModeV            u32
+	addressModeW            u32
+	mipLodBias              f32
+	anisotropyEnable        u32
+	maxAnisotropy           f32
+	compareEnable           u32
+	compareOp               u32
+	minLod                  f32
+	maxLod                  f32
+	borderColor             u32
+	unnormalizedCoordinates u32
+}
+
+@[typedef]
+pub struct C.VkDescriptorImageInfo {
+mut:
+	sampler     u64
+	imageView   u64
+	imageLayout u32
+}
+
+@[typedef]
+pub struct C.VkImageSubresourceLayers {
+mut:
+	aspectMask     u32
+	mipLevel       u32
+	baseArrayLayer u32
+	layerCount     u32
+}
+
+@[typedef]
+pub struct C.VkBufferImageCopy {
+mut:
+	bufferOffset      u64
+	bufferRowLength   u32
+	bufferImageHeight u32
+	imageSubresource  C.VkImageSubresourceLayers
+	imageOffset       C.VkOffset3D
+	imageExtent       C.VkExtent3D
+}
+
+@[typedef]
+pub struct C.VkImageMemoryBarrier {
+mut:
+	sType               u32
+	pNext               voidptr
+	srcAccessMask       u32
+	dstAccessMask       u32
+	oldLayout           u32
+	newLayout           u32
+	srcQueueFamilyIndex u32
+	dstQueueFamilyIndex u32
+	image               u64
+	subresourceRange    C.VkImageSubresourceRange
+}
+
 // vkCreateInstance creates a Vulkan instance.
 fn C.vkCreateInstance(pCreateInfo voidptr, pAllocator voidptr, pInstance voidptr) i32
 
@@ -456,6 +582,38 @@ fn C.vkCmdPipelineBarrier(commandBuffer voidptr, srcStageMask u32, dstStageMask 
 // vkCmdCopyBuffer copies data between buffers.
 fn C.vkCmdCopyBuffer(commandBuffer voidptr, srcBuffer u64, dstBuffer u64, regionCount u32,
 	pRegions voidptr)
+
+// vkCreateImage creates an image.
+fn C.vkCreateImage(device voidptr, pCreateInfo voidptr, pAllocator voidptr, pImage voidptr) i32
+
+// vkDestroyImage destroys an image.
+fn C.vkDestroyImage(device voidptr, image u64, pAllocator voidptr)
+
+// vkGetImageMemoryRequirements returns the memory requirements of an image.
+fn C.vkGetImageMemoryRequirements(device voidptr, image u64, pMemoryRequirements voidptr)
+
+// vkBindImageMemory binds device memory to an image.
+fn C.vkBindImageMemory(device voidptr, image u64, memory u64, memoryOffset u64) i32
+
+// vkCreateImageView creates a view of an image.
+fn C.vkCreateImageView(device voidptr, pCreateInfo voidptr, pAllocator voidptr, pView voidptr) i32
+
+// vkDestroyImageView destroys an image view.
+fn C.vkDestroyImageView(device voidptr, imageView u64, pAllocator voidptr)
+
+// vkCreateSampler creates a sampler.
+fn C.vkCreateSampler(device voidptr, pCreateInfo voidptr, pAllocator voidptr, pSampler voidptr) i32
+
+// vkDestroySampler destroys a sampler.
+fn C.vkDestroySampler(device voidptr, sampler u64, pAllocator voidptr)
+
+// vkCmdCopyBufferToImage copies a buffer into an image.
+fn C.vkCmdCopyBufferToImage(commandBuffer voidptr, srcBuffer u64, dstImage u64, dstImageLayout u32,
+	regionCount u32, pRegions voidptr)
+
+// vkCmdCopyImageToBuffer copies an image into a buffer.
+fn C.vkCmdCopyImageToBuffer(commandBuffer voidptr, srcImage u64, srcImageLayout u32, dstBuffer u64,
+	regionCount u32, pRegions voidptr)
 
 // vkQueueSubmit submits command buffers to a queue.
 fn C.vkQueueSubmit(queue voidptr, submitCount u32, pSubmits voidptr, fence u64) i32

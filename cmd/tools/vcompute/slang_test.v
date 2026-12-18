@@ -43,6 +43,18 @@ fn test_parse_slang_reflection_binding_space() ! {
 	assert resource.element_type == 'float32'
 }
 
+fn test_parse_slang_reflection_sampler_state() ! {
+	text := '{"parameters":[{"name":"tex","binding":{"index":0},' +
+		'"type":{"kind":"resource","baseShape":"texture2D","resultType":{}}},' +
+		'{"name":"samp","binding":{"index":1},"type":{"kind":"samplerState"}}],' +
+		'"entryPoints":[{"name":"main","bindings":[{"name":"tex","binding":{"index":0}},' +
+		'{"name":"samp","binding":{"index":1}}]}]}'
+	entries := parse_slang_reflection(text)!
+	assert entries[0].resources.len == 2
+	assert entries[0].resources[0].kind == 'texture2D'
+	assert entries[0].resources[1].kind == 'samplerState'
+}
+
 fn test_parse_slang_reflection_defaults() ! {
 	text := '{"parameters":[{"name":"x","binding":{"index":0},' +
 		'"type":{"baseShape":"sampler"}}],' +

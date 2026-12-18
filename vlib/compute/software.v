@@ -13,12 +13,22 @@ struct SoftwarePipeline {
 	entry      string
 }
 
+// SoftwareTexture is one host-memory image owned by SoftwareBackend.
+struct SoftwareTexture {
+	width  int
+	height int
+	format TextureFormat
+	data   []u8
+}
+
 // SoftwareBackend implements Backend entirely in host memory. It moves bytes
 // between buffers but cannot execute shaders: it does not report the execute
 // capability and it rejects dispatch commands.
 pub struct SoftwareBackend {
 mut:
 	buffers       map[int]SoftwareBuffer
+	textures      map[int]SoftwareTexture
+	samplers      map[int]SamplerDesc
 	programs      map[int]ProgramMetadata
 	pipelines     map[int]SoftwarePipeline
 	next_id       int
@@ -29,6 +39,8 @@ mut:
 pub fn new_software_backend() &SoftwareBackend {
 	return &SoftwareBackend{
 		buffers:       map[int]SoftwareBuffer{}
+		textures:      map[int]SoftwareTexture{}
+		samplers:      map[int]SamplerDesc{}
 		programs:      map[int]ProgramMetadata{}
 		pipelines:     map[int]SoftwarePipeline{}
 		next_id:       1
@@ -104,6 +116,70 @@ pub fn (mut b SoftwareBackend) write_buffer(id int, offset int, data []u8) ! {
 	copy(mut buffer.data[offset..offset + data.len], data)
 }
 
+fn (b &SoftwareBackend) texture_at(id int) !SoftwareTexture {
+	return b.textures[id] or { return error('compute: unknown texture id ${id}') }
+}
+
+// create_texture allocates a zeroed host-memory image and returns its id.
+pub fn (mut b SoftwareBackend) create_texture(width int, height int, format TextureFormat) !int {
+	if width <= 0 || height <= 0 {
+		return error('compute: texture dimensions must be positive, got ${width}x${height}')
+	}
+	id := b.next_id
+	b.next_id++
+	b.textures[id] = SoftwareTexture{
+		width:  width
+		height: height
+		format: format
+		data:   []u8{len: width * height * format.bytes_per_texel()}
+	}
+	return id
+}
+
+// destroy_texture releases the texture with `id`.
+pub fn (mut b SoftwareBackend) destroy_texture(id int) ! {
+	if id !in b.textures {
+		return error('compute: unknown texture id ${id}')
+	}
+	b.textures.delete(id)
+}
+
+// write_texture copies one image of pixel data into the texture with `id`.
+pub fn (mut b SoftwareBackend) write_texture(id int, data []u8) ! {
+	texture := b.texture_at(id)!
+	expected := texture.width * texture.height * texture.format.bytes_per_texel()
+	if data.len != expected {
+		return error('compute: texture upload has ${data.len} bytes, expected ${expected}')
+	}
+	b.textures[id] = SoftwareTexture{
+		...texture
+		data: data.clone()
+	}
+}
+
+// read_texture returns a copy of the texture's pixel data, so callers cannot
+// mutate backend memory through the result.
+pub fn (b &SoftwareBackend) read_texture(id int) ![]u8 {
+	texture := b.texture_at(id)!
+	return texture.data.clone()
+}
+
+// create_sampler stores `desc` and returns its id.
+pub fn (mut b SoftwareBackend) create_sampler(desc SamplerDesc) !int {
+	id := b.next_id
+	b.next_id++
+	b.samplers[id] = desc
+	return id
+}
+
+// destroy_sampler releases the sampler with `id`.
+pub fn (mut b SoftwareBackend) destroy_sampler(id int) ! {
+	if id !in b.samplers {
+		return error('compute: unknown sampler id ${id}')
+	}
+	b.samplers.delete(id)
+}
+
 // register_program stores compiled program metadata and returns its id.
 pub fn (mut b SoftwareBackend) register_program(metadata ProgramMetadata) !int {
 	id := b.next_id
@@ -171,6 +247,8 @@ pub fn (mut b SoftwareBackend) wait_event(id int) ! {
 // close drops every host-memory object the backend owns.
 pub fn (mut b SoftwareBackend) close() ! {
 	b.buffers.clear()
+	b.textures.clear()
+	b.samplers.clear()
 	b.programs.clear()
 	b.pipelines.clear()
 }

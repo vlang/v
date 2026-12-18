@@ -282,3 +282,135 @@ fn test_software_device_rejects_dispatch() ! {
 	program.free()
 	buffer.free()
 }
+
+fn test_software_texture_upload_download_round_trip() ! {
+	mut backend := new_software_backend()
+	rgba_id := backend.create_texture(2, 2, TextureFormat.rgba8_unorm)!
+	assert backend.read_texture(rgba_id)! == []u8{len: 16}
+	pixels := [u8(1), 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+	backend.write_texture(rgba_id, pixels)!
+	assert backend.read_texture(rgba_id)! == pixels
+	float_id := backend.create_texture(3, 1, TextureFormat.r32_float)!
+	assert float_id != rgba_id
+	assert backend.read_texture(float_id)!.len == 12
+	float_pixels := []u8{len: 12, init: u8(7)}
+	backend.write_texture(float_id, float_pixels)!
+	assert backend.read_texture(float_id)! == float_pixels
+	// Writing one texture must not change the other.
+	assert backend.read_texture(rgba_id)! == pixels
+}
+
+fn test_software_texture_upload_size_mismatch() ! {
+	mut backend := new_software_backend()
+	id := backend.create_texture(2, 2, TextureFormat.rgba8_unorm)!
+	pixels := [u8(1), 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+	backend.write_texture(id, pixels)!
+	mut message := ''
+	backend.write_texture(id, []u8{len: 15}) or { message = err.msg() }
+	assert message.contains('15 bytes')
+	assert message.contains('expected 16')
+	assert backend.read_texture(id)! == pixels
+}
+
+fn test_software_unknown_texture_ids() {
+	mut backend := new_software_backend()
+	if _ := backend.read_texture(99) {
+		assert false, 'unknown texture id was readable'
+	} else {
+		assert err.msg().contains('unknown texture id 99')
+	}
+	mut message := ''
+	backend.write_texture(99, [u8(1)]) or { message = err.msg() }
+	assert message.contains('unknown texture id 99')
+	message = ''
+	backend.destroy_texture(99) or { message = err.msg() }
+	assert message.contains('unknown texture id 99')
+}
+
+fn test_software_texture_destroy_then_use() ! {
+	mut backend := new_software_backend()
+	id := backend.create_texture(1, 1, TextureFormat.rgba8_unorm)!
+	backend.destroy_texture(id)!
+	mut message := ''
+	backend.write_texture(id, []u8{len: 4}) or { message = err.msg() }
+	assert message.contains('unknown texture id ${id}')
+	if _ := backend.read_texture(id) {
+		assert false, 'destroyed texture was readable'
+	} else {
+		assert err.msg().contains('unknown texture id ${id}')
+	}
+	message = ''
+	backend.destroy_texture(id) or { message = err.msg() }
+	assert message.contains('unknown texture id ${id}')
+}
+
+fn test_software_texture_read_returns_copy() ! {
+	mut backend := new_software_backend()
+	id := backend.create_texture(2, 1, TextureFormat.rgba8_unorm)!
+	pixels := [u8(1), 2, 3, 4, 5, 6, 7, 8]
+	backend.write_texture(id, pixels)!
+	mut first := backend.read_texture(id)!
+	first[0] = 99
+	assert backend.read_texture(id)! == pixels
+}
+
+fn test_software_samplers() ! {
+	mut backend := new_software_backend()
+	linear_id := backend.create_sampler(SamplerDesc{
+		filter:  .linear
+		address: .repeat
+	})!
+	nearest_id := backend.create_sampler(SamplerDesc{
+		filter:  .nearest
+		address: .clamp_to_edge
+	})!
+	assert linear_id != nearest_id
+	assert backend.samplers[linear_id].filter == SamplerFilter.linear
+	assert backend.samplers[linear_id].address == SamplerAddressMode.repeat
+	assert backend.samplers[nearest_id].filter == SamplerFilter.nearest
+	assert backend.samplers[nearest_id].address == SamplerAddressMode.clamp_to_edge
+	backend.destroy_sampler(linear_id)!
+	mut message := ''
+	backend.destroy_sampler(linear_id) or { message = err.msg() }
+	assert message.contains('unknown sampler id ${linear_id}')
+	message = ''
+	backend.destroy_sampler(999) or { message = err.msg() }
+	assert message.contains('unknown sampler id 999')
+	backend.destroy_sampler(nearest_id)!
+}
+
+fn test_software_texture_rejects_bad_dimensions() {
+	mut backend := new_software_backend()
+	dims := [[0, 1], [1, 0], [-1, 2], [2, -1]]
+	for pair in dims {
+		if _ := backend.create_texture(pair[0], pair[1], TextureFormat.rgba8_unorm) {
+			assert false, 'dimensions ${pair[0]}x${pair[1]} were accepted'
+		} else {
+			assert err.msg().contains('must be positive')
+		}
+	}
+}
+
+fn test_software_close_clears_textures_and_samplers() ! {
+	mut backend := new_software_backend()
+	texture_id := backend.create_texture(1, 1, TextureFormat.rgba8_unorm)!
+	sampler_id := backend.create_sampler(SamplerDesc{})!
+	backend.close()!
+	if _ := backend.read_texture(texture_id) {
+		assert false, 'texture survived close'
+	} else {
+		assert err.msg().contains('unknown texture id ${texture_id}')
+	}
+	mut message := ''
+	backend.destroy_sampler(sampler_id) or { message = err.msg() }
+	assert message.contains('unknown sampler id ${sampler_id}')
+}
+
+fn test_software_device_texture_round_trip() ! {
+	mut device := new_device(new_software_backend())
+	mut texture := device.texture(2, 1, TextureFormat.rgba8_unorm)!
+	pixels := [u8(9), 8, 7, 6, 5, 4, 3, 2]
+	texture.upload(pixels)!
+	assert texture.download()! == pixels
+	texture.release()!
+}

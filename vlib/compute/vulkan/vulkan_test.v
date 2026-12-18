@@ -154,6 +154,15 @@ $if vulkan ? {
 		return values
 	}
 
+	// bytes_f32 decodes a little-endian float written by a shader.
+	fn bytes_f32(bytes []u8) f32 {
+		mut value := f32(0)
+		unsafe {
+			vmemcpy(&value, bytes.data, 4)
+		}
+		return value
+	}
+
 	// compile_shader compiles testdata/<name>.slang to SPIR-V in `dir` and
 	// returns the SPIR-V path.
 	fn compile_shader(slangc string, dir string, name string) !string {
@@ -217,6 +226,104 @@ $if vulkan ? {
 			]
 			base_dir:       dir
 		}
+	}
+
+	// sample_texture_metadata describes the texture, sampler and result
+	// bindings of sample_texture.slang.
+	fn sample_texture_metadata(dir string, spirv string) !compute.ProgramMetadata {
+		return compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'slang'
+				compiler: 'slangc'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'sample_texture.spv'
+					artifact_hash: sha256.hexhash(os.read_file(spirv)!)
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:           'main'
+					stage:          'compute'
+					workgroup_size: [u32(1), 1, 1]
+					resources:      [
+						compute.ResourceInfo{
+							name:         'tex'
+							kind:         'texture2D'
+							access:       'read'
+							group_or_set: 0
+							binding:      0
+							element_type: 'float32'
+						},
+						compute.ResourceInfo{
+							name:         'samp'
+							kind:         'samplerState'
+							access:       'read'
+							group_or_set: 0
+							binding:      1
+						},
+						compute.ResourceInfo{
+							name:         'result'
+							kind:         'structuredBuffer'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      2
+							element_type: 'float32'
+						},
+					]
+				},
+			]
+			base_dir:       dir
+		}
+	}
+
+	// test_vulkan_samples_texture uploads a red texel, samples it with a
+	// nearest sampler and checks the red channel the shader wrote back.
+	fn test_vulkan_samples_texture() ! {
+		slangc := os.find_abs_path_of_executable('slangc') or {
+			println('compute.vulkan: slangc not found; skipping texture sampling test')
+			return
+		}
+		dir := os.join_path(os.temp_dir(), 'vulkan_sample_texture_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		spirv := compile_shader(slangc, dir, 'sample_texture')!
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(sample_texture_metadata(dir, spirv)!)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut texture := device.texture(1, 1, .rgba8_unorm)!
+		texture.upload([u8(255), 0, 0, 255])!
+		assert texture.download()! == [u8(255), 0, 0, 255], 'texture round trip'
+		mut sampler := device.sampler(compute.SamplerDesc{
+			filter:  .nearest
+			address: .clamp_to_edge
+		})!
+		mut result := device.buffer(4, .storage)!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_texture('tex', texture)!
+		commands.bind_sampler('samp', sampler)!
+		commands.bind_buffer('result', result)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		value := bytes_f32(result.download()!)
+		assert value == 1.0, 'shader sampled red channel ${value}'
+		result.release()!
+		sampler.release()!
+		texture.release()!
+		pipeline.release()!
+		program.release()!
 	}
 
 	// test_vulkan_vector_add dispatches a three-binding vector add over several

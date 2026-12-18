@@ -81,8 +81,9 @@ are limited to `.slang` and `.wgsl`.
 
 `runtime.v` defines the V-facing runtime concepts: a `Device` wrapping a
 `Backend`, byte-addressed `Buffer`s with explicit `upload`/`download`,
-`Program`s registered from metadata, `Pipeline`s per entry point,
-`CommandBuffer` recording and `Event` completion.
+2D `Texture`s and `Sampler`s, `Program`s registered from metadata,
+`Pipeline`s per entry point, `CommandBuffer` recording and `Event`
+completion.
 
 The command buffer validates what it can: a binding must exist in the entry
 point's reflected resources and a buffer must be large enough for the

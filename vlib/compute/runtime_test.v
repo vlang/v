@@ -109,6 +109,71 @@ fn (mut b RecordingBackend) write_buffer(id int, offset int, data []u8) ! {
 	}
 }
 
+fn (mut b RecordingBackend) create_texture(width int, height int, format TextureFormat) !int {
+	mut id := 0
+	lock b.state {
+		id = b.state.next_id
+		b.state.next_id++
+		b.state.calls << RecordedCall{
+			name: 'create_texture'
+			args: 'id=${id} width=${width} height=${height} format=${format}'
+		}
+	}
+	return id
+}
+
+fn (mut b RecordingBackend) destroy_texture(id int) ! {
+	lock b.state {
+		b.state.calls << RecordedCall{
+			name: 'destroy_texture'
+			args: 'id=${id}'
+		}
+	}
+}
+
+fn (mut b RecordingBackend) write_texture(id int, data []u8) ! {
+	lock b.state {
+		b.state.calls << RecordedCall{
+			name: 'write_texture'
+			args: 'id=${id} data=${data}'
+		}
+	}
+}
+
+fn (b RecordingBackend) read_texture(id int) ![]u8 {
+	mut data := []u8{}
+	lock b.state {
+		b.state.calls << RecordedCall{
+			name: 'read_texture'
+			args: 'id=${id}'
+		}
+		data = b.state.read_data.clone()
+	}
+	return data
+}
+
+fn (mut b RecordingBackend) create_sampler(desc SamplerDesc) !int {
+	mut id := 0
+	lock b.state {
+		id = b.state.next_id
+		b.state.next_id++
+		b.state.calls << RecordedCall{
+			name: 'create_sampler'
+			args: 'id=${id} filter=${desc.filter} address=${desc.address}'
+		}
+	}
+	return id
+}
+
+fn (mut b RecordingBackend) destroy_sampler(id int) ! {
+	lock b.state {
+		b.state.calls << RecordedCall{
+			name: 'destroy_sampler'
+			args: 'id=${id}'
+		}
+	}
+}
+
 fn (mut b RecordingBackend) register_program(metadata ProgramMetadata) !int {
 	mut id := 0
 	lock b.state {
@@ -748,6 +813,48 @@ fn test_dispatch_copies_workgroups() ! {
 	event.wait()!
 	submitted := rec.submissions()[0]
 	assert submitted[3].workgroups == [u32(4), 2, 1], 'the command kept the caller array'
+}
+
+fn test_texture_and_sampler_lifecycle() ! {
+	mut rec := new_recording_backend([])
+	mut device := new_device(rec)
+	mut texture := device.texture(2, 2, .rgba8_unorm)!
+	assert texture.size() == 16
+	texture.upload([u8(1), 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])!
+	rec.set_read_data([u8(9), 8])
+	assert texture.download()! == [u8(9), 8]
+	mut sampler := device.sampler(SamplerDesc{
+		filter:  .nearest
+		address: .repeat
+	})!
+	mut program := device.program(runtime_program_metadata())!
+	mut pipeline := device.pipeline(program, 'main')!
+	mut commands := device.command_buffer()
+	commands.begin_compute_pass()!
+	commands.set_pipeline(pipeline)!
+	if _ := commands.bind_texture('values', texture) {
+		assert false, 'a texture was bound to a buffer resource'
+	} else {
+		assert err.msg().contains('not a texture')
+	}
+	commands.end_compute_pass()!
+	texture.release()!
+	if _ := texture.download() {
+		assert false, 'a released texture was readable'
+	} else {
+		assert err.msg().contains('already released')
+	}
+	sampler.release()!
+	if _ := sampler.release() {
+		assert false, 'a sampler was released twice'
+	} else {
+		assert err.msg().contains('already released')
+	}
+	pipeline.release()!
+	program.release()!
+	assert rec.call_names() == ['create_texture', 'write_texture', 'read_texture', 'create_sampler',
+		'register_program', 'register_pipeline', 'destroy_texture', 'destroy_sampler',
+		'destroy_pipeline', 'destroy_program']
 }
 
 fn test_submit_rejects_empty_command_buffer() ! {
