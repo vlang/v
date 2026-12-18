@@ -4383,10 +4383,14 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	}
 	spec := letters[0]
 	spec_pos := token.new_span(node.pos.id, node.pos.end - 1, node.pos.end)
-	if plus_pos >= 0 && spec in [`b`, `x`, `X`] {
+	if plus_pos >= 0 && spec in [`b`, `o`, `x`, `X`] {
 		plus_span := token.new_span(node.pos.id, node.pos.offset + plus_pos, node.pos.offset +
 			plus_pos + 1)
-		base := if spec == `b` { 'binary' } else { 'hexadecimal' }
+		base := match spec {
+			`b` { 'binary' }
+			`o` { 'octal' }
+			else { 'hexadecimal' }
+		}
 		tc.record_error_at(.call_arg_mismatch, '${base} interpolation does not support the `+` sign flag', id, plus_span)
 		return
 	}
