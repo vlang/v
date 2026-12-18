@@ -108,8 +108,6 @@ pub fn panic_result_not_set(s string) {
 // there must not override the panic's exit code of 1 (see issue #31422).
 __global g_printing_backtrace = false
 
-fn C.v_segfault_set_printing_backtrace(active i32)
-
 // set_printing_backtrace marks the backtrace part of a panic. On Unix, the C signal
 // handler checks the mark first, before a fault reaches a handler that was installed
 // earlier, like the one of TCC's `-bt` runtime, which would exit with 255.
