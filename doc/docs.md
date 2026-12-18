@@ -281,6 +281,61 @@ uses it directly. A missing pinned compiler stops the command with an error.
 Install the requested compiler before retrying, or set `V_SKIP_VVMRC=1` to
 explicitly use the running compiler.
 
+### Pinning a project
+
+To pin a project, write just the version to `.vvmrc`.
+
+```sh
+printf '0.4.12\n' > .vvmrc
+```
+
+Use the version number from the `v --version` banner. Redirecting the entire banner
+to the file would make V search for an executable named after the banner.
+The scope, search, and error rules are described above.
+
+### Installing and switching versions
+
+`v --version` prints the current compiler banner. To switch compilers, install
+the requested version and update the pin file. For a pin of `0.4.12`, V checks
+these locations in order.
+
+1. Executables named `0.4.12` or `v0.4.12` on `PATH`.
+2. `/usr/lib/v/0.4.12/bin/v` and `/usr/local/bin/v0.4.12`.
+3. `0.4.12/bin/v` and `versions/0.4.12/bin/v` under each of `VVM_HOME` and
+   `VVM_DIR`, when set.
+
+On Windows, V skips the `/usr/lib/v` and `/usr/local/bin` locations.
+
+### GitHub Actions
+
+Keep the file to a single version line so that `vlang/setup-v` can read the
+same pin.
+
+```yaml
+- uses: vlang/setup-v@v1.7
+  with:
+    version-file: .vvmrc
+```
+
+### Docker
+
+Copy `.vvmrc` into the image before installing V. Install the pinned release
+during the image build and run a small V program in the image to verify the
+compiler and its dependencies.
+
+### Prebuilt binaries by platform
+
+Check the [V release assets](https://github.com/vlang/v/releases) for the
+pinned version and select an archive matching the operating system and CPU
+architecture. Run the unpacked compiler with `--version` on the target system
+to check that it starts. If there is no compatible archive, follow the source
+build instructions for that release.
+
+### Migrating from `oldv`
+
+Use `.vvmrc` to select a compiler that is already installed. For historical
+checkouts, the `oldv` tool in `cmd/tools/oldv.v` can run commands at a chosen revision.
+
 ## The default compiler
 
 On every native platform, the top-level `v` executable contains the default
