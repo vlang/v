@@ -675,9 +675,13 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			} else if base.kind == .instruction && g.m.instrs[base.index].op == .alloca {
 				// A local base is always available, even across calls and joins.
 			} else {
-				if iv.crosses || iv.end <= iv.start + 1 { continue }
+				if iv.end <= iv.start + 1 { continue }
 				index := g.regalloc_interval_index(src)
 				if index < 0 { continue }
+				// Across a call, fold only into a base that crosses calls
+				// already: it stays in the same register class, and the
+				// address needs no saved register of its own.
+				if iv.crosses && !g.ra_list[index].crosses { continue }
 				g.ra_list[index].clobber_free = false
 				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
 			}
