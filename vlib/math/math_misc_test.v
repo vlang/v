@@ -2,17 +2,29 @@ import math
 
 fn test_round_sig() {
 	// values from the documented example and the never-run fn_test_round_sig
-	assert math.round_sig(4.3239437319748394, 0) == 4.0
-	assert math.round_sig(4.3239437319748394, 1) == 4.3
-	assert math.round_sig(4.3239437319748394, 2) == 4.32
-	assert math.round_sig(4.3239437319748394, 3) == 4.324
-	assert math.round_sig(4.3239437319748394, 6) == 4.323944
-	assert math.round_sig(4.3239437319748394, 12) == 4.323943731975
-	// precision outside 0..16 falls back to the default representation
+	assert math.round_sig(4.3239437319748394, 0) == 4.3239437319748394
+	assert math.round_sig(4.3239437319748394, 1) == 4.0
+	assert math.round_sig(4.3239437319748394, 2) == 4.3
+	assert math.round_sig(4.3239437319748394, 3) == 4.32
+	assert math.round_sig(4.3239437319748394, 6) == 4.32394
+	assert math.round_sig(4.3239437319748394, 12) == 4.32394373197
+	// precision outside 1..16 leaves the value unchanged
 	assert math.round_sig(4.3239437319748394, -1) == 4.3239437319748394
 	assert math.round_sig(4.3239437319748394, 17) == 4.3239437319748394
 	assert math.round_sig(0.0, 3) == 0.0
-	assert math.round_sig(123.456, 1) == 123.5
+	assert math.round_sig(123.456, 1) == 100.0
+}
+
+fn test_round_sig_significant_digits() {
+	// rounds to significant digits, not decimal places
+	assert math.round_sig(1234.5678, 3) == 1230.0
+	assert math.round_sig(0.001234, 2) == 0.0012
+	assert math.round_sig(-1234.5678, 3) == -1230.0
+	assert math.round_sig(-0.001234, 2) == -0.0012
+	assert math.round_sig(9.87654321, 4) == 9.877
+	// extreme magnitudes must not overflow or underflow the scaling
+	assert math.round_sig(math.max_f64, 16) == math.max_f64
+	assert math.round_sig(1e-300, 16) == 1e-300
 }
 
 fn test_log_factorial_large() {
