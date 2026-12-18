@@ -222,6 +222,16 @@ fn test_soak_matrix_asan_arm_builds_when_compiler_supports_asan() {
 	assert build_log.contains('-cc ${cc.bin}'), build_log
 	assert build_log.contains('-cflags -fsanitize=address -fno-omit-frame-pointer'), build_log
 	assert build_log.contains('-ldflags -fsanitize=address'), build_log
+	// cl.exe is driven like MSVC: the sanitizer flag is /fsanitize=address.
+	msvc := command_stub(dir, 'cl', 0, '')!
+	r2 := run_soak_matrix_with_vexe(driver, stub.bin, ['--asan', '--asan-cc', msvc.bin])
+	assert r2.exit_code != 0, r2.output
+	assert r2.output.contains('compiling asan...'), r2.output
+	probe_log := os.read_file(msvc.log)!
+	assert probe_log.contains('/fsanitize=address'), probe_log
+	msvc_build_log := os.read_file(stub.log)!
+	assert msvc_build_log.contains('-cflags /fsanitize=address'), msvc_build_log
+	assert msvc_build_log.contains('-ldflags /fsanitize=address'), msvc_build_log
 }
 
 fn test_soak_matrix_asan_arm_reports_real_toolchain_state() {

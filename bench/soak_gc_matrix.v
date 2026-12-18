@@ -62,15 +62,25 @@ fn arg_val(name string, fallback string) string {
 // it is never a candidate there.
 fn asan_cc_candidates() []string {
 	$if windows {
-		return ['gcc', 'clang']
+		return ['cl', 'clang-cl', 'clang', 'gcc']
 	} $else {
 		return ['cc', 'gcc', 'clang']
 	}
 }
 
+// is_msvc_style reports whether `cc` is driven like MSVC (cl.exe or clang-cl),
+// which spells the sanitizer flag `/fsanitize=address`.
+fn is_msvc_style(cc string) bool {
+	name := os.file_name(cc).to_lower_ascii()
+	return name in ['cl', 'cl.exe', 'clang-cl', 'clang-cl.exe', 'msvc']
+}
+
 // asan_build_flags are the V flags that compile AND link the soak target with
 // AddressSanitizer: -cflags reaches every C compilation, -ldflags the link.
 fn asan_build_flags(cc string) []string {
+	if is_msvc_style(cc) {
+		return ['-cc', cc, '-cflags', '/fsanitize=address', '-ldflags', '/fsanitize=address']
+	}
 	return ['-cc', cc, '-cflags', '-fsanitize=address -fno-omit-frame-pointer', '-ldflags',
 		'-fsanitize=address']
 }
@@ -110,7 +120,15 @@ fn probe_asan(cc string, work_dir string) AsanProbe {
 			reason: 'cannot write the ASan probe source: ${err}'
 		}
 	}
-	r := os.exec([path, '-fsanitize=address', '-fno-omit-frame-pointer', src, '-o', exe])
+	sanitize_flag := if is_msvc_style(cc) { '/fsanitize=address' } else { '-fsanitize=address' }
+	mut cmd := [path]
+	if is_msvc_style(cc) {
+		obj := os.join_path(work_dir, 'asan_probe.obj')
+		cmd << ['/nologo', sanitize_flag, src, '/Fe:${exe}', '/Fo:${obj}']
+	} else {
+		cmd << [sanitize_flag, '-fno-omit-frame-pointer', src, '-o', exe]
+	}
+	r := os.exec(cmd)
 	if r.exit_code == 0 {
 		return AsanProbe{
 			cc: path
@@ -130,7 +148,7 @@ fn probe_asan(cc string, work_dir string) AsanProbe {
 	return AsanProbe{
 		cc:     path
 		ok:     false
-		reason: '`${path}` cannot link -fsanitize=address: ${detail}'
+		reason: '`${path}` cannot link ${sanitize_flag}: ${detail}'
 	}
 }
 
