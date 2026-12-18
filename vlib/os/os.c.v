@@ -1684,7 +1684,11 @@ pub fn fork() int {
 	} $else $if freestanding || syscalls {
 		return bf_fork()
 	} $else {
-		return C.fork()
+		$if vlibc ?&& !i386 {
+			return int(vlibc_fork())
+		} $else {
+			return C.fork()
+		}
 	}
 }
 
@@ -1874,6 +1878,14 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 		res = C._execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	} $else $if freestanding || syscalls {
 		res = bf_execve(&char(cmdpath.str), cargv.data, cenvs.data)
+	} $else $if vlibc ? {
+		// argv[0] is the program path, matching the C execve call below.
+		mut vargv := []string{cap: cmdargs.len + 1}
+		vargv << cmdpath
+		for arg in cmdargs {
+			vargv << arg
+		}
+		res = vlibc_execve(cmdpath, vargv, child_envs)
 	} $else {
 		res = C.execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	}
@@ -1882,6 +1894,12 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 	$if freestanding || syscalls {
 		if res == -1 {
 			return last_error()
+		}
+	} $else $if vlibc ? {
+		// vlibc_execve reports the raw negative errno instead of setting errno.
+		if res < 0 {
+			code := -res
+			return error_with_code(posix_get_error_msg(code), code)
 		}
 	} $else {
 		if res == -1 {

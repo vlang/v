@@ -407,13 +407,9 @@ $if !i386 {
 		vlibc_sys_nanosleep(&ts, unsafe { nil })
 	}
 
-	// ---- uname via sysinfo (Solaris has no uname syscall) ----
-	fn vlibc_sysinfo(cmd int, buf &u8, n u64) (i64, VlibcErrno) {
-		_ = cmd
-		_ = buf
-		_ = n
-		return 0, VlibcErrno.enosys
-	}
+	// ---- uname ----
+	// illumos SYS_uname; the kernel fills five 257-byte (_SYS_NMLN) fields.
+	const vlibc_sol_nr_uname = u64(135)
 
 	pub struct VlibcUtsname {
 	pub:
@@ -427,9 +423,17 @@ $if !i386 {
 	// vlibc_uname returns operating-system identification fields.
 	pub fn vlibc_uname() VlibcUtsname {
 		mut u := VlibcUtsname{}
-		u.sysname = 'SunOS'
-		$if amd64 {
-			u.machine = 'i86pc'
+		mut raw := [5 * 257]u8{}
+		_, er := sys_call1(vlibc_sol_nr_uname, u64(voidptr(&raw[0])))
+		if er != 0 {
+			return u
+		}
+		unsafe {
+			u.sysname = cstring_to_vstring(&char(&raw[0]))
+			u.nodename = cstring_to_vstring(&char(&raw[257]))
+			u.release = cstring_to_vstring(&char(&raw[2 * 257]))
+			u.version = cstring_to_vstring(&char(&raw[3 * 257]))
+			u.machine = cstring_to_vstring(&char(&raw[4 * 257]))
 		}
 		return u
 	}

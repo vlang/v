@@ -59,6 +59,23 @@ fn main() {
 }
 "
 
+const vlibc_process_program = "import os
+
+fn main() {
+	pid := os.fork()
+	if pid == 0 {
+		os.execve('/bin/sh', ['-c', 'exit 42'], ['PATH=/usr/bin:/bin']) or { exit(90) }
+		exit(91)
+	}
+	assert pid > 0
+	mut status := 0
+	waited := os.wait4(pid, &status, 0, unsafe { nil })
+	assert waited == pid
+	assert (status >> 8) & 0xff == 42
+	println('process ok')
+}
+"
+
 const vlibc_os_errors_program = "import os
 
 fn check_error(name string, path string, err IError) {
@@ -217,6 +234,32 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 			assert !os.exists(link), '${freestanding}/${optimized}: symlink still exists'
 			assert os.exists(keep), '${freestanding}/${optimized}: symlink target was removed'
 		}
+	}
+}
+
+fn test_vlibc_os_fork_execve() {
+	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
+		return
+	}
+	$if !amd64 && !arm64 {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vlibc_os_process_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, vlibc_process_program)!
+	for optimized in [false, true] {
+		exe := os.join_path(root, 'process_${optimized}')
+		mut args := vlibc_os_compile_args(false, optimized)
+		args << ['-o', exe, source]
+		build := os.exec(args)
+		assert build.exit_code == 0, '${optimized}: ${build.output}'
+		run := os.exec([exe])
+		assert run.exit_code == 0, '${optimized}: ${run.output}'
+		assert run.output == 'process ok\n', run.output
 	}
 }
 
