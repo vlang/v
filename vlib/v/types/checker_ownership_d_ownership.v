@@ -5787,17 +5787,124 @@ fn (tc &TypeChecker) ownership_subtree_rebinds_parameter(id flat.NodeId, name st
 fn (tc &TypeChecker) ownership_copies_receiver_array_field(fn_name string, id flat.NodeId, node flat.Node, local_types map[string]Type) bool {
 	if !tc.autofree_mode || node.kind != .selector || node.children_count != 1 { return false }
 	result := tc.fn_ret_types[fn_name] or { return false }
-	if result !is Array { return false }
+	// An alias of an array (type Columns = []Column) is an array too.
+	if unalias_type(result) !is Array { return false }
 	base := tc.a.child_node(&node, 0)
 	if base.kind != .ident { return false }
 	typ := local_types[base.value] or { return false }
-	if typ !is Struct { return false }
-	field := tc.struct_field_type(typ.source_type_id(), node.value) or { return false }
-	if !semantic_types_equal(field, result) { return false }
+	// An immutable pointer receiver (`fn (o &T) f() []U { return o.f }`) is also
+	// copied by the lowering, because the caller keeps the receiver.
+	struct_type := if typ is Pointer { unalias_type(typ.base_type) } else { typ }
+	if struct_type !is Struct { return false }
+	field := tc.struct_field_type(struct_type.source_type_id(), node.value) or { return false }
+	if !semantic_types_equal(field, result)
+		&& !semantic_types_equal(unalias_type(field), unalias_type(result)) {
+		return false
+	}
 	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
 	if !tc.a.node(flat.NodeId(decl.idx)).value.contains('.') { return false }
 	receiver := tc.visible_mutation_fn_param(decl, 0) or { return false }
-	return base.value == receiver.value && tc.ownership_autofree_copies_parameter_storage(fn_name, 0, id, field)
+	if base.value != receiver.value { return false }
+	if typ is Pointer {
+		return !receiver.is_mut && tc.ownership_autofree_copies_pointer_receiver_field(fn_name,
+			id, field)
+	}
+	if tc.ownership_autofree_copies_parameter_storage(fn_name, 0, id, field) {
+		return true
+	}
+	return !receiver.is_mut && receiver.op != .amp
+		&& !tc.ownership_subtree_rebinds_parameter(flat.NodeId(decl.idx), receiver.value)
+		&& tc.ownership_autofree_copies_pointer_receiver_field(fn_name, id, field)
+}
+
+// ownership_copy_drop_is_independent is ownership_copy_has_independent_storage
+// for a copy that is only dropped: a reference field (`&T` or `?&T`) is shared
+// with the source, but a drop never frees what it points to.
+fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		Array {
+			return tc.ownership_copy_drop_is_independent(clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_copy_drop_is_independent(clean.elem_type, mut seen)
+		}
+		Struct {
+			// The copy calls a handwritten clone (see __v_default_clone), which
+			// gives the copy its own storage.
+			clean_type := Type(clean)
+			if tc.ownership_type_has_clone_method(&clean_type) {
+				return true
+			}
+			name := clean.source_type_id()
+			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
+				|| tc.type_text_has_generic_placeholder(name) {
+				return false
+			}
+			if seen[name] { return true }
+			seen[name] = true
+			for field in tc.struct_fields_for_type(name) {
+				if tc.struct_field_is_shared(name, field.name) {
+					return false
+				}
+				field_type := unalias_type(field.typ)
+				if field_type is Pointer {
+					continue
+				}
+				if field_type is OptionType {
+					if unalias_type(field_type.base_type) is Pointer {
+						continue
+					}
+					if !tc.ownership_copy_drop_is_independent(field_type.base_type, mut seen) {
+						return false
+					}
+					continue
+				}
+				if !tc.ownership_copy_drop_is_independent(field.typ, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		SumType {
+			// The copy clones the variant, like ownership_copy_has_independent_storage.
+			name_id := clean.source_type_id()
+			if seen[name_id] { return true }
+			seen[name_id] = true
+			if tc.sum_escape_has_pointer_variant(clean) { return false }
+			base_name := tc.sum_base_name(name_id)
+			variants := tc.sum_types.type_ids(base_name) or { return false }
+			for variant in variants {
+				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
+				if unalias_type(concrete) is Pointer
+					|| !tc.ownership_copy_drop_is_independent(concrete, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		else {
+			return tc.ownership_copy_has_independent_storage(clean, mut seen)
+		}
+	}
+}
+
+// ownership_autofree_copies_pointer_receiver_field is
+// ownership_autofree_copies_parameter_storage for a field of an immutable
+// pointer receiver.
+fn (tc &TypeChecker) ownership_autofree_copies_pointer_receiver_field(fn_name string, id flat.NodeId, typ Type) bool {
+	if !tc.autofree_mode || unalias_type(typ) is Pointer
+		|| !tc.ownership_type_requires_destruction(typ)
+		|| tc.ownership_borrowed_copy_missing_clone(id, typ) != none {
+		return false
+	}
+	mut seen := map[u32]bool{}
+	if !tc.ownership_copy_drop_is_independent(typ, mut seen) { return false }
+	decl := tc.visible_mutation_fn_decl(fn_name, tc.cur_module) or { return false }
+	fn_node := tc.a.node(flat.NodeId(decl.idx))
+	return !fn_node.skip_ownership_drops()
+		&& !tc.declaration_has_attribute(flat.NodeId(decl.idx), 'manualfree')
+		&& !tc.ownership_fn_keeps_value_semantics(*fn_node)
 }
 
 // A returned struct value receiver borrows the caller's fields. Give the result
