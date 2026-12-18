@@ -15655,9 +15655,8 @@ fn (mut tc TypeChecker) ownership_returns_mut_optional_guard_ref(expr_id flat.No
 }
 
 // ownership_move_returned_literal_address_locals moves each owned local whose address is
-// taken in a returned literal (`return Outer{p: &e}`) into the return, as `return &e`
-// does. Under -autofree `e` lives on the heap and the result points to it, so the
-// function must not free it.
+// taken in a returned literal or pointer cast into the return, as `return &e` does.
+// Under -autofree the result points to the local's heap storage.
 fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id flat.NodeId, pos flat.NodeId) {
 	if !tc.autofree_mode || !tc.valid_node_id(expr_id) {
 		return
@@ -15679,6 +15678,11 @@ fn (mut tc TypeChecker) ownership_move_returned_literal_address_locals(expr_id f
 				return
 			}
 			tc.ownership_move_returned_literal_address_locals(child_id, pos)
+		}
+		.cast_expr {
+			if node.children_count == 1 && unalias_type(tc.parse_type(node.source_value_id())) is Pointer {
+				tc.ownership_move_returned_literal_address_locals(tc.a.child(&node, 0), pos)
+			}
 		}
 		.struct_init, .assoc, .field_init, .array_literal, .array_init, .map_init, .paren {
 			for i in 0 .. node.children_count {
