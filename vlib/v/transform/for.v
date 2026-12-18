@@ -171,11 +171,10 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	loop_type := t.for_loop_var_unsigned_type(loop_node.value)
 
 	if loop_type == 0 { return none }
-	if (post_expr.op == .inc && cond.op != .le) || (post_expr.op == .dec && cond.op != .ge) {
-		return none
-	}
-	lhs := t.child_value(cond, 0)
-	if lhs.kind != .ident || lhs.value != loop_node.value { return none }
+	if cond.op !in [.le, .ge] { return none }
+	counter_on_left := (cond.op == .le) == (post_expr.op == .inc)
+	counter := t.child_value(cond, if counter_on_left { 0 } else { 1 })
+	if counter.kind != .ident || counter.value != loop_node.value { return none }
 	new_cond := t.transform_and_chain_smartcasts(cond_id)
 	mut cond_prefix := []NodeId{}
 	t.drain_pending(mut cond_prefix)
