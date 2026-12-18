@@ -28,6 +28,7 @@ $if freestanding && windows {
 			6 { 9 } // ERROR_INVALID_HANDLE
 			8, 14 { 12 } // ERROR_NOT_ENOUGH_MEMORY, ERROR_OUTOFMEMORY
 			15 { 2 } // ERROR_INVALID_DRIVE
+			18 { 2 } // ERROR_NO_MORE_FILES
 			32 { 16 } // ERROR_SHARING_VIOLATION
 			80, 183 { 17 } // ERROR_FILE_EXISTS, ERROR_ALREADY_EXISTS
 			87 { 22 } // ERROR_INVALID_PARAMETER
@@ -35,15 +36,22 @@ $if freestanding && windows {
 			145 { 39 } // ERROR_DIR_NOT_EMPTY
 			206 { 36 } // ERROR_FILENAME_EXCED_RANGE
 			267 { 20 } // ERROR_DIRECTORY
+			4390 { 22 } // ERROR_NOT_A_REPARSE_POINT
 			else { 5 } // EIO for anything unmapped
 		}
 	}
 
-	// bf_win_error records GetLastError() normalized for the bf surface.
-	fn bf_win_error() int {
-		e := bf_norm_win32(C.GetLastError())
+	// bf_win_error_code normalizes a Win32 error code and records it as the
+	// last bf error.
+	fn bf_win_error_code(code u32) int {
+		e := bf_norm_win32(code)
 		bf_last_errno_cell = e
 		return e
+	}
+
+	// bf_win_error records GetLastError() normalized for the bf surface.
+	fn bf_win_error() int {
+		return bf_win_error_code(C.GetLastError())
 	}
 
 	// bf_handle_of_fd maps the standard descriptors to their console handles;
@@ -154,11 +162,12 @@ $if freestanding && windows {
 			2 { v_bare_file_end }
 			else { v_bare_file_current }
 		}
-		mut new_pos := i64(0)
-		if C.SetFilePointerEx(bf_handle_of_fd(fd), offset, &new_pos, method) == 0 {
+		mut new_pos := C.LARGE_INTEGER{}
+		if C.SetFilePointerEx(bf_handle_of_fd(fd), C.LARGE_INTEGER{ QuadPart: offset },
+			&new_pos, method) == 0 {
 			return i64(-1), bf_win_error()
 		}
-		return new_pos, 0
+		return new_pos.QuadPart, 0
 	}
 
 	pub fn bf_getcwd(buf &u8, size int) (int, int) {
@@ -248,12 +257,98 @@ $if freestanding && windows {
 		return 0
 	}
 
+	// bf_readlink copies the target of the reparse point at `path` into `buf`,
+	// truncated to `size` bytes like readlink(2), and returns its length. Windows
+	// stores links as reparse points, so the link itself is opened (never
+	// followed) and FSCTL_GET_REPARSE_POINT returns the stored target: the
+	// printed name when present (what the link was created with), else the NT
+	// substitute name with its \??\ or \\?\ prefix stripped.
 	pub fn bf_readlink(path string, buf &u8, size int) (int, int) {
-		// Reparse points are not resolved by the M1 runtime.
-		return -1, 1
+		if size <= 0 {
+			return -1, 22 // EINVAL
+		}
+		wide := path.to_wide()
+		defer {
+			unsafe { free(wide) }
+		}
+		handle := C.CreateFileW(wide, v_bare_generic_read, v_bare_file_share_read |
+			v_bare_file_share_write | v_bare_file_share_delete, unsafe { nil },
+			v_bare_open_existing, v_bare_file_flag_backup_semantics |
+				v_bare_file_flag_open_reparse_point, unsafe { nil })
+		if handle == v_bare_invalid_handle_value || handle == unsafe { nil } {
+			return -1, bf_win_error()
+		}
+		defer {
+			C.CloseHandle(handle)
+		}
+		mut data := [v_bare_max_reparse_data]u8{}
+		mut returned := u32(0)
+		if C.DeviceIoControl(handle, v_bare_fsctl_get_reparse_point, unsafe { nil },
+			u32(0), &data[0], u32(data.len), &returned, unsafe { nil }) == 0 {
+			return -1, bf_win_error()
+		}
+		if int(returned) < int(sizeof(VWinReparseHeader)) {
+			return -1, 22
+		}
+		header := unsafe { &VWinReparseHeader(&data[0]) }
+		mut path_buffer_offset := 0
+		if header.tag == v_bare_io_reparse_tag_symlink {
+			path_buffer_offset = int(sizeof(VWinReparseHeader))
+		} else if header.tag == v_bare_io_reparse_tag_mount_point {
+			// A mount point union has no Flags field.
+			path_buffer_offset = int(sizeof(VWinReparseHeader)) - 4
+		} else {
+			// Not a link, or a reparse point readlink cannot describe.
+			return -1, 22
+		}
+		mut name_offset := int(header.print_offset)
+		mut name_length := int(header.print_length)
+		if name_length == 0 {
+			name_offset = int(header.substitute_offset)
+			name_length = int(header.substitute_length)
+		}
+		if name_length <= 0 || path_buffer_offset + name_offset + name_length > int(returned) {
+			return -1, 22
+		}
+		raw := string_from_wide2(unsafe { &u16(&data[path_buffer_offset + name_offset]) },
+			name_length / 2)
+		mut target := raw
+		if raw.starts_with('\\??\\') || raw.starts_with('\\\\?\\') {
+			target = raw[4..].clone()
+			unsafe { raw.free() }
+		}
+		n := if target.len < size { target.len } else { size }
+		unsafe {
+			vmemcpy(buf, target.str, n)
+			target.free()
+		}
+		return n, 0
 	}
 
+	// bf_fchmodat maps the POSIX mode onto the one permission bit Windows files
+	// carry: owner-write clears FILE_ATTRIBUTE_READONLY, anything else sets it,
+	// as the CRT's _chmod does.
 	pub fn bf_fchmodat(path string, mode u64) int {
+		wide := path.to_wide()
+		defer {
+			unsafe { free(wide) }
+		}
+		attributes := C.GetFileAttributesW(wide)
+		if attributes == v_bare_invalid_file_attributes {
+			return bf_win_error()
+		}
+		mut new_attributes := attributes
+		if mode & u64(0o200) != 0 {
+			new_attributes &= ~v_bare_file_attribute_readonly
+		} else {
+			new_attributes |= v_bare_file_attribute_readonly
+		}
+		if new_attributes == attributes {
+			return 0
+		}
+		if C.SetFileAttributesW(wide, new_attributes) == 0 {
+			return bf_win_error()
+		}
 		return 0
 	}
 
@@ -265,8 +360,9 @@ $if freestanding && windows {
 		defer {
 			bf_close(fd)
 		}
-		mut new_pos := i64(0)
-		if C.SetFilePointerEx(voidptr(fd), i64(len), &new_pos, v_bare_file_begin) == 0 {
+		mut new_pos := C.LARGE_INTEGER{}
+		if C.SetFilePointerEx(voidptr(fd), C.LARGE_INTEGER{ QuadPart: i64(len) }, &new_pos,
+			v_bare_file_begin) == 0 {
 			return bf_win_error()
 		}
 		if C.SetEndOfFile(voidptr(fd)) == 0 {
@@ -294,8 +390,11 @@ $if freestanding && windows {
 		return 0
 	}
 
-	// Process creation is not part of the M1 runtime: fork/exec/wait report
-	// failure with the normalized errno cell set.
+	// CreateProcessW cannot provide these POSIX calls: fork duplicates the
+	// running image (Windows has no equivalent), execve replaces that image in
+	// place (a new process would lose the inherited pipes and the exec-error
+	// channel os.Process relies on), and wait4 reaps POSIX pids and wait status.
+	// They keep the ENOSYS contract.
 	pub fn bf_fork() int {
 		bf_last_errno_cell = 38 // ENOSYS
 		return -1
@@ -329,8 +428,19 @@ $if freestanding && windows {
 	}
 
 	const v_bare_file_attribute_directory = u32(0x10)
+	const v_bare_file_attribute_readonly = u32(0x01)
 	const v_bare_file_flag_backup_semantics = u32(0x02000000)
 	const v_bare_file_flag_open_reparse_point = u32(0x00200000)
+	const v_bare_invalid_file_attributes = u32(0xFFFFFFFF)
+	const v_bare_error_file_not_found = u32(2)
+	const v_bare_error_no_more_files = u32(18)
+	// FSCTL_GET_REPARSE_POINT = CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 42,
+	// METHOD_BUFFERED, FILE_ANY_ACCESS).
+	const v_bare_fsctl_get_reparse_point = u32(0x000900A8)
+	const v_bare_io_reparse_tag_mount_point = u32(0xA0000003)
+	const v_bare_io_reparse_tag_symlink = u32(0xA000000C)
+	// MAXIMUM_REPARSE_DATA_BUFFER_SIZE is the documented output bound.
+	const v_bare_max_reparse_data = int(16384)
 	// FILETIME counts 100ns units since 1601-01-01; Unix seconds since 1970.
 	const v_bare_windows_to_unix_epoch = i64(11644473600)
 
@@ -376,13 +486,131 @@ $if freestanding && windows {
 		}, 0
 	}
 
-	pub fn bf_readdir(fd int) ([]string, int) {
-		// Directory enumeration is not part of the M1 runtime.
-		return []string{}, 1
+	// VWinFindData matches WIN32_FIND_DATAW; file_name is the MAX_PATH wide
+	// name at offset 44.
+	struct VWinFindData {
+		file_attributes     u32
+		creation_time_low   u32
+		creation_time_high  u32
+		access_time_low     u32
+		access_time_high    u32
+		write_time_low      u32
+		write_time_high     u32
+		file_size_high      u32
+		file_size_low       u32
+		reserved0           u32
+		reserved1           u32
+		file_name           [260]u16
+		alternate_file_name [14]u16
 	}
 
+	// VWinReparseHeader matches the fixed head of REPARSE_DATA_BUFFER: the tag,
+	// the data length, then the union's namelist fields (the symlink union adds
+	// flags before its path buffer, the mount point union does not).
+	struct VWinReparseHeader {
+		tag               u32
+		data_length       u16
+		reserved          u16
+		substitute_offset u16
+		substitute_length u16
+		print_offset      u16
+		print_length      u16
+		flags             u32
+	}
+
+	// bf_readdir lists the directory behind `fd` with FindFirstFileW on the
+	// handle's final path, returning names without `.` and `..`, in the order
+	// the filesystem reports them. An empty directory is an empty list, not an
+	// error.
+	pub fn bf_readdir(fd int) ([]string, int) {
+		entries := []string{cap: 50}
+		mut wide_path := []u16{len: 260}
+		mut n := C.GetFinalPathNameByHandleW(bf_handle_of_fd(fd), &wide_path[0],
+			u32(wide_path.len), 0)
+		if n == 0 {
+			return entries, bf_win_error()
+		}
+		if n >= wide_path.len {
+			wide_path = []u16{len: int(n) + 1}
+			n = C.GetFinalPathNameByHandleW(bf_handle_of_fd(fd), &wide_path[0],
+				u32(wide_path.len), 0)
+			if n == 0 || n >= wide_path.len {
+				return entries, bf_win_error()
+			}
+		}
+		mut pattern_len := int(n)
+		mut pattern := []u16{len: pattern_len + 3}
+		unsafe { vmemcpy(&pattern[0], &wide_path[0], pattern_len * int(sizeof(u16))) }
+		if pattern[pattern_len - 1] != u16(0x5c) { // '\\'
+			pattern[pattern_len] = u16(0x5c)
+			pattern_len++
+		}
+		pattern[pattern_len] = u16(0x2a) // '*'
+		pattern[pattern_len + 1] = u16(0)
+		mut data := VWinFindData{}
+		find := C.FindFirstFileW(&pattern[0], &data)
+		if find == v_bare_invalid_handle_value {
+			code := C.GetLastError()
+			if code == v_bare_error_file_not_found || code == v_bare_error_no_more_files {
+				return entries, 0
+			}
+			return entries, bf_win_error_code(code)
+		}
+		defer {
+			C.FindClose(find)
+		}
+		for {
+			mut name_len := 0
+			for data.file_name[name_len] != u16(0) {
+				name_len++
+			}
+			name := string_from_wide2(&data.file_name[0], name_len)
+			if name != '.' && name != '..' {
+				entries << name
+			}
+			if C.FindNextFileW(find, &data) == 0 {
+				code := C.GetLastError()
+				if code != v_bare_error_no_more_files {
+					return entries, bf_win_error_code(code)
+				}
+				break
+			}
+		}
+		return entries, 0
+	}
+
+	// bf_ioctl answers FIONREAD (the only request os has a freestanding caller
+	// for, in os.fd_is_pending): bytes available on a pipe through
+	// PeekNamedPipe, or the distance to end of file on a disk file. Other
+	// requests report ENOTTY, as an unsupported ioctl does on POSIX.
 	pub fn bf_ioctl(fd int, request u64, arg voidptr) int {
-		return 0
+		if request != u64(0x541B) && request != u64(0x4004667f) { // Linux, BSD FIONREAD
+			return 25 // ENOTTY
+		}
+		if arg == unsafe { nil } {
+			return 14 // EFAULT
+		}
+		handle := bf_handle_of_fd(fd)
+		mut avail := u32(0)
+		if C.PeekNamedPipe(handle, unsafe { nil }, u32(0), unsafe { nil }, &avail, unsafe { nil }) {
+			unsafe {
+				*&int(arg) = int(avail)
+			}
+			return 0
+		}
+		mut file_size := i64(0)
+		if C.GetFileSizeEx(handle, &file_size) {
+			mut pos := C.LARGE_INTEGER{}
+			if C.SetFilePointerEx(handle, C.LARGE_INTEGER{ QuadPart: i64(0) }, &pos,
+				v_bare_file_current) {
+				remaining := file_size - pos.QuadPart
+				unsafe {
+					*&int(arg) = if remaining < 0 { 0 } else { int(remaining) }
+				}
+				return 0
+			}
+		}
+		return bf_win_error()
 	}
 
 	pub fn bf_environ() map[string]string {

@@ -797,6 +797,11 @@ pub fn ls(path string) ![]string {
 	if path == '' {
 		return error('ls() expects a folder, not an empty string')
 	}
+	$if freestanding {
+		// The bare runtime owns directory enumeration: kernel32 only, with
+		// POSIX-normalized errors.
+		return fsys_ls(path)
+	}
 	mut find_file_data := Win32finddata{}
 	mut dir_files := []string{}
 	// We can also check if the handle is valid. but using is_dir instead
@@ -1615,9 +1620,18 @@ pub fn symlink(origin string, target string) ! {
 }
 
 // readlink reads the target of a symbolic link.
-// TODO: implement this for windows too.
 pub fn readlink(path string) !string {
-	return error('${@METHOD} not yet supported on windows')
+	$if freestanding {
+		mut d := [4096]u8{}
+		nr, e := bf_readlink(path, &d[0], d.len)
+		if e != 0 {
+			return error_with_code(fsys_errno_message(e), e)
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
+	} $else {
+		// TODO: implement this for windows too.
+		return error('${@METHOD} not yet supported on windows')
+	}
 }
 
 // link creates a hard link and preserves the Win32 error code on failure.

@@ -44,7 +44,16 @@ fn C.GetEnvironmentVariableW(name &u16, buffer &u16, size u32) u32
 fn C.CreateFileW(lpFileName &u16, dwDesiredAccess u32, dwShareMode u32, lpSecurityAttributes voidptr, dwCreationDisposition u32, dwFlagsAndAttributes u32, hTemplateFile voidptr) voidptr
 fn C.GetCurrentDirectoryW(len u32, buf &u16) u32
 fn C.SetCurrentDirectoryW(path &u16) int
-fn C.SetFilePointerEx(handle voidptr, distance i64, new_pos &i64, method u32) int
+
+// LARGE_INTEGER is passed by value to SetFilePointerEx. The V shape gives the
+// checker a field to set; the generated C names the SDK union.
+@[typedef]
+pub struct C.LARGE_INTEGER {
+pub mut:
+	QuadPart i64
+}
+
+fn C.SetFilePointerEx(handle voidptr, distance C.LARGE_INTEGER, new_pos &C.LARGE_INTEGER, method u32) int
 fn C.GetFileSizeEx(handle voidptr, size &i64) int
 fn C.SetEndOfFile(handle voidptr) int
 fn C.CreateDirectoryW(path &u16, attributes voidptr) int
@@ -53,3 +62,6 @@ fn C.RemoveDirectoryW(path &u16) bool
 fn C.MoveFileExW(existing &u16, new_name &u16, flags u32) int
 fn C.FindNextFileW(find voidptr, data voidptr) int
 fn C.GetFileInformationByHandle(handle voidptr, information voidptr) i32
+fn C.DeviceIoControl(handle voidptr, code u32, in_buffer voidptr, in_size u32, out_buffer voidptr, out_size u32, returned &u32, overlapped voidptr) int
+fn C.SetFileAttributesW(file_name &u16, attributes u32) int
+fn C.PeekNamedPipe(pipe voidptr, buffer voidptr, buffer_size u32, read &u32, available &u32, left &u32) bool
