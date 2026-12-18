@@ -855,9 +855,11 @@ pub fn (mut server Server) run() ! {
 	server.listen_fd = create_server_socket(server)!
 	server.iocp = C.CreateIoCompletionPort(C.INVALID_HANDLE_VALUE, nil, 0, C.DWORD(max_thread_pool_size))
 	if server.iocp == nil {
+		// Read the error before the close, which resets it.
+		msg := 'CreateIoCompletionPort failed with error ${C.GetLastError()}'
 		close_socket(server.listen_fd)
 		server.listen_fd = iocp_invalid_socket
-		return error('CreateIoCompletionPort failed with error ${C.GetLastError()}')
+		return error(msg)
 	}
 
 	server.mark_starting()

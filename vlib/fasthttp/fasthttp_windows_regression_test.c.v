@@ -152,8 +152,10 @@ fn iocp_gc_dial_with_receive_buffer(port int, size int) !&net.TcpConn {
 	mut socket := net.new_tcp_socket(.ip)!
 	socket.set_option_int(.receive_buf_size, size)!
 	if C.v_fasthttp_test_connect(C.SOCKET(socket.handle), voidptr(&addr), int(addr.len())) != 0 {
+		// Read the error before the close, which resets it.
+		msg := wsa_error_message('connect')
 		close_socket(C.SOCKET(socket.handle))
-		return error(wsa_error_message('connect'))
+		return error(msg)
 	}
 	return &net.TcpConn{
 		sock:          socket
@@ -514,4 +516,17 @@ fn test_ip4_listener_does_not_get_the_dual_stack_option() ! {
 	mut len := int(sizeof(i32))
 	assert C.v_fasthttp_test_getsockopt(listen_fd, C.IPPROTO_IPV6, C.IPV6_V6ONLY, &ipv6_only, &len) == 0
 	assert ipv6_only == 1
+}
+
+// 10061 is WSAECONNREFUSED: nothing listens on the port once `taken` is closed.
+fn test_dial_helper_reports_the_wsa_error_code() ! {
+	mut taken := net.listen_tcp(.ip, '127.0.0.1:0')!
+	port := int(taken.addr()!.port()!)
+	taken.close()!
+	mut conn := iocp_gc_dial_with_receive_buffer(port, 4096) or {
+		assert err.msg() == 'connect failed with WSA error 10061'
+		return
+	}
+	conn.close() or {}
+	assert false, 'connected to port ${port}, where nothing listens'
 }
