@@ -130,4 +130,217 @@ $if vulkan ? {
 		pipeline.release()!
 		program.release()!
 	}
+
+	// u32_bytes encodes integers as little-endian bytes for a shader buffer.
+	fn u32_bytes(values []u32) []u8 {
+		mut bytes := []u8{cap: values.len * 4}
+		for value in values {
+			bytes << u8(value & 0xff)
+			bytes << u8((value >> 8) & 0xff)
+			bytes << u8((value >> 16) & 0xff)
+			bytes << u8((value >> 24) & 0xff)
+		}
+		return bytes
+	}
+
+	// bytes_u32 decodes little-endian integers written by a shader.
+	fn bytes_u32(bytes []u8) []u32 {
+		mut values := []u32{cap: bytes.len / 4}
+		for i in 0 .. bytes.len / 4 {
+			offset := i * 4
+			values << u32(bytes[offset]) | (u32(bytes[offset + 1]) << 8) |
+				(u32(bytes[offset + 2]) << 16) | (u32(bytes[offset + 3]) << 24)
+		}
+		return values
+	}
+
+	// compile_shader compiles testdata/<name>.slang to SPIR-V in `dir` and
+	// returns the SPIR-V path.
+	fn compile_shader(slangc string, dir string, name string) !string {
+		source := os.join_path(@DIR, 'testdata', name + '.slang')
+		spirv := os.join_path(dir, name + '.spv')
+		result := os.exec([slangc, source, '-entry', 'main', '-stage', 'compute', '-target', 'spirv',
+			'-o', spirv])
+		if result.exit_code != 0 {
+			return error('slangc failed: ${result.output}')
+		}
+		return spirv
+	}
+
+	// vector_add_metadata describes the three-binding vector_add shader.
+	fn vector_add_metadata(dir string, spirv string) !compute.ProgramMetadata {
+		return compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'slang'
+				compiler: 'slangc'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'vector_add.spv'
+					artifact_hash: sha256.hexhash(os.read_file(spirv)!)
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:           'main'
+					stage:          'compute'
+					workgroup_size: [u32(64), 1, 1]
+					resources:      [
+						compute.ResourceInfo{
+							name:         'a'
+							kind:         'structuredBuffer'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      0
+							element_type: 'uint32'
+						},
+						compute.ResourceInfo{
+							name:         'b'
+							kind:         'structuredBuffer'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      1
+							element_type: 'uint32'
+						},
+						compute.ResourceInfo{
+							name:         'result'
+							kind:         'structuredBuffer'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      2
+							element_type: 'uint32'
+						},
+					]
+				},
+			]
+			base_dir:       dir
+		}
+	}
+
+	// test_vulkan_vector_add dispatches a three-binding vector add over several
+	// workgroups and checks every result element.
+	fn test_vulkan_vector_add() ! {
+		slangc := os.find_abs_path_of_executable('slangc') or {
+			println('compute.vulkan: slangc not found; skipping vector add test')
+			return
+		}
+		dir := os.join_path(os.temp_dir(), 'vulkan_vector_add_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		spirv := compile_shader(slangc, dir, 'vector_add')!
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(vector_add_metadata(dir, spirv)!)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut a := device.buffer(1024, .storage)!
+		mut b := device.buffer(1024, .storage)!
+		mut out := device.buffer(1024, .storage)!
+		mut left := []u32{cap: 256}
+		mut right := []u32{cap: 256}
+		for i in 0 .. 256 {
+			left << u32(i)
+			right << u32(i * 2)
+		}
+		a.upload(u32_bytes(left))!
+		b.upload(u32_bytes(right))!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('a', a)!
+		commands.bind_buffer('b', b)!
+		commands.bind_buffer('result', out)!
+		commands.dispatch([u32(4), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		got := bytes_u32(out.download()!)
+		assert got.len == 256
+		for i in 0 .. 256 {
+			assert got[i] == left[i] + right[i], 'element ${i}: ${got[i]}'
+		}
+		a.release()!
+		b.release()!
+		out.release()!
+		pipeline.release()!
+		program.release()!
+	}
+
+	// test_vulkan_two_dispatches_use_separate_descriptors checks that each
+	// dispatch gets its own descriptor set: two dispatches of the same pipeline
+	// with different buffers must not overwrite each other's bindings.
+	fn test_vulkan_two_dispatches_use_separate_descriptors() ! {
+		slangc := os.find_abs_path_of_executable('slangc') or {
+			println('compute.vulkan: slangc not found; skipping two-dispatch test')
+			return
+		}
+		dir := os.join_path(os.temp_dir(), 'vulkan_two_dispatches_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		spirv := compile_shader(slangc, dir, 'vector_add')!
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(vector_add_metadata(dir, spirv)!)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut first_a := device.buffer(256, .storage)!
+		mut first_b := device.buffer(256, .storage)!
+		mut first_out := device.buffer(256, .storage)!
+		mut second_a := device.buffer(256, .storage)!
+		mut second_b := device.buffer(256, .storage)!
+		mut second_out := device.buffer(256, .storage)!
+		mut first_left := []u32{cap: 64}
+		mut first_right := []u32{cap: 64}
+		mut second_left := []u32{cap: 64}
+		mut second_right := []u32{cap: 64}
+		for i in 0 .. 64 {
+			first_left << u32(i)
+			first_right << u32(1)
+			second_left << u32(1000 + i)
+			second_right << u32(i)
+		}
+		first_a.upload(u32_bytes(first_left))!
+		first_b.upload(u32_bytes(first_right))!
+		second_a.upload(u32_bytes(second_left))!
+		second_b.upload(u32_bytes(second_right))!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('a', first_a)!
+		commands.bind_buffer('b', first_b)!
+		commands.bind_buffer('result', first_out)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.set_pipeline(pipeline)!
+		commands.bind_buffer('a', second_a)!
+		commands.bind_buffer('b', second_b)!
+		commands.bind_buffer('result', second_out)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		first := bytes_u32(first_out.download()!)
+		second := bytes_u32(second_out.download()!)
+		assert first.len == 64
+		assert second.len == 64
+		for i in 0 .. 64 {
+			assert first[i] == first_left[i] + first_right[i], 'first ${i}: ${first[i]}'
+			assert second[i] == second_left[i] + second_right[i], 'second ${i}: ${second[i]}'
+		}
+		first_a.release()!
+		first_b.release()!
+		first_out.release()!
+		second_a.release()!
+		second_b.release()!
+		second_out.release()!
+		pipeline.release()!
+		program.release()!
+	}
 }

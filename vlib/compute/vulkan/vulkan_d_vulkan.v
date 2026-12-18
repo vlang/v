@@ -22,6 +22,10 @@ const vk_shader_stage_compute_bit = u32(0x20)
 const vk_pipeline_bind_point_compute = u32(1)
 const vk_command_pool_create_reset_command_buffer_bit = u32(0x2)
 const vk_command_buffer_level_primary = u32(0)
+const vk_pipeline_stage_compute_shader = u32(0x800)
+const vk_access_shader_read = u32(0x20)
+const vk_access_shader_write = u32(0x40)
+const vk_queue_family_ignored = u32(0xFFFFFFFF)
 
 // VkStructureType values, in the order vulkan_core.h declares them.
 const vk_structure_type_application_info = u32(0)
@@ -43,6 +47,7 @@ const vk_structure_type_write_descriptor_set = u32(35)
 const vk_structure_type_command_pool_create_info = u32(39)
 const vk_structure_type_command_buffer_allocate_info = u32(40)
 const vk_structure_type_command_buffer_begin_info = u32(42)
+const vk_structure_type_buffer_memory_barrier = u32(44)
 
 // VulkanBackend implements compute.Backend with a Vulkan compute queue.
 //
@@ -88,21 +93,20 @@ struct VulkanResource {
 	descriptor_type u32
 }
 
-// VulkanPipeline is one compute pipeline and the descriptor objects it owns.
+// VulkanPipeline is one compute pipeline and the descriptor layout it owns.
 struct VulkanPipeline {
-	handle          u64
-	layout          u64
-	descriptor_set  u64
-	descriptor_pool u64
-	set_layout      u64
-	resources       []VulkanResource
+	handle     u64
+	layout     u64
+	set_layout u64
+	resources  []VulkanResource
 }
 
 // VulkanEvent is one submitted command buffer and the fence that signals it.
 struct VulkanEvent {
-	fence          u64
-	command_buffer voidptr
-	buffers        []int
+	fence           u64
+	command_buffer  voidptr
+	descriptor_pool u64
+	buffers         []int
 }
 
 // check_result turns a Vulkan VkResult into a V error naming the failed call.
@@ -407,7 +411,6 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 		vmemcpy(code.data, source.str, source.len)
 	}
 	mut bindings := []C.VkDescriptorSetLayoutBinding{cap: entry_info.resources.len}
-	mut pool_sizes := []C.VkDescriptorPoolSize{cap: entry_info.resources.len}
 	mut resources := []VulkanResource{cap: entry_info.resources.len}
 	for resource in entry_info.resources {
 		if resource.binding < 0 {
@@ -419,10 +422,6 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 			descriptorType:  descriptor_type
 			descriptorCount: 1
 			stageFlags:      vk_shader_stage_compute_bit
-		}
-		pool_sizes << C.VkDescriptorPoolSize{
-			@type:           descriptor_type
-			descriptorCount: 1
 		}
 		resources << VulkanResource{
 			name:            resource.name
@@ -439,7 +438,6 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	check_result(C.vkCreateShaderModule(b.device, &shader_info, unsafe { nil }, &shader),
 		'vkCreateShaderModule')!
 	mut set_layout := u64(0)
-	mut descriptor_pool := u64(0)
 	mut pipeline_layout := u64(0)
 	mut pipeline_handle := u64(0)
 	mut committed := false
@@ -451,9 +449,6 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 			}
 			if pipeline_layout != u64(0) {
 				C.vkDestroyPipelineLayout(b.device, pipeline_layout, unsafe { nil })
-			}
-			if descriptor_pool != u64(0) {
-				C.vkDestroyDescriptorPool(b.device, descriptor_pool, unsafe { nil })
 			}
 			if set_layout != u64(0) {
 				C.vkDestroyDescriptorSetLayout(b.device, set_layout, unsafe { nil })
@@ -467,23 +462,6 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	}
 	check_result(C.vkCreateDescriptorSetLayout(b.device, &set_layout_info, unsafe { nil },
 		&set_layout), 'vkCreateDescriptorSetLayout')!
-	pool_info := C.VkDescriptorPoolCreateInfo{
-		sType:         vk_structure_type_descriptor_pool_create_info
-		maxSets:       1
-		poolSizeCount: u32(pool_sizes.len)
-		pPoolSizes:    pool_sizes.data
-	}
-	check_result(C.vkCreateDescriptorPool(b.device, &pool_info, unsafe { nil },
-		&descriptor_pool), 'vkCreateDescriptorPool')!
-	allocate_info := C.VkDescriptorSetAllocateInfo{
-		sType:              vk_structure_type_descriptor_set_allocate_info
-		descriptorPool:     descriptor_pool
-		descriptorSetCount: 1
-		pSetLayouts:        &set_layout
-	}
-	mut descriptor_set := u64(0)
-	check_result(C.vkAllocateDescriptorSets(b.device, &allocate_info, &descriptor_set),
-		'vkAllocateDescriptorSets')!
 	layout_info := C.VkPipelineLayoutCreateInfo{
 		sType:          vk_structure_type_pipeline_layout_create_info
 		setLayoutCount: 1
@@ -507,12 +485,10 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	id := b.next_id
 	b.next_id++
 	b.pipelines[id] = VulkanPipeline{
-		handle:          pipeline_handle
-		layout:          pipeline_layout
-		descriptor_set:  descriptor_set
-		descriptor_pool: descriptor_pool
-		set_layout:      set_layout
-		resources:       resources
+		handle:     pipeline_handle
+		layout:     pipeline_layout
+		set_layout: set_layout
+		resources:  resources
 	}
 	committed = true
 	return id
@@ -532,18 +508,77 @@ pub fn (mut b VulkanBackend) destroy_pipeline(id int) ! {
 		return error('compute.vulkan: unknown pipeline id ${id}')
 	}
 	C.vkDestroyPipeline(b.device, pipeline.handle, unsafe { nil })
-	C.vkDestroyDescriptorPool(b.device, pipeline.descriptor_pool, unsafe { nil })
 	C.vkDestroyPipelineLayout(b.device, pipeline.layout, unsafe { nil })
 	C.vkDestroyDescriptorSetLayout(b.device, pipeline.set_layout, unsafe { nil })
 	b.pipelines.delete(id)
 }
 
-// record_commands records `commands` into `command_buffer` and returns the ids
-// of the buffers bound while recording.
-fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute.Command) ![]int {
+// create_descriptor_pool allocates a descriptor pool sized for one descriptor
+// set per dispatch in `commands`. It returns 0 when there is nothing to
+// dispatch.
+fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
+	mut dispatch_count := 0
+	mut current_pipeline := -1
+	mut storage_count := 0
+	mut uniform_count := 0
+	for command in commands {
+		match command.kind {
+			.set_pipeline {
+				current_pipeline = command.pipeline_id
+			}
+			.dispatch {
+				dispatch_count++
+				pipeline := b.pipelines[current_pipeline] or { continue }
+				for resource in pipeline.resources {
+					if resource.descriptor_type == vk_descriptor_type_uniform_buffer {
+						uniform_count++
+					} else {
+						storage_count++
+					}
+				}
+			}
+			.begin_pass, .bind_buffer, .end_pass {}
+		}
+	}
+	if dispatch_count == 0 {
+		return u64(0)
+	}
+	mut pool_sizes := []C.VkDescriptorPoolSize{cap: 2}
+	if storage_count > 0 {
+		pool_sizes << C.VkDescriptorPoolSize{
+			@type:           vk_descriptor_type_storage_buffer
+			descriptorCount: u32(storage_count)
+		}
+	}
+	if uniform_count > 0 {
+		pool_sizes << C.VkDescriptorPoolSize{
+			@type:           vk_descriptor_type_uniform_buffer
+			descriptorCount: u32(uniform_count)
+		}
+	}
+	pool_info := C.VkDescriptorPoolCreateInfo{
+		sType:         vk_structure_type_descriptor_pool_create_info
+		maxSets:       u32(dispatch_count)
+		poolSizeCount: u32(pool_sizes.len)
+		pPoolSizes:    pool_sizes.data
+	}
+	mut descriptor_pool := u64(0)
+	check_result(C.vkCreateDescriptorPool(b.device, &pool_info, unsafe { nil },
+		&descriptor_pool), 'vkCreateDescriptorPool')!
+	return descriptor_pool
+}
+
+// record_commands records `commands` into `command_buffer`, allocating one
+// descriptor set per dispatch from `descriptor_pool`, and returns the ids of
+// the buffers bound while recording. A buffer memory barrier orders each
+// dispatch after the storage writes of the previous one.
+fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute.Command,
+	descriptor_pool u64) ![]int {
 	mut pipeline_id := -1
-	mut bound := false
+	mut bound := map[string]int{}
 	mut used_buffers := []int{}
+	mut previous_barriers := []C.VkBufferMemoryBarrier{}
+	mut dispatched := false
 	for command in commands {
 		match command.kind {
 			.begin_pass, .end_pass {}
@@ -551,22 +586,18 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 				pipeline_id = command.pipeline_id
 			}
 			.bind_buffer {
-				buffer := b.buffers[command.buffer_id] or {
-					return error('compute.vulkan: unknown buffer id ${command.buffer_id}')
-				}
 				if pipeline_id < 0 {
 					return error('compute.vulkan: bind_buffer before set_pipeline')
 				}
 				pipeline := b.pipelines[pipeline_id] or {
 					return error('compute.vulkan: unknown pipeline id ${pipeline_id}')
 				}
-				mut binding := u32(0)
-				mut descriptor_type := u32(0)
+				if command.buffer_id !in b.buffers {
+					return error('compute.vulkan: unknown buffer id ${command.buffer_id}')
+				}
 				mut found := false
 				for resource in pipeline.resources {
 					if resource.name == command.binding {
-						binding = resource.binding
-						descriptor_type = resource.descriptor_type
 						found = true
 						break
 					}
@@ -575,40 +606,87 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 					return error('compute.vulkan: pipeline ${pipeline_id} has no resource ' +
 						command.binding)
 				}
-				buffer_info := C.VkDescriptorBufferInfo{
-					buffer: buffer.handle
-					offset: 0
-					range:  u64(buffer.size)
-				}
-				write := C.VkWriteDescriptorSet{
-					sType:           vk_structure_type_write_descriptor_set
-					dstSet:          pipeline.descriptor_set
-					dstBinding:      binding
-					descriptorCount: 1
-					descriptorType:  descriptor_type
-					pBufferInfo:     &buffer_info
-				}
-				C.vkUpdateDescriptorSets(b.device, 1, &write, 0, unsafe { nil })
+				bound[command.binding] = command.buffer_id
 				used_buffers << command.buffer_id
-				bound = true
 			}
 			.dispatch {
 				if pipeline_id < 0 {
 					return error('compute.vulkan: dispatch before set_pipeline')
 				}
-				if !bound {
+				if bound.len == 0 {
 					return error('compute.vulkan: dispatch before bind_buffer')
 				}
 				pipeline := b.pipelines[pipeline_id] or {
 					return error('compute.vulkan: unknown pipeline id ${pipeline_id}')
 				}
-				C.vkCmdBindPipeline(command_buffer, vk_pipeline_bind_point_compute,
-					pipeline.handle)
-				mut set := pipeline.descriptor_set
+				mut names := []string{cap: bound.len}
+				mut buffer_infos := []C.VkDescriptorBufferInfo{cap: bound.len}
+				for name, buffer_id in bound {
+					buffer := b.buffers[buffer_id] or {
+						return error('compute.vulkan: unknown buffer id ${buffer_id}')
+					}
+					names << name
+					buffer_infos << C.VkDescriptorBufferInfo{
+						buffer: buffer.handle
+						offset: 0
+						range:  u64(buffer.size)
+					}
+				}
+				mut descriptor_set := u64(0)
+				allocate_info := C.VkDescriptorSetAllocateInfo{
+					sType:              vk_structure_type_descriptor_set_allocate_info
+					descriptorPool:     descriptor_pool
+					descriptorSetCount: 1
+					pSetLayouts:        &pipeline.set_layout
+				}
+				check_result(C.vkAllocateDescriptorSets(b.device, &allocate_info,
+					&descriptor_set), 'vkAllocateDescriptorSets')!
+				mut writes := []C.VkWriteDescriptorSet{cap: buffer_infos.len}
+				for i, name in names {
+					mut binding := u32(0)
+					mut descriptor_type := u32(0)
+					for resource in pipeline.resources {
+						if resource.name == name {
+							binding = resource.binding
+							descriptor_type = resource.descriptor_type
+							break
+						}
+					}
+					writes << C.VkWriteDescriptorSet{
+						sType:           vk_structure_type_write_descriptor_set
+						dstSet:          descriptor_set
+						dstBinding:      binding
+						descriptorCount: 1
+						descriptorType:  descriptor_type
+						pBufferInfo:     unsafe { &buffer_infos[i] }
+					}
+				}
+				C.vkUpdateDescriptorSets(b.device, u32(writes.len), writes.data, 0, unsafe { nil })
+				if dispatched {
+					C.vkCmdPipelineBarrier(command_buffer, vk_pipeline_stage_compute_shader,
+						vk_pipeline_stage_compute_shader, u32(0), u32(0), unsafe { nil },
+						u32(previous_barriers.len), previous_barriers.data, u32(0), unsafe { nil })
+				}
+				C.vkCmdBindPipeline(command_buffer, vk_pipeline_bind_point_compute, pipeline.handle)
 				C.vkCmdBindDescriptorSets(command_buffer, vk_pipeline_bind_point_compute,
-					pipeline.layout, 0, 1, &set, 0, unsafe { nil })
+					pipeline.layout, 0, 1, &descriptor_set, 0, unsafe { nil })
 				C.vkCmdDispatch(command_buffer, command.workgroups[0], command.workgroups[1],
 					command.workgroups[2])
+				previous_barriers = []C.VkBufferMemoryBarrier{cap: buffer_infos.len}
+				for info in buffer_infos {
+					previous_barriers << C.VkBufferMemoryBarrier{
+						sType:               vk_structure_type_buffer_memory_barrier
+						srcAccessMask:       vk_access_shader_write
+						dstAccessMask:       vk_access_shader_read | vk_access_shader_write
+						srcQueueFamilyIndex: vk_queue_family_ignored
+						dstQueueFamilyIndex: vk_queue_family_ignored
+						buffer:              info.buffer
+						offset:              0
+						size:                info.range
+					}
+				}
+				dispatched = true
+				bound = map[string]int{}
 			}
 		}
 	}
@@ -644,7 +722,14 @@ pub fn (mut b VulkanBackend) submit(commands []compute.Command) !int {
 	check_result(C.vkBeginCommandBuffer(command_buffer, &begin_info),
 		'vkBeginCommandBuffer')!
 	begun = true
-	used_buffers := b.record_commands(command_buffer, commands)!
+	descriptor_pool := b.create_descriptor_pool(commands)!
+	mut pool_owned := true
+	defer {
+		if pool_owned && descriptor_pool != u64(0) {
+			C.vkDestroyDescriptorPool(b.device, descriptor_pool, unsafe { nil })
+		}
+	}
+	used_buffers := b.record_commands(command_buffer, commands, descriptor_pool)!
 	check_result(C.vkEndCommandBuffer(command_buffer), 'vkEndCommandBuffer')!
 	ended = true
 	fence_info := C.VkFenceCreateInfo{
@@ -670,10 +755,12 @@ pub fn (mut b VulkanBackend) submit(commands []compute.Command) !int {
 	id := b.next_event_id
 	b.next_event_id++
 	b.events[id] = VulkanEvent{
-		fence:          fence
-		command_buffer: command_buffer
-		buffers:        used_buffers
+		fence:           fence
+		command_buffer:  command_buffer
+		descriptor_pool: descriptor_pool
+		buffers:         used_buffers
 	}
+	pool_owned = false
 	return id
 }
 
@@ -684,6 +771,9 @@ pub fn (mut b VulkanBackend) wait_event(id int) ! {
 	check_result(C.vkWaitForFences(b.device, 1, &event.fence, 1, u64(0xFFFFFFFFFFFFFFFF)),
 		'vkWaitForFences')!
 	C.vkDestroyFence(b.device, event.fence, unsafe { nil })
+	if event.descriptor_pool != u64(0) {
+		C.vkDestroyDescriptorPool(b.device, event.descriptor_pool, unsafe { nil })
+	}
 	C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &event.command_buffer)
 	b.events.delete(id)
 }
