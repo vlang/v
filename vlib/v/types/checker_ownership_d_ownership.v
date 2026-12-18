@@ -362,6 +362,9 @@ mut:
 	// borrowed_branch_depth counts the conditionals being collected whose branches only
 	// borrow names or yield literals (see ownership_conditional_branches_only_borrow).
 	borrowed_branch_depth int
+	// unwrapped_call_id is the call whose `!`/`?`/`or { }` unwrapped success value is being
+	// collected as a local's value, or -1.
+	unwrapped_call_id flat.NodeId = -1
 	// library_body_depth counts the function bodies being checked inside a standard library
 	// function, which keeps V's value semantics (see ownership_file_keeps_value_semantics).
 	library_body_depth int
@@ -14109,7 +14112,12 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 			}
 			source := tc.a.child(&node, 0)
 			tc.ownership_note_borrowed_interface_unwrap(source)
+			// A call that returns its argument gets the same copy of the unwrapped value as
+			// a plain call result, so the local does not share the argument's storage.
+			prev_unwrapped_call := tc.ownership_state().unwrapped_call_id
+			tc.ownership_state().unwrapped_call_id = tc.ownership_unwrap_expr(source)
 			mut marked := tc.ownership_collect_expr_result(lhs_name, source, lhs_type, pos, mut moved_sources)
+			tc.ownership_state().unwrapped_call_id = prev_unwrapped_call
 			if node.children_count < 2 || node.value in ['!', '?'] { return marked }
 			tail := tc.branch_tail_expr_id(tc.a.child(&node, 1))
 			if tc.ownership_collect_expr_result(lhs_name, tail, lhs_type, pos, mut moved_sources) {
@@ -17062,7 +17070,11 @@ fn (mut tc TypeChecker) ownership_mark_from_return_param(lhs_name string, call_i
 		return tc.ownership_mark_storage_from_expr(lhs_name, arg_id, tc.resolve_type(arg_id), pos)
 	}
 	if tc.autofree_mode && arg_name.len > 0 {
-		return_type := tc.resolve_type(call_id)
+		return_type := if call_id == tc.ownership_state().unwrapped_call_id {
+			sum_escape_success_type(tc.resolve_type(call_id))
+		} else {
+			tc.resolve_type(call_id)
+		}
 		if tc.ownership_type_requires_destruction(return_type)
 			&& (tc.ownership_drop_target_for_type_name(return_type.source_type_id()) == none
 				|| tc.ownership_custom_drops_have_clone(return_type))
