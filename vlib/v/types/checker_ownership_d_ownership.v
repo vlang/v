@@ -14103,7 +14103,8 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 				return false
 			}
 			if (node.children_count < 2 || node.value in ['!', '?'])
-				&& !tc.sum_escape_has_pointer_variant(lhs_type) && unalias_type(lhs_type) !is Struct {
+				&& !tc.sum_escape_has_pointer_variant(lhs_type) && unalias_type(lhs_type) !is Struct
+				&& unalias_type(lhs_type) !is SumType {
 				return false
 			}
 			source := tc.a.child(&node, 0)
