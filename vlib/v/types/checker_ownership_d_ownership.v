@@ -9449,6 +9449,11 @@ fn (mut tc TypeChecker) ownership_begin_loop_branch_group() {
 		st.pending_loop_label = ''
 	}
 	tc.ownership_begin_branch_group_with_label(true, false, label)
+	// The body can run any number of times, so an append in it does not add a
+	// known element (out[0]) but any element (out[*]).
+	if tc.autofree_mode {
+		tc.ownership_state().array_lengths = map[string]int{}
+	}
 }
 
 fn (mut tc TypeChecker) ownership_begin_branch_group_with_mode(is_loop bool, value_context bool) {
@@ -16017,6 +16022,15 @@ fn (mut tc TypeChecker) ownership_after_return(id flat.NodeId, node flat.Node) {
 					for source_name in descendants {
 						suffix := source_name[name.len..]
 						type_name := tc.ownership_type_name_for_var(source_name)
+						// Any element (out[*]) of the returned value is already owned
+						// with the value. A summary would make the caller own only
+						// that element, and leak the rest of the value.
+						if tc.autofree_mode && suffix.starts_with('[*]') {
+							st.owned_vars.delete(source_name)
+							st.owned_var_types.delete(source_name)
+							st.moved_vars.delete(source_name)
+							continue
+						}
 						for slot_idx in return_slots {
 							tc.ownership_add_fn_return_descendant(st.cur_fn, slot_idx, suffix, type_name)
 						}
