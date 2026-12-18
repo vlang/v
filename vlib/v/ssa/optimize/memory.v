@@ -23,6 +23,11 @@ mut:
 	escaped []bool
 	read    []bool
 	touched []int
+	// A constant-offset field address: its base pointer, byte offset and
+	// access size. field_size 0 means unknown.
+	field_base []int
+	field_off  []i64
+	field_size []int
 }
 
 // The per-block tables stay small on purpose: a huge initializer function has
@@ -41,6 +46,27 @@ fn memory_is_scalar(m &ssa.Module, typ ssa.TypeID) bool {
 	return m.type_store.types[typ].kind !in [.struct_t, .array_t] && m.type_size(typ) <= 8
 }
 
+// memory_note_field records that pointer `id` addresses `base + off` with the
+// size of the type it points to.
+fn memory_note_field(m &ssa.Module, mut r MemoryRoots, id int, base int, off i64) {
+	t := m.values[id].typ
+	if t <= 0 || t >= m.type_store.types.len || m.type_store.types[t].kind != .ptr_t {
+		return
+	}
+	elem := m.type_store.types[t].elem_type
+	if elem <= 0 {
+		return
+	}
+	size := m.type_size(elem)
+	if size <= 0 || off < 0 {
+		return
+	}
+	// The alloca itself is its own base at offset 0.
+	r.field_base[id] = if id == base { id } else { base }
+	r.field_off[id] = off
+	r.field_size[id] = size
+}
+
 // memory_roots finds, for each pointer, the alloca it is derived from and which
 // allocas may be reachable from elsewhere.
 fn memory_roots(m &ssa.Module, fi int, mut r MemoryRoots) {
@@ -48,6 +74,7 @@ fn memory_roots(m &ssa.Module, fi int, mut r MemoryRoots) {
 		r.root[val_id] = 0
 		r.escaped[val_id] = false
 		r.read[val_id] = false
+		r.field_size[val_id] = 0
 	}
 	r.touched.clear()
 	// The blocks of a function need not be stored in dominance order, so a
@@ -72,6 +99,7 @@ fn memory_roots(m &ssa.Module, fi int, mut r MemoryRoots) {
 						r.root[int(val_id)] = int(val_id)
 						r.touched << int(val_id)
 						changed = true
+						memory_note_field(m, mut r, int(val_id), int(val_id), 0)
 					}
 					.get_element_ptr, .bitcast {
 						if instr.operands.len == 0 {
@@ -86,6 +114,11 @@ fn memory_roots(m &ssa.Module, fi int, mut r MemoryRoots) {
 							r.root[int(val_id)] = base
 							r.touched << int(val_id)
 							changed = true
+							if instr.op == .get_element_ptr && instr.operands.len == 2 {
+								if off := integer_constant_value(m, m.values[instr.operands[1]]) {
+									memory_note_field(m, mut r, int(val_id), operand, off)
+								}
+							}
 						}
 					}
 					else {}
@@ -137,6 +170,14 @@ fn memory_may_alias(r &MemoryRoots, a int, b int) bool {
 	if a == b {
 		return true
 	}
+	// Disjoint fields of one base pointer.
+	if a > 0 && b > 0 && a < r.field_size.len && b < r.field_size.len && r.field_size[a] > 0
+		&& r.field_size[b] > 0 && r.field_base[a] == r.field_base[b] {
+		if r.field_off[a] + r.field_size[a] <= r.field_off[b]
+			|| r.field_off[b] + r.field_size[b] <= r.field_off[a] {
+			return false
+		}
+	}
 	root_a := if a > 0 && a < r.root.len { r.root[a] } else { 0 }
 	root_b := if b > 0 && b < r.root.len { r.root[b] } else { 0 }
 	if root_a != 0 && root_b != 0 {
@@ -153,9 +194,12 @@ fn memory_may_alias(r &MemoryRoots, a int, b int) bool {
 
 fn optimize_memory(mut m ssa.Module) {
 	mut roots := MemoryRoots{
-		root:    []int{len: m.values.len}
-		escaped: []bool{len: m.values.len}
-		read:    []bool{len: m.values.len}
+		root:       []int{len: m.values.len}
+		escaped:    []bool{len: m.values.len}
+		read:       []bool{len: m.values.len}
+		field_base: []int{len: m.values.len}
+		field_off:  []i64{len: m.values.len}
+		field_size: []int{len: m.values.len}
 	}
 	mut incoming := map[int][]MemoryEntry{}
 	mut known := []MemoryEntry{cap: memory_tracked_addresses}
@@ -183,6 +227,26 @@ fn optimize_memory(mut m ssa.Module) {
 				for succ in m.blocks[blk_id].succs {
 					if succ != m.funcs[fi].blocks[0] && m.blocks[succ].preds.len == 1 {
 						incoming[succ] = known.clone()
+					}
+				}
+			}
+		}
+		// Forwarding can leave a slot's loads without uses: only loads that are
+		// still used read it now.
+		if m.target.arch == 'arm64' {
+			for val_id in roots.touched {
+				roots.read[val_id] = false
+			}
+			for blk_id in m.funcs[fi].blocks {
+				for val_id in m.blocks[blk_id].instrs {
+					val := m.values[val_id]
+					if val.kind != .instruction || m.instrs[val.index].op != .load
+						|| val.uses.len == 0 {
+						continue
+					}
+					address := int(m.instrs[val.index].operands[0])
+					if address > 0 && address < roots.root.len && roots.root[address] != 0 {
+						roots.read[roots.root[address]] = true
 					}
 				}
 			}
@@ -299,6 +363,20 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 					if m.values[existing].typ == val.typ {
 						m.replace_uses(val_id, existing)
 						continue
+					}
+					// A stored integer constant reads back as the same bits in
+					// another integer type of its size (a bool in an i8 field).
+					ev := m.values[existing]
+					if ev.kind == .constant && m.type_store.types[ev.typ].kind == .int_t
+						&& m.type_store.types[val.typ].kind == .int_t {
+						// The store wrote the low bytes of the constant; a small
+						// non-negative value reads back unchanged.
+						bits := 8 * m.type_size(val.typ)
+						c := ev.name.i64()
+						if ev.name == c.str() && c >= 0 && (bits >= 64 || c < (i64(1) << (bits - 1))) {
+							m.replace_uses(val_id, m.get_or_add_const(val.typ, ev.name))
+							continue
+						}
 					}
 				}
 				memory_remember(mut known, address, val_id)
