@@ -842,15 +842,27 @@ pub fn (b &VulkanBackend) read_texture(id int) ![]u8 {
 			C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &command_buffer)
 		}
 	}
+	restore_stage := if image.layout == vk_image_layout_shader_read_only_optimal {
+		vk_pipeline_stage_compute_shader
+	} else {
+		vk_pipeline_stage_top_of_pipe
+	}
+	restore_access := if image.layout == vk_image_layout_shader_read_only_optimal {
+		vk_access_shader_read
+	} else {
+		u32(0)
+	}
 	image_barrier(command_buffer, image.image, image.layout,
-		vk_image_layout_transfer_src_optimal, vk_pipeline_stage_top_of_pipe,
-		vk_pipeline_stage_transfer, u32(0), vk_access_transfer_read)
+		vk_image_layout_transfer_src_optimal, restore_stage, vk_pipeline_stage_transfer,
+		restore_access, vk_access_transfer_read)
 	region := image_copy_region(image)
 	C.vkCmdCopyImageToBuffer(command_buffer, image.image, vk_image_layout_transfer_src_optimal,
 		staging.handle, 1, &region)
-	image_barrier(command_buffer, image.image, vk_image_layout_transfer_src_optimal,
-		image.layout, vk_pipeline_stage_transfer, vk_pipeline_stage_compute_shader,
-		vk_access_transfer_read, vk_access_shader_read)
+	if image.layout != vk_image_layout_undefined {
+		image_barrier(command_buffer, image.image, vk_image_layout_transfer_src_optimal,
+			image.layout, vk_pipeline_stage_transfer, vk_pipeline_stage_compute_shader,
+			vk_access_transfer_read, vk_access_shader_read)
+	}
 	buffer_barrier(command_buffer, staging.handle, vk_pipeline_stage_transfer,
 		vk_pipeline_stage_host, vk_access_transfer_write, vk_access_host_read)
 	b.submit_immediate(command_buffer)!
@@ -1200,6 +1212,10 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 				}
 				if command.texture_id !in b.images {
 					return error('compute.vulkan: unknown texture id ${command.texture_id}')
+				}
+				if b.images[command.texture_id].layout == vk_image_layout_undefined {
+					return error('compute.vulkan: texture ${command.texture_id} has no contents; ' +
+						'upload before binding')
 				}
 				if _ := pipeline.resource_named(command.binding) {
 					bound_textures[command.binding] = command.texture_id

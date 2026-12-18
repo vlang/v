@@ -299,6 +299,18 @@ $if vulkan ? {
 		}
 		mut program := device.program(sample_texture_metadata(dir, spirv)!)!
 		mut pipeline := device.pipeline(program, 'main')!
+		mut empty := device.texture(1, 1, .rgba8_unorm)!
+		mut empty_commands := device.command_buffer()
+		empty_commands.begin_compute_pass()!
+		empty_commands.set_pipeline(pipeline)!
+		empty_commands.bind_texture('tex', empty)!
+		empty_commands.end_compute_pass()!
+		if _ := device.submit(mut empty_commands) {
+			assert false, 'an unuploaded texture was dispatched'
+		} else {
+			assert err.msg().contains('has no contents')
+		}
+		empty.release()!
 		mut texture := device.texture(1, 1, .rgba8_unorm)!
 		texture.upload([u8(255), 0, 0, 255])!
 		assert texture.download()! == [u8(255), 0, 0, 255], 'texture round trip'
