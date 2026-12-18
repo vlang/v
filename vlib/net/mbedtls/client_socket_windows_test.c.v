@@ -11,13 +11,16 @@ const test_key = $embed_file('../testdata/localhost_test_key.pem').to_string()
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 
-// The hooks wrap two calls of the generated code: the TLS handshake, which can then be told to
-// ask for a retry, and closesocket, whose failures are counted.
+// The hooks wrap three calls of the generated code: the TLS handshake, which can then be told to
+// ask for a retry, closesocket, whose failures are counted, and WSASocketW, which can be told
+// to refuse a socket.
 #include "@VMODROOT/vlib/net/mbedtls/testdata/client_socket_windows_hooks.h"
 
 fn C.v_mbedtls_test_ask_for_retries(ssl &C.mbedtls_ssl_context, code int, times int)
 fn C.v_mbedtls_test_retries_not_asked_yet() int
 fn C.v_mbedtls_test_failed_close_count() int
+fn C.v_mbedtls_test_refuse_sockets(times int)
+fn C.v_mbedtls_test_sockets_not_refused_yet() int
 
 fn is_inheritable(handle int) bool {
 	mut flags := u32(0)
@@ -151,16 +154,23 @@ fn test_dial_takes_the_address_that_mbedtls_takes_and_a_failed_handshake_leaves_
 	assert open_socket_count() == before, 'the failed handshake left a socket open'
 }
 
-fn check_failed_dial(host string, port int, code int) ! {
+// check_failed_dial expects a dial to fail with `code`, after the first `refused_sockets` sockets
+// that it asks for were refused.
+fn check_failed_dial(host string, port int, refused_sockets int, code int) ! {
 	mut conn := mbedtls.new_ssl_conn(validate: false)!
 	before := open_socket_count()
 	failed_closes := C.v_mbedtls_test_failed_close_count()
+	C.v_mbedtls_test_refuse_sockets(refused_sockets)
 	conn.dial(host, port) or {
-		assert err.code() == code, '`${host}`: ${err}'
+		not_refused := C.v_mbedtls_test_sockets_not_refused_yet()
+		C.v_mbedtls_test_refuse_sockets(0)
+		assert err.code() == code, '`${host}:${port}`: ${err}'
+		assert not_refused == 0, '`${host}`: the dial asked for fewer sockets than were to be refused'
 		assert C.v_mbedtls_test_failed_close_count() == failed_closes, '`${host}`: the failed dial closed something that is not an open socket'
 		assert open_socket_count() == before, '`${host}`: the failed dial left a socket open'
 		return
 	}
+	C.v_mbedtls_test_refuse_sockets(0)
 	conn.shutdown() or {}
 	assert false, 'dialing `${host}:${port}` should have failed'
 }
@@ -177,8 +187,22 @@ fn test_failed_dials_keep_the_mbedtls_error_codes_and_leave_no_socket() ! {
 	net.close(handle) or {}
 	assert C.v_mbedtls_test_failed_close_count() == failed_closes + 1
 
-	check_failed_dial('127.0.0.1', free_port(.ip)!, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
-	check_failed_dial('::1', free_port(.ip6)!, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
-	check_failed_dial('no-such-host.invalid', 443, C.MBEDTLS_ERR_NET_UNKNOWN_HOST)!
-	check_failed_dial('a'.repeat(300), 443, C.MBEDTLS_ERR_SSL_BAD_INPUT_DATA)!
+	check_failed_dial('127.0.0.1', free_port(.ip)!, 0, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
+	check_failed_dial('::1', free_port(.ip6)!, 0, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
+	check_failed_dial('no-such-host.invalid', 443, 0, C.MBEDTLS_ERR_NET_UNKNOWN_HOST)!
+	check_failed_dial('a'.repeat(300), 443, 0, C.MBEDTLS_ERR_SSL_BAD_INPUT_DATA)!
+}
+
+fn test_a_port_that_is_not_one_is_refused() ! {
+	// Here the code differs from mbedtls_net_connect on purpose. With the port taken modulo 65536,
+	// these two would end as refused connections.
+	check_failed_dial('127.0.0.1', 65536 + free_port(.ip)!, 0, C.MBEDTLS_ERR_NET_UNKNOWN_HOST)!
+	check_failed_dial('127.0.0.1', -1, 0, C.MBEDTLS_ERR_NET_UNKNOWN_HOST)!
+}
+
+fn test_dial_goes_on_to_the_next_address_when_a_socket_is_refused() ! {
+	check_failed_dial('127.0.0.1', free_port(.ip)!, 1, C.MBEDTLS_ERR_NET_SOCKET_FAILED)!
+	// localhost has two addresses. The socket for the first one is refused, and nothing listens
+	// at the second one, so the code of the second one is what the dial reports.
+	check_failed_dial('localhost', free_port(.ip)!, 1, C.MBEDTLS_ERR_NET_CONNECT_FAILED)!
 }

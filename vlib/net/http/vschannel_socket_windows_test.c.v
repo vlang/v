@@ -10,22 +10,18 @@ import time
 
 fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 
-struct ClientSocketReport {
+struct ClientSockets {
 	sockets     int  // how many handles of this process have the client's local port
 	inheritable bool // whether a child process inherits one of them
+}
+
+struct ClientSocketReport {
+	ClientSockets
 	child_alive bool // whether the child was still running when the server's wait was over
 	ended       bool // whether the server saw the connection end
 }
 
-// watch_client_socket plays a server that answers the client with something that is not TLS, so
-// that the client gives up, after starting a child process while the connection is open.
-fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
-	mut conn := listener.accept()!
-	defer {
-		conn.close() or {}
-	}
-	listener.close()!
-	client_port := conn.peer_addr()!.port()!
+fn find_client_sockets(client_port u16, found chan ClientSockets) {
 	mut sockets := 0
 	mut inheritable := false
 	for handle := 4; handle < 20_000; handle += 4 {
@@ -37,6 +33,33 @@ fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
 		if C.GetHandleInformation(voidptr(uint(handle)), voidptr(&flags)) {
 			sockets++
 			inheritable = inheritable || flags & u32(C.HANDLE_FLAG_INHERIT) != 0
+		}
+	}
+	found <- ClientSockets{
+		sockets:     sockets
+		inheritable: inheritable
+	}
+}
+
+// watch_client_socket plays a server that answers the client with something that is not TLS, so
+// that the client gives up, after starting a child process while the connection is open.
+fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
+	mut conn := listener.accept()!
+	defer {
+		conn.close() or {}
+	}
+	listener.close()!
+	client_port := conn.peer_addr()!.port()!
+	// The search runs in a thread of its own, so that the test fails when it does not come back.
+	found := chan ClientSockets{cap: 1}
+	spawn find_client_sockets(client_port, found)
+	mut client_sockets := ClientSockets{}
+	select {
+		sockets := <-found {
+			client_sockets = sockets
+		}
+		20 * time.second {
+			return error('looking at the socket handles did not end; this happened when the client socket was made without WSA_FLAG_OVERLAPPED')
 		}
 	}
 	mut child := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'ping.exe'))
@@ -60,10 +83,9 @@ fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
 		ended = n == 0
 	}
 	return ClientSocketReport{
-		sockets:     sockets
-		inheritable: inheritable
-		child_alive: child.is_alive()
-		ended:       ended
+		ClientSockets: client_sockets
+		child_alive:   child.is_alive()
+		ended:         ended
 	}
 }
 
