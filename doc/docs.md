@@ -1319,7 +1319,8 @@ To use a format specifier, follow this pattern:
   `0` as the padding character instead of the default `space` character, and `+` to show
   the sign of decimal integers and floats with a width or precision.
   The `+` flag may be combined with `-` and `0` in any order; left alignment uses trailing
-  spaces even when `0` is also present. Binary interpolation (`b`) rejects the `+` flag.
+  spaces even when `0` is also present. Binary (`b`) and hexadecimal (`x`, `X`)
+  interpolation reject the `+` flag.
   > **Note**
   >
   > V does not currently support the use of `'` or `#` as format flags.
