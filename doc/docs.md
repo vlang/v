@@ -5050,6 +5050,9 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+When two modules each have a child directory named `leaf`, a bare `import leaf`
+in either parent resolves to its own child.
+
 To keep module lookup inside a project, place an empty `.v.mod.stop` file in
 its root. When V walks upward from a source file, it searches that directory
 but not its parents. The marker also prevents V from selecting a `v.mod` above

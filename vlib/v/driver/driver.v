@@ -30533,7 +30533,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				node_idx++
 				continue
 			}
-			mod_name := node.value
+			mut mod_name := node.value
 			is_bundle_warmup_import := cur_module == 'builtin' && cur_file == bundle_import_file
 				&& mod_name in modulecache.builtin_bundle_imports
 			if is_bundle_warmup_import
@@ -30560,6 +30560,25 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			importing_file := a.cached_header_sources[cur_file] or {
 				if cur_file.len > 0 { cur_file } else { first_file }
 			}
+			mut local_collision_dir := ''
+			if !prefs.building_v && !is_bundle_warmup_import && cur_module.len > 0 && cur_module != 'main'
+				&& !mod_name.contains('.') && importing_file.len > 0 {
+				if known := parsed_module_identities[mod_name] {
+					old_dir := parsed_identity_dirs[known] or { '' }
+					child := os.join_path_single(os.dir(importing_file), mod_name)
+					if old_dir.len > 0 && child != old_dir && os.is_dir(child) {
+						resolved := resolve_project_or_pref_module_path_cached(prefs, mod_name, importing_file,
+							project_root, mut module_path_cache)
+						if resolved != '' && import_dir_real_path(resolved) == import_dir_real_path(child)
+							&& import_dir_real_path(resolved) != import_dir_real_path(old_dir) {
+							// The bare spelling was resolved from another importer. Qualify this
+							// child so each directory retains its own declarations and cache.
+							mod_name = '${cur_module}.${mod_name}'
+							local_collision_dir = resolved
+						}
+					}
+				}
+			}
 			if unresolved_modules[mod_name] {
 				a.missing_imports[node_idx] = mod_name
 				record_missing_import_hint(mut a, prefs, node_idx, mod_name, importing_file)
@@ -30580,7 +30599,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				continue
 			}
 
-			mod_dir := if is_bundle_warmup_import {
+			mod_dir := if local_collision_dir != '' {
+				local_collision_dir
+			} else if is_bundle_warmup_import {
 				prefs.get_vlib_module_path(mod_name)
 			} else {
 				resolve_project_or_pref_module_path_cached(prefs, mod_name, importing_file, project_root, mut module_path_cache)
@@ -30598,7 +30619,11 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			if cache_state.record_source_selections && mod_dir_exists {
 				cache_state.source_selections << v_receipt_source_selection(mod_dir, false, mod_files)
 			}
-			mut module_identity := import_module_identity_cached(prefs, mod_name, importing_file, project_root, mod_dir, mut module_path_cache, mut module_identity_cache)
+			mut module_identity := if local_collision_dir != '' {
+				mod_name
+			} else {
+				import_module_identity_cached(prefs, mod_name, importing_file, project_root, mod_dir, mut module_path_cache, mut module_identity_cache)
+			}
 			// Set when this import spells the path of an already parsed directory in a
 			// new way, so its module declarations still get checked below.
 			mut check_reused_dir := false
