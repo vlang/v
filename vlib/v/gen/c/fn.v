@@ -17667,7 +17667,7 @@ fn (g &FlatGen) flag_enum_mask_expr(enum_name u32) string {
 		}
 		return '(${parts.join(' | ')})'
 	}
-	return '${g.flag_enum_mask(enum_name)}'
+	return enum_int_c_text(g.flag_enum_mask(enum_name))
 }
 
 fn (g &FlatGen) flag_enum_mask(enum_name u32) int {
@@ -19010,6 +19010,7 @@ const c_manual_stdlib_declared_fns = {
 	'strncmp':          true
 	'strrchr':          true
 	'strstr':           true
+	'strtod':           true
 	'system':           true
 	'ungetc':           true
 	'unsetenv':         true
@@ -20795,7 +20796,10 @@ fn (mut g FlatGen) fn_node_param_types(node flat.Node, module_name string) []typ
 			return params
 		}
 	}
-	if !node.value.contains('.') {
+	// A source name spelled like a readable static method C name (`int__static__tag`)
+	// is also the C-name alias of that static method (`int.tag`). Its unqualified
+	// alias entry can belong to the method, so read the checker's signature instead.
+	if !node.value.contains('.') && !naming.word_name_needs_internal_namespace(node.value) {
 		full_name := qualify_name_in_module(module_name, node.value)
 		if params := g.fn_decl_param_types[full_name] {
 			if params.len == explicit_params {

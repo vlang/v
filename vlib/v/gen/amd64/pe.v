@@ -152,8 +152,7 @@ pub fn write_pe_from_elf(e &elf.ElfObject, path string) {
 	// pad to 4? COFF relocs can be anywhere; keep contiguous.
 	// symbol table offset
 	symtab_off := text_reloc_off + reloc_entries.len * 10
-	// string table after symbols
-	strtab_off := symtab_off + int(nsyms) * 18
+	// the string table follows the symbols
 
 	// --- Write file header ---
 	// Machine

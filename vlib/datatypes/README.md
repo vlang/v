@@ -34,6 +34,7 @@ println(stack)
 - [x] Segment tree (range queries and point updates)
 - [x] Fenwick tree (binary indexed tree)
 - [x] Interval tree (overlapping interval queries)
+- [x] Rope (balanced text buffer)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -179,6 +180,16 @@ range `[start, end]`, ordered by interval start and then insertion order, and
 errors when `start > end`. `len()` and `is_empty()` inspect the tree. It is an
 augmented AVL tree, so insertions, removals and queries take O(log n + k) for
 `k` reported intervals.
+
+## Rope
+
+`new_rope(initial)` creates a mutable text buffer containing a copy of
+`initial`. Positions and lengths are byte offsets, matching V string indexing;
+`len()` and `is_empty()` inspect the buffer size. `insert(pos, text)` inserts at
+`pos` and errors when `pos` is outside `[0, len()]`. `append(text)` adds text at
+the end. `delete(pos, length)` removes bytes and errors when the range is
+outside the buffer. `to_string()` returns the current contents as one string.
+Edits take expected O(log n) time using a balanced tree of string chunks.
 
 ## Ordered B-trees
 

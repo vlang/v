@@ -4780,7 +4780,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 			tc.ownership_add_fn_return_slot(fn_name, 0)
 		}
 	}
-	if tc.autofree_mode && tc.parse_type(fn_node.typ) is String {
+	if tc.autofree_mode && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
 		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
 			fn_node)
 		if has_return && all_fresh {
@@ -4886,6 +4886,24 @@ fn (tc &TypeChecker) ownership_array_uses_only_append(node flat.Node, name strin
 	return true
 }
 
+// ownership_type_returns_string reports a function return type whose success value is a
+// string: `string` or `!string`. A result return of an error carries no string, so the
+// string return prescan treats those returns as neutral.
+fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
+	clean := unalias_type(typ)
+	match clean {
+		String {
+			return true
+		}
+		ResultType {
+			return unalias_type(clean.base_type) is String
+		}
+		else {
+			return false
+		}
+	}
+}
+
 // ownership_prescan_fresh_string_returns reports whether a function returns, and whether each
 // of its returns is a literal or a string that the return expression itself allocates: a
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
@@ -4897,6 +4915,9 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			return true, false, false
 		}
 		expr_id := tc.ownership_unwrap_unsafe_value(tc.a.child(&node, 0))
+		if tc.ownership_prescan_return_carries_no_string(expr_id) {
+			return false, true, false
+		}
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id) {
@@ -4922,6 +4943,21 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_return_carries_no_string reports a `return error(...)`, `return none` or
+// `return <none>` that produces no string value, so a string return prescan counts it as
+// neutral instead of as a return of a non-fresh string.
+fn (mut tc TypeChecker) ownership_prescan_return_carries_no_string(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind == .none_expr {
+		return true
+	}
+	return node.kind == .call && tc.ownership_call_is_builtin_error_ctor(clean_id, tc.cur_module)
 }
 
 // ownership_prescan_expr_carries_owner reports a call whose result is already an
@@ -17545,10 +17581,19 @@ fn (tc &TypeChecker) ownership_interp_part_str_is_new(typ Type, depth int) bool 
 
 // A conditional string can be dropped when every value arm produces an allocation
 // or a literal, whose free method is a no-op. A borrowed arm must retain its source.
+// A `!` propagation owns its success value when the source call returns fresh
+// strings: the error path leaves the destination unset and returns.
 fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) { return false }
 	node := tc.a.node(clean_id)
+	if node.kind == .or_expr && node.value == '!' {
+		if node.children_count == 0 { return false }
+		source_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+		if !tc.valid_node_id(source_id) { return false }
+		if tc.a.node(source_id).kind != .call { return false }
+		return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id))
+	}
 	if node.kind != .if_expr || node.children_count < 3 { return false }
 	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
 		&& tc.ownership_fresh_string_branch(tc.a.child(node, 2))

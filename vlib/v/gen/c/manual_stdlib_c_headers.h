@@ -321,6 +321,7 @@ V_CRT_LINKAGE void V_CRT_CALL exit(int status);
 V_CRT_LINKAGE int V_CRT_CALL abs(int n);
 V_CRT_LINKAGE int V_CRT_CALL atoi(const char *str);
 V_CRT_LINKAGE double V_CRT_CALL atof(const char *str);
+V_CRT_LINKAGE double V_CRT_CALL strtod(const char *str, char **endptr);
 V_CRT_LINKAGE char * V_CRT_CALL getenv(const char *name);
 V_CRT_LINKAGE int V_CRT_CALL setenv(const char *name, const char *value, int overwrite);
 V_CRT_LINKAGE int V_CRT_CALL unsetenv(const char *name);

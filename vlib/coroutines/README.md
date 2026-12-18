@@ -3,8 +3,11 @@
 `-use-coroutines` enables V's experimental native coroutine scheduler for the C backend
 on macOS and Linux. A detached `go work()` queues work on the main OS thread. Call
 `coroutines.sleep()` to run queued work from the main function or suspend a coroutine.
-A zero duration gives the current ready tasks one turn. Blocking calls, including
-socket operations, block the scheduler's thread.
+A zero duration gives the current ready tasks one turn. Plain `net` and `net.unix`
+socket waits yield to the scheduler instead of blocking its thread. Other blocking
+calls still block the scheduler thread: file I/O, DNS, TLS handshakes and reads in
+the `net.openssl` and `net.mbedtls` BIOs, and third-party blocking C calls. Use
+`spawn` for those.
 An active `closure.Lifetime.frame()` tracks callbacks created on its own coroutine
 stack while other coroutines run.
 

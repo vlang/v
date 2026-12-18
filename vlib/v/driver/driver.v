@@ -3510,13 +3510,11 @@ fn c_error_report_url(is_test bool) string {
 		return ''
 	}
 	url := os.getenv(c_error_report_url_env).trim_space().trim_right('/')
-	if url != '' && url != default_c_error_report_url {
-		return url
-	}
-	if is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '' {
+	if url == default_c_error_report_url
+		&& (is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '') {
 		return ''
 	}
-	return default_c_error_report_url
+	return url
 }
 
 fn c_error_report_diagnostic(output string) string {
@@ -13742,6 +13740,9 @@ pub fn run(args []string) {
 			exit(1)
 		}
 		gc_mode = 'none'
+		// Coroutines share the main thread, so sockets must be nonblocking and
+		// their waits must yield instead of stalling every coroutine in recv/send.
+		record_user_define(mut user_defines, mut compile_values, 'net_nonblocking_sockets')
 	}
 	// An explicit MinGW compiler may target a different architecture from V.
 	// Resolve it before selecting the runtime, source files, integer width and cache.

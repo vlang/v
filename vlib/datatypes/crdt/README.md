@@ -76,6 +76,29 @@ println(a.version('node_a')) // 3
 println(a.dot_count()) // 3
 ```
 
+#### HLC (Hybrid Logical Clock)
+A per-replica logical clock combining physical UTC milliseconds with a logical
+counter. `tick()` advances the clock for a local event at the current wall time;
+`receive(remote)` incorporates a remote `HLCTimestamp` and returns the new local
+timestamp. The clock stays monotonic when wall time moves backwards, remote
+timestamps are ahead, or the wall time jumps forward. `tick_at(wall_millis)` and
+`receive_at(remote, wall_millis)` accept an explicit wall time for deterministic
+clocks and tests; `new_hlc_with_state` restores a persisted state, `current()`
+reads the timestamp without advancing, and `id()` returns the replica identity.
+`HLCTimestamp.compare(other)` orders by physical time, logical counter, and then
+replica id; `==` checks exact equality and `<` sorts in that total order.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_hlc_with_id('node_a')
+mut b := crdt.new_hlc_with_id('node_b')
+sent := a.tick_at(1000)
+received := b.receive_at(&sent, 1000)
+println(sent < received) // true
+println(received.physical) // 1000
+```
+
 ### Registers
 
 #### LWWRegister[T] (Last-Write-Wins Register)
