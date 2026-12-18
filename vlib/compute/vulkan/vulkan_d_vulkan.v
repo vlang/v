@@ -416,6 +416,10 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 		if resource.binding < 0 {
 			return error('compute.vulkan: resource ${resource.name} has negative binding')
 		}
+		if resource.group_or_set != 0 {
+			return error('compute.vulkan: resource ${resource.name} uses descriptor set ' +
+				'${resource.group_or_set}; only set 0 is supported')
+		}
 		descriptor_type := descriptor_type_for(resource.kind)
 		bindings << C.VkDescriptorSetLayoutBinding{
 			binding:         u32(resource.binding)
@@ -506,6 +510,10 @@ pub fn (mut b VulkanBackend) destroy_program(id int) ! {
 pub fn (mut b VulkanBackend) destroy_pipeline(id int) ! {
 	pipeline := b.pipelines[id] or {
 		return error('compute.vulkan: unknown pipeline id ${id}')
+	}
+	if b.events.len > 0 {
+		return error('compute.vulkan: pipeline ${id} may still be used by pending work; ' +
+			'wait for its event first')
 	}
 	C.vkDestroyPipeline(b.device, pipeline.handle, unsafe { nil })
 	C.vkDestroyPipelineLayout(b.device, pipeline.layout, unsafe { nil })

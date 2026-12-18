@@ -83,7 +83,7 @@ fn parse_wgsl_bindings(source string) []compute.ResourceInfo {
 // `entry`, padded to three dimensions. It returns an empty list when the
 // declaration has no workgroup size.
 fn parse_wgsl_workgroup_size(source string, entry string) []u32 {
-	entry_index := source.index('fn ${entry}') or { return []u32{} }
+	entry_index := source.index('fn ${entry}(') or { return []u32{} }
 	head := source[..entry_index]
 	start := head.last_index('@workgroup_size') or { return []u32{} }
 	open := head[start..].index('(') or { return []u32{} }

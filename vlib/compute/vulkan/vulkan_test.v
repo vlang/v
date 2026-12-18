@@ -325,6 +325,11 @@ $if vulkan ? {
 		commands.dispatch([u32(1), 1, 1])!
 		commands.end_compute_pass()!
 		mut event := device.submit(mut commands)!
+		if _ := pipeline.release() {
+			assert false, 'released a pipeline with pending work'
+		} else {
+			assert err.msg().contains('pending work')
+		}
 		event.wait()!
 		first := bytes_u32(first_out.download()!)
 		second := bytes_u32(second_out.download()!)

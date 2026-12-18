@@ -35,6 +35,13 @@ fn test_parse_wgsl_workgroup_size() {
 	assert parse_wgsl_workgroup_size('fn run() {}', 'run') == []u32{}
 }
 
+fn test_parse_wgsl_workgroup_size_ignores_longer_entry_names() {
+	source := '@compute @workgroup_size(8) fn main() {}
+@compute @workgroup_size(2) fn main2() {}'
+	assert parse_wgsl_workgroup_size(source, 'main') == [u32(8), 1, 1]
+	assert parse_wgsl_workgroup_size(source, 'main2') == [u32(2), 1, 1]
+}
+
 fn test_wgsl_element_type() {
 	assert wgsl_element_type('array<f32>') == 'f32'
 	assert wgsl_element_type('array<vec4<u32>, 16>') == 'vec4<u32>'

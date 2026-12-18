@@ -52,8 +52,16 @@ fn run(args []string) int {
 }
 
 // check_manifest reads and validates a manifest, returning its program count.
+// It also checks that every declared source exists next to the manifest.
 fn check_manifest(path string) !int {
 	manifest := compute.read_manifest(path)!
+	dir := os.dir(os.abs_path(path))
+	for program in manifest.programs {
+		source := os.join_path(dir, program.source)
+		if !os.exists(source) {
+			return error('source of program ${program.name} does not exist: ${source}')
+		}
+	}
 	return manifest.programs.len
 }
 

@@ -20,6 +20,24 @@ fn test_check_reports_missing_manifest() {
 	assert run(['check', missing]) == 1
 }
 
+fn test_check_rejects_missing_source() ! {
+	dir := os.join_path(os.temp_dir(), 'vcompute_check_missing_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	manifest := os.join_path(dir, 'project.vcompute')
+	os.write_file(manifest, 'version = 1
+
+[[program]]
+name = "gone"
+source = "gone.slang"
+entries = ["main"]
+targets = ["spirv"]
+')!
+	assert run(['check', manifest]) == 1
+}
+
 fn test_build_project_manifest() ! {
 	_ := os.find_abs_path_of_executable('slangc') or { return }
 	_ := os.find_abs_path_of_executable('naga') or { return }
