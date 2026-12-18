@@ -33,6 +33,7 @@ println(stack)
 - [x] BTree ordered map and BTreeSet ordered set
 - [x] Segment tree (range queries and point updates)
 - [x] Fenwick tree (binary indexed tree)
+- [x] Rope (balanced text buffer)
 - [x] BiMap (bidirectional map)
 - [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
@@ -165,6 +166,16 @@ returns the sum over `[left, right)` (an empty range returns zero), and
 `point(index)` returns one element. `add(index, delta)` adds to an element and
 `update(index, value)` replaces it; all queries and updates are O(log n) and
 invalid bounds return errors.
+
+## Rope
+
+`new_rope(initial)` creates a mutable text buffer containing a copy of
+`initial`. Positions and lengths are byte offsets, matching V string indexing;
+`len()` and `is_empty()` inspect the buffer size. `insert(pos, text)` inserts at
+`pos` and errors when `pos` is outside `[0, len()]`. `append(text)` adds text at
+the end. `delete(pos, length)` removes bytes and errors when the range is
+outside the buffer. `to_string()` returns the current contents as one string.
+Edits take expected O(log n) time using a balanced tree of string chunks.
 
 ## Ordered B-trees
 
