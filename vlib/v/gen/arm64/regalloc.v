@@ -896,9 +896,10 @@ fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
 
 // A representation-preserving cast needs no move when the source
 // register is already reserved for the entire lifetime of the result.
-fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
+fn (mut g Gen) share_cast_register(func &ssa.Function, iv LiveInterval, src int) bool {
 	home := g.value_home_reg(src)
-	if home < 14 || home > last_allocatable_reg || g.m.values[src].kind != .instruction {
+	src_kind := g.m.values[src].kind
+	if home < 14 || home > last_allocatable_reg || src_kind !in [.instruction, .phi_result] {
 		return false
 	}
 	// A volatile register is safe only if the allocator also proved the
@@ -911,6 +912,12 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	if index < 0 || g.ra_list[index].start >= iv.start || g.ra_list[index].end < iv.end {
 		return false
 	}
+	// A phi is set again by copies in its predecessors, and coalescing can
+	// compute other values into its register: none may run while the cast
+	// result is live.
+	if src_kind == .phi_result && g.register_written_within(func, home, iv.value, iv.start, iv.end) {
+		return false
+	}
 	src_type := g.m.values[src].typ
 	dst_type := g.m.values[iv.value].typ
 	op := g.m.instrs[g.m.values[iv.value].index].op
@@ -921,6 +928,7 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 			return false
 		}
 	} else {
+		if src_kind != .instruction { return false }
 		// Typed loads and calls already extend to the full register width.
 		// Only share when the requested extension preserves those high bits.
 		if g.narrow_int_width(src_type) == 0 || g.is_signed_int_type(src_type) != (op == .sext)
@@ -931,6 +939,30 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	}
 	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
 	return true
+}
+
+// register_written_within reports whether an instruction at a position in
+// (start, end], other than `except`, defines a value homed in `home` or
+// copies into one.
+fn (g &Gen) register_written_within(func &ssa.Function, home int, except int, start int, end int) bool {
+	for bi, blk_id in func.blocks {
+		first := g.ra_block_first[bi]
+		ids := g.m.blocks[blk_id].instrs
+		if first + ids.len <= start || first > end { continue }
+		for k, id in ids {
+			pos := first + k
+			if pos <= start || pos > end || int(id) == except { continue }
+			v := g.m.values[id]
+			if v.kind != .instruction { continue }
+			if g.value_home_reg(id) == home { return true }
+			instr := g.m.instrs[v.index]
+			if instr.op == .assign && instr.operands.len == 2
+				&& g.value_home_reg(instr.operands[0]) == home {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // coalesce_phi_chains gives a phi `p` read only by `q = p` the register of
@@ -1051,7 +1083,9 @@ fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 		value := g.m.values[iv.value]
 		if value.kind == .instruction && g.m.instrs[value.index].op in [.bitcast, .sext, .zext] {
 			cast := g.m.instrs[value.index]
-			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
+			if cast.operands.len == 1 && g.share_cast_register(func, iv, cast.operands[0]) {
+				continue
+			}
 		}
 		// Write a loop update directly to its phi register when its only use
 		// copies it there later in the block, and nothing in between reads or

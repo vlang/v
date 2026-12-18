@@ -398,6 +398,43 @@ fn fields_across_calls(x &FieldBox, y &FieldBox, pick bool) int {
 	return sum + p.c.len + p.b
 }
 
+struct CastNode {
+	parent &CastNode = unsafe { nil }
+	v      int
+}
+
+// `voidptr(p)` can read the loop variable's register. In `cast_after_step`
+// the variable moves on before the cast is compared, so the cast keeps the
+// old pointer in its own register.
+@[noinline]
+fn cast_walk(s &CastNode, stop &CastNode) int {
+	mut n := 0
+	mut p := unsafe { s }
+	for !isnil(p) {
+		if voidptr(p) == voidptr(stop) {
+			break
+		}
+		n += p.v
+		p = p.parent
+	}
+	return n
+}
+
+@[noinline]
+fn cast_after_step(s &CastNode, stop &CastNode) int {
+	mut n := 0
+	mut p := unsafe { s }
+	for !isnil(p) {
+		q := voidptr(p)
+		p = p.parent
+		if q == voidptr(stop) {
+			break
+		}
+		n++
+	}
+	return n
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -518,4 +555,8 @@ fn main() {
 	mut fx := FieldBox{1, 2, []}
 	mut fy := FieldBox{10, 20, [5]}
 	println('${fields_across_calls(fx, fy, false)} ${fields_across_calls(fx, fy, true)} ${fx.b} ${fy.c}')
+	ca := &CastNode{v: 1}
+	cb := &CastNode{parent: ca, v: 2}
+	cc := &CastNode{parent: cb, v: 4}
+	println('${cast_walk(cc, unsafe { nil })} ${cast_walk(cc, ca)} ${cast_walk(cc, cc)} ${cast_after_step(cc, ca)} ${cast_after_step(cc, cc)}')
 }
