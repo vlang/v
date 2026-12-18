@@ -366,4 +366,15 @@ are rejected on a date-only value.
 
 The ISO 8601 / RFC 9557 representation is used by `to_string()` and the
 `parse_*` functions, including `[u-ca=...]` and `[Zone/Name]` annotations.
-Locale-aware formatting lives in the `time.locale` submodule.
+
+`PlainDate` also provides `start_of_month`, `end_of_month`, `start_of_year`,
+`end_of_year`, `start_of_week`, `end_of_week`, `weeks_in_month`,
+`weeks_in_year`, `min`, `max`, `is_same_day`, `is_same_month`, `is_same_year`
+and the projection helpers `to_plain_date_time`, `to_plain_year_month` and
+`to_plain_month_day`. `Location` exposes `transition_at`, `next_transition`,
+`previous_transition`, `offset_bounds` and `possible_instants`.
+
+Locale-aware formatting lives in the `time.locale` submodule, with data for
+`en`, `fa`, `ar`, `he`, `ja`, `zh`, `hi` and `th`, BCP 47 region/script
+handling, `u-ca`, `u-nu` and `u-hc` extensions, `format_to_parts`,
+`format_range`, `week_info` and relative time.

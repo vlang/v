@@ -241,7 +241,8 @@ fn calendar_or_default(cal ?CalendarKind) CalendarKind {
 // parse_plain_date reads an ISO 8601 / RFC 9557 date.
 pub fn parse_plain_date(s string) !PlainDate {
 	ext := parse_iso_extended(s)!
-	return plain_date(ext.date, calendar_or_default(ext.calendar))
+	days := i64(days_from_civil(ext.date.year, ext.date.month, ext.date.day))
+	return plain_date_from_iso_days(days, calendar_or_default(ext.calendar))
 }
 
 // parse_plain_time reads HH, HH:MM or HH:MM:SS[.fraction], optionally with
@@ -266,7 +267,8 @@ pub fn parse_plain_time(s string) !PlainTime {
 // parse_plain_date_time reads a date with an optional time.
 pub fn parse_plain_date_time(s string) !PlainDateTime {
 	ext := parse_iso_extended(s)!
-	date := plain_date(ext.date, calendar_or_default(ext.calendar))!
+	days := i64(days_from_civil(ext.date.year, ext.date.month, ext.date.day))
+	date := plain_date_from_iso_days(days, calendar_or_default(ext.calendar))!
 	return plain_date_time(date, ext.time)
 }
 

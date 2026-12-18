@@ -67,6 +67,31 @@ pub fn (t PlainTime) nanoseconds() i64 {
 	return t.nanos
 }
 
+// to_seconds returns whole seconds since midnight.
+pub fn (t PlainTime) to_seconds() int {
+	return int(t.nanos / second)
+}
+
+// plain_time_from_seconds builds a time from whole seconds since midnight.
+pub fn plain_time_from_seconds(seconds int) !PlainTime {
+	if seconds < 0 || i64(seconds) * second >= nanos_per_day {
+		return calendar_error(.out_of_range, 'seconds of day out of range: ${seconds}')
+	}
+	return PlainTime{
+		nanos: i64(seconds) * second
+	}
+}
+
+// min returns the earlier of two times.
+pub fn (t PlainTime) min(other PlainTime) PlainTime {
+	return if t.nanos <= other.nanos { t } else { other }
+}
+
+// max returns the later of two times.
+pub fn (t PlainTime) max(other PlainTime) PlainTime {
+	return if t.nanos >= other.nanos { t } else { other }
+}
+
 // add adds a duration, wrapping around midnight.
 pub fn (t PlainTime) add(d Duration) PlainTime {
 	mut n := t.nanos + i64(d)

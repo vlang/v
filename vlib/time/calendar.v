@@ -390,6 +390,51 @@ fn floor_mod(a i64, b i64) i64 {
 	return a - floor_div(a, b) * b
 }
 
+// supported_calendars returns every CalendarKind, in CLDR id order.
+pub fn supported_calendars() []CalendarKind {
+	return [
+		.iso8601,
+		.gregory,
+		.julian,
+		.buddhist,
+		.japanese,
+		.roc,
+		.persian,
+		.indian,
+		.coptic,
+		.ethiopic,
+		.ethioaa,
+		.hebrew,
+		.islamic_civil,
+		.islamic_tbla,
+		.islamic_umalqura,
+		.islamic_rgsa,
+		.chinese,
+		.dangi,
+	]
+}
+
+// is_solar reports whether years follow the sun.
+pub fn (k CalendarKind) is_solar() bool {
+	return k in [.iso8601, .gregory, .julian, .buddhist, .japanese, .roc, .persian, .indian, .coptic,
+		.ethiopic, .ethioaa]
+}
+
+// is_lunar reports whether years follow the moon without solar adjustment.
+pub fn (k CalendarKind) is_lunar() bool {
+	return k in [.islamic_civil, .islamic_tbla, .islamic_umalqura, .islamic_rgsa]
+}
+
+// is_lunisolar reports whether months are lunar and years solar.
+pub fn (k CalendarKind) is_lunisolar() bool {
+	return k in [.hebrew, .chinese, .dangi]
+}
+
+// is_leap reports whether this month code is a leap month.
+pub fn (m MonthCode) is_leap() bool {
+	return m.leap
+}
+
 // jdn_from_epoch_days converts days since 1970-01-01 to a Julian day number.
 @[inline]
 fn jdn_from_epoch_days(days i64) i64 {

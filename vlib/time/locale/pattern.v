@@ -83,6 +83,117 @@ fn parse_pattern(pattern string) ![]PatternPart {
 	return parts
 }
 
+fn is_hour_field(letter u8) bool {
+	return letter == `h` || letter == `H` || letter == `K` || letter == `k`
+}
+
+fn is_day_period_field(letter u8) bool {
+	return letter == `a` || letter == `b` || letter == `B`
+}
+
+// quote_pattern_literal escapes literal text so parse_pattern reads it back.
+fn quote_pattern_literal(text string) string {
+	mut needs_quote := false
+	for c in text {
+		if is_ascii_letter(c) || c == `'` {
+			needs_quote = true
+			break
+		}
+	}
+	if !needs_quote {
+		return text
+	}
+	return "'" + text.replace("'", "''") + "'"
+}
+
+fn pattern_to_string(parts []PatternPart) string {
+	mut out := strings.new_builder(64)
+	for part in parts {
+		if part.literal {
+			out.write_string(quote_pattern_literal(part.text))
+		} else {
+			out.write_string(part.letter.ascii_str().repeat(part.count))
+		}
+	}
+	return out.str()
+}
+
+// apply_hour_cycle rewrites the hour field of a pattern to the given cycle.
+// 12-hour cycles get a day period when the pattern has none, and 24-hour
+// cycles lose their day period.
+fn apply_hour_cycle(pattern string, cycle HourCycle) string {
+	parts := parse_pattern(pattern) or { return pattern }
+	hour_letter := match cycle {
+		.h12 { `h` }
+		.h23 { `H` }
+		.h11 { `K` }
+		.h24 { `k` }
+	}
+	keep_period := cycle == .h12 || cycle == .h11
+	mut has_hour := false
+	mut has_period := false
+	mut out := []PatternPart{}
+	for part in parts {
+		if part.literal {
+			out << part
+			continue
+		}
+		if is_hour_field(part.letter) {
+			has_hour = true
+			out << PatternPart{
+				letter: hour_letter
+				count:  part.count
+			}
+			continue
+		}
+		if is_day_period_field(part.letter) {
+			has_period = true
+			if keep_period {
+				out << part
+			} else if out.len > 0 && out[out.len - 1].literal
+				&& out[out.len - 1].text.trim_space() == '' {
+				out.delete_last()
+			}
+			continue
+		}
+		out << part
+	}
+	if has_hour && keep_period && !has_period {
+		out << PatternPart{
+			literal: true
+			text:    ' '
+		}
+		out << PatternPart{
+			letter: `a`
+			count:  1
+		}
+	}
+	return pattern_to_string(out)
+}
+
+// hour_cycle_of_pattern returns the cycle named by the first hour field.
+fn hour_cycle_of_pattern(pattern string) ?HourCycle {
+	parts := parse_pattern(pattern) or { return none }
+	for part in parts {
+		if part.literal {
+			continue
+		}
+		if part.letter == `h` {
+			return HourCycle.h12
+		}
+		if part.letter == `H` {
+			return HourCycle.h23
+		}
+		if part.letter == `K` {
+			return HourCycle.h11
+		}
+		if part.letter == `k` {
+			return HourCycle.h24
+		}
+	}
+	return none
+}
+
 fn positive_mod(a int, b int) int {
 	r := a % b
 	if r < 0 {
@@ -91,16 +202,40 @@ fn positive_mod(a int, b int) int {
 	return r
 }
 
+// numbering_digits returns the decimal digits of a numbering system.
+// hebr is not a positional decimal system, so it has no digit string and
+// falls back to latn.
+fn numbering_digits(numbering string) string {
+	return match numbering {
+		'arabext' { '۰۱۲۳۴۵۶۷۸۹' }
+		'arab' { '٠١٢٣٤٥٦٧٨٩' }
+		'thai' { '๐๑๒๓๔๕๖๗๘๙' }
+		'deva' { '०१२३४५६७८९' }
+		'hanidec' { '〇一二三四五六七八九' }
+		else { '0123456789' }
+	}
+}
+
+// is_supported_numbering_system reports whether digits are available.
+fn is_supported_numbering_system(system string) bool {
+	return system in ['latn', 'arabext', 'arab', 'thai', 'deva', 'hanidec', 'hebr']
+}
+
 // localize_digits maps the ASCII digits of `text` to the digits of `numbering`.
 fn localize_digits(text string, numbering string) string {
 	if numbering == 'latn' {
 		return text
 	}
-	base := if numbering == 'arabext' { u32(0x06F0) } else { u32(0x0660) }
+	digits := numbering_digits(numbering)
+	if digits == '0123456789' {
+		// hebr and unknown systems have no positional digits; keep latn.
+		return text
+	}
+	runes := digits.runes()
 	mut out := strings.new_builder(text.len + 4)
 	for c in text {
 		if c >= `0` && c <= `9` {
-			out.write_string(rune(base + u32(c - `0`)).str())
+			out.write_string(runes[int(c - `0`)].str())
 		} else {
 			out.write_u8(c)
 		}
@@ -288,12 +423,17 @@ fn (c FieldContext) format_day_period(letter u8, count int) string {
 		key = flexible_day_period_key(c.hour)
 	}
 	period := c.data.day_periods[key] or { PeriodName{} }
+	mut name := period
+	if name.wide == '' && name.abbr == '' && name.narrow == '' {
+		fallback := if c.hour < 12 { 'am' } else { 'pm' }
+		name = c.data.day_periods[fallback] or { PeriodName{} }
+	}
 	text := if count >= 5 {
-		period.narrow
+		name.narrow
 	} else if count == 4 {
-		period.wide
+		name.wide
 	} else {
-		period.abbr
+		name.abbr
 	}
 	if text == '' {
 		return key

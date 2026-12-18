@@ -127,6 +127,48 @@ A shared anchor, 2024-03-20 (ISO), as reported by `Intl.DateTimeFormat`:
   transitions.
 - Parsing fuzzing: malformed input must return an error, not panic.
 
+## Helpers
+
+`PlainDate` has the usual query set: `start_of_month`, `end_of_month`,
+`start_of_year`, `end_of_year`, `start_of_week`, `end_of_week`,
+`weeks_in_month`, `weeks_in_year`, `week_of_year`, `year_of_week`,
+`quarter`, `min`, `max`, `is_same_day`, `is_same_month`, `is_same_year`,
+`is_equal_calendar`, `is_weekend`, `is_weekday`, `to_plain_date_time`,
+`to_plain_year_month` and `to_plain_month_day`.
+
+`CalendarKind` exposes `minimum_months_in_year`, `maximum_months_in_year`,
+`minimum_days_in_month`, `maximum_days_in_month`, `days_in_week` and
+`eras()`. `supported_calendars` lists every kind, and `is_solar`,
+`is_lunar` and `is_lunisolar` classify them.
+
+`PlainTime` and `PlainDateTime` have `with` and `round`; `PlainDateTime`
+also has `start_of_day`, `end_of_day`, `to_plain_date` and `to_plain_time`.
+`Instant` has `round` and `since`.
+
+## Zone transitions
+
+`Location` exposes `transition_at`, `next_transition`, `previous_transition`,
+`offset_bounds` and `possible_instants`. `ZonedDateTime` adds `end_of_day`,
+`start_of_week`, `start_of_month`, `start_of_year`, the matching end methods,
+`next_transition`, `previous_transition`, `to_time_zone` and `round`.
+`resolve_local` uses these transitions for gap and overlap resolution.
+
+## Formatting
+
+`time.locale` has data for `en`, `fa`, `ar`, `he`, `ja`, `zh`, `hi` and `th`.
+It parses BCP 47 region/script subtags and the `u-ca`, `u-nu` and `u-hc`
+extensions. Patterns support the LDML fields used by these locales, `latn`,
+`arabext`, `arab`, `thai`, `deva` and `hanidec` digits, hour cycles,
+`format_to_parts`, `format_range`, `resolved_options`, `week_info` and
+relative time.
+
+## Duration math and intervals
+
+`CalendarDuration` has `round`, `total`, `balance` and `compare`, all of
+which take an optional `relative_to` date when calendar units are involved.
+`DateInterval`, `TimeInterval` and `DateTimeInterval` provide `contains`,
+`overlaps`, `intersect`, `union` and `duration`.
+
 ## References
 
 - Temporal: https://tc39.es/proposal-temporal/ and

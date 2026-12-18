@@ -122,7 +122,12 @@ pub fn (dt PlainDateTime) to_time() !Time {
 
 // to_string returns the RFC 9557 representation.
 pub fn (dt PlainDateTime) to_string() string {
-	return '${dt.date.to_string()}T${dt.time.to_string()}'
+	iso := dt.date.iso_date()
+	mut s := '${format_iso_date(iso.year, iso.month, iso.day)}T${dt.time.to_string()}'
+	if dt.date.calendar != .iso8601 {
+		s += '[u-ca=${dt.date.calendar.id()}]'
+	}
+	return s
 }
 
 // str is an alias for to_string.

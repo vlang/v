@@ -19,6 +19,16 @@ pub enum TimeStyle {
 	short
 }
 
+// HourCycle selects the clock convention used for the hour field.
+// h12 is 1-12 with a day period, h23 is 0-23, h11 is 0-11 with a day
+// period and h24 is 1-24.
+pub enum HourCycle {
+	h12
+	h23
+	h11
+	h24
+}
+
 // LocaleErrorKind classifies failures of the locale package.
 pub enum LocaleErrorKind {
 	unknown_locale
@@ -48,58 +58,232 @@ fn locale_error(kind LocaleErrorKind, message string) IError {
 }
 
 // Locale identifies the CLDR data used by a DateTimeFormat.
-// Region subtags are accepted in the id, but patterns are resolved per language.
-// `first_day` is the first day of the week (0 is Sunday, 6 is Saturday) and
-// `min_days` is the minimal number of days in the first week of a year.
+// `script` and `region` are the parsed BCP 47 subtags (empty when absent).
+// `hour_cycle` is the clock convention of the locale, and
+// `first_day` is the first day of the week (0 is Sunday, 6 is Saturday) with
+// `min_days` the minimal number of days in the first week of a year.
 pub struct Locale {
 pub:
 	id               string
 	language         string
+	script           string
+	region           string
 	calendar         time.CalendarKind
 	numbering_system string
+	hour_cycle       HourCycle
 	first_day        int
 	min_days         int
 }
 
-// locale_from_id resolves a BCP 47 language tag such as "en", "fa" or "fa-IR".
-// English ("en") and Persian ("fa") have data; region subtags are ignored.
+// resolved_calendar returns the calendar the locale uses by default.
+// A `u-ca` extension has already been applied by locale_from_id.
+pub fn (l Locale) resolved_calendar() time.CalendarKind {
+	return l.calendar
+}
+
+fn is_alpha_subtag(s string) bool {
+	if s == '' {
+		return false
+	}
+	for c in s {
+		if !((c >= `a` && c <= `z`) || (c >= `A` && c <= `Z`)) {
+			return false
+		}
+	}
+	return true
+}
+
+fn is_digit_subtag(s string) bool {
+	if s == '' {
+		return false
+	}
+	for c in s {
+		if c < `0` || c > `9` {
+			return false
+		}
+	}
+	return true
+}
+
+fn supported_languages() []string {
+	return ['en', 'fa', 'ar', 'he', 'ja', 'zh', 'hi', 'th']
+}
+
+// parse_unicode_extension collects the key/value pairs of a `u` extension.
+// A key is a two-character subtag and its value is every following subtag
+// until the next key, so `ca-islamic-civil` yields "islamic-civil".
+fn parse_unicode_extension(subtags []string) map[string]string {
+	mut res := map[string]string{}
+	mut key := ''
+	mut values := []string{}
+	for st in subtags {
+		if st.len == 2 {
+			if key != '' {
+				res[key] = values.join('-')
+			}
+			key = st
+			values = []string{}
+		} else if key != '' {
+			values << st
+		}
+	}
+	if key != '' {
+		res[key] = values.join('-')
+	}
+	return res
+}
+
+// default_calendar returns the CLDR preferred calendar of a language/region.
+fn default_calendar(language string, region string) time.CalendarKind {
+	if language == 'fa' || region == 'IR' || region == 'AF' {
+		return .persian
+	}
+	if language == 'th' || region == 'TH' {
+		return .buddhist
+	}
+	return .gregory
+}
+
+// default_numbering_system returns the CLDR default digits of a language.
+fn default_numbering_system(language string) string {
+	return match language {
+		'fa' { 'arabext' }
+		'ar' { 'arab' }
+		else { 'latn' }
+	}
+}
+
+// default_hour_cycle returns the CLDR preferred clock of a language/region.
+fn default_hour_cycle(language string, region string) HourCycle {
+	return match language {
+		'en' {
+			if region == 'GB' { HourCycle.h23 } else { HourCycle.h12 }
+		}
+		'ar', 'hi' {
+			HourCycle.h12
+		}
+		'zh' {
+			if region == 'TW' || region == 'HK' || region == 'MO' {
+				HourCycle.h12
+			} else {
+				HourCycle.h23
+			}
+		}
+		else { HourCycle.h23 }
+	}
+}
+
+fn hour_cycle_from_id(id string) ?HourCycle {
+	match id {
+		'h12' { return HourCycle.h12 }
+		'h23' { return HourCycle.h23 }
+		'h11' { return HourCycle.h11 }
+		'h24' { return HourCycle.h24 }
+		else {}
+	}
+	return none
+}
+
+// locale_from_id resolves a BCP 47 language tag such as "en", "fa" or
+// "fa-IR-u-ca-persian-nu-arabext-hc-h23". Subtags are case-insensitive; the
+// language, optional script and optional region are parsed, and the `u`
+// extension keys `ca` (calendar), `nu` (numbering system) and `hc` (hour cycle)
+// override the locale defaults. Eight base languages are supported:
+// en, fa, ar, he, ja, zh, hi and th.
 pub fn locale_from_id(id string) !Locale {
-	normalized := id.trim_space().to_lower().replace('_', '-')
+	normalized := id.trim_space().replace('_', '-').to_lower()
 	if normalized == '' {
 		return locale_error(.unknown_locale, 'empty locale id')
 	}
-	language := normalized.split('-')[0]
-	return match language {
-		'en' {
-			Locale{
-				id:               normalized
-				language:         'en'
-				calendar:         time.CalendarKind.gregory
-				numbering_system: 'latn'
-				first_day:        0
-				min_days:         1
+	subtags := normalized.split('-')
+	language := subtags[0]
+	if language.len < 2 || language.len > 8 || !is_alpha_subtag(language) {
+		return locale_error(.unknown_locale, 'invalid language subtag: "${id}"')
+	}
+	if language !in supported_languages() {
+		return locale_error(.unknown_locale, 'unsupported locale: "${id}"')
+	}
+	mut script := ''
+	mut region := ''
+	mut i := 1
+	if i < subtags.len && subtags[i].len == 4 && is_alpha_subtag(subtags[i]) {
+		script = subtags[i][0..1].to_upper() + subtags[i][1..]
+		i++
+	}
+	if i < subtags.len
+		&& ((subtags[i].len == 2 && is_alpha_subtag(subtags[i]))
+			|| (subtags[i].len == 3 && is_digit_subtag(subtags[i]))) {
+		region = subtags[i].to_upper()
+		i++
+	}
+	mut calendar_id := ''
+	mut numbering_id := ''
+	mut hour_cycle_id := ''
+	for i < subtags.len {
+		st := subtags[i]
+		if st.len == 1 {
+			if st == 'u' {
+				mut extension := []string{}
+				i++
+				for i < subtags.len && subtags[i].len != 1 {
+					extension << subtags[i]
+					i++
+				}
+				keys := parse_unicode_extension(extension)
+				calendar_id = keys['ca'] or { '' }
+				numbering_id = keys['nu'] or { '' }
+				hour_cycle_id = keys['hc'] or { '' }
+				continue
 			}
-		}
-		'fa' {
-			Locale{
-				id:               normalized
-				language:         'fa'
-				calendar:         time.CalendarKind.persian
-				numbering_system: 'arabext'
-				first_day:        6
-				min_days:         1
+			if st == 'x' {
+				break
 			}
+			i++
+			for i < subtags.len && subtags[i].len != 1 {
+				i++
+			}
+			continue
 		}
-		else {
-			return locale_error(.unknown_locale, 'unsupported locale: "${id}"')
+		i++
+	}
+	mut calendar := default_calendar(language, region)
+	if calendar_id != '' {
+		calendar = time.calendar_from_id(calendar_id) or {
+			return locale_error(.unknown_locale, 'unsupported calendar: "${calendar_id}"')
 		}
+	}
+	mut numbering := default_numbering_system(language)
+	if numbering_id != '' {
+		if !is_supported_numbering_system(numbering_id) {
+			return locale_error(.unknown_numbering_system, 'unsupported numbering system: "${numbering_id}"')
+		}
+		numbering = numbering_id
+	}
+	mut hour_cycle := default_hour_cycle(language, region)
+	if hour_cycle_id != '' {
+		hour_cycle = hour_cycle_from_id(hour_cycle_id) or {
+			return locale_error(.unknown_locale, 'unsupported hour cycle: "${hour_cycle_id}"')
+		}
+	}
+	week := week_data(language, region)
+	return Locale{
+		id:               normalized
+		language:         language
+		script:           script
+		region:           region
+		calendar:         calendar
+		numbering_system: numbering
+		hour_cycle:       hour_cycle
+		first_day:        week.first_day % 7
+		min_days:         week.min_days
 	}
 }
 
 // with_numbering_system returns a copy of the locale using another digit set.
-// The supported systems are "latn" and "arabext".
+// The supported systems are latn, arabext, arab, thai, deva, hanidec and hebr.
+// hebr has no positional decimal digits and falls back to latn when formatting.
 pub fn (l Locale) with_numbering_system(system string) !Locale {
-	if system != 'latn' && system != 'arabext' {
+	if !is_supported_numbering_system(system) {
 		return locale_error(.unknown_numbering_system, 'unsupported numbering system: "${system}"')
 	}
 	return Locale{
@@ -118,14 +302,15 @@ pub fn (l Locale) with_calendar(calendar time.CalendarKind) Locale {
 
 // available_format returns the CLDR pattern of a skeleton such as "yMMMd".
 pub fn (l Locale) available_format(skeleton string) ?string {
-	data := locale_data(l.language, l.calendar) or { return none }
+	data := locale_data(l.language, l.region, l.script, l.calendar) or { return none }
 	return data.available_formats[skeleton] or { return none }
 }
 
 // DateTimeFormatOptions selects the pattern and data used by date_time_format.
 // The zero value of `calendar` (iso8601) means "use the locale's calendar".
 // When `pattern` is set it overrides the styles. With no style and no pattern
-// the medium date format is used.
+// the medium date format is used. `hour12` and `hour_cycle` override the
+// locale's clock and rewrite the hour field of the pattern.
 pub struct DateTimeFormatOptions {
 pub:
 	calendar         time.CalendarKind
@@ -133,6 +318,8 @@ pub:
 	time_style       ?TimeStyle
 	pattern          string
 	numbering_system string
+	hour12           ?bool
+	hour_cycle       ?HourCycle
 }
 
 // DateTimeFormat is a compiled CLDR date/time pattern.
@@ -142,6 +329,7 @@ pub:
 	calendar         time.CalendarKind
 	pattern          string
 	numbering_system string
+	hour_cycle       HourCycle
 mut:
 	parts []PatternPart
 }
@@ -149,7 +337,7 @@ mut:
 // date_time_format compiles the CLDR pattern selected by opts for loc.
 pub fn date_time_format(loc Locale, opts DateTimeFormatOptions) !DateTimeFormat {
 	calendar := if opts.calendar == .iso8601 { loc.calendar } else { opts.calendar }
-	data := locale_data(loc.language, calendar) or {
+	data := locale_data(loc.language, loc.region, loc.script, calendar) or {
 		return locale_error(.unknown_locale, 'unsupported locale: "${loc.id}"')
 	}
 	numbering := if opts.numbering_system == '' {
@@ -157,16 +345,29 @@ pub fn date_time_format(loc Locale, opts DateTimeFormatOptions) !DateTimeFormat 
 	} else {
 		opts.numbering_system
 	}
-	if numbering != 'latn' && numbering != 'arabext' {
+	if !is_supported_numbering_system(numbering) {
 		return locale_error(.unknown_numbering_system, 'unsupported numbering system: "${numbering}"')
 	}
-	pattern := resolve_pattern(data, opts)!
+	mut pattern := resolve_pattern(data, opts)!
+	mut cycle := loc.hour_cycle
+	mut explicit := true
+	if hc := opts.hour_cycle {
+		cycle = hc
+	} else if h12 := opts.hour12 {
+		cycle = if h12 { HourCycle.h12 } else { HourCycle.h23 }
+	} else {
+		explicit = false
+	}
+	if explicit {
+		pattern = apply_hour_cycle(pattern, cycle)
+	}
 	parts := parse_pattern(pattern) or { return locale_error(.invalid_pattern, err.msg()) }
 	return DateTimeFormat{
 		locale:           loc
 		calendar:         calendar
 		pattern:          pattern
 		numbering_system: numbering
+		hour_cycle:       hour_cycle_of_pattern(pattern) or { cycle }
 		parts:            parts
 	}
 }
@@ -267,16 +468,14 @@ pub fn (f DateTimeFormat) format_zoned_date_time(z time.ZonedDateTime) !string {
 		pdt.time.nanosecond(), z.offset_seconds()!)
 }
 
-// format_fields formats a date and time with the compiled pattern.
-// `fields` is the date in the format's calendar, `hour` to `nanosecond` are the
-// wall-clock time, and `offset_seconds` is the UTC offset used by zone fields.
-pub fn (f DateTimeFormat) format_fields(fields time.DateFields, hour int, minute int, second int, nanosecond int, offset_seconds int) string {
-	data := locale_data(f.locale.language, f.calendar) or {
+// field_context collects the resolved data and the field values of a format.
+fn (f DateTimeFormat) field_context(fields time.DateFields, hour int, minute int, second int, nanosecond int, offset_seconds int) FieldContext {
+	data := locale_data(f.locale.language, f.locale.region, f.locale.script, f.calendar) or {
 		LocaleData{
 			language: f.locale.language
 		}
 	}
-	ctx := FieldContext{
+	return FieldContext{
 		locale:         f.locale
 		data:           data
 		calendar:       f.calendar
@@ -288,6 +487,13 @@ pub fn (f DateTimeFormat) format_fields(fields time.DateFields, hour int, minute
 		nanosecond:     nanosecond
 		offset_seconds: offset_seconds
 	}
+}
+
+// format_fields formats a date and time with the compiled pattern.
+// `fields` is the date in the format's calendar, `hour` to `nanosecond` are the
+// wall-clock time, and `offset_seconds` is the UTC offset used by zone fields.
+pub fn (f DateTimeFormat) format_fields(fields time.DateFields, hour int, minute int, second int, nanosecond int, offset_seconds int) string {
+	ctx := f.field_context(fields, hour, minute, second, nanosecond, offset_seconds)
 	mut out := strings.new_builder(64)
 	for part in f.parts {
 		if part.literal {

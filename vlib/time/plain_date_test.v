@@ -78,6 +78,8 @@ fn test_dst_gap_and_overlap() {
 	overlap := i64(days_from_civil(2024, 11, 3)) * seconds_per_day + 1 * seconds_per_hour + 30 * seconds_per_minute
 	earlier := ny.resolve_local(overlap, .earlier)!
 	later := ny.resolve_local(overlap, .later)!
+	compatible := ny.resolve_local(overlap, .compatible)!
+	assert compatible == earlier
 	assert later - earlier == seconds_per_hour
 	ny.resolve_local(overlap, .reject) or { assert err.msg().contains('ambiguous') }
 }

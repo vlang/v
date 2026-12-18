@@ -71,6 +71,25 @@ pub fn (i Instant) until(other Instant) Duration {
 		i.nanosecond)
 }
 
+// since returns the exact duration from other to this instant.
+pub fn (i Instant) since(other Instant) Duration {
+	return -i.until(other)
+}
+
+// round rounds the instant to a clock unit.
+// Rounding is limited to instants within about 285 years of the epoch, so
+// seconds * 1e9 fits in i64.
+pub fn (i Instant) round(opts RoundOptions) !Instant {
+	if i.seconds > 9_000_000_000 || i.seconds < -9_000_000_000 {
+		return calendar_error(.out_of_range, 'instant is too large to round to that unit')
+	}
+	total := i.seconds * 1_000_000_000 + i.nanosecond
+	rounded := round_nanoseconds(total, opts.smallest_unit, opts.increment,
+		opts.rounding_mode)
+	return instant_from_unix(floor_div(rounded, 1_000_000_000), int(floor_mod(rounded,
+		1_000_000_000)))
+}
+
 // equals compares the exact instant.
 pub fn (i Instant) equals(other Instant) bool {
 	return i.seconds == other.seconds && i.nanosecond == other.nanosecond
