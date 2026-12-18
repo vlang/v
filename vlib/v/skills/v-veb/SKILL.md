@@ -174,11 +174,15 @@ For HTML that does not need veb, `$html('page.html')` returns a trusted
 `html.Html` and HTML-escapes every `${...}` interpolation; import
 `x.templating.html` to use it. `html.Html` is a nominal struct: use `.str()` to get
 the underlying string and `html.raw(...)` to construct a trusted value. Every template
-is a function: a template whose first line is `@params` declares parameters, and one
-without `@params` takes no arguments and cannot see the caller's locals.
-`@html('partial.html', args)` composes typed partials. `$html`
-rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so write
-real tags and use `@html` for composition.
+is a function: a template whose header has `@params` declares parameters, and one
+without `@params` takes no arguments and cannot see the caller's locals. Templates
+have their own type context: `builtin`, an implicit `import x.templating.html as html`,
+and their own header `@import`s, but not caller imports, globals, or locals. Put
+template-local imports before the first content line (`@import math`,
+`@import views as v`, `@import web.models { Page }`); they resolve relative to the
+template file, not the caller. `@html('partial.html', args)` composes typed partials.
+`$html` rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so
+write real tags and use `@html` for composition.
 
 ## Validation
 
