@@ -4833,6 +4833,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_returns(node flat.Node, lo
 
 // A parallel worker may check a caller before the function that builds the array.
 // Recognize a single local with fresh storage, appended to and returned at the end.
+// When the elements own storage, the local must start empty or with fresh elements,
+// and every appended value must be fresh too.
 fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node) bool {
 	if fn_node.children_count < 2 {
 		return false
@@ -4846,6 +4848,7 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 		return false
 	}
 	mut declared := false
+	mut elems_need_proof := false
 	for i in 0 .. fn_node.children_count - 1 {
 		child := tc.a.child_node(&fn_node, i)
 		if child.kind == .decl_assign && child.children_count == 2
@@ -4856,16 +4859,57 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 				return false
 			}
 			typ := unalias_type(tc.resolve_type(rhs))
-			if typ !is Array || typ.elem_type is Unknown
-				|| tc.ownership_type_requires_destruction(typ.elem_type) {
+			if typ !is Array || typ.elem_type is Unknown {
+				return false
+			}
+			// The caller frees the elements with the array, so each one must be new
+			// storage that nothing else keeps.
+			elems_need_proof = tc.ownership_type_requires_destruction(typ.elem_type)
+			if elems_need_proof && !tc.ownership_prescan_array_starts_empty(rhs)
+				&& !tc.ownership_prescan_fresh_array_element(rhs, map[string]Type{}) {
 				return false
 			}
 			declared = true
 		} else if !tc.ownership_array_uses_only_append(*child, result.value, declared) {
 			return false
+		} else if elems_need_proof && !tc.ownership_prescan_appends_are_fresh(*child, result.value) {
+			return false
 		}
 	}
 	return declared
+}
+
+// ownership_prescan_array_starts_empty reports `[]T{}` or `[]T{cap: n}`: an array
+// with no elements.
+fn (tc &TypeChecker) ownership_prescan_array_starts_empty(id flat.NodeId) bool {
+	node := tc.a.node(tc.ownership_unwrap_expr(id))
+	if node.kind != .array_init {
+		return false
+	}
+	for i in 0 .. node.children_count {
+		field := tc.a.child_node(node, i)
+		if field.kind != .field_init || field.value != 'cap' {
+			return false
+		}
+	}
+	return true
+}
+
+// ownership_prescan_appends_are_fresh reports whether every `name << value` in
+// `node` appends a value that ownership_prescan_fresh_array_element proves new.
+fn (mut tc TypeChecker) ownership_prescan_appends_are_fresh(node flat.Node, name string) bool {
+	if node.kind == .infix && node.op == .left_shift && node.children_count == 2 {
+		lhs := tc.a.child_node(&node, 0)
+		if lhs.kind == .ident && lhs.value == name {
+			return tc.ownership_prescan_fresh_array_element(tc.a.child(&node, 1), map[string]Type{})
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !tc.ownership_prescan_appends_are_fresh(*tc.a.child_node(&node, i), name) {
+			return false
+		}
+	}
+	return true
 }
 
 // An earlier return, alias or reassignment invalidates the freshness proof.
@@ -5452,6 +5496,23 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 		return true
 	}
 	if node.kind == .string_literal {
+		return true
+	}
+	if node.kind == .struct_init && unalias_type(tc.resolve_type(id)) is Struct {
+		// A struct literal is new storage when every field value it sets is.
+		for i in 0 .. node.children_count {
+			mut value_id := tc.a.child(node, i)
+			field := tc.a.node(value_id)
+			if field.kind == .field_init {
+				if field.children_count != 1 {
+					return false
+				}
+				value_id = tc.a.child(field, 0)
+			}
+			if !tc.ownership_prescan_fresh_array_element(value_id, local_types) {
+				return false
+			}
+		}
 		return true
 	}
 	if node.kind == .call && tc.ownership_prescan_builtin_fresh_string_call(*node, local_types) {
