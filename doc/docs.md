@@ -2333,6 +2333,26 @@ entry and insert a zero value first when the key is absent. The key is evaluated
 For nested maps, initialize the outer entry before updating a field through its inner map.
 A lookup for a missing outer key produces a temporary map. Assigning a field through that
 lookup discards the write. Assign the inner map at the outer key first to retain the update.
+
+```v
+struct Counter {
+mut:
+	count int
+}
+
+fn main() {
+	mut counters := map[string]map[string]Counter{}
+	counters['group']['item'].count = 21
+	assert 'group' !in counters
+
+	counters['group'] = {
+		'item': Counter{}
+	}
+	counters['group']['item'].count = 21
+	assert counters['group']['item'].count == 21
+}
+```
+
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
 
