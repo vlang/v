@@ -8931,6 +8931,10 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.tok == .name && p.lit == 'embed_file' {
 		return p.parse_embed_file_expr(dollar_pos)
 	}
+	if p.tok == .name && p.lit in ['embed_dir', 'embed_files'] {
+		is_glob := p.lit == 'embed_files'
+		return p.parse_embed_dir_expr(dollar_pos, is_glob)
+	}
 	if p.tok == .name && p.lit == 'vml' {
 		return p.parse_removed_vml_expr(dollar_pos)
 	}
@@ -18671,9 +18675,9 @@ fn (mut p Parser) peek_starts_comptime_fn_call() bool {
 
 // comptime_builtin_call_names are the `$name(...)` forms built into the
 // language; any other `$name(...)` calls a compile-time function.
-const comptime_builtin_call_names = ['comptime', 'd', 'res', 'env', 'embed_file', 'vml', 'zero',
-	'new', 'tmpl', 'html', 'veb', 'if', 'for', 'match', 'compile_error', 'compile_warn',
-	'compile_notice', 'dbg', 'pkgconfig', 'struct', 'else']
+const comptime_builtin_call_names = ['comptime', 'd', 'res', 'env', 'embed_file', 'embed_dir',
+	'embed_files', 'vml', 'zero', 'new', 'tmpl', 'html', 'veb', 'if', 'for', 'match', 'compile_error',
+	'compile_warn', 'compile_notice', 'dbg', 'pkgconfig', 'struct', 'else']
 
 fn (mut p Parser) parse_type_name_bytes() string {
 	if p.starts_comptime_type() {

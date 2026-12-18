@@ -2196,6 +2196,9 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	if g.tok == .name && g.lit == 'embed_file' {
 		return g.read_comptime_embed_file()!
 	}
+	if g.tok == .name && g.lit in ['embed_dir', 'embed_files'] {
+		return g.unsupported('`\$${g.lit}` is not supported by the fastc backend')
+	}
 	g.expect(.key_if)!
 	condition := g.parse_comptime_or()!
 	g.expect(.lcbr)!

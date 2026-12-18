@@ -10840,6 +10840,53 @@ Use the returned value: discarding `$embed_file` as a statement is an error, inc
 when it is the fallback value of an unused `or` expression with nested `or` blocks.
 Passing it as a call argument consumes the value, even when the call has an `or` block.
 
+#### `$embed_dir` and `$embed_files`
+
+`$embed_dir(<path>)` embeds a whole directory, recursively, and returns an
+[EmbeddedFS](https://modules.vlang.io/v.embed_file.html#EmbeddedFS), a read-only
+filesystem of the embedded files:
+
+```v ignore
+import io.fs
+import v.embed_file
+
+const assets = $embed_dir('assets')
+
+fn main() {
+	logo := fs.read_file(assets, 'images/logo.png')!
+	println(logo.len)
+	for entry in fs.read_dir(assets, 'images')! {
+		println(entry.name())
+	}
+}
+```
+
+`$embed_files(<pattern>...)` embeds the files matching one or more glob patterns
+instead. `*`, `?` and `[...]` match within one path element, like `path.match`,
+and a whole `**` element matches any number of elements. A pattern that names a
+directory matches everything below it. The filesystem is rooted at the common
+literal prefix of the patterns.
+
+```v ignore
+const web = $embed_files('web/**/*.html', 'web/**/*.css')
+```
+
+Paths are relative to the source file, and support the same `@VEXEROOT`,
+`@VMODROOT`, `@DIR`, `$d` and `$env` compile time parts as `$embed_file`.
+
+Names starting with `.` or `_` are skipped, including their subdirectories. Pass
+`all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
+non-regular files are skipped.
+
+As with `$embed_file`, a development build stores the absolute paths and reads
+the contents from disk on first use; `-prod` (and portable `-os cross` output)
+embeds the bytes. The list of files is fixed at build time in both: a file added
+to the directory needs a rebuild, while an edited file is re-read in development
+builds.
+
+`EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
+`StatFS` and `SubFS`), so every `io.fs` helper works with it.
+
 #### `$tmpl` for embedding and parsing V template files
 
 V has a simple template language for text and html templates, and they can easily
