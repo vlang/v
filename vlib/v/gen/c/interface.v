@@ -2782,16 +2782,12 @@ fn (mut g FlatGen) interface_pointer_str_expr(base_type types.Type, expr string,
 
 fn (mut g FlatGen) interface_optional_str_expr(base_type types.Type, expr string, mut stack []InterfaceStringifyVisit) ?string {
 	clean_base := g.interface_unaliased_type(base_type)
-	value := '(${expr}).value'
-	inner := if base_type is types.Interface && !g.is_ierror_type_name(base_type.source_type_id()) {
-		g.interface_dynamic_str_expr(base_type, value, true, mut stack) or {
-			g.interface_str_lit('<option value>')
-		}
-	} else {
-		g.interface_implicit_str_expr(base_type, value, clean_base is types.String, mut stack) or {
-			g.interface_str_lit('<option value>')
-		}
-	}
+	inner := g.interface_implicit_str_expr(base_type, '(${expr}).value',
+		clean_base is types.String, mut stack) or { g.interface_str_lit('<option value>') }
+	return g.interface_wrap_option_str(expr, inner)
+}
+
+fn (mut g FlatGen) interface_wrap_option_str(expr string, inner string) string {
 	some := g.interface_str_plus(g.interface_str_plus(g.interface_str_lit('Option('), inner),
 		g.interface_str_lit(')'))
 	return '((${expr}).ok ? ${some} : ${g.interface_str_lit('Option(none)')})'

@@ -4424,6 +4424,18 @@ fn (mut g FlatGen) gen_assert_value_string(id flat.NodeId) {
 		return
 	}
 	mut stack := []InterfaceStringifyVisit{}
+	if typ is types.OptionType {
+		base := typ.base_type
+		if base is types.Interface && !g.is_ierror_type_name(base.source_type_id()) {
+			// Assertions can inspect an option that never held any interface value.
+			// Emit printers only for concrete values the program actually boxed.
+			inner := g.interface_dynamic_str_expr(base, '(${expr}).value', true, mut stack) or {
+				g.interface_str_lit('<option value>')
+			}
+			g.write(g.interface_wrap_option_str(expr, inner))
+			return
+		}
+	}
 	value := g.interface_implicit_str_expr(typ, expr, false, mut stack) or {
 		g.interface_str_lit('<value>')
 	}
