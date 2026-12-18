@@ -59,6 +59,23 @@ pub mut:
 	y_max    int
 }
 
+// free_glyf_outline releases the outline's point, flag and contour arrays.
+// The outline is empty afterwards; call it only on an outline nothing else
+// shares. It is not a free method, so the outline type gains no destructor.
+@[manualfree]
+fn free_glyf_outline(mut o GlyfOutline) {
+	unsafe {
+		o.xs.free()
+		o.ys.free()
+		o.on_curve.free()
+		o.end_pts.free()
+	}
+	o.xs = []int{}
+	o.ys = []int{}
+	o.on_curve = []bool{}
+	o.end_pts = []int{}
+}
+
 // n_points answers how many points the outline holds.
 pub fn (o &GlyfOutline) n_points() int {
 	return o.xs.len
@@ -78,13 +95,37 @@ pub fn (f &Face) glyph_outline(gid u16) !GlyfOutline {
 	if !f.sfnt.has(tag_glyf) || !f.sfnt.has(tag_loca) {
 		return error('glyf: the font has no TrueType outlines (CFF fonts are read by the CFF reader)')
 	}
-	glyf := f.sfnt.table_data(tag_glyf)
-	loca := f.sfnt.table_data(tag_loca)
-	start, stop := glyf_loca_range(loca, f.loca_is_long(), int(gid), f.num_glyphs)!
+	// The tables go straight into the calls as views of the font data. Under
+	// -ownership a view bound to a local is copied first, which would copy the
+	// whole glyf table for every glyph.
+	g0, g1 := f.sfnt.table_span(tag_glyf)
+	l0, l1 := f.sfnt.table_span(tag_loca)
+	start, stop := glyf_loca_range(f.sfnt.data[l0..l1], f.loca_is_long(), int(gid), f.num_glyphs)!
 	if start == stop {
 		return GlyfOutline{}
 	}
-	return glyf_resolve(glyf, loca, f.loca_is_long(), f.num_glyphs, int(gid), 0)
+	return glyf_resolve(f.sfnt.data[g0..g1], f.sfnt.data[l0..l1], f.loca_is_long(), f.num_glyphs,
+		int(gid), 0)
+}
+
+// glyf_has reports whether n bytes at off lie inside data. The glyf readers
+// read their tables through these helpers rather than a Reader: a Reader
+// holding a view of the font data would copy the table under -ownership.
+@[inline]
+fn glyf_has(data []u8, off int, n int) bool {
+	return off >= 0 && n >= 0 && off + n <= data.len
+}
+
+// glyf_u8 reads the byte at off, or zero past the end.
+@[inline]
+fn glyf_u8(data []u8, off int) u8 {
+	return if glyf_has(data, off, 1) { data[off] } else { 0 }
+}
+
+// glyf_i16 reads the big-endian signed 16-bit value at off.
+@[inline]
+fn glyf_i16(data []u8, off int) i16 {
+	return i16(u16_be(data, off))
 }
 
 // glyf_loca_range answers where one glyph's bytes sit inside `glyf`: the
@@ -100,12 +141,11 @@ fn glyf_loca_range(loca []u8, long bool, gid int, num_glyphs int) !(int, int) {
 	if loca.len < need {
 		return error('glyf: loca holds ${loca.len} bytes, no entries for gid ${gid}')
 	}
-	r := new_reader(loca)
-	start := if long { int(r.u32_at(gid * 4)) } else { int(r.u16_at(gid * 2)) * 2 }
+	start := if long { int(u32_be(loca, gid * 4)) } else { int(u16_be(loca, gid * 2)) * 2 }
 	stop := if long {
-		int(r.u32_at((gid + 1) * 4))
+		int(u32_be(loca, (gid + 1) * 4))
 	} else {
-		int(r.u16_at((gid + 1) * 2)) * 2
+		int(u16_be(loca, (gid + 1) * 2)) * 2
 	}
 	if start > stop {
 		return error('glyf: gid ${gid} range runs backwards (${start}..${stop})')
@@ -128,14 +168,13 @@ fn glyf_resolve(glyf []u8, loca []u8, long bool, num_glyphs int, gid int, depth 
 	if start < 0 || stop > glyf.len {
 		return error('glyf: gid ${gid} range [${start}..${stop}] is outside the ${glyf.len}-byte table')
 	}
-	r := new_reader(glyf)
-	ncont := int(r.i16_at(start))
+	ncont := int(glyf_i16(glyf, start))
 	if ncont == 0 {
 		return GlyfOutline{
-			x_min: int(r.i16_at(start + 2))
-			y_min: int(r.i16_at(start + 4))
-			x_max: int(r.i16_at(start + 6))
-			y_max: int(r.i16_at(start + 8))
+			x_min: int(glyf_i16(glyf, start + 2))
+			y_min: int(glyf_i16(glyf, start + 4))
+			x_max: int(glyf_i16(glyf, start + 6))
+			y_max: int(glyf_i16(glyf, start + 8))
 		}
 	}
 	if ncont > 0 {
@@ -156,18 +195,18 @@ fn glyf_f2dot14(v i16) f64 {
 // The deltas accumulate from zero — each point is stored as its distance
 // from the last — and the on-curve bit rides along in the flags. Bounds are
 // checked at every step: a truncated glyph is refused, never half-read.
+@[manualfree]
 fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
-	r := new_reader(glyf)
-	ncont := int(r.i16_at(start))
+	ncont := int(glyf_i16(glyf, start))
 	if ncont <= 0 {
 		return error('glyf: simple glyph at ${start} claims ${ncont} contours')
 	}
-	if !r.has(start + 10, ncont * 2 + 2) {
+	if !glyf_has(glyf, start + 10, ncont * 2 + 2) {
 		return error('glyf: glyph header overruns its ${stop - start} bytes')
 	}
 	mut ends := []int{len: ncont}
 	for i in 0 .. ncont {
-		ends[i] = int(r.u16_at(start + 10 + i * 2))
+		ends[i] = int(u16_be(glyf, start + 10 + i * 2))
 	}
 	npoints := ends[ncont - 1] + 1
 	if npoints <= 0 {
@@ -179,24 +218,24 @@ fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
 		}
 	}
 	ilen_at := start + 10 + ncont * 2
-	ilen := int(r.u16_at(ilen_at))
+	ilen := int(u16_be(glyf, ilen_at))
 	mut pos := ilen_at + 2 + ilen
 	if pos < 0 || pos > stop {
 		return error('glyf: glyph instructions overrun the outline')
 	}
 	mut flags := []u8{cap: npoints}
 	for flags.len < npoints {
-		if !r.has(pos, 1) {
+		if !glyf_has(glyf, pos, 1) {
 			return error('glyf: glyph flags overrun the outline')
 		}
-		f := r.u8_at(pos)
+		f := glyf_u8(glyf, pos)
 		pos++
 		flags << f
 		if f & 0x08 != 0 {
-			if !r.has(pos, 1) {
+			if !glyf_has(glyf, pos, 1) {
 				return error('glyf: glyph flag repeat overruns the outline')
 			}
-			rep := int(r.u8_at(pos))
+			rep := int(glyf_u8(glyf, pos))
 			pos++
 			for _ in 0 .. rep {
 				flags << f
@@ -211,10 +250,10 @@ fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
 	for i in 0 .. npoints {
 		f := flags[i]
 		if f & 0x02 != 0 {
-			if !r.has(pos, 1) {
+			if !glyf_has(glyf, pos, 1) {
 				return error('glyf: glyph x deltas overrun the outline')
 			}
-			d := f64(r.u8_at(pos))
+			d := f64(glyf_u8(glyf, pos))
 			pos++
 			if f & 0x10 != 0 {
 				x += d
@@ -222,10 +261,10 @@ fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
 				x -= d
 			}
 		} else if f & 0x10 == 0 {
-			if !r.has(pos, 2) {
+			if !glyf_has(glyf, pos, 2) {
 				return error('glyf: glyph x deltas overrun the outline')
 			}
-			x += f64(r.i16_at(pos))
+			x += f64(glyf_i16(glyf, pos))
 			pos += 2
 		}
 		xs[i] = x
@@ -235,10 +274,10 @@ fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
 	for i in 0 .. npoints {
 		f := flags[i]
 		if f & 0x04 != 0 {
-			if !r.has(pos, 1) {
+			if !glyf_has(glyf, pos, 1) {
 				return error('glyf: glyph y deltas overrun the outline')
 			}
-			d := f64(r.u8_at(pos))
+			d := f64(glyf_u8(glyf, pos))
 			pos++
 			if f & 0x20 != 0 {
 				y += d
@@ -246,25 +285,33 @@ fn glyf_read_simple(glyf []u8, start int, stop int) !GlyfOutline {
 				y -= d
 			}
 		} else if f & 0x20 == 0 {
-			if !r.has(pos, 2) {
+			if !glyf_has(glyf, pos, 2) {
 				return error('glyf: glyph y deltas overrun the outline')
 			}
-			y += f64(r.i16_at(pos))
+			y += f64(glyf_i16(glyf, pos))
 			pos += 2
 		}
 		ys[i] = y
 	}
 	mut out := GlyfOutline{
-		x_min:   int(r.i16_at(start + 2))
-		y_min:   int(r.i16_at(start + 4))
-		x_max:   int(r.i16_at(start + 6))
-		y_max:   int(r.i16_at(start + 8))
-		end_pts: ends
+		x_min:    int(glyf_i16(glyf, start + 2))
+		y_min:    int(glyf_i16(glyf, start + 4))
+		x_max:    int(glyf_i16(glyf, start + 6))
+		y_max:    int(glyf_i16(glyf, start + 8))
+		end_pts:  ends
+		xs:       []int{cap: npoints}
+		ys:       []int{cap: npoints}
+		on_curve: []bool{cap: npoints}
 	}
 	for i in 0 .. npoints {
 		out.xs << var_ot_round(xs[i])
 		out.ys << var_ot_round(ys[i])
 		out.on_curve << flags[i] & 0x01 != 0
+	}
+	unsafe {
+		flags.free()
+		xs.free()
+		ys.free()
 	}
 	return out
 }
@@ -298,20 +345,27 @@ pub mut:
 // re-based onto the growing point list. The header box is the composite's
 // own — the font states it, so it is reported, not recomputed.
 fn glyf_read_composite(glyf []u8, loca []u8, long bool, num_glyphs int, start int, stop int, depth int) !GlyfOutline {
-	r := new_reader(glyf)
 	mut out := GlyfOutline{
-		x_min: int(r.i16_at(start + 2))
-		y_min: int(r.i16_at(start + 4))
-		x_max: int(r.i16_at(start + 6))
-		y_max: int(r.i16_at(start + 8))
+		x_min: int(glyf_i16(glyf, start + 2))
+		y_min: int(glyf_i16(glyf, start + 4))
+		x_max: int(glyf_i16(glyf, start + 6))
+		y_max: int(glyf_i16(glyf, start + 8))
+	}
+	// The point lists grow once per component. Without a garbage collector a
+	// grown buffer is only released when the array is marked unshared.
+	unsafe {
+		out.xs.flags.set(.noslices)
+		out.ys.flags.set(.noslices)
+		out.on_curve.flags.set(.noslices)
+		out.end_pts.flags.set(.noslices)
 	}
 	mut p := start + 10
 	for {
-		if !r.has(p, 4) {
+		if !glyf_has(glyf, p, 4) {
 			return error('glyf: composite at ${start} component header overruns the outline')
 		}
-		flags := r.u16_at(p)
-		comp := int(r.u16_at(p + 2))
+		flags := u16_be(glyf, p)
+		comp := int(u16_be(glyf, p + 2))
 		p += 4
 		mut c := GlyfComponent{
 			gid: comp
@@ -319,67 +373,67 @@ fn glyf_read_composite(glyf []u8, loca []u8, long bool, num_glyphs int, start in
 		words := flags & 0x0001 != 0
 		is_xy := flags & 0x0002 != 0
 		if words && is_xy {
-			if !r.has(p, 4) {
+			if !glyf_has(glyf, p, 4) {
 				return error('glyf: composite at ${start} arguments overrun the outline')
 			}
-			c.dx = f64(r.i16_at(p))
-			c.dy = f64(r.i16_at(p + 2))
+			c.dx = f64(glyf_i16(glyf, p))
+			c.dy = f64(glyf_i16(glyf, p + 2))
 			p += 4
 		} else if words {
-			if !r.has(p, 4) {
+			if !glyf_has(glyf, p, 4) {
 				return error('glyf: composite at ${start} arguments overrun the outline')
 			}
 			c.anchor = true
-			c.first = int(r.u16_at(p))
-			c.second = int(r.u16_at(p + 2))
+			c.first = int(u16_be(glyf, p))
+			c.second = int(u16_be(glyf, p + 2))
 			p += 4
 		} else if is_xy {
-			if !r.has(p, 2) {
+			if !glyf_has(glyf, p, 2) {
 				return error('glyf: composite at ${start} arguments overrun the outline')
 			}
-			rawx := int(r.u8_at(p))
-			rawy := int(r.u8_at(p + 1))
+			rawx := int(glyf_u8(glyf, p))
+			rawy := int(glyf_u8(glyf, p + 1))
 			c.dx = f64(if rawx >= 128 { rawx - 256 } else { rawx })
 			c.dy = f64(if rawy >= 128 { rawy - 256 } else { rawy })
 			p += 2
 		} else {
-			if !r.has(p, 2) {
+			if !glyf_has(glyf, p, 2) {
 				return error('glyf: composite at ${start} arguments overrun the outline')
 			}
 			c.anchor = true
-			c.first = int(r.u8_at(p))
-			c.second = int(r.u8_at(p + 1))
+			c.first = int(glyf_u8(glyf, p))
+			c.second = int(glyf_u8(glyf, p + 1))
 			p += 2
 		}
 		// The arguments come before the transform in the stream, and
 		// reading the transform first shifts every component after it.
 		// Exactly one transform form is present when any is.
 		if flags & 0x0008 != 0 {
-			if !r.has(p, 2) {
+			if !glyf_has(glyf, p, 2) {
 				return error('glyf: composite at ${start} scale overruns the outline')
 			}
-			s := glyf_f2dot14(r.i16_at(p))
+			s := glyf_f2dot14(glyf_i16(glyf, p))
 			p += 2
 			c.has_xform = true
 			c.a = s
 			c.d = s
 		} else if flags & 0x0040 != 0 {
-			if !r.has(p, 4) {
+			if !glyf_has(glyf, p, 4) {
 				return error('glyf: composite at ${start} scale overruns the outline')
 			}
 			c.has_xform = true
-			c.a = glyf_f2dot14(r.i16_at(p))
-			c.d = glyf_f2dot14(r.i16_at(p + 2))
+			c.a = glyf_f2dot14(glyf_i16(glyf, p))
+			c.d = glyf_f2dot14(glyf_i16(glyf, p + 2))
 			p += 4
 		} else if flags & 0x0080 != 0 {
-			if !r.has(p, 8) {
+			if !glyf_has(glyf, p, 8) {
 				return error('glyf: composite at ${start} transform overruns the outline')
 			}
 			c.has_xform = true
-			c.a = glyf_f2dot14(r.i16_at(p))
-			c.b = glyf_f2dot14(r.i16_at(p + 2))
-			c.c = glyf_f2dot14(r.i16_at(p + 4))
-			c.d = glyf_f2dot14(r.i16_at(p + 6))
+			c.a = glyf_f2dot14(glyf_i16(glyf, p))
+			c.b = glyf_f2dot14(glyf_i16(glyf, p + 2))
+			c.c = glyf_f2dot14(glyf_i16(glyf, p + 4))
+			c.d = glyf_f2dot14(glyf_i16(glyf, p + 6))
 			p += 8
 		}
 		c.scaled = flags & 0x0800 != 0
@@ -390,8 +444,8 @@ fn glyf_read_composite(glyf []u8, loca []u8, long bool, num_glyphs int, start in
 	}
 	// Instructions, when the last component names them, ride at the very
 	// end: a count plus that many bytes, skipped rather than executed.
-	if r.has(p, 2) {
-		n := int(r.u16_at(p))
+	if glyf_has(glyf, p, 2) {
+		n := int(u16_be(glyf, p))
 		p += 2
 		if p + n <= stop {
 			p += n
@@ -405,8 +459,12 @@ fn glyf_read_composite(glyf []u8, loca []u8, long bool, num_glyphs int, start in
 // (the MS way every corpus font uses), the offset through the transform
 // when the font asks for the Apple way, or the anchor alignment when the
 // arguments named points. Anchor indices that name no point are corruption.
+@[manualfree]
 fn glyf_apply_component(mut out GlyfOutline, glyf []u8, loca []u8, long bool, num_glyphs int, c GlyfComponent, depth int) ! {
-	sub := glyf_resolve(glyf, loca, long, num_glyphs, c.gid, depth + 1)!
+	mut sub := glyf_resolve(glyf, loca, long, num_glyphs, c.gid, depth + 1)!
+	defer {
+		free_glyf_outline(mut sub)
+	}
 	if sub.xs.len == 0 {
 		return
 	}
@@ -466,5 +524,9 @@ fn glyf_apply_component(mut out GlyfOutline, glyf []u8, loca []u8, long bool, nu
 	out.on_curve << sub.on_curve
 	for e in sub.end_pts {
 		out.end_pts << base + e
+	}
+	unsafe {
+		fx.free()
+		fy.free()
 	}
 }

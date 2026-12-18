@@ -308,25 +308,25 @@ fn test_struct_equality_compares_nested_aggregates_through_helpers() {
 	compile := os.exec([struct_eq_vexe, '-nocache', '-o', c_file, src])
 	assert compile.exit_code == 0, compile.output
 	c := os.read_file(c_file) or { panic(err) }
-	tree := struct_eq_c_function(c, '__v3_struct_eq_Tree__v3_program')
-	branch := struct_eq_c_function(c, '__v3_struct_eq_Branch__v3_program')
-	leaf := struct_eq_c_function(c, '__v3_struct_eq_Leaf__v3_program')
+	tree := struct_eq_c_function(c, '__v_struct_eq_Tree__v_program')
+	branch := struct_eq_c_function(c, '__v_struct_eq_Branch__v_program')
+	leaf := struct_eq_c_function(c, '__v_struct_eq_Leaf__v_program')
 	assert tree.len > 0, 'missing Tree helper'
 	assert branch.len > 0, 'missing Branch helper'
 	assert leaf.len > 0, 'missing Leaf helper'
 	// Helpers take both structs by reference instead of copying them.
-	assert c.contains('bool __v3_struct_eq_Tree__v3_program(main__Tree* __struct_eq_a, main__Tree* __struct_eq_b)')
+	assert c.contains('bool __v_struct_eq_Tree__v_program(main__Tree* __struct_eq_a, main__Tree* __struct_eq_b)')
 	// Each helper compares its own fields and calls the helper of a nested struct
 	// instead of expanding the nested fields again.
-	assert tree.contains('__v3_struct_eq_Branch__v3_program(')
+	assert tree.contains('__v_struct_eq_Branch__v_program(')
 	assert !tree.contains('values') && !tree.contains('tags')
-	assert branch.contains('__v3_struct_eq_Leaf__v3_program(')
+	assert branch.contains('__v_struct_eq_Leaf__v_program(')
 	assert !branch.contains('values')
 	assert leaf.contains('values')
 	// A flat struct stays inline, and a struct compared only in an unused
 	// function gets no helper.
-	assert !c.contains('__v3_struct_eq_Point')
-	assert !c.contains('__v3_struct_eq_NeverCompared')
+	assert !c.contains('__v_struct_eq_Point')
+	assert !c.contains('__v_struct_eq_NeverCompared')
 }
 
 fn test_struct_equality_through_helpers_keeps_deep_semantics() {
@@ -349,7 +349,7 @@ fn test_struct_equality_through_helpers_keeps_deep_semantics() {
 // producers retain it in an error branch so storage-borrow analysis cannot prove
 // that their arguments never escape.
 fn test_mut_address_arg_keeps_scalar_result_locals_on_the_stack() {
-	root := os.join_path(os.vtmp_dir(), 'v3_mut_address_arg_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mut_address_arg_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -516,7 +516,7 @@ fn main() {
 // modules: the controller embeds an app struct that embeds a generic middleware
 // struct declared in a third module.
 fn test_generic_mut_param_promoted_method_through_embedded_fields() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_mut_param_receiver_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_mut_param_receiver_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	os.mkdir(os.join_path(dir, 'veblite'))!
@@ -781,15 +781,15 @@ fn test_c_flag_target_filter_keeps_host_linux_and_drops_wasm() {
 	$if !linux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_c_flag_target_filter_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_flag_target_filter_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_c_flag_target_filter_input.v')
+	src := os.join_path(root, 'v_c_flag_target_filter_input.v')
 	os.write_file(src,
 		"#flag linux -ldl\n#flag termux -L/data/data/com.termux/files/usr/lib -liconv\n#flag qnx qnx_should_not_leak\n#flag haiku haiku_should_not_leak\n#flag serenity serenity_should_not_leak\n#flag vinix vinix_should_not_leak\n#flag wasm32_emscripten --embed-file @VEXEROOT/README.md@/README.md\nfn main() {\n\tprintln('flag-filter-ok')\n}\n") or {
 		panic(err)
 	}
-	bin := os.join_path(root, 'v3_c_flag_target_filter_input')
+	bin := os.join_path(root, 'v_c_flag_target_filter_input')
 	compile := os.exec([@VEXE, '-showcc', '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert compile.output.contains('-ldl'), compile.output
@@ -811,15 +811,15 @@ fn test_c_flag_target_filter_drops_termux_off_termux() {
 	$if termux {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_c_flag_termux_filter_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_flag_termux_filter_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_c_flag_termux_filter_input.v')
+	src := os.join_path(root, 'v_c_flag_termux_filter_input.v')
 	os.write_file(src,
 		"#flag termux termux_should_not_leak_to_linker\nfn main() {\n\tprintln('termux-filter-ok')\n}\n") or {
 		panic(err)
 	}
-	bin := os.join_path(root, 'v3_c_flag_termux_filter_input')
+	bin := os.join_path(root, 'v_c_flag_termux_filter_input')
 	compile := os.exec([@VEXE, '-showcc', '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('termux_should_not_leak_to_linker'), compile.output
@@ -833,15 +833,15 @@ fn test_objective_c_flags_are_applied_to_standalone_build() {
 	$if !macos {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_objective_c_flag_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_objective_c_flag_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_objective_c_flag_input.v')
+	src := os.join_path(root, 'v_objective_c_flag_input.v')
 	os.write_file(src,
 		"#flag darwin -fobjc-arc\n#flag darwin -lobjc\n#include <objc/message.h>\ntype Msg = fn (voidptr, voidptr) voidptr\nfn C.objc_msgSend(obj voidptr, sel voidptr) voidptr\nfn main() {\n\t_ := unsafe { Msg(C.objc_msgSend) }\n\tprintln('objc-flag-ok')\n}\n") or {
 		panic(err)
 	}
-	bin := os.join_path(root, 'v3_objective_c_flag_input')
+	bin := os.join_path(root, 'v_objective_c_flag_input')
 	compile := os.exec([@VEXE, '-no-memory-limit', '-showcc', '-b', 'c', '-o', bin, '${src}'])
 	assert compile.exit_code == 0, compile.output
 	cc_lines := compile.output.split_into_lines().filter(it.starts_with('  > ') && !it.starts_with('  > mv '))
@@ -860,7 +860,7 @@ fn test_direct_objective_c_source_flag_skips_tcc() {
 	$if !macos {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_direct_objective_c_source_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_direct_objective_c_source_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'shim.m'), '@interface V3DirectObjectiveC
@@ -869,7 +869,7 @@ fn test_direct_objective_c_source_flag_skips_tcc() {
 @implementation V3DirectObjectiveC
 + (int)answer { return 69; }
 @end
-int v3_direct_objective_c_answer(void) { return [V3DirectObjectiveC answer]; }
+int v_direct_objective_c_answer(void) { return [V3DirectObjectiveC answer]; }
 ') or {
 		panic(err)
 	}
@@ -879,10 +879,10 @@ int v3_direct_objective_c_answer(void) { return [V3DirectObjectiveC answer]; }
 #flag @DIR/shim.m
 #flag darwin -lobjc
 
-fn C.v3_direct_objective_c_answer() int
+fn C.v_direct_objective_c_answer() int
 
 fn main() {
-	println(C.v3_direct_objective_c_answer())
+	println(C.v_direct_objective_c_answer())
 }
 ') or {
 		panic(err)

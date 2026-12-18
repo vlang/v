@@ -61,6 +61,64 @@ fn test_c_directive_environment_macros_are_expanded() {
 	assert c_include_arg('"\$env(\'${name}\')/include/header.h"', '', '') == '"v3-sdk/include/header.h"'
 }
 
+fn test_c_directive_env_path_with_spaces_stays_a_single_argument() {
+	name := 'V3_C_DIRECTIVE_ENV_SPACED_TEST'
+	old_value := os.getenv(name)
+	was_set := name in os.environ()
+	defer {
+		if was_set {
+			os.setenv(name, old_value, true)
+		} else {
+			os.unsetenv(name)
+		}
+	}
+	value := os.join_path(os.vtmp_dir(), 'sdk with spaces')
+	os.setenv(name, value, true)
+
+	args := c_flag_args("-I\$env('${name}')/include -L\$env('${name}')/lib", '', '', pref.host_target())
+	assert args == ['-I${value}/include', '-L${value}/lib'], args.str()
+	quoted := c_flag_args('-I"\$env(\'${name}\')/include" -lm', '', '', pref.host_target())
+	assert quoted == ['-I${value}/include', '-lm'], quoted.str()
+	marker := "\$env('${name}')"
+	os.setenv(name, marker, true)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == ['-I${marker}']
+	assert c_flag_args("-I\$env('bad-name')", '', '', pref.host_target()) == []
+	os.unsetenv(name)
+	assert c_flag_args('-I${marker}', '', '', pref.host_target()) == []
+}
+
+fn test_c_directive_env_value_inside_first_existing_is_not_quoted() {
+	name := 'V3_C_DIRECTIVE_ENV_FIRST_EXISTING_TEST'
+	old_value := os.getenv(name)
+	was_set := name in os.environ()
+	root := os.join_path(os.vtmp_dir(), 'c_directive_first_existing_${os.getpid()}')
+	defer {
+		if was_set {
+			os.setenv(name, old_value, true)
+		} else {
+			os.unsetenv(name)
+		}
+		os.rmdir_all(root) or {}
+	}
+	target := pref.host_target()
+	mut dir_names := ['sdk with spaces']
+	$if !windows {
+		dir_names << 'sdk\\back'
+	}
+	for dir_name in dir_names {
+		value := os.join_path(root, dir_name)
+		os.mkdir_all(os.join_path(value, 'inc')) or { panic(err) }
+		os.setenv(name, value, true)
+		inc := '${value}/inc'
+		args := c_flag_args("-I \$first_existing(\$env('${name}')/inc, /nonexistent_v3_dir)", '',
+			'', target)
+		assert args == ['-I', inc], args.str()
+		when_args := c_flag_args("-I \$when_first_existing(/nonexistent_v3_dir, \$env('${name}')/inc)",
+			'', '', target)
+		assert when_args == ['-I', inc], when_args.str()
+	}
+}
+
 fn test_c_flag_default_define_macros_stay_single_arguments() {
 	target := pref.host_target()
 	assert c_flag_args("-DNUMBER=\$d('N', 1234 ) ##", '', '', target) == [
@@ -245,7 +303,7 @@ fn test_c_directive_arch_aliases_use_canonical_targets() {
 }
 
 fn test_split_relative_c_flag_paths_resolve_from_source_directory() {
-	source_dir := os.join_path(os.vtmp_dir(), 'v3_split_c_flag_paths', 'source')
+	source_dir := os.join_path(os.vtmp_dir(), 'v_split_c_flag_paths', 'source')
 	source_file := os.join_path(source_dir, 'main.v')
 	include_dir := os.real_path(os.join_path(source_dir, 'include dir'))
 	lib_dir := os.real_path(os.join_path(source_dir, 'lib'))
@@ -286,15 +344,43 @@ fn test_c_flag_existing_path_macros() {
 	]
 }
 
+fn test_cross_c_flag_keeps_the_target_path_of_missing_first_existing_paths() {
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_c_flag_${os.getpid()}')
+	os.rmdir_all(dir) or {}
+	os.mkdir_all(dir) or { panic(err) }
+	defer {
+		os.rmdir_all(dir) or {}
+	}
+	missing := os.join_path(dir, 'missing', 'libfoo.a')
+	other := os.join_path(dir, 'other', 'libfoo.a')
+	present := os.join_path(dir, 'libbar.a')
+	os.write_file(present, '') or { panic(err) }
+	host := pref.host_target()
+	// Paths that exist only on the target: the first one is kept for the target's link.
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${other}')", '', ''),
+		'', '', host) == [missing]
+	assert c_flag_args(c_cross_flag_text("-L/x \$first_existing('${missing}') -lm", '', ''),
+		'', '', host) == ['-L/x', missing, '-lm']
+	// A path that exists here is still chosen the usual way.
+	assert c_cross_flag_text("\$first_existing('${missing}', '${present}')", '', '') == "\$first_existing('${missing}', '${present}')"
+	assert c_flag_args(c_cross_flag_text("\$first_existing('${missing}', '${present}')",
+		'', ''), '', '', host) == [present]
+	// `\$when_first_existing` still drops a flag whose paths are all missing.
+	assert c_cross_flag_text("\$when_first_existing('${missing}')", '', '') == "\$when_first_existing('${missing}')"
+	assert c_flag_args(c_cross_flag_text("\$when_first_existing('${missing}')", '', ''),
+		'', '', host).len == 0
+	assert c_cross_flag_text('-lgc', '', '') == '-lgc'
+}
+
 fn test_disabled_c_flag_does_not_expand_existing_path_macros() {
 	target := pref.target_from('macos', 'arm64') or { panic(err) }
-	missing := os.join_path(os.vtmp_dir(), 'v3_disabled_c_flag_missing_${os.getpid()}')
+	missing := os.join_path(os.vtmp_dir(), 'v_disabled_c_flag_missing_${os.getpid()}')
 	os.rmdir_all(missing) or {}
 	assert c_flag_args("linux \$first_existing('${missing}')", '', '', target).len == 0
 }
 
 fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_objective_c_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_objective_c_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -324,7 +410,7 @@ fn test_cache_native_input_language_detects_implicit_objective_c_sources() {
 }
 
 fn test_cache_native_input_language_reports_source_language() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -377,7 +463,7 @@ fn test_cache_native_input_language_reports_source_language() {
 // Darwin header directives select Objective-C without opening the headers, while
 // other targets keep using C. This keeps the cache probe and final compile aligned.
 fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_language_header_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_language_header_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -422,7 +508,7 @@ fn test_cache_native_inputs_language_uses_objective_c_for_darwin_headers() {
 }
 
 fn test_termux_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_termux_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_termux_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -440,7 +526,7 @@ fn test_termux_comptime_branch_uses_canonical_target() {
 }
 
 fn test_emscripten_comptime_branch_uses_canonical_target() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_emscripten_comptime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_emscripten_comptime_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -483,7 +569,7 @@ fn test_cross_directive_target_prefix_conditions() {
 }
 
 fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
-	dir := os.join_path(os.vtmp_dir(), 'v3_cross_headers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_cross_headers_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	header := os.join_path(dir, 'outer.h')
@@ -501,7 +587,7 @@ fn test_cross_c_keeps_local_headers_for_the_c_compiler() ! {
 // Windows. The include scan never sees those, so they need their own collection or a cached
 // build keeps running against a stale amalgamation.
 fn test_native_flag_inputs_are_collected() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_inputs_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_inputs_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -525,7 +611,7 @@ fn test_native_flag_inputs_are_collected() {
 // Only files are inputs: a library name, an option, and a path that does not exist must not
 // be reported, or every lookup would stat something that is never there and count it changed.
 fn test_native_flag_inputs_ignore_options_and_missing_paths() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_native_flag_skips_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_native_flag_skips_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -554,7 +640,7 @@ fn test_c_flag_start_markers_are_stripped() {
 	assert !commented_at_start
 	assert c_flag_args('-DFIRST@START_DEFINES', '', '', target) == ['-DFIRST']
 	assert c_flag_args('-I/opt/include@START_OTHERS', '', '', target) == ['-I/opt/include']
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_path_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_path_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -594,7 +680,7 @@ fn test_c_flag_start_markers_promote_unmarked_duplicates() {
 // A start marker must not hide a linked object file, which ships no header, so its
 // `fn C.` declarations still need their generated prototypes.
 fn test_c_flag_start_markers_keep_linked_object_files() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_marker_object_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_marker_object_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -613,7 +699,7 @@ fn test_c_flag_start_markers_keep_linked_object_files() {
 }
 
 fn test_c_flag_linkage_uses_resolved_target_arguments() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_linkage_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_linkage_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -656,7 +742,7 @@ fn test_c_flag_library_options_ignore_path_and_macro_operands() {
 }
 
 fn assert_c_flag_directive_order(main_flags string, sys_flags string, expected []string) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_c_flag_start_markers_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_c_flag_start_markers_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(os.join_path(dir, 'sys')) or { panic(err) }
 	defer {

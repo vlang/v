@@ -8,7 +8,7 @@ import os
 import rand
 import v.cmdexec
 
-const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v3_ordered_comparison_${rand.ulid()}')
+const ordered_test_dir = os.join_path(os.vtmp_dir(), 'v_ordered_comparison_${rand.ulid()}')
 
 const ordered_ops = ['<', '>', '<=', '>=']
 

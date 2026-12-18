@@ -64,18 +64,30 @@ struct OcPt {
 // a contour with no on-curve point after implied midpoints is refused rather
 // than guessed at.
 pub fn quad_to_cubic(o &GlyfOutline) ![]CffOp {
+	return glyf_quad_to_cubic(*o)
+}
+
+// glyf_quad_to_cubic is quad_to_cubic for an outline passed by value. A
+// caller holding the outline in a local passes it as it is: taking its
+// address would move the local to the heap, once per glyph.
+@[manualfree]
+fn glyf_quad_to_cubic(o GlyfOutline) ![]CffOp {
 	if o.xs.len != o.ys.len || o.xs.len != o.on_curve.len {
 		return error('outline_conv: ${o.xs.len} xs, ${o.ys.len} ys and ${o.on_curve.len} on-curve flags disagree')
 	}
 	n := o.xs.len
-	mut ops := []CffOp{}
+	// At most one op per point plus a move and a close per contour, so the
+	// list never grows: without a garbage collector a grown buffer leaks.
+	mut ops := []CffOp{cap: n + 2 * o.end_pts.len}
 	mut begin := 0
 	for end in o.end_pts {
 		if end < begin || end >= n {
 			return error('outline_conv: contour end ${end} is outside 0..${n}')
 		}
-		part := oc_contour(o, begin, end) or { return err }
+		mut part := oc_contour(o, begin, end) or { return err }
 		ops << part
+		// The ops moved into ops with their points; only the list is left.
+		unsafe { part.free() }
 		begin = end + 1
 	}
 	if begin != n {
@@ -89,7 +101,8 @@ pub fn quad_to_cubic(o &GlyfOutline) ![]CffOp {
 // after expansion every off-curve point has an on-curve successor. The ring is
 // rotated so its last point is the first on-curve point in glyf order — the
 // start fontTools' TTGlyph.draw selects — and then walked once around.
-fn oc_contour(o &GlyfOutline, begin int, end int) ![]CffOp {
+@[manualfree]
+fn oc_contour(o GlyfOutline, begin int, end int) ![]CffOp {
 	count := end - begin + 1
 	if count <= 0 {
 		return []CffOp{}
@@ -113,6 +126,7 @@ fn oc_contour(o &GlyfOutline, begin int, end int) ![]CffOp {
 		}
 	}
 	if first < 0 {
+		unsafe { ring.free() }
 		return error('outline_conv: a contour has no on-curve point, implied or stored')
 	}
 	mut rot := []OcPt{cap: ring.len}
@@ -125,7 +139,13 @@ fn oc_contour(o &GlyfOutline, begin int, end int) ![]CffOp {
 	// The rotation ends at the first on-curve point; oc_walk treats that last
 	// entry as the contour start and never draws it.
 	rot << ring[first]
-	return oc_walk(rot)
+	unsafe { ring.free() }
+	ops := oc_walk(rot) or {
+		unsafe { rot.free() }
+		return err
+	}
+	unsafe { rot.free() }
+	return ops
 }
 
 // oc_walk emits one op per segment of a rotated ring whose last point is the
@@ -134,7 +154,8 @@ fn oc_contour(o &GlyfOutline, begin int, end int) ![]CffOp {
 fn oc_walk(ring []OcPt) ![]CffOp {
 	last := ring.len - 1
 	start := ring[last]
-	mut ops := []CffOp{}
+	// A move, at most one op per remaining point, and a close.
+	mut ops := []CffOp{cap: ring.len + 2}
 	ops << CffOp{
 		kind: .move_to
 		pts:  [f64(var_ot_round(start.x)), f64(var_ot_round(start.y))]

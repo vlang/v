@@ -360,6 +360,9 @@ fn test_to_plaintext_blockquote_footnotes_share_global_order() {
 	assert text.contains('[1] note body')
 }
 
+const test_list_indents = [' ', '  ', '   ']!
+const test_bullet_markers = ['-', '*', '+']!
+
 fn test_indented_list_item_is_not_nested() {
 	// an indented list item is still one item: the marker must be matched
 	// after the item's own indentation, not re-parsed as a nested list.
@@ -367,8 +370,8 @@ fn test_indented_list_item_is_not_nested() {
 	assert to_html('  - item') == '<ul>\n<li>item</li>\n</ul>\n'
 	assert to_html('  1. item') == '<ol>\n<li>item</li>\n</ol>\n'
 	assert to_html('- item') == '<ul>\n<li>item</li>\n</ul>\n'
-	for spaces in [' ', '  ', '   '] {
-		for marker in ['-', '*', '+'] {
+	for spaces in test_list_indents {
+		for marker in test_bullet_markers {
 			assert to_html('${spaces}${marker} item') == '<ul>\n<li>item</li>\n</ul>\n'
 		}
 		assert to_html('${spaces}1) item') == '<ol>\n<li>item</li>\n</ol>\n'
@@ -427,37 +430,46 @@ fn test_linkify_follows_the_gfm_boundaries_of_a_url() {
 	assert md.convert('see https://vlang.io: it') == '<p>see <a href="https://vlang.io">https://vlang.io</a>: it</p>\n'
 }
 
+const test_invalid_unicode_entities = ['&#0;', '&#x0;', '&#55296;', '&#xDFFF;', '&#1114112;',
+	'&#9999999;', '&#x110000;', '&#xFFFFFF;']!
+
 fn test_numeric_entities_replace_invalid_unicode_values() {
-	for source in ['&#0;', '&#x0;', '&#55296;', '&#xDFFF;', '&#1114112;', '&#9999999;', '&#x110000;',
-		'&#xFFFFFF;'] {
+	for source in test_invalid_unicode_entities {
 		assert to_html(source) == '<p>�</p>\n', source
 	}
 	assert to_html('&#1114111; &#x10FFFF;') == '<p>${rune(0x10ffff)} ${rune(0x10ffff)}</p>\n'
 	assert to_html('&#0000065; &#x000041; &#X000041;') == '<p>A A A</p>\n'
 }
 
+const test_malformed_numeric_entities = ['&#00000065;', '&#11141110;', '&#x0000041;', '&#x1000000;',
+	'&#;', '&#x;', '&#-1;', '&#+65;', '&#xG;', '&#12z;', '&# 65;', '&#65', '&#x41']!
+
 fn test_numeric_entity_digit_limits_and_malformed_controls() {
-	for source in ['&#00000065;', '&#11141110;', '&#x0000041;', '&#x1000000;', '&#;', '&#x;', '&#-1;',
-		'&#+65;', '&#xG;', '&#12z;', '&# 65;', '&#65', '&#x41'] {
+	for source in test_malformed_numeric_entities {
 		assert to_html(source) == '<p>${source.replace('&', '&amp;')}</p>\n', source
 	}
 }
 
+const test_valid_uri_schemes = ['ab:', 'http:', 'a+.-:', 'abcdefghijklmnopqrstuvwxyzabcdef:']!
+const test_invalid_uri_schemes = ['a:', 'abcdefghijklmnopqrstuvwxyzabcdefg:', '1a:', 'a_:', ':']!
+
 fn test_uri_autolinks_allow_empty_payload_and_validate_schemes() {
-	for source in ['ab:', 'http:', 'a+.-:', 'abcdefghijklmnopqrstuvwxyzabcdef:'] {
+	for source in test_valid_uri_schemes {
 		assert to_html('<${source}>') == '<p><a href="${source}">${source}</a></p>\n', source
 	}
-	for source in ['a:', 'abcdefghijklmnopqrstuvwxyzabcdefg:', '1a:', 'a_:', ':'] {
+	for source in test_invalid_uri_schemes {
 		assert to_html('<${source}>') == '<p>&lt;${source}&gt;</p>\n', source
 	}
 }
+
+const test_autolink_controls = [u8(1), u8(11), u8(31), u8(127)]!
 
 fn test_uri_autolinks_reject_ascii_controls() {
 	for c in 0 .. 33 {
 		assert try_autolink('<ab:${u8(c).ascii_str()}payload>') == -1, c.str()
 	}
 	assert try_autolink('<ab:${u8(127).ascii_str()}payload>') == -1
-	for c in [u8(1), u8(11), u8(31), u8(127)] {
+	for c in test_autolink_controls {
 		control := c.ascii_str()
 		assert to_html('<ab:${control}payload>') == '<p>&lt;ab:${control}payload&gt;</p>\n'
 	}
@@ -722,8 +734,11 @@ fn test_walk_reports_true_when_it_visits_everything() {
 // new_node / append_child / text_content
 // ---------------------------------------------------------------------
 
+const test_node_kinds = [NodeKind.document, .heading, .paragraph, .text, .emphasis, .strong,
+	.code_span]!
+
 fn test_new_node_has_the_requested_kind_and_no_children() {
-	for kind in [NodeKind.document, .heading, .paragraph, .text, .emphasis, .strong, .code_span] {
+	for kind in test_node_kinds {
 		mut node := new_node(kind)
 		assert node.kind == kind
 		assert node.children.len == 0
@@ -774,20 +789,24 @@ fn test_text_content_concatenates_descendants_in_document_order() {
 	assert strong.text_content() == 'b'
 }
 
+const test_leaf_kinds = [NodeKind.text, .code_span, .raw_html]!
+
 fn test_text_content_of_a_leaf_node_is_its_literal() {
 	// Measured: `text`, `code_span` and `raw_html` are the three kinds the
 	// match arm treats as leaves.
-	for kind in [NodeKind.text, .code_span, .raw_html] {
+	for kind in test_leaf_kinds {
 		mut node := new_node(kind)
 		node.literal = 'x'
 		assert node.text_content() == 'x'
 	}
 }
 
+const test_container_kinds = [NodeKind.document, .heading, .paragraph, .emphasis]!
+
 fn test_text_content_of_a_childless_container_is_empty() {
 	// Measured: the `else` arm builds a string from the children, so a
 	// container with none yields the empty string rather than a literal.
-	for kind in [NodeKind.document, .heading, .paragraph, .emphasis] {
+	for kind in test_container_kinds {
 		assert new_node(kind).text_content() == ''
 	}
 }

@@ -22,6 +22,31 @@ first in the statement. Pagination without an explicit order uses the first sele
 for `DISTINCT` queries. Use `alternative: true` with `orm_table_gen` for the SQL Server
 `IF NOT EXISTS (... sysobjects ...)` table-creation guard.
 
+## Full SQL queries
+
+`sql db { ... }` supports nested SQL constructs in addition to the flat CRUD forms.
+The compiler lowers these to an `orm.SqlQuery` plan, rendered by dialect-aware
+generators that keep bind parameters in SQL order:
+
+```v ignore
+rows := sql db {
+    select title from Item where id in (select from Item order by random() limit 1)
+}!
+```
+
+Supported: `IN`/`NOT IN` and `EXISTS` subqueries, scalar subqueries, no-arg functions
+in `ORDER BY` (e.g. `random()`), nested `LIMIT`/`OFFSET`, `GROUP BY`, `HAVING`,
+`UNION`/`UNION ALL`/`INTERSECT`/`EXCEPT`, and derived tables in `JOIN`. Subqueries can
+nest to any depth. Drivers opt in by implementing the optional `orm.PlanConnection`
+interface; `db.sqlite`, `db.pg` and `db.mysql` do so. For MySQL and MariaDB, `random()`
+is written as `RAND()`, and an `IN`/`NOT IN` subquery with `LIMIT` or `OFFSET` is wrapped
+in a derived table, since they reject `LIMIT` there. The plan types live in
+`vlib/orm/sqlplan.v`, the renderer in `vlib/orm/sqlrender.v`.
+
+With a current tenant and global tenant filtering enabled, these drivers apply the filter
+to a copy of each single-table plan. They reject joins, set operations, CTEs and subqueries
+because nested sources lack independent tenant metadata.
+
 ## Deprecation notice: orm_fn
 
 > [!WARNING]

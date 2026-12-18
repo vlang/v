@@ -34,7 +34,7 @@ fn encode[T](mut out []u8, val T) bool {
 			_ = encode(mut out, unwrap(val))
 		}
 	} $else $if T is $pointer {
-		if voidptr(val) == unsafe { nil } {
+		if voidptr(val) == nil {
 			_ = push(mut out, 'null')
 		} else {
 			_ = encode(mut out, *val)
@@ -385,7 +385,7 @@ fn is_none[T](val T) bool {
 @[inline]
 fn is_nil[T](val T) bool {
 	$if T is $pointer {
-		return voidptr(val) == unsafe { nil }
+		return voidptr(val) == nil
 	}
 	return false
 }
@@ -396,7 +396,7 @@ fn is_empty[T](val T) bool {
 	$if T is $option {
 		return val == none || is_empty(unwrap(val))
 	} $else $if T is $pointer {
-		return voidptr(val) == unsafe { nil }
+		return voidptr(val) == nil
 	} $else $if T.unaliased_typ is string {
 		return string(val) == ''
 	} $else $if T.unaliased_typ is bool {
@@ -406,7 +406,7 @@ fn is_empty[T](val T) bool {
 	} $else $if T.unaliased_typ is $array || T.unaliased_typ is $map {
 		return val.len == 0
 	} $else $if T.unaliased_typ is $enum {
-		return val == unsafe { T(0) }
+		return val == T(0)
 	} $else $if T.unaliased_typ is $struct {
 		return val == T{}
 	}

@@ -14,7 +14,7 @@ const markused_source_type_builtin_ierror = flat.source_type_id('builtin.IError'
 const markused_source_type_i128 = flat.source_type_id('i128')
 const markused_source_type_u128 = flat.source_type_id('u128')
 const markused_source_type_float_literal = flat.source_type_id('float literal')
-const markused_source_type_closure_runtime = flat.source_type_id('__v3_builtin_closure_runtime')
+const markused_source_type_closure_runtime = flat.source_type_id('__v_builtin_closure_runtime')
 const markused_source_type_veb_result = flat.source_type_id('veb.Result')
 
 // library_seeds are the functions that every program keeps, whatever it calls.
@@ -36,17 +36,17 @@ const core_runtime_seeds = ['__new_array', '__new_array_noscan', 'array.get', 'a
 	'map_eq_int_16', 'map_clone_int_4', 'map_clone_int_8', 'map_clone_int_16', 'map_free_nop']
 
 const lowered_runtime_seeds = ['new_array_from_c_array_aligned', 'new_array_from_c_array',
-	'new_array_from_c_array_noscan', 'array.set', 'array.push_many', 'array.insert', 'array.insert_many',
-	'array.prepend', 'array.reverse', 'array.slice', 'array.slice_ni', 'string.substr_ni',
-	'array.pop_left', 'array.clone', 'array.delete', 'array.ensure_cap', 'string.==', 'string.<',
-	'string.free', 'string.all_before', 'string.all_before_last', 'string.all_after',
-	'string.all_after_last', 'string.substr', 'string__substr', 'u8.vstring', 'u8.vstring_with_len',
-	'u8.vbytes', 'charptr.vstring', 'charptr.vstring_with_len', 'byteptr.vstring',
-	'byteptr.vstring_with_len', 'byteptr.vbytes', 'voidptr.vbytes', '[]rune.string', 'map.set',
-	'map.exists', 'map.get', 'map.get_check', 'map.get_and_set', 'map.delete', 'map.clone', 'map.clear',
-	'map.keys', 'map.values', 'map.reserve', 'map_map_eq', 'memdup', 'memdup_align',
-	'strings.Builder.write_ptr', 'strings.Builder.write_runes', 'strings.Builder.free',
-	'strconv.format_int', 'strconv.format_uint', 'strconv.Dec32.get_string_32',
+	'new_array_from_c_array_noscan', 'array.set', 'array.push_many', 'array.push_string_bytes',
+	'array.insert', 'array.insert_many', 'array.prepend', 'array.reverse', 'array.slice',
+	'array.slice_ni', 'string.substr_ni', 'array.pop_left', 'array.clone', 'array.delete',
+	'array.ensure_cap', 'string.==', 'string.<', 'string.free', 'string.all_before',
+	'string.all_before_last', 'string.all_after', 'string.all_after_last', 'string.substr',
+	'string__substr', 'u8.vstring', 'u8.vstring_with_len', 'u8.vbytes', 'charptr.vstring',
+	'charptr.vstring_with_len', 'byteptr.vstring', 'byteptr.vstring_with_len', 'byteptr.vbytes',
+	'voidptr.vbytes', '[]rune.string', 'map.set', 'map.exists', 'map.get', 'map.get_check',
+	'map.get_and_set', 'map.delete', 'map.clone', 'map.clear', 'map.keys', 'map.values', 'map.reserve',
+	'map_map_eq', 'memdup', 'memdup_align', 'strings.Builder.write_ptr', 'strings.Builder.write_runes',
+	'strings.Builder.free', 'strconv.format_int', 'strconv.format_uint', 'strconv.Dec32.get_string_32',
 	'strconv.Dec64.get_string_64', 'bool.str', 'int.str', 'u64.str', 'rune.str', 'string.+', 'ptr_str',
 	'os.join_path_single', 'panic', 'u8.is_letter', 'u8.is_capital', 'string.is_capital',
 	'string.to_lower_ascii', 'rune.to_lower', 'Array_u8__bytestr', 'Array_u8__hex', 'data_to_hex_string',
@@ -1252,6 +1252,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 	if !trivial_literal_output && needs_closure_runtime {
 		enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+		enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 		enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 	}
 	if !trivial_literal_output {
@@ -1584,6 +1585,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 			if mvs := tc.method_values_by_fn[node_key] {
 				enqueue(seed_tc.closure_runtime_name('closure.closure_init'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_create_with_data'), mut used, mut queue)
+				enqueue(seed_tc.closure_runtime_name('closure.closure_create_in_pool'), mut used, mut queue)
 				enqueue(seed_tc.closure_runtime_name('closure.closure_try_destroy'), mut used, mut queue)
 				for mkey in mvs {
 					enqueue(mkey, mut used, mut queue)
@@ -2466,11 +2468,11 @@ fn valid_symbol_name(name string) bool {
 }
 
 fn markused_generated_c_helper_name(name string) bool {
-	return name in ['string__plus', 'v3_c_lit', 'array__get', 'sum_type_index',
-		'sum_type_index_resolved', 'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved',
-		'c.FlatGen.sum_type_index', 'c.FlatGen.sum_type_index_resolved',
-		'v.gen.c.FlatGen.sum_type_index', 'v.gen.c.FlatGen.sum_type_index_resolved',
-		'c__FlatGen__sum_type_index', 'c__FlatGen__sum_type_index_resolved']
+	return name in ['string__plus', 'v_c_lit', 'array__get', 'sum_type_index', 'sum_type_index_resolved',
+		'FlatGen.sum_type_index', 'FlatGen.sum_type_index_resolved', 'c.FlatGen.sum_type_index',
+		'c.FlatGen.sum_type_index_resolved', 'v.gen.c.FlatGen.sum_type_index',
+		'v.gen.c.FlatGen.sum_type_index_resolved', 'c__FlatGen__sum_type_index',
+		'c__FlatGen__sum_type_index_resolved']
 }
 
 fn markused_generated_c_helper_aliases(name string) []string {
@@ -3676,11 +3678,19 @@ mut:
 fn enqueue_ownership_drop_roots(tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
 	for type_name_id in tc.ownership_drop_type_names() {
 		type_name := flat.source_type_name(type_name_id)
-		method := if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }
-		enqueue(method, mut used, mut queue)
-		lowered := markused_c_name(method)
-		if lowered != method {
-			enqueue(lowered, mut used, mut queue)
+		mut methods := [if tc.autofree_mode { '${type_name}.free' } else { '${type_name}.drop' }]
+		if tc.autofree_mode
+			&& tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+			// Autofree prefers free(), but the Drop marker's drop() is the fallback
+			// destructor (see ownership_struct_destructor_method).
+			methods << '${type_name}.drop'
+		}
+		for method in methods {
+			enqueue(method, mut used, mut queue)
+			lowered := markused_c_name(method)
+			if lowered != method {
+				enqueue(lowered, mut used, mut queue)
+			}
 		}
 	}
 }
@@ -3911,7 +3921,7 @@ fn (mut scan RuntimeHelpersScan) enqueue_nodes(a &flat.FlatAst, tc &types.TypeCh
 			if needs_closure {
 				scan.closure_runtime_enqueued = true
 				for helper in ['closure.closure_init', 'closure.closure_create_with_data',
-					'closure.closure_try_destroy'] {
+					'closure.closure_create_in_pool', 'closure.closure_try_destroy'] {
 					enqueue(tc.closure_runtime_name(helper), mut used, mut queue)
 				}
 			}
@@ -5389,7 +5399,7 @@ fn (c &CallCollector) node_uses_generics(node &flat.Node, cur_module string, imp
 		return true
 	}
 	if node.kind == .string_literal && node.children_count == 1
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := c.a.child_node(node, 0)
 		return c.type_text_uses_generics(target.source_value_id(), cur_module, imports)
 			|| c.type_text_uses_generics(target.typ, cur_module, imports)

@@ -39,8 +39,18 @@ fn main() {
 }
 ')!
 		for flags in [[]string{}, ['-prod']] {
-			compiled := native_fixture.run('amd64', @VEXE, native_test_compiler, [@VEXE, '-gc',
-				'none', '-nocache', '-b', 'amd64', ...flags, '-o', output, path])
+			compiled := native_fixture.run('amd64', @VEXE, native_test_compiler, [
+				@VEXE,
+				'-gc',
+				'none',
+				'-nocache',
+				'-b',
+				'amd64',
+				...flags,
+				'-o',
+				output,
+				path,
+			])
 			assert compiled.exit_code == 0, compiled.output
 			for i, mode in ['sdiv', 'srem', 'udiv', 'urem', 'div_assign', 'rem_assign'] {
 				expected := if mode in ['srem', 'urem', 'rem_assign'] {
@@ -54,7 +64,10 @@ fn main() {
 				assert !zero.output.contains('done'), zero.output
 				nonzero := os.exec([output, mode, 'nonzero'])
 				assert nonzero.exit_code == 0, nonzero.output
-				assert nonzero.output.split_into_lines() == [['-3', '-1', '3', '1', '-3', '1'][i], 'done'], nonzero.output
+				assert nonzero.output.split_into_lines() == [
+					['-3', '-1', '3', '1', '-3', '1'][i],
+					'done',
+				], nonzero.output
 			}
 		}
 	}

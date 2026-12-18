@@ -68,6 +68,11 @@ pub fn (tc &TypeChecker) records_scope_drops() bool {
 	return false
 }
 
+// ownership_or_body_scope_slots reports no scope-drop slots when ownership checking is disabled.
+pub fn (tc &TypeChecker) ownership_or_body_scope_slots(_ flat.NodeId) int {
+	return -1
+}
+
 pub fn (tc &TypeChecker) ownership_drop_entries_at_scope_exit(_ string, _ string, _ int) []OwnershipDropEntry {
 	return []OwnershipDropEntry{}
 }
@@ -102,8 +107,8 @@ pub fn (tc &TypeChecker) ownership_type_requires_drop(_ Type) bool {
 	return false
 }
 
-// ownership_ierror_string_fields returns no field clones without ownership checking.
-pub fn (tc &TypeChecker) ownership_ierror_string_fields(_ Type) ?[]string {
+// ownership_ierror_clone_fields returns no field clones without ownership checking.
+pub fn (tc &TypeChecker) ownership_ierror_clone_fields(_ Type) ?[]string {
 	return none
 }
 

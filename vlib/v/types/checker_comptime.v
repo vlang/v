@@ -1,5 +1,6 @@
 module types
 
+import orm.schema as orm_schema
 import strconv
 import strings
 import v.errors as compiler_errors
@@ -1088,7 +1089,7 @@ fn (tc &TypeChecker) comptime_static_enum_decl_value_cases(enum_name u32) []Comp
 fn (tc &TypeChecker) comptime_static_enum_decl_value_cases_resolving(enum_name u32, stop_at string, mut resolving map[string]bool) []ComptimeStaticValueCase {
 	mut cur_mod := ''
 	if tc.top_level_idx.len > 0 {
-		indexes := tc.top_level_check_decl_indexes()
+		indexes := unsafe { tc.top_level_check_decl_indexes() }
 		if !isnil(indexes) && indexes.enum_decls_complete {
 			decl := indexes.enum_decls[enum_name] or { return []ComptimeStaticValueCase{} }
 			// The indexed declaration has the spelling `enum_name`, so it matches.
@@ -1544,19 +1545,10 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 				.bit_not { ~value }
 				else { return none }
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the C backend's cast of the operation to its own type.
 			typ := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
-			return comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				comptime_source_type_byte,
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -2194,11 +2186,10 @@ fn (mut tc TypeChecker) check_nonliteral_node(id flat.NodeId) {
 		}
 	}
 	node := tc.a.nodes[idx]
-	if node.kind == .paren && node.value in ['__v3_comptime', '__v3_comptime_value',
-		'__v3_comptime_type'] {
+	if node.kind == .paren && node.value in ['__v_comptime', '__v_comptime_value', '__v_comptime_type'] {
 		// Check every source expression normally, including its call arguments and
 		// generic instances, but do not make compile-time calls runtime dependencies.
-		if node.value == '__v3_comptime_value' && node.children_count == 2 {
+		if node.value == '__v_comptime_value' && node.children_count == 2 {
 			tc.check_node(tc.a.child(&node, 0))
 		}
 		if node.children_count > 0 {
@@ -2456,7 +2447,7 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 }
 
 fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node) {
-	if node.kind == .paren && node.value == '__v3_comptime_d' && node.children_count > 0 {
+	if node.kind == .paren && node.value == '__v_comptime_d' && node.children_count > 0 {
 		default_id := tc.a.child(&node, 0)
 		if tc.a.node(default_id).kind !in [.bool_literal, .char_literal, .float_literal,
 			.string_literal, .int_literal] {
@@ -2710,7 +2701,7 @@ fn (mut tc TypeChecker) check_node_with_children(id flat.NodeId, node flat.Node)
 		if !tc.ownership_aggregate_consumption_deferred(id) {
 			if node.kind == .array_literal {
 				for elem_id in tc.a.children_of(&node) {
-					tc.ownership_consume_expr(elem_id, 'array element', elem_id)
+					tc.ownership_consume_array_literal_element(elem_id)
 				}
 			} else if node.kind == .map_init {
 				for j := 0; j < node.children_count; j += 2 {
@@ -3154,7 +3145,8 @@ fn (mut tc TypeChecker) check_map_literal_element_types(id flat.NodeId, node fla
 			expected_value = declared_map.value_type
 		}
 	} else if expected := tc.expected_context_for_expr(id) {
-		if expected_map := map_type_from_receiver(expected) {
+		context_type := contextual_payload_type(expected) or { expected }
+		if expected_map := map_type_from_receiver(context_type) {
 			expected_key = expected_map.key_type
 			expected_value = expected_map.value_type
 		}
@@ -4074,7 +4066,7 @@ fn (mut tc TypeChecker) assert_side_effect(id flat.NodeId, certain_only bool) ?(
 					recv_type := unalias_and_unwrap_pointer_type(tc.resolve_type(tc.a.child(fn_node, 0)))
 					if (recv_type is Array && checker_builtin_array_method_mutates(fn_node.value))
 						|| (recv_type is Map
-							&& fn_node.value in ['clear', 'delete', 'move', 'reserve']) {
+							&& fn_node.value in ['clear', 'delete', 'move', 'reserve', 'try_put']) {
 						return id, 'a call that modifies its receiver'
 					}
 				}
@@ -4549,7 +4541,8 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', child_id, child.pos)
 			return
 		}
-		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil {
+		if tc.pointer_diagnostic_binding_type_id(child_id, child_type) == flat.source_type_nil
+			|| tc.expr_is_null_pointer_value(child_id) {
 			tc.record_error_at(.assignment_mismatch, 'cannot deference a `nil` pointer', id, tc.node_value_diagnostic_pos(child_id))
 			return
 		}
@@ -5285,6 +5278,22 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 				return
 			}
 		}
+		if !fn_param_is_voidptr_type(target)
+			&& target_name_id !in [flat.source_type_byteptr, flat.source_type_charptr]
+			&& !tc.translated_files[tc.cur_file]
+			&& !tc.cur_file.ends_with('.c.v') {
+			if tc.cast_operand_is_null_pointer(child_id) && tc.unsafe_depth == 0
+				&& !tc.expr_is_inside_unsafe_block(id)
+				&& !tc.expr_is_explicit_unsafe_value(child_id) {
+				kind := if struct_type_from_type(target_base) != none {
+					'a struct pointer'
+				} else {
+					'a pointer'
+				}
+				tc.record_error_at(.assignment_mismatch, 'cannot null cast ${kind}, use ${target_name}(unsafe { nil })', id, tc.cast_expression_diagnostic_pos(node, target_name))
+				return
+			}
+		}
 		// Match the established checker: only raw void pointers require an unsafe cast.
 		// Pointer aliases retain their declared type, and void-pointer aliases are valid
 		// cast targets without an unsafe block.
@@ -5696,6 +5705,56 @@ fn (tc &TypeChecker) container_cast_reinterprets_elems(child_id flat.NodeId, act
 		return !tc.container_elem_types_compatible(clean_actual.elem_type, clean_target.elem_type)
 	}
 	return !tc.type_compatible(clean_actual, clean_target)
+}
+
+// check_embedded_interface_method_conflicts validates all declarations that supply
+// a method, before method lookup collapses them to a single name.
+fn (mut tc TypeChecker) check_embedded_interface_method_conflicts(id flat.NodeId, node flat.Node, iface_id u32) {
+	if tc.interface_embeds.type_ids(iface_id) == none {
+		return
+	}
+	mut pending := [iface_id]
+	mut seen := map[u32]bool{}
+	mut owners := map[string]u32{}
+	for pending.len > 0 {
+		candidate := pending.pop()
+		if seen[candidate] {
+			continue
+		}
+		seen[candidate] = true
+		metadata := tc.interface_metadata_name(candidate)
+		for method in tc.interface_abstract_methods[metadata] or { []string{} } {
+			if owner := owners[method] {
+				if !tc.embedded_interface_method_signatures_match(owner, candidate, method) {
+					tc.record_error_at(.duplicate_decl, 'interface `${node.value}` has conflicting signatures for embedded method `${method}`', id, tc.source_line_declaration_pos(id))
+					return
+				}
+			} else {
+				owners[method] = candidate
+			}
+		}
+		pending << (tc.interface_embeds.type_ids(metadata) or { []u32{} })
+	}
+}
+
+fn (tc &TypeChecker) embedded_interface_method_signatures_match(left u32, right u32, method string) bool {
+	left_key := tc.interface_method_signature_key(left, method) or { return true }
+	right_key := tc.interface_method_signature_key(right, method) or { return true }
+	left_params, left_ret := tc.specialized_interface_method_signature(left, left_key)
+	right_params, right_ret := tc.specialized_interface_method_signature(right, right_key)
+	if left_params.len != right_params.len
+		|| (tc.fn_variadic[left_key] or { false }) != (tc.fn_variadic[right_key] or { false })
+		|| (tc.declaration_param_mutability[left_key] or { []bool{} }) != (tc.declaration_param_mutability[right_key] or { []bool{} })
+		|| (tc.fn_shared_params[left_key] or { []bool{} }) != (tc.fn_shared_params[right_key] or { []bool{} })
+		|| !semantic_types_equal(unalias_type(left_ret), unalias_type(right_ret)) {
+		return false
+	}
+	for i in 1 .. left_params.len {
+		if !semantic_types_equal(unalias_type(left_params[i]), unalias_type(right_params[i])) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (tc &TypeChecker) interface_embedding_exceeds(iface_name_id u32, depth int, mut path map[u32]bool) bool {
@@ -6202,7 +6261,58 @@ fn (mut tc TypeChecker) warn_invalid_enum_cast(id flat.NodeId, node flat.Node, c
 	}
 }
 
+fn (tc &TypeChecker) cast_null_expr_has_runtime_ident(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value.len > 0 {
+		// `C` in `C.NULL` names a module, not a runtime value.
+		if node.value == 'C' {
+			return false
+		}
+		if owner := tc.cur_scope.lookup_owner_id(flat.source_type_id(node.value)) {
+			if !tc.binding_owner_is_global(owner) {
+				return true
+			}
+		}
+		return false
+	}
+	for i in 0 .. node.children_count {
+		if tc.cast_null_expr_has_runtime_ident(tc.a.child(node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
 fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	// A parameter or local shadowing a same-named global const must not fold
+	// as that const: `offset - 1` with `fn address(offset u64)` is a runtime
+	// address, not the const `offset`. Such operands skip the const folds
+	// below, but a local initialized with a literal zero (`b := 0`) still
+	// counts as a null cast through the source-text fallback.
+	has_runtime_ident := tc.cast_null_expr_has_runtime_ident(id)
+	// Compile-time zero expressions such as `1 - 1` are null too, while a
+	// computed address like `u64(buf) + offset` involves a runtime value and
+	// stays allowed for struct pointer targets.
+	if !has_runtime_ident {
+		if value := tc.const_int_expr(id, tc.cur_module, []) {
+			if value != 0 {
+				return false
+			}
+			// The signed fold ignores integer cast widths and signedness, so
+			// `u64(~u32(0)) + 1` wrongly folds to zero. Only treat the operand
+			// as null when wrapping 64-bit evaluation agrees.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
+	}
 	node := tc.checked_node(id) or { return false }
 	if node.kind == .int_literal {
 		return numeric_literal_is_zero(node.value)
@@ -6213,14 +6323,81 @@ fn (tc &TypeChecker) cast_operand_is_zero(id flat.NodeId) bool {
 	if node.kind != .ident || node.value.len == 0 {
 		return false
 	}
-	if value := tc.const_int_value(node.value, []string{}) {
-		return value == 0
+	if !has_runtime_ident {
+		if value := tc.const_int_value(node.value, []string{}) {
+			if value != 0 {
+				return false
+			}
+			// As above, a named const may hold a mistyped nonzero address such as
+			// `u64(~u32(0)) + 1`; confirm with wrapping 64-bit evaluation.
+			if unsigned_value := tc.const_uint_expr(id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
+		}
 	}
 	source := tc.source_for_file(node.pos.id) or { return false }
 	end := int_min(int_max(node.pos.offset, 0), source.len)
 	for needle in ['${node.value} := 0', '${node.value} = 0'] {
 		if source[..end].last_index(needle) != none {
 			return true
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) cast_operand_is_null_pointer(id flat.NodeId) bool {
+	value_id := tc.unwrap_paren_expr_id(id)
+	if !tc.valid_node_id(value_id) {
+		return false
+	}
+	// As above, a runtime identifier shadowing a same-named const must not
+	// fold as that const when deciding a null cast.
+	if tc.cast_null_expr_has_runtime_ident(value_id) {
+		return false
+	}
+	value := tc.a.node(value_id)
+	if value.kind == .selector && value.value == 'NULL' && value.children_count == 1 {
+		base := tc.a.child_node(value, 0)
+		if base.kind == .ident && base.value == 'C' {
+			return true
+		}
+	}
+	if value.kind == .cast_expr && value.children_count == 1
+		&& value.source_value_id() == flat.source_type_voidptr {
+		inner_id := tc.unwrap_paren_expr_id(tc.a.child(value, 0))
+		if !tc.valid_node_id(inner_id) {
+			return false
+		}
+		if tc.is_zero_literal(inner_id) {
+			return true
+		}
+		inner := tc.a.node(inner_id)
+		if inner.kind == .selector && inner.value == 'NULL' && inner.children_count == 1 {
+			base := tc.a.child_node(inner, 0)
+			if base.kind == .ident && base.value == 'C' {
+				return true
+			}
+		}
+		if inner.kind == .ident && inner.value.len > 0 {
+			if const_value := tc.const_int_value(inner.value, []string{}) {
+				if const_value != 0 {
+					return false
+				}
+				if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+					return unsigned_value == 0
+				}
+				return false
+			}
+		}
+		if const_value := tc.const_int_expr(inner_id, tc.cur_module, []) {
+			if const_value != 0 {
+				return false
+			}
+			if unsigned_value := tc.const_uint_expr(inner_id, tc.cur_module, []) {
+				return unsigned_value == 0
+			}
+			return false
 		}
 	}
 	return false
@@ -6730,7 +6907,10 @@ fn (mut tc TypeChecker) check_untyped_integer_literal_overflow(id flat.NodeId) {
 
 fn (tc &TypeChecker) implicit_int_literal_overflows(id flat.NodeId) bool {
 	literal := tc.integer_literal_source(id) or { return false }
-	return integer_literal_exceeds(literal.replace('_', ''), 32, 2_147_483_647, 2_147_483_648, false)
+	// Translated files retain the 32-bit C int range.
+	bits := if tc.node_is_in_translated_file(id) { 32 } else { platform_int_bits() }
+	limit := u64(1) << u64(bits - 1)
+	return integer_literal_exceeds(literal.replace('_', ''), bits, limit - 1, limit, false)
 }
 
 struct IntegerTypeRange {
@@ -7468,7 +7648,7 @@ fn (mut tc TypeChecker) check_comptime_if(id flat.NodeId, node flat.Node) {
 		tc.meta_comptime_branches[int(id)] = -1
 	}
 	metadata := node.generic_params()
-	if metadata.len > 0 && metadata[0] == '__v3_comptime_match' {
+	if metadata.len > 0 && metadata[0] == '__v_comptime_match' {
 		if tc.check_comptime_match_diagnostics(id, node) {
 			return
 		}
@@ -7613,7 +7793,7 @@ fn comptime_cond_has_type_metadata(cond string) bool {
 
 fn (mut tc TypeChecker) check_comptime_match_diagnostics(id flat.NodeId, node flat.Node) bool {
 	metadata := node.generic_params()
-	if metadata.len < 7 || metadata[0] != '__v3_comptime_match' {
+	if metadata.len < 7 || metadata[0] != '__v_comptime_match' {
 		return false
 	}
 	subject := metadata[1]
@@ -10674,6 +10854,10 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	}
 	fallback_id := tc.a.child(&node, 1)
 	outer_expected := tc.expected_context_for_expr(id) or { builtin_void_type }
+	mut or_scope_slot_mark := 0
+	$if ownership ? {
+		or_scope_slot_mark = tc.ownership_scope_slot_mark()
+	}
 	tc.push_scope()
 	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
 		|| int(id) == tc.channel_send_or_expr_id) {
@@ -10694,6 +10878,9 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	tc.expected_expr_id = saved_expected_expr_id
 	tc.expected_expr_type = saved_expected_expr_type
 	tc.pop_scope()
+	$if ownership ? {
+		tc.ownership_record_or_body_scope_slots(fallback_id, or_scope_slot_mark)
+	}
 	mut unsafe_alias_paths := [unsafe_alias_success]
 	mut pointer_alias_paths := [
 		snapshot_pointer_binding_value_keys(pointer_alias_success),
@@ -10881,10 +11068,10 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 	}
 	if source.kind == .ident {
 		// A narrowing that V 0.5.2 did not have keeps the declared Option rules.
-		mut is_v3_only_unwrap := false
+		mut is_v_only_unwrap := false
 		if smart_type := tc.smartcast_type(source_id) {
-			is_v3_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
-			if !is_v3_only_unwrap {
+			is_v_only_unwrap = !tc.is_legacy_redundant_option_unwrap(source_id, *source)
+			if !is_v_only_unwrap {
 				parent_id := tc.direct_parent_id(id)
 				if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 					&& clean_return_type is OptionType {
@@ -10897,7 +11084,7 @@ fn (mut tc TypeChecker) check_option_propagation(id flat.NodeId, source_id flat.
 				return
 			}
 		}
-		if clean_source_type is OptionType || is_v3_only_unwrap {
+		if clean_source_type is OptionType || is_v_only_unwrap {
 			parent_id := tc.direct_parent_id(id)
 			if tc.valid_node_id(parent_id) && tc.a.node(parent_id).kind == .return_stmt
 				&& clean_return_type !is OptionType && !main_allows_propagation {
@@ -11711,6 +11898,7 @@ fn (mut tc TypeChecker) check_sql_expr(id flat.NodeId, node flat.Node) {
 	}
 	tokens := node.value.split(' ')
 	tc.check_sql_orm_constraints(id, node, tokens)
+	tc.check_sql_orm_database_schema(id, node, tokens)
 	if tokens.len > 0 && tokens[0] == 'dynamic'
 		&& tc.check_dynamic_sql_query_data_fields(id, tokens) {
 		return
@@ -11804,6 +11992,401 @@ fn (mut tc TypeChecker) check_sql_orm_constraints(id flat.NodeId, node flat.Node
 		}
 		if field_count == 0 {
 			tc.record_error_at(.assignment_mismatch, 'ORM: select: empty fields in `${table_name}`', id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+		}
+	}
+}
+
+// SqlOrmSchemaValueKind is the family of a V field type, for comparing it with
+// the columns of a database schema snapshot.
+enum SqlOrmSchemaValueKind {
+	integer
+	float
+	boolean
+	string
+	time
+	enum
+	array
+	struct_
+	unknown
+}
+
+// SqlOrmSchemaField is one ORM model field and the database column it maps to.
+struct SqlOrmSchemaField {
+	field_name  string
+	column_name string
+	typ         Type
+	is_option   bool
+	// is_plain is set for scalar columns; relation and foreign key fields are
+	// mapped differently and only checked for the column's existence.
+	is_plain bool
+}
+
+// SqlOrmSchemaFieldRef is a field name used by a statement. is_read is set when
+// the value is selected into the result struct, where a NULL can be dropped.
+struct SqlOrmSchemaFieldRef {
+	name    string
+	is_read bool
+}
+
+// check_sql_orm_database_schema compares a statement with the database schema
+// snapshot given by `-orm-schema`: its table and columns must exist, a nullable
+// column should be an option field, and column and V types should agree.
+fn (mut tc TypeChecker) check_sql_orm_database_schema(id flat.NodeId, node flat.Node, tokens []string) {
+	snapshot := tc.orm_schema or { return }
+	if tokens.len == 0 || tokens[0] == 'dynamic' {
+		// A dynamic statement carries its table and fields in a QueryData variable.
+		return
+	}
+	for table_name in sql_orm_table_names(tokens) {
+		creates := sql_orm_schema_statement_has(tokens, table_name, 'create')
+		if sql_orm_schema_statement_has(tokens, table_name, 'drop') {
+			continue
+		}
+		db_table_name := tc.sql_orm_schema_table_name(table_name)
+		table := snapshot.table(db_table_name) or {
+			if !creates {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: table `${db_table_name}` does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${table_name}', 1, table_name.len))
+			}
+			continue
+		}
+		fields := tc.sql_orm_schema_fields(table_name)
+		mut known := []string{cap: fields.len}
+		mut by_name := map[string]SqlOrmSchemaField{}
+		for field in fields {
+			known << field.field_name
+			if field.field_name !in by_name {
+				by_name[field.field_name] = field
+			}
+			if field.column_name !in by_name {
+				by_name[field.column_name] = field
+			}
+		}
+		refs := if creates {
+			// `create table` does nothing when the table already exists, so every
+			// model field must already be a column, or the table has drifted.
+			known.map(SqlOrmSchemaFieldRef{ name: it, is_read: true })
+		} else {
+			sql_orm_schema_field_refs(tokens, known)
+		}
+		for reference in refs {
+			field := by_name[reference.name] or { continue }
+			column := table.column(field.column_name) or {
+				tc.record_sql_error_at(.unknown_field,
+					'ORM: column `${db_table_name}.${field.column_name}` (field `${field.field_name}`) does not exist in the database schema',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+				continue
+			}
+			if !field.is_plain {
+				continue
+			}
+			if reference.is_read && column.nullable && !field.is_option {
+				tc.record_warning_at(.condition_mismatch,
+					'ORM: column `${db_table_name}.${column.name}` is nullable, but `${field.field_name}` is not an option; a NULL value is dropped and keeps its zero value',
+					id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+			}
+			tc.check_sql_orm_schema_column_type(id, node, reference, field, column, snapshot.dialect)
+		}
+	}
+}
+
+// sql_orm_schema_statement_has reports whether tokens contain
+// `<keyword> table <table_name>`.
+fn sql_orm_schema_statement_has(tokens []string, table_name string, keyword string) bool {
+	for i := 0; i + 2 < tokens.len; i++ {
+		if tokens[i] != keyword || tokens[i + 1] != 'table' {
+			continue
+		}
+		name, _ := sql_checker_table_type_token_from(tokens, i + 2) or { continue }
+		if name == table_name {
+			return true
+		}
+	}
+	return false
+}
+
+// sql_orm_schema_table_name returns the database table name of an ORM model,
+// following `@[table]` and the runtime's lowercase unqualified default.
+fn (tc &TypeChecker) sql_orm_schema_table_name(table_name string) string {
+	table_name_id := flat.source_type_id(table_name)
+	decl_id := tc.source_struct_decl_id_for_name(table_name_id) or {
+		return table_name.to_lower()
+	}
+	if name := tc.declaration_attribute_value(decl_id, 'table') {
+		return name
+	}
+	return flat.source_type_name(flat.source_type_syntax(table_name_id).unqualified()).to_lower()
+}
+
+// sql_orm_schema_fields returns the model fields that are stored as columns.
+fn (tc &TypeChecker) sql_orm_schema_fields(table_name string) []SqlOrmSchemaField {
+	mut fields := []SqlOrmSchemaField{}
+	decl := tc.source_struct_decl_for_name(flat.source_type_id(table_name)) or { return fields }
+	for i in 0 .. decl.children_count {
+		field := tc.a.child_node(&decl, i)
+		if field.kind != .field_decl || orm_field_is_skipped(field) {
+			continue
+		}
+		info := sql_orm_field_type_info(field.typ)
+		if info.is_array || sql_orm_field_is_embedded(field) {
+			// Arrays are stored as relations, and embedded fields flatten into
+			// the table under names this check does not reconstruct.
+			continue
+		}
+		parsed := tc.parse_type(field.typ)
+		clean := unalias_type(parsed)
+		mut field_typ := parsed
+		mut is_option := false
+		if clean is OptionType {
+			is_option = true
+			field_typ = clean.base_type
+		}
+		// A sub-struct field stores the child's primary key in a column named
+		// after the field itself (or its `@[sql: 'name']` override).
+		column_name := sql_orm_schema_field_column_name(field)
+		if tc.sql_orm_field_is_sub_struct(info.base_name) {
+			fields << SqlOrmSchemaField{
+				field_name:  field.value
+				column_name: column_name
+				typ:         field_typ
+				is_option:   is_option
+			}
+			continue
+		}
+		fields << SqlOrmSchemaField{
+			field_name:  field.value
+			column_name: column_name
+			typ:         field_typ
+			is_option:   is_option
+			is_plain:    true
+		}
+	}
+	return fields
+}
+
+// sql_orm_schema_field_column_name returns the `@[sql: 'name']` override of a
+// field, or its V name.
+fn sql_orm_schema_field_column_name(field flat.Node) string {
+	meta := field.generic_params()
+	if meta.len > 1 {
+		for attr in meta[1..] {
+			if attr.all_before(':').trim_space() != 'sql' || !attr.contains(':') {
+				continue
+			}
+			raw := attr.all_after(':').trim_space()
+			// `@[sql: serial]` sets the SQL type; only a quoted value names the column.
+			if raw.len < 2 || (raw[0] != `'` && raw[0] != `"`) {
+				continue
+			}
+			value := raw.trim('\'"')
+			if value != '' && value != '-' {
+				return value
+			}
+		}
+	}
+	return field.value
+}
+
+// sql_orm_schema_field_refs collects the model field names a statement reads or
+// writes: the select list, comparison left sides, order by, and update targets.
+fn sql_orm_schema_field_refs(tokens []string, known []string) []SqlOrmSchemaFieldRef {
+	mut refs := []SqlOrmSchemaFieldRef{}
+	for i := 0; i < tokens.len; i++ {
+		if tokens[i] != 'select' {
+			continue
+		}
+		mut j := i + 1
+		if j < tokens.len && tokens[j] == 'distinct' {
+			j++
+		}
+		if j < tokens.len && tokens[j] == 'from' {
+			for name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name:    name
+					is_read: true
+				}
+			}
+			break
+		}
+		mut depth := 0
+		for j < tokens.len {
+			tok := tokens[j]
+			if depth == 0 && tok == 'from' {
+				break
+			}
+			if tok in ['(', '[', '{'] {
+				depth++
+			} else if tok in [')', ']', '}'] {
+				depth--
+			} else if tok in known && (j == 0 || tokens[j - 1] != '.')
+				&& (j + 1 >= tokens.len || tokens[j + 1] != '(') {
+				// Inside an aggregate call the value is not assigned to the field.
+				refs << SqlOrmSchemaFieldRef{
+					name:    tok
+					is_read: depth == 0
+				}
+			}
+			j++
+		}
+		break
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
+			'ilike'] {
+			continue
+		}
+		if tokens[i] in known {
+			refs << SqlOrmSchemaFieldRef{
+				name: tokens[i]
+			}
+		}
+	}
+	for i := 0; i + 1 < tokens.len; i++ {
+		if tokens[i] != 'order' || tokens[i + 1] != 'by' {
+			continue
+		}
+		for j := i + 2; j < tokens.len; j++ {
+			tok := tokens[j]
+			if tok in ['limit', 'offset', ';'] {
+				break
+			}
+			if tok in known && (j == 0 || tokens[j - 1] != '.') {
+				refs << SqlOrmSchemaFieldRef{
+					name: tok
+				}
+			}
+		}
+		break
+	}
+	for update_idx := 0; update_idx + 3 < tokens.len; update_idx++ {
+		if tokens[update_idx] != 'update' {
+			continue
+		}
+		_, table_end := sql_checker_table_type_token_from(tokens, update_idx + 1) or { continue }
+		if table_end >= tokens.len || tokens[table_end] != 'set' {
+			continue
+		}
+		mut end := table_end + 1
+		mut depth := 0
+		for end < tokens.len {
+			if depth == 0 && tokens[end] in ['where', ';'] {
+				break
+			}
+			if tokens[end] in ['{', '(', '['] {
+				depth++
+			} else if tokens[end] in ['}', ')', ']'] {
+				depth--
+			}
+			end++
+		}
+		for name in sql_update_assignment_fields(tokens[table_end + 1..end]) {
+			if name in known {
+				refs << SqlOrmSchemaFieldRef{
+					name: name
+				}
+			}
+		}
+	}
+	mut seen := map[string]bool{}
+	mut unique := []SqlOrmSchemaFieldRef{}
+	for reference in refs {
+		key := '${reference.name}\n${int(reference.is_read)}'
+		if key in seen {
+			continue
+		}
+		seen[key] = true
+		unique << reference
+	}
+	return unique
+}
+
+// check_sql_orm_schema_column_type warns when a column's database type cannot
+// represent the V field type that the ORM maps it to.
+fn (mut tc TypeChecker) check_sql_orm_schema_column_type(id flat.NodeId, node flat.Node, reference SqlOrmSchemaFieldRef, field SqlOrmSchemaField, column orm_schema.Column, dialect orm_schema.Dialect) {
+	column_kind := orm_schema.classify(dialect, column.sql_type)
+	if column_kind == .unknown {
+		return
+	}
+	value_kind := sql_orm_schema_value_kind(field.typ)
+	if value_kind == .unknown || sql_orm_schema_kinds_compatible(value_kind, column_kind, dialect) {
+		return
+	}
+	tc.record_warning_at(.assignment_mismatch,
+		'ORM: column `${column.name}` has type `${column.sql_type}`, which does not match `${field.typ.name()}`',
+		id, tc.sql_expr_text_pos(node, ' ${reference.name} ', 1, reference.name.len))
+}
+
+// sql_orm_schema_value_kind classifies a V field type.
+fn sql_orm_schema_value_kind(typ Type) SqlOrmSchemaValueKind {
+	clean := unalias_type(typ)
+	if clean is OptionType {
+		return sql_orm_schema_value_kind(clean.base_type)
+	}
+	if clean is Primitive {
+		primitive := clean as Primitive
+		if primitive.props.has(.boolean) {
+			return .boolean
+		}
+		if primitive.props.has(.float) {
+			return .float
+		}
+		if primitive.props.has(.integer) {
+			return .integer
+		}
+		return .unknown
+	}
+	if clean is String {
+		return .string
+	}
+	if clean is Enum {
+		return .enum
+	}
+	if clean is Array || clean is ArrayFixed {
+		return .array
+	}
+	if clean is Struct {
+		st := clean as Struct
+		if st.source_type_id() == comptime_source_type_time {
+			return .time
+		}
+		return .struct_
+	}
+	return .unknown
+}
+
+// sql_orm_schema_kinds_compatible reports whether a V type can be stored in and
+// read from a column of column_kind. It is deliberately loose: only clear
+// mismatches are reported, never a database's unusual but usable type.
+fn sql_orm_schema_kinds_compatible(value_kind SqlOrmSchemaValueKind, column_kind orm_schema.ColumnKind, dialect orm_schema.Dialect) bool {
+	return match value_kind {
+		.integer {
+			column_kind == .integer || (column_kind == .boolean && dialect != .pg)
+				|| (column_kind == .decimal && dialect == .sqlite)
+		}
+		.float {
+			column_kind in [.float, .integer, .decimal]
+		}
+		.boolean {
+			column_kind == .boolean || (column_kind == .integer && dialect != .pg)
+		}
+		.string {
+			column_kind in [.text, .json, .uuid, .time]
+		}
+		.time {
+			column_kind == .time || (column_kind == .integer && dialect == .sqlite)
+		}
+		.enum {
+			column_kind in [.integer, .text]
+		}
+		.array {
+			column_kind in [.text, .json]
+		}
+		.struct_ {
+			column_kind in [.text, .json]
+		}
+		else {
+			true
 		}
 	}
 }
@@ -12507,8 +13090,8 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	field_names.sort()
 	mut has_comparison := false
 	for i := where_idx + 1; i + 1 < tokens.len; i++ {
-		if tokens[i + 1] !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is', 'like',
-			'ilike'] {
+		if tokens[i + 1] !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is',
+			'like', 'ilike'] {
 			continue
 		}
 		has_comparison = true
@@ -12526,7 +13109,7 @@ fn (mut tc TypeChecker) check_sql_where_constraints(id flat.NodeId, node flat.No
 	}
 	for i := where_idx + 1; i + 2 < tokens.len; i++ {
 		op := tokens[i + 1]
-		if op !in ['==', '!=', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
+		if op !in ['==', '=', '!=', '<>', '<', '>', '<=', '>=', 'in', '!in', 'is', '!is'] {
 			continue
 		}
 		rhs := tokens[i + 2]
@@ -13041,6 +13624,16 @@ fn (mut tc TypeChecker) check_sql_order_by_constraint(id flat.NodeId, node flat.
 			}
 		}
 		if field_name in field_names {
+			continue
+		}
+		// A no-arg SQL function such as `random()` is a valid ORDER BY
+		// expression; it is not a struct field.
+		if field_name.ends_with('()') && field_name.len > 2 {
+			continue
+		}
+		// Tokens may be split as `random ( )` instead of `random()`.
+		// Calls with arguments are not lowered, so they stay an error.
+		if i + 4 < tokens.len && tokens[i + 3] == '(' && tokens[i + 4] == ')' {
 			continue
 		}
 		message :=
@@ -14362,7 +14955,7 @@ fn (mut tc TypeChecker) check_block(id flat.NodeId, node flat.Node) {
 		}
 	} else {
 		value_tail := (is_unsafe && !tc.is_statement_node(id))
-			|| tc.block_is_comptime_expression_value(id)
+			|| node.value == 'comptime' || tc.block_is_comptime_expression_value(id)
 		tc.check_statement_sequence(node, 0, value_tail)
 		if value_tail && node.children_count > 0 {
 			// Preserve lexical smartcasts on expression-block tails. The parser's
@@ -15816,6 +16409,7 @@ fn (mut tc TypeChecker) check_decl_assign(id flat.NodeId, node flat.Node) {
 		} $else {
 			tc.check_node(rhs_id)
 		}
+		tc.track_prealloc_scope_decl(lhs_node.value, rhs_id)
 		tc.fn_context.undefined_variable_context_depth--
 		tc.mut_binding_value_id = saved_mut_binding_value_id
 		tc.expected_expr_id = saved_expected_expr_id
@@ -16876,7 +17470,7 @@ fn (mut tc TypeChecker) restore_return_alias_for_in_bindings(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) return_alias_decl_binding_type(node flat.Node, index int) Type {
-	cached_type_ref0 := tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index))
+	cached_type_ref0 := unsafe { tc.cached_expr_type_ref(tc.multi_assign_lhs_id(node, index)) }
 	if !isnil(cached_type_ref0) && cached_type_ref0 !is Unknown && cached_type_ref0 !is Void {
 		return *cached_type_ref0
 	}
@@ -17813,6 +18407,20 @@ fn (mut tc TypeChecker) check_multi_return_assign(id flat.NodeId, node flat.Node
 			|| (rhs_type is MultiReturn && rhs_type.types.len == 0)
 			|| rhs_type.source_type_id() == flat.source_type_unknown
 		if invalid_return_count {
+			// A generic receiver's method may only have a return type after
+			// specialization. Do not mark the declared values as invalid here.
+			if tc.cur_fn_is_generic_template() && rhs.kind == .call {
+				if callee := tc.nonempty_child_of_kind(&rhs, 0, .selector) {
+					receiver_type := tc.resolve_type(tc.a.child(callee, 0))
+					if receiver_type is Unknown && receiver_type.generic
+						&& tc.active_generic_param_id(receiver_type.placeholder) {
+						for lhs_id in lhs_ids {
+							tc.insert_decl_lhs(lhs_id, unknown_type('generic method return'), tc.decl_lhs_is_mut(node, lhs_id))
+						}
+						return true
+					}
+				}
+			}
 			if call_name := tc.assignment_rhs_call_name(rhs_id) {
 				if tc.should_diagnose(id) {
 					tc.record_error_at(.assignment_mismatch, 'assignment mismatch: ${lhs_ids.len} variables but `${call_name}()` returns 0 values', id, tc.assignment_operator_pos(node, lhs_ids[0], rhs_id))
@@ -18879,6 +19487,12 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 		lhs_id := tc.a.child(&node, i)
 		rhs_id := tc.a.child(&node, i + 1)
 		lhs_node := tc.a.nodes[int(lhs_id)]
+		if tc.ident_is_global_binding(lhs_node.value) {
+			rhs_node := tc.a.nodes[int(rhs_id)]
+			if rhs_node.kind == .ident {
+				tc.warn_prealloc_scope_escape(.assignment_mismatch, rhs_node.value, rhs_id, rhs_node.pos)
+			}
+		}
 		effective_lhs_id := tc.unwrap_paren_expr_id(lhs_id)
 		effective_lhs_node := tc.a.node(effective_lhs_id)
 		if tc.record_invalid_literal_assign_lhs(lhs_id, node.op) {
@@ -19641,7 +20255,7 @@ fn (mut tc TypeChecker) pointer_binding_state_after_loop_post(loop_node flat.Nod
 	if post.kind == .postfix && post.op in [.inc, .dec] && post.children_count == 1 {
 		target_id := tc.a.child(post, 0)
 		if tc.a.node(target_id).kind == .ident {
-			cached_type_ref1 := tc.cached_expr_type_ref(target_id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(target_id) }
 			if !isnil(cached_type_ref1) {
 				// Rechecking a scalar counter cannot change pointer identities. The
 				// post has already been checked for diagnostics above the loop body.

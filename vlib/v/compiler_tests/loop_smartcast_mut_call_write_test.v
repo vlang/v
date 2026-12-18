@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn loop_smartcast_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_loop_smartcast_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_loop_smartcast_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -24,7 +24,7 @@ fn loop_smartcast_compile_batch(bin string, cases []LoopSmartcastCase) os.Result
 		imports << 'import ${module_name}'
 		calls << "\t\t'${case.name}' { ${module_name}.exercise() }"
 		fixture := 'module ${module_name}\n\n' + case.source
-		os.write_file(os.join_path(module_dir, 'v3_${case.name}.v'), fixture.replace_once('\nfn main()',
+		os.write_file(os.join_path(module_dir, 'v_${case.name}.v'), fixture.replace_once('\nfn main()',
 			'\npub fn exercise()')) or { panic(err) }
 	}
 	os.write_file(os.join_path(root, 'main.v'), "module main\n\nimport os\n${imports.join('\n')}\n\nfn main() {\n\tmatch os.args[1] {\n${calls.join('\n')}\n\t\telse { panic('unknown fixture') }\n\t}\n}\n") or {
@@ -61,7 +61,7 @@ fn loop_smartcast_run_bad_batch(cases []LoopSmartcastCase) {
 		errors[os.file_name(file)] << message
 	}
 	for case in cases {
-		assert errors['v3_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
+		assert errors['v_${case.name}.v'].any(it.contains(case.expected)), '${case.name}: expected `${case.expected}` in\n${compile.output}'
 	}
 }
 

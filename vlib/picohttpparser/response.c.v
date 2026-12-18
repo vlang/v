@@ -17,10 +17,10 @@ $if windows {
 pub struct Response {
 pub:
 	fd        int
-	date      &u8 = unsafe { nil }
-	buf_start &u8 = unsafe { nil }
+	date      &u8 = nil
+	buf_start &u8 = nil
 pub mut:
-	buf &u8 = unsafe { nil }
+	buf &u8 = nil
 }
 
 @[inline]

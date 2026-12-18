@@ -1,7 +1,7 @@
 import os
 
 fn test_imported_enum_defaults_in_fixed_arrays_with_local_name_collisions() {
-	root := os.join_path(os.temp_dir(), 'v3_imported_enum_array_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_imported_enum_array_${os.getpid()}')
 	dep_dir := os.join_path(root, 'dep')
 	main_path := os.join_path(root, 'main.v')
 	output_path := os.join_path(root, 'program')

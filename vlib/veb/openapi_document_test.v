@@ -214,6 +214,8 @@ fn test_typed_openapi_matches_dispatcher_and_mounts() {
 	assert response.res.body == '42'
 }
 
+const typed_error_codes = ['400', '500', '401', '403', '422']!
+
 fn test_typed_openapi_schema_requests_responses_and_security() {
 	mut doc := typed_document()!
 	_ = doc.schema[TypedApiNode]()
@@ -224,7 +226,7 @@ fn test_typed_openapi_schema_requests_responses_and_security() {
 	assert api_at(post, 'description').str() == 'First line\nSecond line'
 	assert api_at(post, 'responses', '201', 'description').str() == 'Created'
 	assert '200' !in api_at(post, 'responses').as_map()
-	for code in ['400', '500', '401', '403', '422'] {
+	for code in typed_error_codes {
 		assert code in api_at(post, 'responses').as_map()
 	}
 	assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', 'properties', 'data', 'type').str() == 'array'
@@ -434,6 +436,8 @@ fn (app &ImplicitIndexApi) index(mut ctx TypedApiContext) Result {
 	return ctx.text('implicit index')
 }
 
+const implicit_index_paths = ['/', '/index', '/users', '/users/index']!
+
 fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut app := &ImplicitIndexApi{}
 	mut child := &ImplicitIndexApi{}
@@ -441,7 +445,7 @@ fn test_typed_openapi_implicit_index_aliases_match_dispatch() {
 	mut doc := new_openapi(title: 'Index aliases')!
 	doc.add_app[ImplicitIndexApi, TypedApiContext](app)!
 	paths := api_at(json2.decode[json2.Any](doc.json(false)!)!, 'paths').as_map()
-	for path in ['/', '/index', '/users', '/users/index'] {
+	for path in implicit_index_paths {
 		response := render_request[ImplicitIndexApi, TypedApiContext](mut app, http.Request{ url: path })!
 		assert response.res.body == 'implicit index'
 		assert path in paths
@@ -708,13 +712,15 @@ fn (app &ConventionalApi) forms(mut ctx TypedApiContext, value string, count int
 	return ctx.text('${value}:${count}')
 }
 
+const form_media_types = ['application/x-www-form-urlencoded', 'multipart/form-data', 'application/json']!
+
 fn test_typed_openapi_conventional_post_documents_dispatched_body() {
 	mut app := &ConventionalApi{}
 	mut doc := new_openapi(title: 'POST inputs')!
 	doc.add_app[ConventionalApi, TypedApiContext](app)!
 	raw := json2.decode[json2.Any](doc.json(false)!)!
 	body := api_at(raw, 'paths', '/forms', 'post', 'requestBody')
-	for media in ['application/x-www-form-urlencoded', 'multipart/form-data', 'application/json'] {
+	for media in form_media_types {
 		schema := api_at(body, 'content', media, 'schema')
 		assert api_at(schema, 'type').str() == 'object'
 		assert api_at(schema, 'properties', 'value', 'type').str() == 'string'
@@ -753,6 +759,8 @@ fn (app &WideIntegerApi) query(mut ctx TypedApiContext, id i64, small u32, full 
 	return ctx.text('${id}:${small}:${full}')
 }
 
+const wide_integer_paths = ['/wide/{id}/{small}', '/wide-query']!
+
 fn test_typed_openapi_integer_handler_schemas_keep_width() {
 	app := &WideIntegerApi{}
 	mut doc := new_openapi(title: 'Integer inputs')!
@@ -762,7 +770,7 @@ fn test_typed_openapi_integer_handler_schemas_keep_width() {
 		assert route.parameter_required.all(!it)
 	}
 	raw := json2.decode[json2.Any](doc.json(false)!)!
-	for path in ['/wide/{id}/{small}', '/wide-query'] {
+	for path in wide_integer_paths {
 		params := api_at(raw, 'paths', path, 'get', 'parameters').as_array()
 		assert params.all(api_at(it, 'schema', 'type').str() == 'integer')
 		assert api_at(params[0], 'schema', 'format').str() == 'int64'
@@ -823,11 +831,13 @@ struct WireJsonNull {
 	state ?TypedApiState @[json_null]
 }
 
+const json_null_fields = ['value', 'node', 'state']!
+
 fn test_typed_openapi_json_null_attribute_allows_null_without_global_option() {
 	mut doc := new_openapi(title: 'Forced null')!
 	schema := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
 	assert api_at(schema, 'required').as_array().map(it.str()) == ['value', 'node', 'state']
-	for field in ['value', 'node', 'state'] {
+	for field in json_null_fields {
 		property := api_at(schema, 'properties', field)
 		assert api_at(property, 'nullable').bool()
 	}
@@ -922,6 +932,8 @@ fn test_openapi_explicit_tag_hierarchy_and_controller_mapping() {
 	assert doc.json(false)! == doc.json(false)!
 }
 
+const extended_tag_fields = ['parent', 'summary', 'kind']!
+
 fn test_openapi_flat_tag_definitions_keep_30_compatibility() {
 	app := typed_api()!
 	mut doc := new_openapi(
@@ -938,7 +950,7 @@ fn test_openapi_flat_tag_definitions_keep_30_compatibility() {
 	assert api_at(raw, 'paths', '/v1/nested/items/{id}', 'get', 'tags').as_array().map(it.str()) == ['items']
 	tag := api_at(raw, 'tags').as_array().filter(api_at(it, 'name').str() == 'items')[0]
 	assert api_at(tag, 'description').str() == 'Public items'
-	for field in ['parent', 'summary', 'kind'] {
+	for field in extended_tag_fields {
 		assert field !in tag.as_map()
 	}
 }
@@ -979,6 +991,8 @@ fn test_openapi_tag_definition_validation() {
 	}
 }
 
+const tag_mount_prefixes = ['/old', '/renamed']!
+
 fn test_openapi_tag_mapping_survives_multiple_mount_prefixes() {
 	mut app := &TypedApiRoot{}
 	mut one := &TypedApiLeaf{}
@@ -993,21 +1007,23 @@ fn test_openapi_tag_mapping_survives_multiple_mount_prefixes() {
 	)!
 	doc.add_app[TypedApiRoot, TypedApiContext](app)!
 	raw := json2.decode[json2.Any](doc.json(false)!)!
-	for prefix in ['/old', '/renamed'] {
+	for prefix in tag_mount_prefixes {
 		assert api_at(raw, 'paths', prefix + '/items/{id}', 'get', 'tags').as_array().map(it.str()) == ['public-items']
 	}
 }
 
+const optional_dto_fields = ['optional', 'maybe_node']!
+
 fn test_openapi_32_nullability_uses_json_schema_null_branches() {
 	mut doc := new_openapi(openapi_version: '3.2.0', nullable_options: true)!
 	forced := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
-	for field in ['value', 'node', 'state'] {
+	for field in json_null_fields {
 		property := api_at(forced, 'properties', field)
 		assert 'nullable' !in property.as_map()
 		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
 	}
 	optional := json2.Any(doc.resolve_schema(doc.schema[TypedApiDto]()))
-	for field in ['optional', 'maybe_node'] {
+	for field in optional_dto_fields {
 		property := api_at(optional, 'properties', field)
 		assert 'nullable' !in property.as_map()
 		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
@@ -1046,7 +1062,7 @@ fn test_openapi_32_nullability_uses_json_schema_null_branches() {
 fn test_openapi_32_json_null_does_not_require_nullable_options() {
 	mut doc := new_openapi(openapi_version: '3.2.0')!
 	schema := json2.Any(doc.resolve_schema(doc.schema[WireJsonNull]()))
-	for field in ['value', 'node', 'state'] {
+	for field in json_null_fields {
 		property := api_at(schema, 'properties', field)
 		assert 'nullable' !in property.as_map()
 		assert api_at(property, 'anyOf').as_array()[0].as_map()['type']!.str() == 'null'
@@ -1097,6 +1113,10 @@ $if openapi_extra ? {
 	}
 }
 
+const find_methods = ['get', 'delete', 'head']!
+
+const handler_mount_prefixes = ['/v1', '/renamed']!
+
 fn test_handler_typed_metadata_follows_dispatcher_and_mounts() {
 	mut app := &HandlerMetadataApi{}
 	mut child := &HandlerMetadataLeaf{}
@@ -1106,14 +1126,14 @@ fn test_handler_typed_metadata_follows_dispatcher_and_mounts() {
 	mut doc := new_openapi(success_field: 'data')!
 	doc.add_app[HandlerMetadataApi, TypedApiContext](app)!
 	raw := json2.decode[json2.Any](doc.json(false)!)!
-	for prefix in ['/v1', '/renamed'] {
+	for prefix in handler_mount_prefixes {
 		post := api_at(raw, 'paths', prefix + '/items', 'post')
 		assert api_at(post, 'requestBody', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiDto')
 		assert api_at(post, 'responses', '201', 'content', 'application/json', 'schema', 'properties', 'data', '$ref').str().ends_with('openapi_left.Item')
 		assert api_at(post, 'responses', '422', 'content', 'application/json', 'schema', '$ref').str().ends_with('TypedApiNode')
 		assert api_at(post, 'responses', '409', 'description').str() == 'Conflict'
 		assert '200' !in api_at(post, 'responses').as_map()
-		for verb in ['get', 'delete', 'head'] {
+		for verb in find_methods {
 			operation := api_at(raw, 'paths', prefix + '/find', verb)
 			assert api_at(operation, 'requestBody', 'content', 'application/json', 'schema',
 				'$ref').str().ends_with('TypedApiDto')

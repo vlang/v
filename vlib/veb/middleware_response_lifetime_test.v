@@ -712,8 +712,10 @@ fn test_min_compression_body_bytes_is_viltrum_compatible() {
 	assert min_compression_body_bytes == 256
 }
 
+const fixture_identity_offers = ['', 'br', 'gzip;\tq=0, zstd;q=0']!
+
 fn test_encode_auto_identity_preserves_vary_fields() {
-	for offer in ['', 'br', 'gzip;\tq=0, zstd;q=0'] {
+	for offer in fixture_identity_offers {
 		mut ctx := CompressionEligibilityContext{}
 		ctx.req.header.set(.accept_encoding, offer)
 		ctx.res.body = 'compressible content '.repeat(100)
@@ -729,8 +731,10 @@ fn test_encode_auto_identity_preserves_vary_fields() {
 	}
 }
 
+const fixture_vary_values = ['Origin', 'Origin, aCcEpT-EnCoDiNg', '*']!
+
 fn test_compression_preserves_existing_vary_and_avoids_duplicates() {
-	for vary in ['Origin', 'Origin, aCcEpT-EnCoDiNg', '*'] {
+	for vary in fixture_vary_values {
 		mut ctx := Context{}
 		ctx.req.header = http.new_header(key: .accept_encoding, value: 'gzip')
 		ctx.res.body = 'compressible content '.repeat(100)
@@ -742,8 +746,10 @@ fn test_compression_preserves_existing_vary_and_avoids_duplicates() {
 	}
 }
 
+const fixture_identity_etags = ['"identity"', 'W/"identity"']!
+
 fn test_compression_weakens_identity_etag() {
-	for etag in ['"identity"', 'W/"identity"'] {
+	for etag in fixture_identity_etags {
 		mut ctx := Context{}
 		ctx.req.header.set(.accept_encoding, 'gzip')
 		ctx.res.body = 'compressible content '.repeat(100)

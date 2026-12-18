@@ -1100,8 +1100,10 @@ fn test_negated_char_class_matches_a_newline() {
 	assert nn_start == 0 && nn_end == 5
 }
 
+const unsupported_escape_patterns = [r'\n', r'\t', r'\r', r'\v', r'\f', r'\0']!
+
 fn test_newline_and_tab_escapes_are_not_supported() {
-	for pattern in [r'\n', r'\t', r'\r', r'\v', r'\f', r'\0'] {
+	for pattern in unsupported_escape_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -1150,20 +1152,26 @@ fn test_hex_escapes_are_not_parsed_inside_a_char_class() {
 	assert hex_range.matches_string('ABCD')
 }
 
+const unterminated_class_patterns = [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d']!
+
 fn test_unterminated_char_class_is_a_syntax_error() {
-	for pattern in [r'[]', r'[]]', r'[^]', r'[a', r'[abc', r'[\d'] {
+	for pattern in unterminated_class_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_syntax_error, 'pattern "${pattern}" gave ${re_err}'
 	}
 }
 
+const literal_hyphen_patterns = ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']!
+const literal_hyphen_matches = ['-', 'a-c', 'abc', '---']!
+const literal_hyphen_misses = ['', 'A', 'a+c']!
+
 fn test_char_class_literal_hyphens() {
-	for pattern in ['^[a-z-]+$', '^[a-z0-9-]+$', '^[a-z0-9_-]+$', '^[-a-z]+$', r'^[a-z\-]+$']! {
+	for pattern in literal_hyphen_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
-		for text in ['-', 'a-c', 'abc', '---']! {
+		for text in literal_hyphen_matches {
 			assert re.matches_string(text), '${pattern}: ${text}'
 		}
-		for text in ['', 'A', 'a+c']! {
+		for text in literal_hyphen_misses {
 			assert !re.matches_string(text), '${pattern}: ${text}'
 		}
 	}
@@ -1202,16 +1210,20 @@ fn test_char_class_minus_after_range() {
 	}
 }
 
+const mixed_case_range_matches = ['AZ', 'az', 'a-Z', '-']!
+const negated_range_matches = ['A', '_', '!']!
+const negated_range_misses = ['a', 'z', '-', '0', '9', 'A-a']!
+
 fn test_char_class_minus_after_range_with_uppercase_and_negation() {
 	positive := regex.regex_opt('^[a-z-A-Z]+$') or { panic(err) }
-	for text in ['AZ', 'az', 'a-Z', '-']! {
+	for text in mixed_case_range_matches {
 		assert positive.matches_string(text)
 	}
 	negative := regex.regex_opt('^[^a-z-0-9]+$') or { panic(err) }
-	for text in ['A', '_', '!']! {
+	for text in negated_range_matches {
 		assert negative.matches_string(text)
 	}
-	for text in ['a', 'z', '-', '0', '9', 'A-a']! {
+	for text in negated_range_misses {
 		assert !negative.matches_string(text)
 	}
 }
@@ -1227,12 +1239,15 @@ fn test_char_class_minus_after_range_preserves_escapes_and_class_boundaries() {
 	assert !separate.matches_string('a')
 }
 
+const unicode_range_matches = ['αβγ', 'α-12', '-']!
+const unicode_range_misses = ['δ', 'A', '_']!
+
 fn test_char_class_minus_after_unicode_range() {
 	re := regex.regex_opt('^[α-γ-0-9]+$') or { panic(err) }
-	for text in ['αβγ', 'α-12', '-']! {
+	for text in unicode_range_matches {
 		assert re.matches_string(text)
 	}
-	for text in ['δ', 'A', '_']! {
+	for text in unicode_range_misses {
 		assert !re.matches_string(text)
 	}
 }
@@ -1338,8 +1353,10 @@ fn test_dot_matches_a_newline_because_there_is_no_dotall_flag() {
 	assert star_start == 0 && star_end == 3
 }
 
+const consecutive_dot_patterns = [r'..', r'a..b', r'...', r'.{2}.', r'.*.', r'.?.']!
+
 fn test_consecutive_dots_are_a_syntax_error() {
-	for pattern in [r'..', r'a..b', r'...', r'.{2}.', r'.*.', r'.?.'] {
+	for pattern in consecutive_dot_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_consecutive_dots, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -1536,8 +1553,11 @@ fn bounds_replacement(_ regex.RE, text string, start int, end int) string {
 	return '#'
 }
 
+const non_word_boundary_patterns = [r'\W', r'\D', r'\S', r'[^a-z]', r'.']!
+const non_word_boundary_texts = ['', 'z', 'zz']!
+
 fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
-	for pattern in [r'\W', r'\D', r'\S', r'[^a-z]', r'.'] {
+	for pattern in non_word_boundary_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		start, end := re.match_string('')
 		assert start == -1 && end == 0, pattern
@@ -1545,7 +1565,7 @@ fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
 		assert re.find_all_str('') == []string{}, pattern
 	}
 	mut re := regex.regex_opt(r'\W') or { panic(err) }
-	for text in ['', 'z', 'zz']! {
+	for text in non_word_boundary_texts {
 		start, end := re.find(text)
 		assert start == -1 && end == -1
 		from_start, from_end := re.find_from(text, text.len)
@@ -1560,8 +1580,10 @@ fn test_non_word_classes_do_not_match_the_end_of_the_subject() {
 	}
 }
 
+const consuming_token_patterns = [r'.+', r'\W+', r'[^a-z]+']!
+
 fn test_consuming_tokens_stop_at_the_subject_boundary() {
-	for pattern in [r'.+', r'\W+', r'[^a-z]+'] {
+	for pattern in consuming_token_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		start, end := re.find('!!')
 		assert start == 0 && end == 2, pattern
@@ -1603,8 +1625,10 @@ fn test_nul_bytes_inside_the_subject_are_still_matchable() {
 	assert empty_start == -1 && empty_end == 0
 }
 
+const required_final_token_patterns = [r'^a+.$', r'^a+a$', r'^[a]+.$', r'^\w+.$', r'^([^a-z]+.)$']!
+
 fn test_boundary_keeps_the_final_real_character_for_a_required_token() {
-	for pattern in [r'^a+.$', r'^a+a$', r'^[a]+.$', r'^\w+.$', r'^([^a-z]+.)$'] {
+	for pattern in required_final_token_patterns {
 		text := if pattern == r'^([^a-z]+.)$' { '!!!' } else { 'aaa' }
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string(text)
@@ -2355,8 +2379,10 @@ fn test_replace_on_a_const_regex_is_repeatable() {
 	assert shared_digits.replace('4 5 6', r'[\0]') == '[4] [5] [6]'
 }
 
+const zero_width_split_patterns = ['', r'a{0}', r'()', r'(?:)']!
+
 fn test_zero_width_split_does_not_invent_boundary_sections() {
-	for pattern in ['', r'a{0}', r'()', r'(?:)'] {
+	for pattern in zero_width_split_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
 		assert re.split('a') == ['a'], pattern
 		assert re.split('ab') == ['a', 'b'], pattern
@@ -2458,8 +2484,10 @@ fn test_or_inside_groups_selects_whole_alternatives() {
 	check_or_cases(grouped_or_cases)
 }
 
+const rejected_class_or_patterns = [r'[a]|[b]', r'([a]|[b])*', r'x[a]|[b]y']!
+
 fn test_or_between_two_char_classes_is_rejected() {
-	for pattern in [r'[a]|[b]', r'([a]|[b])*', r'x[a]|[b]y'] {
+	for pattern in rejected_class_or_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.err_invalid_or_with_cc, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -2624,10 +2652,12 @@ fn test_nested_groups_are_numbered_outside_in() {
 	assert re.get_group_by_id('aabbbccccdd', 2) == 'dd'
 }
 
+const unmatched_group_offsets = [0, 10, 15]!
+
 fn test_unmatched_group_bounds_remain_negative_after_scanning() {
 	text := 'zzzzzzzzzzzzzzbza'
 	mut re := regex.regex_opt(r'(?P<x>a)(?P<y>b)?') or { panic(err) }
-	for from in [0, 10, 15] {
+	for from in unmatched_group_offsets {
 		start, end := re.find_from(text, from)
 		assert start == 16 && end == 17
 		x_start, x_end := re.get_group_bounds_by_name('x')
@@ -2640,9 +2670,12 @@ fn test_unmatched_group_bounds_remain_negative_after_scanning() {
 	assert re.groups == [16, 17, -1, -1]
 }
 
+const empty_group_patterns = [r'()', r'(?:)', r'(){3}', r'(?:)*', r'(())', r'(a{0})', r'((ab){0})']!
+const empty_group_texts = ['', 'abc']!
+
 fn test_empty_groups_match_without_consuming_input() {
-	for pattern in [r'()', r'(?:)', r'(){3}', r'(?:)*', r'(())', r'(a{0})', r'((ab){0})'] {
-		for text in ['', 'abc'] {
+	for pattern in empty_group_patterns {
+		for text in empty_group_texts {
 			mut re := regex.regex_opt(pattern) or { panic(err) }
 			start, end := re.match_string(text)
 			assert start == 0 && end == 0, '${pattern} on "${text}": ${start}, ${end}'
@@ -2790,10 +2823,13 @@ fn test_inverted_and_huge_bounds_compile() {
 	assert !huge.matches_string('aa')
 }
 
+const zero_width_quantifier_patterns = [r'a{0}', r'.{0}', r'\w{0}', r'[ab]{0}', r'(ab){0}']!
+const zero_width_quantifier_texts = ['', 'a', 'aaa', 'b']!
+
 fn test_zero_width_quantifier_does_not_consume_input() {
-	for pattern in [r'a{0}', r'.{0}', r'\w{0}', r'[ab]{0}', r'(ab){0}'] {
+	for pattern in zero_width_quantifier_patterns {
 		mut re := regex.regex_opt(pattern) or { panic(err) }
-		for text in ['', 'a', 'aaa', 'b']! {
+		for text in zero_width_quantifier_texts {
 			start, end := re.match_string(text)
 			assert start == 0 && end == 0, '${pattern} on "${text}": ${start}, ${end}'
 			found_start, found_end := re.find(text)
@@ -2809,10 +2845,12 @@ fn test_zero_width_quantifier_does_not_consume_input() {
 	assert ok_start == 0 && ok_end == 1
 }
 
+const leading_quantifier_patterns = [r'*a', r'+a', r'?a', r'|a']!
+
 // A quantifier cannot be used at all in front of the first token: `pc > 0` is
 // false there, so `*a` compiles as a literal `*` followed by `a`.
 fn test_leading_quantifier_is_a_literal_character() {
-	for pattern in [r'*a', r'+a', r'?a', r'|a'] {
+	for pattern in leading_quantifier_patterns {
 		_, re_err, _ := regex.regex_base(pattern)
 		assert re_err == regex.compile_ok, 'pattern "${pattern}" gave ${re_err}'
 	}
@@ -2828,17 +2866,21 @@ fn test_greedy_star_runs_to_the_last_possible_match() {
 	assert start == 0 && end == 3
 }
 
+const zero_repeat_lookahead_patterns = [r'.*a{0}', r'.*(ab){0}', r'.*[ab]{0}', r'.*\w{0}', r'[b]*a{0}',
+	r'[b]*(ab){0}', r'\w*a{0}', r'\w*(ab){0}']!
+
 fn test_zero_repeat_tokens_do_not_control_lookahead() {
-	for pattern in [r'.*a{0}', r'.*(ab){0}', r'.*[ab]{0}', r'.*\w{0}', r'[b]*a{0}', r'[b]*(ab){0}',
-		r'\w*a{0}', r'\w*(ab){0}'] {
+	for pattern in zero_repeat_lookahead_patterns {
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string('bbb')
 		assert start == 0 && end == 3, '${pattern}: ${start}, ${end}'
 	}
 }
 
+const large_empty_group_patterns = [r'(a{0}){1000000000}', r'((a{0})){1000000000}']!
+
 fn test_large_empty_group_minimum_does_not_repeat_the_body() {
-	for pattern in [r'(a{0}){1000000000}', r'((a{0})){1000000000}'] {
+	for pattern in large_empty_group_patterns {
 		mut re := regex.regex_opt(pattern)!
 		start, end := re.match_string('')
 		assert start == 0 && end == 0, '${pattern}: ${start}, ${end}'
@@ -2875,10 +2917,13 @@ fn test_alternation_repetition_boundaries_and_utf8() {
 	assert start == -1
 }
 
+const alternation_chain_patterns = ['a|b|c', 'c|b|a', '(a)|(b)|(c)']!
+const alternation_chain_inputs = ['a', 'b', 'c']!
+
 fn test_alternation_chain_matches_every_branch() {
-	for pattern in ['a|b|c', 'c|b|a', '(a)|(b)|(c)']! {
+	for pattern in alternation_chain_patterns {
 		mut re := regex.regex_opt(pattern)!
-		for input in ['a', 'b', 'c']! {
+		for input in alternation_chain_inputs {
 			start, end := re.find(input)
 			assert start == 0, '${pattern} on ${input}'
 			assert end == input.len
@@ -2886,9 +2931,11 @@ fn test_alternation_chain_matches_every_branch() {
 	}
 }
 
+const quantified_alternation_inputs = ['a', 'b', 'ab', 'baaba']!
+
 fn test_quantified_alternation_preserves_previous_matches() {
 	mut repeated := regex.regex_opt('(a|b)+')!
-	for input in ['a', 'b', 'ab', 'baaba']! {
+	for input in quantified_alternation_inputs {
 		start, end := repeated.find(input)
 		assert start == 0
 		assert end == input.len
@@ -2902,14 +2949,17 @@ fn test_quantified_alternation_preserves_previous_matches() {
 	assert not_found == -1
 }
 
+const token_alternation_matches = ['catog', 'cadog']!
+const token_alternation_misses = ['cat', 'dog']!
+
 fn test_alternation_keeps_documented_token_semantics() {
 	mut re := regex.regex_opt('(cat|dog)')!
-	for input in ['catog', 'cadog']! {
+	for input in token_alternation_matches {
 		start, end := re.find(input)
 		assert start == 0
 		assert end == input.len
 	}
-	for input in ['cat', 'dog']! {
+	for input in token_alternation_misses {
 		start, _ := re.find(input)
 		assert start == -1
 	}

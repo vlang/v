@@ -120,7 +120,7 @@ fn observe_loop(state &ObserveState, handler fn (Message), token []u8) {
 // cancel deregisters the observation with Observe=1 and stops dispatching
 // notifications. It is safe to call more than once.
 pub fn (mut h ObserveHandle) cancel() ! {
-	if h.state == unsafe { nil } {
+	if h.state == nil {
 		return
 	}
 	h.state.mu.lock()

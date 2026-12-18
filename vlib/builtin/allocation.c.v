@@ -45,21 +45,23 @@ __global total_m = i64(0)
 // them to observe live allocations at runtime. The `@[if track_heap ?]` attribute
 // compiles the hooks to no-ops (zero cost) when the flag is off.
 //
-// track_heap models *manual* memory management (`-gc none`): the free hook only
-// fires on the manual-free path, so under a GC the collector reclaims blocks with
-// no matching hook and they would be reported as permanently live. Reject that
-// combination at C compile time rather than emit misleading stats. The guard is
-// emitted as C preprocessor code so `-cross` can still preserve conditional C.
+// With -prealloc the hooks are reported at *block* granularity instead:
+// vheap_alloc fires when an arena block is mapped (or taken from the recycle
+// pool) and vheap_free when it is returned or recycled. Individual bump
+// allocations inside the block are not reported, so trackers should treat a
+// block as one live allocation.
+//
+// The free hook only fires on the manual-free path, so under a GC the
+// collector reclaims blocks with no matching hook and they would be reported
+// as permanently live. Reject that combination at C compile time rather than
+// emit misleading stats. The guard is emitted as C preprocessor code so
+// `-cross` can still preserve conditional C.
 #if defined(CUSTOM_DEFINE_track_heap) && (defined(_VGCBOEHM) || defined(CUSTOM_DEFINE_gcboehm))
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
 #endif
 
 #if defined(CUSTOM_DEFINE_track_heap) && defined(CUSTOM_DEFINE_vgc)
 #error "-d track_heap requires manual memory management; rebuild with -gc none"
-#endif
-
-#if defined(CUSTOM_DEFINE_track_heap) && (defined(_VPREALLOC) || defined(CUSTOM_DEFINE_prealloc))
-#error "-d track_heap requires manual memory management; rebuild with -gc none (not -prealloc)"
 #endif
 
 fn C.vheap_alloc(p voidptr, n u64)
@@ -220,6 +222,22 @@ fn malloc_string_buffer(n int) &u8 {
 		}
 		return unsafe { vmemory_block_malloc_aligned(n, 1) }
 	}
+	$if vgc && !trace_malloc ? {
+		// Callers overwrite the bytes they use, as with malloc_noscan under the
+		// other collectors, so skip vgc's zero fill on the noscan span. An active
+		// scoped arena keeps its malloc_noscan path.
+		$if !no_builtin_arena ? {
+			if _unlikely_(C.atomic_load_u32(&g_arena_hooks_ready) != 0) {
+				return unsafe { malloc_noscan(n) }
+			}
+		}
+		if n < 0 {
+			_memory_panic('malloc_noscan', n)
+		} else if n == 0 {
+			return &u8(unsafe { nil })
+		}
+		return unsafe { &u8(vgc_malloc_noscan_opts(uint(n), false)) }
+	}
 	return unsafe { malloc_noscan(n) }
 }
 
@@ -344,9 +362,26 @@ pub fn v_realloc(b &u8, n int) &u8 {
 	}
 	$if prealloc {
 		if !prealloc_heap_active() {
-			unsafe {
-				new_ptr = malloc(n)
-				C.memcpy(new_ptr, b, n)
+			if b == unsafe { nil } {
+				return unsafe { malloc(n) }
+			}
+			// The old size is unknown here (unlike realloc_data). Copy at most the
+			// bytes up to the end of the prealloc block that holds `b`, so growing
+			// never reads past mapped memory; they include the whole old buffer.
+			mut copy_len := n
+			available := unsafe { prealloc_block_available(b) }
+			if available >= 0 && available < copy_len {
+				copy_len = available
+			}
+			new_ptr = unsafe { malloc(n) }
+			// The new buffer can follow `b` in the same block, inside the copied range.
+			// The old buffer ends before it, so stop there and let the ranges overlap.
+			gap := u64(new_ptr) - u64(b)
+			if u64(new_ptr) > u64(b) && gap < u64(copy_len) {
+				copy_len = int(gap)
+			}
+			if copy_len > 0 {
+				unsafe { C.memmove(new_ptr, b, copy_len) }
 			}
 			return new_ptr
 		}
@@ -574,7 +609,7 @@ pub fn vcalloc_noscan(n int) &u8 {
 		if n < 0 {
 			_memory_panic(@FN, n)
 		}
-		return checked_zero_allocation(unsafe { vgc_calloc(uint(n)) }, n)
+		return checked_zero_allocation(unsafe { vgc_calloc_noscan(uint(n)) }, n)
 	} $else $if gcboehm ? {
 		if n < 0 {
 			_memory_panic(@FN, n)

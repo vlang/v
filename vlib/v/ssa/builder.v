@@ -80,6 +80,8 @@ mut:
 	used_fn_normalized map[string]bool
 	used_fn_suffixes   map[string]bool
 	cur_module         string
+	const_expr_depth   int
+	const_imports      map[i32]map[string]string
 	cur_func           int
 	cur_func_ret_type  u32
 	cur_block          BlockID
@@ -151,6 +153,7 @@ mut:
 	label_blocks             map[string]BlockID
 	defer_body_ids           []flat.NodeId
 	defer_active_slots       map[flat.NodeId]ValueID
+	defer_body_enabled       map[flat.NodeId]bool
 	pending_loop_label       string
 	loop_targets             []LoopTargets
 	top_level_main           bool
@@ -350,6 +353,8 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 		c_fn_types:               map[string]TypeID{}
 		label_blocks:             map[string]BlockID{}
 		defer_body_ids:           []flat.NodeId{}
+		defer_active_slots:       map[flat.NodeId]ValueID{}
+		defer_body_enabled:       map[flat.NodeId]bool{}
 		loop_targets:             []LoopTargets{}
 		skip_modules:             map[string]bool{}
 		type_aliases:             map[u32]TypeID{}
@@ -428,7 +433,7 @@ pub fn build_with_options(a_ &flat.FlatAst, used_fns map[string]bool, tc &types.
 			ptr_i8, b.i32_type, ptr_i8, b.i64_type, b.i64_type]
 		map_state_field_names = ['key_bytes', 'value_bytes', 'even_index', 'cached_hashbits', 'shift',
 			'key_values', 'metas', 'extra_metas', 'has_string_keys', 'hash_fn', 'eq_fn', 'clone_fn',
-			'free_fn', 'count', 'v3_hash_slots', 'v3_hash_cap', 'v3_indexed_len']
+			'free_fn', 'count', 'v_hash_slots', 'v_hash_cap', 'v_indexed_len']
 	} else {
 		map_state_fields = [ptr_i8, ptr_i8, b.i64_type, b.i64_type, b.i64_type, b.i64_type]
 		map_state_field_names = ['keys', 'vals', 'cap', 'len', 'key_size', 'val_size']
@@ -520,12 +525,20 @@ fn (mut b Builder) register_types() {
 	}
 
 	cur_module = ''
-	for node in b.a.nodes {
+	for node_idx, node in b.a.nodes {
 		if node.kind == .module_decl {
 			cur_module = b.source_module_name(node)
 			continue
 		}
 		if node.kind == .struct_decl {
+			mut is_packed := 'packed' in node.typ_text().split(',')
+			if node_idx + 1 < b.a.nodes.len {
+				attr := b.a.nodes[node_idx + 1]
+				if attr.kind == .directive && attr.value.starts_with('@attributes:') {
+					attrs := attr.generic_params()
+					is_packed = is_packed || 'packed' in attrs || '_packed' in attrs
+				}
+			}
 			if b.tc != unsafe { nil } && node.value.contains('[') {
 				checker_fields := b.tc.struct_fields_for_type(flat.source_type_id(node.value))
 				if checker_fields.len > 0 {
@@ -548,6 +561,7 @@ fn (mut b Builder) register_types() {
 						kind:        .struct_t
 						fields:      concrete_fields
 						field_names: concrete_names
+						is_packed:   is_packed
 					}
 					continue
 				}
@@ -626,7 +640,7 @@ fn (mut b Builder) register_types() {
 				fields:        field_types
 				field_names:   field_names
 				is_union:      'union' in node.typ_text().split(',')
-				is_packed:     'packed' in node.typ_text().split(',')
+				is_packed:     is_packed
 				alignment:     c_align
 				size:          c_size
 				field_offsets: c_offsets
@@ -1340,7 +1354,7 @@ fn (b &Builder) interface_dispatch_id(interface_type TypeID, source_type_id u32)
 	return b.interface_concrete_type_id(source_type_id)
 }
 
-fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID) ?int {
+fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type TypeID, preserve_function_tag bool) ?int {
 	for index in 0 .. node.children_count {
 		field := b.a.child_node(&node, index)
 		if field.value != '_object' || field.children_count == 0 {
@@ -1348,6 +1362,11 @@ fn (mut b Builder) interface_init_concrete_type(node flat.Node, interface_type T
 		}
 		object_expr_id := b.a.child(field, 0)
 		if name_id := b.interface_object_concrete_type_name(object_expr_id) {
+			// Function boxes already carry the transformer's canonical dispatch tag.
+			// The object cast may use a different spelling of the function signature.
+			if preserve_function_tag && b.is_function_type_name(name_id) {
+				return none
+			}
 			return b.interface_dispatch_id(interface_type, name_id)
 		}
 	}
@@ -1626,6 +1645,12 @@ fn (mut b Builder) register_consts() {
 			cur_module = b.source_module_name(node)
 			continue
 		}
+		// Native builds register constants by declared module name. Import aliases
+		// are file-scoped, so two files in one module can reuse an alias.
+		if node.kind == .import_decl && node.typ != 0 && b.source_modules.len == 0 {
+			b.const_imports[node.pos.id][node.typ_text()] = node.value_text().all_after_last('.')
+			continue
+		}
 		if node.kind == .const_decl {
 			for i in 0 .. node.children_count {
 				field_id := b.a.child(&node, i)
@@ -1698,30 +1723,38 @@ fn (mut b Builder) register_globals() {
 						b.initialize_global(b.m.values[addr].index, b.a.child(f, 0))
 					}
 				} else {
-					type_name := (if f.typ != 0 {
-						f.typ
-					} else if f.children_count > 0 {
-						expr_id := b.a.child(f, 0)
-						checked_source_id := b.checked_expr_type_name(expr_id)
-						checked_source_id_7 := checked_source_id
+					type_name := (
+						if f.typ != 0 {
+							f.typ
+						} else if f.children_count > 0 {
+							expr_id := b.a.child(f, 0)
+							checked_source_id := b.checked_expr_type_name(expr_id)
+							checked_source_id_7 := checked_source_id
 
-						expr := b.a.node(expr_id)
-						if checked_source_id != 0 {
-							checked_source_id_7
-						} else if expr.kind == .struct_init || expr.kind == .array_init {
-							expr.source_value_id()
-						} else if expr.kind == .array_literal {
-							flat.source_type_id('[]int')
-						} else if expr.kind == .map_init {
-							flat.source_type_id('map[string]int')
-						} else if expr.kind == .ident {
-							if key := b.native_const_key(expr.value_text(), cur_module) {
-								owner := if key.contains('.') { key.all_before_last('.') } else { 'main' }
-								// Qualified constant references may lack a checker type. Recover
-								// the array header type from its initializer before scalar inference.
-								const_type := b.native_const_storage_type_name(flat.Node{}, b.const_exprs[key], owner)
-								if flat.source_type_shape(const_type).has(.array_type) {
-									const_type
+							expr := b.a.node(expr_id)
+							if checked_source_id != 0 {
+								checked_source_id_7
+							} else if expr.kind == .struct_init || expr.kind == .array_init {
+								expr.source_value_id()
+							} else if expr.kind == .array_literal {
+								flat.source_type_id('[]int')
+							} else if expr.kind == .map_init {
+								flat.source_type_id('map[string]int')
+							} else if expr.kind == .ident {
+								if key := b.native_const_key(expr.value_text(), cur_module) {
+									owner := if key.contains('.') {
+										key.all_before_last('.')
+									} else {
+										'main'
+									}
+									// Qualified constant references may lack a checker type. Recover
+									// the array header type from its initializer before scalar inference.
+									const_type := b.native_const_storage_type_name(flat.Node{}, b.const_exprs[key], owner)
+									if flat.source_type_shape(const_type).has(.array_type) {
+										const_type
+									} else {
+										b.infer_v_type(expr_id)
+									}
 								} else {
 									b.infer_v_type(expr_id)
 								}
@@ -1729,11 +1762,9 @@ fn (mut b Builder) register_globals() {
 								b.infer_v_type(expr_id)
 							}
 						} else {
-							b.infer_v_type(expr_id)
+							flat.source_type_int
 						}
-					} else {
-						flat.source_type_int
-					})
+					)
 					b.cur_module = cur_module
 					name := native_global_name(cur_module, f.value)
 					typ := match name {
@@ -3070,11 +3101,10 @@ fn (b &Builder) has_fn_decl(name string) bool {
 
 // These checker-visible placeholders stand in for compiler-native helpers.
 // Calls must resolve to the synthetic implementation, not a fixture's stub body.
-const native_runtime_override_names = ['v3_string_zpad', 'v3_f64_zpad', 'v3_int_zpad', 'v3_i64_zpad',
-	'v3_u64_zpad', 'v3_string_upper_ascii', 'v3_string_plus_sign', 'v3_string_rpad_zero',
-	'v3_char_string', 'v3_f64_fixed', 'v3_f64_exp', 'v3_f64_general', 'v3_f64_trimmed',
-	'v3_aligned_memdup', 'v3_heap_array', 'v3_map_str', 'print', 'println', 'eprint', 'eprintln',
-	'error', 'error_with_code']
+const native_runtime_override_names = ['v_string_zpad', 'v_f64_zpad', 'v_int_zpad', 'v_i64_zpad',
+	'v_u64_zpad', 'v_string_upper_ascii', 'v_string_plus_sign', 'v_string_rpad_zero', 'v_char_string',
+	'v_f64_fixed', 'v_f64_exp', 'v_f64_general', 'v_f64_trimmed', 'v_aligned_memdup', 'v_heap_array',
+	'v_map_str', 'print', 'println', 'eprint', 'eprintln', 'error', 'error_with_code']
 
 // skip_source_fn supports skip source fn handling for Builder.
 fn (b &Builder) skip_source_fn(name string) bool {
@@ -3089,27 +3119,27 @@ fn (b &Builder) skip_source_fn(name string) bool {
 		'Builder.write_rune', 'Builder.free', 'Builder.last_n', 'new_map', 'map__set', 'map__get',
 		'map__exists', 'map__get_check', 'map__get_key_check', 'map__get_or_set', 'map__delete',
 		'map__clear', 'map__clone', 'map__move', 'map__free', 'map__reserve', 'map__keys', 'map__values',
-		'v3_map_find', 'v3_map_set_sized', 'v3_new_map_bytes', 'u8.is_digit', 'u8.is_letter',
-		'u8.is_alnum', 'u8.is_capital', 'bytestr', '[]u8.bytestr', '[]u8.hex', '[]rune.string',
-		'Array_u8__bytestr', 'Array_u8__hex', 'Array_rune__string', 'array.repeat_to_depth',
-		'string.all_before_last', 'string__all_before_last', 'all_before_last', 'string.all_after_last',
-		'string__all_after_last', 'all_after_last', '_ht_alloc', '_ht_free', 'f32_to_str_l',
-		'f32_to_str_l_with_dot', 'f64_to_str_l', 'f64_to_str_l_with_dot', 'print', 'println', 'eprint',
-		'eprintln', 'arguments', 'at_exit', 'tos2', 'tos3', 'tos_clone', 'v_prealloc_atomic_add_i32',
+		'v_map_find', 'v_map_set_sized', 'v_new_map_bytes', 'u8.is_digit', 'u8.is_letter', 'u8.is_alnum',
+		'u8.is_capital', 'bytestr', '[]u8.bytestr', '[]u8.hex', '[]rune.string', 'Array_u8__bytestr',
+		'Array_u8__hex', 'Array_rune__string', 'array.repeat_to_depth', 'string.all_before_last',
+		'string__all_before_last', 'all_before_last', 'string.all_after_last', 'string__all_after_last',
+		'all_after_last', '_ht_alloc', '_ht_free', 'f32_to_str_l', 'f32_to_str_l_with_dot',
+		'f64_to_str_l', 'f64_to_str_l_with_dot', 'print', 'println', 'eprint', 'eprintln', 'arguments',
+		'at_exit', 'tos2', 'tos3', 'tos_clone', 'v_prealloc_atomic_add_i32',
 		'v_prealloc_atomic_load_i32', 'v_prealloc_atomic_store_i32', 'v_prealloc_atomic_cas_i32',
 		'FD_ZERO', 'FD_SET', 'FD_ISSET', 'v_signal_with_handler_cast', 'normalize_path_in_builder',
-		'check_fwrite', 'check_fread', 'os.check_fwrite', 'os.check_fread', '__v3_array_eq_raw',
-		'__v3_array_eq_string', '__v3_array_eq_array', 'u8.vstring', 'u8.vstring_with_len',
-		'char.vstring', 'char.vstring_with_len', 'byteptr.vstring', 'byteptr.vstring_with_len',
-		'charptr.vstring', 'charptr.vstring_with_len', 'u8.vstring_literal',
-		'u8.vstring_literal_with_len', 'char.vstring_literal', 'char.vstring_literal_with_len',
-		'byteptr.vstring_literal', 'byteptr.vstring_literal_with_len', 'charptr.vstring_literal',
+		'check_fwrite', 'check_fread', 'os.check_fwrite', 'os.check_fread', '__v_array_eq_raw',
+		'__v_array_eq_string', '__v_array_eq_array', 'u8.vstring', 'u8.vstring_with_len', 'char.vstring',
+		'char.vstring_with_len', 'byteptr.vstring', 'byteptr.vstring_with_len', 'charptr.vstring',
+		'charptr.vstring_with_len', 'u8.vstring_literal', 'u8.vstring_literal_with_len',
+		'char.vstring_literal', 'char.vstring_literal_with_len', 'byteptr.vstring_literal',
+		'byteptr.vstring_literal_with_len', 'charptr.vstring_literal',
 		'charptr.vstring_literal_with_len', 'prealloc_malloc', 'prealloc_malloc_align',
 		'prealloc_calloc', 'prealloc_realloc', 'prealloc_scope_begin', 'v_realloc', 'map_map_eq',
-		'v3_string_zpad', 'v3_f64_zpad', 'v3_int_zpad', 'v3_i64_zpad', 'v3_u64_zpad', 'v3_heap_array',
-		'v3_aligned_memdup', 'v3_string_upper_ascii', 'v3_string_plus_sign', 'v3_string_rpad_zero',
-		'v3_f64_fixed', 'v3_f64_exp', 'v3_f64_general', 'v3_f64_trimmed', 'v3_char_string', 'v3_map_str',
-		'v3_map_str_piece'] {
+		'v_string_zpad', 'v_f64_zpad', 'v_int_zpad', 'v_i64_zpad', 'v_u64_zpad', 'v_heap_array',
+		'v_aligned_memdup', 'v_string_upper_ascii', 'v_string_plus_sign', 'v_string_rpad_zero',
+		'v_f64_fixed', 'v_f64_exp', 'v_f64_general', 'v_f64_trimmed', 'v_char_string', 'v_map_str',
+		'v_map_str_piece'] {
 		return true
 	}
 	return name.starts_with('print_backtrace') || name.starts_with('backtrace_')
@@ -3138,11 +3168,11 @@ fn (b &Builder) skip_source_fn_in_module(name string, module_name string) bool {
 		return (name in b.c_fn_ids && !(name in b.m.export_c_names)) || b.skip_source_fn(name)
 			|| name in ['int_str', 'bool_str', 'string.int', 'string__int', 'array_slice',
 				'array__clone', 'array_push_many_ptr', 'IError.msg', 'IError.code', 'Array_str',
-				'error', 'error_with_code', '__v3_array_index_string', '__v3_array_index_int',
-				'__v3_array_contains_string', '__v3_array_contains_int',
-				'__v3_fixed_array_contains_string', '__v3_fixed_array_contains_int', 'v3_string_pad',
-				'v3_char_string', 'v3_f64_fixed', 'v3_int_zpad', 'v3_i64_zpad', 'v3_u64_zpad']
-			|| name.starts_with('v3_array_sort_')
+				'error', 'error_with_code', '__v_array_index_string', '__v_array_index_int',
+				'__v_array_contains_string', '__v_array_contains_int', '__v_fixed_array_contains_string',
+				'__v_fixed_array_contains_int', 'v_string_pad', 'v_char_string', 'v_f64_fixed',
+				'v_int_zpad', 'v_i64_zpad', 'v_u64_zpad']
+			|| name.starts_with('v_array_sort_')
 	}
 	if module_name in ['ast', 'v.ast']
 		&& name in ['Expr.name', 'SelectorExpr.name', '[]Expr.name_list'] {
@@ -3449,7 +3479,7 @@ fn (mut b Builder) register_basic_format_stubs() {
 		b.generate_int_format_body(format_uint_id, false, true)
 	}
 
-	b.register_v3_string_format_stubs()
+	b.register_v_string_format_stubs()
 	if b.m.target.ptr_size == 4 {
 		for name in ['strconv__f32_to_str_l', 'strconv__f32_to_str_l_with_dot', 'f32_to_str_l',
 			'f32_to_str_l_with_dot', 'strconv__f64_to_str_l', 'strconv__f64_to_str_l_with_dot',
@@ -3505,26 +3535,26 @@ fn (mut b Builder) generate_plus_sign_body(func_id int) {
 	b.block_instr1(.ret, append, b.void_type, result)
 }
 
-// register_v3_string_format_stubs registers helper calls emitted by the string-interpolation
+// register_v_string_format_stubs registers helper calls emitted by the string-interpolation
 // transformer. The C backend provides these as inline C helpers; the SSA/native path needs
 // synthetic functions so self-hosted ARM64 builds can lower the transformed calls.
-fn (mut b Builder) register_v3_string_format_stubs() {
+fn (mut b Builder) register_v_string_format_stubs() {
 	mut p_pad := []TypeID{}
 	p_pad << b.str_type
 	p_pad << b.i32_type
 	p_pad << b.i32_type
 	if b.m.target.ptr_size == 4 {
-		if pad_id := b.register_runtime_function('v3_string_pad', b.str_type, p_pad) {
+		if pad_id := b.register_runtime_function('v_string_pad', b.str_type, p_pad) {
 			b.generate_string_pad_body(pad_id)
 		}
 
 		mut p_char := []TypeID{}
 		p_char << b.i32_type
-		if char_id := b.register_runtime_function('v3_char_string', b.str_type, p_char) {
+		if char_id := b.register_runtime_function('v_char_string', b.str_type, p_char) {
 			b.generate_char_string_body(char_id)
 		}
 
-		if plus_id := b.register_runtime_function('v3_string_plus_sign', b.str_type, [
+		if plus_id := b.register_runtime_function('v_string_plus_sign', b.str_type, [
 			b.str_type,
 		]) {
 			b.generate_plus_sign_body(plus_id)
@@ -3533,7 +3563,7 @@ fn (mut b Builder) register_v3_string_format_stubs() {
 		mut p_f64 := []TypeID{}
 		p_f64 << b.f64_type
 		p_f64 << b.i32_type
-		if fixed_id := b.register_runtime_function('v3_f64_fixed', b.str_type, p_f64) {
+		if fixed_id := b.register_runtime_function('v_f64_fixed', b.str_type, p_f64) {
 			// Keep the unsupported helper bodyless so Wasm rejects it instead of
 			// formatting every input as a constant. Source functions with the same
 			// name retain their independent bodies.
@@ -3543,25 +3573,25 @@ fn (mut b Builder) register_v3_string_format_stubs() {
 		mut p_int := []TypeID{}
 		p_int << b.i32_type
 		p_int << b.i32_type
-		if int_zpad_id := b.register_runtime_function('v3_int_zpad', b.str_type, p_int) {
+		if int_zpad_id := b.register_runtime_function('v_int_zpad', b.str_type, p_int) {
 			b.generate_int_zpad_body(int_zpad_id, b.i32_type, false)
 		}
 
 		mut p_i64 := []TypeID{}
 		p_i64 << b.i64_type
 		p_i64 << b.i32_type
-		if i64_zpad_id := b.register_runtime_function('v3_i64_zpad', b.str_type, p_i64) {
+		if i64_zpad_id := b.register_runtime_function('v_i64_zpad', b.str_type, p_i64) {
 			b.generate_int_zpad_body(i64_zpad_id, b.i64_type, false)
 		}
 
 		mut p_u64 := []TypeID{}
 		p_u64 << b.u64_type
 		p_u64 << b.i32_type
-		if u64_zpad_id := b.register_runtime_function('v3_u64_zpad', b.str_type, p_u64) {
+		if u64_zpad_id := b.register_runtime_function('v_u64_zpad', b.str_type, p_u64) {
 			b.generate_int_zpad_body(u64_zpad_id, b.u64_type, true)
 		}
 	} else {
-		pad_id := b.register_synthetic_function('v3_string_pad', b.str_type, p_pad)
+		pad_id := b.register_synthetic_function('v_string_pad', b.str_type, p_pad)
 		b.generate_string_pad_body(pad_id)
 	}
 }
@@ -4257,7 +4287,7 @@ fn (mut b Builder) register_string_plus_stubs() {
 fn (mut b Builder) register_short_string_join(n int) {
 	ptr := b.m.type_store.get_ptr(b.str_type)
 	bytes := b.m.type_store.get_ptr(b.i8_type)
-	id := b.register_synthetic_function('v3_string_join_${n}', b.str_type, []TypeID{len: n, init: ptr})
+	id := b.register_synthetic_function('v_string_join_${n}', b.str_type, []TypeID{len: n, init: ptr})
 	entry := b.m.add_block(id, 'entry')
 	mut sources := []ValueID{cap: n}
 	mut lengths := []ValueID{cap: n}
@@ -4492,7 +4522,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	mut p2_array := []TypeID{}
 	p2_array << b.array_type
 	p2_array << b.array_type
-	if array_eq_string_id := b.register_runtime_function('__v3_array_eq_string', b.i1_type, p2_array) {
+	if array_eq_string_id := b.register_runtime_function('__v_array_eq_string', b.i1_type, p2_array) {
 		b.generate_array_eq_string_body(array_eq_string_id)
 	}
 
@@ -4500,7 +4530,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	p3_array << b.array_type
 	p3_array << b.array_type
 	p3_array << b.i64_type
-	if array_eq_raw_id := b.register_runtime_function('__v3_array_eq_raw', b.i1_type, p3_array) {
+	if array_eq_raw_id := b.register_runtime_function('__v_array_eq_raw', b.i1_type, p3_array) {
 		b.generate_array_eq_raw_body(array_eq_raw_id)
 	}
 
@@ -4508,7 +4538,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 	p3_array_depth << b.array_type
 	p3_array_depth << b.array_type
 	p3_array_depth << b.i32_type
-	if array_eq_array_id := b.register_runtime_function('__v3_array_eq_array', b.i1_type, p3_array_depth) {
+	if array_eq_array_id := b.register_runtime_function('__v_array_eq_array', b.i1_type, p3_array_depth) {
 		b.generate_array_eq_array_body(array_eq_array_id)
 	}
 
@@ -4606,7 +4636,7 @@ fn (mut b Builder) register_array_runtime_stubs() {
 		}
 		mut sort_params := []TypeID{}
 		sort_params << ptr_array
-		if sort_id := b.register_runtime_function('v3_array_sort_${sort_type}', b.void_type,
+		if sort_id := b.register_runtime_function('v_array_sort_${sort_type}', b.void_type,
 			sort_params) {
 			b.generate_scalar_array_sort_body(sort_id, elem_type)
 		}
@@ -5230,13 +5260,13 @@ fn (mut b Builder) register_map_runtime_stubs() {
 	mut p2 := []TypeID{}
 	p2 << ptr_map
 	p2 << ptr_i8
-	if find_id := b.register_runtime_function('v3_map_find', b.i64_type, p2) {
+	if find_id := b.register_runtime_function('v_map_find', b.i64_type, p2) {
 		b.generate_map_find_body(find_id)
 	}
 
 	if b.m.target.arch == 'arm64' && b.m.target.ptr_size == 8 {
 		ptr_i64 := b.m.type_store.get_ptr(b.i64_type)
-		probe := b.register_synthetic_function('v3_map_find_for_insert', b.i64_type, [
+		probe := b.register_synthetic_function('v_map_find_for_insert', b.i64_type, [
 			ptr_map,
 			ptr_i8,
 			ptr_i64,
@@ -5256,9 +5286,9 @@ fn (mut b Builder) register_map_runtime_stubs() {
 		}
 	}
 	if b.m.target.ptr_size == 8 {
-		if bytes_id := b.register_runtime_function('v3_new_map_bytes', b.map_type, p6) {
+		if bytes_id := b.register_runtime_function('v_new_map_bytes', b.map_type, p6) {
 			b.generate_new_map_body(bytes_id, true)
-			b.runtime_fn_ids['v3_new_map_bytes'] = bytes_id
+			b.runtime_fn_ids['v_new_map_bytes'] = bytes_id
 		}
 	}
 	mut p8 := []TypeID{}
@@ -5284,7 +5314,7 @@ fn (mut b Builder) register_map_runtime_stubs() {
 	p5 << ptr_i8
 	p5 << b.i64_type
 	p5 << b.i64_type
-	if sized_set_id := b.register_runtime_function('v3_map_set_sized', b.void_type, p5) {
+	if sized_set_id := b.register_runtime_function('v_map_set_sized', b.void_type, p5) {
 		b.generate_map_set_sized_body(sized_set_id)
 	}
 	if set_id := b.register_runtime_function('map__set', b.void_type, p3) {
@@ -5522,8 +5552,8 @@ fn (mut b Builder) generate_map_delete_body(func_id int) {
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
 	blk_found := b.m.add_block(func_id, 'map_delete_found')
 	blk_done := b.m.add_block(func_id, 'map_delete_done')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find',
-		b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find',
+		b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -5645,7 +5675,7 @@ fn (mut b Builder) generate_compact_map_delete_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'm')
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -6158,7 +6188,7 @@ fn (mut b Builder) register_modulecache_stubs() {
 	for _ in 0 .. 7 {
 		params << ptr_u64
 	}
-	if func_id := b.register_runtime_c_function('v3_modulecache_file_metadata', b.i64_type, params) {
+	if func_id := b.register_runtime_c_function('v_modulecache_file_metadata', b.i64_type, params) {
 		b.generate_const_i64_with_params_body(func_id, params, '0')
 	}
 }
@@ -7056,7 +7086,7 @@ fn (mut b Builder) generate_at_exit_stub_body(func_id int, result_type TypeID, p
 
 fn (mut b Builder) register_pthread_compat_stubs() {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-	if zero_id := b.register_runtime_c_function('v3_pthread_zero', b.u64_type, []TypeID{}) {
+	if zero_id := b.register_runtime_c_function('v_pthread_zero', b.u64_type, []TypeID{}) {
 		b.generate_const_body_with_params(zero_id, b.u64_type, '0', []TypeID{})
 	}
 	mut p_create := []TypeID{}
@@ -7064,7 +7094,7 @@ fn (mut b Builder) register_pthread_compat_stubs() {
 	p_create << b.i64_type
 	p_create << ptr_i8
 	p_create << ptr_i8
-	if create_id := b.register_runtime_c_function('v3_pthread_create', b.i32_type, p_create) {
+	if create_id := b.register_runtime_c_function('v_pthread_create_with_stack', b.i32_type, p_create) {
 		// Without real atomics, a target stays on the pool's synchronous fallback.
 		if b.target_lowers_atomics() {
 			b.generate_pthread_create_body(create_id)
@@ -7323,7 +7353,7 @@ fn (mut b Builder) register_fixed_array_contains_stubs() {
 	p3_string << ptr_i8
 	p3_string << b.i64_type
 	p3_string << b.str_type
-	if contains_string_id := b.register_runtime_function('__v3_fixed_array_contains_string', b.i1_type,
+	if contains_string_id := b.register_runtime_function('__v_fixed_array_contains_string', b.i1_type,
 		p3_string) {
 		b.generate_fixed_array_contains_string_body(contains_string_id)
 	}
@@ -7332,7 +7362,7 @@ fn (mut b Builder) register_fixed_array_contains_stubs() {
 	p3_int << ptr_i8
 	p3_int << b.i64_type
 	p3_int << b.i64_type
-	if contains_int_id := b.register_runtime_function('__v3_fixed_array_contains_int', b.i1_type, p3_int) {
+	if contains_int_id := b.register_runtime_function('__v_fixed_array_contains_int', b.i1_type, p3_int) {
 		b.generate_const_bool_body(contains_int_id, false)
 	}
 }
@@ -7394,22 +7424,22 @@ fn (mut b Builder) register_array_contains_stubs() {
 	mut p2_string := []TypeID{}
 	p2_string << b.array_type
 	p2_string << b.str_type
-	if index_string_id := b.register_runtime_function('__v3_array_index_string', b.i64_type, p2_string) {
+	if index_string_id := b.register_runtime_function('__v_array_index_string', b.i64_type, p2_string) {
 		b.generate_array_index_string_body(index_string_id)
 	}
-	if contains_string_id := b.register_runtime_function('__v3_array_contains_string', b.i1_type,
+	if contains_string_id := b.register_runtime_function('__v_array_contains_string', b.i1_type,
 		p2_string) {
-		b.generate_array_contains_from_index_body(contains_string_id, '__v3_array_index_string', b.str_type)
+		b.generate_array_contains_from_index_body(contains_string_id, '__v_array_index_string', b.str_type)
 	}
 
 	mut p2_int := []TypeID{}
 	p2_int << b.array_type
 	p2_int << b.i64_type
-	if index_int_id := b.register_runtime_function('__v3_array_index_int', b.i64_type, p2_int) {
+	if index_int_id := b.register_runtime_function('__v_array_index_int', b.i64_type, p2_int) {
 		b.generate_array_index_int_body(index_int_id)
 	}
-	if contains_int_id := b.register_runtime_function('__v3_array_contains_int', b.i1_type, p2_int) {
-		b.generate_array_contains_from_index_body(contains_int_id, '__v3_array_index_int', b.i64_type)
+	if contains_int_id := b.register_runtime_function('__v_array_contains_int', b.i1_type, p2_int) {
+		b.generate_array_contains_from_index_body(contains_int_id, '__v_array_index_int', b.i64_type)
 	}
 }
 
@@ -7704,8 +7734,21 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 		eq_ptr := b.map_state_field_ptr(entry, state, 10)
 		clone_ptr := b.map_state_field_ptr(entry, state, 11)
 		free_ptr := b.map_state_field_ptr(entry, state, 12)
-		b.block_instr2(.store, entry, b.void_type, hash_fn, hash_ptr)
-		b.block_instr2(.store, entry, b.void_type, eq_fn, eq_ptr)
+		// ARM64 hashes and compares 4- and 8-byte keys inline when the map has
+		// no callbacks. The builtin integer callbacks would only add an
+		// indirect call to every lookup and comparison.
+		stored_hash := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, hash_fn, ['map_hash_int_4', 'map_hash_int_8'])
+		} else {
+			hash_fn
+		}
+		stored_eq := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, eq_fn, ['map_eq_int_4', 'map_eq_int_8'])
+		} else {
+			eq_fn
+		}
+		b.block_instr2(.store, entry, b.void_type, stored_hash, hash_ptr)
+		b.block_instr2(.store, entry, b.void_type, stored_eq, eq_ptr)
 		b.block_instr2(.store, entry, b.void_type, clone_fn, clone_ptr)
 		b.block_instr2(.store, entry, b.void_type, free_fn, free_ptr)
 	}
@@ -7713,6 +7756,20 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 	b.block_instr2(.store, entry, b.void_type, state, state_ptr)
 	result := b.block_instr1(.load, entry, b.map_type, alloca_m)
 	b.block_instr1(.ret, entry, b.void_type, result)
+}
+
+// drop_builtin_map_callbacks returns 0 when `callback` is one of the named
+// builtins, and the callback otherwise.
+fn (mut b Builder) drop_builtin_map_callbacks(block BlockID, callback ValueID, names []string) ValueID {
+	mut result := callback
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	for name in names {
+		id := b.runtime_fn_ids[name] or { continue }
+		ref := b.m.add_value(.func_ref, b.i64_type, name, id)
+		builtin := b.block_instr2(.eq, block, b.i1_type, callback, ref)
+		result = b.block_instr3(.select, block, b.i64_type, builtin, zero, result)
+	}
+	return result
 }
 
 fn (mut b Builder) generate_new_map_aligned_body(func_id int) {
@@ -7881,7 +7938,7 @@ fn (mut b Builder) generate_map_exists_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -7900,7 +7957,7 @@ fn (mut b Builder) generate_map_get_body(func_id int) {
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
 	zero_ptr := b.func_add_argument(func_id, ptr_i8, 'zero')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -7931,7 +7988,7 @@ fn (mut b Builder) generate_map_get_check_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -7958,7 +8015,7 @@ fn (mut b Builder) generate_map_get_key_check_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	map_ptr := b.func_add_argument(func_id, ptr_map, 'map')
 	key_ptr := b.func_add_argument(func_id, ptr_i8, 'key')
-	find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+	find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 	idx := b.block_instr3(.call, entry, b.i64_type, find_ref, map_ptr, key_ptr)
 	zero := b.m.get_or_add_const(b.i64_type, '0')
 	found := b.block_instr2(.ge, entry, b.i1_type, idx, zero)
@@ -7989,8 +8046,8 @@ fn (mut b Builder) generate_map_set_default_body(func_id int) {
 	val_ptr := b.func_add_argument(func_id, ptr_i8, 'val')
 	key_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.str_type)}')
 	val_size := b.m.get_or_add_const(b.i64_type, '8')
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_set_sized',
-		b.runtime_fn_id('v3_map_set_sized'))
+	fn_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_set_sized',
+		b.runtime_fn_id('v_map_set_sized'))
 	mut args := []ValueID{}
 	args << fn_ref
 	args << map_ptr
@@ -8062,11 +8119,11 @@ fn (mut b Builder) generate_map_set_sized_body(func_id int) {
 	vals_ptr := b.map_state_field_ptr(blk_ready, state, 1)
 
 	idx := if tag_slot != 0 {
-		probe := b.fn_ids['v3_map_find_for_insert']
-		find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find_for_insert', probe)
+		probe := b.fn_ids['v_map_find_for_insert']
+		find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find_for_insert', probe)
 		b.block_instr4(.call, blk_ready, b.i64_type, find_ref, map_ptr, key_ptr, tag_slot)
 	} else {
-		find_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_find', b.runtime_fn_id('v3_map_find'))
+		find_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_find', b.runtime_fn_id('v_map_find'))
 		b.block_instr3(.call, blk_ready, b.i64_type, find_ref, map_ptr, key_ptr)
 	}
 	found := b.block_instr2(.ge, blk_ready, b.i1_type, idx, zero)
@@ -9856,11 +9913,11 @@ fn (b &Builder) ownership_drop_intrinsic_name(name string) bool {
 		|| name.starts_with('builtin.drop_owned_T_') || name.starts_with('builtin__drop_owned_T_') {
 		return true
 	}
-	if name in ['drop_owned_v3_interface', 'builtin.drop_owned_v3_interface',
-		'builtin__drop_owned_v3_interface']
-		|| name.starts_with('drop_owned_v3_interface_T_')
-		|| name.starts_with('builtin.drop_owned_v3_interface_T_')
-		|| name.starts_with('builtin__drop_owned_v3_interface_T_') {
+	if name in ['drop_owned_v_interface', 'builtin.drop_owned_v_interface',
+		'builtin__drop_owned_v_interface']
+		|| name.starts_with('drop_owned_v_interface_T_')
+		|| name.starts_with('builtin.drop_owned_v_interface_T_')
+		|| name.starts_with('builtin__drop_owned_v_interface_T_') {
 		return true
 	}
 	if name != 'drop_owned' && !name.starts_with('drop_owned_T_') {
@@ -10019,6 +10076,7 @@ fn (mut b Builder) reset_function_state() {
 	b.pending_loop_label = ''
 	b.defer_body_ids.clear()
 	b.defer_active_slots.clear()
+	b.defer_body_enabled.clear()
 	b.pending_loop_label = ''
 	b.loop_targets.clear()
 	template := b.module_var_template()
@@ -10246,7 +10304,7 @@ fn ssa_pointer_base_source_type(type_id u32) u32 {
 // for_in_container_type_name supports for in container type name handling for Builder.
 fn (b &Builder) for_in_container_type_name(container_id flat.NodeId) u32 {
 	if b.tc != unsafe { nil } && b.valid_node_id(container_id) {
-		resolved_type := b.tc.resolve_type(container_id)
+		resolved_type := types.unalias_type(b.tc.resolve_type(container_id))
 		resolved_id := resolved_type.source_type_id()
 		resolved_name := flat.source_type_name(resolved_id).trim_left('&')
 		if resolved_id != 0 && resolved_id != flat.source_type_unknown && resolved_name.len > 0 {
@@ -10672,7 +10730,7 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 		// Staging locals hold the result of a later branch. Evaluating the
 		// placeholder literal here would run field defaults on every path.
 		mut rhs_val := ValueID(0)
-		if b.m.target.arch == 'arm64' && node.value == '__v3_zeroed_stack_value_decl' && lhs.typ != 0 {
+		if b.m.target.arch == 'arm64' && node.value == '__v_zeroed_stack_value_decl' && lhs.typ != 0 {
 			storage := b.resolve_type(lhs.typ)
 			if storage > 0 && b.m.type_store.types[storage].kind in [.struct_t, .array_t] {
 				rhs_val = b.m.get_or_add_const(storage, '0')
@@ -10807,12 +10865,14 @@ fn (mut b Builder) build_assign(node flat.Node) {
 					cur := b.emit1(.load, b.deref_type(target_addr), target_addr)
 					mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 					rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-					result := b.build_compound_assign_value(node.op, cur, rhs_val,
+					result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 						b.checked_expr_type_name(lhs_id))
 					b.emit2(.store, b.void_type, result, target_addr)
 				}
 				b.sum_guard_variants.delete(addr)
 			}
+		} else if lhs.kind == .index && node.op == .assign && parallel_values.len == 0
+			&& b.build_array_store_after_rhs(lhs_id, lhs, rhs_id) {
 		} else if lhs.kind == .selector || lhs.kind == .index
 			|| (lhs.kind == .prefix && lhs.op == .mul) {
 			addr := if lhs.kind == .selector {
@@ -10835,7 +10895,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, addr)
 				mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, addr)
 			}
@@ -10868,7 +10928,7 @@ fn (mut b Builder) build_selector_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, field_ptr)
 				mut rhs_val := b.build_expr(rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, field_ptr)
 			}
@@ -10883,6 +10943,10 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 	for i < node.children_count {
 		lhs_id := b.a.child(&node, i)
 		rhs_id := b.a.child(&node, i + 1)
+		if node.op == .assign && b.build_array_store_after_rhs(lhs_id, b.a.nodes[int(lhs_id)], rhs_id) {
+			i += 2
+			continue
+		}
 		addr := b.build_index_lvalue_addr(lhs_id, b.a.nodes[int(lhs_id)], node.op)
 		if node.op == .assign {
 			rhs_val := b.build_expr(rhs_id)
@@ -10893,7 +10957,7 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 			cur := b.emit1(.load, field_type, addr)
 			mut rhs_val := b.build_expr(rhs_id)
 			rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-			result := b.build_compound_assign_value(node.op, cur, rhs_val,
+			result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
 				b.checked_expr_type_name(lhs_id))
 			b.emit2(.store, b.void_type, result, addr)
 		}
@@ -11888,6 +11952,20 @@ fn (mut b Builder) build_assert(node flat.Node) {
 	b.cur_block = ok_block
 }
 
+// Expand constant initializers in the module where they were declared, not
+// the function that reads them. Nested aliases keep that context too.
+fn (mut b Builder) build_const_value(name string, expr_id flat.NodeId) ValueID {
+	previous_module := b.cur_module
+	if name.contains('.') {
+		b.cur_module = name.all_before_last('.')
+	}
+	b.const_expr_depth++
+	value := b.build_expr(expr_id)
+	b.const_expr_depth--
+	b.cur_module = previous_module
+	return value
+}
+
 // build_expr builds expr data for ssa.
 fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 	if int(id) < 0 {
@@ -11969,6 +12047,16 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			return b.m.get_or_add_const(b.i64_type, '${offset}')
 		}
 		.ident {
+			// An inlined constant initializer cannot capture caller locals.
+			if b.const_expr_depth > 0 {
+				qualified := b.cur_module + '.' + node.value_text()
+				if expr_id := b.const_exprs[qualified] {
+					if addr := b.vars.get(qualified) {
+						return b.load_native_global(addr)
+					}
+					return b.build_const_value(qualified, expr_id)
+				}
+			}
 			if addr := b.vars.get(node.value_text()) {
 				addr_val := b.m.values[addr]
 				if addr_val.kind == .argument {
@@ -12041,7 +12129,7 @@ fn (mut b Builder) build_expr(id flat.NodeId) ValueID {
 			}
 
 			if expr_id := b.lookup_const_expr(node.value_text()) {
-				return b.build_expr(expr_id)
+				return b.build_const_value(node.value_text(), expr_id)
 			}
 			// A function of this module wins over an enum member that only
 			// shares its name: `frame_fn: frame` in `main` is `main.frame`,
@@ -12533,7 +12621,10 @@ fn (mut b Builder) build_array_init(node flat.Node) ValueID {
 	mut len_val := b.m.get_or_add_const(b.i64_type, '0')
 	mut cap_val := b.m.get_or_add_const(b.i64_type, '0')
 	mut init_val := ValueID(0)
-	if flat.source_type_shape(elem_type_id).has(.leading_bracket) {
+	// A dynamic array element type (e.g. []int) is a complete array header.
+	// Do not strip its leading brackets as if they described a fixed length.
+	shape := flat.source_type_shape(elem_type_id)
+	if shape.has(.leading_bracket) && !shape.has(.array_type) {
 		syntax := flat.source_type_syntax(elem_type_id)
 		len_val = b.fixed_array_len_value(flat.source_type_name(syntax.first_bracket_source_inner()))
 		cap_val = len_val
@@ -12716,8 +12807,8 @@ fn (mut b Builder) build_map_init(node flat.Node) ValueID {
 		} else {
 			b.emit1(.bitcast, ptr_i8, val_alloca)
 		}
-		if set_id := b.runtime_fn_lookup('v3_map_set_sized') {
-			set_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_set_sized', set_id)
+		if set_id := b.runtime_fn_lookup('v_map_set_sized') {
+			set_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_set_sized', set_id)
 			mut set_args := []ValueID{}
 			set_args << set_ref
 			set_args << map_alloca
@@ -13405,6 +13496,7 @@ fn (mut b Builder) wide_integer_type() TypeID {
 		kind:        .struct_t
 		fields:      [b.u64_type, b.u64_type]
 		field_names: ['low', 'high']
+		alignment:   16
 	})
 	b.note_lazy_type(b.wide_int_type, LazyTypeRequest{
 		kind: .wide_integer
@@ -13596,12 +13688,14 @@ fn (mut b Builder) wide_integer_mul(lhs ValueID, rhs ValueID) ValueID {
 }
 
 // wide_integer_variable_shift shifts a 128-bit value by a count known only at
-// run time (taken modulo 128), selecting between the in-limb and cross-limb
-// results without branches.
+// run time, selecting between the in-limb and cross-limb results without
+// branches. Like the C backend, a count of 128 or more (or a negative count)
+// shifts every bit out: the result is 0, or the sign fill for `>>` on `i128`.
 fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value ValueID, count ValueID) ValueID {
 	u64t := b.u64_type
 	low, high := b.wide_integer_limbs(b.cur_block, value)
 	zero := b.m.get_or_add_const(u64t, '0')
+	out_of_range := b.emit2(.uge, b.i1_type, count, b.m.get_or_add_const(u64t, '128'))
 	shift := b.emit2(.and_, u64t, count, b.m.get_or_add_const(u64t, '127'))
 	big := b.emit2(.uge, b.i1_type, shift, b.m.get_or_add_const(u64t, '64'))
 	s := b.emit2(.and_, u64t, shift, b.m.get_or_add_const(u64t, '63'))
@@ -13613,7 +13707,8 @@ fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value
 		small_low := b.emit2(.shl, u64t, low, s)
 		new_high := b.emit3(.select, u64t, big, small_low, small_high)
 		new_low := b.emit3(.select, u64t, big, zero, small_low)
-		return b.make_wide_integer(b.cur_block, new_low, new_high)
+		return b.make_wide_integer(b.cur_block, b.emit3(.select, u64t, out_of_range, zero,
+			new_low), b.emit3(.select, u64t, out_of_range, zero, new_high))
 	}
 	right := if arithmetic { OpCode.ashr } else { OpCode.lshr }
 	carry := b.emit3(.select, u64t, no_carry, zero, b.emit2(.shl, u64t, high, inverse))
@@ -13626,7 +13721,8 @@ fn (mut b Builder) wide_integer_variable_shift(left bool, arithmetic bool, value
 	}
 	new_low := b.emit3(.select, u64t, big, small_high, small_low)
 	new_high := b.emit3(.select, u64t, big, fill, small_high)
-	return b.make_wide_integer(b.cur_block, new_low, new_high)
+	return b.make_wide_integer(b.cur_block, b.emit3(.select, u64t, out_of_range, fill,
+		new_low), b.emit3(.select, u64t, out_of_range, fill, new_high))
 }
 
 fn (mut b Builder) make_wide_integer(block BlockID, low ValueID, high ValueID) ValueID {
@@ -13670,19 +13766,68 @@ fn (b &Builder) wide_integer_literal_value(id flat.NodeId) ?string {
 	return none
 }
 
-fn check_wide_integer_literal(value string) u64 {
-	return strconv.parse_uint(value.trim_left('-'), 0, 64) or {
-		panic('ssa: unsupported 128-bit integer literal outside a single 64-bit limb')
+// wide_integer_literal_limbs parses an integer literal (decimal, `0x`, `0o` or
+// `0b`, with `_` separators and an optional leading `-`) into the low and high
+// 64-bit limbs of its two's complement 128-bit value.
+fn wide_integer_literal_limbs(value string) (u64, u64) {
+	negative := value.starts_with('-')
+	mut digits := value.trim_left('-+').replace('_', '').to_lower()
+	mut base := u64(10)
+	if digits.len > 2 && digits[0] == `0` {
+		match digits[1] {
+			`x` { base = 16 }
+			`o` { base = 8 }
+			`b` { base = 2 }
+			else {}
+		}
+		if base != 10 {
+			digits = digits[2..]
+		}
 	}
+	if digits.len == 0 {
+		panic('ssa: unsupported 128-bit integer literal `${value}`')
+	}
+	mut low := u64(0)
+	mut high := u64(0)
+	for ch in digits {
+		digit := match true {
+			ch >= `0` && ch <= `9` { u64(ch - `0`) }
+			ch >= `a` && ch <= `f` { u64(ch - `a` + 10) }
+			else { base }
+		}
+		if digit >= base {
+			panic('ssa: unsupported 128-bit integer literal `${value}`')
+		}
+		// (high, low) = (high, low) * base + digit; base fits in 32 bits.
+		low_lo := (low & 0xffff_ffff) * base + digit
+		low_hi := (low >> 32) * base + (low_lo >> 32)
+		carry := low_hi >> 32
+		if high > (max_u64 - carry) / base {
+			panic('ssa: unsupported 128-bit integer literal wider than 128 bits: ${value}')
+		}
+		next_high := high * base + carry
+		low = (low_hi << 32) | (low_lo & 0xffff_ffff)
+		high = next_high
+	}
+	if negative && (low != 0 || high != 0) {
+		// Two's complement negation across both limbs.
+		low = ~low + 1
+		high = ~high + if low == 0 { u64(1) } else { u64(0) }
+	}
+	return low, high
+}
+
+// wide_integer_literal_fits_u64 reports whether a literal's magnitude fits in
+// a single 64-bit limb.
+fn wide_integer_literal_fits_u64(value string) bool {
+	_, high := wide_integer_literal_limbs(value.trim_left('-'))
+	return high == 0
 }
 
 fn (mut b Builder) wide_integer_from_literal(value string) ValueID {
-	magnitude := check_wide_integer_literal(value)
-	negative := value.starts_with('-') && magnitude != 0
-	low := if negative { u64(0) - magnitude } else { magnitude }
-	high := if negative { '18446744073709551615' } else { '0' }
+	low, high := wide_integer_literal_limbs(value)
 	return b.make_wide_integer(b.cur_block, b.m.get_or_add_const(b.u64_type, low.str()),
-		b.m.get_or_add_const(b.u64_type, high))
+		b.m.get_or_add_const(b.u64_type, high.str()))
 }
 
 fn (mut b Builder) wide_integer_from_scalar(value ValueID) ValueID {
@@ -13728,7 +13873,10 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				return b.wide_integer_from_literal(literal)
 			}
 			if literal := b.const_int_literal_value(child_id) {
-				check_wide_integer_literal(literal)
+				// A named constant wider than one limb has no scalar value.
+				if !wide_integer_literal_fits_u64(literal) {
+					return b.wide_integer_from_literal(literal)
+				}
 			}
 			target_id := if node.typ != 0 { node.typ } else { node.source_value_id() }
 			return b.convert_wide_integer(b.build_expr(child_id), b.wide_integer_type(),
@@ -13816,6 +13964,15 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 				if node.op == .mul {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
 				}
+				// amd64 divides unsigned 128-bit values inline on 64-bit limbs; the
+				// other native targets keep the faster __udivti3/__umodti3 call. An empty
+				// target arch is the compiler host.
+				if !signed && b.m.target.is_amd64() {
+					lhs := b.wide_integer_operand(lhs_id)
+					rhs := b.wide_integer_operand(rhs_id)
+					quotient, remainder := b.build_wide_unsigned_divrem(lhs, rhs)
+					return if node.op == .div { quotient } else { remainder }
+				}
 				helper := match node.op {
 					.div {
 						if signed { '__divti3' } else { '__udivti3' }
@@ -13870,6 +14027,147 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 			return none
 		}
 	}
+}
+
+fn (mut b Builder) build_wide_unsigned_divrem(lhs ValueID, rhs ValueID) (ValueID, ValueID) {
+	entry := b.cur_block
+	ptr_u64 := b.m.type_store.get_ptr(b.u64_type)
+	zero := b.m.get_or_add_const(b.u64_type, '0')
+	one := b.m.get_or_add_const(b.u64_type, '1')
+	zero_i64 := b.m.get_or_add_const(b.i64_type, '0')
+	one_i64 := b.m.get_or_add_const(b.i64_type, '1')
+	sign_bit := b.m.get_or_add_const(b.u64_type, '63')
+
+	lhs_low, lhs_high := b.wide_integer_limbs(entry, lhs)
+	rhs_low, rhs_high := b.wide_integer_limbs(entry, rhs)
+	q_low_slot := b.block_instr0(.alloca, entry, ptr_u64)
+	q_high_slot := b.block_instr0(.alloca, entry, ptr_u64)
+	r_low_slot := b.block_instr0(.alloca, entry, ptr_u64)
+	r_high_slot := b.block_instr0(.alloca, entry, ptr_u64)
+	bit_slot := b.block_instr0(.alloca, entry, ptr_u64)
+	index_slot := b.block_instr0(.alloca, entry, b.m.type_store.get_ptr(b.i64_type))
+	b.block_instr2(.store, entry, b.void_type, zero, q_low_slot)
+	b.block_instr2(.store, entry, b.void_type, zero, q_high_slot)
+	b.block_instr2(.store, entry, b.void_type, zero, r_low_slot)
+	b.block_instr2(.store, entry, b.void_type, zero, r_high_slot)
+	b.block_instr2(.store, entry, b.void_type,
+		b.m.get_or_add_const(b.i64_type, '128'), index_slot)
+
+	zero_block := b.m.add_block(b.cur_func, 'wide_div_zero')
+	check_block := b.m.add_block(b.cur_func, 'wide_div_check')
+	body_block := b.m.add_block(b.cur_func, 'wide_div_body')
+	low_bit_block := b.m.add_block(b.cur_func, 'wide_div_low_bit')
+	high_bit_block := b.m.add_block(b.cur_func, 'wide_div_high_bit')
+	shift_block := b.m.add_block(b.cur_func, 'wide_div_shift')
+	subtract_block := b.m.add_block(b.cur_func, 'wide_div_subtract')
+	low_quotient_block := b.m.add_block(b.cur_func, 'wide_div_low_quotient')
+	high_quotient_block := b.m.add_block(b.cur_func, 'wide_div_high_quotient')
+	done_block := b.m.add_block(b.cur_func, 'wide_div_done')
+
+	low_zero := b.block_instr2(.eq, entry, b.i1_type, rhs_low, zero)
+	high_zero := b.block_instr2(.eq, entry, b.i1_type, rhs_high, zero)
+	divisor_zero := b.block_instr2(.and_, entry, b.i1_type, low_zero, high_zero)
+	b.block_instr3(.br, entry, b.void_type, divisor_zero, ValueID(zero_block),
+		ValueID(check_block))
+
+	if panic_id := b.fn_ids['panic'] {
+		message := b.m.add_value(.string_literal, b.str_type, 'division by zero', 0)
+		panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', panic_id)
+		b.block_instr2(.call, zero_block, b.void_type, panic_ref, message)
+	} else {
+		b.block_instr2(.udiv, zero_block, b.u64_type, lhs_low, zero)
+	}
+	b.block_instr0(.unreachable, zero_block, b.void_type)
+
+	index := b.block_instr1(.load, check_block, b.i64_type, index_slot)
+	active := b.block_instr2(.gt, check_block, b.i1_type, index, zero_i64)
+	b.block_instr3(.br, check_block, b.void_type, active, ValueID(body_block),
+		ValueID(done_block))
+
+	next_index := b.block_instr2(.sub, body_block, b.i64_type, index, one_i64)
+	b.block_instr2(.store, body_block, b.void_type, next_index, index_slot)
+	high_half := b.block_instr2(.ge, body_block, b.i1_type, next_index,
+		b.m.get_or_add_const(b.i64_type, '64'))
+	b.block_instr3(.br, body_block, b.void_type, high_half, ValueID(high_bit_block),
+		ValueID(low_bit_block))
+
+	low_shifted := b.block_instr2(.lshr, low_bit_block, b.u64_type, lhs_low, next_index)
+	low_bit := b.block_instr2(.and_, low_bit_block, b.u64_type, low_shifted, one)
+	b.block_instr2(.store, low_bit_block, b.void_type, low_bit, bit_slot)
+	b.block_instr1(.jmp, low_bit_block, b.void_type, ValueID(shift_block))
+
+	high_index := b.block_instr2(.sub, high_bit_block, b.i64_type, next_index,
+		b.m.get_or_add_const(b.i64_type, '64'))
+	high_shifted := b.block_instr2(.lshr, high_bit_block, b.u64_type, lhs_high, high_index)
+	high_bit := b.block_instr2(.and_, high_bit_block, b.u64_type, high_shifted, one)
+	b.block_instr2(.store, high_bit_block, b.void_type, high_bit, bit_slot)
+	b.block_instr1(.jmp, high_bit_block, b.void_type, ValueID(shift_block))
+
+	remainder_low := b.block_instr1(.load, shift_block, b.u64_type, r_low_slot)
+	remainder_high := b.block_instr1(.load, shift_block, b.u64_type, r_high_slot)
+	bit := b.block_instr1(.load, shift_block, b.u64_type, bit_slot)
+	shifted_low := b.block_instr2(.shl, shift_block, b.u64_type, remainder_low, one)
+	shift_carry := b.block_instr2(.lshr, shift_block, b.u64_type, remainder_low, sign_bit)
+	shifted_high_base := b.block_instr2(.shl, shift_block, b.u64_type, remainder_high, one)
+	shifted_high := b.block_instr2(.or_, shift_block, b.u64_type, shifted_high_base,
+		shift_carry)
+	shifted_low_with_bit := b.block_instr2(.or_, shift_block, b.u64_type, shifted_low, bit)
+	b.block_instr2(.store, shift_block, b.void_type, shifted_low_with_bit, r_low_slot)
+	b.block_instr2(.store, shift_block, b.void_type, shifted_high, r_high_slot)
+
+	overflow := b.block_instr2(.lshr, shift_block, b.u64_type, remainder_high, sign_bit)
+	high_equal := b.block_instr2(.eq, shift_block, b.i1_type, shifted_high, rhs_high)
+	high_greater := b.block_instr2(.ugt, shift_block, b.i1_type, shifted_high, rhs_high)
+	low_greater_equal := b.block_instr2(.uge, shift_block, b.i1_type, shifted_low_with_bit,
+		rhs_low)
+	equal_and_low := b.block_instr2(.and_, shift_block, b.i1_type, high_equal,
+		low_greater_equal)
+	wide_greater_equal := b.block_instr2(.or_, shift_block, b.i1_type, high_greater,
+		equal_and_low)
+	overflowed := b.block_instr2(.ne, shift_block, b.i1_type, overflow, zero)
+	subtract := b.block_instr2(.or_, shift_block, b.i1_type, overflowed,
+		wide_greater_equal)
+	b.block_instr3(.br, shift_block, b.void_type, subtract, ValueID(subtract_block),
+		ValueID(check_block))
+
+	candidate_low := b.block_instr2(.sub, subtract_block, b.u64_type, shifted_low_with_bit,
+		rhs_low)
+	borrow := b.block_instr2(.ult, subtract_block, b.i1_type, shifted_low_with_bit,
+		rhs_low)
+	candidate_high_base := b.block_instr2(.sub, subtract_block, b.u64_type, shifted_high,
+		rhs_high)
+	borrow64 := b.block_instr1(.zext, subtract_block, b.u64_type, borrow)
+	candidate_high := b.block_instr2(.sub, subtract_block, b.u64_type, candidate_high_base,
+		borrow64)
+	b.block_instr2(.store, subtract_block, b.void_type, candidate_low, r_low_slot)
+	b.block_instr2(.store, subtract_block, b.void_type, candidate_high, r_high_slot)
+	b.block_instr3(.br, subtract_block, b.void_type, high_half,
+		ValueID(high_quotient_block), ValueID(low_quotient_block))
+
+	low_quotient := b.block_instr1(.load, low_quotient_block, b.u64_type, q_low_slot)
+	low_mask := b.block_instr2(.shl, low_quotient_block, b.u64_type, one, next_index)
+	next_low_quotient := b.block_instr2(.or_, low_quotient_block, b.u64_type,
+		low_quotient, low_mask)
+	b.block_instr2(.store, low_quotient_block, b.void_type, next_low_quotient,
+		q_low_slot)
+	b.block_instr1(.jmp, low_quotient_block, b.void_type, ValueID(check_block))
+
+	high_quotient := b.block_instr1(.load, high_quotient_block, b.u64_type, q_high_slot)
+	high_mask := b.block_instr2(.shl, high_quotient_block, b.u64_type, one, high_index)
+	next_high_quotient := b.block_instr2(.or_, high_quotient_block, b.u64_type,
+		high_quotient, high_mask)
+	b.block_instr2(.store, high_quotient_block, b.void_type, next_high_quotient,
+		q_high_slot)
+	b.block_instr1(.jmp, high_quotient_block, b.void_type, ValueID(check_block))
+
+	final_q_low := b.block_instr1(.load, done_block, b.u64_type, q_low_slot)
+	final_q_high := b.block_instr1(.load, done_block, b.u64_type, q_high_slot)
+	final_r_low := b.block_instr1(.load, done_block, b.u64_type, r_low_slot)
+	final_r_high := b.block_instr1(.load, done_block, b.u64_type, r_high_slot)
+	quotient := b.make_wide_integer(done_block, final_q_low, final_q_high)
+	remainder := b.make_wide_integer(done_block, final_r_low, final_r_high)
+	b.cur_block = done_block
+	return quotient, remainder
 }
 
 // Compare the high limb first, then the unsigned low limb on a tie.
@@ -14002,7 +14300,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			&& b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
 			// The left operand determines the shift width. The checker also gives
 			// `>>>` its unsigned type and keeps untyped literals at 32 bits.
-			lhs = b.coerce_numeric_value(lhs, b.global_constant_type(id))
+			mut shift_type := b.global_constant_type(id)
+			// A lowered named constant may lose its checker type, leaving the
+			// shift expression untyped. Do not use the default i32 in that case.
+			if !lhs_literal && b.tc.resolve_type(id) is types.Unknown
+				&& (node.typ == 0 || node.typ == flat.source_type_unknown) {
+				shift_type = b.value_type(lhs)
+				if node.op == .right_shift_unsigned {
+					shift_type = b.m.type_store.get_uint(b.scalar_type_width(shift_type))
+				}
+			}
+			lhs = b.coerce_numeric_value(lhs, shift_type)
 		} else if node.op in [.eq, .ne, .lt, .gt, .le, .ge] {
 			if lhs_literal && !rhs_literal {
 				lhs = b.coerce_comparison_literal(lhs_id, lhs, b.value_type(rhs))
@@ -14040,6 +14348,14 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 				lhs = b.coerce_int_value(lhs, common)
 				rhs = b.coerce_int_value(rhs, common)
 			} else if b.is_float_type(b.value_type(lhs)) || b.is_float_type(b.value_type(rhs)) {
+				// Untyped constant arithmetic is evaluated before rounding to f32.
+				if b.value_type(lhs) == b.f64_type && b.value_type(rhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(lhs_id, false, 0) {
+					lhs = b.coerce_numeric_value(lhs, b.f32_type)
+				} else if b.value_type(rhs) == b.f64_type && b.value_type(lhs) == b.f32_type
+					&& b.is_untyped_numeric_comparison_operand(rhs_id, false, 0) {
+					rhs = b.coerce_numeric_value(rhs, b.f32_type)
+				}
 				lhs_float_literal := b.is_float_literal_expr(lhs_id)
 				rhs_float_literal := b.is_float_literal_expr(rhs_id)
 				if lhs_float_literal && !rhs_float_literal && b.is_float_type(b.value_type(rhs)) {
@@ -14102,6 +14418,17 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 					if node.op !in [.left_shift, .right_shift, .right_shift_unsigned]
 						&& b.is_int_type(rhs_value_type) && !rhs_literal_kept_narrow {
 						width = int_max(width, b.scalar_type_width(rhs_value_type))
+					}
+					// The checker types a literal outside the operand's range as i64 or u64
+					// (`x + -(+0xffff_ffff)` beside a u32 is -4294967295), but where
+					// literal_is_32_bit_in_c lists it the C backend still writes it without
+					// `LL`, so C computes the operation in the 32-bit operand's own type.
+					if lhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(lhs_id, b.is_unsigned_type(rhs_value_type)) {
+						result = rhs_value_type
+					} else if rhs_literal_kept_narrow && b.scalar_type_width(result) > 32
+						&& !b.literal_fits_32_bit_operand(rhs_id, b.is_unsigned_type(lhs_value_type)) {
+						result = lhs_value_type
 					}
 					if width > b.scalar_type_width(result) {
 						unsigned := b.is_unsigned_type(lhs_value_type)
@@ -14295,6 +14622,68 @@ fn (b &Builder) literal_is_32_bit_in_c(id flat.NodeId, beside_unsigned bool) boo
 	value := strconv.parse_uint(text, base, 64) or { return false }
 	limit := if base == 10 || !beside_unsigned { u64(0x7fff_ffff) } else { u64(0xffff_ffff) }
 	return value <= limit
+}
+
+// literal_fits_32_bit_operand reports whether the value of the integer literal expression `id`
+// (a literal under parentheses, plus and minus signs) is in the range of a 32-bit operand,
+// unsigned when `unsigned` is set, as the checker's int_literal_promoted_infix_type decides it.
+fn (b &Builder) literal_fits_32_bit_operand(id flat.NodeId, unsigned bool) bool {
+	mut negative := false
+	mut cur := id
+	for b.valid_node_id(cur) {
+		node := b.a.nodes[int(cur)]
+		if node.kind == .int_literal {
+			text := node.value_text().replace('_', '')
+			magnitude := strconv.parse_uint(text, util.v_literal_parse_base(text), 64) or {
+				return false
+			}
+			if unsigned {
+				return magnitude == 0 || (!negative && magnitude <= 0xffff_ffff)
+			}
+			return magnitude <= if negative { u64(0x8000_0000) } else { u64(0x7fff_ffff) }
+		}
+		if node.children_count == 0 || !(node.kind == .paren
+			|| (node.kind == .prefix && node.op in [.plus, .minus])) {
+			return false
+		}
+		if node.kind == .prefix && node.op == .minus {
+			negative = !negative
+		}
+		cur = b.a.child(&node, 0)
+	}
+	return false
+}
+
+// is_untyped_numeric_comparison_operand follows literal arithmetic and constant
+// initializers without crossing typed casts or ordinary local bindings.
+fn (b &Builder) is_untyped_numeric_comparison_operand(id flat.NodeId, in_const bool, depth int) bool {
+	if !b.valid_node_id(id) || depth > 64 { return false }
+	node := b.a.nodes[int(id)]
+	match node.kind {
+		.int_literal, .float_literal { return true }
+		.paren, .prefix {
+			return node.children_count == 1 && (node.kind == .paren || node.op in [
+				.plus,
+				.minus,
+			])
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+		}
+		.infix {
+			return node.children_count == 2 && node.op in [.plus, .minus, .mul, .div, .mod]
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 0), in_const, depth + 1)
+				&& b.is_untyped_numeric_comparison_operand(b.a.child(&node, 1), in_const, depth + 1)
+		}
+		.ident, .selector {
+			if !in_const && node.kind == .ident && b.vars.get(node.value_text()) != none {
+				return false
+			}
+			if value := b.global_constant_expr(node) {
+				return b.is_untyped_numeric_comparison_operand(value, true, depth + 1)
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 fn (b &Builder) is_float_literal_expr(id flat.NodeId) bool {
@@ -14599,6 +14988,18 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		value = b.m.get_or_add_const(b.u64_type, child.value_text())
 	}
 	from_type := b.value_type(value)
+	if child.kind == .prefix && child.op == .amp && b.is_pointer_type(target_type)
+		&& b.m.type_store.types[target_type].elem_type != b.array_type
+		&& b.storage_points_to_array(value) && b.tc != unsafe { nil } {
+		target := types.unalias_type(b.tc.parse_type(target_name_id))
+		if target is types.Pointer && types.unalias_type(target.base_type) !is types.Void {
+			// A typed cast from &array points at the elements. A voidptr or
+			// array pointer cast still addresses the header.
+			data_ptr := b.get_field_ptr(value, 'data')
+			data := b.emit1(.load, b.deref_type(data_ptr), data_ptr)
+			return b.emit1(.bitcast, target_type, data)
+		}
+	}
 	if child.kind == .array_literal && b.is_fixed_array_type_name(target_name_id)
 		&& b.is_fixed_array_type_name(checked_name_source_id) && b.is_pointer_type(from_type)
 		&& b.is_pointer_type(target_type) && target_type != from_type {
@@ -14639,6 +15040,10 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		return b.emit1(.bitcast, target_type, value)
 	}
 	if b.is_int_type(from_type) && b.is_int_type(target_type) {
+		if target_type == b.i1_type {
+			zero := b.m.get_or_add_const(from_type, '0')
+			return b.emit2(.ne, target_type, value, zero)
+		}
 		from_width := b.scalar_type_width(from_type)
 		to_width := b.scalar_type_width(target_type)
 		if to_width > 0 && from_width > 0 && to_width < from_width {
@@ -15283,6 +15688,10 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 
 	val := b.build_expr(id)
 	val_type := b.value_type(val)
+	if b.is_pointer_type(val_type) && b.is_fixed_array_type_name(b.checked_expr_type_name(id)) {
+		// Fixed-array rvalues already point to their element storage.
+		return val
+	}
 	tmp := b.emit0(.alloca, b.m.type_store.get_ptr(val_type))
 	b.emit2(.store, b.void_type, val, tmp)
 	return tmp
@@ -15665,7 +16074,7 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 			return value
 		}
 	}
-	if fn_node.kind == .ident && fn_name == '__v3_closure_current_data' {
+	if fn_node.kind == .ident && fn_name == '__v_closure_current_data' {
 		for global_name in ['closure.g_closure', 'g_closure'] {
 			if closure_addr := b.global_vars[global_name] {
 				getter_addr := b.get_field_ptr(closure_addr, 'closure_get_data')
@@ -15698,8 +16107,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		// A callable struct field takes precedence over method-name fallbacks.
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
-	// Function values from an array, map, or another call are called indirectly.
-	if fn_node.kind in [.index, .prefix, .call] && b.is_function_value_expr(fn_node_id) {
+	// An expression returned by another call is a callee value. Lowering may
+	// have overwritten its source annotation with the enclosing call's result.
+	if fn_node.kind == .call
+		|| (fn_node.kind in [.index, .prefix] && b.is_function_value_expr(fn_node_id)) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
 	if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -16066,6 +16477,16 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		fn_idx = b.runtime_fn_ids[resolved_name]
 	} else if idx := b.fn_ids[resolved_name] {
 		fn_idx = idx
+		// A body-less declaration of an interface method (for example a
+		// platform-only interface) dispatches through a generated stub.
+		if b.m.funcs[idx].is_prototype {
+			if stub_id := b.register_interface_method_stub_for(resolved_name, base_id,
+				fn_node.value, true) {
+				resolved_name = b.m.funcs[stub_id].name
+				fn_idx = stub_id
+				is_method = true
+			}
+		}
 	} else {
 		mut callee_var_names := [actual_name, fn_node.value]
 		if b.cur_module.len > 0 {
@@ -16190,11 +16611,11 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	for i in 1 .. node.children_count {
 		arg_id := b.a.child(&node, i)
 		param_idx := if is_method { i } else { i - 1 }
-		if resolved_name == 'v3_heap_array' && param_idx == 0 {
+		if resolved_name == 'v_heap_array' && param_idx == 0 {
 			args << b.coerce_value_for_type(b.build_expr(arg_id), b.array_type)
 			continue
 		}
-		if resolved_name == '__v3_fixed_array_contains_string' && param_idx == 0 {
+		if resolved_name == '__v_fixed_array_contains_string' && param_idx == 0 {
 			if arg := b.build_const_string_array_arg(arg_id) {
 				args << arg
 				continue
@@ -16333,8 +16754,8 @@ fn (mut b Builder) fix_native_map_callback_args(node flat.Node, mut args []Value
 		}
 		if (equal.kind == .func_ref && equal.name != 'map_eq_string')
 			|| (equal_node.kind == .ident && equal_node.value_text().ends_with('_map_key_eq')) {
-			if bytes_id := b.runtime_fn_ids['v3_new_map_bytes'] {
-				args[0] = b.m.add_value(.func_ref, b.map_type, 'v3_new_map_bytes', bytes_id)
+			if bytes_id := b.runtime_fn_ids['v_new_map_bytes'] {
+				args[0] = b.m.add_value(.func_ref, b.map_type, 'v_new_map_bytes', bytes_id)
 			}
 		}
 	}
@@ -16383,6 +16804,13 @@ fn (mut b Builder) native_map_key_uses_string_layout(type_name_id u32) bool {
 // type-id dispatch switch, but keeping the method signature lets programs that
 // call through an interface compile and keeps later codegen deterministic.
 fn (mut b Builder) register_interface_method_stub(name string, base_id flat.NodeId, method string) ?int {
+	return b.register_interface_method_stub_for(name, base_id, method, false)
+}
+
+// register_interface_method_stub_for registers the dispatch stub of an interface
+// method call. With `interfaces_only`, candidates that do not resolve to an
+// interface type (a module name in `mod.fn()`, a concrete receiver) are skipped.
+fn (mut b Builder) register_interface_method_stub_for(name string, base_id flat.NodeId, method string, interfaces_only bool) ?int {
 	if b.tc == unsafe { nil } {
 		return none
 	}
@@ -16411,6 +16839,9 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 			continue
 		}
 		candidate_id := flat.source_type_id(candidate)
+		if interfaces_only && !b.is_interface_related_type(b.resolve_type(candidate_id)) {
+			continue
+		}
 		has_signature := b.tc.interface_method_signature_key(candidate_id, method_name) != none
 		if method_name in b.tc.interface_abstract_method_names(candidate_id) || has_signature {
 			interface_name = candidate
@@ -16440,6 +16871,17 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 	}
 	if ssa_params.len == 0 {
 		ssa_params << b.resolve_type(flat.source_type_id(receiver_type))
+	} else {
+		// An inherited method's declaration describes the embedded interface,
+		// but the receiver still carries the outer interface's dispatch tag.
+		actual_interface := b.resolve_type(interface_id)
+		if b.is_interface_type_id(actual_interface) {
+			ssa_params[0] = if b.is_pointer_type(ssa_params[0]) {
+				b.m.type_store.get_ptr(actual_interface)
+			} else {
+				actual_interface
+			}
+		}
 	}
 	ret_type := b.ssa_type_from_checker_type(ret)
 	stub_id := b.register_synthetic_function(stub_name, ret_type, ssa_params)
@@ -16460,9 +16902,6 @@ fn (mut b Builder) register_interface_method_stub(name string, base_id flat.Node
 
 fn (mut b Builder) generate_interface_method_dispatch(func_id int, interface_id u32, func_name string, method string, param_types []TypeID, ret_type TypeID) {
 	impl_ids := b.tc.interface_impl_names(interface_id)
-	if impl_ids.len == 0 {
-		return
-	}
 	old_func := b.cur_func
 	old_block := b.cur_block
 	old_ret_type := b.cur_func_ret_type
@@ -16701,7 +17140,7 @@ fn (mut b Builder) build_scalar_str_call_for_type(node flat.Node, primitive_type
 	// share the integer branch: stringify_scalar would hand the codepoint to int_str
 	// and `${r}` would print `90` for `Z`.
 	if primitive_type == flat.source_type_rune {
-		return b.emit_runtime_call('v3_char_string', b.str_type, [value])
+		return b.emit_runtime_call('v_char_string', b.str_type, [value])
 	}
 	return b.stringify_scalar(value)
 }
@@ -17071,6 +17510,7 @@ fn (mut b Builder) build_array_len_mutator_call(base_id flat.NodeId, method stri
 	if method == 'delete_last' {
 		len32 := b.block_load_native_int(b.cur_block, len_ptr)
 		len64 := b.emit1(.zext, b.i64_type, len32)
+		b.emit_delete_last_check(len64)
 		one := b.m.get_or_add_const(b.i64_type, '1')
 		new_len := b.emit2(.sub, b.i64_type, len64, one)
 		new_len32 := b.coerce_numeric_value(new_len, b.deref_type(len_ptr))
@@ -17154,9 +17594,9 @@ fn (mut b Builder) build_array_index_call(base_id flat.NodeId, needle_id flat.No
 		panic('ssa: unsupported 128-bit integer operation: array index search')
 	}
 	fn_name := if elem_type == b.str_type {
-		'__v3_array_index_string'
+		'__v_array_index_string'
 	} else {
-		'__v3_array_index_int'
+		'__v_array_index_int'
 	}
 	needle_type := if elem_type == b.str_type { b.str_type } else { b.i64_type }
 	mut needle := b.build_expr(needle_id)
@@ -17764,8 +18204,8 @@ fn (mut b Builder) float_literal_type(id flat.NodeId, node flat.Node) TypeID {
 }
 
 fn (mut b Builder) build_map_set_call(node flat.Node) ValueID {
-	fn_idx := b.runtime_fn_id('v3_map_set_sized')
-	fn_ref := b.m.add_value(.func_ref, b.void_type, 'v3_map_set_sized', fn_idx)
+	fn_idx := b.runtime_fn_id('v_map_set_sized')
+	fn_ref := b.m.add_value(.func_ref, b.void_type, 'v_map_set_sized', fn_idx)
 	mut args := []ValueID{}
 	args << fn_ref
 	key_size, val_size := b.map_set_call_sizes(node)
@@ -18199,7 +18639,7 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 			return b.emit1(.load, b.deref_type(addr), addr)
 		}
 		if expr_id := b.lookup_const_expr(name) {
-			return b.build_expr(expr_id)
+			return b.build_const_value(name, expr_id)
 		}
 		if fn_idx := b.fn_ids[name] {
 			// Keep C signatures on function values for native ABI validation.
@@ -18300,9 +18740,13 @@ fn (mut b Builder) build_selector(node flat.Node) ValueID {
 	}
 
 	if base.kind == .ident {
-		const_name := base.value_text() + '.' + field_name
+		mut owner := base.value_text()
+		if b.const_imports.len > 0 && (b.const_expr_depth > 0 || !b.vars.has(owner)) {
+			owner = b.const_imports[node.pos.id][owner] or { owner }
+		}
+		const_name := owner + '.' + field_name
 		if expr_id := b.lookup_const_expr(const_name) {
-			return b.build_expr(expr_id)
+			return b.build_const_value(const_name, expr_id)
 		}
 		if addr := b.vars.get(base.value_text()) {
 			if b.is_option_like_var(base.value_text()) {
@@ -18669,6 +19113,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		} else {
 			container_len = b.load_struct_field_from_value(base, b.array_type, 'len')
 		}
+		// A checked slice panics on a negative bound instead of counting it from
+		// the end, like `array.slice` and `string.substr` of the C backend.
+		checked := b.range_needs_bounds_check(&node)
 		mut start := b.m.get_or_add_const(b.i64_type, '0')
 		if node.children_count > 1 {
 			start_node := b.a.child_node(&node, 1)
@@ -18676,7 +19123,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				start = b.m.get_or_add_const(b.i64_type, '0')
 			} else {
 				start = b.build_expr(b.a.child(&node, 1))
-				start = b.normalize_range_bound(start, container_len)
+				start = if checked {
+					b.coerce_int_value(start, b.i64_type)
+				} else {
+					b.normalize_range_bound(start, container_len)
+				}
 			}
 		}
 		mut end := b.m.get_or_add_const(b.i64_type, '0')
@@ -18686,7 +19137,11 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				end = container_len
 			} else {
 				end = b.build_expr(b.a.child(&node, 2))
-				end = b.normalize_range_bound(end, container_len)
+				end = if checked {
+					b.coerce_int_value(end, b.i64_type)
+				} else {
+					b.normalize_range_bound(end, container_len)
+				}
 			}
 		} else {
 			end = container_len
@@ -18700,14 +19155,21 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		if base_typ == b.str_type {
 			for substr_name in ['string.substr', 'string__substr', 'substr'] {
 				if substr_id := b.runtime_fn_lookup(substr_name) {
+					// `string.substr` checks the bounds itself.
 					substr_ref := b.m.add_value(.func_ref, b.str_type, substr_name, substr_id)
 					return b.emit4(.call, b.str_type, substr_ref, base, start, end)
 				}
+			}
+			if checked {
+				b.emit_slice_bounds_check(start, end, container_len)
 			}
 			data := b.load_struct_field_from_value(base, b.str_type, 'str')
 			slice_data := b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, start)
 			slice_len := b.emit2(.sub, b.i64_type, end, start)
 			return b.emit_make_owned_string(b.cur_block, slice_data, slice_len)
+		}
+		if checked {
+			b.emit_slice_bounds_check(start, end, container_len)
 		}
 		fn_ref := b.m.add_value(.func_ref, b.array_type, 'array_slice', b.runtime_fn_id('array_slice'))
 		return b.emit4(.call, b.array_type, fn_ref, base, start, end)
@@ -18777,12 +19239,17 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 	}
 	actual_elem_size := if elem_size > 0 { elem_size } else { 8 }
 	length := b.fixed_array_len_value(b.fixed_array_len_text(type_name_id))
+	checked := b.range_needs_bounds_check(&node)
 	mut start := b.m.get_or_add_const(b.i64_type, '0')
 	if node.children_count > 1 {
 		start_node := b.a.child_node(&node, 1)
 		if start_node.kind != .empty {
 			start = b.build_expr(b.a.child(&node, 1))
-			start = b.normalize_range_bound(start, length)
+			start = if checked {
+				b.coerce_int_value(start, b.i64_type)
+			} else {
+				b.normalize_range_bound(start, length)
+			}
 		}
 	}
 	mut end := length
@@ -18790,12 +19257,19 @@ fn (mut b Builder) build_fixed_array_slice(base_id flat.NodeId, node flat.Node, 
 		end_node := b.a.child_node(&node, 2)
 		if end_node.kind != .empty {
 			end = b.build_expr(b.a.child(&node, 2))
-			end = b.normalize_range_bound(end, length)
+			end = if checked {
+				b.coerce_int_value(end, b.i64_type)
+			} else {
+				b.normalize_range_bound(end, length)
+			}
 		}
 	}
 	if node.op == .gated_index {
 		start = b.clamp_range_bound(start, length)
 		end = b.clamp_range_bound(end, length)
+	}
+	if checked {
+		b.emit_slice_bounds_check(start, end, length)
 	}
 	count := b.emit2(.sub, b.i64_type, end, start)
 	base_addr := b.build_lvalue_addr(base_id)
@@ -19169,7 +19643,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 					mut field_val := b.build_storable_field_value(field_expr_id,
 						field_type_name_source_id, field_type)
 					if b.is_interface_type_id(typ_id) && fname == '_typ' {
-						if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+						if concrete_type := b.interface_init_concrete_type(node, typ_id, true) {
 							field_val = b.m.get_or_add_const(field_type, '${concrete_type}')
 						}
 					}
@@ -19196,7 +19670,7 @@ fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 				if fname == '_typ' && b.is_interface_type_id(typ_id) {
 					// The transformer leaves `_typ` out of `I(x)` when `x` is a generic
 					// instance; without it every method dispatch takes the default case.
-					if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+					if concrete_type := b.interface_init_concrete_type(node, typ_id, false) {
 						default_value = b.m.get_or_add_const(field_type, '${concrete_type}')
 					}
 				}
@@ -19632,7 +20106,7 @@ fn (mut b Builder) build_heap_struct_init(id flat.NodeId, node flat.Node) ValueI
 					mut field_val := b.build_storable_field_value(field_expr_id,
 						field_type_name_source_id, field_type)
 					if b.is_interface_type_id(typ_id) && fname == '_typ' {
-						if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+						if concrete_type := b.interface_init_concrete_type(node, typ_id, true) {
 							field_val = b.m.get_or_add_const(field_type, '${concrete_type}')
 						}
 					}
@@ -19656,7 +20130,7 @@ fn (mut b Builder) build_heap_struct_init(id flat.NodeId, node flat.Node) ValueI
 				if fname == '_typ' && b.is_interface_type_id(typ_id) {
 					// The transformer leaves `_typ` out of `I(x)` when `x` is a generic
 					// instance; without it every method dispatch takes the default case.
-					if concrete_type := b.interface_init_concrete_type(node, typ_id) {
+					if concrete_type := b.interface_init_concrete_type(node, typ_id, false) {
 						default_value = b.m.get_or_add_const(field_type, '${concrete_type}')
 					}
 				}
@@ -19687,7 +20161,7 @@ fn (mut b Builder) build_string_interp(node flat.Node) ValueID {
 	short := join && n <= max_short_join_parts
 	mut args := []ValueID{}
 	if short {
-		name := 'v3_string_join_${n}'
+		name := 'v_string_join_${n}'
 		args << b.m.add_value(.func_ref, b.str_type, name, b.fn_ids[name])
 	}
 	mut parts := ValueID(0)
@@ -20442,10 +20916,17 @@ fn (mut b Builder) emit4(op OpCode, typ TypeID, a ValueID, c ValueID, d ValueID,
 	return b.m.add_instr(op, b.cur_block, typ, ops)
 }
 
-fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_type_source_id u32) ValueID {
+fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_id flat.NodeId, lhs_type_source_id u32) ValueID {
 	typ := b.value_type(current)
 	if typ == b.wide_integer_type() || b.value_type(rhs) == b.wide_integer_type() {
-		panic('ssa: unsupported 128-bit integer operation: compound ${op}')
+		// Unalias the target type: `type Big = i128` is signed too.
+		signed := b.is_signed_wide_integer_expr(lhs_id)
+			|| flat.source_type_name(lhs_type_source_id) == 'i128'
+		value := b.build_wide_integer_compound(op, b.as_wide_integer(current), rhs, signed)
+		if typ == b.wide_integer_type() {
+			return value
+		}
+		return b.convert_wide_integer(value, typ, signed)
 	}
 	if typ == b.str_type && op == .plus_assign {
 		return b.build_string_infix(.plus, current, rhs)
@@ -20494,6 +20975,58 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		return b.coerce_numeric_value(value, typ)
 	}
 	return b.emit2(b.compound_to_op(op, typ), typ, current, rhs)
+}
+
+// build_wide_integer_compound applies the operator of a compound assignment to
+// a 128-bit value, with the same lowering as the matching infix expression.
+// `signed` is the signedness of the assigned 128-bit value.
+fn (mut b Builder) build_wide_integer_compound(op flat.Op, current ValueID, rhs ValueID, signed bool) ValueID {
+	if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+		count := if b.value_type(rhs) == b.wide_integer_type() {
+			low, _ := b.wide_integer_limbs(b.cur_block, rhs)
+			low
+		} else {
+			b.coerce_numeric_value(rhs, b.u64_type)
+		}
+		arithmetic := op == .right_shift_assign && signed
+		return b.wide_integer_variable_shift(op == .left_shift_assign, arithmetic, current,
+			count)
+	}
+	right := b.as_wide_integer(rhs)
+	match op {
+		.plus_assign {
+			return b.wide_integer_add_sub(.add, current, right)
+		}
+		.minus_assign {
+			return b.wide_integer_add_sub(.sub, current, right)
+		}
+		.mul_assign {
+			return b.wide_integer_mul(current, right)
+		}
+		.div_assign {
+			helper := if signed { '__divti3' } else { '__udivti3' }
+			return b.wide_integer_runtime_call(helper, current, right, b.wide_integer_type())
+		}
+		.mod_assign {
+			helper := if signed { '__modti3' } else { '__umodti3' }
+			return b.wide_integer_runtime_call(helper, current, right, b.wide_integer_type())
+		}
+		.amp_assign, .pipe_assign, .xor_assign {
+			bit_op := match op {
+				.amp_assign { OpCode.and_ }
+				.pipe_assign { OpCode.or_ }
+				else { OpCode.xor }
+			}
+			lhs_low, lhs_high := b.wide_integer_limbs(b.cur_block, current)
+			rhs_low, rhs_high := b.wide_integer_limbs(b.cur_block, right)
+			low := b.block_instr2(bit_op, b.cur_block, b.u64_type, lhs_low, rhs_low)
+			high := b.block_instr2(bit_op, b.cur_block, b.u64_type, lhs_high, rhs_high)
+			return b.make_wide_integer(b.cur_block, low, high)
+		}
+		else {
+			panic('ssa: unsupported 128-bit integer operation: compound ${op}')
+		}
+	}
 }
 
 // build_compound_operator_call lowers `a += b` on operator-overloaded values

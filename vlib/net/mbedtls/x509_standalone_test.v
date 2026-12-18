@@ -204,7 +204,9 @@ fn test_system_ca_file_prefers_ssl_cert_file() {
 	defer {
 		os.unsetenv('SSL_CERT_FILE')
 	}
-	assert system_ca_file() == ca_path
+	probe := probe_system_ca_store()
+	assert probe.state == .available
+	assert probe.path == ca_path
 }
 
 fn test_validate_without_verify_uses_the_system_ca_bundle() ! {

@@ -7,7 +7,7 @@ import time
 import v.build_constraint
 import v.pref
 
-fn test_shared_v3_preparation_excludes_matching_resume_records() ! {
+fn test_shared_v_preparation_excludes_matching_resume_records() ! {
 	root := os.join_path(os.temp_dir(), 'vtest-resume-shared-${rand.ulid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
@@ -25,18 +25,18 @@ fn test_shared_v3_preparation_excludes_matching_resume_records() ! {
 		exec_mode:    .compile_and_run
 		resume_dir:   os.join_path(root, 'progress')
 	}
-	initial_plain, initial_ownership := ts.shared_v3_compilers_to_build(files, true, true)
+	initial_plain, initial_ownership := ts.shared_v_compilers_to_build(files, true, true)
 	assert initial_plain && initial_ownership
 	assert !os.exists(ts.resume_dir)
 	for file in files[..2] {
 		resume := ts.test_resume(file)!
 		resume.save()!
 	}
-	resumed_plain, resumed_ownership := ts.shared_v3_compilers_to_build(files, true, true)
+	resumed_plain, resumed_ownership := ts.shared_v_compilers_to_build(files, true, true)
 	assert !resumed_plain && !resumed_ownership
 
 	os.write_file(files[0], const_source + '// edited since the success record was saved\n')!
-	edited_plain, edited_ownership := ts.shared_v3_compilers_to_build(files, true, true)
+	edited_plain, edited_ownership := ts.shared_v_compilers_to_build(files, true, true)
 	assert edited_plain && edited_ownership
 }
 
@@ -390,13 +390,13 @@ fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 	files := [ordinary, missing, builder]
 	inputs := scan_test_build_inputs(files, find_shared_v3: true, remember_sources: true)
 	assert inputs.constraints == ['present_python?', 'linux']
-	assert inputs.shared_v3_candidates == [builder]
+	assert inputs.shared_v_candidates == [builder]
 	assert inputs.sources.len == 2
 	assert inputs.sources[ordinary].contains('test_ordinary')
 	assert missing !in inputs.sources
 	constraints_only := scan_test_build_inputs(files)
 	assert constraints_only.constraints == inputs.constraints
-	assert constraints_only.shared_v3_candidates.len == 0
+	assert constraints_only.shared_v_candidates.len == 0
 	assert constraints_only.sources.len == 0
 	reused := scan_test_build_inputs(files,
 		find_shared_v3:   true
@@ -407,7 +407,7 @@ fn test_scan_test_build_inputs_finds_only_possible_shared_compiler_users() {
 		}
 	)
 	assert reused.constraints == ['present_node?']
-	assert reused.shared_v3_candidates.len == 0
+	assert reused.shared_v_candidates.len == 0
 	assert reused.sources[builder] == ''
 	assert missing !in reused.sources
 }
@@ -437,8 +437,8 @@ fn test_autofree_warmup_uses_only_selected_runnable_files() {
 	assert scan_test_build_inputs(files, sources: sources).autofree_candidates.len == 0
 }
 
-fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
-	root := os.join_path(os.vtmp_dir(), 'shared_v3_builders_${os.getpid()}')
+fn test_shared_v_preparation_requires_two_unskipped_candidates() {
+	root := os.join_path(os.vtmp_dir(), 'shared_v_builders_${os.getpid()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	plain := os.join_path(root, 'plain_test.v')
@@ -452,23 +452,23 @@ fn test_shared_v3_preparation_requires_two_unskipped_candidates() {
 	mut session := TestSession{
 		vroot: root
 	}
-	build_plain, build_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	build_plain, build_ownership := session.shared_v_compilers_to_build(files, true, true)
 	assert build_plain
 	assert build_ownership
-	plain_when_supplied, only_ownership := session.shared_v3_compilers_to_build(files, false, true)
+	plain_when_supplied, only_ownership := session.shared_v_compilers_to_build(files, false, true)
 	assert !plain_when_supplied
 	assert only_ownership
-	only_plain, ownership_when_supplied := session.shared_v3_compilers_to_build(files, true, false)
+	only_plain, ownership_when_supplied := session.shared_v_compilers_to_build(files, true, false)
 	assert only_plain
 	assert !ownership_when_supplied
 	session.skip_files = [os.real_path(first_ownership), os.real_path(second_ownership)]
-	plain_after_skips, ownership_after_skips := session.shared_v3_compilers_to_build(files, true, true)
+	plain_after_skips, ownership_after_skips := session.shared_v_compilers_to_build(files, true, true)
 	assert !plain_after_skips
 	assert !ownership_after_skips
 }
 
-fn test_shared_v3_preparation_respects_build_constraints() {
-	root := os.join_path(os.vtmp_dir(), 'shared_v3_constraints_${os.getpid()}')
+fn test_shared_v_preparation_respects_build_constraints() {
+	root := os.join_path(os.vtmp_dir(), 'shared_v_constraints_${os.getpid()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut files := []string{}
@@ -486,11 +486,11 @@ fn test_shared_v3_preparation_respects_build_constraints() {
 		vroot:             root
 		build_environment: build_constraint.new_environment([], [])
 	}
-	default_plain, default_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	default_plain, default_ownership := session.shared_v_compilers_to_build(files, true, true)
 	assert !default_plain
 	assert !default_ownership
 	session.build_environment = build_constraint.new_environment([], ['sharing_enabled'])
-	enabled_plain, enabled_ownership := session.shared_v3_compilers_to_build(files, true, true)
+	enabled_plain, enabled_ownership := session.shared_v_compilers_to_build(files, true, true)
 	assert enabled_plain
 	assert enabled_ownership
 }
@@ -990,4 +990,20 @@ fn test_modern_openssl_version_output() {
 	] {
 		assert !has_modern_openssl_version(output), output
 	}
+}
+
+fn test_oracle_client_present_requires_the_client_library() {
+	root := os.join_path(os.vtmp_dir(), 'oracle_client_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	assert !oracle_client_present('', 'macos')
+	assert !oracle_client_present(os.join_path(root, 'missing'), 'linux')
+	assert !oracle_client_present(root, 'linux')
+	os.write_file(os.join_path(root, 'libclntsh.so.23.1'), '')!
+	assert oracle_client_present(root, 'linux')
+	assert !oracle_client_present(root, 'windows')
+	msvc_dir := os.join_path(root, 'sdk', 'lib', 'msvc')
+	os.mkdir_all(msvc_dir)!
+	os.write_file(os.join_path(msvc_dir, 'oci.lib'), '')!
+	assert oracle_client_present(root, 'windows')
 }

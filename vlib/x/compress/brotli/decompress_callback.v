@@ -85,7 +85,7 @@ pub fn decompress_with_callback(data []u8, cb DecompressCallback, userdata voidp
 	window_size := 1 << window_bits
 	mut out := []u8{}
 	// allow freeing of old data during <<
-	unsafe { out.flags.set(.noslices) }
+	out.flags.set(.noslices)
 	defer {
 		unsafe {
 			out.flags.clear(.noslices)

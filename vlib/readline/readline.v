@@ -17,6 +17,21 @@ struct Winsize {
 	ws_ypixel u16
 }
 
+// strip_line_ending removes one trailing `\n` or `\r\n`, which os.get_raw_line
+// keeps and the readline API does not return. It is applied after the
+// empty-line check, where a line holding only its ending is still
+// distinguishable from EOF (no input at all).
+fn strip_line_ending(line []rune) []rune {
+	mut end := line.len
+	if end > 0 && line[end - 1] == `\n` {
+		end--
+		if end > 0 && line[end - 1] == `\r` {
+			end--
+		}
+	}
+	return line[..end]
+}
+
 // Readline is the key struct for reading and holding user input via a terminal.
 pub struct Readline {
 pub mut:

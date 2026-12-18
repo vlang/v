@@ -67,7 +67,7 @@ const shifted_sum = $comptime(shift_signed_sum(120, 10))
 const shifted_negative = $comptime(shift_signed_negative(-128))
 
 fn main() {
-	assert folded == 260
+	assert folded == 4
 	assert folded == sum_as_int(250, 10)
 	assert difference == subtract_as_int(1, 2)
 	assert product == multiply_as_int(400, 400)
@@ -78,11 +78,11 @@ fn main() {
 	assert compared == compare_sum(250, 10)
 	assert compared
 	assert inverted == inverted_as_int(1)
-	assert inverted == -2
+	assert inverted == 254
 	assert negative == negative_as_int(1)
-	assert negative == -1
+	assert negative == 255
 	assert inverted_comparison == compare_inverted(1)
-	assert !inverted_comparison
+	assert inverted_comparison
 	assert inverted_narrow == narrow_inverted(1)
 	assert inverted_narrow == 254
 	assert shifted_sum == -63

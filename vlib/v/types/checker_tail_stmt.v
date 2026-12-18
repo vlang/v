@@ -555,7 +555,7 @@ fn (tc &TypeChecker) unused_expression_diagnostic_pos(expr_id flat.NodeId, seman
 		}
 	}
 	if lhs.kind == .call && lhs.children_count > 0
-		&& tc.a.child_node(lhs, 0).value == '__v3_isreftype' {
+		&& tc.a.child_node(lhs, 0).value == '__v_isreftype' {
 		if embed_id := tc.nested_embed_file_value(lhs_id) {
 			return token.new_span(pos.id, tc.a.node(embed_id).pos.offset, pos.end)
 		}
@@ -5796,7 +5796,7 @@ fn (mut tc TypeChecker) retire_check_decl_indexes() {
 
 // top_level_check_decl_indexes returns the live declaration indexes when they
 // describe the current top-level declaration index, or nil.
-@[inline]
+@[inline; unsafe]
 fn (tc &TypeChecker) top_level_check_decl_indexes() &CheckDeclIndexes {
 	indexes := tc.check_decl_indexes
 	if isnil(indexes) || !indexes.live || indexes.top_level_len != tc.top_level_idx.len
@@ -5810,7 +5810,7 @@ fn (tc &TypeChecker) top_level_check_decl_indexes() &CheckDeclIndexes {
 // top_level_idx order, that `name` names unqualified or qualified by the module
 // declared before it, or empty_node.
 fn (tc &TypeChecker) first_childless_type_decl(name string) flat.NodeId {
-	indexes := tc.top_level_check_decl_indexes()
+	indexes := unsafe { tc.top_level_check_decl_indexes() }
 	if !isnil(indexes) {
 		return indexes.alias_decls[name] or { flat.empty_node }
 	}
@@ -6710,7 +6710,7 @@ fn (tc &TypeChecker) source_struct_field_decls(struct_name_id u32) []SourceStruc
 	}
 	// Struct declarations are matched by the AST text of their names.
 	candidates := candidate_ids.map(flat.source_type_name(it))
-	indexes := tc.top_level_check_decl_indexes()
+	indexes := unsafe { tc.top_level_check_decl_indexes() }
 	if !isnil(indexes) {
 		// The first declaration, in top_level_idx order, that a candidate names
 		// and that is in the wanted file.
@@ -8884,7 +8884,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if value := tc.index_literal_value(index_id) {
 				translated_pointer := base_type_raw is Pointer && !implicit_mut_param_pointer
 					&& tc.node_is_in_translated_file(id)
-				if value < 0 && !translated_pointer {
+				unsafe_pointer_offset := base_type_raw is Pointer && !implicit_mut_param_pointer
+					&& !outside_unsafe && base_type !is Array && base_type !is ArrayFixed
+					&& base_type !is String && base_type !is Map
+				if value < 0 && !translated_pointer && !unsafe_pointer_offset {
 					tc.record_error(.cannot_index, 'negative index `${value}`', index_id)
 				} else if base_type is ArrayFixed {
 					if length := tc.fixed_array_len_value(base_type) {
@@ -9454,11 +9457,14 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 			return
 		}
 		is_match_subject := tc.ident_is_match_subject(id)
-		message := if tc.fn_context.undefined_variable_context_depth > 0 && !is_match_subject
+		mut message := if tc.fn_context.undefined_variable_context_depth > 0 && !is_match_subject
 			&& !name.starts_with('_') {
 			'undefined variable: `${name}`'
 		} else {
 			'undefined ident: `${name}`'
+		}
+		if name == 'err' && tc.option_failure_block_holds(id) {
+			message += ' (an Option carries no error, so `err` is not bound when it fails; return a Result `!T` to get the error)'
 		}
 		tc.record_error_at(.unknown_ident, message, id,
 			tc.checker_fixture_template_ident_pos(id, node.pos))
@@ -10436,8 +10442,8 @@ fn (tc &TypeChecker) expr_tail_is_nil(id flat.NodeId) bool {
 }
 
 // null_constant_expr_text returns how `id` spells a compile-time null pointer: `nil`,
-// `0` or `voidptr(0)`, with or without parentheses around it. Anything else, including
-// `unsafe { nil }`, yields an empty string.
+// `0`, `voidptr(0)` or `C.NULL`, with or without parentheses around it. Anything
+// else, including `unsafe { nil }`, yields an empty string.
 fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	value := tc.checked_node(tc.unwrap_paren_expr_id(id)) or { return '' }
 	if value.kind == .nil_literal {
@@ -10446,11 +10452,39 @@ fn (tc &TypeChecker) null_constant_expr_text(id flat.NodeId) string {
 	if value.kind == .int_literal && numeric_literal_is_zero(value.value) {
 		return '0'
 	}
+	if value.kind == .selector && value.value == 'NULL' && value.children_count == 1 {
+		base := tc.a.child_node(value, 0)
+		if base.kind == .ident && base.value == 'C' {
+			return 'C.NULL'
+		}
+	}
 	if value.kind == .cast_expr && value.source_value_id() == flat.source_type_voidptr && value.children_count == 1
-		&& tc.is_zero_literal(tc.unwrap_paren_expr_id(tc.a.child(value, 0))) {
+		&& tc.cast_operand_is_null_pointer(tc.unwrap_paren_expr_id(id)) {
 		return 'voidptr(0)'
 	}
 	return ''
+}
+
+// expr_is_null_pointer_value reports whether `id` is a compile-time null pointer seen through
+// parentheses and `unsafe` blocks: `nil`, `0`, `voidptr(0)`, `C.NULL`, or a cast of one of
+// them such as `&T(0)`, but not a sum type or interface value boxed by `&Sum(0)`.
+fn (tc &TypeChecker) expr_is_null_pointer_value(id flat.NodeId) bool {
+	value_id := tc.unwrap_value_expr_id(id)
+	if tc.null_constant_expr_text(value_id) != '' {
+		return true
+	}
+	value := tc.checked_node(value_id) or { return false }
+	if value.kind != .cast_expr || value.children_count != 1
+		|| tc.null_constant_expr_text(tc.unwrap_value_expr_id(tc.a.child(value, 0))) == '' {
+		return false
+	}
+	// `&Sum(0)` and `&Iface(0)` box the value 0 on the heap; they are not null.
+	clean := unalias_type(tc.parse_type(value.source_value_id()))
+	if clean is Pointer {
+		base := unalias_type(clean.base_type)
+		return base !is SumType && base !is Interface
+	}
+	return true
 }
 
 // record_null_constant_reference_error checks implicit null conversions and explicit
@@ -11823,6 +11857,91 @@ fn const_eval_plain_identifier(name string) bool {
 	return true
 }
 
+// const_decl_key_in_module resolves `name` to its const definition key and the
+// module holding the definition, using the same candidate order as
+// const_int_value_in_module. It returns none when no definition is visible;
+// an ambiguous import alias also yields none, like the signed evaluator.
+fn (tc &TypeChecker) const_decl_key_in_module(name string, module_name string, seen []string) ?(string, string) {
+	has_dot := name.contains('.')
+	if module_name != '' && module_name != 'main' && module_name != 'builtin' && !has_dot {
+		// This is the first candidate for an unqualified name in its module.
+		key := '${module_name}.${name}'
+		if key !in seen {
+			if _ := tc.const_exprs[key] {
+				return key, tc.const_modules[key] or { module_name }
+			}
+		}
+	}
+	mut candidates := []string{}
+	if has_dot {
+		alias_key, ambiguous := tc.const_import_alias_key(name.all_before_last('.'),
+			name.all_after_last('.'))
+		if ambiguous {
+			return none
+		}
+		if alias_key.len > 0 {
+			// An import alias takes precedence over a module with the same name.
+			candidates << alias_key
+		}
+	}
+	if key := tc.shadowed_builtin_const_key_in_module(name, module_name) {
+		candidates << key
+	}
+	if tc.bare_const_key_is_visible_in_module(name, module_name) {
+		candidates << name
+	}
+	qname := tc.qualify_name(name)
+	if qname != name {
+		candidates << qname
+	}
+	if key := tc.const_key_for_suffix(name) {
+		candidates << key
+	}
+	for key in candidates {
+		if key in seen || !tc.bare_const_key_is_visible_in_module(key, module_name) {
+			continue
+		}
+		if _ := tc.const_exprs[key] {
+			return key, tc.const_modules[key] or { module_name }
+		}
+	}
+	return none
+}
+
+// const_uint_value_in_module folds a named const with wrapping 64-bit
+// arithmetic, so `const k = u64(~u32(0)) + 1` keeps its true nonzero value
+// instead of the signed fold's mistyped zero.
+fn (tc &TypeChecker) const_uint_value_in_module(name string, module_name string, seen []string) ?u64 {
+	if name in seen {
+		return none
+	}
+	if tc.const_expr_short_names_count == tc.const_exprs.len
+		&& const_eval_plain_identifier(name) && name !in tc.const_expr_short_names {
+		return none
+	}
+	// Literals cannot name declarations. Underscore-prefixed identifiers still
+	// need lookup first: the integer parser also accepts their stripped digits.
+	if name.len > 0 && name[0] >= `0` && name[0] <= `9` {
+		if value := v_uint_literal_value(name) {
+			return value
+		}
+	}
+	if key, const_module := tc.const_decl_key_in_module(name, module_name, seen) {
+		mut next_seen := seen.clone()
+		next_seen << key
+		if expr_id := tc.const_exprs[key] {
+			return tc.const_uint_expr(expr_id, const_module, next_seen)
+		}
+	}
+	if v := v_uint_literal_value(name) {
+		return v
+	}
+	if v := tc.const_int_enum_selector_value(name) {
+		return u64(v)
+	}
+	return none
+}
+
 // const_int_value_in_module supports const int value handling for a specific module.
 pub fn (tc &TypeChecker) const_int_value_in_module(name string, module_name string, seen []string) ?int {
 	if name in seen {
@@ -12103,8 +12222,19 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 			}
 		}
 		.cast_expr {
-			if node.children_count == 0
-				|| !unalias_type(tc.parse_type(node.source_value_id())).is_integer() {
+			if node.children_count == 0 {
+				return none
+			}
+			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
+			if !cast_type.is_integer() {
+				return none
+			}
+			// The 64-bit evaluator cannot represent i128/u128 values: a wide
+			// literal such as 2**64 already wrapped when it was parsed, so
+			// folding here would turn a nonzero wide address into zero.
+			// Abstain instead of trusting the truncated value.
+			if _ := const_integer_bit_width(cast_type) {
+			} else {
 				return none
 			}
 			return tc.const_int_expr(tc.a.child(&node, 0), module_name, seen)
@@ -12185,6 +12315,270 @@ fn (tc &TypeChecker) const_int_expr(id flat.NodeId, module_name string, seen []s
 						return none
 					}
 					return int(u64(left) >> right)
+				}
+				else {
+					return none
+				}
+			}
+		}
+		else {}
+	}
+
+	return none
+}
+
+// const_uint_power folds `base ** exponent` with wrapping 64-bit arithmetic.
+fn const_uint_power(base u64, exponent u64) u64 {
+	mut exp := exponent
+	mut power := base
+	mut value := u64(1)
+	for exp > 0 {
+		if exp & 1 != 0 {
+			value *= power
+		}
+		power *= power
+		exp >>= 1
+	}
+	return value
+}
+
+// const_integer_bit_width returns the bit width of an already-unaliased integer
+// type, or none when the value does not fit in the 64-bit const evaluator.
+fn const_integer_bit_width(t &Type) ?int {
+	if t is Primitive {
+		if !t.props.has(.integer) {
+			return none
+		}
+		if t.size == 0 {
+			return platform_int_bits()
+		}
+		if t.size >= 8 && t.size <= 64 {
+			return int(t.size)
+		}
+		return none
+	}
+	if t is Char {
+		return 8
+	}
+	if t is Rune {
+		return 32
+	}
+	if t is ISize || t is USize {
+		return platform_int_bits()
+	}
+	return none
+}
+
+// const_uint_width_mask returns a mask keeping the lowest `bits` bits.
+@[inline]
+fn const_uint_width_mask(bits int) u64 {
+	if bits >= 64 {
+		return u64(0xffffffffffffffff)
+	}
+	if bits <= 0 {
+		return 0
+	}
+	return (u64(1) << bits) - 1
+}
+
+// const_uint_bit_not folds `~value` where the operand is an integer cast to
+// `bits` width. Sub-int operands follow C codegen promotion: the masked value
+// is extended to int (sign-extended for signed types), flipped in 32 bits,
+// then the int result is sign-extended back to 64 bits. Wider operands keep
+// their width mask, matching the emitted C exactly.
+fn const_uint_bit_not(value u64, operand_type &Type, bits int) ?u64 {
+	if bits < 32 {
+		if operand_type is Primitive && operand_type.props.has(.integer) {
+			low := value & const_uint_width_mask(bits)
+			extended := if operand_type.props.has(.unsigned) {
+				low
+			} else {
+				sign_extend_uint(low, bits)
+			}
+			r32 := ~extended & const_uint_width_mask(32)
+			if r32 & u64(0x80000000) != 0 {
+				return r32 | u64(0xffffffff00000000)
+			}
+			return r32
+		}
+		// A `char` cast promotes with implementation-defined signedness;
+		// abstain instead of guessing.
+		return none
+	}
+	return ~value & const_uint_width_mask(bits)
+}
+
+// sign_extend_uint sign-extends the lowest `bits` bits of `value` to 64 bits.
+@[inline]
+fn sign_extend_uint(value u64, bits int) u64 {
+	if bits >= 64 || bits <= 0 {
+		return value
+	}
+	if value & (u64(1) << bits >> 1) == 0 {
+		return value
+	}
+	return value | ~const_uint_width_mask(bits)
+}
+
+// const_uint_expr folds a const integer expression with wrapping 64-bit
+// arithmetic, masking each integer cast to its target width. Unlike
+// const_int_expr it represents `~u32(0)` as 4294967295 rather than -1, so a
+// zero found by both evaluators is a faithful null instead of a mistyped
+// nonzero address.
+fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []string) ?u64 {
+	if int(id) < 0 {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	match node.kind {
+		.int_literal {
+			if v := v_uint_literal_value(node.value) {
+				return v
+			}
+		}
+		.char_literal {
+			if v := match_char_literal_value(node.value) {
+				return u64(v)
+			}
+		}
+		.ident {
+			if v := tc.const_uint_value_in_module(node.value, module_name, seen) {
+				return v
+			}
+		}
+		.paren {
+			if node.children_count > 0 {
+				return tc.const_uint_expr(tc.a.child(&node, 0), module_name, seen)
+			}
+		}
+		.cast_expr {
+			if node.children_count == 0 {
+				return none
+			}
+			cast_type := unalias_type(tc.parse_type(node.source_value_id()))
+			if !cast_type.is_integer() {
+				return none
+			}
+			value := tc.const_uint_expr(tc.a.child(&node, 0), module_name, seen) or {
+				return none
+			}
+			if bits := const_integer_bit_width(cast_type) {
+				if bits < 64 {
+					return value & const_uint_width_mask(bits)
+				}
+				return value
+			}
+			// i128/u128 exceed the 64-bit evaluator: the child already
+			// wrapped (2**64 folds to 0), so returning it would turn a
+			// nonzero wide address into a trusted zero. Abstain.
+			return none
+		}
+		.enum_val {
+			if v := tc.const_int_enum_selector_value(node.value) {
+				return u64(v)
+			}
+		}
+		.selector {
+			if v := tc.const_uint_value_in_module(tc.source_text_for_node(id), module_name,
+				seen) {
+				return v
+			}
+		}
+		.sizeof_expr {
+			if v := tc.const_sizeof_type_value(node.source_value_id()) {
+				return u64(v)
+			}
+		}
+		.prefix {
+			if node.children_count == 0 {
+				return none
+			}
+			value := tc.const_uint_expr(tc.a.child(&node, 0), module_name, seen) or {
+				return none
+			}
+			return match node.op {
+				.minus { u64(0) - value }
+				.plus { value }
+				.bit_not {
+					operand_id := tc.unwrap_paren_expr_id(tc.a.child(&node, 0))
+					operand := tc.a.node(operand_id)
+					if operand.kind == .cast_expr && operand.children_count > 0 {
+						operand_type := unalias_type(tc.parse_type(operand.source_value_id()))
+						if bits := const_integer_bit_width(operand_type) {
+							if bits < 64 {
+								return const_uint_bit_not(value, operand_type, bits)
+							}
+						} else if operand_type.is_integer() {
+							// `~u128(..)` exceeds the 64-bit evaluator.
+							return none
+						}
+					}
+					~value
+				}
+				else { none }
+			}
+		}
+		.infix {
+			if node.children_count < 2 {
+				return none
+			}
+			left := tc.const_uint_expr(tc.a.child(&node, 0), module_name, seen) or {
+				return none
+			}
+			right := tc.const_uint_expr(tc.a.child(&node, 1), module_name, seen) or {
+				return none
+			}
+			match node.op {
+				.plus {
+					return left + right
+				}
+				.minus {
+					return left - right
+				}
+				.mul {
+					return left * right
+				}
+				.power {
+					return const_uint_power(left, right)
+				}
+				.div {
+					if right == 0 {
+						return none
+					}
+					return left / right
+				}
+				.mod {
+					if right == 0 {
+						return none
+					}
+					return left % right
+				}
+				.amp {
+					return left & right
+				}
+				.pipe {
+					return left | right
+				}
+				.xor {
+					return left ^ right
+				}
+				.left_shift {
+					if right >= 64 {
+						return none
+					}
+					return left << right
+				}
+				.right_shift {
+					if right >= 64 {
+						return none
+					}
+					return left >> right
+				}
+				.right_shift_unsigned {
+					if right >= 64 {
+						return none
+					}
+					return left >> right
 				}
 				else {
 					return none
@@ -19577,7 +19971,7 @@ fn c_abi_fn_param_name(param_id u32) u32 {
 
 fn (tc &TypeChecker) comptime_static_type_expr_name(id flat.NodeId) ?u32 {
 	node := *(tc.checked_node(id) or { return none })
-	if node.kind == .array_init && node.source_value_id() == checker_source_v3_comptime_type_array
+	if node.kind == .array_init && node.source_value_id() == checker_source_v_comptime_type_array
 		&& node.children_count == 1 {
 		elem := tc.comptime_static_type_expr_name(tc.a.child(&node, 0))?
 		return flat.source_type_composition_one(.array, elem)
@@ -19797,7 +20191,7 @@ pub fn (tc &TypeChecker) resolve_type_reference(id flat.NodeId) &Type {
 @[direct_array_access]
 fn (tc &TypeChecker) resolve_type_slow(id flat.NodeId) Type {
 	if tc.trust_checked_expr_types && !isnil(tc.storage_query_probe) {
-		cached_type_ref0 := tc.cached_expr_type_ref(id)
+		cached_type_ref0 := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(cached_type_ref0) && !type_contains_unknown(cached_type_ref0) {
 			return tc.widen_mixed_integer_expr_type(id, cached_type_ref0)
 		}
@@ -19830,7 +20224,7 @@ fn (tc &TypeChecker) resolve_type_after_probe(id flat.NodeId, memo &BodyResolveM
 		}
 		.string_literal {
 			if node.children_count != 1
-				|| node.value !in ['__v3_comptime_zero', '__v3_comptime_new'] {
+				|| node.value !in ['__v_comptime_zero', '__v_comptime_new'] {
 				return builtin_string_type
 			}
 		}
@@ -20011,7 +20405,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 			if type_name_source_id := tc.comptime_static_type_expr_name(tc.a.child(node, 0)) {
 				target := tc.parse_type(type_name_source_id)
 				if target !is Unknown {
-					return if node.value == '__v3_comptime_new' {
+					return if node.value == '__v_comptime_new' {
 						tc.pointer_to(target)
 					} else {
 						*target
@@ -20071,7 +20465,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		// type its check gave it (see check_generic_method_value), which the
 		// resolution of an index cannot tell from an index of the method value.
 		if node.children_count > 0 && tc.a.child_node(node, 0).kind == .selector {
-			cached_type_ref1 := tc.cached_expr_type_ref(id)
+			cached_type_ref1 := unsafe { tc.cached_expr_type_ref(id) }
 			if !isnil(cached_type_ref1) {
 				typ_raw := *cached_type_ref1
 				if cached_type_ref1 is FnType {
@@ -20085,7 +20479,7 @@ fn (tc &TypeChecker) resolve_type_nonliteral(id flat.NodeId) Type {
 		return builtin_bool_type
 	}
 	if !(tc.smartcasts.len > 0 && node.kind in [.ident, .selector]) {
-		cached_type_ref2 := tc.cached_expr_type_ref(id)
+		cached_type_ref2 := unsafe { tc.cached_expr_type_ref(id) }
 		if !isnil(cached_type_ref2) {
 			// A resolution-only annotation can cache `void` for a method whose
 			// receiver is a local alias that is only known during body checking.
@@ -20231,7 +20625,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				return *tc.parse_type(type_name_id)
 			}
 			fn_node := tc.a.child_node(node, 0)
-			if _ := tc.unary_builtin_arg(*node, '__v3_isreftype') {
+			if _ := tc.unary_builtin_arg(*node, '__v_isreftype') {
 				return builtin_bool_type
 			}
 			if arg_id := tc.unary_builtin_arg(*node, '__addr') {
@@ -20528,6 +20922,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					}
 					if ci := tc.embedded_method_call_info(clean_type.source_type_id(), fn_node.value) {
 						return ci.return_type
+					}
+					// The compiler-provided `clone()` of an `IClone` struct copies the
+					// receiver, so `...x.clone()` in a struct update is the struct itself.
+					if fn_node.value == 'clone' && tc.type_has_compiler_default_clone(clean_type) {
+						return clean_type
 					}
 				}
 				if clean_type is Interface {
@@ -21679,7 +22078,7 @@ fn (tc &TypeChecker) c_struct_type_name(name_id u32) string {
 			}
 		}
 		cname := naming.c_name(flat.source_type_name(qualified_id))
-		if tc.struct_c_name_collides_with_v3_runtime(name_id, cname) {
+		if tc.struct_c_name_collides_with_v_runtime(name_id, cname) {
 			return '_v_${cname}'
 		}
 		return cname
@@ -21699,8 +22098,8 @@ fn (tc &TypeChecker) c_struct_type_name(name_id u32) string {
 	return naming.c_name(flat.source_type_name(flat.source_type_composition(.generic, parts)))
 }
 
-fn (tc &TypeChecker) struct_c_name_collides_with_v3_runtime(name_id u32, cname string) bool {
-	if cname !in export_v3_reserved_c_symbols || flat.source_type_query(name_id).has(.c_prefix) {
+fn (tc &TypeChecker) struct_c_name_collides_with_v_runtime(name_id u32, cname string) bool {
+	if cname !in export_v_reserved_c_symbols || flat.source_type_query(name_id).has(.c_prefix) {
 		return false
 	}
 	module_name := tc.struct_modules[name_id] or { return false }
@@ -22898,6 +23297,10 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 	if !is_float && (!clean_type.is_integer() || tc.type_name(clean_type) == flat.source_type_int) {
 		return none
 	}
+	// An explicit cast such as `int(1)` is typed: `u8(x) + int(1)` is `int`.
+	if tc.int_constant_has_explicit_cast(lit_id) {
+		return none
+	}
 	value := tc.implicit_integer_constant_value(lit_id, lit_type)?
 	// Untyped integer constants also adopt a float operand, including aliases.
 	if is_float {
@@ -22909,6 +23312,20 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 			return clean_type
 		}
 		return builtin_int_type
+	}
+	// A literal outside the range of a 32-bit operand must not be narrowed
+	// before arithmetic (in particular checked / and %). Literals that fit,
+	// such as `u32(x) * 2654435761`, keep the operand type and its wraparound.
+	if clean_type is Primitive && clean_type.size == 32
+		&& !int_literal_fits_32_bit_type(clean_type, value) {
+		if literal_type := tc.translated_integer_literal_type(lit_id) {
+			if literal_type.source_type_id() in [flat.source_type_i64, flat.source_type_u64] {
+				return literal_type
+			}
+		}
+		if value < -2147483648 || value > 4294967295 {
+			return builtin_i64_type
+		}
 	}
 	// An untyped integer literal adopts the other integer operand's concrete storage
 	// type. In particular, `24 * time.hour` is `i64`, not `int`; map literal
@@ -23002,6 +23419,38 @@ fn (tc &TypeChecker) int_literal_value(id flat.NodeId) ?int {
 		return if node.op == .minus { -value } else { value }
 	}
 	return none
+}
+
+// int_constant_has_explicit_cast reports whether the constant expression `id`
+// contains an explicit cast, which gives it a type instead of leaving it untyped.
+fn (tc &TypeChecker) int_constant_has_explicit_cast(id flat.NodeId) bool {
+	if int(id) < 0 {
+		return false
+	}
+	node := tc.a.node(id)
+	match node.kind {
+		.cast_expr {
+			return true
+		}
+		.paren, .prefix, .infix {
+			for i in 0 .. node.children_count {
+				if tc.int_constant_has_explicit_cast(tc.a.child(node, i)) {
+					return true
+				}
+			}
+		}
+		else {}
+	}
+	return false
+}
+
+// int_literal_fits_32_bit_type reports whether `value` is in the range of the
+// 32-bit integer type `t`.
+fn int_literal_fits_32_bit_type(t Primitive, value int) bool {
+	if t.props.has(.unsigned) {
+		return value >= 0 && value <= 4294967295
+	}
+	return value >= -2147483648 && value <= 2147483647
 }
 
 fn small_integer_type_accepts_int_literal(t Primitive, value int) bool {

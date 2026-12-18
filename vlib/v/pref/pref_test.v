@@ -5,19 +5,19 @@ import os
 // test_detect_vroot_from_subdir validates detect vroot from subdir behavior in v3 tests.
 fn test_detect_vroot_from_subdir() {
 	vroot := @VMODROOT
-	v3_dir := os.join_path(vroot, 'vlib', 'v3')
-	assert detect_vroot_from(v3_dir) == vroot
+	v_dir := os.join_path(vroot, 'vlib', 'v3')
+	assert detect_vroot_from(v_dir) == vroot
 }
 
 // test_detect_vroot_from_binary_path validates this v3 regression case.
 fn test_detect_vroot_from_binary_path() {
 	vroot := @VMODROOT
-	v3_bin := os.join_path(vroot, 'vlib', 'v3', 'v3')
-	assert detect_vroot_from(v3_bin) == vroot
+	v_bin := os.join_path(vroot, 'vlib', 'v3', 'v3')
+	assert detect_vroot_from(v_bin) == vroot
 }
 
 fn test_get_module_path_resolves_alias_and_submodule() {
-	root := os.join_path(os.temp_dir(), 'v3_pref_module_alias_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_pref_module_alias_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -44,7 +44,7 @@ fn test_get_module_path_resolves_alias_and_submodule() {
 }
 
 fn test_get_module_path_resolves_base_url_submodule() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pref_base_url_submodule_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pref_base_url_submodule_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -78,8 +78,8 @@ fn test_cache_recovery_sentinel_is_hidden_from_compiled_programs() {
 			os.unsetenv(name)
 		}
 	}
-	assert macos_v3_caller_env_value(name) == ''
-	assert name !in macos_v3_caller_environment()
+	assert macos_v_caller_env_value(name) == ''
+	assert name !in macos_v_caller_environment()
 }
 
 fn test_internal_force_source_is_private_and_preserves_caller_controls() {
@@ -108,26 +108,26 @@ fn test_internal_force_source_is_private_and_preserves_caller_controls() {
 	os.setenv('V3_CACHE_TRACE', '1', true)
 	for caller in ['caller-control', '1', ''] {
 		os.setenv('V3_CACHE_FORCE_SOURCE', caller, true)
-		environment := macos_v3_caller_environment()
-		assert macos_v3_caller_env_value(name) == ''
+		environment := macos_v_caller_environment()
+		assert macos_v_caller_env_value(name) == ''
 		assert name !in environment
-		assert macos_v3_caller_env_value('V3_CACHE_FORCE_SOURCE') == caller
+		assert macos_v_caller_env_value('V3_CACHE_FORCE_SOURCE') == caller
 		// On Windows, setting a variable to an empty value removes it.
 		caller_present := $if windows { caller != '' } $else { true }
 		assert ('V3_CACHE_FORCE_SOURCE' in environment) == caller_present
 		if caller_present {
 			assert environment['V3_CACHE_FORCE_SOURCE'] == caller
 		}
-		assert macos_v3_caller_env_value('V3_CACHE_TRACE') == '1'
+		assert macos_v_caller_env_value('V3_CACHE_TRACE') == '1'
 		assert environment['V3_CACHE_TRACE'] == '1'
 	}
 	os.unsetenv('V3_CACHE_FORCE_SOURCE')
-	assert macos_v3_caller_env_value('V3_CACHE_FORCE_SOURCE') == ''
-	assert 'V3_CACHE_FORCE_SOURCE' !in macos_v3_caller_environment()
+	assert macos_v_caller_env_value('V3_CACHE_FORCE_SOURCE') == ''
+	assert 'V3_CACHE_FORCE_SOURCE' !in macos_v_caller_environment()
 }
 
 fn test_alias_vmod_root_stops_at_project_boundaries() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pref_alias_boundary_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pref_alias_boundary_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -184,7 +184,7 @@ fn test_detect_vroot_from_outside_a_checkout() {
 // whatever it is named, though, and this walk is all some callers have -- the
 // FastC backend asks here directly, without a project-root probe of its own.
 fn test_get_module_path_skips_a_modules_namespace_but_not_a_project_root() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pref_modules_root_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pref_modules_root_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -265,7 +265,7 @@ fn test_get_module_path_skips_a_modules_namespace_but_not_a_project_root() {
 }
 
 fn test_retired_modules_namespace_follows_filesystem_case_semantics() {
-	root := os.join_path(os.vtmp_dir(), 'v3_pref_modules_case_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_pref_modules_case_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
@@ -297,7 +297,7 @@ fn test_retired_modules_namespace_follows_filesystem_case_semantics() {
 }
 
 fn workspace_sibling_fixture() (string, string, string) {
-	root := os.join_path(os.real_path(os.temp_dir()), 'v3_pref_workspace_${os.getpid()}')
+	root := os.join_path(os.real_path(os.temp_dir()), 'v_pref_workspace_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	lib_dir := os.join_path(root, 'packages', 'ws-sibling-lib')
 	app_dir := os.join_path(root, 'packages', 'ws-sibling-app')
@@ -331,7 +331,7 @@ fn test_workspace_sibling_module_path_matches_manifest_name() {
 		'sub'))
 	assert workspace_sibling_module_path('ws_sibling_unknown', main_file) == ''
 	// Outside any workspace nothing resolves.
-	plain := os.join_path(os.temp_dir(), 'v3_pref_workspace_plain_${os.getpid()}')
+	plain := os.join_path(os.temp_dir(), 'v_pref_workspace_plain_${os.getpid()}')
 	os.mkdir_all(plain) or { panic(err) }
 	defer {
 		os.rmdir_all(plain) or {}
@@ -818,8 +818,8 @@ fn test_host_os_name_reports_the_machine_running_the_compiler() {
 	assert host_os_name() == 'termux'
 }
 
-const macos_v3_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
-const macos_v3_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
+const macos_v_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
+const macos_v_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
 
 // The V driver reads the same two variables when it evaluates the
 // `// vtest build:` constraints of a file, so a mismatch between what a test
@@ -857,9 +857,9 @@ fn test_build_facts_and_defines_round_trip_through_the_environment() {
 
 // The private environment the macOS driver adds must not be mistaken for a
 // caller-visible one, so `$env()` at compile time sees whatever it expects.
-fn test_has_macos_v3_caller_environment_requires_both_markers() {
-	vexe_present := macos_v3_vexe_present_env
-	vchild_present := macos_v3_vchild_present_env
+fn test_has_macos_v_caller_environment_requires_both_markers() {
+	vexe_present := macos_v_vexe_present_env
+	vchild_present := macos_v_vchild_present_env
 	previous_vexe := os.getenv_opt(vexe_present)
 	previous_vchild := os.getenv_opt(vchild_present)
 	defer {
@@ -875,17 +875,17 @@ fn test_has_macos_v3_caller_environment_requires_both_markers() {
 		}
 	}
 	os.setenv(vexe_present, '1', true)
-	assert !has_macos_v3_caller_environment()
+	assert !has_macos_v_caller_environment()
 	os.setenv(vchild_present, '0', true)
-	assert has_macos_v3_caller_environment()
+	assert has_macos_v_caller_environment()
 	// Anything other than `0` or `1` is not a marker at all.
 	os.setenv(vchild_present, 'yes', true)
-	assert !has_macos_v3_caller_environment()
+	assert !has_macos_v_caller_environment()
 	os.unsetenv(vchild_present)
-	assert !has_macos_v3_caller_environment()
+	assert !has_macos_v_caller_environment()
 	os.setenv(vexe_present, '', true)
 	os.setenv(vchild_present, '0', true)
-	assert !has_macos_v3_caller_environment()
+	assert !has_macos_v_caller_environment()
 }
 
 // The host target is what the compiler is running on, so it has to agree with the

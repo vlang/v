@@ -50,6 +50,10 @@ fn description_operation(doc OpenApiDocument, path string, method string) map[st
 	return doc.paths[path][method]
 }
 
+const described_index_paths = ['/', '/index']!
+const item_operation_names = ['get', 'post']!
+const item_request_methods = [http.Method.get, .post]!
+
 fn test_openapi_handler_descriptions_follow_mounts_and_index_aliases() {
 	mut app := described_api()!
 	routes := route_info[DescribedApiApp, DescribedApiContext](app)!
@@ -77,10 +81,10 @@ fn test_openapi_handler_descriptions_follow_mounts_and_index_aliases() {
 	}
 	mut doc := new_openapi(title: 'Handler descriptions')!
 	doc.add_app[DescribedApiApp, DescribedApiContext](app)!
-	for path in ['/', '/index'] {
+	for path in described_index_paths {
 		assert description_operation(doc, path, 'get')['description']!.str() == 'The root operation.'
 	}
-	for method in ['get', 'post'] {
+	for method in item_operation_names {
 		operation := description_operation(doc, '/v1/items', method)
 		assert operation['description']!.str() == '"Create" an item: first line.\nSecond line.'
 		assert operation['x-veb-host']!.str() == 'api.example.com'
@@ -94,7 +98,7 @@ fn test_openapi_handler_descriptions_follow_mounts_and_index_aliases() {
 	paths := raw.as_map()['paths']!.as_map()
 	get := paths['/v1/items']!.as_map()['get']!.as_map()
 	assert get['description']!.str() == '"Create" an item: first line.\nSecond line.'
-	for method in [http.Method.get, .post] {
+	for method in item_request_methods {
 		response := render_request[DescribedApiApp, DescribedApiContext](mut app, http.Request{
 			method: method
 			url:    '/v1/items'
@@ -290,6 +294,9 @@ fn (app &DeclarativeLanguage) languages(mut ctx DeclarativeTagContext) Result {
 	return ctx.text('languages')
 }
 
+// Helpers beside a tag provider may return anything, including a bare `!`.
+fn (app &DeclarativeLanguage) validate_language() ! {}
+
 @[OpenApiTagProvider]
 fn (app &DeclarativeLanguage) openapi_tags() []OpenApiTagConfig {
 	return [
@@ -361,6 +368,10 @@ fn declarative_tag_names(raw json2.Any) []string {
 	return declarative_api_at(raw, 'tags').as_array().map(declarative_api_at(it, 'name').str())
 }
 
+const currency_mount_prefixes = ['/base/v1', '/base/v2']!
+const controller_tag_paths = ['/base/shared/shared', '/plain/plain']!
+const expected_group_tags = ['base', 'base.currency', 'base.language', 'empty']!
+
 fn test_openapi_collects_route_groups_and_controller_tag_metadata() {
 	app := declarative_tag_app()!
 	mut doc := new_openapi(
@@ -386,7 +397,7 @@ fn test_openapi_collects_route_groups_and_controller_tag_metadata() {
 	assert names.index('base') < names.index('base.currency')
 	assert names.index('base') < names.index('base.language')
 
-	for prefix in ['/base/v1', '/base/v2'] {
+	for prefix in currency_mount_prefixes {
 		assert declarative_api_at(raw, 'paths', prefix + '/currencies', 'get', 'tags').as_array().map(it.str()) == [
 			'base.currency',
 		]
@@ -396,7 +407,7 @@ fn test_openapi_collects_route_groups_and_controller_tag_metadata() {
 		'base.language',
 		'shared',
 	]
-	for path in ['/base/shared/shared', '/plain/plain'] {
+	for path in controller_tag_paths {
 		assert declarative_api_at(raw, 'paths', path, 'get', 'tags').as_array().map(it.str()) == if path != '/plain/plain' {
 			['shared']
 		} else {
@@ -404,7 +415,7 @@ fn test_openapi_collects_route_groups_and_controller_tag_metadata() {
 		}
 	}
 	assert '/ignored/ignored' !in declarative_api_at(raw, 'paths').as_map()
-	for name in ['base', 'base.currency', 'base.language', 'empty'] {
+	for name in expected_group_tags {
 		tag := declarative_api_at(raw, 'tags').as_array().filter(declarative_api_at(it, 'name').str() == name)[0]
 		if name == 'base.currency' {
 			assert declarative_api_at(tag, 'parent').str() == 'base'
@@ -548,6 +559,9 @@ fn (app &DeclarativeMetadataController) generated(mut ctx DeclarativeTagContext)
 	return ctx.text('generated')
 }
 
+const metadata_mount_prefixes = ['/v1', '/v2']!
+const metadata_item_verbs = ['post', 'put']!
+
 fn test_openapi_shared_controller_metadata_follows_routes_and_mounts() {
 	mut app := &DeclarativeMetadataRoot{}
 	mut first := &DeclarativeMetadataController{}
@@ -557,8 +571,8 @@ fn test_openapi_shared_controller_metadata_follows_routes_and_mounts() {
 	mut doc := new_openapi(title: 'Declarative metadata')!
 	doc.add_app[DeclarativeMetadataRoot, DeclarativeTagContext](app)!
 	raw := json2.decode[json2.Any](doc.json(false)!)!
-	for prefix in ['/v1', '/v2'] {
-		for verb in ['post', 'put'] {
+	for prefix in metadata_mount_prefixes {
+		for verb in metadata_item_verbs {
 			operation := declarative_api_at(raw, 'paths', prefix + '/items', verb)
 			assert declarative_api_at(operation, 'requestBody', 'content', 'application/json',
 				'schema', '$ref').str().ends_with('DeclarativeMetadataRequest')

@@ -43,7 +43,7 @@ fn decoder_over(s string) &Decoder {
 
 fn decoder_on(reader &io.BufferedReader) &Decoder {
 	return &Decoder{
-		reader: unsafe { reader }
+		reader: reader
 		buf:    []u8{len: decoder_chunk}
 	}
 }

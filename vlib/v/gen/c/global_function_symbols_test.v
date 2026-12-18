@@ -98,16 +98,16 @@ fn test_global_storage_is_disjoint_from_source_suffixes_and_internal_names() {
 		'main.v': 'module main
 __global callback = 17
 __global callback__v_global = 23
-__global __v3_internal_symbol_global_callback = 31
+__global __internal_symbol_global_callback = 31
 fn callback(value int) int { return value * 2 }
 fn main() {
 	assert callback == 17
 	assert callback__v_global == 23
-	assert __v3_internal_symbol_global_callback == 31
+	assert __internal_symbol_global_callback == 31
 	callback += 1
 	assert callback == 18
 	assert callback__v_global == 23
-	assert __v3_internal_symbol_global_callback == 31
+	assert __internal_symbol_global_callback == 31
 }
 '
 	})

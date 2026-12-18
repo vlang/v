@@ -14,11 +14,15 @@ const direct_optional_forward_return_value = '__direct_optional_forward'
 const optional_success_return_value = '__optional_success_return'
 const transformed_return_value_prefix = '__transformed_return:'
 const transformed_direct_optional_forward_value_prefix = '__transformed_direct_optional_forward:'
-const ownership_propagation_sync_expr_value = '__v3_ownership_propagation_sync'
-const propagation_return_value = '__v3_propagation_return'
+const ownership_propagation_sync_expr_value = '__v_ownership_propagation_sync'
+const propagation_return_value = '__v_propagation_return'
 const pending_loop_label_marker = '__v_pending_loop_label:'
-const skip_scope_drops_block_value = '__v3_skip_scope_drops'
-const prefix_scope_drops_block_value = '__v3_prefix_scope_drops'
+const skip_scope_drops_block_value = '__v_skip_scope_drops'
+const prefix_scope_drops_block_value = '__v_prefix_scope_drops'
+// An `or` body annotated by the transformer with the scope-drop slots the checker
+// recorded for it, and an empty block that only consumes that many slots.
+const or_scope_slots_block_prefix = '__v_or_scope_slots:'
+const consume_scope_drops_block_prefix = '__v_consume_scope_drops:'
 
 struct CInlineAsmIO {
 	constraint string
@@ -1086,6 +1090,15 @@ fn (g &FlatGen) block_consumes_scope_ownership_drops(block flat.Node) bool {
 	return block.value != skip_scope_drops_block_value
 }
 
+// or_body_scope_slot_count returns the scope-drop slots recorded for an `or` body
+// that codegen elides; an unannotated body has only its own slot.
+fn or_body_scope_slot_count(body flat.Node) int {
+	if body.value.starts_with(or_scope_slots_block_prefix) {
+		return body.value[or_scope_slots_block_prefix.len..].int()
+	}
+	return 1
+}
+
 fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
 	return if block.value == prefix_scope_drops_block_value { 1 } else { 0 }
 }
@@ -1183,7 +1196,7 @@ fn (mut g FlatGen) gen_ownership_drops(entries []types.OwnershipDropEntry) {
 		}
 		if free_pointer_storage && !address_escaped {
 			free_fn := if g.pointer_free_needs_aligned_free(g.tc.parse_type(flat.source_type_composition_one(.pointer, entry.type_name))) {
-				'v3_aligned_free'
+				'v_aligned_free'
 			} else {
 				'v_free'
 			}
@@ -1390,15 +1403,23 @@ fn (g &FlatGen) ownership_destructor_method_name() string {
 // Strict scope cleanup only invokes explicitly declared Drop implementations.
 // Detached spawn results retain their separate conventional drop() policy.
 fn (g &FlatGen) ownership_struct_destructor_method(type_name_id u32) string {
-	if !g.tc.autofree_mode && !g.detached_spawn_drop
-		&& !g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop')) {
+	implements_drop := g.tc.named_type_implements_marker(type_name_id, flat.source_type_id('Drop'))
+	if !g.tc.autofree_mode && !g.detached_spawn_drop && !implements_drop {
 		return ''
 	}
 	method := g.ownership_destructor_method_name()
 	if resolved := g.resolve_qualified_generic_method_name(type_name_id, method) {
 		return resolved
 	}
-	resolved := g.resolve_method_name(type_name_id, method)
+	mut resolved := g.resolve_method_name(type_name_id, method)
+	if resolved == '' && method != 'drop' && implements_drop {
+		// Autofree prefers `free()`, but a type that documents its destructor
+		// with the Drop marker's `drop()` must still be destroyed.
+		if generic := g.resolve_qualified_generic_method_name(type_name_id, 'drop') {
+			return generic
+		}
+		resolved = g.resolve_method_name(type_name_id, 'drop')
+	}
 	// A V struct named C must not acquire the native C.free declaration as
 	// its destructor. Real V methods retain their semantic declaration marker.
 	if resolved.starts_with('C.') && resolved !in g.tc.v_fn_semantic_names {
@@ -1425,16 +1446,16 @@ fn (g &FlatGen) ownership_free_call(ptr string) string {
 // ownership_sum_pointer_free_call matches the V allocation of owned pointer variants.
 fn (g &FlatGen) ownership_sum_pointer_free_call(typ &types.Type, ptr string) string {
 	if g.target.os == 'windows' || g.pointer_free_needs_aligned_free(typ) {
-		return 'v3_aligned_free(${ptr});'
+		return 'v_aligned_free(${ptr});'
 	}
 	return g.ownership_free_call(ptr)
 }
 
 fn (g &FlatGen) ownership_recursive_drop_helper_name(type_name_id u32) string {
 	prefix := if g.detached_spawn_drop {
-		'__v3_detached_ownership_drop_'
+		'__v_detached_ownership_drop_'
 	} else {
-		'__v3_ownership_drop_'
+		'__v_ownership_drop_'
 	}
 	return '${prefix}${g.cname(flat.source_type_name(type_name_id))}'
 }
@@ -2021,6 +2042,10 @@ fn (mut g FlatGen) gen_ownership_drop_value_inner(typ types.Type, expr string, d
 				g.writeln('${drop_cname}(${drop_arg});')
 				return
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return
+			}
 			packed := g.struct_decl_pack_for_name(typ.source_type_id()).len > 0
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.tc.struct_field_is_shared(typ.source_type_id(), field.name) {
@@ -2227,13 +2252,10 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 					g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 					g.writeln('${result}._object_is_boxed = true;')
 				}
-			} else if fields := g.tc.ownership_ierror_string_fields(concrete_type) {
+			} else if fields := g.tc.ownership_ierror_clone_fields(concrete_type) {
 				value := '_clone_ierror_value${tmp}'
 				g.writeln('${concrete_ct} ${value} = *((${concrete_ct}*)${object});')
-				for name in fields {
-					field := g.field_c_name(concrete_type, name)
-					g.writeln('${value}.${field} = string__clone(${value}.${field});')
-				}
+				g.gen_ownership_struct_fields_clone(concrete_type, value, fields, 0)
 				g.writeln('${result}._object = memdup(&${value}, sizeof(${concrete_ct}));')
 				g.writeln('${result}._object_is_boxed = true;')
 			} else if g.ownership_type_requires_destruction(concrete_type, 0) {
@@ -2253,6 +2275,89 @@ fn (mut g FlatGen) gen_ownership_clone_ierror(id flat.NodeId) {
 	g.indent--
 	g.writeln('}')
 	g.write('${result}; })')
+}
+
+// gen_ownership_field_clone replaces the storage that `expr`, a shallow copy, shares with its
+// source by copies of its own, for a field type that ownership_ierror_clone_fields accepts.
+fn (mut g FlatGen) gen_ownership_field_clone(typ types.Type, expr string, depth int) {
+	if depth > 64 || !g.ownership_type_requires_destruction(typ, depth) {
+		return
+	}
+	match typ {
+		types.Alias {
+			g.gen_ownership_field_clone(typ.base_type, expr, depth + 1)
+		}
+		types.String {
+			g.writeln('${expr} = string__clone(${expr});')
+		}
+		types.OptionType {
+			g.writeln('if ((${expr}).ok) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.base_type, '(${expr}).value', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Array {
+			g.writeln('${expr} = array__clone_to_depth(&(${expr}), 0);')
+			if g.ownership_type_requires_destruction(typ.elem_type, depth + 1) {
+				idx := g.tmp_count
+				g.tmp_count++
+				elem_ct := g.value_c_type(typ.elem_type)
+				g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < (${expr}).len; _clone_i${idx}++) {')
+				g.indent++
+				g.gen_ownership_field_clone(typ.elem_type, '(*((${elem_ct}*)array_get(${expr}, _clone_i${idx})))',
+					depth + 1)
+				g.indent--
+				g.writeln('}')
+			}
+		}
+		types.ArrayFixed {
+			idx := g.tmp_count
+			g.tmp_count++
+			g.writeln('for (int _clone_i${idx} = 0; _clone_i${idx} < ${typ.len}; _clone_i${idx}++) {')
+			g.indent++
+			g.gen_ownership_field_clone(typ.elem_type, '(${expr})[_clone_i${idx}]', depth + 1)
+			g.indent--
+			g.writeln('}')
+		}
+		types.Struct {
+			owner_id := typ.source_type_id()
+			mut names := []string{}
+			for field in g.tc.struct_fields_for_type(owner_id) {
+				// A shared field keeps its handle, as the drop leaves it alone.
+				if g.ownership_type_requires_destruction(field.typ, depth + 1)
+					&& !g.tc.struct_field_is_shared(owner_id, field.name) {
+					names << field.name
+				}
+			}
+			owner := types.Type(typ)
+			g.gen_ownership_struct_fields_clone(&owner, expr, names, depth)
+		}
+		else {}
+	}
+}
+
+// gen_ownership_struct_fields_clone clones the fields `names` of the struct value `expr`.
+fn (mut g FlatGen) gen_ownership_struct_fields_clone(owner &types.Type, expr string, names []string, depth int) {
+	owner_id := owner.source_type_id()
+	packed := g.struct_decl_pack_for_name(owner_id).len > 0
+	for field in g.tc.struct_fields_for_type(owner_id) {
+		if field.name !in names {
+			continue
+		}
+		field_expr := '(${expr}).${g.field_c_name(owner, field.name)}'
+		if packed {
+			idx := g.tmp_count
+			g.tmp_count++
+			tmp := '_clone_packed${idx}'
+			g.writeln('${g.value_c_type(field.typ)} ${tmp};')
+			g.writeln('memcpy(&${tmp}, &(${field_expr}), sizeof(${tmp}));')
+			g.gen_ownership_field_clone(field.typ, tmp, depth + 1)
+			g.writeln('memcpy(&(${field_expr}), &${tmp}, sizeof(${tmp}));')
+		} else {
+			g.gen_ownership_field_clone(field.typ, field_expr, depth + 1)
+		}
+	}
 }
 
 fn (mut g FlatGen) gen_ownership_ierror_clone_method_call(method string, receiver string, params []types.Type) {
@@ -2311,6 +2416,10 @@ fn (g &FlatGen) ownership_type_requires_destruction(typ &types.Type, depth int) 
 			if g.ownership_struct_destructor_method(typ.source_type_id()).len > 0 {
 				return true
 			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return false
+			}
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.ownership_type_requires_destruction(field.typ, depth + 1) {
 					return true
@@ -2359,6 +2468,10 @@ fn (g &FlatGen) ownership_type_needs_drop(typ &types.Type, depth int) bool {
 		types.Struct {
 			if g.ownership_struct_destructor_method(typ.source_type_id()).len > 0 {
 				return true
+			}
+			// Any member of a union may be the one set, so only its own `free()` can drop it.
+			if typ.source_type_id() in g.tc.unions {
+				return false
 			}
 			for field in g.tc.struct_fields_for_type(typ.source_type_id()) {
 				if g.ownership_type_needs_drop(field.typ, depth + 1) {
@@ -3366,11 +3479,14 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 						g.writeln('};')
 						return
 					}
-					if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
-						g.write('return ')
-						g.gen_expr_with_expected_type(optional_id, g.cur_fn_ret)
-						g.writeln(';')
-						return
+					// A wrapper on the first tuple member belongs to that member.
+					if node.children_count == 1 {
+						if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
+							g.write('return ')
+							g.gen_expr_with_expected_type(optional_id, g.cur_fn_ret)
+							g.writeln(';')
+							return
+						}
 					}
 					if base is types.MultiReturn && node.children_count > 1 {
 						base_ct := g.value_c_type(base)
@@ -3466,13 +3582,8 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 							g.gen_expr(ret_id)
 							g.writeln(';')
 						} else {
-							mut expr_value_type := expr_type
-							if expr_type is types.OptionType {
-								expr_value_type = expr_type.base_type
-							} else if expr_type is types.ResultType {
-								expr_value_type = expr_type.base_type
-							}
 							base_ct := g.value_c_type(base)
+							expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 							expr_ct := g.return_payload_compare_c_type(expr_value_type)
 							struct_init_ct := if ret_node.kind == .struct_init {
 								g.struct_init_c_type_name(ret_node.source_value_id())
@@ -3634,7 +3745,7 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			g.gen_loop_control_copybacks(node.value)
 			defer_end := g.gen_branch_lock_cleanup(node.value)
 			if node.skip_ownership_drops() {
-				// A generated condition break has no checker cleanup snapshot.
+				// A generated break has no checker cleanup snapshot.
 				g.gen_loop_control_defers(node.value, defer_end)
 			} else {
 				g.gen_loop_control_cleanup(node.value, defer_end)
@@ -3657,6 +3768,12 @@ fn (mut g FlatGen) gen_node(id flat.NodeId) {
 			}
 		}
 		.block {
+			if node.children_count == 0 && node.value.starts_with(consume_scope_drops_block_prefix) {
+				// The transformer dropped an `or` body; skip the slots the checker
+				// recorded for its scopes.
+				g.take_scope_ownership_drop_count(node.value[consume_scope_drops_block_prefix.len..].int())
+				return
+			}
 			g.writeln('{')
 			g.push_scope()
 			is_unsafe := node.value == 'unsafe'
@@ -3819,7 +3936,7 @@ fn (g &FlatGen) keeps_prod_assert(node &flat.Node) bool {
 	return !g.tc.removes_asserts_of(file.name)
 }
 
-const assert_infix_values_marker = '__v3_assert_infix_values:'
+const assert_infix_values_marker = '__v_assert_infix_values:'
 
 struct AssertSourceDetail {
 	file       string
@@ -4421,13 +4538,13 @@ fn assert_value_type_is_scalar(typ &types.Type) bool {
 // the V test runner.
 fn (mut g FlatGen) gen_test_assert_failure(node flat.Node) {
 	detail := g.assert_source_detail(node) or {
-		g.writeln('v3_eprint_lit("Assertion failed\\n");')
+		g.writeln('v_eprint_lit("Assertion failed\\n");')
 		return
 	}
 	expression := detail.expression
-	g.writeln('v3_eprint_lit("${c_escape('${detail.file}:${detail.line}: fn ${g.cur_fn_name}')}\\n");')
+	g.writeln('v_eprint_lit("${c_escape('${detail.file}:${detail.line}: fn ${g.cur_fn_name}')}\\n");')
 	lhs_id, rhs_id := g.assert_reported_value_ids(node) or {
-		g.writeln('v3_eprint_lit("    assert ${c_escape(expression)}\\n");')
+		g.writeln('v_eprint_lit("    assert ${c_escape(expression)}\\n");')
 		g.gen_test_assert_message(node)
 		return
 	}
@@ -4439,11 +4556,11 @@ fn (mut g FlatGen) gen_test_assert_failure(node flat.Node) {
 	g.write('string ${rhs} = ')
 	g.gen_assert_value_string(rhs_id)
 	g.writeln(';')
-	g.writeln('v3_eprint_lit("   > assert ${c_escape(expression)}\\n");')
-	g.writeln('v3_eprintf("     Left value (len: %lld): `%.*s`\\n", (long long)${lhs}.len, (int)${lhs}.len, (char*)${lhs}.str);')
-	g.writeln('v3_eprintf("    Right value (len: %lld): `%.*s`\\n", (long long)${rhs}.len, (int)${rhs}.len, (char*)${rhs}.str);')
+	g.writeln('v_eprint_lit("   > assert ${c_escape(expression)}\\n");')
+	g.writeln('v_eprintf("     Left value (len: %lld): `%.*s`\\n", (long long)${lhs}.len, (int)${lhs}.len, (char*)${lhs}.str);')
+	g.writeln('v_eprintf("    Right value (len: %lld): `%.*s`\\n", (long long)${rhs}.len, (int)${rhs}.len, (char*)${rhs}.str);')
 	g.gen_test_assert_message(node)
-	g.writeln('v3_eprint_lit("\\n");')
+	g.writeln('v_eprint_lit("\\n");')
 }
 
 fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
@@ -4452,7 +4569,7 @@ fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
 	g.write('string ${message} = ')
 	g.gen_expr(message_id)
 	g.writeln(';')
-	g.writeln('v3_eprintf("        Message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
+	g.writeln('v_eprintf("        Message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
 }
 
 // gen_assert_failure reports a failed assert outside of test builds, in the format of
@@ -4466,7 +4583,7 @@ fn (mut g FlatGen) gen_test_assert_message(node flat.Node) {
 fn (mut g FlatGen) gen_assert_failure(node flat.Node) {
 	if detail := g.assert_source_detail(node) {
 		header := '${detail.file}:${detail.line}: FAIL: fn ${g.assert_fn_name()}: assert ${detail.expression}'
-		g.writeln('v3_eprint_lit("${c_escape(header)}\\n");')
+		g.writeln('v_eprint_lit("${c_escape(header)}\\n");')
 		if lhs_id, rhs_id := g.assert_reported_value_ids(node) {
 			g.gen_assert_failure_value('   left value', lhs_id, detail.lhs_label)
 			g.gen_assert_failure_value('  right value', rhs_id, detail.rhs_label)
@@ -4477,10 +4594,10 @@ fn (mut g FlatGen) gen_assert_failure(node flat.Node) {
 		g.write('string ${message} = ')
 		g.gen_expr(message_id)
 		g.writeln(';')
-		g.writeln('v3_eprintf("      message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
+		g.writeln('v_eprintf("      message: %.*s\\n", (int)${message}.len, (char*)${message}.str);')
 	}
 	if !g.cur_fn_assert_continues {
-		g.writeln('v3_eprint_lit("V panic: Assertion failed...\\n");')
+		g.writeln('v_eprint_lit("V panic: Assertion failed...\\n");')
 	}
 }
 
@@ -4499,7 +4616,7 @@ fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label
 	node := g.a.node(id)
 	if label.len > 0 && (g.is_numeric_literal_expr(id)
 		|| node.kind in [.bool_literal, .nil_literal, .none_expr]) {
-		g.writeln('v3_eprint_lit("${c_escape(prefix)}: ${c_escape(label)}\\n");')
+		g.writeln('v_eprint_lit("${c_escape(prefix)}: ${c_escape(label)}\\n");')
 		return
 	}
 	value := g.tmp_name()
@@ -4507,14 +4624,14 @@ fn (mut g FlatGen) gen_assert_failure_value(prefix string, id flat.NodeId, label
 	g.gen_assert_value_string(id)
 	g.writeln(';')
 	if label.len == 0 {
-		g.writeln('v3_eprintf("%s: %.*s\\n", "${c_escape(prefix)}", (int)${value}.len, (char*)${value}.str);')
+		g.writeln('v_eprintf("%s: %.*s\\n", "${c_escape(prefix)}", (int)${value}.len, (char*)${value}.str);')
 		return
 	}
 	escaped_label := c_escape(label)
 	g.writeln('if (${value}.len == ${label.len} && memcmp(${value}.str, "${escaped_label}", ${label.len}) == 0) {')
-	g.writeln('\tv3_eprint_lit("${c_escape(prefix)}: ${escaped_label}\\n");')
+	g.writeln('\tv_eprint_lit("${c_escape(prefix)}: ${escaped_label}\\n");')
 	g.writeln('} else {')
-	g.writeln('\tv3_eprintf("%s: %s = %.*s\\n", "${c_escape(prefix)}", "${escaped_label}", (int)${value}.len, (char*)${value}.str);')
+	g.writeln('\tv_eprintf("%s: %s = %.*s\\n", "${c_escape(prefix)}", "${escaped_label}", (int)${value}.len, (char*)${value}.str);')
 	g.writeln('}')
 }
 
@@ -4911,7 +5028,7 @@ fn c_inline_asm_goto_branch_label_operand_index(instruction string, arch string,
 		|| name.starts_with('b.') || name.starts_with('cb') || name.starts_with('tb')) {
 		return operand_count - 1
 	}
-	if arch in ['rv64', 'riscv64'] {
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		// Far jumps put the target before their optional scratch register.
 		if name in ['tail', 'jump'] {
 			return 0
@@ -5383,7 +5500,7 @@ fn lower_c_inline_asm_operand(source string, arch string, aliases map[string]boo
 		}
 	}
 	// RISC-V's floating-point registers overlap V's forward-label spelling (`f1`).
-	if arch in ['rv64', 'riscv64'] && operand.len > 1 && operand[0] == `f`
+	if arch in ['rv64', 'riscv64', 'rv32', 'riscv32'] && operand.len > 1 && operand[0] == `f`
 		&& operand[1..].bytes().all(it.is_digit()) && operand[1..].int() < 32 {
 		return lower_c_inline_asm_atoms(operand, arch, aliases, is_extended)
 	}
@@ -5474,7 +5591,7 @@ fn lower_c_inline_asm_address(source string, arch string, aliases map[string]boo
 		return if arch == 'loongarch64' { '${base}, ${offset}' } else { '${offset}(${base})' }
 	}
 	if !is_c_inline_asm_x86_arch(arch)
-		&& arch !in ['rv64', 'riscv64'] {
+		&& arch !in ['rv64', 'riscv64', 'rv32', 'riscv32'] {
 		return '[${lower_c_inline_asm_atoms(source, arch, aliases, is_extended)}]'
 	}
 	parts := source.split('+')
@@ -5671,7 +5788,7 @@ struct DebuggerSmartcastVar {
 	display_type string
 }
 
-const debugger_smartcast_marker = '__v3_debugger_smartcasts'
+const debugger_smartcast_marker = '__v_debugger_smartcasts'
 
 fn (g &FlatGen) debugger_scope_vars() []DebuggerScopeVar {
 	mut result := []DebuggerScopeVar{}
@@ -5755,7 +5872,7 @@ fn (mut g FlatGen) gen_debugger_stmt(node flat.Node) {
 	position := g.a.source_position(node.pos) or { return }
 	vars := g.debugger_scope_vars()
 	smartcast_vars := g.debugger_smartcast_vars(node)
-	scope_name := '__v3_debug_scope_${g.tmp_count}'
+	scope_name := '__v_debug_scope_${g.tmp_count}'
 	g.tmp_count++
 	runtime_module := g.debugger_runtime_module_name()
 	info_type := g.cname('${runtime_module}.DebugContextInfo')
@@ -6070,6 +6187,28 @@ fn (mut g FlatGen) gen_noreturn_default_return_stmt() {
 	g.writeln('return (${abi_ct}){0};')
 }
 
+// For a specialized field, the checker's field table can retain another
+// instantiation. If the checked expression and the emitted field both match
+// the result payload, prefer that type over the field table lookup.
+fn (mut g FlatGen) return_payload_type(id flat.NodeId, expr_type &types.Type, checked_type types.Type, base_ct string) types.Type {
+	if g.a.nodes[int(id)].kind == .selector
+		&& g.return_payload_compare_c_type(checked_type) == base_ct
+		&& g.return_payload_compare_c_type(*expr_type) != base_ct {
+		if declared := g.selector_declared_type(id) {
+			if g.return_payload_compare_c_type(declared) == base_ct {
+				return checked_type
+			}
+		}
+	}
+	if expr_type is types.OptionType {
+		return *expr_type.base_type
+	}
+	if expr_type is types.ResultType {
+		return *expr_type.base_type
+	}
+	return *expr_type
+}
+
 // return_payload_compare_c_type spells a return expression's type the way
 // `value_c_type` spells the optional's payload, so the two are comparable.
 // `c_type` leaves a function type as its raw `fn_ptr:<signature>` key, which
@@ -6145,6 +6284,9 @@ fn (g &FlatGen) local_address_source_name(id flat.NodeId, expected_base &types.T
 	child_id := g.a.child(&node, 0)
 	child := g.a.nodes[int(child_id)]
 	if child.kind != .ident || child.value.len == 0 {
+		return none
+	}
+	if g.local_storage_is_static(child.value) {
 		return none
 	}
 	local_type := g.local_ident_type(child.value) or { return none }
@@ -6275,7 +6417,7 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 		if align := g.struct_decl_alignment_for_name(name_id) {
 			align_ct := g.struct_decl_alignment_c_type(clean_base.source_type_id(), base_ct)
 			align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-			return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
+			return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
 		}
 	}
 	if base_ct.len > 0 {
@@ -6284,13 +6426,13 @@ fn (g &FlatGen) heap_local_memdup_expr(source_expr string, base_type &types.Type
 			if align := g.struct_decl_alignment_for_name(base_ct_id) {
 				align_ct := g.struct_decl_alignment_c_type(clean_base.source_type_id(), base_ct)
 				align_arg := struct_decl_alignment_memdup_arg(align, align_ct)
-				return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
+				return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), ${align_arg})'
 			}
 		}
 	}
 	mut seen := map[u32]bool{}
 	if g.tc.requires_aligned_allocation(clean_base) || g.global_fixed_array_type_has_aligned_struct(clean_base, mut seen) {
-		return '(${base_ct}*)v3_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
+		return '(${base_ct}*)v_aligned_memdup(${src}, sizeof(${base_ct}), V_ALIGNOF(${base_ct}))'
 	}
 	return '(${base_ct}*)memdup(${src}, sizeof(${base_ct}))'
 }
@@ -6337,6 +6479,9 @@ fn (mut g FlatGen) heap_local_address_expr(ret_id flat.NodeId, expected types.Ty
 			local_type = g.tc.resolve_type(child_id)
 		}
 	} else {
+		return none
+	}
+	if g.local_storage_is_static(root_name) {
 		return none
 	}
 	base_type := *ptr.base_type
@@ -6506,8 +6651,10 @@ fn (mut g FlatGen) return_expr_string(node flat.Node, ret_id flat.NodeId, ret_no
 			}
 			return '(${ct}){.ok = false, .err = ${err}}'
 		}
-		if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
-			return g.expr_to_string_with_expected_type(optional_id, g.cur_fn_ret)
+		if node.children_count == 1 {
+			if optional_id := g.optional_literal_wrapped_expr(ret_id, g.cur_fn_ret) {
+				return g.expr_to_string_with_expected_type(optional_id, g.cur_fn_ret)
+			}
 		}
 		if base is types.MultiReturn && node.children_count > 1 {
 			base_ct := g.value_c_type(base)
@@ -6579,13 +6726,8 @@ fn (mut g FlatGen) return_expr_string(node flat.Node, ret_id flat.NodeId, ret_no
 				|| g.optional_result_matches_base(decl_ret_type, base)) {
 			return g.expr_to_string(ret_id)
 		}
-		mut expr_value_type := expr_type
-		if expr_type is types.OptionType {
-			expr_value_type = expr_type.base_type
-		} else if expr_type is types.ResultType {
-			expr_value_type = expr_type.base_type
-		}
 		base_ct := g.value_c_type(base)
+		expr_value_type := g.return_payload_type(ret_id, expr_type, raw_expr_type, base_ct)
 		expr_ct := g.return_payload_compare_c_type(expr_value_type)
 		struct_init_ct := if ret_node.kind == .struct_init {
 			g.struct_init_c_type_name(ret_node.source_value_id())
@@ -6831,13 +6973,13 @@ fn (g &FlatGen) local_fn_call_return_type(call_id flat.NodeId, call_node flat.No
 fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 	idx := int(call_id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.call_ret_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.call_ret_gens[slot] == memo.generation && memo.call_ret_ids[slot] == idx {
 				return *memo.call_ret_values[slot]
 			}
-			result, canonical := g.declared_call_return_type_uncached(call_id)
+			result, canonical := unsafe { g.declared_call_return_type_uncached(call_id) }
 			memo.call_ret_ids[slot] = idx
 			memo.call_ret_gens[slot] = memo.generation
 			memo.call_ret_values[slot] = if isnil(canonical) {
@@ -6848,7 +6990,7 @@ fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 			return result
 		}
 	}
-	result, _ := g.declared_call_return_type_uncached(call_id)
+	result, _ := unsafe { g.declared_call_return_type_uncached(call_id) }
 	return result
 }
 
@@ -6859,7 +7001,7 @@ fn (g &FlatGen) declared_call_return_type(call_id flat.NodeId) types.Type {
 fn (g &FlatGen) body_resolve_type(id flat.NodeId) types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.resolve_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.resolve_gens[slot] == memo.generation && memo.resolve_ids[slot] == idx {
@@ -6883,7 +7025,7 @@ fn (g &FlatGen) body_resolve_type(id flat.NodeId) types.Type {
 fn (g &FlatGen) body_resolve_type_reference(id flat.NodeId) &types.Type {
 	idx := int(id)
 	if idx >= 0 {
-		mut memo := g.body_context_type_memo()
+		mut memo := unsafe { g.body_context_type_memo() }
 		if !isnil(memo) && memo.resolve_gens.len > 0 {
 			slot := idx & usable_expr_type_memo_mask
 			if memo.resolve_gens[slot] == memo.generation && memo.resolve_ids[slot] == idx {
@@ -6957,7 +7099,7 @@ fn cgen_type_contains_unknown(typ types.Type) bool {
 // body_context_type_memo returns the active body memo while the generator is in
 // that body's own declaration context, or nil (const initializers and struct
 // defaults resolve names in another context).
-@[inline]
+@[inline; unsafe]
 fn (g &FlatGen) body_context_type_memo() &UsableExprTypeMemo {
 	memo := g.usable_expr_type_memo
 	if isnil(memo) || !memo.active || g.const_init_depth > 0 || g.struct_default_module.len > 0 {
@@ -6980,6 +7122,7 @@ fn (g &FlatGen) body_context_type_memo() &UsableExprTypeMemo {
 
 // declared_call_return_type_uncached also returns the canonical interned reference of
 // the result when the lookup already holds one (declared fns), else nil.
+@[unsafe]
 fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.Type, &types.Type) {
 	if int(call_id) < 0 {
 		return types.Type(types.void_), unsafe { nil }
@@ -7001,7 +7144,7 @@ fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.T
 				return *local_fn.return_type, unsafe { nil }
 			}
 		}
-		found, ret, canonical := g.ident_callee_declared_return_type(fn_node.value)
+		found, ret, canonical := unsafe { g.ident_callee_declared_return_type(fn_node.value) }
 		if found {
 			return ret, canonical
 		}
@@ -7026,10 +7169,11 @@ fn (g &FlatGen) declared_call_return_type_uncached(call_id flat.NodeId) (types.T
 // function table, the collected declarations and the checker signatures, in
 // that order. The answer depends only on the name and the body's module, so it
 // is memoized per body; a body calls the same few names many times.
+@[unsafe]
 fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type, &types.Type) {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.callee_returns.len == 0 {
-		return g.ident_callee_declared_return_type_uncached(name)
+		return unsafe { g.ident_callee_declared_return_type_uncached(name) }
 	}
 	slot := c_name_recent_slot(name) & (body_callee_return_slots - 1)
 	// The masked slot is in bounds; borrow the entry without copying its type.
@@ -7037,7 +7181,7 @@ fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type
 	if entry.generation == memo.name_generation && entry.name == name {
 		return entry.found, entry.value, entry.canonical
 	}
-	found, ret, canonical := g.ident_callee_declared_return_type_uncached(name)
+	found, ret, canonical := unsafe { g.ident_callee_declared_return_type_uncached(name) }
 	memo.callee_returns[slot] = BodyCalleeReturnQuery{
 		name:       name
 		generation: memo.name_generation
@@ -7048,6 +7192,7 @@ fn (g &FlatGen) ident_callee_declared_return_type(name string) (bool, types.Type
 	return found, ret, canonical
 }
 
+@[unsafe]
 fn (g &FlatGen) ident_callee_declared_return_type_uncached(name string) (bool, types.Type, &types.Type) {
 	if ret := g.module_c_fn_return_type(name) {
 		return true, ret, unsafe { nil }
@@ -7647,7 +7792,7 @@ fn (mut g FlatGen) gen_generated_variant_access_selector(node flat.Node, base_id
 	params := node.generic_params()
 	mut generated := false
 	for param in params {
-		if param == '__v3_generated_variant_access' {
+		if param == '__v_generated_variant_access' {
 			generated = true
 			break
 		}
@@ -8069,7 +8214,7 @@ fn (g &FlatGen) specialized_receiver_method_call_return_type(node flat.Node, rec
 // Method calls on one receiver type recur within a body, so it is memoized there.
 @[direct_array_access]
 fn (g &FlatGen) receiver_method_query(receiver_id u32, method string) BodyMethodQuery {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.method_queries.len == 0 {
 		return g.receiver_method_query_uncached(receiver_id, method)
 	}
@@ -8172,7 +8317,8 @@ fn (g &FlatGen) array_method_call_return_type(fn_node &flat.Node) ?types.Type {
 		'first', 'last', 'pop', 'pop_left' {
 			return *receiver_arr.elem_type
 		}
-		'filter', 'clone', 'reverse', 'sort', 'sorted', 'repeat', 'repeat_to_depth' {
+		'filter', 'clone', 'reverse', 'sort', 'sorted', 'sorted_with_compare', 'repeat',
+		'repeat_to_depth' {
 			return types.Type(receiver_arr)
 		}
 		else {
@@ -8447,7 +8593,7 @@ fn (mut g FlatGen) gen_static_local_lazy_init(lhs_id flat.NodeId, rhs_id flat.No
 		owner := g.tc.cur_scope.insert_with_owner_id(lhs.name_id(), lhs.value, var_type)
 		g.track_local_pointer_storage_decl(lhs, owner, var_type, ct)
 	}
-	guard := '${name}_v3_static_inited'
+	guard := '${name}_v_static_inited'
 	g.writeln('static ${ct} ${name};')
 	g.writeln('static bool ${guard} = false;')
 	g.writeln('if (!${guard}) {')
@@ -8622,8 +8768,14 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 	g.current_decl_is_mut = node.is_mut
 	defer {
 		g.current_decl_is_mut = old_decl_is_mut
+		if node.value == 'static' && node.children_count == 2 {
+			lhs := g.a.child_node(&node, 0)
+			if owner := g.local_storage_owner(lhs.value_text()) {
+				g.local_static_by_owner[owner.storage_key()] = true
+			}
+		}
 	}
-	if node.value == '__v3_zeroed_stack_value_decl'
+	if node.value == '__v_zeroed_stack_value_decl'
 		&& g.a.node(g.a.child(&node, 0)).value !in g.defer_capture_types {
 		g.gen_staging_value_decl(node)
 		return
@@ -8652,6 +8804,15 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 			}
 		}
 		panic('internal error: odd decl_assign in ${g.cur_fn_name}: count=${node.children_count} typ=${node.typ_text()} value=${node.value} children=${parts.join('|')}')
+	}
+	if node.children_count == 2 && g.autofree_string_join_parts() {
+		lhs := g.a.child_node(&node, 0)
+		if lhs.kind == .ident && lhs.value.starts_with('__interp_part_') {
+			// The string join that reads this hoisted part frees it only when the
+			// initializer made a new string, as it would free the part inline.
+			g.owned_interp_part_temps[lhs.value] = g.string_join_part_is_owned(g.a.child(&node,
+				1))
+		}
 	}
 	decl_prefix := if node.value == 'static' {
 		'static '
@@ -9749,7 +9910,7 @@ fn (g &FlatGen) alias_base_matches_type(alias_type types.Alias, typ &types.Type)
 // and is never kept.
 @[direct_array_access]
 fn (g &FlatGen) usable_ident_annotation_type(type_id u32) ?&types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.ident_ann_gens.len == 0 || g.placeholder_check_forced
 		|| flat.source_type_shape(type_id).has(.typeof_expr) {
 		return g.usable_ident_annotation_type_uncached(type_id)
@@ -9790,7 +9951,7 @@ fn (g &FlatGen) usable_ident_annotation_type_uncached(type_id u32) ?&types.Type 
 // interned; the body memo keeps the reference beside the type.
 @[direct_array_access]
 fn (g &FlatGen) usable_struct_field_type_reference(type_name_id u32, field_name string) ?&types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.field_queries.len == 0 {
 		typ := g.usable_struct_field_type_uncached(type_name_id, field_name) or { return none }
 		return g.tc.intern_type_reference(typ)
@@ -9830,7 +9991,7 @@ fn (g &FlatGen) usable_struct_field_type_reference(type_name_id u32, field_name 
 
 @[direct_array_access]
 fn (g &FlatGen) usable_struct_field_type(type_name_id u32, field_name string) ?types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.field_queries.len == 0 {
 		return g.usable_struct_field_type_uncached(type_name_id, field_name)
 	}
@@ -10655,6 +10816,14 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					i += 2
 					continue
 				}
+				if node.op == .assign && g.assign_lhs_needs_rhs_first(lhs_id)
+					&& !g.assert_operand_is_pure(rhs_id) {
+					if g.gen_index_lvalue_rhs_first_assign(lhs_id, rhs_id, lhs_type, rhs_type) {
+						g.expected_enum = 0
+						i += 2
+						continue
+					}
+				}
 				if g.assign_lhs_needs_deref(g.a.child(&node, i), lhs_type, rhs_type, node.op) {
 					g.write('*')
 				}
@@ -11066,6 +11235,67 @@ fn (g &FlatGen) mut_value_param_pointer_rebind(lhs_id flat.NodeId, lhs_type &typ
 	return unalias_type(lhs_pointer.base_type).source_type_id() == unalias_type(rhs_pointer.base_type).source_type_id()
 }
 
+// assign_lhs_needs_rhs_first reports whether the left-hand side of a plain `=`
+// assignment reads through an index (an array, string, or map element, possibly
+// under selectors), so the generated C must evaluate the right-hand side before
+// taking the address of the indexed element. C leaves the evaluation order of
+// `lhs = rhs` unsequenced; when `rhs` reallocates the indexed container (as in
+// `a[i].field = f()` where `f` appends to `a`), an address taken first dangles
+// and the stored value is lost.
+fn (g &FlatGen) assign_lhs_needs_rhs_first(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len {
+		return false
+	}
+	node := g.a.nodes[int(id)]
+	if node.kind == .index {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if g.assign_lhs_needs_rhs_first(g.a.child(&node, i)) {
+			return true
+		}
+	}
+	return false
+}
+
+// gen_index_lvalue_rhs_first_assign emits a plain `=` assignment whose left-hand
+// side reads through an index as `{ <rhs type> <tmp> = <rhs>; <lhs> = <tmp>; }`,
+// so the right-hand side (which may reallocate the indexed container) runs before
+// the address of the indexed element is taken. It returns false when the value
+// cannot live in a temporary (fixed arrays, function values with a field ABI
+// adapter), leaving the caller on the previous single-statement output.
+fn (mut g FlatGen) gen_index_lvalue_rhs_first_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type) bool {
+	rhs_expected_type := if g.mut_value_param_pointer_rebind(lhs_id, lhs_type, rhs_type,
+		flat.Op.assign) {
+		lhs_type
+	} else {
+		g.assign_rhs_expected_type(lhs_id, lhs_type)
+	}
+	if _ := fn_type_from(rhs_expected_type) {
+		return false
+	}
+	if _ := array_fixed_type(unalias_type(rhs_expected_type)) {
+		return false
+	}
+	rhs_ct := g.value_c_type(rhs_expected_type)
+	if rhs_ct.len == 0 {
+		return false
+	}
+	if lhs_type is types.Enum {
+		g.expected_enum = lhs_type.source_type_id()
+	}
+	rhs_tmp := g.tmp_name()
+	g.write('{ ${rhs_ct} ${rhs_tmp} = ')
+	g.gen_expr_with_expected_type(rhs_id, rhs_expected_type)
+	g.write('; ')
+	if g.assign_lhs_needs_deref(lhs_id, lhs_type, rhs_type, flat.Op.assign) {
+		g.write('*')
+	}
+	gen_expr_lvalue(mut g, lhs_id)
+	g.writeln(' = ${rhs_tmp}; }')
+	return true
+}
+
 // gen_multi_return_assign emits multi return assign output for c.
 fn (mut g FlatGen) gen_multi_return_assign(node flat.Node) {
 	rhs_id := g.a.child(&node, 1)
@@ -11413,7 +11643,7 @@ fn (mut g FlatGen) precompute_c_typedef_shadow_names() {
 	mut plain := true
 	for name, _ in g.c_typedef_shadow_names {
 		if name.starts_with('v_') || name.starts_with('_v_') || name == 'int__str'
-			|| name.starts_with('__v3_internal_symbol_') {
+			|| name.starts_with('__internal_symbol_') {
 			plain = false
 			break
 		}
@@ -11539,6 +11769,10 @@ fn (mut g FlatGen) gen_decl_or_expr(lhs flat.Node, or_node flat.Node) {
 		g.write('${val_ct} ${lhs_name} = ')
 		g.gen_expr_with_expected_type(expr_id, expr_type)
 		g.writeln(';')
+		// The or block is elided (a preceding none check proved the value
+		// present), but the checker still recorded scope-drop slots for it and
+		// for every scope nested in it.
+		g.take_scope_ownership_drop_count(or_body_scope_slot_count(or_body))
 		return
 	}
 	opt_ct := g.optional_type_name_for_expr(expr_id, expr_type)
@@ -12136,7 +12370,7 @@ fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) 
 	err_msg := g.tmp_name()
 	message := if is_result { 'IError__msg(&err)' } else { g.interface_str_lit('none') }
 	g.write('string ${err_msg} = ${message}; ')
-	g.write('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
+	g.write('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", "${c_escape(position.filename)}", ${position.line}, "${c_escape(g.cur_fn_name)}", ${test_error_printf_args(err_msg)}); ')
 	g.write('__test_failures++; return;')
 }
 

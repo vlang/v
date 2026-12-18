@@ -222,7 +222,7 @@ fn (mut g FlatGen) optional_type_name(t &types.Type) string {
 	// decides it (the module, the file and the declarations) is fixed there,
 	// and its payload's C type registrations were made by the first query. A
 	// repeated query only records the name and pointer tag again.
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	mut slot := -1
 	mut hash := u64(0)
 	if !isnil(memo) && memo.optional_names.len > 0 {
@@ -310,7 +310,7 @@ fn optional_result_unalias_type(t types.Type) types.Type {
 // registrations it makes (thread usage, function pointer and array typedefs)
 // were made by the body's first query: the body memo keeps it.
 fn (mut g FlatGen) value_c_type(t &types.Type) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.value_c_types.len == 0 {
 		return g.value_c_type_uncached(t)
 	}
@@ -2536,7 +2536,9 @@ fn (mut g FlatGen) enum_str_defs() {
 						// to duplicate values, and the first declared name is their auto-str.
 						g.writeln('\tif (it == ${enum_cn}__${cfield}) return (string){.str = (u8*)"${fname}", .len = ${fname.len}, .is_lit = 1};')
 					}
-					g.writeln('\treturn strconv__format_int((i64)it, 10);')
+					// C may use unsigned storage for an enum with only nonnegative members.
+					// Read narrow values as signed while allowing wider C enums.
+					g.writeln('\treturn strconv__format_int(sizeof(it) <= sizeof(i32) ? (i64)(i32)it : (i64)it, 10);')
 					g.writeln('}')
 					g.writeln('')
 				}
@@ -3156,19 +3158,10 @@ fn (g &FlatGen) enum_comptime_expr_value(id flat.NodeId, locals map[string]i64, 
 			if isnil(g.tc) {
 				return result
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the cast that wraps the runtime operation in its own C type.
 			typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
-			return types.comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				flat.source_type_id('byte'),
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return types.comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -3598,7 +3591,7 @@ fn (mut g FlatGen) type_alias_decls_at_phase(emit_fn_ptr_aliases bool, after_arr
 		}
 		// A pointer still needs its fixed-array typedef, whose elements may be
 		// inline sums that become complete only after the sum declaration.
-		late_slot_alias := is_fn_ptr_alias && ct.contains('__v3_sum_fixed_pointer_')
+		late_slot_alias := is_fn_ptr_alias && ct.contains('__v_sum_fixed_pointer_')
 		late_alias := late_slot_alias || sum_pointer_needs_erased_storage(parsed_target)
 		if late_alias != after_arrays { continue }
 		if is_fn_ptr_alias {

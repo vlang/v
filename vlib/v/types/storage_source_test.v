@@ -6,7 +6,7 @@ import v.parser
 import v.pref
 
 fn test_storage_observer_reads_completed_body_memo_without_rechecking_chained_receiver() {
-	path := os.join_path(os.vtmp_dir(), 'v3_storage_observer_body_memo_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_storage_observer_body_memo_${os.getpid()}.v')
 	os.write_file(path, "struct Text { value string }
 fn (text Text) view() string { return text.value }
 fn make_text() Text { return Text{value: 'hello'} }
@@ -163,7 +163,7 @@ fn test_storage_observers_preserve_annotation_reads_and_private_nested_writes() 
 }
 
 fn test_potential_binding_sources_include_exact_conditional_and_rebound_sources() {
-	path := os.join_path(os.vtmp_dir(), 'v3_potential_binding_sources_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_potential_binding_sources_${os.getpid()}.v')
 	os.write_file(path, '@[heap]
 struct Value {}
 struct Box { mut: value &Value }
@@ -436,7 +436,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_distinguish_interpolation_from_captures_and_side_effects() {
-	path := os.join_path(os.vtmp_dir(), 'v3_interpolated_storage_sources_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_interpolated_storage_sources_${os.getpid()}.v')
 	os.write_file(path, 'struct Payload {
 	value int
 	text string
@@ -531,7 +531,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_include_all_delegated_mutable_targets() {
-	path := os.join_path(os.vtmp_dir(), 'v3_delegated_storage_sources_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_delegated_storage_sources_${os.getpid()}.v')
 
 	os.write_file(path, 'struct Value {}
 
@@ -748,7 +748,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_use_call_site_module_for_unqualified_calls() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_storage_source_module_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_storage_source_module_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -803,7 +803,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_snapshot_aliases_before_multi_assignment() {
-	path := os.join_path(os.vtmp_dir(), 'v3_storage_source_multi_assign_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_storage_source_multi_assign_${os.getpid()}.v')
 	os.write_file(path, 'struct Value {}
 
 struct Box {
@@ -857,7 +857,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_follow_c_for_execution_order() {
-	path := os.join_path(os.vtmp_dir(), 'v3_storage_source_c_for_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_storage_source_c_for_${os.getpid()}.v')
 	os.write_file(path, 'struct Value {}
 
 struct Box {
@@ -913,7 +913,7 @@ fn main() {
 }
 
 fn test_param_storage_sources_do_not_treat_goto_bypassed_write_as_definite() {
-	path := os.join_path(os.vtmp_dir(), 'v3_storage_source_goto_definite_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_storage_source_goto_definite_${os.getpid()}.v')
 	os.write_file(path, 'struct Value {}
 
 struct Box {
@@ -970,7 +970,7 @@ fn main() {
 }
 
 fn test_prepared_param_storage_sources_survive_lowered_callee_bodies() {
-	path := os.join_path(os.vtmp_dir(), 'v3_storage_source_prepared_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_storage_source_prepared_${os.getpid()}.v')
 	os.write_file(path, 'struct Item {
 	text string
 }

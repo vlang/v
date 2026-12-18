@@ -128,11 +128,7 @@ fn (mut t Transformer) transform_for_body(id NodeId, node Node) []NodeId {
 		not_cond := t.make_prefix(.not, t.make_paren(new_cond))
 		// The condition guard has no source scope or loop-control cleanup site.
 		// Its break still runs any defers registered by the condition prelude.
-		condition_break := t.a.add_node(Node{
-			kind:  .break_stmt
-			flags: flat.node_flags(true, false)
-		})
-		break_block := t.make_block_skip_scope_drops([condition_break])
+		break_block := t.make_block_skip_scope_drops([t.make_added_break()])
 		guarded_body << t.make_if_with_skip_ownership_drops(not_cond, break_block, t.make_empty())
 		guarded_body << new_body
 		loop_cond = t.make_bool_literal(true)
@@ -186,8 +182,7 @@ fn (mut t Transformer) unsigned_inclusive_for_post_body(cond_id NodeId, post_id 
 	mut post_body := []NodeId{}
 	done := t.unsigned_loop_post_would_overflow(loop_node.value, loop_type, post_expr.op)
 	t.annotate(done, flat.source_type_bool)
-	break_stmt := t.a.add(.break_stmt)
-	post_body << t.make_if(done, t.make_block([break_stmt]), t.make_empty())
+	post_body << t.make_if(done, t.make_block([t.make_added_break()]), t.make_empty())
 	post_body << t.transform_stmt(post_id)
 	return UnsignedInclusiveForPost{
 		cond:        new_cond
@@ -514,9 +509,13 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	container_is_pointer_storage := t.for_in_container_is_pointer_storage(container_id)
 	container_yields_ref := raw_iter_type_shape.has(.pointer) && !container_is_pointer_storage
 	body_ids := t.a.children_of(&node)[header_count..].clone()
-	source_is_owned_temporary := !raw_iter_type_shape.has(.pointer)
+	// A non-addressable container is evaluated once into a temp. Whether that temp
+	// owns its storage (and may be dropped after the loop) is a separate question:
+	// a call can return borrowed storage, so only the checker's freshness proof decides it.
+	source_is_temporary := !raw_iter_type_shape.has(.pointer)
 		&& !t.expr_can_take_address(container_id)
 		&& !t.for_in_container_is_borrowed_lock_value(container_id)
+	source_is_owned_temporary := source_is_temporary && t.expr_is_owned_temporary(container_id)
 	// Route a value `match`/`if` for-in container through value lowering (e.g.
 	// `for value in (match node { First { get_values(node)! } ... })`); otherwise the
 	// propagating arm tail is lowered in a value-less statement context and emits an
@@ -525,7 +524,7 @@ fn (mut t Transformer) rebuild_for_in_stmt(_id NodeId, node Node) []NodeId {
 	// `stable_expr_for_reuse` / `transform_expr` lowering.
 	mut new_container := if t.is_value_match_or_if_operand(container_id) {
 		t.transform_value_operand(container_id)
-	} else if map_iter_is_map && source_is_owned_temporary {
+	} else if map_iter_is_map && source_is_temporary {
 		t.stable_expr_for_reuse(container_id)
 	} else {
 		t.transform_for_in_container_value(container_id)
@@ -1031,7 +1030,8 @@ fn (mut t Transformer) lower_split_for_in(node Node, key_id NodeId, val_id NodeI
 	str_id := t.first_child(selector)
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, 'split') != 'string.split'
-		|| !t.call_resolved_to_method(container_id, 'string.split') {
+		|| !t.call_resolved_to_method(container_id, 'string.split')
+		|| !t.is_known_fn_name('string.split_next') {
 		return none
 	}
 	key := t.node_value(key_id)
@@ -1139,7 +1139,7 @@ fn (mut t Transformer) lower_iterator_for_in(id NodeId, node Node, key_id NodeId
 	], optional_elem_type)
 	next_decl := t.make_decl_assign_typed(next_name, next_call, optional_elem_type)
 	no_value := t.make_prefix(.not, t.make_named_selector(next_name, 'ok', flat.source_type_bool))
-	break_if_done := t.make_if(no_value, t.make_block([t.a.add(.break_stmt)]), t.make_empty())
+	break_if_done := t.make_if(no_value, t.make_block([t.make_added_break()]), t.make_empty())
 	elem_decls := t.make_guard_value_decls(elem_name, t.make_selector(t.make_ident(next_name),
 		'value', elem_type_id), elem_type_id)
 	mut loop_body := []NodeId{}
@@ -1207,8 +1207,9 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 			}
 		}
 	}
-	source_is_owned_temporary := fixed_range_container < 0
+	source_is_temporary := fixed_range_container < 0
 		&& !source_container_shape.has(.pointer) && !t.expr_can_take_address(container_id)
+	source_is_owned_temporary := source_is_temporary && t.expr_is_owned_temporary(container_id)
 	direct_map_index_container := node.op == .amp && container_node.kind == .index
 	container_has_smartcast := t.expr_has_smartcast(container_id)
 	mut container := if fixed_range_container >= 0 {
@@ -1353,7 +1354,7 @@ fn (mut t Transformer) lower_indexed_for_in(id NodeId, node Node, key_id NodeId,
 	} else {
 		elem_type
 	})
-	retained_fixed_backing := source_is_owned_temporary && elem_needs_ref
+	retained_fixed_backing := source_is_temporary && elem_needs_ref
 		&& t.is_fixed_array_type(iter_type_id)
 		&& (elem_name in t.escaping_amp_sources || elem_name in t.escaping_fixed_array_view_sources)
 	mut retained_backing_stmts := []NodeId{}
@@ -1867,4 +1868,13 @@ fn (t &Transformer) for_in_fixed_array_len_id(source_id u32) u32 {
 
 fn (t &Transformer) for_in_fixed_array_len_text(s string) string {
 	return source_type_name(t.for_in_fixed_array_len_id(source_type_id(s)))
+}
+
+// make_added_break returns a `break` that the transformer adds to a loop. The checker
+// never saw it, so it takes no loop-control drop slot: cgen finds the drops of each
+// `break` and `continue` by their order.
+fn (mut t Transformer) make_added_break() NodeId {
+	id := t.a.add(.break_stmt)
+	t.a.nodes[id].set_skip_ownership_drops(true)
+	return id
 }

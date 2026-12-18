@@ -7,6 +7,9 @@ import time
 import io
 import net
 
+const test_attachment_bytes = [u8(`a`), `t`, `t`, `a`, `c`, `h`, `m`, `e`, `n`, `t`]
+const test_data_bytes = [u8(`d`), `a`, `t`, `a`]
+
 fn test_mail_message_data_with_attachment_has_valid_multipart_boundaries() {
 	mail := Mail{
 		from:        'sender@example.com'
@@ -17,7 +20,7 @@ fn test_mail_message_data_with_attachment_has_valid_multipart_boundaries() {
 		attachments: [
 			Attachment{
 				filename: 'note.txt'
-				bytes:    'attachment'.bytes()
+				bytes:    test_attachment_bytes
 			},
 		]
 	}
@@ -69,7 +72,7 @@ fn test_mail_message_data_with_text_html_and_attachment_uses_nested_multipart() 
 			attachments: [
 				Attachment{
 					filename: 'note.txt'
-					bytes:    'attachment'.bytes()
+					bytes:    test_attachment_bytes
 				},
 			]
 		}
@@ -537,7 +540,7 @@ fn test_attachment_filename_crlf_cannot_inject_headers() {
 		attachments: [
 			Attachment{
 				filename: 'x"\r\nBcc: victim@example.com\r\nX'
-				bytes:    'data'.bytes()
+				bytes:    test_data_bytes
 			},
 		]
 	}
@@ -550,7 +553,7 @@ fn test_attachment_cid_and_filename_strip_single_newline_bytes() {
 	attachment := Attachment{
 		cid:      'image\r\nX-Test: injected\r\n\r\nend'
 		filename: 'a\\b"; name="other\r\n.txt'
-		bytes:    'data'.bytes()
+		bytes:    test_data_bytes
 	}
 	data := attachment.to_string()
 	assert data.contains('Content-ID: <imageX-Test: injectedend>\r\n')

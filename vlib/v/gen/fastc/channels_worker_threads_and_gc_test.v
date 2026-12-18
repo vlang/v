@@ -677,7 +677,7 @@ fn main() {
 }
 "
 
-// `v.workers` starts its threads in the static inline `v3_pthread_create` of
+// `v.workers` starts its threads in the static inline `v_pthread_create_with_stack` of
 // vlib/v/pthread_helper.h, which FastC includes into its C output, and joins them
 // through the Boehm GC's redirected `pthread_join`. The GC redirects must come before
 // that header's include, or the header starts threads the collector never registered,

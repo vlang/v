@@ -11,7 +11,7 @@ import v.pref
 // would then be cached: `res.write(...) or {}` failed as "does not return an
 // Option" when a C or V function `write` existed.
 fn test_method_call_on_unknown_receiver_is_not_typed_as_a_free_function() {
-	path := os.join_path(os.vtmp_dir(), 'v3_method_unknown_receiver_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_method_unknown_receiver_${os.getpid()}.v')
 	os.write_file(path, 'module main
 fn write(fd int, buf voidptr, count u64) int {
 	return 0

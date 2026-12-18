@@ -53,6 +53,17 @@ at the end of the owning value's lexical scope, on every exit path.
   Reassigning an existing local copies a hit into independent storage.
 * Scalars (`Copy` types) are trivially copied and never destroyed.
 
+When an array or map read would move a value out and clear its slot, `-autofree`
+can reject the read if the element or a nested struct defines `free()` without
+`clone()`. Implement `clone()` on the named type to allow independent copies.
+Structs with an integer, pointer or function field may hold a resource handle
+and retain their move semantics. A borrowed read leaves the slot intact.
+
+A closure that captures a cloneable owning value by value receives its own copy.
+Reclaiming the closure leaves the original value usable. A capture from a
+`@[manualfree]` function keeps its explicit transfer, as does a resource with a
+custom destructor and no compatible `clone()` method.
+
 ## Borrows and last use
 
 A borrow ends at its **last use**, not necessarily at scope end. When a borrower
@@ -64,6 +75,11 @@ and the conservative diagnostic.
 Borrows to array elements, map values and string slices keep their root owner.
 `lent`-style accessors do not create owners. A `cursor` mark makes an edge
 non-owning for graph structures.
+
+When a local struct is destroyed as a whole, storing one of its cloneable
+fields gives the destination its own copy. This also applies to a loop variable
+destroyed at the end of each iteration. A field that owns a custom resource
+needs a compatible `clone()` method to be copied this way.
 
 ## Temporary call results
 
@@ -118,10 +134,10 @@ A string function counts as returning a new string when each of its returns is a
 literal, a concatenation, a new-string interpolation as above, `clone`,
 `repeat`, `to_upper` or `to_lower` of a string, a call to such a function, or
 `vstring`, `vstring_with_len` or `tos` over a local buffer that the function
-allocates itself with `malloc`, `malloc_noscan` or `vcalloc`. Apart from that
-return, the function may only index the buffer, reallocate it, and pass it or
-an offset of it to `vmemcpy`, `vmemmove`, `vmemset` (as statements whose result
-is discarded) or `vmemcmp`; any other use,
+allocates itself with `malloc`, `malloc_noscan`, `malloc_string_buffer` or
+`vcalloc`. Apart from that return, the function may only index the buffer,
+reallocate it, and pass it or an offset of it to `vmemcpy`, `vmemmove`,
+`vmemset` (as statements whose result is discarded) or `vmemcmp`; any other use,
 including a closure capture or a second string over it, keeps the result
 borrowed. A new string is released after use, for example after it is cloned
 into a map as a key. A string made over any other pointer, such as a parameter,
@@ -134,6 +150,10 @@ lexical scope. They run on normal exit, `return`, `break`, `continue`, and on
 failed `?`/`!` propagation. A failed propagation destroys only locals that were
 already initialized inside the scope where the failure occurred.
 
+An `or` block can release an error on exit when the compiler proves that a function
+in the same file created a fresh error. An empty block, a type or code check, or
+printing the error permits cleanup. Returning or storing `err` keeps it alive.
+
 Nested blocks in deferred code keep their own cleanup scopes. When a `match`
 arm handles several sum type variants, each variant releases its own locals.
 Cleanup in nested blocks and on a failed propagation stays in that variant.
@@ -142,9 +162,11 @@ Cleanup in nested blocks and on a failed propagation stays in that variant.
 
 Returning a borrowed `IError` field and cloning an `[]IError` array give the
 destination independent error objects. A copy keeps the concrete error type.
-The compiler can duplicate plain error structs that contain only strings and
-scalar fields. Other errors with owned storage need a compatible `clone()`
-method. The checker considers all possible implementations when the concrete
+Without a `clone()` method, the compiler copies an error struct field by
+field. Strings, arrays, fixed arrays, options, and nested plain structs of
+these values are duplicated. Shared fields keep their handle. A borrowed error
+constant, a map, interface, sum type, union, or a custom `free()` needs a
+compatible `clone()` method. The checker considers all possible implementations when the concrete
 error type is unknown.
 
 ## Temporary method receivers

@@ -247,6 +247,11 @@ its storage; this API provides no automatic OOM unwinding or container transacti
 
 ## Running code with an explicit allocator
 
+Use `@[allocator]` on a V function to require a caller-provided allocator and forward it
+implicitly to other annotated functions. `-explicit-alloc` also checks that application
+functions cannot allocate without a context. See
+[mandatory allocator contexts](../../doc/allocator-contexts.md) for syntax and supported builds.
+
 `unsafe { allocator.run(mut context, work) }` selects the allocator for a synchronous
 callback's implicit V allocations and restores the caller's allocator afterward, including
 when a panic unwinds the call. The mutable context and a noncapturing function avoid a
@@ -290,8 +295,13 @@ fn main() {
   that runtime's heap. Use a native TLS-capable C compiler such as Clang or GCC.
 * The default Boehm GC: arena chunks are allocated as uncollectable, but scanned memory, so
   GC objects that are only referenced from arena memory stay alive.
-* `-prealloc` and `-gc vgc` are not supported, and using `arena` with them is a compile
-  time error. `-prealloc` has its own scopes (`prealloc_scope_begin()`).
+* `-prealloc`: supported. A pushed arena is backed by a `prealloc_scope_*` arena; a repushed
+  arena continues it, `reset()` rewinds it and `free()` ends it. Temporary marks rewind the
+  scope. Allocator selections and explicit allocations work while the scopes of the pushed
+  arenas are the innermost prealloc scopes; otherwise they panic. `ChunkLimits` are not
+  enforced. The lower-level scope API remains available for cross-thread handoff and explicit
+  retention, which `arena` does not expose.
+* `-gc vgc` is not supported; using `arena` with it is a compile time error.
 * Other freestanding targets/backends and Vinix do not yet supply the required
   per-thread runtime. Creating a scoped arena there reports that restriction.
 
@@ -311,5 +321,5 @@ remain alive. Prefer the ordinary `arena` API for application allocation.
 Closure runtime registries, trampoline-page descriptors and lifetime bookkeeping
 use this scope. It does not copy closure captures or extend their lifetimes.
 Reclaim or dispose callbacks while every referenced arena is still alive.
-The separate scoped `-prealloc` mechanism is unchanged by these hooks; module
-`arena` does not support `-prealloc`.
+The separate scoped `-prealloc` mechanism is unchanged by these hooks; on
+`-prealloc` builds, module `arena` uses scopes as its backing allocator.

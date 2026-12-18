@@ -18,7 +18,7 @@ fn compile_warn_allocs(args []string) os.Result {
 // the heap. They were the leaks -warn-about-allocs missed in a kernel built
 // with -gc none.
 fn test_warn_about_allocs_reports_implicit_allocations() {
-	root := os.join_path(os.vtmp_dir(), 'v3_warn_allocs_implicit_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_warn_allocs_implicit_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -148,7 +148,7 @@ fn fill(mut values []int) {
 // and a `@[heap]` local a comptime `$for` expands is reported unless it is
 // `@[freed]`, whether or not the transform runs in parallel.
 fn test_warn_about_allocs_reports_casts_multi_returns_and_expanded_locals() {
-	root := os.join_path(os.vtmp_dir(), 'v3_warn_allocs_review_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_warn_allocs_review_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -268,7 +268,7 @@ fn freed_tags[T]() int {
 }
 
 fn test_warn_about_allocs_reports_v1_allocation_sites() {
-	root := os.join_path(os.vtmp_dir(), 'v3_warn_allocs_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_warn_allocs_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -622,7 +622,7 @@ fn main() {
 }
 
 fn test_warn_about_allocs_reports_promoted_value_parameter_at_declaration() {
-	root := os.join_path(os.vtmp_dir(), 'v3_warn_value_param_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_warn_value_param_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -829,7 +829,7 @@ fn call_position(c Case) (int, int) {
 
 // write_program writes `source` as main.v of a new directory, and returns it.
 fn write_program(name string, source string) string {
-	dir := os.join_path(fixture_root, 'v3_unhandled_result_${name}_${os.getpid()}')
+	dir := os.join_path(fixture_root, 'v_unhandled_result_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	os.write_file(os.join_path(dir, 'main.v'), source) or { panic(err) }
 	return dir

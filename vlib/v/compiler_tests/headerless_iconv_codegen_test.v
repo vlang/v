@@ -7,11 +7,11 @@ fn test_iconv_system_include_is_kept_and_its_functions_are_not_redeclared() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_headerless_iconv_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_headerless_iconv_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_headerless_iconv.v')
-	out := os.join_path(root, 'v3_headerless_iconv')
+	src := os.join_path(root, 'v_headerless_iconv.v')
+	out := os.join_path(root, 'v_headerless_iconv')
 	os.write_file(src, 'module main
 
 #include <iconv.h>

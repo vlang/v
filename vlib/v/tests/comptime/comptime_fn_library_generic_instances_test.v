@@ -11,8 +11,7 @@ struct Item {
 	tags []string
 }
 
-@[comptime]
-fn twice(x int) int {
+comptime fn twice(x int) int {
 	return x * 2
 }
 

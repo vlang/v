@@ -205,7 +205,7 @@ fn test_inline_code_interrupts_remove_temporary_source_and_program() {
 // without a module declaration is in `main` too. This used to exclude the module-less sibling;
 // 946a1aad85 includes it, as V1 did (a module test compiles every .v file of its directory).
 fn test_explicit_main_test_includes_moduleless_sibling() {
-	root := os.join_path(os.vtmp_dir(), 'v3_single_file_test_input_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_single_file_test_input_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
