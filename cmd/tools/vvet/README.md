@@ -17,6 +17,20 @@ for possible inlining notices. These options follow `vet`:
 v vet -F -r -I directory/
 ```
 
+Use `-u` (or `-unsafe`) to report `unsafe` blocks that do not need `unsafe`: each
+block is unwrapped and the file is checked again with the compiler, and it is
+reported only when the check adds no diagnostic. `-u -fix` removes the reported
+blocks, reformats the file, and keeps the result only if it still checks.
+
+```sh
+v vet -u -fix directory/
+```
+
+A library file can use declarations of its sibling files, which checking it
+alone does not see. Add `-module` to check it in the context of its whole
+module; the file is temporarily replaced during the check, and a
+`.vvet_backup` file restores it if the run is interrupted.
+
 Repeated-expression and inlining notices use occurrence thresholds. Configure them
 with `VET_CALLEXPR_CUTOFF`, `VET_INFIXEXPR_CUTOFF`, or `VET_FNS_CALL_CUTOFF` when
 checking smaller examples.
