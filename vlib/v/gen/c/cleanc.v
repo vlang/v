@@ -21988,6 +21988,11 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('#define V_THREAD_LOCAL thread_local')
 	g.writeln('#elif defined(_MSC_VER)')
 	g.writeln('#define V_THREAD_LOCAL __declspec(thread)')
+	g.writeln('#elif defined(_WIN32) && defined(CUSTOM_DEFINE_freestanding)')
+	// MinGW compiles `__thread`/`_Thread_local` through emutls, which needs the
+	// CRT; the PE TLS directory that `__declspec(thread)` uses is initialized by
+	// the loader for a -nostdlib entry as well.
+	g.writeln('#define V_THREAD_LOCAL __declspec(thread)')
 	g.writeln('#elif defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L && !defined(__STDC_NO_THREADS__) && !defined(__TINYC__) && (!defined(__GNUC__) || __GNUC__ >= 5)')
 	g.writeln('#define V_THREAD_LOCAL _Thread_local')
 	g.writeln('#elif (defined(__GNUC__) || defined(__clang__)) && !defined(__TINYC__)')
@@ -27833,6 +27838,8 @@ fn (mut g FlatGen) global_decls() {
 
 fn (mut g FlatGen) emit_thread_local_decl_after_tinyc(decl string) {
 	g.writeln('#elif defined(_MSC_VER)')
+	g.writeln('__declspec(thread) ${decl}')
+	g.writeln('#elif defined(_WIN32) && defined(CUSTOM_DEFINE_freestanding)')
 	g.writeln('__declspec(thread) ${decl}')
 	g.writeln('#elif defined(__cplusplus)')
 	g.writeln('thread_local ${decl}')
