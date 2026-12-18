@@ -29,6 +29,8 @@ pub fn utf32_to_str(code u32) string {
 // utf32_to_str_no_malloc writes the UTF-8 encoding of the code point `code` to `buf`,
 // followed by a 0 byte, and returns a string that uses `buf` as its storage.
 // `buf` must have room for at least 5 bytes.
+// The result borrows `buf` for its lifetime. Release `buf` through its owner and
+// use `result.clone()` when the text needs storage independent of the buffer.
 // See `utf32_decode_to_buffer` for what is written for an invalid `code`.
 @[manualfree; unsafe]
 pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
