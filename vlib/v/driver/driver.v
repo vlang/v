@@ -11586,26 +11586,11 @@ pub fn run(args []string) {
 				'loongarch64', 'loongarch', 'la64' {
 					include_loongarch64 = true
 				}
-				'riscv64', 'riscv', 'rv64' {
-					include_riscv64 = true
-				}
-				'loongarch64', 'loongarch', 'la64' {
-					include_loongarch64 = true
-				}
-				'riscv64', 'riscv', 'rv64' {
-					include_riscv64 = true
-				}
 				'arm32', 'arm', 'aarch32' {
 					include_arm32 = true
 				}
-				'riscv64', 'riscv', 'rv64' {
-					include_riscv64 = true
-				}
 				's390x' {
 					include_s390x = true
-				}
-				'riscv64', 'riscv', 'rv64' {
-					include_riscv64 = true
 				}
 				'ppc64le' {
 					include_ppc64le = true
@@ -11646,30 +11631,6 @@ pub fn run(args []string) {
 		}
 		's390x' {
 			include_s390x = true
-		}
-		'riscv64' {
-			include_riscv64 = true
-		}
-		'loongarch64' {
-			include_loongarch64 = true
-		}
-		'riscv64' {
-			include_riscv64 = true
-		}
-		'arm32' {
-			include_arm32 = true
-		}
-		'riscv64' {
-			include_riscv64 = true
-		}
-		's390x' {
-			include_s390x = true
-		}
-		'riscv64' {
-			include_riscv64 = true
-		}
-		'ppc64le' {
-			include_ppc64le = true
 		}
 		'wasm' {
 			include_wasm = true
