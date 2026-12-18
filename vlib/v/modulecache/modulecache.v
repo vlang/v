@@ -763,7 +763,7 @@ fn source_signature_details_scoped(source_files []string, build_pseudo_values st
 	mut names := env_names.keys()
 	names.sort()
 	for name in names {
-		value := pref.macos_v3_caller_env_value(name)
+		value := pref.macos_v_caller_env_value(name)
 		validation << 'env=${name}\t${hash_text(value)}'
 		hash = hash_bytes(hash, [u8(0xfe)])
 		hash = hash_bytes(hash, name.bytes())
@@ -1410,7 +1410,7 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		if line.starts_with('env=') {
 			parts := line['env='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0
-				|| hash_text(pref.macos_v3_caller_env_value(parts[0])) != parts[1] {
+				|| hash_text(pref.macos_v_caller_env_value(parts[0])) != parts[1] {
 				return none
 			}
 			continue
@@ -2804,7 +2804,14 @@ fn write_atomic(path string, content string) ! {
 	// The temporary name must be unique per writer, not just per process: a
 	// persistent worker pool can publish the same cache path from several
 	// threads at once, and `${path}.tmp.${pid}` would collide between them.
-	tmp := '${path}.tmp.${tempname.unique_token()}'
+	mut tmp := '${path}.tmp.${tempname.unique_token()}'
+	$if windows {
+		// Publication is a same-directory rename; the staging name does not
+		// need to repeat the destination's basename.
+		if tmp.len >= 240 {
+			tmp = os.join_path_single(os.dir(path), '.tmp.${tempname.compact_unique_token()}')
+		}
+	}
 	defer {
 		os.rm(tmp) or {}
 	}
@@ -3109,8 +3116,8 @@ fn object_stamp_dependencies_match(dir string, stamp string, expected map[string
 // spliced into the module that first needs it, which differs from program to program, or joins a
 // header when the C of the module is known (closures).
 const implicit_header_imports = ['import sync', 'import v.embed_file',
-	'import builtin.closure as __v3_builtin_closure_runtime', 'import v.debug as __v3_debugger_runtime',
-	'import builtin.overflow as __v3_builtin_overflow_runtime']
+	'import builtin.closure as __v_builtin_closure_runtime', 'import v.debug as __v_debugger_runtime',
+	'import builtin.overflow as __v_builtin_overflow_runtime']
 
 // split_implicit_imports returns `header` without its implicit imports, and these.
 fn split_implicit_imports(header string) (string, []string) {
@@ -3356,7 +3363,7 @@ fn cached_c_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn cached_c_escape(value string) string {
@@ -3876,9 +3883,9 @@ pub fn static_string_definitions(source string) string {
 // without_duplicate_static_string_definitions removes literal storage already
 // supplied by an earlier cached C prefix while retaining new body-only literals.
 pub fn without_duplicate_static_string_definitions(source string, existing_source string) string {
-	if !(source.contains('static string _v3_lit_') || source.contains('static const string _v3_lit_'))
-		|| !(existing_source.contains('static string _v3_lit_')
-			|| existing_source.contains('static const string _v3_lit_')) {
+	if !(source.contains('static string _v_lit_') || source.contains('static const string _v_lit_'))
+		|| !(existing_source.contains('static string _v_lit_')
+			|| existing_source.contains('static const string _v_lit_')) {
 		return source.clone()
 	}
 	mut existing := map[string]bool{}
@@ -3969,7 +3976,7 @@ fn generated_static_string_definition_symbol(line string) ?string {
 	for end < clean.len && c_generated_identifier_byte(clean[end]) {
 		end++
 	}
-	if end == start || !clean[start..end].starts_with('_v3_lit_') {
+	if end == start || !clean[start..end].starts_with('_v_lit_') {
 		return none
 	}
 	tail := clean[end..].trim_space()
@@ -3984,7 +3991,7 @@ fn generated_string_symbols(line string) []string {
 	mut i := 0
 	for i < line.len {
 		// Searching from `i` copies nothing of the line, which can be long.
-		start := line.index_after_('_v3_lit_', i)
+		start := line.index_after_('_v_lit_', i)
 		if start < 0 {
 			break
 		}
@@ -3992,11 +3999,11 @@ fn generated_string_symbols(line string) []string {
 			i = start + 1
 			continue
 		}
-		mut end := start + '_v3_lit_'.len
+		mut end := start + '_v_lit_'.len
 		for end < line.len && c_generated_identifier_byte(line[end]) {
 			end++
 		}
-		if end > start + '_v3_lit_'.len
+		if end > start + '_v_lit_'.len
 			&& (end == line.len || !c_generated_identifier_byte(line[end])) {
 			symbols << line[start..end]
 		}

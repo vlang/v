@@ -9,15 +9,23 @@ import viltrum.router
 #include <sched.h>
 
 fn C.sched_getaffinity(pid int, size u64, mask voidptr) int
+fn C.sched_setaffinity(pid int, size u64, mask voidptr) int
 
 const listen_backlog = 4096
 
-// ConnCount is the process-wide connection count behind max_conns.
+// ConnCount is the process-wide connection count behind max_conns, and what the
+// workers share for HTTP/3.
 @[heap]
 struct ConnCount {
 mut:
 	active i64
 	failed i64 // workers that could not start
+	// HTTP/3: worker w's UDP sockets (quic_fds[w], in listener order), whether
+	// datagrams are steered by connection ID (viltrum_udp_steer), and each worker's
+	// QUIC connections, by which a new one is sent to the least loaded worker
+	quic_fds   [][]int
+	quic_steer bool
+	quic_load  []i64
 }
 
 // try_add takes a slot unless max are taken; approximate under races, which is
@@ -86,11 +94,29 @@ pub fn serve_listeners(listeners []Listener, r &router.Router, opts Options) ! {
 		return err
 	}
 	mut count := &ConnCount{}
-	mut threads := []thread{}
-	for i in 1 .. n {
-		threads << spawn run_worker(i, lfds[i], lns, r, opts, hub, mut stop, mut count)
+	count.open_udp(lns, n) or {
+		hub.close()
+		for fds in lfds {
+			for fd in fds {
+				C.close(fd)
+			}
+		}
+		return err
 	}
-	run_worker(0, lfds[0], lns, r, opts, hub, mut stop, mut count)
+	mut threads := []thread{}
+	// one worker per CPU of the mask: worker i stays on the i-th, its cache and its
+	// connections with it. With fewer workers the scheduler places them.
+	mask := affinity()
+	pin := opts.pin_workers && env_int('VILTRUM_PIN', 1) != 0 && mask_cpus(mask) == n
+	for i in 1 .. n {
+		cpu := if pin { nth_cpu(mask, i) } else { -1 }
+		threads << spawn run_worker(i, cpu, lfds[i], lns, r, opts, hub, mut stop, mut count)
+	}
+	cpu0 := if pin { nth_cpu(mask, 0) } else { -1 }
+	run_worker(0, cpu0, lfds[0], lns, r, opts, hub, mut stop, mut count)
+	if pin {
+		set_affinity(mask) // worker 0 ran on the caller's thread: give it its CPUs back
+	}
 	threads.wait()
 	hub.close()
 	for fds in lfds {
@@ -115,21 +141,43 @@ pub fn worker_count(requested int) int {
 			return n
 		}
 	}
-	mut mask := [16]u64{}
-	if C.sched_getaffinity(0, sizeof(mask), &mask[0]) == 0 {
-		mut n := 0
-		for w in mask {
-			mut x := w
-			for x != 0 {
-				x &= x - 1
-				n++
-			}
-		}
-		if n > 0 {
-			return n
-		}
+	n := mask_cpus(affinity())
+	if n > 0 {
+		return n
 	}
 	return runtime.nr_cpus()
+}
+
+// affinity is the calling thread's affinity mask (1024 CPUs), empty when unreadable.
+fn affinity() []u64 {
+	mut mask := []u64{len: 16}
+	if C.sched_getaffinity(0, u64(mask.len * 8), mask.data) != 0 {
+		return []u64{}
+	}
+	return mask
+}
+
+// set_affinity moves the calling thread onto the CPUs of mask.
+fn set_affinity(mask []u64) {
+	if mask.len > 0 {
+		C.sched_setaffinity(0, u64(mask.len * 8), mask.data)
+	}
+}
+
+// pin_cpu keeps the calling thread on one CPU; a refusal (seccomp) leaves it unpinned.
+fn pin_cpu(cpu int) {
+	mut one := []u64{len: 16}
+	one[cpu / 64] = u64(1) << (cpu % 64)
+	set_affinity(one)
+}
+
+// env_int reads a numeric VILTRUM_* knob, def when unset or not a number.
+fn env_int(name string, def int) int {
+	s := os.getenv_opt(name) or { return def }
+	if s.len == 0 || !s.is_int() {
+		return def
+	}
+	return s.int()
 }
 
 // open_listeners opens one SO_REUSEPORT socket per worker and listener: row w holds
@@ -163,6 +211,72 @@ fn open_listeners(mut lns []Listener, n int) ![][]int {
 		lfds << row
 	}
 	return lfds
+}
+
+// open_udp binds the UDP sockets of HTTP/3 listeners (those with TLS) for every
+// worker here, in worker order, so worker w's socket is at index w of its port's
+// SO_REUSEPORT group; then each port gets the program that steers datagrams by
+// connection ID. Without it (n past 256 workers, or a kernel that refuses it) the
+// kernel picks sockets by address hash as before. On error nothing is left open.
+fn (mut count ConnCount) open_udp(lns []Listener, n int) ! {
+	count.quic_load = []i64{len: n}
+	mut any := false
+	for ln in lns {
+		if ln.http3 && ln.tls != none {
+			any = true
+		}
+	}
+	if !any {
+		return
+	}
+	for _ in 0 .. n {
+		mut row := []int{}
+		for ln in lns {
+			if !ln.http3 || ln.tls == none {
+				continue
+			}
+			host, port := udp_host(ln.addr)
+			fd := C.viltrum_udp_open(&char(host.str), port)
+			if fd < 0 {
+				for x in row {
+					C.close(x)
+				}
+				count.close_udp()
+				return error('viltrum: HTTP/3: cannot bind UDP ${ln.addr}')
+			}
+			row << fd
+		}
+		count.quic_fds << row
+	}
+	count.quic_steer = n <= 256
+	for fd in count.quic_fds[0] {
+		if count.quic_steer && C.viltrum_udp_steer(fd, u32(n)) != 0 {
+			count.quic_steer = false
+		}
+	}
+}
+
+fn (mut count ConnCount) close_udp() {
+	for row in count.quic_fds {
+		for fd in row {
+			C.close(fd)
+		}
+	}
+	count.quic_fds.clear()
+}
+
+// udp_host splits a listener address into the host viltrum_udp_open takes (empty
+// for any IPv4 address, brackets off an IPv6 one) and the port.
+fn udp_host(addr string) (string, int) {
+	colon := addr.last_index(':') or { return addr, 0 }
+	mut host := addr[..colon]
+	if host.starts_with('[') && host.ends_with(']') {
+		host = host[1..host.len - 1]
+	}
+	if host == '0.0.0.0' {
+		host = ''
+	}
+	return host, addr[colon + 1..].int()
 }
 
 // bound_addr is addr with the port the kernel picked for fd when addr asked for port 0.

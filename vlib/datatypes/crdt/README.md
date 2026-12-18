@@ -9,6 +9,23 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Dots
+
+#### Dot
+A dot uniquely identifies one event as `(actor, counter)`. `new_dot(actor, counter)`
+creates a dot, `next()` returns the next counter for the same actor (or an error
+when the counter is exhausted), and `==` compares actor and counter. Dots are the
+building blocks for causal contexts and dotted version vectors.
+
+```v nofmt
+import datatypes.crdt
+
+first := crdt.new_dot('node_a', 1)
+second := first.next() or { panic(err) }
+println(first == crdt.new_dot('node_a', 1)) // true
+println(second.counter) // 2
+```
+
 ### Clocks
 
 #### VClock (Vector Clock)
@@ -32,6 +49,31 @@ b.increment('node_b')
 println(a.happens_before(&b)) // true
 println(b.get('node_a')) // 2
 println(a.get('node_b')) // 0
+```
+
+#### DottedVersionVector
+A causal context stored as a set of dots. Each actor's contiguous observed
+prefix is kept compactly in a version vector, while non-contiguous dots above the
+prefix are stored explicitly. `add(dot)` records a dot (counter `0` and covered
+dots are ignored), `contains(dot)` checks membership, and `version(actor)`
+returns the contiguous prefix. `merge(other)` takes the union of both contexts
+and compacts contiguous dots; it is commutative, associative, and idempotent.
+`happens_before`, `happens_after`, and `concurrent_with` compare contexts, and
+`==` checks causal-set equality. `len()`, `is_empty()`, `actors()`, and
+`dot_count()` inspect the context.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_dotted_version_vector()
+a.add(crdt.new_dot('node_a', 1))
+a.add(crdt.new_dot('node_a', 3))
+println(a.contains(crdt.new_dot('node_a', 2))) // false
+
+other := crdt.from_dots([crdt.new_dot('node_a', 2)])
+a.merge(&other)
+println(a.version('node_a')) // 3
+println(a.dot_count()) // 3
 ```
 
 ### Registers
@@ -96,6 +138,25 @@ c1.merge(&c2)
 println(c1.value()) // 9
 ```
 
+#### DeltaGCounter (Delta-state Grow-only Counter)
+A delta-state grow-only counter. `take_delta` returns the absolute per-replica
+counters changed since the previous call, so replicas can synchronize only changes.
+`merge_delta` applies such a delta idempotently, and full `merge` combines states.
+Remote changes absorbed through either merge method are also buffered for forwarding.
+
+```v nofmt
+import datatypes.crdt
+
+mut c1 := crdt.new_delta_gcounter_with_id('node_a')
+mut c2 := crdt.new_delta_gcounter_with_id('node_b')
+
+c1.increment_value(5)
+c2.merge_delta(c1.take_delta())
+c2.increment_value(3)
+println(c2.value()) // 8
+// take_delta() returns {'node_a': 5, 'node_b': 3}
+```
+
 #### PNCounter (Positive-Negative Counter)
 A counter that supports both increments and decrements by pairing two G-Counters:
 one for positive increments and one for negative decrements.
@@ -107,6 +168,28 @@ mut pn := crdt.new_pncounter()
 pn.increment_value(10)
 pn.decrement_value(4)
 println(pn.value()) // 6
+```
+
+#### DeltaPNCounter (Delta-state Positive-Negative Counter)
+A delta-state counter that supports both increments and decrements by pairing
+positive and negative grow-only maps. `take_delta` returns pending
+`(positive, negative)` maps of absolute per-replica counters, so replicas can
+synchronize only changes. `merge_delta` applies such deltas idempotently, and
+full `merge` combines states. Remote changes absorbed through either merge method
+are also buffered for forwarding.
+
+```v nofmt
+import datatypes.crdt
+
+mut pn1 := crdt.new_delta_pncounter_with_id('node_a')
+mut pn2 := crdt.new_delta_pncounter_with_id('node_b')
+
+pn1.increment_value(5)
+pn1.decrement_value(2)
+positive, negative := pn1.take_delta()
+pn2.merge_delta(positive, negative)
+
+println(pn2.value()) // 3
 ```
 
 ### Sets

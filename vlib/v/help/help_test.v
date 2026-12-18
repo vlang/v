@@ -35,6 +35,8 @@ fn test_all_topics() {
 			'If the executable already existed before the command']
 		'up':    ['-skills', 'Refresh the installed agent skills', 'reported but left alone']
 		'vsh':   ['v build script.vsh', '`os` types still need it (`os.File`)']
+		'vvmrc': ['v test, v fmt, v vet, v doc and other tools all use',
+			'the command stops with an error', 'set V_SKIP_VVMRC=1 to bypass the pin']
 	}
 	for topic in expected.keys() {
 		assert topic in topics, 'missing help topic ${topic}'

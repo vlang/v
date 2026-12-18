@@ -451,6 +451,7 @@ fn receiver_suffix_index_thread(mut build ReceiverSuffixIndexBuild) {
 // start_receiver_suffix_index builds the receiver-method suffix index: at once,
 // or for a compiler build on a helper thread that only reads the signature
 // tables, which the caller must not change before finish_receiver_suffix_index.
+@[unsafe]
 fn (mut t Transformer) start_receiver_suffix_index() &ReceiverSuffixIndexBuild {
 	if !t.receiver_suffix_index_beside_prepare {
 		t.rebuild_receiver_method_suffix_index()
@@ -563,7 +564,7 @@ fn shared_chunk_thread(arg voidptr) voidptr {
 	} else {
 		a.lowered = w.transform_pure_items_serial(*items)
 	}
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		mut cost := i64(0)
 		for it in *items {
 			cost += i64(it.cost) + 1
@@ -2759,7 +2760,7 @@ fn (mut t Transformer) promote_scoped_node_to_current(idx int, scope voidptr) {
 	}
 	if node.payload == 0 { return }
 	// Resolve the payload once instead of once per metadata accessor.
-	payload := flat.node_payload_at(node.payload)
+	payload := unsafe { flat.node_payload_at(node.payload) }
 	old_params := payload.generic_params
 	call_args := payload.call_type_args.ids
 	has_debugger_types := node.kind == .debugger_stmt && payload.debugger_value_types.ids.len > 0
@@ -3895,7 +3896,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 	t.end_shared_tables_for_helpers(share_flags)
 	t.node_context_read_only = false
 	t.timing_profile('  [ttime]   shared pool.run  ${f64(ttsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci, arg in args {
 			items_arg := unsafe { &[]FnWorkItem(arg.items_ptr) }
 			t.timing_profile('  [ttime]     chunk ${ci:2} items=${items_arg.len:4} cost=${arg.cost:8} master=${arg.is_master} ${f64(arg.elapsed_us) / 1000.0:7.2f} ms')
@@ -4000,7 +4001,7 @@ fn (mut t Transformer) run_parallel_transform_shared(items []FnWorkItem, base_no
 		unsafe { t.a.discard_unused_capacity() }
 	}
 	t.timing_profile('  [ttime]     mg compact     ${f64(mwsw.elapsed().microseconds()) / 1000.0:7.2f} ms (regions: ${compactions.len})')
-	$if v3_ttime ? {
+	$if v_ttime ? {
 		for ci in 0 .. thread_count {
 			ww := unsafe { &Transformer(args[ci + 1].worker) }
 			t.timing_profile('  [ttime]     mg region ${ci}: nodes [${node_starts[ci + 1]}, ${ww.a.nodes.len}) cap ${node_starts[ci + 2]} children [${child_starts[ci + 1]}, ${ww.a.children.len}) cap ${child_starts[ci + 2]} merged ${args[ci + 1].merged}')

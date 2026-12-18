@@ -295,9 +295,14 @@ fn test_aead128_module_constants_are_128_bit() {
 	assert tag_size == 16
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The Ascon functions only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_aead128_rejects_wrong_key_size() {
 	nonce := kat_nonce()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ad := []u8{}
 
 	for n in [0, 15, 17, 32] {
@@ -317,7 +322,7 @@ fn test_aead128_rejects_wrong_key_size() {
 
 fn test_aead128_rejects_wrong_nonce_size() {
 	key := kat_key()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ad := []u8{}
 
 	for n in [0, 15, 17] {
@@ -359,7 +364,7 @@ fn test_aead128_ciphertext_length_is_message_plus_overhead() {
 fn test_aead128_rejects_ciphertext_shorter_than_tag() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon'.bytes()
+	msg := fixture_bytes('ascon')
 	ct := encrypt(key, nonce, []u8{}, msg)!
 
 	for n in 0 .. ct.len - tag_size {
@@ -384,8 +389,8 @@ fn test_aead128_rejects_ciphertext_shorter_than_tag() {
 fn test_aead128_every_ciphertext_byte_is_authenticated() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'the quick brown fox'.bytes()
-	ad := 'associated data'.bytes()
+	msg := fixture_bytes('the quick brown fox')
+	ad := fixture_bytes('associated data')
 	ct := encrypt(key, nonce, ad, msg)!
 
 	// A single flipped bit anywhere must fail the tag check, in the ciphertext
@@ -405,8 +410,8 @@ fn test_aead128_every_ciphertext_byte_is_authenticated() {
 fn test_aead128_object_rejects_every_ciphertext_byte() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'the quick brown fox'.bytes()
-	ad := 'associated data'.bytes()
+	msg := fixture_bytes('the quick brown fox')
+	ad := fixture_bytes('associated data')
 	ct := encrypt(key, nonce, ad, msg)!
 	mut c := new_aead128(key) or { panic(err) }
 
@@ -425,8 +430,8 @@ fn test_aead128_object_rejects_every_ciphertext_byte() {
 fn test_aead128_rejects_wrong_associated_data() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon associated data'.bytes()
-	ct := encrypt(key, nonce, 'original ad'.bytes(), msg)!
+	msg := fixture_bytes('ascon associated data')
+	ct := encrypt(key, nonce, fixture_bytes('original ad'), msg)!
 
 	// Associated data is covered by the tag, so a mismatch has to fail.
 	for other in ['original ae', 'original AD', '', 'original ad plus more'] {
@@ -438,7 +443,7 @@ fn test_aead128_rejects_wrong_associated_data() {
 	}
 
 	mut c := new_aead128(key) or { panic(err) }
-	c.decrypt(ct, nonce, 'wrong ad'.bytes()) or {
+	c.decrypt(ct, nonce, fixture_bytes('wrong ad')) or {
 		assert err.msg() == 'Aead128.decrypt: unmatching tag'
 		return
 	}
@@ -448,7 +453,7 @@ fn test_aead128_rejects_wrong_associated_data() {
 fn test_aead128_rejects_wrong_key() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'ascon key check'.bytes()
+	msg := fixture_bytes('ascon key check')
 	ct := encrypt(key, nonce, []u8{}, msg)!
 
 	wrong := hex.decode('0f0e0d0c0b0a09080706050403020100')!
@@ -462,8 +467,8 @@ fn test_aead128_rejects_wrong_key() {
 fn test_aead128_instance_is_reusable() {
 	key := kat_key()!
 	nonce := kat_nonce()!
-	msg := 'reuse me'.bytes()
-	ad := 'ad'.bytes()
+	msg := fixture_bytes('reuse me')
+	ad := fixture_bytes('ad')
 
 	mut c := new_aead128(key) or { panic(err) }
 	first := c.encrypt(msg, nonce, ad)!
@@ -490,20 +495,22 @@ fn test_digest_size_matches_output_length() {
 	// Ascon-Hash256 always produces a 256-bit checksum.
 	assert hash256_size == 32
 
+	hash_msg := fixture_bytes('anything at all')
 	mut h := new_hash256()
 	assert h.size() == 32
 	assert h.sum([]u8{}) == sum256([]u8{})
-	assert h.sum('anything at all'.bytes()).len == 32
-	assert h.sum('anything at all'.bytes()) == sum256('anything at all'.bytes())
+	assert h.sum(hash_msg).len == 32
+	assert h.sum(hash_msg) == sum256(hash_msg)
 
 	// Ascon-XOF128 takes the output length at construction time.
+	msg := fixture_bytes('message')
 	for size in [1, 8, 16, 64, 100, 4096] {
 		mut x := new_xof128(size)
 		assert x.size() == size, 'xof size ${size}'
-		assert x.sum('message'.bytes()).len == size, 'xof size ${size}'
+		assert x.sum(msg).len == size, 'xof size ${size}'
 
-		oneshot := xof128('message'.bytes(), size)!
-		assert x.sum('message'.bytes()) == oneshot, 'xof size ${size}'
+		oneshot := xof128(msg, size)!
+		assert x.sum(msg) == oneshot, 'xof size ${size}'
 	}
 
 	// default_xof_size is the 512-bit size both defaults and _64 rely on.
@@ -511,12 +518,12 @@ fn test_digest_size_matches_output_length() {
 	mut d := new_xof128(default_xof_size)
 	assert d.size() == 64
 
-	cs := 'a customization string'.bytes()
+	cs := fixture_bytes('a customization string')
 	for size in [1, 8, 64, 300] {
 		mut cx := new_cxof128(size, cs)!
 		assert cx.size() == size, 'cxof size ${size}'
-		assert cx.sum('message'.bytes()).len == size, 'cxof size ${size}'
-		assert cx.sum('message'.bytes()) == cxof128('message'.bytes(), size, cs)!, 'cxof size ${size}'
+		assert cx.sum(msg).len == size, 'cxof size ${size}'
+		assert cx.sum(msg) == cxof128(msg, size, cs)!, 'cxof size ${size}'
 	}
 }
 
@@ -526,7 +533,7 @@ fn test_digest_block_size_is_eight_bytes() {
 
 	assert new_hash256().block_size() == 8
 	assert new_xof128(default_xof_size).block_size() == 8
-	assert new_cxof128(default_xof_size, 'cs'.bytes())!.block_size() == 8
+	assert new_cxof128(default_xof_size, fixture_bytes('cs'))!.block_size() == 8
 }
 
 fn test_xof128_rejects_size_above_max_hash_size() {
@@ -553,7 +560,7 @@ fn test_xof128_rejects_size_above_max_hash_size() {
 fn test_xof_constructors_disagree_on_bad_size() {
 	assert max_hash_size == 4096
 
-	if _ := new_cxof128(0, 'cs'.bytes()) {
+	if _ := new_cxof128(0, fixture_bytes('cs')) {
 		assert false, 'new_cxof128 accepted size 0'
 	} else {
 		assert err.msg() == 'CXof128: invalid size'
@@ -569,7 +576,7 @@ fn test_xof_constructors_disagree_on_bad_size() {
 // NOTE: Xof128.read() panics when dst.len exceeds max_hash_size (xof.v:118)
 // rather than returning an error, so only the accepted range is asserted.
 fn test_xof128_read_matches_read_fraction() {
-	msg := 'read fraction'.bytes()
+	msg := fixture_bytes('read fraction')
 
 	// .read() produces exactly the ask-for length, and agrees with a sum of the
 	// same length taken from the same message.
@@ -596,7 +603,7 @@ fn test_xof128_read_matches_read_fraction() {
 // The observable effect is Digest.done, which also makes write() panic, so the
 // flag is asserted rather than the panic exercised.
 fn test_digest_free_marks_digest_done() {
-	msg := 'message to absorb then free'.bytes()
+	msg := fixture_bytes('message to absorb then free')
 
 	mut h := new_hash256()
 	_ := h.write(msg)!
@@ -604,7 +611,7 @@ fn test_digest_free_marks_digest_done() {
 	mut x := new_xof128(default_xof_size)
 	_ := x.write(msg)!
 
-	mut c := new_cxof128(default_xof_size, 'cs'.bytes())!
+	mut c := new_cxof128(default_xof_size, fixture_bytes('cs'))!
 	_ := c.write(msg)!
 
 	// free() needs an unsafe block at the call site.
@@ -631,7 +638,7 @@ fn test_digest_free_marks_digest_done() {
 fn test_digest_accessors_survive_free() {
 	mut h := new_hash256()
 	mut x := new_xof128(32)
-	mut c := new_cxof128(32, 'cs'.bytes())!
+	mut c := new_cxof128(32, fixture_bytes('cs'))!
 	unsafe {
 		h.free()
 		x.free()
@@ -648,20 +655,21 @@ fn test_digest_accessors_survive_free() {
 // reset restores the initial state after absorption, so the digest produces the
 // checksum of the message it is asked for again rather than accumulating.
 fn test_digest_reset_reinitializes_state() {
+	msg := fixture_bytes('absorbed')
 	mut h := new_hash256()
-	_ := h.write('absorbed'.bytes())!
+	_ := h.write(msg)!
 	assert h.sum([]u8{}) != sum256([]u8{})
 
 	h.reset()
 	assert h.sum([]u8{}) == sum256([]u8{})
 	// The buffer was cleared, so a subsequent absorption starts clean.
-	_ := h.write('absorbed'.bytes())!
+	_ := h.write(msg)!
 	assert h.sum([]u8{}) != sum256([]u8{})
 }
 
 fn test_xof_reset_matches_fresh_instance() {
-	cs := 'cs for cxof'.bytes()
-	msg := 'absorbed then reset'.bytes()
+	cs := fixture_bytes('cs for cxof')
+	msg := fixture_bytes('absorbed then reset')
 
 	mut x := new_xof128(default_xof_size)
 	_ := x.write(msg)!
@@ -687,13 +695,13 @@ fn test_xof_reset_matches_fresh_instance() {
 // the squeeze phase emits successive rate blocks, so a 32-byte output is the
 // first half of a 64-byte output. This holds for both Xof128 and CXof128.
 fn test_xof_output_is_prefix_extendable() {
-	msg := 'prefix extension'.bytes()
+	msg := fixture_bytes('prefix extension')
 
 	mut short := new_xof128(32)
 	full := new_xof128(64)
 	assert short.sum(msg) == full.sum(msg)[..32]
 
-	cs := 'cs'.bytes()
+	cs := fixture_bytes('cs')
 	mut cshort := new_cxof128(32, cs)!
 	cfull := new_cxof128(64, cs)!
 	assert cshort.sum(msg) == cfull.sum(msg)[..32]
@@ -701,28 +709,29 @@ fn test_xof_output_is_prefix_extendable() {
 	// The 64-byte form is cxof128_64, so this is the same property checked
 	// against the module's other public entry point rather than against a
 	// published vector for this customization string.
-	kat_cs := 'LWC_CXOF128_TEST'
-	kat_msg := 'the quick brown fox jumps over the lazy dog'.bytes()
-	mut k32 := new_cxof128(32, kat_cs.bytes())!
-	assert k32.sum(kat_msg) == cxof128_64(kat_msg, kat_cs.bytes())![..32]
+	kat_cs := fixture_bytes('LWC_CXOF128_TEST')
+	kat_msg := fixture_bytes('the quick brown fox jumps over the lazy dog')
+	mut k32 := new_cxof128(32, kat_cs)!
+	assert k32.sum(kat_msg) == cxof128_64(kat_msg, kat_cs)![..32]
 }
 
 // CXof128 with an empty customization string is not the same as Xof128: the
 // customization string length is absorbed first, so the two initial states
 // differ even with nothing to absorb.
 fn test_cxof128_empty_customization_is_not_xof128() {
-	msg := 'same message'.bytes()
+	msg := fixture_bytes('same message')
 
 	x := xof128(msg, default_xof_size)!
 	c := cxof128(msg, default_xof_size, []u8{})!
 	assert c != x
 
 	// Two customization strings of the same length but different content differ.
-	assert cxof128(msg, default_xof_size, 'a'.bytes())! != cxof128(msg,
-		default_xof_size, 'b'.bytes())!
+	assert cxof128(msg, default_xof_size, fixture_bytes('a'))! != cxof128(msg,
+		default_xof_size, fixture_bytes('b'))!
 }
 
 fn test_ascon_hash256_streaming_matches_one_shot() {
+	empty_sum := sum256([]u8{})
 	// 8 bytes is exactly one rate block, so 1, 7, 8 and 9 bytes straddle every
 	// buffering path.
 	for n in [1, 7, 8, 9, 16, 17, 63, 64, 65] {
@@ -749,11 +758,12 @@ fn test_ascon_hash256_streaming_matches_one_shot() {
 		// An empty write is a no-op, not an extra block.
 		h.reset()
 		_ := h.write([]u8{})!
-		assert h.sum([]u8{}) == sum256([]u8{})
+		assert h.sum([]u8{}) == empty_sum
 	}
 }
 
 fn test_xof128_streaming_matches_one_shot() {
+	cs := fixture_bytes('cs')
 	for n in [1, 7, 8, 9, 64, 65] {
 		msg := []u8{len: n, init: u8(n)}
 		exp := xof128(msg, default_xof_size)!
@@ -770,10 +780,10 @@ fn test_xof128_streaming_matches_one_shot() {
 		_ := x.write(msg)!
 		assert x.sum([]u8{}) == exp, 'length ${n}'
 
-		mut cx := new_cxof128(default_xof_size, 'cs'.bytes())!
+		mut cx := new_cxof128(default_xof_size, cs)!
 		_ := cx.write(msg[..half])!
 		_ := cx.write(msg[half..])!
-		assert cx.sum([]u8{}) == cxof128(msg, default_xof_size, 'cs'.bytes())!, 'length ${n}'
+		assert cx.sum([]u8{}) == cxof128(msg, default_xof_size, cs)!, 'length ${n}'
 	}
 }
 
@@ -1141,12 +1151,12 @@ fn test_xof128_read_partial_blocks() ! {
 	for item in xof128_test_data {
 		msg := hex.decode(item.msg)!
 		md := hex.decode(item.md)!
-		for size in [1, 3, 7, 8, 9] {
+		for size in [1, 3, 7, 8, 9]! {
 			mut x := new_xof128(64)
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0
-			mut out := []u8{}
+			mut out := []u8{cap: md.len}
 			for out.len < md.len {
 				n := if md.len - out.len < size { md.len - out.len } else { size }
 				mut part := []u8{len: n}
@@ -1344,12 +1354,12 @@ fn test_cxof128_read_partial_blocks() ! {
 		msg := hex.decode(item.msg)!
 		cs := hex.decode(item.z)!
 		md := hex.decode(item.md)!
-		for size in [1, 3, 7, 8, 9] {
+		for size in [1, 3, 7, 8, 9]! {
 			mut x := new_cxof128(64, cs)!
 			x.write(msg)!
 			mut empty := []u8{}
 			assert x.read(mut empty)! == 0
-			mut out := []u8{}
+			mut out := []u8{cap: md.len}
 			for out.len < md.len {
 				n := if md.len - out.len < size { md.len - out.len } else { size }
 				mut part := []u8{len: n}

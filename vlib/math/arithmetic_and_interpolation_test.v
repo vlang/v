@@ -245,6 +245,9 @@ fn test_divide_both_negative() {
 	assert math.divide_truncated(-10, -7) == math.DivResult[int]{1, -3}
 }
 
+const floored_dividends = [-10, -7, -5, -1, 0, 1, 5, 7, 10]!
+const floored_divisors = [-7, -3, -1, 1, 3, 7]!
+
 fn test_floored_division_invariants_issue_31082() {
 	// The issue asks for a floored `div`/`mod` pair with:
 	// (a div b) * b + (a mod b) == a, (a div b) * b <= a,
@@ -252,8 +255,8 @@ fn test_floored_division_invariants_issue_31082() {
 	assert math.divide_floored(-10, 7) == math.DivResult[int]{-2, 4}
 	assert math.modulo_floored(-10, 7) == 4
 	assert -10 % 7 == -3
-	for a in [-10, -7, -5, -1, 0, 1, 5, 7, 10]! {
-		for b in [-7, -3, -1, 1, 3, 7]! {
+	for a in floored_dividends {
+		for b in floored_divisors {
 			d := math.divide_floored(a, b)
 			assert d.quot * b + d.rem == a
 			if b > 0 {
@@ -522,23 +525,27 @@ fn test_cubic_bezier_coords_endpoints() {
 	assert finish.y == y3
 }
 
+const bezier_bounds_parameters = [f64(0.0), 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]!
+
 fn test_cubic_bezier_coords_halfway_is_symmetric() {
 	// with the control points mirrored around the midpoint, t == 0.5 lands there
 	mid := math.cubic_bezier_coords(0.5, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0)
 	assert mid.x == 0.5
 	assert mid.y == 0.5
 	// the Bernstein weights sum to 1 for every t, so the result stays inside the hull
-	for t in [f64(0.0), 0.1, 0.25, 0.5, 0.75, 0.9, 1.0]! {
+	for t in bezier_bounds_parameters {
 		p := math.cubic_bezier_coords(t, 0.0, 0.25, 0.75, 1.0, 0.0, 2.0, 8.0, 9.0)
 		assert p.x >= 0.0 && p.x <= 1.0
 		assert p.y >= 0.0 && p.y <= 9.0
 	}
 }
 
+const bezier_axis_parameters = [f64(0.0), 0.3, 0.6, 1.0]!
+
 fn test_cubic_bezier_coords_independent_axes() {
 	xc := [f64(0.0), 0.25, 0.75, 1.0]!
 	yc := [f64(0.0), 2.0, 8.0, 9.0]!
-	for t in [f64(0.0), 0.3, 0.6, 1.0]! {
+	for t in bezier_axis_parameters {
 		p := math.cubic_bezier_coords(t, xc[0], xc[1], xc[2], xc[3], yc[0], yc[1], yc[2], yc[3])
 		// changing only x coordinates leaves y unchanged
 		q := math.cubic_bezier_coords(t, 1.0, 0.25, 0.75, 1.5, yc[0], yc[1], yc[2], yc[3])
@@ -721,16 +728,21 @@ fn test_log_b_base() {
 	assert math.log_b(2.0) == 1.0
 }
 
+const log_arguments = [f64(0.25), 0.5, 2.0, math.e, 7.25, 1000.0]!
+const log_quotient_bases = [f64(2.0), 10.0, math.e]!
+
 fn test_log_n_matches_log_quotient() {
-	for x in [f64(0.25), 0.5, 2.0, math.e, 7.25, 1000.0]! {
-		for b in [f64(2.0), 10.0, math.e]! {
+	for x in log_arguments {
+		for b in log_quotient_bases {
 			assert math.abs(math.log_n(x, b) - math.log(x) / math.log(b)) < 1e-13
 		}
 	}
 }
 
+const log_identity_bases = [f64(2.0), 10.0, 0.5, math.e]!
+
 fn test_log_n_same_base_is_one() {
-	for b in [f64(2.0), 10.0, 0.5, math.e]! {
+	for b in log_identity_bases {
 		assert math.log_n(b, b) == 1.0
 	}
 }
@@ -743,6 +755,8 @@ fn test_log_n_exact_powers() {
 	assert math.abs(math.log_n(27.0, 3.0) - 3.0) < 1e-15
 }
 
+const binary_exponents = [i32(0), 1, 2, 5, 10, 40]!
+
 fn test_ilog_b_is_the_binary_exponent() {
 	assert math.ilog_b(1.0) == 0
 	assert math.ilog_b(1.5) == 0
@@ -753,7 +767,7 @@ fn test_ilog_b_is_the_binary_exponent() {
 	assert math.ilog_b(255.0) == 7
 	assert math.ilog_b(256.0) == 8
 	assert math.ilog_b(257.0) == 8
-	for k in [i32(0), 1, 2, 5, 10, 40]! {
+	for k in binary_exponents {
 		assert math.ilog_b(math.pow(2.0, f64(k))) == k
 	}
 }
@@ -768,8 +782,10 @@ fn test_ilog_b_documented_special_cases() {
 	assert math.ilog_b(math.inf(-1)) == int(max_i32)
 }
 
+const cot_angles = [f64(0.1), 0.3, 0.7, 1.2, -0.4]!
+
 fn test_cot_is_reciprocal_of_tan() {
-	for x in [f64(0.1), 0.3, 0.7, 1.2, -0.4]! {
+	for x in cot_angles {
 		assert math.cot(x) == 1.0 / math.tan(x)
 	}
 }
@@ -785,6 +801,8 @@ fn test_logf() {
 	assert math.abs(math.logf(f32(10.0)) - f32(2.302585)) < f32(1e-6)
 }
 
+const logf_input_bits = [u32(1), 0x00800000, 0x7f7fffff]!
+
 fn test_logf_special_values() {
 	assert math.logf(f32(0.0)) == f32(math.inf(-1))
 	assert math.logf(f32(-0.0)) == f32(math.inf(-1))
@@ -792,7 +810,7 @@ fn test_logf_special_values() {
 	assert math.is_nan(math.logf(f32(-1.0)))
 	assert math.is_nan(math.logf(f32(math.inf(-1))))
 	assert math.is_nan(math.logf(f32(math.nan())))
-	for bits in [u32(1), 0x00800000, 0x7f7fffff]! {
+	for bits in logf_input_bits {
 		x := math.f32_from_bits(bits)
 		assert math.abs(math.logf(x) - f32(math.log(f64(x)))) < f32(1e-5)
 	}

@@ -3,6 +3,7 @@
 Select FastC with `v -b fastc run program.v`. It reads scanner tokens and emits C directly,
 without the regular parser, checker, or AST pipeline, then compiles with bundled TinyCC.
 Select `-cc clang` to compile the emitted C with Clang, including Objective-C interop on macOS.
+With `-show-timings`, the native compile and link stage is labeled `clang` or `tcc`.
 Ordinary default builds and explicit `-cc tcc` builds compile generated V code and link with
 TinyCC. FastC reports TinyCC compilation failures directly.
 TinyCC compiles the program as parallel units. Conditional blocks that hold only preprocessor
@@ -11,6 +12,7 @@ includes a header, which can select the header's definitions. Such blocks and ot
 blocks outside functions keep the program in one unit. Generic instances form units of about 1 MiB.
 In a split build, embedded files totalling at least 1 MiB form a separate object that names no
 header. It is reused while its text, TinyCC and flags are unchanged; `-nocache` rebuilds it.
+The cache keeps the latest such object of each output executable.
 On macOS, Objective-C interop uses a cached native library built by the platform compiler.
 Generated V code and the executable link remain on TinyCC, including with
 `-no-retry-compilation`. Native bindings come from explicit V declarations; V never infers
@@ -48,6 +50,7 @@ Explicit macro directives retain their source-file order around native implement
 With `-o program.c`, FastC writes C without invoking a native compiler or linker.
 C output is published only after the buffered writes, final flush, and close succeed.
 Clang builds also accept `-prod`, apply C optimization, and retain wrapping signed arithmetic.
+Clang compiles the generated units concurrently, one process per unit.
 Missing native objects named by `#flag` are built from adjacent C, C++, or Objective-C sources,
 as with the C backend.
 FastC is experimental and supports a subset of V. An unsupported construct produces an error
@@ -118,6 +121,22 @@ Ordinary programs support the following constructs:
   Call-backed map reads evaluate the receiver before the key and retain stored option values.
 - Array and map element reads in local initializers and function arguments.
 - `in` and `!in` for arrays, map keys, and substrings, including their use in boolean conditions.
+- `$for` loops over `T.methods`, with `method.name`, `x.$method(...)` and
+  `method.return_type is T`, and field kind tests such as `field.is_map` and `field.is_struct`.
+  A generic instance for a pointer is neither `$struct` nor `$enum`.
+- Explicit `!void` and `?void` returns on functions and callbacks.
+- `$new(int)` allocates a zero-initialized integer, as in the C backend.
+- Generic static methods such as `Box.create[T](value)`, also called through an import.
+- Static methods and constant arrays of functions used as function values.
+- `init` and `cleanup` functions with parameters, which are ordinary functions rather than
+  module lifecycle hooks.
+- Generic structs and generic sum types of every project module, copied per concrete instance
+  with their methods. A vlib generic struct that project code names with concrete arguments,
+  such as `stdatomic.AtomicVal[u32]` or `sync.ThreadLocalStorage[voidptr]`, gets a copy too.
+- `$if T in [i8, int, $float]` and `$if T !in [...]`, `field.unaliased_typ is T` in
+  `$for field in T.fields`, and `$array` matching fixed-size arrays as well.
+- Constant initializers that call imported generic functions, such as
+  `sync.new_tls[voidptr](nil)`.
 
 For example:
 

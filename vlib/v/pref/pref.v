@@ -6,11 +6,11 @@ import time
 import v.cmdexec
 import v.vmod
 
-const macos_v3_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
-const macos_v3_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
-const macos_v3_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
-const macos_v3_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
-const macos_v3_private_environment_names = [
+const macos_v_caller_vexe_env = 'V_MACOS_V3_CALLER_VEXE'
+const macos_v_caller_vexe_present_env = 'V_MACOS_V3_CALLER_VEXE_PRESENT'
+const macos_v_caller_vchild_env = 'V_MACOS_V3_CALLER_VCHILD'
+const macos_v_caller_vchild_present_env = 'V_MACOS_V3_CALLER_VCHILD_PRESENT'
+const macos_v_private_environment_names = [
 	'V_MACOS_V3_VHASH',
 	'V_MACOS_V3_VCURRENT_HASH',
 	'V_MACOS_V3_EMBEDDED',
@@ -19,10 +19,10 @@ const macos_v3_private_environment_names = [
 	'V3_INTERNAL_CACHE_RECOVERY',
 	'V3_INTERNAL_CACHE_FORCE_SOURCE',
 	'V3_INTERNAL_CACHE_EARLY_PROGRAM',
-	macos_v3_caller_vexe_env,
-	macos_v3_caller_vexe_present_env,
-	macos_v3_caller_vchild_env,
-	macos_v3_caller_vchild_present_env,
+	macos_v_caller_vexe_env,
+	macos_v_caller_vexe_present_env,
+	macos_v_caller_vchild_env,
+	macos_v_caller_vchild_present_env,
 ]
 
 // Subsystem selects the Windows executable subsystem.
@@ -35,13 +35,16 @@ pub enum Subsystem {
 // Preferences represents preferences data used by pref.
 pub struct Preferences {
 pub mut:
-	verbose        bool
-	no_parallel    bool
-	output_file    string
-	target         Target = host_target()
-	user_defines   []string
-	compile_values map[string]string
-	backend        string = 'c'
+	verbose bool
+	// show_regalloc_stats asks the native backends to report register
+	// allocation statistics after code generation.
+	show_regalloc_stats bool
+	no_parallel         bool
+	output_file         string
+	target              Target = host_target()
+	user_defines        []string
+	compile_values      map[string]string
+	backend             string = 'c'
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	ccompiler           string = 'gcc'
@@ -115,6 +118,9 @@ pub mut:
 	// raw_vsh_file is the real path of an input without the `.vsh` extension that
 	// is still compiled as a V script (`-raw-vsh-tmp-prefix`).
 	raw_vsh_file string
+	// orm_schema_file is the database schema snapshot that `-orm-schema` names.
+	// When set, ORM statements are checked against the columns of that snapshot.
+	orm_schema_file string
 pub:
 	build_date      string
 	build_time      string
@@ -185,6 +191,8 @@ pub fn host_arch() string {
 		return 'ppc'
 	} $else $if loongarch64 {
 		return 'loongarch64'
+	} $else $if mips64le {
+		return 'mips64le'
 	} $else $if sparc64 {
 		return 'sparc64'
 	} $else $if wasm32 {
@@ -194,6 +202,16 @@ pub fn host_arch() string {
 	} $else $if x32 {
 		return 'x86'
 	} $else {
+		// Runtime fallback for hosts whose architecture was unknown when this
+		// compiler was built (e.g. bootstrapping a new port with an older vc).
+		// `normalized_arch` maps common `uname -m` spellings such as `mips64`
+		// to the canonical `mips64le`; unknown machines still report `unknown`
+		// so `host_target()` keeps failing for genuinely unsupported hosts.
+		machine := os.uname().machine.to_lower()
+		canonical := normalized_arch(machine)
+		if is_supported_arch(canonical) {
+			return canonical
+		}
 		return 'unknown'
 	}
 }
@@ -235,7 +253,16 @@ pub fn default_thread_stack_size_for_bits(pointer_bits int) int {
 // can be built for; spellings such as `x86_64` must be passed through normalized_arch first.
 pub fn is_supported_arch(arch string) bool {
 	return arch in ['amd64', 'arm64', 'x86', 'arm32', 'riscv32', 'riscv64', 'ppc', 'ppc64', 'ppc64le',
-		's390x', 'loongarch64', 'sparc64', 'wasm32']
+		's390x', 'loongarch64', 'mips64le', 'sparc64', 'wasm32']
+}
+
+// target_supports_capturing_closures reports whether the target has executable thunk
+// bytes for runtime closures that carry a capture context. MIPS64LE does not yet: the
+// closure runtime's architecture negation guards select PowerPC32 instructions for it,
+// so a captured closure would jump to PPC bytes on MIPS. Keep this policy here so every
+// frontend that asks about the target gets the same answer.
+pub fn target_supports_capturing_closures(target Target) bool {
+	return target.arch != 'mips64le'
 }
 
 // target_from validates and canonicalizes an OS/architecture pair.
@@ -387,7 +414,7 @@ pub fn option_may_consume_value(option string) bool {
 		'-c-extensions', '-cxx-std', '-checker-match-exhaustive-cutoff-limit', '-o', '-output',
 		'-b', '-backend', '-compile-backend', '--compile-backend', '-path', '-bare-builtin-dir',
 		'-custom-prelude', '-raw-vsh-tmp-prefix', '-cmain', '-line-info', '-memory-limit',
-		'--memory-limit']
+		'--memory-limit', '-orm-schema']
 }
 
 fn two_digits(value int) string {
@@ -397,31 +424,31 @@ fn two_digits(value int) string {
 	return value.str()
 }
 
-// has_macos_v3_caller_environment reports whether the macOS driver transported
+// has_macos_v_caller_environment reports whether the macOS driver transported
 // the environment that should remain visible to compiled programs.
-pub fn has_macos_v3_caller_environment() bool {
-	return os.getenv(macos_v3_caller_vexe_present_env) in ['0', '1']
-		&& os.getenv(macos_v3_caller_vchild_present_env) in ['0', '1']
+pub fn has_macos_v_caller_environment() bool {
+	return os.getenv(macos_v_caller_vexe_present_env) in ['0', '1']
+		&& os.getenv(macos_v_caller_vchild_present_env) in ['0', '1']
 }
 
-// macos_v3_caller_env_value returns the caller-visible value for compile-time `$env`.
-pub fn macos_v3_caller_env_value(name string) string {
-	if name in macos_v3_private_environment_names {
+// macos_v_caller_env_value returns the caller-visible value for compile-time `$env`.
+pub fn macos_v_caller_env_value(name string) string {
+	if name in macos_v_private_environment_names {
 		return ''
 	}
-	if !has_macos_v3_caller_environment() {
+	if !has_macos_v_caller_environment() {
 		return os.getenv(name)
 	}
 	if name == 'VEXE' {
-		return if os.getenv(macos_v3_caller_vexe_present_env) == '1' {
-			os.getenv(macos_v3_caller_vexe_env)
+		return if os.getenv(macos_v_caller_vexe_present_env) == '1' {
+			os.getenv(macos_v_caller_vexe_env)
 		} else {
 			''
 		}
 	}
 	if name == 'VCHILD' {
-		return if os.getenv(macos_v3_caller_vchild_present_env) == '1' {
-			os.getenv(macos_v3_caller_vchild_env)
+		return if os.getenv(macos_v_caller_vchild_present_env) == '1' {
+			os.getenv(macos_v_caller_vchild_env)
 		} else {
 			''
 		}
@@ -429,20 +456,20 @@ pub fn macos_v3_caller_env_value(name string) string {
 	return os.getenv(name)
 }
 
-// macos_v3_caller_environment returns the environment that delegated run children should see.
-pub fn macos_v3_caller_environment() map[string]string {
+// macos_v_caller_environment returns the environment that delegated run children should see.
+pub fn macos_v_caller_environment() map[string]string {
 	mut environment := os.environ()
-	if has_macos_v3_caller_environment() {
-		restore_macos_v3_caller_environment_value(mut environment, 'VEXE', macos_v3_caller_vexe_env, macos_v3_caller_vexe_present_env)
-		restore_macos_v3_caller_environment_value(mut environment, 'VCHILD', macos_v3_caller_vchild_env, macos_v3_caller_vchild_present_env)
+	if has_macos_v_caller_environment() {
+		restore_macos_v_caller_environment_value(mut environment, 'VEXE', macos_v_caller_vexe_env, macos_v_caller_vexe_present_env)
+		restore_macos_v_caller_environment_value(mut environment, 'VCHILD', macos_v_caller_vchild_env, macos_v_caller_vchild_present_env)
 	}
-	for name in macos_v3_private_environment_names {
+	for name in macos_v_private_environment_names {
 		environment.delete(name)
 	}
 	return environment
 }
 
-fn restore_macos_v3_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
+fn restore_macos_v_caller_environment_value(mut environment map[string]string, name string, value_name string, present_name string) {
 	if os.getenv(present_name) == '1' {
 		environment[name] = os.getenv(value_name)
 	} else {
@@ -595,7 +622,7 @@ pub fn (p &Preferences) get_module_path(mod string, importing_file_path string) 
 	if sibling_path != '' {
 		return sibling_path
 	}
-	// 5. ~/.vmodules (or $VMODULES)
+	// 5. the platform module directory (or $VMODULES)
 	if vmodules_path := module_path_from_search_root(mod, mod_path, vmodules_dir()) {
 		return vmodules_path
 	}
@@ -972,13 +999,13 @@ pub fn (p &Preferences) installed_module_roots() []string {
 	return roots
 }
 
-// vmodules_dir returns the user's global modules directory ($VMODULES or ~/.vmodules).
+// vmodules_dir preserves an explicit module search list and uses the OS default otherwise.
 fn vmodules_dir() string {
 	env_dir := os.getenv('VMODULES')
 	if env_dir.len > 0 {
 		return env_dir
 	}
-	return os.join_path_single(os.home_dir(), '.vmodules')
+	return os.vmodules_dir()
 }
 
 // file_has_incompatible_os_suffix converts file has incompatible os suffix data for pref.
@@ -1040,7 +1067,8 @@ pub fn file_has_incompatible_target_suffix(file string, target Target) bool {
 	}
 	for arch in ['amd64', 'x64', 'x86_64', 'arm64', 'aarch64', 'x86', 'i386', 'i486', 'i586', 'i686',
 		'x32', 'x86_32', 'ia-32', 'ia32', 'arm32', 'rv32', 'riscv32', 'rv64', 'riscv64', 'ppc',
-		'ppc64', 'ppc64le', 's390x', 'loongarch64', 'sparc64', 'wasm32'] {
+		'ppc64', 'ppc64le', 's390x', 'loongarch64', 'mips64le', 'mips64', 'mips64el', 'sparc64',
+		'wasm32'] {
 		if normalized_arch(arch) != target.arch && file_name_has_arch_marker(file, arch) {
 			return true
 		}
@@ -1148,7 +1176,8 @@ pub fn get_v_files_from_dir_for_backend_target(dir string, user_defines []string
 	mut incompatible_archs := []string{}
 	for arch in ['amd64', 'x64', 'x86_64', 'arm64', 'aarch64', 'x86', 'i386', 'i486', 'i586', 'i686',
 		'x32', 'x86_32', 'ia-32', 'ia32', 'arm32', 'rv32', 'riscv32', 'rv64', 'riscv64', 'ppc',
-		'ppc64', 'ppc64le', 's390x', 'loongarch64', 'sparc64', 'wasm32'] {
+		'ppc64', 'ppc64le', 's390x', 'loongarch64', 'mips64le', 'mips64', 'mips64el', 'sparc64',
+		'wasm32'] {
 		if normalized_arch(arch) != target.arch {
 			incompatible_archs << arch
 		}
@@ -1494,6 +1523,7 @@ pub fn normalized_arch(target_arch string) string {
 		'rv32', 'risc-v32' { 'riscv32' }
 		'rv64', 'risc-v64', 'riscv', 'risc-v' { 'riscv64' }
 		'ppc32', 'powerpc' { 'ppc' }
+		'mips64', 'mips64el' { 'mips64le' }
 		'wasm' { 'wasm32' }
 		else { target_arch }
 	}
@@ -1515,7 +1545,7 @@ pub fn directive_target_os(prefix string) ?string {
 pub fn directive_target_arch(prefix string) ?string {
 	normalized := normalized_arch(prefix)
 	if normalized in ['amd64', 'arm64', 'x86', 'arm32', 'riscv32', 'riscv64', 'ppc', 'ppc64', 'ppc64le',
-		's390x', 'loongarch64', 'sparc64', 'wasm32'] {
+		's390x', 'loongarch64', 'mips64le', 'sparc64', 'wasm32'] {
 		return normalized
 	}
 	return none
@@ -1878,6 +1908,9 @@ pub fn comptime_flag_value(p &Preferences, name string) bool {
 		'rv32', 'riscv32' {
 			return p.target.arch == 'riscv32'
 		}
+		'mips64', 'mips64el', 'mips64le' {
+			return p.target.arch == 'mips64le'
+		}
 		's390x', 'ppc', 'ppc64', 'ppc64le', 'loongarch64', 'sparc64', 'wasm32' {
 			return p.target.arch == name
 		}
@@ -1960,6 +1993,9 @@ pub const cross_target_c_macros = {
 	'ppc64':             '__V_ppc64'
 	'ppc':               '__V_ppc'
 	'loongarch64':       '__V_loongarch64'
+	'mips64le':          '__V_mips64le'
+	'mips64el':          '__V_mips64le'
+	'mips64':            '__V_mips64le'
 	'sparc64':           '__V_sparc64'
 	'x64':               'TARGET_IS_64BIT'
 	'x32':               'TARGET_IS_32BIT'

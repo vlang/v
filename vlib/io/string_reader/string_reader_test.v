@@ -408,3 +408,21 @@ fn test_read_line_8() {
 	reader.read_line()! // \n
 	assert reader.read_line()! == '67890'
 }
+
+fn test_write_and_get_data() {
+	mut reader := StringReader.new()
+	assert reader.write(expected_digits)! == expected_digits.len
+	assert reader.get_string() == '12345'
+	mut data := reader.get_data()
+	assert data == expected_digits
+	// get_data returns a copy, so changing it must not change the buffer.
+	data[0] = `9`
+	assert reader.get_string() == '12345'
+}
+
+fn test_read_empty_buffer_returns_zero() {
+	mut reader := StringReader.new(source: '12345')
+	mut empty := []u8{}
+	assert reader.read(mut empty)! == 0
+	assert reader.offset == 0
+}

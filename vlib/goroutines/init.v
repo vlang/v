@@ -109,7 +109,7 @@ pub fn shutdown() {
 	// Wake all idle M's so they can exit
 	gsched.mu.acquire()
 	mut mp := gsched.midle
-	for mp != unsafe { nil } {
+	for mp != nil {
 		mp.park.post()
 		mp = mp.sched_link
 	}

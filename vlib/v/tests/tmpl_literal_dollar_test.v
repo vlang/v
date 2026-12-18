@@ -13,7 +13,7 @@ fn test_literal_dollar_in_tmpl() {
 }
 
 fn test_literal_dollar_in_html() {
-	out := $html('tmpl_html/literal_dollar.txt')
+	out := $html('tmpl_html/literal_dollar.txt').str()
 	assert out.contains("a: \${'x'}")
 	assert out.contains('b: $5')
 	assert out.contains('c: $5')
@@ -22,6 +22,6 @@ fn test_literal_dollar_in_html() {
 }
 
 fn test_html_comment_is_literal() {
-	out := $html('tmpl_html/comment_literal.html')
+	out := $html('tmpl_html/comment_literal.html').str()
 	assert out.contains(r'<!-- before ${x} @{y} $${z} after -->')
 }

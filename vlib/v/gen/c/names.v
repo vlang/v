@@ -498,25 +498,25 @@ fn (mut g FlatGen) begin_scratch_lookup_caches() ScratchLookupCaches {
 	}
 	// A cache the generator has disabled stays disabled, so this only changes
 	// where entries are written, never whether they are memoized at all.
-	g.interface_receiver_cache = scratch_type_name_lookup_cache(saved.interface_receiver_cache)
-	g.normalize_call_cache = scratch_context_string_lookup_cache(saved.normalize_call_cache)
-	g.flattened_generic_name_cache = scratch_type_name_lookup_cache(saved.flattened_generic_name_cache)
-	g.generic_struct_context_ct_cache = scratch_type_name_lookup_cache(saved.generic_struct_context_ct_cache)
-	g.struct_cname_cache = scratch_type_name_lookup_cache(saved.struct_cname_cache)
-	g.unique_struct_ct_cache = scratch_type_name_lookup_cache(saved.unique_struct_ct_cache)
-	g.generic_init_ct_cache = scratch_type_name_lookup_cache(saved.generic_init_ct_cache)
-	g.alias_method_cache = scratch_alias_method_lookup_cache(saved.alias_method_cache)
-	g.import_alias_cache = scratch_context_string_lookup_cache(saved.import_alias_cache)
-	g.enum_selector_cache = scratch_context_source_type_lookup_cache(saved.enum_selector_cache)
-	g.enum_method_cache = scratch_context_string_lookup_cache(saved.enum_method_cache)
-	g.qualified_enum_method_cache = scratch_context_string_lookup_cache(saved.qualified_enum_method_cache)
-	g.import_type_cache = scratch_import_type_cache(saved.import_type_cache)
-	g.mut_recv_facts = scratch_fn_name_fact_cache(saved.mut_recv_facts)
-	g.local_typedef_shadow_facts = scratch_fn_name_fact_cache(saved.local_typedef_shadow_facts)
-	g.local_global_shadow_facts = scratch_context_name_fact_cache(saved.local_global_shadow_facts)
-	g.generic_app_cache = scratch_generic_app_cache(saved.generic_app_cache)
-	g.struct_decl_pref_cache = scratch_struct_decl_pref_cache(saved.struct_decl_pref_cache)
-	g.sum_variant_actual_cache = scratch_sum_variant_actual_cache(saved.sum_variant_actual_cache)
+	g.interface_receiver_cache = unsafe { scratch_type_name_lookup_cache(saved.interface_receiver_cache) }
+	g.normalize_call_cache = unsafe { scratch_context_string_lookup_cache(saved.normalize_call_cache) }
+	g.flattened_generic_name_cache = unsafe { scratch_type_name_lookup_cache(saved.flattened_generic_name_cache) }
+	g.generic_struct_context_ct_cache = unsafe { scratch_type_name_lookup_cache(saved.generic_struct_context_ct_cache) }
+	g.struct_cname_cache = unsafe { scratch_type_name_lookup_cache(saved.struct_cname_cache) }
+	g.unique_struct_ct_cache = unsafe { scratch_type_name_lookup_cache(saved.unique_struct_ct_cache) }
+	g.generic_init_ct_cache = unsafe { scratch_type_name_lookup_cache(saved.generic_init_ct_cache) }
+	g.alias_method_cache = unsafe { scratch_alias_method_lookup_cache(saved.alias_method_cache) }
+	g.import_alias_cache = unsafe { scratch_context_string_lookup_cache(saved.import_alias_cache) }
+	g.enum_selector_cache = unsafe { scratch_context_source_type_lookup_cache(saved.enum_selector_cache) }
+	g.enum_method_cache = unsafe { scratch_context_string_lookup_cache(saved.enum_method_cache) }
+	g.qualified_enum_method_cache = unsafe { scratch_context_string_lookup_cache(saved.qualified_enum_method_cache) }
+	g.import_type_cache = unsafe { scratch_import_type_cache(saved.import_type_cache) }
+	g.mut_recv_facts = unsafe { scratch_fn_name_fact_cache(saved.mut_recv_facts) }
+	g.local_typedef_shadow_facts = unsafe { scratch_fn_name_fact_cache(saved.local_typedef_shadow_facts) }
+	g.local_global_shadow_facts = unsafe { scratch_context_name_fact_cache(saved.local_global_shadow_facts) }
+	g.generic_app_cache = unsafe { scratch_generic_app_cache(saved.generic_app_cache) }
+	g.struct_decl_pref_cache = unsafe { scratch_struct_decl_pref_cache(saved.struct_decl_pref_cache) }
+	g.sum_variant_actual_cache = unsafe { scratch_sum_variant_actual_cache(saved.sum_variant_actual_cache) }
 	g.array_method_cache = map[string]string{}
 	g.array_method_receiver_cache = map[u64]map[string]string{}
 	g.param_types_cache = map[string][]types.Type{}
@@ -557,6 +557,7 @@ fn (mut g FlatGen) restore_scratch_lookup_caches(saved ScratchLookupCaches) {
 	}
 }
 
+@[unsafe]
 fn scratch_alias_method_lookup_cache(cache &AliasMethodLookupCache) &AliasMethodLookupCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -564,11 +565,13 @@ fn scratch_alias_method_lookup_cache(cache &AliasMethodLookupCache) &AliasMethod
 	return &AliasMethodLookupCache{}
 }
 
+@[unsafe]
 fn scratch_context_source_type_lookup_cache(cache &ContextSourceTypeLookupCache) &ContextSourceTypeLookupCache {
 	if isnil(cache) { return unsafe { nil } }
 	return &ContextSourceTypeLookupCache{}
 }
 
+@[unsafe]
 fn scratch_context_string_lookup_cache(cache &ContextStringLookupCache) &ContextStringLookupCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -579,6 +582,7 @@ fn scratch_context_string_lookup_cache(cache &ContextStringLookupCache) &Context
 // scratch_import_type_cache also drops the per-file child caches: `for_file`
 // allocates an ImportFileTypeCache on first use, so a batch's entry would keep
 // both the file key and that child alive past the arena that made them.
+@[unsafe]
 fn scratch_import_type_cache(cache &ImportTypeCache) &ImportTypeCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -586,6 +590,7 @@ fn scratch_import_type_cache(cache &ImportTypeCache) &ImportTypeCache {
 	return &ImportTypeCache{}
 }
 
+@[unsafe]
 fn scratch_fn_name_fact_cache(cache &FnNameFactCache) &FnNameFactCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -593,6 +598,7 @@ fn scratch_fn_name_fact_cache(cache &FnNameFactCache) &FnNameFactCache {
 	return &FnNameFactCache{}
 }
 
+@[unsafe]
 fn scratch_context_name_fact_cache(cache &ContextNameFactCache) &ContextNameFactCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -600,6 +606,7 @@ fn scratch_context_name_fact_cache(cache &ContextNameFactCache) &ContextNameFact
 	return &ContextNameFactCache{}
 }
 
+@[unsafe]
 fn scratch_struct_decl_pref_cache(cache &StructDeclPrefCache) &StructDeclPrefCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -607,6 +614,7 @@ fn scratch_struct_decl_pref_cache(cache &StructDeclPrefCache) &StructDeclPrefCac
 	return &StructDeclPrefCache{}
 }
 
+@[unsafe]
 fn scratch_sum_variant_actual_cache(cache &SumVariantActualCache) &SumVariantActualCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -617,6 +625,7 @@ fn scratch_sum_variant_actual_cache(cache &SumVariantActualCache) &SumVariantAct
 // scratch_generic_app_cache keeps reading the enclosing arena's entries through
 // `base`, and keeps that overlay chain one level deep, exactly like the
 // per-worker caches built by new_parallel_worker_config.
+@[unsafe]
 fn scratch_generic_app_cache(cache &GenericAppCache) &GenericAppCache {
 	if isnil(cache) {
 		return unsafe { nil }
@@ -778,6 +787,7 @@ fn c_escape_into(mut out strings.Builder, s string) {
 
 // c_escape_bytes_into can restrict literal bodies to ASCII without changing
 // the filename spelling used by C include and line directives.
+@[direct_array_access]
 fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 	// Copy runs of bytes that need no escape in one write; literal tables are
 	// mostly plain text, and a per-byte write dominated emitting them.
@@ -818,7 +828,11 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 			}
 		}
 	}
-	out.write_string(s[run_start..])
+	if run_start == 0 {
+		out.write_string(s)
+	} else if run_start < s.len {
+		out.write_string(s[run_start..])
+	}
 }
 
 // c_literal_escape_into splits escaped literal bodies between complete escapes.
@@ -826,6 +840,10 @@ fn c_escape_bytes_into(mut out strings.Builder, s string, ascii_only bool) {
 // UTF-8 that MSVC cannot preprocess. Each escape fits within the source-line bound.
 fn c_literal_escape_into(mut out strings.Builder, s string) {
 	max_bytes := c_string_literal_chunk_len / 4
+	if s.len <= max_bytes {
+		c_escape_bytes_into(mut out, s, true)
+		return
+	}
 	mut start := 0
 	for start < s.len {
 		if start > 0 {

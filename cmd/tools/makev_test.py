@@ -724,9 +724,9 @@ class BatchExecutionTests(unittest.TestCase):
             # snapshots embedded static definitions and hid missing link inputs.
             snapshot_source = r"""
 #include <stddef.h>
-void *v3_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
-int v3_win_thread_is_current(unsigned int);
-int v3_win_thread_join(void *);
+void *v_win_thread_create(size_t, void *(*)(void *), void *, unsigned int *);
+int v_win_thread_is_current(unsigned int);
+int v_win_thread_join(void *);
 unsigned long long v_time_ticks_ms(void);
 int v_toolcache_close_handle(void *);
 void *v_toolcache_create_file_w(const unsigned short *, unsigned int,
@@ -739,9 +739,9 @@ int v_toolcache_root_is_private(const unsigned short *);
 
 /* Relocations keep every helper referenced, even with an optimizing compiler. */
 void (*const helpers[])(void) = {
-    (void (*)(void))v3_win_thread_create,
-    (void (*)(void))v3_win_thread_is_current,
-    (void (*)(void))v3_win_thread_join,
+    (void (*)(void))v_win_thread_create,
+    (void (*)(void))v_win_thread_is_current,
+    (void (*)(void))v_win_thread_join,
     (void (*)(void))v_time_ticks_ms,
     (void (*)(void))v_toolcache_close_handle,
     (void (*)(void))v_toolcache_create_file_w,
@@ -755,7 +755,7 @@ int main(void) {
     for (size_t i = 0; i < sizeof(helpers) / sizeof(helpers[0]); ++i) {
         if (helpers[i] == NULL) return 1;
     }
-    return v_time_ticks_ms() == 0 || v3_win_thread_is_current(0);
+    return v_time_ticks_ms() == 0 || v_win_thread_is_current(0);
 }
 """
             # Use the actual configuration and bootstrap routine, including its

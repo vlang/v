@@ -155,6 +155,10 @@ fn test_basename_libc_collision_under_gnu_source() {
 // <immintrin.h>, so a plain V `fn div(...)` needs a disjoint C name too.
 fn test_div_libc_collision() {
 	assert is_libc_collision('div')
+	assert plain_name_may_be_reserved('div')
+	assert c_name('div') == '${internal_symbol_c_prefix}libc_div'
+	assert c_name('div') != c_name('v_div')
+	assert c_name('div') != c_name(c_name('div'))
 	assert c_name('C.div') == 'div'
 }
 
@@ -242,8 +246,8 @@ fn test_is_operator_method_name_only_matches_operator_methods() {
 }
 
 fn test_word_name_needs_internal_namespace_matches_the_general_check() {
-	for name in ['main', 'strings__Builder__write', 'os.File.write', '__v3_internal_symbol_x',
-		'__v3_internal_symbol_a__b', 'a__v3_internal_symbol_', '_', 'a.b__c', '__v3_internal_symbol',
+	for name in ['main', 'strings__Builder__write', 'os.File.write', '__internal_symbol_x',
+		'__internal_symbol_a__b', 'a__internal_symbol_', '_', 'a.b__c', '__internal_symbol',
 		'pkg__static__method', 'pkg.static.method', 'pkg__static.method', 'pkg.static__method',
 		'pkg._static_.method', 'static', 'pkg.static_method'] {
 		assert word_name_needs_internal_namespace(name) == c_name_needs_internal_namespace(name), name
@@ -337,4 +341,11 @@ fn test_standard_math_function_names_do_not_collide_with_libc() {
 			assert c_name('C.${name}') == name, name
 		}
 	}
+}
+
+fn test_version_prefix_is_preserved_only_in_source_names() {
+	assert c_name('v3_point') == 'v3_point'
+	assert c_name('C.v3_point') == 'v3_point'
+	assert c_name('Point.+') == '__internal_symbol_op_Point__plus'
+	assert c_name('__internal_symbol_op_Point__plus') != c_name('Point.+')
 }

@@ -72,20 +72,25 @@ fn test_spaced_keys() {
 	assert value.string() == 'Cryptic'
 }
 
+const unterminated_number_dash_keys = ['1-b', '1-', '1-2', '1-true', '[1-b', 'a.1-b', 'a = { 1-b }',
+	'x = 1\n1-b']!
+
 // A key that starts with digits and a dash is read until its `=`, `.` or `]`.
 // Without one, the parser used to read past the end of the text for ever.
 fn test_a_number_dash_key_without_its_assign_is_an_error() {
-	for text in ['1-b', '1-', '1-2', '1-true', '[1-b', 'a.1-b', 'a = { 1-b }', 'x = 1\n1-b'] {
+	for text in unterminated_number_dash_keys {
 		if doc := toml.parse_text(text) {
 			assert false, 'accepted ${text}: ${doc.to_any()}'
 		}
 	}
 }
 
+const invalid_number_dash_keys = ['1-b c = 2', '1-b+c = 2']!
+
 // Like any bare key, it stops at whitespace (`1-b c` is two words, not `1-bc`)
 // and holds only letters, digits, `-` and `_`.
 fn test_a_number_dash_key_is_a_bare_key() {
-	for text in ['1-b c = 2', '1-b+c = 2'] {
+	for text in invalid_number_dash_keys {
 		if doc := toml.parse_text(text) {
 			assert false, 'accepted ${text}: ${doc.to_any()}'
 		}

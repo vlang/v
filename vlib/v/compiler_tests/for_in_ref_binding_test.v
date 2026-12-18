@@ -8,7 +8,7 @@ import v.tempname
 // through it were silently lost.
 
 fn for_in_ref_binding_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_for_in_ref_binding_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_for_in_ref_binding_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -16,7 +16,7 @@ fn for_in_ref_binding_fixture_dir() string {
 fn for_in_ref_binding_run_good(name string, src string) string {
 	root := for_in_ref_binding_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	out := os.join_path(root, 'v3_${name}')
+	out := os.join_path(root, 'v_${name}')
 	src_path := out + '.v'
 	os.write_file(src_path, src) or { panic(err) }
 	compile := os.exec([@VEXE, src_path, '-b', 'c', '-o', '${out}'])
@@ -30,7 +30,7 @@ fn for_in_ref_binding_run_good(name string, src string) string {
 fn test_for_in_rejects_invalid_reference_bindings() {
 	root := for_in_ref_binding_fixture_dir()
 	defer { os.rmdir_all(root) or {} }
-	out := os.join_path(root, 'v3_for_in_ref_rejections')
+	out := os.join_path(root, 'v_for_in_ref_rejections')
 	src_path := out + '.v'
 	source := 'struct Item {
 mut:
@@ -71,7 +71,7 @@ fn main() {
 	for statement, message in expected {
 		line := lines.index(statement) + 1
 		assert line > 0, statement
-		location := 'v3_for_in_ref_rejections.v:${line}:'
+		location := 'v_for_in_ref_rejections.v:${line}:'
 		assert diagnostics.any(it.contains(location) && it.contains(message)), 'expected ${message} at ${location}\n${result.output}'
 	}
 }

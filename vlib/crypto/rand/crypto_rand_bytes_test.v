@@ -283,3 +283,10 @@ fn test_int_big() {
 	assert l < m
 	assert l > n
 }
+
+fn test_empty_reads_succeed() {
+	assert rand.bytes(0)!.len == 0
+	mut empty := []u8{}
+	rand.read(mut empty)!
+	assert empty.len == 0
+}

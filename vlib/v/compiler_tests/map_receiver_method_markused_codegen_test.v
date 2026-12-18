@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_map_receiver_method_is_rooted_by_markused() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_map_receiver_method_markused_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_map_receiver_method_markused_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_map_receiver_method_markused_input')
+	bin := os.join_path(dir, 'v_map_receiver_method_markused_input')
 	src := bin + '.v'
 	os.write_file(src, "struct Entry {
 	kind int

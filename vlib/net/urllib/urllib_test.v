@@ -24,9 +24,11 @@ fn test_escape_unescape() {
 	assert unescaped == original
 }
 
+const test_malformed_query_escapes = ['%', '%zz', '%4', '%A', '%2z', '%C3%A', '%%z', 'trailing%2',
+	'%l', '%t', '%c', '%c+']!
+
 fn test_query_unescape_rejects_malformed_escapes() {
-	for input in ['%', '%zz', '%4', '%A', '%2z', '%C3%A', '%%z', 'trailing%2', '%l', '%t', '%c',
-		'%c+'] {
+	for input in test_malformed_query_escapes {
 		if result := urllib.query_unescape(input) {
 			_ = result
 			assert false, 'query_unescape accepted malformed escape ${input}'
@@ -69,8 +71,11 @@ fn test_parse_query_preserves_literal_percent_markers() {
 	assert query.get('valid')? == urllib.query_unescape('%cA')!
 }
 
+const test_incomplete_hex_escapes = ['%', '%4', '%A', '%4l', '%2z', '%C3%A', '%d', '%e', '%%z',
+	'%%%z', '%%%%z', '%c%']!
+
 fn test_parse_query_rejects_incomplete_hex_escapes() {
-	for input in ['%', '%4', '%A', '%4l', '%2z', '%C3%A', '%d', '%e', '%%z', '%%%z', '%%%%z', '%c%'] {
+	for input in test_incomplete_hex_escapes {
 		if values := urllib.parse_query('key=${input}') {
 			_ = values
 			assert false, 'parse_query accepted malformed escape ${input}'
@@ -176,25 +181,26 @@ fn test_parse_query_with_extra_question_mark() {
 	assert urllib.parse('http://example.com/p')!.str() == 'http://example.com/p'
 }
 
+const test_parse_urls = [
+	'jdbc:mysql://test_user:ouupppssss@localhost:3306/sakila?profileSQL=true',
+	'ftp://ftp.is.co.za/rfc/rfc1808.txt',
+	'http://www.ietf.org/rfc/rfc2396.txt#header1',
+	'ldap://[2001:db8::7]/c=GB?objectClass=one&objectClass=two',
+	'mailto:John.Doe@example.com',
+	'news:comp.infosystems.www.servers.unix',
+	'tel:+1-816-555-1212',
+	'telnet://192.0.2.16:80/',
+	'urn:oasis:names:specification:docbook:dtd:xml:4.1.2',
+	'foo://example.com:8042/over/there?name=ferret#nose',
+	'ftp://2001:0db8:85a3:0000:0000:8a2e:0370:7334/path/file.txt',
+	'ws://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:4000',
+	'/2000k/hls/mixed.m3u8',
+	'2000k/hls/mixed.m3u8',
+	'./2000k:hls/mixed.m3u8',
+]!
+
 fn test_parse() {
-	urls := [
-		'jdbc:mysql://test_user:ouupppssss@localhost:3306/sakila?profileSQL=true',
-		'ftp://ftp.is.co.za/rfc/rfc1808.txt',
-		'http://www.ietf.org/rfc/rfc2396.txt#header1',
-		'ldap://[2001:db8::7]/c=GB?objectClass=one&objectClass=two',
-		'mailto:John.Doe@example.com',
-		'news:comp.infosystems.www.servers.unix',
-		'tel:+1-816-555-1212',
-		'telnet://192.0.2.16:80/',
-		'urn:oasis:names:specification:docbook:dtd:xml:4.1.2',
-		'foo://example.com:8042/over/there?name=ferret#nose',
-		'ftp://2001:0db8:85a3:0000:0000:8a2e:0370:7334/path/file.txt',
-		'ws://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:4000',
-		'/2000k/hls/mixed.m3u8',
-		'2000k/hls/mixed.m3u8',
-		'./2000k:hls/mixed.m3u8',
-	]
-	for url in urls {
+	for url in test_parse_urls {
 		urllib.parse(url)!
 	}
 
@@ -240,6 +246,9 @@ fn test_parse_rejects_backslash_in_authority() {
 	}
 }
 
+const test_valid_zone_escapes = ['eth%20', 'eth%25', '%20', '%25']!
+const test_invalid_zone_escapes = ['eth%ff', 'eth%2F', 'eth%00', 'eth%', 'eth%2', 'eth%GG']!
+
 // test_parse_rejects_invalid_zone_escape checks that an invalid %-escape in
 // an IPv6 zone identifier is rejected, like Go does, instead of being
 // silently accepted.
@@ -255,12 +264,12 @@ fn test_parse_rejects_invalid_zone_escape() {
 		return
 	}
 	assert u.hostname() == 'fe80::1%eth0'
-	for zone in ['eth%20', 'eth%25', '%20', '%25'] {
+	for zone in test_valid_zone_escapes {
 		url := urllib.parse('http://[fe80::1%25${zone}]/')!
 		expected := zone.replace('%20', ' ').replace('%25', '%')
 		assert url.hostname() == 'fe80::1%${expected}'
 	}
-	for zone in ['eth%ff', 'eth%2F', 'eth%00', 'eth%', 'eth%2', 'eth%GG'] {
+	for zone in test_invalid_zone_escapes {
 		if _ := urllib.parse('http://[fe80::1%25${zone}]/') {
 			assert false, 'accepted invalid zone escape ${zone}'
 		}
@@ -298,8 +307,10 @@ fn test_parse_scheme_with_empty_authority() {
 	assert urllib.parse('http:///p')!.path == '/p'
 }
 
+const test_backslash_paths = [r'http://example.com/\/x', r'http://example.com/%5c/\/x']!
+
 fn test_path_backslash_is_escaped_on_output() {
-	for input in [r'http://example.com/\/x', r'http://example.com/%5c/\/x'] {
+	for input in test_backslash_paths {
 		u := urllib.parse(input)!
 		assert u.path.contains(r'\')
 		assert !u.escaped_path().contains(r'\')
@@ -317,8 +328,28 @@ fn test_path_backslash_is_escaped_on_output() {
 	assert quoted.str() == "http://example.com/a'b"
 }
 
+fn test_escaped_path_requires_raw_path_to_decode_to_path() {
+	// raw_path is only trusted when it decodes back to path, like Go's EscapedPath.
+	u := urllib.URL{
+		path:     '/foo'
+		raw_path: '/bar'
+	}
+	assert u.escaped_path() == '/foo'
+	assert urllib.URL{
+		path:     '/foo/bar'
+		raw_path: '/foo%2fbar'
+	}.escaped_path() == '/foo%2fbar'
+	assert urllib.URL{
+		path:     '/a b'
+		raw_path: '/a%zz'
+	}.escaped_path() == '/a%20b'
+}
+
+const test_query_round_trips = ['', '?', '??', '?a=1?', 'mailto:user@example.com?a=1?',
+	'/p?a=1?#fragment?']!
+
 fn test_parse_empty_and_question_only_relative_urls() ! {
-	for raw in ['', '?', '??', '?a=1?', 'mailto:user@example.com?a=1?', '/p?a=1?#fragment?'] {
+	for raw in test_query_round_trips {
 		u := urllib.parse(raw)!
 		assert u.str() == raw
 	}
@@ -505,11 +536,13 @@ fn test_empty_segments_after_root_or_parent_reference() {
 	assert resolve('http://a', './/g') == 'http://a//g'
 }
 
+const test_escaped_ascii_hosts = ['http://a%2F', 'http://%2Fa', 'http://a%2Fb/c',
+	'http://ex%41mple.com/', '//%2fa', 'http://u@%00a/']!
+
 // RFC 3986 allows a %-escape in the host only for a non-ASCII byte,
 // except `%25` in an IPv6 zone identifier (RFC 6874).
 fn test_parse_rejects_ascii_escape_anywhere_in_host() {
-	for s in ['http://a%2F', 'http://%2Fa', 'http://a%2Fb/c', 'http://ex%41mple.com/', '//%2fa',
-		'http://u@%00a/'] {
+	for s in test_escaped_ascii_hosts {
 		if u := urllib.parse(s) {
 			assert false, '${s} should not parse, got host ${u.host}'
 		}
@@ -612,9 +645,12 @@ fn test_join_host_port_accepts_bracketed_ipv6() {
 	assert join_host_port('[fe80::1%eth0]', '') == '[fe80::1%eth0]:'
 }
 
+const test_round_trip_hosts = ['', 'example.com', '127.0.0.1', '::1', 'fe80::1%eth0']!
+const test_round_trip_ports = ['', '0', '443', '65535']!
+
 fn test_join_host_port_round_trip() {
-	for host in ['', 'example.com', '127.0.0.1', '::1', 'fe80::1%eth0'] {
-		for port in ['', '0', '443', '65535'] {
+	for host in test_round_trip_hosts {
+		for port in test_round_trip_ports {
 			got_host, got_port := split_host_port(join_host_port(host, port))
 			assert got_host == host
 			assert got_port == port

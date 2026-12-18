@@ -127,7 +127,7 @@ fn conn_test_build_fake_encrypted_extensions(server_transport_params QuicTranspo
 	encoded_tp := encode_transport_parameters(server_transport_params)!
 	tp_ext := encode_extension(ext_quic_transport_parameters, encoded_tp)!
 
-	name_bytes := 'h3'.bytes()
+	name_bytes := h3_test_payload('h3')
 	list_len := 1 + name_bytes.len
 	mut alpn_data := []u8{cap: 2 + list_len}
 	alpn_data << u8(list_len >> 8)
@@ -413,6 +413,13 @@ const h3_test_control_header = encode_h3_control_stream_header()!
 const h3_test_empty_settings = encode_settings_frame([]H3Setting{})!
 const h3_test_control_with_settings = conn_test_concat_bytes(h3_test_control_header, h3_test_empty_settings)
 const h3_test_data_frame = encode_data_frame([u8(1), 2, 3])!
+const h3_test_x_payload = h3_test_payload('x')
+const h3_test_x_frame = encode_data_frame(h3_test_x_payload)!
+
+fn h3_test_payload(text string) []u8 {
+	// Encoders copy these static literals into their buffers. Assertions only read them.
+	return unsafe { text.str.vbytes(text.len) }
+}
 
 fn (mut e QpackEncoder) encode_h3_test_field(stream_id u64, name string, value string) !QpackEncodedFieldSection {
 	lines := [QpackFieldLine{
@@ -760,13 +767,14 @@ fn test_h3_conn_unknown_frame_payload_is_discarded_as_it_arrives() {
 	h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, first, false, now)!
 	decoder := h.request_decoders[stream_id] or { panic('the stream is still open') }
 	assert decoder.pending_len() < 16, 'held ${decoder.pending_len()} bytes of an unknown frame'
-	data_frame := encode_data_frame('ok'.bytes())!
+	payload := h3_test_payload('ok')
+	data_frame := encode_data_frame(payload)!
 	mut rest := []u8{len: 3000, cap: 3000 + data_frame.len, init: u8(0xbb)}
 	rest << data_frame
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(first.len), rest, true, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
-	assert data[0].data == 'ok'.bytes()
+	assert data[0].data == payload
 	assert r.events.any(it.kind == .response_ended), r.events.str()
 }
 
@@ -840,11 +848,11 @@ fn test_h3_conn_empty_data_frame_gives_no_data_event() {
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
 	bytes << encode_data_frame([]u8{})!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes, true, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
-	assert data[0].data == 'x'.bytes()
+	assert data[0].data == h3_test_x_payload
 }
 
 // A FIN inside a trailing HEADERS frame does not end the response: the
@@ -857,7 +865,7 @@ fn test_h3_conn_fin_inside_a_trailing_headers_frame_does_not_end_the_response() 
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	trailers := h3_test_status_200_headers_frame(stream_id)!
 	bytes << trailers[..trailers.len - 1]
 	r := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes, false, now)!
@@ -879,7 +887,7 @@ fn test_h3_conn_fin_inside_a_frame_header_does_not_end_the_response() {
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('x'.bytes())!
+	bytes << h3_test_x_frame
 	header := h3_test_frame_header(h3_frame_headers, 300)!
 	assert header.len == 3
 	bytes << header[..2]
@@ -943,13 +951,14 @@ fn test_h3_conn_data_events_carry_their_stream_id() {
 	h.poll(none, now)!
 	assert second_id != 0 && second_id != first_id
 	mut bytes := h3_test_status_200_headers_frame(second_id)!
-	bytes << encode_data_frame('second'.bytes())!
+	payload := h3_test_payload('second')
+	bytes << encode_data_frame(payload)!
 	r := h3_test_request_bytes(mut c, mut h, server_keys, second_id, 0, bytes, false, now)!
 	data := r.events.filter(it.kind == .response_data)
 	assert data.len == 1, r.events.str()
 	got_id := data[0].stream_id or { panic('a data event without a stream ID') }
 	assert got_id == second_id
-	assert data[0].data == 'second'.bytes()
+	assert data[0].data == payload
 }
 
 fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
@@ -960,12 +969,13 @@ fn test_h3_conn_fin_before_missing_stream_data_waits_for_reassembly() {
 	stream_id := h.open_request_stream()!
 	h.poll(none, now)!
 	mut bytes := h3_test_status_200_headers_frame(stream_id)!
-	bytes << encode_data_frame('xyz'.bytes())!
+	payload := h3_test_payload('xyz')
+	bytes << encode_data_frame(payload)!
 	last := bytes.len - 1
 	early := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, u64(last), bytes[last..], true, now)!
 	assert !early.events.any(it.kind == .response_ended), early.events.str()
 	done := h3_test_request_bytes(mut c, mut h, server_keys, stream_id, 0, bytes[..last], false, now)!
-	assert done.events.any(it.kind == .response_data && it.data == 'xyz'.bytes()), done.events.str()
+	assert done.events.any(it.kind == .response_data && it.data == payload), done.events.str()
 	assert done.events.any(it.kind == .response_ended), done.events.str()
 }
 
@@ -1810,11 +1820,11 @@ fn request_reader_stream() ![]u8 {
 	s << encode_varint(u64(0x21))!
 	s << encode_varint(u64(5))!
 	s << [u8(9), 9, 9, 9, 9]
-	s << encode_data_frame('abc'.bytes())!
+	s << encode_data_frame(h3_test_payload('abc'))!
 	s << [u8(0xc0), 0, 0, 0, 0, 0, 0x12, 0x34] // type 0x1234 as an 8-byte varint
 	s << encode_varint(u64(0))!
 	s << encode_data_frame([]u8{})!
-	s << encode_data_frame('de'.bytes())!
+	s << encode_data_frame(h3_test_payload('de'))!
 	return s
 }
 
@@ -1855,7 +1865,7 @@ fn read_request_stream(stream []u8, step int) !(int, int, []u8, int) {
 
 fn test_h3_request_stream_reader_gives_the_same_frames_for_every_split() {
 	stream := request_reader_stream()!
-	expected := 'abcde'.bytes()
+	expected := h3_test_payload('abcde')
 	for step in [stream.len, 1, 2, 3, 7] {
 		headers, starts, data, most := read_request_stream(stream, step)!
 		assert headers == 1, 'step ${step}'
@@ -1901,4 +1911,79 @@ fn test_h3_request_stream_reader_bounds_headers_and_push_promise() {
 		item := ok.next()!
 		assert !item.has_item, 'a frame at the limit waits for its payload'
 	}
+}
+
+// test_h3_conn_classifies_uni_stream_header_when_combined_with_large_payload
+// is a direct regression test for a real interop bug: pump_pending_uni_header
+// used to check the 32-byte header-buffering cap BEFORE ever attempting to
+// classify the stream, so a peer writing its Stream Type header and a large
+// (but otherwise ordinary) SETTINGS frame in ONE write -- entirely legal per
+// RFC 9114, since nothing requires the header to arrive in its own STREAM
+// frame -- was wrongly rejected as "sent more than 32 bytes without
+// completing its type header," even though classification only ever needed
+// the header's own single leading byte.
+fn test_h3_conn_classifies_uni_stream_header_when_combined_with_large_payload() {
+	mut c, mut h, server_keys, now := h3_test_conn()!
+	defer {
+		c.handshake.free()
+	}
+	mut buf := encode_h3_control_stream_header()!
+	mut settings := []H3Setting{}
+	for i in 0 .. 8 {
+		settings << H3Setting{
+			identifier: u64(0x21 + i * 0x1f) // RFC 9114 §7.2.8 grease identifiers
+			value:      u64(1_000_000 + i)
+		}
+	}
+	buf << encode_settings_frame(settings)!
+	assert buf.len > 32, 'test setup: need a combined header+payload write bigger than the 32-byte cap'
+	frame := server_uni_stream_frame(0, buf)!
+	datagram := build_fake_one_rtt_packet(c.scid, h3_test_next_app_pn(c), frame, server_keys, false)!
+	result := h.poll(datagram.bytes, now)!
+	assert result.events.any(it.kind == .settings_received)
+}
+
+// test_h3_conn_buffers_encoder_instruction_before_own_encoder_stream_opened
+// is a direct regression test for a real interop bug: apply_peer_settings
+// used to SILENTLY DROP the Set Dynamic Table Capacity instruction it
+// generated (from applying the peer's SETTINGS_QPACK_MAX_TABLE_CAPACITY) if
+// this connection's own QPACK encoder stream hadn't been opened yet --
+// while still mutating this encoder's LOCAL capacity state regardless, so
+// it went on to insert dynamic-table entries the PEER's decoder was never
+// told it could accept.
+fn test_h3_conn_buffers_encoder_instruction_before_own_encoder_stream_opened() {
+	mut c, _, now := drive_to_established(generous_transport_params(), generous_transport_params())!
+	defer {
+		c.handshake.free()
+	}
+	mut h := new_h3_conn(mut c, H3ConnParams{
+		settings:                     [
+			H3Setting{
+				identifier: qpack_settings_max_table_capacity_id
+				value:      4096
+			},
+		]
+		own_qpack_max_table_capacity: 4096
+	})
+	// Deliberately skip h3_test_conn()'s own extra h.poll(none, now) --
+	// own_qpack_encoder_stream_id must still be none here, matching the
+	// real race window.
+	assert h.own_qpack_encoder_stream_id == none
+
+	h.apply_peer_settings([
+		H3Setting{
+			identifier: qpack_settings_max_table_capacity_id
+			value:      4096
+		},
+	]) or { assert false, 'apply_peer_settings must not error just because our own encoder stream is not open yet: ${err}' }
+	assert h.pending_own_encoder_instructions.len > 0
+
+	h.poll(none, now)!
+	assert h.own_qpack_encoder_stream_id != none
+	assert h.pending_own_encoder_instructions.len == 0
+	// Queue-now-drain-later, same as QuicConn.write_stream's own contract --
+	// the bytes open_own_streams_if_ready just queued on the encoder stream
+	// (header + the flushed instruction) drain on the NEXT poll() call.
+	result := h.poll(none, now + 10)!
+	assert result.outgoing.len > 0
 }

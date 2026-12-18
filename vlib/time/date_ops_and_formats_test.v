@@ -683,10 +683,12 @@ fn test_time_new_preserves_an_already_set_unix_value() {
 	assert Time.new(t).str() == '2024-03-10 00:00:00'
 }
 
+const round_trip_unix_seconds = [i64(0), 1, 86400, 1078058096, 1564366499, 1781531121, 4107542400]!
+
 // Round-tripping a `Time` through `new` must not move the calendar fields, and
 // the unix value must match the one computed from those fields.
 fn test_time_new_round_trips_through_unix_dates() {
-	for unix_ts in [i64(0), 1, 86400, 1078058096, 1564366499, 1781531121, 4107542400]! {
+	for unix_ts in round_trip_unix_seconds {
 		built := unix_nanosecond(unix_ts, 0)
 		round_tripped := Time.new(built)
 		assert round_tripped.str() == built.str(), '${built.str()} -> ${round_tripped.str()}'
@@ -799,11 +801,14 @@ fn test_unix_microsecond_goes_negative_before_the_epoch() {
 	assert two_before.nanosecond == 1000
 }
 
+const microsecond_test_seconds = [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400]!
+const microsecond_fractions = [0, 1, 123456, 500000, 999999]!
+
 // `unix_microsecond` splits the epoch and the fraction apart, while
 // `unix_micro` takes a single packed microsecond count. They must agree.
 fn test_unix_microsecond_agrees_with_unix_micro() {
-	for unix_ts in [i64(0), 1, 999999, 1078058096, 1564366499, 1781531121, 4107542400]! {
-		for us in [0, 1, 123456, 500000, 999999] {
+	for unix_ts in microsecond_test_seconds {
+		for us in microsecond_fractions {
 			split := unix_microsecond(unix_ts, us)
 			packed := unix_micro(unix_ts * 1000000 + i64(us))
 			assert split.str() == packed.str(), '${unix_ts}.${us}: ${split.str()} != ${packed.str()}'
@@ -813,10 +818,12 @@ fn test_unix_microsecond_agrees_with_unix_micro() {
 	}
 }
 
+const boundary_microseconds = [0, 1, 2, 500000, 999998, 999999]!
+
 // A sub-second component must never leak into the epoch, so every microsecond
 // value has to land inside the same whole second.
 fn test_unix_microsecond_never_crosses_a_second_boundary() {
-	for us in [0, 1, 2, 500000, 999998, 999999] {
+	for us in boundary_microseconds {
 		assert unix_microsecond(1078058096, us).unix() == 1078058096
 	}
 	assert unix_microsecond(1078058096 + 1, 0).unix() == 1078058097
@@ -1271,8 +1278,10 @@ fn test_json_string_round_trips_and_accepts_unquoted_values() {
 	assert timestamp.unix() == 42
 }
 
+const invalid_json_times = ['', 'null', '"', '""', 'bad', '-', '--', '1-2', '+42']!
+
 fn test_json_string_rejects_empty_and_short_invalid_values() {
-	for input in ['', 'null', '"', '""', 'bad', '-', '--', '1-2', '+42'] {
+	for input in invalid_json_times {
 		mut decoded := Time{}
 		if _ := decoded.from_json_string(input) {
 			assert false, 'accepted invalid time: ${input}'
@@ -1290,8 +1299,10 @@ fn test_json_string_accepts_signed_unix_timestamp_boundaries() {
 	}
 }
 
+const overflowing_unix_timestamps = ['9223372036854775808', '-9223372036854775809']!
+
 fn test_json_string_rejects_unix_timestamp_overflow() {
-	for value in ['9223372036854775808', '-9223372036854775809'] {
+	for value in overflowing_unix_timestamps {
 		for input in [value, '"${value}"'] {
 			mut decoded := Time{}
 			if _ := decoded.from_json_string(input) {
@@ -1310,36 +1321,44 @@ fn rfc850(year int) string {
 	return 'Monday, 01-Jan-${year % 100:02} 00:00:00 GMT'
 }
 
+const rfc850_near_future_offsets = [1, 10, 30, 50]!
+
 fn test_two_digit_year_in_the_near_future_stays_in_the_future() {
 	now_year := utc().year
-	for ahead in [1, 10, 30, 50] {
+	for ahead in rfc850_near_future_offsets {
 		year := now_year + ahead
 		r := parse_rfc2616(rfc850(year))!
 		assert r.year == year, rfc850(year)
 	}
 }
 
+const rfc850_far_future_offsets = [51, 75, 99]!
+
 fn test_two_digit_year_far_in_the_future_is_in_the_previous_century() {
 	now_year := utc().year
-	for ahead in [51, 75, 99] {
+	for ahead in rfc850_far_future_offsets {
 		year := now_year + ahead
 		r := parse_rfc2616(rfc850(year))!
 		assert r.year == year - 100, rfc850(year)
 	}
 }
 
+const rfc850_past_offsets = [0, 1, 25, 49]!
+
 fn test_two_digit_year_in_the_past_stays_in_the_past() {
 	now_year := utc().year
-	for ago in [0, 1, 25, 49] {
+	for ago in rfc850_past_offsets {
 		year := now_year - ago
 		r := parse_rfc2616(rfc850(year))!
 		assert r.year == year, rfc850(year)
 	}
 }
 
+const rfc850_cutoff_seconds = [20, 21, 22]!
+
 fn test_rfc850_compares_the_complete_timestamp_at_the_cutoff() {
 	current := new(year: 2026, month: 8, day: 12, hour: 11, minute: 34, second: 21)
-	for sec in [20, 21, 22] {
+	for sec in rfc850_cutoff_seconds {
 		candidate := new(year: 2076, month: 8, day: 12, hour: 11, minute: 34, second: sec)
 		result := rfc850_date(candidate, current)!
 		expected_year := if sec == 22 { 1976 } else { 2076 }

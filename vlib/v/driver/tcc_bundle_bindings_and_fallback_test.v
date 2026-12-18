@@ -36,21 +36,21 @@ fn test_copied_tcc_bundle_gets_its_own_resource_flags() {
 	bundled_tcc := os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')
 	copy := write_fake_tcc_bundle('copy', true)
 	root := os.dir(os.real_path(copy))
-	resources := v3_tcc_resource_flags_for_compiler(vroot, copy, bundled_tcc, true)
+	resources := v_tcc_resource_flags_for_compiler(vroot, copy, bundled_tcc, true)
 	assert resources.base_arg == '-B${os.join_path(root, 'lib')}'
 	assert resources.include_arg == '-I${os.join_path(root, 'lib', 'include')}'
 	assert resources.library_arg == '-L${os.join_path(root, 'lib')}'
 	// Whether the bundle in the V checkout is usable does not matter for a copy.
-	assert v3_tcc_resource_flags_for_compiler(vroot, copy, bundled_tcc, false) == resources
+	assert v_tcc_resource_flags_for_compiler(vroot, copy, bundled_tcc, false) == resources
 }
 
 fn test_tcc_without_bundle_runtime_gets_no_resource_flags() {
 	vroot := os.dir(@VEXE)
 	bundled_tcc := os.join_path(vroot, 'thirdparty', 'tcc', 'tcc.exe')
 	installed := write_fake_tcc_bundle('installed', false)
-	assert v3_tcc_resource_flags_for_compiler(vroot, installed, bundled_tcc, true) == V3TccResourceFlags{}
+	assert v_tcc_resource_flags_for_compiler(vroot, installed, bundled_tcc, true) == V3TccResourceFlags{}
 	// A bare name is a TinyCC from PATH, with its own configured runtime directory.
-	assert v3_tcc_resource_flags_for_compiler(vroot, 'tcc', bundled_tcc, false) == V3TccResourceFlags{}
+	assert v_tcc_resource_flags_for_compiler(vroot, 'tcc', bundled_tcc, false) == V3TccResourceFlags{}
 }
 
 fn test_empty_c_compiler_output_is_a_failure() {
@@ -62,19 +62,19 @@ fn test_empty_c_compiler_output_is_a_failure() {
 		exit_code: 0
 		output:    "tcc: error: file 'libtcc1.a' not found\n"
 	}
-	failed := v3_c_compiler_output_result(ok, out)
+	failed := v_c_compiler_output_result(ok, out)
 	assert failed.exit_code != 0
 	assert failed.output.starts_with("tcc: error: file 'libtcc1.a' not found\n")
 	assert failed.output.contains('empty output file')
 	os.write_file(out, 'binary') or { panic(err) }
-	assert v3_c_compiler_output_result(ok, out) == ok
+	assert v_c_compiler_output_result(ok, out) == ok
 	// A failed run keeps its own result.
 	os.write_file(out, '') or { panic(err) }
 	bad := os.Result{
 		exit_code: 2
 		output:    'error'
 	}
-	assert v3_c_compiler_output_result(bad, out) == bad
+	assert v_c_compiler_output_result(bad, out) == bad
 }
 
 fn test_copied_bundled_tcc_builds_a_program_on_macos() {
@@ -211,7 +211,7 @@ fn test_native_bridge_cached_headers_keep_called_c_bindings() ! {
 	os.write_file(main, 'module main\nimport bridgecase\nfn main() { _ = bridgecase.answer() }\n')!
 	os.write_file(source, 'module bridgecase\n#include "${native}"\nfn C.native_answer() i32\nfn C.unavailable_unused() i32\npub fn answer() i32 { return C.native_answer() }\n')!
 	consumer := os.join_path(root, 'consumer.c')
-	os.write_file(consumer, 'extern int (*v3_native_bridge_native_answer)(void);\nint main(void) { return v3_native_bridge_native_answer() != 42; }\n')!
+	os.write_file(consumer, 'extern int (*v_native_bridge_native_answer)(void);\nint main(void) { return v_native_bridge_native_answer() != 42; }\n')!
 	mut state := V3ModuleCacheState{
 		manager:          modulecache.Manager{
 			dir:     os.join_path(root, 'cache')
@@ -226,7 +226,7 @@ fn test_native_bridge_cached_headers_keep_called_c_bindings() ! {
 	}
 	for phase in ['cold', 'warm'] {
 		needs_source := phase == 'cold'
-			|| v3_tcc_dylib_needs_native_sources(&state, header, [source], @VEXEROOT)
+			|| v_tcc_dylib_needs_native_sources(&state, header, [source], @VEXEROOT)
 		input := if needs_source { source } else { header }
 		mut p := parser.Parser.new(pref.new_preferences())
 		a := p.parse_files([main, input])
@@ -248,14 +248,14 @@ fn test_native_bridge_cached_headers_keep_called_c_bindings() ! {
 			map[string]bool{}
 		})
 		generated := '#include "${native}"\n/* V3CACHE_BODY_BEGIN */\n/* V3CACHE_MODULE main */\n\n/* V3CACHE_BODY_END */\n'
-		prepared := prepare_v3_module_cache(generated, &cache_used, &used, &tc, '-std=gnu11',
+		prepared := prepare_v_module_cache(generated, &cache_used, &used, &tc, '-std=gnu11',
 			'', '', '', []string{}, false, '', 'fixture', unsafe { nil }, mut state)!
 		owner := os.join_path(root, '${phase}_owner.c')
 		os.write_file(owner, prepared.program_prefix_source)!
 		output := os.join_path(root, phase)
 		built := os.exec([cc, owner, consumer, '-o', output])
 		assert built.exit_code == 0, '${phase} (${input}): ${built.output}'
-		assert !prepared.program_prefix_source.contains('v3_native_bridge_unavailable_unused')
+		assert !prepared.program_prefix_source.contains('v_native_bridge_unavailable_unused')
 		ran := os.exec([output])
 		assert ran.exit_code == 0, '${phase}: ${ran.output}'
 	}
@@ -286,22 +286,22 @@ fn test_native_bridge_source_retention_keeps_standard_headers_cached() ! {
 	// The native header need not exist: only the generated V interface is read.
 	os.write_file(header, 'module binding\n#include "missing.h"\nfn C.answer() i32\n')!
 	mut state := V3ModuleCacheState{ native_bridge: true }
-	assert v3_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
-	assert !v3_tcc_dylib_needs_native_sources(&state, header, [local_source], checkout)
-	assert !v3_tcc_dylib_needs_native_sources(&state, header, [library_source], checkout)
-	assert !v3_tcc_dylib_needs_native_sources(&state, header, [os.join_path(checkout, 'vlib',
+	assert v_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
+	assert !v_tcc_dylib_needs_native_sources(&state, header, [local_source], checkout)
+	assert !v_tcc_dylib_needs_native_sources(&state, header, [library_source], checkout)
+	assert !v_tcc_dylib_needs_native_sources(&state, header, [os.join_path(checkout, 'vlib',
 		'os', 'binding.c.v')], checkout)
 	state.native_bridge = false
-	assert !v3_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
+	assert !v_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
 	state.native_bridge = true
 	for text in ['module binding\nfn C.answer() i32\n',
 		'module binding\n#include "missing.h"\npub fn answer() i32\n'] {
 		os.write_file(header, text)!
-		assert !v3_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
+		assert !v_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
 	}
 	for extension in ['m', 'mm'] {
 		os.write_file(header, 'module binding\n#include "missing.${extension}"\n')!
-		assert v3_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
+		assert v_tcc_dylib_needs_native_sources(&state, header, [external], checkout)
 	}
 }
 
@@ -361,16 +361,16 @@ fn test_tcc_cached_consumer_can_install_the_real_sokol_trace_helper() ! {
 fn test_native_bridge_preserves_headers_without_opening_or_expanding_them() {
 	source := '#include "does-not-exist.h"\n#include <project/header.h>\n#import "also-not-present.h"\n#include "/native/implementation.m"\nint value;\n'
 	// The driver lists the native sources by their real paths, which name a drive on Windows.
-	result := v3_tcc_dylib_declarations(source, [os.real_path('/native/implementation.m')])
+	result := v_tcc_dylib_declarations(source, [os.real_path('/native/implementation.m')])
 	assert result == '#define V3CACHE_NATIVE_INTERFACE 1\n#include "does-not-exist.h"\n#include <project/header.h>\n#import "also-not-present.h"\nint value;\n'
 }
 
 fn test_native_bridge_owner_retains_native_types_without_reading_headers() {
-	bindings := v3_tcc_dylib_function_bindings({
+	bindings := v_tcc_dylib_function_bindings({
 		'bridge_value': true
 	})
-	assert bindings.owner == '__typeof__(&bridge_value) v3_native_bridge_bridge_value = &bridge_value;\n'
-	assert v3_tcc_dylib_native_flags(['-D__TINYC__', '-D', '__TINYC__=1', '-DKEEP=1']) == ['-DKEEP=1']
+	assert bindings.owner == '__typeof__(&bridge_value) v_native_bridge_bridge_value = &bridge_value;\n'
+	assert v_tcc_dylib_native_flags(['-D__TINYC__', '-D', '__TINYC__=1', '-DKEEP=1']) == ['-DKEEP=1']
 }
 
 fn test_native_bridge_keeps_fallback_for_mixed_native_language_contexts() ! {
@@ -389,7 +389,7 @@ fn test_native_bridge_keeps_fallback_for_mixed_native_language_contexts() ! {
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
 	a := p.parse_file(source)
-	closure := v3_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
+	closure := v_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
 	assert closure.unassignable == 'mixed Objective-C and Objective-C++ bridge contexts'
 }
 
@@ -428,7 +428,7 @@ fn test_native_bridge_dependency_manifest_tracks_project_headers() ! {
 			header: true
 		}
 	}
-	closure := v3_tcc_dylib_native_closure(a, prefs, [], compiler, &native_inputs)
+	closure := v_tcc_dylib_native_closure(a, prefs, [], compiler, &native_inputs)
 	assert closure.unassignable == ''
 	assert 'bridge_value' in closure.functions
 	assert 'bridge_header' in closure.functions
@@ -436,10 +436,10 @@ fn test_native_bridge_dependency_manifest_tracks_project_headers() ! {
 	assert 'external_callback' !in closure.functions
 	assert closure.inputs['assets'] == [resource]
 	assert closure.native_sources == [os.real_path(native)]
-	assert os.real_path(native) in closure.inputs['__v3_c_flags__']
-	assert os.real_path(header) in closure.inputs['__v3_c_flags__']
+	assert os.real_path(native) in closure.inputs['__v_c_flags__']
+	assert os.real_path(header) in closure.inputs['__v_c_flags__']
 	os.rm(header)!
-	missing := v3_tcc_dylib_native_closure(a, prefs, [], compiler, &native_inputs)
+	missing := v_tcc_dylib_native_closure(a, prefs, [], compiler, &native_inputs)
 	assert missing.unassignable != ''
 }
 
@@ -456,7 +456,7 @@ fn test_native_bridge_framework_headers_use_ordinary_include_paths() ! {
 	os.mkdir_all(headers)!
 	path := os.join_path(headers, 'Example.h')
 	os.write_file(path, 'typedef int Example;\n')!
-	flags := v3_tcc_dylib_sdk_flags(root, [path])
+	flags := v_tcc_dylib_sdk_flags(root, [path])
 	assert '-D__MACH__=1' in flags
 	assert '-D__has_extension(x)=0' in flags
 	include_dir := flags.last().trim_string_left('-I')
@@ -476,7 +476,7 @@ fn test_native_bridge_links_only_program_frameworks() ! {
 	os.mkdir_all(directory)!
 	library := os.join_path(directory, 'Example.tbd')
 	os.write_file(library, 'stub')!
-	flags := v3_tcc_dylib_program_link_flags(['-framework', 'Example', '-framework', 'Cocoa', '-lobjc'], [os.join_path(directory, 'Headers', 'Example.h')], root)
+	flags := v_tcc_dylib_program_link_flags(['-framework', 'Example', '-framework', 'Cocoa', '-lobjc'], [os.join_path(directory, 'Headers', 'Example.h')], root)
 	assert flags == [library, '-lobjc']
 }
 
@@ -497,11 +497,11 @@ fn test_native_bridge_program_frameworks_follow_nested_compiler_dependencies() !
 	os.write_file(os.join_path(root, 'outer.h'), '#include <CoreFoundation/CoreFoundation.h>\n')!
 	source := os.join_path(root, 'main.c')
 	os.write_file(source, '#include "outer.h"\n')!
-	deps := v3_tcc_dylib_program_dependencies(cc, [], source, '-std=gnu11')!
+	deps := v_tcc_dylib_program_dependencies(cc, [], source, '-std=gnu11')!
 	cf := deps.filter(it.contains('/CoreFoundation.framework/'))
 	assert cf.len > 0
 	sdk := cf[0].all_before('/System/Library/Frameworks/')
-	flags := v3_tcc_dylib_program_link_flags(['-framework', 'CoreFoundation', '-framework', 'Cocoa'], deps, sdk)
+	flags := v_tcc_dylib_program_link_flags(['-framework', 'CoreFoundation', '-framework', 'Cocoa'], deps, sdk)
 	assert flags.any(it.ends_with('/CoreFoundation.framework/CoreFoundation.tbd')), flags.str()
 	assert !flags.any(it.contains('/Cocoa.framework/')), flags.str()
 }
@@ -529,7 +529,7 @@ fn test_native_bridge_keeps_symlinked_vlib_bindings_in_the_consumer() ! {
 	prefs.target = pref.host_target()
 	mut p := parser.Parser.new(prefs)
 	a := p.parse_files([standard, external])
-	closure := v3_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
+	closure := v_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
 	assert closure.unassignable == '', closure.unassignable
 	assert 'FD_ZERO' !in closure.functions
 	assert 'external_answer' in closure.functions
@@ -555,7 +555,7 @@ fn test_native_bridge_uses_c_abi_names_for_aliased_bindings() ! {
 	mut p := parser.Parser.new(prefs)
 	a := p.parse_files([main, source])
 	assert p.diagnostics.len == 0, p.diagnostics.str()
-	closure := v3_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
+	closure := v_tcc_dylib_native_closure(a, prefs, [], cc, &cgen.CacheNativeInputs{})
 	assert closure.unassignable == '', closure.unassignable
 	assert 'answer_alias' in closure.functions
 	assert 'second_alias' in closure.functions
@@ -577,20 +577,20 @@ fn test_native_bridge_uses_c_abi_names_for_aliased_bindings() ! {
 		bridge_functions: closure.functions
 	}
 	generated := '#include "${native}"\n/* V3CACHE_BODY_BEGIN */\n/* V3CACHE_MODULE main */\n\n/* V3CACHE_BODY_END */\n'
-	prepared := prepare_v3_module_cache(generated, &cache_used, &used, &tc, '-std=gnu11',
+	prepared := prepare_v_module_cache(generated, &cache_used, &used, &tc, '-std=gnu11',
 		'', '', '', []string{}, false, '', 'fixture', unsafe { nil }, mut state)!
 	owner := os.join_path(root, 'owner.c')
 	consumer := os.join_path(root, 'consumer.c')
 	os.write_file(owner, prepared.program_prefix_source)!
-	os.write_file(consumer, 'extern int (*v3_native_bridge_native_answer)(int);\nint main(void) { return v3_native_bridge_native_answer(41) != 42; }\n')!
+	os.write_file(consumer, 'extern int (*v_native_bridge_native_answer)(int);\nint main(void) { return v_native_bridge_native_answer(41) != 42; }\n')!
 	output := os.join_path(root, 'answer')
 	built := os.exec([cc, owner, consumer, '-o', output])
 	assert built.exit_code == 0, built.output
 	ran := os.exec([output])
 	assert ran.exit_code == 0, ran.output
-	assert prepared.program_prefix_source.count('v3_native_bridge_native_answer') == 1
-	assert !prepared.program_prefix_source.contains('v3_native_bridge_answer_alias')
-	assert !prepared.program_prefix_source.contains('v3_native_bridge_second_alias')
+	assert prepared.program_prefix_source.count('v_native_bridge_native_answer') == 1
+	assert !prepared.program_prefix_source.contains('v_native_bridge_answer_alias')
+	assert !prepared.program_prefix_source.contains('v_native_bridge_second_alias')
 	assert !prepared.program_prefix_source.contains('unavailable_unused')
 	assert 'callback_alias' !in closure.functions
 }
@@ -607,8 +607,8 @@ fn test_preflight_defers_source_backed_objects_without_dropping_operands() {
 	os.write_file(os.join_path(dir, 'pending.c'), 'int answer(void) { return 42; }\n')!
 	os.write_file(existing, '')!
 	flags := ['-L', pending, pending, existing, missing, '-lm']
-	assert v3_tcc_preflight_link_flags(flags) == ['-L', pending, existing, missing, '-lm']
-	assert v3_implicit_tcc_flags_incompatibility([pending], 'macos', @VEXEROOT) != none
+	assert v_tcc_preflight_link_flags(flags) == ['-L', pending, existing, missing, '-lm']
+	assert v_implicit_tcc_flags_incompatibility([pending], 'macos', @VEXEROOT) != none
 }
 
 fn test_implicit_tcc_accepts_only_missing_shipped_c_objects() ! {
@@ -617,18 +617,18 @@ fn test_implicit_tcc_accepts_only_missing_shipped_c_objects() ! {
 	defer { os.rmdir_all(root) or {} }
 	object := os.join_path(root, 'vlib', 'builtin', 'helper.o')
 	os.write_file(object.replace('.o', '.c'), 'int helper(void) { return 42; }\n')!
-	assert v3_implicit_tcc_flags_incompatibility([object], 'macos', root) == none
-	assert v3_implicit_tcc_flags_incompatibility([object], 'macos', @VEXEROOT) != none
+	assert v_implicit_tcc_flags_incompatibility([object], 'macos', root) == none
+	assert v_implicit_tcc_flags_incompatibility([object], 'macos', @VEXEROOT) != none
 	// An existing object can have a foreign format even beside a shipped source.
 	os.write_file(object, '')!
-	assert v3_implicit_tcc_flags_incompatibility([object], 'macos', root) != none
+	assert v_implicit_tcc_flags_incompatibility([object], 'macos', root) != none
 }
 
 fn test_dependency_probe_does_not_reject_program_supplied_symbols() {
-	assert v3_tcc_dependency_probe_is_incompatible("tcc: error: library 'pq' not found")
-	assert v3_tcc_dependency_probe_is_incompatible('tcc: error: unrecognized file type')
-	assert !v3_tcc_dependency_probe_is_incompatible("tcc: error: undefined symbol 'program_callback'")
-	assert !v3_tcc_dependency_probe_is_incompatible("tcc: error: unresolved reference to 'program_callback'")
+	assert v_tcc_dependency_probe_is_incompatible("tcc: error: library 'pq' not found")
+	assert v_tcc_dependency_probe_is_incompatible('tcc: error: unrecognized file type')
+	assert !v_tcc_dependency_probe_is_incompatible("tcc: error: undefined symbol 'program_callback'")
+	assert !v_tcc_dependency_probe_is_incompatible("tcc: error: unresolved reference to 'program_callback'")
 }
 
 fn test_preflight_defers_source_flags_guarded_by_type_conditions() {
@@ -653,25 +653,25 @@ fn test_preflight_defers_source_flags_guarded_by_type_conditions() {
 }
 
 fn test_implicit_tcc_fallback_warning_cites_the_error_line_of_the_failure() {
-	warning := v3_implicit_tcc_fallback_warning('gcc', "\n  tcc: error: unresolved reference to 'GetThreadId'\ntcc: error: second\n")
+	warning := v_implicit_tcc_fallback_warning('gcc', "\n  tcc: error: unresolved reference to 'GetThreadId'\ntcc: error: second\n")
 	assert warning == "warning: implicit tcc could not be used for this build (tcc: error: unresolved reference to 'GetThreadId'), regenerating it with gcc"
-	assert v3_implicit_tcc_fallback_warning('cc', ' \n\t\n') == 'warning: implicit tcc was not attempted for this build, regenerating it with cc'
+	assert v_implicit_tcc_fallback_warning('cc', ' \n\t\n') == 'warning: implicit tcc was not attempted for this build, regenerating it with cc'
 	// tcc names the including file first when the error is in a header.
-	assert v3_implicit_tcc_fallback_warning('gcc', 'In file included from src.c:3:\n/usr/include/x.h:7: error: bad\n') == 'warning: implicit tcc could not be used for this build (/usr/include/x.h:7: error: bad), regenerating it with gcc'
-	assert v3_implicit_tcc_fallback_warning('gcc', 'tcc exited with code 1') == 'warning: implicit tcc could not be used for this build (tcc exited with code 1), regenerating it with gcc'
+	assert v_implicit_tcc_fallback_warning('gcc', 'In file included from src.c:3:\n/usr/include/x.h:7: error: bad\n') == 'warning: implicit tcc could not be used for this build (/usr/include/x.h:7: error: bad), regenerating it with gcc'
+	assert v_implicit_tcc_fallback_warning('gcc', 'tcc exited with code 1') == 'warning: implicit tcc could not be used for this build (tcc exited with code 1), regenerating it with gcc'
 }
 
 // The selection and the gates that run the selected TCC share one answer for
 // `-cg`: Windows keeps its bundled TCC, every other host wants the platform
 // compiler's debug information.
 fn test_tcc_builds_c_debug_only_on_windows() {
-	assert v3_tcc_builds_c_debug(false, 'linux', 'linux')
-	assert v3_tcc_builds_c_debug(false, 'windows', 'windows')
-	assert v3_tcc_builds_c_debug(true, 'windows', 'windows')
-	assert !v3_tcc_builds_c_debug(true, 'linux', 'linux')
-	assert !v3_tcc_builds_c_debug(true, 'macos', 'macos')
-	assert !v3_tcc_builds_c_debug(true, 'windows', 'linux')
-	assert !v3_tcc_builds_c_debug(true, 'linux', 'windows')
+	assert v_tcc_builds_c_debug(false, 'linux', 'linux')
+	assert v_tcc_builds_c_debug(false, 'windows', 'windows')
+	assert v_tcc_builds_c_debug(true, 'windows', 'windows')
+	assert !v_tcc_builds_c_debug(true, 'linux', 'linux')
+	assert !v_tcc_builds_c_debug(true, 'macos', 'macos')
+	assert !v_tcc_builds_c_debug(true, 'windows', 'linux')
+	assert !v_tcc_builds_c_debug(true, 'linux', 'windows')
 }
 
 // A program that the bundled tcc cannot link must still build through the
@@ -751,7 +751,7 @@ fn test_forced_implicit_tcc_failure_reports_the_fallback() {
 		eprintln('skipping: no bundled or system tcc available for implicit tcc selection')
 		return
 	}
-	fallback := v3_platform_c_compiler_command(os.user_os())
+	fallback := v_platform_c_compiler_command(os.user_os())
 	os.find_abs_path_of_executable(fallback) or {
 		eprintln('skipping: no ${fallback} to fall back to')
 		return
@@ -847,9 +847,9 @@ fn test_tcc_macos_framework_flags_are_replaced_by_link_files() {
 	flags := ['-o', 'out', 'src.c', '-F', custom_frameworks, '-framework', 'Foundation',
 		'-F${custom_frameworks}', '-framework', 'Custom', '-framework', 'V3NoSuchFramework',
 		'-weak_framework', 'Foundation', '-lobjc']
-	assert v3_tcc_macos_framework_flags(flags, 'macos', sdk) == ['-o', 'out', 'src.c', foundation,
+	assert v_tcc_macos_framework_flags(flags, 'macos', sdk) == ['-o', 'out', 'src.c', foundation,
 		custom, '-framework', 'V3NoSuchFramework', '-weak_framework', 'Foundation', '-lobjc']
-	assert v3_tcc_macos_framework_flags(flags, 'linux', sdk) == flags
+	assert v_tcc_macos_framework_flags(flags, 'linux', sdk) == flags
 }
 
 fn test_macos_bridge_precedes_explicit_runtime_headers() ! {
@@ -918,9 +918,9 @@ fn test_implicit_tcc_builds_programs_using_the_macos_module() {
 }
 
 fn test_tcc_failure_recognizes_the_bundled_executable_name() {
-	assert v3_is_tcc_compilation_failure('/tools/tcc.exe', 'file.c:2: error: expression expected before @')
-	assert v3_is_tcc_compilation_failure('/tools/tinyc.exe', 'file.c:2: error: unsupported syntax')
-	assert !v3_is_tcc_compilation_failure('/tools/clang', 'file.c:2: error: unsupported syntax')
+	assert v_is_tcc_compilation_failure('/tools/tcc.exe', 'file.c:2: error: expression expected before @')
+	assert v_is_tcc_compilation_failure('/tools/tinyc.exe', 'file.c:2: error: unsupported syntax')
+	assert !v_is_tcc_compilation_failure('/tools/clang', 'file.c:2: error: unsupported syntax')
 }
 
 fn literal_output_gc_test_root() !string {
@@ -961,7 +961,7 @@ fn test_minimal_literal_output_supports_boehm_and_no_gc_runtime() {
 		'boehm_leak', 'vgc', 'none'] {
 		mut defines := []string{}
 		mut values := map[string]string{}
-		apply_v3_gc_mode(mode, false, mut defines, mut values)!
+		apply_v_gc_mode(mode, false, mut defines, mut values)!
 		prefs.user_defines = defines
 		prefs.compile_values = values
 		assert input_uses_minimal_literal_output_builtin(source, prefs, false, false) == (mode != 'vgc'), mode
@@ -969,7 +969,7 @@ fn test_minimal_literal_output_supports_boehm_and_no_gc_runtime() {
 	// Cross/self builds can request a collector while effectively disabling it.
 	mut defines := []string{}
 	mut values := map[string]string{}
-	apply_v3_gc_mode('boehm_full_opt', true, mut defines, mut values)!
+	apply_v_gc_mode('boehm_full_opt', true, mut defines, mut values)!
 	prefs.user_defines = defines
 	prefs.compile_values = values
 	assert input_uses_minimal_literal_output_builtin(source, prefs, false, false)

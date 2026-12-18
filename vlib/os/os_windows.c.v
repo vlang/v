@@ -549,12 +549,9 @@ fn wide_ptr_to_string(wstr &u16) string {
 }
 
 fn looks_like_utf16le_captured_output(raw string) bool {
-	if raw.len < 2 {
+	if raw.len < 2 || raw.len % 2 != 0 {
 		return false
 	}
-	// Allow odd-length buffers: Windows text-mode translation can insert
-	// extra bytes (e.g. \r before \n), producing odd-length UTF-16LE output.
-	// In that case, just ignore the trailing byte during detection.
 	if raw[0] == 0xff && raw[1] == 0xfe {
 		return true
 	}
@@ -610,10 +607,34 @@ fn utf16_captured_output_to_string(raw string, little_endian bool) string {
 	return res
 }
 
+// Text-mode output can insert a CR before each LF byte in UTF-16LE.
+// Recover only when the entire stream then consists of non-NUL ASCII pairs.
+fn translated_utf16le_output(raw string) bool {
+	mut i := if raw.starts_with('\xff\xfe') { 2 } else { 0 }
+	mut translated := false
+	for i < raw.len {
+		if raw[i] == `\r` && i + 1 < raw.len && raw[i + 1] == `\n` {
+			translated = true
+			i++
+		}
+		if i + 1 >= raw.len || raw[i] == 0 || raw[i] >= 128 || raw[i + 1] != 0 {
+			return false
+		}
+		i += 2
+	}
+	return translated
+}
+
 @[manualfree]
 fn decode_windows_captured_output(raw string) string {
 	if raw.len == 0 {
 		return ''
+	}
+	if raw.contains('\r\n\x00') && translated_utf16le_output(raw) {
+		clean := raw.replace('\r\n', '\n')
+		result := utf16_captured_output_to_string(clean, true)
+		unsafe { clean.free() }
+		return result
 	}
 	if looks_like_utf16le_captured_output(raw) {
 		return utf16_captured_output_to_string(raw, true)
@@ -622,41 +643,8 @@ fn decode_windows_captured_output(raw string) string {
 		return utf16_captured_output_to_string(raw, false)
 	}
 	if validate.utf8_string(raw) {
-		// Check for embedded null bytes, which suggest this is actually UTF-16
-		// that wasn't detected (e.g. due to text-mode \r\n translation corrupting
-		// the byte alignment). Strip null bytes as a recovery heuristic.
-		mut has_null := false
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				has_null = true
-				break
-			}
-		}
-		if !has_null {
-			return raw
-		}
-		mut nulls := 0
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				nulls++
-			}
-		}
-		if nulls * 4 < raw.len {
-			return raw
-		}
-		// Contains many null bytes - likely corrupted UTF-16LE.
-		// Strip null bytes and normalize \r\n to \n (text-mode artifacts).
-		mut cleaned := strings.new_builder(raw.len)
-		for i in 0 .. raw.len {
-			if raw[i] == 0 {
-				continue
-			}
-			if raw[i] == 0x0D && i + 1 < raw.len && raw[i + 1] == 0x0A {
-				continue
-			}
-			cleaned.write_u8(raw[i])
-		}
-		return cleaned.str()
+		// NUL delimiters are valid in UTF-8, including output containing CRLF.
+		return raw
 	}
 	mut wide := raw.to_wide(from_ansi: true)
 	if isnil(wide) {
@@ -1292,11 +1280,16 @@ fn walk_dir_children_windows(cpath string, listed bool) ![]WalkDirPending {
 }
 
 // mkdir creates a new directory with the specified path.
+// After `\\?\` Windows takes every name as it is: `\\?\C:\a.` makes `a.`, where `C:\a.` makes `a`,
+// and `..` or a doubled separator between names is an error. A `/` in such a path still counts
+// as `\`.
 pub fn mkdir(path string, params MkdirParams) ! {
 	if path == '.' {
 		return
 	}
-	apath := real_path(path)
+	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
+	// in exists and is_dir, so that they find the directory that is made here.
+	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
 	w_apath := apath.to_wide()
 	// to_wide allocates a buffer that nothing else holds, so it is freed here.
 	defer { unsafe { free(w_apath) } }
@@ -1800,7 +1793,7 @@ fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
-		return path
+		return path.clone()
 	}
 	input_short_path := path.to_wide()
 	defer {

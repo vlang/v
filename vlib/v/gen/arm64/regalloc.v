@@ -73,6 +73,95 @@ fn float_home_reg(home int) int {
 	return home - float_home_base
 }
 
+// RegallocStats summarises the register allocation of one function.
+pub struct RegallocStats {
+pub mut:
+	name       string
+	intervals  int
+	int_regs   int
+	float_regs int
+	stack      int
+	evictions  int
+	folded     int
+	pairs      int
+}
+
+// stats_line formats a statistics row. The plain key=value layout keeps the
+// output easy to parse for the benchmark harness.
+fn (stats &RegallocStats) stats_line(backend string) string {
+	return '${backend} regalloc ${stats.name} intervals=${stats.intervals} int_regs=${stats.int_regs} float_regs=${stats.float_regs} stack=${stats.stack} evictions=${stats.evictions} folded=${stats.folded} pairs=${stats.pairs}'
+}
+
+// enable_regalloc_stats turns on per-function register allocation statistics.
+// The table is indexed by function number: parallel workers write distinct
+// entries of the same slice, so no locking is needed. `detailed` also prints a
+// row per function; otherwise only the total is printed.
+pub fn (mut g Gen) enable_regalloc_stats(detailed bool) {
+	g.regalloc_stats_enabled = true
+	g.regalloc_stats_detailed = detailed
+	if g.regalloc_stats.len == 0 {
+		g.regalloc_stats = []RegallocStats{len: g.m.funcs.len}
+	}
+}
+
+// print_regalloc_stats writes the total line, and one line per function in
+// detailed mode.
+fn (g &Gen) print_regalloc_stats() {
+	mut total := RegallocStats{
+		name: 'total'
+	}
+	eprintln('arm64 register allocation:')
+	for stats in g.regalloc_stats {
+		if stats.name == '' {
+			continue
+		}
+		if g.regalloc_stats_detailed {
+			eprintln(stats.stats_line('arm64'))
+		}
+		total.intervals += stats.intervals
+		total.int_regs += stats.int_regs
+		total.float_regs += stats.float_regs
+		total.stack += stats.stack
+		total.evictions += stats.evictions
+		total.folded += stats.folded
+		total.pairs += stats.pairs
+	}
+	eprintln(total.stats_line('arm64'))
+}
+
+// record_regalloc_stats stores the result of one function's allocation.
+fn (mut g Gen) record_regalloc_stats(func &ssa.Function, pairs int) {
+	index := g.cur_func_index
+	g.regalloc_stats[index].name = func.name
+	g.regalloc_stats[index].intervals = g.ra_integers.len + g.ra_floats.len
+	g.regalloc_stats[index].pairs = pairs + g.saved_float_pairs
+	for iv in g.ra_integers {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].int_regs++
+		}
+	}
+	for iv in g.ra_floats {
+		if g.value_home_reg(iv.value) == 0 {
+			g.regalloc_stats[index].stack++
+		} else {
+			g.regalloc_stats[index].float_regs++
+		}
+	}
+	mut seen := []bool{len: g.value_homes.len}
+	for home_index in g.value_home_ids {
+		if seen[home_index] {
+			continue
+		}
+		seen[home_index] = true
+		home := int(g.value_homes[home_index])
+		if home > last_allocatable_reg && home < float_home_base {
+			g.regalloc_stats[index].folded++
+		}
+	}
+}
+
 struct LiveInterval {
 	value int
 mut:
@@ -603,9 +692,22 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 		home := g.copy_home(iv.value, ids, iv.start - first, iv.end - first) or { continue }
 		if home == indirect_arg_home {
 			src := g.m.instrs[g.m.values[iv.value].index].operands[0]
-			index := g.regalloc_interval_index(src)
-			if index < 0 { continue }
-			g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+			sv := g.m.values[src]
+			if sv.kind == .argument {
+				// Argument setup can overwrite the incoming register before
+				// the address is read: keep the pointer in a slot or a saved
+				// register instead.
+				if sv.index < 0 || sv.index >= func.params.len || func.params[sv.index] != src {
+					continue
+				}
+				if sv.index < g.param_uses.len {
+					g.param_uses[sv.index].needs_slot = true
+				}
+			} else {
+				index := g.regalloc_interval_index(src)
+				if index < 0 { continue }
+				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
+			}
 		}
 		g.regalloc_assign_home(iv.value, home, 0)
 	}
@@ -747,6 +849,9 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
 	g.coalesce_copies(func)
+	if g.regalloc_stats_enabled {
+		g.record_regalloc_stats(func, pairs)
+	}
 	return pairs
 }
 
@@ -784,7 +889,7 @@ fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
 	return true
 }
 
-// A full-width integer or pointer bitcast needs no move when the source
+// A representation-preserving cast needs no move when the source
 // register is already reserved for the entire lifetime of the result.
 fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	home := g.value_home_reg(src)
@@ -803,10 +908,21 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	}
 	src_type := g.m.values[src].typ
 	dst_type := g.m.values[iv.value].typ
-	if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
-		|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
-		|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
-		return false
+	op := g.m.instrs[g.m.values[iv.value].index].op
+	if op == .bitcast {
+		if g.m.type_size(src_type) != 8 || g.m.type_size(dst_type) != 8
+			|| g.m.type_store.types[src_type].kind !in [.ptr_t, .int_t]
+			|| g.m.type_store.types[dst_type].kind !in [.ptr_t, .int_t] {
+			return false
+		}
+	} else {
+		// Typed loads and calls already extend to the full register width.
+		// Only share when the requested extension preserves those high bits.
+		if g.narrow_int_width(src_type) == 0 || g.is_signed_int_type(src_type) != (op == .sext)
+			|| g.m.instrs[g.m.values[src].index].op !in [.load, .call, .call_indirect]
+			|| g.m.type_store.types[dst_type].kind != .int_t || g.m.type_store.types[dst_type].width != 64 {
+			return false
+		}
 	}
 	if home != dest { g.regalloc_assign_home(iv.value, home, 0) }
 	return true
@@ -815,7 +931,7 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 	for iv in g.ra_live {
 		value := g.m.values[iv.value]
-		if value.kind == .instruction && g.m.instrs[value.index].op == .bitcast {
+		if value.kind == .instruction && g.m.instrs[value.index].op in [.bitcast, .sext, .zext] {
 			cast := g.m.instrs[value.index]
 			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
 		}
@@ -915,11 +1031,13 @@ fn (g &Gen) copy_home(id int, ids []ssa.ValueID, start int, end int) ?int {
 		size := g.m.type_size(load.typ)
 		if size <= 256 && size % 8 == 0 { return folded_copy_home }
 	}
-	if src.kind != .instruction || g.ptr_elem_type(load.operands[0]) != load.typ
+	// A large parameter read in place arrives as a pointer argument; its
+	// bytes can be passed on the same way as any other unchanged source.
+	if src.kind !in [.instruction, .argument] || g.ptr_elem_type(load.operands[0]) != load.typ
 		|| g.m.type_align(load.typ) > 16 {
 		return none
 	}
-	local := g.m.instrs[src.index].op == .alloca
+	local := src.kind == .instruction && g.m.instrs[src.index].op == .alloca
 	if !local && (!g.is_large_struct_type(load.typ) || g.m.type_size(load.typ) % 8 != 0) {
 		return none
 	}
@@ -1023,9 +1141,11 @@ fn (mut g Gen) regalloc_scan_operands(instr ssa.Instruction, pos int, bi int, in
 			if value.kind == .instruction && !g.is_float_type(value.typ)
 				&& (instr.op == .ret || (g.m.instrs[value.index].op in [.call, .call_indirect]
 					&& !g.call_is_inline(g.m.instrs[value.index]))) {
-				// Compute an immediate return in x0, or keep a call result there
-				// when the next instruction reads it before any argument setup.
-				g.ra_list[index].folded_home = 1
+				// Leave converted call results available to coalesce_copies so
+				// CSET and narrow extensions can write the phi register directly.
+				if instr.op != .assign || (!g.is_bool_type(value.typ) && g.narrow_int_width(value.typ) == 0) {
+					g.ra_list[index].folded_home = 1
+				}
 			}
 		}
 		if instr.op == .br || (instr.op == .select && i == 0 && g.scalar_select(instr)
@@ -1353,6 +1473,9 @@ fn (mut g Gen) linear_scan(intervals []LiveInterval, first_reg int, last_reg int
 			}
 		}
 		if active[furthest].uses < iv.uses || (active[furthest].uses == iv.uses && active[furthest].end > iv.end) {
+			if g.regalloc_stats_enabled {
+				g.regalloc_stats[g.cur_func_index].evictions++
+			}
 			victim := active[furthest]
 			g.value_homes[victim.value - g.slot_value_base] = 0
 			g.regalloc_assign_home(iv.value, victim.reg, home_base)

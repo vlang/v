@@ -75,9 +75,12 @@ fn test_format_imf_known_epochs() {
 	}
 }
 
+const test_imf_timestamps = [i64(0), 784111777, 951782400, 1700000000, 2147483648, 4102444799,
+	253402300799]!
+
 fn test_parse_imf_round_trip() {
 	mut buf := [29]u8{}
-	for secs in [i64(0), 784111777, 951782400, 1700000000, 2147483648, 4102444799, 253402300799] {
+	for secs in test_imf_timestamps {
 		format_imf(secs, &buf[0])
 		s := unsafe { tos(&buf[0], 29) }
 		assert parse_imf(s) or { -1 } == secs, s
@@ -85,12 +88,13 @@ fn test_parse_imf_round_trip() {
 	assert parse_imf('Sun, 06 Nov 1994 08:49:37 GMT') or { -1 } == 784111777
 }
 
+const test_malformed_imf_dates = ['Sunday, 06-Nov-94 08:49:37 GMT', 'Sun Nov  6 08:49:37 1994',
+	'Sun, 06 Nov 1994 08:49:37 UTC', 'Sun, 06 Xyz 1994 08:49:37 GMT', 'Sun, 6a Nov 1994 08:49:37 GMT',
+	'Sun, 06 Nov 1994 25:49:37 GMT', 'Sun, 06 Nov 1994 08:60:37 GMT', 'Sun, 06 Nov 1994 08:49:61 GMT',
+	'Sun, 00 Nov 1994 08:49:37 GMT', 'Sun, 32 Nov 1994 08:49:37 GMT', '']!
+
 fn test_parse_imf_rejects_malformed_input() {
-	for bad in ['Sunday, 06-Nov-94 08:49:37 GMT', 'Sun Nov  6 08:49:37 1994',
-		'Sun, 06 Nov 1994 08:49:37 UTC', 'Sun, 06 Xyz 1994 08:49:37 GMT',
-		'Sun, 6a Nov 1994 08:49:37 GMT', 'Sun, 06 Nov 1994 25:49:37 GMT',
-		'Sun, 06 Nov 1994 08:60:37 GMT', 'Sun, 06 Nov 1994 08:49:61 GMT',
-		'Sun, 00 Nov 1994 08:49:37 GMT', 'Sun, 32 Nov 1994 08:49:37 GMT', ''] {
+	for bad in test_malformed_imf_dates {
 		assert parse_imf(bad) == none, bad
 	}
 }
@@ -154,9 +158,12 @@ fn test_reply_until_close() {
 	assert output_view(reply_body(buf, &g, m)) == 'all of it'
 }
 
+const test_bodyless_replies = ['HTTP/1.1 204 No Content\r\n\r\n',
+	'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n']!
+
 fn test_reply_without_body() {
 	mut buf := []u8{cap: 64}
-	for s in ['HTTP/1.1 204 No Content\r\n\r\n', 'HTTP/1.1 304 Not Modified\r\nContent-Length: 9\r\n\r\n'] {
+	for s in test_bodyless_replies {
 		set_reply(mut buf, s)
 		n, f := reply_of(buf, false, false)!
 		assert n == s.len
@@ -232,6 +239,10 @@ fn test_reply_refused() {
 	}
 }
 
+const test_reserved_fetch_headers = ['Host', 'content-length', 'Transfer-Encoding', 'CONNECTION',
+	'Keep-Alive', 'Proxy-Connection', 'TE', 'Upgrade', 'Expect']!
+const test_invalid_fetch_targets = ['/a b', '/a\r\nX: 1', '/\x00']!
+
 fn test_write_fetch() {
 	mut c := Ctx.new()
 	c.begin(view(c.buf, 0, 0))
@@ -240,8 +251,7 @@ fn test_write_fetch() {
 	c.fetch_header('Content-Type', 'application/json')
 	c.fetch_header('Bad', 'a\r\nInjected: 1') // dropped
 	// the engine frames the request: these names are not the handler's to set
-	for name in ['Host', 'content-length', 'Transfer-Encoding', 'CONNECTION', 'Keep-Alive',
-		'Proxy-Connection', 'TE', 'Upgrade', 'Expect'] {
+	for name in test_reserved_fetch_headers {
 		c.fetch_header(name, 'x')
 	}
 	assert c.fetch_valid()
@@ -250,7 +260,7 @@ fn test_write_fetch() {
 	assert output_view(out) == 'POST /users?x=1 HTTP/1.1\r\nHost: api:9000\r\nContent-Length: 7\r\nContent-Type: application/json\r\n\r\n{"a":1}'
 	assert c.deferred && c.defer_arg == 7
 	// a target that would split the request line, or a method fetch cannot name
-	for t in ['/a b', '/a\r\nX: 1', '/\x00'] {
+	for t in test_invalid_fetch_targets {
 		c.begin(view(c.buf, 0, 0))
 		c.fetch(Upstream{ id: 0 }, .get, t, unsafe { nil }, 0)
 		assert !c.fetch_valid(), t
@@ -349,9 +359,11 @@ fn test_stream_writes_chunked() {
 	assert output_view(s.out) == '5\r\nhello\r\n1a\r\nxxxxxxxxxxxxxxxxxxxxxxxxxx\r\na\r\ndata: hi\n\n\r\n9\r\n: a\n: b\n\n\r\n0\r\n\r\n'
 }
 
+const test_chunk_sizes = [1, 9, 10, 15, 16, 255, 256, 4095, 65536, 1 << 24]!
+
 fn test_chunk_sizes_in_hex() {
 	mut out := []u8{cap: 10}
-	for n in [1, 9, 10, 15, 16, 255, 256, 4095, 65536, 1 << 24] {
+	for n in test_chunk_sizes {
 		out.clear()
 		chunk_head(mut out, n)
 		assert output_view(out) == '${n:x}\r\n', n.str()
@@ -701,6 +713,8 @@ fn test_redirect() {
 	assert !out.contains('Set-Cookie') && out.starts_with('HTTP/1.1 302 ')
 }
 
+const test_missing_cookie_names = ['sess', 'session2', 'Theme', 'dark']!
+
 fn test_cookie_reads_every_cookie_header() {
 	c := get_with('Cookie: theme=dark; session=abc123 ;  empty=\r\nCookie: q="quoted v"; flag\r\n')!
 	assert c.cookie('theme')? == 'dark'
@@ -708,7 +722,7 @@ fn test_cookie_reads_every_cookie_header() {
 	assert c.cookie('empty')? == ''
 	assert c.cookie('q')? == 'quoted v'
 	assert c.cookie('flag')? == ''
-	for miss in ['sess', 'session2', 'Theme', 'dark'] {
+	for miss in test_missing_cookie_names {
 		if v := c.cookie(miss) {
 			assert false, '${miss} -> ${v}'
 		}
@@ -878,8 +892,10 @@ admin
 	assert page_of('{{^rows}}none{{/rows}}{{#admin}}x{{/admin}}', TPage{}) == 'none'
 }
 
+const test_invalid_templates = ['{{#rows}}', '{{/rows}}', '{{#a}}{{/b}}', '{{title', '{{}}']!
+
 fn test_bad_templates_fail_to_parse() {
-	for src in ['{{#rows}}', '{{/rows}}', '{{#a}}{{/b}}', '{{title', '{{}}'] {
+	for src in test_invalid_templates {
 		if _ := parse_template(src) {
 			assert false, src
 		}
@@ -1180,6 +1196,8 @@ fn rows_of(reply string) (Queried, string) {
 	return r, out.join('|')
 }
 
+const test_malformed_resp_frames = ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n']!
+
 fn test_resp_end() {
 	whole := ['+OK\r\n', '-ERR no\r\n', ':42\r\n', '$3\r\nabc\r\n', '$0\r\n\r\n', '$-1\r\n', '*-1\r\n',
 		'*0\r\n', '*2\r\n$1\r\na\r\n:7\r\n', '*2\r\n*1\r\n+x\r\n$-1\r\n']
@@ -1197,7 +1215,7 @@ fn test_resp_end() {
 	assert resp_end(b, 0) == 5
 	assert resp_end(b, 5) == b.len
 	// not RESP
-	for s in ['?x\r\n', '+a\rb\r\n', '$x\r\n', '$3\r\nabcde', '*z\r\n'] {
+	for s in test_malformed_resp_frames {
 		set_reply(mut b, s)
 		assert resp_end(b, 0) == -2, s
 	}
@@ -1251,10 +1269,12 @@ fn test_reply_decode() {
 	assert got == [KV{'a', 1}, KV{'b', 22}]
 }
 
+const test_truncated_resp_replies = ['*3\r\n$1\r\na\r\n', '*1\r\n*2\r\n$10\r\nab', '$9\r\nabc']!
+
 // A reply cut short is read as far as it goes, never past its end.
 fn test_reply_truncated() {
 	mut buf := []u8{}
-	for s in ['*3\r\n$1\r\na\r\n', '*1\r\n*2\r\n$10\r\nab', '$9\r\nabc'] {
+	for s in test_truncated_resp_replies {
 		set_reply(mut buf, s)
 		mut r := replied_from(buf)
 		mut n := 0

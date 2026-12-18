@@ -4,7 +4,7 @@ import os
 import v.cmdexec
 
 // UnchangedBuildLinkInputs are files that V itself reads for a build besides its
-// sources, for the receipt of an unchanged build (see v3_unchanged_build_prepare):
+// sources, for the receipt of an unchanged build (see v_unchanged_build_prepare):
 // the `files`, the `dirs` whose entries decide what is found, and the `missing`
 // paths where a file would be read if it appeared. `ok` is false when one of them
 // cannot be told, for the `reason`: then the build records no receipt.
@@ -17,7 +17,7 @@ mut:
 	reason  string
 }
 
-// v3_project_manifest_inputs returns what decides which V sources a build takes
+// v_project_manifest_inputs returns what decides which V sources a build takes
 // besides the directories of those sources: for each of them, the nearest `v.mod`
 // with the directory that holds it, the absent `v.mod` and `.v.mod.stop` of the
 // directories on the way to it, and the directories that its `subdirs` reach.
@@ -26,8 +26,8 @@ mut:
 // cache_gather_files); a receipt that skips the parser has to compare what selects
 // the sources instead. A directory inside the V checkout is no exception: a
 // project or an example there selects its sources with its own `v.mod`, and a
-// module of vlib reads the `v.mod` of its directory (v3_directory_user_files).
-fn v3_project_manifest_inputs(source_dirs []string) UnchangedBuildLinkInputs {
+// module of vlib reads the `v.mod` of its directory (v_directory_user_files).
+fn v_project_manifest_inputs(source_dirs []string) UnchangedBuildLinkInputs {
 	mut result := UnchangedBuildLinkInputs{}
 	mut seen := map[string]bool{}
 	mut seen_subdirs := map[string]bool{}
@@ -85,24 +85,24 @@ fn (mut result UnchangedBuildLinkInputs) add_subdir_tree(path string, mut seen m
 	}
 }
 
-// v3_receipt_lookup_path returns the path by which a build reads a file or lists
+// v_receipt_lookup_path returns the path by which a build reads a file or lists
 // a directory, made absolute but not resolved. A receipt records that path and
 // not where it leads: its signatures follow symbolic links (stat and open), so
 // they cover both the resolution and the contents, while a resolved path would
 // keep validating the old target of a link that came to point elsewhere.
-fn v3_receipt_lookup_path(path string) string {
+fn v_receipt_lookup_path(path string) string {
 	return if os.is_abs_path(path) { path } else { os.join_path_single(os.getwd(), path) }
 }
 
-// v3_path_is_below_one_of reports whether `path` is inside one of `dirs`.
-fn v3_path_is_below_one_of(path string, dirs []string) bool {
-	return dirs.any(v3_path_is_below(path, it))
+// v_path_is_below_one_of reports whether `path` is inside one of `dirs`.
+fn v_path_is_below_one_of(path string, dirs []string) bool {
+	return dirs.any(v_path_is_below(path, it))
 }
 
-// v3_pkgconfig_files returns the .pc files that the flags of `packages` come
+// v_pkgconfig_files returns the .pc files that the flags of `packages` come
 // from, following their requirements, and the directories pkg-config searches:
 // a .pc file added to an earlier one would be found instead.
-fn v3_pkgconfig_files(packages []string) UnchangedBuildLinkInputs {
+fn v_pkgconfig_files(packages []string) UnchangedBuildLinkInputs {
 	mut result := UnchangedBuildLinkInputs{}
 	if packages.len == 0 {
 		return result
@@ -114,7 +114,7 @@ fn v3_pkgconfig_files(packages []string) UnchangedBuildLinkInputs {
 	}
 	for dir in dirs {
 		if os.is_dir(dir) {
-			result.dirs << v3_receipt_lookup_path(dir)
+			result.dirs << v_receipt_lookup_path(dir)
 		}
 	}
 	mut pending := packages.clone()
@@ -132,7 +132,7 @@ fn v3_pkgconfig_files(packages []string) UnchangedBuildLinkInputs {
 			result.reason = 'pkg-config does not find ${name}'
 			return result
 		}
-		result.files << v3_receipt_lookup_path(pc_file)
+		result.files << v_receipt_lookup_path(pc_file)
 		for option in ['--print-requires', '--print-requires-private'] {
 			requires := cmdexec.run('pkg-config', [option, name])
 			if requires.exit_code != 0 {
@@ -151,9 +151,9 @@ fn v3_pkgconfig_files(packages []string) UnchangedBuildLinkInputs {
 	return result
 }
 
-// v3_pkgconfig_packages returns the package names that a `#pkgconfig` directive
+// v_pkgconfig_packages returns the package names that a `#pkgconfig` directive
 // asks for, without its options and version constraints.
-fn v3_pkgconfig_packages(raw string) []string {
+fn v_pkgconfig_packages(raw string) []string {
 	args := cmdexec.split_args(raw) or { return []string{} }
 	mut packages := []string{}
 	mut skip_version := false

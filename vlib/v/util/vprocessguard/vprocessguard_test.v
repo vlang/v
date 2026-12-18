@@ -172,3 +172,62 @@ fn test_cache_guard_checks_the_slot_and_executable() {
 	assert !cache_entry_matches('C:/tools/editor.exe', roots)
 	assert !cache_entry_matches('C:/tools/vmcp-backup/vmcp.exe', roots)
 }
+
+// The guard has to list a running process with whichever PowerShell PATH has, pwsh alone included.
+fn test_discover_outputs_works_with_each_powershell_on_path() ! {
+	$if !windows {
+		return
+	}
+	mut folders := []string{}
+	windows_powershell := os.join_path(os.getenv('SystemRoot'), 'System32', 'WindowsPowerShell',
+		'v1.0')
+	if os.is_file(os.join_path(windows_powershell, 'powershell.exe')) {
+		folders << windows_powershell
+	}
+	if pwsh := os.find_abs_path_of_executable('pwsh.exe') {
+		folders << os.dir(pwsh)
+	} else {
+		eprintln('> ${@FN}: pwsh.exe is not on PATH, so it is not tried')
+	}
+	assert folders.len > 0
+	folders << folders.join(os.path_delimiter)
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'vprocessguard_pwsh_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	program := os.join_path(root, 'guarded.exe')
+	os.cp(os.find_abs_path_of_executable('ping.exe')!, program)!
+	// This program shows what the guard prints, and is built while PATH still has a C compiler.
+	source := os.join_path(root, 'guard.v')
+	os.write_file(source, 'import v.util.vprocessguard
+
+found := vprocessguard.discover_outputs(arguments()[1..], vprocessguard.Options{})
+println("found \${found.len}")
+')!
+	guard := os.join_path(root, 'guard.exe')
+	build := os.exec([@VEXE, '-o', guard, source])
+	assert build.exit_code == 0, build.output
+	old_path := os.getenv('PATH')
+	defer { os.setenv('PATH', old_path, true) }
+	mut process := os.new_process(program)
+	process.set_args(['-n', '60', '127.0.0.1'])
+	process.set_redirect_stdio()
+	process.run()
+	defer {
+		process.signal_kill()
+		process.wait()
+		process.close()
+	}
+	assert process.is_alive()
+	for path in folders {
+		os.setenv('PATH', path, true)
+		found := discover_outputs([program], Options{})
+		assert found.map(it.pid) == [process.pid], path
+		assert discover_outputs([os.join_path(root, 'other.exe')], Options{}).len == 0, path
+	}
+	// Without any PowerShell the guard says so and finds nothing, and its caller goes on.
+	os.setenv('PATH', root, true)
+	result := os.exec([guard, program])
+	assert result.exit_code == 0, result.output
+	assert result.output.contains('neither powershell.exe nor pwsh.exe was found on PATH'), result.output
+	assert result.output.contains('found 0'), result.output
+}

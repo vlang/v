@@ -26,10 +26,16 @@ println(stack)
 - [x] Stack (LIFO)
 - [x] Queue (FIFO)
 - [x] Min heap (priority queue)
+- [x] Indexed priority queue
 - [x] Set
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] Segment tree (range queries and point updates)
+- [x] Fenwick tree (binary indexed tree)
+- [x] BiMap (bidirectional map)
+- [x] MultiMap (ordered values per key)
+- [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
 - [x] CRDT Conflict-free replicated data types (`datatypes.crdt`)
@@ -40,6 +46,17 @@ smallest of the item and heap contents; an empty heap returns the item unchanged
 `replace(item)` removes the existing minimum before inserting the item and errors on an empty
 heap. `nlargest(n, items)` and `nsmallest(n, items)` return sorted copies with at most `n`
 elements; nonpositive counts return an empty array.
+
+## Indexed priority queue
+
+`new_indexed_priority_queue[K, P]()` creates an empty minimum-priority queue with unique
+keys. Keys must be valid V map keys, and priorities must support `<` with a consistent
+total order; floating-point NaN priorities are unsupported. `push(key, priority)` inserts
+a new key and errors if it already exists. `priority(key) ?P` returns the current priority,
+and `update(key, priority)` changes it while restoring heap order and errors if the key is
+missing. `peek() !K` and `pop() !K` return the key with the smallest priority; `remove(key)`
+deletes a key and returns whether it was present. `contains(key)`, `len()`, `is_empty()`,
+and `clear()` complete the container API.
 
 ## Directed graphs
 
@@ -71,6 +88,83 @@ singletons first; it returns `true` only when two distinct sets were merged.
 `connected(a, b)` reports whether both present elements share a set and does not add
 missing elements. `find(element)` returns an optional representative and compresses
 the path to it. `clear()` removes all elements while keeping the structure usable.
+
+## Set
+
+`Set[T]` is a hash set backed by V's built-in map. Elements must be valid V map
+keys and are unique. `add(element)`, `add_all(elements)`, `remove(element)`,
+`exists(element)`, `len()`/`size()`, `is_empty()`, `clear()`, and `array()` cover
+basic membership and iteration; `array()` returns elements in insertion order.
+`pick() !T` returns an arbitrary element, `pop() !T` removes and returns one,
+and `rest() ![]T` returns all elements except the one returned by `pick()`; all
+three return an error on an empty set. `copy()` returns an independent copy
+(assigning a `Set` shares its backing map), and `==` compares membership.
+
+`@union(other)`, `intersection(other)`, and `- other` return new sets without
+mutating their operands. `is_subset_of(other)` reports whether the receiver is
+a subset of `other`, and `is_superset_of(other)` reports whether `other` is a
+subset of the receiver; both include equality. The legacy `subset(other)` method
+is kept for compatibility and reports whether `other` is a subset of the
+receiver (equivalent to `is_superset_of(other)`).
+
+## BiMap
+
+`new_bimap[K, V]()` creates an empty bidirectional map. Both keys and values must be valid
+V map keys and must be unique. `set(key, value)` preserves the bijection: rebinding an
+existing key to an unused value releases its old value, setting the same pair is a no-op,
+and a value already mapped to another key returns an error and leaves the map unchanged.
+`get(key) ?V` and `get_key(value) ?K` look up either direction, while `contains_key`,
+`contains_value`, `len`, and `is_empty` inspect the map. `delete(key) bool` and
+`delete_value(value) bool` remove both sides of the mapping, and `clear()` resets the map.
+`keys()` returns keys in insertion order, `values()` returns values in the corresponding
+key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
+
+## MultiMap
+
+`new_multimap[K, V]()` creates an empty map from keys to ordered lists of values.
+Keys must be valid V map key types; duplicate values for one key are preserved in
+insertion order and keys with no values are not stored. `add(key, value)` and
+`add_all(key, values)` append values, `get(key)` returns an independent copy of
+the values (or an empty array if absent), and `contains(key)`,
+`contains_value(key, value)`, `value_count(key)`, `len()` (total values),
+`key_count()`, `is_empty()`, and `keys()` (insertion order) inspect the map.
+`remove_one(key, value)` removes the first matching value and deletes the key
+when empty; `remove_all(key)` removes the key and returns its values. `clear()`
+resets the map, and `copy()` returns an independent copy of the map and all value
+lists.
+
+## SlotMap
+
+`new_slot_map[V]()` creates an empty generational arena storing values of type `V`.
+`insert(value) SlotKey` returns a stable handle; `get(key) ?V`, `contains(key)`,
+and `set(key, value) bool` access live entries. Removing an entry with
+`remove(key) ?V` returns its value and invalidates the handle; freed slots are
+reused by later inserts with an incremented generation, so stale handles never
+resolve to new values. `clear()` invalidates every existing handle while keeping
+the map reusable. `keys()` and `values()` return live entries in slot order, and
+`len()`/`is_empty()` inspect the size.
+
+## Segment tree
+
+`new_segment_tree[T](values, op)` builds a segment tree over `values` using an
+associative binary operation `op`. The operation is called in left-to-right
+order, so both commutative operations (`+`, min, max) and non-commutative ones
+(string concatenation) work. `len()` and `is_empty()` inspect the tree;
+`query(left, right)` returns the aggregate over the half-open range
+`[left, right)` and errors on empty or out-of-range intervals; `update(index,
+value)` replaces one element and recomputes ancestors, erroring on an invalid
+index. Construction is O(n), queries and updates are O(log n).
+
+## Fenwick tree
+
+`new_fenwick_tree[T](values)` builds a binary indexed tree over `values` in O(n)
+using O(n) storage; `T` must support `+`, `-`, and a zero value (signed integers
+and floats work). `len()` and `is_empty()` inspect the tree. `prefix_sum(end)`
+returns the sum of the half-open range `[0, end)`, `range_sum(left, right)`
+returns the sum over `[left, right)` (an empty range returns zero), and
+`point(index)` returns one element. `add(index, delta)` adds to an element and
+`update(index, value)` replaces it; all queries and updates are O(log n) and
+invalid bounds return errors.
 
 ## Ordered B-trees
 

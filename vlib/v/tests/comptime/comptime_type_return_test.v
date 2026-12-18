@@ -1,5 +1,4 @@
-@[comptime]
-fn word(bits int) type {
+comptime fn word(bits int) type {
 	if bits == 32 {
 		return u32
 	}
@@ -26,8 +25,7 @@ fn test_comptime_type_annotations() {
 	assert typeof(widen(u32(1))).name == 'u64'
 }
 
-@[comptime]
-fn packet_type() type {
+comptime fn packet_type() type {
 	return Packet
 }
 
@@ -40,8 +38,7 @@ fn test_comptime_named_type() {
 	assert m.packet.data == 17
 }
 
-@[comptime]
-fn choose_word[T](wide bool) type {
+comptime fn choose_word[T](wide bool) type {
 	return if wide { word(64) } else { T }
 }
 
@@ -70,16 +67,13 @@ fn test_type_requests_preserve_runtime_generic_branches() {
 	check_generic_value('ok')
 }
 
-@[comptime]
-fn point_type() type {
+comptime fn point_type() type {
 	return struct { x int }
 }
 
-@[comptime]
-fn labeled_type() type { return typeof(struct { label string }{}) }
+comptime fn labeled_type() type { return typeof(struct { label string }{}) }
 
-@[comptime]
-fn record_type(names []string) type {
+comptime fn record_type(names []string) type {
 	mut s := $struct()
 	for name in names {
 		s.add_field(name, int)
@@ -103,8 +97,7 @@ fn test_comptime_struct_types() {
 	assert sizeof(Pair) == sizeof(Single) + sizeof(int)
 }
 
-@[comptime]
-fn column_type[T](n int) type {
+comptime fn column_type[T](n int) type {
 	mut s := $struct()
 	for i in 0 .. n {
 		s.add_field('c_${i}', T)
@@ -112,8 +105,7 @@ fn column_type[T](n int) type {
 	return s
 }
 
-@[comptime]
-fn table_type() type {
+comptime fn table_type() type {
 	mut s := $struct()
 	s.add_field('item', column_type[u16](2))
 	return s
@@ -127,8 +119,7 @@ fn test_nested_generated_fields() {
 	assert sizeof(r.item.c_1) == 2
 }
 
-@[comptime]
-fn collection_type[A, B]() type {
+comptime fn collection_type[A, B]() type {
 	return struct {
 		items []B
 		keys map[string]A
@@ -148,8 +139,7 @@ fn test_generic_anonymous_return_substitutes_container_fields() {
 	assert c.keys['val'] == 23
 }
 
-@[comptime]
-fn wrapped_type[T]() type {
+comptime fn wrapped_type[T]() type {
 	return typeof(struct { value T }{})
 }
 

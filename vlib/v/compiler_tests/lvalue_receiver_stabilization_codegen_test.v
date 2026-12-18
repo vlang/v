@@ -3,10 +3,10 @@ import v.cmdexec
 import v.tempname
 
 fn test_lvalue_receiver_stabilization_finishes_after_one_redispatch() {
-	root := os.join_path(os.vtmp_dir(), 'v3_lvalue_stabilization_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_lvalue_stabilization_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_lvalue_stabilization.v')
+	src := os.join_path(root, 'v_lvalue_stabilization.v')
 	os.write_file(src, 'module main
 
 struct First {}
@@ -59,7 +59,7 @@ fn main() {
 	println(update_index(First{}))
 }
 ') or { panic(err) }
-	bin := os.join_path(root, 'v3_lvalue_stabilization')
+	bin := os.join_path(root, 'v_lvalue_stabilization')
 	compile := cmdexec.run_in_merged_with_env(@VEXE, ['-no-parallel', src, '-b', 'c', '-o', bin], '', {
 		'VFLAGS': ''
 	})

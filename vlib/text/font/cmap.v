@@ -829,8 +829,10 @@ fn (c &Cmap) lookup_format4(cp u32) ?u16 {
 // could only return the zero the fallthrough already gives. lookup_glyph is a
 // pure read of immutable cmap tables, so the two passes cannot disagree.
 pub fn glyph_index_for(cmaps []Cmap, cp u32) u16 {
-	for c in cmaps {
-		if g := c.lookup_glyph(cp) {
+	// Indexed, not `for c in cmaps`: under -ownership the loop variable is a
+	// deep copy of the subtable, made for every codepoint looked up.
+	for i in 0 .. cmaps.len {
+		if g := cmaps[i].lookup_glyph(cp) {
 			if g != 0 {
 				return g
 			}

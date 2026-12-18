@@ -12,7 +12,7 @@ fn write_tmpl_parallel_file(root string, relative_path string, content string) !
 // generated functions. A parallel parse of the module must not report the
 // generated names as invalid user identifiers.
 fn test_typed_template_partials_compile_in_parallel_parse() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_html_parallel_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_html_parallel_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}

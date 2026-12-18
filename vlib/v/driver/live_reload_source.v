@@ -3,7 +3,7 @@ module driver
 import os
 import v.flat
 
-fn v3_v_string_literal(s string) string {
+fn v_v_string_literal(s string) string {
 	mut out := '"'
 	for ch in s {
 		if ch == `\\` {
@@ -26,7 +26,7 @@ fn v3_v_string_literal(s string) string {
 	return out
 }
 
-fn v3_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild_opts []string) string {
+fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild_opts []string) string {
 	mut cur_file := ''
 	mut live_mangled := []string{}
 	mut seen := map[string]bool{}
@@ -109,7 +109,7 @@ fn v3_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuil
 	mut unchanged_checks := []string{}
 	for idx, path in source_files {
 		stamp := if idx == 0 { 'live_mtime' } else { 'live_mtime_${idx}' }
-		out += '__global ${stamp} i64 = os.file_last_mod_unix(${v3_v_string_literal(path)})\n'
+		out += '__global ${stamp} i64 = os.file_last_mod_unix(${v_v_string_literal(path)})\n'
 		unchanged_checks << 'live_nm_${idx} == ${stamp}'
 	}
 	for idx, m in live_mangled {
@@ -122,11 +122,11 @@ fn v3_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuil
 		}
 		out += '\n__global live_${storage} LiveFn_${m} = ${live_source_names[idx]}\n'
 	}
-	out += 'const live_command_prefix = ${v3_v_string_literal(os.quoted_path(vexe) + ' ' + opts_str)}\n'
-	out += 'const live_quoted_source = ${v3_v_string_literal(os.quoted_path(source_file))}\n\n'
+	out += 'const live_command_prefix = ${v_v_string_literal(os.quoted_path(vexe) + ' ' + opts_str)}\n'
+	out += 'const live_quoted_source = ${v_v_string_literal(os.quoted_path(source_file))}\n\n'
 	out += 'fn live_reload_check() {\n'
 	for idx, path in source_files {
-		out += '\tlive_nm_${idx} := os.file_last_mod_unix(${v3_v_string_literal(path)})\n'
+		out += '\tlive_nm_${idx} := os.file_last_mod_unix(${v_v_string_literal(path)})\n'
 	}
 	out += '\tif ${unchanged_checks.join(' && ')} { return }\n\tif live_disabled { return }\n\tmut live_ok := true\n'
 	for m in live_mangled {
@@ -203,7 +203,7 @@ fn v3_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuil
 	return out
 }
 
-fn v3_live_reload_os_shim(target_os string) string {
+fn v_live_reload_os_shim(target_os string) string {
 	mut out := ''
 	match target_os {
 		'macos' {

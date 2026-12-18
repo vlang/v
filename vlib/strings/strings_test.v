@@ -1,4 +1,4 @@
-import strings { center, contains_rune, cut, cut_last, cut_prefix, cut_suffix, equal_fold, indent, last_index_any, pad_left, pad_right, split_after, zfill }
+import strings { center, contains_rune, count_rune, cut, cut_last, cut_prefix, cut_suffix, equal_fold, fields_func, indent, index_rune, last_index_any, last_index_rune, pad_left, pad_right, split_after, to_valid_utf8, zfill }
 
 fn test_repeat() {
 	assert strings.repeat(`x`, 10) == 'xxxxxxxxxx'
@@ -236,11 +236,18 @@ fn test_builder_reuse_as_plain_u8_array_takes_over_the_buffer() {
 	}
 }
 
+const append_initial_capacities = [0, 4096]!
+const append_copy_sizes = [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65]!
+
 fn test_builder_append_copy_boundaries() {
-	for initial_cap in [0, 4096] {
+	mut expected_len := 0
+	for size in append_copy_sizes {
+		expected_len += 2 * size
+	}
+	for initial_cap in append_initial_capacities {
 		mut b := strings.new_builder(initial_cap)
-		mut expected := []u8{}
-		for size in [0, 1, 2, 3, 4, 7, 8, 15, 16, 31, 32, 63, 64, 65] {
+		mut expected := []u8{cap: expected_len}
+		for size in append_copy_sizes {
 			payload := []u8{len: size, init: u8(index)}
 			b.write_string(payload.bytestr())
 			expected << payload
@@ -262,8 +269,10 @@ fn test_builder_append_exact_capacity_then_grows() {
 	assert b.str() == 'abcdefg'
 }
 
+const self_append_capacities = [6, 7, 32]!
+
 fn test_builder_append_borrows_own_buffer() {
-	for initial_cap in [6, 7, 32] {
+	for initial_cap in self_append_capacities {
 		mut b := strings.new_builder(initial_cap)
 		b.write_string('abcdef')
 		assert b.cap == initial_cap
@@ -492,9 +501,11 @@ fn test_spart() {
 	}
 }
 
+const empty_builder_offsets = [-1, 0, 1, 99]!
+
 fn test_empty_builder() {
 	mut b := strings.new_builder(0)
-	for n in [-1, 0, 1, 99] {
+	for n in empty_builder_offsets {
 		b.go_back(n)
 		assert b.len == 0
 		assert b.cut_last(n) == ''
@@ -580,8 +591,10 @@ fn test_transfer_to_empty_target_exchanges_storage() {
 	}
 }
 
+const transfer_target_capacities = [2, 128]!
+
 fn test_transfer_appends_and_reuses_source_capacity() {
-	for capacity in [2, 128] {
+	for capacity in transfer_target_capacities {
 		mut source := strings.new_builder(32)
 		mut target := strings.new_builder(capacity)
 		source.write_string('a\x00b')
@@ -605,12 +618,14 @@ fn test_transfer_appends_and_reuses_source_capacity() {
 	}
 }
 
+const self_transfer_inputs = ['', 'hello']!
+
 fn test_transfer_empty_source_and_self_leave_storage_unchanged() {
 	mut source := strings.new_builder(32)
 	mut target := strings.new_builder(16)
 	source_data := source.data
 	target_data := target.data
-	for text in ['', 'hello'] {
+	for text in self_transfer_inputs {
 		target.write_string(text)
 		source.transfer_to(mut target)
 		target.transfer_to(mut target)
@@ -626,10 +641,12 @@ fn test_transfer_empty_source_and_self_leave_storage_unchanged() {
 	}
 }
 
+const offset_alias_capacities = [6, 64]!
+
 // Keep the intentional aliases even when these tests run with autofree.
 @[manualfree]
 fn test_transfer_alias_with_offset_detaches_before_growth() {
-	for capacity in [6, 64] {
+	for capacity in offset_alias_capacities {
 		mut target := strings.new_builder(capacity)
 		target.write_string('abcdef')
 		// Borrow the target header explicitly; drop also changes the data pointer.
@@ -650,9 +667,11 @@ fn test_transfer_alias_with_offset_detaches_before_growth() {
 	}
 }
 
+const transfer_slice_modes = [false, true]!
+
 @[manualfree]
 fn test_transfer_slice_aliases_preserve_other_views() {
-	for source_is_slice in [false, true] {
+	for source_is_slice in transfer_slice_modes {
 		mut backing := 'abcdef'.bytes()
 		mut source := strings.new_builder(0)
 		mut target := strings.new_builder(0)
@@ -700,7 +719,7 @@ fn test_transfer_to_empty_slice_preserves_storage_metadata() {
 
 @[manualfree]
 fn test_transfer_to_empty_alias_does_not_reuse_shared_storage() {
-	for use_slice in [false, true] {
+	for use_slice in transfer_slice_modes {
 		mut source := strings.new_builder(32)
 		source.write_string('abcdef')
 		mut target := strings.new_builder(0)
@@ -1196,21 +1215,27 @@ fn lev_bytes(n int, alphabet int, mut rng LevRng) string {
 	return bytes.bytestr()
 }
 
+const lev_left_lengths = [0, 1, 7, 8, 9, 31, 32, 63, 64, 65, 66, 95, 96, 97, 127, 128, 129, 191,
+	192, 193, 255, 256, 257, 511, 512, 513]!
+const lev_right_lengths = [0, 1, 8, 9, 63, 64, 65, 127, 128, 129, 257, 513]!
+const lev_alphabet_sizes = [2, 26, 256]!
+
 fn test_levenshtein_adaptive_boundaries() {
 	mut rng := LevRng{ state: 0x345678abcd }
-	for m in [0, 1, 7, 8, 9, 31, 32, 63, 64, 65, 66, 95, 96, 97, 127, 128, 129, 191, 192, 193,
-		255, 256, 257, 511, 512, 513] {
-		for n in [0, 1, 8, 9, 63, 64, 65, 127, 128, 129, 257, 513] {
-			for alphabet in [2, 26, 256] {
+	for m in lev_left_lengths {
+		for n in lev_right_lengths {
+			for alphabet in lev_alphabet_sizes {
 				lev_check(lev_bytes(m, alphabet, mut rng), lev_bytes(n, alphabet, mut rng))
 			}
 		}
 	}
 }
 
+const lev_wavefront_lengths = [96, 128, 129, 256, 1024]!
+
 fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	mut rng := LevRng{ state: 0x3485abcd }
-	for n in [96, 128, 129, 256, 1024] {
+	for n in lev_wavefront_lengths {
 		a := lev_bytes(n, 256, mut rng)
 		for edits in 0 .. 13 {
 			mut b := a.bytes()
@@ -1229,11 +1254,14 @@ fn test_levenshtein_adaptive_wavefront_and_bytes() {
 	lev_check([u8(0), 255, 128, 1].bytestr(), [u8(0), 128, 255, 1].bytestr())
 }
 
+const lev_edit_lengths = [128, 256, 1024, 4096]!
+const lev_edit_counts = [9, 16, 32, 64, 96, 128]!
+
 fn test_levenshtein_intermediate_edits() {
 	mut rng := LevRng{ state: 0x45981f4d }
-	for n in [128, 256, 1024, 4096] {
+	for n in lev_edit_lengths {
 		a := lev_bytes(n, 256, mut rng)
-		for edits in [9, 16, 32, 64, 96, 128] {
+		for edits in lev_edit_counts {
 			if edits > n { continue }
 			mut b := a.bytes()
 			for i in 0 .. edits {
@@ -1245,19 +1273,25 @@ fn test_levenshtein_intermediate_edits() {
 	}
 }
 
+const lev_affix_lengths = [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129]!
+
 fn test_levenshtein_wide_affix_boundaries() {
 	mut rng := LevRng{ state: 0xf1e72 }
-	for n in [0, 1, 7, 8, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129] {
+	for n in lev_affix_lengths {
 		prefix := lev_bytes(n, 256, mut rng)
 		suffix := lev_bytes(n + 1, 256, mut rng)
-		lev_check(prefix + 'a' + suffix, prefix + 'b' + suffix)
-		lev_check(prefix + 'ab' + suffix, prefix + 'x' + suffix)
-		lev_check(prefix + 'a' + suffix, prefix + 'ab' + suffix)
+		with_a := prefix + 'a' + suffix
+		with_ab := prefix + 'ab' + suffix
+		lev_check(with_a, prefix + 'b' + suffix)
+		lev_check(with_ab, prefix + 'x' + suffix)
+		lev_check(with_a, with_ab)
 	}
 }
 
+const lev_mask_alphabet_sizes = [31, 32]!
+
 fn test_levenshtein_mask_table_boundary() {
-	for alphabet in [31, 32] {
+	for alphabet in lev_mask_alphabet_sizes {
 		mut a := []u8{len: 1025}
 		mut b := []u8{len: 1031}
 		for i in 0 .. a.len {
@@ -1273,7 +1307,7 @@ fn test_levenshtein_mask_table_boundary() {
 fn check_pairs(words []string) {
 	before := words.clone()
 	got := strings.levenshtein_pairs(words) or { panic(err) }
-	mut expected := []int{}
+	mut expected := []int{cap: words.len * (words.len - 1) / 2}
 	for i, a in words {
 		for j in i + 1 .. words.len {
 			expected << strings.levenshtein_distance(a, words[j])
@@ -1292,10 +1326,12 @@ fn test_levenshtein_pairs_order_and_bytes() {
 	check_pairs([all, all.reverse(), all[1..], '', all[..64], all[64..], all.repeat(5)])
 }
 
+const lev_pair_lengths = [65, 1, 63, 127, 128, 129, 64, 7, 8, 9, 17, 18, 255, 256, 257, 1023, 1024,
+	1025, 1026, 130, 66, 67, 75, 90, 99, 100, 103, 111, 2, 3, 4, 5, 6]!
+
 fn test_levenshtein_pairs_batches_and_carries() {
-	mut words := []string{}
-	for n in [65, 1, 63, 127, 128, 129, 64, 7, 8, 9, 17, 18, 255, 256, 257, 1023, 1024, 1025, 1026,
-		130, 66, 67, 75, 90, 99, 100, 103, 111, 2, 3, 4, 5, 6] {
+	mut words := []string{cap: lev_pair_lengths.len}
+	for n in lev_pair_lengths {
 		words << []u8{len: n, init: u8((index * 17 + n) % 7)}.bytestr()
 	}
 	check_pairs(words)
@@ -1311,7 +1347,8 @@ fn test_levenshtein_pairs_count_overflow() {
 }
 
 fn test_levenshtein_pairs_partial_batches() {
-	mut words := []string{}
+	// 67 generated words followed by seven extra entries.
+	mut words := []string{cap: 67 + 7}
 	for n in 2 .. 69 {
 		words << []u8{len: n, init: u8((index + n) % 3)}.bytestr()
 	}
@@ -1351,13 +1388,15 @@ fn test_last_index_any() {
 	assert last_index_any('a.b.c', '.') == 3
 }
 
+const last_index_byte_counts = [1, 2, 4, 5, 8, 16, 31, 64, 256]!
+
 fn test_last_index_any_all_byte_values() {
 	mut bytes := []u8{len: 256}
 	for i in 0 .. bytes.len {
 		bytes[i] = u8(i)
 	}
 	source := bytes.bytestr()
-	for count in [1, 2, 4, 5, 8, 16, 31, 64, 256] {
+	for count in last_index_byte_counts {
 		assert last_index_any(source, bytes[..count].bytestr()) == count - 1
 		assert last_index_any(source, bytes[256 - count..].bytestr()) == 255
 	}
@@ -1397,6 +1436,71 @@ fn test_text_ops_boundaries_and_unicode_contracts() {
 	assert !contains_rune('é', `ø`)
 	assert equal_fold('Vé', 'vé')
 	assert !equal_fold('VÉ', 'vé')
+}
+
+fn test_fields_func() {
+	f := fn (r rune) bool {
+		return r == `,`
+	}
+	assert fields_func('a,b,,c', f) == ['a', 'b', 'c']
+	assert fields_func(',,', f) == []string{}
+	assert fields_func('', f) == []string{}
+}
+
+fn test_fields_func_decodes_runes() {
+	f := fn (r rune) bool {
+		return r == `é`
+	}
+	assert fields_func('uév', f) == ['u', 'v']
+	f_c3 := fn (r rune) bool {
+		return r == rune(0xc3)
+	}
+	assert fields_func('é', f_c3) == ['é']
+}
+
+fn test_count_rune() {
+	assert count_rune('hello', `l`) == 2
+	assert count_rune('日本日', `日`) == 2
+	assert count_rune('', `a`) == 0
+}
+
+fn test_index_rune() {
+	assert index_rune('hello', `e`) == 1
+	assert index_rune('hello', `z`) == -1
+	assert index_rune('héllo', `é`) == 1
+}
+
+fn test_last_index_rune() {
+	assert last_index_rune('hello', `l`) == 3
+	assert last_index_rune('hello', `z`) == -1
+	assert last_index_rune('héllo', `l`) == 4
+}
+
+fn test_index_rune_tracks_consumed_bytes() {
+	ss := [u8(0xff), 0x61].bytestr()
+	assert index_rune(ss, `a`) == 1
+	assert last_index_rune(ss, `a`) == 1
+}
+
+fn test_to_valid_utf8() {
+	assert to_valid_utf8('abc', '') == 'abc'
+	assert to_valid_utf8('café', '?') == 'café'
+	assert to_valid_utf8('', '?') == ''
+}
+
+fn test_to_valid_utf8_preserves_valid_sequences() {
+	s := [u8(0x63), 0x61, 0x66, 0xc3, 0xa9, 0xff, 0xe9, 0x9b, 0xaa].bytestr()
+	want := [u8(0x63), 0x61, 0x66, 0xc3, 0xa9, u8(`?`), 0xe9, 0x9b, 0xaa].bytestr()
+	assert to_valid_utf8(s, '?') == want
+}
+
+fn test_to_valid_utf8_replaces_each_invalid_run_once() {
+	// Like Go's strings.ToValidUTF8, a run of invalid bytes gets one replacement.
+	assert to_valid_utf8([u8(0xff), 0xfe, 0x61].bytestr(), '?') == '?a'
+	assert to_valid_utf8([u8(0xe9), 0x9b].bytestr(), '?') == '?', 'truncated sequence'
+	assert to_valid_utf8([u8(0xed), 0xa0, 0x80].bytestr(), '?') == '?', 'surrogate'
+	assert to_valid_utf8([u8(0x61), 0xff, 0x62, 0xfe, 0xfd].bytestr(), '\uFFFD') == 'a\uFFFDb\uFFFD'
+	assert to_valid_utf8([u8(0xff), 0xc3, 0xa9, 0xff].bytestr(), '') == 'é'
 }
 
 fn test_cut() {
@@ -1510,8 +1614,10 @@ fn test_cut_empty_inputs_and_boundaries() {
 	assert a5 == ''
 }
 
+const empty_affix_inputs = ['', 'abc']!
+
 fn test_cut_empty_affixes() {
-	for s in ['', 'abc'] {
+	for s in empty_affix_inputs {
 		without_prefix, has_prefix := cut_prefix(s, '')
 		assert has_prefix
 		assert without_prefix == s
@@ -1521,24 +1627,27 @@ fn test_cut_empty_affixes() {
 	}
 }
 
+const whole_affix_inputs = ['abc', 'café']!
+
 fn test_cut_affixes_match_whole_strings_and_remove_once() {
-	for s in ['abc', 'café'] {
+	for s in whole_affix_inputs {
 		without_prefix, has_prefix := cut_prefix(s, s)
 		assert has_prefix
 		assert without_prefix == ''
 		without_suffix, has_suffix := cut_suffix(s, s)
 		assert has_suffix
 		assert without_suffix == ''
-		prefix_once, prefix_found := cut_prefix(s + s, s)
+		doubled := s + s
+		prefix_once, prefix_found := cut_prefix(doubled, s)
 		assert prefix_found
 		assert prefix_once == s
-		suffix_once, suffix_found := cut_suffix(s + s, s)
+		suffix_once, suffix_found := cut_suffix(doubled, s)
 		assert suffix_found
 		assert suffix_once == s
-		long_prefix, no_prefix := cut_prefix(s, s + s)
+		long_prefix, no_prefix := cut_prefix(s, doubled)
 		assert !no_prefix
 		assert long_prefix == s
-		long_suffix, no_suffix := cut_suffix(s, s + s)
+		long_suffix, no_suffix := cut_suffix(s, doubled)
 		assert !no_suffix
 		assert long_suffix == s
 	}
@@ -1636,8 +1745,10 @@ fn test_pad_unicode() {
 	assert zfill('😀', 4) == '000😀'
 }
 
+const short_padding_widths = [-10, 0, 1, 2]!
+
 fn test_padding_nonpositive_and_short_widths() {
-	for width in [-10, 0, 1, 2] {
+	for width in short_padding_widths {
 		assert pad_left('é😀', width, '界') == 'é😀'
 		assert pad_right('é😀', width, '界') == 'é😀'
 		assert center('é😀', width, '界') == 'é😀'
@@ -1675,8 +1786,10 @@ fn test_zfill_sign_and_unicode() {
 	assert zfill('--42', 6) == '-00-42'
 }
 
+const zfill_signs = [u8(`+`), u8(`-`)]!
+
 fn test_zfill_preserves_body_bytes_after_sign() {
-	for sign in [u8(`+`), u8(`-`)]! {
+	for sign in zfill_signs {
 		input := [sign, u8(0xff), u8(0)].bytestr()
 		expected := [sign, u8(`0`), u8(`0`), u8(0xff), u8(0)].bytestr()
 		assert zfill(input, 5) == expected

@@ -72,3 +72,6 @@ division operation. Zero divisors follow ordinary integer division behavior.
 values, and clamp an unrepresentable result to the type maximum.
 `gcd_many(values)` computes the common divisor before applying that clamp; its empty result is zero.
 `lcm_many(values)` returns one for an empty input and zero when any element is zero.
+`log1mexp(x)` computes `log(1 - exp(x))` for `x <= 0` without catastrophic cancellation, using
+`expm1` above `-ln(2)` and `log1p` below. Zero maps to `-inf`, `-inf` maps to `+0`, and positive
+or NaN inputs return NaN.

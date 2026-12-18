@@ -149,6 +149,18 @@ pub fn qpack_decode(src []u8, mut out []u8, mut fs Fields, max_size int) int {
 	return if over { qpack_too_large } else { qpack_ok }
 }
 
+// qpack_int appends v as a QPACK prefixed integer (n prefix bits, the high bits of the
+// first byte from flags), for the encoder stream and dynamic table references.
+pub fn qpack_int(mut out []u8, flags u8, n int, v int) {
+	write_int(mut out, flags, n, v)
+}
+
+// qpack_read_int reads a prefixed integer at src[p]: its value and the position after
+// it, or -1 when it is cut short or too large.
+pub fn qpack_read_int(src []u8, p int, n int) (int, int) {
+	return read_int(src, p, n)
+}
+
 // qpack_begin starts a field section: Required Insert Count 0 and Base 0.
 pub fn qpack_begin(mut out []u8) {
 	out << u8(0)
@@ -157,12 +169,14 @@ pub fn qpack_begin(mut out []u8) {
 
 // qpack_field appends one field line: the static entry when it holds the field, a
 // reference to a static name with the value as a literal, or both as literals. The
-// name is written lowercased, as HTTP/3 requires.
+// name is written lowercased, as HTTP/3 requires; literals are Huffman coded when
+// that is shorter.
 pub fn qpack_field(mut out []u8, name string, value string) {
 	mut name_idx := -1
 	for i in 0 .. qpack_static_len {
 		if name.len == qpack_names[i].len && eq_fold(name, qpack_names[i]) {
-			if value == qpack_values[i] {
+			if value == qpack_values[i]
+				|| (i >= qpack_ct_first && i <= qpack_ct_last && media_eq(value, qpack_values[i])) {
 				write_int(mut out, 0xc0, 6, i)
 				return
 			}
@@ -174,14 +188,54 @@ pub fn qpack_field(mut out []u8, name string, value string) {
 	if name_idx >= 0 {
 		write_int(mut out, 0x50, 4, name_idx)
 	} else {
-		write_int(mut out, 0x20, 3, name.len)
-		for k in 0 .. name.len {
-			c := name[k]
-			out << if c >= `A` && c <= `Z` { c + 32 } else { c }
+		qpack_put_str(mut out, 0x20, 3, name, true)
+	}
+	qpack_put_str(mut out, 0, 7, value, false)
+}
+
+// the content-type entries of the static table
+const qpack_ct_first = 44
+const qpack_ct_last = 54
+
+// qpack_put_str appends the string literal s with an n-bit length prefix whose high
+// bits come from flags and whose Huffman flag is the bit above it, lowercased when
+// fold is set.
+fn qpack_put_str(mut out []u8, flags u8, n int, s string, fold bool) {
+	h := huff_size(s, fold)
+	if h < s.len {
+		write_int(mut out, flags | u8(1 << n), n, h)
+		huff_encode(mut out, s, fold)
+		return
+	}
+	write_int(mut out, flags, n, s.len)
+	if !fold {
+		unsafe { out.push_many(s.str, s.len) }
+		return
+	}
+	for k in 0 .. s.len {
+		out << fold_byte(s[k], true)
+	}
+}
+
+// media_eq is whether the media types a and b are the same but for the optional
+// whitespace after a ';' (RFC 9110 8.3.1): text/plain; charset=utf-8 is static entry 54.
+fn media_eq(a string, b string) bool {
+	mut i := 0
+	mut j := 0
+	for i < a.len && j < b.len && a[i] == b[j] {
+		semi := a[i] == `;`
+		i++
+		j++
+		if semi {
+			for i < a.len && (a[i] == ` ` || a[i] == `\t`) {
+				i++
+			}
+			for j < b.len && (b[j] == ` ` || b[j] == `\t`) {
+				j++
+			}
 		}
 	}
-	write_int(mut out, 0, 7, value.len)
-	unsafe { out.push_many(value.str, value.len) }
+	return i == a.len && j == b.len
 }
 
 // eq_fold is whether a equals the lowercase b, ASCII case folded (same lengths).

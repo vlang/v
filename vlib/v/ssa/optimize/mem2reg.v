@@ -362,7 +362,13 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 		}
 	}
 	if elem != 0 && m.type_store.types[elem].kind == .array_t { return false }
-	single_store := elem != 0 && m.type_store.types[elem].kind in [.ptr_t, .struct_t]
+	// ARM64 promotes reassigned pointer locals like scalars, so loop cursors
+	// such as `p = p.next` live in registers. Structs keep the single-store rule.
+	ptr_local := elem != 0 && m.type_store.types[elem].kind == .ptr_t
+	if ptr_local && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
+		return false
+	}
+	single_store := elem != 0 && m.type_store.types[elem].kind == .struct_t
 	if single_store && (m.target.arch != 'arm64' || m.instrs[alloc.index].operands.len != 0) {
 		return false
 	}
@@ -379,12 +385,17 @@ fn is_promotable(m &ssa.Module, alloc_id int, entry bool, position int) bool {
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
-				if instr.operands.len == 0 || instr.operands[0] != alloc_id || (single_store && user.typ != elem) {
+				if instr.operands.len == 0 || instr.operands[0] != alloc_id
+					|| ((single_store || ptr_local) && user.typ != elem) {
 					return false
 				}
 			}
 			.store {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
+					return false
+				}
+				if ptr_local && (instr.operands.len != 2 || instr.operands[0] == alloc_id
+					|| m.values[instr.operands[0]].typ != elem) {
 					return false
 				}
 				if single_store {

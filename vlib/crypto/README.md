@@ -26,7 +26,7 @@ system's cryptographically secure random source and can return an error. The sep
   `blake3`, `ripemd160`.
 - MACs and key derivation: `hmac`, `hkdf`, `pbkdf2`, `scrypt`, `bcrypt`,
   `argon2`.
-- Public key cryptography and certificates: `ecdsa`, `ed25519`, `x509`, `pem`.
+- Public key cryptography and certificates: `ecdsa`, `ed25519`, `x25519`, `x509`, `pem`.
 - Authentication: `scram`.
 - Randomness and constant-time helpers: `rand`, `subtle`.
 

@@ -4,7 +4,7 @@ import v.pref
 import v.types
 
 fn check_diagnostic_project(name string, files map[string]string, diagnostic_rels []string) []types.TypeError {
-	root := os.join_path(os.temp_dir(), 'v3_checker_diagnostic_files_${name}_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_checker_diagnostic_files_${name}_${os.getpid()}')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}

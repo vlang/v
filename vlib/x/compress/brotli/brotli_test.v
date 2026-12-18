@@ -32,8 +32,13 @@ struct RoundtripCase {
 	data []u8
 }
 
+fn fixture_bytes(text string) []u8 {
+	// The tests only read these views of string literals.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_decompress_respects_max_output_size() {
-	plain := 'hello hello hello hello'.bytes()
+	plain := fixture_bytes('hello hello hello hello')
 	compressed := compress(plain, CompressParams{})!
 	exact := decompress(compressed, DecompressParams{
 		max_output_size: u64(plain.len)
@@ -216,10 +221,10 @@ fn test_trivial_roundtrip_stress_sizes() {
 
 fn test_compress_options() {
 	data := repeated_input('option-aware Brotli payload ', 32)
-	commented := compress(data, comment: 'test comment'.bytes(), large_window: 25)!
-	assert decompress(commented, comment: 'test comment'.bytes())! == data
+	commented := compress(data, comment: fixture_bytes('test comment'), large_window: 25)!
+	assert decompress(commented, comment: fixture_bytes('test comment'))! == data
 	assert decompress(compress(data, large_window: 25)!)! == data
-	dictionary := 'custom dictionary payload'.bytes()
+	dictionary := fixture_bytes('custom dictionary payload')
 	dictionary_compressed := compress(dictionary, dictionary: dictionary)!
 	assert dictionary_compressed.len < dictionary.len
 	assert decompress(dictionary_compressed, dictionary: dictionary)! == dictionary
@@ -281,7 +286,7 @@ fn test_cost_based_lz_roundtrip() {
 }
 
 fn test_concatenated_streams_share_output_limit() {
-	plain := 'first stream'.bytes()
+	plain := fixture_bytes('first stream')
 	mut streams := compress(plain)!
 	params := DecompressParams{
 		concatenated:    true
@@ -289,7 +294,7 @@ fn test_concatenated_streams_share_output_limit() {
 	}
 	streams << u8(6) // An empty stream still fits the exhausted budget.
 	assert decompress(streams, params)! == plain
-	streams << compress('extra'.bytes())!
+	streams << compress(fixture_bytes('extra'))!
 	if _ := decompress(streams, params) {
 		assert false, 'a non-empty stream must respect the remaining output limit'
 	} else {
@@ -298,10 +303,10 @@ fn test_concatenated_streams_share_output_limit() {
 }
 
 fn test_concatenated_decompression() {
-	mut combined := compress('first stream'.bytes())!
-	second := compress('second stream'.bytes())!
+	mut combined := compress(fixture_bytes('first stream'))!
+	second := compress(fixture_bytes('second stream'))!
 	combined << second
-	assert decompress(combined, concatenated: true)! == 'first streamsecond stream'.bytes()
+	assert decompress(combined, concatenated: true)! == fixture_bytes('first streamsecond stream')
 	if _ := decompress(combined) {
 		assert false
 	}
@@ -652,7 +657,7 @@ fn test_decompress_rejects_invalid_copy_distance() {
 }
 
 fn test_small_alphabet_compressed_meta_block_roundtrip() {
-	data := 'ABCDABACABADABCDABACABAD'.bytes()
+	data := fixture_bytes('ABCDABACABADABCDABACABAD')
 	mut w := new_small_stream_writer()
 	write_small_alphabet_compressed_meta_block(mut w, data,
 		[int(`A`), int(`B`), int(`C`), int(`D`)], true)!
@@ -837,7 +842,7 @@ fn test_decompress_rejects_truncated_meta_block_length() {
 }
 
 fn test_decompress_rejects_invalid_stream() {
-	if _ := decompress('not brotli'.bytes()) {
+	if _ := decompress(fixture_bytes('not brotli')) {
 		assert false
 	}
 }
@@ -978,7 +983,7 @@ fn test_json_like_quality_five_size_and_roundtrip() {
 }
 
 fn test_short_input_compares_uncompressed_candidate() {
-	data := 'tiny Brotli input'.bytes()
+	data := fixture_bytes('tiny Brotli input')
 	compressed := compress(data, quality: 5, window_size: 22)!
 	mut writer := new_compressor_writer(data.len, 22, false, []u8{})
 	write_uncompressed_meta_block(mut writer, data, true)
@@ -1143,7 +1148,7 @@ fn test_metadata_block_zero_skip_is_skipped() {
 }
 
 fn test_zero_skip_then_data_roundtrip() {
-	data := 'zero skip'.bytes()
+	data := fixture_bytes('zero skip')
 	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 0, false)
 	write_uncompressed_meta_block(mut w, data, true)
@@ -1163,7 +1168,7 @@ fn test_metadata_block_large_skip_is_skipped() {
 }
 
 fn test_metadata_block_then_data_roundtrip() {
-	data := 'after meta'.bytes()
+	data := fixture_bytes('after meta')
 	mut w := new_small_stream_writer()
 	write_metadata_skip_block(mut w, 1, false)
 	w.write_bytes(metadata_byte)
@@ -1248,13 +1253,13 @@ fn test_last_uncompressed_meta_block_rejects_truncated_payload() {
 
 fn test_multi_block_uncompressed_roundtrip() {
 	blocks := [
-		'hello '.bytes(),
-		'world'.bytes(),
+		fixture_bytes('hello '),
+		fixture_bytes('world'),
 	]!
 	mut w := new_small_stream_writer()
 	write_uncompressed_meta_block(mut w, blocks[0], false)
 	write_uncompressed_meta_block(mut w, blocks[1], true)
-	assert decompress(w.finish())! == 'hello world'.bytes()
+	assert decompress(w.finish())! == fixture_bytes('hello world')
 }
 
 const meta_block_length_cases = [
@@ -1382,7 +1387,7 @@ fn test_decode_uncompressed_with_zero_alignment_padding() {
 }
 
 fn test_decode_metadata_with_canonical_length() {
-	assert decompress(hex.decode('2c004203')!, comment: 'B'.bytes())! == []u8{}
+	assert decompress(hex.decode('2c004203')!, comment: fixture_bytes('B'))! == []u8{}
 }
 
 fn test_decompress_rejects_missing_stream() {
@@ -1409,11 +1414,11 @@ fn test_decompress_rejects_reserved_window_marker() {
 fn test_decompress_accepts_encoded_empty_streams() {
 	assert decompress([u8(6)])! == []u8{}
 	assert decompress([u8(6), 6], concatenated: true)! == []u8{}
-	encoded := compress('payload'.bytes())!
+	encoded := compress(fixture_bytes('payload'))!
 	mut streams := [u8(6)]
 	streams << encoded
 	streams << u8(6)
-	assert decompress(streams, concatenated: true)! == 'payload'.bytes()
+	assert decompress(streams, concatenated: true)! == fixture_bytes('payload')
 }
 
 const callback_input = 'abcdefghij'.bytes().repeat(10_000)
