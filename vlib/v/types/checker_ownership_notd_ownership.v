@@ -152,6 +152,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_unwrapped_fresh_string requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
