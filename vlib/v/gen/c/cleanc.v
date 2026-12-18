@@ -6723,7 +6723,7 @@ fn (mut g FlatGen) collect_gen_info(no_parallel bool) {
 					g.enum_value_exprs[key] = '${g.enum_type_c_name(enum_name)}__${g.cname(f.value)}'
 					val++
 				} else if is_flag {
-					g.enum_vals[key] = 1 << val
+					g.enum_vals[key] = flag_enum_bit_value(val)
 					field_values[f.value] = i64(val)
 					val++
 				} else {
@@ -14350,6 +14350,25 @@ fn (mut g FlatGen) preseed_struct_default_string_literals() {
 	}
 }
 
+// flag_enum_bit_value returns the C `int` value of a flag enum member at bit `bit`.
+// Flag enums without a backing type are C `int`s, so bit 31 is INT_MIN, not 2147483648:
+// a 2147483648 literal is a `long` in C and never equals an `int` holding that bit.
+fn flag_enum_bit_value(bit int) int {
+	if bit == 31 {
+		return int(min_i32)
+	}
+	return 1 << bit
+}
+
+// enum_int_c_text spells a folded enum value as C text; INT_MIN is spelled as an `int`
+// expression, because the literal `2147483648` that `-2147483648` negates is a `long`.
+fn enum_int_c_text(val int) string {
+	if val == int(min_i32) {
+		return '(-2147483647 - 1)'
+	}
+	return val.str()
+}
+
 // enum_value_for_type supports enum value for type handling for FlatGen.
 fn (g &FlatGen) enum_value_for_type(type_name_id u32, field_name string) ?int {
 	type_name := flat.source_type_name(type_name_id)
@@ -14392,7 +14411,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 		return expr
 	}
 	if val := g.enum_vals[key] {
-		return '${val}'
+		return enum_int_c_text(val)
 	}
 	field_name := key.all_after_last('.')
 	if field_name.starts_with('@')
@@ -14402,7 +14421,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 			return expr
 		}
 		if val := g.enum_vals[plain_key] {
-			return '${val}'
+			return enum_int_c_text(val)
 		}
 	}
 	if !field_name.starts_with('@') && vtoken.Token.from_string_tinyv(field_name).is_keyword() {
@@ -14411,7 +14430,7 @@ fn (g &FlatGen) enum_value_expr_for_key(key string) ?string {
 			return expr
 		}
 		if val := g.enum_vals[escaped_key] {
-			return '${val}'
+			return enum_int_c_text(val)
 		}
 	}
 	return none
@@ -14451,7 +14470,7 @@ fn (g &FlatGen) enum_value_expr_for_type(type_name_id u32, field_name string) ?s
 		}
 	}
 	if val := g.enum_value_for_type(type_name_id, field_name) {
-		return '${val}'
+		return enum_int_c_text(val)
 	}
 	if !field_name.starts_with('@') && vtoken.Token.from_string_tinyv(field_name).is_keyword() {
 		return g.enum_value_expr_for_type(type_name_id, '@${field_name}')
@@ -18924,7 +18943,7 @@ fn (mut g FlatGen) gen_nonliteral_expr(id flat.NodeId, node &flat.Node) {
 			}
 			for ename, eval in g.enum_vals {
 				if ename.ends_with(member_suffix) {
-					g.write('${eval}')
+					g.write(enum_int_c_text(eval))
 					return
 				}
 			}

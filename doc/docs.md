@@ -5171,6 +5171,9 @@ amount := Decimal(0.0)
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
 Flag enum initializers specify bit positions and must be known to the V compiler at compile time;
 Integer casts of known V enum values can supply these positions; C enum constants cannot.
+A flag enum without a backing type is stored as a 32-bit `int`. Its member at bit 31 compares
+equal to the same value held in a variable or parameter, or obtained through `$for` reflection;
+`int(member)` gives a negative number for that member.
 
 Methods on an ordinary enum keep their definitions even when another module declares a
 flag enum with the same type name.

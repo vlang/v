@@ -17667,7 +17667,7 @@ fn (g &FlatGen) flag_enum_mask_expr(enum_name u32) string {
 		}
 		return '(${parts.join(' | ')})'
 	}
-	return '${g.flag_enum_mask(enum_name)}'
+	return enum_int_c_text(g.flag_enum_mask(enum_name))
 }
 
 fn (g &FlatGen) flag_enum_mask(enum_name u32) int {
