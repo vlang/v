@@ -5062,6 +5062,7 @@ fn (mut tc TypeChecker) ownership_prescan_expr_carries_owner(id flat.NodeId) boo
 	if info := tc.ownership_prescan_call_info(*node, map[string]Type{}) {
 		st := tc.ownership_state()
 		return info.name in st.ownership_fns || st.fresh_string_returns[info.name]
+			|| tc.ownership_interface_method_returns_owned(info.name)
 	}
 	return false
 }
@@ -5926,6 +5927,11 @@ fn (mut tc TypeChecker) ownership_prescan_returns_in(fn_name string, id flat.Nod
 			tc.ownership_prescan_add_return_owned_descendants_from_expr(fn_name, i, expr_id, mut owned_locals, local_types)
 			expr_owned := if expr_node.kind == .ident {
 				expr_node.value !in param_names && expr_node.value in owned_locals
+			} else if tc.autofree_mode && expr_node.kind == .array_init
+				&& expr_node.children_count == 0 {
+				// An empty array literal (`[]T{}`) is a new value, so the caller can
+				// drop it like any other returned array.
+				true
 			} else if expr_node.kind == .fn_literal || expr_node.children_count == 0
 				&& expr_node.kind !in [.struct_init, .assoc] {
 				false
@@ -8316,6 +8322,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		return false
 	}
 	mut returns_owned := info.name in tc.ownership_state().ownership_fns
+		|| tc.ownership_interface_method_returns_owned(info.name)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
 		// Nested calls still have their own ownership effects.
 		callee := tc.a.child_node(&node, 0)
@@ -8511,6 +8518,27 @@ fn ownership_prescan_array_concrete_index(name string, array_name string) ?int {
 	return idx_part.int()
 }
 
+// ownership_prescan_field_chain_type is the type of `a.b.c`, where `a` is a local
+// that the prescan has a type for.
+fn (tc &TypeChecker) ownership_prescan_field_chain_type(id flat.NodeId, local_types map[string]Type) ?Type {
+	if !tc.autofree_mode || !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.node(id)
+	if node.kind == .ident {
+		return local_types[node.value] or { return none }
+	}
+	if node.kind != .selector || node.children_count != 1 {
+		return none
+	}
+	base := tc.ownership_prescan_field_chain_type(tc.a.child(node, 0), local_types)?
+	clean := unalias_type(unwrap_all_pointers(base))
+	if clean !is Struct {
+		return none
+	}
+	return tc.struct_field_type(clean.source_type_id(), node.value)
+}
+
 fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types map[string]Type) ?CallInfo {
 	if node.children_count == 0 {
 		return none
@@ -8549,7 +8577,9 @@ fn (mut tc TypeChecker) ownership_prescan_call_info(node flat.Node, local_types 
 			if base_node.kind != .ident {
 				// Literal and other already-typed receivers also have declared methods.
 				// Their return summaries must be available before parallel body checking.
-				recv_type := tc.resolve_type(tc.a.child(fn_node, 0))
+				// A field of a local (`o.table.f()`) is typed from the local.
+				recv_type := tc.ownership_prescan_field_chain_type(tc.a.child(fn_node, 0),
+					local_types) or { tc.resolve_type(tc.a.child(fn_node, 0)) }
 				for mname in receiver_method_name_candidates(unwrap_pointer(recv_type), fn_node.value, tc.cur_module) {
 					if mname in tc.fn_ret_types && tc.method_can_be_called_on_receiver(recv_type, fn_node.value, mname) {
 						info := tc.call_info(mname, true)
@@ -17006,6 +17036,10 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 			}
 		}
 	}
+	if tc.ownership_interface_method_returns_owned(fn_name) {
+		tc.ownership_mark_owned(lhs_name, tc.resolve_type(call_id), pos)
+		return true
+	}
 	decl_file := tc.fn_type_files[fn_name] or { tc.cur_file }
 	if tc.autofree_mode && tc.ownership_state().fresh_array_returns['${fn_name}\x01${decl_file}']
 		&& tc.ownership_state().ownership_fn_returns_param[fn_name].len == 0
@@ -17036,6 +17070,46 @@ fn (mut tc TypeChecker) ownership_mark_from_call(lhs_name string, rhs_id flat.No
 		}
 	}
 	return false
+}
+
+// ownership_interface_method_returns_owned is true for a method of an
+// interface (such as `Op.columns`) when the method of each implementation
+// returns an owned value. The dispatch has no body of its own, so it has no
+// summary.
+fn (mut tc TypeChecker) ownership_interface_method_returns_owned(fn_name string) bool {
+	if !tc.autofree_mode || !fn_name.contains('.') || fn_name in tc.ownership_state().ownership_fns {
+		return false
+	}
+	iface_id := flat.source_type_id(fn_name.all_before_last('.'))
+	if iface_id !in tc.interface_names
+		|| iface_id in [ownership_source_ierror, ownership_source_builtin_ierror] {
+		return false
+	}
+	impls := tc.interface_impl_names(iface_id)
+	if impls.len == 0 {
+		return false
+	}
+	method := fn_name.all_after_last('.')
+	// Rescan the caller when any implementation's summary changes, because an
+	// implementation can be scanned after the caller.
+	mut names := []string{cap: impls.len}
+	for impl in impls {
+		impl_name := flat.source_type_name(impl)
+		name := if '${impl_name}.${method}' in tc.ownership_return_item_by_name {
+			'${impl_name}.${method}'
+		} else {
+			'${impl_name.all_after('main.')}.${method}'
+		}
+		tc.ownership_record_return_dependency(name)
+		names << name
+	}
+	st := tc.ownership_state()
+	for name in names {
+		if name !in st.ownership_fns {
+			return false
+		}
+	}
+	return true
 }
 
 fn (mut tc TypeChecker) ownership_mark_from_array_element_method(lhs_name string, node flat.Node, pos flat.NodeId) bool {
