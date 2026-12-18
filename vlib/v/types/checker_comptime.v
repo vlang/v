@@ -1274,6 +1274,16 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			if node.op in [.plus, .minus, .mul] {
+				// Same-typed sized integer operands wrap in their own type, like the
+				// run-time arithmetic, before any widening cast or wider outer operand.
+				left_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id()
+				right_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 1), map[string]Type{})).source_type_id()
+				if left_typ == right_typ && comptime_enum_arith_wraps_in_type(left_typ) {
+					result := comptime_enum_infix(node.op, left, right, 0) or { return none }
+					return comptime_enum_integer_cast(result, left_typ)
+				}
+			}
 			typ := if node.op in [.div, .mod, .right_shift, .right_shift_unsigned] {
 				type_expr := if node.op in [.div, .mod] { id } else { tc.a.child(&node, 0) }
 				unalias_type(tc.comptime_enum_local_expr_type(type_expr, map[string]Type{})).source_type_id()
@@ -1455,6 +1465,14 @@ pub fn comptime_enum_integer_cast(value i64, typ_id u32) i64 {
 	if typ_id == flat.source_type_i32 { return i64(i32(value)) }
 	if typ_id == flat.source_type_int && platform_int_bits() == 32 { return i64(i32(value)) }
 	return value
+}
+
+// comptime_enum_arith_wraps_in_type reports whether `+`, `-` and `*` on two operands of the
+// sized integer type typ_id wrap in that type at run time (u8/i8/u16/i16/u32/i32).
+// typ_id is a process-wide source-spelling ID.
+pub fn comptime_enum_arith_wraps_in_type(typ_id u32) bool {
+	return typ_id in [flat.source_type_u8, comptime_source_type_byte, flat.source_type_i8,
+		flat.source_type_u16, flat.source_type_i16, flat.source_type_u32, flat.source_type_i32]
 }
 
 // comptime_enum_unsigned_right_shift shifts the bit pattern at the operand's storage width.
