@@ -23,6 +23,14 @@ show "Clone https://github.com/vlang/gui"
 v retry -- git clone --filter=blob:none --quiet https://github.com/vlang/gui ~/.vmodules/gui/
 show "Use latest vlang/gui commit"
 git -C ~/.vmodules/gui/ log -1 --oneline
+# Remove once vlang/gui no longer returns null references from safe functions.
+gui_patch="$(cd "$(dirname "$0")/.." && pwd)/gui_current_v.patch"
+if git -C ~/.vmodules/gui/ apply --check "$gui_patch"; then
+	show "Apply $gui_patch"
+	git -C ~/.vmodules/gui/ apply "$gui_patch"
+else
+	git -C ~/.vmodules/gui/ apply --reverse --check "$gui_patch"
+fi
 if [[ "$(uname)" == 'Darwin' ]]; then
 	export VFLAGS="${VFLAGS:-} -cc clang"
 fi

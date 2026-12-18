@@ -60,6 +60,7 @@ pub const removed = ucd.BidiClass.x9_removed
 //
 // base_dir drives rules P2 and P3: .ltr and .rtl force the paragraph level, .auto
 // takes it from the first strong character.
+@[manualfree]
 pub fn resolve_paragraph(p &ucd.Properties, cps []rune, base_dir Direction) BidiResult {
 	mut result := BidiResult{
 		levels:       []u8{len: cps.len, init: 0}
@@ -82,6 +83,13 @@ pub fn resolve_paragraph(p &ucd.Properties, cps []rune, base_dir Direction) Bidi
 	// stays visible. An RTL base direction keeps the slow path: it flips
 	// the paragraph level and the argument above does not hold.
 	if base_dir != .rtl && is_bidi_ascii(cps) {
+		// The fast path answers its own arrays. Without a garbage collector
+		// the ones allocated above would leak.
+		unsafe {
+			result.levels.free()
+			result.visible.free()
+			result.visual_order.free()
+		}
 		return resolve_ascii_ltr(cps)
 	}
 

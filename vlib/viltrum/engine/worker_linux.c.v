@@ -28,8 +28,6 @@ fn C.sendfile(out_fd int, in_fd int, offset &i64, count u64) i64
 fn C.viltrum_ring_new(entries u32) voidptr
 fn C.viltrum_ring_free(r voidptr)
 fn C.viltrum_ring_batch(r voidptr, q &C.viltrum_send, n int, slab &u8) int
-fn C.GC_get_gc_no() uint
-fn C.GC_get_unmapped_bytes() uint
 
 @[typedef]
 union C.epoll_data_t {

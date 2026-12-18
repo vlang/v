@@ -1,0 +1,10 @@
+struct Item {
+	id int
+}
+
+fn main() {
+	ptr := unsafe { &Item(nil) }
+	value := ?&Item(ptr)
+	println(value != none)
+	println(value)
+}

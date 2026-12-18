@@ -1,0 +1,136 @@
+module fastc
+
+import os
+import v.cmdexec
+
+fn fastc_linux_desktop_build_and_run(root string) string {
+	program := os.join_path(root, 'program')
+	build := cmdexec.run_in_merged_with_env(@VEXE, ['-b', 'fastc', '-nocache', '-gc', 'none', '-o',
+		program, root], os.real_path(os.join_path(@DIR, '../../../..')), {
+		'VEXE':                   @VEXE
+		'VFLAGS':                 ''
+		'VOSARGS':                ''
+		'V_MACOS_V3_NO_FALLBACK': '1'
+	})
+	assert build.exit_code == 0, build.output
+	run := cmdexec.run(program, [])
+	assert run.exit_code == 0, run.output
+	return run.output.trim_space()
+}
+
+// A generic struct instance named only in an unselected top-level `$if` branch is not
+// instantiated: its type argument may not exist for the target, as a kqueue timer type
+// does not on Linux.
+fn test_fastc_skips_generic_instances_of_unselected_comptime_branches() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_unselected_comptime_instances_${os.getpid()}')
+	os.mkdir_all(os.join_path(root, 'heap')) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'heap', 'heap.v'), 'module heap
+
+pub struct Heap[T] {
+pub mut:
+	root &T = unsafe { nil }
+}
+
+pub fn (mut h Heap[T]) insert(v &T) {
+	h.root = unsafe { v }
+}
+') or { panic(err) }
+	os.write_file(os.join_path(root, 'heap', 'timers.v'), 'module heap
+
+\$if fastc_unselected_timer_backend ? {
+	pub struct Timer {
+		deadline int
+	}
+
+	pub struct Loop {
+	mut:
+		timers Heap[Timer]
+	}
+} \$else {
+	pub struct Loop {
+	mut:
+		timers Heap[int]
+	}
+}
+
+pub fn (mut l Loop) add(v &int) int {
+	l.timers.insert(v)
+	return *l.timers.root
+}
+') or { panic(err) }
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+import heap
+
+fn main() {
+	mut l := heap.Loop{}
+	x := 3
+	println(l.add(&x))
+}
+') or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == '3'
+}
+
+// Linux builds of Witty use a union for `\$new(T)`, match on `C.errno`, pass warning
+// options with `#flag`, and start threads with the older `go` spelling of `spawn`.
+fn test_fastc_compiles_linux_desktop_source_forms() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_linux_desktop_source_forms_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), "module main
+
+#include <errno.h>
+#flag -Wno-unused-parameter
+
+union Request {
+mut:
+	fd    i32
+	bytes u64
+}
+
+struct Pool[T] {
+mut:
+	values []&T
+}
+
+fn (mut p Pool[T]) grow() {
+	p.values << \$new(T)
+}
+
+fn errno_name() string {
+	C.errno = 0
+	match C.errno {
+		0 { return 'none' }
+		else { return 'other' }
+	}
+}
+
+fn idle() {}
+
+fn compute() int {
+	return 5
+}
+
+fn main() {
+	mut p := Pool[Request]{}
+	p.grow()
+	println(unsafe { p.values[0].bytes })
+	println(errno_name())
+	go idle()
+	t := go compute()
+	println(t.wait())
+}
+") or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == '0\nnone\n5'
+}

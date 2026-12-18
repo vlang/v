@@ -132,8 +132,11 @@ fn flatten_route_info[A](app &A, routes map[string]Route) []RouteInfo {
 	}
 	if tag_provider_method != '' {
 		$for method in A.methods {
-			if method.name == tag_provider_method {
-				controller_tags << app.$method()
+			// Only a provider's return type is known to fit; other methods may return anything.
+			$if method.return_type is []OpenApiTagConfig {
+				if method.name == tag_provider_method {
+					controller_tags << app.$method()
+				}
 			}
 		}
 	}

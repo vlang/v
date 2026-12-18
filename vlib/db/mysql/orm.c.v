@@ -61,7 +61,7 @@ fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryDa
 			.type_decimal, .type_newdecimal, .type_string, .type_var_string, .type_blob,
 			.type_tiny_blob, .type_medium_blob, .type_long_blob {
 				// Memory will be allocated later dynamically depending on the length of the value.
-				data_pointers << &u8(unsafe { nil })
+				data_pointers << &u8(nil)
 			}
 			else {
 				return error("'${unsafe { FieldType(field.type) }}' is not yet implemented. Please create a new issue at https://github.com/vlang/v/issues/new")
@@ -127,7 +127,7 @@ fn (db DB) select_query(config orm.SelectConfig, query string, where orm.QueryDa
 			data_pointers[index] = unsafe { malloc(string_length) }
 			bind.buffer = data_pointers[index]
 			bind.buffer_length = string_length
-			bind.length = unsafe { nil }
+			bind.length = nil
 
 			stmt.fetch_column(bind, index)!
 		}
@@ -221,7 +221,7 @@ pub fn (db DB) execute(query string) ![]orm.Row {
 	}
 
 	result := C.mysql_store_result(guard.conn)
-	if result == unsafe { nil } {
+	if result == nil {
 		if get_errno(guard.conn) != 0 {
 			throw_mysql_error_for_conn(guard.conn)!
 		}
@@ -331,10 +331,10 @@ fn stmt_bind_primitive(mut stmt Stmt, data orm.Primitive) {
 			stmt.bind_u64(&data)
 		}
 		f32 {
-			stmt.bind_f32(unsafe { &f32(&data) })
+			stmt.bind_f32(&f32(&data))
 		}
 		f64 {
-			stmt.bind_f64(unsafe { &f64(&data) })
+			stmt.bind_f64(&f64(&data))
 		}
 		string {
 			stmt.bind_text(data)
@@ -413,50 +413,50 @@ fn data_pointers_to_primitives(is_null []C.v_mysql_bool, data_pointers []&u8, ty
 			}
 			match types[i] {
 				orm.type_idx['i8'] {
-					primitive = *(unsafe { &i8(data) })
+					primitive = *(&i8(data))
 				}
 				orm.type_idx['i16'] {
-					primitive = *(unsafe { &i16(data) })
+					primitive = *(&i16(data))
 				}
 				orm.type_idx['int'] {
 					$if new_int ?&& x64 {
 						primitive = match field_types[i] {
-							.type_long { orm.Primitive(int(*(unsafe { &i32(data) }))) }
-							.type_longlong { orm.Primitive(int(*(unsafe { &i64(data) }))) }
+							.type_long { orm.Primitive(int(*(&i32(data)))) }
+							.type_longlong { orm.Primitive(int(*(&i64(data)))) }
 							else {
 								return error('Unsupported MySQL field type ${field_types[i]} for V int')
 							}
 						}
 					} $else {
-						primitive = *(unsafe { &int(data) })
+						primitive = *(&int(data))
 					}
 				}
 				orm.serial {
-					primitive = *(unsafe { &int(data) })
+					primitive = *(&int(data))
 				}
 				orm.type_idx['i64'] {
-					primitive = *(unsafe { &i64(data) })
+					primitive = *(&i64(data))
 				}
 				orm.type_idx['u8'] {
-					primitive = *(unsafe { &u8(data) })
+					primitive = *(&u8(data))
 				}
 				orm.type_idx['u16'] {
-					primitive = *(unsafe { &u16(data) })
+					primitive = *(&u16(data))
 				}
 				orm.type_idx['u32'] {
-					primitive = *(unsafe { &u32(data) })
+					primitive = *(&u32(data))
 				}
 				orm.type_idx['u64'] {
-					primitive = *(unsafe { &u64(data) })
+					primitive = *(&u64(data))
 				}
 				orm.type_idx['f32'] {
-					primitive = *(unsafe { &f32(data) })
+					primitive = *(&f32(data))
 				}
 				orm.type_idx['f64'] {
-					primitive = *(unsafe { &f64(data) })
+					primitive = *(&f64(data))
 				}
 				orm.type_idx['bool'] {
-					primitive = *(unsafe { &bool(data) })
+					primitive = *(&bool(data))
 				}
 				orm.type_string {
 					primitive = unsafe { cstring_to_vstring(&char(data)) }
@@ -464,7 +464,7 @@ fn data_pointers_to_primitives(is_null []C.v_mysql_bool, data_pointers []&u8, ty
 				orm.time_ {
 					match field_types[i] {
 						.type_long {
-							timestamp := int(*(unsafe { &i32(data) }))
+							timestamp := int(*(&i32(data)))
 							primitive = time.unix(timestamp)
 						}
 						.type_datetime, .type_timestamp {
@@ -484,7 +484,7 @@ fn data_pointers_to_primitives(is_null []C.v_mysql_bool, data_pointers []&u8, ty
 							orm.Primitive(unsafe { cstring_to_vstring(&char(data)) })
 						}
 						else {
-							orm.Primitive(*(unsafe { &i64(data) }))
+							orm.Primitive(*(&i64(data)))
 						}
 					}
 				}

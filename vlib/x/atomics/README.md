@@ -8,9 +8,9 @@ The `sync` and `builtin` modules continue to use their existing C atomics.
 
 | Architecture | Implementation | Orderings |
 |--------------|----------------|-----------|
-| amd64 | native inline assembly (existing) | seq_cst instructions for all orderings |
-| i386 | native inline assembly (existing, MMX for 64-bit) | seq_cst instructions for all orderings |
-| arm64 | native LL/SC (`ldaxr`/`stlxr`) | acquire/release; `dmb ish` for seq_cst |
+| amd64 | native inline assembly (existing) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| i386 | native inline assembly (existing; `cmpxchg8b` for 64-bit, no MMX needed) | plain movs for relaxed/acquire/release, locked form for seq_cst |
+| arm64 | native LL/SC (`ldaxr`/`stlxr`) | relaxed uses `ldr`/`str`/`ldxr`/`stxr`; `dmb ish` for seq_cst |
 | rv64 | native `lr`/`sc` with `.aqrl` | fences per ordering |
 | ppc (32-bit) | native `lwarx`/`stwcx.` for 32-bit; C fallback for 64-bit | full barrier when non-relaxed |
 | arm32 | native `ldrex`/`strex` for 32-bit; C fallback for 64-bit | `dmb ish` when non-relaxed |
@@ -18,10 +18,10 @@ The `sync` and `builtin` modules continue to use their existing C atomics.
 | s390x | native `cs`/`csg` | `bcr 15,0` when non-relaxed |
 | loongarch64 | native `ll`/`sc` | `dbar 0` when non-relaxed |
 | sparc64 | native `cas`/`casx` | `membar #Sync` when non-relaxed |
-| rv32 | documented C `stdatomic` fallback (`atomics.fallback.c.v`) | C seq_cst for every ordering |
-| wasm32 | unsupported: neither inline asm nor the fallback is available; using the module fails at compile time | — |
+| rv32 | native `lr`/`sc` for 32-bit; C fallback for 64-bit | fences per ordering |
+| wasm32 | plain accesses: wasm without shared memory is single-threaded | orderings have no effect |
 
-The C fallback (all word operations on rv32, and the 64-bit operations on arm32 and ppc) reuses
+The C fallback (the 64-bit operations on rv32, arm32 and ppc) reuses
 the existing bundled C atomic headers and `libatomic` linkage; it does not remove or alter any
 existing C atomic path.
 
@@ -49,8 +49,21 @@ always use sequential consistency.
 
 Narrow types (`i8`, `i16`, `u8`, `u16`) use sequentially consistent byte and halfword
 operations from the bundled C atomic helpers. These operations access only the addressed
-value, including on big-endian targets. Use `i64`/`u64` on 64-bit targets or `i32`/`u32`
-on 32-bit targets for pointer-sized values.
+value, including on big-endian targets. The platform-width `int` and `uint` are also accepted
+and use the pointer-sized word operations. The deprecated `isize` and `usize` are accepted too.
+
+`Atomic[T]` provides the same operations as methods:
+
+```v ignore
+import x.atomics
+
+a := atomics.new_atomic(u64(0))
+a.add(u64(1), .seq_cst)
+assert a.load(.seq_cst) == 1
+```
+
+The wrapped value must keep a stable address: do not copy or move an `Atomic` while another
+thread can access it.
 
 ## Memory ordering
 
@@ -71,10 +84,11 @@ _ = atomics.or_(&value, 0x10, .relaxed) // `or` is a V keyword
 ```
 
 The values are `.relaxed`, `.acquire`, `.release`, `.acq_rel` and `.seq_cst`. Providing a stronger
-ordering than requested is permitted by the memory model: x86 and the C fallback use seq_cst
-instructions for every ordering, and the native non-x86 paths add full barriers for seq_cst while
-relaxed omits them. On RV64, every non-relaxed store includes a release fence or a stronger
-barrier, including stores using `.acq_rel`.
+ordering than requested is permitted by the memory model. On x86 a plain load is acquire and a plain
+store is release, so only seq_cst uses the locked instructions; the C fallback always uses seq_cst,
+and the native non-x86 paths add full barriers for seq_cst while relaxed omits them. On RV64,
+every non-relaxed store includes a release fence or a stronger barrier, including stores using
+`.acq_rel`.
 
 All pointers must be naturally aligned. The legacy amd64/i386 functions still panic on
 misalignment; the generic API documents the requirement.

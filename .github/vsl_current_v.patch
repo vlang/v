@@ -1,0 +1,43 @@
+diff --git a/gm/bins.v b/gm/bins.v
+index 29d99a6..e5e3fd1 100644
+--- a/gm/bins.v
++++ b/gm/bins.v
+@@ -100,7 +100,7 @@ pub fn (mut o Bins) append(x []f64, id int, extra voidptr) {
+ 	if idx < 0 {
+ 		errors.vsl_panic('coordinates ${x} are out of range', .erange)
+ 	}
+-	mut bin := o.find_bin_by_index(idx)
++	mut bin := unsafe { o.find_bin_by_index(idx) }
+ 	if isnil(bin) {
+ 		errors.vsl_panic('bin index ${idx} is out of range', .erange)
+ 	}
+@@ -114,6 +114,7 @@ pub fn (mut o Bins) clear() {
+ }
+ 
+ // find_bin_by_index finds or allocate new bin corresponding to index idx
++@[unsafe]
+ pub fn (mut o Bins) find_bin_by_index(idx int) &Bin {
+ 	// check
+ 	if idx < 0 || idx >= o.all.len {
+@@ -167,7 +168,7 @@ pub fn (mut o Bins) find_closest(x []f64) (int, f64) {
+ 		return id_closest, sq_dist_min
+ 	}
+ 	// search for the closest point
+-	bin := o.find_bin_by_index(idx)
++	bin := unsafe { o.find_bin_by_index(idx) }
+ 	for entry in bin.entries {
+ 		mut d := 0.0
+ 		for k in 0 .. o.ndim {
+diff --git a/vcl/errors.c.v b/vcl/errors.c.v
+index b84e36b..58079af 100644
+--- a/vcl/errors.c.v
++++ b/vcl/errors.c.v
+@@ -96,7 +96,7 @@ pub fn error_or_default[T](code ClInt, default T) !T {
+ 
+ pub fn typed_error[T](code ClInt) !T {
+ 	if code == success {
+-		return
++		return T{}
+ 	}
+ 	return ErrVCL(code).err()
+ }

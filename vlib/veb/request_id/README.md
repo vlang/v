@@ -116,7 +116,8 @@ pub:
 - `next`: Optional function to conditionally skip the middleware
 - `generator`: Function to generate unique IDs (defaults to UUID v4)
 - `header`: HTTP header name for the request ID (defaults to "X-Request-ID")
-- `allow_empty`: Whether to allow empty request IDs
+- `allow_empty`: Whether to keep an explicitly empty incoming request ID instead of
+  generating a new one
 - `force`: Whether to generate a new ID even when one already exists
 
 ## Advanced Usage

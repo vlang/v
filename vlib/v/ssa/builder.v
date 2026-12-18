@@ -7734,8 +7734,21 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 		eq_ptr := b.map_state_field_ptr(entry, state, 10)
 		clone_ptr := b.map_state_field_ptr(entry, state, 11)
 		free_ptr := b.map_state_field_ptr(entry, state, 12)
-		b.block_instr2(.store, entry, b.void_type, hash_fn, hash_ptr)
-		b.block_instr2(.store, entry, b.void_type, eq_fn, eq_ptr)
+		// ARM64 hashes and compares 4- and 8-byte keys inline when the map has
+		// no callbacks. The builtin integer callbacks would only add an
+		// indirect call to every lookup and comparison.
+		stored_hash := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, hash_fn, ['map_hash_int_4', 'map_hash_int_8'])
+		} else {
+			hash_fn
+		}
+		stored_eq := if b.m.target.arch == 'arm64' {
+			b.drop_builtin_map_callbacks(entry, eq_fn, ['map_eq_int_4', 'map_eq_int_8'])
+		} else {
+			eq_fn
+		}
+		b.block_instr2(.store, entry, b.void_type, stored_hash, hash_ptr)
+		b.block_instr2(.store, entry, b.void_type, stored_eq, eq_ptr)
 		b.block_instr2(.store, entry, b.void_type, clone_fn, clone_ptr)
 		b.block_instr2(.store, entry, b.void_type, free_fn, free_ptr)
 	}
@@ -7743,6 +7756,20 @@ fn (mut b Builder) generate_new_map_body(func_id int, keys_are_bytes bool) {
 	b.block_instr2(.store, entry, b.void_type, state, state_ptr)
 	result := b.block_instr1(.load, entry, b.map_type, alloca_m)
 	b.block_instr1(.ret, entry, b.void_type, result)
+}
+
+// drop_builtin_map_callbacks returns 0 when `callback` is one of the named
+// builtins, and the callback otherwise.
+fn (mut b Builder) drop_builtin_map_callbacks(block BlockID, callback ValueID, names []string) ValueID {
+	mut result := callback
+	zero := b.m.get_or_add_const(b.i64_type, '0')
+	for name in names {
+		id := b.runtime_fn_ids[name] or { continue }
+		ref := b.m.add_value(.func_ref, b.i64_type, name, id)
+		builtin := b.block_instr2(.eq, block, b.i1_type, callback, ref)
+		result = b.block_instr3(.select, block, b.i64_type, builtin, zero, result)
+	}
+	return result
 }
 
 fn (mut b Builder) generate_new_map_aligned_body(func_id int) {
@@ -13938,8 +13965,9 @@ fn (mut b Builder) build_wide_integer_expr(node flat.Node) ?ValueID {
 					return b.wide_integer_mul(b.wide_integer_operand(lhs_id), b.wide_integer_operand(rhs_id))
 				}
 				// amd64 divides unsigned 128-bit values inline on 64-bit limbs; the
-				// other native targets keep the faster __udivti3/__umodti3 call.
-				if !signed && b.m.target.arch in ['amd64', 'x64'] {
+				// other native targets keep the faster __udivti3/__umodti3 call. An empty
+				// target arch is the compiler host.
+				if !signed && b.m.target.is_amd64() {
 					lhs := b.wide_integer_operand(lhs_id)
 					rhs := b.wide_integer_operand(rhs_id)
 					quotient, remainder := b.build_wide_unsigned_divrem(lhs, rhs)
@@ -15012,6 +15040,10 @@ fn (mut b Builder) build_cast_expr(node flat.Node) ValueID {
 		return b.emit1(.bitcast, target_type, value)
 	}
 	if b.is_int_type(from_type) && b.is_int_type(target_type) {
+		if target_type == b.i1_type {
+			zero := b.m.get_or_add_const(from_type, '0')
+			return b.emit2(.ne, target_type, value, zero)
+		}
 		from_width := b.scalar_type_width(from_type)
 		to_width := b.scalar_type_width(target_type)
 		if to_width > 0 && from_width > 0 && to_width < from_width {
@@ -15656,6 +15688,10 @@ fn (mut b Builder) build_lvalue_addr(id flat.NodeId) ValueID {
 
 	val := b.build_expr(id)
 	val_type := b.value_type(val)
+	if b.is_pointer_type(val_type) && b.is_fixed_array_type_name(b.checked_expr_type_name(id)) {
+		// Fixed-array rvalues already point to their element storage.
+		return val
+	}
 	tmp := b.emit0(.alloca, b.m.type_store.get_ptr(val_type))
 	b.emit2(.store, b.void_type, val, tmp)
 	return tmp

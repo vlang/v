@@ -1,0 +1,3 @@
+fn main() {
+	_ := unsafe { voidptr(nil).vbytes(-1) }
+}

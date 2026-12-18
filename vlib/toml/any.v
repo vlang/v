@@ -361,14 +361,20 @@ fn (a Any) value_(value Any, key []string) Any {
 	mut any_value := null
 	k, index := parse_array_key(key[0])
 	if k == '' {
-		arr := value as []Any
-		any_value = arr[index] or { return null }
+		if value is []Any {
+			any_value = value[index] or { return null }
+		} else {
+			return null
+		}
 	}
 	if value is map[string]Any {
 		any_value = value[k] or { return null }
 		if index > -1 {
-			arr := any_value as []Any
-			any_value = arr[index] or { return null }
+			if any_value is []Any {
+				any_value = any_value[index] or { return null }
+			} else {
+				return null
+			}
 		}
 	}
 	if key.len <= 1 {
@@ -379,7 +385,6 @@ fn (a Any) value_(value Any, key []string) Any {
 			return a.value_(any_value, key[1..])
 		}
 		else {
-			// The path runs into a scalar before its last key: there is no value.
 			return null
 		}
 	}

@@ -43,22 +43,22 @@ const cached_runtime_function_names = ['__as_cast', '__calloc', '__exit', '__fre
 	'drop_owned', 'drop_owned_v_interface', 'eprint', 'eprintln', 'error', 'error_with_code', 'exit',
 	'f64_to_decimal', 'f64_to_decimal_exact_int', 'fabs', 'fast_string_eq', 'format_int', 'format_uint',
 	'free', 'gc_runtime_init', 'is_digit', 'is_space', 'isnil', 'malloc', 'malloc_noscan',
-	'malloc_uncollectable', 'malloc_uninit', 'map_clone_int_1', 'map_clone_int_16', 'map_clone_int_2',
-	'map_clone_int_4', 'map_clone_int_8', 'map_clone_string', 'map_eq_int_1', 'map_eq_int_16',
-	'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8', 'map_eq_string', 'map_free_nop', 'map_free_string',
-	'map_hash_int_1', 'map_hash_int_16', 'map_hash_int_2', 'map_hash_int_4', 'map_hash_int_8',
-	'map_hash_string', 'map_map_eq', 'memcpy', 'memdup', 'memdup_align', 'memdup_noscan', 'memmove',
-	'memset', 'min', 'new_array_from_c_array', 'new_array_from_c_array_aligned',
-	'new_array_from_c_array_no_alloc', 'new_array_from_c_array_noscan', 'new_builder', 'new_map',
-	'new_map_aligned', 'panic', 'panic_debug', 'panic_frame_done', 'panic_frame_pop', 'panic_frame_push',
-	'panic_frame_relink', 'panic_frames_reset', 'panic_recover_frame', 'parse_int', 'parse_uint',
-	'parser', 'prealloc_scope_begin', 'prealloc_scope_end', 'prealloc_scope_free_after', 'print',
-	'println', 'ptr_str', 'quote', 'realloc_data', 'recover', 'repeat', 'repeat_string',
-	'string_plus_many', 'sum64', 'tos', 'tos2', 'tos3', 'tos4', 'tos5', 'v_arena_push',
-	'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64', 'v_gettid',
-	'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_memdup_typed', 'vgc_scan_range', 'vmemcmp',
-	'vmemcpy', 'vmemmove', 'vmemset', 'vrace_read', 'vrace_readrange', 'vrace_thread_exit',
-	'vrace_write', 'vrace_writerange']
+	'malloc_string_buffer', 'malloc_uncollectable', 'malloc_uninit', 'map_clone_int_1',
+	'map_clone_int_16', 'map_clone_int_2', 'map_clone_int_4', 'map_clone_int_8', 'map_clone_string',
+	'map_eq_int_1', 'map_eq_int_16', 'map_eq_int_2', 'map_eq_int_4', 'map_eq_int_8', 'map_eq_string',
+	'map_free_nop', 'map_free_string', 'map_hash_int_1', 'map_hash_int_16', 'map_hash_int_2',
+	'map_hash_int_4', 'map_hash_int_8', 'map_hash_string', 'map_map_eq', 'memcpy', 'memdup',
+	'memdup_align', 'memdup_noscan', 'memmove', 'memset', 'min', 'new_array_from_c_array',
+	'new_array_from_c_array_aligned', 'new_array_from_c_array_no_alloc', 'new_array_from_c_array_noscan',
+	'new_builder', 'new_map', 'new_map_aligned', 'panic', 'panic_debug', 'panic_frame_done',
+	'panic_frame_pop', 'panic_frame_push', 'panic_frame_relink', 'panic_frames_reset',
+	'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'prealloc_scope_begin',
+	'prealloc_scope_end', 'prealloc_scope_free_after', 'print', 'println', 'ptr_str', 'quote',
+	'realloc_data', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'sum64', 'tos', 'tos2',
+	'tos3', 'tos4', 'tos5', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64',
+	'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_memdup_typed',
+	'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset', 'vrace_read', 'vrace_readrange',
+	'vrace_thread_exit', 'vrace_write', 'vrace_writerange']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of
@@ -110,7 +110,7 @@ const cached_module_function_names = ['adler32.checksum', 'adler32.sum', 'base64
 // among them; neither is one that fits no function of vlib, which is the name of
 // something else: a temporary, a type, a keyword. `cached_declarations_test.v`
 // works this list out again too.
-const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.before_call_hook',
+const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.attrs', '*.before_call_hook',
 	'*.callstack', '*.callstack_push', '*.callstack_restore', '*.clone', '*.free', '*.json', '*.len',
 	'*__param_*', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone', '*_continue', '*_ctx',
 	'*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object', '*_source',

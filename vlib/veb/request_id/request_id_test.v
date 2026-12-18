@@ -220,14 +220,38 @@ fn test_exempt_short_circuits_before_any_header_is_read() {
 	assert ctx.get_request_id() == ''
 }
 
-// NOTE: `allow_empty` is declared in Config but the handler never reads it, so
-// an empty id can never be produced -- the generator fills the gap first.
-fn test_allow_empty_is_inert_in_the_handler() {
-	cfg := Config{
-		allow_empty: true
-	}
+fn test_allow_empty_keeps_an_explicitly_empty_incoming_id() {
 	mut ctx := RidCtx{}
-	run_rid(mut ctx, cfg)
-	assert ctx.get_request_id() != ''
+	ctx.req.header.add_custom('X-Request-ID', '') or { panic(err) }
+	run_rid(mut ctx, Config{
+		allow_empty: true
+		generator:   fn () string {
+			assert false, 'generator ran for an explicitly empty allowed id'
+			return ''
+		}
+	})
+	assert ctx.get_request_id() == ''
 	assert ctx.request_id_config.allow_empty == true
+}
+
+fn test_allow_empty_still_generates_when_no_id_arrives() {
+	mut ctx := RidCtx{}
+	run_rid(mut ctx, Config{
+		allow_empty: true
+		generator:   fn () string {
+			return 'generated'
+		}
+	})
+	assert ctx.get_request_id() == 'generated'
+}
+
+fn test_empty_incoming_id_is_replaced_without_allow_empty() {
+	mut ctx := RidCtx{}
+	ctx.req.header.add_custom('X-Request-ID', '') or { panic(err) }
+	run_rid(mut ctx, Config{
+		generator: fn () string {
+			return 'generated'
+		}
+	})
+	assert ctx.get_request_id() == 'generated'
 }

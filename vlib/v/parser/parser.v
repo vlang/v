@@ -1664,6 +1664,9 @@ fn (mut p Parser) add_children2(a flat.NodeId, b flat.NodeId) int {
 // ==================== top-level ====================
 
 fn (mut p Parser) top_level_stmt() flat.NodeId {
+	if p.starts_comptime_fn_decl() {
+		return p.comptime_fn_decl()
+	}
 	match p.tok {
 		.key_fn {
 			return p.fn_decl()
@@ -1706,7 +1709,7 @@ fn (mut p Parser) top_level_stmt() flat.NodeId {
 			return p.parse_decl_after_attrs()
 		}
 		.dollar {
-			if p.peek() == .name && p.peek_lit == 'comptime' {
+			if p.peek() == .name && (p.peek_lit == 'comptime' || p.peek_starts_comptime_fn_call()) {
 				expr := p.parse_comptime_expr()
 				return p.add_node_from(flat.Node{
 					kind:           .expr_stmt
@@ -1917,10 +1920,31 @@ fn (mut p Parser) apply_decl_attr_flags(attrs []string) {
 }
 
 fn (mut p Parser) cur_decl_is_fn() bool {
-	if p.tok == .key_fn {
+	if p.tok == .key_fn || p.starts_comptime_fn_decl() {
 		return true
 	}
 	return p.tok == .key_pub && p.peek() == .key_fn
+}
+
+// starts_comptime_fn_decl reports whether the parser is at `comptime fn`.
+fn (mut p Parser) starts_comptime_fn_decl() bool {
+	return p.tok == .name && p.lit == 'comptime' && p.peek() == .key_fn
+}
+
+// comptime_fn_decl parses `comptime fn name(...) {...}`. The `comptime` keyword
+// marks the declaration the same way the `comptime` attribute does.
+fn (mut p Parser) comptime_fn_decl() flat.NodeId {
+	p.next() // skip `comptime`
+	if 'comptime' !in p.pending_decl_attrs {
+		p.pending_decl_attrs << 'comptime'
+		p.pending_decl_attr_kinds << 0
+		if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
+			p.pending_decl_attr_sources << '@[comptime]'
+		}
+	}
+	id := p.fn_decl()
+	p.apply_decl_attrs(id)
+	return id
 }
 
 fn (mut p Parser) fn_decl() flat.NodeId {
@@ -2367,7 +2391,7 @@ fn (mut p Parser) fn_decl_body(name string, receiver_name string, receiver_type_
 		ret_type, named_returns = p.parse_named_contract_returns()
 	} else if p.tok == .key_type {
 		if !p.prefs.is_fmt && 'comptime' !in p.pending_decl_attrs {
-			p.record_diagnostic('only `@[comptime]` functions can return `type`', p.tok_pos)
+			p.record_diagnostic('only `comptime` functions can return `type`', p.tok_pos)
 		}
 		ret_type = 'type'
 		p.next()
@@ -8940,6 +8964,9 @@ fn (mut p Parser) parse_comptime_expr() flat.NodeId {
 	if p.tok == .name && p.lit == 'veb' && p.peek() == .dot {
 		return p.parse_template_expr(.veb)
 	}
+	if p.tok == .name && p.peek() in [.lpar, .lsbr, .dot] {
+		return p.parse_comptime_fn_call(dollar_pos)
+	}
 	for p.tok != .semicolon && p.tok != .eof {
 		p.next()
 	}
@@ -8966,6 +8993,22 @@ fn (mut p Parser) parse_removed_vml_expr(dollar_pos int) flat.NodeId {
 		value: '__v_removed_vml'
 		typ:   flat.source_type_id('invalid')
 		pos:   pos
+	})
+}
+
+// parse_comptime_fn_call parses `$name(args)`, a call evaluated during
+// compilation. It is the same as `$comptime(name(args))`.
+fn (mut p Parser) parse_comptime_fn_call(dollar_pos int) flat.NodeId {
+	if p.prefs.is_fmt {
+		return p.parse_formatter_comptime_call(dollar_pos)
+	}
+	call := p.expr(.highest)
+	return p.add_node(flat.Node{
+		kind:           .paren
+		value:          '__v_comptime'
+		children_start: p.add_child(call)
+		children_count: 1
+		pos:            p.span_to(dollar_pos)
 	})
 }
 
@@ -12343,8 +12386,8 @@ fn (mut p Parser) asm_stmt() flat.NodeId {
 
 // inline_asm_c_lowering_arches are the architectures whose inline assembly the C backend
 // lowers to GNU `asm()`.
-const inline_asm_c_lowering_arches = ['amd64', 'arm64', 'x86', 'riscv64', 'ppc', 'arm32', 'ppc64',
-	'ppc64le', 's390x', 'loongarch64', 'sparc64']
+const inline_asm_c_lowering_arches = ['amd64', 'arm64', 'x86', 'riscv64', 'riscv32', 'ppc', 'arm32',
+	'ppc64', 'ppc64le', 's390x', 'loongarch64', 'sparc64']
 
 fn (p &Parser) supports_c_inline_asm_lowering() bool {
 	return p.prefs.backend == 'c' && p.prefs.target.arch in inline_asm_c_lowering_arches
@@ -15969,58 +16012,8 @@ fn (mut p Parser) array_literal() flat.NodeId {
 			if p.tok == .lsbr {
 				return p.fixed_array_value_literal(flat.source_type_id(fixed_type), bracket_start)
 			}
-			// may have init
 			if p.tok == .lcbr {
-				p.next()
-				init_mark := p.pending_children.len
-				mut has_positional_error := false
-				for p.tok != .rcbr && p.tok != .eof {
-					if p.tok == .semicolon {
-						p.next()
-						continue
-					}
-					if p.tok == .name && p.peek() == .colon {
-						fname_start := p.span_start()
-						fname_end := p.tok_end
-						fname := p.expect_name()
-						if fname in ['len', 'cap'] && !p.prefs.is_fmt {
-							p.record_diagnostic_span('`len` and `cap` are invalid attributes for fixed array dimension',
-								fname_start, fname_end)
-						}
-						p.check(.colon)
-						val := p.expr(.lowest)
-						vstart := p.add_child(val)
-						p.pending_children << p.a.add_node(flat.Node{
-							kind:           .field_init
-							value:          fname
-							children_start: vstart
-							children_count: 1
-							pos:            p.span_to(fname_start)
-						})
-					} else {
-						element_start := p.span_start()
-						p.pending_children << p.expr(.lowest)
-						if !has_positional_error {
-							p.record_diagnostic_span('array initializer elements must use square brackets',
-								element_start, p.prev_tok_end)
-							has_positional_error = true
-						}
-					}
-					if p.tok == .comma {
-						p.next()
-					}
-				}
-				p.check(.rcbr)
-
-				start := p.copy_pending_children(init_mark)
-				return p.add_node(flat.Node{
-					kind:           .array_init
-					source_value:   flat.source_type_id(fixed_type)
-					typ:            flat.source_type_id(fixed_type)
-					children_start: start
-					children_count: flat.child_count(p.pending_children.len - init_mark)
-					pos:            p.span_to(bracket_start)
-				})
+				return p.fixed_array_init_after_type(flat.source_type_id(fixed_type), bracket_start)
 			}
 			if !p.prefs.is_fmt {
 				p.record_warning_span('use e.g. `x := [1]Type{}` instead of `x := [1]Type`',
@@ -16269,6 +16262,61 @@ fn (mut p Parser) parse_fixed_array_literal_type_name() string {
 		return p.resolve_local_type_name(name)
 	}
 	return p.parse_type_name_bytes()
+}
+
+// fixed_array_init_after_type reads the attributes after an explicit fixed-array type.
+fn (mut p Parser) fixed_array_init_after_type(fixed_type_id u32, start int) flat.NodeId {
+	p.next()
+	init_mark := p.pending_children.len
+	defer { p.pending_children.trim(init_mark) }
+	mut has_positional_error := false
+	for p.tok != .rcbr && p.tok != .eof {
+		if p.tok == .semicolon {
+			p.next()
+			continue
+		}
+		if p.tok == .name && p.peek() == .colon {
+			fname_start := p.span_start()
+			fname_end := p.tok_end
+			fname := p.expect_name()
+			if fname in ['len', 'cap'] && !p.prefs.is_fmt {
+				p.record_diagnostic_span('`len` and `cap` are invalid attributes for fixed array dimension',
+					fname_start, fname_end)
+			}
+			p.check(.colon)
+			val := p.expr(.lowest)
+			vstart := p.add_child(val)
+			p.pending_children << p.a.add_node(flat.Node{
+				kind:           .field_init
+				value:          fname
+				children_start: vstart
+				children_count: 1
+				pos:            p.span_to(fname_start)
+			})
+		} else {
+			element_start := p.span_start()
+			p.pending_children << p.expr(.lowest)
+			if !has_positional_error {
+				p.record_diagnostic_span('array initializer elements must use square brackets',
+					element_start, p.prev_tok_end)
+				has_positional_error = true
+			}
+		}
+		if p.tok == .comma {
+			p.next()
+		}
+	}
+	p.check(.rcbr)
+
+	children_start := p.copy_pending_children(init_mark)
+	return p.add_node(flat.Node{
+		kind:           .array_init
+		source_value:   fixed_type_id
+		typ:            fixed_type_id
+		children_start: children_start
+		children_count: flat.child_count(p.pending_children.len - init_mark)
+		pos:            p.span_to(start)
+	})
 }
 
 // fixed_array_value_literal parses the value list of an explicit fixed-array
@@ -16941,11 +16989,22 @@ fn (mut p Parser) sizeof_expr() flat.NodeId {
 		p.a.formatter_sources[int(id)] = p.s.src[sizeof_start..p.prev_tok_end]
 		return id
 	}
-	type_name := p.parse_type_name_bytes()
+	operand_start := p.tok_pos
+	type_id := flat.source_type_id(p.parse_type_name_bytes())
+	if p.tok == .lcbr && flat.source_type_syntax(type_id).fixed_array_query_length() != 0 {
+		initializer := p.fixed_array_init_after_type(type_id, operand_start)
+		p.check(.rpar)
+		return p.a.add_node(flat.Node{
+			kind:           .sizeof_expr
+			children_start: p.add_child(initializer)
+			children_count: 1
+			pos:            p.span_to(sizeof_start)
+		})
+	}
 	p.check(.rpar)
 	return p.a.add_node(flat.Node{
 		kind:         .sizeof_expr
-		source_value: flat.source_type_id(type_name)
+		source_value: type_id
 		pos:          p.span_to(sizeof_start)
 	})
 }
@@ -17905,6 +17964,9 @@ fn (mut p Parser) dump_expr() flat.NodeId {
 	p.next() // skip 'dump'
 	p.check(.lpar)
 	inner := p.expr(.lowest)
+	if p.current_token_is_newline_semicolon() && p.peek_is(.rpar) {
+		p.next()
+	}
 	p.check(.rpar)
 	inner_node := p.a.node(inner)
 	value := if inner_node.pos.is_valid() && inner_node.pos.offset >= 0
@@ -18587,8 +18649,31 @@ fn (mut p Parser) parse_type_name() u32 {
 }
 
 fn (mut p Parser) starts_comptime_type() bool {
-	return p.tok == .dollar && p.peek() == .name && p.peek_lit == 'comptime'
+	if p.tok != .dollar || p.peek() != .name {
+		return false
+	}
+	return p.peek_lit == 'comptime' || p.peek_starts_comptime_fn_call()
 }
+
+// peek_starts_comptime_fn_call reports whether the peeked name, after `$`,
+// starts a compile-time function call `$name(...)`, `$name[T](...)` or
+// `$mod.name(...)`.
+fn (mut p Parser) peek_starts_comptime_fn_call() bool {
+	if p.peek() != .name || p.peek_lit in comptime_builtin_call_names {
+		return false
+	}
+	mut i := p.peek_end
+	for i < p.s.src.len && p.s.src[i] in [` `, `\t`] {
+		i++
+	}
+	return i < p.s.src.len && p.s.src[i] in [`(`, `[`, `.`]
+}
+
+// comptime_builtin_call_names are the `$name(...)` forms built into the
+// language; any other `$name(...)` calls a compile-time function.
+const comptime_builtin_call_names = ['comptime', 'd', 'res', 'env', 'embed_file', 'vml', 'zero',
+	'new', 'tmpl', 'html', 'veb', 'if', 'for', 'match', 'compile_error', 'compile_warn',
+	'compile_notice', 'dbg', 'pkgconfig', 'struct', 'else']
 
 fn (mut p Parser) parse_type_name_bytes() string {
 	if p.starts_comptime_type() {

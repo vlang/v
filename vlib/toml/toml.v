@@ -142,8 +142,10 @@ fn decode_struct[T](doc Any, mut typ T) {
 
 // decode_option fills `val` from `value`. It mirrors the conversions
 // `decode_struct` applies to a plain field of the same type, so that `a = 5`
-// fills a `?int` instead of being ignored. An array payload is decoded through
-// `decode_array_element`, which infers the element type from the array value.
+// fills a `?int` instead of being ignored. A payload that is itself an array or
+// a map is not unwrapped: the element type of a container cannot be named from
+// its container type, so `decode_array` and `decode_map` cannot be instantiated
+// for it.
 fn decode_option[T](mut val ?T, value Any) {
 	$if T is string {
 		val = value.string()
@@ -205,10 +207,6 @@ fn decode_option[T](mut val ?T, value Any) {
 	} $else $if T is $struct {
 		mut inner := val or { T{} }
 		decode_struct(value, mut inner)
-		val = inner
-	} $else $if T is $array {
-		mut inner := val or { T{} }
-		decode_array_element(mut inner, value.array())
 		val = inner
 	}
 }
@@ -846,15 +844,21 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 	k, index := parse_array_key(key[0])
 
 	if k == '' {
-		a := value as []ast.Value
-		ast_value = a[index] or { return null }
+		if value is []ast.Value {
+			ast_value = value[index] or { return null }
+		} else {
+			return null
+		}
 	}
 
 	if value is map[string]ast.Value {
 		ast_value = value[k] or { return null }
 		if index > -1 {
-			a := ast_value as []ast.Value
-			ast_value = a[index] or { return null }
+			if ast_value is []ast.Value {
+				ast_value = ast_value[index] or { return null }
+			} else {
+				return null
+			}
 		}
 	}
 
@@ -866,7 +870,6 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 			return d.value_(ast_value, key[1..])
 		}
 		else {
-			// The path runs into a scalar before its last key: there is no value.
 			return null
 		}
 	}

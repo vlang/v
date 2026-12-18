@@ -6,10 +6,12 @@ import v.ssa
 // Gen stores state for ARM64 code generation.
 pub struct Gen {
 mut:
-	m                   &ssa.Module  = unsafe { nil }
-	macho               &MachOObject = unsafe { nil }
-	text_words          []u32
-	fallthrough_block   int = -1
+	m                 &ssa.Module  = unsafe { nil }
+	macho             &MachOObject = unsafe { nil }
+	text_words        []u32
+	fallthrough_block int = -1
+	// The loop-continuing successor of each rotated loop test.
+	rotated_body        map[int]int
 	stack_offsets       []i32
 	alloca_offsets      []i32
 	alloca_sizes        []i32
@@ -952,111 +954,242 @@ fn (g &Gen) ends_in_trap(block int) bool {
 	return g.m.instrs[g.m.values[last].index].op == .unreachable
 }
 
-fn (mut g Gen) gen_blocks(func &ssa.Function) {
-	chain := g.can_chain_blocks(func)
+// block_emission_order lays blocks out along control flow when every block
+// ends explicitly, and keeps the SSA order otherwise.
+fn (mut g Gen) block_emission_order(func &ssa.Function) []int {
+	mut order := []int{cap: func.blocks.len}
+	if !g.can_chain_blocks(func) {
+		for b in func.blocks {
+			order << int(b)
+		}
+		return order
+	}
+	mut placed := map[int]bool{}
 	mut cursor := 0
 	mut next := -1
-	for bi in 0 .. func.blocks.len {
+	for _ in 0 .. func.blocks.len {
 		if next < 0 {
-			for (g.block_offset(func.blocks[cursor]) or { -1 }) >= 0 { cursor++ }
+			for int(func.blocks[cursor]) in placed { cursor++ }
 			next = int(func.blocks[cursor])
 		}
 		blk_id := next
-		g.set_block_offset(blk_id, g.text_offset())
-		if chain {
-			// Follow an unplaced successor so jumps disappear and conditional
-			// branches need only one target. Restart at the first gap on a join.
-			left, right := g.regalloc_successors(blk_id)
-			left_free := left >= 0 && (g.block_offset(left) or { -1 }) < 0
-			right_free := right >= 0 && (g.block_offset(right) or { -1 }) < 0
-			// Prefer the continuation of a conditional guard over its body.
-			// Keep a trapping successor out of line on either edge.
-			next = if left_free && right_free && !g.ends_in_trap(right) {
-				right
-			} else if left_free {
-				left
-			} else if right_free {
-				right
-			} else {
-				-1
-			}
+		placed[blk_id] = true
+		order << blk_id
+		// Follow an unplaced successor so jumps disappear and conditional
+		// branches need only one target. Restart at the first gap on a join.
+		left, right := g.regalloc_successors(blk_id)
+		left_free := left >= 0 && left !in placed
+		right_free := right >= 0 && right !in placed
+		// Prefer the continuation of a conditional guard over its body.
+		// Keep a trapping successor out of line on either edge.
+		next = if left_free && right_free && !g.ends_in_trap(right) {
+			right
+		} else if left_free {
+			left
+		} else if right_free {
+			right
 		} else {
-			next = int(func.blocks[bi + 1] or { -1 })
+			-1
 		}
-		g.fallthrough_block = next
-		blk := g.m.blocks[blk_id]
-		block_start := g.text_words.len
-		g.last_spill_end = 0
-		g.last_extension = 0
-		mut address := 0
-		for i := 0; i < blk.instrs.len; i++ {
-			previous := address
-			address = 0
-			id := blk.instrs[i]
-			if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
-			if g.value_home_reg(id) == extended_load_home {
-				g.current_instr_start = g.text_words.len
-				load := g.m.instrs[g.m.values[id].index]
-				extended := blk.instrs[i + 1]
-				ext := g.m.instrs[g.m.values[extended].index]
-				size := g.m.type_size(load.typ)
-				base, offset := g.memory_address(load.operands[0], size)
-				g.emit_integer_load(8, base, size, offset, ext.op == .sext)
-				if ext.op == .sext && !g.is_signed_int_type(ext.typ) {
-					g.emit_wrap_to_width(8, ext.typ)
-				}
-				g.store_val(8, extended)
-				g.fold_adjacent_memory(block_start, previous, id)
-				i++
+	}
+	g.rotate_loops(mut order)
+	return order
+}
+
+// rotate_loops moves a loop header that tests the loop condition after the
+// last block that jumps back to it, as LLVM's block placement rotates loops.
+// The latch then falls into the test and the test branches back into the
+// body: one taken branch per iteration instead of a test and a jump.
+fn (mut g Gen) rotate_loops(mut order []int) {
+	g.rotated_body.clear()
+	mut pos := map[int]int{}
+	for i in 1 .. order.len {
+		header := order[i]
+		pos.clear()
+		for j, b in order {
+			pos[b] = j
+		}
+		h := pos[header]
+		// A moved header comes up again later in the order.
+		if h == 0 || h + 1 >= order.len || header in g.rotated_body {
+			continue
+		}
+		left, right := g.regalloc_successors(header)
+		if right < 0 || left == right {
+			continue
+		}
+		// Codegen does not keep predecessor lists: scan the later blocks.
+		mut latch := -1
+		// The first latch in layout order ends the chain that follows the
+		// body; later ones are usually `continue` paths.
+		for p in h + 1 .. order.len {
+			l, r := g.regalloc_successors(order[p])
+			if l == header && r < 0 {
+				latch = order[p]
+				break
+			}
+		}
+		if latch < 0 {
+			continue
+		}
+		// Exactly one successor must continue the loop.
+		left_loops := g.reaches_without(left, latch, header)
+		if left_loops == g.reaches_without(right, latch, header) {
+			continue
+		}
+		g.rotated_body[header] = if left_loops { left } else { right }
+		l := pos[latch]
+		for j in h .. l {
+			order[j] = order[j + 1]
+		}
+		order[l] = header
+	}
+}
+
+// arm64_join_copy_max limits the blocks other than loop tests that a jump
+// is replaced with.
+const arm64_join_copy_max = 4
+
+// can_copy_jump_target reports whether a jump to `header` can be replaced by a
+// copy of its code: a rotated loop test of at most 12 instructions, or
+// another block of at most `arm64_join_copy_max`, ending in a conditional
+// branch with one successor placed next. Running the copy is the same as
+// running the block, so its values end in the same registers and stack
+// slots, and the jump disappears without adding one.
+fn (g &Gen) can_copy_jump_target(header int) bool {
+	ids := g.m.blocks[header].instrs
+	limit := if header in g.rotated_body { 12 } else { arm64_join_copy_max }
+	if ids.len == 0 || ids.len > limit {
+		return false
+	}
+	left, right := g.regalloc_successors(header)
+	if g.fallthrough_block != left && g.fallthrough_block != right {
+		return false
+	}
+	for i, id in ids {
+		val := g.m.values[id]
+		if val.kind != .instruction {
+			return false
+		}
+		op := g.m.instrs[val.index].op
+		if i == ids.len - 1 {
+			return op == .br
+		}
+		if op in [.alloca, .inline_asm, .phi] {
+			return false
+		}
+	}
+	return false
+}
+
+// reaches_without reports whether `to` is reachable from `from` on paths
+// that avoid `avoid`.
+fn (g &Gen) reaches_without(from int, to int, avoid int) bool {
+	if from == avoid {
+		return false
+	}
+	mut seen := map[int]bool{}
+	mut work := [from]
+	for work.len > 0 {
+		b := work.pop()
+		if b == to {
+			return true
+		}
+		if b in seen || b == avoid {
+			continue
+		}
+		seen[b] = true
+		l, r := g.regalloc_successors(b)
+		if l >= 0 { work << l }
+		if r >= 0 { work << r }
+	}
+	return false
+}
+
+fn (mut g Gen) gen_blocks(func &ssa.Function) {
+	order := g.block_emission_order(func)
+	for bi, blk_id in order {
+		g.set_block_offset(blk_id, g.text_offset())
+		g.fallthrough_block = order[bi + 1] or { -1 }
+		g.gen_block_body(blk_id)
+	}
+}
+
+// gen_block_body emits the instructions of block `blk_id` at the current
+// position, including its terminator.
+fn (mut g Gen) gen_block_body(blk_id int) {
+	blk := g.m.blocks[blk_id]
+	block_start := g.text_words.len
+	g.last_spill_end = 0
+	g.last_extension = 0
+	mut address := 0
+	for i := 0; i < blk.instrs.len; i++ {
+		previous := address
+		address = 0
+		id := blk.instrs[i]
+		if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
+		if g.value_home_reg(id) == extended_load_home {
+			g.current_instr_start = g.text_words.len
+			load := g.m.instrs[g.m.values[id].index]
+			extended := blk.instrs[i + 1]
+			ext := g.m.instrs[g.m.values[extended].index]
+			size := g.m.type_size(load.typ)
+			base, offset := g.memory_address(load.operands[0], size)
+			g.emit_integer_load(8, base, size, offset, ext.op == .sext)
+			if ext.op == .sext && !g.is_signed_int_type(ext.typ) {
+				g.emit_wrap_to_width(8, ext.typ)
+			}
+			g.store_val(8, extended)
+			g.fold_adjacent_memory(block_start, previous, id)
+			i++
+			continue
+		}
+		if g.value_home_reg(id) == init_copy_home {
+			if off := g.alloca_slot(blk.instrs[i + 1]) {
+				g.set_stack_slot(id, off)
+				g.gen_instr(id)
+				i += 2
 				continue
 			}
-			if g.value_home_reg(id) == init_copy_home {
-				if off := g.alloca_slot(blk.instrs[i + 1]) {
-					g.set_stack_slot(id, off)
-					g.gen_instr(id)
-					i += 2
-					continue
-				}
-			}
-			if g.value_home_reg(id) == indirect_arg_home { continue }
-			if g.value_home_reg(id) == local_copy_home {
-				src := g.m.instrs[g.m.values[id].index].operands[0]
-				if off := g.alloca_slot(src) {
-					g.set_stack_slot(id, off)
-					continue
-				}
-			}
-			if g.value_home_reg(id) == folded_copy_home {
-				g.emit_direct_copy(id, blk.instrs[i + 1])
-				i++
+		}
+		if g.value_home_reg(id) == indirect_arg_home { continue }
+		if g.value_home_reg(id) == local_copy_home {
+			src := g.m.instrs[g.m.values[id].index].operands[0]
+			if off := g.alloca_slot(src) {
+				g.set_stack_slot(id, off)
 				continue
 			}
-			if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
-				i++
-				continue
-			}
-			g.gen_instr(id)
-			if g.m.values[id].kind == .instruction {
-				op := g.m.instrs[g.m.values[id].index].op
-				match op {
-					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
-					.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
-					.trunc, .bitcast, .sext, .zext {
-						// A coalesced cast can emit nothing and leave another value's
-						// extension at the end of the block.
-						if g.text_words.len > g.current_instr_start
-							&& g.text_words.last() & 0xbfff0000 == 0x93400000 {
-							g.last_extension = int(id)
-						}
-						g.fold_adjacent_extension(block_start)
-						g.fold_cast_move(block_start, id)
+		}
+		if g.value_home_reg(id) == folded_copy_home {
+			g.emit_direct_copy(id, blk.instrs[i + 1])
+			i++
+			continue
+		}
+		if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
+			i++
+			continue
+		}
+		g.gen_instr(id)
+		if g.m.values[id].kind == .instruction {
+			op := g.m.instrs[g.m.values[id].index].op
+			match op {
+				.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
+				.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
+				.trunc, .bitcast, .sext, .zext {
+					// A coalesced cast can emit nothing and leave another value's
+					// extension at the end of the block.
+					if g.text_words.len > g.current_instr_start
+						&& g.text_words.last() & 0xbfff0000 == 0x93400000 {
+						g.last_extension = int(id)
 					}
-					else {}
+					g.fold_adjacent_extension(block_start)
+					g.fold_cast_move(block_start, id)
 				}
-				// A coalesced cast can share a live register without emitting a move.
-				if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
-					address = int(id)
-				}
+				else {}
+			}
+			// A coalesced cast can share a live register without emitting a move.
+			if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
+				address = int(id)
 			}
 		}
 	}
@@ -2522,7 +2655,12 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			then_blk := int(instr.operands[1])
 			else_blk := int(instr.operands[2])
-			branch_true := else_blk == g.fallthrough_block
+			// With neither successor next, branch conditionally to a block
+			// already placed (a loop's back edge) and jump to the other.
+			// A rotated loop test branches back into the body and jumps out.
+			backward_then := then_blk != g.fallthrough_block && else_blk != g.fallthrough_block
+				&& (g.rotated_body[int(instr.block)] or { -1 }) == then_blk
+			branch_true := else_blk == g.fallthrough_block || backward_then
 			target := if branch_true { then_blk } else { else_blk }
 			// In the long form, invert the condition to skip the unconditional B.
 			test_true := branch_true != g.long_branches
@@ -2586,6 +2724,8 @@ fn (mut g Gen) gen_instr(val_id int) {
 			}
 			if !branch_true && then_blk != g.fallthrough_block {
 				g.emit_branch_to_block(then_blk)
+			} else if backward_then {
+				g.emit_branch_to_block(else_blk)
 			}
 		}
 		.jmp {
@@ -2595,7 +2735,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 			target_blk := int(instr.operands[0])
 			g.emit_phi_edge_copies(instr.block, target_blk)
 			if target_blk != g.fallthrough_block {
-				g.emit_branch_to_block(target_blk)
+				if g.can_copy_jump_target(target_blk) {
+					// Enter a rotated loop through a copy of its test, as LLVM
+					// guards a rotated loop, and copy a small join that only
+					// branches (LLVM's tail duplication): branch on instead
+					// of jumping to the block.
+					g.gen_block_body(target_blk)
+				} else {
+					g.emit_branch_to_block(target_blk)
+				}
 			}
 		}
 		.unreachable {
@@ -3500,7 +3648,13 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 		}
 		if c_variadic_start >= 0 && ai - 1 >= c_variadic_start {
 			if g.is_float_type(arg_val.typ) {
-				g.load_float_bits_to_reg(arg_id, 8)
+				if g.is_f32_type(arg_val.typ) {
+					// C promotes an unnamed float argument to double before passing it.
+					g.load_float_operand(arg_id, 16)
+					g.emit32(asm_fmov_x_d(Reg(8), 16))
+				} else {
+					g.load_float_bits_to_reg(arg_id, 8)
+				}
 				g.emit_store_sp(8, stack_off)
 				stack_off += 8
 			} else {
@@ -3768,8 +3922,11 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 			// A C callee declared `bool` returns a C `bool` or an `int` (glibc's
 			// isdigit gives 2048), and AAPCS64 leaves the upper half of x0
 			// unspecified. C converts the int to bool, so test w0 for nonzero.
-			g.emit32(asm_cmp_imm_w(Reg(0), 0))
-			g.emit32(asm_cset_ne(Reg(0)))
+			// A V function generated here returns its bool as 0 or 1.
+			if !g.calls_native_body(instr) {
+				g.emit32(asm_cmp_imm_w(Reg(0), 0))
+				g.emit32(asm_cset_ne(Reg(0)))
+			}
 		} else {
 			// AAPCS64 leaves the bits above a narrow integer result
 			// unspecified; a C callee's `int` (kern_return_t, u32 ports, CF
@@ -5584,4 +5741,19 @@ fn parse_arm64_int(s string) i64 {
 	}
 	wrapped := i64(n)
 	return if neg { -wrapped } else { wrapped }
+}
+
+// calls_native_body reports whether a direct call reaches a function whose
+// body this backend generates, so its results follow this backend's
+// register conventions rather than only the C ABI's.
+fn (g &Gen) calls_native_body(instr ssa.Instruction) bool {
+	if instr.op != .call || instr.operands.len == 0 {
+		return false
+	}
+	ref := g.m.values[instr.operands[0]]
+	if ref.kind != .func_ref || ref.index < 0 || ref.index >= g.m.funcs.len {
+		return false
+	}
+	callee := g.m.funcs[ref.index]
+	return !callee.is_c_extern && !callee.is_prototype && callee.blocks.len > 0
 }

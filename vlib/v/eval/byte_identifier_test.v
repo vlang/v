@@ -665,6 +665,7 @@ pub const byte = [2]Holder{}
 pub type Pointer = &s.Octet
 pub type Indirect = &Pointer
 pub fn pointer() Pointer { return Pointer(unsafe { nil }) }
+@[unsafe]
 pub fn indirect() Indirect { return Indirect(unsafe { nil }) }
 pub fn make_octet() s.Octet { return s.Octet(1) }
 pub fn make_cell() Cell { return Cell{} }
@@ -675,7 +676,7 @@ import holder as h
 struct Tiny { x u8 }
 const byte = h.byte
 const pointer = h.pointer()
-const indirect = h.indirect()
+const indirect = unsafe { h.indirect() }
 const octet = h.make_octet()
 const cell = h.make_cell()
 const alias_field = h.Cell{}.x

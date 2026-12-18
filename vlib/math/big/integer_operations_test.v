@@ -516,3 +516,24 @@ fn test_dividing_big_numbers() {
 	assert c.str() == '2'
 	assert c.bit_len() == 2
 }
+
+// radix_str_panic records in `messages` the message of the panic that radix_str raises, if any.
+fn radix_str_panic(value big.Integer, radix u32, mut messages []string) {
+	defer {
+		if msg := recover() {
+			messages << msg
+		}
+	}
+	_ := value.radix_str(radix)
+}
+
+fn test_radix_str_panics_on_an_unsupported_radix_instead_of_looping() {
+	five := big.integer_from_int(5)
+	for radix in [u32(1), 37, 100] {
+		mut messages := []string{}
+		radix_str_panic(five, radix, mut messages)
+		assert messages == ['math.big: Radix must be between 2 and 36 (inclusive)']
+	}
+	assert five.radix_str(0) == '0'
+	assert five.radix_str(36) == '5'
+}

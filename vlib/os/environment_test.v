@@ -117,15 +117,22 @@ fn test_environment_mutation_round_trip() {
 	assert os.environ()[inherited] == ''
 }
 
+const args_cut_probe = '--vtest-os-args-cut'
+
+fn testsuite_begin() {
+	if os.args.len == 6 && os.args[1] == args_cut_probe {
+		first := os.args[0]
+		assert os.args_after(first) == os.args
+		assert os.args_before(first) == [first]
+		assert os.args_after('cut') == [first, 'keep', 'cut', 'tail']
+		assert os.args_before('cut') == [first, args_cut_probe]
+		exit(0)
+	}
+}
+
 fn test_args_after_and_before_cut_at_the_first_argument() {
-	assert os.args.len > 0
-	// NOTE: `os.args` is a `const` built from the process argv, so the loop in
-	// args_after/args_before can only be reached with the real argv of the
-	// test binary, which the test runner starts without extra arguments.
-	// `argv[0]` is the executable path, so cutting there leaves only argv[0].
-	first := os.args[0]
-	assert os.args_after(first) == [first]
-	assert os.args_before(first) == [first]
+	result := os.exec([os.executable(), args_cut_probe, 'cut', 'keep', 'cut', 'tail'])
+	assert result.exit_code == 0, result.output
 }
 
 fn test_args_after_and_before_keep_args_when_the_word_is_absent() {

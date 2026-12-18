@@ -10,7 +10,7 @@ fn test_flat_payload_table_atomic_slot_has_a_c_compatible_pointer_type() {
 fn main() {
  mut ids := []u32{}
  for i in 0 .. 2048 { ids << flat.node_payload(["T\${i}", "U"]) }
- for i, id in ids { assert flat.node_payload_at(id).generic_params == ["T\${i}", "U"] }
+ for i, id in ids { assert unsafe { flat.node_payload_at(id) }.generic_params == ["T\${i}", "U"] }
 }
 ')!
 	// Cover both integer atomic widths even when the host only runs one of them.
