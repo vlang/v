@@ -8997,7 +8997,7 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	}
 	if pointer_arithmetic {
 		if tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file] {
-			tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, node.pos)
+			tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, node.pos)
 		}
 		return
 	}
@@ -10713,7 +10713,7 @@ fn (mut tc TypeChecker) warn_uninitialized_array(id flat.NodeId, node flat.Node,
 	} else {
 		'arrays of ${category} need to be initialized right away, therefore `len:` cannot be used (unless inside `unsafe`, or if you also use `init:`)'
 	}
-	tc.record_warning_at(.assignment_mismatch, message, id, pos)
+	tc.record_error_at(.assignment_mismatch, message, id, pos)
 }
 
 fn (tc &TypeChecker) node_is_from_translated_file(node flat.Node) bool {
@@ -10747,7 +10747,14 @@ fn (tc &TypeChecker) array_uninitialized_element_category(typ Type, mut seen map
 		SumType {
 			'sumtypes'
 		}
-		Array, ArrayFixed {
+		FnType {
+			'functions'
+		}
+		Array {
+			// A zero dynamic array is a valid empty array, not a nil pointer.
+			''
+		}
+		ArrayFixed {
 			tc.array_uninitialized_element_category(typ.elem_type, mut seen)
 		}
 		Map {
@@ -15771,7 +15778,7 @@ fn (mut tc TypeChecker) check_for_in_stmt(node flat.Node) {
 			if info := tc.iterator_for_in_next_call_info(clean) {
 				if info.is_unsafe_interface_method && tc.unsafe_depth == 0
 					&& !tc.current_fn_declared_unsafe() && !tc.node_is_in_translated_file(container_id) {
-					tc.record_warning_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
+					tc.record_error_at(.call_arg_mismatch, 'method `${info.name}` must be called from an `unsafe` block', container_id, container_node.pos)
 				}
 				symbol_id, _ := tc.intern_symbol(info.name)
 				tc.record_direct_dependency(symbol_id)
@@ -20712,7 +20719,7 @@ fn (mut tc TypeChecker) record_compound_assignment_operand_errors(op flat.Op, lh
 			&& lhs.value in tc.fn_context.mut_param_base_types
 		if tc.unsafe_depth == 0 && !tc.translated_files[tc.cur_file]
 			&& !is_implicitly_dereferenced_mut_param {
-			tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))
+			tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', lhs_id, tc.compound_assignment_operator_pos(lhs_id, rhs_id, op_text))
 		}
 		return
 	}

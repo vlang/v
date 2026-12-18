@@ -1037,7 +1037,7 @@ fn main() { values := ${literal} _ := values }
 
 fn test_alias_wrappers_do_not_keep_underlying_struct_defaults() {
 	for literal in ['[]ArrayAlias{len: 1}', '[]MapAlias{len: 1}', '[]OptionAlias{len: 1}',
-		'[]PointerAlias{len: 1}', 'Wrapper{}'] {
+		'unsafe { []PointerAlias{len: 1} }', 'Wrapper{}'] {
 		a, tc := parse_checked_source('alias_wrapper_defaults_${os.getpid()}', '
 struct Box { value int = default_value() }
 fn default_value() int { return 7 }

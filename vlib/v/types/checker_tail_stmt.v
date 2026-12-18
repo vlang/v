@@ -7710,7 +7710,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		&& !tc.expr_is_inside_unsafe_block(id) && !tc.current_fn_declared_unsafe()
 		&& !tc.node_is_in_translated_file(id) {
 		if method_name := tc.unsafe_interface_method_value(clean_recv, node.value) {
-			tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
+			tc.record_error_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
 		}
 	}
 	// Selectors see through every pointer layer (`pp.field` with `pp` of type `&&Box`),
@@ -8912,7 +8912,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if tc.unsafe_depth == 0 && unalias_type(base_type.value_type) is SumType
 				&& !tc.index_is_handled_by_guard_or_or_block(id)
 				&& !tc.index_is_assignment_target(id) {
-				tc.record_warning_at(.cannot_index, '`or {}` block required when indexing a map with sum type value', id, token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end))
+				tc.record_error_at(.cannot_index, '`or {}` block required when indexing a map with sum type value', id, token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end))
 			}
 			if tc.cur_file in tc.strict_map_index_files
 				&& !tc.index_is_handled_by_guard_or_or_block(id)
@@ -8924,11 +8924,14 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 				value_type := unalias_type(base_type.value_type)
 				index_pos := token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end)
 				if value_type is Pointer {
-					tc.record_warning_at(.cannot_index, 'accessing a pointer map value requires an `or {}` block outside `unsafe`', id, index_pos)
+					tc.record_error_at(.cannot_index, 'accessing a pointer map value requires an `or {}` block outside `unsafe`', id, index_pos)
+				}
+				if value_type is FnType {
+					tc.record_error_at(.cannot_index, 'accessing a function map value requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 				mut visited := map[u32]bool{}
 				if tc.type_contains_pointer(value_type, mut visited) {
-					tc.record_warning_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
+					tc.record_error_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 			}
 			tc.register_synth_type(id, base_type.value_type)
