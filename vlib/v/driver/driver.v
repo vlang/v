@@ -15423,7 +15423,7 @@ pub fn run(args []string) {
 	a.batch_renamed_types = batch_renamed_types
 	$if !skip_arm64 ? {
 		if backend == 'arm64' {
-			live_reload_source := v_live_reload_source(p.a, input_file, prefs.vexe, v_live_rebuild_options(args, c_compiler, prefs.module_search_paths))
+			live_reload_source := v_live_reload_source(p.a, input_file, prefs.vexe, v_live_rebuild_options(args, c_compiler, prefs.module_search_paths), os.vtmp_dir())
 			if live_reload_source != '' {
 				enable_globals_compat = true
 				prefs.enable_globals = true

@@ -26,7 +26,10 @@ fn v_v_string_literal(s string) string {
 	return out
 }
 
-fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild_opts []string) string {
+// v_live_reload_source generates the native reloader for the `@[live]` functions in `a`.
+// Hot code files are written into `hot_dir`, which is resolved here and embedded as a literal,
+// because the native backend cannot call `os.vtmp_dir()`/`os.join_path()` in generated code.
+fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild_opts []string, hot_dir string) string {
 	mut cur_file := ''
 	mut live_mangled := []string{}
 	mut seen := map[string]bool{}
@@ -104,13 +107,15 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 	out += 'fn C.fflush(f voidptr) int\n'
 	out += 'fn C.getpid() int\n'
 	out += '\n__global live_code_pages []voidptr\n'
-	out += '__global live_disabled bool\n'
 	out += '__global live_failures int\n'
 	mut unchanged_checks := []string{}
+	mut failed_checks := []string{}
 	for idx, path in source_files {
 		stamp := if idx == 0 { 'live_mtime' } else { 'live_mtime_${idx}' }
 		out += '__global ${stamp} i64 = os.file_last_mod_unix(${v_v_string_literal(path)})\n'
+		out += '__global live_failed_mtime_${idx} i64\n'
 		unchanged_checks << 'live_nm_${idx} == ${stamp}'
+		failed_checks << 'live_nm_${idx} == live_failed_mtime_${idx}'
 	}
 	for idx, m in live_mangled {
 		storage := m.bytes().hex()
@@ -123,12 +128,17 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 		out += '\n__global live_${storage} LiveFn_${m} = ${live_source_names[idx]}\n'
 	}
 	out += 'const live_command_prefix = ${v_v_string_literal(os.quoted_path(vexe) + ' ' + opts_str)}\n'
-	out += 'const live_quoted_source = ${v_v_string_literal(os.quoted_path(source_file))}\n\n'
+	out += 'const live_quoted_source = ${v_v_string_literal(os.quoted_path(source_file))}\n'
+	hot_prefix := os.join_path(hot_dir, '_hot_')
+	out += 'const live_hot_prefix = ${v_v_string_literal(hot_prefix)}\n\n'
 	out += 'fn live_reload_check() {\n'
 	for idx, path in source_files {
 		out += '\tlive_nm_${idx} := os.file_last_mod_unix(${v_v_string_literal(path)})\n'
 	}
-	out += '\tif ${unchanged_checks.join(' && ')} { return }\n\tif live_disabled { return }\n\tmut live_ok := true\n'
+	out += '\tif ${unchanged_checks.join(' && ')} { return }\n'
+	// After five failed attempts on the same modification times,, wait for the sources to change again.
+	out += '\tlive_same_failure := ${failed_checks.join(' && ')}\n'
+	out += '\tif live_same_failure && live_failures >= 5 { return }\n\tmut live_ok := true\n'
 	for m in live_mangled {
 		storage := m.bytes().hex()
 		out += '\tmut live_next_${storage} := voidptr(unsafe { nil })\n'
@@ -136,7 +146,7 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 	for m in live_mangled {
 		storage := m.bytes().hex()
 		out += '\t{\n'
-		out += '\t\tbin := os.join_path(os.vtmp_dir(), "_hot_' + '$' + '{C.getpid()}_${m}.bin")\n'
+		out += '\t\tbin := "' + '$' + '{live_hot_prefix}' + '$' + '{C.getpid()}_${m}.bin"\n'
 		out += '\t\tcmd := "' + '$' + '{live_command_prefix} -hot-fn ${m} -o ' + '$' + '{os.quoted_path(bin)} ' + '$' + '{live_quoted_source}"\n'
 		out += '\t\tC.remove(bin.str)\n'
 		out += '\t\tbuild_rc := C.system(cmd.str)\n'
@@ -191,10 +201,13 @@ fn v_live_reload_source(a &flat.FlatAst, input_file string, vexe string, rebuild
 		storage := m.bytes().hex()
 		out += '\t\tif live_next_${storage} != unsafe { nil } { live_page_free(live_next_${storage}) }\n'
 	}
-	out += '\t\tlive_failures++\n'
+	out += '\t\tif live_same_failure {\n\t\t\tlive_failures++\n\t\t} else {\n\t\t\tlive_failures = 1\n'
+	for idx, _ in source_files {
+		out += '\t\t\tlive_failed_mtime_${idx} = live_nm_${idx}\n'
+	}
+	out += '\t\t}\n'
 	out += '\t\tif live_failures >= 5 {\n'
-	out += '\t\t\tlive_disabled = true\n'
-	out += '\t\t\tC.puts(c"[live] too many consecutive failures; disabling hot reload")\n'
+	out += '\t\t\tC.puts(c"[live] reload failed 5 times; waiting for the next change")\n'
 	out += '\t\t} else {\n'
 	out += '\t\t\tC.puts(c"[live] reload incomplete; will retry")\n'
 	out += '\t\t}\n'

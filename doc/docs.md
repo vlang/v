@@ -13971,13 +13971,12 @@ the running binary instead of loading a shared library. Build with
 the reloader updates with freshly compiled machine code. Reload checks run in
 loops in `main`; changes are installed before the next iteration. Published code
 pages remain executable so saved function pointers continue to work.
-The compiler writes temporary code files in `os.vtmp_dir()`, which you can
-set with `VTMP`. Paths containing spaces are supported.
+Reloads write temporary code files to the `os.vtmp_dir()` of the build
+(set it with `VTMP`); paths containing spaces are supported.
 
-A failed rebuild keeps the previous code running. The next check retries
-the rebuild. A successful reload resets the failure count. After five
-consecutive failures, the running program disables hot reload until you
-restart it.
+A failed rebuild keeps the previous code running, and the next check retries
+it. After five consecutive failures for the same modification time, the
+program stops retrying until the source file changes again.
 Each file containing `@[live]` functions is watched with its own modification time,
 so editing another live source file also triggers a reload.
 
