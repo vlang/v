@@ -1024,8 +1024,8 @@ fn assert_value_error(err IError, key string, b u8) {
 }
 
 fn receive_test_bytes(text string) []u8 {
-	// Callers keep the source string alive and only read the borrowed bytes.
-	return unsafe { text.str.vbytes(text.len) }
+	// Callers only read these bytes; a copy is safe here.
+	return text.bytes()
 }
 
 struct StringReader {

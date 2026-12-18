@@ -283,7 +283,7 @@ fn (mut ctx Context) handle_veb_livereload_script() {
 fn (mut ctx Context) handle_veb_livereload_events() {
 	mut hub := unsafe { veb_livereload_hub }
 	ctx.takeover_conn()
-	if ctx.conn == unsafe { nil } {
+	if ctx.conn == nil {
 		return
 	}
 	mut conn := ctx.conn

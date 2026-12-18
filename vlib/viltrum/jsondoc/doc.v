@@ -320,7 +320,7 @@ fn (mut d Doc) string_node() u32 {
 	off := d.strs.len
 	need := off + d.src.len - start
 	if d.strs.cap < need {
-		unsafe { d.strs.grow_cap(need - d.strs.cap) } // cold: to the largest body's strings
+		d.strs.grow_cap(need - d.strs.cap) // cold: to the largest body's strings
 	}
 	p := &u8(d.strs.data)
 	mut o := off

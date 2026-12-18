@@ -389,6 +389,10 @@ pub fn (mut f File) write(buf []u8) !int {
 		}
 	}
 	*/
+		// An empty array can have a nil `data`, which libc declares fwrite must not get.
+		if buf.len == 0 {
+			return 0
+		}
 		race_file_write()
 		written := int(C.fwrite(buf.data, 1, buf.len, f.cfile))
 		if written == 0 && buf.len != 0 {
@@ -445,7 +449,8 @@ pub fn (mut f File) write_to(pos u64, buf []u8) !int {
 	$if !freestanding && !syscalls {
 		f.seek(pos, .start) or {}
 		race_file_write()
-		res := int(C.fwrite(buf.data, 1, buf.len, f.cfile))
+		// An empty array can have a nil `data`, which libc declares fwrite must not get.
+		res := if buf.len == 0 { 0 } else { int(C.fwrite(buf.data, 1, buf.len, f.cfile)) }
 		if res == 0 && buf.len != 0 {
 			return error('0 bytes written')
 		}

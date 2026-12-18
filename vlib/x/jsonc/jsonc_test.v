@@ -982,12 +982,12 @@ fn test_lex_positions_follow_a_comment() {
 // at_opts returns the violation that `validate` finds in `text` under `opts`, or
 // nil when it finds none.
 fn at_opts(text string, opts ParseOpts) &ParseError {
-	return validate(text, opts)
+	return unsafe { validate(text, opts) }
 }
 
 // violation_in returns the ParseError that `validate` finds in `text`.
 fn violation_in(text string) &ParseError {
-	return validate(text, ParseOpts{})
+	return unsafe { validate(text, ParseOpts{}) }
 }
 
 fn assert_parse_error_contains(text string, message string) {

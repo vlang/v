@@ -168,7 +168,7 @@ fn (tc &TypeChecker) diagnostic_type_name(typ &Type) string {
 		return display
 	}
 	prefix := raw.all_before('.')
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return raw
 	}
@@ -196,7 +196,7 @@ fn (tc &TypeChecker) diagnostic_qualified_name(name string) ?string {
 			return module_path + name[module_name.len..]
 		}
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			if module_path != module_name && module_path.ends_with('.${module_name}') {
@@ -2476,8 +2476,11 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 	if multi := multi_return_payload_type(expected) {
 		if node.children_count == multi.types.len {
 			for i in 0 .. node.children_count {
-				tc.record_null_constant_reference_error(.return_mismatch, tc.a.child(&node, i),
-					multi.types[i])
+				value_id := tc.a.child(&node, i)
+				if !tc.record_null_constant_reference_error(.return_mismatch, value_id,
+					multi.types[i]) {
+					tc.record_null_return_from_safe_fn_error(value_id, multi.types[i])
+				}
 			}
 		}
 		return false
@@ -2486,8 +2489,33 @@ fn (mut tc TypeChecker) record_null_constant_return_errors(node flat.Node, expec
 		return false
 	}
 	payload := if expected is ResultType { *expected.base_type } else { expected }
-	return tc.record_null_constant_reference_error(.return_mismatch, tc.a.child(&node, 0),
-		payload)
+	child_id := tc.a.child(&node, 0)
+	if tc.record_null_constant_reference_error(.return_mismatch, child_id, payload) {
+		return true
+	}
+	tc.record_null_return_from_safe_fn_error(child_id, payload)
+	return false
+}
+
+// record_null_return_from_safe_fn_error rejects a null pointer returned as the non-option
+// reference `expected` by a function that is not `@[unsafe]`, including `unsafe { nil }`
+// and a `return nil` inside an `unsafe` block. Callers of a safe function expect a valid
+// reference; a missing value is `?&T`. `voidptr`, C string (`&u8`, `&char`) and C struct
+// (`&C.T`) results, raw buffers and C-owned handles rather than references to a V value,
+// are left alone, and so are `.c.v` and translated files, as they are by the null
+// constant rule.
+fn (mut tc TypeChecker) record_null_return_from_safe_fn_error(expr_id flat.NodeId, expected Type) {
+	depth, base := type_pointer_depth_and_base(expected)
+	if depth == 0 || unalias_type(expected) !is Pointer || fn_param_is_voidptr_type(expected)
+		|| (depth == 1 && is_c_char_type(unalias_type(base)))
+		|| tc.translated_files[tc.cur_file] || tc.cur_file.ends_with('.c.v')
+		|| !tc.expr_is_null_pointer_value(expr_id) || tc.current_fn_declared_unsafe()
+		|| unalias_type(base).name().starts_with('C.') {
+		return
+	}
+	type_name := call_argument_type_name(expected)
+	tc.record_error_at(.return_mismatch, 'a function that is not `@[unsafe]` cannot return a null `${type_name}`; return `?${type_name}` or mark the function `@[unsafe]`',
+		expr_id, tc.a.node(expr_id).pos)
 }
 
 // scope_lint_name_is reports whether the resolved call `name` is `short`,
@@ -8392,7 +8420,7 @@ fn (mut tc TypeChecker) index_module_import_lines_of_new_files(a &flat.FlatAst) 
 	}
 	// Reading and scanning one file does not depend on the others. The pool's
 	// threads keep what they allocate, so the texts outlive the batch.
-	pool := checker_worker_pool(a)
+	pool := unsafe { checker_worker_pool(a) }
 	// The index preparation batch may have scanned exactly these files already.
 	prescanned := tc.import_line_prescans.len > 0
 		&& import_line_scans_match(scans, tc.import_line_prescans)
@@ -9314,7 +9342,13 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 					} else if call_explicit_arg_count(node) > 0 {
 						params << builtin_bool_type
 					}
-					result := if in_place { builtin_void_type } else { base_type }
+					result := if in_place {
+						builtin_void_type
+					} else if receiver_is_fixed_array(clean) {
+						make_array_type(clean_array.elem_type)
+					} else {
+						base_type
+					}
 					return known_method_call('array.${fn_node.value}', params, result)
 				}
 				else {}
@@ -9770,7 +9804,7 @@ fn (tc &TypeChecker) c_struct_method_module_visible(name string) bool {
 	if module_name in [tc.cur_module, 'builtin'] {
 		return true
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -10515,7 +10549,7 @@ pub fn (tc &TypeChecker) visible_c_fn_module(name string) ?string {
 	if c_fn_module_signature_key(tc.cur_module, name) in tc.c_fn_module_ret_types {
 		return tc.cur_module
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			for module_name in [module_path, module_path.all_after_last('.')] {
@@ -10647,12 +10681,10 @@ fn (tc &TypeChecker) thread_wait_return_type(t Type) ?Type {
 }
 
 // fixed_array_lowered_methods lists the builtin array methods the transform
-// actually lowers for fixed-array receivers (it copies the fixed array into a
-// dynamic temp and re-dispatches). Methods outside this list stay rejected:
-// in-place mutators like `sort` would silently modify the temp copy, and
-// `first`/`last`/`pop` are not fixed-array methods in V.
+// supports for fixed-array receivers. In-place mutators like `sort` are excluded
+// because adapting the receiver through a dynamic array could modify a copy.
 const fixed_array_lowered_methods = ['contains', 'index', 'last_index', 'any', 'all', 'count',
-	'map', 'filter', 'str', 'wait']!
+	'map', 'filter', 'str', 'wait', 'first', 'last']!
 
 fn receiver_is_fixed_array(t &Type) bool {
 	return match t {
@@ -10679,7 +10711,7 @@ fn array_like_type_for_method(t Type, method string) ?Array {
 		return t
 	}
 	if t is ArrayFixed {
-		if method in fixed_array_lowered_methods {
+		if method in fixed_array_lowered_methods || method in ['sorted', 'sorted_with_compare'] {
 			return Array{
 				elem_type: t.elem_type
 			}
@@ -13986,7 +14018,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 		} else {
 			tc.check_node(check_arg_id)
 		}
-		cached_type_ref0 := tc.cached_expr_type_ref(check_arg_id)
+		cached_type_ref0 := unsafe { tc.cached_expr_type_ref(check_arg_id) }
 		if !isnil(cached_type_ref0) && !info.is_variadic && cached_type_ref0 is MultiReturn {
 			expanded_arg_offset += cached_type_ref0.types.len - 1
 		}
@@ -15671,7 +15703,7 @@ fn (tc &TypeChecker) collapsed_field_diagnostic_type(field_name string, target &
 		if expected_id, _ := tc.struct_field_diagnostic_fn_type(param_struct.source_type_id(), field_name, 0) {
 			expected_text := flat.source_type_name(expected_id)
 			semantic_text := call_argument_type_name(expected)
-			imports := tc.current_file_import_info()
+			imports := unsafe { tc.current_file_import_info() }
 			if !isnil(imports) {
 				mut qualified_text := expected_text
 				for alias, module_path in imports.imports {
@@ -16432,6 +16464,12 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		arg_type := tc.resolve_type(arg_id)
 		tc.pop_scope()
 		if fn_type := fn_type_from_type(arg_type) {
+			if method == 'filter' && arg.kind in [.call, .paren] {
+				if read := tc.filter_factory_it_read(arg_id) {
+					tc.record_error_at(.call_arg_mismatch, 'a filter callback factory cannot use the implicit `it`', read, tc.a.node(read).pos)
+					return true
+				}
+			}
 			if fn_type.return_type is OptionType {
 				tc.record_error_at(.call_arg_mismatch, 'option needs to be unwrapped before using it in map/filter', arg_id, tc.method_call_name_pos(node, callee))
 			}
@@ -16476,6 +16514,29 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		tc.check_builtin_array_mutable_receiver(receiver_id)
 	}
 	return false
+}
+
+// filter_factory_it_read finds a read that would happen before the filter binds its element.
+fn (tc &TypeChecker) filter_factory_it_read(id flat.NodeId) ?flat.NodeId {
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == 'it' {
+		return id
+	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return none
+	}
+	// A nested array predicate binds its own `it`; its receiver is still evaluated here.
+	count := if node.kind == .call && tc.call_binds_implicit_it(node) {
+		1
+	} else {
+		node.children_count
+	}
+	for i in 0 .. count {
+		if found := tc.filter_factory_it_read(tc.a.child(node, i)) {
+			return found
+		}
+	}
+	return none
 }
 
 fn (tc &TypeChecker) array_dsl_it_method_value(id flat.NodeId) bool {
@@ -16537,39 +16598,50 @@ fn (tc &TypeChecker) array_map_result_propagation_pos(id flat.NodeId) ?token.Pos
 }
 
 fn (mut tc TypeChecker) record_array_compare_callback_param_errors(method string, arg_id flat.NodeId, elem_type Type) {
-	arg := tc.node_of_kind(arg_id, .ident) or { return }
+	arg := tc.a.nodes[int(arg_id)]
 	expected := tc.pointer_to(elem_type)
-	// The first fn_decl named `arg.value`, plain or as a method. For a dotless
-	// name the short-name index records exactly that declaration (one appended
-	// after the index was built follows every indexed one), so only a name it
-	// does not index scans the top-level nodes.
-	mut decl_idx := -1
-	if arg.value.index_u8(`.`) < 0 {
-		if idx := tc.fn_decl_short_name_ids[arg.value] {
-			decl_idx = idx
-		}
-	}
-	if decl_idx < 0 {
-		for idx in tc.top_level_idx {
-			candidate := tc.a.node(flat.NodeId(idx))
-			if candidate.kind != .fn_decl
-				|| (candidate.value != arg.value && !candidate.value.ends_with('.${arg.value}')) {
-				continue
+	clean_elem := unalias_type(elem_type)
+	fn_node := if arg.kind == .fn_literal {
+		arg
+	} else if arg.kind == .ident {
+		// The first fn_decl named `arg.value`, plain or as a method. For a dotless
+		// name the short-name index records exactly that declaration (one appended
+		// after the index was built follows every indexed one), so only a name it
+		// does not index scans the top-level nodes.
+		mut decl_idx := -1
+		if arg.value.index_u8(`.`) < 0 {
+			if idx := tc.fn_decl_short_name_ids[arg.value] {
+				decl_idx = idx
 			}
-			decl_idx = int(idx)
-			break
 		}
-	}
-	if decl_idx < 0 {
+		if decl_idx < 0 {
+			for idx in tc.top_level_idx {
+				candidate := tc.a.node(flat.NodeId(idx))
+				if candidate.kind != .fn_decl
+					|| (candidate.value != arg.value && !candidate.value.ends_with('.${arg.value}')) {
+					continue
+				}
+				decl_idx = int(idx)
+				break
+			}
+		}
+		if decl_idx < 0 {
+			return
+		}
+		tc.a.nodes[decl_idx]
+	} else {
 		return
 	}
-	fn_node := tc.a.nodes[decl_idx]
 	mut param_index := 0
 	for param_id in tc.a.children_of(&fn_node) {
 		param := tc.node_of_kind(param_id, .param) or { break }
 		if param_index < 2 {
 			actual := tc.parse_type(param.typ)
-			if !tc.method_param_signature_compatible(actual, expected) {
+			// Lowering passes a pointer element directly when the inline comparator
+			// takes that same pointer type as a mutable argument.
+			direct_mut_ref := arg.kind == .fn_literal && param.is_mut && clean_elem is Pointer
+				&& unalias_type(actual).source_type_id() == clean_elem.source_type_id()
+			if !direct_mut_ref && !tc.method_param_signature_compatible(actual, expected) {
 				tc.record_error_at(.call_arg_mismatch, '${method} callback function parameter `${param.value}` with type `${actual.name()}` should be `${expected.name()}`', param_id, tc.type_diagnostic_pos_id(param_id, param.typ))
 			}
 		}
@@ -19186,7 +19258,7 @@ fn (tc &TypeChecker) selector_declared_value_type_at(id flat.NodeId, node flat.N
 	if int(id) != tc.sel_decl_memo_callee || isnil(tc.cur_scope) || node.children_count == 0 {
 		return tc.selector_declared_value_type(node)
 	}
-	base_cached := !isnil(tc.cached_expr_type_ref(tc.a.child(&node, 0)))
+	base_cached := !isnil(unsafe { tc.cached_expr_type_ref(tc.a.child(&node, 0)) })
 	if tc.sel_decl_memo_id == int(id) && tc.sel_decl_memo_scope == voidptr(tc.cur_scope)
 		&& tc.sel_decl_memo_names == tc.cur_scope.names.len
 		&& tc.sel_decl_memo_lifetime == tc.cur_scope.lifetime
@@ -19427,7 +19499,7 @@ fn (tc &TypeChecker) selector_fn_base_type(base_id flat.NodeId) ?Type {
 			}
 		}
 	}
-	cached_type_ref1 := tc.cached_expr_type_ref(base_id)
+	cached_type_ref1 := unsafe { tc.cached_expr_type_ref(base_id) }
 	if !isnil(cached_type_ref1) {
 		return *cached_type_ref1
 	}

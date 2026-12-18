@@ -9,6 +9,23 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Dots
+
+#### Dot
+A dot uniquely identifies one event as `(actor, counter)`. `new_dot(actor, counter)`
+creates a dot, `next()` returns the next counter for the same actor (or an error
+when the counter is exhausted), and `==` compares actor and counter. Dots are the
+building blocks for causal contexts and dotted version vectors.
+
+```v nofmt
+import datatypes.crdt
+
+first := crdt.new_dot('node_a', 1)
+second := first.next() or { panic(err) }
+println(first == crdt.new_dot('node_a', 1)) // true
+println(second.counter) // 2
+```
+
 ### Clocks
 
 #### VClock (Vector Clock)
@@ -32,6 +49,31 @@ b.increment('node_b')
 println(a.happens_before(&b)) // true
 println(b.get('node_a')) // 2
 println(a.get('node_b')) // 0
+```
+
+#### DottedVersionVector
+A causal context stored as a set of dots. Each actor's contiguous observed
+prefix is kept compactly in a version vector, while non-contiguous dots above the
+prefix are stored explicitly. `add(dot)` records a dot (counter `0` and covered
+dots are ignored), `contains(dot)` checks membership, and `version(actor)`
+returns the contiguous prefix. `merge(other)` takes the union of both contexts
+and compacts contiguous dots; it is commutative, associative, and idempotent.
+`happens_before`, `happens_after`, and `concurrent_with` compare contexts, and
+`==` checks causal-set equality. `len()`, `is_empty()`, `actors()`, and
+`dot_count()` inspect the context.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_dotted_version_vector()
+a.add(crdt.new_dot('node_a', 1))
+a.add(crdt.new_dot('node_a', 3))
+println(a.contains(crdt.new_dot('node_a', 2))) // false
+
+other := crdt.from_dots([crdt.new_dot('node_a', 2)])
+a.merge(&other)
+println(a.version('node_a')) // 3
+println(a.dot_count()) // 3
 ```
 
 ### Registers

@@ -132,7 +132,7 @@ fn memcmp(const_a &C.void, const_b &C.void, n uint) int {
 	for i in 0 .. int(n) {
 		if unsafe { a_[i] != b_[i] } {
 			unsafe {
-				return a_[i] - b_[i]
+				return int(a_[i]) - int(b_[i])
 			}
 		}
 	}

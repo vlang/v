@@ -17,6 +17,12 @@ fn check_vlibc_os_files(args []string) ! {
 	os.write_file(path, '')!
 	assert os.read_file(path)! == ''
 	assert os.read_bytes(path)!.len == 0
+	mut pipe_fds := os.pipe()!
+	os.fd_write(pipe_fds.write_fd, 'fd pipe ok')
+	assert os.fd_close(pipe_fds.write_fd) == 0
+	pipe_data, pipe_count := os.fd_read(pipe_fds.read_fd, 64)
+	assert os.fd_close(pipe_fds.read_fd) == 0
+	assert pipe_data == 'fd pipe ok' && pipe_count == 10
 	mut write_failed := false
 	os.write_file(missing + '/child', 'x') or {
 		assert err.code() == 2

@@ -1,0 +1,15 @@
+module main
+
+struct Base {
+	x u8
+}
+
+@[wire: 'little_endian']
+struct BadEmbed {
+	Base
+	y u8
+}
+
+fn main() {
+	println(BadEmbed{})
+}

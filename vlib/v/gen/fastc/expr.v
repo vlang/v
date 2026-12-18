@@ -1365,7 +1365,7 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
 			expression_tokens << FastcExpressionToken{
 				tok:          .name
 				lit:          temporary
-				source:       fastc_token_source(or_expr_body)
+				source:       unsafe { fastc_token_source(or_expr_body) }
 				typ:          complex_value_type
 				is_statement: or_expression_is_statement
 			}
@@ -1376,7 +1376,7 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
 					tok:          .name
 					lit:          temporary
 					// Carry the rendered `({ ... })` so a trailing `.method()` binds to it.
-					source:       fastc_token_source(or_expr_body)
+					source:       unsafe { fastc_token_source(or_expr_body) }
 					typ:          complex_value_type
 					is_statement: or_expression_is_statement
 				},
@@ -1577,7 +1577,7 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
 		expression_tokens << FastcExpressionToken{
 			tok:          .name
 			lit:          temporary
-			source:       fastc_token_source(or_expr_body)
+			source:       unsafe { fastc_token_source(or_expr_body) }
 			typ:          value_type
 			is_statement: or_expression_is_statement
 		}
@@ -1594,7 +1594,7 @@ fn (mut g Parser) lower_or_expression(mut result strings.Builder, mut expression
 			lit:          temporary
 			// Carry the rendered `({ ... })` so a trailing `.method()`
 			// (`expr or { v }.str()`) binds to it via render_method_receiver_expression.
-			source:       fastc_token_source(or_expr_body)
+			source:       unsafe { fastc_token_source(or_expr_body) }
 			typ:          value_type
 			is_statement: or_expression_is_statement
 		}
@@ -2007,7 +2007,7 @@ fn (mut g Parser) read_inline_comptime_expression(mut result strings.Builder, mu
 		expression_tokens << FastcExpressionToken{
 			tok:    .name
 			lit:    value
-			source: fastc_token_source(value)
+			source: unsafe { fastc_token_source(value) }
 			typ:    value_type
 		}
 		return FastcInlineComptimeResult{
@@ -2231,7 +2231,7 @@ fn (mut g Parser) read_compound_expression_atom(expression_tokens []FastcExpress
 		return FastcExpressionToken{
 			tok:               .name
 			lit:               conditional
-			source:            fastc_token_source(conditional)
+			source:            unsafe { fastc_token_source(conditional) }
 			typ:               conditional_type_source_id
 			option_value_type: g.last_option_value_type
 		}
@@ -2244,7 +2244,7 @@ fn (mut g Parser) read_compound_expression_atom(expression_tokens []FastcExpress
 	return FastcExpressionToken{
 		tok:                  .name
 		lit:                  anon_name
-		source:               fastc_token_source(anon)
+		source:               unsafe { fastc_token_source(anon) }
 		typ:                  flat.source_type_id(function_type)
 		is_capturing_closure: is_capturing
 	}
@@ -2574,7 +2574,8 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') && !g.dollar_keyword_is('sizeof') {
 		return g.read_comptime_if_expression()!
 	}
-	if prefix == '' && g.tok == .key_spawn {
+	// `go` is the older spelling of `spawn`.
+	if prefix == '' && g.tok in [.key_spawn, .key_go] {
 		return g.read_spawn_expression()!
 	}
 	if prefix == '' && g.tok == .name && g.lit == 'sql' && 'sql' !in g.locals {
@@ -2801,7 +2802,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			channel_receive := g.read_channel_receive(receive_stops)!
 			receive_type := g.last_expression_type
 			result.write_string(channel_receive)
-			expression_tokens << FastcExpressionToken{ tok: .name, lit: channel_receive, source: fastc_token_source(channel_receive), typ: receive_type }
+			expression_tokens << FastcExpressionToken{ tok: .name, lit: channel_receive, source: unsafe { fastc_token_source(channel_receive) }, typ: receive_type }
 			previous_token = .name
 			previous_lit = channel_receive
 			previous_module_separator = false
@@ -2820,7 +2821,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			result.write_string(map_source)
 			expression_tokens << FastcExpressionToken{
 				tok:    .name
-				source: fastc_token_source(map_source)
+				source: unsafe { fastc_token_source(map_source) }
 				typ:    map_type
 			}
 			previous_token = .name
@@ -2875,7 +2876,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			expression_tokens << FastcExpressionToken{
 				tok:    .string
 				lit:    literal
-				source: fastc_token_source(interpolation)
+				source: unsafe { fastc_token_source(interpolation) }
 				typ:    flat.source_type_string
 			}
 			previous_token = .string
@@ -2909,7 +2910,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 				expression_tokens << FastcExpressionToken{
 					tok:               .name
 					lit:               channel
-					source:            fastc_token_source(channel)
+					source:            unsafe { fastc_token_source(channel) }
 					typ:               flat.source_type_id('chan')
 					chan_element_type: element_type
 				}
@@ -3086,7 +3087,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 					expression_tokens << FastcExpressionToken{
 						tok:          .name
 						lit:          '__vf_propagated'
-						source:       fastc_token_source(propagated.source)
+						source:       unsafe { fastc_token_source(propagated.source) }
 						typ:          propagated.typ
 						is_statement: g.expression_tokens_are_statement(operand)
 					}
@@ -3146,7 +3147,7 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 			expression_tokens << FastcExpressionToken{
 				tok:               .string
 				lit:               pseudo_name
-				source:            fastc_token_source(pseudo)
+				source:            unsafe { fastc_token_source(pseudo) }
 				typ:               flat.source_type_string
 				is_build_metadata: pseudo_name in ['@BUILD_DATE', '@BUILD_TIME', '@BUILD_TIMESTAMP']
 			}
@@ -3368,7 +3369,7 @@ fn (mut g Parser) finish_read_expression(mut result strings.Builder, mut express
 			expression_tokens = [FastcExpressionToken{
 				tok:    .name
 				lit:    contextual.source
-				source: fastc_token_source(contextual.source)
+				source: unsafe { fastc_token_source(contextual.source) }
 				typ:    contextual.typ
 			}]
 			flags = fastc_special_token_flags(expression_tokens)

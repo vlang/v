@@ -67,11 +67,16 @@ pub fn (f &Face) px_scale(em_px f64) f32 {
 // quad_to_cubic so both outline flavours arrive as move/line/curve ops. An
 // empty glyph, a font with no outline table, or an unreadable outline
 // answers no ops, which the fill treats as no ink.
+@[manualfree]
 fn (f &Face) raster_ops(gid u16, scale f64, fx f64, fy f64) []raster.OutlineOp {
 	mut src := []CffOp{}
 	if f.sfnt.has(tag_glyf) && f.sfnt.has(tag_loca) {
-		o := f.glyph_outline(gid) or { return []raster.OutlineOp{} }
-		src = quad_to_cubic(&o) or { return []raster.OutlineOp{} }
+		mut o := f.glyph_outline(gid) or { return []raster.OutlineOp{} }
+		src = glyf_quad_to_cubic(o) or {
+			free_glyf_outline(mut o)
+			return []raster.OutlineOp{}
+		}
+		free_glyf_outline(mut o)
 	} else if f.sfnt.has(tag_cff) {
 		// CFF1 has no cached table on Face yet, so the table is parsed per
 		// glyph. Charstring execution dominates that cost, and CFF1 faces
@@ -83,7 +88,9 @@ fn (f &Face) raster_ops(gid u16, scale f64, fx f64, fy f64) []raster.OutlineOp {
 		return []raster.OutlineOp{}
 	}
 	mut out := []raster.OutlineOp{cap: src.len}
-	for op in src {
+	// Indexed: under -ownership `for op in src` deep-copies every op.
+	for oi in 0 .. src.len {
+		op := src[oi]
 		mut pts := []f64{cap: op.pts.len}
 		for i in 0 .. op.pts.len / 2 {
 			pts << op.pts[i * 2] * scale + fx
@@ -97,7 +104,18 @@ fn (f &Face) raster_ops(gid u16, scale f64, fx f64, fy f64) []raster.OutlineOp {
 		}
 		out << raster.OutlineOp{ kind: kind, pts: pts }
 	}
+	free_cff_ops(mut src)
 	return out
+}
+
+// free_cff_ops releases ops and the points of each op once they have been
+// converted.
+@[manualfree]
+fn free_cff_ops(mut ops []CffOp) {
+	for mut op in ops {
+		unsafe { op.pts.free() }
+	}
+	unsafe { ops.free() }
 }
 
 // render_into draws gid into a caller-owned buffer of exactly w*h bytes, at
@@ -113,6 +131,7 @@ fn (f &Face) raster_ops(gid u16, scale f64, fx f64, fy f64) []raster.OutlineOp {
 // instanced polygons, so instanced (and composite) glyphs rasterize varied
 // rather than as their default. CBDT/sbix strikes and COLR layers keep their
 // own paths and never reach this branch for strike glyphs.
+@[manualfree]
 pub fn (f &Face) render_into(gid u16, em_px f64, sub_x i32, sub_y i32, out &u8, w int, h int) {
 	if f.is_cff2() {
 		f.cff2_render_into(gid, em_px, sub_x, sub_y, out, w, h)
@@ -132,8 +151,12 @@ pub fn (f &Face) render_into(gid u16, em_px f64, sub_x i32, sub_y i32, out &u8, 
 	quant := f32(1.0) / 4.0
 	fx := f32(sub_x) * quant
 	fy := f32(sub_y) * quant
-	ops := f.raster_ops(gid, f64(scale), f64(fx), f64(fy))
-	bm := raster.fill_outline(ops, .nonzero, 0)
+	mut ops := f.raster_ops(gid, f64(scale), f64(fx), f64(fy))
+	mut bm := raster.fill_outline(ops, .nonzero, 0)
+	raster.free_outline_ops(mut ops)
+	defer {
+		unsafe { bm.coverage.free() }
+	}
 	// Zero first: the fill may be smaller than the caller's buffer when the
 	// caller measured a different shift, and every byte of w*h belongs to
 	// the caller's contract.
@@ -163,6 +186,7 @@ pub fn (f &Face) render_into(gid u16, em_px f64, sub_x i32, sub_y i32, out &u8, 
 // animated text from shimmering as the pen lands on fractional coordinates.
 // A non-default variation instance renders from the instanced outline;
 // otherwise the outline fills through text.raster.
+@[manualfree]
 pub fn (f &Face) rasterize_glyph(gid u16, em_px f64, sub_x i32, sub_y i32) raster.GlyphBitmap {
 	if f.is_cff2() {
 		return f.cff2_bitmap(gid, em_px, sub_x, sub_y)
@@ -181,8 +205,9 @@ pub fn (f &Face) rasterize_glyph(gid u16, em_px f64, sub_x i32, sub_y i32) raste
 	quant := f32(1.0) / 4.0
 	fx := f32(sub_x) * quant
 	fy := f32(sub_y) * quant
-	ops := f.raster_ops(gid, f64(scale), f64(fx), f64(fy))
+	mut ops := f.raster_ops(gid, f64(scale), f64(fx), f64(fy))
 	out = raster.fill_outline(ops, .nonzero, 0)
+	raster.free_outline_ops(mut ops)
 	return out
 }
 
@@ -199,6 +224,7 @@ pub fn (f &Face) rasterize_glyph(gid u16, em_px f64, sub_x i32, sub_y i32) raste
 // both call the same flattening and the same floor/ceil in text.raster, so the box a caller measures with
 // is the box the fill lands in. A non-default variation instance measures the instanced outline
 // instead, so instanced composites measure varied; CBDT/sbix/COLR callers keep their own boxes.
+@[manualfree]
 pub fn (f &Face) box_only(gid u16, em_px f64) raster.GlyphBitmap {
 	if f.is_cff2() {
 		return f.cff2_box(gid, em_px, 0, 0)
@@ -217,6 +243,8 @@ pub fn (f &Face) box_only(gid u16, em_px f64) raster.GlyphBitmap {
 	if scale <= 0 {
 		return out
 	}
-	ops := f.raster_ops(gid, f64(scale), 0, 0)
-	return raster.outline_box(ops, 0)
+	mut ops := f.raster_ops(gid, f64(scale), 0, 0)
+	box := raster.outline_box(ops, 0)
+	raster.free_outline_ops(mut ops)
+	return box
 }

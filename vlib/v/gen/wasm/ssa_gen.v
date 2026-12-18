@@ -810,6 +810,28 @@ fn (mut g SSAGen) emit_instruction(id int) ! {
 			g.cur.raw(ssa_wasm_binary(instr.op, g.wtype(instr.typ))!)
 			g.result(id)
 		}
+		.frem {
+			// WebAssembly has no float remainder instruction. Synthesize
+			// x - trunc(x / y) * y, the same sequence the arm64 and amd64
+			// backends emit. y == 0 yields NaN through the 0/0 and inf*0 steps,
+			// matching C fmod.
+			w := g.wtype(instr.typ)
+			lhs := g.temp(w)
+			rhs := g.temp(w)
+			g.value_as(ops[0], instr.typ)!
+			g.cur.local_set(lhs)
+			g.value_as(ops[1], instr.typ)!
+			g.cur.local_set(rhs)
+			g.cur.local_get(lhs)
+			g.cur.local_get(lhs)
+			g.cur.local_get(rhs)
+			g.cur.raw(if w == .f32 { u8(0x95) } else { u8(0xa3) }) // fdiv
+			g.cur.raw(if w == .f32 { u8(0x8f) } else { u8(0x9d) }) // trunc
+			g.cur.local_get(rhs)
+			g.cur.raw(if w == .f32 { u8(0x94) } else { u8(0xa2) }) // fmul
+			g.cur.raw(if w == .f32 { u8(0x93) } else { u8(0xa1) }) // fsub
+			g.result(id)
+		}
 		.lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge, .eq, .ne {
 			typ := g.m.values[ops[0]].typ
 			g.value(ops[0])!

@@ -207,6 +207,18 @@ fn test_trim_extended_length_path_prefix() {
 	}
 }
 
+fn test_has_device_prefix() {
+	prefixed := [r'\\?\C:\a', r'\\.\C:\a', '//?/C:/a', r'/\./a', r'\\?\', r'\\.\']
+	for path in prefixed {
+		assert has_device_prefix(path) == (user_os() == 'windows'), path
+	}
+	// `\\.host`, `\\?host` and `\\q` name a server.
+	for path in [r'\\.host\share', r'\\?host\share', r'\\host\share', r'\\q\share', r'\\.', r'\.\a',
+		r'\??\C:\a', r'C:\a', ''] {
+		assert !has_device_prefix(path), path
+	}
+}
+
 fn test_parent_dir() {
 	$if windows {
 		assert parent_dir(r'S:\repo\vlang') == r'S:\repo'
@@ -252,6 +264,8 @@ fn test_parent_dir() {
 		// prefix. `win_volume_len` stops at the `\\?\UNC` tag, which names nothing,
 		// so the server and the share have to count as part of the root too.
 		assert parent_dir(r'\\?\UNC\server\share') == ''
+		assert parent_dir(r'\\.\UNC\server\share') == ''
+		assert parent_dir(r'\\.\UNC\server\share\files') == r'\\.\UNC\server\share' + '\\'
 		assert parent_dir(r'\\?\UNC\server\share' + '\\') == ''
 		assert parent_dir(r'\\?\UNC\server\share\files') == r'\\?\UNC\server\share' + '\\'
 		assert parent_dir(r'\\?\UNC\server\share\files\file.v') == r'\\?\UNC\server\share\files'

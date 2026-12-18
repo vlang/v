@@ -27,10 +27,9 @@ Note: A V string should be/is immutable from the point of view of
          C string is needed, just by passing s.str,
          without a need for further conversion/copying.
 
-      b) where strlen(s) is needed, you can just pass s.len,
-         without having to constantly recompute the length of s
-         *over and over again* like some C programs do. This is because
-         V strings are immutable and so their length does not change.
+      b) s.len gives the full byte count in constant time, including
+         any embedded zero bytes. For a terminated string containing
+         an embedded zero, C's strlen stops at that byte.
 
     Ordinary V code *does not need* to be concerned with the additional 0.
     String constructors that allocate their own storage add that byte.

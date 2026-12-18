@@ -151,17 +151,15 @@ fn test_msvc_selected_standard_is_not_overridden_by_generated_default() {
 	assert !legacy.any(it.starts_with('/std:')), legacy.str()
 }
 
-fn test_msvc_native_boehm_objects_use_msvc_alignof_in_c11_and_c17() {
-	alias := '/D__alignof__=__alignof'
+fn test_msvc_native_boehm_objects_keep_the_default_c_mode_in_c11_and_c17() {
 	for source in [r'C:\v\thirdparty\libatomic_ops\atomic_ops.c', 'thirdparty/libgc/gc.c'] {
 		for standard in ['-std=c11', '-std=gnu11', '/std:c17'] {
 			args := msvc_cl_object_args([standard, '-c', source], 'windows')
-			assert alias in args, args.str()
+			assert !args.any(it.starts_with('/std:')), args.str()
 		}
-		assert alias !in msvc_cl_object_args(['-c', source], 'windows')
 	}
-	assert alias !in msvc_cl_object_args(['-std=c11', '-c', 'other/gc.c'], 'windows')
-	assert alias !in msvc_cl_args(['-std=c11', '-c', 'src.c'], 'windows')
+	assert '/std:c11' in msvc_cl_object_args(['-std=c11', '-c', 'other/gc.c'], 'windows')
+	assert '/std:c11' in msvc_cl_args(['-std=c11', '-c', 'src.c'], 'windows')
 }
 
 fn test_msvc_native_cpp_standard_selection_reaches_cl() {

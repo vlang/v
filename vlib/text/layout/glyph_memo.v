@@ -30,11 +30,24 @@ struct ShapedGlyphMemoEntry {
 
 const glyph_memo_slots = 64
 
+// free_glyph_memo releases the glyph lists the memo stored and the memo
+// itself. The layout call that owns the memo copied every glyph it used.
+@[manualfree]
+fn free_glyph_memo(mut memo []ShapedGlyphMemoEntry) {
+	for mut m in memo {
+		if m.valid {
+			unsafe { m.glyphs.free() }
+		}
+	}
+	unsafe { memo.free() }
+}
+
 // shaped_glyphs_for answers the memo slot for this shaped glyph, resolving
 // and storing it on the first miss. A hit returns the stored slice directly:
 // the only caller iterates it with `mut`, stamps .cluster and .rtl on each
 // element and appends that copy, so every use re-stamps the shared backing
 // before reading it and no stale field survives from the previous use.
+@[manualfree]
 fn shaped_glyphs_for(mut memo []ShapedGlyphMemoEntry, fs &shape.FontSet, ctx &shape.Context, sg shape.ShapedGlyph, em_px f64) []shape.Glyph {
 	if sg.cps.len != 1 || sg.base.len != 1 || sg.selectors.len != 0 {
 		return fs.shaped_glyphs(ctx, sg, em_px)
@@ -48,6 +61,11 @@ fn shaped_glyphs_for(mut memo []ShapedGlyphMemoEntry, fs &shape.FontSet, ctx &sh
 		return m.glyphs
 	}
 	glyphs := fs.shaped_glyphs(ctx, sg, em_px)
+	// The evicted list was only read by the call that stored it, which copied
+	// its glyphs, so it can go.
+	if m.valid {
+		unsafe { memo[idx].glyphs.free() }
+	}
 	memo[idx] = ShapedGlyphMemoEntry{
 		valid:   true
 		form_cp: form_cp

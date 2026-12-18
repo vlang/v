@@ -1360,7 +1360,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 					call_start, call_start + 5)
 			}
 		} else {
-			// The generated `<alias>.filter(...)` / `<alias>.Html(...)` nodes are parsed
+			// The generated `<alias>.filter(...)` / `<alias>.raw(...)` nodes are parsed
 			// into the separate `<veb-template>` file, so the checker's same-file scan
 			// cannot see them. Record the qualifier the way a skipped comptime branch is
 			// recorded, or the import is reported as unused.
@@ -2802,11 +2802,11 @@ fn template_mode_from_typ(typ string) TmplMode {
 }
 
 // template_value_expr builds the V expression that turns the rendered builder into the
-// node's value: `ctx.html(b)`, `<alias>.Html(b)` or the plain string `b`.
+// node's value: `ctx.html(b)`, `<alias>.raw(b)` or the plain string `b`.
 fn (p &Parser) template_value_expr(tmpl flat.Node, bname string) string {
 	return match tmpl.typ_text() {
 		'veb' { '${p.veb_context_name()}.html(${bname})' }
-		'html' { '${p.template_module_alias()}.Html(${bname})' }
+		'html' { '${p.template_module_alias()}.raw(${bname})' }
 		else { bname }
 	}
 }

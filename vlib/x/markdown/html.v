@@ -9,9 +9,9 @@ import strings
 pub struct HTMLRenderer {
 pub mut:
 	opts             Options
-	code_highlighter fn (lang string, code string) string = unsafe { nil }
+	code_highlighter fn (lang string, code string) string = nil
 	link_base        string
-	link_resolver    fn (base string, url string) string = unsafe { nil }
+	link_resolver    fn (base string, url string) string = nil
 	ref_map          map[string]LinkRef
 mut:
 	sb strings.Builder
@@ -201,7 +201,7 @@ fn (mut r HTMLRenderer) render_list_item(node &Node) {
 fn (mut r HTMLRenderer) render_code_block(node &Node) {
 	r.cr()
 	r.sb.write_string('<pre><code>')
-	if r.code_highlighter != unsafe { nil } {
+	if r.code_highlighter != nil {
 		r.sb.write_string(r.code_highlighter('', node.literal))
 	} else {
 		r.sb.write_string(html_escape(node.literal))
@@ -222,7 +222,7 @@ fn (mut r HTMLRenderer) render_fenced_code(node &Node) {
 	} else {
 		r.sb.write_string('<pre><code>')
 	}
-	if r.code_highlighter != unsafe { nil } {
+	if r.code_highlighter != nil {
 		r.sb.write_string(r.code_highlighter(lang, node.literal))
 	} else {
 		r.sb.write_string(html_escape(node.literal))
@@ -370,7 +370,7 @@ fn (mut r HTMLRenderer) render_code_span(node &Node) {
 
 fn (mut r HTMLRenderer) render_link(node &Node) {
 	mut dest := node.dest
-	if r.link_resolver != unsafe { nil } {
+	if r.link_resolver != nil {
 		dest = r.link_resolver(r.link_base, dest)
 	}
 	r.sb.write_string('<a href="${html_escape(url_encode(dest))}"')
@@ -385,7 +385,7 @@ fn (mut r HTMLRenderer) render_link(node &Node) {
 fn (mut r HTMLRenderer) render_image(node &Node) {
 	alt := node.image_alt_text()
 	mut dest := node.dest
-	if r.link_resolver != unsafe { nil } {
+	if r.link_resolver != nil {
 		dest = r.link_resolver(r.link_base, dest)
 	}
 	r.sb.write_string('<img src="${html_escape(url_encode(dest))}" alt="${html_escape(alt)}"')

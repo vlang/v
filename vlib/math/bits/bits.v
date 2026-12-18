@@ -204,19 +204,14 @@ fn ones_count_64_default(x u64) int {
 	return int(y) & ((1 << 7) - 1)
 }
 
-const n8 = u8(8)
-const n16 = u16(16)
-const n32 = u32(32)
-const n64 = u64(64)
-
 // rotate_left_8 returns the value of x rotated left by (k mod 8) bits.
 // To rotate x right by k bits, call rotate_left_8(x, -k).
 //
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_8(x u8, k int) u8 {
-	s := u8(k) & (n8 - u8(1))
-	return (x << s) | (x >> (n8 - s))
+	s := u8(k & 7)
+	return (x << s) | (x >> ((u8(8) - s) & u8(7)))
 }
 
 // rotate_left_16 returns the value of x rotated left by (k mod 16) bits.
@@ -225,8 +220,8 @@ pub fn rotate_left_8(x u8, k int) u8 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_16(x u16, k int) u16 {
-	s := u16(k) & (n16 - u16(1))
-	return (x << s) | (x >> (n16 - s))
+	s := u16(k & 15)
+	return (x << s) | (x >> ((u16(16) - s) & u16(15)))
 }
 
 // rotate_left_32 returns the value of x rotated left by (k mod 32) bits.
@@ -235,8 +230,8 @@ pub fn rotate_left_16(x u16, k int) u16 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_32(x u32, k int) u32 {
-	s := u32(k) & (n32 - u32(1))
-	return (x << s) | (x >> (n32 - s))
+	s := u32(k & 31)
+	return (x << s) | (x >> ((u32(32) - s) & u32(31)))
 }
 
 // rotate_left_64 returns the value of x rotated left by (k mod 64) bits.
@@ -245,8 +240,8 @@ pub fn rotate_left_32(x u32, k int) u32 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn rotate_left_64(x u64, k int) u64 {
-	s := u64(k) & (n64 - u64(1))
-	return (x << s) | (x >> (n64 - s))
+	s := u64(k & 63)
+	return (x << s) | (x >> ((u64(64) - s) & u64(63)))
 }
 
 // reverse_8 returns the value of x with its bits in reversed order.
@@ -292,8 +287,8 @@ pub fn reverse_bytes_16(x u16) u16 {
 // This function's execution time does not depend on the inputs.
 @[inline]
 pub fn reverse_bytes_32(x u32) u32 {
-	y := (((x >> u32(8)) & (m3 & max_u32)) | ((x & (m3 & max_u32)) << u32(8)))
-	return u32((y >> 16) | (y << 16))
+	y := (((x >> u32(8)) & u32(m3 & max_u32)) | ((x & u32(m3 & max_u32)) << u32(8)))
+	return (y >> 16) | (y << 16)
 }
 
 // reverse_bytes_64 returns the value of x with its bytes in reversed order.

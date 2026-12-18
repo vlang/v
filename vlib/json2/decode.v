@@ -507,7 +507,9 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	}
 	defer {
 		buffer.values_info = unsafe { decoder.values_info }
-		unsafe { decoder.source_values_info.free() }
+		unsafe {
+			decoder.source_values_info.free()
+		}
 	}
 	decoder.values_info.clear()
 	decoder.check_root_json_format()!
@@ -584,11 +586,14 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 	}
 }
 
+// create_decoded_ptr allocates the target of a decoded pointer. It returns nil for an
+// interface or `voidptr` target, which the caller fills in or leaves null.
+@[unsafe]
 fn create_decoded_ptr[T](_ &T) &T {
 	$if T is $interface {
-		return unsafe { nil }
+		return nil
 	} $else $if T.unaliased_typ is voidptr {
-		return unsafe { nil }
+		return nil
 	} $else {
 		// Typed initialization retains struct defaults and container element metadata.
 		return $new(T)
@@ -1086,7 +1091,7 @@ fn (mut decoder Decoder) decode_struct_field[F](field &F, is_raw bool, is_requir
 			}
 		}
 		$if F.indirections == 1 {
-			mut decoded_ptr := create_decoded_ptr(*field)
+			mut decoded_ptr := unsafe { create_decoded_ptr(*field) }
 			decoder.decode_value(mut decoded_ptr)!
 			unsafe {
 				*field = decoded_ptr
@@ -1551,7 +1556,7 @@ fn (mut decoder Decoder) decode_element[E](mut element E) ! {
 		if decoder.values_info[decoder.current_idx].value_kind == .null {
 			decoder.current_idx++
 		} else {
-			mut decoded_ptr := create_decoded_ptr(element)
+			mut decoded_ptr := unsafe { create_decoded_ptr(element) }
 			decoder.decode_value(mut decoded_ptr)!
 			element = decoded_ptr
 		}
@@ -1638,7 +1643,7 @@ fn (mut decoder Decoder) decode_array_element[E](initial E) !E {
 		if decoder.current_value().value_kind == .null {
 			decoder.current_idx++
 		} else {
-			mut decoded_ptr := create_decoded_ptr(element)
+			mut decoded_ptr := unsafe { create_decoded_ptr(element) }
 			decoder.decode_value(mut decoded_ptr)!
 			element = decoded_ptr
 		}

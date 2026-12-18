@@ -116,7 +116,7 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 	} $else $if T.unaliased_typ is voidptr {
 		encoder.encode_number(0)
 	} $else $if T is $pointer {
-		if voidptr(val) == unsafe { nil } {
+		if voidptr(val) == nil {
 			encoder.encode_null()
 		} else {
 			encoder.encode_value(*val)
@@ -182,17 +182,15 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 		integer_val := val.json_str()
 		encoder.output.write_string(integer_val)
 	} $else $if T.unaliased_typ is $struct {
-		unsafe {
-			$for field in T.fields {
-				$if field.is_embed {
-					encoder.encode_struct_with_embeds(val)
-					return
-				}
+		$for field in T.fields {
+			$if field.is_embed {
+				unsafe { encoder.encode_struct_with_embeds(val) }
+				return
 			}
-			encoder.output << `{`
-			is_first := encoder.encode_plain_struct_fields[T](val, true)
-			encoder.close_object(!is_first)
 		}
+		encoder.output << `{`
+		is_first := unsafe { encoder.encode_plain_struct_fields[T](val, true) }
+		encoder.close_object(!is_first)
 	}
 }
 
@@ -894,7 +892,7 @@ fn check_not_empty[T](val T) ?bool {
 		}
 		return check_not_empty(get_value_from_optional(val)) or { true }
 	} $else $if T.indirections != 0 {
-		return val != unsafe { nil }
+		return val != nil
 	} $else $if T.unaliased_typ is bool {
 		return bool(val)
 	} $else $if T.unaliased_typ is string {
@@ -1016,7 +1014,7 @@ fn struct_field_is_none[T](val T) bool {
 
 fn struct_field_is_nil[T](val T) bool {
 	$if T.indirections != 0 {
-		return val == unsafe { nil }
+		return val == nil
 	}
 	return false
 }

@@ -2178,6 +2178,33 @@ fn test_plain_enum_match_must_be_exhaustive() {
 
 // A match nested in a branch of another match on the same immutable enum value
 // only has to list the fields that branch named (vsl and vtl quantile methods).
+fn test_plain_enum_match_parenthesized_fields_must_be_exhaustive() {
+	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n}\n'
+	run_bad(v_bin, 'bad_enum_match_parenthesized_missing_field', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t(Kind.a) { 1 }\n\t\t((Kind.b)) { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
+	all := run_good(v_bin, 'good_enum_match_parenthesized_all_fields', enum_kind + 'fn f(k Kind) int {\n\treturn match k {\n\t\t(Kind.a), ((Kind.b)) { 1 }\n\t\t(Kind.c) { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c)))\n}\n')
+	assert all == '5'
+}
+
+fn test_plain_enum_match_unknown_discriminants() {
+	// A character initializer is valid even when the static enum evaluator cannot fold it.
+	letters := '@[_allow_multiple_values]\nenum Letter {\n\talias = `a`\n\ta = 97\n\tb = 98\n\tc = 99\n}\n'
+	unnamed_unknown := run_good(v_bin, 'good_enum_match_unnamed_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n')
+	assert unnamed_unknown == '7'
+	named_unknown := run_good(v_bin, 'good_enum_match_named_unknown_value', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.alias { 1 }\n\t\t.b { 2 }\n\t\t.c { 3 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b) + f(.c)))\n}\n')
+	assert named_unknown == '7'
+	// Unknown unnamed values do not hide a known value missing from known conditions.
+	run_bad(v_bin, 'bad_enum_match_unknown_and_known_missing_values', letters + 'fn f(k Letter) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.c` or `else {}` at the end)')
+	conditional := run_good(v_bin, 'good_enum_match_conditional_duplicate_value', '@[_allow_multiple_values]\nenum Choice {\n\talias = if true { 9 } else { 10 }\n\ta = 9\n\tb = 10\n}\nfn f(k Choice) int {\n\treturn match k {\n\t\t.a { 1 }\n\t\t.b { 2 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.alias) + f(.a) + f(.b)))\n}\n')
+	assert conditional == '4'
+}
+
+fn test_plain_enum_match_unknown_values_without_multiple_values_attribute() {
+	// Without @[_allow_multiple_values] field values are distinct, so a value
+	// that V cannot fold never covers another field.
+	run_bad(v_bin, 'bad_enum_match_c_values_missing_fields', '#include <errno.h>\nenum Er {\n\ta = C.EPERM\n\tb = C.ENOENT\n\tc = C.ESRCH\n}\nfn f(k Er) int {\n\treturn match k {\n\t\t.a { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.c)))\n}\n', 'match must be exhaustive (add match branches for: `.b`, `.c` or `else {}` at the end)')
+	run_bad(v_bin, 'bad_enum_match_char_values_missing_fields', 'enum Ch {\n\tx = `x`\n\ty = `y`\n\tz = `z`\n}\nfn f(k Ch) int {\n\treturn match k {\n\t\t.x { 1 }\n\t}\n}\nfn main() {\n\tprintln(int_str(f(.z)))\n}\n', 'match must be exhaustive (add match branches for: `.y`, `.z` or `else {}` at the end)')
+}
+
 fn test_nested_enum_match_is_narrowed_by_outer_branch() {
 	enum_kind := 'enum Kind {\n\ta\n\tb\n\tc\n\td\n}\n'
 	nested := run_good(v_bin, 'good_enum_match_nested_narrowed', enum_kind + 'fn f(k Kind) int {\n\tmut x := 0\n\tmatch k {\n\t\t.a { x = 1 }\n\t\t.b, .c, .d {\n\t\t\tx = match k {\n\t\t\t\t.b { 2 }\n\t\t\t\t.c { 3 }\n\t\t\t\t.d { 4 }\n\t\t\t}\n\t\t}\n\t}\n\treturn x\n}\nfn main() {\n\tprintln(int_str(f(.a) + f(.b) + f(.c) + f(.d)))\n}\n')

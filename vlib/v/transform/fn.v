@@ -6611,7 +6611,7 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 		object_is_nil := t.make_infix(.eq, t.make_selector(value, '_object', flat.source_type_voidptr), t.make_int_literal(0))
 		tag_is_zero := t.make_infix(.eq, tag, t.make_int_literal(0))
 		nil_cond := t.make_infix(.logical_and, tag_is_zero, object_is_nil)
-		t.pending_stmts << t.make_if(nil_cond, t.make_block([
+		t.pending_stmts << t.make_if_with_skip_ownership_drops(nil_cond, t.make_block([
 			t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 		]), t.make_empty())
 	}
@@ -6716,15 +6716,15 @@ fn (mut t Transformer) lower_interface_auto_str_with_nil(expr NodeId, iface_name
 				seen_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('<circular>')),
 				])
-				seen_guard := t.make_if(seen, seen_body, t.make_block(live_body))
+				seen_guard := t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))
 				is_nil := t.make_infix(.eq, object_addr, t.make_int_literal(0))
 				nil_body := t.make_block([
 					t.make_assign(t.make_ident(result_name), t.make_string_literal('nil')),
 				])
-				then_body = [t.make_if(is_nil, nil_body, t.make_block([seen_guard]))]
+				then_body = [t.make_if_with_skip_ownership_drops(is_nil, nil_body, t.make_block([seen_guard]))]
 			}
 			cond := t.make_infix(.eq, tag, t.make_int_literal(type_id))
-			t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 		}
 	}
 	result := t.make_ident(result_name)
@@ -6766,7 +6766,7 @@ fn (mut t Transformer) lower_ref_interface_str(expr NodeId, iface_name_id u32) N
 	t.unset_var_type(ptr_name)
 	then_body << t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), inner))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	result := t.make_ident(res_name)
 	t.annotate(result, flat.source_type_string)
 	return result
@@ -6907,7 +6907,7 @@ fn (mut t Transformer) request_auto_str_helper(expr NodeId, aggregate_id u32) No
 		t.make_call_stmt('autostr_addr_pop', []),
 	])
 	seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-	t.pending_stmts << t.make_if(seen, t.make_empty(), live_body)
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(seen, t.make_empty(), live_body)
 	return t.make_ident(result_name)
 }
 
@@ -7104,7 +7104,7 @@ fn (mut t Transformer) lower_ref_collection_str(expr NodeId, collection_type_id 
 	t.unset_var_type(ptr_name)
 	then_body << t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), value_str))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7149,10 +7149,10 @@ fn (mut t Transformer) lower_ref_str_guarded(expr NodeId, aggregate_id u32, pref
 			t.make_assign(t.make_ident(res_name), t.make_string_literal(circular_text)),
 		])
 		seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-		then_body = [t.make_if(seen, seen_body, t.make_block(live_body))]
+		then_body = [t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))]
 	}
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7178,11 +7178,11 @@ fn (mut t Transformer) lower_interface_smartcast_ref_str(expr NodeId, interface_
 	t.unset_var_type(ptr_name)
 	boxed_value := t.make_named_assign(res_name, value_str)
 	pointer_value := t.make_assign(t.make_ident(res_name), t.string_plus(t.make_string_literal('&'), value_str))
-	then_body << t.make_if(t.make_ident(boxed_name), t.make_block([boxed_value]), t.make_block([
+	then_body << t.make_if_with_skip_ownership_drops(t.make_ident(boxed_name), t.make_block([boxed_value]), t.make_block([
 		pointer_value,
 	]))
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -7261,10 +7261,10 @@ fn (mut t Transformer) lower_ref_value_str_with_custom_prefix(expr NodeId, typ_i
 			t.make_assign(t.make_ident(res_name), t.make_string_literal('&<circular>')),
 		])
 		seen := t.make_call_typed('autostr_addr_type_in_stack', [address, address_type], flat.source_type_bool)
-		then_body = [t.make_if(seen, seen_body, t.make_block(live_body))]
+		then_body = [t.make_if_with_skip_ownership_drops(seen, seen_body, t.make_block(live_body))]
 	}
 	cond := t.make_infix(.ne, t.make_ident(ptr_name), t.a.add(.nil_literal))
-	t.pending_stmts << t.make_if(cond, t.make_block(then_body), t.make_empty())
+	t.pending_stmts << t.make_if_with_skip_ownership_drops(cond, t.make_block(then_body), t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -10234,7 +10234,14 @@ fn (mut t Transformer) wrap_optional_string_conversion_with_pointer_none(expr No
 	t.drain_pending(mut some_stmts)
 	some_stmts << t.make_named_assign(res_name, some_str)
 	t.pending_stmts = outer_pending
-	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), t.make_block_skip_scope_drops(some_stmts), t.make_empty())
+	mut some_body := t.make_block_skip_scope_drops(some_stmts)
+	if pointer_payload {
+		is_nil := t.make_infix(.eq, value, t.a.add(.nil_literal))
+		nil_text := t.make_string_literal('${option_prefix}&nil)')
+		nil_body := t.make_block_skip_scope_drops([t.make_named_assign(res_name, nil_text)])
+		some_body = t.make_block_skip_scope_drops([t.make_if(is_nil, nil_body, some_body)])
+	}
+	t.pending_stmts << t.make_if(t.make_named_selector(opt_name, 'ok', flat.source_type_bool), some_body, t.make_empty())
 	return t.make_ident(res_name)
 }
 
@@ -10396,9 +10403,12 @@ fn (mut t Transformer) try_lower_flag_enum_call(call_id NodeId, node Node) ?Node
 	}
 	base := t.stable_expr_for_reuse(base_id)
 	arg_id := t.a.children[node.children_start + 1]
-	masked := t.make_infix(.amp, base, t.transform_expr(arg_id))
-	if fn_node.value == 'has' { return t.make_infix(.ne, masked, t.make_int_literal(0)) }
-	return t.make_infix(.eq, masked, t.transform_expr(arg_id))
+	mask := t.transform_expr(arg_id)
+	if fn_node.value == 'has' {
+		return t.make_infix(.ne, t.make_infix(.amp, base, mask), t.make_int_literal(0))
+	}
+	missing := t.make_infix(.amp, t.make_prefix(.bit_not, base), mask)
+	return t.make_infix(.eq, missing, t.make_int_literal(0))
 }
 
 struct CompilerDefaultCloneCallInfo {
@@ -11139,7 +11149,8 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 	}
 	array_builtin_method := t.array_builtin_method_name(fn_node.value) or { '' }
 	if fn_node.value !in ['clone', 'reverse', 'contains', 'index', 'last_index', 'join', 'any',
-		'all', 'count', 'equals', 'prepend', 'insert', 'push_many', 'str', 'to_fixed_size', 'wait'] {
+		'all', 'count', 'equals', 'prepend', 'insert', 'push_many', 'str', 'to_fixed_size', 'wait',
+		'first', 'last'] {
 		if fn_node.value !in ['filter', 'map', 'sort', 'sorted', 'sort_with_compare',
 			'sorted_with_compare'] && array_builtin_method.len == 0 {
 			mut early_base_type := t.node_or_lvalue_type(base_id)
@@ -11333,6 +11344,16 @@ fn (mut t Transformer) try_lower_array_method_call(call_id NodeId, node Node) ?N
 		// fixed array to a dynamic array for builtin lowering.
 		if exact_call := t.lower_checker_selected_receiver_method(call_id, node, base_id, array_builtin_method) {
 			return exact_call
+		}
+		if fn_node.value in ['first', 'last'] {
+			elem_type := fixed_array_elem_type(clean_base_type)
+			index := if fn_node.value == 'first' {
+				t.make_int_literal(0)
+			} else {
+				t.make_infix(.minus, t.make_fixed_array_len_expr(clean_base_type), t.make_int_literal(1))
+			}
+			receiver := t.stable_expr_for_reuse(base_id)
+			return t.make_index(receiver, index, elem_type)
 		}
 		if fn_node.value == 'map' {
 			return t.lower_array_map_call(node, fn_node, clean_base_type, lowered_base)
@@ -17838,6 +17859,10 @@ fn (mut t Transformer) lower_normalized_string_literal_compare(node Node) ?NodeI
 	if t.node_type(str_id) != flat.source_type_string
 		|| t.resolve_receiver_method_name(str_id, selector.value) != method
 		|| !t.call_resolved_to_method(call_id, method) {
+		return none
+	}
+	// Older vlib checkouts may not provide this lowering helper.
+	if !t.is_known_fn_name(helper) {
 		return none
 	}
 	// A fresh receiver would need an ownership drop; keep the ordinary path for it.

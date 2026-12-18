@@ -25,9 +25,9 @@ fn (mut fragment Fragment) append_payload(payload []u8) {
 		return
 	}
 	// No slices of an unfinished message are exposed, so growth can free old storage.
-	unsafe { fragment.data.flags.set(.noslices) }
+	fragment.data.flags.set(.noslices)
 	fragment.data << payload
-	unsafe { fragment.data.flags.clear(.noslices) }
+	fragment.data.flags.clear(.noslices)
 }
 
 // Frame represents a data frame header

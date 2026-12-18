@@ -1,0 +1,13 @@
+vlib/v/checker/tests/string_interpolation_binary_sign_err.vv:3:19: error: binary interpolation does not support the `+` sign flag
+    1 | fn main() {
+    2 |     value := 42
+    3 |     println('${value:+b}')
+      |                      ^
+    4 |     println('${value:+010b}')
+    5 | }
+vlib/v/checker/tests/string_interpolation_binary_sign_err.vv:4:19: error: binary interpolation does not support the `+` sign flag
+    2 |     value := 42
+    3 |     println('${value:+b}')
+    4 |     println('${value:+010b}')
+      |                      ^
+    5 | }

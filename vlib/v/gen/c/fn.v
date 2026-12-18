@@ -579,6 +579,15 @@ fn exact_flat_fn_gen_item_cost(a &flat.FlatAst, node_id flat.NodeId, windows_tar
 			|| c_call_needs_prelude_scan(a, node) {
 			needs_prelude_scan = true
 		}
+		// A C function taken as a value can be a single qualified ident, not a selector.
+		if node.kind == .ident && node.value.starts_with('C.') {
+			raw_cfn := naming.c_name(node.value)
+			c_extern_refs[node.value] = true
+			c_extern_refs[raw_cfn] = true
+			if windows_target {
+				c_extern_refs[c_winapi_wide_export_name(raw_cfn)] = true
+			}
+		}
 		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
 			if int(base_id) >= 0 {
@@ -2047,7 +2056,7 @@ fn (g &FlatGen) selected_specialized_method_c_name(name string) ?string {
 // for a free symbol.
 @[direct_array_access]
 fn (mut g FlatGen) direct_call_name(name string) string {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 || !call_name_is_memoizable(name) {
 		return g.direct_call_name_uncached(name)
 	}
@@ -2088,7 +2097,7 @@ fn call_name_is_memoizable(name string) bool {
 // current module and tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (mut g FlatGen) call_node_name_takes_declared_rule(name string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.call_names.len == 0 {
 		return g.call_node_name_takes_declared_rule_uncached(name)
 	}
@@ -2761,6 +2770,17 @@ fn qualify_name_in_module(module_name string, name string) string {
 		return name
 	}
 	if name.contains('.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
+// ownership_cleanup_fn_name is the name that the checker records the drops of a
+// function under (TypeChecker.qualify_fn_name always adds the module). A method
+// name such as `Row.total` has a dot, but it does not have the module yet.
+fn ownership_cleanup_fn_name(module_name string, name string) string {
+	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin'
+		|| name.starts_with('${module_name}.') {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -6269,7 +6289,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -13056,7 +13076,7 @@ fn (g &FlatGen) selective_import_call_key_in_file(name string, file string) ?str
 // declaration tables that are fixed while bodies are generated.
 @[direct_array_access]
 fn (g &FlatGen) fn_decl_is_variadic(name string, fallback string) bool {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.variadic_queries.len == 0 {
 		return g.fn_decl_is_variadic_uncached(name, fallback)
 	}
@@ -13259,7 +13279,7 @@ fn (g &FlatGen) unique_short_fn_decl_variadic(name string) ?bool {
 // needs neither the joined key nor its hash.
 @[direct_array_access]
 fn (mut g FlatGen) param_types_for(name string, fallback string) []types.Type {
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.param_queries.len == 0 {
 		return g.param_types_for_module_cached(name, fallback)
 	}
@@ -15054,7 +15074,7 @@ fn (g &FlatGen) plain_concrete_fn_name_shadows_generic(name string) bool {
 	if name.len == 0 || name.contains('.') {
 		return false
 	}
-	mut memo := g.body_context_type_memo()
+	mut memo := unsafe { g.body_context_type_memo() }
 	if isnil(memo) || memo.generic_shadows.len == 0 {
 		return g.plain_concrete_fn_name_shadows_generic_uncached(name)
 	}
@@ -17461,17 +17481,12 @@ fn (mut g FlatGen) gen_flag_enum_call(node flat.Node) {
 			g.write(') != 0)')
 		}
 		'all' {
-			g.write('((')
+			// A mask bit is missing exactly when it is set in the complemented receiver.
+			g.write('((~(')
 			g.gen_flag_enum_receiver(base_id, receiver_type)
-			g.write(' & (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write(')) == (')
-			if node.children_count > 1 {
-				g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
-			}
-			g.write('))')
+			g.write(') & (')
+			g.gen_flag_enum_arg(g.a.child(&node, 1), base_type)
+			g.write(')) == 0)')
 		}
 		'set' {
 			g.gen_flag_enum_receiver(base_id, receiver_type)
@@ -17652,7 +17667,7 @@ fn (g &FlatGen) flag_enum_mask_expr(enum_name u32) string {
 		}
 		return '(${parts.join(' | ')})'
 	}
-	return '${g.flag_enum_mask(enum_name)}'
+	return enum_int_c_text(g.flag_enum_mask(enum_name))
 }
 
 fn (g &FlatGen) flag_enum_mask(enum_name u32) int {
@@ -20780,7 +20795,10 @@ fn (mut g FlatGen) fn_node_param_types(node flat.Node, module_name string) []typ
 			return params
 		}
 	}
-	if !node.value.contains('.') {
+	// A source name spelled like a readable static method C name (`int__static__tag`)
+	// is also the C-name alias of that static method (`int.tag`). Its unqualified
+	// alias entry can belong to the method, so read the checker's signature instead.
+	if !node.value.contains('.') && !naming.word_name_needs_internal_namespace(node.value) {
 		full_name := qualify_name_in_module(module_name, node.value)
 		if params := g.fn_decl_param_types[full_name] {
 			if params.len == explicit_params {

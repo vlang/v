@@ -172,9 +172,11 @@ An extensionless include such as `footer` resolves to `footer.html`.
 
 For HTML that does not need veb, `$html('page.html')` returns a trusted
 `html.Html` and HTML-escapes every `${...}` interpolation; import
-`x.templating.html` to use it. Every template is a function: a template whose first
-line is `@params` declares parameters, and one without `@params` takes no arguments and
-cannot see the caller's locals. `@html('partial.html', args)` composes typed partials. `$html`
+`x.templating.html` to use it. `html.Html` is a nominal struct: use `.str()` to get
+the underlying string and `html.raw(...)` to construct a trusted value. Every template
+is a function: a template whose first line is `@params` declares parameters, and one
+without `@params` takes no arguments and cannot see the caller's locals.
+`@html('partial.html', args)` composes typed partials. `$html`
 rejects `@include`, `@js` and `@css`; veb tag sugar is rendered literally, so write
 real tags and use `@html` for composition.
 

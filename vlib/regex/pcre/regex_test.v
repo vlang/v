@@ -866,3 +866,15 @@ fn test_empty_loop_respects_small_stack_depth() {
 		assert r.find('a'.repeat(20)) == none
 	}
 }
+
+fn test_fullmatch_tries_the_longer_alternatives() {
+	// The first match from the start is shorter than the text, but another one covers it.
+	tst_fullmatch(compile_test_pattern('a|ab'), 'ab', 'ab')
+	tst_fullmatch(compile_test_pattern('a*?'), 'aaa', 'aaa')
+	tst_fullmatch(compile_test_pattern('.+?[^a]*.*?'), 'cabbcc1x', 'cabbcc1x')
+	tst_fullmatch(compile_test_pattern('(\\w+?)(\\d*)'), 'ab12', 'ab12')
+	m := compile_test_pattern('(\\w+?)(\\d*)').fullmatch('ab12') or { panic('no match') }
+	assert m.groups == ['ab', '12']
+	tst_fullmatch(compile_test_pattern('a|ab'), 'abc', 'none')
+	tst_fullmatch(compile_test_pattern('a*?'), 'aab', 'none')
+}

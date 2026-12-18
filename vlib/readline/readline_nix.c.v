@@ -141,11 +141,8 @@ pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 	r.disable_raw_mode()
 	if r.current.len == 0 {
 		return error('empty line')
-	} else {
-		if r.current.last() == `\n` {
-			r.current.pop()
-		}
 	}
+	r.current = strip_line_ending(r.current)
 	return r.current
 }
 

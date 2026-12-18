@@ -22,7 +22,7 @@ mut:
 }
 
 fn restore_terminal_state() {
-	if unsafe { ctx_ptr != 0 } {
+	if ctx_ptr != 0 {
 		if ctx_ptr.cfg.use_alternate_buffer {
 			// clear the terminal and set the cursor to the origin
 			print('\x1b[2J\x1b[3J')
@@ -88,7 +88,7 @@ pub fn init(cfg Config) &Context {
 	for code in ctx.cfg.reset {
 		os.signal_opt(code, fn (_ os.Signal) {
 			mut c := ctx_ptr
-			if unsafe { c != 0 } {
+			if c != 0 {
 				c.cleanup()
 			}
 			exit(0)
