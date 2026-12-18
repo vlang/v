@@ -19,6 +19,10 @@ struct Point {
 	y int
 }
 
+struct Bag {
+	xs []int
+}
+
 fn fib(n int) int {
 	if n < 2 {
 		return n
@@ -48,6 +52,10 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	bag := Bag{
+		xs: [4, 5, 6]
+	}
+	println("tour bag=\${bag.xs[1]}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -60,6 +68,7 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour bag=5',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]
