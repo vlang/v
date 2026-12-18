@@ -4423,3 +4423,35 @@ fn main() {
 ')
 	assert filter_result.exit_code == 0, filter_result.output
 }
+
+fn test_ownership_spawn_handle_outlives_borrowed_local() {
+	v_bin := ownership_compiler
+	fail := run_ownership_check(v_bin, 'spawn_handle_outlives_borrowed_local', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	_ = h
+	println(x)
+}
+')
+	assert fail.exit_code != 0
+	assert fail.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), fail.output
+
+	ok := run_ownership_check(v_bin, 'spawn_handle_joined_before_local', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	println(h.wait())
+	println(x)
+}
+')
+	assert ok.exit_code == 0, ok.output
+}

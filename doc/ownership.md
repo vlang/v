@@ -620,6 +620,13 @@ This also applies through an immutable local bound to that expression. The point
 must still be Send and Sync. A closure literal is checked through its captures.
 Opaque function values and interfaces lack enough information to verify their contents.
 
+A spawned thread handle that received a borrowed local must be joined before that local
+leaves scope. For `t := spawn work(unsafe { &value })`, calling `t.wait()` releases the
+requirement; a scope exit that drops `value`, or the function that declares it, while `t`
+has not been waited is rejected. This is tracked for handles bound to a local by
+declaration: a handle stored in an aggregate or passed on under another name is not
+followed.
+
 Struct authors can override inference independently for each property.
 
 | Attribute | Effect |

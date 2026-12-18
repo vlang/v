@@ -276,3 +276,197 @@ fn (mut tc TypeChecker) ownership_check_generic_transfer(call_id flat.NodeId, id
 		tc.ownership_require_thread_type(call_id, typ, .send, context)
 	}
 }
+
+// ThreadHandleBorrow is one local borrowed by a spawned thread handle. The handle must be
+// joined with `.wait()` before the local leaves scope.
+struct ThreadHandleBorrow {
+	handle   string
+	local    string
+	spawn_id flat.NodeId
+}
+
+// ownership_record_thread_handle remembers the locals a spawned thread handle borrowed, so
+// that a scope exit can reject a handle that outlives them.
+fn (mut tc TypeChecker) ownership_record_thread_handle(handle_name string, handle_id flat.NodeId, spawn_expr_id flat.NodeId) {
+	if handle_name.len == 0 || handle_name == '_' || !tc.valid_node_id(handle_id)
+		|| tc.a.node(handle_id).kind != .ident {
+		return
+	}
+	spawn_id := tc.ownership_unwrap_expr(spawn_expr_id)
+	if !tc.valid_node_id(spawn_id) {
+		return
+	}
+	mut st := tc.ownership_state()
+	if st.cur_fn.len == 0 || st.scope_frames.len == 0 {
+		return
+	}
+	borrowed := tc.ownership_spawn_borrowed_locals(spawn_id)
+	if borrowed.len == 0 {
+		return
+	}
+	key := '${st.cur_fn}\x01${handle_name}'
+	mut entries := st.thread_borrows[key] or { []ThreadHandleBorrow{} }
+	for local in borrowed {
+		mut known := false
+		for entry in entries {
+			if entry.local == local {
+				known = true
+				break
+			}
+		}
+		if !known {
+			entries << ThreadHandleBorrow{
+				handle:   handle_name
+				local:    local
+				spawn_id: spawn_id
+			}
+		}
+	}
+	st.thread_borrows[key] = entries
+}
+
+// ownership_spawn_borrowed_locals lists the locals whose storage a spawn call borrows through
+// an explicit `&local` argument or through a pointer parameter that takes its address.
+fn (mut tc TypeChecker) ownership_spawn_borrowed_locals(spawn_id flat.NodeId) []string {
+	mut locals := []string{}
+	spawn_node := tc.a.node(spawn_id)
+	if spawn_node.kind != .spawn_expr || spawn_node.children_count == 0 {
+		return locals
+	}
+	call_id := tc.a.child(spawn_node, 0)
+	call := tc.a.node(call_id)
+	if call.kind != .call || call.children_count == 0 {
+		return locals
+	}
+	info := tc.resolve_call_info(call_id, *call) or { CallInfo{} }
+	if info.has_receiver {
+		if receiver := tc.generic_method_call_receiver_id(*call) {
+			tc.ownership_collect_spawn_borrow(receiver, info, 0, mut locals)
+		}
+	}
+	for i in 1 .. call.children_count {
+		arg := tc.call_arg_value(tc.a.child(call, i))
+		tc.ownership_collect_spawn_borrow(arg, info, i - 1 + int(info.has_receiver), mut locals)
+	}
+	return locals
+}
+
+// ownership_collect_spawn_borrow adds the local borrowed by one spawn argument, if any.
+fn (mut tc TypeChecker) ownership_collect_spawn_borrow(id flat.NodeId, info CallInfo, idx int, mut locals []string) {
+	if !tc.valid_node_id(id) {
+		return
+	}
+	if tc.expr_is_shared_arg(id) || call_param_is_shared(info, idx) {
+		return
+	}
+	node := tc.a.node(id)
+	if node.is_mut || tc.call_param_is_mut(info, idx) {
+		return
+	}
+	clean := tc.ownership_unwrap_unsafe_value(id)
+	if !tc.valid_node_id(clean) {
+		return
+	}
+	clean_node := tc.a.node(clean)
+	mut name := ''
+	if clean_node.kind == .prefix && clean_node.op == .amp && clean_node.children_count > 0 {
+		name = tc.ownership_expr_ident_name(tc.a.child(clean_node, 0))
+	} else if idx < info.params.len && unalias_type(info.params[idx]) is Pointer {
+		name = tc.ownership_expr_ident_name(clean)
+	}
+	root := name.all_before('.').all_before('[')
+	if root.len == 0 || root == '_' {
+		return
+	}
+	if tc.ident_is_global_binding(root) || tc.ownership_autofree_name_outlives_fn(root)
+		|| tc.cur_scope.lookup_id(flat.source_type_id(root)) == none {
+		return
+	}
+	if root !in locals {
+		locals << root
+	}
+}
+
+// ownership_clear_waited_thread_handle releases a handle's recorded borrows when `.wait()`
+// is resolved on it.
+fn (mut tc TypeChecker) ownership_clear_waited_thread_handle(node flat.Node) {
+	if tc.ownership == unsafe { nil } || node.kind != .call || node.children_count == 0 {
+		return
+	}
+	callee := tc.a.child_node(&node, 0)
+	if callee.kind != .selector || callee.value != 'wait' || callee.children_count == 0 {
+		return
+	}
+	receiver := tc.ownership_unwrap_expr(tc.a.child(callee, 0))
+	if !tc.valid_node_id(receiver) {
+		return
+	}
+	receiver_node := tc.a.node(receiver)
+	if receiver_node.kind != .ident {
+		return
+	}
+	mut st := tc.ownership_state()
+	st.thread_borrows.delete('${st.cur_fn}\x01${receiver_node.value}')
+}
+
+// ownership_check_thread_scope_exit rejects a spawned thread handle that is still not joined
+// when one of the locals it borrowed leaves scope.
+fn (mut tc TypeChecker) ownership_check_thread_scope_exit(frame OwnershipScopeFrame) {
+	if tc.ownership == unsafe { nil } || tc.autofree_mode {
+		return
+	}
+	prefix := '${frame.cur_fn}\x01'
+	mut reported := []ThreadHandleBorrow{}
+	{
+		st := tc.ownership_state()
+		for key, entries in st.thread_borrows {
+			if !key.starts_with(prefix) {
+				continue
+			}
+			handle := key[prefix.len..]
+			for entry in entries {
+				if frame.is_fn_scope || entry.local in frame.names {
+					reported << ThreadHandleBorrow{
+						handle:   handle
+						local:    entry.local
+						spawn_id: entry.spawn_id
+					}
+				}
+			}
+		}
+	}
+	for entry in reported {
+		spawn_node := tc.a.node(entry.spawn_id)
+		tc.record_error_at(.thread_safety, 'thread handle `${entry.handle}` outlives borrowed local `${entry.local}`; call `${entry.handle}.wait()` first', entry.spawn_id, spawn_node.pos)
+	}
+	mut cleared := map[string]bool{}
+	for entry in reported {
+		cleared['${entry.handle}\x01${entry.local}'] = true
+	}
+	mut st := tc.ownership_state()
+	mut keys := []string{}
+	for key, _ in st.thread_borrows {
+		if key.starts_with(prefix) {
+			keys << key
+		}
+	}
+	for key in keys {
+		handle := key[prefix.len..]
+		if handle in frame.names {
+			st.thread_borrows.delete(key)
+			continue
+		}
+		entries := st.thread_borrows[key] or { continue }
+		mut remaining := []ThreadHandleBorrow{}
+		for entry in entries {
+			if !cleared['${handle}\x01${entry.local}'] {
+				remaining << entry
+			}
+		}
+		if remaining.len == 0 {
+			st.thread_borrows.delete(key)
+		} else if remaining.len != entries.len {
+			st.thread_borrows[key] = remaining
+		}
+	}
+}
