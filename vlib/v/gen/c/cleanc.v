@@ -140,6 +140,7 @@ fn c_function_like_macro_undefs() string {
 	}
 	return result
 }
+
 // Overflow policies for `@[overflow: '...']` function attributes. The default
 // follows the `-check-overflow` flag, `checked` always instruments the function,
 // `wrapping` keeps modular arithmetic, and `saturating` clamps results to the
@@ -1069,40 +1070,40 @@ mut:
 	ignore_overflow                bool
 	// overflow_policy is the `@[overflow: '...']` policy of the function being
 	// generated (default/checked/wrapping/saturating, see overflow_policy_*).
-	overflow_policy u8
-	check_casts                    bool
-	check_scope_vlib_prefixes      []string
-	user_code_checks               bool
-	force_bounds_checking          bool
-	checked_unsafe                 bool
-	is_shared                      bool
-	interface_exports              []string
-	object_file_mode               bool
-	tcc_program_unit               bool
-	native_function_aliases        map[string]string
-	no_builtin                     bool
-	keep_unused_constants          bool
-	suppress_main                  bool
-	coverage_dir                   string
-	coverage_build_options         string
-	race                           bool
-	vrace                          bool
-	line_directives                bool
-	vlines                         bool
-	line_directive_paths           map[string]string
-	line_directive_fn_start        int
-	last_line_directive            string
-	last_line_directive_end        int
-	block_line_directive           string
-	coverage_files                 map[string]&CoverageInfo
-	coverage_counter_count         int
-	cache_program_files            map[string]bool
-	incremental_fn_names           map[string]bool
-	str_lits                       []string
-	str_lit_ids                    map[string]int
-	str_lit_used                   []u64 // private emission demand, independent of preseeded IDs
-	str_lits_shared                bool
-	str_lit_chunk_indexes          []int // body chunk of each literal past str_lits_base_len
+	overflow_policy           u8
+	check_casts               bool
+	check_scope_vlib_prefixes []string
+	user_code_checks          bool
+	force_bounds_checking     bool
+	checked_unsafe            bool
+	is_shared                 bool
+	interface_exports         []string
+	object_file_mode          bool
+	tcc_program_unit          bool
+	native_function_aliases   map[string]string
+	no_builtin                bool
+	keep_unused_constants     bool
+	suppress_main             bool
+	coverage_dir              string
+	coverage_build_options    string
+	race                      bool
+	vrace                     bool
+	line_directives           bool
+	vlines                    bool
+	line_directive_paths      map[string]string
+	line_directive_fn_start   int
+	last_line_directive       string
+	last_line_directive_end   int
+	block_line_directive      string
+	coverage_files            map[string]&CoverageInfo
+	coverage_counter_count    int
+	cache_program_files       map[string]bool
+	incremental_fn_names      map[string]bool
+	str_lits                  []string
+	str_lit_ids               map[string]int
+	str_lit_used              []u64 // private emission demand, independent of preseeded IDs
+	str_lits_shared           bool
+	str_lit_chunk_indexes     []int // body chunk of each literal past str_lits_base_len
 	// Worker snapshots inherit this immutable prefix from their parent generator.
 	str_lits_base_len int
 	global_types      map[string]types.Type
@@ -31155,7 +31156,7 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	}
 	g.write('); ')
 	if allow_overflow_check && g.fn_overflow_saturating() {
-		if kind := g.checked_int_kind(result_type) {
+		if kind := g.checked_int_kind(operand_type) {
 			if !kind.unsigned {
 				op_name := if op in [.div, .div_assign] { 'div_sat' } else { 'mod_sat' }
 				div_sat_helper := g.overflow_helper_c_name('${op_name}_${kind.helper_suffix()}')

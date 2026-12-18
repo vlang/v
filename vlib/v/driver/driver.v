@@ -30217,6 +30217,11 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 	mut identity_source_paths := map[string]string{}
 	mut identity_source_dirs := map[string]string{}
 	mut forced_full_module_paths := map[string]bool{}
+	if check_overflow {
+		// C generation names the late-injected overflow helpers by their full
+		// `overflow` module path in this build.
+		forced_full_module_paths['builtin.overflow'] = true
+	}
 	mut module_path_cache := map[string]V3ImportResolution{}
 	mut module_identity_cache := map[string]string{}
 	mut first_collision_seed_by_short := map[string]ImportCollisionSeed{}

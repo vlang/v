@@ -11006,7 +11006,11 @@ fn (mut g FlatGen) compound_division_operands(lhs_id flat.NodeId, rhs_id flat.No
 	}
 	// Preserve the divisor's width until the quotient or remainder is stored.
 	// Checked arithmetic uses the destination type's overflow helper.
-	operand_type := if g.overflow_checks_active() || g.fn_overflow_saturating() { value_type } else { rhs_type }
+	operand_type := if g.overflow_checks_active() || g.fn_overflow_saturating() {
+		value_type
+	} else {
+		rhs_type
+	}
 	divisor := g.checked_int_kind(operand_type) or { return none }
 	bounds := g.checked_integer_bounds(value_type) or { return none }
 	return operand_type, if divisor.unsigned { '' } else { bounds.min_value }
@@ -11015,8 +11019,7 @@ fn (mut g FlatGen) compound_division_operands(lhs_id flat.NodeId, rhs_id flat.No
 // gen_checked_integer_division_assign applies the same checks as / and %,
 // evaluating the assignment target once.
 fn (mut g FlatGen) gen_checked_integer_division_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type types.Type, rhs_type types.Type, op flat.Op) bool {
-	if op !in [.div_assign, .mod_assign]
-		|| (!g.overflow_checks_active() && !g.fn_overflow_saturating()) {
+	if op !in [.div_assign, .mod_assign] {
 		return false
 	}
 	value_type := g.assign_rhs_expected_type(lhs_id, lhs_type)
