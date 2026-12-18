@@ -880,6 +880,12 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 				return tc.ownership_temporary_call_is_fresh(source, spec)
 			}
 			if tc.resolved_call_name(source) == none {
+				// The builtin `.str()` of a number is not resolved to a declaration,
+				// but it always returns a new string.
+				callee := tc.a.child_node(node, 0)
+				if callee.kind == .selector && tc.ownership_builtin_fresh_copy_call(*node, callee.value) {
+					return true
+				}
 				return tc.ownership_autofree_array_removal(source)
 			}
 			if unalias_type(tc.resolve_type(source)) is Struct {
