@@ -13878,9 +13878,10 @@ pub fn run(args []string) {
 		exit(1)
 	}
 	if 'is_coroutine' in user_defines
-		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux']
+		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
+			'windows']
 			|| output_cross_c || no_builtin || 'freestanding' in user_defines || is_shared || race) {
-		eprintln('-use-coroutines requires a hosted macOS or Linux C executable')
+		eprintln('-use-coroutines requires a hosted macOS, Linux or Windows C executable')
 		exit(1)
 	}
 	if show_test_stats && (backend != 'c' || is_test_command
