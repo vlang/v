@@ -2570,6 +2570,7 @@ fn fastc_generate_type_declarations(sources []FastcSourceFile, type_sources map[
 	keys.sort_with_compare(fn (a &u32, b &u32) int {
 		return compare_strings(flat.source_type_name(*a), flat.source_type_name(*b))
 	})
+	mut enum_typedef_keys := []u32{}
 	for type_id, key in keys {
 		name := fastc_c_declared_type_name(flat.source_type_name(key))
 		out.writeln('#define __v_typeid_${name} ${type_id + 1}')
@@ -2577,7 +2578,8 @@ fn fastc_generate_type_declarations(sources []FastcSourceFile, type_sources map[
 			.struct_, .interface_ { out.writeln('typedef struct ${name} ${name};') }
 			.union_ { out.writeln('typedef union ${name} ${name};') }
 			.enum_ {
-				out.writeln('typedef ${if enum_flags[key] { 'u64' } else { 'int' }} ${name};')
+				// Written after the enum declarations are read, which know their backing type.
+				enum_typedef_keys << key
 			}
 			.alias_ {}
 		}
@@ -2611,6 +2613,17 @@ fn fastc_generate_type_declarations(sources []FastcSourceFile, type_sources map[
 		fastc_emit_source_type_declarations(type_source_file, prefs, declared_types, declared_kinds, constants, public_constants, mut struct_fields, mut struct_field_info, mut composite_types, mut alias_base_types, mut fn_alias_return_types, mut sum_types, mut sum_type_variants, mut thread_types, mut heap_structs, mut enum_infos, mut bodies)!
 	}
 	fastc_register_sum_type_aliases(alias_base_types, mut sum_types, mut sum_type_variants)
+	mut enum_backing := map[string]string{}
+	for info in enum_infos {
+		if info.backing != '' {
+			enum_backing[info.c_name] = info.backing
+		}
+	}
+	for key in enum_typedef_keys {
+		name := fastc_c_declared_type_name(flat.source_type_name(key))
+		c_type := if enum_flags[key] { 'u64' } else { enum_backing[name] or { 'int' } }
+		out.writeln('typedef ${c_type} ${name};')
+	}
 	timer.mark('type_declarations.emit')
 	if '__v_result' in struct_fields {
 		out.writeln('typedef struct __v_result __v_result;')
@@ -3853,19 +3866,25 @@ fn fastc_emit_enum_declaration(mut scan scanner.Scanner, source_file FastcSource
 	name := scan.lit
 	key := fastc_type_key(source_file.header.module_name, name)
 	c_name := fastc_c_declared_type_name(key)
+	mut backing := ''
 	tok = scan.scan()
 	if tok == .key_as {
 		tok = scan.scan()
 		if tok == .name && scan.lit in ['isize', 'usize'] {
 			return error('fastc parser does not support ${fastc_removed_integer_type(scan.lit)} in ${source_file.path}')
 		}
-		// Accept any integer backing type (`as u32`, `as u8`, ...). The C typedef is
-		// still `int` (or `u64` for flag enums); values are emitted with an explicit
-		// cast, so a narrower/wider spelling does not change the generated C.
+		// Accept any integer backing type (`as u32`, `as u8`, ...). The C typedef has the
+		// backing type's size, as struct layouts shared with C (io_uring's `opcode u8`)
+		// depend on it; flag enums are `u64`.
 		is_backing_int := tok == .name && scan.lit in ['i8', 'i16', 'i32', 'i64', 'int', 'u8',
 			'u16', 'u32', 'u64', 'isize', 'uint', 'usize']
 		if !is_backing_int || (is_flag && scan.lit != 'u64') {
 			return error('fastc parser does not support enum `${name}` backing type in ${source_file.path}')
+		}
+		backing = match scan.lit {
+			'int' { 'i64' }
+			'uint' { 'u64' }
+			else { scan.lit }
 		}
 		tok = scan.scan()
 	}
@@ -3953,6 +3972,7 @@ fn fastc_emit_enum_declaration(mut scan scanner.Scanner, source_file FastcSource
 		field_attrs: if has_field_attrs { field_attrs } else { [][]string{} }
 		attrs:       attrs.clone()
 		is_flag:     is_flag
+		backing:     backing
 	}
 	return scan.scan()
 }

@@ -263,3 +263,47 @@ fn main() {
 	run := cmdexec.run(program, [])
 	assert run.output.trim_space() == '1.3.0-x+abc\n8\ntrue\ndefault', run.output
 }
+
+// An enum declared `as u8` has the size of a u8 in C too: libxev's io_uring submission
+// entries begin with an `opcode IoringOp` byte that the kernel reads.
+fn test_fastc_enum_backing_type_sets_its_c_size() {
+	$if !macos && !linux {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'fastc_enum_backing_size_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main
+
+enum Op as u8 {
+	nop
+	timeout = 11
+}
+
+enum Wide as u64 {
+	a
+	b = 5
+}
+
+struct Sqe {
+	opcode Op
+	flags  u8
+	ioprio u16
+	fd     i32
+}
+
+fn main() {
+	println(sizeof(Op))
+	println(sizeof(Wide))
+	println(sizeof(Sqe))
+	s := Sqe{
+		opcode: .timeout
+		fd:     3
+	}
+	println(int(s.opcode))
+}
+') or { panic(err) }
+	assert fastc_linux_desktop_build_and_run(root) == '1\n8\n8\n11'
+}

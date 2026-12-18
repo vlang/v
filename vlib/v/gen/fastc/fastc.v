@@ -1522,6 +1522,8 @@ struct FastcEnumInfo {
 	// attrs holds the enum's own attribute texts (`json_as_number`).
 	attrs   []string
 	is_flag bool
+	// backing is the C type of an enum declared `as u8` and the like, or '' for the default.
+	backing string
 }
 
 struct FastcTypeDeclarations {
