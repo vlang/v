@@ -5051,7 +5051,9 @@ V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
 When two modules each have a child directory named `leaf`, a bare `import leaf`
-in either parent resolves to its own child.
+in either parent can resolve to its own child. A `leaf` module at the project
+root takes precedence. You can also import a particular child by its qualified
+path, such as `import west.leaf`.
 
 To keep module lookup inside a project, place an empty `.v.mod.stop` file in
 its root. When V walks upward from a source file, it searches that directory

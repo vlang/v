@@ -30563,8 +30563,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			mut local_collision_dir := ''
 			if !prefs.building_v && !is_bundle_warmup_import && cur_module.len > 0 && cur_module != 'main'
 				&& !mod_name.contains('.') && importing_file.len > 0 {
-				if known := parsed_module_identities[mod_name] {
-					old_dir := parsed_identity_dirs[known] or { '' }
+				// A dotted import can already own the short identity without
+				// having recorded the bare spelling as an import path.
+				known := parsed_module_identities[mod_name] or { mod_name }
+				if old_dir := parsed_identity_dirs[known] {
 					child := os.join_path_single(os.dir(importing_file), mod_name)
 					if old_dir.len > 0 && child != old_dir && os.is_dir(child) {
 						resolved := resolve_project_or_pref_module_path_cached(prefs, mod_name, importing_file,
