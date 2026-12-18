@@ -80,6 +80,9 @@ $if !skip_loongarch64 ? {
 $if !skip_riscv64 ? {
 	import v.gen.riscv64
 }
+$if !skip_riscv64 ? {
+	import v.gen.riscv64
+}
 
 $if !skip_ssa ? {
 	import v.ssa
@@ -11588,6 +11591,12 @@ pub fn run(args []string) {
 				'arm32', 'arm', 'aarch32' {
 					include_arm32 = true
 				}
+				'riscv64', 'riscv', 'rv64' {
+					include_riscv64 = true
+				}
+				's390x' {
+					include_s390x = true
+				}
 				'wasm', 'wasm32' {
 					include_wasm = true
 				}
@@ -11637,6 +11646,12 @@ pub fn run(args []string) {
 		'arm32' {
 			include_arm32 = true
 		}
+		'riscv64' {
+			include_riscv64 = true
+		}
+		's390x' {
+			include_s390x = true
+		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -11683,6 +11698,12 @@ pub fn run(args []string) {
 	}
 	if !include_arm32 {
 		user_defines << 'skip_arm32'
+	}
+	if !include_riscv64 {
+		user_defines << 'skip_riscv64'
+	}
+	if !include_s390x {
+		user_defines << 'skip_s390x'
 	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
