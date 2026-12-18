@@ -440,3 +440,58 @@ fn test_arm64_branch_after_a_join_keeps_its_condition() {
 	assert !fold_dominated_branches(mut m)
 	assert m.values[m.instrs[m.values[br].index].operands[0]].kind == .instruction
 }
+
+// implied_check builds `if a < b { if <second>(lhs, rhs) {..} }` over integer
+// or float operands and returns the module and the inner branch.
+fn implied_check(float bool, second ssa.OpCode, swap bool) (&ssa.Module, ssa.ValueID) {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{
+		arch: 'arm64'
+	}
+	word := m.type_store.get_int(64)
+	typ := if float { m.type_store.get_float(64) } else { word }
+	bool_t := m.type_store.get_int(1)
+	f := m.new_function('implied', word)
+	a := m.add_value(.argument, typ, 'a', 0)
+	b := m.add_value(.argument, typ, 'b', 1)
+	m.func_add_param(f, a)
+	m.func_add_param(f, b)
+	entry := m.add_block(f, 'entry')
+	inner := m.add_block(f, 'inner')
+	yes := m.add_block(f, 'yes')
+	no := m.add_block(f, 'no')
+	c := m.add_instr(.lt, entry, bool_t, [a, b])
+	m.add_instr(.br, entry, 0, [c, ssa.ValueID(inner), ssa.ValueID(no)])
+	d := m.add_instr(second, inner, bool_t, if swap { [b, a] } else { [a, b] })
+	br := m.add_instr(.br, inner, 0, [d, ssa.ValueID(yes), ssa.ValueID(no)])
+	m.add_instr(.ret, yes, 0, [m.get_or_add_const(word, '1')])
+	m.add_instr(.ret, no, 0, [m.get_or_add_const(word, '2')])
+	build_cfg(mut m)
+	cfg := cfg_data_from_module(m)
+	compute_dominators(mut m, &cfg)
+	rebuild_use_lists(mut m)
+	return m, br
+}
+
+fn implied_condition(float bool, second ssa.OpCode, swap bool) ?string {
+	mut m, br := implied_check(float, second, swap)
+	fold_dominated_branches(mut m)
+	cond := m.values[m.instrs[m.values[br].index].operands[0]]
+	if cond.kind != .constant {
+		return none
+	}
+	return cond.name
+}
+
+// `a < b` decides `a >= b`, `b > a` and `b <= a` on integers.
+fn test_arm64_dominating_compare_decides_its_inverse_and_swap() {
+	assert implied_condition(false, .ge, false)? == '0'
+	assert implied_condition(false, .gt, true)? == '1'
+	assert implied_condition(false, .le, true)? == '0'
+	assert implied_condition(false, .le, false) == none
+}
+
+// With NaN, `!(a < b)` does not imply `a >= b`.
+fn test_arm64_dominating_float_compare_decides_only_itself() {
+	assert implied_condition(true, .ge, false) == none
+}
