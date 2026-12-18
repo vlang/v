@@ -307,6 +307,14 @@ mut:
 	size                u64
 }
 
+@[typedef]
+pub struct C.VkBufferCopy {
+mut:
+	srcOffset u64
+	dstOffset u64
+	size      u64
+}
+
 // vkCreateInstance creates a Vulkan instance.
 fn C.vkCreateInstance(pCreateInfo voidptr, pAllocator voidptr, pInstance voidptr) i32
 
@@ -444,6 +452,10 @@ fn C.vkCmdPipelineBarrier(commandBuffer voidptr, srcStageMask u32, dstStageMask 
 	dependencyFlags u32, memoryBarrierCount u32, pMemoryBarriers voidptr,
 	bufferMemoryBarrierCount u32, pBufferMemoryBarriers voidptr,
 	imageMemoryBarrierCount u32, pImageMemoryBarriers voidptr)
+
+// vkCmdCopyBuffer copies data between buffers.
+fn C.vkCmdCopyBuffer(commandBuffer voidptr, srcBuffer u64, dstBuffer u64, regionCount u32,
+	pRegions voidptr)
 
 // vkQueueSubmit submits command buffers to a queue.
 fn C.vkQueueSubmit(queue voidptr, submitCount u32, pSubmits voidptr, fence u64) i32

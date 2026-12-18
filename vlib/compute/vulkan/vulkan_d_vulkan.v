@@ -14,6 +14,7 @@ const vk_buffer_usage_transfer_src_bit = u32(0x1)
 const vk_buffer_usage_transfer_dst_bit = u32(0x2)
 const vk_buffer_usage_uniform_buffer_bit = u32(0x10)
 const vk_buffer_usage_storage_buffer_bit = u32(0x20)
+const vk_memory_property_device_local_bit = u32(0x1)
 const vk_memory_property_host_visible_bit = u32(0x2)
 const vk_memory_property_host_coherent_bit = u32(0x4)
 const vk_descriptor_type_uniform_buffer = u32(6)
@@ -23,8 +24,15 @@ const vk_pipeline_bind_point_compute = u32(1)
 const vk_command_pool_create_reset_command_buffer_bit = u32(0x2)
 const vk_command_buffer_level_primary = u32(0)
 const vk_pipeline_stage_compute_shader = u32(0x800)
+const vk_pipeline_stage_transfer = u32(0x1000)
+const vk_pipeline_stage_host = u32(0x4000)
+const vk_pipeline_stage_top_of_pipe = u32(0x1)
 const vk_access_shader_read = u32(0x20)
 const vk_access_shader_write = u32(0x40)
+const vk_access_transfer_read = u32(0x800)
+const vk_access_transfer_write = u32(0x1000)
+const vk_access_host_read = u32(0x2000)
+const vk_access_host_write = u32(0x4000)
 const vk_queue_family_ignored = u32(0xFFFFFFFF)
 
 // VkStructureType values, in the order vulkan_core.h declares them.
@@ -277,19 +285,33 @@ fn (b &VulkanBackend) memory_type_index(type_bits u32, required_flags u32) !u32 
 	return error('compute.vulkan: no memory type with required flags ${required_flags}')
 }
 
-// read_buffer returns a copy of `size` bytes starting at `offset`.
+// read_buffer returns a copy of `size` bytes starting at `offset`. Buffers in
+// host-visible memory are read directly; all others are copied through a
+// staging buffer.
 pub fn (b &VulkanBackend) read_buffer(id int, offset int, size int) ![]u8 {
 	buffer := b.buffer_at(id)!
 	check_range('read', offset, size, buffer.size)!
 	mut data := []u8{len: size}
+	if buffer.mapped != voidptr(0) {
+		unsafe {
+			vmemcpy(data.data, &u8(buffer.mapped) + offset, size)
+		}
+		return data
+	}
+	staging := b.create_staging_buffer(size)!
+	defer {
+		b.destroy_staging_buffer(staging)
+	}
+	b.copy_buffer(buffer.handle, staging.handle, u64(size), offset, 0, false)!
 	unsafe {
-		vmemcpy(data.data, &u8(buffer.mapped) + offset, size)
+		vmemcpy(data.data, staging.mapped, size)
 	}
 	return data
 }
 
-// create_buffer allocates a host-visible, mapped Vulkan buffer and returns its
-// id.
+// create_buffer allocates a Vulkan buffer in device-local memory when the
+// device has it, maps it only when that memory is host-visible and coherent,
+// and returns its id.
 pub fn (mut b VulkanBackend) create_buffer(size int, usage compute.BufferUsage) !int {
 	if size <= 0 {
 		return error('compute.vulkan: buffer size must be positive, got ${size}')
@@ -317,9 +339,9 @@ pub fn (mut b VulkanBackend) create_buffer(size int, usage compute.BufferUsage) 
 	}
 	mut requirements := C.VkMemoryRequirements{}
 	C.vkGetBufferMemoryRequirements(b.device, handle, &requirements)
-	required_flags := vk_memory_property_host_visible_bit |
-		vk_memory_property_host_coherent_bit
+	required_flags := vk_memory_property_device_local_bit
 	memory_type := b.memory_type_index(requirements.memoryTypeBits, required_flags)!
+	memory_flags := b.memory_properties.memoryTypes[memory_type].propertyFlags
 	allocate_info := C.VkMemoryAllocateInfo{
 		sType:           vk_structure_type_memory_allocate_info
 		allocationSize:  requirements.size
@@ -329,8 +351,11 @@ pub fn (mut b VulkanBackend) create_buffer(size int, usage compute.BufferUsage) 
 		'vkAllocateMemory')!
 	check_result(C.vkBindBufferMemory(b.device, handle, memory, 0), 'vkBindBufferMemory')!
 	mut mapped := voidptr(0)
-	check_result(C.vkMapMemory(b.device, memory, 0, requirements.size, 0, &mapped),
-		'vkMapMemory')!
+	host_visible := vk_memory_property_host_visible_bit | vk_memory_property_host_coherent_bit
+	if (memory_flags & host_visible) == host_visible {
+		check_result(C.vkMapMemory(b.device, memory, 0, requirements.size, 0, &mapped),
+			'vkMapMemory')!
+	}
 	id := b.next_id
 	b.next_id++
 	b.buffers[id] = VulkanBuffer{
@@ -353,19 +378,180 @@ pub fn (mut b VulkanBackend) destroy_buffer(id int) ! {
 			return error('compute.vulkan: buffer ${id} is still used by a pending event')
 		}
 	}
-	C.vkUnmapMemory(b.device, buffer.memory)
+	if buffer.mapped != voidptr(0) {
+		C.vkUnmapMemory(b.device, buffer.memory)
+	}
 	C.vkDestroyBuffer(b.device, buffer.handle, unsafe { nil })
 	C.vkFreeMemory(b.device, buffer.memory, unsafe { nil })
 	b.buffers.delete(id)
 }
 
-// write_buffer copies `data` into the buffer starting at `offset`.
+// write_buffer copies `data` into the buffer starting at `offset`. Buffers in
+// host-visible memory are written directly; all others are copied through a
+// staging buffer.
 pub fn (mut b VulkanBackend) write_buffer(id int, offset int, data []u8) ! {
 	buffer := b.buffer_at(id)!
 	check_range('write', offset, data.len, buffer.size)!
-	unsafe {
-		vmemcpy(&u8(buffer.mapped) + offset, data.data, data.len)
+	if buffer.mapped != voidptr(0) {
+		unsafe {
+			vmemcpy(&u8(buffer.mapped) + offset, data.data, data.len)
+		}
+		return
 	}
+	staging := b.create_staging_buffer(data.len)!
+	defer {
+		b.destroy_staging_buffer(staging)
+	}
+	unsafe {
+		vmemcpy(staging.mapped, data.data, data.len)
+	}
+	b.copy_buffer(staging.handle, buffer.handle, u64(data.len), 0, offset, true)!
+}
+
+// create_staging_buffer allocates a mapped, host-visible buffer for transfers.
+fn (b &VulkanBackend) create_staging_buffer(size int) !VulkanBuffer {
+	create_info := C.VkBufferCreateInfo{
+		sType:       vk_structure_type_buffer_create_info
+		size:        u64(size)
+		usage:       vk_buffer_usage_transfer_src_bit | vk_buffer_usage_transfer_dst_bit
+		sharingMode: vk_sharing_mode_exclusive
+	}
+	mut handle := u64(0)
+	check_result(C.vkCreateBuffer(b.device, &create_info, unsafe { nil }, &handle),
+		'vkCreateBuffer')!
+	mut memory := u64(0)
+	mut mapped := voidptr(0)
+	mut committed := false
+	defer {
+		if !committed {
+			C.vkDestroyBuffer(b.device, handle, unsafe { nil })
+			if memory != u64(0) {
+				C.vkFreeMemory(b.device, memory, unsafe { nil })
+			}
+		}
+	}
+	mut requirements := C.VkMemoryRequirements{}
+	C.vkGetBufferMemoryRequirements(b.device, handle, &requirements)
+	required_flags := vk_memory_property_host_visible_bit |
+		vk_memory_property_host_coherent_bit
+	memory_type := b.memory_type_index(requirements.memoryTypeBits, required_flags)!
+	allocate_info := C.VkMemoryAllocateInfo{
+		sType:           vk_structure_type_memory_allocate_info
+		allocationSize:  requirements.size
+		memoryTypeIndex: memory_type
+	}
+	check_result(C.vkAllocateMemory(b.device, &allocate_info, unsafe { nil }, &memory),
+		'vkAllocateMemory')!
+	check_result(C.vkBindBufferMemory(b.device, handle, memory, 0), 'vkBindBufferMemory')!
+	check_result(C.vkMapMemory(b.device, memory, 0, requirements.size, 0, &mapped),
+		'vkMapMemory')!
+	committed = true
+	return VulkanBuffer{
+		handle: handle
+		memory: memory
+		mapped: mapped
+		size:   size
+	}
+}
+
+// destroy_staging_buffer releases a staging buffer and its mapping.
+fn (b &VulkanBackend) destroy_staging_buffer(staging VulkanBuffer) {
+	C.vkUnmapMemory(b.device, staging.memory)
+	C.vkDestroyBuffer(b.device, staging.handle, unsafe { nil })
+	C.vkFreeMemory(b.device, staging.memory, unsafe { nil })
+}
+
+// buffer_barrier records a memory dependency for one buffer.
+fn buffer_barrier(command_buffer voidptr, buffer u64, src_stage u32, dst_stage u32,
+	src_access u32, dst_access u32) {
+	barrier := C.VkBufferMemoryBarrier{
+		sType:               vk_structure_type_buffer_memory_barrier
+		srcAccessMask:       src_access
+		dstAccessMask:       dst_access
+		srcQueueFamilyIndex: vk_queue_family_ignored
+		dstQueueFamilyIndex: vk_queue_family_ignored
+		buffer:              buffer
+		offset:              0
+		size:                u64(0xFFFFFFFFFFFFFFFF)
+	}
+	C.vkCmdPipelineBarrier(command_buffer, src_stage, dst_stage, u32(0), u32(0),
+		unsafe { nil }, u32(1), &barrier, u32(0), unsafe { nil })
+}
+
+// submit_immediate ends and submits one command buffer, then waits for it.
+fn (b &VulkanBackend) submit_immediate(command_buffer voidptr) ! {
+	check_result(C.vkEndCommandBuffer(command_buffer), 'vkEndCommandBuffer')!
+	fence_info := C.VkFenceCreateInfo{
+		sType: vk_structure_type_fence_create_info
+	}
+	mut fence := u64(0)
+	check_result(C.vkCreateFence(b.device, &fence_info, unsafe { nil }, &fence),
+		'vkCreateFence')!
+	submit_info := C.VkSubmitInfo{
+		sType:              vk_structure_type_submit_info
+		commandBufferCount: 1
+		pCommandBuffers:    &command_buffer
+	}
+	result := C.vkQueueSubmit(b.queue, 1, &submit_info, fence)
+	if result != vk_success {
+		C.vkDestroyFence(b.device, fence, unsafe { nil })
+		check_result(result, 'vkQueueSubmit')!
+	}
+	check_result(C.vkWaitForFences(b.device, 1, &fence, 1, u64(0xFFFFFFFFFFFFFFFF)),
+		'vkWaitForFences')!
+	C.vkDestroyFence(b.device, fence, unsafe { nil })
+}
+
+// copy_buffer records and waits for one buffer-to-buffer copy, with barriers
+// that make the transfer visible to the source and destination users.
+fn (b &VulkanBackend) copy_buffer(src u64, dst u64, size u64, src_offset int, dst_offset int,
+	to_device bool) ! {
+	allocate_info := C.VkCommandBufferAllocateInfo{
+		sType:              vk_structure_type_command_buffer_allocate_info
+		commandPool:        b.command_pool
+		level:              vk_command_buffer_level_primary
+		commandBufferCount: 1
+	}
+	mut command_buffer := voidptr(0)
+	check_result(C.vkAllocateCommandBuffers(b.device, &allocate_info, &command_buffer),
+		'vkAllocateCommandBuffers')!
+	mut submitted := false
+	defer {
+		if !submitted {
+			C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &command_buffer)
+		}
+	}
+	begin_info := C.VkCommandBufferBeginInfo{
+		sType: vk_structure_type_command_buffer_begin_info
+	}
+	check_result(C.vkBeginCommandBuffer(command_buffer, &begin_info),
+		'vkBeginCommandBuffer')!
+	if to_device {
+		buffer_barrier(command_buffer, src, vk_pipeline_stage_host, vk_pipeline_stage_transfer,
+			vk_access_host_write, vk_access_transfer_read)
+		buffer_barrier(command_buffer, dst, vk_pipeline_stage_top_of_pipe,
+			vk_pipeline_stage_transfer, u32(0), vk_access_transfer_write)
+	} else {
+		buffer_barrier(command_buffer, src, vk_pipeline_stage_compute_shader,
+			vk_pipeline_stage_transfer, vk_access_shader_write, vk_access_transfer_read)
+	}
+	region := C.VkBufferCopy{
+		srcOffset: u64(src_offset)
+		dstOffset: u64(dst_offset)
+		size:      size
+	}
+	C.vkCmdCopyBuffer(command_buffer, src, dst, 1, &region)
+	if to_device {
+		buffer_barrier(command_buffer, dst, vk_pipeline_stage_transfer,
+			vk_pipeline_stage_compute_shader, vk_access_transfer_write,
+			vk_access_shader_read | vk_access_shader_write)
+	} else {
+		buffer_barrier(command_buffer, dst, vk_pipeline_stage_transfer,
+			vk_pipeline_stage_host, vk_access_transfer_write, vk_access_host_read)
+	}
+	b.submit_immediate(command_buffer)!
+	submitted = true
+	C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &command_buffer)
 }
 
 // register_program stores compiled program metadata and returns its id.

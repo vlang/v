@@ -42,8 +42,9 @@ the flag.
 ## Limits
 
 - Compute only; graphics stages are not implemented.
-- Buffers use host-visible, host-coherent memory. This is portable and simple,
-  not the fastest path; device-local memory with staging copies is future work.
+- Buffers use device-local memory when the device has it, with mapped
+  host-visible staging buffers for upload and download. Transfers are explicit
+  and synchronous; asynchronous staging rings are future work.
 - Pipelines are built from the program's `spirv` target. A program without one
   cannot create a pipeline.
 - One descriptor set per pipeline, one queue, and one command buffer per
