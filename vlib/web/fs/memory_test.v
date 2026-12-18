@@ -1,0 +1,27 @@
+module fs
+
+fn test_clean_path() {
+	assert clean_path('/a//b/./c') == 'a/b/c'
+	assert clean_path('a/b/../c') == 'a/c'
+	assert clean_path('../../a') == 'a'
+	assert clean_path('') == ''
+}
+
+fn test_memory_read_write_exists() {
+	mut m := new_memory()
+	assert !m.exists('a.txt')
+	m.write_text('a.txt', 'hello')!
+	assert m.exists('a.txt')
+	assert m.read('a.txt')! == 'hello'.bytes()
+	m.remove('a.txt')!
+	assert !m.exists('a.txt')
+}
+
+fn test_memory_list_is_immediate_and_sorted() {
+	mut m := new_memory()
+	m.write_text('src/b.v', 'b')!
+	m.write_text('src/a.v', 'a')!
+	m.write_text('src/nested/c.v', 'c')!
+	assert m.list('src') == ['a.v', 'b.v', 'nested']
+	assert m.list('') == ['src']
+}
