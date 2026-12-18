@@ -2061,6 +2061,11 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// scope-drop slot. Counting them shifts every later lexical scope.
 		return
 	}
+	if scope_node.kind == .block && scope_node.value == 'comma_exprs' {
+		// The values of a multi-value branch (`x, y`) are emitted as the results of
+		// the branch, so they do not consume a codegen scope-drop slot either.
+		return
+	}
 	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
 		// The root defer block is emitted inline by cgen each time the defer runs. It
 		// does not consume a scope-drop slot; nested blocks still do.
