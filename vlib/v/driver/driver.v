@@ -45,6 +45,9 @@ $if !skip_eval ? {
 $if !skip_arm64 ? {
 	import v.gen.arm64
 }
+$if !skip_arm32 ? {
+	import v.gen.arm32
+}
 
 // Older bootstrap compilers and build scripts still use skip_x64.
 $if !skip_amd64 ? && !skip_x64 ? {
@@ -73,6 +76,9 @@ $if !skip_loongarch64 ? {
 }
 $if !skip_loongarch64 ? {
 	import v.gen.loongarch64
+}
+$if !skip_riscv64 ? {
+	import v.gen.riscv64
 }
 
 $if !skip_ssa ? {
@@ -11576,6 +11582,12 @@ pub fn run(args []string) {
 				'loongarch64', 'loongarch', 'la64' {
 					include_loongarch64 = true
 				}
+				'riscv64', 'riscv', 'rv64' {
+					include_riscv64 = true
+				}
+				'arm32', 'arm', 'aarch32' {
+					include_arm32 = true
+				}
 				'wasm', 'wasm32' {
 					include_wasm = true
 				}
@@ -11619,6 +11631,12 @@ pub fn run(args []string) {
 		'loongarch64' {
 			include_loongarch64 = true
 		}
+		'riscv64' {
+			include_riscv64 = true
+		}
+		'arm32' {
+			include_arm32 = true
+		}
 		'wasm' {
 			include_wasm = true
 		}
@@ -11659,6 +11677,12 @@ pub fn run(args []string) {
 	}
 	if !include_loongarch64 {
 		user_defines << 'skip_loongarch64'
+	}
+	if !include_riscv64 {
+		user_defines << 'skip_riscv64'
+	}
+	if !include_arm32 {
+		user_defines << 'skip_arm32'
 	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
