@@ -1793,7 +1793,7 @@ fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
-		return path
+		return path.clone()
 	}
 	input_short_path := path.to_wide()
 	defer {

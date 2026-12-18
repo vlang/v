@@ -1544,10 +1544,7 @@ fn fastc_render_struct_field_defaults(source_imports map[string]map[string]strin
 			gen.s.init(file, field.default_source)
 			gen.next()
 			gen.expected_expression_type = field.typ
-			// V accepts `nil` as the default of a function field (`f fn () = nil`), also through
-			// a function type alias.
-			gen.allows_nil_local_assignment = field.is_function || gen.is_function_value_type(field.typ)
-				|| gen.nil_field_is_allowed(field)
+			gen.allows_nil_local_assignment = gen.nil_field_default_is_allowed(field)
 			field.default_value = gen.read_expression([token.Token.semicolon, token.Token.eof])!
 			// A flag-enum default mixing a value with a `.member` shorthand (`~Show.zero() ^
 			// .name`) can lose the field type mid-stream (the `Show.zero()` call clears it), so

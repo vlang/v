@@ -1,5 +1,7 @@
 module driver
 
+import os
+
 fn test_c_error_report_keeps_gnu_linker_cause_without_source_paths() {
 	output := "/usr/bin/ld: /private/project/main.o: in function `main__main':
 /private/project/main.c:(.text+0x15): undefined reference to `missing_symbol'
@@ -56,4 +58,29 @@ fn test_c_error_report_filters_prefixed_linker_causes() {
 		'ld.lld: error: undefined symbol: ' + 'x'.repeat(1025)] {
 		assert c_error_report_diagnostic(cause + '\nclang: error: linker command failed with exit code 1') == ''
 	}
+}
+
+fn test_c_error_reporting_requires_an_explicit_url() {
+	old_url := os.getenv_opt(c_error_report_url_env)
+	old_disabled := os.getenv_opt(c_error_report_disabled_env)
+	defer {
+		if url := old_url {
+			os.setenv(c_error_report_url_env, url, true)
+		} else {
+			os.unsetenv(c_error_report_url_env)
+		}
+		if disabled := old_disabled {
+			os.setenv(c_error_report_disabled_env, disabled, true)
+		} else {
+			os.unsetenv(c_error_report_disabled_env)
+		}
+	}
+	os.unsetenv(c_error_report_url_env)
+	os.unsetenv(c_error_report_disabled_env)
+	assert c_error_report_url(false) == ''
+
+	os.setenv(c_error_report_url_env, 'http://127.0.0.1:8000/report/', true)
+	assert c_error_report_url(false) == 'http://127.0.0.1:8000/report'
+	os.setenv(c_error_report_disabled_env, '1', true)
+	assert c_error_report_url(false) == ''
 }

@@ -1570,7 +1570,8 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		&& t.normalize_type_alias(new_expr_type) == t.normalize_type_alias(value_type) {
 		t.pending_stmts = outer_pending
 		t.pending_stmts << prelude
-		return new_expr
+		t.skip_elided_or_body_scope_slots(body_id)
+		return t.clone_elided_or_payload(expr_id, new_expr, value_type)
 	}
 	t.mark_optional_source_expr_type(new_expr, expr_type_source_id)
 	new_expr_type = t.node_type(new_expr)
@@ -1580,7 +1581,8 @@ fn (mut t Transformer) lower_or_expr_to_temp(id NodeId, node Node) NodeId {
 		} else {
 			t.pending_stmts = outer_pending
 			t.pending_stmts << prelude
-			return new_expr
+			t.skip_elided_or_body_scope_slots(body_id)
+			return t.clone_elided_or_payload(expr_id, new_expr, value_type)
 		}
 	}
 
@@ -1754,6 +1756,60 @@ fn (t &Transformer) qualify_or_storage_type(typ_id u32) u32 {
 	return clean_id
 }
 
+// or_body_scope_slots returns the scope-drop slots the checker recorded for the
+// source `or` body `body_id` and the scopes nested in it, or -1 when unknown.
+fn (t &Transformer) or_body_scope_slots(body_id NodeId) int {
+	if isnil(t.tc) {
+		return -1
+	}
+	return t.tc.ownership_or_body_scope_slots(body_id)
+}
+
+// skip_elided_or_body_scope_slots keeps codegen's scope-drop slots aligned when an
+// `or` body is dropped because its source is already known to hold a value.
+fn (mut t Transformer) skip_elided_or_body_scope_slots(body_id NodeId) {
+	slots := t.or_body_scope_slots(body_id)
+	if slots <= 0 {
+		return
+	}
+	marker := t.make_block([]NodeId{})
+	t.a.nodes[marker].value = '${consume_scope_drops_block_prefix}${slots}'
+	t.pending_stmts << marker
+}
+
+// clone_elided_or_payload clones the payload of an `or` whose body was elided,
+// exactly like the success branch of a lowered `or` does: the result owns its
+// storage, so it must not share it with the optional source it was read from.
+fn (mut t Transformer) clone_elided_or_payload(expr_id NodeId, value NodeId, value_type u32) NodeId {
+	if t.borrowed_projection_clone_required(expr_id, value_type)
+		&& !t.is_builtin_ierror_interface_name(value_type)
+		&& types.unalias_type(t.tc.parse_type(value_type)) is types.Interface {
+		return t.clone_unwrapped_interface(value, t.resolve_interface_type_name(value_type))
+	}
+	return t.clone_borrowed_storage_projection(expr_id, value, value_type)
+}
+
+// elide_proven_owned_or_expr drops the `or` body of a source that a preceding check
+// already proved present (`if x.value != none { y := x.value or { ... } }`), when the
+// payload borrows storage that ownership must clone. Codegen would otherwise elide the
+// body itself and copy the payload without the clone, so the new local and the source
+// would both free the same storage.
+fn (mut t Transformer) elide_proven_owned_or_expr(node Node, expr_id NodeId, value_type u32) ?NodeId {
+	if node.children_count < 2 || node.value in ['!', '?'] || !is_nonvoid_type(value_type)
+		|| !t.borrowed_projection_clone_required(expr_id, value_type) {
+		return none
+	}
+	expr_type := t.node_type(expr_id)
+	if t.is_optional_type_name(expr_type)
+		|| t.normalize_type_alias(expr_type) != t.normalize_type_alias(value_type) {
+		return none
+	}
+	_, body_id := t.operands(node)
+	new_expr := t.transform_expr(expr_id)
+	t.skip_elided_or_body_scope_slots(body_id)
+	return t.clone_elided_or_payload(expr_id, new_expr, value_type)
+}
+
 fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId {
 	if node.children_count < 2 { return id }
 	expr_id, body_id := t.operands(node)
@@ -1767,6 +1823,12 @@ fn (mut t Transformer) preserve_or_expr_for_codegen(id NodeId, node Node) NodeId
 	err_scope := t.enter_implicit_err_scope(has_shape(t.node_type(new_expr), .result_type))
 	new_body := t.transform_or_body_for_codegen(body_id)
 	t.leave_implicit_err_scope(err_scope)
+	slots := t.or_body_scope_slots(body_id)
+	if slots >= 0 && slots != 1 && t.a.nodes[new_body].kind == .block
+		&& t.a.nodes[new_body].value == '' {
+		// Codegen may still elide this body; tell it how many slots to skip then.
+		t.a.nodes[new_body].value = '${or_scope_slots_block_prefix}${slots}'
+	}
 
 	start := t.a.children.len
 	t.a.children << new_expr
@@ -2100,11 +2162,36 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 	not_ok := t.make_prefix(.not, t.make_named_selector(opt_tmp, 'ok', flat.source_type_bool))
 	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts(body_id, '', u32(0),
 		node.value, opt_tmp))
-	if_stmt := t.make_if(not_ok, else_block, t.make_empty())
+	ok_block := if drop := t.discarded_or_value_drop(expr_id, opt_tmp) {
+		t.make_block_skip_scope_drops([drop])
+	} else {
+		t.make_empty()
+	}
+	if_stmt := t.make_if(not_ok, else_block, ok_block)
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << if_stmt
+}
+
+// discarded_or_value_drop frees the value of a `f() or { ... }` statement under
+// -autofree, when f returns storage that it owns. Nothing else can free the value,
+// because the statement discards it.
+fn (mut t Transformer) discarded_or_value_drop(expr_id NodeId, opt_tmp string) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.valid_node_id(expr_id)
+		|| t.node_value(expr_id).kind != .call {
+		return none
+	}
+	_, value_type := t.or_expr_types(expr_id, 0)
+	if !is_nonvoid_type(value_type)
+		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type)) {
+		return none
+	}
+	name := t.tc.resolved_call_name(expr_id) or { '' }
+	if !t.tc.ownership_discarded_call_is_owned(expr_id, name) {
+		return none
+	}
+	return t.make_call_stmt('drop_owned', [t.make_named_selector(opt_tmp, 'value', value_type)])
 }
 
 fn (mut t Transformer) mark_optional_source_expr_type(expr NodeId, typ_id u32) {

@@ -1046,6 +1046,42 @@ fn (mut g Gen) rotate_loops(mut order []int) {
 	}
 }
 
+// arm64_join_copy_max limits the blocks other than loop tests that a jump
+// is replaced with.
+const arm64_join_copy_max = 4
+
+// can_copy_jump_target reports whether a jump to `header` can be replaced by a
+// copy of its code: a rotated loop test of at most 12 instructions, or
+// another block of at most `arm64_join_copy_max`, ending in a conditional
+// branch with one successor placed next. Running the copy is the same as
+// running the block, so its values end in the same registers and stack
+// slots, and the jump disappears without adding one.
+fn (g &Gen) can_copy_jump_target(header int) bool {
+	ids := g.m.blocks[header].instrs
+	limit := if header in g.rotated_body { 12 } else { arm64_join_copy_max }
+	if ids.len == 0 || ids.len > limit {
+		return false
+	}
+	left, right := g.regalloc_successors(header)
+	if g.fallthrough_block != left && g.fallthrough_block != right {
+		return false
+	}
+	for i, id in ids {
+		val := g.m.values[id]
+		if val.kind != .instruction {
+			return false
+		}
+		op := g.m.instrs[val.index].op
+		if i == ids.len - 1 {
+			return op == .br
+		}
+		if op in [.alloca, .inline_asm, .phi] {
+			return false
+		}
+	}
+	return false
+}
+
 // reaches_without reports whether `to` is reachable from `from` on paths
 // that avoid `avoid`.
 fn (g &Gen) reaches_without(from int, to int, avoid int) bool {
@@ -1075,79 +1111,85 @@ fn (mut g Gen) gen_blocks(func &ssa.Function) {
 	for bi, blk_id in order {
 		g.set_block_offset(blk_id, g.text_offset())
 		g.fallthrough_block = order[bi + 1] or { -1 }
-		blk := g.m.blocks[blk_id]
-		block_start := g.text_words.len
-		g.last_spill_end = 0
-		g.last_extension = 0
-		mut address := 0
-		for i := 0; i < blk.instrs.len; i++ {
-			previous := address
-			address = 0
-			id := blk.instrs[i]
-			if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
-			if g.value_home_reg(id) == extended_load_home {
-				g.current_instr_start = g.text_words.len
-				load := g.m.instrs[g.m.values[id].index]
-				extended := blk.instrs[i + 1]
-				ext := g.m.instrs[g.m.values[extended].index]
-				size := g.m.type_size(load.typ)
-				base, offset := g.memory_address(load.operands[0], size)
-				g.emit_integer_load(8, base, size, offset, ext.op == .sext)
-				if ext.op == .sext && !g.is_signed_int_type(ext.typ) {
-					g.emit_wrap_to_width(8, ext.typ)
-				}
-				g.store_val(8, extended)
-				g.fold_adjacent_memory(block_start, previous, id)
-				i++
+		g.gen_block_body(blk_id)
+	}
+}
+
+// gen_block_body emits the instructions of block `blk_id` at the current
+// position, including its terminator.
+fn (mut g Gen) gen_block_body(blk_id int) {
+	blk := g.m.blocks[blk_id]
+	block_start := g.text_words.len
+	g.last_spill_end = 0
+	g.last_extension = 0
+	mut address := 0
+	for i := 0; i < blk.instrs.len; i++ {
+		previous := address
+		address = 0
+		id := blk.instrs[i]
+		if g.value_home_reg(id) in [literal_home, extended_operand_home] { continue }
+		if g.value_home_reg(id) == extended_load_home {
+			g.current_instr_start = g.text_words.len
+			load := g.m.instrs[g.m.values[id].index]
+			extended := blk.instrs[i + 1]
+			ext := g.m.instrs[g.m.values[extended].index]
+			size := g.m.type_size(load.typ)
+			base, offset := g.memory_address(load.operands[0], size)
+			g.emit_integer_load(8, base, size, offset, ext.op == .sext)
+			if ext.op == .sext && !g.is_signed_int_type(ext.typ) {
+				g.emit_wrap_to_width(8, ext.typ)
+			}
+			g.store_val(8, extended)
+			g.fold_adjacent_memory(block_start, previous, id)
+			i++
+			continue
+		}
+		if g.value_home_reg(id) == init_copy_home {
+			if off := g.alloca_slot(blk.instrs[i + 1]) {
+				g.set_stack_slot(id, off)
+				g.gen_instr(id)
+				i += 2
 				continue
 			}
-			if g.value_home_reg(id) == init_copy_home {
-				if off := g.alloca_slot(blk.instrs[i + 1]) {
-					g.set_stack_slot(id, off)
-					g.gen_instr(id)
-					i += 2
-					continue
-				}
-			}
-			if g.value_home_reg(id) == indirect_arg_home { continue }
-			if g.value_home_reg(id) == local_copy_home {
-				src := g.m.instrs[g.m.values[id].index].operands[0]
-				if off := g.alloca_slot(src) {
-					g.set_stack_slot(id, off)
-					continue
-				}
-			}
-			if g.value_home_reg(id) == folded_copy_home {
-				g.emit_direct_copy(id, blk.instrs[i + 1])
-				i++
+		}
+		if g.value_home_reg(id) == indirect_arg_home { continue }
+		if g.value_home_reg(id) == local_copy_home {
+			src := g.m.instrs[g.m.values[id].index].operands[0]
+			if off := g.alloca_slot(src) {
+				g.set_stack_slot(id, off)
 				continue
 			}
-			if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
-				i++
-				continue
-			}
-			g.gen_instr(id)
-			if g.m.values[id].kind == .instruction {
-				op := g.m.instrs[g.m.values[id].index].op
-				match op {
-					.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
-					.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
-					.trunc, .bitcast, .sext, .zext {
-						// A coalesced cast can emit nothing and leave another value's
-						// extension at the end of the block.
-						if g.text_words.len > g.current_instr_start
-							&& g.text_words.last() & 0xbfff0000 == 0x93400000 {
-							g.last_extension = int(id)
-						}
-						g.fold_adjacent_extension(block_start)
-						g.fold_cast_move(block_start, id)
+		}
+		if g.value_home_reg(id) == folded_copy_home {
+			g.emit_direct_copy(id, blk.instrs[i + 1])
+			i++
+			continue
+		}
+		if i + 1 < blk.instrs.len && g.gen_product_pair(id, blk.instrs[i + 1]) {
+			i++
+			continue
+		}
+		g.gen_instr(id)
+		if g.m.values[id].kind == .instruction {
+			op := g.m.instrs[g.m.values[id].index].op
+			match op {
+				.load, .store { g.fold_adjacent_memory(block_start, previous, id) }
+				.eq, .ne { g.fold_pair_equality(block_start, blk.instrs, i) }
+				.trunc, .bitcast, .sext, .zext {
+					// A coalesced cast can emit nothing and leave another value's
+					// extension at the end of the block.
+					if g.text_words.len > g.current_instr_start
+						&& g.text_words.last() & 0xbfff0000 == 0x93400000 {
+						g.last_extension = int(id)
 					}
-					else {}
+					g.fold_adjacent_extension(block_start)
+					g.fold_cast_move(block_start, id)
 				}
-				// A coalesced cast can share a live register without emitting a move.
-				if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
-					address = int(id)
-				}
+				else {}
+			}
+			// A coalesced cast can share a live register without emitting a move.
+			if op in [.add, .sub, .get_element_ptr, .bitcast] && g.text_words.len > g.current_instr_start {
+				address = int(id)
 			}
 		}
 	}
@@ -2693,7 +2735,15 @@ fn (mut g Gen) gen_instr(val_id int) {
 			target_blk := int(instr.operands[0])
 			g.emit_phi_edge_copies(instr.block, target_blk)
 			if target_blk != g.fallthrough_block {
-				g.emit_branch_to_block(target_blk)
+				if g.can_copy_jump_target(target_blk) {
+					// Enter a rotated loop through a copy of its test, as LLVM
+					// guards a rotated loop, and copy a small join that only
+					// branches (LLVM's tail duplication): branch on instead
+					// of jumping to the block.
+					g.gen_block_body(target_blk)
+				} else {
+					g.emit_branch_to_block(target_blk)
+				}
 			}
 		}
 		.unreachable {

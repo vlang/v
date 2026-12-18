@@ -563,7 +563,10 @@ fn test_a() {
 	assert true
 }
 ')!
+	// VTEST_TIMEOUT takes precedence over VTEST_RUN_TIMEOUT, and CI jobs export it,
+	// so set both.
 	environment := {
+		'VTEST_TIMEOUT':     '8'
 		'VTEST_RUN_TIMEOUT': '8'
 		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
 		'VTEST_NO_BATCH':    '0'

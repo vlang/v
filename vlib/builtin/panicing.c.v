@@ -63,10 +63,13 @@ fn panic_debug(line_no int, file string, mod string, fn_name string, s string) {
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			} $else {
+				set_printing_backtrace(true)
 				C.tcc_backtrace(c'Backtrace')
+				set_printing_backtrace(false)
 			}
 			C.exit(1)
 		} $else {
+			set_printing_backtrace(true)
 			$if use_libbacktrace ?&& !tinyc {
 				$if openbsd {
 					print_backtrace_skipping_top_frames(1)
@@ -76,6 +79,7 @@ fn panic_debug(line_no int, file string, mod string, fn_name string, s string) {
 			} $else {
 				print_backtrace_skipping_top_frames(1)
 			}
+			set_printing_backtrace(false)
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			}
@@ -98,6 +102,23 @@ pub fn panic_option_not_set(s string) {
 @[noreturn]
 pub fn panic_result_not_set(s string) {
 	panic('result not set (' + s + ')')
+}
+
+// g_printing_backtrace is true while panic() is emitting its backtrace. A crash
+// there must not override the panic's exit code of 1 (see issue #31422).
+__global g_printing_backtrace = false
+
+// set_printing_backtrace marks the backtrace part of a panic. On Unix, the C signal
+// handler checks the mark first, before a fault reaches a handler that was installed
+// earlier, like the one of TCC's `-bt` runtime, which would exit with 255.
+fn set_printing_backtrace(active bool) {
+	g_printing_backtrace = active
+	$if !windows && !native && !no_segfault_handler ?&& !freestanding && !vinix {
+		$if !gcboehm_incr ? {
+			// An incremental GC handles its write barrier faults in its own handler.
+			C.v_segfault_set_printing_backtrace(if active { 1 } else { 0 })
+		}
+	}
 }
 
 // panic prints a nice error message, then exits the process with exit code of 1.
@@ -139,10 +160,13 @@ pub fn panic(s string) {
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			} $else {
+				set_printing_backtrace(true)
 				C.tcc_backtrace(c'Backtrace')
+				set_printing_backtrace(false)
 			}
 			C.exit(1)
 		} $else {
+			set_printing_backtrace(true)
 			$if use_libbacktrace ?&& !tinyc {
 				$if openbsd {
 					print_backtrace_skipping_top_frames(1)
@@ -152,6 +176,7 @@ pub fn panic(s string) {
 			} $else {
 				print_backtrace_skipping_top_frames(1)
 			}
+			set_printing_backtrace(false)
 			$if panics_break_into_debugger ? {
 				break_if_debugger_attached()
 			}

@@ -86,9 +86,11 @@ fn (g &Parser) expression_token(previous token.Token, previous_lit string, quali
 // validate_nil refuses `nil` outside `unsafe`. It accepts the uses V3 accepts that FastC can
 // recognize: a pointer comparison or cast, the default of a function or voidptr field, `nil` as
 // the whole value of a field declared `voidptr` (`x.f = nil`, `T{f: nil}`, `T{nil}`) or of a
-// `voidptr` argument to a function (os.Mmap.close assigns `nil` to voidptr fields).
+// `voidptr` argument to a function (os.Mmap.close assigns `nil` to voidptr fields). Like V3, it
+// accepts any `nil` in a `.c.v` file: C interop files may pass and store `nil` as any pointer
+// outside `unsafe` (vlib/sync and vlib/time do).
 fn (g &Parser) validate_nil(tokens []FastcExpressionToken, previous token.Token, paren_depth int, bracket_depth int, brace_depth int, struct_types []u32, struct_depths []int, struct_paren_depths []int) ! {
-	if g.unsafe_depth > 0 || g.in_mono_drain {
+	if g.unsafe_depth > 0 || g.in_mono_drain || g.path.ends_with('.c.v') {
 		return
 	}
 	if g.allows_nil_local_assignment && previous == .unknown && tokens.len == 0 && g.nil_ends_value(false) {
@@ -303,6 +305,15 @@ fn (g &Parser) nil_type_is_allowed(typ u32) bool {
 fn (g &Parser) nil_field_is_allowed(field &FastcStructField) bool {
 	return !field.is_function && (field.is_declared_voidptr
 		|| (field.typ != flat.source_type_voidptr && g.nil_type_is_allowed(field.typ)))
+}
+
+// nil_field_default_is_allowed reports whether a field's declared default may be a bare `nil`.
+// Besides the fields that accept a `nil` assignment, V3 accepts `nil` as the default of a
+// fn-typed field, also through a fn type alias (`cb InspectorFn = nil`), but not an assignment.
+fn (g &Parser) nil_field_default_is_allowed(field &FastcStructField) bool {
+	return g.nil_field_is_allowed(field) || field.is_function
+		|| g.fn_alias_return_types.contains(flat.source_type_name(field.typ))
+		|| g.is_function_value_type(field.typ)
 }
 
 // nil_argument_is_voidptr reports whether the argument being read goes to a `voidptr` parameter

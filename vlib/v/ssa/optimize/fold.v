@@ -537,3 +537,204 @@ fn rewrite_power_of_two(mut m ssa.Module, val_id ssa.ValueID, instr ssa.Instruct
 	}
 	return true
 }
+
+struct DomCondFrame {
+	block int
+mut:
+	child    int
+	undo_len int
+}
+
+// fold_dominated_branches replaces the condition of an ARM64 branch with a
+// constant when a dominating branch already decided it: a block entered only
+// through the true edge of `br c` knows `c` is true in every block it
+// dominates (GCC's and LLVM's "dominating condition" simplification). Inlined
+// helpers repeat the same bounds and option checks after a join, and memory
+// forwarding plus CSE make those conditions the same value. branch_fold then
+// turns the branch into a jump. Expects dominators for the current CFG.
+fn fold_dominated_branches(mut m ssa.Module) bool {
+	if m.target.arch != 'arm64' {
+		return false
+	}
+	bool_t := m.type_store.get_int(1)
+	yes := m.get_or_add_const(bool_t, '1')
+	no := m.get_or_add_const(bool_t, '0')
+	mut known := map[u64]bool{}
+	mut undo := []u64{}
+	mut changed := false
+	for fi in 0 .. m.funcs.len {
+		if m.funcs[fi].blocks.len == 0 {
+			continue
+		}
+		known.clear()
+		undo.clear()
+		mut stack := [DomCondFrame{
+			block: m.funcs[fi].blocks[0]
+		}]
+		for stack.len > 0 {
+			top := stack.len - 1
+			blk := stack[top].block
+			if stack[top].child == 0 && dom_cond_fold(mut m, blk, known, yes, no) {
+				changed = true
+			}
+			children := m.blocks[blk].dom_tree
+			if stack[top].child < children.len {
+				child := int(children[stack[top].child])
+				stack[top].child++
+				mark := undo.len
+				dom_cond_learn(m, blk, child, mut known, mut undo)
+				stack << DomCondFrame{
+					block:    child
+					undo_len: mark
+				}
+				continue
+			}
+			for undo.len > stack[top].undo_len {
+				known.delete(undo.pop())
+			}
+			stack.delete_last()
+		}
+	}
+	return changed
+}
+
+// dom_cond_fold rewrites the condition of `blk`'s branch when it is known.
+fn dom_cond_fold(mut m ssa.Module, blk int, known map[u64]bool, yes ssa.ValueID, no ssa.ValueID) bool {
+	if m.blocks[blk].instrs.len == 0 || known.len == 0 {
+		return false
+	}
+	term_id := m.blocks[blk].instrs.last()
+	term := m.instrs[m.values[term_id].index]
+	if term.op != .br || term.operands.len < 3 {
+		return false
+	}
+	value := dom_cond_lookup(m, known, term.operands[0]) or { return false }
+	m.rewrite_instruction(term_id, .br, [if value { yes } else { no }, term.operands[1],
+		term.operands[2]])
+	return true
+}
+
+// dom_cond_learn records what `child` knows when it is entered only through
+// one edge of `parent`'s conditional branch.
+fn dom_cond_learn(m &ssa.Module, parent int, child int, mut known map[u64]bool, mut undo []u64) {
+	if m.blocks[child].preds.len != 1 || m.blocks[parent].instrs.len == 0 {
+		return
+	}
+	term := m.instrs[m.values[m.blocks[parent].instrs.last()].index]
+	if term.op != .br || term.operands.len < 3 || term.operands[1] == term.operands[2] {
+		return
+	}
+	cond := term.operands[0]
+	if m.values[cond].kind != .instruction {
+		return
+	}
+	value := if int(term.operands[1]) == child {
+		true
+	} else if int(term.operands[2]) == child {
+		false
+	} else {
+		return
+	}
+	dom_cond_note(mut known, mut undo, u64(cond), value)
+	cmp := m.instrs[m.values[cond].index]
+	if key := dom_cmp_key(m, cmp.op, cmp.operands) {
+		// `a < b` also decides `a >= b`, `b > a` and `b <= a`.
+		a, b := cmp.operands[0], cmp.operands[1]
+		dom_cond_note(mut known, mut undo, key, value)
+		inv := dom_cmp_inverse(cmp.op)
+		swapped := dom_cmp_swapped(cmp.op)
+		if k := dom_cmp_key(m, inv, [a, b]) {
+			dom_cond_note(mut known, mut undo, k, !value)
+		}
+		if k := dom_cmp_key(m, swapped, [b, a]) {
+			dom_cond_note(mut known, mut undo, k, value)
+		}
+		if k := dom_cmp_key(m, dom_cmp_inverse(swapped), [b, a]) {
+			dom_cond_note(mut known, mut undo, k, !value)
+		}
+	}
+	// `x == 0` and `x != 0` on a bool also decide `x`, which branch_fold may
+	// branch on directly.
+	if cmp.op in [.eq, .ne] && cmp.operands.len == 2 {
+		typ := m.type_store.types[m.values[cmp.operands[0]].typ]
+		rhs := m.values[cmp.operands[1]]
+		if typ.kind == .int_t && typ.width == 1 && rhs.kind == .constant && rhs.name == '0'
+			&& m.values[cmp.operands[0]].kind == .instruction {
+			dom_cond_note(mut known, mut undo, u64(cmp.operands[0]), if cmp.op == .eq {
+				!value
+			} else {
+				value
+			})
+		}
+	}
+}
+
+fn dom_cond_note(mut known map[u64]bool, mut undo []u64, cond u64, value bool) {
+	if cond in known {
+		return
+	}
+	known[cond] = value
+	undo << cond
+}
+
+// dom_cond_lookup finds a known condition: the value itself, or an integer
+// compare of the same operands that a known compare decides.
+fn dom_cond_lookup(m &ssa.Module, known map[u64]bool, cond ssa.ValueID) ?bool {
+	if value := known[u64(cond)] {
+		return value
+	}
+	if m.values[cond].kind != .instruction {
+		return none
+	}
+	cmp := m.instrs[m.values[cond].index]
+	key := dom_cmp_key(m, cmp.op, cmp.operands) or { return none }
+	return known[key] or { return none }
+}
+
+// dom_cmp_key packs an integer or pointer compare into a key that cannot
+// collide with a value id (those use the low bits only). Float compares are
+// left out: with NaN, `!(a < b)` is not `a >= b`.
+fn dom_cmp_key(m &ssa.Module, op ssa.OpCode, operands []ssa.ValueID) ?u64 {
+	if op !in [.eq, .ne, .lt, .gt, .le, .ge, .ult, .ugt, .ule, .uge] || operands.len != 2 {
+		return none
+	}
+	kind := m.type_store.types[m.values[operands[0]].typ].kind
+	if kind != .int_t && kind != .ptr_t {
+		return none
+	}
+	a := u64(operands[0])
+	b := u64(operands[1])
+	if a >= u64(1) << 28 || b >= u64(1) << 28 {
+		return none
+	}
+	return (u64(1) << 63) | (u64(int(op)) << 56) | (a << 28) | b
+}
+
+fn dom_cmp_inverse(op ssa.OpCode) ssa.OpCode {
+	return match op {
+		.eq { .ne }
+		.ne { .eq }
+		.lt { .ge }
+		.ge { .lt }
+		.gt { .le }
+		.le { .gt }
+		.ult { .uge }
+		.uge { .ult }
+		.ugt { .ule }
+		else { .ugt }
+	}
+}
+
+fn dom_cmp_swapped(op ssa.OpCode) ssa.OpCode {
+	return match op {
+		.lt { .gt }
+		.gt { .lt }
+		.le { .ge }
+		.ge { .le }
+		.ult { .ugt }
+		.ugt { .ult }
+		.ule { .uge }
+		.uge { .ule }
+		else { op }
+	}
+}

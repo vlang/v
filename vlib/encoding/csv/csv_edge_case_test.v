@@ -105,15 +105,15 @@ fn test_get_cellt_without_a_header_reads_the_raw_cell() {
 	assert reader.get_cellt(x: 0, y: 1)! == CellValue('1')
 }
 
-// quote_remove trims the outermost quote pair; bytes before the opening quote
-// are skipped by the leading scan.
-fn test_quote_remove_trims_a_quoted_cell_with_leading_space() {
+// quote_remove strips quotes only when the cell starts and ends with them. A
+// leading space makes the cell unquoted (as in Go's encoding/csv), so it is kept.
+fn test_quote_remove_keeps_a_cell_with_a_space_before_the_quote() {
 	mut reader := csv_reader_from_string(' "a",b\n')!
 	defer {
 		reader.dispose_csv_reader()
 	}
 	reader.quote_remove = true
-	assert reader.get_cell(x: 0, y: 0)! == 'a'
+	assert reader.get_cell(x: 0, y: 0)! == ' "a"'
 }
 
 fn test_quote_remove_of_an_empty_quoted_cell_returns_the_empty_cell() {

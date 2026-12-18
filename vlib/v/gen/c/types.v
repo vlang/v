@@ -2389,7 +2389,7 @@ fn (mut g FlatGen) enum_decls() {
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
 						comma := if i + 1 < node.children_count { ',' } else { '' }
-						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
+						g.writeln('\t${cn}__${cfield} = ${enum_int_c_text(flag_enum_bit_value(val))}${comma}')
 						val++
 					}
 				} else {
@@ -2872,6 +2872,21 @@ fn (g &FlatGen) enum_field_expr_value_with_enum(id flat.NodeId, enum_module stri
 			}
 			mut left := g.enum_field_expr_value_with_enum(g.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
 			mut right := g.enum_field_expr_value_with_enum(g.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving)?
+			// Same-typed sized integer operands wrap in their own type, like the
+			// run-time arithmetic, before any widening cast or wider outer operand.
+			if node.op in [.plus, .minus, .mul] && !isnil(g.tc) {
+				left_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 0))).source_type_id()
+				right_typ := types.unalias_type(g.usable_expr_type(g.a.child(&node, 1))).source_type_id()
+				if left_typ == right_typ && types.comptime_enum_arith_wraps_in_type(left_typ) {
+					if node.op == .plus {
+						return g.enum_comptime_integer_cast(left + right, left_typ)
+					}
+					if node.op == .minus {
+						return g.enum_comptime_integer_cast(left - right, left_typ)
+					}
+					return g.enum_comptime_integer_cast(left * right, left_typ)
+				}
+			}
 			if node.op in [.div, .mod] && !isnil(g.tc) {
 				typ := types.unalias_type(g.usable_expr_type(id)).source_type_id()
 				left = g.enum_comptime_integer_cast(left, typ)
