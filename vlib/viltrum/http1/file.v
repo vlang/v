@@ -112,9 +112,7 @@ pub fn (mut c Context) static_file_at(dir string, rel string, o &StaticOptions) 
 		return
 	}
 	if c.pbuf.len > 1 && c.pbuf[c.pbuf.len - 1] == `/` {
-		unsafe {
-			c.pbuf.len-- // dir itself: Windows' stat refuses a trailing slash
-		}
+		c.pbuf.len-- // dir itself: Windows' stat refuses a trailing slash
 	}
 	// stat first: only the file or copy that is served gets opened or read (file_cache.v)
 	info := &c.finfo[0]
@@ -215,9 +213,7 @@ fn (mut c Context) append_rel(rel string, dotfiles bool) bool {
 		start = c.pbuf.len
 	}
 	if c.pbuf.len > base && start == c.pbuf.len {
-		unsafe {
-			c.pbuf.len--
-		}
+		c.pbuf.len--
 	}
 	return true
 }
@@ -247,9 +243,8 @@ fn (mut c Context) redirect_slash() {
 fn (mut c Context) open_pbuf(info &C.viltrum_file_info) int {
 	c.pbuf << 0
 	fd := C.viltrum_file_open(c.pbuf.data, info)
-	unsafe {
-		c.pbuf.len--
-	}
+	c.pbuf.len--
+
 	return fd
 }
 
@@ -306,7 +301,7 @@ fn (mut c Context) send_file(fd int, slot int, info &C.viltrum_file_info, conten
 	mark := c.out.len
 	c.answer_head(status, content_type, coding, n)
 	if c.out.cap - c.out.len < n {
-		unsafe { c.out.grow_cap(int(n)) } // cold: a write buffer smaller than the file
+		c.out.grow_cap(int(n)) // cold: a write buffer smaller than the file
 	}
 	mut got := n
 	if slot >= 0 {

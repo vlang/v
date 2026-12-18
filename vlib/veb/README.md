@@ -439,8 +439,9 @@ You are also able to access any formdata or files that were sent
 with the request with the fields `.form` and `.files` respectively.
 
 For routes without URL parameters, arguments after `ctx` are populated by name from
-GET query values or POST form values. This also works for the `index` route at `/`.
-Missing values become empty strings, or zero values after conversion to integer or `bool`.
+the request: form values for POST, PUT and PATCH, and query values for the other
+methods. This also works for the `index` route at `/`. A missing string value is an
+empty string; a missing or unparsable `int` or `bool` is answered with a 400.
 
 ```v ignore
 @['/forms'; post]

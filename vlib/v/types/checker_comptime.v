@@ -1274,6 +1274,16 @@ fn (tc &TypeChecker) comptime_static_enum_field_value(id flat.NodeId, enum_modul
 			}
 			left := tc.comptime_static_enum_field_value(tc.a.child(&node, 0), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
 			right := tc.comptime_static_enum_field_value(tc.a.child(&node, 1), enum_module, enum_name, mut field_values, field_exprs, mut resolving) or { return none }
+			if node.op in [.plus, .minus, .mul] {
+				// Same-typed sized integer operands wrap in their own type, like the
+				// run-time arithmetic, before any widening cast or wider outer operand.
+				left_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 0), map[string]Type{})).source_type_id()
+				right_typ := unalias_type(tc.comptime_enum_local_expr_type(tc.a.child(&node, 1), map[string]Type{})).source_type_id()
+				if left_typ == right_typ && comptime_enum_arith_wraps_in_type(left_typ) {
+					result := comptime_enum_infix(node.op, left, right, 0) or { return none }
+					return comptime_enum_integer_cast(result, left_typ)
+				}
+			}
 			typ := if node.op in [.div, .mod, .right_shift, .right_shift_unsigned] {
 				type_expr := if node.op in [.div, .mod] { id } else { tc.a.child(&node, 0) }
 				unalias_type(tc.comptime_enum_local_expr_type(type_expr, map[string]Type{})).source_type_id()
@@ -1457,6 +1467,14 @@ pub fn comptime_enum_integer_cast(value i64, typ_id u32) i64 {
 	return value
 }
 
+// comptime_enum_arith_wraps_in_type reports whether `+`, `-` and `*` on two operands of the
+// sized integer type typ_id wrap in that type at run time (u8/i8/u16/i16/u32/i32).
+// typ_id is a process-wide source-spelling ID.
+pub fn comptime_enum_arith_wraps_in_type(typ_id u32) bool {
+	return typ_id in [flat.source_type_u8, comptime_source_type_byte, flat.source_type_i8,
+		flat.source_type_u16, flat.source_type_i16, flat.source_type_u32, flat.source_type_i32]
+}
+
 // comptime_enum_unsigned_right_shift shifts the bit pattern at the operand's storage width.
 // typ_id is a process-wide source-spelling ID.
 pub fn comptime_enum_unsigned_right_shift(value i64, shift i64, typ_id u32) i64 {
@@ -1545,19 +1563,10 @@ fn (tc &TypeChecker) comptime_static_enum_local_expr_value(id flat.NodeId, local
 				.bit_not { ~value }
 				else { return none }
 			}
-			// C promotes narrow integer operands for unary arithmetic.
+			// A negation or complement keeps its operand type, so narrow results wrap,
+			// like the C backend's cast of the operation to its own type.
 			typ := unalias_type(tc.comptime_enum_local_expr_type(id, local_types)).source_type_id()
-			return comptime_enum_integer_cast(result, if typ in [
-				flat.source_type_i8,
-				flat.source_type_u8,
-				comptime_source_type_byte,
-				flat.source_type_i16,
-				flat.source_type_u16,
-			] {
-				flat.source_type_int
-			} else {
-				typ
-			})
+			return comptime_enum_integer_cast(result, typ)
 		}
 		.infix {
 			if node.children_count < 2 {
@@ -4324,6 +4333,7 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	mut letters := []u8{}
 	mut paren_depth := 0
 	mut invalid_idx := -1
+	mut plus_pos := -1
 	for i, ch in fmt {
 		if ch == `(` {
 			paren_depth++
@@ -4339,6 +4349,9 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 		}
 		if paren_depth > 0 {
 			continue
+		}
+		if ch == `+` {
+			plus_pos = i
 		}
 		if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) {
 			letters << ch
@@ -4370,6 +4383,12 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	}
 	spec := letters[0]
 	spec_pos := token.new_span(node.pos.id, node.pos.end - 1, node.pos.end)
+	if spec == `b` && plus_pos >= 0 {
+		plus_span := token.new_span(node.pos.id, node.pos.offset + plus_pos, node.pos.offset +
+			plus_pos + 1)
+		tc.record_error_at(.call_arg_mismatch, 'binary interpolation does not support the `+` sign flag', id, plus_span)
+		return
+	}
 	known := spec in [`d`, `u`, `x`, `X`, `o`, `b`, `c`, `s`, `S`, `e`, `E`, `f`, `F`, `g`, `G`,
 		`r`, `R`, `p`]
 	if !known {
@@ -10863,6 +10882,10 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	}
 	fallback_id := tc.a.child(&node, 1)
 	outer_expected := tc.expected_context_for_expr(id) or { builtin_void_type }
+	mut or_scope_slot_mark := 0
+	$if ownership ? {
+		or_scope_slot_mark = tc.ownership_scope_slot_mark()
+	}
 	tc.push_scope()
 	if tc.has_ierror_interface() && (tc.failure_has_error(inner_id)
 		|| int(id) == tc.channel_send_or_expr_id) {
@@ -10883,6 +10906,9 @@ fn (mut tc TypeChecker) check_or_expr(id flat.NodeId, node flat.Node) {
 	tc.expected_expr_id = saved_expected_expr_id
 	tc.expected_expr_type = saved_expected_expr_type
 	tc.pop_scope()
+	$if ownership ? {
+		tc.ownership_record_or_body_scope_slots(fallback_id, or_scope_slot_mark)
+	}
 	mut unsafe_alias_paths := [unsafe_alias_success]
 	mut pointer_alias_paths := [
 		snapshot_pointer_binding_value_keys(pointer_alias_success),
@@ -16293,7 +16319,7 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		return
 	}
 	$if ownership ? {
-		if tc.a.nodes[int(id)].kind in [.ident, .selector, .index] {
+		if tc.storage_path_has_ident_root(id) {
 			tc.ownership_begin_suppressed_checks()
 			tc.check_node(id)
 			tc.ownership_end_suppressed_checks()
@@ -16301,6 +16327,32 @@ fn (mut tc TypeChecker) check_storage_path_base_node(id flat.NodeId) {
 		}
 	}
 	tc.check_node(id)
+}
+
+// storage_path_has_ident_root reports whether `id` is a variable, or fields and indexes
+// of one. The base of another path (such as `f()!.a`) is an expression with its own
+// ownership effects (a `!` takes a cleanup slot), so its check must not be
+// suppressed.
+fn (tc &TypeChecker) storage_path_has_ident_root(id flat.NodeId) bool {
+	mut cur := id
+	for tc.valid_node_id(cur) {
+		node := tc.a.nodes[int(cur)]
+		match node.kind {
+			.ident {
+				return true
+			}
+			.selector, .index {
+				if node.children_count == 0 {
+					return false
+				}
+				cur = tc.a.child(&node, 0)
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 // check_multi_return_decl_lhs_name_conflicts reports variables of a multi-return

@@ -33,6 +33,7 @@ fn (g &Parser) spawn_escaping_parameters() []string {
 		w.spawn_source_pointer = source_pointer
 		w.spawn_source_length = g.s.src.len
 		w.spawn_source_has_word = fastc_source_contains_word(g.s.src, 'spawn')
+			|| fastc_source_contains_word(g.s.src, 'go')
 		w.spawn_source_checked = true
 	}
 	if !g.spawn_source_has_word { return [] }
@@ -41,7 +42,7 @@ fn (g &Parser) spawn_escaping_parameters() []string {
 	mut tok := g.tok
 	mut braces := 1
 	for tok != .eof && braces > 0 {
-		if tok == .key_spawn {
+		if tok in [.key_spawn, .key_go] {
 			mut call := scan
 			mut call_tok := call.scan()
 			callee := call.lit

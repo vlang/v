@@ -38,7 +38,7 @@ pub:
 // - bench_func - function to benchmark. required, if you have no function - you don't need benchmark
 // - params - structure of benchmark parameters
 pub fn setup(bench_func fn () !, params BenchmarkDefaults) !Benchmark {
-	if bench_func == unsafe { nil } {
+	if bench_func == nil {
 		return error('Benchmark function cannot be `nil`')
 	}
 

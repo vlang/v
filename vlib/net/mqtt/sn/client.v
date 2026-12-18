@@ -40,7 +40,7 @@ mut:
 	gateway     net.Addr
 	has_gateway bool
 	next_msg_id u16
-	handler     MessageHandler = unsafe { nil }
+	handler     MessageHandler = nil
 	incoming    map[u16]Publish
 	connected   bool
 	closed      bool
@@ -160,7 +160,7 @@ fn (c &Client) require_connected() ! {
 // deliver invokes the message handler, if one is set.
 fn (mut c Client) deliver(p Publish) {
 	handler := c.handler
-	if handler != unsafe { nil } {
+	if handler != nil {
 		handler(p)
 	}
 }

@@ -2574,7 +2574,8 @@ fn (mut g Parser) read_expression_with_prefix_mode_impl(prefix string, stops []t
 		&& !g.dollar_keyword_is('zero') && !g.dollar_keyword_is('new') && !g.dollar_keyword_is('sizeof') {
 		return g.read_comptime_if_expression()!
 	}
-	if prefix == '' && g.tok == .key_spawn {
+	// `go` is the older spelling of `spawn`.
+	if prefix == '' && g.tok in [.key_spawn, .key_go] {
 		return g.read_spawn_expression()!
 	}
 	if prefix == '' && g.tok == .name && g.lit == 'sql' && 'sql' !in g.locals {

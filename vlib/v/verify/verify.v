@@ -93,13 +93,12 @@ struct Value {
 	is_literal      bool
 	literal_integer i64
 	literal_atom    bool
-	// Narrow C arithmetic is promoted until a storage or explicit cast boundary.
-	promoted        bool
-	arithmetic_root bool
-	element_type    Scalar
-	length          string
-	fixed_length    int = -1
-	text_parts      int
+	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
+	promoted     bool
+	element_type Scalar
+	length       string
+	fixed_length int = -1
+	text_parts   int
 }
 
 struct Binding {

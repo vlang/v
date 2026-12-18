@@ -755,6 +755,10 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 			`*`, `+`, `?`, `{` {
 				return error('Quantifier must follow a token')
 			}
+			`)` {
+				// only reached when no group is open: an open group stops at its terminator above
+				return error('Unmatched closing parenthesis')
+			}
 			`(` {
 				pos += char_len
 				mut idx := -1
@@ -1029,6 +1033,9 @@ fn parse_nodes(pattern string, pos_start int, terminator rune, group_counter_sta
 		current_sequence << parsed_nodes
 	}
 
+	if terminator == `)` {
+		return error('Missing closing parenthesis')
+	}
 	if alternatives.len > 0 {
 		if current_sequence.len == 0 {
 			return error('Empty alternative at end of pattern')

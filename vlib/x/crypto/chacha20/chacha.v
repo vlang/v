@@ -99,7 +99,7 @@ pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 	if dst.len < src.len {
 		panic('chacha20/chacha: dst buffer is to small')
 	}
-	dst = unsafe { dst[..src.len] }
+	dst = dst[..src.len]
 	if subtle.inexact_overlap(dst, src) {
 		panic('chacha20: invalid buffer overlap')
 	}
@@ -111,7 +111,7 @@ pub fn (mut c Cipher) xor_key_stream(mut dst []u8, src []u8) {
 		// remaining keystream on internal buffer
 		mut kstream := c.block[block_size - c.length..]
 		if src.len < kstream.len {
-			kstream = unsafe { kstream[..src.len] }
+			kstream = kstream[..src.len]
 		}
 		// xors every bytes in src with bytes from key stream and stored into dst
 		for i, b in kstream {
@@ -182,9 +182,7 @@ pub fn (mut c Cipher) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		c.block.free()
-	}
+	c.block.free()
 }
 
 // reset quickly sets all Cipher's fields to default value.
@@ -194,9 +192,7 @@ pub fn (mut c Cipher) free() {
 @[unsafe]
 pub fn (mut c Cipher) reset() {
 	c.Stream.reset()
-	unsafe {
-		c.block.reset()
-	}
+	c.block.reset()
 	c.length = 0
 }
 

@@ -9,6 +9,23 @@ and always converge to the same state when merged.
 
 ## Available Types
 
+### Dots
+
+#### Dot
+A dot uniquely identifies one event as `(actor, counter)`. `new_dot(actor, counter)`
+creates a dot, `next()` returns the next counter for the same actor (or an error
+when the counter is exhausted), and `==` compares actor and counter. Dots are the
+building blocks for causal contexts and dotted version vectors.
+
+```v nofmt
+import datatypes.crdt
+
+first := crdt.new_dot('node_a', 1)
+second := first.next() or { panic(err) }
+println(first == crdt.new_dot('node_a', 1)) // true
+println(second.counter) // 2
+```
+
 ### Clocks
 
 #### VClock (Vector Clock)
@@ -32,6 +49,54 @@ b.increment('node_b')
 println(a.happens_before(&b)) // true
 println(b.get('node_a')) // 2
 println(a.get('node_b')) // 0
+```
+
+#### DottedVersionVector
+A causal context stored as a set of dots. Each actor's contiguous observed
+prefix is kept compactly in a version vector, while non-contiguous dots above the
+prefix are stored explicitly. `add(dot)` records a dot (counter `0` and covered
+dots are ignored), `contains(dot)` checks membership, and `version(actor)`
+returns the contiguous prefix. `merge(other)` takes the union of both contexts
+and compacts contiguous dots; it is commutative, associative, and idempotent.
+`happens_before`, `happens_after`, and `concurrent_with` compare contexts, and
+`==` checks causal-set equality. `len()`, `is_empty()`, `actors()`, and
+`dot_count()` inspect the context.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_dotted_version_vector()
+a.add(crdt.new_dot('node_a', 1))
+a.add(crdt.new_dot('node_a', 3))
+println(a.contains(crdt.new_dot('node_a', 2))) // false
+
+other := crdt.from_dots([crdt.new_dot('node_a', 2)])
+a.merge(&other)
+println(a.version('node_a')) // 3
+println(a.dot_count()) // 3
+```
+
+#### HLC (Hybrid Logical Clock)
+A per-replica logical clock combining physical UTC milliseconds with a logical
+counter. `tick()` advances the clock for a local event at the current wall time;
+`receive(remote)` incorporates a remote `HLCTimestamp` and returns the new local
+timestamp. The clock stays monotonic when wall time moves backwards, remote
+timestamps are ahead, or the wall time jumps forward. `tick_at(wall_millis)` and
+`receive_at(remote, wall_millis)` accept an explicit wall time for deterministic
+clocks and tests; `new_hlc_with_state` restores a persisted state, `current()`
+reads the timestamp without advancing, and `id()` returns the replica identity.
+`HLCTimestamp.compare(other)` orders by physical time, logical counter, and then
+replica id; `==` checks exact equality and `<` sorts in that total order.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_hlc_with_id('node_a')
+mut b := crdt.new_hlc_with_id('node_b')
+sent := a.tick_at(1000)
+received := b.receive_at(&sent, 1000)
+println(sent < received) // true
+println(received.physical) // 1000
 ```
 
 ### Registers

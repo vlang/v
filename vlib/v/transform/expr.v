@@ -1176,7 +1176,9 @@ fn (mut t Transformer) transform_struct_pointer_eq(node Node, lhs_id NodeId, rhs
 	t.reuse_deref_operands = old_reuse_deref_operands
 	mut body_stmts := t.take_pending_since(pending_start)
 	body_stmts << t.make_named_assign(result_name, value_eq)
-	t.pending_stmts << t.make_if(compare_values, t.make_block(body_stmts), t.make_empty())
+	// The comparison block is synthetic: the checker never recorded a scope for
+	// it, so cgen must not consume a scope-drop slot here.
+	t.pending_stmts << t.make_if(compare_values, t.make_block_skip_scope_drops(body_stmts), t.make_empty())
 	result := t.make_ident(result_name)
 	t.annotate(result, flat.source_type_bool)
 	if node.op == .ne {

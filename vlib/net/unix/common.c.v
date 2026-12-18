@@ -110,7 +110,7 @@ fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
 	// infinite timeout is signaled by passing null as the timeout to
 	// select.
 	if timeout == infinite_timeout {
-		timeval_timeout = &C.timeval(unsafe { nil })
+		timeval_timeout = &C.timeval(nil)
 	} else {
 		seconds := timeout / time.second
 		microseconds := time.Duration(timeout - (seconds * time.second)).microseconds()
@@ -122,13 +122,13 @@ fn select_poll_once(handle int, test Select, timeout time.Duration) !bool {
 
 	match test {
 		.read {
-			net.socket_error(C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, &set, nil, nil, timeval_timeout))!
 		}
 		.write {
-			net.socket_error(C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, nil, &set, nil, timeval_timeout))!
 		}
 		.except {
-			net.socket_error(C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout))!
+			net.socket_error(C.select(handle + 1, nil, nil, &set, timeval_timeout))!
 		}
 	}
 

@@ -17,9 +17,9 @@ fn test_every_atomics_asm_block_clobbers_memory() {
 				in_asm = true
 				blocks++
 				has_memory = false
-			} else if in_asm && line.trim_space() == 'memory' {
+			} else if in_asm && line.trim_space().split(';').any(it.trim_space() == 'memory') {
 				has_memory = true
-			} else if in_asm && line == '\t}' {
+			} else if in_asm && line.trim_space() == '}' {
 				assert has_memory, '${name}: the asm block in `${fn_name}` does not clobber memory'
 				in_asm = false
 				checked++

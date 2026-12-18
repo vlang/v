@@ -2030,23 +2030,41 @@ fn (mut tc TypeChecker) check_match_enum_exhaustiveness(id flat.NodeId, node fla
 		}
 		for j in 0 .. n_conds {
 			// Ranges and other expressions can cover a set of unknown fields.
-			field := tc.match_enum_condition_field(tc.a.child_node(branch, j), enum_name) or {
+			cond_id := tc.unwrap_paren_expr_id(tc.a.child(branch, j))
+			field := tc.match_enum_condition_field(tc.a.node(cond_id), enum_name) or {
 				return
 			}
 			covered[field] = true
 		}
 	}
 	// Under @[_allow_multiple_values] two fields may share a value, and naming
-	// one of them covers the other.
+	// one of them covers the other. Without the attribute field values are
+	// distinct, so a value V cannot resolve never covers another field.
+	allow_multiple := tc.enum_decl_allows_multiple_values(enum_name)
 	mut covered_values := map[i64]bool{}
 	for c in cases {
-		if c.name in covered && c.has_value && !c.value_from_c {
+		if c.name in covered {
+			if !c.has_value || c.value_from_c {
+				// An unresolved named value may also cover any omitted field.
+				if allow_multiple {
+					return
+				}
+				continue
+			}
 			covered_values[c.value] = true
 		}
 	}
 	mut missing := []string{}
 	for c in cases {
-		if c.name in covered || (c.has_value && !c.value_from_c && c.value in covered_values) {
+		if c.name in covered {
+			continue
+		}
+		if !c.has_value || c.value_from_c {
+			// An unresolved omitted value may equal one of the covered values.
+			if allow_multiple {
+				continue
+			}
+		} else if c.value in covered_values {
 			continue
 		}
 		missing << '`.${c.name}`'
@@ -2061,6 +2079,58 @@ fn (mut tc TypeChecker) check_match_enum_exhaustiveness(id flat.NodeId, node fla
 		missing[..10].join(', ') + ', and ${missing.len - 10} others ...'
 	}
 	tc.record_error_at(.condition_mismatch, 'match must be exhaustive (add match branches for: ${listed} or `else {}` at the end)', id, tc.match_header_pos(node))
+}
+
+// enum_decl_allows_multiple_values reports whether the enum declaration named
+// `enum_name` lets fields share a value: it has `@[_allow_multiple_values]` or
+// is in a translated file.
+fn (tc &TypeChecker) enum_decl_allows_multiple_values(enum_name u32) bool {
+	if tc.top_level_idx.len > 0 {
+		indexes := unsafe { tc.top_level_check_decl_indexes() }
+		if !isnil(indexes) && indexes.enum_decls_complete {
+			decl := indexes.enum_decls[enum_name] or { return false }
+			return tc.enum_decl_node_allows_multiple_values(decl.idx)
+		}
+	}
+	indexed := tc.top_level_idx.len > 0
+	count := if indexed { tc.top_level_idx.len } else { tc.a.nodes.len }
+	mut cur_mod := ''
+	for i in 0 .. count {
+		idx := if indexed { int(tc.top_level_idx[i]) } else { i }
+		node := tc.a.nodes[idx]
+		if node.kind == .file {
+			cur_mod = ''
+			continue
+		}
+		if node.kind == .module_decl {
+			cur_mod = node.value
+			continue
+		}
+		if node.kind != .enum_decl {
+			continue
+		}
+		qualified := if cur_mod != '' && cur_mod != 'main' && cur_mod != 'builtin' {
+			'${cur_mod}.${node.value}'
+		} else {
+			node.value
+		}
+		qualified_id := flat.source_type_existing_id(qualified) or { continue }
+		if qualified_id == enum_name {
+			return tc.enum_decl_node_allows_multiple_values(idx)
+		}
+	}
+	return false
+}
+
+fn (tc &TypeChecker) enum_decl_node_allows_multiple_values(idx int) bool {
+	if tc.declaration_has_attribute(flat.NodeId(idx), '_allow_multiple_values') {
+		return true
+	}
+	node := tc.a.nodes[idx]
+	if source := tc.a.source_files[node.pos.id] {
+		return tc.translated_files[source.name]
+	}
+	return false
 }
 
 // EnumMatchNarrowing is the set of enum fields that an enclosing match branch
@@ -4926,7 +4996,15 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					&& !tc.ownership_effects_disabled() {
 					// Temporary literals need the same independent field copies as named
 					// aggregates, so a conditional copy keeps the source's cleanup owner.
-					if !tc.ownership_clone_autofree_aggregate_alias(value_id, expected, true) {
+					// A value stored in an option field is copied the same as one
+					// stored in a plain field.
+					clone_type := if expected is OptionType
+						&& tc.resolve_type(value_id) !is OptionType {
+						*expected.base_type
+					} else {
+						expected
+					}
+					if !tc.ownership_clone_autofree_aggregate_alias(value_id, clone_type, true) {
 						tc.ownership_consume_expr(value_id, 'struct field', value_id)
 					}
 				}
@@ -8884,7 +8962,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if value := tc.index_literal_value(index_id) {
 				translated_pointer := base_type_raw is Pointer && !implicit_mut_param_pointer
 					&& tc.node_is_in_translated_file(id)
-				if value < 0 && !translated_pointer {
+				unsafe_pointer_offset := base_type_raw is Pointer && !implicit_mut_param_pointer
+					&& !outside_unsafe && base_type !is Array && base_type !is ArrayFixed
+					&& base_type !is String && base_type !is Map
+				if value < 0 && !translated_pointer && !unsafe_pointer_offset {
 					tc.record_error(.cannot_index, 'negative index `${value}`', index_id)
 				} else if base_type is ArrayFixed {
 					if length := tc.fixed_array_len_value(base_type) {

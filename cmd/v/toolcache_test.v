@@ -6174,8 +6174,10 @@ static int fails(const char *call, int fd) {
 	if (length <= 0) {
 		return 0;
 	}
-	path[length] = 0;
-	if (strcmp(path, getenv("TOOLCACHE_TEST_FAULT_PATH")) != 0
+	// Compare only the bytes that readlink wrote: under MemorySanitizer this library is not
+	// instrumented, so a terminator stored here would count as uninitialized in strcmp.
+	const char *expected = getenv("TOOLCACHE_TEST_FAULT_PATH");
+	if ((size_t)length != strlen(expected) || memcmp(path, expected, (size_t)length) != 0
 		|| ++calls != atoi(getenv("TOOLCACHE_TEST_FAULT_AT"))) {
 		return 0;
 	}

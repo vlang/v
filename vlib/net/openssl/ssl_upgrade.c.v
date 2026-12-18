@@ -66,7 +66,7 @@ pub fn new_ssl_server_conn(mut tcp_conn net.TcpConn, config SSLConnectConfig) !&
 				return error('net.openssl new_ssl_server_conn, could not load root CA from memory')
 			}
 		} else {
-			res = C.SSL_CTX_load_verify_locations(sslctx, &char(config.verify.str), unsafe { nil })
+			res = C.SSL_CTX_load_verify_locations(sslctx, &char(config.verify.str), nil)
 			if res != 1 {
 				C.SSL_CTX_free(sslctx)
 				return error('net.openssl new_ssl_server_conn, SSL_CTX_load_verify_locations failed')
@@ -78,7 +78,7 @@ pub fn new_ssl_server_conn(mut tcp_conn net.TcpConn, config SSLConnectConfig) !&
 			}
 		}
 		C.SSL_CTX_set_verify(sslctx, C.SSL_VERIFY_PEER | C.SSL_VERIFY_FAIL_IF_NO_PEER_CERT,
-			unsafe { nil })
+			nil)
 	}
 
 	if config.alpn_protocols.len > 0 {
@@ -91,13 +91,13 @@ pub fn new_ssl_server_conn(mut tcp_conn net.TcpConn, config SSLConnectConfig) !&
 			wire << u8(proto.len)
 			wire << proto.bytes()
 		}
-		if C.v_net_openssl_SSL_CTX_set_alpn_select_protos(sslctx, wire.data, u32(wire.len)) == unsafe { nil } {
+		if C.v_net_openssl_SSL_CTX_set_alpn_select_protos(sslctx, wire.data, u32(wire.len)) == nil {
 			C.SSL_CTX_free(sslctx)
 			return error('net.openssl new_ssl_server_conn, failed to configure ALPN protocols (requires OpenSSL >= 1.0.2)')
 		}
 	}
 
-	ssl := unsafe { &C.SSL(C.SSL_new(sslctx)) }
+	ssl := &C.SSL(C.SSL_new(sslctx))
 	if ssl == 0 {
 		C.SSL_CTX_free(sslctx)
 		return error('net.openssl new_ssl_server_conn, could not create SSL instance')

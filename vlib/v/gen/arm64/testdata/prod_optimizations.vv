@@ -213,6 +213,228 @@ fn (mut l Lexer) lex(src string, c u8) int {
 	return l.lit.len
 }
 
+struct ChainNode {
+	next &ChainNode = unsafe { nil }
+	v    int
+}
+
+// walk_chain and nest_loops have loops whose test is laid out after the
+// latch, with `continue` and `break` edges back to the test and out.
+@[noinline]
+fn walk_chain(h &ChainNode, stop &ChainNode) int {
+	mut s := 0
+	mut p := unsafe { h }
+	for p != unsafe { nil } && voidptr(p) != voidptr(stop) {
+		if p.v % 7 == 3 {
+			p = p.next
+			continue
+		}
+		s += p.v
+		p = p.next
+	}
+	return s
+}
+
+@[noinline]
+fn nest_loops(n int) int {
+	mut t := 0
+	for i in 0 .. n {
+		mut j := i
+		for j > 0 {
+			t += j & 3
+			j >>= 1
+			if t > 1000000 {
+				break
+			}
+		}
+		for k := 0; k < 3; k++ {
+			if k == i % 3 {
+				continue
+			}
+			t++
+		}
+	}
+	return t
+}
+
+struct OptNode {
+	kind int
+	val  int
+}
+
+struct OptAst {
+	nodes []OptNode
+}
+
+// opt_node returns an option that inlining merges as a 16-byte struct phi;
+// it is split into its state and pointer fields.
+@[inline]
+fn (a &OptAst) opt_node(id int) ?&OptNode {
+	if id < 0 || id >= a.nodes.len {
+		return none
+	}
+	return unsafe { &a.nodes[id] }
+}
+
+@[noinline]
+fn (a &OptAst) kind_plus_val(id int) int {
+	n := a.opt_node(id) or { return -1 }
+	m := a.opt_node(id) or { return -2 }
+	return n.kind + m.val
+}
+
+// The jump into each rotated loop is a copy of its test. Each loop runs zero
+// times for some inputs, its test calls or loads, and values it computes are
+// used after the loop.
+@[noinline]
+fn guard_digit(c u8) bool {
+	return c >= `0` && c <= `9`
+}
+
+@[noinline]
+fn guard_loops(s string, xs []int) string {
+	mut i := 0
+	for i < s.len && guard_digit(s[i]) {
+		i++
+	}
+	mut j := 0
+	mut sum := 0
+	for j < xs.len && xs[j] > 0 {
+		sum += xs[j]
+		j++
+	}
+	mut k := xs.len
+	for k > 0 {
+		k--
+		sum += k
+	}
+	return '${i} ${j} ${sum} ${k}'
+}
+
+// Both arms of the `if` end in a copy of the join's test instead of a jump.
+@[noinline]
+fn join_test(a int, b int) int {
+	x := if a > b { a - b } else { b - a + 1 }
+	if x > 3 {
+		return x * 2
+	}
+	return -x
+}
+
+// `t` is copied into `b` only after `a = b` reads `b`, so it cannot be
+// computed into `b`'s register; `i + 1` can.
+@[noinline]
+fn fib_pair(n int) int {
+	mut a := 0
+	mut b := 1
+	for _ in 0 .. n {
+		t := a + b
+		a = b
+		b = t
+	}
+	return a
+}
+
+// `m` merges `n` and `n + x`, then becomes the next `n`: one register can
+// hold both. In `chain_last`, `last = n` still reads the old `n` after `m`
+// is set, so `m` needs its own register.
+@[noinline]
+fn chain_count(xs []int) int {
+	mut n := 0
+	for x in xs {
+		mut m := n
+		if x > 0 {
+			m = n + x
+		}
+		n = m
+	}
+	return n
+}
+
+@[noinline]
+fn chain_last(xs []int) int {
+	mut n := 0
+	mut last := 0
+	for x in xs {
+		mut m := n
+		if x > 0 {
+			m = n + x
+		}
+		last = n
+		n = m
+	}
+	return n * 1000 + last
+}
+
+struct FieldBox {
+mut:
+	a int
+	b int
+	c []int
+}
+
+@[noinline]
+fn field_call(x int) int {
+	return x * 3
+}
+
+// The address of `p.b` is used before and after calls, with `p` from a join:
+// each access folds the offset into `p`'s register.
+@[noinline]
+fn fields_across_calls(x &FieldBox, y &FieldBox, pick bool) int {
+	mut p := unsafe { x }
+	if pick {
+		p = unsafe { y }
+	}
+	mut sum := p.b
+	sum += field_call(p.b)
+	unsafe {
+		p.b = sum
+	}
+	sum += field_call(p.a) + p.b
+	unsafe {
+		p.c << sum
+	}
+	return sum + p.c.len + p.b
+}
+
+struct CastNode {
+	parent &CastNode = unsafe { nil }
+	v      int
+}
+
+// `voidptr(p)` can read the loop variable's register. In `cast_after_step`
+// the variable moves on before the cast is compared, so the cast keeps the
+// old pointer in its own register.
+@[noinline]
+fn cast_walk(s &CastNode, stop &CastNode) int {
+	mut n := 0
+	mut p := unsafe { s }
+	for !isnil(p) {
+		if voidptr(p) == voidptr(stop) {
+			break
+		}
+		n += p.v
+		p = p.parent
+	}
+	return n
+}
+
+@[noinline]
+fn cast_after_step(s &CastNode, stop &CastNode) int {
+	mut n := 0
+	mut p := unsafe { s }
+	for !isnil(p) {
+		q := voidptr(p)
+		p = p.parent
+		if q == voidptr(stop) {
+			break
+		}
+		n++
+	}
+	return n
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -291,4 +513,50 @@ fn main() {
 	mut lx := Lexer{}
 	n := lx.lex('xyz', `b`)
 	println('${n} ${lx.lit} ${lx.lex('q', `a`)} ${lx.lit} ${lx.lex('q', `c`)}|${lx.lit}|')
+	mut chain := &ChainNode(unsafe { nil })
+	mut stop := &ChainNode(unsafe { nil })
+	for i in 0 .. 100 {
+		chain = &ChainNode{
+			next: chain
+			v:    i
+		}
+		if i == 10 {
+			stop = chain
+		}
+	}
+	println('${walk_chain(chain, unsafe { nil })} ${walk_chain(chain, stop)} ${nest_loops(1000)}')
+	// Integer keys hash and compare inline, without the builtin callbacks.
+	mut ints := map[int]int{}
+	mut runes := map[rune]int{}
+	for i in 0 .. 300 {
+		ints[i * 7 - 100] = i
+		runes[rune(i + 32)] = i
+	}
+	for i in 0 .. 300 {
+		if i % 3 == 0 {
+			ints.delete(i * 7 - 100)
+		}
+	}
+	mut found := 0
+	for i in -200 .. 2200 {
+		if i in ints {
+			found += ints[i]
+		}
+	}
+	println('${found} ${ints.len} ${runes[`a`]} ${runes[`~`]} ${ints.clone()[-93]}')
+	oa := &OptAst{
+		nodes: [OptNode{1, 2}, OptNode{3, 4}]
+	}
+	println('${oa.kind_plus_val(1)} ${oa.kind_plus_val(5)} ${oa.kind_plus_val(-1)}')
+	println('${guard_loops('', [])} ${guard_loops('12a', [3, 4, -1, 5])} ${guard_loops('x', [-1])}')
+	println('${join_test(10, 2)} ${join_test(2, 10)} ${join_test(1, 2)} ${join_test(3, 2)}')
+	println('${fib_pair(0)} ${fib_pair(1)} ${fib_pair(10)} ${fib_pair(50)}')
+	println('${chain_count([3, -1, 4, 0, 5])} ${chain_last([3, -1, 4, 0, 5])} ${chain_last([])}')
+	mut fx := FieldBox{1, 2, []}
+	mut fy := FieldBox{10, 20, [5]}
+	println('${fields_across_calls(fx, fy, false)} ${fields_across_calls(fx, fy, true)} ${fx.b} ${fy.c}')
+	ca := &CastNode{v: 1}
+	cb := &CastNode{parent: ca, v: 2}
+	cc := &CastNode{parent: cb, v: 4}
+	println('${cast_walk(cc, unsafe { nil })} ${cast_walk(cc, ca)} ${cast_walk(cc, cc)} ${cast_after_step(cc, ca)} ${cast_after_step(cc, cc)}')
 }

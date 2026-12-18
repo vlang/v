@@ -10778,6 +10778,9 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	if !isnil(t.tc) && clone_id != id {
+		t.tc.note_generated_borrowed_projection_copy(id, clone_id)
+	}
 	t.copy_cloned_resolution(id, clone_id)
 	if node.kind == .decl_assign {
 		cloned_decl := t.node_value(clone_id)

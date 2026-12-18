@@ -809,3 +809,26 @@ fn test_round_constants() {
 	assert iota_round_constants[22] == 0x0000000080000001
 	assert iota_round_constants[23] == 0x8000000080008008
 }
+
+fn test_invalid_digest_parameters_report_reason() {
+	if _ := new_digest(rate_256, 7) {
+		assert false, 'invalid hash size must be rejected'
+	} else {
+		assert err.msg() == 'Hash size 7 must be 28, 32, 48, or 64'
+	}
+	if _ := new_digest(rate_256, size_224) {
+		assert false, 'incompatible absorption rate must be rejected'
+	} else {
+		assert err.msg() == 'Absorption rate 136 is not compatible with a hash size of 28'
+	}
+	if _ := new_xof_digest(100, size_256) {
+		assert false, 'invalid XOF rate must be rejected'
+	} else {
+		assert err.msg() == 'Extended output rate 100 must be 168 or 136'
+	}
+	if _ := new_xof_digest(xof_rate_128, 0) {
+		assert false, 'empty XOF output must be rejected'
+	} else {
+		assert err.msg() == 'Extended output size 0 must be > 0'
+	}
+}

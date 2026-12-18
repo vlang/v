@@ -675,9 +675,13 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 			} else if base.kind == .instruction && g.m.instrs[base.index].op == .alloca {
 				// A local base is always available, even across calls and joins.
 			} else {
-				if iv.crosses || iv.end <= iv.start + 1 { continue }
+				if iv.end <= iv.start + 1 { continue }
 				index := g.regalloc_interval_index(src)
 				if index < 0 { continue }
+				// Across a call, fold only into a base that crosses calls
+				// already: it stays in the same register class, and the
+				// address needs no saved register of its own.
+				if iv.crosses && !g.ra_list[index].crosses { continue }
 				g.ra_list[index].clobber_free = false
 				g.ra_list[index].end = arm64_max_int(g.ra_list[index].end, iv.end)
 			}
@@ -848,6 +852,7 @@ fn (mut g Gen) regalloc_function(func &ssa.Function) int {
 	}
 	g.saved_float_pairs = g.linear_scan(g.ra_floats, first_float_reg, last_float_reg, float_home_base)
 	pairs := g.linear_scan(g.ra_integers, first_allocatable_reg, last_allocatable_reg, 0)
+	g.coalesce_phi_chains(func)
 	g.coalesce_copies(func)
 	if g.regalloc_stats_enabled {
 		g.record_regalloc_stats(func, pairs)
@@ -891,9 +896,10 @@ fn (g &Gen) can_fold_extension(func &ssa.Function, iv LiveInterval) bool {
 
 // A representation-preserving cast needs no move when the source
 // register is already reserved for the entire lifetime of the result.
-fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
+fn (mut g Gen) share_cast_register(func &ssa.Function, iv LiveInterval, src int) bool {
 	home := g.value_home_reg(src)
-	if home < 14 || home > last_allocatable_reg || g.m.values[src].kind != .instruction {
+	src_kind := g.m.values[src].kind
+	if home < 14 || home > last_allocatable_reg || src_kind !in [.instruction, .phi_result] {
 		return false
 	}
 	// A volatile register is safe only if the allocator also proved the
@@ -906,6 +912,12 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	if index < 0 || g.ra_list[index].start >= iv.start || g.ra_list[index].end < iv.end {
 		return false
 	}
+	// A phi is set again by copies in its predecessors, and coalescing can
+	// compute other values into its register: none may run while the cast
+	// result is live.
+	if src_kind == .phi_result && g.register_written_within(func, home, iv.value, iv.start, iv.end) {
+		return false
+	}
 	src_type := g.m.values[src].typ
 	dst_type := g.m.values[iv.value].typ
 	op := g.m.instrs[g.m.values[iv.value].index].op
@@ -916,6 +928,7 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 			return false
 		}
 	} else {
+		if src_kind != .instruction { return false }
 		// Typed loads and calls already extend to the full register width.
 		// Only share when the requested extension preserves those high bits.
 		if g.narrow_int_width(src_type) == 0 || g.is_signed_int_type(src_type) != (op == .sext)
@@ -928,19 +941,162 @@ fn (mut g Gen) share_cast_register(iv LiveInterval, src int) bool {
 	return true
 }
 
+// register_written_within reports whether an instruction at a position in
+// (start, end], other than `except`, defines a value homed in `home` or
+// copies into one.
+fn (g &Gen) register_written_within(func &ssa.Function, home int, except int, start int, end int) bool {
+	for bi, blk_id in func.blocks {
+		first := g.ra_block_first[bi]
+		ids := g.m.blocks[blk_id].instrs
+		if first + ids.len <= start || first > end { continue }
+		for k, id in ids {
+			pos := first + k
+			if pos <= start || pos > end || int(id) == except { continue }
+			v := g.m.values[id]
+			if v.kind != .instruction { continue }
+			if g.value_home_reg(id) == home { return true }
+			instr := g.m.instrs[v.index]
+			if instr.op == .assign && instr.operands.len == 2
+				&& g.value_home_reg(instr.operands[0]) == home {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// coalesce_phi_chains gives a phi `p` read only by `q = p` the register of
+// `q` when `q` is dead wherever `p` is set: on every path from a copy into
+// `p` to `q = p`, nothing reads `q` or touches its register. A loop counter
+// updated on some paths (`p = phi(q, q + 1)`, then `q = p` at the latch)
+// then needs no moves at all.
+fn (mut g Gen) coalesce_phi_chains(func &ssa.Function) {
+	mut defs := map[int][]PhiCopySite{}
+	mut reads := map[int]int{}
+	mut read_site := map[int]PhiCopySite{}
+	for bi, blk_id in func.blocks {
+		for k, id in g.m.blocks[blk_id].instrs {
+			v := g.m.values[id]
+			if v.kind != .instruction { continue }
+			instr := g.m.instrs[v.index]
+			for oi, op in instr.operands {
+				if op <= 0 || op >= g.m.values.len || g.m.values[op].kind != .phi_result {
+					continue
+				}
+				if instr.op == .assign && oi == 0 {
+					defs[int(op)] << PhiCopySite{bi, k}
+				} else if instr.is_value_operand(oi) {
+					reads[int(op)]++
+					read_site[int(op)] = PhiCopySite{bi, k}
+				}
+			}
+		}
+	}
+	for p, sites in defs {
+		if reads[p] or { 0 } != 1 { continue }
+		at := read_site[p] or { continue }
+		use := g.m.values[g.m.blocks[func.blocks[at.block]].instrs[at.index]]
+		copy := g.m.instrs[use.index]
+		if copy.op != .assign || copy.operands.len != 2 || int(copy.operands[1]) != p { continue }
+		q := int(copy.operands[0])
+		if q == p || g.m.values[q].typ != g.m.values[p].typ { continue }
+		home := g.value_home_reg(q)
+		if home == 0 || home > last_allocatable_reg || home == g.value_home_reg(p) { continue }
+		mut ok := true
+		for site in sites {
+			if !g.phi_dead_until_copy(func, site, at, q, p, home) {
+				ok = false
+				break
+			}
+		}
+		if ok {
+			g.regalloc_assign_home(p, home, 0)
+		}
+	}
+}
+
+struct PhiCopySite {
+	block int
+	index int
+}
+
+// phi_dead_until_copy walks every path from just after `from` to `to`
+// (the copy `q = p`) and reports whether none of them reads `q`, sets it,
+// reads or writes another value homed in `home`, leaves the function, or
+// runs an instruction other than plain arithmetic, loads and copies.
+fn (g &Gen) phi_dead_until_copy(func &ssa.Function, from PhiCopySite, to PhiCopySite, q int, p int, home int) bool {
+	mut seen := map[int]bool{}
+	mut work := [PhiCopySite{from.block, from.index + 1}]
+	for work.len > 0 {
+		site := work.pop()
+		ids := g.m.blocks[func.blocks[site.block]].instrs
+		mut reached := false
+		for k in site.index .. ids.len {
+			if site.block == to.block && k == to.index {
+				reached = true
+				break
+			}
+			v := g.m.values[ids[k]]
+			if v.kind != .instruction { return false }
+			instr := g.m.instrs[v.index]
+			if k == ids.len - 1 && instr.op in [.br, .jmp] {
+				if instr.op == .br && instr.operands.len > 0 && (int(instr.operands[0]) == q
+					|| g.value_home_reg(instr.operands[0]) == home) {
+					return false
+				}
+				break
+			}
+			if instr.op !in [.assign, .add, .sub, .and_, .or_, .xor, .shl, .lshr, .ashr, .mul,
+				.zext, .sext, .trunc, .bitcast, .get_element_ptr, .load, .eq, .ne, .lt, .gt, .le,
+				.ge, .ult, .ugt, .ule, .uge] {
+				return false
+			}
+			if instr.op == .assign && instr.operands.len == 2 && int(instr.operands[0]) == p {
+				// Another copy into `p` reads its source and writes the same
+				// register.
+				continue
+			}
+			if g.value_home_reg(ids[k]) == home { return false }
+			for op in instr.operands {
+				if int(op) == q || (op > 0 && op < g.m.values.len && g.value_home_reg(op) == home) {
+					return false
+				}
+			}
+		}
+		if reached { continue }
+		left, right := g.regalloc_successors(func.blocks[site.block])
+		if left < 0 && right < 0 { return false }
+		for succ in [left, right] {
+			if succ < 0 { continue }
+			bi := g.regalloc_block_index(succ)
+			if bi < 0 { return false }
+			if bi in seen { continue }
+			seen[bi] = true
+			work << PhiCopySite{bi, 0}
+		}
+	}
+	return true
+}
+
 fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 	for iv in g.ra_live {
 		value := g.m.values[iv.value]
 		if value.kind == .instruction && g.m.instrs[value.index].op in [.bitcast, .sext, .zext] {
 			cast := g.m.instrs[value.index]
-			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
+			if cast.operands.len == 1 && g.share_cast_register(func, iv, cast.operands[0]) {
+				continue
+			}
 		}
-		// Write a loop update directly to its phi register when the next
-		// instruction is the only use and just copies it there.
-		if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { continue }
+		// Write a loop update directly to its phi register when its only use
+		// copies it there later in the block, and nothing in between reads or
+		// writes that register (the other copies of a parallel phi copy, for
+		// one). The phi's old value is dead by then: the copy overwrites it.
+		if iv.crosses || iv.uses != 1 || iv.end <= iv.start { continue }
 		bi := g.ra_value_block[iv.value - g.slot_value_base]
 		ids := g.m.blocks[func.blocks[bi]].instrs
-		use := g.m.values[ids[iv.end - g.ra_block_first[bi]]]
+		first := g.ra_block_first[bi]
+		if iv.end - first >= ids.len || iv.start < first { continue }
+		use := g.m.values[ids[iv.end - first]]
 		if use.kind != .instruction { continue }
 		copy := g.m.instrs[use.index]
 		if copy.op != .assign || copy.operands.len != 2 || copy.operands[1] != iv.value { continue }
@@ -949,10 +1105,33 @@ fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 		if home == 0 || home > last_allocatable_reg || g.m.values[dest].typ != g.m.values[iv.value].typ {
 			continue
 		}
-		if home != g.value_home_reg(iv.value) {
-			g.regalloc_assign_home(iv.value, home, 0)
+		if home == g.value_home_reg(iv.value) { continue }
+		if iv.end > iv.start + 1 && g.register_touched_between(ids, iv.start - first + 1,
+			iv.end - first, home) {
+			continue
+		}
+		g.regalloc_assign_home(iv.value, home, 0)
+	}
+}
+
+// register_touched_between reports whether an instruction in ids[from..to]
+// defines or reads a value homed in register `home`, or is not a plain copy
+// or arithmetic instruction (which could use the register implicitly).
+fn (g &Gen) register_touched_between(ids []ssa.ValueID, from int, to int, home int) bool {
+	for i in from .. to {
+		v := g.m.values[ids[i]]
+		if v.kind != .instruction { return true }
+		instr := g.m.instrs[v.index]
+		if instr.op !in [.assign, .add, .sub, .and_, .or_, .xor, .shl, .lshr, .ashr, .mul, .zext,
+			.sext, .trunc, .bitcast, .get_element_ptr, .load] {
+			return true
+		}
+		if g.value_home_reg(ids[i]) == home { return true }
+		for op in instr.operands {
+			if op > 0 && op < g.m.values.len && g.value_home_reg(op) == home { return true }
 		}
 	}
+	return false
 }
 
 // Direct V calls pass large structs by address in one integer register.

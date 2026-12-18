@@ -174,5 +174,5 @@ fn (mut ws Client) configure_socket(mut t net.TcpConn) !&net.TcpConn {
 		ws.ssl_conn.owns_socket = true
 	}
 	transferred = true
-	return unsafe { &t }
+	return &t
 }

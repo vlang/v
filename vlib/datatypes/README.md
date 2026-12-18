@@ -31,7 +31,11 @@ println(stack)
 - [x] Trie (prefix tree)
 - [x] Union-find (disjoint set)
 - [x] BTree ordered map and BTreeSet ordered set
+- [x] Segment tree (range queries and point updates)
+- [x] Fenwick tree (binary indexed tree)
+- [x] Rope (balanced text buffer)
 - [x] BiMap (bidirectional map)
+- [x] MultiMap (ordered values per key)
 - [x] SlotMap (generational arena)
 - [x] Quadtree
 - [x] Bloom filter
@@ -116,6 +120,20 @@ and a value already mapped to another key returns an error and leaves the map un
 `keys()` returns keys in insertion order, `values()` returns values in the corresponding
 key insertion order, `copy()` returns an independent copy, and `==` compares key-value pairs.
 
+## MultiMap
+
+`new_multimap[K, V]()` creates an empty map from keys to ordered lists of values.
+Keys must be valid V map key types; duplicate values for one key are preserved in
+insertion order and keys with no values are not stored. `add(key, value)` and
+`add_all(key, values)` append values, `get(key)` returns an independent copy of
+the values (or an empty array if absent), and `contains(key)`,
+`contains_value(key, value)`, `value_count(key)`, `len()` (total values),
+`key_count()`, `is_empty()`, and `keys()` (insertion order) inspect the map.
+`remove_one(key, value)` removes the first matching value and deletes the key
+when empty; `remove_all(key)` removes the key and returns its values. `clear()`
+resets the map, and `copy()` returns an independent copy of the map and all value
+lists.
+
 ## SlotMap
 
 `new_slot_map[V]()` creates an empty generational arena storing values of type `V`.
@@ -126,6 +144,38 @@ reused by later inserts with an incremented generation, so stale handles never
 resolve to new values. `clear()` invalidates every existing handle while keeping
 the map reusable. `keys()` and `values()` return live entries in slot order, and
 `len()`/`is_empty()` inspect the size.
+
+## Segment tree
+
+`new_segment_tree[T](values, op)` builds a segment tree over `values` using an
+associative binary operation `op`. The operation is called in left-to-right
+order, so both commutative operations (`+`, min, max) and non-commutative ones
+(string concatenation) work. `len()` and `is_empty()` inspect the tree;
+`query(left, right)` returns the aggregate over the half-open range
+`[left, right)` and errors on empty or out-of-range intervals; `update(index,
+value)` replaces one element and recomputes ancestors, erroring on an invalid
+index. Construction is O(n), queries and updates are O(log n).
+
+## Fenwick tree
+
+`new_fenwick_tree[T](values)` builds a binary indexed tree over `values` in O(n)
+using O(n) storage; `T` must support `+`, `-`, and a zero value (signed integers
+and floats work). `len()` and `is_empty()` inspect the tree. `prefix_sum(end)`
+returns the sum of the half-open range `[0, end)`, `range_sum(left, right)`
+returns the sum over `[left, right)` (an empty range returns zero), and
+`point(index)` returns one element. `add(index, delta)` adds to an element and
+`update(index, value)` replaces it; all queries and updates are O(log n) and
+invalid bounds return errors.
+
+## Rope
+
+`new_rope(initial)` creates a mutable text buffer containing a copy of
+`initial`. Positions and lengths are byte offsets, matching V string indexing;
+`len()` and `is_empty()` inspect the buffer size. `insert(pos, text)` inserts at
+`pos` and errors when `pos` is outside `[0, len()]`. `append(text)` adds text at
+the end. `delete(pos, length)` removes bytes and errors when the range is
+outside the buffer. `to_string()` returns the current contents as one string.
+Edits take expected O(log n) time using a balanced tree of string chunks.
 
 ## Ordered B-trees
 

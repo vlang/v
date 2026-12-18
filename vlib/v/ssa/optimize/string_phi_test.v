@@ -75,3 +75,56 @@ fn test_arm64_string_phi_stored_through_a_param_keeps_its_store() {
 	st := m.instrs[m.values[store].index]
 	assert m.instrs[m.values[st.operands[0]].index].op == .inline_string_init
 }
+
+// An inlined `?&T` helper merges its returns as a phi of the 16-byte option.
+// Stored into a slot that is read field by field, it splits into field phis
+// like a string does.
+fn test_arm64_option_phi_stored_in_a_local_becomes_field_phis() {
+	mut m := ssa.Module.new()
+	m.target = ssa.TargetData{
+		arch: 'arm64'
+	}
+	word := m.type_store.get_int(64)
+	byte_t := m.type_store.get_int(8)
+	bool_t := m.type_store.get_int(1)
+	opt := m.type_store.register(ssa.Type{
+		kind:        .struct_t
+		fields:      [byte_t, word]
+		field_names: ['state', 'data']
+	})
+	opt_ptr := m.type_store.get_ptr(opt)
+	f := m.new_function('pick', word)
+	c := m.add_value(.argument, bool_t, 'c', 0)
+	m.func_add_param(f, c)
+	entry := m.add_block(f, 'entry')
+	some := m.add_block(f, 'some')
+	none_b := m.add_block(f, 'none')
+	join := m.add_block(f, 'join')
+	m.add_instr(.br, entry, 0, [c, ssa.ValueID(some), ssa.ValueID(none_b)])
+	a := m.add_instr(.alloca, some, opt_ptr, [])
+	m.add_instr(.store, some, 0, [m.get_or_add_const(word, '7'), m.add_instr(.get_element_ptr, some,
+		m.type_store.get_ptr(word), [a, m.get_or_add_const(word, '8')])])
+	whole_a := m.add_instr(.load, some, opt, [a])
+	m.add_instr(.jmp, some, 0, [ssa.ValueID(join)])
+	b := m.add_instr(.alloca, none_b, opt_ptr, [])
+	whole_b := m.add_instr(.load, none_b, opt, [b])
+	m.add_instr(.jmp, none_b, 0, [ssa.ValueID(join)])
+	phi := m.add_instr(.phi, join, opt, [whole_a, ssa.ValueID(some), whole_b, ssa.ValueID(none_b)])
+	dest := m.add_instr(.alloca, join, opt_ptr, [])
+	store := m.add_instr(.store, join, 0, [phi, dest])
+	data_addr := m.add_instr(.get_element_ptr, join, m.type_store.get_ptr(word), [
+		dest,
+		m.get_or_add_const(word, '8'),
+	])
+	data := m.add_instr(.load, join, word, [data_addr])
+	m.add_instr(.ret, join, 0, [data])
+	build_cfg(mut m)
+	cfg := cfg_data_from_module(m)
+	compute_dominators(mut m, &cfg)
+	rebuild_use_lists(mut m)
+	split_string_phis(mut m)
+	assert phi !in m.blocks[join].instrs
+	assert store !in m.blocks[join].instrs
+	ret := m.instrs[m.values[m.blocks[join].instrs.last()].index]
+	assert m.instrs[m.values[ret.operands[0]].index].op == .phi
+}
