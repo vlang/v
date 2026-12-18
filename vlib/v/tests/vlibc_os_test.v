@@ -43,6 +43,11 @@ fn main() {
 	os.mkdir(empty_dir)!
 	os.rmdir(empty_dir)!
 	os.mkdir(empty_dir)!
+	dir_to_rename := os.join_path(root, 'dir_to_rename')
+	os.mkdir(dir_to_rename)!
+	renamed_dir := os.join_path(root, 'renamed_dir')
+	os.rename_dir(dir_to_rename, renamed_dir)!
+	assert os.is_dir(renamed_dir) && !os.exists(dir_to_rename)
 	os.rm(empty_dir)!
 	assert !os.exists(empty_dir), 'empty directory was not removed'
 
