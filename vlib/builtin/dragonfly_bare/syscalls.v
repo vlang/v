@@ -118,6 +118,7 @@ $if !i386 {
 	const df_nr_dup = u64(41)
 	const df_nr_pipe = u64(42)
 	const df_nr_getgid = u64(47)
+	const df_nr_getegid = u64(43)
 	const df_nr_sigaltstack = u64(53)
 	const df_nr_ioctl = u64(54)
 	const df_nr_symlink = u64(57)

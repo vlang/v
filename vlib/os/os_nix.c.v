@@ -744,12 +744,18 @@ pub fn geteuid() int {
 // getgid returns the real group ID of the calling process.
 @[inline]
 pub fn getgid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getgid())
+	}
 	return C.getgid()
 }
 
 // getegid returns the effective group ID of the calling process.
 @[inline]
 pub fn getegid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getegid())
+	}
 	return C.getegid()
 }
 

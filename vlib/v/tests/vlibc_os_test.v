@@ -62,6 +62,8 @@ fn main() {
 const vlibc_process_program = "import os
 
 fn main() {
+	assert os.getgid() == os.args[1].int()
+	assert os.getegid() == os.args[2].int()
 	pid := os.fork()
 	if pid == 0 {
 		os.execve('/bin/sh', ['-c', 'exit 42'], ['PATH=/usr/bin:/bin']) or { exit(90) }
@@ -257,7 +259,7 @@ fn test_vlibc_os_fork_execve() {
 		args << ['-o', exe, source]
 		build := os.exec(args)
 		assert build.exit_code == 0, '${optimized}: ${build.output}'
-		run := os.exec([exe])
+		run := os.exec([exe, os.getgid().str(), os.getegid().str()])
 		assert run.exit_code == 0, '${optimized}: ${run.output}'
 		assert run.output == 'process ok\n', run.output
 	}

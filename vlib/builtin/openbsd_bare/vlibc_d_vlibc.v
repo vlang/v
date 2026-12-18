@@ -182,6 +182,18 @@ $if !i386 {
 		return i64(rc)
 	}
 
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		rc, _ := sys_call0(ob_nr_getgid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		rc, _ := sys_call0(ob_nr_getegid)
+		return i64(rc)
+	}
+
 	// vlibc_sys_kill sends a signal to a process or process group.
 	pub fn vlibc_sys_kill(pid i64, sig int) VlibcErrno {
 		_, er := sys_call2(ob_nr_kill, u64(pid), u64(sig))
