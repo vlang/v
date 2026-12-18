@@ -17,6 +17,7 @@ const ownership_source_arc = flat.source_type_id('Arc')
 const ownership_source_owned = flat.source_type_id('Owned')
 const ownership_source_copy = flat.source_type_id('Copy')
 const ownership_source_drop = flat.source_type_id('Drop')
+const ownership_source_must_consume = flat.source_type_id('MustConsume')
 
 // ownership_prescan_max_rounds bounds each ownership fixed point, so that a
 // regression in path composition fails as a diagnostic instead of hanging the
@@ -306,6 +307,8 @@ mut:
 	owned_structs                  map[u32]bool
 	copy_structs                   map[u32]bool
 	drop_structs                   map[u32]bool
+	must_consume_structs           map[u32]bool
+	must_consume_reported          map[string]bool
 	drop_requirements              map[string]map[u64]bool
 	drop_at_fn_exit                map[string][]OwnershipDropEntry
 	drop_at_returns                map[string][]OwnershipDropEntry
@@ -498,6 +501,8 @@ fn new_ownership_state() &OwnershipState {
 		owned_structs:                    map[u32]bool{}
 		copy_structs:                     map[u32]bool{}
 		drop_structs:                     map[u32]bool{}
+		must_consume_structs:             map[u32]bool{}
+		must_consume_reported:            map[string]bool{}
 		drop_requirements:                map[string]map[u64]bool{}
 		drop_at_fn_exit:                  map[string][]OwnershipDropEntry{}
 		drop_at_returns:                  map[string][]OwnershipDropEntry{}
@@ -681,6 +686,8 @@ fn ownership_fork_state_sharing_summaries(src &OwnershipState, share_params bool
 		owned_structs:                    src.owned_structs
 		copy_structs:                     src.copy_structs
 		drop_structs:                     src.drop_structs
+		must_consume_structs:             src.must_consume_structs
+		must_consume_reported:            map[string]bool{}
 		drop_requirements:                map[string]map[u64]bool{}
 		drop_at_fn_exit:                  map[string][]OwnershipDropEntry{}
 		drop_at_returns:                  map[string][]OwnershipDropEntry{}
@@ -762,7 +769,8 @@ const ownership_summary_sum_promoted_local_bindings = u32(1) << 17
 const ownership_summary_value_receiver_methods = u32(1) << 18
 const ownership_summary_owned_globals = u32(1) << 19
 const ownership_summary_fresh_array_returns = u32(1) << 20
-const ownership_summary_maps = (u32(1) << 21) - 1
+const ownership_summary_must_consume_structs = u32(1) << 21
+const ownership_summary_maps = (u32(1) << 22) - 1
 // The per-function list maps, whose merges walk only the keys a copy wrote.
 const ownership_summary_list_maps = ownership_summary_fn_returns_param | ownership_summary_fn_array_headers | ownership_summary_fn_return_params | ownership_summary_fn_return_slots | ownership_summary_fn_return_descs | ownership_summary_fn_return_param_descs | ownership_summary_fn_return_fn_values | ownership_summary_fn_param_descs
 
@@ -849,6 +857,9 @@ fn (mut st OwnershipState) own_summary_maps(maps u32) {
 	}
 	if shared & ownership_summary_drop_structs != 0 {
 		st.drop_structs = st.drop_structs.clone()
+	}
+	if shared & ownership_summary_must_consume_structs != 0 {
+		st.must_consume_structs = st.must_consume_structs.clone()
 	}
 	if shared & ownership_summary_sum_return_local_sources != 0 {
 		st.sum_return_local_sources = ownership_clone_drop_lists(st.sum_return_local_sources)
@@ -1442,6 +1453,9 @@ fn (mut tc TypeChecker) ownership_merge_parallel_check_worker(w &TypeChecker) {
 	}
 	if own & ownership_summary_drop_structs != 0 {
 		ownership_merge_source_type_set(mut dst.drop_structs, src.drop_structs)
+	}
+	if own & ownership_summary_must_consume_structs != 0 {
+		ownership_merge_source_type_set(mut dst.must_consume_structs, src.must_consume_structs)
 	}
 	if own & ownership_summary_sum_return_local_sources != 0 {
 		ownership_merge_drop_lists_by_name(mut dst.sum_return_local_sources, src.sum_return_local_sources)
@@ -2051,6 +2065,10 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 }
 
 fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) {
+	// The frame was already popped, so every name it declared is a declared local.
+	for i := frame.decl_order.len; i > 0; i-- {
+		tc.ownership_check_must_consume_local(frame.decl_order[i - 1], true)
+	}
 	if int(frame.scope_id) < 0 || frame.cur_fn.len == 0 {
 		return
 	}
@@ -3058,6 +3076,32 @@ fn (tc &TypeChecker) ownership_type_has_explicit_drop(type_name_id u32) bool {
 		|| ownership_generic_base_type_name(clean_id) in tc.ownership.drop_structs
 }
 
+// ownership_type_is_must_consume reports whether `type_name_id` is, or unwraps to, a type
+// that implements the `MustConsume` marker. Option and result payloads are checked like
+// their base type; a pointer stays a borrow and is not a must-consume value.
+fn (tc &TypeChecker) ownership_type_is_must_consume(type_name_id u32) bool {
+	if tc.ownership == unsafe { nil } || type_name_id == 0 {
+		return false
+	}
+	for candidate in ownership_marker_name_candidates(type_name_id) {
+		if candidate in tc.ownership.must_consume_structs {
+			return true
+		}
+	}
+	typ := unalias_type(tc.parse_type(type_name_id))
+	match typ {
+		OptionType {
+			return tc.ownership_type_is_must_consume(typ.base_type.source_type_id())
+		}
+		ResultType {
+			return tc.ownership_type_is_must_consume(typ.base_type.source_type_id())
+		}
+		else {
+			return false
+		}
+	}
+}
+
 // ownership_drop_can_release reports whether dropping a value of type `owner` can release what
 // a reference to a `target` points to: the `drop()` of `owner` itself may release anything, the
 // one of a value that it contains only what that value holds or reaches through pointers.
@@ -3232,6 +3276,36 @@ fn (tc &TypeChecker) ownership_collect_drop_type_names(typ Type, mut names []u32
 	}
 }
 
+// ownership_check_must_consume_local reports a declared local that is still owned when it
+// leaves scope. A conditionally moved value keeps its owned_vars entry (see
+// ownership_merge_branch_moved), so moved_vars is deliberately not consulted: on the path
+// where it was not moved, the value would be dropped implicitly.
+fn (mut tc TypeChecker) ownership_check_must_consume_local(name string, declared_local bool) {
+	if !declared_local || tc.autofree_mode || tc.ownership_checks_suppressed() {
+		return
+	}
+	if name == '' || name.contains('.') || name.contains('[') {
+		return
+	}
+	st := tc.ownership_state()
+	pos := st.owned_vars[name] or { return }
+	if !tc.valid_node_id(pos) {
+		return
+	}
+	type_name := st.owned_var_types.type_id(name) or { return }
+	if !tc.ownership_type_is_must_consume(type_name) {
+		return
+	}
+	key := '${st.cur_fn}\x01${name}'
+	mut st_mut := tc.ownership_state()
+	if st_mut.must_consume_reported[key] {
+		return
+	}
+	st_mut.must_consume_reported[key] = true
+	tc.record_error_at(.assignment_mismatch, 'unconsumed value `${name}` of type `${flat.source_type_name(type_name)}`; types implementing `MustConsume` must be consumed before they leave scope',
+		pos, tc.node_pos(pos))
+}
+
 fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	st := tc.ownership_state()
 	mut candidates := []OwnershipDropCandidate{}
@@ -3246,6 +3320,7 @@ fn (mut tc TypeChecker) ownership_live_drop_entries() []OwnershipDropEntry {
 	candidates.sort(a.pos > b.pos)
 	mut entries := []OwnershipDropEntry{}
 	for candidate in candidates {
+		tc.ownership_check_must_consume_local(candidate.name, tc.ownership_decl_frame_index(candidate.name) >= 0)
 		if entry := tc.ownership_live_drop_entry(candidate.name) {
 			entries << entry
 		}
@@ -3886,6 +3961,11 @@ fn (mut tc TypeChecker) ownership_after_collect() {
 				ownership_source_drop {
 					st.own_summaries()
 					st.drop_structs[qname_id] = true
+					st.owned_structs[qname_id] = true
+				}
+				ownership_source_must_consume {
+					st.own_summaries()
+					st.must_consume_structs[qname_id] = true
 					st.owned_structs[qname_id] = true
 				}
 				else {}
@@ -9516,6 +9596,7 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 	if !found {
 		return
 	}
+	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	entries := tc.ownership_drop_entries_since_frame(base, snapshot)
 	mut st := tc.ownership_state()
 	st.own_drop_records()
@@ -9530,11 +9611,13 @@ fn (mut tc TypeChecker) ownership_record_current_loop_iteration_drops(end_body_l
 }
 
 fn (mut tc TypeChecker) ownership_record_loop_control_drops(base OwnershipFrame, snapshot OwnershipFrame) {
+	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	entries := tc.ownership_drop_entries_since_frame(base, snapshot)
 	tc.ownership_record_loop_control_entries(entries)
 }
 
 fn (mut tc TypeChecker) ownership_record_labelled_loop_break_drops(base OwnershipFrame, snapshot OwnershipFrame) {
+	tc.ownership_check_must_consume_since_frame(base, snapshot)
 	mut entries := tc.ownership_drop_entries_since_frame(base, snapshot)
 	entries << tc.ownership_drop_entries_for_loop_base_scope(base, snapshot)
 	tc.ownership_record_loop_control_entries(entries)
@@ -9610,6 +9693,25 @@ fn (mut tc TypeChecker) ownership_drop_entries_since_frame(base OwnershipFrame, 
 		}
 	}
 	return entries
+}
+
+// ownership_check_must_consume_since_frame reports must-consume locals that the exit from
+// `snapshot` to `base` leaves scope with. It mirrors the candidates of
+// ownership_drop_entries_since_frame but keeps conditionally moved values.
+fn (mut tc TypeChecker) ownership_check_must_consume_since_frame(base OwnershipFrame, snapshot OwnershipFrame) {
+	if tc.autofree_mode || tc.ownership_checks_suppressed() {
+		return
+	}
+	for name, pos in snapshot.owned_vars {
+		if ownership_frames_share_binding(base, snapshot, name) {
+			continue
+		}
+		base_pos := base.owned_vars[name] or { flat.NodeId(-1) }
+		if pos == base_pos {
+			continue
+		}
+		tc.ownership_check_must_consume_local(name, ownership_frame_declares_name(snapshot, name))
+	}
 }
 
 fn ownership_frame_without_loop_locals(base OwnershipFrame, snapshot OwnershipFrame) OwnershipFrame {
