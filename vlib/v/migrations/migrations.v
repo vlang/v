@@ -6,7 +6,7 @@ import strconv
 import time
 
 const migration_lock_timeout_seconds = 60
-const postgresql_transaction_probe_setting = 'v3_migrations.transaction_probe'
+const postgresql_transaction_probe_setting = 'v_migrations.transaction_probe'
 
 // MigrationFn changes the schema through a migration Context.
 pub type MigrationFn = fn (mut Context) !
@@ -634,7 +634,7 @@ fn verify_postgresql_owned_transaction(mut ctx Context, token string) ! {
 }
 
 fn (mut m Migrator) mark_mysql_owned_transaction() !string {
-	savepoint := 'v3_migrations_owned_${time.now().unix_nano()}'
+	savepoint := 'v_migrations_owned_${time.now().unix_nano()}'
 	m.conn.orm_savepoint(savepoint)!
 	return savepoint
 }
@@ -650,7 +650,7 @@ fn (mut m Migrator) validate_mysql_session() ! {
 	if !mysql_autocommit_enabled(autocommit_rows)! {
 		return error('MySQL migrations require session autocommit to be enabled')
 	}
-	probe := 'v3_migrations_transaction_probe_${time.now().unix_nano()}'
+	probe := 'v_migrations_transaction_probe_${time.now().unix_nano()}'
 	m.conn.orm_savepoint(probe) or {
 		// MySQL rejects the savepoint outside a transaction, or discards it at
 		// the end of the probe statement when autocommit is enabled.
@@ -766,7 +766,7 @@ fn mysql_migration_lock_name(database string, table string, lower_case_table_nam
 		table_name = table_name.to_lower_ascii()
 	}
 	identity := '${database_name.len}:${database_name}:${table_name.len}:${table_name}'
-	return 'v3_migrations_${fnv1a.sum64_string(identity).hex()}'
+	return 'v_migrations_${fnv1a.sum64_string(identity).hex()}'
 }
 
 fn mysql_database_name(rows []orm.Row) !string {
@@ -845,7 +845,7 @@ fn (m &Migrator) verify_mysql_migration_lock(mut ctx Context) ! {
 }
 
 fn (mut m Migrator) prepare_sqlite_transaction_probe() ! {
-	m.sqlite_transaction_probe = 'v3_migrations_transaction_${time.now().unix_nano()}'
+	m.sqlite_transaction_probe = 'v_migrations_transaction_${time.now().unix_nano()}'
 	table := sqlite_transaction_probe_table_sql(m.sqlite_transaction_probe)
 	m.conn.execute('CREATE TEMP TABLE ${table} (marker INTEGER NOT NULL);')!
 }

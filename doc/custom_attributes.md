@@ -4,27 +4,52 @@ A struct marked with `@[attribute]` declares a metadata schema. Schemas cannot b
 embedded, or supplied as generic type arguments. This restriction covers generic types,
 function and method calls, and generic functions taken as values.
 
+## Repeatable attributes
+
+Add `repeatable` to a schema declaration to allow more than one use on the same target.
+Each use binds and checks its own arguments. Compile-time reflection visits the uses
+in source order.
+
+```v
+@[attribute: 'fn'; repeatable]
+struct Flag {
+	param         string
+	default_value bool
+}
+
+@[Flag(param: 'first', default_value: true)]
+@[Flag(param: 'second', default_value: false)]
+fn run(first bool, second bool) {}
+```
+
+The two calls can also go in a single `@[...]` group with a semicolon between them.
+Without `repeatable`, a schema can appear once per target. Two import aliases for the
+same schema count as the same type.
+
 ## Unknown attribute names
 
-An attribute that is neither a builtin nor a registered schema warns (warn-first migration,
-[vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
+An attribute that is neither a builtin nor a registered schema causes a compile error
+([vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
 
 ```text
-unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are deprecated;
+unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are not allowed;
 declare a schema with `@[attribute]` or drop the attribute.
 ```
 
-The suggestion appears when a same-named schema exists in another module (qualify it,
-`mod.Name`), or when a schema or builtin name is close (first letter shared, small edit
-distance). An attribute call `@[Name(args)]` warns once, on its name, never per argument.
+The checker suggests a qualified name when a schema with that name exists in another
+module. It also suggests close matches among schema and builtin names. An attribute call
+`@[Name(args)]` produces one error for the unknown name.
 
-Whole-string metadata such as `@['legacy']` does not warn. Independently written names,
+Whole-string metadata such as `@['legacy']` remains valid. Independently written names,
 such as `@[foo; foo_bar]`, are checked separately, even when one name prefixes another.
 
 Struct attributes such as `heap`, `minify`, and `autostr` are builtins and do not require schemas.
 
 The standard `flag` module's metadata names, including `doc`, `xdoc`, `footer`, `name`,
 `version`, and `ignore`, are recognized builtins and do not require a custom attribute schema.
+
+The `viltrum.protobuf` field attribute `pb` selects a field number or omits the field with
+`@[pb: '-']`.
 
 The `veb` metadata names `description` and `example`, and its HTTP method attributes, including
 `connect` and `trace`, are also recognized. Builtin names are case-sensitive.

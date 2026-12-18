@@ -10,10 +10,17 @@ fn reload_from_file_at_runtime(mut ed EmbedFileData) {
 			panic('EmbedFileData error: files "${ed.path}" and "${ed.apath}" do not exist')
 		}
 	}
-	bytes := os.read_bytes(path) or {
+	load_runtime_payload(mut ed, path)
+}
+
+// Transfer the file buffer to ed. A string owns its allocation directly, so
+// EmbedFileData.free can release it without an array header.
+@[manualfree]
+fn load_runtime_payload(mut ed EmbedFileData, path string) {
+	bytes := os.read_file(path) or {
 		panic('EmbedFileData error: "${path}" could not be read: ${err}')
 	}
-	ed.uncompressed = bytes.data
+	ed.uncompressed = bytes.str
 	ed.free_uncompressed = true
 	// The file can differ from the one that was there when the program was compiled.
 	// Callers copy `len` bytes from `uncompressed`, so a stale size would cut a file

@@ -567,6 +567,7 @@ pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) 
 	// worker without a scope, whose buffers moved to the master AST.
 	p.batch_sources = unsafe { nil }
 	for ci in 0 .. n_own_chunks {
+		p.retain_kept_batch_sources(mut batch, bounds[ci], bounds[ci + 1])
 		if args[ci].scope != unsafe { nil } {
 			batch.release(bounds[ci], bounds[ci + 1])
 		} else {
@@ -819,6 +820,8 @@ fn (mut p Parser) merge_speculated_batch(paths []string) ?[]int {
 		}
 	}
 	for ci in 0 .. thread_count {
+		p.retain_kept_batch_sources(mut spec.batch, spec.batch_start + spec.bounds[ci],
+			spec.batch_start + spec.bounds[ci + 1])
 		if spec.args[ci].scope != unsafe { nil } {
 			spec.batch.release(spec.batch_start + spec.bounds[ci], spec.batch_start +
 				spec.bounds[ci + 1])

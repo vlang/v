@@ -6,7 +6,7 @@ import v.tempname
 // such an unresolved path, so compile_template_file is never called; without an explicit error the
 // code would compile and render '' instead of rejecting the unsupported dynamic path.
 fn test_dynamic_tmpl_path_is_diagnosed() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tmpl_dynamic_path_diag_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tmpl_dynamic_path_diag_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'tdp' }\n") or { panic(err) }

@@ -2,39 +2,39 @@ module websocket
 
 // MessageEventHandler represents a callback on a new message
 struct MessageEventHandler {
-	handler  SocketMessageFn  = unsafe { nil } // callback function
-	handler2 SocketMessageFn2 = unsafe { nil } // callback function with reference
+	handler  SocketMessageFn  = nil // callback function
+	handler2 SocketMessageFn2 = nil // callback function with reference
 	is_ref   bool    // true if has a reference object
 	ref      voidptr // referenced object
 }
 
 // ErrorEventHandler represents a callback on error
 struct ErrorEventHandler {
-	handler  SocketErrorFn  = unsafe { nil } // callback function
-	handler2 SocketErrorFn2 = unsafe { nil } // callback function with reference
+	handler  SocketErrorFn  = nil // callback function
+	handler2 SocketErrorFn2 = nil // callback function with reference
 	is_ref   bool    // true if has a reference object
 	ref      voidptr // referenced object
 }
 
 // OpenEventHandler represents a callback when connection is opened
 struct OpenEventHandler {
-	handler  SocketOpenFn  = unsafe { nil } // callback function
-	handler2 SocketOpenFn2 = unsafe { nil } // callback function with reference
+	handler  SocketOpenFn  = nil // callback function
+	handler2 SocketOpenFn2 = nil // callback function with reference
 	is_ref   bool    // true if has a reference object
 	ref      voidptr // referenced object
 }
 
 // CloseEventHandler represents a callback on a closing event
 struct CloseEventHandler {
-	handler  SocketCloseFn  = unsafe { nil } // callback function
-	handler2 SocketCloseFn2 = unsafe { nil } // callback function with reference
+	handler  SocketCloseFn  = nil // callback function
+	handler2 SocketCloseFn2 = nil // callback function with reference
 	is_ref   bool    // true if has a reference object
 	ref      voidptr // referenced object
 }
 
 struct AttachedEventHandler {
-	handler  ServerAttachedFn  = unsafe { nil }
-	handler2 ServerAttachedFn2 = unsafe { nil }
+	handler  ServerAttachedFn  = nil
+	handler2 ServerAttachedFn2 = nil
 	is_ref   bool
 	ref      voidptr
 }
@@ -240,6 +240,14 @@ fn (mut ws Client) send_error_event(error string) {
 
 // send_close_event invokes the on_close callback
 fn (mut ws Client) send_close_event(code int, reason string) {
+	already_sent := lock ws.client_state {
+		sent := ws.client_state.close_event_sent
+		ws.client_state.close_event_sent = true
+		sent
+	}
+	if already_sent {
+		return
+	}
 	ws.debug_log('sending on_close event')
 	for ev_handler in ws.close_callbacks {
 		if !ev_handler.is_ref {

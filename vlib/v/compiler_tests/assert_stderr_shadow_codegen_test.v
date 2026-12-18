@@ -4,7 +4,7 @@ import v.tempname
 // test_assert_with_stderr_local_codegen validates assert emission when a local
 // variable would shadow platform stderr macros in generated C.
 fn test_assert_with_stderr_local_codegen() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_assert_stderr_shadow_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_assert_stderr_shadow_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}

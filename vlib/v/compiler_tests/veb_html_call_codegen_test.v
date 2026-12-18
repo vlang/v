@@ -13,7 +13,7 @@ pub struct App {}
 '
 
 fn veb_html_codegen_test_dir() !string {
-	root := os.join_path(os.vtmp_dir(), 'v3_veb_html_${tempname.unique_token()}_project')
+	root := os.join_path(os.vtmp_dir(), 'v_veb_html_${tempname.unique_token()}_project')
 	os.mkdir(root)!
 	return root
 }

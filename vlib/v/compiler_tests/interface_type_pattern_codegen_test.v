@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_interface_type_patterns_resolve_imported_concrete_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_type_pattern_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_type_pattern_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'ifacepkg')
@@ -138,7 +138,7 @@ fn main() {
 }
 
 fn test_interface_type_patterns_resolve_aliases_and_embedded_interfaces() {
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_type_pattern_alias_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_type_pattern_alias_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	mod_dir := os.join_path(root, 'shapes')

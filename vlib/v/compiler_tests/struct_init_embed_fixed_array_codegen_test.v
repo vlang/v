@@ -8,7 +8,7 @@ fn sife_write_file(root string, rel string, source string) {
 }
 
 fn sife_run_project(name string, files map[string]string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: '${name}' }\n") or { panic(err) }

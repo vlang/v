@@ -5,51 +5,26 @@ module os
 
 import strings
 
-// args_after returns all os.args, located *after* a specified `cut_word`.
-// When `cut_word` is NOT found, os.args is returned unmodified.
+// args_after returns the executable name followed by arguments after the first cut_word.
+// If cut_word is absent, it returns a copy of os.args.
 pub fn args_after(cut_word string) []string {
-	if args.len == 0 {
-		return []string{}
+	cut := args.index(cut_word)
+	if cut <= 0 {
+		return args.clone()
 	}
-	mut cargs := []string{}
-	if cut_word !in args {
-		cargs = args.clone()
-	} else {
-		mut found := false
-		cargs << args[0]
-		for a in args[1..] {
-			if a == cut_word {
-				found = true
-				continue
-			}
-			if !found {
-				continue
-			}
-			cargs << a
-		}
-	}
-	return cargs
+	mut result := [args[0]]
+	result << args[cut + 1..]
+	return result
 }
 
-// args_before returns all os.args, located *before* a specified `cut_word`.
-// When `cut_word` is NOT found, os.args is returned unmodified.
+// args_before returns the executable name and arguments before the first cut_word.
+// If cut_word is absent, it returns a copy of os.args.
 pub fn args_before(cut_word string) []string {
-	if args.len == 0 {
-		return []string{}
+	cut := args.index(cut_word)
+	if cut < 0 {
+		return args.clone()
 	}
-	mut cargs := []string{}
-	if cut_word !in args {
-		cargs = args.clone()
-	} else {
-		cargs << args[0]
-		for a in args[1..] {
-			if a == cut_word {
-				break
-			}
-			cargs << a
-		}
-	}
-	return cargs
+	return args[..if cut == 0 { 1 } else { cut }].clone()
 }
 
 // split_args parses a directive or tool response into literal argv elements.

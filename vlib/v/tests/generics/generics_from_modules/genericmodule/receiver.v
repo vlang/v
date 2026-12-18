@@ -44,3 +44,14 @@ pub fn (b &Box[T]) plus[T](amount int) T {
 pub fn optional_box[T](value T) ?&Box[T] {
 	return box(value)
 }
+
+pub struct StateSlot {
+pub:
+	state voidptr
+}
+
+// state returns the stored pointer as the caller's type.
+pub fn (slot &StateSlot) state[T]() &T {
+	// The caller uses the same type as the original pointer.
+	return unsafe { &T(slot.state) }
+}

@@ -217,10 +217,9 @@ fn (mut v Point) bytes_generic(mut buf [32]u8) []u8 {
 	y.multiply(v.y, zinv) // y = y / z
 
 	mut out := copy_field_element(mut buf, mut y)
-	unsafe {
-		// out[31] |= u8(x.is_negative() << 7) //original one
-		out[31] |= u8(x.is_negative() * 128) // x << 7 == x * 2^7
-	}
+	// out[31] |= u8(x.is_negative() << 7) //original one
+	out[31] |= u8(x.is_negative() * 128) // x << 7 == x * 2^7
+
 	return out
 }
 

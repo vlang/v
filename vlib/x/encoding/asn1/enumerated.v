@@ -88,7 +88,7 @@ fn Enumerated.decode_with_rule(bytes []u8, rule EncodingRule) !(Enumerated, int)
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('Enumerated: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	val := Enumerated.from_bytes(content)!

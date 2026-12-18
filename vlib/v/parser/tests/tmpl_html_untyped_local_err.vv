@@ -1,0 +1,7 @@
+import x.templating.html
+
+fn main() {
+	name := 'x'
+	println(name)
+	println($html('tmpl_html_untyped_local_err.html'))
+}

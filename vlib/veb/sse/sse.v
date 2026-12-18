@@ -38,7 +38,7 @@ pub mut:
 
 // start an SSE connection
 pub fn start_connection(mut ctx veb.Context) &SSEConnection {
-	if ctx.conn == unsafe { nil } {
+	if ctx.conn == nil {
 		eprintln('[veb.sse] WARNING: SSE requires a direct TCP connection (ctx.conn) which is not available. Use `ctx.takeover_conn()` before starting an SSE connection.')
 		return &SSEConnection{
 			conn: unsafe { nil }
@@ -75,7 +75,7 @@ pub fn (m SSEMessage) encode() string {
 // send_message sends a single message to the http client that listens for SSE.
 // It does not close the connection, so you can use it many times in a loop.
 pub fn (mut sse SSEConnection) send_message(message SSEMessage) ! {
-	if sse.conn == unsafe { nil } {
+	if sse.conn == nil {
 		return error('SSE connection is not available (no TCP connection)')
 	}
 	sse.conn.write(message.encode().bytes())!
@@ -83,7 +83,7 @@ pub fn (mut sse SSEConnection) send_message(message SSEMessage) ! {
 
 // send a 'close' event and close the tcp connection.
 pub fn (mut sse SSEConnection) close() {
-	if sse.conn == unsafe { nil } {
+	if sse.conn == nil {
 		return
 	}
 	sse.send_message(event: 'close', data: 'Closing the connection', retry: -1) or {}

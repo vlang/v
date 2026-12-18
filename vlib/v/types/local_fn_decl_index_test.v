@@ -40,12 +40,12 @@ fn test_local_fn_index_tracks_modules_in_top_level_and_incremental_paths() {
 	assert tc.local_fn_decl_exists('helper')
 	a.add_val(.module_decl, 'generated')
 	a.add_val(.fn_decl, '__anon_fn_late')
-	a.add_val(.fn_decl, '__v3_generic[int]')
+	a.add_val(.fn_decl, '__v_generic[int]')
 	a.add_val(.fn_decl, 'Box[int].__anon_fn_method')
 	a.add_val(.fn_decl, 'ordinary_late')
 	tc.cur_module = 'generated'
 	assert tc.local_fn_decl_exists('__anon_fn_late')
-	assert tc.local_fn_decl_exists('__v3_generic[int]')
+	assert tc.local_fn_decl_exists('__v_generic[int]')
 	assert !tc.local_fn_decl_exists('ordinary_late')
 	assert !tc.local_fn_decl_exists('Box[int].__anon_fn_method')
 	assert !tc.local_fn_decl_exists('helper')
@@ -83,10 +83,10 @@ fn test_local_fn_index_stores_only_queryable_bare_names() {
 		for key, _ in tc.type_cache.local_fn_decl_index {
 			assert !key.contains('.')
 		}
-		a.add_val(.fn_decl, '__v3_late')
+		a.add_val(.fn_decl, '__v_late')
 		a.add_val(.fn_decl, 'Box[int].__anon_fn_late')
 		tc.cur_module = 'builtin'
-		assert tc.local_fn_decl_exists('__v3_late')
+		assert tc.local_fn_decl_exists('__v_late')
 		assert tc.type_cache.local_fn_decl_index.len == 10
 	}
 }

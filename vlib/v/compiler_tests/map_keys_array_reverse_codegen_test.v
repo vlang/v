@@ -2,10 +2,10 @@ import os
 import v.tempname
 
 fn test_map_keys_and_array_reverse_keep_concrete_array_types() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_map_keys_array_reverse_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_map_keys_array_reverse_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
-	bin := os.join_path(dir, 'v3_map_keys_array_reverse_input')
+	bin := os.join_path(dir, 'v_map_keys_array_reverse_input')
 	src := bin + '.v'
 	os.write_file(src, "fn first_key(m map[string][]string) string {
 	keys := m.keys()

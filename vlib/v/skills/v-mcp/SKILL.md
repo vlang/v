@@ -1,14 +1,15 @@
 ---
 name: v-mcp
-description: Using the V MCP server, `v mcp serve`, to read and change V code through the compiler itself - the AST, declarations, references, diagnostics, stdlib docs, an AST-aware rename, a guarded edit and the formatter. Use when an agent needs to know what a V file declares, whether V code compiles, where a symbol is used, or what a stdlib function takes, and to make a change safely across files. Does not cover the language rules themselves (see v-lang), the build and test loop (see v-workflow), writing test cases (see v-testing), scripting a task in V (see v-scripts), or the command surface outside the MCP server (see v-tools).
+description: Inspect, check, test, verify and edit V projects with the V MCP server.
 license: MIT
 ---
 
 # The V MCP server
 
 `v mcp serve` speaks MCP over stdio, or over HTTP with `--http`. It is the V
-compiler exposed as tools: it calls the parser, the checker and the formatter **in
-process**, so it answers correctly about code that does not compile yet.
+compiler exposed as tools: it calls the parser and the formatter **in process**, so
+it answers correctly about code that does not compile yet. `v_check` runs the
+compiler itself, so its answer is the one a build would give.
 
 ```json
 {
@@ -17,6 +18,9 @@ process**, so it answers correctly about code that does not compile yet.
   }
 }
 ```
+
+Use `skills/list` to discover the compiler's bundled skills. Read their files
+through the resource URIs described in `references/TOOLS.md`.
 
 ## Resource Routing
 
@@ -32,11 +36,17 @@ process**, so it answers correctly about code that does not compile yet.
 | What project is this? | `v_project_info` |
 | What modules can I import? | `v_modules` |
 | What files are here? | `v_files` |
+| What does the repo look like in one call? | `v_repo_brief` |
 | What does this file declare? | `v_symbols` |
 | What is at the cursor? | `v_symbol_at` |
 | Where is this used? | `v_references` |
 | What does this stdlib call take? | `v_stdlib_doc` |
 | Does it compile? | `v_check` |
+| Does it build and link? | `v_build` |
+| Is it formatted? | `v_fmt_check` |
+| What does vet say? | `v_vet` |
+| Which tests can this break? | `v_affected` |
+| Are its contracts provable? | `v_verify` |
 | Do the tests pass? | `v_test_run` |
 | What are this app's routes? | `v_veb_routes` |
 | Rename a symbol | `v_rename_symbol` |
@@ -52,6 +62,10 @@ process**, so it answers correctly about code that does not compile yet.
 3. **`v_check` after every change.** It is the only authoritative answer to "does
    it compile", and it returns records with file, line and column.
 4. **`v_test_run`** for behaviour. `v_check` cannot catch a wrong result.
+   Run **`v_affected`** first to narrow the suite to the tests a change can reach.
+5. **`v_verify`** when the code carries `requires`/`ensures` contracts or
+   arithmetic whose boundary matters. It proves obligations over every allowed
+   input; `v_check` only type-checks them.
 
 ## Prefer asking over reading
 
@@ -68,13 +82,18 @@ misses the comment that mentions the name and the call in a file you never opene
 
 ## Editing is guarded by default
 
-Three tools write. None of them writes unless asked twice:
+Three tools write. Two of them only report a plan unless told to write:
 
 - `v_rename_symbol` defaults to `dry_run: true` and lists every position it would
   change.
 - `v_format` defaults to `write: false` and reports `before` and `after`.
-- `v_edit_replace` requires `expected_old`: you read the range and pass it back
-  verbatim, so it refuses to write over a change you did not see.
+
+The third writes at once:
+
+- `v_edit_replace` requires `expected_old` for a file that exists: you read the
+  range and pass it back verbatim, and it refuses to write when that range no
+  longer holds that text. It does not check the rest of the file, and an insert,
+  with an empty `expected_old`, checks nothing.
 
 Read the plan, then pass the flag that applies it. See `references/EDITING.md`.
 
@@ -91,7 +110,8 @@ cannot write by accident.
 
 ## When the tools cannot answer
 
-`v_run`, `v_test_run`, `v_doctor` and `v_eval` start the compiler. They are
+`v_check`, `v_run`, `v_test_run`, `v_doctor`, `v_eval`, `v_build`, `v_fmt_check`
+and `v_vet` start the compiler. They are
 slower than the in-process tools and unavailable when the compiler cannot be
 started. A tool that could not start the compiler says so explicitly — it reports
 `started: false` with an error rather than an exit code, so a sandbox that cannot
@@ -108,8 +128,9 @@ The server is the checker. Do not finish a change without it:
 {"name": "v_check", "arguments": {"path": "src/main.v"}}
 ```
 
-Then format what you touched with `v_format`, and run the tests with
-`v_test_run`. See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
+Then format what you touched with `v_format`, narrow with `v_affected`, and run
+the tests with `v_test_run`. Use `v_verify` to check contract obligations.
+See [v-workflow](../v-workflow/SKILL.md) for the equivalent shell
 commands.
 
 ## Related Skills
@@ -119,5 +140,7 @@ commands.
 - **The build loop**: see [v-workflow](../v-workflow/SKILL.md) for `v.mod`,
   dependencies, flags and when `./v self` is required.
 - **Tests**: see [v-testing](../v-testing/SKILL.md) for what to assert.
+- **Proofs**: see [v-verify](../v-verify/SKILL.md) for contracts, solver setup
+  and what `v_verify`'s exit codes mean.
 - **Web apps**: see [v-veb](../v-veb/SKILL.md) for veb, and use `v_veb_routes` to
   read the routes of an app you have not opened.

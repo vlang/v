@@ -238,16 +238,23 @@ fn utf8_to_lower(in_cp int) int {
 		|| (0x01a0 <= cp && 0x01a5 >= cp) || (0x01de <= cp && 0x01ef >= cp)
 		|| (0x01f8 <= cp && 0x021f >= cp) || (0x0222 <= cp && 0x0233 >= cp)
 		|| (0x0246 <= cp && 0x024f >= cp) || (0x03d8 <= cp && 0x03ef >= cp)
-		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04ff >= cp) {
+		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04bf >= cp)
+		|| (0x04d0 <= cp && 0x04ff >= cp) {
 		cp |= 0x1
 	} else if (0x0139 <= cp && 0x0148 >= cp) || (0x0179 <= cp && 0x017e >= cp)
 		|| (0x01af <= cp && 0x01b0 >= cp) || (0x01b3 <= cp && 0x01b6 >= cp)
-		|| (0x01cd <= cp && 0x01dc >= cp) {
+		|| (0x01cd <= cp && 0x01dc >= cp) || (0x04c1 <= cp && 0x04ce >= cp) {
 		cp += 1
 		cp &= ~0x1
-	} else if (0x0531 <= cp && 0x0556 >= cp) || (0x10A0 <= cp && 0x10C5 >= cp) {
-		// ARMENIAN or GEORGIAN
+	} else if 0x0531 <= cp && 0x0556 >= cp {
+		// ARMENIAN
 		cp += 0x30
+	} else if 0x10A0 <= cp && 0x10C5 >= cp {
+		// GEORGIAN ASOMTAVRULI to NUSKHURI
+		cp += 0x1C60
+	} else if (0x1C90 <= cp && 0x1CBA >= cp) || (0x1CBD <= cp && 0x1CBF >= cp) {
+		// GEORGIAN MTAVRULI to MKHEDRULI
+		cp -= 0xBC0
 	} else if ((0x1E00 <= cp && 0x1E94 >= cp) || (0x1EA0 <= cp && 0x1EF8 >= cp)) && cp & 1 == 0 {
 		// LATIN CAPITAL LETTER
 		cp += 1
@@ -256,7 +263,7 @@ fn utf8_to_lower(in_cp int) int {
 		cp += 0x1a
 	} else if 0xFF21 <= cp && 0xFF3A >= cp {
 		// FULLWIDTH LATIN CAPITAL
-		cp += 0x19
+		cp += 0x20
 	} else if (0x1F08 <= cp && 0x1F0F >= cp) || (0x1F18 <= cp && 0x1F1D >= cp)
 		|| (0x1F28 <= cp && 0x1F2F >= cp) || (0x1F38 <= cp && 0x1F3F >= cp)
 		|| (0x1F48 <= cp && 0x1F4D >= cp) || (0x1F68 <= cp && 0x1F6F >= cp)
@@ -267,6 +274,9 @@ fn utf8_to_lower(in_cp int) int {
 	} else {
 		match cp {
 			0x0178 { cp = 0x00ff }
+			0x04c0 { cp = 0x04cf }
+			0x10c7 { cp = 0x2d27 }
+			0x10cd { cp = 0x2d2d }
 			0x0243 { cp = 0x0180 }
 			0x018e { cp = 0x01dd }
 			0x023d { cp = 0x019a }
@@ -340,16 +350,23 @@ fn utf8_to_upper(in_cp int) int {
 		|| (0x01a0 <= cp && 0x01a5 >= cp) || (0x01de <= cp && 0x01ef >= cp)
 		|| (0x01f8 <= cp && 0x021f >= cp) || (0x0222 <= cp && 0x0233 >= cp)
 		|| (0x0246 <= cp && 0x024f >= cp) || (0x03d8 <= cp && 0x03ef >= cp)
-		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04ff >= cp) {
+		|| (0x0460 <= cp && 0x0481 >= cp) || (0x048a <= cp && 0x04bf >= cp)
+		|| (0x04d0 <= cp && 0x04ff >= cp) {
 		cp &= ~0x1
 	} else if (0x0139 <= cp && 0x0148 >= cp) || (0x0179 <= cp && 0x017e >= cp)
 		|| (0x01af <= cp && 0x01b0 >= cp) || (0x01b3 <= cp && 0x01b6 >= cp)
-		|| (0x01cd <= cp && 0x01dc >= cp) {
+		|| (0x01cd <= cp && 0x01dc >= cp) || (0x04c1 <= cp && 0x04ce >= cp) {
 		cp -= 1
 		cp |= 0x1
-	} else if (0x0561 <= cp && 0x0586 >= cp) || (0x10D0 <= cp && 0x10F5 >= cp) {
-		// ARMENIAN or GEORGIAN
+	} else if 0x0561 <= cp && 0x0586 >= cp {
+		// ARMENIAN
 		cp -= 0x30
+	} else if (0x10D0 <= cp && 0x10FA >= cp) || (0x10FD <= cp && 0x10FF >= cp) {
+		// GEORGIAN MKHEDRULI to MTAVRULI
+		cp += 0xBC0
+	} else if 0x2D00 <= cp && 0x2D25 >= cp {
+		// GEORGIAN NUSKHURI to ASOMTAVRULI
+		cp -= 0x1C60
 	} else if ((0x1E01 <= cp && 0x1E95 >= cp) || (0x1EA1 <= cp && 0x1EF9 >= cp)) && cp & 1 == 1 {
 		// LATIN CAPITAL LETTER
 		cp -= 1
@@ -358,7 +375,7 @@ fn utf8_to_upper(in_cp int) int {
 		cp -= 0x1a
 	} else if 0xFF41 <= cp && 0xFF5A >= cp {
 		// FULLWIDTH LATIN CAPITAL
-		cp -= 0x19
+		cp -= 0x20
 	} else if (0x1F00 <= cp && 0x1F07 >= cp) || (0x1F10 <= cp && 0x1F15 >= cp)
 		|| (0x1F20 <= cp && 0x1F27 >= cp) || (0x1F30 <= cp && 0x1F37 >= cp)
 		|| (0x1F40 <= cp && 0x1F45 >= cp) || (0x1F60 <= cp && 0x1F67 >= cp)
@@ -369,6 +386,9 @@ fn utf8_to_upper(in_cp int) int {
 	} else {
 		match cp {
 			0x00ff { cp = 0x0178 }
+			0x04cf { cp = 0x04c0 }
+			0x2d27 { cp = 0x10c7 }
+			0x2d2d { cp = 0x10cd }
 			0x0180 { cp = 0x0243 }
 			0x01dd { cp = 0x018e }
 			0x019a { cp = 0x023d }

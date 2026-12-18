@@ -17,8 +17,110 @@ env:
   V3_TEST_PROD_COMPILER: '1'
 
 jobs:
+  # The C standard matrix is inlined here to stay within GitHub Actions'
+  # 50-unique-reusable-workflow limit of the master portability lane.
+  c-standard-build-v:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # Use versions that accept the final c23 and gnu23 spellings.
+        cc: [gcc-14, clang-18]
+        std: [c99, c11, c17, c23, gnu99, gnu11, gnu17, gnu23]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Build V and run a program with the selected dialect
+        env:
+          CC: ${{ matrix.cc }}
+          STD: ${{ matrix.std }}
+        run: |
+          set -euo pipefail
+          ./v -cc "$CC" -std "$STD" -gc none -o v_std cmd/v
+          printf 'module main\nfn main() { println("hi") }\n' > "$RUNNER_TEMP/hello.v"
+          output=$(./v_std -cc "$CC" -std "$STD" -gc none run "$RUNNER_TEMP/hello.v")
+          test "$output" = hi
+
+  # The compiler and native helpers still contain C99 loop declarations.
+  # Exercise older dialects on an executable without those dependencies.
+  c-standard-older-dialects:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc-14, clang-18]
+        std: [gnu89, c89, c90]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Run a program and check self-compilation in the selected dialect
+        env:
+          CC: ${{ matrix.cc }}
+          STD: ${{ matrix.std }}
+        run: |
+          set -euo pipefail
+          printf 'module main\nfn main() { println("hi") }\n' > "$RUNNER_TEMP/hello.v"
+          flags=()
+          # GCC rejects the Unix signal handler's // comments in ISO C90.
+          if [[ "$CC" == gcc-* && "$STD" != gnu89 ]]; then
+            flags=(-d no_segfault_handler)
+          fi
+          output=$(./v -cc "$CC" -std "$STD" -gc none "${flags[@]}" run "$RUNNER_TEMP/hello.v")
+          test "$output" = hi
+
+          # Check self-compilation with the same native helper selection.
+          if ./v -cc "$CC" -std "$STD" -gc none "${flags[@]}" -o v_older cmd/v >build.log 2>&1; then
+            output=$(./v_older -cc "$CC" -std "$STD" -gc none "${flags[@]}" run "$RUNNER_TEMP/hello.v")
+            test "$output" = hi
+          else
+            cat build.log
+            # Allow only the observed errors. A known failure must not hide a new one.
+            grep 'error:' build.log > errors.log
+            if [[ "$STD" != gnu89 ]] && grep -Fq "C${STD#c} output still requires GNU statement expression" errors.log; then
+              grep -Fq 'select a newer standard or use -c-extensions=gnu' build.log
+              expected="^error: C${STD#c} output still requires GNU statement expression in "
+            elif [[ "$CC" == gcc-* && "$STD" == gnu89 ]]; then
+              expected='posix_spawn_nix\.c:.*error: .*loop initial declarations are only allowed in C99'
+            elif [[ "$CC" == gcc-* ]]; then
+              expected='execute_capture_nix\.[ch]:.*error: C\+\+ style comments are not allowed in ISO C90'
+            else
+              expected="run_signals_nix\.c:.*error: redefinition of 'i'"
+              expected+="|src\.c:.*error: passing '(bool|u8|i64)\[[0-9]+\]'.*to parameter of incompatible type 'const void \*'"
+            fi
+            if grep -Ev "$expected" errors.log; then
+              exit 1
+            fi
+            echo "::warning::Self-compilation blocked for $CC -std=$STD (see #33342)"
+          fi
+
+  c-standard-compiler-downgrade-tests:
+    # This suite runs in the master Linux lane, which has no Windows bootstrap.
+    # The flag plan tests simulate MSVC and TinyCC on the Linux compiler.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-v
+        with:
+          symlink: false
+      - name: Run compiler standard flag tests
+        shell: bash
+        run: ./v vlib/v/driver/c_compiler_flags_test.v
+
   compiler:
-    if: github.ref == 'refs/heads/master'
+    if: github.ref == 'refs/heads/master' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -56,18 +158,25 @@ jobs:
       - name: Test compiler
         run: ./v run vlib/v/test_all.vsh --skip-units
 
-  # Section 1 of test_all.vsh runs with the shared optimized compiler. One job
-  # runs it as one `--shard i/n` process per CPU of the runner. The processes take the batches
-  # of tests from one list, the longest first (`--claims`): a batch takes from less than a second
-  # to eight minutes, and fixed parts of the list ended up to ten minutes apart. Each process gets
-  # its own VTMP, TMPDIR and V3CACHE. The modules nearly every test compiles, builtin first, are
-  # built once before the fan-out; every batch of every shard starts from a copy of that cache.
-  # It runs only for pushes to master, not for pull requests.
+  # Section 1 keeps four workers per runner, but spreads its sixteen disjoint shards
+  # across four runners. Use fixed counts: nproc can differ between runners, which
+  # would otherwise leave gaps or duplicate tests. Each worker keeps its own VTMP,
+  # TMPDIR and V3CACHE and starts every batch from a copy of its job's warm cache.
+  # --claims is deliberately absent: its queue requires a shared filesystem and
+  # ignores the static shard selection. Every test-binary batch stays on one worker.
   unit-tests:
-    name: V3 unit tests
-    if: github.ref == 'refs/heads/master' && github.event_name == 'push'
+    name: V3 unit tests (${{ matrix.group }})
+    if: (github.ref == 'refs/heads/master' && github.event_name == 'push') || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [0, 1, 2, 3]
+    env:
+      V3_UNIT_GROUP: ${{ matrix.group }}
+      V3_UNIT_GROUPS: '4'
+      V3_UNIT_WORKERS: '4'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -76,6 +185,15 @@ jobs:
         uses: ./.github/actions/setup-v
         with:
           symlink: false
+      - name: Prepare test compilers for a standalone run
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          set -euo pipefail
+          directory="$RUNNER_TEMP/v3-standalone-compilers"
+          asset="$(git rev-parse HEAD)-linux-x64"
+          mkdir -p "$directory"
+          VJOBS=3 sh .github/workflows/build_test_compilers.sh "$directory" "$asset" -cflags -O2
+          bash .github/workflows/install_test_compilers.sh "$directory" "$asset"
       - name: Install Objective-C compiler
         run: |
           .github/workflows/disable_azure_mirror.sh
@@ -84,37 +202,39 @@ jobs:
       - name: Test compiler
         run: |
           set -uo pipefail
-          shards="$(nproc)"
+          workers="$V3_UNIT_WORKERS"
+          shards=$((V3_UNIT_GROUPS * workers))
+          first=$((V3_UNIT_GROUP * workers + 1))
+          last=$((first + workers - 1))
           logs="$RUNNER_TEMP/v3-unit-tests"
           mkdir -p "$logs"
           # The first job of the run built the optimized nested test driver, and the setup action
           # named it in V3_TEST_UNIT_SHARED_V3. Each shard copies it into its private directory.
           test -x "${V3_TEST_UNIT_SHARED_V3:?}" || exit 1
           test "$V3_TEST_UNIT_V3_SRC" = "$PWD/vlib/v/v.v" || exit 1
-          ./v run vlib/v/test_all.vsh --prepare-unit-cache "$logs/unit-cache" || exit $?
+          # Compile once and release the compiler's arenas before starting any workers.
+          harness="$logs/test_all"
+          ./v -skip-running -o "$harness" vlib/v/test_all.vsh || exit $?
+          "$harness" --prepare-unit-cache "$logs/unit-cache" || exit $?
           export V3_TEST_UNIT_CACHE="$logs/unit-cache"
-          # Each batch runs in the shard that creates its directory here first.
-          claims="$(mktemp -d "$logs/claims.XXXXXX")"
           pids=()
-          for i in $(seq 1 "$shards"); do
+          for i in $(seq "$first" "$last"); do
             mkdir -p "$logs/vtmp-$i"
-            # A private VTMP per shard keeps the concurrent `v run` builds of test_all.vsh
-            # apart. Every line of the shared live log is prefixed with its shard.
+            # Keep temporary compiler outputs private to each shard, and prefix its live log.
             # A background job of a non-interactive shell ignores SIGINT and SIGQUIT, and
             # the tests would inherit that; `env` restores the default handling, so that
             # tests which interrupt the programs they start behave as in a foreground run.
             (
               VTMP="$logs/vtmp-$i" env --default-signal=INT,QUIT \
-                ./v run vlib/v/test_all.vsh --units-only --shard "$i/$shards" \
-                --claims "$claims" 2>&1 \
+                "$harness" --units-only --shard "$i/$shards" 2>&1 \
                 | tee "$logs/shard-$i.log" | sed -u "s|^|[$i/$shards] |"
               exit "${PIPESTATUS[0]}"
             ) &
             pids+=("$!")
           done
           failed=()
-          for i in $(seq 1 "$shards"); do
-            wait "${pids[$((i - 1))]}" || failed+=("$i")
+          for i in $(seq "$first" "$last"); do
+            wait "${pids[$((i - first))]}" || failed+=("$i")
           done
           for i in "${failed[@]}"; do
             log="$logs/shard-$i.log"
@@ -128,4 +248,4 @@ jobs:
           if [ "${#failed[@]}" -ne 0 ]; then
             exit 1
           fi
-          echo "All $shards V3 unit test shards passed"
+          echo "V3 unit test shards $first-$last/$shards passed"

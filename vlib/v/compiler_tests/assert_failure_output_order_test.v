@@ -125,7 +125,7 @@ fn (child OutputOrderChild) cleanup() {
 }
 
 fn new_output_order_child(name string, src string) OutputOrderChild {
-	dir := os.join_path(os.vtmp_dir(), 'v3_assert_output_order_${os.getpid()}_${name.all_before('.')}')
+	dir := os.join_path(os.vtmp_dir(), 'v_assert_output_order_${os.getpid()}_${name.all_before('.')}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	source := os.join_path(dir, name)
@@ -200,7 +200,7 @@ fn test_failed_test_report_keeps_the_order_of_stdout_and_stderr() {
 
 // test_failure_reports_are_written_by_the_flushing_helpers checks the C for Windows, where
 // stderr is buffered, and which the other platforms can not run: every line of a report
-// goes through `v3_eprintf`, that flushes stdout before the line, and stderr after it.
+// goes through `v_eprintf`, that flushes stdout before the line, and stderr after it.
 fn test_failure_reports_are_written_by_the_flushing_helpers() {
 	program := new_output_order_child('main.v', output_order_program)
 	test_file := new_output_order_child('order_test.v', output_order_test_file)
@@ -209,19 +209,25 @@ fn test_failure_reports_are_written_by_the_flushing_helpers() {
 		test_file.cleanup()
 	}
 	c := output_order_windows_c(program)
-	assert c.contains('static FILE* v3_eprint_begin(void) {\n\tfflush(stdout);\n\tfflush(stderr);\n\treturn stderr;\n}\n')
-	assert c.contains('static void v3_eprint_end(void) {\n\tfflush(stderr);\n}\n')
-	assert c.contains('#define v3_eprintf(...) do { fprintf(v3_eprint_begin(), __VA_ARGS__); v3_eprint_end(); } while (0)\n')
-	assert c.contains('static void v3_eprint_lit(const char* s) {\n\tv3_eprintf("%s", s);\n}\n')
-	assert c.contains('v3_eprintf("%s: %s = %.*s\\n", "   left value", "n", ')
-	assert c.contains('v3_eprintf("      message: %.*s\\n", ')
+	assert c.contains('static FILE* v_eprint_begin(void) {\n\tfflush(stdout);\n\tfflush(stderr);\n\treturn stderr;\n}\n')
+	assert c.contains('static void v_eprint_end(void) {\n\tfflush(stderr);\n}\n')
+	assert c.contains('#define v_eprintf(...) do { fprintf(v_eprint_begin(), __VA_ARGS__); v_eprint_end(); } while (0)\n')
+	assert c.contains('static void v_eprint_lit(const char* s) {\n\tv_eprintf("%s", s);\n}\n')
+	assert c.contains('v_eprintf("%s: %s = %.*s\\n", "   left value", "n", ')
+	assert c.contains('v_eprintf("      message: %.*s\\n", ')
 	assert !c.contains('fprintf(stderr, "%s: %s = ')
 	assert !c.contains('fprintf(stderr, "      message: ')
 	test_c := output_order_windows_c(test_file)
-	assert test_c.contains('v3_eprintf("     Left value (len: %lld): `%.*s`\\n", ')
-	assert test_c.contains('v3_eprintf("    Right value (len: %lld): `%.*s`\\n", ')
-	assert test_c.contains('v3_eprintf("        Message: %.*s\\n", ')
-	assert test_c.count('v3_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", ') == 2
+	assert test_c.contains('v_eprintf("     Left value (len: %lld): `%.*s`\\n", ')
+	assert test_c.contains('v_eprintf("    Right value (len: %lld): `%.*s`\\n", ')
+	assert test_c.contains('v_eprintf("        Message: %.*s\\n", ')
+	propagation := test_c.split_into_lines().filter(it.contains('v_eprintf("%s:%d: fn %s failed propagation with error: %.*s\\n", '))
+	assert propagation.len == 2
+	// Both failure paths must bound the precision before narrowing to a C int.
+	for line in propagation {
+		assert line.contains('.len > 2147483647 ? 2147483647 : (int)'), line
+		assert line.contains('.len, (char*)'), line
+	}
 	assert !test_c.contains('fprintf(stderr, "     Left value')
 	assert !test_c.contains('fprintf(stderr, "    Right value')
 	assert !test_c.contains('fprintf(stderr, "        Message: ')
