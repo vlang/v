@@ -19010,6 +19010,7 @@ const c_manual_stdlib_declared_fns = {
 	'strncmp':          true
 	'strrchr':          true
 	'strstr':           true
+	'strtod':           true
 	'system':           true
 	'ungetc':           true
 	'unsetenv':         true
