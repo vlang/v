@@ -212,7 +212,9 @@ fn _write_buf_to_fd(fd int, buf &u8, buf_len int) {
 	}
 	race_stdio_write()
 	$if windows {
-		$if v2_native_windows_pe_minimal ? {
+		$if freestanding {
+			write_buf_to_fd_kernel32_or_exit(fd, buf, buf_len)
+		} $else $if v2_native_windows_pe_minimal ? {
 			write_buf_to_fd_kernel32_or_exit(fd, buf, buf_len)
 		} $else {
 			write_buf_to_fd_windows_non_minimal(fd, buf, buf_len)
