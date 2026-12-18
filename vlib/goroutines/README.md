@@ -30,7 +30,8 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 ## Usage
 
 Build with `-use-coroutines` and call `coroutines.sleep()` to yield to the main
-thread's scheduler. The `goroutine_create` API also supports scheduling work on
+thread's scheduler. Under `-use-coroutines`, plain `net` socket waits also park
+through this scheduler. The `goroutine_create` API also supports scheduling work on
 the module's worker threads.
 
 ```v ignore

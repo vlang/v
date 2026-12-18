@@ -13731,6 +13731,9 @@ pub fn run(args []string) {
 			exit(1)
 		}
 		gc_mode = 'none'
+		// Coroutines share the main thread, so sockets must be nonblocking and
+		// their waits must yield instead of stalling every coroutine in recv/send.
+		record_user_define(mut user_defines, mut compile_values, 'net_nonblocking_sockets')
 	}
 	// An explicit MinGW compiler may target a different architecture from V.
 	// Resolve it before selecting the runtime, source files, integer width and cache.

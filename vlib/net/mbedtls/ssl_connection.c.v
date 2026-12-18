@@ -5,6 +5,11 @@ import net
 import sync
 import time
 
+$if is_coroutine ? {
+	import coroutines
+	import goroutines
+}
+
 const mbedtls_client_read_timeout_ms = $d('mbedtls_client_read_timeout_ms', 10_000)
 const mbedtls_server_read_timeout_ms = $d('mbedtls_server_read_timeout_ms', 41_000)
 const default_mbedtls_client_read_timeout = mbedtls_client_read_timeout_ms * time.millisecond
@@ -1142,6 +1147,58 @@ pub fn (mut s SSLConn) write_string(str string) !int {
 	return s.write_ptr(str.str, str.len)
 }
 
+// select_once_result is the outcome of one raw C.select call.
+enum select_once_result {
+	ready
+	not_ready
+	timed_out
+	interrupted
+}
+
+// select_once makes one C.select call with the given timeval: nil waits
+// forever, otherwise the timeval is this call's literal timeout.
+fn select_once(handle int, test Select, timeval_timeout &C.timeval) !select_once_result {
+	set := C.fd_set{}
+
+	// (Re)arm the set on every call: select() leaves its contents
+	// unspecified after a failure, so a retry after EINTR must not reuse it.
+	C.FD_ZERO(&set)
+	C.FD_SET(handle, &set)
+	// Inspect the raw result here instead of wrapping the call in
+	// net.socket_error()!, which would turn EINTR (a spurious wakeup, e.g.
+	// from the GC signalling another thread) into a hard error before the
+	// retry in select() could ever run.
+	mut res := -1
+	match test {
+		.read {
+			res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+		}
+		.write {
+			res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
+		}
+		.except {
+			res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
+		}
+	}
+
+	if res < 0 {
+		if C.errno == C.EINTR {
+			// errno is 4, Spurious wakeup from signal, keep waiting
+			return select_once_result.interrupted
+		}
+		net.socket_error(res)!
+		return error_with_code('net.mbedtls select, failed, res: ${res}', C.errno)
+	} else if res == 0 {
+		return select_once_result.timed_out
+	}
+
+	res = C.FD_ISSET(handle, &set)
+	$if trace_ssl ? {
+		eprintln('${@METHOD} ---> res: ${res}')
+	}
+	return if res != 0 { select_once_result.ready } else { select_once_result.not_ready }
+}
+
 // Select waits for an io operation (specified by parameter `test`) to be available
 fn select(handle int, test Select, timeout time.Duration) !bool {
 	$if trace_ssl ? {
@@ -1155,10 +1212,43 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 			return error_with_code('net.mbedtls: socket handle exceeds FD_SETSIZE', C.EINVAL)
 		}
 	}
-	set := C.fd_set{}
-
 	is_infinite := timeout <= 0 || timeout == net.infinite_timeout
 	deadline := ssl_timeout_deadline(timeout)
+
+	$if is_coroutine ? {
+		if goroutines.in_local_scheduler() {
+			// Cooperative builds poll in slices so sibling coroutines run.
+			mono_deadline := if is_infinite {
+				u64(0)
+			} else {
+				time.sys_mono_now() + u64(timeout)
+			}
+			for {
+				zero_tt := C.timeval{}
+				result := select_once(handle, test, &zero_tt)!
+				if result == .ready {
+					return true
+				}
+				if result == .not_ready {
+					return false
+				}
+				// .timed_out and .interrupted fall through to the deadline check.
+				mut slice := time.millisecond
+				if !is_infinite {
+					now := time.sys_mono_now()
+					if now >= mono_deadline {
+						return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
+					}
+					remaining := mono_deadline - now
+					if remaining < u64(time.millisecond) {
+						slice = time.Duration(remaining)
+					}
+				}
+				coroutines.sleep(slice)
+			}
+		}
+	}
+
 	mut remaining_time := if is_infinite { i64(0) } else { timeout.milliseconds() }
 	for is_infinite || remaining_time > 0 {
 		seconds := remaining_time / 1000
@@ -1170,46 +1260,16 @@ fn select(handle int, test Select, timeout time.Duration) !bool {
 		}
 		timeval_timeout := if is_infinite { &C.timeval(unsafe { nil }) } else { &tt }
 
-		// (Re)arm the set on every iteration: select() leaves its contents
-		// unspecified after a failure, so a retry after EINTR must not reuse it.
-		C.FD_ZERO(&set)
-		C.FD_SET(handle, &set)
-		// Inspect the raw result here instead of wrapping the call in
-		// net.socket_error()!, which would turn EINTR (a spurious wakeup, e.g.
-		// from the GC signalling another thread) into a hard error before the
-		// retry below could ever run.
-		mut res := -1
-		match test {
-			.read {
-				res = C.select(handle + 1, &set, unsafe { nil }, unsafe { nil }, timeval_timeout)
+		result := select_once(handle, test, timeval_timeout)!
+		if result == .interrupted {
+			if !is_infinite {
+				remaining_time = ssl_remaining_timeout(deadline).milliseconds()
 			}
-			.write {
-				res = C.select(handle + 1, unsafe { nil }, &set, unsafe { nil }, timeval_timeout)
-			}
-			.except {
-				res = C.select(handle + 1, unsafe { nil }, unsafe { nil }, &set, timeval_timeout)
-			}
-		}
-
-		if res < 0 {
-			if C.errno == C.EINTR {
-				// errno is 4, Spurious wakeup from signal, keep waiting
-				if !is_infinite {
-					remaining_time = ssl_remaining_timeout(deadline).milliseconds()
-				}
-				continue
-			}
-			net.socket_error(res)!
-			return error_with_code('net.mbedtls select, failed, res: ${res}', C.errno)
-		} else if res == 0 {
+			continue
+		} else if result == .timed_out {
 			return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
 		}
-
-		res = C.FD_ISSET(handle, &set)
-		$if trace_ssl ? {
-			eprintln('${@METHOD} ---> res: ${res}')
-		}
-		return res != 0
+		return result == .ready
 	}
 
 	return error_with_code(net.err_timed_out.msg(), net.err_timed_out.code())
