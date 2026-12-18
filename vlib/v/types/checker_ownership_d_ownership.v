@@ -6932,6 +6932,33 @@ fn (tc &TypeChecker) ownership_sum_return_array_paths(typ &Type, array_type &Typ
 	return value_path, pointer_path, copies
 }
 
+// ownership_expr_is_value_param_range is true for `p.f[a..b]` (a range of an
+// array) when p is a parameter passed by value.
+fn (mut tc TypeChecker) ownership_expr_is_value_param_range(expr_id flat.NodeId, param_type Type) bool {
+	clean_id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	if node.kind != .index || node.value != 'range' {
+		return false
+	}
+	// Types are not resolved yet when the returns are scanned, so this only
+	// knows a field of a struct parameter (p.f[a..b]).
+	clean_param := unalias_type(param_type)
+	if clean_param !is Struct || node.children_count == 0 {
+		return false
+	}
+	base := tc.a.child_node(&node, 0)
+	if base.kind != .selector {
+		return false
+	}
+	field_type := tc.struct_field_type(clean_param.source_type_id(), base.value) or {
+		return false
+	}
+	return unalias_type(field_type) is Array
+}
+
 fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, expr_id flat.NodeId, slot_idx int, param_names []string, local_types map[string]Type) {
 	name := tc.ownership_expr_ident_name(expr_id)
 	if name.len > 0 {
@@ -6948,6 +6975,14 @@ fn (mut tc TypeChecker) ownership_prescan_return_param_sources(fn_name string, e
 				continue
 			}
 			if ownership_storage_key_is_descendant(name, pname) {
+				// Autofree returns a clone of a slice of a by-value parameter, so the
+				// caller owns the result rather than a view of the argument.
+				if tc.autofree_mode && tc.ownership_expr_is_value_param_range(expr_id,
+					local_types[pname] or { Type(void_) }) {
+					tc.ownership_state().mark_fn_return_owned(fn_name)
+					tc.ownership_add_fn_return_slot(fn_name, slot_idx)
+					return
+				}
 				tc.ownership_add_fn_return_param_descendant(fn_name, pi, slot_idx, name[pname.len..],
 					'', false, [fn_name])
 			}
