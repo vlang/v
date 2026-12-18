@@ -19,6 +19,10 @@ struct Point {
 	y int
 }
 
+struct Registry {
+	entries map[string]int
+}
+
 fn fib(n int) int {
 	if n < 2 {
 		return n
@@ -48,6 +52,30 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	mut counts := {
+		"a": 1
+		"b": 2
+	}
+	counts["c"] = 3
+	ca := counts["a"]
+	cb := counts["b"]
+	cc := counts["c"]
+	println("tour map=\${ca + cb + cc} len=\${counts.len}")
+	mut total := 0
+	for _, value in counts {
+		total += value
+	}
+	counts.delete("b")
+	println("tour map iter=\${total} after delete=\${counts.len}")
+	reg := Registry{
+		entries: {
+			"x": 5
+			"y": 6
+		}
+	}
+	ex := reg.entries["x"]
+	ey := reg.entries["y"]
+	println("tour map field=\${ex * 10 + ey}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -60,6 +88,9 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour map=6 len=3',
+	'tour map iter=6 after delete=2',
+	'tour map field=56',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]

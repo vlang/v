@@ -25895,6 +25895,30 @@ fn wasm_supported_array_elem(type_id u32) bool {
 	return type_id in wasm_supported_array_types
 }
 
+// wasm_supported_map reports whether a map type has a wasm lowering. Keys are
+// limited to scalars and strings, the types the shared map runtime hashes with
+// primitives; values reuse the struct field rules.
+fn wasm_supported_map(tc &types.TypeChecker, type_id u32) bool {
+	parsed := tc.parse_canonical_type_cached(type_id)
+	if parsed is types.Map {
+		return wasm_map_key_supported(*parsed.key_type)
+			&& wasm_struct_field_supported(tc, *parsed.value_type, 0)
+	}
+	return false
+}
+
+fn wasm_map_key_supported(typ types.Type) bool {
+	return match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.String {
+			true
+		}
+		else {
+			false
+		}
+	}
+}
+
 // wasm_supported_struct reports whether every field of the named struct has a
 // wasm lowering: a primitive, a string, a pointer (an i32 on this target), or
 // another struct that satisfies the same rule. Structs are walked recursively
@@ -25956,6 +25980,10 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
 		}
+		types.Map {
+			return wasm_map_key_supported(*typ.key_type)
+				&& wasm_struct_field_supported(tc, *typ.value_type, depth)
+		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
 		}
@@ -26000,19 +26028,21 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
 			unsupported_type = tc.resolve_type(id).source_type_id()
 			// Dynamic arrays of primitive elements lower in the wasm backend
-			// (literals, init, index, push, slices, for-in). Anything else
-			// stays gated: maps, fixed arrays, and nested arrays have no wasm
-			// lowering yet, and a silent miscompile would be worse than this
-			// error.
+			// (literals, init, index, push, slices, for-in). Fixed arrays and
+			// nested arrays stay gated: they have no wasm lowering yet, and a
+			// silent miscompile would be worse than this error.
 			if (node.kind == .array_literal || node.kind == .array_init)
 				&& wasm_supported_array_elem(unsupported_type) {
 				unsupported_type = 0
 			}
+			// Maps lower when their key and value types do.
+			if node.kind == .map_init && wasm_supported_map(tc, unsupported_type) {
+				unsupported_type = 0
+			}
 			// Struct literals lower too, when every field has a lowering: the
 			// backend already copies aggregates through pointers and returns
-			// them through the sret slot. Nested structs, strings and pointers
-			// are accepted; arrays, maps, options and results as fields are
-			// not, so a struct holding one stays rejected.
+			// them through the sret slot. Nested structs, strings, pointers,
+			// dynamic arrays of primitives and supported maps are accepted.
 			if node.kind == .struct_init && wasm_supported_struct(tc, unsupported_type) {
 				unsupported_type = 0
 			}
@@ -26020,6 +26050,9 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			callee := a.child_node(&node, 0)
 			if callee.kind == .ident && callee.value == 'new_map' {
 				unsupported_type = tc.resolve_type(id).source_type_id()
+				if wasm_supported_map(tc, unsupported_type) {
+					unsupported_type = 0
+				}
 			}
 			// Runtime auto-formatters need a recursion guard with no wasm body.
 			// Constant array text is folded before this post-transform check.
