@@ -77,10 +77,28 @@ targets = ["spirv"]
 `read_manifest` / `decode_manifest` parse and validate it. Source extensions
 are limited to `.slang` and `.wgsl`.
 
+## Host API
+
+`runtime.v` defines the V-facing runtime concepts: a `Device` wrapping a
+`Backend`, byte-addressed `Buffer`s with explicit `upload`/`download`,
+`Program`s registered from metadata, `Pipeline`s per entry point,
+`CommandBuffer` recording and `Event` completion.
+
+The command buffer validates what it can: a binding must exist in the entry
+point's reflected resources and a buffer must be large enough for the
+resource's `minimum_size`. It records commands; only `Device.submit` hands
+them to the backend.
+
+`software.v` provides `new_software_backend()`, a host-memory backend for
+tests and tooling. It reports `host_memory` but not `execute`, so it rejects
+dispatches instead of pretending to run shaders.
+
 ## Limits
 
-This is the Phase 1 contract only. There is no device, buffer, pipeline or
-dispatch API in this module yet, and reflection is supplied by the shader
-toolchain rather than inferred from the shader source. A program currently
-records at most one artifact per target format, and WGSL sources do not carry
-reflected resource bindings.
+This is an early contract, not a working GPU runtime. There is no real
+hardware backend and no shader execution yet: the software backend only moves
+bytes. Reflection is supplied by the shader toolchain rather than inferred
+from the shader source. A program currently records at most one artifact per
+target format, WGSL sources do not carry reflected resource bindings, and
+Slang reflection is recorded per entry point rather than per target.
+
