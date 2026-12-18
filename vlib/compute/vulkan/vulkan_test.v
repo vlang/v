@@ -577,4 +577,75 @@ $if vulkan ? {
 		pipeline.release()!
 		program.release()!
 	}
+
+	// storage_image_metadata describes a shader that writes one storage image.
+	fn storage_image_metadata(dir string, spirv string) !compute.ProgramMetadata {
+		return compute.ProgramMetadata{
+			schema_version: compute.metadata_schema_version
+			source:         compute.SourceInfo{
+				language: 'slang'
+				compiler: 'slangc'
+			}
+			targets:        [
+				compute.TargetInfo{
+					format:        'spirv'
+					artifact_path: 'storage_image.spv'
+					artifact_hash: sha256.hexhash(os.read_file(spirv)!)
+				},
+			]
+			entry_points:   [
+				compute.EntryPointInfo{
+					name:           'main'
+					stage:          'compute'
+					workgroup_size: [u32(1), 1, 1]
+					resources:      [
+						compute.ResourceInfo{
+							name:         'img'
+							kind:         'texture2D'
+							access:       'readWrite'
+							group_or_set: 0
+							binding:      0
+						},
+					]
+				},
+			]
+			base_dir:       dir
+		}
+	}
+
+	// test_vulkan_storage_image_write dispatches a shader that writes a storage
+	// image and reads the written value back from the texture.
+	fn test_vulkan_storage_image_write() ! {
+		slangc := os.find_abs_path_of_executable('slangc') or {
+			println('compute.vulkan: slangc not found; skipping storage image test')
+			return
+		}
+		dir := os.join_path(os.temp_dir(), 'vulkan_storage_image_${os.getpid()}')
+		os.mkdir_all(dir)!
+		defer {
+			os.rmdir_all(dir) or {}
+		}
+		spirv := compile_shader(slangc, dir, 'storage_image')!
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut program := device.program(storage_image_metadata(dir, spirv)!)!
+		mut pipeline := device.pipeline(program, 'main')!
+		mut texture := device.texture(1, 1, .r32_float)!
+		texture.upload([u8(0), 0, 0, 0])!
+		mut commands := device.command_buffer()
+		commands.begin_compute_pass()!
+		commands.set_pipeline(pipeline)!
+		commands.bind_texture('img', texture)!
+		commands.dispatch([u32(1), 1, 1])!
+		commands.end_compute_pass()!
+		mut event := device.submit(mut commands)!
+		event.wait()!
+		value := bytes_f32(texture.download()!)
+		assert value == 0.5, 'storage image holds ${value}'
+		texture.release()!
+		pipeline.release()!
+		program.release()!
+	}
 }

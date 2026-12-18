@@ -26,6 +26,7 @@ const vk_image_aspect_color_bit = u32(0x1)
 const vk_format_r8g8b8a8_unorm = u32(37)
 const vk_format_r32_sfloat = u32(100)
 const vk_image_layout_undefined = u32(0)
+const vk_image_layout_general = u32(1)
 const vk_image_layout_shader_read_only_optimal = u32(5)
 const vk_image_layout_transfer_src_optimal = u32(6)
 const vk_image_layout_transfer_dst_optimal = u32(7)
@@ -34,6 +35,7 @@ const vk_memory_property_host_visible_bit = u32(0x2)
 const vk_memory_property_host_coherent_bit = u32(0x4)
 const vk_descriptor_type_sampler = u32(0)
 const vk_descriptor_type_sampled_image = u32(2)
+const vk_descriptor_type_storage_image = u32(3)
 const vk_descriptor_type_uniform_buffer = u32(6)
 const vk_descriptor_type_storage_buffer = u32(7)
 const vk_filter_nearest = u32(0)
@@ -820,12 +822,13 @@ pub fn (mut b VulkanBackend) write_texture(id int, data []u8) ! {
 	C.vkCmdCopyBufferToImage(command_buffer, staging.handle, image.image,
 		vk_image_layout_transfer_dst_optimal, 1, &region)
 	image_barrier(command_buffer, image.image, vk_image_layout_transfer_dst_optimal,
-		vk_image_layout_shader_read_only_optimal, vk_pipeline_stage_transfer,
-		vk_pipeline_stage_compute_shader, vk_access_transfer_write, vk_access_shader_read)
+		vk_image_layout_general, vk_pipeline_stage_transfer,
+		vk_pipeline_stage_compute_shader, vk_access_transfer_write,
+		vk_access_shader_read | vk_access_shader_write)
 	b.submit_immediate(command_buffer)!
 	submitted = true
 	C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &command_buffer)
-	image.layout = vk_image_layout_shader_read_only_optimal
+	image.layout = vk_image_layout_general
 	b.images[id] = image
 }
 
@@ -845,13 +848,14 @@ pub fn (b &VulkanBackend) read_texture(id int) ![]u8 {
 			C.vkFreeCommandBuffers(b.device, b.command_pool, 1, &command_buffer)
 		}
 	}
-	restore_stage := if image.layout == vk_image_layout_shader_read_only_optimal {
+	has_contents := image.layout != vk_image_layout_undefined
+	restore_stage := if has_contents {
 		vk_pipeline_stage_compute_shader
 	} else {
 		vk_pipeline_stage_top_of_pipe
 	}
-	restore_access := if image.layout == vk_image_layout_shader_read_only_optimal {
-		vk_access_shader_read
+	restore_access := if has_contents {
+		vk_access_shader_read | vk_access_shader_write
 	} else {
 		u32(0)
 	}
@@ -861,10 +865,10 @@ pub fn (b &VulkanBackend) read_texture(id int) ![]u8 {
 	region := image_copy_region(image)
 	C.vkCmdCopyImageToBuffer(command_buffer, image.image, vk_image_layout_transfer_src_optimal,
 		staging.handle, 1, &region)
-	if image.layout != vk_image_layout_undefined {
+	if has_contents {
 		image_barrier(command_buffer, image.image, vk_image_layout_transfer_src_optimal,
 			image.layout, vk_pipeline_stage_transfer, vk_pipeline_stage_compute_shader,
-			vk_access_transfer_read, vk_access_shader_read)
+			vk_access_transfer_read, vk_access_shader_read | vk_access_shader_write)
 	}
 	buffer_barrier(command_buffer, staging.handle, vk_pipeline_stage_transfer,
 		vk_pipeline_stage_host, vk_access_transfer_write, vk_access_host_read)
@@ -942,13 +946,16 @@ fn (p VulkanPipeline) resource_named(name string) ?VulkanResource {
 	return none
 }
 
-// descriptor_type_for maps a reflected resource kind to a Vulkan descriptor
-// type.
-fn descriptor_type_for(kind string) u32 {
+// descriptor_type_for maps a reflected resource kind and access to a Vulkan
+// descriptor type.
+fn descriptor_type_for(kind string, access string) u32 {
 	if kind.contains('sampler') {
 		return vk_descriptor_type_sampler
 	}
 	if kind.contains('texture') {
+		if access.contains('write') {
+			return vk_descriptor_type_storage_image
+		}
 		return vk_descriptor_type_sampled_image
 	}
 	if kind.contains('uniform') || kind.contains('constant') {
@@ -999,7 +1006,7 @@ pub fn (mut b VulkanBackend) register_pipeline(program_id int, entry string) !in
 	mut bindings := [][]C.VkDescriptorSetLayoutBinding{len: group_count, init: []C.VkDescriptorSetLayoutBinding{}}
 	mut resources := []VulkanResource{cap: entry_info.resources.len}
 	for resource in entry_info.resources {
-		descriptor_type := descriptor_type_for(resource.kind)
+		descriptor_type := descriptor_type_for(resource.kind, resource.access)
 		bindings[resource.group_or_set] << C.VkDescriptorSetLayoutBinding{
 			binding:         u32(resource.binding)
 			descriptorType:  descriptor_type
@@ -1120,6 +1127,7 @@ fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 	mut storage_count := 0
 	mut uniform_count := 0
 	mut sampled_image_count := 0
+	mut storage_image_count := 0
 	mut sampler_count := 0
 	for command in commands {
 		match command.kind {
@@ -1135,6 +1143,8 @@ fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 						uniform_count++
 					} else if resource.descriptor_type == vk_descriptor_type_sampled_image {
 						sampled_image_count++
+					} else if resource.descriptor_type == vk_descriptor_type_storage_image {
+						storage_image_count++
 					} else if resource.descriptor_type == vk_descriptor_type_sampler {
 						sampler_count++
 					} else {
@@ -1167,6 +1177,12 @@ fn (b &VulkanBackend) create_descriptor_pool(commands []compute.Command) !u64 {
 			descriptorCount: u32(sampled_image_count)
 		}
 	}
+	if storage_image_count > 0 {
+		pool_sizes << C.VkDescriptorPoolSize{
+			@type:           vk_descriptor_type_storage_image
+			descriptorCount: u32(storage_image_count)
+		}
+	}
 	if sampler_count > 0 {
 		pool_sizes << C.VkDescriptorPoolSize{
 			@type:           vk_descriptor_type_sampler
@@ -1197,6 +1213,7 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 	mut bound_samplers := map[string]int{}
 	mut used := VulkanRecordedResources{}
 	mut previous_barriers := []C.VkBufferMemoryBarrier{}
+	mut previous_images := []C.VkImageMemoryBarrier{}
 
 	mut dispatched := false
 	for command in commands {
@@ -1295,7 +1312,7 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 					image_names << name
 					image_infos << C.VkDescriptorImageInfo{
 						imageView:   image.view
-						imageLayout: vk_image_layout_shader_read_only_optimal
+						imageLayout: vk_image_layout_general
 					}
 				}
 				for name, sampler_id in bound_samplers {
@@ -1352,7 +1369,8 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 				if dispatched {
 					C.vkCmdPipelineBarrier(command_buffer, vk_pipeline_stage_compute_shader,
 						vk_pipeline_stage_compute_shader, u32(0), u32(0), unsafe { nil },
-						u32(previous_barriers.len), previous_barriers.data, u32(0), unsafe { nil })
+						u32(previous_barriers.len), previous_barriers.data,
+						u32(previous_images.len), previous_images.data)
 				}
 				C.vkCmdBindPipeline(command_buffer, vk_pipeline_bind_point_compute, pipeline.handle)
 				for group in 0 .. pipeline.group_count {
@@ -1373,6 +1391,25 @@ fn (b &VulkanBackend) record_commands(command_buffer voidptr, commands []compute
 						buffer:              info.buffer
 						offset:              0
 						size:                info.range
+					}
+				}
+				previous_images = []C.VkImageMemoryBarrier{cap: bound_textures.len}
+				for _, texture_id in bound_textures {
+					image := b.images[texture_id] or { continue }
+					previous_images << C.VkImageMemoryBarrier{
+						sType:               vk_structure_type_image_memory_barrier
+						srcAccessMask:       vk_access_shader_write
+						dstAccessMask:       vk_access_shader_read | vk_access_shader_write
+						oldLayout:           vk_image_layout_general
+						newLayout:           vk_image_layout_general
+						srcQueueFamilyIndex: vk_queue_family_ignored
+						dstQueueFamilyIndex: vk_queue_family_ignored
+						image:               image.image
+						subresourceRange:    C.VkImageSubresourceRange{
+							aspectMask: vk_image_aspect_color_bit
+							levelCount: 1
+							layerCount: 1
+						}
 					}
 				}
 				dispatched = true
