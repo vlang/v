@@ -10,6 +10,12 @@ fn check_vlibc_os_files(args []string) ! {
 	assert os.exists(path) && os.exists(link)
 	assert !os.exists(missing)
 	assert os.read_bytes(path)! == bytes
+	link_stat := os.stat(link)!
+	assert link_stat.inode == os.stat(path)!.inode, 'stat did not follow the link'
+	assert link_stat.dev == os.lstat(link)!.dev
+	assert link_stat.dev != 0 && link_stat.ctime > 0
+	assert os.lstat(link)!.mode & 0o170000 == 0o120000, 'lstat did not see the link itself'
+	assert link_stat.mode & 0o170000 == 0o100000, 'stat did not see the regular file'
 	assert os.read_file(path)!.bytes() == bytes
 	binary := [u8(97), 0, 98].bytestr()
 	os.write_file(path, binary)!

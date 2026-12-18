@@ -59,6 +59,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	fn C.pthread_create(thread &voidptr, attr voidptr, start voidptr, arg voidptr) int
@@ -107,6 +111,15 @@ $if !i386 {
 	// vlibc_sys_stat64 writes path metadata into the native 64-bit stat layout.
 	pub fn vlibc_sys_stat64(path &u8, buf &MacStat64) VlibcErrno {
 		_, er := sys_call2(mac_nr_stat64, u64(path), u64(buf))
+		if er == 0 {
+			return VlibcErrno.enoerror
+		}
+		return unsafe { VlibcErrno(er) }
+	}
+
+	// vlibc_sys_lstat64 writes symlink metadata into the native 64-bit stat layout.
+	pub fn vlibc_sys_lstat64(path &u8, buf &MacStat64) VlibcErrno {
+		_, er := sys_call2(mac_nr_lstat64, u64(path), u64(buf))
 		if er == 0 {
 			return VlibcErrno.enoerror
 		}
@@ -438,8 +451,21 @@ $if !i386 {
 	// ---- file ----
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_follow(path, true)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_follow(path, false)
+	}
+
+	fn vlibc_stat_follow(path string, follow bool) (VlibcStat, VlibcErrno) {
 		mut raw := MacStat64{}
-		e := vlibc_sys_stat64(path.str, &raw)
+		e := if follow {
+			vlibc_sys_stat64(path.str, &raw)
+		} else {
+			vlibc_sys_lstat64(path.str, &raw)
+		}
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -452,6 +478,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = u32(raw.nlink)
 		s.blksize = u32(raw.blksize)
+		s.dev = u64(u32(raw.dev))
+		s.rdev = u64(u32(raw.rdev))
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 
