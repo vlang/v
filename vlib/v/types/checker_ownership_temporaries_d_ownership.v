@@ -954,8 +954,10 @@ pub fn (tc &TypeChecker) ownership_lowered_string_is_fresh(name string) bool {
 		return os.real_path(declared_file) == os.real_path(expected_file)
 	}
 	normalized := name.replace('__', '.')
+	// `[]string.str` and `v_map_str` (the C helper behind the str() of a map)
+	// build their result in a new string.
 	return normalized in ['string.plus', 'string.clone', 'string.str', 'strconv.format_int',
-		'strconv.format_uint']
+		'strconv.format_uint', '[]string.str', 'v_map_str']
 		|| (normalized.ends_with('.str') && ownership_primitive_string_receiver(normalized.all_before_last('.')))
 }
 
