@@ -4522,7 +4522,7 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 				text = if g > 0 { units.extern_texts[e] } else { units.define_texts[e] }
 			}
 		}
-		if g > 0 && text.contains('_IMPL') {
+		if g > 0 && (text.contains('_IMPL') || text.contains('.c"')) {
 			text = fastc_without_implementation_defines(text)
 		}
 		out.write_string(text)
@@ -4568,8 +4568,9 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 
 // fastc_without_implementation_defines drops `#define NAME_IMPL` and `#define
 // NAME_IMPLEMENTATION` lines, which make a single-header library such as sokol_app.h
-// define its functions. Only the first unit defines them; the other units see the
-// header's declarations and link against the first.
+// define its functions, and includes of C source files such as `sokol_v_post.c`. Only the
+// first unit defines those functions; the other units see the headers' declarations and
+// link against the first.
 fn fastc_without_implementation_defines(text string) string {
 	mut out := strings.new_builder(text.len)
 	for line in text.split_into_lines() {
@@ -4581,6 +4582,8 @@ fn fastc_without_implementation_defines(text string) string {
 				if name.ends_with('_IMPL') || name.ends_with('_IMPLEMENTATION') {
 					continue
 				}
+			} else if directive.starts_with('include') && directive.ends_with('.c"') {
+				continue
 			}
 		}
 		out.write_string(line)

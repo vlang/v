@@ -218,8 +218,9 @@ fn main() {
 }
 
 // Linux sokol builds select sokol_app.h's implementation with `#define SOKOL_APP_IMPL`.
-// Only the first C unit keeps it, so the other units do not define sokol's functions again.
+// Only the first C unit keeps it and the include of sokol_v_post.c, so the other units do not
+// define sokol's functions again.
 fn test_fastc_later_units_drop_implementation_defines() {
-	head := '#define SOKOL_GLCORE 1\n#define SOKOL_APP_IMPL\n# define STB_IMAGE_IMPLEMENTATION\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n'
-	assert fastc_without_implementation_defines(head) == '#define SOKOL_GLCORE 1\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n'
+	head := '#define SOKOL_GLCORE 1\n#define SOKOL_APP_IMPL\n# define STB_IMAGE_IMPLEMENTATION\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n#include "/v/vlib/sokol/c/sokol_v_post.h"\n#include "/v/vlib/sokol/c/sokol_v_post.c"\n'
+	assert fastc_without_implementation_defines(head) == '#define SOKOL_GLCORE 1\n#include "sokol_app.h"\n#define SOKOL_APP_IMPL_INCLUDED_NOTE 1\n#include "/v/vlib/sokol/c/sokol_v_post.h"\n'
 }
