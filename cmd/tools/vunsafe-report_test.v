@@ -51,3 +51,19 @@ fn test_unsafe_report_is_a_v_command() {
 	assert res.exit_code == 0, res.output
 	assert res.output.contains('v unsafe-report'), res.output
 }
+
+fn test_unsafe_report_gates() {
+	root := write_project('gates', {
+		'main.v': 'module main\n\nfn f(p &int) int {\n\treturn unsafe { *p }\n}\n'
+	})!
+	denied := os.exec([@VEXE, 'unsafe-report', '--deny', 'unsafe', root])
+	assert denied.exit_code == 1, denied.output
+	not_denied := os.exec([@VEXE, 'unsafe-report', '--deny', 'asm', root])
+	assert not_denied.exit_code == 0, not_denied.output
+	budget := os.exec([@VEXE, 'unsafe-report', '--max', '0', root])
+	assert budget.exit_code == 1, budget.output
+	fits := os.exec([@VEXE, 'unsafe-report', '--max', '1', root])
+	assert fits.exit_code == 0, fits.output
+	unknown := os.exec([@VEXE, 'unsafe-report', '--deny', 'nope', root])
+	assert unknown.exit_code == 2, unknown.output
+}

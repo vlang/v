@@ -15,6 +15,7 @@ import v.scanner
 import v.token
 
 const count_width = 7
+const categories = ['unsafe', 'ffi', 'asm', 'daa', 'include']
 
 // FileStat holds the counts of one scanned file.
 struct FileStat {
@@ -177,6 +178,18 @@ fn build_report(paths []string) !Report {
 	return report
 }
 
+// category_count returns the total of one category.
+fn category_count(totals Totals, category string) int {
+	return match category {
+		'unsafe' { totals.unsafe_count }
+		'ffi' { totals.c_calls }
+		'asm' { totals.asm_count }
+		'daa' { totals.direct_array_access }
+		'include' { totals.c_includes }
+		else { 0 }
+	}
+}
+
 // pad_right appends spaces to `text` up to `width`.
 fn pad_right(text string, width int) string {
 	if text.len >= width {
@@ -234,6 +247,8 @@ The counts are lexical (tokens), so the report also works on code that does not 
 	show_help := fp.bool('help', `h`, false, 'Show this help.')
 	as_json := fp.bool('json', `j`, false, 'Print the report as JSON.')
 	fail := fp.bool('fail', `f`, false, 'Exit with code 1 when any finding is reported.')
+	max_findings := fp.int('max', `m`, -1, 'Exit with code 1 when more than this many findings are reported.')
+	deny := fp.string('deny', `d`, '', 'Comma separated categories that must stay at zero: ${categories.join(', ')}.')
 	paths := fp.finalize() or {
 		eprintln('v unsafe-report: ${err.msg()}')
 		exit(1)
@@ -241,6 +256,13 @@ The counts are lexical (tokens), so the report also works on code that does not 
 	if show_help {
 		println(fp.usage())
 		return
+	}
+	deny_categories := if deny == '' { []string{} } else { deny.split(',').map(it.trim_space()) }
+	for category in deny_categories {
+		if category !in categories {
+			eprintln('v unsafe-report: unknown category `${category}`; expected one of: ${categories.join(', ')}')
+			exit(2)
+		}
 	}
 	scan_paths := if paths.len == 0 { ['.'] } else { paths }
 	report := build_report(scan_paths) or {
@@ -252,7 +274,22 @@ The counts are lexical (tokens), so the report also works on code that does not 
 	} else {
 		print_report(report)
 	}
+	mut gate_failed := false
 	if fail && report.totals.total > 0 {
+		gate_failed = true
+	}
+	if max_findings >= 0 && report.totals.total > max_findings {
+		eprintln('v unsafe-report: ${report.totals.total} finding(s) exceed the maximum of ${max_findings}')
+		gate_failed = true
+	}
+	for category in deny_categories {
+		count := category_count(report.totals, category)
+		if count > 0 {
+			eprintln('v unsafe-report: denied category `${category}` has ${count} finding(s)')
+			gate_failed = true
+		}
+	}
+	if gate_failed {
 		exit(1)
 	}
 }

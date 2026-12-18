@@ -8830,7 +8830,9 @@ Paths can be files or directories; directories are searched recursively for
 `.v` and `.vsh` files, and hidden directories are skipped. The counts are
 lexical, taken from the token stream, so the report also works on code that
 does not compile. `-j` prints JSON, and `-f` exits with code 1 when anything is
-reported, which is what a CI check wants. The report points a reviewer at the
+reported, which is what a CI check wants. `-m N` caps the total number of
+findings, and `-d unsafe,ffi,asm,daa,include` keeps the chosen categories at
+zero; both exit with code 1 when violated. The report points a reviewer at the
 files worth reading; it is not a proof that they are safe.
 
 ### Call tracing

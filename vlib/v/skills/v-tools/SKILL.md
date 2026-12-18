@@ -35,6 +35,8 @@ v-mcp.
 v unsafe-report vlib/v       # per-file counts, worst files first
 v unsafe-report -j vlib/v    # the same report as JSON
 v unsafe-report -f vlib/v    # exit 1 when anything is reported
+v unsafe-report -d ffi,asm vlib/v  # exit 1 when a chosen category is non-zero
+v unsafe-report -m 100 vlib/v     # exit 1 above a total budget
 ```
 
 It counts tokens, not types: `unsafe`, `C.` calls, `asm`,
