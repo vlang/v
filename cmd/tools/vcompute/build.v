@@ -223,6 +223,10 @@ fn copy_tree(source string, target string) ! {
 // schema allows one artifact per format.
 fn build_slang_program(program compute.ProgramSpec, source_path string, program_dir string,
 	opts BuildOptions) !compute.ProgramMetadata {
+	if program.entries.len > 1 {
+		return error('program ${program.name}: a Slang program supports one entry point; ' +
+			'split them into separate programs')
+	}
 	slangc := resolve_tool(opts.slangc, 'SLANGC', 'slangc', '--slangc')!
 	version := tool_version(slangc, ['-version'])!
 	mut reflections := map[string]string{}

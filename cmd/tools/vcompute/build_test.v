@@ -117,3 +117,17 @@ fn test_cache_directory_changes_with_source() ! {
 	})
 	assert disabled == ''
 }
+
+fn test_slang_program_rejects_multiple_entry_points() {
+	spec := compute.ProgramSpec{
+		name:    'add'
+		source:  'add.slang'
+		entries: ['main', 'helper']
+		targets: ['spirv']
+	}
+	if _ := build_slang_program(spec, 'add.slang', '.', BuildOptions{}) {
+		assert false, 'a multi-entry Slang program was accepted'
+	} else {
+		assert err.msg().contains('supports one entry point')
+	}
+}
