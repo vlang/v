@@ -18,3 +18,5 @@ v -b js -o examples/web/capabilities.js examples/web/capabilities.v
 ```
 
 The examples are also smoke-tested against WebGPU, the WebGL2 fallback, and OPFS.
+
+For the WASM + JS + WebGPU connector, see [hybrid/](hybrid/).
