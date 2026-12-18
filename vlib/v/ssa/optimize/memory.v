@@ -201,7 +201,7 @@ fn optimize_memory(mut m ssa.Module) {
 		field_off:  []i64{len: m.values.len}
 		field_size: []int{len: m.values.len}
 	}
-	mut incoming := map[int][]MemoryEntry{}
+	mut outgoing := map[int][]MemoryEntry{}
 	mut known := []MemoryEntry{cap: memory_tracked_addresses}
 	mut pending := []MemoryEntry{cap: memory_tracked_addresses}
 	mut dead := []ssa.ValueID{}
@@ -211,24 +211,21 @@ fn optimize_memory(mut m ssa.Module) {
 			continue
 		}
 		memory_roots(m, fi, mut roots)
-		incoming.clear()
-		// A single-predecessor block inherits what its predecessor knows, so
-		// visit every block after its immediate dominator, not in layout order
-		// (which can place a successor first).
-		order := dominator_preorder(m, fi)
+		outgoing.clear()
+		// A block inherits what all its predecessors know at their ends, so
+		// visit blocks in reverse postorder, not in layout order (which can
+		// place a successor first). A loop header's back edge comes later and
+		// leaves it nothing to inherit.
+		order := memory_block_order(m, fi)
 		for blk_id in order {
 			known.clear()
-			if entries := incoming[blk_id] {
-				known << entries
+			if m.target.arch == 'arm64' && blk_id != int(m.funcs[fi].blocks[0]) {
+				memory_join_known(m, blk_id, &outgoing, mut known)
 			}
 			pending.clear()
 			optimize_memory_block(mut m, blk_id, &roots, mut known, mut pending, mut dead, mut dead_flag)
-			if m.target.arch == 'arm64' && known.len > 0 {
-				for succ in m.blocks[blk_id].succs {
-					if succ != m.funcs[fi].blocks[0] && m.blocks[succ].preds.len == 1 {
-						incoming[succ] = known.clone()
-					}
-				}
+			if m.target.arch == 'arm64' {
+				outgoing[blk_id] = known.clone()
 			}
 		}
 		// Forwarding can leave a slot's loads without uses: only loads that are
@@ -416,9 +413,46 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 	}
 }
 
-// dominator_preorder lists a function's blocks so that each comes after its
-// immediate dominator. Blocks the tree does not reach keep layout order.
-fn dominator_preorder(m &ssa.Module, fi int) []int {
+// memory_join_known fills `known` with the entries every predecessor of
+// `blk_id` holds at its end with the same value. A value available at the end
+// of every predecessor is defined in a block that dominates them all, so it
+// dominates the join too. A predecessor not visited yet (a back edge) knows
+// nothing.
+fn memory_join_known(m &ssa.Module, blk_id int, outgoing &map[int][]MemoryEntry, mut known []MemoryEntry) {
+	preds := m.blocks[blk_id].preds
+	if preds.len == 0 {
+		return
+	}
+	first := outgoing[int(preds[0])] or { return }
+	for entry in first {
+		mut everywhere := true
+		for i in 1 .. preds.len {
+			other := outgoing[int(preds[i])] or { return }
+			if !memory_has_entry(other, entry) {
+				everywhere = false
+				break
+			}
+		}
+		if everywhere {
+			known << entry
+		}
+	}
+}
+
+fn memory_has_entry(entries []MemoryEntry, entry MemoryEntry) bool {
+	for e in entries {
+		if e.address == entry.address && e.value == entry.value {
+			return true
+		}
+	}
+	return false
+}
+
+// memory_block_order lists a function's blocks in reverse postorder: each
+// block comes after its immediate dominator and after every predecessor that
+// does not reach it through a back edge. Blocks the walk does not reach keep
+// layout order at the end.
+fn memory_block_order(m &ssa.Module, fi int) []int {
 	blocks := m.funcs[fi].blocks
 	mut order := []int{cap: blocks.len}
 	if m.target.arch != 'arm64' || blocks.len == 0 {
@@ -428,18 +462,30 @@ fn dominator_preorder(m &ssa.Module, fi int) []int {
 		return order
 	}
 	mut seen := map[int]bool{}
+	mut post := []int{cap: blocks.len}
 	mut stack := [int(blocks[0])]
+	mut next_succ := [0]
+	seen[int(blocks[0])] = true
 	for stack.len > 0 {
-		b := stack.pop()
-		if seen[b] {
+		top := stack.len - 1
+		b := stack[top]
+		succs := m.blocks[b].succs
+		if next_succ[top] < succs.len {
+			s := int(succs[next_succ[top]])
+			next_succ[top]++
+			if !seen[s] {
+				seen[s] = true
+				stack << s
+				next_succ << 0
+			}
 			continue
 		}
-		seen[b] = true
-		order << b
-		children := m.blocks[b].dom_tree
-		for i := children.len - 1; i >= 0; i-- {
-			stack << int(children[i])
-		}
+		post << b
+		stack.delete_last()
+		next_succ.delete_last()
+	}
+	for i := post.len - 1; i >= 0; i-- {
+		order << post[i]
 	}
 	for b in blocks {
 		if !seen[int(b)] {
