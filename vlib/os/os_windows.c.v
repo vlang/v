@@ -1732,10 +1732,14 @@ pub fn (mut f File) close() {
 		return
 	}
 	f.is_opened = false
-	cfile := f.cfile
-	f.cfile = unsafe { nil }
-	C.fflush(cfile)
-	C.fclose(cfile)
+	$if freestanding {
+		bf_close(f.fd)
+	} $else {
+		cfile := f.cfile
+		f.cfile = unsafe { nil }
+		C.fflush(cfile)
+		C.fclose(cfile)
+	}
 }
 
 pub struct ExceptionRecord {
