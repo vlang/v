@@ -31162,6 +31162,7 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 	}
 	mut result := flat.empty_node
 	for i in 0 .. n_conds {
+		pending_start := t.pending_stmts.len
 		cond_val_id := t.child(branch, i)
 		cond_val := t.node_value(cond_val_id)
 		variant_name_type := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or { u32(0) }
@@ -31179,6 +31180,17 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 		}
 		if result < 0 {
 			result = cmp
+		} else if t.pending_stmts.len > pending_start {
+			// A case expression can materialize a value before its comparison.
+			// Run that setup only if none of the earlier cases matched.
+			mut setup := t.take_pending_since(pending_start)
+			matched := t.new_temp('match_case')
+			t.pending_stmts << t.make_decl_assign_typed(matched, result, flat.source_type_bool)
+			result = t.make_ident_typed(matched, flat.source_type_bool)
+			setup << t.make_named_assign(matched, cmp)
+			unmatched := t.make_prefix(.not, result)
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched,
+				t.make_block_skip_scope_drops(setup), t.make_empty())
 		} else {
 			result = t.add_binary(result, cmp, Node{ kind: .infix, op: .logical_or })
 		}

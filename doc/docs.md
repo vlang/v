@@ -2911,7 +2911,8 @@ match os {
 
 A match statement is a shorter way to write a sequence of `if - else` statements.
 When a matching branch is found, the following statement block will be run.
-The else branch will be run when no other branches match.
+The else branch will be run when no other branches match. Comma-separated case values are
+checked in order and evaluation stops when one matches.
 
 The subject of `match` is a full expression; parentheses may enclose only part of it.
 Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
