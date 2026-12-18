@@ -5168,6 +5168,7 @@ amount := Decimal(0.0)
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
 Flag enum initializers specify bit positions and must be known to the V compiler at compile time;
 Integer casts of known V enum values can supply these positions; C enum constants cannot.
+A reflected flag member compares like the corresponding named member, including at the high bit.
 
 Methods on an ordinary enum keep their definitions even when another module declares a
 flag enum with the same type name.
