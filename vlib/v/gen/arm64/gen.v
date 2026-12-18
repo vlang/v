@@ -1046,21 +1046,24 @@ fn (mut g Gen) rotate_loops(mut order []int) {
 	}
 }
 
-// can_copy_loop_test reports whether a jump to `header` can be replaced by a
-// copy of its code: a rotated loop test of at most 12 instructions, one of
-// whose successors is the block placed next. Running the copy is the same as
-// running the test, so the jump into the loop and the copied test end in the
-// same registers and stack slots.
-fn (g &Gen) can_copy_loop_test(header int) bool {
-	if header !in g.rotated_body {
+// arm64_join_copy_max limits the blocks other than loop tests that a jump
+// is replaced with.
+const arm64_join_copy_max = 4
+
+// can_copy_jump_target reports whether a jump to `header` can be replaced by a
+// copy of its code: a rotated loop test of at most 12 instructions, or
+// another block of at most `arm64_join_copy_max`, ending in a conditional
+// branch with one successor placed next. Running the copy is the same as
+// running the block, so its values end in the same registers and stack
+// slots, and the jump disappears without adding one.
+fn (g &Gen) can_copy_jump_target(header int) bool {
+	ids := g.m.blocks[header].instrs
+	limit := if header in g.rotated_body { 12 } else { arm64_join_copy_max }
+	if ids.len == 0 || ids.len > limit {
 		return false
 	}
 	left, right := g.regalloc_successors(header)
 	if g.fallthrough_block != left && g.fallthrough_block != right {
-		return false
-	}
-	ids := g.m.blocks[header].instrs
-	if ids.len == 0 || ids.len > 12 {
 		return false
 	}
 	for i, id in ids {
@@ -2732,10 +2735,11 @@ fn (mut g Gen) gen_instr(val_id int) {
 			target_blk := int(instr.operands[0])
 			g.emit_phi_edge_copies(instr.block, target_blk)
 			if target_blk != g.fallthrough_block {
-				if g.can_copy_loop_test(target_blk) {
+				if g.can_copy_jump_target(target_blk) {
 					// Enter a rotated loop through a copy of its test, as LLVM
-					// guards a rotated loop: branch past the loop or fall into
-					// the body instead of jumping to the test after it.
+					// guards a rotated loop, and copy a small join that only
+					// branches (LLVM's tail duplication): branch on instead
+					// of jumping to the block.
 					g.gen_block_body(target_blk)
 				} else {
 					g.emit_branch_to_block(target_blk)

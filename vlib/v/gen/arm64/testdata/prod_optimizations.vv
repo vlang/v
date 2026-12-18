@@ -311,6 +311,16 @@ fn guard_loops(s string, xs []int) string {
 	return '${i} ${j} ${sum} ${k}'
 }
 
+// Both arms of the `if` end in a copy of the join's test instead of a jump.
+@[noinline]
+fn join_test(a int, b int) int {
+	x := if a > b { a - b } else { b - a + 1 }
+	if x > 3 {
+		return x * 2
+	}
+	return -x
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -425,4 +435,5 @@ fn main() {
 	}
 	println('${oa.kind_plus_val(1)} ${oa.kind_plus_val(5)} ${oa.kind_plus_val(-1)}')
 	println('${guard_loops('', [])} ${guard_loops('12a', [3, 4, -1, 5])} ${guard_loops('x', [-1])}')
+	println('${join_test(10, 2)} ${join_test(2, 10)} ${join_test(1, 2)} ${join_test(3, 2)}')
 }
