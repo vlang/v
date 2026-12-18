@@ -13,7 +13,7 @@ fn C.GetHandleInformation(hObject voidptr, lpdwFlags voidptr) bool
 
 // The hooks wrap three calls of the generated code: the TLS handshake, which can then be told to
 // ask for a retry, closesocket, whose failures are counted, and WSASocketW, which can be told
-// to refuse a socket.
+// to refuse a socket and remembers the sockets it made.
 #include "@VMODROOT/vlib/net/mbedtls/testdata/client_socket_windows_hooks.h"
 
 fn C.v_mbedtls_test_ask_for_retries(ssl &C.mbedtls_ssl_context, code int, times int)
@@ -21,6 +21,15 @@ fn C.v_mbedtls_test_retries_not_asked_yet() int
 fn C.v_mbedtls_test_failed_close_count() int
 fn C.v_mbedtls_test_refuse_sockets(times int)
 fn C.v_mbedtls_test_sockets_not_refused_yet() int
+fn C.v_mbedtls_test_open_socket_count() int
+
+fn testsuite_begin() {
+	// A collection suspends the other threads. Seen with tcc: it suspended one that was inside
+	// the C runtime's calloc, which mbedtls uses, and then waited for the heap lock that this
+	// thread held, so the test hung until the test runner ended it. Nothing here needs a
+	// collection.
+	gc_disable()
+}
 
 fn is_inheritable(handle int) bool {
 	mut flags := u32(0)
@@ -28,17 +37,10 @@ fn is_inheritable(handle int) bool {
 	return flags & u32(C.HANDLE_FLAG_INHERIT) != 0
 }
 
-// open_socket_count counts the sockets among the handles of this process.
+// open_socket_count counts the open sockets among those that V code of this process made, which
+// includes the ones that SSLConn.dial makes on Windows.
 fn open_socket_count() int {
-	mut count := 0
-	for handle := 4; handle < 20_000; handle += 4 {
-		mut typ := i32(0)
-		mut size := u32(sizeof(typ))
-		if C.getsockopt(handle, C.SOL_SOCKET, C.SO_TYPE, voidptr(&typ), &size) == 0 {
-			count++
-		}
-	}
-	return count
+	return C.v_mbedtls_test_open_socket_count()
 }
 
 // free_port returns a port of the loopback address of `family`, that nothing listens on.

@@ -59,7 +59,7 @@ fn watch_client_socket(mut listener net.TcpListener) !ClientSocketReport {
 			client_sockets = sockets
 		}
 		20 * time.second {
-			return error('looking at the socket handles did not end; this happened when the client socket was made without WSA_FLAG_OVERLAPPED')
+			return error('looking at the socket handles did not end: a socket call blocks on a handle that has a read pending in another thread, as on a client socket made without WSA_FLAG_OVERLAPPED')
 		}
 	}
 	mut child := os.new_process(os.join_path(os.getenv('SystemRoot'), 'System32', 'ping.exe'))
