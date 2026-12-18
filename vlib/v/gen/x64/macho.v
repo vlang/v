@@ -254,31 +254,45 @@ pub fn write_macho_from_elf(e &elf.ElfObject, path string) {
 	mo.str_data = e.rodata.clone() // strings live in .rodata (shndx 3)
 	mo.data_data = e.data_data.clone()
 
+	// ELF values are section-relative; Mach-O sections are laid out as
+	// __text @0, __cstring @text_len, __data @text_len + cstring_len.
+	text_len := e.text_data.len
+	cstring_base := u64(text_len)
+	data_base := u64(text_len + e.rodata.len)
+
 	// Symbols: prepend leading underscore for Mach-O; map sections.
-	for sym in e.symbols {
+	mut sym_map := []int{len: e.symbols.len, init: -1}
+	for i, sym in e.symbols {
 		if sym.name == '' {
 			continue
 		}
 		name := '_' + sym.name
 		mut sect := u8(0)
+		mut value := sym.value
 		if sym.shndx == 1 {
 			sect = 1
 		} else if sym.shndx == 3 {
 			sect = 2
+			value += cstring_base
 		} else if sym.shndx == 2 {
 			sect = 3
+			value += data_base
 		}
 		is_ext := sym.shndx == 0
 		if is_ext {
-			mo.add_undefined(name)
+			sym_map[i] = mo.add_undefined(name)
 		} else {
-			mo.add_symbol(name, sym.value, true, sect)
+			sym_map[i] = mo.add_symbol(name, value, true, sect)
 		}
 	}
 
 	// Relocations: map ELF types to Mach-O x86_64 types.
 	for r in e.text_relocs {
-		sym_idx := int(r.info >> 32)
+		elf_idx := int(r.info >> 32)
+		if elf_idx >= sym_map.len || sym_map[elf_idx] < 0 {
+			continue
+		}
+		sym_idx := sym_map[elf_idx]
 		etype := int(r.info & 0xffffffff)
 		mut mtype := x86_64_reloc_signed
 		if etype == 4 { // R_X86_64_PLT32
