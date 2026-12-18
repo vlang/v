@@ -844,15 +844,21 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 	k, index := parse_array_key(key[0])
 
 	if k == '' {
-		a := value as []ast.Value
-		ast_value = a[index] or { return null }
+		if value is []ast.Value {
+			ast_value = value[index] or { return null }
+		} else {
+			return null
+		}
 	}
 
 	if value is map[string]ast.Value {
 		ast_value = value[k] or { return null }
 		if index > -1 {
-			a := ast_value as []ast.Value
-			ast_value = a[index] or { return null }
+			if ast_value is []ast.Value {
+				ast_value = ast_value[index] or { return null }
+			} else {
+				return null
+			}
 		}
 	}
 
@@ -864,7 +870,7 @@ fn (d Doc) value_(value ast.Value, key []string) Any {
 			return d.value_(ast_value, key[1..])
 		}
 		else {
-			return ast_to_any(value)
+			return null
 		}
 	}
 }
