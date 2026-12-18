@@ -2162,11 +2162,36 @@ fn (mut t Transformer) lower_or_expr_to_stmt(node Node) {
 	not_ok := t.make_prefix(.not, t.make_named_selector(opt_tmp, 'ok', flat.source_type_bool))
 	else_block := t.make_or_else_block(node.value, t.lower_or_body_to_stmts(body_id, '', u32(0),
 		node.value, opt_tmp))
-	if_stmt := t.make_if(not_ok, else_block, t.make_empty())
+	ok_block := if drop := t.discarded_or_value_drop(expr_id, opt_tmp) {
+		t.make_block_skip_scope_drops([drop])
+	} else {
+		t.make_empty()
+	}
+	if_stmt := t.make_if(not_ok, else_block, ok_block)
 
 	t.pending_stmts = outer_pending
 	t.pending_stmts << prelude
 	t.pending_stmts << if_stmt
+}
+
+// discarded_or_value_drop frees the value of a `f() or { ... }` statement under
+// -autofree, when f returns storage that it owns. Nothing else can free the value,
+// because the statement discards it.
+fn (mut t Transformer) discarded_or_value_drop(expr_id NodeId, opt_tmp string) ?NodeId {
+	if isnil(t.tc) || !t.tc.autofree_mode || t.cur_fn_manualfree || !t.valid_node_id(expr_id)
+		|| t.node_value(expr_id).kind != .call {
+		return none
+	}
+	_, value_type := t.or_expr_types(expr_id, 0)
+	if !is_nonvoid_type(value_type)
+		|| !t.tc.ownership_type_requires_destruction(t.tc.parse_type(value_type)) {
+		return none
+	}
+	name := t.tc.resolved_call_name(expr_id) or { '' }
+	if !t.tc.ownership_discarded_call_is_owned(expr_id, name) {
+		return none
+	}
+	return t.make_call_stmt('drop_owned', [t.make_named_selector(opt_tmp, 'value', value_type)])
 }
 
 fn (mut t Transformer) mark_optional_source_expr_type(expr NodeId, typ_id u32) {
