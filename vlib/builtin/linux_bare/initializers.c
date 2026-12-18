@@ -18,29 +18,17 @@ extern v_bare_finalizer __fini_array_end[] __attribute__((weak));
 
 static int v_bare_preinitialized, v_bare_startup_running;
 static v_bare_finalizer v_bare_loader_fini;
-#if !defined(__i386__)
-/* The i386 bring-up has no thread-pointer or environment runtime yet. A
- * single-threaded program declares no thread-local variables, so it has no
- * PT_TLS image to initialize, and its environment is read from the initial
- * stack only by code that the i386 runtime does not provide. */
 extern void v_bare_tls_init(void *);
-#endif
 
 /* The ELF loader calls the main preinit array before DSO constructors. Those
  * constructors already need the process environment and V's TLS ownership. */
 static void v_bare_preinitialize(int argc, char **argv, char **envp) {
-#if !defined(__i386__)
     extern void v_freestanding_program_names(int32_t, uintptr_t);
     v_freestanding_program_names(argc, (uintptr_t)argv);
     if (!v_bare_startup_running) {
         v_freestanding_environment_startup(envp);
         v_bare_tls_init((uintptr_t *)argv - 1);
     }
-#else
-    (void)argc;
-    (void)argv;
-    (void)envp;
-#endif
     v_bare_preinitialized = 1;
 }
 __attribute__((used, section(".preinit_array")))
@@ -168,18 +156,14 @@ void *v_bare_loader_tls_allocate(void **thread_pointer, size_t *mapping_size) {
 #endif
 
 void v_bare_run_initializers(int argc, char **argv, void (*loader_fini)(void)) {
-#if !defined(__i386__)
     extern void v_freestanding_program_names(int32_t, uintptr_t);
     v_freestanding_program_names(argc, (uintptr_t)argv);
-#endif
     int loaded = v_bare_preinitialized;
     v_bare_startup_running = 1;
     if (loaded) v_bare_loader_fini = loader_fini;
     char **envp = argv + argc + 1;
     extern char **environ;
-#if !defined(__i386__)
     if (!loaded) v_freestanding_environment_startup(envp);
-#endif
     if (!loaded && __preinit_array_start != NULL && __preinit_array_end != NULL) {
         for (v_bare_initializer *entry = __preinit_array_start;
              entry != __preinit_array_end; ++entry) {
