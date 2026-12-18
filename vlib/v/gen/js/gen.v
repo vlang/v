@@ -675,8 +675,12 @@ fn (mut g Gen) emit_fn(idx int, node flat.Node, module_ string) {
 		}
 	}
 	if g.enable_doc {
-		// TODO: emit preceding V doc comments verbatim above the synthesized
-		// block; `FlatAst.comments` retains them for vfmt (see `v.gen.v`).
+		// Keep the V doc comments above the synthesized block.
+		for comment in g.leading_doc_comments(node) {
+			for line in comment.split_into_lines() {
+				g.writeln(line)
+			}
+		}
 		g.doc.gen_fn(name, params, js_type(flat.source_type_name(node.typ)),
 			g.decl_is_deprecated(idx))
 		g.sync_doc_lines()
@@ -701,6 +705,52 @@ fn (mut g Gen) emit_fn(idx int, node flat.Node, module_ string) {
 // `@[deprecated]` attribute, which the parser mirrors onto the node.
 fn (g &Gen) decl_is_deprecated(idx int) bool {
 	return g.a.nodes[idx].is_deprecated()
+}
+
+// leading_doc_comments returns the source comments written directly above a
+// declaration, so its synthesized JSDoc can keep the author's text. The parser
+// collects comments for js/ts builds; the gap test stops at a blank line, at
+// code, or at a comment that does not start its line.
+fn (g &Gen) leading_doc_comments(node flat.Node) []string {
+	mut result := []string{}
+	source := g.a.source_texts[node.pos.id] or { return result }
+	mut cursor := int(node.pos.offset)
+	mut candidates := []flat.Comment{}
+	for comment in g.a.comments {
+		if comment.pos.id == node.pos.id && int(comment.pos.end) <= cursor {
+			candidates << comment
+		}
+	}
+	mut leading := []string{}
+	for i := candidates.len - 1; i >= 0; i-- {
+		comment := candidates[i]
+		start := int(comment.pos.offset)
+		end := int(comment.pos.end)
+		if start < 0 || end > source.len || end > cursor {
+			break
+		}
+		// A declaration's position starts at its name, so measure to the
+		// start of its line: only whitespace may sit between it and the
+		// comment above (one newline, no blank line).
+		next_line_start := source[..cursor].last_index_u8(`\n`) + 1
+		if end > next_line_start {
+			break
+		}
+		gap := source[end..next_line_start]
+		if gap.trim_space() != '' || gap.count('\n') > 1 {
+			break
+		}
+		line_start := source[..start].last_index_u8(`\n`) + 1
+		if source[line_start..start].trim_space() != '' {
+			break
+		}
+		leading << comment.text.trim_right('\n')
+		cursor = start
+	}
+	for i := leading.len - 1; i >= 0; i-- {
+		result << leading[i]
+	}
+	return result
 }
 
 // fn_js_name mangles a candidate to its JavaScript name: plain for main,

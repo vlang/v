@@ -210,6 +210,28 @@ fn main() {
 	assert source.contains('@deprecated'), source
 }
 
+fn test_js_backend_keeps_leading_doc_comments() {
+	root := js_new_fixture_root('doc_comments')!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	program := js_write_fixture(root, 'doc.v', '// add sums two numbers.
+fn add(a int, b int) int {
+	return a + b
+}
+
+fn main() {
+	println(add(1, 2))
+}
+')!
+	output := os.join_path(root, 'doc.js')
+	code, message, _ := js_compile(program, output)
+	assert code == 0, message
+	source := os.read_file(output)!
+	assert source.contains('// add sums two numbers.'), source
+	assert source.contains('@function add'), source
+}
+
 fn test_js_backend_sourcemap_embeds_the_source() {
 	root := js_new_fixture_root('sourcemap')!
 	defer {
