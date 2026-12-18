@@ -209,8 +209,15 @@ fn test_parse_file_missing_is_an_error() {
 	}
 }
 
+struct OptionalArrayItem {
+	x int
+}
+
 struct OptionalArray {
-	list ?[]int
+	list    ?[]int
+	items   ?[]OptionalArrayItem
+	nested  ?[][]OptionalArrayItem
+	strings ?[]string
 }
 
 // An optional array payload survives an encode/decode round trip.
@@ -221,6 +228,18 @@ fn test_optional_array_payload() {
 	assert decoded.list? == [1, 2]
 	assert toml.decode[OptionalArray]('list = []')!.list? == []int{}
 	assert toml.decode[OptionalArray]('other = 1')!.list == none
+	// Optional arrays of structs, of arrays of structs and of strings.
+	with_items := toml.decode[OptionalArray]('items = [{x = 1}, {x = 2}]\nnested = [[{x = 3}], []]\nstrings = ["a", "b"]')!
+	assert with_items.items? == [OptionalArrayItem{
+		x: 1
+	}, OptionalArrayItem{
+		x: 2
+	}]
+	assert with_items.nested? == [[OptionalArrayItem{
+		x: 3
+	}], []OptionalArrayItem{}]
+	assert with_items.strings? == ['a', 'b']
+	assert with_items.list == none
 }
 
 struct UnsignedHolder {
