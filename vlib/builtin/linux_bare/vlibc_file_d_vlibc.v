@@ -75,6 +75,19 @@ $if !i386 {
 		return s, VlibcErrno.enoerror
 	}
 
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		$if arm64 {
+			n, e := vlibc_split(sys_call4(vlibc_sys_nr_readlinkat, u64(0xffffff9c), u64(path.str),
+				u64(buf), u64(size)))
+			return int(n), e
+		} $else {
+			n, e := vlibc_split(sys_call3(vlibc_sys_nr_readlink, u64(path.str), u64(buf),
+				u64(size)))
+			return int(n), e
+		}
+	}
+
 	// vlibc_open opens a path with native flags and permissions subject to the process umask.
 	pub fn vlibc_open(path string, flags u64, mode u64) (i64, VlibcErrno) {
 		return vlibc_sys_openat(-100, path.str, flags, mode)

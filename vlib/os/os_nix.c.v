@@ -566,6 +566,14 @@ pub fn readlink(path string) !string {
 		}
 		return (&d[0]).vstring_with_len(nr).clone()
 	}
+	$if vlibc ? {
+		mut d := [max_path_buffer_size]u8{}
+		nr, e := vlibc_readlink(path, &d[0], d.len)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
+	}
 	// Use a region of stack to get information into; we'll return new memory of more precise size later.
 	mut buf := [max_path_buffer_size]u8{}
 	// readlink returns the number of bytes written into buf, or -1 for errors.

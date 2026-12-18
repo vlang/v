@@ -8,6 +8,7 @@ fn check_vlibc_os_files(args []string) ! {
 	assert !os.exists(link)
 	os.write_bytes(path, bytes)!
 	assert os.exists(path) && os.exists(link)
+	assert os.readlink(link)! == path
 	assert !os.exists(missing)
 	assert os.read_bytes(path)! == bytes
 	assert os.read_file(path)!.bytes() == bytes

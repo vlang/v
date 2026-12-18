@@ -465,6 +465,13 @@ $if !i386 {
 		return vlibc_sys_close(fd)
 	}
 
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		rc, er := sys_call3(mac_nr_readlink, u64(path.str), u64(buf), u64(size))
+		n, e := bsd_split(rc, er)
+		return int(n), e
+	}
+
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
 	pub fn vlibc_read_all(fd i64) ([]u8, VlibcErrno) {
 		mut cap := int(4096)
