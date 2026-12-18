@@ -626,12 +626,16 @@ $if vulkan ? {
 			os.rmdir_all(dir) or {}
 		}
 		spirv := compile_shader(slangc, dir, 'storage_image')!
-		mut device := new_device()!
+		backend := new_backend()!
+		mut device := compute.new_device(backend)
 		defer {
 			device.close() or {}
 		}
 		mut program := device.program(storage_image_metadata(dir, spirv)!)!
 		mut pipeline := device.pipeline(program, 'main')!
+		for _, created in backend.pipelines {
+			assert created.resources[0].descriptor_type == vk_descriptor_type_storage_image, 'storage image used a sampled descriptor'
+		}
 		mut texture := device.texture(1, 1, .r32_float)!
 		texture.upload([u8(0), 0, 0, 0])!
 		mut commands := device.command_buffer()

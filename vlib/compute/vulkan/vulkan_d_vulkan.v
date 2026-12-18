@@ -953,7 +953,7 @@ fn descriptor_type_for(kind string, access string) u32 {
 		return vk_descriptor_type_sampler
 	}
 	if kind.contains('texture') {
-		if access.contains('write') {
+		if access.to_lower().contains('write') {
 			return vk_descriptor_type_storage_image
 		}
 		return vk_descriptor_type_sampled_image
