@@ -792,6 +792,12 @@ fn (mut g FlatGen) c_main_declaration(force_main_console bool) string {
 	}
 	g.windows_entry_point_generated = true
 	g.windows_gui_entry_point = g.is_gui_app(force_main_console)
+	if 'freestanding' in g.compile_defines {
+		// The bare PE entry calls `wmain` and links the console subsystem; there
+		// is no GUI startup to hand a `wWinMain` to.
+		g.windows_gui_entry_point = false
+		return 'int wmain(int argc, wchar_t** argv) {'
+	}
 	if !g.windows_gui_entry_point {
 		return 'int wmain(int argc, wchar_t** argv) {'
 	}

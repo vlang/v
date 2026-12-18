@@ -21,13 +21,14 @@ fn fastc_entry_c_source(target_os string) string {
 fn test_fastc_entry_point_agrees_with_windows_linker_flags() {
 	for c_compiler in ['gcc', 'tinyc', 'clang'] {
 		assert '-municode' in v_windows_executable_linker_flags('windows', c_compiler, false,
-			false, .auto, false), c_compiler
+			false, .auto, false, false), c_compiler
 	}
 	windows_source := fastc_entry_c_source('windows')
 	assert windows_source.contains('int wmain(void) {'), windows_source
 	assert !windows_source.contains('int main('), windows_source
 
-	assert v_windows_executable_linker_flags('linux', 'gcc', false, false, .auto, false) == []
+	assert v_windows_executable_linker_flags('linux', 'gcc', false, false, .auto, false,
+		false) == []
 	linux_source := fastc_entry_c_source('linux')
 	assert linux_source.contains('int main(void) {'), linux_source
 	assert !linux_source.contains('wmain'), linux_source
@@ -60,7 +61,7 @@ fn test_fastc_windows_entry_point_links_with_windows_linker_flags() {
 		output := os.join_path(root, 'entry_${compiler[0]}.exe')
 		mut args := ['-std=gnu11']
 		args << v_windows_executable_linker_flags('windows', compiler[0], false, false, .auto,
-			false)
+			false, false)
 		args << ['-o', output, c_file]
 		compiled := cmdexec.run(compiler[1], args)
 		assert compiled.exit_code == 0, '${compiler[1]} ${args.join(' ')}\n${compiled.output}'

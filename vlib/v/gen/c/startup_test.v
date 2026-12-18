@@ -48,9 +48,16 @@ fn test_generated_startup_matrix() {
 	// So do library, object and explicitly disabled startup builds.
 	assert generate_c(['-shared'], source).count('_start:') == 0
 	assert generate_c(['-os', 'linux', '-arch', 'amd64', '-freestanding', '-d', 'v_bare_no_startup'], source).count('_start:') == 0
-	// Portable C keeps every target row under its own guard.
+	// Portable C keeps every target row under its own guard. The Windows row
+	// is a C function, not an asm `_start` block, so it is counted separately.
 	cross := generate_c(['-cross', '-os', 'linux', '-arch', 'amd64', '-freestanding'], source)
-	assert cross.count('globl _start') == startup_templates().len, cross
+	start_rows := startup_templates().filter(it.c_text.contains('globl _start')).len
+	assert cross.count('globl _start') == start_rows, cross
+	assert cross.count('void v_windows_entry(void)') == 3, cross
+	// A native Windows freestanding build gets exactly one PE entry.
+	windows := generate_c(['-os', 'windows', '-arch', 'amd64', '-freestanding'], source)
+	assert windows.count('void v_windows_entry(void)') == 1, windows
+	assert windows.contains('v_bare_windows_args'), windows
 }
 
 fn test_standalone_vlibc_shim_owns_startup_without_main() {
@@ -82,9 +89,12 @@ fn test_cross_output_guards_every_entry() {
 	}
 	g.gen_startup_entry()
 	code := g.sb.str()
-	assert code.count('globl _start') == startup_templates().len, code
+	start_rows := startup_templates().filter(it.c_text.contains('globl _start')).len
+	assert code.count('globl _start') == start_rows, code
+	assert code.count('void v_windows_entry(void)') == 3, code
 	assert code.contains('#if defined(__linux__) && defined(__x86_64__)'), code
 	assert code.contains('#if defined(__APPLE__) && defined(__x86_64__)'), code
+	assert code.contains('#if defined(_WIN32) && defined(__x86_64__)'), code
 }
 
 fn test_cross_asm_in_an_implicit_architecture_branch_keeps_its_guard() {
