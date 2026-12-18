@@ -12,6 +12,7 @@ $if !i386 {
 	$if arm64 {
 		const vlibc_sys_nr_openat = u64(56)
 		const vlibc_sys_nr_close = u64(57)
+		const vlibc_sys_nr_fchmodat = u64(53)
 		const vlibc_sys_nr_lseek = u64(62)
 		const vlibc_sys_nr_statx = u64(291)
 		const vlibc_sys_nr_getcwd = u64(17)
@@ -67,6 +68,7 @@ $if !i386 {
 	} $else {
 		const vlibc_sys_nr_openat = u64(257)
 		const vlibc_sys_nr_close = u64(3)
+		const vlibc_sys_nr_fchmodat = u64(268)
 		const vlibc_sys_nr_lseek = u64(8)
 		const vlibc_sys_nr_statx = u64(332)
 		const vlibc_sys_nr_getcwd = u64(79)

@@ -464,6 +464,15 @@ $if !i386 {
 		return vlibc_sys_close(fd)
 	}
 
+	const vlibc_nr_fchmodat = u64(101)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		rc, er := sys_call3(vlibc_nr_fchmodat, sol_at_fdcwd, u64(path.str), mode)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
 	pub fn vlibc_read_all(fd i64) ([]u8, VlibcErrno) {
 		mut cap := int(4096)

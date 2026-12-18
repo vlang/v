@@ -29,6 +29,8 @@ fn main() {
 	root := os.args[1]
 	file_path := os.join_path(root, 'file.txt')
 	os.write_file(file_path, 'x')!
+	os.chmod(file_path, 0o600)!
+	assert os.stat(file_path)!.mode & 0o777 == 0o600
 	renamed := os.join_path(root, 'renamed.txt')
 	os.rename(file_path, renamed)!
 	assert !os.exists(file_path)

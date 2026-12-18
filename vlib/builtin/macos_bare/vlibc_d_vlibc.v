@@ -465,6 +465,16 @@ $if !i386 {
 		return vlibc_sys_close(fd)
 	}
 
+	// macOS has no fchmodat syscall; chmod is the same operation.
+	const vlibc_nr_chmod = u64(0x200000f)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		rc, er := sys_call2(vlibc_nr_chmod, u64(path.str), mode)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
 	pub fn vlibc_read_all(fd i64) ([]u8, VlibcErrno) {
 		mut cap := int(4096)
