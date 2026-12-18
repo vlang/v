@@ -355,6 +355,15 @@ mut:
 	// borrowed in place (see borrow_first_last_accessor / transform_selector_expr).
 	suppress_first_last_accessor_borrow bool
 
+	// inplace_assoc_target names the assignment target while `x = T{...x, ...}`
+	// is being lowered, and inplace_assoc_node_id identifies that assoc node so
+	// nested struct updates do not consume the context. inplace_assoc_used
+	// reports that the target's fields were updated in place and the outer
+	// assignment can be dropped.
+	inplace_assoc_target  string
+	inplace_assoc_node_id int = -1
+	inplace_assoc_used    bool
+
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
 	shared_map_read_ids                    []int
@@ -15964,6 +15973,104 @@ fn qualified_const_key_matches(key string, qualifier string, name string) bool {
 		&& key.starts_with(qualifier) && key[qualifier.len] == `.` && key.ends_with(name)
 }
 
+// inplace_struct_update_target returns the assignment target when `node` is
+// `x = T{...x, ...}` and the struct update can write the overridden fields of `x`
+// in place instead of copying the whole struct through a temporary. Only a plain
+// assignment to an ident of the assoc's own struct type qualifies. Ownership
+// cleanup keeps the temporary lowering, which decides which replaced fields to
+// destroy.
+fn (mut t Transformer) inplace_struct_update_target(id NodeId, node Node, has_ownership_drops bool) ?string {
+	if node.kind != .assign || node.op != .assign || node.children_count != 2 { return none }
+	if int(id) in t.local_closure_field_cleanups {
+		return none
+	}
+	if _ := t.local_closure_overwrite_name(id, node) {
+		return none
+	}
+	if t.fn_value_self_capture_refresh_source(node) { return none }
+	lhs := t.first_child_node(node)
+	if lhs.kind != .ident || lhs.value_text() == '_' { return none }
+	name := lhs.value_text()
+	rhs_id := t.unwrap_parens(t.child(node, 1))
+	if rhs_id < 0 { return none }
+	assoc := t.node_value(rhs_id)
+	if assoc.kind != .assoc || assoc.children_count == 0 { return none }
+	base_id := t.unwrap_parens(t.first_child(assoc))
+	if base_id < 0 || t.expr_key(base_id) != name { return none }
+	// A smartcast target is read and written through its payload storage, and a
+	// shared variable needs the lock that a whole-variable assignment takes.
+	if _ := t.find_smartcast(name) { return none }
+	for sc in t.smartcast_stack {
+		if sc.expr_name.starts_with('${name}.') { return none }
+	}
+	if t.shared_local_decl_names[name] || t.heaped_amp_locals[name] { return none }
+	mut lhs_type := t.var_type(name)
+	if lhs_type == 0 { lhs_type = t.raw_var_type(name) }
+	if lhs_type == 0 || is_pointer_type(lhs_type) { return none }
+	if _ := t.lookup_struct_info(t.normalize_type_alias(lhs_type)) {} else { return none }
+	// A spread from another struct type needs the temporary to convert.
+	assoc_type := assoc.source_value_id()
+	if assoc_type != 0 && t.normalize_type_alias(assoc_type) != t.normalize_type_alias(lhs_type) {
+		return none
+	}
+	if has_ownership_drops { return none }
+	if t.borrowed_projection_clone_required(base_id, lhs_type) { return none }
+	if !isnil(t.tc) {
+		if t.cur_fn_manualfree || t.tc.autofree_enabled() { return none }
+		if t.tc.ownership_assoc_base_moves_value(base_id) { return none }
+	}
+	// The temporary lowering evaluates every field value against the target and
+	// then replaces the whole target, discarding changes a value made to it. An
+	// in-place update cannot discard them, so only mutation-free values qualify.
+	for i in 1 .. assoc.children_count {
+		field := t.a.child_node(assoc, i)
+		if is_field_init(field) && t.assoc_value_may_mutate_target(t.first_child(field), name) {
+			return none
+		}
+	}
+	return name
+}
+
+// assoc_value_may_mutate_target reports whether evaluating `id` can write to
+// the struct named by `target`, or take a reference through which a callee can.
+fn (t &Transformer) assoc_value_may_mutate_target(id NodeId, target string) bool {
+	if id < 0 { return false }
+	node := t.node_value(id)
+	if node.kind in [.call, .fn_literal, .lambda_expr] {
+		// A call can pass the target by reference (a `mut` argument, or a
+		// pointer parameter), and a closure literal can capture it.
+		if t.expr_subtree_references_key(id, target) { return true }
+	}
+	if node.kind == .prefix && node.op == .amp {
+		if t.expr_subtree_references_key(id, target) { return true }
+	}
+	if node.kind in [.assign, .selector_assign, .index_assign] {
+		if t.expr_subtree_references_key(t.first_child(node), target) { return true }
+	}
+	if node.kind == .postfix && node.op in [.inc, .dec] {
+		if t.expr_subtree_references_key(id, target) { return true }
+	}
+	for i in 0 .. node.children_count {
+		if t.assoc_value_may_mutate_target(t.child(node, i), target) { return true }
+	}
+	return false
+}
+
+// expr_subtree_references_key reports whether `id` or any descendant names the
+// storage of `target` (the ident itself or one of its fields or elements).
+fn (t &Transformer) expr_subtree_references_key(id NodeId, target string) bool {
+	if id < 0 { return false }
+	key := t.expr_key(id)
+	if key == target || key.starts_with('${target}.') || key.starts_with('${target}[') {
+		return true
+	}
+	node := t.node_value(id)
+	for i in 0 .. node.children_count {
+		if t.expr_subtree_references_key(t.child(node, i), target) { return true }
+	}
+	return false
+}
+
 // transform_assign_stmt transforms transform assign stmt data for transform.
 fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
@@ -15994,6 +16101,15 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		t.assoc_target_overwritten_fields(t.child(node, 1), t.first_child(node))
 	} else {
 		?[]string(none)
+	}
+	inplace_target := t.inplace_struct_update_target(id, node, assoc_drop_fields != none)
+	saved_inplace_target := t.inplace_assoc_target
+	saved_inplace_node := t.inplace_assoc_node_id
+	saved_inplace_used := t.inplace_assoc_used
+	if target := inplace_target {
+		t.inplace_assoc_target = target
+		t.inplace_assoc_node_id = int(t.unwrap_parens(t.child(node, 1)))
+		t.inplace_assoc_used = false
 	}
 	mut new_children := []NodeId{cap: node.children_count}
 	mut index_lhs_pending_end := 0
@@ -16082,6 +16198,17 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				}
 			}
 		}
+	}
+	inplace_used := inplace_target != none && t.inplace_assoc_used
+	t.inplace_assoc_target = saved_inplace_target
+	t.inplace_assoc_node_id = saved_inplace_node
+	t.inplace_assoc_used = saved_inplace_used
+	if inplace_used {
+		// The struct update already wrote every overridden field of the target,
+		// so the whole-value assignment would only copy the target onto itself.
+		mut result := []NodeId{}
+		t.drain_pending(mut result)
+		return result
 	}
 	// Whole-variable assignments replace the declared storage, even when a read
 	// is smartcast to a sum variant or optional payload. Capture that storage type
