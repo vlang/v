@@ -208,6 +208,14 @@ fn test_any_to_time_accepts_time_unix_and_text() {
 	}
 }
 
+fn test_any_to_time_short_string_does_not_panic() {
+	// Short strings used to be indexed for the ISO-8601 shape check and panic.
+	assert json2.Any('12').to_time()!.unix() == 12
+	if _ := json2.Any('ab').to_time() {
+		assert false, 'short non-numeric text is not a time'
+	}
+}
+
 struct NumberHook {
 mut:
 	value int
