@@ -3611,10 +3611,13 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 	// so a callee may store `&local` or a `mut local` argument. As in the C
 	// backend, every local of such a struct lives on the heap: the C variable
 	// holds the pointer and the V local is a reference to it. So does a local whose
-	// address the function returns or stores (scan_escaping_address_locals).
+	// struct whose address the function returns or stores (scan_escaping_address_locals).
 	if g.selfhost && !is_static && !is_volatile && local_type_id != 0
 		&& !fastc_is_pointer_type(local_type_id) && (local_type in g.heap_structs
-		|| name in g.escaping_address_locals) {
+		|| (name in g.escaping_address_locals
+		&& g.declared_kinds[g.semantic_type_key(local_type_id)] == .struct_
+		&& !local_type.starts_with('Array_') && !local_type.starts_with('FixedArray_')
+		&& !local_type.starts_with('Map_'))) {
 		storage_type := fastc_output_c_type(local_type)
 		pointer_type := flat.source_type_composition_two(.concat, local_type_id, flat.source_type_id('*'))
 		g.write_line('${storage_type} *${c_name};')
