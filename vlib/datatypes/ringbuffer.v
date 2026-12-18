@@ -28,14 +28,17 @@ pub fn (mut rb RingBuffer[T]) push(element T) ! {
 }
 
 // pop returns the oldest element in the buffer.
+// The vacated slot no longer retains the removed value.
 pub fn (mut rb RingBuffer[T]) pop() !T {
-	mut v := rb.content[rb.reader]
 	if rb.is_empty() {
 		return error('Buffer is empty')
-	} else {
-		rb.move_reader()
 	}
-	return v
+	item := rb.content[rb.reader]
+	// A default fixed array clears references without allocating a new T object.
+	empty := [1]T{}
+	rb.content[rb.reader] = empty[0]
+	rb.move_reader()
+	return item
 }
 
 // push_many pushes an array to the buffer.
