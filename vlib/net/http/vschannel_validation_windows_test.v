@@ -4,18 +4,23 @@ import net
 import net.mbedtls
 import time
 
-const vschannel_test_cert_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.crt'
-const vschannel_test_key_path = @VEXEROOT +
-	'/vlib/net/websocket/tests/autobahn/fuzzing_server_wss/config/server.key'
+// The server's certificate names `localhost` and was issued by
+// vschannel_test_trusted_ca_path, so a client that connects to `localhost`
+// passes the hostname check, and whether it accepts the certificate depends
+// only on the trust anchor it is given.
+const vschannel_test_cert_path = @VEXEROOT + '/examples/ssl_server/cert/server.crt'
+const vschannel_test_key_path = @VEXEROOT + '/examples/ssl_server/cert/server.key'
+const vschannel_test_trusted_ca_path = @VEXEROOT + '/examples/ssl_server/cert/ca.crt'
 // vschannel_test_untrusted_ca_path is a trust anchor that did not issue the
 // server's certificate. With -d no_vschannel the client is net.mbedtls, which
 // does not read the Windows certificate store: `validate: true` without
 // `verify` fails in SSLConn.init before it dials (no store found, or a bundle
 // named by SSL_CERT_FILE it cannot parse), so the rejection under test would
-// never be reached. The vschannel backend ignores
-// `verify` and validates against the Windows certificate store.
+// never be reached. The vschannel backend ignores `verify` and validates
+// against the Windows certificate store, which does not hold the server's
+// issuer either.
 const vschannel_test_untrusted_ca_path = @VEXEROOT + '/vlib/net/testdata/localhost_test_cert.pem'
+const vschannel_test_url_host = 'localhost'
 // vschannel_test_server_timeout bounds how long a test waits for the server's
 // single connection to finish, so a client that fails before it connects ends
 // the test with an error instead of leaving it blocked.
@@ -54,7 +59,9 @@ fn start_vschannel_test_https_server() !(int, chan bool) {
 // Either way the server's part of the rejection is its first connection.
 //
 // For each connection the server sends on `request_seen` whether an HTTP
-// request arrived on it.
+// request arrived on it. A connection that ends without a request for any
+// reason reads as false, so the rejection test also checks why fetch failed:
+// the error's code.
 const vschannel_test_https_max_accepts = 1
 
 fn serve_vschannel_test_https_server(mut listener mbedtls.SSLListener, request_seen chan bool) {
@@ -101,10 +108,10 @@ fn wait_vschannel_test_server(request_seen chan bool) !bool {
 	return error('select on the test server ended without a result')
 }
 
-fn test_vschannel_accepts_self_signed_certificate_when_validation_is_disabled() {
+fn test_vschannel_accepts_untrusted_certificate_when_validation_is_disabled() {
 	port, request_seen := start_vschannel_test_https_server()!
 	resp := fetch(
-		url:      'https://127.0.0.1:${port}/'
+		url:      'https://${vschannel_test_url_host}:${port}/'
 		validate: false
 	)!
 	assert wait_vschannel_test_server(request_seen)!
@@ -112,10 +119,29 @@ fn test_vschannel_accepts_self_signed_certificate_when_validation_is_disabled() 
 	assert resp.body == 'ok'
 }
 
-fn test_vschannel_rejects_self_signed_certificate_when_validation_is_enabled() {
+// test_vschannel_accepts_certificate_from_trusted_issuer_when_validation_is_enabled
+// is the control for the rejection test below: the same server, URL and
+// `validate: true`, with the issuer as the trust anchor, must succeed. It runs
+// only with -d no_vschannel, because the vschannel backend ignores `verify`
+// and the issuer is not in the Windows certificate store.
+fn test_vschannel_accepts_certificate_from_trusted_issuer_when_validation_is_enabled() {
+	$if no_vschannel ? {
+		port, request_seen := start_vschannel_test_https_server()!
+		resp := fetch(
+			url:      'https://${vschannel_test_url_host}:${port}/'
+			validate: true
+			verify:   vschannel_test_trusted_ca_path
+		)!
+		assert wait_vschannel_test_server(request_seen)!
+		assert resp.status_code == 200
+		assert resp.body == 'ok'
+	}
+}
+
+fn test_vschannel_rejects_certificate_from_untrusted_issuer_when_validation_is_enabled() {
 	port, request_seen := start_vschannel_test_https_server()!
 	fetch(
-		url:      'https://127.0.0.1:${port}/'
+		url:      'https://${vschannel_test_url_host}:${port}/'
 		validate: true
 		verify:   vschannel_test_untrusted_ca_path
 	) or {
@@ -128,7 +154,11 @@ fn test_vschannel_rejects_self_signed_certificate_when_validation_is_enabled() {
 			return
 		}
 		assert !seen, 'fetch failed (${fetch_err}) after it sent its request over the untrusted connection'
+		// Both backends give a certificate rejection this code, and fetch does
+		// not retry it, so the error is the rejection itself and not the result
+		// of a later attempt against a server that has stopped accepting.
+		assert err.code() == net.err_tls_certificate_invalid_code, 'fetch failed for another reason: ${fetch_err}'
 		return
 	}
-	assert false, 'expected certificate validation to reject the self-signed certificate'
+	assert false, 'expected certificate validation to reject a certificate from an untrusted issuer'
 }
