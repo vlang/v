@@ -935,12 +935,16 @@ fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 			cast := g.m.instrs[value.index]
 			if cast.operands.len == 1 && g.share_cast_register(iv, cast.operands[0]) { continue }
 		}
-		// Write a loop update directly to its phi register when the next
-		// instruction is the only use and just copies it there.
-		if iv.crosses || iv.uses != 1 || iv.end != iv.start + 1 { continue }
+		// Write a loop update directly to its phi register when its only use
+		// copies it there later in the block, and nothing in between reads or
+		// writes that register (the other copies of a parallel phi copy, for
+		// one). The phi's old value is dead by then: the copy overwrites it.
+		if iv.crosses || iv.uses != 1 || iv.end <= iv.start { continue }
 		bi := g.ra_value_block[iv.value - g.slot_value_base]
 		ids := g.m.blocks[func.blocks[bi]].instrs
-		use := g.m.values[ids[iv.end - g.ra_block_first[bi]]]
+		first := g.ra_block_first[bi]
+		if iv.end - first >= ids.len || iv.start < first { continue }
+		use := g.m.values[ids[iv.end - first]]
 		if use.kind != .instruction { continue }
 		copy := g.m.instrs[use.index]
 		if copy.op != .assign || copy.operands.len != 2 || copy.operands[1] != iv.value { continue }
@@ -949,10 +953,33 @@ fn (mut g Gen) coalesce_copies(func &ssa.Function) {
 		if home == 0 || home > last_allocatable_reg || g.m.values[dest].typ != g.m.values[iv.value].typ {
 			continue
 		}
-		if home != g.value_home_reg(iv.value) {
-			g.regalloc_assign_home(iv.value, home, 0)
+		if home == g.value_home_reg(iv.value) { continue }
+		if iv.end > iv.start + 1 && g.register_touched_between(ids, iv.start - first + 1,
+			iv.end - first, home) {
+			continue
+		}
+		g.regalloc_assign_home(iv.value, home, 0)
+	}
+}
+
+// register_touched_between reports whether an instruction in ids[from..to]
+// defines or reads a value homed in register `home`, or is not a plain copy
+// or arithmetic instruction (which could use the register implicitly).
+fn (g &Gen) register_touched_between(ids []ssa.ValueID, from int, to int, home int) bool {
+	for i in from .. to {
+		v := g.m.values[ids[i]]
+		if v.kind != .instruction { return true }
+		instr := g.m.instrs[v.index]
+		if instr.op !in [.assign, .add, .sub, .and_, .or_, .xor, .shl, .lshr, .ashr, .mul, .zext,
+			.sext, .trunc, .bitcast, .get_element_ptr, .load] {
+			return true
+		}
+		if g.value_home_reg(ids[i]) == home { return true }
+		for op in instr.operands {
+			if op > 0 && op < g.m.values.len && g.value_home_reg(op) == home { return true }
 		}
 	}
+	return false
 }
 
 // Direct V calls pass large structs by address in one integer register.

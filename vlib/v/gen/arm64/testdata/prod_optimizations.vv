@@ -321,6 +321,20 @@ fn join_test(a int, b int) int {
 	return -x
 }
 
+// `t` is copied into `b` only after `a = b` reads `b`, so it cannot be
+// computed into `b`'s register; `i + 1` can.
+@[noinline]
+fn fib_pair(n int) int {
+	mut a := 0
+	mut b := 1
+	for _ in 0 .. n {
+		t := a + b
+		a = b
+		b = t
+	}
+	return a
+}
+
 fn main() {
 	mut head := &Node{value: 1}
 	for i in 2 .. 6 {
@@ -436,4 +450,5 @@ fn main() {
 	println('${oa.kind_plus_val(1)} ${oa.kind_plus_val(5)} ${oa.kind_plus_val(-1)}')
 	println('${guard_loops('', [])} ${guard_loops('12a', [3, 4, -1, 5])} ${guard_loops('x', [-1])}')
 	println('${join_test(10, 2)} ${join_test(2, 10)} ${join_test(1, 2)} ${join_test(3, 2)}')
+	println('${fib_pair(0)} ${fib_pair(1)} ${fib_pair(10)} ${fib_pair(50)}')
 }
