@@ -410,7 +410,7 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 		code = fastc_packed_word(value, flat.PackedArray{ elem: flat.source_type_id(name), bits: bits })
 		typ = flat.source_type_id(name)
 	}
-	return FastcExpressionToken{ tok: .name, lit: code, source: fastc_token_source(code), typ: typ }
+	return FastcExpressionToken{ tok: .name, lit: code, source: unsafe { fastc_token_source(code) }, typ: typ }
 }
 
 // Keep the element type on an indexed read until arithmetic has been lowered.
