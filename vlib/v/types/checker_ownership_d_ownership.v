@@ -5819,7 +5819,8 @@ fn (tc &TypeChecker) ownership_copies_receiver_array_field(fn_name string, id fl
 
 // ownership_copy_drop_is_independent is ownership_copy_has_independent_storage
 // for a copy that is only dropped: a reference field (`&T` or `?&T`) is shared
-// with the source, but a drop never frees what it points to.
+// with the source, and a builtin drop never frees what it points to. A type
+// with a handwritten free() or Drop is never independent.
 fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u32]bool) bool {
 	clean := unalias_type(typ)
 	match clean {
@@ -5830,13 +5831,18 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 			return tc.ownership_copy_drop_is_independent(clean.elem_type, mut seen)
 		}
 		Struct {
+			// A handwritten free() or Drop may release what a shared `&T`
+			// field points to, so dropping the copy would free the source's data.
+			name := clean.source_type_id()
+			if tc.ownership_type_has_explicit_drop(name) {
+				return false
+			}
 			// The copy calls a handwritten clone (see __v_default_clone), which
 			// gives the copy its own storage.
 			clean_type := Type(clean)
 			if tc.ownership_type_has_clone_method(&clean_type) {
 				return true
 			}
-			name := clean.source_type_id()
 			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
 				|| tc.type_text_has_generic_placeholder(name) {
 				return false

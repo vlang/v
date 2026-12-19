@@ -116,3 +116,66 @@ fn test_autofree_frees_array_field_of_pointer_receiver() {
 		}
 	}
 }
+
+// The clone shares a `&T` field with the receiver, so it must not be dropped
+// when the element has a handwritten free() that releases that field.
+const autofree_receiver_field_custom_free_source = r"struct Res {
+mut:
+	freed &int = unsafe { nil }
+	n     string
+}
+
+@[unsafe]
+fn (mut r Res) free() {
+	unsafe {
+		(*r.freed)++
+	}
+}
+
+struct RCol {
+	r Res
+}
+
+struct Op {
+	rcols []RCol
+}
+
+fn (o &Op) ref_columns() []RCol {
+	return o.rcols
+}
+
+fn (o Op) value_columns() []RCol {
+	return o.rcols
+}
+
+fn main() {
+	freed := &int(unsafe { malloc(sizeof(int)) })
+	unsafe {
+		*freed = 0
+	}
+	op := &Op{[RCol{Res{freed, 'n'.repeat(2)}}]}
+	for _ in 0 .. 3 {
+		r := op.ref_columns()
+		println(r.len)
+	}
+	for _ in 0 .. 3 {
+		v := op.value_columns()
+		println(v.len)
+	}
+	println('freed: ${*freed}')
+	println(op.rcols[0].r.n)
+}
+"
+
+fn test_autofree_keeps_receiver_field_with_custom_free() {
+	root := os.join_path(os.vtmp_dir(), 'autofree_receiver_field_custom_free_${os.getpid()}')
+	os.mkdir_all(root) or { panic(err) }
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, autofree_receiver_field_custom_free_source) or { panic(err) }
+	out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
+		'-gc', 'none', 'run', source])
+	assert out.exit_code == 0, out.output
+	assert out.output.contains('freed: 0\n'), out.output
+	assert out.output.contains('nn\n'), out.output
+}
