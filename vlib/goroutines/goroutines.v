@@ -22,7 +22,11 @@ pub type GoFn = fn (voidptr)
 
 // Default goroutine stack size.
 // Go uses 8KB with growable stacks; V/C needs more since stacks are fixed.
-const default_stack_size = 256 * 1024
+// The POSIX stack is a guarded mmap mapping whose pages commit lazily, so it
+// can be generous: the HTTP/TLS path overflows 256KiB. Windows fibers are
+// created by the OS with their own stack reservation, so they keep the
+// smaller size.
+const default_stack_size = $if windows { 256 * 1024 } $else { 1024 * 1024 }
 
 // Maximum number of goroutines in a Processor's local run queue (matches Go's 256)
 const local_queue_size = 256
