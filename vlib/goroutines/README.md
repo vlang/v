@@ -15,7 +15,7 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 
 ### GMP Model
 
-- **G (Goroutine)**: Lightweight unit of execution with its own stack (256 KiB on Unix)
+- **G (Goroutine)**: Lightweight unit of execution with its own stack (1 MiB on Unix, 256 KiB on Windows)
 - **M (Machine)**: OS thread that executes goroutines
 - **P (Processor)**: Logical processor with a local run queue (one per CPU core)
 
