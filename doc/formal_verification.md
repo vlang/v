@@ -616,6 +616,13 @@ result of an unmodeled type is opaque. `v verify` reads builtin signatures from 
 compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
 during verification.
 
+One C function can be declared with different V types, for example in `$if` branches. The
+declarations are merged when they have the same number of parameters: a parameter is `mut`
+if any declaration says so, and a result whose declared types disagree is opaque. A value
+converted to an unmodeled type, such as a struct payload of a `!T` result, becomes opaque,
+and `unsafe { nil }` is an opaque pointer. V widens `f32` arguments to `f64` parameters
+exactly.
+
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
 Narrow `+`, `-`, `*`, `<<`, negation, and complement wrap in their own type, like the C
