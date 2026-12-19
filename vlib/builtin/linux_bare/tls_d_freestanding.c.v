@@ -333,6 +333,101 @@ $if !native && i386 && !v_bare_no_startup ? {
 		return offset, tp_align, true
 	}
 
+	struct BareI386TlsImage {
+		data      voidptr
+		filesz    uint
+		memsz     uint
+		alignment uint
+	}
+
+	struct BareI386TlsAllocation {
+		mapping      voidptr
+		mapping_size u64
+		pointer      voidptr // thread pointer, the TCB address
+		desc         voidptr // user_desc that clone installs for the thread
+	}
+
+	struct BareI386TlsResult {
+		mapping      voidptr
+		mapping_size u64
+		pointer      voidptr
+		desc         voidptr
+		error        Errno
+	}
+
+	__global g_bare_i386_tls_image BareI386TlsImage
+	__global g_bare_i386_tls_ready bool
+
+	// bare_i386_tls_build maps one thread's TLS block: a user_desc at the
+	// mapping start, then the image and its linker padding below the thread
+	// pointer, then the TCB at the pointer. Variant II matches the negative
+	// %gs offsets the linker assigns.
+	fn bare_i386_tls_build(data voidptr, filesz uint, memsz uint, alignment uint) (BareI386TlsAllocation, Errno) {
+		desc_size := uint(sizeof(BareI386UserDesc))
+		offset, tp_align, valid := bare_i386_tls_layout(uint(data), memsz, alignment)
+		if !valid {
+			return BareI386TlsAllocation{}, .enomem
+		}
+		mapping_size := desc_size + tp_align - 1 + offset + bare_i386_tcb_size
+		mapping, err := sys_mmap(unsafe { nil }, u64(mapping_size), unsafe { MemProt(3) },
+			unsafe { MapFlags(0x22) }, -1, 0)
+		if err != .enoerror {
+			return BareI386TlsAllocation{}, err
+		}
+		base := uint(mapping)
+		if base > ~uint(0) - mapping_size {
+			sys_munmap(mapping, u64(mapping_size))
+			return BareI386TlsAllocation{}, .enomem
+		}
+		// TP is aligned to p_align; the image starts `offset` bytes below it.
+		tp := (base + desc_size + offset + tp_align - 1) & ~(tp_align - 1)
+		image_start := tp - offset
+		unsafe {
+			// Anonymous mappings supply the zero-filled .tbss tail.
+			if filesz != 0 {
+				source := &u8(data)
+				output := &u8(image_start)
+				for i in 0 .. int(filesz) {
+					output[i] = source[i]
+				}
+			}
+			*&u32(tp) = u32(tp)
+			mut desc := &BareI386UserDesc(base)
+			desc.entry_number = 0xffffffff // let the kernel pick a GDT slot
+			desc.base_addr = u32(tp)
+			desc.limit = 0xfffff
+			desc.flags = bare_i386_user_desc_flags
+		}
+		return BareI386TlsAllocation{
+			mapping:      mapping
+			mapping_size: u64(mapping_size)
+			pointer:      voidptr(tp)
+			desc:         voidptr(base)
+		}, .enoerror
+	}
+
+	fn bare_tls_allocate_i386() (BareI386TlsAllocation, Errno) {
+		if !g_bare_i386_tls_ready {
+			return BareI386TlsAllocation{}, .einval
+		}
+		image := g_bare_i386_tls_image
+		return bare_i386_tls_build(image.data, image.filesz, image.memsz, image.alignment)
+	}
+
+	// bare_tls_allocate_i386_result packages the allocation and its error in one
+	// value, so portable C generation never decomposes a multi-return call
+	// inside a nested architecture branch.
+	fn bare_tls_allocate_i386_result() BareI386TlsResult {
+		tls, err := bare_tls_allocate_i386()
+		return BareI386TlsResult{
+			mapping:      tls.mapping
+			mapping_size: tls.mapping_size
+			pointer:      tls.pointer
+			desc:         tls.desc
+			error:        err
+		}
+	}
+
 	@[export: 'v_bare_tls_init'; markused]
 	fn bare_tls_init(initial_stack voidptr) {
 		mut phdr := uint(0)
@@ -430,5 +525,13 @@ $if !native && i386 && !v_bare_no_startup ? {
 				; ; r (selector)
 			}
 		}
+		// Threads allocated later copy the same image and install their own desc.
+		g_bare_i386_tls_image = BareI386TlsImage{
+			data:      voidptr(image)
+			filesz:    filesz
+			memsz:     memsz
+			alignment: alignment
+		}
+		g_bare_i386_tls_ready = true
 	}
 }
