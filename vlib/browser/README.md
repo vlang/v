@@ -1,8 +1,8 @@
-# web
+# browser
 
 Browser-facing foundation for V programs compiled with the JavaScript backend.
 
-The web target is a family, not a single code generator:
+The browser target is a family, not a single code generator:
 
 - JavaScript is the host and reaches the DOM, WebGL/WebGPU, workers, and files.
 - WebAssembly is an optional compute module loaded by the JavaScript host.
@@ -13,13 +13,15 @@ The web target is a family, not a single code generator:
 
 | Module | Purpose |
 | --- | --- |
-| `web` | Capability detection, canvas lookup, secure-context helpers |
+| `browser` | Capability detection, canvas lookup, secure-context helpers |
 | `browser.fs` | Memory VFS and OPFS helpers |
 | `browser.gpu` | WebGL2 and WebGPU surface helpers |
 | `browser.worker` | Worker creation and messaging |
 | `browser.codec` | WebCodecs audio/video wrappers |
 | `browser.network` | Fetch, WebSocket, and WebTransport helpers |
 | `browser.hybrid` | JS runtime connecting WASM memory, JS, and WebGPU |
+| `browser.container` | OCI metadata, WASI shim, worker controller |
+| `browser.virtual` | v86 OS VM control adapter |
 
 ## Surface selection
 
