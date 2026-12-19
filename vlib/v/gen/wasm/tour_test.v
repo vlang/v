@@ -19,6 +19,10 @@ struct Point {
 	y int
 }
 
+struct Registry {
+	entries map[string]int
+}
+
 type Shape = Circle | Square
 
 struct Circle {
@@ -59,6 +63,25 @@ fn divmod(a int, b int) (int, int) {
 	return a / b, a % b
 }
 
+fn map_lookup(m map[string]int, k string) int {
+	return m[k]
+}
+
+fn map_make(base int) map[string]int {
+	mut m := map[string]int{}
+	m["p"] = base
+	m["q"] = base + 1
+	return m
+}
+
+fn registry_entry(r Registry, k string) int {
+	return r.entries[k]
+}
+
+fn map_store(mut m map[string]int, k string, v int) {
+	m[k] = v
+}
+
 fn main() {
 	a := [1, 2, 3, 4, 5]
 	mut t := 0
@@ -73,6 +96,34 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	mut counts := {
+		"a": 1
+		"b": 2
+	}
+	counts["c"] = 3
+	ca := counts["a"]
+	cb := counts["b"]
+	cc := counts["c"]
+	println("tour map=\${ca + cb + cc} len=\${counts.len}")
+	mut total := 0
+	for _, value in counts {
+		total += value
+	}
+	counts.delete("b")
+	println("tour map iter=\${total} after delete=\${counts.len}")
+	reg := Registry{
+		entries: {
+			"x": 5
+			"y": 6
+		}
+	}
+	ex := reg.entries["x"]
+	ey := reg.entries["y"]
+	println("tour map field=\${ex * 10 + ey}")
+	made := map_make(7)
+	mut passed := map_make(20)
+	map_store(mut passed, "r", 9)
+	println("tour map fn=\${map_lookup(counts, "c")} \${made["p"] + made["q"]} \${registry_entry(reg, "y")} \${passed["r"]} \${passed.len}")
 	mut fixed := [3]int{}
 	fixed[1] = 42
 	println("tour fixed=\${fixed[1]} len=\${fixed.len}")
@@ -110,6 +161,10 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour map=6 len=3',
+	'tour map iter=6 after delete=2',
+	'tour map field=56',
+	'tour map fn=3 15 6 9 3',
 	'tour fixed=42 len=3',
 	'tour fixed copy=42 0 5 0',
 	'tour sumtype=6 12',
