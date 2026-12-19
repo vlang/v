@@ -391,9 +391,10 @@ follows the same rules. Dynamic arrays support appending one element with `<<`. 
 support element updates and copies of the same shape.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
-length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes. Equality and inequality
-require at least one known byte length of at most 256. A symbolic byte lookup can expand
-up to 256 concatenations and conditional choices, counting reused parts each time.
+length and trailing zero fit in an `int`. Indexing reads UTF-8 bytes, and `for c in s`
+visits the bytes of an immutable string. Equality and inequality require at least one known
+byte length of at most 256. A symbolic byte lookup can expand up to 256 concatenations and
+conditional choices, counting reused parts each time.
 A string slice such as `s[1..3]`, `s[..n]` or `s[i..]` checks that its bounds are not
 negative, in order and at most the length, and reads the same bytes.
 
@@ -550,8 +551,20 @@ generated C.
 A parameter or struct field of a type outside the subset, such as `[]string`, `voidptr` or
 an unsupported struct, is opaque. A function that never reads or writes it is checked, and
 it can pass an opaque value on to an opaque parameter of a call, copy it to a new local or
-return it. Any other read or write, and any initializer for an opaque field, skips the
-function. Literals leave opaque fields at their defaults.
+return it. Literals leave opaque fields at their defaults.
+
+A few reads of an opaque value give a fresh value of the declared type, unrelated to any
+other read: `.len` of an array, map or string, a comparison with `nil`, `key in m` for a
+map or array, and an integer, Boolean or float field of its struct type, as in `list.count`
+for a generic `List[T]`. Union fields, promoted fields of embedded structs and enum fields
+stay unread. Methods of opaque values and struct fields, such as `b.timer.stop()` or
+`m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values.
+
+A value can also become opaque: a cast to a pointer or another unmodeled type, such as
+`voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
+The value is checked first. A local that it points to, or an array that shares its buffer,
+escapes and gets a fresh value after any later call that receives an opaque value. Any other
+read or write of an opaque value skips the function.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
 evaluated with their obligations and must produce an opaque value, such as the result of an
@@ -561,9 +574,10 @@ An array whose elements are outside the subset, such as `[]string`, keeps its le
 bounds checks, `for` loops, appends and `[]T{}` work, and reading an element gives an opaque
 value.
 
-A `!` or `?` function without a payload, or with an opaque payload, is checked like a scalar
-one: `return` or reaching the end succeeds, and `return error('literal')` or `return none`
-fails. Its calls are expanded as before. Handlers of such calls can be statement blocks, and
+A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
+a scalar one: `return` or reaching the end succeeds, and `return error('literal')` or
+`return none` fails. A returned string is checked and then opaque to callers. Calls are
+expanded as before. Handlers of such calls can be statement blocks, and
 `f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
 whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
 itself be opaque.
