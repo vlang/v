@@ -1793,7 +1793,7 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 			mut elems := []flat.NodeId{}
 			mut inner := raw.trim_space()
 			if inner.starts_with('[') && inner.ends_with(']') {
-				inner = inner[1..inner.len - 1].trim_space()
+				inner = inner[1..inner.len - 1]
 			}
 			// Resolve the element type from the declared array type, mirroring
 			// comptime_attribute_schema_field_kind: aliases are followed, so

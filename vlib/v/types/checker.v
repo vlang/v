@@ -18913,6 +18913,20 @@ fn attribute_integer_literal(value string) bool {
 	return true
 }
 
+// Indentation distinguishes a continued subtraction from a new negative
+// element on the next line, as in Parser.line_indent_for_pos.
+fn attribute_array_indent(inner string, pos int) int {
+	mut start := pos
+	for start > 0 && inner[start - 1] != `\n` {
+		start--
+	}
+	mut i := start
+	for i < inner.len && inner[i] in [` `, `\t`] {
+		i++
+	}
+	return i - start
+}
+
 // attribute_array_parts splits an attribute array body for validation and lowering.
 pub fn attribute_array_parts(inner string) []string {
 	// Token boundaries handle raw strings and nested comments as in ordinary V.
@@ -18926,8 +18940,13 @@ pub fn attribute_array_parts(inner string) []string {
 	mut depth := 0
 	mut prefix := ''
 	mut prev := token.Token.eof
+	mut line_break := false
 	for {
 		kind := lexer.scan()
+		if kind == .semicolon && depth == 0 {
+			line_break = start >= 0
+			continue
+		}
 		// A C string token starts at its quote. Keep the prefix so it cannot
 		// pass the schema's ordinary string literal check.
 		pos := if kind == .char && lexer.lit.starts_with('c:') && lexer.pos > 0 {
@@ -18943,7 +18962,11 @@ pub fn attribute_array_parts(inner string) []string {
 			&& (kind in [.number, .key_true, .key_false] || attached_minus))
 			|| ((prev == .name || prev.is_keyword()) && kind == .dot
 				&& (prefix == '.' || inner[start] == `.`)))
-		if kind == .eof || (depth == 0 && (kind in [.comma, .semicolon] || separated)) {
+		continued := line_break && kind == .minus && !attached_minus
+			&& attribute_array_indent(inner, pos) > attribute_array_indent(inner, start)
+		next_element := separated || (line_break && !continued)
+		line_break = false
+		if kind == .eof || (depth == 0 && (kind == .comma || next_element)) {
 			if start >= 0 {
 				parts << prefix + inner[start..end]
 			} else if kind == .comma {
@@ -18954,7 +18977,7 @@ pub fn attribute_array_parts(inner string) []string {
 			}
 			start = -1
 			prefix = ''
-			if kind in [.comma, .semicolon] {
+			if kind == .comma {
 				continue
 			}
 		}
