@@ -3419,6 +3419,23 @@ pub fn (tc &TypeChecker) ownership_drop_methods_for_type(typ Type) []u32 {
 	return names
 }
 
+// ownership_note_discarded_expr_drop_types keeps the destructor of a call result
+// that autofree lowering releases immediately when its value is discarded.
+fn (mut tc TypeChecker) ownership_note_discarded_expr_drop_types(expr_id flat.NodeId) {
+	call_id := tc.ownership_unwrap_expr(expr_id)
+	if !tc.valid_node_id(call_id) || tc.a.nodes[int(call_id)].kind != .call {
+		return
+	}
+	call_type := tc.resolve_type(call_id)
+	if tc.ownership_type_requires_destruction(call_type) {
+		tc.ownership_note_drop_types(tc.ownership_state().cur_fn, [
+			OwnershipDropEntry{
+				type_name: call_type.source_type_id()
+			},
+		])
+	}
+}
+
 fn (mut tc TypeChecker) ownership_note_drop_types(_ string, entries []OwnershipDropEntry) {
 	mut st := tc.ownership_state()
 	for entry in entries {
@@ -9599,17 +9616,8 @@ fn (mut tc TypeChecker) ownership_after_stmt_node(id flat.NodeId) {
 				if tc.ownership_expr_may_consume_array_element_method(expr_id) {
 					tc.ownership_consume_array_element_method_result(expr_id, 'discarded expression', id)
 				}
-				call_id := tc.ownership_unwrap_expr(expr_id)
-				if tc.autofree_mode && tc.valid_node_id(call_id)
-					&& tc.a.nodes[int(call_id)].kind == .call {
-					call_type := tc.resolve_type(call_id)
-					if tc.ownership_type_requires_destruction(call_type) {
-						tc.ownership_note_drop_types(tc.ownership_state().cur_fn, [
-							OwnershipDropEntry{
-								type_name: call_type.source_type_id()
-							},
-						])
-					}
+				if tc.autofree_mode {
+					tc.ownership_note_discarded_expr_drop_types(expr_id)
 				}
 			}
 		}
@@ -10928,6 +10936,7 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 	if lhs_name == '_' {
 		if tc.autofree_mode {
 			tc.ownership_check_expr(rhs_id)
+			tc.ownership_note_discarded_expr_drop_types(rhs_id)
 		} else {
 			tc.ownership_consume_expr(rhs_id, 'blank identifier', assign_id)
 		}
@@ -11584,6 +11593,18 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 			tc.ownership_mark_owned(name, rhs_type.types[i], assign_id)
 		}
 	}
+	// A discarded owned slot is destroyed by the lowered assignment, so its
+	// destructor must stay reachable even though no named local survives.
+	for i, lhs_id in lhs_ids {
+		if i < rhs_type.types.len && tc.ownership_lhs_name(lhs_id) == '_'
+			&& tc.ownership_multi_return_slot_is_owned(rhs_id, i) {
+			tc.ownership_note_drop_types(tc.ownership_state().cur_fn, [
+				OwnershipDropEntry{
+					type_name: rhs_type.types[i].source_type_id()
+				},
+			])
+		}
+	}
 }
 
 // ownership_clone_multi_assign_named_value copies a named branch value of a multi-value
@@ -11676,6 +11697,7 @@ fn (mut tc TypeChecker) ownership_after_assign(lhs_id flat.NodeId, rhs_id flat.N
 	if lhs_name == '_' {
 		if tc.autofree_mode {
 			tc.ownership_check_expr(rhs_id)
+			tc.ownership_note_discarded_expr_drop_types(rhs_id)
 		} else {
 			tc.ownership_consume_expr(rhs_id, 'blank identifier', assign_id)
 		}
@@ -11812,6 +11834,7 @@ fn (mut tc TypeChecker) ownership_after_assign_pairs(lhs_ids []flat.NodeId, rhs_
 		if lhs_name == '_' {
 			if tc.autofree_mode {
 				tc.ownership_check_expr(rhs_ids[i])
+				tc.ownership_note_discarded_expr_drop_types(rhs_ids[i])
 			} else {
 				tc.ownership_consume_expr(rhs_ids[i], 'blank identifier', assign_id)
 			}
