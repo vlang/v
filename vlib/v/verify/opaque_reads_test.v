@@ -1,0 +1,663 @@
+module verify
+
+import os
+
+// Reads through unmodeled values give fresh values of their declared types,
+// and values that become unmodeled let the locals they point to escape.
+
+fn opaque_reads_config() ?SolverConfig {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		eprintln('Skipping unmodeled read solver checks with ${kind}')
+		return none
+	}
+	return SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+}
+
+fn statuses(program Program, name string, config SolverConfig) ![]Status {
+	mut result := []Status{}
+	for goal in program.obligations.filter(it.function_name == name
+		&& it.description.starts_with('assertion')) {
+		result << check(goal, config)!.status
+	}
+	return result
+}
+
+const opaque_read_source = 'struct Node[T] {
+	val   T
+	count int
+	next  &Node[T] = unsafe { nil }
+	m     map[string]int
+}
+struct H {
+	buf []u8
+	p   voidptr
+	n   int
+}
+struct B {
+mut:
+	t Inner
+	n int
+}
+struct Inner {
+mut:
+	start i64
+}
+fn (mut i Inner) reset() {
+	i.start = 0
+	for {}
+}
+fn nonneg(h H) {
+	assert h.buf.len >= 0
+}
+fn positive(h H) {
+	assert h.buf.len > 0
+}
+fn same_count(h Node[int]) {
+	x := h.count
+	assert x == h.count
+}
+fn count_after_call(h Node[int]) {
+	x := h.count
+	touch(h)
+	assert x == h.count
+}
+fn touch(h Node[int]) {
+	for {}
+}
+fn null(h H) int {
+	if h.p == unsafe { nil } {
+		return 0
+	}
+	return 1
+}
+fn member(h Node[int], k string) bool {
+	return k in h.m
+}
+fn field_receiver() {
+	mut b := B{}
+	b.n = 2
+	b.t.reset()
+	assert b.n == 2
+}
+fn field_receiver_changes() {
+	mut b := B{}
+	b.t.reset()
+	assert b.t.start == 5
+}
+fn count_bytes(s string) int {
+	if s.len > 3 {
+		return 0
+	}
+	mut n := 0
+	for c in s {
+		if c == `a` {
+			n++
+		}
+	}
+	assert n <= s.len
+	return n
+}
+fn label(n int, s string) ?string {
+	if n < 0 {
+		return none
+	}
+	return s + s
+}
+'
+
+fn test_reads_through_unmodeled_values_are_fresh() ! {
+	program := generate_partial('opaque_reads.v', opaque_read_source, 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name in ['Inner.reset', 'touch'], skipped.str()
+	}
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'nonneg', config)! == [Status.proved]
+	assert statuses(program, 'positive', config)! == [Status.disproved]
+	// Two reads of one unmodeled field without a write in between agree.
+	assert statuses(program, 'same_count', config)! == [Status.proved]
+	assert statuses(program, 'count_after_call', config)! == [Status.disproved]
+	assert statuses(program, 'field_receiver', config)! == [Status.proved]
+	assert statuses(program, 'field_receiver_changes', config)! == [Status.disproved]
+	assert statuses(program, 'count_bytes', config)!.all(it == .proved)
+}
+
+const escaping_cases = {
+	'array stored in an unmodeled field':   'fn C.vaudit_zero(p voidptr)
+struct H {
+	buf []u8
+	n   int
+}
+fn t() {
+	a := [u8(1), 2]
+	h := H{ buf: a }
+	C.vaudit_zero(h)
+	assert a[0] == 1
+}
+'
+	'array stored and written by a callee': 'fn C.zap_arr(a []u8)
+struct H {
+	buf []u8
+	n   int
+}
+fn poke(h H) {
+	C.zap_arr(h.buf)
+}
+fn t() {
+	a := [u8(1), 2]
+	h := H{ buf: a }
+	poke(h)
+	assert a[0] == 1
+}
+'
+	'address cast to voidptr':              'fn C.vaudit_zero(p voidptr)
+fn t() {
+	mut x := 1
+	p := voidptr(&x)
+	x = 5
+	C.vaudit_zero(&u8(p))
+	assert x == 5
+}
+'
+	'element address cast to a pointer':    'fn C.vaudit_zero(p voidptr)
+fn t() {
+	a := [1, 2]
+	p := &u8(&a[0])
+	C.vaudit_zero(p)
+	assert a[0] == 1
+}
+'
+	'array appended to an array of arrays': 'fn C.zap_arrs(a [][]int)
+fn t() {
+	a := [1, 2]
+	mut list := [][]int{}
+	list << a
+	C.zap_arrs(list)
+	assert a[0] == 1
+}
+'
+}
+
+fn test_values_that_become_unmodeled_escape() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in escaping_cases {
+		program := generate_partial('escapes.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 't') { continue }
+		results := statuses(program, 't', config)!
+		assert results.len > 0, label
+		assert !results.contains(.proved), label
+	}
+}
+
+// Programs from a soundness audit. Every assertion fails at run time.
+const audit_cases = {
+	'pointer kept by C, written by a later call': 'fn C.keep(p voidptr)
+fn C.poke()
+fn check() {
+	mut x := 0
+	C.keep(voidptr(&x))
+	x = 0
+	C.poke()
+	assert x == 0
+}
+'
+	'kept pointer written by a field method':     'fn C.keep(p voidptr)
+fn C.poke()
+struct Timer {
+mut:
+	ticks int
+}
+struct Box {
+mut:
+	timer Timer
+	k     int
+}
+fn (mut t Timer) stop() {
+	C.poke()
+	t.ticks = 0
+}
+fn check() {
+	mut b := Box{}
+	C.keep(voidptr(&b.k))
+	b.k = 0
+	b.timer.stop()
+	assert b.k == 0
+}
+'
+	'pointer stored by a checked method':         'struct Timer {
+mut:
+	owner voidptr
+}
+struct Box {
+mut:
+	timer Timer
+	k     int
+}
+fn (mut b Box) init() {
+	b.timer = Timer{
+		owner: voidptr(&b.k)
+	}
+}
+fn (mut t Timer) stop() {
+	unsafe {
+		mut p := &int(t.owner)
+		*p = 9
+	}
+}
+fn check() {
+	mut b := Box{}
+	b.init()
+	b.k = 0
+	b.timer.stop()
+	assert b.k == 0
+}
+'
+	'mut argument escaping in a checked callee':  'fn C.keep(p voidptr)
+fn C.poke_p(q voidptr)
+struct Foo {
+mut:
+	n int
+}
+fn reg(mut q Foo) {
+	C.keep(voidptr(&q.n))
+}
+fn check() {
+	mut x := Foo{}
+	reg(mut x)
+	x.n = 0
+	h := voidptr(0)
+	C.poke_p(h)
+	assert x.n == 0
+}
+'
+	'array stored by a checked callee':           'struct S {
+mut:
+	items []int
+	n     int
+}
+fn wrap(a []int) S {
+	return S{
+		items: a
+	}
+}
+fn poke(items []int) {
+	mut h := S{
+		items: items
+	}
+	h.items[0] = 9
+}
+fn check() {
+	a := [3, 2, 1]
+	s := wrap(a)
+	poke(s.items)
+	assert a[0] == 3
+}
+'
+	'map stored in an unmodeled field':           'struct S {
+mut:
+	m map[string]int
+}
+fn put(m map[string]int) {
+	mut h := S{
+		m: m
+	}
+	h.m["a"] = 9
+}
+fn check() {
+	m := {
+		"a": 1
+	}
+	s := S{
+		m: m
+	}
+	put(s.m)
+	assert m["a"] == 1
+}
+'
+	'string result sharing a mutable array':      'fn C.view(b []u8) string
+fn check() {
+	mut buf := [u8(97), 98, 99]
+	s := C.view(buf)
+	if s.len != 3 {
+		return
+	}
+	first := s[1]
+	buf[1] = first + 1
+	assert s[1] == first
+}
+'
+	'string result of a checked view':            'fn C.tos(p &u8, n int) string
+fn view(b []u8) string {
+	return C.tos(&b[0], b.len)
+}
+fn check() {
+	mut buf := [u8(97), 98, 99]
+	s := view(buf)
+	if s.len != 3 {
+		return
+	}
+	first := s[1]
+	buf[1] = first + 1
+	assert s[1] == first
+}
+'
+	'generic field named like an alias':          'type T = u8
+struct Box[T] {
+	x T
+}
+fn check(p &Box[i64]) {
+	v := p.x
+	assert v <= 255
+}
+'
+	'array result sharing an unmodeled field':    'struct S {
+mut:
+	items []int
+}
+fn (s S) view() []int {
+	return s.items
+}
+fn poke(items []int) {
+	mut h := S{
+		items: items
+	}
+	h.items[0] = 9
+}
+fn check(s S) {
+	v := s.view()
+	if v.len == 0 {
+		return
+	}
+	x := v[0]
+	poke(s.items)
+	assert v[0] == x
+}
+'
+}
+
+fn test_audited_programs_are_never_proved() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in audit_cases {
+		program := generate_partial('audit.c.v', source, 64)!
+		for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+			assert check(goal, config)!.status != .proved, '${label}: ${goal.description}'
+		}
+	}
+}
+
+fn test_generic_arguments_from_other_modules_keep_the_struct_module() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:          'beta/beta.v'
+			module_name:   'beta'
+			is_dependency: true
+			source:        'module beta
+pub struct Foo {
+pub:
+	y int
+}
+'
+		},
+		SourceFile{
+			file:        'alpha/alpha.v'
+			module_name: 'alpha'
+			imports:     {
+				'beta': 'beta'
+			}
+			source:      'module alpha
+import beta
+pub struct Box[T] {
+pub:
+	x i64
+	t T
+}
+pub fn get(p &Box[beta.Foo]) {
+	v := p.x
+	assert v <= 255
+}
+'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'alpha': 'alpha'
+			}
+			source:      'import alpha
+struct Box {
+	x u8
+}
+fn run() {
+	_ := Box{}
+}
+'
+		},
+	], 64)!
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
+}
+
+const snapshot_source = 'fn C.zap(p voidptr)
+struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn next(b B) u8 {
+	if b.pos >= 0 && b.pos < b.buf.len {
+		return b.buf[b.pos]
+	}
+	return 0
+}
+fn guarded(b B) {
+	if b.buf.len < 1 {
+		return
+	}
+	assert b.buf[0] == b.buf[0]
+}
+fn after_call(b B) {
+	if b.buf.len < 1 {
+		return
+	}
+	x := b.buf[0]
+	C.zap(voidptr(&b))
+	assert b.buf[0] == x
+}
+fn through_reference(b B, p &u8) {
+	if b.buf.len < 1 {
+		return
+	}
+	x := b.buf[0]
+	unsafe {
+		*p = x + 1
+	}
+	assert b.buf[0] == x
+}
+'
+
+fn test_unmodeled_arrays_are_snapshots_between_writes() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('snapshots.c.v', snapshot_source, 64)!
+	for name in ['next', 'guarded'] {
+		assert program.obligations.filter(it.function_name == name).all(check(it, config)!.status == .proved), name
+	}
+	for name in ['after_call', 'through_reference'] {
+		for goal in program.obligations.filter(it.function_name == name
+			&& it.description.starts_with('assertion')) {
+			assert check(goal, config)!.status != .proved, name
+		}
+	}
+}
+
+const method_source = '@[flag]
+enum Perm {
+	read
+	write
+	exec
+}
+enum Kind {
+	word
+	space
+}
+fn (k Kind) is_word() bool {
+	return k == .word
+}
+interface Source {
+mut:
+	next() int
+}
+fn flags(p Perm) {
+	if p.has(.read) {
+		assert p.has(.read | .write)
+	}
+	both := Perm.read | Perm.exec
+	assert both.all(.read | .exec)
+	assert !both.has(.write)
+}
+fn any_flag(p Perm) {
+	assert p.has(.read)
+}
+fn words(k Kind) bool {
+	return k.is_word()
+}
+fn pull(mut s Source) int {
+	return s.next()
+}
+fn option(args []string) bool {
+	if args.len < 1 {
+		return false
+	}
+	a := args[0]
+	if a.len > 1 && a[0] == `-` {
+		return a[1] == `-`
+	}
+	return false
+}
+'
+
+fn test_methods_of_enums_interfaces_and_string_elements() ! {
+	program := generate_partial('methods.v', method_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'flags', config)!.all(it == .proved)
+	assert statuses(program, 'any_flag', config)! == [Status.disproved]
+	assert program.obligations.filter(it.function_name == 'option').all(check(it, config)!.status == .proved)
+}
+
+// Programs from a soundness audit of snapshots. Each `check` has an
+// assertion that fails at run time; with loops, one of its copies must fail.
+const snapshot_audit_cases = {
+	'inlined method reading the same path':    'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn (b B) same(n int) bool {
+	return b.buf.len == n
+}
+fn check(b B, c B) {
+	assert c.same(b.buf.len)
+}
+'
+	'contract reading the same path':          'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn same(n int, b B) bool
+	ensures result == (b.buf.len == n)
+{
+	return b.buf.len == n
+}
+fn check(b B, c B) {
+	assert same(b.buf.len, c)
+}
+'
+	'guard of an invariant loop':              'fn C.poke_global()
+struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b B) {
+	if b.buf.len < 1 || b.buf[0] != 5 {
+		return
+	}
+	for b.buf[0] == 5 {
+		assert true, "invariant"
+		C.poke_global()
+	}
+	assert false
+}
+'
+	'assignment to the target of a reference': 'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b0 B, c B) {
+	mut b := b0
+	r := &b
+	{
+		if r.buf.len != 1 {
+			return
+		}
+		b = c
+		assert r.buf.len == 1
+	}
+}
+'
+	'assignment at the top of a body':         'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b0 B, c B) {
+	mut b := b0
+	if b.buf.len != 1 {
+		return
+	}
+	b = c
+	assert b.buf.len == 1
+}
+'
+	'loop variable of a for-in loop':          'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(bs []B) {
+	if bs.len > 2 {
+		return
+	}
+	mut was_empty := false
+	for i, x in bs {
+		if i == 0 {
+			if x.buf.len == 0 {
+				was_empty = true
+			}
+		} else {
+			assert (x.buf.len == 0) == was_empty
+		}
+	}
+}
+'
+}
+
+fn test_snapshots_never_outlive_a_write() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in snapshot_audit_cases {
+		program := generate_partial('snapshot_audit.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}

@@ -56,6 +56,14 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			}
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
+			// Union fields reinterpret each other's bytes and are never read.
+			if node.kind == .struct_decl && !node.typ_text().split(',').contains('union') {
+				if name in seen {
+					g.struct_nodes.delete(name)
+				} else {
+					g.struct_nodes[name] = id
+				}
+			}
 			if name in seen || attributes[int(id)].any(attribute_name(it) !in neutral_struct_attributes) {
 				if strict { return g.failure(node, 'duplicate or attributed struct') }
 				seen[name] = true
@@ -330,7 +338,9 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		}
 		field := layout[init.value] or { return g.failure(init, 'unknown struct field `${init.value}`') }
 		if field.typ == .opaque {
-			return g.failure(init, 'field `${init.value}` has a type outside the verification model')
+			g.forget_value(g.a.child(init, 0), mut state)!
+			initialized[init.value] = true
+			continue
 		}
 		value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
 		g.set_field(init, mut fields, init.value, field, value)!

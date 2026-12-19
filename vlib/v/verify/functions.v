@@ -214,7 +214,10 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		Scalar.void
 	} else {
 		// An unmodeled option or result payload is opaque; the presence is modeled.
-		g.scalar(node, result_name[mode.len..]) or { Scalar.opaque }
+		// A string payload is checked when returned, then forgotten: expanded
+		// calls do not join string results.
+		payload := g.scalar(node, result_name[mode.len..]) or { Scalar.opaque }
+		if payload == .text { Scalar.opaque } else { payload }
 	}
 	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0
 		|| (!result_type.is_integer() && result_type !in [.boolean, .void, .opaque])) {
@@ -322,6 +325,10 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.constant_stack = []string{}
 	g.escaped = map[string]bool{}
 	g.escaped_headers = map[string]bool{}
+	g.escaped_terms = map[string]bool{}
+	g.snapshots = map[string]Value{}
+	g.snapshot_roots = map[string]bool{}
+	g.memory_epoch++
 	mut dependencies := []string{}
 	g.function_dependencies(function.name, mut dependencies)
 	g.dependencies = dependencies
@@ -450,6 +457,12 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
+	// The callee can write unmodeled memory, and an expanded body reuses
+	// names of the caller.
+	g.memory_epoch++
+	defer {
+		g.memory_epoch++
+	}
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')
@@ -573,6 +586,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
+	// The callee's body and contract name its own parameters, which can
+	// spell the same paths as the caller's arguments.
+	g.memory_epoch++
 	mut contract := State{ bindings: argument_bindings, path: state.path }
 	expand := !mut_call && (callee.kind in [.selector, .index]
 		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)
@@ -606,6 +622,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		if g.callee_writes_shared(target) {
 			g.call_effects(node, argument_ids, mut state)!
 		}
+		g.unseen_call_effects(node, target, argument_ids, mut state)!
 		return value
 	}
 	for clause_id in function.requires {
@@ -686,7 +703,62 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if g.callee_writes_shared(target) {
 		g.call_effects(node, argument_ids, mut state)!
 	}
+	if container_result && result.typ in [.array, .text] && g.callee_summary(g.escapes, target) {
+		g.check_array_result_sharing(node, argument_ids, state)!
+		g.share_result(node, result, state)!
+	}
+	g.unseen_call_effects(node, target, argument_ids, mut state)!
 	return result
+}
+
+// callee_summary reads a per-function summary of a checked callee, or of any
+// declaration of a target-specific group. A summary that is not known yet,
+// as for a recursive call, counts as true.
+fn (g &Generator) callee_summary(summary map[string]bool, target string) bool {
+	names := g.override_groups[target] or { [target] }
+	for name in names {
+		value := summary[name] or { return true }
+		if value { return true }
+	}
+	return false
+}
+
+// unseen_call_effects applies the effects of a checked callee that lets its
+// arguments escape, as by storing them in an unmodeled field, or that calls
+// unseen code, which can write through any pointer kept by an earlier call.
+fn (mut g Generator) unseen_call_effects(node &flat.Node, target string, argument_ids []flat.NodeId, mut state State) ! {
+	if g.callee_summary(g.escapes, target) {
+		for id in argument_ids {
+			argument := g.a.node(id)
+			operand := if argument.kind == .prefix && argument.op == .amp
+				&& argument.children_count == 1 {
+				g.a.child(argument, 0)
+			} else {
+				id
+			}
+			root := g.address_root(operand) or { continue }
+			binding := state.bindings[root] or { continue }
+			target_name := if binding.value.typ == .reference { binding.value.target } else { root }
+			g.escape_local(target_name, state)
+		}
+	}
+	if g.callee_summary(g.calls_unseen, target) {
+		g.current_calls_unseen = true
+		g.havoc_written(node, []string{}, map[string]bool{}, false, false, mut state)!
+	}
+}
+
+// escape_local marks a local, and every array sharing its buffer, as escaped.
+fn (mut g Generator) escape_local(name string, state State) {
+	g.escaped[name] = true
+	binding := state.bindings[name] or { return }
+	if binding.value.typ == .array && binding.value.fixed_length < 0 {
+		for other, shared in state.bindings {
+			if shared.value.typ == .array && shared.value.term == binding.value.term {
+				g.escaped[other] = true
+			}
+		}
+	}
 }
 
 // callee_writes_shared reports whether a checked callee, or any declaration of

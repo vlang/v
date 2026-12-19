@@ -51,7 +51,15 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			// Elements of other types are opaque: the length is modeled.
 			element = .opaque
 		}
-		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
+		context_file, _ := g.node_source(context)
+		return Parameter{
+			node:         node_id
+			name:         node.value
+			typ:          .array
+			element_type: element
+			fixed_length: fixed_length
+			type_name:    type_key(g.modules[context_file], name)
+		}
 	}
 	return Parameter{
 		node:      node_id
@@ -115,6 +123,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		element_type: parameter.element_type
 		length:       length
 		fixed_length: parameter.fixed_length
+		type_name:    parameter.type_name
 	}
 }
 
@@ -122,7 +131,13 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if node.children_count != 1 {
 		return g.failure(node, 'unsupported selector')
 	}
+	if owner := g.opaque_operand(g.a.child(node, 0), state) {
+		return g.opaque_selector(node, owner, mut state)
+	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
+		return g.raw_pointer(node, value, state)
+	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
@@ -180,7 +195,15 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
-	if value.element_type == .opaque { return Value{ typ: .opaque } }
+	if value.element_type == .opaque {
+		element := element_type_name(value.type_name)
+		// Strings are immutable, so an element of `[]string` is a fresh string.
+		if element == 'string' { return g.fresh_text(g.source_text(node)) }
+		return Value{
+			typ:       .opaque
+			type_name: element
+		}
+	}
 	result := g.define(value.element_at(index_bits), value.element_type)
 	if value.element_type.is_float() { return result }
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }

@@ -126,7 +126,9 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
-	if owner.kind != .ident || owner.children_count != 0 || binding.is_mut || binding.value.typ != .array {
+	// A string iterates over its bytes.
+	if owner.kind != .ident || owner.children_count != 0 || binding.is_mut
+		|| binding.value.typ !in [.array, .text] {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	array := binding.value
@@ -224,6 +226,9 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	g.loop_frames << LoopFrame{ active: true }
 	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
+	// Each iteration binds new values to the loop variables, which can root
+	// snapshot paths such as `x.buf`.
+	g.memory_epoch++
 	if key !in ['', '_'] {
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
 	}

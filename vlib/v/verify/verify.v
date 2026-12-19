@@ -140,6 +140,8 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
+	// Every struct declaration that is not declared twice, by qualified name.
+	struct_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.
@@ -149,6 +151,20 @@ mut:
 	// caller, and that summary for every checked function.
 	current_writes_shared bool
 	writes_shared         map[string]bool
+	// Whether the function being checked calls code whose body is not seen,
+	// which can write through pointers kept by earlier calls, and whether a
+	// local of it escapes; both summaries for every checked function.
+	current_calls_unseen bool
+	calls_unseen         map[string]bool
+	escapes              map[string]bool
+	// Terms of call results that can share memory with escaped locals.
+	escaped_terms map[string]bool
+	// Every statement and call starts a new epoch: memory that the proof does
+	// not model can only change between epochs. Snapshots of unmodeled arrays
+	// are shared by all reads in one epoch.
+	memory_epoch   int
+	snapshots      map[string]Value
+	snapshot_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
 	loop_array_owner string
 	// The array whose `.len` bounds the innermost range loop being expanded.
@@ -431,6 +447,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		return error('${g.file}: missing or invalid verification statement')
 	}
 	node := g.a.node(id)
+	// Only writes and calls change memory, so a guard such as
+	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
+	defer {
+		if g.may_write(id) { g.memory_epoch++ }
+	}
 	match node.kind {
 		.index_assign {
 			if g.assigns_map_element(node, state) {

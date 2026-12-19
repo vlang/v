@@ -55,10 +55,15 @@ a repeated name is reported as `name@file:line`.
 Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
 scalar defaults. Parameters, struct fields, results, option and result payloads, and array
 elements of other types are opaque: a function that only produces, stores or forwards them is
-still checked, and any read skips it. Arrays of opaque elements keep their length. `mut` struct and
-scalar array parameters are mutable locals of the callee's proof; the caller's variable gets
-a fresh value after the call. Strings and scalar arrays can be returned; callers receive a
-fresh sequence. String slices are checked and read the same bytes; array slices are skipped.
+still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct
+fields are fresh values of the declared type, and opaque arrays of builtin scalars read as
+arrays; reads of one path agree until the next call or write. Other reads skip the function.
+Values cast to pointers or stored in opaque fields escape. Arrays of opaque elements keep
+their length.
+`mut` struct and scalar array parameters are mutable locals of the callee's proof; the
+caller's variable gets a fresh value after the call. Strings and scalar arrays can be
+returned; callers receive a fresh sequence. `for c in s` visits a string's bytes. String
+slices are checked and read the same bytes; array slices are skipped.
 C headers, inserted C, link flags, raw C conditionals and macros that cannot
 rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
 unknown directives block the module.
