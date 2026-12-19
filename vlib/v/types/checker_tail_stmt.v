@@ -9388,6 +9388,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_check_ident(id, node)
 	}
+	tc.warn_prealloc_scope_dead_read(id, node)
 	if is_bare_generic_param(name) {
 		active_generic_ident := tc.active_generic_param(name)
 			|| tc.node_has_enclosing_generic_param(id, name)
