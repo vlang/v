@@ -2128,3 +2128,48 @@ fn test_emoji_and_for_i_r_in_iterator() {
 		assert srunes[i] == r
 	}
 }
+
+fn test_after_char_long_and_missing() {
+	s := 'abc'.repeat(20) + ':tail'
+	assert s.after_char(`:`) == 'tail'
+	assert 'no colon here'.after_char(`:`) == 'no colon here'
+	assert ':leading'.after_char(`:`) == 'leading'
+	assert ''.after_char(`:`) == ''
+	assert 'first:second:third'.after_char(`:`) == 'second:third'
+}
+
+fn test_ascii_predicates_match_scalar() {
+	// edges of every range the predicates use, including high bytes
+	alphabet := [0x09, 0x1f, 0x20, 0x21, 0x30, 0x5a, 0x5f, 0x61, 0x7a, 0x7e, 0x7f, 0x80, 0x85,
+		0xa0, 0xc3]
+	for n in 0 .. 41 {
+		mut raw := []u8{len: n}
+		for i in 0 .. n {
+			raw[i] = u8(alphabet[(i * 5 + n) % alphabet.len])
+		}
+		s := raw.bytestr()
+		mut exp_ascii := true
+		mut exp_blank := true
+		for i in 0 .. n {
+			c := raw[i]
+			if c < u8(` `) || c > u8(`~`) {
+				exp_ascii = false
+			}
+			if !c.is_space() {
+				exp_blank = false
+			}
+		}
+		assert s.is_ascii() == exp_ascii, 'is_ascii n=${n}'
+		assert s.is_blank() == exp_blank, 'is_blank n=${n}'
+	}
+}
+
+fn test_ascii_predicates_long() {
+	assert 'abc'.repeat(100).is_ascii()
+	assert !('abc'.repeat(100) + 'Ä').is_ascii()
+	assert !('Ä' + 'abc'.repeat(100)).is_ascii()
+	assert ' '.repeat(100).is_blank()
+	assert '\t'.repeat(100).is_blank()
+	assert !(' '.repeat(100) + 'x').is_blank()
+	assert !('x' + ' '.repeat(100)).is_blank()
+}

@@ -19,7 +19,12 @@ pub fn fd_close(fd int) int {
 	$if !freestanding && !syscalls {
 		$if vlibc ? {
 			e := vlibc_close(i64(fd))
-			return if e == .enoerror { 0 } else { -1 }
+			if e != .enoerror {
+				// Callers read the failure through os.last_error(), which is C errno.
+				C.errno = int(e)
+				return -1
+			}
+			return 0
 		} $else {
 			return C.close(fd)
 		}
@@ -61,6 +66,10 @@ pub fn fd_write(fd int, s string) {
 					continue
 				}
 				if we != .enoerror || written <= 0 {
+					if we != .enoerror {
+						// Callers read the failure through os.last_error(), which is C errno.
+						C.errno = int(we)
+					}
 					return
 				}
 				remaining = remaining - int(written)
