@@ -1,7 +1,5 @@
 module strings
 
-import simd
-
 @[inline]
 fn min(a int, b int, c int) int {
 	mut m := a
@@ -133,28 +131,24 @@ pub fn hamming_distance(a string, b string) int {
 	mut match_len := min2(a.len, b.len)
 	mut diff_count := abs2(a.len, b.len)
 	mut i := 0
-	$if prod && !tinyc && !msvc && !native {
-		// SIMD fast path: xor 16 bytes at a time, map each differing byte to 1
-		// with minimum(x, 1) and accumulate the lanes. The unoptimized C output
-		// and the scalar backends are faster with the plain loop below.
-		ab := unsafe { a.str.vbytes(a.len) }
-		bb := unsafe { b.str.vbytes(b.len) }
-		one := simd.splat_u8x16(1)
-		mut acc := simd.splat_u8x16(0)
-		mut blocks := 0
-		for ; i + 16 <= match_len; i += 16 {
-			d := simd.load_u8x16_at(ab, i).xor(simd.load_u8x16_at(bb, i))
-			acc = acc + d.minimum(one)
-			blocks++
-			// A lane counts at most one per block, so 15 blocks leave every
-			// lane <= 15 and their u8 sum <= 240. Reduce before it can wrap.
-			if blocks == 15 {
-				diff_count += int(acc.sum())
-				acc = simd.splat_u8x16(0)
-				blocks = 0
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			for ; i + 8 <= match_len; i += 8 {
+				mut wa := u64(0)
+				mut wb := u64(0)
+				unsafe {
+					vmemcpy(&wa, a.str + i, 8)
+					vmemcpy(&wb, b.str + i, 8)
+				}
+				x := wa ^ wb
+				// Set bit 7 of every nonzero byte (no carry crosses a byte), move it
+				// to bit 0 and add the eight 0/1 bytes in the top byte.
+				nonzero := (((x & 0x7f7f7f7f7f7f7f7f) + 0x7f7f7f7f7f7f7f7f) | x) & 0x8080808080808080
+				diff_count += int(((nonzero >> 7) * 0x0101010101010101) >> 56)
 			}
 		}
-		diff_count += int(acc.sum())
 	}
 	for ; i < match_len; i++ {
 		if a[i] != b[i] {

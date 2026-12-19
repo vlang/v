@@ -1,6 +1,6 @@
-// Benchmark comparison of the SIMD fast paths in strings.equal_fold and
-// strings.hamming_distance (active in -prod builds with an optimizing C compiler)
-// against scalar reference implementations of the pre-SIMD loops.
+// Benchmark comparison of the 64-bit word (SWAR) fast paths in strings.equal_fold and
+// strings.hamming_distance (active in -prod and tcc builds)
+// against scalar reference implementations of the byte-at-a-time loops.
 module main
 
 import strings
@@ -8,7 +8,7 @@ import time
 
 const size = 1 << 20 // ~1MB of data per operation
 
-// eq_scalar is the pre-SIMD equal_fold loop: byte-wise ASCII case folding.
+// eq_scalar is the byte-at-a-time equal_fold loop: byte-wise ASCII case folding.
 @[noinline]
 fn eq_scalar(a string, b string) bool {
 	if a.len != b.len {
@@ -33,7 +33,7 @@ fn eq_scalar(a string, b string) bool {
 	return true
 }
 
-// ham_scalar is the pre-SIMD hamming_distance loop.
+// ham_scalar is the byte-at-a-time hamming_distance loop.
 @[noinline]
 fn ham_scalar(a string, b string) int {
 	match_len := if a.len < b.len { a.len } else { b.len }

@@ -1,7 +1,5 @@
 module strings
 
-import simd
-
 // split_after splits s at every occurrence of sep, keeping sep at the end of
 // each piece (Go's strings.SplitAfter). The final piece has no separator.
 // An empty sep returns [s] (Go splits per UTF-8 sequence there; vlib keeps
@@ -32,25 +30,20 @@ pub fn equal_fold(a string, b string) bool {
 		return false
 	}
 	mut i := 0
-	$if prod && !tinyc && !msvc && !native {
-		// SIMD fast path: fold both operands to lowercase 16 bytes at a time and
-		// compare the folded vectors. The unoptimized C output and the scalar
-		// backends are faster with the plain loop below, so they keep it.
-		ab := unsafe { a.str.vbytes(a.len) }
-		bb := unsafe { b.str.vbytes(b.len) }
-		upper_a := simd.splat_u8x16(`A`)
-		upper_z := simd.splat_u8x16(`Z`)
-		lower_bit := simd.splat_u8x16(32)
-		zero := simd.splat_u8x16(0)
-		for ; i + 16 <= a.len; i += 16 {
-			va := simd.load_u8x16_at(ab, i)
-			vb := simd.load_u8x16_at(bb, i)
-			fa := simd.select_u8x16(va.ge(upper_a).and(va.le(upper_z)), va + lower_bit, va)
-			fb := simd.select_u8x16(vb.ge(upper_a).and(vb.le(upper_z)), vb + lower_bit, vb)
-			// A mask reduction per block is scalar V code and much slower than
-			// comparing the folded vectors byte for byte.
-			if fa.xor(fb) != zero {
-				return false
+	$if @BACKEND == 'c' {
+		// The word loop needs an optimizing C compiler to pay off; tcc's
+		// per-byte code is slow enough that it wins there too.
+		$if prod || tinyc {
+			for ; i + 8 <= a.len; i += 8 {
+				mut wa := u64(0)
+				mut wb := u64(0)
+				unsafe {
+					vmemcpy(&wa, a.str + i, 8)
+					vmemcpy(&wb, b.str + i, 8)
+				}
+				if wa != wb && ascii_fold_word(wa) != ascii_fold_word(wb) {
+					return false
+				}
 			}
 		}
 	}
@@ -286,4 +279,15 @@ fn decode_rune_at(s string, index int) (rune, int) {
 		return rune(0xfffd), 1
 	}
 	return ((rune(b0) & 0x07) << 18) | ((rune(b1) & 0x3f) << 12) | ((rune(b2) & 0x3f) << 6) | (rune(b3) & 0x3f), 4
+}
+
+// ascii_fold_word lowercases the ASCII letters 'A'..'Z' among the 8 bytes of w and
+// leaves every other byte, including non-ASCII ones, unchanged.
+@[inline]
+fn ascii_fold_word(w u64) u64 {
+	// Masking off bit 7 first keeps the per-byte additions from carrying into a
+	// neighbour byte; 0x80 then marks each byte whose low 7 bits are in 'A'..'Z'.
+	low := w & 0x7f7f7f7f7f7f7f7f
+	hi := (low + 0x3f3f3f3f3f3f3f3f) & ~(low + 0x2525252525252525) & ~w & 0x8080808080808080
+	return w | (hi >> 2)
 }
