@@ -2059,6 +2059,12 @@ fn (mut t Transformer) clone_owned_array_storage_value_with_pointer_borrow(value
 	}
 	name := t.new_temp('owned_array_escape')
 	t.pending_stmts << t.make_decl_assign_typed(name, value, typ_id)
+	// The alias keeps its source's element representation. A bound-method array
+	// stores receivers instead of function pointers, so a call through the alias
+	// still has to be lowered as a method call.
+	if info := t.bound_method_array_expr_info(value) {
+		t.bound_method_arrays[t.bound_method_array_key(name)] = info
+	}
 	bound := t.make_ident_typed(name, resolved_type)
 	if resolved_type_shape.has(.optional) {
 		// Acquire only the active payload. A retained failed Result also needs
