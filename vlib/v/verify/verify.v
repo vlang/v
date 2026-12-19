@@ -98,6 +98,8 @@ struct Value {
 	literal_atom    bool
 	// A rune literal is an untyped C character constant that V types as `rune`.
 	rune_literal bool
+	// An enum value keeps its enum, which resolves `.member` beside it.
+	enum_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -121,16 +123,20 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
-	file             string
-	source           string
-	node_files       map[int]string
-	sources          map[string]string
-	modules          map[string]string
-	c_builtins       map[string]map[string]bool
-	override_groups  map[string][]string
-	loop_frames      []LoopFrame
-	structs          map[string]map[string]StructField
-	method_targets   map[int]string
+	file            string
+	source          string
+	node_files      map[int]string
+	sources         map[string]string
+	modules         map[string]string
+	c_builtins      map[string]map[string]bool
+	override_groups map[string][]string
+	loop_frames     []LoopFrame
+	structs         map[string]map[string]StructField
+	method_targets  map[int]string
+	enums           map[string]EnumInfo
+	// The enum that a `.member` expression resolves against, if any.
+	expected_enum    string
+	return_enum      string
 	signatures       map[string]Signature
 	abstract_targets map[string]bool
 	// Method calls whose receiver type is known only during translation.
@@ -356,6 +362,7 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'string' { Scalar.text }
 		'void' { Scalar.void }
 		else {
+			if info := g.enum_info(node, name) { return info.base }
 			return g.failure(node, 'unsupported verification type `${name}`')
 		}
 	}
@@ -446,7 +453,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 			g.range_loop(id, mut state)!
 		}
 		.block {
-			if node.value != '' {
+			// An `unsafe` block of supported statements is checked like a plain
+			// block. V drops bounds checks inside it, so an out-of-bounds index is
+			// undefined behavior there; the in-bounds obligations still apply, and
+			// pointer operations it permits are still rejected by the translation.
+			if node.value !in ['', 'unsafe'] {
 				return g.failure(node, 'unsupported block `${node.value}`')
 			}
 			outer_names := state.bindings.keys()
@@ -485,7 +496,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 						g.expression(g.a.child(node, 0), mut state)!
 					}
 				} else {
-					g.expression(g.a.child(node, 0), mut state)!
+					g.expecting_enum(g.a.child(node, 0), g.return_enum, mut state)!
 				}
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
@@ -551,7 +562,17 @@ fn (mut g Generator) assignment(node &flat.Node, mut state State) ! {
 	if lhs.kind != .ident || lhs.value == '_' {
 		return g.failure(lhs, 'assignment requires a local variable')
 	}
-	value := g.assignment_value(node, mut state)!
+	saved_enum := g.expected_enum
+	g.expected_enum = if node.kind != .decl_assign {
+		state.bindings[lhs.value].value.enum_name
+	} else {
+		''
+	}
+	value := g.assignment_value(node, mut state) or {
+		g.expected_enum = saved_enum
+		return err
+	}
+	g.expected_enum = saved_enum
 	if value.typ == .void { return g.failure(node, 'cannot assign a void expression') }
 	if node.kind == .decl_assign {
 		if lhs.value in state.bindings {

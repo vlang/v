@@ -178,6 +178,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_fixed := g.return_fixed
 	saved_bindings := g.return_bindings
 	saved_record := g.return_record
+	saved_enum := g.return_enum
 	saved_branch := g.in_value_branch
 	saved_defer := g.in_defer
 	g.inline_exit = InlineExit{ active: true }
@@ -187,6 +188,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
+	g.return_enum = function.result_enum
 	g.in_value_branch = false
 	g.in_defer = false
 	defer {
@@ -197,6 +199,7 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.return_fixed = saved_fixed
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
+		g.return_enum = saved_enum
 		g.in_value_branch = saved_branch
 		g.in_defer = saved_defer
 	}

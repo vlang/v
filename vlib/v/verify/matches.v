@@ -39,13 +39,25 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			continue
 		}
 		count := branch.value.int()
-		if count <= 0 || count > parts.len || i == children.len - 1 {
+		// A statement match over an enum may list members without `else`. A
+		// value outside them, from a cast, runs no arm, as in the C backend.
+		implicit_else := i == children.len - 1 && subject.enum_name != '' && !wants_value
+		if count <= 0 || count > parts.len || (i == children.len - 1 && !implicit_else) {
 			return g.failure(branch, 'scalar match requires a final else arm')
 		}
 		mut guard := 'false'
 		for pattern_id in parts[..count] {
 			pattern := g.a.node(pattern_id)
-			value := g.match_literal(pattern, subject.typ)!
+			value := if pattern.kind == .enum_val {
+				g.enum_member(pattern, subject.enum_name)!
+			} else if pattern.kind == .selector && pattern.children_count == 1
+				&& g.a.child_node(pattern, 0).kind == .ident
+				&& g.enum_key(pattern, g.a.child_node(pattern, 0).value) == subject.enum_name
+				&& subject.enum_name != '' {
+				g.enum_member(pattern, subject.enum_name)!
+			} else {
+				g.match_literal(pattern, subject.typ)!
+			}
 			equal := g.define('(= ${subject.term} ${value.term})', .boolean)
 			guard = g.path_or(guard, equal.term)
 		}
@@ -53,6 +65,13 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 			node:  children[i]
 			guard: guard
 			body:  parts[count..]
+		}
+		if implicit_else {
+			arms << MatchArm{
+				node:  children[i]
+				guard: 'true'
+				body:  []flat.NodeId{}
+			}
 		}
 	}
 	return g.match_chain(node, arms, wants_value, mut state)

@@ -9,6 +9,7 @@ struct Parameter {
 	typ          Scalar
 	element_type Scalar
 	fixed_length int = -1
+	enum_name    string
 	// A `mut` parameter is a mutable local of the callee. Its updates reach the
 	// caller, so calls to such functions are not modeled yet.
 	is_mut bool
@@ -25,6 +26,7 @@ struct Function {
 	return_mode     string
 	return_bindings []ReturnBinding
 	result_record   string
+	result_enum     string
 	node            flat.NodeId
 	name            string
 	file            string
@@ -238,6 +240,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		ensures:         ensures
 		body:            body
 		result_record:   result_record
+		result_enum:     g.enum_key(node, result_name)
 		result_element:  if result_type == .text { Scalar.unsigned8 } else { result_element }
 		result_fixed:    result_fixed
 		return_bindings: return_bindings
@@ -296,6 +299,7 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
+	g.return_enum = function.result_enum
 	g.inline_steps_left = max_inline_steps
 	g.ensures = function.ensures
 	g.inputs = []Input{}
@@ -530,7 +534,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			argument_bindings[parameter.name] = Binding{ value: binding }
 			continue
 		}
-		mut value := g.expression(argument_ids[index], mut state)!
+		mut value := g.expecting_enum(argument_ids[index], parameter.enum_name, mut state)!
 		if index == 0 && callee.kind == .selector && value.interface_name != '' {
 			if callee.value !in g.interfaces[value.interface_name] {
 				return g.failure(node, 'method is not a member of this interface')

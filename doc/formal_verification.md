@@ -502,7 +502,8 @@ The command stops at C source generation without running the user program.
 | Compile time | Type sizes, statement `$if` for the host target, target-specific files |
 | C interoperability | Standard C `abs` and GCC/Clang `clz`, `ctz` and `popcount` builtins |
 | Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
-| Unsafe code | Same-size scalar reinterpretation `*unsafe { &T(&x) }` |
+| Unsafe code | `unsafe` blocks of supported code, scalar reinterpretation `*unsafe { &T(&x) }` |
+| Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
@@ -608,6 +609,21 @@ Ordinary assertions also model operand captures used by C-backend failure diagno
 contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed
 with conditional values are skipped because their temporary-storage boundaries are ambiguous.
 Use explicitly typed local variables to establish the intended width in these cases.
+
+### Enums, interpolation and struct operators
+
+An enum whose members have literal or implicit values is an integer of its backing type,
+`i32` unless declared otherwise; `@[flag]` members double. A value is not limited to the
+members, because a cast such as `Color(5)` can produce any integer. `Color.red` is always
+resolved; `.red` is resolved against the other operand of a comparison, a `match` subject,
+an assigned variable, a parameter, a struct field or the function result. A statement `match`
+over an enum can omit `else`: a value outside the listed members runs no arm, as in C. Enums
+with computed member values stay opaque.
+
+A string interpolation such as `'${n + 1}'` checks every interpolated expression and gives a
+fresh string. An operator on two structs of the same type, such as `a + b` or `a < b`, is an
+abstract call to the struct's operator overload; V derives `!=` from `==` and `>`, `<=` and
+`>=` from `<`.
 
 ### Scalar matches
 
@@ -790,11 +806,14 @@ An `asm arm64` block is modeled on arm64 hosts when it uses only `mul`, `umulh`,
 never share a register with an input. Every output must be written before it is read, and
 only the `cc` clobber is accepted. Other assembly is unsupported.
 
-The only supported unsafe form is a same-size reinterpretation of a local fixed-width scalar,
-`*unsafe { &u32(&f) }`, as in `math.bits.f32_bits`. Reading float bits gives the unique
-encoding of a non-NaN value and an arbitrary NaN encoding for NaN. The model trusts the C
-compiler to keep the bytes of this pointer reinterpretation, which ISO C strict aliasing does
-not guarantee.
+An `unsafe` block or `unsafe { value }` expression of otherwise supported code is checked like
+a plain block. V drops bounds checks inside it, so an out-of-bounds index there is undefined
+behavior; the verifier still requires every index to be in bounds. Pointer operations stay
+unsupported. The only supported pointer form is a same-size reinterpretation of a local
+fixed-width scalar, `*unsafe { &u32(&f) }`, as in `math.bits.f32_bits`. Reading float bits
+gives the unique encoding of a non-NaN value and an arbitrary NaN encoding for NaN. The model
+trusts the C compiler to keep the bytes of this pointer reinterpretation, which ISO C strict
+aliasing does not guarantee.
 
 ### Struct values and methods
 
