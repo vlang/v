@@ -76,7 +76,8 @@ pub fn probe_ca_candidates(paths []string) CaStoreProbe {
 }
 
 // probe_system_ca_store probes $SSL_CERT_FILE when it is set and otherwise
-// the well-known OS CA bundle paths. The environment override is
+// the OS-managed trust store: on macOS the Keychain, elsewhere the
+// well-known OS CA bundle paths. The environment override is
 // authoritative: a path it names that does not exist is reported as
 // unreadable, never skipped in favour of another store or embedded roots.
 pub fn probe_system_ca_store() CaStoreProbe {
@@ -90,6 +91,12 @@ pub fn probe_system_ca_store() CaStoreProbe {
 			}
 		}
 		return probe
+	}
+	$if macos {
+		probe := probe_macos_keychain()
+		if probe.state != .absent {
+			return probe
+		}
 	}
 	return probe_ca_candidates(system_ca_files)
 }
