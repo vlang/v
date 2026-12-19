@@ -245,3 +245,88 @@ fn read_until_contains(mut conn net.TcpConn, marker string) !string {
 	}
 	return raw
 }
+
+fn test_http_response_owned_content_helpers() {
+	mut owned := HttpResponse{
+		content:       'owned-body'.bytes()
+		content_owned: true
+	}
+	taken := owned.take_or_clone_content()
+	assert taken.bytestr() == 'owned-body'
+	assert owned.content.len == 0
+	owned.free_owned_content()
+	assert owned.content.len == 0
+
+	mut freed := HttpResponse{
+		content:       'free-me'.bytes()
+		content_owned: true
+	}
+	freed.free_owned_content()
+	assert freed.content.len == 0
+
+	mut borrowed := HttpResponse{
+		content:       'borrowed-body'.bytes()
+		content_owned: false
+	}
+	mut cloned := borrowed.take_or_clone_content()
+	assert cloned.bytestr() == 'borrowed-body'
+	assert borrowed.content.bytestr() == 'borrowed-body'
+	cloned[0] = `X`
+	assert borrowed.content[0] == `b`
+	borrowed.free_owned_content()
+	assert borrowed.content.bytestr() == 'borrowed-body'
+}
+
+fn test_http_response_request_arena_helpers() {
+	// attach keeps an existing arena and replaces only the empty slot.
+	mut marker := u8(0)
+	handle := voidptr(&marker)
+	mut other_marker := u8(1)
+	other := voidptr(&other_marker)
+	mut resp := HttpResponse{}
+	resp.attach_request_arena_if_empty(handle)
+	assert resp.request_arena == handle
+	resp.attach_request_arena_if_empty(other)
+	assert resp.request_arena == handle
+	assert resp.take_request_arena() == handle
+	assert resp.request_arena == nil
+	resp.attach_request_arena_if_empty(other)
+	assert resp.take_request_arena() == other
+
+	// Ending or abandoning a nil arena is a safe no-op in every build mode.
+	mut ended := HttpResponse{}
+	ended.end_request_arena_current_thread()
+	assert ended.request_arena == nil
+	mut abandoned := HttpResponse{}
+	abandoned.abandon_request_arena_current_thread()
+	assert abandoned.request_arena == nil
+	leave_request_arena_current_thread(voidptr(unsafe { nil }))
+}
+
+fn stopped_server_handler(_ HttpRequest) !HttpResponse {
+	return HttpResponse{
+		content: 'HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n'.bytes()
+	}
+}
+
+fn test_server_stopped_state_and_repeated_shutdown() ! {
+	mut server := new_server(ServerConfig{
+		family:  .ip
+		host:    '127.0.0.1'
+		port:    0
+		handler: stopped_server_handler
+	})!
+	assert server.is_stopped()
+	assert !server.is_shutting_down()
+	assert server.active_request_count() == 0
+	server.begin_request()
+	assert server.active_request_count() == 1
+	server.end_request()
+	assert server.active_request_count() == 0
+
+	// A never-started server is already stopped; graceful shutdown returns
+	// immediately and is safe to call repeatedly.
+	handle := server.handle()
+	handle.shutdown(timeout: 1 * time.second, retry_period_ms: 1)!
+	handle.shutdown(timeout: 1 * time.second, retry_period_ms: 1)!
+}
