@@ -192,7 +192,7 @@ pub fn glob(filesystem FS, pattern string) ![]string {
 	mut matches := []string{}
 	if has_meta(dir) {
 		for sub_dir in glob(filesystem, dir)! {
-			matches << glob(filesystem, path.join(sub_dir, file)) or { []string{} }
+			matches << glob(filesystem, path.join(sub_dir, file))!
 		}
 	} else {
 		for entry in read_dir(filesystem, dir) or { return []string{} } {
@@ -256,7 +256,9 @@ fn (s SubFSImpl) glob(pattern string) ![]string {
 	mut matches := glob(s.fs, s.sub_path(pattern)!)!
 	prefix := s.dir + '/'
 	for i, name in matches {
-		if name.starts_with(prefix) {
+		if name == s.dir {
+			matches[i] = '.'
+		} else if name.starts_with(prefix) {
 			matches[i] = name[prefix.len..]
 		}
 	}
@@ -273,6 +275,15 @@ fn (s SubFSImpl) sub(dir string) !FS {
 	})
 }
 
+// WalkPending is a path that walk_dir still has to visit.
+struct WalkPending {
+	path string
+	// known says `typ` came from the listing of its directory, so the entry is
+	// not looked up again, and a symbolic link is never descended into.
+	typ   os.FileType
+	known bool
+}
+
 // walk_dir traverses `filesystem` from `root` and calls `cb` for every entry,
 // directories included, in lexical order. It is the counterpart of Go's
 // `fs.WalkDir`, and uses the same action and entry types as `os.walk_dir`.
@@ -282,29 +293,36 @@ fn (s SubFSImpl) sub(dir string) !FS {
 // error. An entry that cannot be stat'ed, or a directory that cannot be listed,
 // is reported through `entry.err` instead of aborting the walk; `walk_dir`
 // itself only fails when `root` is not a valid path.
+//
+// An entry that a directory listing reports as a symbolic link is reported but
+// never followed, so a link cycle cannot make the walk run forever.
 pub fn walk_dir(filesystem FS, root string, cb os.WalkDirFn) ! {
 	if !valid_path(root) {
 		return error('fs: walk_dir needs a valid root path')
 	}
-	mut pending := [root]
+	mut pending := [WalkPending{ path: root }]
 	for pending.len > 0 {
 		cur := pending.pop()
-		info := stat(filesystem, cur) or {
-			if cb(cur, os.WalkDirEntry{
-				name: path.base(cur)
-				err:  err
-			}) == .stop {
-				return
+		mut typ := cur.typ
+		if !cur.known {
+			info := stat(filesystem, cur.path) or {
+				if cb(cur.path, os.WalkDirEntry{
+					name: path.base(cur.path)
+					err:  err
+				}) == .stop {
+					return
+				}
+				continue
 			}
-			continue
+			typ = info.mode().typ
 		}
 		entry := os.WalkDirEntry{
-			name:   path.base(cur)
-			typ:    info.mode().typ
-			is_dir: info.is_dir()
+			name:   path.base(cur.path)
+			typ:    typ
+			is_dir: typ == .directory
 		}
 		mut descend := true
-		match cb(cur, entry) {
+		match cb(cur.path, entry) {
 			.stop {
 				return
 			}
@@ -316,15 +334,24 @@ pub fn walk_dir(filesystem FS, root string, cb os.WalkDirFn) ! {
 		if !descend || !entry.is_dir {
 			continue
 		}
-		entries := read_dir(filesystem, cur) or {
-			if cb(cur, os.WalkDirEntry{ ...entry, err: err }) == .stop {
+		entries := read_dir(filesystem, cur.path) or {
+			if cb(cur.path, os.WalkDirEntry{ ...entry, err: err }) == .stop {
 				return
 			}
 			continue
 		}
 		// read_dir sorts, and the stack pops, so push in reverse to visit in order.
 		for i := entries.len - 1; i >= 0; i-- {
-			pending << if cur == '.' { entries[i].name() } else { cur + '/' + entries[i].name() }
+			child_typ := entries[i].typ()
+			pending << WalkPending{
+				path:  if cur.path == '.' {
+					entries[i].name()
+				} else {
+					cur.path + '/' + entries[i].name()
+				}
+				typ:   child_typ
+				known: child_typ != .unknown
+			}
 		}
 	}
 }

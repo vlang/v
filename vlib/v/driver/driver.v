@@ -7525,6 +7525,7 @@ fn v_record_unchanged_build(cache_dir string, key string, executable string, mut
 struct UnchangedBuildInputs {
 	sources            []string
 	dirs               []string
+	embedded_dirs      []string
 	source_lookups     map[string]string
 	source_reads       map[string]V3SourceRead
 	import_resolutions V3ImportResolutions
@@ -7559,29 +7560,39 @@ fn v_unchanged_build_inputs(a &flat.FlatAst, prefs &pref.Preferences, source_fil
 	for path in sources {
 		dir_set[os.dir(path)] = true
 	}
+	mut dirs := dir_set.keys()
+	dirs.sort()
 	// Every directory of an embedded tree is signed: adding a file changes the
 	// metadata of its immediate directory, not of the embed root. The source scan
 	// covers modules whose cached AST no longer carries the EmbeddedFS literal.
+	// They are kept apart from the source directories, which also drive v.mod
+	// discovery.
+	mut embedded_dir_set := map[string]bool{}
 	for dir in embedded_dir_paths(a) {
-		dir_set[dir] = true
+		embedded_dir_set[dir] = true
 	}
+	mut resources := embedded_resource_paths(a)
 	for source in source_files {
 		for dir in modulecache.embedded_source_dir_paths(source, prefs.vroot) {
-			dir_set[dir] = true
+			embedded_dir_set[dir] = true
 		}
+		// Cached declarations can omit the bodies that hold embedded files, so
+		// the source scan recovers them for the receipt as well.
+		resources << modulecache.embedded_source_paths(source, prefs.vroot)
 	}
-	mut dirs := dir_set.keys()
-	dirs.sort()
+	mut embedded_dirs := embedded_dir_set.keys()
+	embedded_dirs.sort()
 	return UnchangedBuildInputs{
 		sources:            sources
 		dirs:               dirs
+		embedded_dirs:      embedded_dirs
 		source_lookups:     source_lookups
 		source_reads:       source_reads
 		import_resolutions: import_resolutions
 		source_selections:  source_selections
 		output_dir:         os.real_path(os.dir(executable))
 		output_listing:     output_listing
-		resources:          embedded_resource_paths(a)
+		resources:          resources
 		flags:              flags
 		link_flags:         link_flags.clone()
 		cache_dir:          cache_dir
@@ -7670,6 +7681,13 @@ fn v_unchanged_build_prepare(inputs UnchangedBuildInputs) UnchangedBuildStamp {
 			if dir !in dir_list {
 				dir_list << dir
 			}
+		}
+	}
+	// Embedded directories are signed after the manifest discovery, so that an
+	// asset tree cannot pull its neighbours' v.mod trees into the receipt.
+	for dir in inputs.embedded_dirs {
+		if dir !in dir_list {
+			dir_list << dir
 		}
 	}
 	mut files := file_set.keys()
@@ -27555,28 +27573,15 @@ fn embedded_dir_paths(a &flat.FlatAst) []string {
 			}
 			value := a.child_node(field, 0)
 			if value.kind == .string_literal && value.value != '' {
-				add_embedded_dir_paths(value.value, mut dirs)
+				for dir in util.embed_walk(value.value, true).dirs {
+					dirs[dir] = true
+				}
 			}
 		}
 	}
 	mut result := dirs.keys()
 	result.sort()
 	return result
-}
-
-fn add_embedded_dir_paths(root string, mut dirs map[string]bool) {
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
-		dirs[dir] = true
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			if attr.get_filetype() == .directory {
-				pending << full
-			}
-		}
-	}
 }
 
 // template_input_paths returns the files that the `$tmpl` and `$veb.html` templates of

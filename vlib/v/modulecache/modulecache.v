@@ -7544,21 +7544,8 @@ fn add_embedded_file(mut paths []string, mut seen map[string]bool, file string) 
 
 // add_embedded_tree adds every regular file below root, without following links.
 fn add_embedded_tree(mut paths []string, mut seen map[string]bool, root string) {
-	if !os.is_dir(root) {
-		return
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			match attr.get_filetype() {
-				.directory { pending << full }
-				.regular { add_embedded_file(mut paths, mut seen, full) }
-				else {}
-			}
-		}
+	for file in util.embed_walk(root, true).files {
+		add_embedded_file(mut paths, mut seen, file)
 	}
 }
 
@@ -7604,23 +7591,11 @@ pub fn embedded_source_paths(source_file string, vroot string) []string {
 
 // add_embedded_dirs adds root and every directory below it, without following links.
 fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
-	if !os.is_dir(root) {
-		return
-	}
-	mut pending := [root]
-	for pending.len > 0 {
-		dir := pending.pop()
+	for dir in util.embed_walk(root, true).dirs {
 		real := os.real_path(dir)
 		if real !in seen {
 			seen[real] = true
 			dirs << real
-		}
-		for name in os.ls(dir) or { continue } {
-			full := os.join_path_single(dir, name)
-			attr := os.lstat(full) or { continue }
-			if attr.get_filetype() == .directory {
-				pending << full
-			}
 		}
 	}
 }
