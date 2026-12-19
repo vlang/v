@@ -57,8 +57,9 @@ pub fn check_loops(values [2]int, n int) {
 
 ## Unmodeled values and `mut` parameters
 
-A parameter or struct field of a type outside the subset is opaque. The function
-is checked while it never reads or writes that value. A `mut` struct or scalar
+A parameter, field, result or array element of a type outside the subset is
+opaque. The function is checked while it only stores, returns or forwards that
+value; arrays of opaque elements keep their length. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
 variable gets a fresh value after the call. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its

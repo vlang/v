@@ -485,7 +485,7 @@ The command stops at C source generation without running the user program.
 | Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
 | Mutable inputs | `mut` plain structs and scalar arrays, including receivers |
-| Other types | Parameters and struct fields that the body never reads or writes |
+| Other types | Opaque parameters, fields, results, payloads and array elements |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
 | Calls | Direct recursion, cross-file calls, public contracts, abstract calls |
 | Locals | Declarations, optional `mut`, assignments, `++`/`--`, multiple-return destructuring |
@@ -496,7 +496,7 @@ The command stops at C source generation without running the user program.
 | Conversions | Integer casts with value-preservation obligations, `bool` to integer |
 | Containers | Bounds checks, local updates, appends, concatenation, string and array results |
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
-| Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
+| Options and results | Scalar, void and opaque payloads, handlers and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
 | Compile time | Type sizes, statement `$if` for the host target, target-specific files |
 | C interoperability | Standard C `abs` and GCC/Clang `clz`, `ctz` and `popcount` builtins |
@@ -543,9 +543,24 @@ generated C.
 
 A parameter or struct field of a type outside the subset, such as `[]string`, `voidptr` or
 an unsupported struct, is opaque. A function that never reads or writes it is checked, and
-it can pass an opaque parameter on to another opaque parameter of a call. Any other read or
-write, and any initializer for an opaque field, skips the function. Literals leave opaque
-fields at their defaults.
+it can pass an opaque value on to an opaque parameter of a call, copy it to a new local or
+return it. Any other read or write, and any initializer for an opaque field, skips the
+function. Literals leave opaque fields at their defaults.
+
+A function whose result type is outside the subset is checked too. Its return expressions are
+evaluated with their obligations and must produce an opaque value, such as the result of an
+abstract call or a forwarded opaque value; callers receive an opaque value.
+
+An array whose elements are outside the subset, such as `[]string`, keeps its length: `.len`,
+bounds checks, `for` loops, appends and `[]T{}` work, and reading an element gives an opaque
+value.
+
+A `!` or `?` function without a payload, or with an opaque payload, is checked like a scalar
+one: `return` or reaching the end succeeds, and `return error('literal')` or `return none`
+fails. Its calls are expanded as before. Handlers of such calls can be statement blocks, and
+`f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
+whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
+itself be opaque.
 
 A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
 own proof. A call passes a mutable local variable of the same type, which gets a fresh value
@@ -571,9 +586,10 @@ belongs to the selection. A callee that panics or never returns only removes pat
 
 Abstract calls rely on V's mutability rules: an immutable parameter cannot change the
 caller's values. Arguments that are maps, channels, threads or references are rejected,
-because the callee could change state that the caller still observes. Fallible and
-multiple-result callees, and results of other types, cannot be abstracted yet; a result of an
-unmodeled type is opaque. `v verify` reads builtin signatures from the compiler's `vlib`; it
+because the callee could change state that the caller still observes. A fallible callee
+gives a fresh presence flag; its scalar, string or array payload is fresh, and other payloads
+are opaque. Multiple-result callees cannot be abstracted yet; a result of an unmodeled type is
+opaque. `v verify` reads builtin signatures from the compiler's `vlib`; it
 type-checks unchanged `vlib` files in place and fails when one changes during verification.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
