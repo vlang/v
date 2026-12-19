@@ -39,4 +39,19 @@ static int text_heap_allocation_count(void) {
     return text_heap_allocations;
 }
 
+// A text system keeps its fonts and caches for as long as the program runs (see
+// the module README). The tests keep theirs here, in data that LeakSanitizer
+// scans, so that it does not report them as leaks once a test returns. The
+// array has external linkage, so the compiler cannot drop the stores.
+void *text_heap_kept_systems[8];
+
+static void text_heap_keep(void *system) {
+    for (int i = 0; i < 8; i++) {
+        if (!text_heap_kept_systems[i]) {
+            text_heap_kept_systems[i] = system;
+            return;
+        }
+    }
+}
+
 #endif

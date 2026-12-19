@@ -248,3 +248,187 @@ $if !native && (amd64 || arm64) {
 		}
 	}
 }
+
+// i386 uses ELF32 program headers and the variant II thread pointer: %gs:0
+// names the TCB and the static TLS image sits below it, so every variable's
+// offset from the thread pointer is negative. set_thread_area installs the
+// segment base and the kernel allocates the GDT entry.
+$if !native && i386 && !v_bare_no_startup ? {
+	#include "@VEXEROOT/vlib/builtin/linux_bare/tls.h"
+
+	__global C.__ehdr_start u8
+
+	struct BareElf32Header {
+		ident     [16]u8
+		typ       u16
+		machine   u16
+		version   u32
+		entry     u32
+		phoff     u32
+		shoff     u32
+		flags     u32
+		ehsize    u16
+		phentsize u16
+		phnum     u16
+		shentsize u16
+		shnum     u16
+		shstrndx  u16
+	}
+
+	struct BareElf32ProgramHeader {
+		typ       u32
+		offset    u32
+		vaddr     u32
+		paddr     u32
+		filesz    u32
+		memsz     u32
+		flags     u32
+		alignment u32
+	}
+
+	// set_thread_area reads a user_desc: four words, the last holding the
+	// seg_32bit, contents, read_exec_only, limit_in_pages, seg_not_present and
+	// useable bits.
+	struct BareI386UserDesc {
+	mut:
+		entry_number u32
+		base_addr    u32
+		limit        u32
+		flags        u32
+	}
+
+	// The thread pointer is the TCB, whose first word is its own address (the
+	// pthread self pointer). The TLS block (image plus linker padding) ends
+	// where the TCB begins.
+	const bare_i386_tcb_size = u32(16)
+	const bare_i386_user_desc_flags = u32(0x51) // seg_32bit | limit_in_pages | useable
+
+	@[noreturn]
+	fn bare_tls_startup_failure_i386() {
+		message := 'V: unable to initialize freestanding TLS\n'
+		sys_call3(4, 2, u64(message.str), u64(message.len))
+		sys_call1(1, 127)
+		for {}
+	}
+
+	// bare_i386_tls_layout returns the distance from the thread pointer down to
+	// the image start and the thread pointer alignment. Like the linkers (lld's
+	// getTlsTpOffset, GNU ld's tls_size rounding), it rounds memsz up so that TP
+	// is aligned to p_align while the image keeps its address modulo p_align;
+	// placing TP right after memsz bytes misplaces mixed-alignment variables.
+	fn bare_i386_tls_layout(image_mod uint, memsz uint, alignment uint) (uint, uint, bool) {
+		if alignment == 0 || alignment & (alignment - 1) != 0 {
+			return 0, 0, false
+		}
+		mask := alignment - 1
+		padding := (alignment - (((image_mod & mask) + (memsz & mask)) & mask)) & mask
+		if memsz > ~uint(0) - padding {
+			return 0, 0, false
+		}
+		offset := memsz + padding
+		tp_align := if alignment < 16 { uint(16) } else { alignment }
+		if offset > uint(max_int) - bare_i386_tcb_size - tp_align {
+			return 0, 0, false
+		}
+		return offset, tp_align, true
+	}
+
+	@[export: 'v_bare_tls_init'; markused]
+	fn bare_tls_init(initial_stack voidptr) {
+		mut phdr := uint(0)
+		mut phent := uint(0)
+		mut phnum := uint(0)
+		unsafe {
+			stack := &uint(initial_stack)
+			argc := stack[0]
+			if argc > uint(max_int) / sizeof(uint) - 2 { bare_tls_startup_failure_i386() }
+			mut cursor := stack + argc + 2
+			for *cursor != 0 { cursor++ }
+			cursor++
+			for cursor[0] != 0 {
+				match cursor[0] {
+					3 { phdr = cursor[1] } // AT_PHDR
+					4 { phent = cursor[1] } // AT_PHENT
+					5 { phnum = cursor[1] } // AT_PHNUM
+					else {}
+				}
+				cursor += 2
+			}
+		}
+		if phdr == 0 || phent != sizeof(BareElf32ProgramHeader) || phnum == 0
+			|| phnum > uint(max_int) / phent {
+			bare_tls_startup_failure_i386()
+		}
+		header := unsafe { &BareElf32Header(&C.__ehdr_start) }
+		if header.ident[0] != 0x7f || header.ident[1] != `E` || header.ident[2] != `L`
+			|| header.ident[3] != `F` || header.ident[4] != 1 || header.ident[5] != 1
+			|| header.phnum != phnum || header.phentsize != phent
+			|| uint(header) > ~uint(0) - uint(header.phoff)
+			|| uint(header) + uint(header.phoff) != phdr {
+			bare_tls_startup_failure_i386()
+		}
+		mut bias := uint(0)
+		mut found_bias := false
+		mut tls := unsafe { &BareElf32ProgramHeader(nil) }
+		for i in 0 .. int(phnum) {
+			entry := unsafe { &BareElf32ProgramHeader(phdr + uint(i) * phent) }
+			if entry.typ == 1 && entry.offset == 0 { // PT_LOAD containing the ELF header
+				if uint(header) < entry.vaddr { bare_tls_startup_failure_i386() }
+				bias = uint(header) - uint(entry.vaddr)
+				found_bias = true
+			}
+			if entry.typ == 7 { tls = entry } // PT_TLS
+		}
+		if !found_bias { bare_tls_startup_failure_i386() }
+		mut image := unsafe { &u8(nil) }
+		mut filesz := uint(0)
+		mut memsz := uint(0)
+		mut alignment := uint(1)
+		if tls != unsafe { nil } {
+			if tls.vaddr > ~uint(0) - bias { bare_tls_startup_failure_i386() }
+			image = unsafe { &u8(bias + uint(tls.vaddr)) }
+			filesz = uint(tls.filesz)
+			memsz = uint(tls.memsz)
+			if tls.alignment != 0 { alignment = uint(tls.alignment) }
+			if filesz > memsz { bare_tls_startup_failure_i386() }
+		}
+		offset, tp_align, valid := bare_i386_tls_layout(uint(image), memsz, alignment)
+		if !valid { bare_tls_startup_failure_i386() }
+		mapping_size := tp_align - 1 + offset + bare_i386_tcb_size
+		mapping, err := sys_mmap(unsafe { nil }, u64(mapping_size), unsafe { MemProt(3) },
+			unsafe { MapFlags(0x22) }, -1, 0)
+		if err != .enoerror { bare_tls_startup_failure_i386() }
+		base := uint(mapping)
+		if base > ~uint(0) - mapping_size { bare_tls_startup_failure_i386() }
+		// TP is aligned to p_align; the image starts `offset` bytes below it.
+		tp := (base + offset + tp_align - 1) & ~(tp_align - 1)
+		image_start := tp - offset
+		unsafe {
+			// Anonymous mappings supply the zero-filled .tbss tail.
+			if filesz != 0 {
+				source := image
+				output := &u8(image_start)
+				for i in 0 .. int(filesz) { output[i] = source[i] }
+			}
+			*&u32(tp) = u32(tp)
+		}
+		mut desc := BareI386UserDesc{
+			entry_number: 0xffffffff
+			base_addr:    u32(tp)
+			limit:        0xfffff
+			flags:        bare_i386_user_desc_flags
+		}
+		result := sys_call1(243, u64(&desc)) // set_thread_area
+		if int(result) != 0 { bare_tls_startup_failure_i386() }
+		selector := u16((desc.entry_number << 3) | 3)
+		// The plain architecture guard lets portable C output parse the
+		// instruction under `-os cross`, where the enclosing condition is
+		// deferred to the C preprocessor.
+		$if i386 {
+			asm volatile i386 {
+				mov gs, selector
+				; ; r (selector)
+			}
+		}
+	}
+}

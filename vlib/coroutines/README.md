@@ -1,7 +1,7 @@
 # Coroutines
 
 `-use-coroutines` enables V's experimental native coroutine scheduler for the C backend
-on macOS and Linux. A detached `go work()` queues work on the main OS thread. Call
+on macOS, Linux and Windows. A detached `go work()` queues work on the main OS thread. Call
 `coroutines.sleep()` to run queued work from the main function or suspend a coroutine.
 A zero duration gives the current ready tasks one turn. Plain `net` and `net.unix`
 socket waits yield to the scheduler instead of blocking its thread. Other blocking

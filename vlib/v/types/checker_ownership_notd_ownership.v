@@ -152,6 +152,11 @@ pub fn (tc &TypeChecker) ownership_fn_returns_fresh_string(_ string) bool {
 	return false
 }
 
+// ownership_unwrapped_fresh_string requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(_ flat.NodeId) bool {
+	return false
+}
+
 // ownership_assoc_base_moves_value reports no consumed struct-update bases without ownership checking.
 pub fn (tc &TypeChecker) ownership_assoc_base_moves_value(_ flat.NodeId) bool {
 	return false
@@ -266,6 +271,11 @@ pub fn (mut tc TypeChecker) ownership_temporary_call_is_fresh(_ flat.NodeId, _ O
 // ownership_fresh_argument requires ownership analysis.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(_ flat.NodeId, _ OwnershipTemporaryCallSpec) bool {
 	return false
+}
+
+// ownership_struct_literal_fresh_fields requires ownership analysis.
+pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(_ flat.NodeId) []string {
+	return []string{}
 }
 
 // ownership_independent_literal requires ownership analysis.

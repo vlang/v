@@ -53,6 +53,15 @@ fn test_v_platform_c_compiler() {
 	assert v_platform_c_compiler('macos') == 'cc'
 }
 
+fn test_v_linux_amd64_host_passes_m32_to_the_default_compiler_for_x86() {
+	$if linux && amd64 {
+		target := pref.target_from('linux', 'x86')!
+		assert c_compiler_target_args(target, 'cc', false, '')! == ['-m32']
+		// An explicitly selected compiler keeps its own target defaults.
+		assert c_compiler_target_args(target, 'i386-linux-gnu-gcc', true, '')! == []string{}
+	}
+}
+
 fn test_clang_lifetime_workaround_recognizes_the_compiler_banner() {
 	for banner in ['clang version 14.0.6', 'Ubuntu clang version 14.0.0-1ubuntu1.1',
 		'Debian clang version 14.0.6', 'Apple clang version 14.0.3 (clang-1403.0.22.14.1)'] {

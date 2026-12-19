@@ -11747,9 +11747,15 @@ fn (mut t Transformer) lower_owned_array_accessor_call(base_id NodeId, base_type
 	if method !in ['first', 'last'] || isnil(t.tc) { return none }
 	elem := t.tc.parse_type(elem_type_id)
 	if !t.tc.ownership_type_requires_destruction(elem) { return none }
-	if _ := t.tc.ownership_default_clone_missing_method(elem) {
-		// The checker rejects this accessor. Do not fall through to the raw shallow
-		// first()/last() path while transforming the invalid program.
+	if bad_type := t.tc.ownership_default_clone_missing_method(elem) {
+		// The checker rejects this accessor for an ordinary function. A generic
+		// specialization only learns the concrete element type here, so report the
+		// same diagnostic before the empty placeholder reaches codegen.
+		if t.validating_generic_spec {
+			t.record_monomorph_error('cannot return an independent array element: `${bad_type}` requires ownership destruction but has no `clone()` method')
+		}
+		// Do not fall through to the raw shallow first()/last() path while
+		// transforming the invalid program.
 		return t.make_empty()
 	}
 	source_is_owned_temporary := !base_is_pointer && t.expr_is_owned_temporary(base_id)
