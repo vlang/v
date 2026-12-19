@@ -53,6 +53,21 @@ copy ^
 ```
 * dlls can be automatically resolved by `tcc`
 
+## Prepared statements
+
+`Connection.prepare` compiles a statement once; `PreparedStmt.exec` rebinds its
+`?` parameters on every call. The parameter count must match the markers in the
+prepared query. Close the statement before its connection.
+
+```v ignore
+mut stmt := conn.prepare('SELECT name FROM users WHERE id = ?')!
+defer { stmt.close() }
+res := stmt.exec(['1'])!
+```
+
+`db.PreparedStmt`, used through a pooled `db.DB.prepare`, is implemented for
+this backend as well.
+
 ## ORM
 
 `db.mssql.Connection` implements `orm.Connection` and `orm.TransactionalConnection`, so the

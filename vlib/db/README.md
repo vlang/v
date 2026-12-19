@@ -122,8 +122,8 @@ are serialized by the pool. `Stmt.close()` releases every prepared handle and is
 idempotent; using the statement after close returns an error.
 
 A driver can implement `PrepareDriver`, a `Driver` that adds
-`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite does.
-Drivers without it remain fully usable: their `Stmt` operations call
+`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite and
+MSSQL do. Drivers without it remain fully usable: their `Stmt` operations call
 `exec_param_many` on each checkout, so nothing is cached and the driver prepares
 the query for every execution. Prepared handles belong to their physical
 connection and are released before that connection is discarded or closed. A

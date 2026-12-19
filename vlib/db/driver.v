@@ -538,4 +538,45 @@ $if db_mssql ? {
 	fn (mut driver MssqlDriver) close() ! {
 		driver.conn.close()
 	}
+
+	@[heap]
+	struct MssqlPreparedStmt {
+	mut:
+		stmt   mssql.PreparedStmt
+		closed bool
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec(params []string) ![]DriverRow {
+		if prepared.closed {
+			return error('db: prepared statement is closed')
+		}
+		mut nullable := []?string{cap: params.len}
+		for param in params {
+			nullable << param
+		}
+		return mssql_result_to_rows(prepared.stmt.exec(nullable)!)
+	}
+
+	fn (mut prepared MssqlPreparedStmt) exec_one(params []string) !DriverRow {
+		rows := prepared.exec(params)!
+		if rows.len == 0 {
+			return error('db: query returned no rows')
+		}
+		return rows[0]
+	}
+
+	fn (mut prepared MssqlPreparedStmt) close() ! {
+		if prepared.closed {
+			return
+		}
+		prepared.closed = true
+		prepared.stmt.close()
+	}
+
+	fn (mut driver MssqlDriver) prepare(query string) !PreparedStmt {
+		stmt := driver.conn.prepare(query)!
+		return &MssqlPreparedStmt{
+			stmt: stmt
+		}
+	}
 }
