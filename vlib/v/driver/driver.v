@@ -6668,6 +6668,9 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 					embedded_resources << real_path
 				}
 			}
+			for dir in modulecache.embedded_source_dir_paths(source_file, vroot) {
+				dependencies['embedded-dir:${dir}'] = modulecache.file_metadata_signature(dir)
+			}
 		}
 	}
 	mut module_names := state.module_sources.keys()
@@ -6720,6 +6723,9 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 		if digest := v_file_sha256_hex(real_path) {
 			dependencies['embedded-sha256:${real_path}'] = digest
 		}
+	}
+	for dir in embedded_dir_paths(a) {
+		dependencies['embedded-dir:${dir}'] = modulecache.file_metadata_signature(dir)
 	}
 	if state.external_inputs_ready {
 		dependencies['external-state:manifest'] = 'v3-external-inputs-5'
@@ -7444,6 +7450,17 @@ fn v_unchanged_build_inputs(a &flat.FlatAst, prefs &pref.Preferences, source_fil
 	mut dir_set := map[string]bool{}
 	for path in sources {
 		dir_set[os.dir(path)] = true
+	}
+	// Every directory of an embedded tree is signed: adding a file changes the
+	// metadata of its immediate directory, not of the embed root. The source scan
+	// covers modules whose cached AST no longer carries the EmbeddedFS literal.
+	for dir in embedded_dir_paths(a) {
+		dir_set[dir] = true
+	}
+	for source in source_files {
+		for dir in modulecache.embedded_source_dir_paths(source, prefs.vroot) {
+			dir_set[dir] = true
+		}
 	}
 	mut dirs := dir_set.keys()
 	dirs.sort()
@@ -27215,6 +27232,48 @@ fn embedded_resource_paths(a &flat.FlatAst) []string {
 	return result
 }
 
+// embedded_dir_paths returns every directory of an EmbeddedFS embedded by
+// `$embed_dir` or `$embed_files`, including the root. A directory's metadata
+// changes when an entry is added to it, so signing each one catches files that
+// appeared after the AST was parsed.
+fn embedded_dir_paths(a &flat.FlatAst) []string {
+	mut dirs := map[string]bool{}
+	for index in 0 .. a.nodes.len {
+		node := a.nodes[index]
+		if node.kind != .struct_init || node.source_value_id() != implicit_source_type_embedded_fs {
+			continue
+		}
+		for child_index in 0 .. int(node.children_count) {
+			field := a.child_node(&node, child_index)
+			if field.kind != .field_init || field.value != 'aroot' || field.children_count == 0 {
+				continue
+			}
+			value := a.child_node(field, 0)
+			if value.kind == .string_literal && value.value != '' {
+				add_embedded_dir_paths(value.value, mut dirs)
+			}
+		}
+	}
+	mut result := dirs.keys()
+	result.sort()
+	return result
+}
+
+fn add_embedded_dir_paths(root string, mut dirs map[string]bool) {
+	mut pending := [root]
+	for pending.len > 0 {
+		dir := pending.pop()
+		dirs[dir] = true
+		for name in os.ls(dir) or { continue } {
+			full := os.join_path_single(dir, name)
+			attr := os.lstat(full) or { continue }
+			if attr.get_filetype() == .directory {
+				pending << full
+			}
+		}
+	}
+}
+
 // template_input_paths returns the files that the `$tmpl` and `$veb.html` templates of
 // this build read, `@include`d ones among them.
 fn template_input_paths(a &flat.FlatAst) []string {
@@ -27349,7 +27408,8 @@ fn implicit_import_file_flags(a &flat.FlatAst, first int, end int) u8 {
 			}
 		}
 		if flags & implicit_file_needs_embed == 0 && node.kind == .struct_init
-			&& node.source_value_id() == implicit_source_type_embed_file_data {
+			&& node.source_value_id() in [implicit_source_type_embed_file_data,
+				implicit_source_type_embedded_fs] {
 			flags |= implicit_file_needs_embed
 		}
 	}
@@ -27445,7 +27505,8 @@ fn scan_implicit_imports(a &flat.FlatAst, end_node int, mut scan ImplicitImportS
 			}
 		}
 		if !scan.needs_embed && node.kind == .struct_init
-			&& node.source_value_id() == implicit_source_type_embed_file_data {
+			&& node.source_value_id() in [implicit_source_type_embed_file_data,
+				implicit_source_type_embedded_fs] {
 			scan.needs_embed = true
 		}
 		// Builtin is parsed before `user_code_start` and contains ordinary selector
@@ -28618,6 +28679,7 @@ fn implicit_field_type(raw_type_id u32, field string, index ImplicitFieldScanInd
 const implicit_type_prefixes = [flat.SourceTypeShape.mutable_type, .shared_type, .pointer,
 	.option_type, .result_type]
 const implicit_source_type_embed_file_data = flat.source_type_id('embed_file.EmbedFileData')
+const implicit_source_type_embedded_fs = flat.source_type_id('embed_file.EmbeddedFS')
 const implicit_source_type_void_array = flat.source_type_id('[]void')
 const implicit_source_type_void_map = flat.source_type_id('map[void]void')
 const implicit_source_type_rune_array = flat.source_type_id('[]rune')
