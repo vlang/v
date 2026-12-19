@@ -550,3 +550,114 @@ fn test_methods_of_enums_interfaces_and_string_elements() ! {
 	assert statuses(program, 'any_flag', config)! == [Status.disproved]
 	assert program.obligations.filter(it.function_name == 'option').all(check(it, config)!.status == .proved)
 }
+
+// Programs from a soundness audit of snapshots. Each `check` has an
+// assertion that fails at run time; with loops, one of its copies must fail.
+const snapshot_audit_cases = {
+	'inlined method reading the same path':    'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn (b B) same(n int) bool {
+	return b.buf.len == n
+}
+fn check(b B, c B) {
+	assert c.same(b.buf.len)
+}
+'
+	'contract reading the same path':          'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn same(n int, b B) bool
+	ensures result == (b.buf.len == n)
+{
+	return b.buf.len == n
+}
+fn check(b B, c B) {
+	assert same(b.buf.len, c)
+}
+'
+	'guard of an invariant loop':              'fn C.poke_global()
+struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b B) {
+	if b.buf.len < 1 || b.buf[0] != 5 {
+		return
+	}
+	for b.buf[0] == 5 {
+		assert true, "invariant"
+		C.poke_global()
+	}
+	assert false
+}
+'
+	'assignment to the target of a reference': 'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b0 B, c B) {
+	mut b := b0
+	r := &b
+	{
+		if r.buf.len != 1 {
+			return
+		}
+		b = c
+		assert r.buf.len == 1
+	}
+}
+'
+	'assignment at the top of a body':         'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(b0 B, c B) {
+	mut b := b0
+	if b.buf.len != 1 {
+		return
+	}
+	b = c
+	assert b.buf.len == 1
+}
+'
+	'loop variable of a for-in loop':          'struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn check(bs []B) {
+	if bs.len > 2 {
+		return
+	}
+	mut was_empty := false
+	for i, x in bs {
+		if i == 0 {
+			if x.buf.len == 0 {
+				was_empty = true
+			}
+		} else {
+			assert (x.buf.len == 0) == was_empty
+		}
+	}
+}
+'
+}
+
+fn test_snapshots_never_outlive_a_write() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in snapshot_audit_cases {
+		program := generate_partial('snapshot_audit.c.v', source, 64)!
+		if program.skipped.any(it.function_name == 'check') { continue }
+		results := statuses(program, 'check', config)!
+		assert results.len > 0, label
+		assert !results.all(it == .proved), label
+	}
+}

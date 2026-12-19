@@ -439,9 +439,6 @@ fn (mut g Generator) define(term string, typ Scalar) Value {
 fn (mut g Generator) statements(ids []flat.NodeId, mut state State) ! {
 	for id in ids {
 		g.statement(id, mut state)!
-		// Only writes and calls change memory, so a guard such as
-		// `if b.buf.len < 1 { return }` and the next statement share an epoch.
-		if g.may_write(id) { g.memory_epoch++ }
 	}
 }
 
@@ -450,6 +447,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 		return error('${g.file}: missing or invalid verification statement')
 	}
 	node := g.a.node(id)
+	// Only writes and calls change memory, so a guard such as
+	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
+	defer {
+		if g.may_write(id) { g.memory_epoch++ }
+	}
 	match node.kind {
 		.index_assign {
 			if g.assigns_map_element(node, state) {

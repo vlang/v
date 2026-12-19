@@ -586,6 +586,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		argument_bindings[parameter.name] = Binding{ value: converted }
 	}
+	// The callee's body and contract name its own parameters, which can
+	// spell the same paths as the caller's arguments.
+	g.memory_epoch++
 	mut contract := State{ bindings: argument_bindings, path: state.path }
 	expand := !mut_call && (callee.kind in [.selector, .index]
 		|| function.parameters.any(it.typ == .reference || it.record_name in g.interfaces)

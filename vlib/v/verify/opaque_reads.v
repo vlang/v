@@ -137,7 +137,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 		half := g.fresh_scalar(g.source_text(node), .integer)
 		length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
 		if root := g.address_root(g.a.child(node, 0)) {
-			g.snapshot_roots[root] = true
+			g.snapshot_root(root, state)
 			g.snapshots[key] = length
 		}
 		return length
@@ -152,7 +152,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	if cached := g.snapshots[key] { return cached }
 	value := g.fresh_scalar(g.source_text(node), field.typ)
 	if root := g.address_root(g.a.child(node, 0)) {
-		g.snapshot_roots[root] = true
+		g.snapshot_root(root, state)
 		g.snapshots[key] = value
 	}
 	return value
@@ -308,6 +308,14 @@ fn type_names(text string) []string {
 // same path in one memory epoch share it, so a bound checked against
 // `b.buf.len` holds for `b.buf[i]`. A local that copies it can share the
 // buffer, so unseen calls refresh it like an escaped local.
+fn (mut g Generator) snapshot_root(root string, state State) {
+	g.snapshot_roots[root] = true
+	// A write to the target of a reference changes paths read through it.
+	if binding := state.bindings[root] {
+		if binding.value.typ == .reference { g.snapshot_roots[binding.value.target] = true }
+	}
+}
+
 fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	node := g.a.node(id)
 	if node.kind != .selector { return none }
@@ -320,7 +328,7 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
 	if cached := g.snapshots[key] { return cached }
 	root := g.address_root(id) or { return none }
-	g.snapshot_roots[root] = true
+	g.snapshot_root(root, state)
 	g.uses_arrays = true
 	term := g.fresh_array(element)
 	// A fresh length below 2^(w-1) is a nonnegative `int` on every path.
@@ -355,9 +363,10 @@ fn (g &Generator) may_write(id flat.NodeId) bool {
 			if node.op in [.left_shift, .arrow] { return true }
 		}
 		.assign, .decl_assign, .postfix {
-			// Any side of a multiple assignment can name a snapshot root, and a
-			// write through `*p` can reach any memory.
-			for child in g.a.children_of(node) {
+			// Assignments list their targets and values in pairs; any target can
+			// name a snapshot root, and a write through `*p` can reach any memory.
+			for index, child in g.a.children_of(node) {
+				if node.kind != .postfix && index % 2 == 1 { continue }
 				target := g.a.node(child)
 				if target.kind == .prefix && target.op == .mul { return true }
 				if target.kind in [.ident, .selector, .index, .paren] {
