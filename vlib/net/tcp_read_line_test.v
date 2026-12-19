@@ -27,6 +27,21 @@ fn test_read_line_returns_lines_and_the_remainder_at_eof() ! {
 	assert server.read_line() == ''
 }
 
+fn test_read_line_returns_a_leading_empty_line() ! {
+	mut listener, mut client, mut server := connected_tcp_pair()!
+	defer {
+		listener.close() or {}
+		client.close() or {}
+		server.close() or {}
+	}
+	// A timeout turns a lost line into a failure instead of a hang.
+	server.set_read_timeout(5 * time.second)
+	client.write_string('\nabc\ndef\n')!
+	assert server.read_line() == '\n'
+	assert server.read_line() == 'abc\n'
+	assert server.read_line() == 'def\n'
+}
+
 fn test_read_line_max_stops_reading_a_long_line() ! {
 	mut listener, mut client, mut server := connected_tcp_pair()!
 	defer {
