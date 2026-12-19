@@ -53,6 +53,10 @@ a file that names other files in `#flag` or `$embed_file` is also keyed by their
 and its v.mod when it uses `@VMOD...`; a file that uses `$env`, `$tmpl`, `$veb`, pkg-config or
 the build time is always generated. The function references of each file and the C text of
 embedded files are kept the same way. `-nocache` or `V3_FASTC_NO_FILE_CACHE=1` turns this off.
+A program with a native bridge also keeps the TinyCC object of each of its translation units,
+one per unit, in `fastc_unit_objects`: a unit whose text, TinyCC options and included headers
+(the program dependencies, by content) are unchanged reuses its object, so an edit recompiles
+only the units it changes.
 Explicit macro directives retain their source-file order around native implementations.
 With `-o program.c`, FastC writes C without invoking a native compiler or linker.
 C output is published only after the buffered writes, final flush, and close succeed.
