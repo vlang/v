@@ -10849,8 +10849,8 @@ fn v_executable_content_signature(path string) string {
 	return 'w' + content_hash.sum64(data, 0).hex()
 }
 
-// v_cache_compiler_runtime_inputs lists root-relative `$embed_file` targets of the C backend,
-// which copies them into generated C code. A build of the compiler carries their bytes. A
+// v_cache_compiler_runtime_inputs lists the compiler's root-relative `$embed_file` targets,
+// including the headers copied into generated C. A build of the compiler carries their bytes. A
 // development build of another program that runs the backend keeps only their paths and
 // reads the files at run time, and so does a compiler that was built by an older V.
 const v_cache_compiler_runtime_inputs = [
@@ -10858,6 +10858,8 @@ const v_cache_compiler_runtime_inputs = [
 	'vlib/v/gen/c/freestanding_panic_jump.h',
 	'vlib/v/gen/c/int128_helpers.h',
 	'vlib/v/gen/c/int128_string.h',
+	'vlib/v/gen/c/integer_width.h',
+	'vlib/v/gen/fastc/packed_integer.h',
 	'vlib/builtin/gc_boehm_helpers.c',
 	'vlib/builtin/gc_debugger_linux.h',
 	'vlib/v/pthread_helper.h',
