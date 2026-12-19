@@ -36,7 +36,7 @@ fn main() {
 		unsafe { free(copied) }
 	}
 	// Taking the address of a literal and cloning aligned arrays exercise the
-	// generated v3_aligned_memdup route as well as the public primitive above.
+	// generated v_aligned_memdup route as well as the public primitive above.
 	mut block := &AlignedBlock{}
 	require_memory(uint(block) % 64 == 0)
 	block.values[16] = 731

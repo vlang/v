@@ -12,6 +12,7 @@ const source_type_chunk_count = 16384
 const source_type_read_cache_size = 4096
 
 // Builtin spellings are interned once; hot paths carry their numeric identities.
+pub const source_type_meta = source_type_id('type')
 pub const source_type_void = source_type_id('void')
 pub const source_type_unknown = source_type_id('unknown')
 pub const source_type_generic = source_type_id('generic')
@@ -104,7 +105,9 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.starts_with('...') { shape.set(.variadic) }
 	if text.starts_with('[]') { shape.set(.array_type) }
 	if text.starts_with('map[') { shape.set(.map_type) }
-	if text.starts_with('[') { shape.set(.leading_bracket) }
+	// A packed type carries its own layout. Ordinary [N]T decomposition
+	// would include the storage attribute in the element name.
+	if text.starts_with('[') && packed_element(text) == '' { shape.set(.leading_bracket) }
 	if text.starts_with('?') { shape.set(.option_type) }
 	if text.starts_with('!') { shape.set(.result_type) }
 	if text.starts_with('mut ') { shape.set(.mutable_type) }
@@ -126,7 +129,8 @@ fn source_type_spelling_shape(text string) SourceTypeShape {
 	if text.contains('typeof') { shape.set(.typeof_name) }
 	if text.len >= 8 && text.contains('typeof(') { shape.set(.typeof_expr) }
 	if text in ['bool', 'string', 'void', 'int', 'i8', 'i16', 'i32', 'i64', 'u8', 'u16', 'u32',
-		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr'] {
+		'u64', 'f32', 'f64', 'rune', 'uint', 'isize', 'usize', 'voidptr', 'byteptr', 'charptr']
+		|| is_custom_integer_name(text) || packed_element(text) != '' {
 		shape.set(.builtin_alias)
 	}
 	if text == 'struct' || text.ends_with('.struct') { shape.set(.anonymous_struct) }
@@ -176,12 +180,12 @@ fn source_type_spelling_flags(text string) (SourceTypeShape, SourceTypeQuery) {
 		7 { text in ['voidptr', 'byteptr', 'charptr'] }
 		else { false }
 	}
-	if builtin {
+	if builtin || is_custom_integer_name(text) {
 		shape.set(.builtin_alias)
 	} else {
 		query.set(.struct_candidate)
 	}
-	if builtin || text in ['char', 'nil', 'none', 'i128', 'u128'] {
+	if shape.has(.builtin_alias) || text in ['char', 'nil', 'none', 'i128', 'u128'] {
 		shape.set(.context_independent)
 	}
 	if text.contains('typeof') { shape.set(.typeof_name) }
@@ -336,6 +340,7 @@ fn source_type_spelling_context_independent(text string) bool {
 	leaf := unsafe { text.substr_unsafe(start, text.len) }
 	// Keep the builtin leaves accepted by types.is_builtin_type_name, excluding
 	// the open container names `map` and `array`, which still require resolution.
+	if is_custom_integer_name(leaf) { return true }
 	return match leaf.len {
 		2 { leaf in ['i8', 'u8'] }
 		3 { leaf in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'nil'] }
@@ -734,7 +739,7 @@ fn source_type_id_uncached(text string) u32 {
 	}
 	// Classifying the spelling and copying its bytes need no lock, so the
 	// shard's lock guards only the probe and the publication. A writer that
-	// loses a race for the same spelling leaves its copy unused.
+	// loses a race for the same spelling frees its copy.
 	shape, query := source_type_spelling_flags(text)
 	bytes := node_payload_alloc_zeroed(uint(text.len) + 1)
 	if isnil(bytes) {
@@ -757,6 +762,7 @@ fn source_type_id_uncached(text string) u32 {
 		}
 		entry := source_type_entry(table, id)
 		if entry.hash == hashed && entry.text() == text {
+			unsafe { node_payload_free(bytes) }
 			return id
 		}
 		slot = (slot + 1) & (index.capacity - 1)
@@ -808,7 +814,8 @@ fn source_type_table_create() &SourceTypeTable {
 
 // source_type_chunk_for returns the entry chunk of a reserved index, adding
 // it when the index is the first of its chunk to be reserved. Writers of
-// different shards can race for a new chunk; the first published one wins.
+// different shards can race for a new chunk; the first published one wins,
+// and the others free theirs.
 fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
 	if chunk_idx >= source_type_chunk_count {
 		panic('too many source type spellings')
@@ -827,12 +834,14 @@ fn source_type_chunk_for(table &SourceTypeTable, chunk_idx u32) voidptr {
 		if C.atomic_compare_exchange_strong_u32(voidptr(slot), &expected, u32(chunk)) {
 			return chunk
 		}
+		unsafe { node_payload_free(chunk) }
 		return voidptr(expected)
 	} $else {
 		mut expected := u64(0)
 		if C.atomic_compare_exchange_strong_u64(voidptr(slot), &expected, u64(chunk)) {
 			return chunk
 		}
+		unsafe { node_payload_free(chunk) }
 		return voidptr(expected)
 	}
 }

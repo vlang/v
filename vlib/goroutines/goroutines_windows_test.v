@@ -128,6 +128,35 @@ fn test_windows_fiber_lifecycle() {
 	assert ctx.uctx == unsafe { nil }
 }
 
+fn test_windows_fiber_records_owner_thread() {
+	mut ctx := Context{}
+	assert ctx.owner_thread == 0
+	context_init(mut ctx, unsafe { nil }, 65536, worker_set_flag, unsafe { nil })
+	assert ctx.owner_thread != 0
+	context_destroy(mut ctx)
+	assert ctx.uctx == unsafe { nil }
+}
+
+fn test_windows_fiber_create_destroy_repeatedly() {
+	for _ in 0 .. 50 {
+		mut ctx := Context{}
+		context_init(mut ctx, unsafe { nil }, 65536, worker_set_flag, unsafe { nil })
+		assert ctx.uctx != unsafe { nil }
+		context_destroy(mut ctx)
+		assert ctx.uctx == unsafe { nil }
+	}
+}
+
+fn test_windows_thread_fiber_survives_context_destroy() {
+	owned := convert_thread_to_fiber()
+	assert owned.is_thread_fiber
+	mut copy := owned
+	context_destroy(mut copy)
+	assert copy.uctx == owned.uctx
+	assert current_fiber() == owned.uctx
+	convert_fiber_to_thread(owned)
+}
+
 // poll_done waits up to tries * 10 milliseconds for a worker to publish completion.
 // Sleeps are coarse: Windows quantizes short sleeps to ~15ms, so 1ms polling
 // would stretch a 5s timeout past a minute. Bounded polling keeps a scheduler
@@ -161,12 +190,12 @@ fn test_windows_gqueue() {
 	q.push_back(g2)
 	q.push_back(g3)
 	assert q.size == 3
-	gp := q.pop()
+	gp := unsafe { q.pop() }
 	assert gp.id == 1
 	assert q.size == 2
-	gp2 := q.pop()
+	gp2 := unsafe { q.pop() }
 	assert gp2.id == 2
-	gp3 := q.pop()
+	gp3 := unsafe { q.pop() }
 	assert gp3.id == 3
 	assert q.empty()
 }
@@ -185,9 +214,9 @@ fn test_windows_glist() {
 	assert l.count == 1
 	l.push(g2)
 	assert l.count == 2
-	gp := l.pop()
+	gp := unsafe { l.pop() }
 	assert gp.id == 20
-	gp2 := l.pop()
+	gp2 := unsafe { l.pop() }
 	assert gp2.id == 10
 	assert l.empty()
 }
@@ -210,9 +239,9 @@ fn test_windows_waitq() {
 	q.enqueue(s1)
 	assert !q.empty()
 	q.enqueue(s2)
-	sg := q.dequeue()
+	sg := unsafe { q.dequeue() }
 	assert sg.g.id == 1
-	sg2 := q.dequeue()
+	sg2 := unsafe { q.dequeue() }
 	assert sg2.g.id == 2
 	assert q.empty()
 }
@@ -346,7 +375,7 @@ fn test_windows_main_blocked_close() {
 	received, ok := chan_recv(c, voidptr(&recv_val), true)
 	assert received
 	assert ok == false
-	gp := get_current_g()
+	gp := unsafe { get_current_g() }
 	assert is_main_g(gp)
 }
 
@@ -505,6 +534,79 @@ fn ww_sender(arg voidptr) {
 	p := unsafe { &CloseProbe(arg) }
 	mut val := 7
 	chan_send(p.c, voidptr(&val), true)
+}
+
+struct FanTask {
+	c  &Chan
+	id int
+	n  int
+}
+
+fn fan_task_worker(arg voidptr) {
+	t := unsafe { &FanTask(arg) }
+	for i in 0 .. t.n {
+		val := t.id * t.n + i
+		if !chan_send(t.c, voidptr(&val), true) {
+			panic('fan task send failed')
+		}
+	}
+}
+
+fn test_windows_deep_fan_in() {
+	nworkers := 20
+	per_worker := 30
+	c := chan_make(int(sizeof(int)), 8)
+	mut args := []&FanTask{cap: nworkers}
+	for i in 0 .. nworkers {
+		a := &FanTask{
+			c:  c
+			id: i
+			n:  per_worker
+		}
+		args << a
+		goroutine_create(voidptr(fan_task_worker), voidptr(a), 0)
+	}
+	mut seen := []bool{len: nworkers * per_worker, init: false}
+	for _ in 0 .. nworkers * per_worker {
+		mut val := -1
+		received, ok := chan_recv(c, voidptr(&val), true)
+		assert received && ok
+		assert val >= 0 && val < nworkers * per_worker
+		assert !seen[val]
+		seen[val] = true
+	}
+	chan_close(c)
+}
+
+fn test_windows_gc_enabled_fan_in() {
+	// The suite disables GC globally; re-enable it to exercise the fiber
+	// guard. restore the suite state on the way out.
+	gc_enable()
+	defer {
+		gc_disable()
+	}
+	nworkers := 8
+	per_worker := 20
+	c := chan_make(int(sizeof(int)), 4)
+	mut args := []&FanTask{cap: nworkers}
+	for i in 0 .. nworkers {
+		a := &FanTask{
+			c:  c
+			id: i
+			n:  per_worker
+		}
+		args << a
+		goroutine_create(voidptr(fan_task_worker), voidptr(a), 0)
+	}
+	mut total := 0
+	for _ in 0 .. nworkers * per_worker {
+		mut val := -1
+		received, ok := chan_recv(c, voidptr(&val), true)
+		assert received && ok
+		total++
+	}
+	assert total == nworkers * per_worker
+	chan_close(c)
 }
 
 fn test_windows_worker_to_worker() {

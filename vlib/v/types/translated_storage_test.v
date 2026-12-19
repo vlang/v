@@ -16,7 +16,7 @@ fn translated_storage_compiler_args() []string {
 }
 
 fn test_regular_v_storage_rules_remain_checked() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_storage_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_storage_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	translated := os.join_path(root, 'translated.v')
@@ -41,7 +41,7 @@ fn check_pointer_call() { value := 0; unsafe { *ptr(&value) = 42 } }
 }
 
 fn test_translated_shared_mutations_still_require_write_locks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_translated_shared_storage_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_translated_shared_storage_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	// Every mutation gets a function of its own: the rejected ones share one file, and the

@@ -1,3 +1,6 @@
+// Freestanding synchronization waits and I/O pipe regressions.
+//
+// Split from freestanding_process_and_macos_libc_abi_test.v (issue #34350).
 import os
 import time
 

@@ -52,7 +52,7 @@ fn test_local_fn_map_shadows_generic_fn() {
 		}
 	}
 	key := 'a'
-	assert make_gate[key]().v == 5
+	assert unsafe { make_gate[key]() }.v == 5
 }
 
 fn call_param_gate(make_gate []fn () Gate, idx int) int {
@@ -117,7 +117,7 @@ fn gate_from_branches(n int) int {
 				return Gate{3}
 			}
 		}
-		return make_gate['a']().v
+		return unsafe { make_gate['a']() }.v
 	} else {
 		return make_gate[Gate]().v
 	}

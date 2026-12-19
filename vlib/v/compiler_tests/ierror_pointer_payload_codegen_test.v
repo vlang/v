@@ -25,7 +25,7 @@ fn c_compact(s string) string {
 }
 
 fn test_local_pointer_ierror_payload_is_heap_copied() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_local_pointer_payload_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_local_pointer_payload_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -391,7 +391,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_local_pointer_payload_out')
+	bin := os.join_path(root, 'v_ierror_local_pointer_payload_out')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

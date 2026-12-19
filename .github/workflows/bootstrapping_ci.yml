@@ -175,7 +175,7 @@ jobs:
           fi
           # The checkout lives for the entire test. Borrow its objects to
           # avoid repacking and pushing the full master history locally.
-          GIT_ALLOW_PROTOCOL=file git clone --bare --shared --no-tags . "$vup_remote"
+          GIT_ALLOW_PROTOCOL="file" git clone --bare --shared --no-tags . "$vup_remote"
           git -C "$vup_remote" update-ref refs/heads/master "$tested_sha"
           git -C "$vup_remote" symbolic-ref HEAD refs/heads/master
           bare_sha=$(git -C "$vup_remote" rev-parse 'HEAD^{commit}')
@@ -184,9 +184,19 @@ jobs:
             exit 1
           fi
           # Build the seed using the V and VC repositories already on the runner.
-          oldv_workdir=$(mktemp -d "$RUNNER_TEMP/oldv.XXXXXX")
-          ./v run cmd/tools/oldv.v -v --cache=false --workdir "$oldv_workdir" \
-            --vrepo "$vup_remote" --vcrepo "$PWD/vc" "$recent_good_commit"
+          # Checking out historical VC blobs can require a network fetch in a partial clone.
+          set -o pipefail
+          for attempt in 1 2 3; do
+            oldv_workdir=$(mktemp -d "$RUNNER_TEMP/oldv.XXXXXX")
+            if ./v run cmd/tools/oldv.v -v --cache=false --workdir "$oldv_workdir" \
+              --vrepo "$vup_remote" --vcrepo "$PWD/vc" "$recent_good_commit" 2>&1 | tee "$oldv_workdir/build.log"; then
+              break
+            fi
+            if [ "$attempt" = 3 ] || ! grep -q 'from promisor remote' "$oldv_workdir/build.log"; then
+              exit 1
+            fi
+            sleep 5
+          done
           cd "$oldv_workdir/v_at_$recent_good_commit"
           seed_sha=$(git rev-parse 'HEAD^{commit}')
           if [ "$seed_sha" != "$recent_good_commit" ]; then
@@ -404,6 +414,8 @@ jobs:
               test -f "$termux_mirror"
               ln -sfn "$termux_mirror" "$PREFIX/etc/termux/chosen_mirrors"
               bash .github/workflows/retry.sh pkg --check-mirror update -y
+              # Keep the base image libraries in sync with Git and OpenSSH.
+              bash .github/workflows/retry.sh apt-get -y -o Dpkg::Options::=--force-confold dist-upgrade
               bash .github/workflows/retry.sh pkg install -y \
                 clang getconf libexecinfo libgc libgc-static make git
               test "$(git rev-parse HEAD)" = "$expected_sha"

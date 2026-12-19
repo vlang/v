@@ -30,10 +30,10 @@ fn test_fn_map_direct_call() {
 			return 'bbb'
 		}
 	}
-	println(a['aaa']())
-	println(a['bbb']())
-	assert a['aaa']() == 'aaa'
-	assert a['bbb']() == 'bbb'
+	println(unsafe { a['aaa']() })
+	println(unsafe { a['bbb']() })
+	assert unsafe { a['aaa']() } == 'aaa'
+	assert unsafe { a['bbb']() } == 'bbb'
 }
 
 fn add(a int, b int) int {

@@ -5,9 +5,9 @@ import v.tempname
 
 fn compile_default_clone(src string, out string) os.Result {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -19,11 +19,11 @@ fn compile_default_clone(src string, out string) os.Result {
 }
 
 fn test_compiler_default_clone_uses_aggregate_types() {
-	root := os.join_path(os.vtmp_dir(), 'v3_default_clone_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_default_clone_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_default_clone.v')
-	out := os.join_path(root, 'v3_default_clone_program')
+	src := os.join_path(root, 'v_default_clone.v')
+	out := os.join_path(root, 'v_default_clone_program')
 	os.write_file(src, 'module main
 
 struct Item implements IClone {

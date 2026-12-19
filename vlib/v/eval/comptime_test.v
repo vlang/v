@@ -264,7 +264,7 @@ fn test_comptime_scalar_string_conversion_and_runes_match_runtime() {
 	assert comptime_value('const answer = `\\x41`', 0)! == Value(i64(`A`))
 }
 
-fn test_comptime_slice_bounds_and_unsupported_formatting_are_diagnostics() {
+fn test_comptime_slice_bounds_are_diagnostics() {
 	for source in [
 		'fn read() []int { values := [1, 2]; return values[0..3] }\nconst answer = read()',
 		'fn read() string { value := "abc"; return value[2..1] }\nconst answer = read()',
@@ -276,11 +276,7 @@ fn test_comptime_slice_bounds_and_unsupported_formatting_are_diagnostics() {
 		}
 		assert false, source
 	}
-	comptime_value('fn show() string { n := 10; return "\${n:04x}" }\nconst answer = show()', 0) or {
-		assert err.msg().contains('formatted string interpolation is not supported'), err.msg()
-		return
-	}
-	assert false
+	assert comptime_value('fn show() string { n := 10; return "\${n:04x}" }\nconst answer = show()', 0)! == Value('000a')
 }
 
 fn test_comptime_runtime_type_queries_do_not_read_runtime_values() {
@@ -340,25 +336,25 @@ fn test_comptime_enum_type_groups_preserve_enum_identity() {
 	}
 }
 
-fn test_comptime_narrow_integer_arithmetic_preserves_promoted_intermediates() {
+fn test_comptime_narrow_integer_arithmetic_wraps_in_its_own_type() {
 	for source, expected in {
-		'fn sum(a u8, b u8) int { return int(a + b) }\nconst answer = sum(250, 10)':                                                       i64(260)
+		'fn sum(a u8, b u8) int { return int(a + b) }\nconst answer = sum(250, 10)':                                                       i64(4)
 		'fn sum(a u8, b u8) int { return int((a + b) / u8(2)) }\nconst answer = sum(250, 10)':                                             i64(2)
-		'fn product(a u16, b u16) int { return int(a * b) }\nconst answer = product(300, 300)':                                            i64(90000)
-		'fn sum(a i8, b i8) int { return int(a + b) }\nconst answer = sum(120, 10)':                                                       i64(130)
+		'fn product(a u16, b u16) int { return int(a * b) }\nconst answer = product(300, 300)':                                            i64(24464)
+		'fn sum(a i8, b i8) int { return int(a + b) }\nconst answer = sum(120, 10)':                                                       i64(-126)
 		'fn sum(a u8, b u8) int { narrowed := a + b; return int(narrowed) }\nconst answer = sum(250, 10)':                                 i64(4)
 		'fn sum(a u8, b u8) u8 { return a + b }\nconst answer = sum(250, 10)':                                                             i64(4)
 		'fn identity(value u8) int { return int(value) }\nfn sum(a u8, b u8) int { return identity(a + b) }\nconst answer = sum(250, 10)': i64(4)
 		'fn sum(a u8, b u8) int { mut narrowed := a; narrowed += b; return int(narrowed) }\nconst answer = sum(250, 10)':                  i64(4)
 		'const narrowed = u8(250) + u8(10)\nconst answer = int(narrowed)':                                                                 i64(4)
-		'fn invert(value u8) int { return int(~value) }\nconst answer = invert(1)':                                                        i64(-2)
-		'fn negate(value u8) int { return int(-value) }\nconst answer = negate(1)':                                                        i64(-1)
+		'fn invert(value u8) int { return int(~value) }\nconst answer = invert(1)':                                                        i64(254)
+		'fn negate(value u8) int { return int(-value) }\nconst answer = negate(1)':                                                        i64(255)
 		'fn invert(value u8) u8 { return ~value }\nconst answer = invert(1)':                                                              i64(254)
 	} {
 		assert comptime_value(source, 0)! == Value(expected), source
 	}
 	assert comptime_value('fn equal(a u8, b u8) bool { return (a + b) == u8(4) }\nconst answer = equal(250, 10)', 0)! == Value(true)
-	assert comptime_value('fn equal(value u8) bool { return (~value) == u8(254) }\nconst answer = equal(1)', 0)! == Value(false)
+	assert comptime_value('fn equal(value u8) bool { return (~value) == u8(254) }\nconst answer = equal(1)', 0)! == Value(true)
 	assert comptime_value('const answer = (u8(250) + u8(10)).str()', 0)! == Value('4')
 }
 

@@ -3,6 +3,7 @@ module main
 import os
 import testing
 import v.util
+import v.util.vprocessguard
 
 // Note: tools like vdoc are compiled in their own subfolder
 // => cmd/tools/vdoc/vdoc.exe
@@ -12,7 +13,7 @@ import v.util
 // To implement that, these folders are initially skipped, then added
 // as a whole *after the testing.prepare_test_session call*.
 const tools_in_subfolders = ['fast', 'gen_vc', 'vast', 'vcreate', 'vdoc', 'vpbgen', 'vpm', 'vsqlite',
-	'vsymlink', 'vvet', 'vwhere', 'vcover', 'vmcp', 'vskills', 'vgenerate']
+	'vsymlink', 'vvet', 'vwhere', 'vcover', 'vmcp', 'vskills', 'vgenerate', 'vverify']
 
 // v2 is temporarily disabled, so tools that depend on it are skipped too.
 const temporarily_disabled_tool_subfolders = ['vast2']
@@ -26,7 +27,11 @@ fn main() {
 	if os.getenv('VTEST_SANDBOXED_PACKAGING') == '' {
 		util.ensure_modules_for_all_tools_are_installed('-v' in os.args)
 	}
-	args_string := os.args[1..].join(' ')
+	parsed_guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
+	args_string := parsed_guard.rest.join(' ')
 	vexe := os.getenv('VEXE')
 	vroot := os.dir(vexe)
 	os.chdir(vroot)!
@@ -58,12 +63,31 @@ fn main() {
 		exit(1)
 	}
 	// Check-only invocations do not produce a temporary directory of executables to install.
-	if os.args[1..].any(it in ['-check', '-c']) {
+	if parsed_guard.rest.any(it in ['-check', '-c']) {
 		return
 	}
 
 	mut executables := os.ls(session.vtmp_dir)!
 	executables.sort()
+	if os.user_os() == 'windows' {
+		mut outputs := []string{}
+		for exe in executables {
+			name := exe.all_before_last('.exe')
+			if !exe.ends_with('.exe') || name in non_packaged_tools || os.is_dir(os.join_path(session.vtmp_dir, exe)) {
+				continue
+			}
+			target_dir := if name.ends_with('_builder') {
+				os.join_path(tfolder, 'builders')
+			} else if name in tools_in_subfolders {
+				os.join_path(tfolder, name)
+			} else {
+				tfolder
+			}
+			outputs << os.join_path(target_dir, exe)
+		}
+		vprocessguard.stop_managed(vprocessguard.discover_outputs(outputs, parsed_guard.opts), parsed_guard.opts,
+			os.is_atty(0) == 1, vprocessguard.ask_default, vprocessguard.kill_default)
+	}
 	for texe in executables {
 		if texe == '.v.mod.stop' {
 			continue

@@ -43,7 +43,7 @@ pub fn error(s string) {
 	default_logger.error(s)
 }
 
-// error logs a `warning` message, using the default Logger instance
+// warn logs a `warning` message, using the default Logger instance
 pub fn warn(s string) {
 	default_logger.warn(s)
 }

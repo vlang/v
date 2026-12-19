@@ -6,7 +6,16 @@ import v.parser
 
 // The layouts are compared with a compiled program. A Windows `clang` usually targets the
 // MSVC ABI, which V cannot build Windows programs with, so use the MinGW gcc there.
-const layout_c_compiler = $if windows { 'gcc' } $else { 'clang' }
+// GCC provides the same host ABI comparison when Clang is not installed.
+const layout_c_compiler = choose_layout_c_compiler()
+
+fn choose_layout_c_compiler() string {
+	$if windows {
+		return 'gcc'
+	}
+	if _ := os.find_abs_path_of_executable('clang') { return 'clang' }
+	return 'gcc'
+}
 
 fn test_eval_match_byte_constant_uses_its_value() {
 	mut e := create()
@@ -656,6 +665,7 @@ pub const byte = [2]Holder{}
 pub type Pointer = &s.Octet
 pub type Indirect = &Pointer
 pub fn pointer() Pointer { return Pointer(unsafe { nil }) }
+@[unsafe]
 pub fn indirect() Indirect { return Indirect(unsafe { nil }) }
 pub fn make_octet() s.Octet { return s.Octet(1) }
 pub fn make_cell() Cell { return Cell{} }
@@ -666,7 +676,7 @@ import holder as h
 struct Tiny { x u8 }
 const byte = h.byte
 const pointer = h.pointer()
-const indirect = h.indirect()
+const indirect = unsafe { h.indirect() }
 const octet = h.make_octet()
 const cell = h.make_cell()
 const alias_field = h.Cell{}.x

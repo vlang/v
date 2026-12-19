@@ -143,7 +143,7 @@ fn main() {
 
 // `nil` outside `unsafe` stays refused where V3 refuses it: as a non-void reference argument or
 // field, and as a fn-typed field. Check an imported call through the CLI.
-fn test_fastc_refuses_nil_where_v3_does() {
+fn test_fastc_refuses_nil_where_v_does() {
 	$if !macos && !linux {
 		return
 	}

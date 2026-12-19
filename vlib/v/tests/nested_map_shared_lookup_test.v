@@ -11,7 +11,8 @@ mut:
 fn test_addressable_missing_nested_map_lookup() {
 	mut outer := map[string]map[string]NestedMapEntry{}
 	outer['missing']['child'].value = 42
-	assert outer.len == 0
+	assert outer.len == 1
+	assert outer['missing']['child'].value == 42
 }
 
 fn test_shared_map_value_lookup() {

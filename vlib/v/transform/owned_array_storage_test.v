@@ -97,13 +97,13 @@ fn test_owned_array_result_sum_storage_keeps_error_acquisition_inside_its_varian
 	mut error_clones := 0
 	for statement in t.pending_stmts {
 		result_branches << owned_array_storage_ok_branches(&a, statement)
-		statement_error_clones := owned_array_storage_call_count(&a, statement, '__v3_clone_owned_ierror')
+		statement_error_clones := owned_array_storage_call_count(&a, statement, '__v_clone_owned_ierror')
 		error_clones += statement_error_clones
 		if statement_error_clones > 0 {
 			variant_branch := a.nodes[int(statement)]
 			assert variant_branch.kind == .if_expr
 			assert owned_array_storage_selector_count(&a, a.child(&variant_branch, 0), sum_type_tag_selector_field) > 0
-			assert owned_array_storage_call_count(&a, a.child(&variant_branch, 2), '__v3_clone_owned_ierror') == 0
+			assert owned_array_storage_call_count(&a, a.child(&variant_branch, 2), '__v_clone_owned_ierror') == 0
 		}
 		// The shallow source still owns its boxes and must survive retaining the copy.
 		assert owned_array_storage_call_count(&a, statement, 'drop_owned') == 0
@@ -134,7 +134,7 @@ fn test_owned_array_optional_and_borrowed_result_storage_do_not_clone_absent_err
 		assert a.child_node(&branch, 0).value == 'ok'
 		assert a.child_node(&branch, 2).kind == .empty
 		for statement in t.pending_stmts {
-			assert owned_array_storage_call_count(&a, statement, '__v3_clone_owned_ierror') == 0
+			assert owned_array_storage_call_count(&a, statement, '__v_clone_owned_ierror') == 0
 			assert owned_array_storage_selector_count(&a, statement, 'err') == 0
 		}
 	}
@@ -171,8 +171,8 @@ fn test_owned_array_reference_wrappers_keep_data_borrowed() {
 		assert t.pending_stmts.len == 2
 		branch := t.pending_stmts.last()
 		assert owned_array_storage_call_count(&a, branch, default_clone_helper_name(flat.source_type_id('[]Res'))) == 0
-		assert owned_array_storage_call_count(&a, branch, 'v3_heap_array') == 0
-		assert owned_array_storage_call_count(&a, branch, '__v3_clone_owned_ierror') == 0
+		assert owned_array_storage_call_count(&a, branch, 'v_heap_array') == 0
+		assert owned_array_storage_call_count(&a, branch, '__v_clone_owned_ierror') == 0
 	}
 }
 
@@ -190,7 +190,7 @@ fn test_owned_array_synthetic_pointer_acquisition_still_copies() {
 	assert t.pending_stmts.len == 2
 	branch := t.pending_stmts.last()
 	assert owned_array_storage_call_count(&a, branch, default_clone_helper_name(flat.source_type_id('[]Res'))) == 1
-	assert owned_array_storage_call_count(&a, branch, 'v3_heap_array') == 1
+	assert owned_array_storage_call_count(&a, branch, 'v_heap_array') == 1
 }
 
 fn check_owned_array_result_branch(a &flat.FlatAst, branch_id flat.NodeId) {
@@ -200,10 +200,10 @@ fn check_owned_array_result_branch(a &flat.FlatAst, branch_id flat.NodeId) {
 	assert condition.kind == .selector && condition.value == 'ok'
 	success := a.child(&branch, 1)
 	failure := a.child(&branch, 2)
-	assert owned_array_storage_call_count(a, success, '__v3_clone_owned_ierror') == 0
+	assert owned_array_storage_call_count(a, success, '__v_clone_owned_ierror') == 0
 	assert owned_array_storage_selector_count(a, success, 'err') == 0
 	assert owned_array_storage_call_count(a, success, default_clone_helper_name(flat.source_type_id('[]Res'))) == 1
-	assert owned_array_storage_call_count(a, failure, '__v3_clone_owned_ierror') == 1
+	assert owned_array_storage_call_count(a, failure, '__v_clone_owned_ierror') == 1
 	assert owned_array_storage_selector_count(a, failure, 'err') == 1
 	assert owned_array_storage_selector_count(a, failure, 'value') == 0
 	assert owned_array_storage_call_count(a, failure, default_clone_helper_name(flat.source_type_id('[]Res'))) == 0
@@ -221,7 +221,7 @@ fn check_owned_array_result_branch(a &flat.FlatAst, branch_id flat.NodeId) {
 	err_field := a.child_node(failed, 1)
 	assert err_field.value == 'err'
 	err_call := a.child_node(err_field, 0)
-	assert a.child_node(err_call, 0).value == '__v3_clone_owned_ierror'
+	assert a.child_node(err_call, 0).value == '__v_clone_owned_ierror'
 	err_read := a.child_node(err_call, 1)
 	assert err_read.kind == .selector && err_read.value == 'err'
 	// Replacement must clone the same bound error without consuming its borrowed owner.
@@ -341,10 +341,10 @@ fn test_owned_sum_array_pointer_variants_keep_the_mutable_caller_header() {
 		wrapped := t.wrap_sum_value_for_storage(t.make_ident('values'), flat.source_type_id(target))
 		assert a.nodes[int(wrapped)].kind == .struct_init
 		mut clones := owned_array_storage_call_count(&a, wrapped, default_clone_helper_name(flat.source_type_id('[]Res')))
-		mut heap_headers := owned_array_storage_call_count(&a, wrapped, 'v3_heap_array')
+		mut heap_headers := owned_array_storage_call_count(&a, wrapped, 'v_heap_array')
 		for statement in t.pending_stmts {
 			clones += owned_array_storage_call_count(&a, statement, default_clone_helper_name(flat.source_type_id('[]Res')))
-			heap_headers += owned_array_storage_call_count(&a, statement, 'v3_heap_array')
+			heap_headers += owned_array_storage_call_count(&a, statement, 'v_heap_array')
 		}
 		// Direct value matching wins over the nested pointer alternative and still clones.
 		assert clones == if target == 'DirectValueStorage' { 1 } else { 0 }

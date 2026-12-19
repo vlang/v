@@ -35,6 +35,27 @@ for {
 }
 ```
 
+## Borrowed views
+
+In ownership mode (`v -ownership`), `utf8.view(&bytes)` validates a byte array and returns a
+`utf8.View` that borrows it, or `none` for malformed UTF-8. The bytes are not copied; they may
+contain zero bytes and need no trailing zero. `as_bytes()` returns the borrowed bytes, and
+`str()` copies them into an owned string. Keep the source bytes alive and unchanged while the
+view is in use.
+
+```v okfmt
+import encoding.utf8
+
+fn main() {
+	bytes := 'café'.bytes()
+	text := utf8.view(&bytes) or { panic('invalid UTF-8') }
+	println(text.as_bytes().len) // 5
+	println(text.str()) // café
+}
+```
+
+See [Borrowed UTF-8 views](../../../doc/ownership.md#borrowed-utf-8-views) for details.
+
 ## Unicode categories
 
 The letter, number and punctuation predicates use Unicode 15.0.0 general categories:

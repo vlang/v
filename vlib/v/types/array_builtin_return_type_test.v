@@ -36,6 +36,7 @@ fn test_array_builtin_return_types_and_custom_method_fallback() {
 		'last':                'int'
 		'first':               'int'
 		'pop':                 'int'
+		'pop_left':            'int'
 		'contains':            'bool'
 		'repeat':              '[]int'
 		'repeat_to_depth':     '[]int'
@@ -71,7 +72,7 @@ fn test_array_alias_method_takes_priority_over_builtin_sorting() {
 
 fn test_fixed_array_methods_keep_their_receiver_gate() {
 	for method in ['filter', 'clone', 'sort', 'sorted', 'sorted_with_compare', 'first', 'last',
-		'pop'] {
+		'pop', 'pop_left'] {
 		mut a := flat.FlatAst.new()
 		call := array_return_type_test_call(mut a, method)
 		mut tc := TypeChecker.new(&a)
@@ -80,8 +81,10 @@ fn test_fixed_array_methods_keep_their_receiver_gate() {
 			len:       3
 		}))
 		typ := tc.resolve_type_nonliteral(call)
-		if method == 'filter' || method == 'clone' {
+		if method in ['filter', 'clone', 'sorted', 'sorted_with_compare'] {
 			assert typ.name() == '[]int', method
+		} else if method in ['first', 'last'] {
+			assert typ.name() == 'int', method
 		} else {
 			assert typ is Unknown, method
 		}

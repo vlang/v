@@ -4,6 +4,9 @@ import net.http
 import os
 import time
 
+// native_tls_probe.c checks V's vendored Mbed TLS against the private vlibc copy, so it opts
+// into the vendored headers explicitly; they are not added to user C sources implicitly.
+#flag -I @VEXEROOT/thirdparty/mbedtls/include
 #include "@DIR/native_tls_probe.h"
 #flag @DIR/native_tls_probe.c
 #flag -lcurl

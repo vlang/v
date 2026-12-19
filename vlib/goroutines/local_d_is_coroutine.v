@@ -26,6 +26,11 @@ fn init_local_scheduler() {
 		}
 		p:     &Processor{}
 	}
+	$if windows {
+		// execute() switches from g0 to a goroutine fiber, so the main thread must
+		// already be a fiber, and g0 must hold it to switch back on yield or exit.
+		local_scheduler.machine.g0.context = convert_thread_to_fiber()
+	}
 	local_scheduler.wake.init(0)
 }
 
@@ -47,8 +52,16 @@ pub fn in_local_coroutine() bool {
 	return mp != unsafe { nil } && mp.local
 }
 
+// in_local_scheduler reports whether the caller can yield to the local coroutine
+// scheduler: a local coroutine, or the main goroutine that drives it. Callers on
+// other OS threads get false and keep their blocking behavior.
+pub fn in_local_scheduler() bool {
+	return on_local_scheduler_thread()
+}
+
 // current_closure_lifetime_slot returns the active lifetime slot on the current
 // coroutine, or nil when the caller is running on its OS thread's stack.
+@[unsafe]
 pub fn current_closure_lifetime_slot() &voidptr {
 	mp := get_current_m()
 	if mp == unsafe { nil } || !mp.local || mp.curg == unsafe { nil } {
@@ -98,7 +111,7 @@ fn local_collect_ready(now u64) {
 		local_scheduler.wake.try_wait()
 	}
 	for !local_scheduler.incoming.empty() {
-		local_scheduler.ready.push_back(local_scheduler.incoming.pop())
+		local_scheduler.ready.push_back(unsafe { local_scheduler.incoming.pop() })
 	}
 	local_scheduler.incoming_mu.release()
 	for local_scheduler.sleeping != unsafe { nil } && local_scheduler.sleeping.wake_at <= now {
@@ -136,7 +149,7 @@ pub fn sleep_local(duration time.Duration) bool {
 		// Give current ready tasks one turn. Work they queue runs on a later turn.
 		ready_count := local_scheduler.ready.size
 		for _ in 0 .. ready_count {
-			execute(mut machine, mut pp, local_scheduler.ready.pop())
+			execute(mut machine, mut pp, unsafe { local_scheduler.ready.pop() })
 		}
 		return true
 	}
@@ -144,7 +157,7 @@ pub fn sleep_local(duration time.Duration) bool {
 	deadline := now + u64(duration)
 	for now < deadline {
 		if !local_scheduler.ready.empty() {
-			execute(mut machine, mut pp, local_scheduler.ready.pop())
+			execute(mut machine, mut pp, unsafe { local_scheduler.ready.pop() })
 		} else {
 			sleeping := local_scheduler.sleeping
 			wake_at := if sleeping != unsafe { nil } && sleeping.wake_at < deadline {

@@ -107,6 +107,7 @@ fn check_fn_groups_thread(arg voidptr) voidptr {
 // take_prepared_fn_groups returns the groups of repeated function declarations
 // when prepare_check_indexes_parallel found them for the AST as it is now, or
 // nil. The caller owns their arena.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_fn_groups() &PreparedFnGroups {
 	prepared := tc.prepared_fn_groups
 	if isnil(prepared) {
@@ -240,6 +241,7 @@ fn (tc &TypeChecker) list_parallel_check_items(mut p PreparedCheckItems) {
 	mut items := []CheckWorkItem{}
 	mut prev_tl := -1
 	mut in_cache_header := false
+	mut cost_cursor := FunctionCostCursor{}
 	for i in tc.top_level_idx {
 		node := tc.a.nodes[i]
 		match node.kind {
@@ -265,11 +267,8 @@ fn (tc &TypeChecker) list_parallel_check_items(mut p PreparedCheckItems) {
 					continue
 				}
 				span := i - prev_tl
-				cost := if i < tc.fn_check_costs.len && tc.fn_check_costs[i] > 0 {
-					tc.fn_check_costs[i]
-				} else {
-					span
-				}
+				estimate := cost_cursor.at(tc.source_index.functions, i).check
+				cost := if estimate > 0 { estimate } else { span }
 				items << CheckWorkItem{
 					fn_idx:   i
 					range_lo: prev_tl + 1
@@ -312,6 +311,7 @@ fn (tc &TypeChecker) planned_dynamic_check_target(items []CheckWorkItem, pool_si
 // take_prepared_check_items returns the work list that
 // prepare_check_indexes_parallel listed when it did for the AST as it is now,
 // or nil. The caller owns its arena.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_check_items() &PreparedCheckItems {
 	prepared := tc.prepared_check_items
 	if isnil(prepared) {
@@ -319,7 +319,7 @@ fn (mut tc TypeChecker) take_prepared_check_items() &PreparedCheckItems {
 	}
 	tc.prepared_check_items = unsafe { nil }
 	if !prepared.valid || prepared.top_level_len != tc.top_level_idx.len
-		|| prepared.nodes_len != tc.a.nodes.len || prepared.costs_len != tc.fn_check_costs.len
+		|| prepared.nodes_len != tc.a.nodes.len || prepared.costs_len != tc.source_index.functions.len
 		|| tc.skips_library_bodies {
 		check_worker_scope_free(prepared.scope)
 		return unsafe { nil }
@@ -394,7 +394,7 @@ fn (mut tc TypeChecker) prepare_check_indexes_parallel(pool &workers.Pool) {
 		tc:            voidptr(tc)
 		top_level_len: tc.top_level_idx.len
 		nodes_len:     n_nodes
-		costs_len:     tc.fn_check_costs.len
+		costs_len:     tc.source_index.functions.len
 		pool_size:     pool.size()
 	}
 	mut tasks := []workers.Task{cap: n_scans + 7}
@@ -469,6 +469,7 @@ fn (mut tc TypeChecker) prepare_check_indexes_parallel(pool &workers.Pool) {
 // take_prepared_walk_fn_names returns the names and declarations of a
 // reachability walk when prepare_check_indexes_parallel took them for the tables
 // as they are now, or nil. The caller owns their arenas.
+@[unsafe]
 fn (mut tc TypeChecker) take_prepared_walk_fn_names(mask u32) &PreparedWalkFnNames {
 	prepared := tc.prepared_walk_fn_names
 	if isnil(prepared) {

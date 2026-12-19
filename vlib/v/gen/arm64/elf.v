@@ -271,7 +271,7 @@ pub fn (mut m MachOObject) write_elf(path string) ! {
 		if sym.sect == 2 {
 			sym_value -= u64(m.text_data.len)
 		} else if sym.sect == 3 {
-			data_base := (u64(m.text_data.len) + u64(m.str_data.len) + 7) & ~u64(7)
+			data_base := (u64(m.text_data.len) + u64(m.str_data.len) + 15) & ~u64(15)
 			sym_value -= data_base
 		}
 		write_u64_le(mut buf, sym_value)
@@ -304,7 +304,7 @@ pub fn (mut m MachOObject) write_elf(path string) ! {
 		if sym.sect == 2 {
 			sym_value -= u64(m.text_data.len)
 		} else if sym.sect == 3 {
-			data_base := (u64(m.text_data.len) + u64(m.str_data.len) + 7) & ~u64(7)
+			data_base := (u64(m.text_data.len) + u64(m.str_data.len) + 15) & ~u64(15)
 			sym_value -= data_base
 		}
 		write_u64_le(mut buf, sym_value)
@@ -378,7 +378,7 @@ pub fn (mut m MachOObject) write_elf(path string) ! {
 	write_u64_le(mut buf, u64(m.data_data.len))
 	write_u32_le(mut buf, 0)
 	write_u32_le(mut buf, 0)
-	write_u64_le(mut buf, 8)
+	write_u64_le(mut buf, 16)
 	write_u64_le(mut buf, 0)
 	// .rodata
 	write_u32_le(mut buf, u32(off_rodata_name))

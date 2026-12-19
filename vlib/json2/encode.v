@@ -116,7 +116,7 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 	} $else $if T.unaliased_typ is voidptr {
 		encoder.encode_number(0)
 	} $else $if T is $pointer {
-		if voidptr(val) == unsafe { nil } {
+		if voidptr(val) == nil {
 			encoder.encode_null()
 		} else {
 			encoder.encode_value(*val)
@@ -154,7 +154,7 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 			$for member in T.values {
 				if member.value == val {
 					enum_val = member.name
-					for attr in member.attrs {
+					for attr in member.attributes {
 						if json_attr := json_attr_value(attr) {
 							enum_val = json_attr
 						}
@@ -182,17 +182,15 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 		integer_val := val.json_str()
 		encoder.output.write_string(integer_val)
 	} $else $if T.unaliased_typ is $struct {
-		unsafe {
-			$for field in T.fields {
-				$if field.is_embed {
-					encoder.encode_struct_with_embeds(val)
-					return
-				}
+		$for field in T.fields {
+			$if field.is_embed {
+				unsafe { encoder.encode_struct_with_embeds(val) }
+				return
 			}
-			encoder.output << `{`
-			is_first := encoder.encode_plain_struct_fields[T](val, true)
-			encoder.close_object(!is_first)
 		}
+		encoder.output << `{`
+		is_first := unsafe { encoder.encode_plain_struct_fields[T](val, true) }
+		encoder.close_object(!is_first)
 	}
 }
 
@@ -562,7 +560,7 @@ fn (mut encoder Encoder) encode_enum[T](val T) {
 		$for member in T.values {
 			if member.value == val {
 				enum_val = member.name
-				for attr in member.attrs {
+				for attr in member.attributes {
 					if json_attr := json_attr_value(attr) {
 						enum_val = json_attr
 					}
@@ -591,6 +589,8 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 					} else {
 						encoder.encode_sumtype_option_payload(get_value_from_optional(variant_value))
 					}
+				} $else $if variant.typ.unaliased_typ is Null {
+					encoder.encode_null()
 				} $else $if variant.typ.unaliased_typ is time.Time {
 					// A `time.Time` alias variant (`type Timestamp = time.Time`) is a time too.
 					if T.name in ['x.json2.Any', 'json2.Any', 'Any'] {
@@ -642,7 +642,9 @@ fn (mut encoder Encoder) encode_sumtype[T](val &T) {
 // alias of one) as `{"_type":"Time","value":...}`, and a struct with its `_type`, also
 // as an element of a (nested or fixed size) array.
 fn (mut encoder Encoder) encode_sumtype_option_payload[P](payload P) {
-	$if P.unaliased_typ is time.Time {
+	$if P.unaliased_typ is Null {
+		encoder.encode_null()
+	} $else $if P.unaliased_typ is time.Time {
 		encoder.encode_sumtype_time_variant(time.Time(payload), 'Time')
 	} $else $if P.unaliased_typ is $struct {
 		encoder.encode_sumtype_struct_variant(payload, struct_variant_tag[P]())
@@ -672,10 +674,6 @@ fn (mut encoder Encoder) encode_object_key(is_first bool, key string) bool {
 }
 
 fn (mut encoder Encoder) encode_sumtype_struct_variant[T](val T, variant_name string) {
-	$if T.unaliased_typ is Null {
-		encoder.encode_null()
-		return
-	}
 	$for field in T.fields {
 		$if field.is_embed {
 			unsafe { encoder.encode_sumtype_struct_variant_with_embeds(val, variant_name) }
@@ -778,6 +776,7 @@ struct EncoderFieldInfo {
 	is_omitempty bool
 	is_required  bool
 	is_json_null bool
+	is_raw       bool
 }
 
 struct EncoderFieldInfoCache {
@@ -785,17 +784,24 @@ mut:
 	field_infos []EncoderFieldInfo
 }
 
-// Keep runtime attribute parsing outside the compile-time field loop. This is called only while
-// a struct type's field metadata cache is initialized.
+// Per-operation metadata, such as Doc field lookups, uses the caller's allocator.
+@[inline; manualfree]
+fn encoder_field_info(field_name string, attrs []VAttribute) EncoderFieldInfo {
+	return new_encoder_field_info(field_name, attrs, false)
+}
+
+// Keep attribute parsing outside the compile-time field loop. Only the
+// process-wide cache requests persistent string storage.
 @[manualfree; noinline]
-fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
+fn new_encoder_field_info(field_name string, attrs []VAttribute, persistent bool) EncoderFieldInfo {
 	mut is_skip := false
 	mut key_name := ''
 	mut is_omitempty := false
 	mut is_required := false
 	mut is_json_null := false
+	mut is_raw := false
 	for attr in attrs {
-		match attr {
+		match attr.name {
 			'skip' {
 				is_skip = true
 				break
@@ -809,21 +815,27 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 			'json_null' {
 				is_json_null = true
 			}
+			'raw' {
+				is_raw = true
+			}
 			else {}
 		}
 
-		if attr.starts_with('json:') {
-			json_attr := json_attr_value(attr) or { continue }
-			if json_attr == '-' {
+		if attr.name == 'json' && attr.has_arg {
+			if attr.arg == '-' {
 				is_skip = true
 				break
 			}
-			key_name = json_attr
+			key_name = attr.arg
 		}
 	}
-	resolved_key := if key_name == '' { field_name } else { key_name.clone() }
+	resolved_key := if persistent {
+		field_cache_string(if key_name == '' { field_name } else { key_name })
+	} else {
+		if key_name == '' { field_name } else { key_name.clone() }
+	}
 	compact_key := if !is_skip && next_string_escape(resolved_key, 0, true) == resolved_key.len {
-		',"' + resolved_key + '":'
+		if persistent { field_cache_compact_key(resolved_key) } else { ',"' + resolved_key + '":' }
 	} else {
 		''
 	}
@@ -834,11 +846,12 @@ fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
 		is_omitempty: is_omitempty
 		is_required:  is_required
 		is_json_null: is_json_null
+		is_raw:       is_raw
 	}
 }
 
 fn get_value_from_optional[T](val ?T) T {
-	return val or { T{} }
+	return val or { default_value[T]() }
 }
 
 fn check_not_empty[T](val T) ?bool {
@@ -878,7 +891,7 @@ fn check_not_empty[T](val T) ?bool {
 		}
 		return check_not_empty(get_value_from_optional(val)) or { true }
 	} $else $if T.indirections != 0 {
-		return val != unsafe { nil }
+		return val != nil
 	} $else $if T.unaliased_typ is bool {
 		return bool(val)
 	} $else $if T.unaliased_typ is string {
@@ -896,7 +909,7 @@ fn check_not_empty[T](val T) ?bool {
 	} $else $if T.unaliased_typ is $struct || T.unaliased_typ is $sumtype {
 		// Like the removed `json` module, a struct or sum type value is empty when it
 		// is its type's default value (a struct with its field defaults).
-		return val != T{}
+		return val != default_value[T]()
 	}
 	return true
 }
@@ -923,9 +936,18 @@ fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
 	mut static state := EncoderFieldInfoInitialization{}
 	// Warm encodes still need only the existing atomic load and branch.
 	if stdatomic.load_u64(&state.initialized) == 0 && state.begin() {
-		cache = &EncoderFieldInfoCache{}
+		mut field_count := 0
 		$for field in T.fields {
-			cache.field_infos << encoder_field_info(field.name, field.attrs)
+			field_count++
+		}
+		// The static pointer must retain both the cache and its contents after the
+		// caller's request arena or prealloc scope has been released.
+		cache = &EncoderFieldInfoCache(vcalloc_heap(int(sizeof(EncoderFieldInfoCache))))
+		cache.field_infos = field_cache_array[EncoderFieldInfo](field_count)
+		mut i := 0
+		$for field in T.fields {
+			cache.field_infos[i] = new_encoder_field_info(field.name, field.attributes, true)
+			i++
 		}
 		// Publish every field before another thread can read the immutable cache.
 		stdatomic.store_u64(&state.initialized, 1)
@@ -933,7 +955,11 @@ fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
 	return cache
 }
 
-fn (mut encoder Encoder) encode_struct_field_value[T](val T) {
+fn (mut encoder Encoder) encode_struct_field_value[T](val T, is_raw bool) {
+	if is_raw {
+		encoder.encode_raw_field_value(val)
+		return
+	}
 	$if T is $interface {
 		encoder.encode_null()
 	} $else $if T.unaliased_typ is voidptr {
@@ -955,6 +981,29 @@ fn (mut encoder Encoder) encode_struct_field_value[T](val T) {
 	}
 }
 
+// encode_raw_field_value writes a `@[raw]` field's text verbatim, like a custom
+// `to_json` encoder, so decoded JSON text round-trips instead of being quoted again.
+fn (mut encoder Encoder) encode_raw_field_value[T](val T) {
+	$if T is $option {
+		if val == none {
+			encoder.output.write_string(null_string)
+		} else {
+			encoder.encode_raw_field_value(get_value_from_optional(val))
+		}
+	} $else $if T.unaliased_typ is string {
+		text := string(val)
+		if text == '' {
+			// The zero value holds no JSON text; keep the output valid.
+			encoder.encode_string(text)
+		} else {
+			encoder.output.write_string(text)
+		}
+	} $else {
+		// `@[raw]` is only valid on string fields; the decoder rejects other types.
+		encoder.encode_struct_field_value(val, false)
+	}
+}
+
 fn struct_field_is_none[T](val T) bool {
 	$if T is $option {
 		return val == none
@@ -964,7 +1013,7 @@ fn struct_field_is_none[T](val T) bool {
 
 fn struct_field_is_nil[T](val T) bool {
 	$if T.indirections != 0 {
-		return val == unsafe { nil }
+		return val == nil
 	}
 	return false
 }
@@ -1041,7 +1090,7 @@ fn (mut encoder Encoder) encode_struct_field[F](val F, field_info EncoderFieldIn
 		encoder.encode_struct_field_key(mut used_keys, other_keys, prefix, field_info, is_first,
 			track_keys)
 	}
-	encoder.encode_struct_field_value(val)
+	encoder.encode_struct_field_value(val, field_info.is_raw)
 	return new_is_first
 }
 
@@ -1068,7 +1117,7 @@ fn (mut encoder Encoder) encode_plain_struct_field[F](val F, field_info EncoderF
 		return is_first
 	}
 	new_is_first := encoder.encode_cached_struct_key(is_first, field_info)
-	encoder.encode_struct_field_value(val)
+	encoder.encode_struct_field_value(val, field_info.is_raw)
 	return new_is_first
 }
 
@@ -1078,7 +1127,7 @@ fn (mut encoder Encoder) encode_plain_struct_fields[T](val T, was_first bool) bo
 	mut is_first := was_first
 	mut i := 0
 	$for field in T.fields {
-		if !field.attrs.contains('skip') {
+		if !field.attributes.any(it.name == 'skip') {
 			$if field.typ is $shared {
 				shared field_value := unsafe { val.$(field.name) }
 				rlock field_value {
@@ -1125,7 +1174,7 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 					used_keys, child_reserved_keys, new_prefix)
 			}
 		} $else {
-			if !field.attrs.contains('skip') {
+			if !field.attributes.any(it.name == 'skip') {
 				$if field.typ is $shared {
 					shared field_value := unsafe { val.$(field.name) }
 					rlock field_value {

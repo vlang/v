@@ -125,9 +125,10 @@ fn test_sumtype_as_alias_matches_single_original_variant_tag() {
 	assert got == AliasTagNullAlias{}
 }
 
-fn test_sumtype_is_alias_matches_original_variant_tag() {
+fn test_sumtype_is_alias_excludes_original_variant_tag() {
 	v := AliasTagSumWithAlias(AliasTagNull{})
-	assert v is AliasTagNullAlias
+	assert v is AliasTagNull
+	assert v !is AliasTagNullAlias
 }
 
 fn test_sumtype_match_alias_branch_prefers_alias_variant_tag_when_alias_is_variant() {
@@ -145,9 +146,10 @@ fn test_sumtype_match_alias_branch_prefers_alias_variant_tag_when_alias_is_varia
 	}
 }
 
-fn test_sumtype_is_original_matches_alias_variant_tag() {
+fn test_sumtype_is_original_excludes_alias_variant_tag() {
 	v := AliasTagSumWithAlias(AliasTagNullAlias{})
-	assert v is AliasTagNull
+	assert v is AliasTagNullAlias
+	assert v !is AliasTagNull
 }
 
 fn test_sumtype_match_original_branch_prefers_original_variant_tag_when_alias_is_variant() {
