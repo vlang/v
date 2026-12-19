@@ -34,6 +34,10 @@ fn sum_to(n int) int {
 	return s
 }
 
+fn divmod(a int, b int) (int, int) {
+	return a / b, a % b
+}
+
 fn main() {
 	a := [1, 2, 3, 4, 5]
 	mut t := 0
@@ -48,6 +52,8 @@ fn main() {
 		y: 4
 	}
 	println("tour point=\${p.x * 100 + p.y}")
+	q, r := divmod(17, 5)
+	println("tour tuple=\${q} \${r}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -60,6 +66,7 @@ const tour_expected = [
 	'tour fib10=55',
 	'tour sum100=4950',
 	'tour point=3004',
+	'tour tuple=3 2',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]
