@@ -4659,3 +4659,65 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+fn test_ownership_sum_pointer_payload_moves_with_wrapper() {
+	v_bin := ownership_compiler
+	// A sum with a pointer variant carries its loan: a by-value method call on
+	// the wrapper moves that loan instead of being rejected as a use of the
+	// pointee, and the pointer payload stays valid (#34042).
+	code := '
+struct None {}
+
+type Maybe[T] = None | T
+
+fn (m Maybe[T]) or_else[T](fallback T) T {
+	return match m {
+		T { m }
+		None { fallback }
+	}
+}
+
+fn main() {
+	value := 123
+	ptr := &value
+	some := Maybe[&int](ptr)
+	fallback := 0
+	held := some.or_else(&fallback)
+	assert *held == 123
+	println(*held)
+}
+'
+	name := 'sum_pointer_payload_moves_with_wrapper'
+	compiled := run_ownership_check(v_bin, name, code)
+	assert compiled.exit_code == 0, compiled.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '123', run.output
+
+	// The wrapper itself is still borrowed by `other`, so it cannot move.
+	borrowed := run_ownership_check(v_bin, 'sum_borrowed_wrapper_move', '
+struct None {}
+
+type Maybe[T] = None | T
+
+fn (m Maybe[T]) or_else[T](fallback T) T {
+	return match m {
+		T { m }
+		None { fallback }
+	}
+}
+
+fn main() {
+	value := 123
+	ptr := &value
+	some := Maybe[&int](ptr)
+	other := &some
+	fallback := 0
+	held := some.or_else(&fallback)
+	assert *held == 123
+	assert *other == some
+}
+')
+	assert borrowed.exit_code != 0
+	assert borrowed.output.contains('cannot move `some` because it borrows'), borrowed.output
+}
