@@ -1,5 +1,9 @@
 // vtest retry: 2
-// vtest build: !windows // fasthttp.Server.run is not implemented on windows yet
+// vtest build: !windows && !sanitize-memory-clang
+// !windows: fasthttp.Server.run is not implemented on windows yet.
+// !sanitize-memory-clang: each request hashes the 16 MB file for its ETag before
+// the headers go out; under MemorySanitizer the hashes can outlast the
+// clients' 10 second read timeout (CI saw no headers, 3 retries).
 import net
 import os
 import time
