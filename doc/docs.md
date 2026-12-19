@@ -211,6 +211,13 @@ names as locked may be held by the other wipe, which then removes the entries th
 kept. Both succeed, except that on Windows one of them can now and then fail on a folder that the
 other is emptying at that moment, or has open; running the wipe again succeeds.
 
+On Windows, file paths reaching past `MAX_PATH` (260 characters) fail in the
+CRT and plain Win32 calls while the machine long-path policy is disabled,
+which can make cache cleanup fail on deep tool-cache entries. `v doctor`
+reports the policy as `Win32 long paths`; run `v enable-long-paths` in an
+administrator terminal to enable it (the same switch as the Python
+installer's "Disable path length limit" option).
+
 `make` also warms the default test configuration's builtin module bundle, including
 `strings`, `strconv`, `hash` and `bits`. Compatible test builds reuse these objects
 when the program introduces new error types, retaining builtin error dispatch ID dependencies.
