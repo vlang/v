@@ -4,10 +4,13 @@ With `validate: true` and an empty `verify`, SSL clients load trusted CA certifi
 OS trust store: `SSL_CERT_FILE` when set (authoritatively), otherwise the native store -- the
 Windows ROOT store through CryptoAPI on Windows, and the first available common system CA
 bundle elsewhere. An existing but empty or unreadable store is an error; it is never silently
-replaced with public roots. Applications on systems without a trust store can opt in to the
-embedded Mozilla snapshot by importing `net.mbedtls.fallback` and calling
-`fallback.install()`. Set `verify` explicitly to select a CA file or in-memory CA certificates
-instead; an explicit bundle always replaces the default store.
+replaced with public roots. On Windows, a ROOT certificate mbedTLS cannot parse is omitted
+from the native store, and a store with no usable certificate is treated as empty: an OS
+certificate the TLS library cannot use is dropped rather than making the whole store
+unusable. Applications on systems without a trust store can opt in to the embedded Mozilla
+snapshot by importing `net.mbedtls.fallback` and calling `fallback.install()`. Set `verify`
+explicitly to select a CA file or in-memory CA certificates instead; an explicit bundle
+always replaces the default store.
 Loading a CA bundle does not configure a client certificate. Servers that request optional
 client authentication can accept clients without `cert` and `cert_key`.
 

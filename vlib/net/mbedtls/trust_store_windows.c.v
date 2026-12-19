@@ -36,7 +36,20 @@ fn der_to_pem(der []u8) string {
 	return pem + '-----END CERTIFICATE-----\n'
 }
 
-// probe_native_ca_store reads every certificate of the Windows ROOT store.
+// mbedtls_accepts_der reports whether mbedTLS can parse one DER certificate.
+// The temporary chain is freed immediately; only the parse result is kept.
+fn mbedtls_accepts_der(der []u8) bool {
+	chain := build_certificate_chain([der]) or { return false }
+	free_certificate_chain(chain)
+	return true
+}
+
+// probe_native_ca_store reads the usable certificates of the Windows ROOT
+// store. A certificate mbedTLS cannot parse is omitted: one stale or
+// unsupported OS entry must not make the whole store unusable, because
+// SSLConn.init treats any nonzero mbedtls_x509_crt_parse result on the
+// selected bundle as fatal. When the store exists but yields no usable
+// certificate, the result is `.empty`, never `.available` with an empty PEM.
 // Context ownership is handled by the enumeration itself:
 // CertEnumCertificatesInStore frees the context passed as pPrevCertContext,
 // including the last one when the following call returns NULL, so no context
@@ -59,10 +72,12 @@ fn probe_native_ca_store() CaStoreProbe {
 	for raw != nil {
 		ctx := unsafe { &C.CERT_CONTEXT(raw) }
 		// The DER buffer belongs to the context, which the next enumeration
-		// call frees, so copy it into a V-owned array first.
+		// call frees, so consume it before advancing the enumeration.
 		der := unsafe { ctx.pbCertEncoded.vbytes(int(ctx.cbCertEncoded)) }
-		pem += der_to_pem(der)
-		count++
+		if mbedtls_accepts_der(der) {
+			pem += der_to_pem(der)
+			count++
+		}
 		raw = C.CertEnumCertificatesInStore(store, ctx)
 	}
 	C.CertCloseStore(store, u32(0))

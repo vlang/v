@@ -87,9 +87,12 @@ fn main() {
 ```
 
 On Windows, the mbedTLS/HTTP-3 path reads the administrator-managed ROOT
-certificate store through CryptoAPI. `SSL_CERT_FILE` remains authoritative when
-set, and the opt-in fallback is used only when no store exists. HTTP/1.1 and
-HTTP/2 keep using SChannel there. macOS Keychain integration is follow-up work.
+certificate store through CryptoAPI. A ROOT certificate mbedTLS cannot parse is
+omitted from the bundle, so one unusable OS entry cannot break the whole store;
+when no certificate is usable the store is reported as empty, not available.
+`SSL_CERT_FILE` remains authoritative when set, and the opt-in fallback is used
+only when no store exists. HTTP/1.1 and HTTP/2 keep using SChannel there. macOS
+Keychain integration is follow-up work.
 
 ## IPv4 subnets
 

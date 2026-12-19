@@ -158,7 +158,7 @@ fn resolve_ca_store(probe CaStoreProbe, fallback_pem string) !CaTrustStore {
 				net.err_tls_certificate_invalid_code)
 		}
 		.empty {
-			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty; refusing to substitute embedded public roots',
+			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty or has no usable certificates; refusing to substitute embedded public roots',
 				net.err_tls_certificate_invalid_code)
 		}
 		.unreadable {
