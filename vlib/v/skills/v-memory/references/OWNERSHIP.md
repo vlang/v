@@ -6,8 +6,8 @@
 
 V's ownership system is optional, off by default, and still narrow in what it tracks.
 What is tracked today: **strings created with `.to_owned()` or `.clone()`**, ordinary string
-slices, and the `Owned` / `Copy` / `Drop` struct markers. Not yet covered: arbitrary structs,
-maps and slices tracked as owned on their own.
+slices, and the `Owned` / `Copy` / `Drop` / `MustConsume` struct markers. Not yet covered:
+arbitrary structs, maps and slices tracked as owned on their own.
 
 ## Enabling it
 
@@ -46,9 +46,10 @@ n := 42                   // not tracked
 Assigning an owned string to another variable moves it. Assigning a plain string
 copies it as usual.
 
-In ownership mode, structs can use the `Owned`, `Copy`, and `Drop` markers in their
-`implements` list. These enable move tracking, copying, and custom destruction,
-respectively. Declared types with these names still follow the usual interface checks.
+In ownership mode, structs can use the `Owned`, `Copy`, `Drop`, and `MustConsume` markers
+in their `implements` list. These enable move tracking, copying, custom destruction, and
+required consumption before leaving scope, respectively. Declared types with these names
+still follow the usual interface checks.
 
 Under `-ownership`, a struct local whose fields own storage, such as a string field, and an
 array of owned values are destroyed at scope exit, like an owned string. A field that the
