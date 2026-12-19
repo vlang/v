@@ -19664,6 +19664,12 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		st.borrowed_projection_actions[int(clean_id)] = .owned_value
 		return .owned_value
 	}
+	if source_id := tc.ownership_interface_cast_source(clean_id) {
+		// Interface boxing clones a borrowed concrete source before boxing it, so the
+		// clone-or-reject decision belongs to the source type, not the interface.
+		action := tc.ownership_projection_action(source_id, pos, retained)
+		return if action == .clone_value { .not_borrowed } else { action }
+	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
 	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
@@ -19681,6 +19687,27 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		st.borrowed_projection_actions[int(clean_id)] = action
 	}
 	return action
+}
+
+// ownership_interface_cast_source returns the concrete operand of a value cast to an
+// interface, such as `Shape(h.r)`.
+fn (tc &TypeChecker) ownership_interface_cast_source(id flat.NodeId) ?flat.NodeId {
+	if !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind != .cast_expr || node.children_count == 0 {
+		return none
+	}
+	target := tc.resolve_type(id)
+	if target is Pointer || unalias_type(target) !is Interface {
+		return none
+	}
+	source_id := tc.a.child(&node, 0)
+	if unalias_type(tc.resolve_type(source_id)) is Interface {
+		return none
+	}
+	return source_id
 }
 
 // ownership_projection_is_string_view reports whether `id` reads a string view. Unlike
@@ -20263,6 +20290,14 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .cast_expr && node.children_count > 0 {
+		// An interface init or alias conversion copies its source into a new
+		// owner. The copy borrows whatever storage the source borrowed from, so
+		// it must obey the same clone-or-reject rules as any by-value use.
+		source_id := tc.a.child(&node, 0)
+		return tc.ownership_expr_borrows_storage(source_id)
+			&& tc.ownership_type_requires_destruction(tc.resolve_type(source_id))
+	}
 	if node.kind !in [.ident, .selector, .index, .prefix, .as_expr] {
 		return false
 	}
