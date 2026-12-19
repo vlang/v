@@ -1959,8 +1959,9 @@ pub fn (s string) to_lower_ascii() string {
 					// neighbour: 0x80 marks each byte in 'A'..'Z'.
 					hi := (w + 0x3f3f3f3f3f3f3f3f) & 0x8080808080808080
 					lo := (w + 0x2525252525252525) & 0x8080808080808080
-					// b is a fresh aligned buffer, so the word store is aligned.
-					*(&u64(b + i)) = w + ((hi & ~lo) >> 2)
+					out := w + ((hi & ~lo) >> 2)
+					// b need not be 8-byte aligned (e.g. under -prealloc), so store via vmemcpy.
+					vmemcpy(b + i, &out, 8)
 				}
 			}
 		}
@@ -2054,8 +2055,9 @@ pub fn (s string) to_upper_ascii() string {
 					// neighbour: 0x80 marks each byte in 'a'..'z'.
 					hi := (w + 0x1f1f1f1f1f1f1f1f) & 0x8080808080808080
 					lo := (w + 0x0505050505050505) & 0x8080808080808080
-					// b is a fresh aligned buffer, so the word store is aligned.
-					*(&u64(b + i)) = w - ((hi & ~lo) >> 2)
+					out := w - ((hi & ~lo) >> 2)
+					// b need not be 8-byte aligned (e.g. under -prealloc), so store via vmemcpy.
+					vmemcpy(b + i, &out, 8)
 				}
 			}
 		}

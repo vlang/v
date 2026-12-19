@@ -2177,3 +2177,16 @@ fn test_ascii_case_matches_scalar() {
 		assert s.is_pure_ascii() == exp_ascii, 'ascii n=${n}'
 	}
 }
+
+fn test_ascii_case_fold_after_odd_sized_allocations() {
+	// Under -prealloc string buffers are not 8-byte aligned; the word loop must not
+	// assume an aligned destination.
+	for k in 1 .. 9 {
+		pad := 'a'.repeat(k)
+		lower := 'HELLO WORLD ABCDEFGH'.to_lower_ascii()
+		upper := 'hello world abcdefgh'.to_upper_ascii()
+		assert lower == 'hello world abcdefgh'
+		assert upper == 'HELLO WORLD ABCDEFGH'
+		assert pad.len == k
+	}
+}
