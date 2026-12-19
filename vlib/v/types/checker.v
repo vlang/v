@@ -18727,7 +18727,7 @@ fn (mut tc TypeChecker) check_attribute_schema_decl(node_id flat.NodeId, node fl
 		}
 		clean_field_type_id := trimmed_source_type_id(field_type_id)
 		if tc.attribute_field_kind(clean_field_type_id) == .unsupported {
-			tc.record_error_at(.assignment_mismatch, 'attribute schema field `${display}.${field.value}` must be a string, integer, bool, or enum, not `${flat.source_type_name(clean_field_type_id)}`', field_id, tc.struct_field_declaration_pos(*field))
+			tc.record_error_at(.assignment_mismatch, 'attribute schema field `${display}.${field.value}` must be a string, integer, bool, enum, or an array of those (float arrays like `[]f64` are unsupported), not `${flat.source_type_name(clean_field_type_id)}`', field_id, tc.struct_field_declaration_pos(*field))
 		}
 	}
 	for raw in tc.declaration_attributes[int(node_id)] {
@@ -18769,6 +18769,7 @@ enum AttributeFieldKind {
 	integer
 	boolean
 	enum_
+	array_
 	unsupported
 }
 
@@ -19025,28 +19026,138 @@ fn attribute_integer_literal(value string) bool {
 	return true
 }
 
-// attribute_arg_kind classifies a raw attribute argument value: quoted
-// strings, integers, bools, and dot-prefixed enum values are valid;
-// anything else (bare idents, floats, compound expressions) is invalid.
+// attribute_array_parts splits an attribute array body for validation and lowering.
+pub fn attribute_array_parts(inner string) []string {
+	// Split by top-level commas (bracket- and quote-aware) so string
+	// elements containing commas or brackets are not broken.
+	// Raw strings (`r'..'`, `r".."`) do not process backslash
+	// escapes, so a trailing backslash must not swallow the
+	// closing quote. Comments outside strings are stripped so
+	// `true /* enabled */` still materializes as true.
+	mut parts := []string{}
+	mut cur := []u8{}
+	mut depth := 0
+	mut in_str := false
+	mut is_raw := false
+	mut str_quote := u8(0)
+	mut i := 0
+	for i < inner.len {
+		c := inner[i]
+		if in_str {
+			cur << c
+			if !is_raw && c == `\\` && i + 1 < inner.len {
+				cur << inner[i + 1]
+				i += 2
+				continue
+			}
+			if c == str_quote {
+				in_str = false
+				is_raw = false
+			}
+			i++
+			continue
+		}
+		if c == `/` && i + 1 < inner.len
+			&& (inner[i + 1] == `/` || inner[i + 1] == `*`) {
+			if inner[i + 1] == `/` {
+				i += 2
+				for i < inner.len && inner[i] != `\n` {
+					i++
+				}
+			} else {
+				i += 2
+				for i + 1 < inner.len
+					&& !(inner[i] == `*` && inner[i + 1] == `/`) {
+					i++
+				}
+				if i + 1 < inner.len {
+					i += 2
+				} else {
+					i = inner.len
+				}
+			}
+			if cur.len > 0 && cur.last() != ` ` {
+				cur << ` `
+			}
+			continue
+		}
+		if c == `'` || c == `"` {
+			is_raw = cur.len > 0 && cur.last() == `r`
+				&& (cur.len == 1 || (!cur[cur.len - 2].is_alnum()
+					&& cur[cur.len - 2] != `_`))
+			in_str = true
+			str_quote = c
+			cur << c
+			i++
+			continue
+		} else if c == `[` || c == `{` || c == `(` {
+			depth++
+		} else if c == `]` || c == `}` || c == `)` {
+			if depth > 0 {
+				depth--
+			}
+		} else if c == `,` && depth == 0 {
+			parts << cur.bytestr()
+			cur = []u8{}
+			i++
+			continue
+		}
+		cur << c
+		i++
+	}
+	if cur.len > 0 {
+		last := cur.bytestr().trim_space()
+		if last.len > 0 {
+			parts << last
+		}
+	}
+	return parts
+}
+
+// A quoted array element must end at its first unescaped closing quote.
+fn attribute_single_string_element(value string) bool {
+	raw := value[0] == `r`
+	start := if raw { 1 } else { 0 }
+	for i := start + 1; i < value.len; i++ {
+		if !raw && value[i] == `\\` {
+			i++
+		} else if value[i] == value[start] {
+			return i == value.len - 1
+		}
+	}
+	return false
+}
+
+// attribute_arg_kind classifies a raw attribute argument value: surrounding
+// spaces are trimmed first, then quoted strings, integers, bools, bracketed
+// arrays, and dot-prefixed enum values are valid; anything else (bare idents,
+// floats, compound expressions) is invalid.
 fn attribute_arg_kind(value string) AttributeFieldKind {
-	if attribute_string_literal(value) {
+	trimmed := value.trim_space()
+	if attribute_string_literal(trimmed) {
 		return .string_
 	}
-	if value == 'true' || value == 'false' {
+	if trimmed == 'true' || trimmed == 'false' {
 		return .boolean
 	}
-	if attribute_integer_literal(value) {
+	if attribute_integer_literal(trimmed) {
 		return .integer
 	}
-	if value.len > 1 && value[0] == `.` {
+	if trimmed.len > 1 && trimmed[0] == `.` {
 		return .enum_
+	}
+	if trimmed.len > 1 && trimmed[0] == `[` && trimmed[trimmed.len - 1] == `]` {
+		return .array_
 	}
 	return .unsupported
 }
 
 // attribute_field_kind maps a trimmed schema field source spelling ID to the
-// argument kind it accepts. Only plain strings, integers, bools, and enums are supported;
-// options, references, arrays, maps, and nested structs are unsupported.
+// argument kind it accepts. Plain strings, integers, bools, enums, and arrays
+// of those are supported. Options, references, maps, and nested structs are
+// unsupported, as are float arrays: there are no float attribute literals, so
+// e.g. `[]f64` falls through to .unsupported and is rejected at the schema
+// declaration with a clear error.
 fn (tc &TypeChecker) attribute_field_kind(type_id u32) AttributeFieldKind {
 	clean := unalias_type(tc.parse_type(type_id))
 	if clean is String {
@@ -19060,6 +19171,14 @@ fn (tc &TypeChecker) attribute_field_kind(type_id u32) AttributeFieldKind {
 	}
 	if clean is Enum {
 		return .enum_
+	}
+	if clean is Array {
+		elem := unalias_type(clean.elem_type)
+		if elem is String || elem.is_integer() || elem.source_type_id() == flat.source_type_bool || elem is Enum {
+			return .array_
+		}
+		// Notably float array elements (e.g. `f64` in `[]f64`) land here.
+		return .unsupported
 	}
 	return .unsupported
 }
@@ -19961,6 +20080,25 @@ fn (mut tc TypeChecker) check_attribute_arg_value(node_id flat.NodeId, schema At
 			tc.record_error_at(.assignment_mismatch, '`${value}` is not a value of enum `${enum_name}`', node_id, pos)
 		}
 	}
+	if kind == .array_ {
+		arr := unalias_type(tc.parse_type(field.type_id))
+		if arr is Array {
+			elem := unalias_type(arr.elem_type)
+			elem_field := AttributeSchemaField{
+				name:    field.name
+				type_id: elem.source_type_id()
+			}
+			text := value.trim_space()
+			for part in attribute_array_parts(text[1..text.len - 1]) {
+				item := part.trim_space()
+				if attribute_string_literal(item) && !attribute_single_string_element(item) {
+					tc.record_error_at(.assignment_mismatch, 'expected a single string literal in attribute array', node_id, pos)
+					continue
+				}
+				tc.check_attribute_arg_value(node_id, schema, base, elem_field, item, pos, module)
+			}
+		}
+	}
 }
 
 // attribute_kind_word phrases an expected argument kind for diagnostics.
@@ -19970,6 +20108,7 @@ fn attribute_kind_word(kind AttributeFieldKind) string {
 		.integer { 'an integer' }
 		.boolean { 'a boolean' }
 		.enum_ { 'an enum value' }
+		.array_ { 'an array' }
 		.unsupported { 'a supported value' }
 	}
 }

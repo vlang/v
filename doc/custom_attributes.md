@@ -109,7 +109,9 @@ fn main() {
 ```
 
 Supported schema field types are `string`, integer types (including `uint` and `rune`),
-`bool`, enums, and aliases of those types.
+`bool`, enums, aliases of those types, and one-dimensional arrays of them.
+For example, a `tags []string` field accepts `tags: ['read', 'write']` or `tags: []`.
+Each element must match the declared type. Enum elements use dot-prefixed member names.
 A use the checker rejects (unknown field, wrong arity) keeps the legacy pieces
 so the checker diagnostic stays authoritative. Copies of the loop variable
 (`r := attr`) keep the `VAttribute` view; narrowing applies to direct `attr`
