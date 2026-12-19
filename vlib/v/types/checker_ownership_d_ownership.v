@@ -6867,7 +6867,11 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 				}
 			}
 		}
-		is_multi_return := tc.fn_ret_types[info.name] is MultiReturn
+		is_multi_return := if ret := tc.fn_ret_types[info.name] {
+			ret is MultiReturn
+		} else {
+			false
+		}
 		mut marked := false
 		for desc in descs {
 			slot_suffix := if is_multi_return { '[${desc.slot_idx}]' } else { '' }

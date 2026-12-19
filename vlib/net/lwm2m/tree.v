@@ -187,10 +187,8 @@ fn noop_execute(_args []u8) ! {}
 // one. The pair is returned instead of an option because option values of
 // function types are not reliable in this compiler.
 pub fn (t &ObjectTree) executable(path string) (ExecuteHandler, bool) {
-	if path in t.executables {
-		return t.executables[path], true
-	}
-	return noop_execute, false
+	handler := t.executables[path] or { return noop_execute, false }
+	return handler, true
 }
 
 // resource_tlv encodes one resource as a TLV entry: a Multiple Resource entry

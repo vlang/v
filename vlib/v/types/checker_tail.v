@@ -1242,7 +1242,7 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 				&& child.value in tc.fn_context.mut_param_base_types
 			if tc.unsafe_depth == 0 && !postfix_is_translated
 				&& !is_implicitly_dereferenced_mut_param {
-				tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
+				tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
 			}
 			tc.check_lvalue_mutability_with_translated_rules(child_id, postfix_is_translated)
 			return
@@ -4754,6 +4754,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				tc.register_synth_type(id, unknown_type('generic call with unbound type argument'))
 				return
 			}
+		} else if callee.kind == .index && callee.children_count > 1
+			&& tc.call_callee_indexes_container(callee)
+			&& unalias_type(tc.resolve_type(tc.a.child(callee, 0))) is Map {
+			// A map index used as the callee is resolved without visiting the index
+			// expression, which would skip its missing-key diagnostics. Other containers
+			// (arrays, raw pointers, aliases of pointers) have no such diagnostics.
+			tc.check_node(callee_id)
 		}
 		if callee.kind == .ident && tc.ident_resolves_to_value(callee.value) {
 			callee_type := unalias_type(tc.resolve_type(callee_id))
@@ -5110,13 +5117,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else if callee.kind == .selector && callee.children_count > 0
 				&& tc.a.child_node(callee, 0).value == 'C' {
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else {
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
 			}
 		}
 		tc.check_call_deprecation(id, node, info)

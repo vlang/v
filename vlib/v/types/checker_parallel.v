@@ -3769,8 +3769,8 @@ pub fn (mut tc TypeChecker) check_concrete_fn_semantics(fn_idx int, file string,
 // before lowering (see concrete_value_error_is_reliable). Ordering errors also
 // retain explicit aggregate comparisons and implicit sort comparators. Keep thread-safety
 // errors too, since a generic forwarder can leave the type open until this check. Every
-// other error of the clone is dropped, as are notices except for calls that
-// require an unsafe block: checked before the clone is
+// other error of the clone is dropped except for calls that require an unsafe
+// block, as are notices except for those calls: checked before the clone is
 // lowered, only these are reliable outside checker fixtures, where many valid
 // generic programs would fail. `args`
 // are source-spelling IDs of the types of the instance: the clone spells an
@@ -3805,6 +3805,13 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 			|| tc.is_container_layout_error(err.msg)
 			|| tc.is_container_type_error(err.msg) {
 			kept << err
+		} else if is_unsafe_call_diagnostic(err)
+			&& !tc.errors[..errors_start].any(it.file == err.file && it.pos == err.pos
+				&& it.msg == err.msg)
+			&& !kept.any(it.file == err.file && it.pos == err.pos && it.msg == err.msg) {
+			// Unsafe-call errors follow the resolved declaration's annotation, rather
+			// than an inferred generic value type. Keep them once per source call.
+			kept << err
 		}
 	}
 	tc.errors.trim(errors_start)
@@ -3813,8 +3820,7 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	// than an inferred generic value type. Keep them once per source call.
 	mut unsafe_calls := []TypeError{}
 	for notice in tc.notices[notices_start..] {
-		if notice.kind == .call_arg_mismatch
-			&& notice.msg.ends_with('must be called from an `unsafe` block')
+		if is_unsafe_call_diagnostic(notice)
 			&& !tc.notices[..notices_start].any(it.file == notice.file && it.pos == notice.pos
 				&& it.msg == notice.msg) {
 			unsafe_calls << notice
@@ -3823,6 +3829,13 @@ pub fn (mut tc TypeChecker) check_concrete_instance_members(fn_idx int, file str
 	tc.notices.trim(notices_start)
 	tc.notices << unsafe_calls
 	tc.concrete_guard_options = map[flat.NodeId]bool{}
+}
+
+// is_unsafe_call_diagnostic reports whether `diag` is the diagnostic of a call
+// that must be made from an `unsafe` block.
+fn is_unsafe_call_diagnostic(diag TypeError) bool {
+	return diag.kind == .call_arg_mismatch
+		&& diag.msg.ends_with('must be called from an `unsafe` block')
 }
 
 // member_of_an_alias_argument reports whether the member error `msg` names the
