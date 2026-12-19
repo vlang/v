@@ -15,7 +15,8 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 
 ### GMP Model
 
-- **G (Goroutine)**: Lightweight unit of execution with its own stack (256 KiB on Unix)
+- **G (Goroutine)**: Lightweight unit of execution with its own stack
+  (1 MiB on Unix, 256 KiB on Windows)
 - **M (Machine)**: OS thread that executes goroutines
 - **P (Processor)**: Logical processor with a local run queue (one per CPU core)
 
@@ -30,7 +31,8 @@ cooperative scheduler for detached `go` calls with `-use-coroutines`.
 ## Usage
 
 Build with `-use-coroutines` and call `coroutines.sleep()` to yield to the main
-thread's scheduler. The `goroutine_create` API also supports scheduling work on
+thread's scheduler. Under `-use-coroutines`, plain `net` socket waits also park
+through this scheduler. The `goroutine_create` API also supports scheduling work on
 the module's worker threads.
 
 ```v ignore
@@ -57,11 +59,24 @@ Translated from Go's runtime source:
 
 On Windows, workers use native fibers. Completed fibers are deleted after returning to the
 worker's scheduler. The main thread uses a semaphore when a channel operation blocks, so
-it keeps every processor available to workers even on a single-core machine.
-Channel parking holds the channel lock until the worker's context has been saved. Yielded
-and completed goroutines reach run queues and free lists only after returning to the scheduler,
+it keeps every processor available to workers even on a single-core machine. With
+`-use-coroutines`, the main thread is also converted to a fiber, so the local scheduler can
+switch to goroutine fibers and back. Channel parking holds the channel lock until the
+worker's context has been saved. Yielded and completed goroutines reach run queues and free
+lists only after returning to the scheduler,
 so another worker cannot resume or reuse an active context. Closing a channel wakes blocked
 receivers with `ok == false`; a blocked send fails with `send on closed channel`.
+
+Windows keeps the remaining C dependency small. Fiber switching and Win32 APIs are declared in
+V (`context_windows.c.v`); `ConvertFiberToThread` is resolved through `GetProcAddress` at runtime
+instead of relying on an import library or a native C shim, which also works with the bundled
+TinyCC. TLS and scheduler atomics still use the native `tls.c` helper, and channel element copies
+still use `memcpy`/`memset`; a zero-C Windows build is not possible while fibers are backed by the
+Win32 fiber API. Fiber stacks are not scanned by Boehm GC, so the fiber backend pauses automatic
+collection from creation of the first worker fiber until deletion of the last. This covers
+parked fibers too. A long-lived or blocked goroutine can therefore keep collection paused
+for the entire process. Each deletion releases one pause and preserves any pause the caller
+already held.
 
 ## References
 

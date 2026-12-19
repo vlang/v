@@ -753,7 +753,7 @@ pub fn (t Time) write_http_header(dst &u8, dst_len int) ! {
 		return error('time.write_http_header: dst_len must be >= 29')
 	}
 	if t.location() != none {
-		unsafe { t.local_to_utc().write_http_header(dst, dst_len)! }
+		t.local_to_utc().write_http_header(dst, dst_len)!
 		return
 	}
 	t_ := t
@@ -798,7 +798,7 @@ pub fn update_http_header(dst &u8, dst_len int, last_unix i64, now_unix i64) ! {
 		return
 	}
 	if last_unix <= 0 || now_unix <= 0 || now_unix / 86400 != last_unix / 86400 {
-		unsafe { unix(now_unix).write_http_header(dst, dst_len)! }
+		unix(now_unix).write_http_header(dst, dst_len)!
 		return
 	}
 	tod := int(now_unix % 86400)

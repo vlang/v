@@ -1,7 +1,7 @@
 import os
 
 fn test_enum_append_context_rejects_incompatible_branches() {
-	root := os.join_path(os.vtmp_dir(), 'v3_enum_append_context_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_enum_append_context_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	for i, expr in ['if yes { .first } else { 7 }',

@@ -5,7 +5,7 @@ import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
 import net.mbedtls
-import x.crypto.curve25519
+import crypto.x25519
 
 // A compact real P-256 leaf/root chain used to exercise certificate-signature
 // selection. The leaf is ECDSA-with-SHA256 signed by the root; the root is
@@ -290,7 +290,7 @@ fn test_server_handshake_retries_when_supported_group_has_no_key_share() {
 }
 
 fn test_server_handshake_completes_after_hello_retry() {
-	mut client_key := curve25519.PrivateKey.new()!
+	mut client_key := x25519.PrivateKey.new()!
 	defer {
 		unsafe {
 			client_key.free()
@@ -399,7 +399,7 @@ fn test_load_server_credentials_rejects_mismatched_key() {
 }
 
 fn test_server_handshake_negotiates_x25519() {
-	mut client_key := curve25519.PrivateKey.new()!
+	mut client_key := x25519.PrivateKey.new()!
 	defer {
 		unsafe {
 			client_key.free()

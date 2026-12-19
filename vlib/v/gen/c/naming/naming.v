@@ -4,7 +4,8 @@ import strings
 
 // Keep this marker synchronized with v.flat's static type-method name codec.
 const static_type_method_name_marker = '@static@'
-const internal_symbol_c_prefix = '__v3_internal_symbol_'
+const static_type_method_c_marker = '__static__'
+const internal_symbol_c_prefix = '__internal_symbol_'
 // operator_method_c_prefix starts the C name of an operator overload method
 // (`Vec.+`). sanitize spells an operator as a word (`Vec__plus`), and an ordinary
 // method of the same receiver can have that word as its name (`Vec.plus`). No
@@ -141,6 +142,14 @@ const reserved_words = {
 	// define these as object-like member-access macros (`h_addr_list[0]`, etc.).
 	'h_addr':   true
 	's6_addr':  true
+	// Windows <inaddr.h> (via <winsock.h>/<winsock2.h>) defines these `struct in_addr`
+	// member-access macros (`s_imp` is `S_un.S_un_w.s_w2`, etc.).
+	's_addr':   true
+	's_host':   true
+	's_net':    true
+	's_imp':    true
+	's_impno':  true
+	's_lh':     true
 	// GNU C modes predefine these as macros (`linux` on Linux, `unix` on Unix).
 	'unix':     true
 	'linux':    true
@@ -219,11 +228,166 @@ const libc_collisions = {
 	'y0':           true
 	'y1':           true
 	'yn':           true
+	// Standard <math.h> functions, including float and long-double variants.
+	'acosf':        true
+	'acosh':        true
+	'acoshf':       true
+	'acoshl':       true
+	'acosl':        true
+	'asin':         true
+	'asinf':        true
+	'asinh':        true
+	'asinhf':       true
+	'asinhl':       true
+	'asinl':        true
+	'atan':         true
+	'atan2':        true
+	'atan2f':       true
+	'atan2l':       true
+	'atanf':        true
+	'atanh':        true
+	'atanhf':       true
+	'atanhl':       true
+	'atanl':        true
+	'cbrt':         true
+	'cbrtf':        true
+	'cbrtl':        true
+	'ceill':        true
+	'copysign':     true
+	'copysignf':    true
+	'copysignl':    true
+	'cosf':         true
+	'cosh':         true
+	'coshf':        true
+	'coshl':        true
+	'cosl':         true
+	'erf':          true
+	'erfc':         true
+	'erfcf':        true
+	'erfcl':        true
+	'erff':         true
+	'erfl':         true
+	'exp':          true
+	'exp2':         true
+	'exp2f':        true
+	'exp2l':        true
+	'expf':         true
+	'expl':         true
+	'expm1':        true
+	'expm1f':       true
+	'expm1l':       true
+	'fabsf':        true
+	'fabsl':        true
+	'fdim':         true
+	'fdimf':        true
+	'fdiml':        true
+	'floorl':       true
+	'fma':          true
+	'fmaf':         true
+	'fmal':         true
+	'fmax':         true
+	'fmaxf':        true
+	'fmaxl':        true
+	'fmin':         true
+	'fminf':        true
+	'fminl':        true
+	'fmodf':        true
+	'fmodl':        true
+	'frexp':        true
+	'frexpf':       true
+	'frexpl':       true
+	'hypot':        true
+	'hypotf':       true
+	'hypotl':       true
+	'ldexpf':       true
+	'ldexpl':       true
+	'lgamma':       true
+	'lgammaf':      true
+	'lgammal':      true
+	'llrint':       true
+	'llrintf':      true
+	'llrintl':      true
+	'llround':      true
+	'llroundf':     true
+	'llroundl':     true
+	'log10':        true
+	'log10f':       true
+	'log10l':       true
+	'log1p':        true
+	'log1pf':       true
+	'log1pl':       true
+	'log2':         true
+	'log2f':        true
+	'log2l':        true
+	'logb':         true
+	'logbf':        true
+	'logbl':        true
+	'logf':         true
+	'logl':         true
+	'lrint':        true
+	'lrintf':       true
+	'lrintl':       true
+	'lround':       true
+	'lroundf':      true
+	'lroundl':      true
+	'modf':         true
+	'modff':        true
+	'modfl':        true
+	'nan':          true
+	'nanf':         true
+	'nanl':         true
+	'nearbyint':    true
+	'nearbyintf':   true
+	'nearbyintl':   true
+	'nextafter':    true
+	'nextafterf':   true
+	'nextafterl':   true
+	'nexttoward':   true
+	'nexttowardf':  true
+	'nexttowardl':  true
+	'powf':         true
+	'powl':         true
+	'remainder':    true
+	'remainderf':   true
+	'remainderl':   true
+	'remquo':       true
+	'remquof':      true
+	'remquol':      true
+	'rintf':        true
+	'rintl':        true
+	'roundf':       true
+	'roundl':       true
+	'scalbln':      true
+	'scalblnf':     true
+	'scalblnl':     true
+	'scalbn':       true
+	'scalbnf':      true
+	'scalbnl':      true
+	'sin':          true
+	'sinf':         true
+	'sinh':         true
+	'sinhf':        true
+	'sinhl':        true
+	'sinl':         true
+	'sqrtf':        true
+	'sqrtl':        true
+	'tan':          true
+	'tanf':         true
+	'tanh':         true
+	'tanhf':        true
+	'tanhl':        true
+	'tanl':         true
+	'tgamma':       true
+	'tgammaf':      true
+	'tgammal':      true
+	'trunc':        true
+	'truncf':       true
+	'truncl':       true
 }
 
 // c_name returns the C identifier used for a V symbol or type name.
 pub fn c_name(name string) string {
-	if name.contains(static_type_method_name_marker) {
+	if name.contains_u8(`@`) && name.contains(static_type_method_name_marker) {
 		return static_type_method_c_name(name)
 	}
 	if name.starts_with('C.') {
@@ -255,14 +419,15 @@ pub fn c_name(name string) string {
 	if n == 'complex' || name == '@complex' {
 		return '${internal_symbol_c_prefix}macro_complex'
 	}
-	if n in ['mktemp', 'truncate', 'alloca', 'basename'] {
+	if n in ['mktemp', 'truncate', 'alloca', 'basename', 'div'] {
 		return '${internal_symbol_c_prefix}libc_${n}'
 	}
 	mut result := n
 	// The collision sets contain only short names; longer identifiers cannot match.
 	if (n.len <= max_c_collision_name_len && (n in reserved_words || n in libc_collisions))
 		|| is_string_literal_symbol(n) {
-		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr'] {
+		if n in ['near', 'far', 'pascal', 'cdecl', 'small', 'hyper', 'min', 'max', 'h_addr', 's6_addr',
+			's_addr', 's_host', 's_net', 's_imp', 's_impno', 's_lh'] {
 			return '${internal_symbol_c_prefix}macro_${n}'
 		}
 		if name.contains('@') {
@@ -271,27 +436,40 @@ pub fn c_name(name string) string {
 			result = 'v_${n}'
 		}
 	}
-	// Keep the C namespace reserved for internal symbols disjoint from every
+	// Keep internal symbols and readable static methods disjoint from every
 	// spelling that a source-level name can sanitize to.
-	if result.starts_with(internal_symbol_c_prefix) {
+	// Enum members are lowered separately and then appended to their type with
+	// two underscores. Reserve the suffix that would complete a static marker.
+	if result.starts_with(internal_symbol_c_prefix) || has_static_c_marker(result) {
 		return '${internal_symbol_c_prefix}source_${result}'
 	}
 	return result
 }
 
 // c_name_needs_internal_namespace reports names that cannot use cgen's direct
-// identifier fast paths because c_name applies the internal-symbol partition.
+// identifier fast paths because c_name reserves internal and static method names.
 pub fn c_name_needs_internal_namespace(name string) bool {
-	return name.contains(static_type_method_name_marker)
-		|| name.starts_with(internal_symbol_c_prefix) || is_operator_method_name(name)
+	return name.starts_with(internal_symbol_c_prefix) || is_operator_method_name(name)
+		|| (name.len >= 7 && name.contains('static')
+			&& (name.contains(static_type_method_name_marker) || has_static_c_marker(sanitize(name))))
 }
 
 // word_name_needs_internal_namespace is c_name_needs_internal_namespace for a name
 // of letters, digits, `_` and `.` only: such a name contains no static method
-// marker and does not end in an operator, which leaves the internal prefix.
+// marker and does not end in an operator, leaving the reserved C namespaces.
 @[inline]
 pub fn word_name_needs_internal_namespace(name string) bool {
+	// The shortest source spelling that can lower to a reserved prefix is `static.`.
 	return name.starts_with(internal_symbol_c_prefix)
+		|| (name.len >= 7 && name.contains('static') && has_static_c_marker(sanitize(name)))
+}
+
+@[inline]
+fn has_static_c_marker(name string) bool {
+	// A leading underscore is common in lowered C names. Search for the
+	// distinctive suffix first, then verify the boundary on the left.
+	return name.len >= 8 && name.contains('static__')
+		&& (name.starts_with('static__') || name.contains(static_type_method_c_marker))
 }
 
 // is_operator_method_name reports whether name is the V name of an operator
@@ -328,6 +506,18 @@ fn operator_method_c_name(name string) string {
 }
 
 fn static_type_method_c_name(name string) string {
+	receiver := name.all_before(static_type_method_name_marker)
+	method := name.all_after(static_type_method_name_marker)
+	receiver_c := sanitize(receiver)
+	method_c := sanitize(method)
+	// Use the readable spelling when splitting and unsanitizing it recovers both
+	// parts. Ambiguous source spellings keep the injective encoding below.
+	if receiver_c.replace('__', '.') == receiver && method_c.replace('__', '.') == method {
+		readable := '${receiver_c}${static_type_method_c_marker}${method_c}'
+		if readable.all_before(static_type_method_c_marker).len == receiver_c.len {
+			return readable
+		}
+	}
 	hex := '0123456789abcdef'
 	mut b := strings.new_builder(internal_symbol_c_prefix.len + 7 + name.len * 2)
 	b.write_string(internal_symbol_c_prefix)
@@ -666,6 +856,26 @@ pub fn fn_ptr_encoded(ret string, params []string) string {
 	return sb.str()
 }
 
+// fn_ptr_with_callconv preserves calling conventions in signature identities without changing ordinary keys.
+pub fn fn_ptr_with_callconv(encoded string, callconv string) string {
+	if callconv == '' || !encoded.starts_with('fn_ptr:') {
+		return encoded
+	}
+	mut payload := encoded['fn_ptr:'.len..]
+	if payload.starts_with('[') {
+		payload = payload.all_after(']')
+	}
+	return 'fn_ptr:[${callconv}]${payload}'
+}
+
+// fn_ptr_callconv returns the calling convention stored in an encoded function-pointer signature.
+pub fn fn_ptr_callconv(encoded string) string {
+	if encoded.starts_with('fn_ptr:[') {
+		return encoded['fn_ptr:['.len..].all_before(']')
+	}
+	return ''
+}
+
 // fn_ptr_encoded_part spells a return or parameter C type the way it is embedded in
 // an enclosing `fn_ptr:ret|params` key. A nested `fn_ptr:` key is parenthesized:
 // spliced in as is, `fn (int, fn (int, int) int)` and `fn (int, fn (int) int, int)`
@@ -691,7 +901,10 @@ pub fn fn_ptr_encoded_unwrap(part string) string {
 // nested `fn_ptr:` key unwrapped) and its raw parameter list (see fn_ptr_encoded_params).
 // A key without a parameter list yields `void` parameters.
 pub fn fn_ptr_encoded_split(encoded string) (string, string) {
-	payload := if encoded.starts_with('fn_ptr:') { encoded['fn_ptr:'.len..] } else { encoded }
+	mut payload := if encoded.starts_with('fn_ptr:') { encoded['fn_ptr:'.len..] } else { encoded }
+	if payload.starts_with('[') {
+		payload = payload.all_after(']')
+	}
 	mut depth := 0
 	for i in 0 .. payload.len {
 		match payload[i] {

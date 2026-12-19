@@ -24,7 +24,7 @@ fn test_condition_parser_is_shared_across_models() {
 
 fn test_scalar_model_fields_do_not_instantiate_relationship_loading() {
 	c := os.read_file(model_codegen_output)!
-	assert c.contains('orm__QueryBuilder_ScalarModel__map_row(')
+	assert c.contains('orm__QueryBuilder_ScalarModel__map_row_scalars(')
 	// At most a shared declaration and definition remain; scalar mappers need no call sites.
 	assert c.count('orm__include_child_paths(') <= 2
 	assert c.count('orm__relation_should_load(') <= 2

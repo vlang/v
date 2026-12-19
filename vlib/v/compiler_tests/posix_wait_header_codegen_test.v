@@ -65,14 +65,14 @@ fn main() {
 }
 
 fn wait_header_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_wait_header_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_wait_header_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
 
 fn wait_header_compile(root string, name string, source string) WaitHeaderProgram {
-	src := os.join_path(root, 'v3_wait_header_${name}.v')
-	out := os.join_path(root, 'v3_wait_header_${name}')
+	src := os.join_path(root, 'v_wait_header_${name}.v')
+	out := os.join_path(root, 'v_wait_header_${name}')
 	os.write_file(src, source) or { panic(err) }
 	compile := wait_header_execute_without_vflags([@VEXE, '-b', 'c', '-o', out, src])
 	assert compile.exit_code == 0, compile.output
@@ -111,11 +111,11 @@ fn wait_header_gen_windows_sdk_c(root string, name string, source string) string
 }
 
 fn wait_header_c_path(root string, name string) string {
-	return os.join_path(root, 'v3_wait_header_${name}.c')
+	return os.join_path(root, 'v_wait_header_${name}.c')
 }
 
 fn wait_header_gen_c_with_args(root string, name string, source string, extra_args []string) string {
-	src := os.join_path(root, 'v3_wait_header_${name}.v')
+	src := os.join_path(root, 'v_wait_header_${name}.v')
 	c_path := wait_header_c_path(root, name)
 	os.write_file(src, source) or { panic(err) }
 	mut args := [@VEXE, '-b', 'c', '-o', c_path]
@@ -847,7 +847,7 @@ fn C.v_filelock_lock(i32, i32, i32, u64, u64) i32
 fn C.v_filelock_unlock(i32, u64, u64) i32
 
 fn main() {
-	path := os.join_path(os.temp_dir(), 'v3_headerless_filelock_target')
+	path := os.join_path(os.temp_dir(), 'v_headerless_filelock_target')
 	os.write_file(path, 'abcdef') or { panic(err) }
 	fd := C.open(&char(path.str), C.O_RDWR, 0)
 	println(fd)
@@ -1003,6 +1003,7 @@ fn main() {
 	assert program.c_code.contains('#define MOUSE_WHEELED 0x0004'), program.c_code
 	assert program.c_code.contains('#define VK_BACK 0x08'), program.c_code
 	assert program.c_code.contains('#define VK_RETURN 0x0d'), program.c_code
+	assert program.c_code.contains('struct timeval { long tv_sec; int tv_usec; };'), program.c_code
 	assert program.c_code.contains('struct timeval { long tv_sec; long tv_usec; };'), program.c_code
 	assert program.c_code.contains('typedef struct timeval timeval;'), program.c_code
 	assert program.c_code.contains('struct rusage { struct timeval ru_utime; struct timeval ru_stime; long ru_maxrss; long ru_ixrss; long ru_idrss;'), program.c_code

@@ -72,9 +72,9 @@ pub fn log2(x f64) f64 {
 	return log(frac) * (1.0 / ln2) + f64(expn)
 }
 
-// log1p returns log(1+x)
+// log1p returns log(1+x), preserving the sign of zero.
 pub fn log1p(x f64) f64 {
-	if is_inf(x, 1) {
+	if x == 0.0 || is_inf(x, 1) {
 		return x
 	}
 	if x == -1.0 {
@@ -210,4 +210,22 @@ pub fn log(a f64) f64 {
 	r := t1 + t2
 	hfsq := 0.5 * f * f
 	return k * ln2_hi - ((hfsq - (s * (hfsq + r) + k * ln2_lo)) - f)
+}
+
+// log1mexp returns log(1 - exp(x)) for x <= 0, avoiding cancellation.
+// Both signed zeros return -inf, -inf returns +0, and positive or NaN inputs return NaN.
+pub fn log1mexp(x f64) f64 {
+	if x > 0 || is_nan(x) {
+		return nan()
+	}
+	if x == 0 {
+		return inf(-1)
+	}
+	if is_inf(x, -1) {
+		return 0.0
+	}
+	if x < -ln2 {
+		return log1p(-exp(x))
+	}
+	return log(-expm1(x))
 }

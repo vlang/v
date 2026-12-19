@@ -213,7 +213,7 @@ fn validate_certificate_chain_signature_algorithms(certificate_list []Certificat
 // net.mbedtls.build_certificate_chain's own doc comment).
 pub struct VerifiedCertificateChain {
 mut:
-	chain &C.mbedtls_x509_crt = unsafe { nil }
+	chain &C.mbedtls_x509_crt = nil
 }
 
 // free releases the underlying mbedTLS chain. Nulls out `chain` after
@@ -222,9 +222,9 @@ mut:
 // as net.mbedtls.SSLConn.shutdown()'s own documented guard for the
 // identical class of repeated-cleanup-call bug.
 pub fn (mut c VerifiedCertificateChain) free() {
-	if c.chain != unsafe { nil } {
+	if c.chain != nil {
 		mbedtls.free_certificate_chain(c.chain)
-		c.chain = unsafe { nil }
+		c.chain = nil
 	}
 }
 
@@ -285,7 +285,7 @@ pub fn verify_server_certificate_chain(parsed ParsedCertificate, ca_bundle_pem s
 // ordering an easy mistake to introduce later -- same defensive rationale
 // as free()'s own idempotency guard, just checked from the other side.
 pub fn (c &VerifiedCertificateChain) verify_certificate_verify_signature(cv ParsedCertificateVerify, role CertificateVerifyRole, transcript_hash []u8) ! {
-	if c.chain == unsafe { nil } {
+	if c.chain == nil {
 		return error('quic: verify_certificate_verify_signature called on a freed VerifiedCertificateChain')
 	}
 	signed_content := certificate_verify_signed_content(role, transcript_hash)

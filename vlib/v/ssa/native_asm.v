@@ -271,6 +271,9 @@ fn parse_inline_asm_ios(source string) []InlineAsmIO {
 		} else {
 			''
 		}
+		for i < source.len && source[i].is_space() {
+			i++
+		}
 		if named_alias.len == 0 && i + 2 <= source.len && source[i..i + 2] == 'as'
 			&& (i + 2 == source.len || source[i + 2].is_space()) {
 			i += 2

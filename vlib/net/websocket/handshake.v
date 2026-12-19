@@ -5,7 +5,7 @@ import strings
 
 // handshake manages the websocket handshake process
 fn (mut ws Client) handshake() ! {
-	nonce := get_nonce(ws.nonce_size)
+	nonce := get_nonce(ws.nonce_size)!
 	seckey := base64.encode_str(nonce)
 	mut sb := strings.new_builder(1024)
 	defer {
@@ -96,8 +96,8 @@ fn (mut s Server) parse_client_handshake(client_handshake string, mut c Client) 
 	server_client := &ServerClient{
 		resource_name: get_tokens[1]
 		client_key:    key
-		client:        unsafe { c }
-		server:        unsafe { s }
+		client:        c
+		server:        s
 	}
 	return server_handshake, server_client
 }

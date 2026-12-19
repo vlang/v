@@ -33,6 +33,8 @@ case "$*" in
     '-o v3 cmd/v') cp "$0" v3 ;;
     '-o v4 cmd/v') cp "$0" v4 ;;
     '-d debug_malloc -d debug_realloc -o vdebug1 cmd/v') ;;
+    # The prealloc test groups run with the flags each one needs.
+    '-prealloc -gc none'*) ;;
     cmd/tools/test_if_v_test_system_works.v)
         record verify_v_test_works
         printf '#!/bin/sh\nexit 0\n' > cmd/tools/test_if_v_test_system_works
@@ -44,6 +46,7 @@ case "$*" in
     'test vlib/v/slow_tests/assembly') record test_inline_assembly ;;
     '-silent test-self')
         [ "$VTEST_JUST_ESSENTIAL" = 1 ] || exit 93
+        [ "$VTEST_RUN_TIMEOUT" = 1800 ] || exit 95
         record run_essential_tests ;;
     '-silent test cmd/tools/vwatch_stdin_test.v') record test_vwatch_stdin ;;
     '-W build-examples') record build_examples ;;

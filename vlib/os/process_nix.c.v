@@ -2,6 +2,8 @@ module os
 
 fn C.setpgid(pid i32, pgid i32) i32
 
+fn C.setsid() i32
+
 // The posix_spawn calls are in a C object of their own: an `#include <spawn.h>` in this file
 // would put V's whole platform header block into every program that imports `os`.
 // The bundled Linux sysroot used for cross-compilation has no <spawn.h>.
@@ -10,7 +12,7 @@ $if !freestanding && !syscalls && !cross_compile ? {
 }
 
 @[c_extern]
-fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
+fn C.v_os_posix_spawn(exe &char, argv &&char, envp &&char, use_pgroup i32, use_setsid i32, stdin_path &char, redirect i32, stdin_fd i32, out_fd i32, err_fd i32, close_fds &i32, n_close i32) i32
 
 // glibc hides pipe2 without GNU feature macros, even when unistd.h is included.
 // Set this for the entire Linux C translation unit, including C2V projects.
@@ -218,13 +220,17 @@ fn unix_child_report_code(prefix string, code int) {
 	unix_child_write_bytes(&buf[0], n)
 }
 
+// unix_null_device_rdev is the device number of Linux's null device: the memory devices are
+// major 1, and `null` is minor 3 (Documentation/admin-guide/devices.txt).
+const unix_null_device_rdev = u64(0x103)
+
 // unix_try_posix_spawn starts the child with posix_spawn and returns its pid, or -1 when the
 // spawn has to be done by fork() instead. fork() copies the page tables of the parent, which
 // costs about 30 ms per spawn in a compiler process of 1 GB; posix_spawn shares the address
 // space until the child has called execve. A spawn that needs a work folder, or whose
-// executable cannot be resolved, or whose stdin is not a regular file, or that posix_spawn
-// refuses for any reason, is left to the fork path, which has the established way of
-// reporting those errors from the child.
+// executable cannot be resolved, or whose stdin is neither a regular file nor the null
+// device, or that posix_spawn refuses for any reason, is left to the fork path, which has
+// the established way of reporting those errors from the child.
 fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 	if p.work_folder != '' || plan.resolve_error.len > 0 {
 		return -1
@@ -233,10 +239,16 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 		// posix_spawn opens stdin as a file action, and its caller waits until the actions are
 		// done. The open of a FIFO waits for a writer, which may be this process after run()
 		// has returned, and the open of a device can wait as well. After fork() it is the child
-		// alone that waits. Only the open of a regular file, which cannot wait, is done here; a
-		// path that is replaced by a FIFO between this check and the spawn would wait again.
+		// alone that waits. Only an open that cannot wait is done here: of a regular file, and
+		// of the null device, which is what a caller gives a child that is to read nothing (the
+		// compiler gives it to every C compiler it runs). The null device is known by its device
+		// number, not by its name. A path that is replaced by a FIFO between this check and the
+		// spawn would wait again.
 		stdin_stat := stat(p.stdin_path) or { return -1 }
-		if stdin_stat.get_filetype() != .regular {
+		stdin_type := stdin_stat.get_filetype()
+		is_null_device := stdin_type == .character_device
+			&& stdin_stat.rdev == unix_null_device_rdev
+		if stdin_type != .regular && !is_null_device {
 			return -1
 		}
 	}
@@ -263,7 +275,7 @@ fn (p &Process) unix_try_posix_spawn(plan UnixSpawnPlan, pipeset [6]i32) int {
 			$if !vlibc ? {
 				$if !cross ?&& !cross_compile ? {
 					child = C.v_os_posix_spawn(&char(plan.exe.str), plan.argv.data, plan.envp.data,
-						if p.use_pgroup { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
+						if p.use_pgroup { 1 } else { 0 }, if p.use_setsid { 1 } else { 0 }, stdin_path, if p.use_stdio_ctl {
 							1
 						} else {
 							0
@@ -387,7 +399,12 @@ fn (mut p Process) unix_spawn_process_libc(start_stopped bool) int {
 	// (which would run the parent's atexit handlers and flush its buffered
 	// stdio a second time). Use _exit() instead.
 	//
-	if p.use_pgroup {
+	if p.use_setsid {
+		// A new session also makes the child the leader of a new process group, so
+		// use_pgroup needs nothing more; setpgid() would fail for a session leader.
+		// setsid() fails only for a process group leader, which a fresh child is not.
+		C.setsid()
+	} else if p.use_pgroup {
 		C.setpgid(0, 0)
 	}
 	if start_stopped {
@@ -456,7 +473,11 @@ fn (mut p Process) unix_stop_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 17 } $else { 19 }, false)
 	} $else {
-		C.kill(p.pid, C.SIGSTOP)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGSTOP)
+		} $else {
+			C.kill(p.pid, C.SIGSTOP)
+		}
 	}
 }
 
@@ -464,7 +485,11 @@ fn (mut p Process) unix_resume_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 19 } $else { 18 }, false)
 	} $else {
-		C.kill(p.pid, C.SIGCONT)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGCONT)
+		} $else {
+			C.kill(p.pid, C.SIGCONT)
+		}
 	}
 }
 
@@ -472,7 +497,11 @@ fn (mut p Process) unix_term_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(15, false)
 	} $else {
-		C.kill(p.pid, C.SIGTERM)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGTERM)
+		} $else {
+			C.kill(p.pid, C.SIGTERM)
+		}
 	}
 }
 
@@ -480,7 +509,11 @@ fn (mut p Process) unix_kill_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, false)
 	} $else {
-		C.kill(p.pid, C.SIGKILL)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGKILL)
+		} $else {
+			C.kill(p.pid, C.SIGKILL)
+		}
 	}
 }
 
@@ -488,7 +521,11 @@ fn (mut p Process) unix_kill_pgroup() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, true)
 	} $else {
-		C.kill(-p.pid, C.SIGKILL)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(-p.pid), C.SIGKILL)
+		} $else {
+			C.kill(-p.pid, C.SIGKILL)
+		}
 	}
 }
 

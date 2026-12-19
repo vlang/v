@@ -4,7 +4,7 @@ import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
 import net.mbedtls
-import x.crypto.curve25519
+import crypto.x25519
 
 // ServerHandshakeState tracks a server-role handshake's progress. Simpler
 // than ClientHandshakeState (tls13_handshake.v): a server builds its ENTIRE
@@ -98,7 +98,7 @@ struct ServerEphemeralKey {
 mut:
 	group          u16
 	ecdsa_private  ?ecdsa.PrivateKey
-	x25519_private ?&curve25519.PrivateKey
+	x25519_private ?&x25519.PrivateKey
 	freed          bool
 }
 
@@ -408,7 +408,7 @@ fn respond_to_client_hello_internal(msg HandshakeMessage, framed_client_hello []
 	mut ecdhe_public_bytes := []u8{}
 	mut shared_secret := []u8{}
 	if chosen_group == named_group_x25519 {
-		mut x25519_private := curve25519.PrivateKey.new() or {
+		mut x25519_private := x25519.PrivateKey.new() or {
 			return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral X25519 keypair: ${err.msg()}')
 		}
 		x25519_public := x25519_private.public_key() or {

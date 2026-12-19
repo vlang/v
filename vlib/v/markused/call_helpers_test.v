@@ -543,7 +543,7 @@ fn test_closure_runtime_import_marks_syntax_need() {
 	a.add_node(flat.Node{
 		kind:  .import_decl
 		value: 'closure'
-		typ:   flat.source_type_id('__v3_builtin_closure_runtime')
+		typ:   flat.source_type_id('__v_builtin_closure_runtime')
 	})
 	assert markused_syntax_needs_closure_runtime(&a)
 }
@@ -797,8 +797,8 @@ fn test_generic_factory_return_uses_placeholder_signature_text() {
 	for form in ['U', '?U', '!U'] {
 		tc.fn_ret_type_texts.set('gates.identity', form)
 		tc.fn_ret_types['gates.identity'] = match form[0] {
-			`?` { types.Type(types.OptionType{ base_type: &types.Type(unknown) }) }
-			`!` { types.Type(types.ResultType{ base_type: &types.Type(unknown) }) }
+			`?` { types.Type(types.OptionType{ base_type: types.new_type_reference(unknown) }) }
+			`!` { types.Type(types.ResultType{ base_type: types.new_type_reference(unknown) }) }
 			else { unknown }
 		}
 		collector := CallCollector{ a: &a, tc: &tc }
@@ -824,12 +824,16 @@ fn test_generic_factory_return_uses_nested_placeholder_signature_text() {
 	arg := a.add_val(.ident, 'ReceiverRequest')
 	indexed := call_helper_node(mut a, flat.Node{ kind: .index }, [base, arg])
 	unknown := types.Type(types.Unknown{ reason: 'generic U' })
-	array_unknown := types.Type(types.Array{ elem_type: &types.Type(unknown) })
+	array_unknown := types.Type(types.Array{ elem_type: types.new_type_reference(unknown) })
 	for form in ['[]U', '?[]U', '![]U'] {
 		tc.fn_ret_type_texts.set('gates.make', form)
 		tc.fn_ret_types['gates.make'] = match form[0] {
-			`?` { types.Type(types.OptionType{ base_type: &types.Type(array_unknown) }) }
-			`!` { types.Type(types.ResultType{ base_type: &types.Type(array_unknown) }) }
+			`?` {
+				types.Type(types.OptionType{ base_type: types.new_type_reference(array_unknown) })
+			}
+			`!` {
+				types.Type(types.ResultType{ base_type: types.new_type_reference(array_unknown) })
+			}
 			else { array_unknown }
 		}
 		collector := CallCollector{ a: &a, tc: &tc }
@@ -880,14 +884,14 @@ fn test_generic_factory_signature_text_uses_declaration_scope() {
 	unknown := types.Type(types.Unknown{ reason: 'generic U' })
 	tc.fn_ret_types['gates.make'] = types.Type(types.Alias{
 		name_id:   flat.source_type_id('gates.Handler[U]')
-		base_type: &types.Type(unknown)
+		base_type: types.new_type_reference(unknown)
 	})
 	tc.fn_ret_type_texts.set('gates.make', 'Handler[U]')
 	assert flat.source_type_name(collector.generic_factory_return_type_name(a.node(indexed), 'gates.make', 'consumer',
 		map[string]string{}, false, u32(0))) == 'gates.Handler[int]'
 	tc.fn_ret_types['gates.make'] = types.Type(types.Map{
 		key_type:   &types.Type(types.Struct{ name_id: flat.source_type_id('gates.Key') })
-		value_type: &types.Type(unknown)
+		value_type: types.new_type_reference(unknown)
 	})
 	tc.fn_ret_type_texts.set('gates.make', 'map[Key]U')
 	assert flat.source_type_name(collector.generic_factory_return_type_name(a.node(indexed), 'gates.make', 'consumer',
@@ -998,8 +1002,8 @@ fn test_generic_factory_infers_semantic_channel_element_types() {
 		assert inferred[flat.source_type_id('U')] == flat.source_type_id('Payload'), pattern
 	}
 	channel := types.Type(types.Channel{ elem_type: &types.Type(types.Struct{ name_id: flat.source_type_id('Payload') }) })
-	for actual in [channel, types.Type(types.Pointer{ base_type: &types.Type(channel) }),
-		types.Type(types.Alias{ name_id: flat.source_type_id('Mailbox'), base_type: &types.Type(channel) })] {
+	for actual in [channel, types.Type(types.Pointer{ base_type: types.new_type_reference(channel) }),
+		types.Type(types.Alias{ name_id: flat.source_type_id('Mailbox'), base_type: types.new_type_reference(channel) })] {
 		mut inferred := map[u32]u32{}
 		markused_infer_alias_generic_type(flat.source_type_id('chan U'), actual, types.generic_param_ids(['U']), mut
 			inferred)
@@ -2588,5 +2592,24 @@ fn test_inference_name_copy_keeps_nested_and_sibling_loop_scopes_private() {
 		assert ident_types.value(int(sibling_use)) == 'Sibling'
 		assert ident_types.value(int(after)) == 'Before'
 		assert ident_types.value(int(after_sibling)) == ''
+	}
+}
+
+fn test_precollect_schedules_the_body_before_each_declaration() {
+	$if !v3_no_parallel ? {
+		mut a := flat.FlatAst.new()
+		a.add(.ident)
+		first := a.add(.fn_decl)
+		a.add(.call)
+		second := a.add(.fn_decl)
+		last := a.add(.fn_decl)
+		mut tc := types.TypeChecker.new(&a)
+		tc.building_v_fast = true
+		tc.refresh_node_indexes(&a)
+		work := tc.source_work(&a) or { panic('missing source work') }
+		ids := [int(first), int(second), int(last)]
+		order, starts := markused_precollect_pieces(&a, ids, work.functions)
+		assert order == [1, 0, 2]
+		assert starts == [0, 1, 2, 3]
 	}
 }

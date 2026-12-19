@@ -1,8 +1,9 @@
 module canvas
 
-// CPU glyph rendering uses CoreText on macOS and FreeType on Linux. The native
+// CPU glyph rendering shapes and rasterizes through the pure V text module:
+// text.shape loads the face and text.font produces the coverage mask. The
 // masks share scaler records, mask gamma, subpixel positioning and the BGRA8
-// compositor. The macOS backend reproduces Skia's CoreGraphics raster text path.
+// compositor.
 
 pub enum FontEdging {
 	alias

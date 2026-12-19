@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_generic_promoted_field_assignment_keeps_program_struct_identity() {
-	root := os.join_path(os.vtmp_dir(), 'v3_promoted_assignment_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_promoted_assignment_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'helper'))!

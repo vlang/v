@@ -119,8 +119,11 @@ fn test_integer_parsing_gives_the_same_results_with_check_overflow() ! {
 	assert checked.output == plain.output
 }
 
+const digit_terminator_inputs = ['1.5', '1/', '1 ', '1-', '1+', '1\t']!
+const negative_bases = [-1, -36]!
+
 fn test_a_byte_below_zero_ends_the_digits() {
-	for s in ['1.5', '1/', '1 ', '1-', '1+', '1\t'] {
+	for s in digit_terminator_inputs {
 		n, code := strconv.common_parse_uint2(s, 10, 64)
 		assert n == 1 && code == 2, s
 		assert (strconv.atoi(s) or { -1 }) == -1, s
@@ -128,7 +131,7 @@ fn test_a_byte_below_zero_ends_the_digits() {
 		assert (strconv.atou(s) or { 9 }) == 9, s
 	}
 	// No byte is a digit in a negative base.
-	for base in [-1, -36] {
+	for base in negative_bases {
 		n, code := strconv.common_parse_uint2('7', base, 64)
 		assert n == 0 && code == 1, base.str()
 	}

@@ -70,6 +70,15 @@ static v_segfault_fallback_fn v_segfault_fallback = 0;
 static struct sigaction v_segfault_previous[2];
 // Saved actions stay immutable. Atomically consume one-shot handlers across threads.
 static int v_segfault_previous_consumed[2];
+// Set while panic() prints its backtrace (see v_segfault_set_printing_backtrace).
+static volatile sig_atomic_t v_segfault_printing_backtrace = 0;
+
+// v_segfault_set_printing_backtrace marks the backtrace part of a panic. A fault there
+// must end the process with the panic's exit code 1, before the fault reaches an earlier
+// handler (TCC's `-bt` runtime exits with 255).
+V_SEGFAULT_HANDLER_SCOPE void v_segfault_set_printing_backtrace(int active) {
+	v_segfault_printing_backtrace = active;
+}
 
 static int v_segfault_consume_previous(int index) {
 #if defined(__TINYC__)
@@ -278,6 +287,11 @@ static int v_segfault_is_stack_overflow(siginfo_t* info, void* context) {
 }
 
 static void v_segfault_signal_handler(int sig, siginfo_t* info, void* context) {
+	if (v_segfault_printing_backtrace) {
+		// The panic message is already printed and stdout is flushed.
+		v_segfault_write_str("(the backtrace of the panic above crashed)\n");
+		_exit(1);
+	}
 	if (v_segfault_is_stack_overflow(info, context)) {
 		v_segfault_write_str("V panic: stack overflow\n");
 #if !defined(CUSTOM_DEFINE_no_backtrace)
@@ -473,6 +487,10 @@ V_SEGFAULT_HANDLER_SCOPE void v_install_segfault_handler(void* fallback, void* m
 V_SEGFAULT_HANDLER_SCOPE void v_install_segfault_handler(void* fallback, void* main_argv) {
 	(void)fallback;
 	(void)main_argv;
+}
+
+V_SEGFAULT_HANDLER_SCOPE void v_segfault_set_printing_backtrace(int active) {
+	(void)active;
 }
 
 #endif

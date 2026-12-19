@@ -111,16 +111,19 @@ order. Modules without `main` run their initialization functions when instantiat
 
 The backend supports scalar integer, boolean, and floating-point functions, calls, recursion,
 branches, loops, and numeric globals. `print` and `println` support integers, booleans, and string
-literals. WASI output uses
-`wasi_snapshot_preview1.fd_write`. Main-module scalar functions are exported using their V names;
-imported functions use their qualified module name with dots replaced by double underscores.
-An explicit `@[export: 'name']` attribute supplies the export name.
+literals. Pointer-to-string helpers (`tos2`, `vstring`, `vstring_with_len`, `tos_clone`) lower
+through a WebAssembly `strlen` byte loop, so NUL-terminated buffers convert without a C runtime.
+WASI output uses `wasi_snapshot_preview1.fd_write`. Main-module scalar functions are exported
+using their V names; imported functions use their qualified module name with dots replaced by
+double underscores. An explicit `@[export: 'name']` attribute supplies the export name.
 
 Rune literals retain their full Unicode code points in expressions and global initializers.
 Integer literals retain their width until an operation or comparison selects its operand types,
 including full-width constants in production optimization. Numeric assignments and arguments
 convert to their declared types before optimization, for both direct calls and function values.
 Floating-point unary negation preserves signed zero in both unoptimized and optimized output.
+Floating-point constants retain their types and fractional parts in arithmetic, both in programs
+with `main` and in modules without it.
 Runtime shifts return zero when the count is negative or reaches the operand type width.
 Constants and global initializers in moduleless scripts keep the script module scope after imports.
 Implicit-main scripts retain imported functions called by their top-level statements. User
