@@ -46,6 +46,13 @@ six TinyCC units to reduce repeated header processing. `-parallel-cc` permits up
 concurrent TinyCC units for these programs, without reducing the C generation worker count.
 `VJOBS` overrides these defaults; `-no-parallel` selects one worker.
 Uncached macOS builds stream generated units directly to TinyCC as rendering finishes.
+FastC keeps each source file's generated C between builds, in `fastc_files_*` under the V
+temporary folder. A file's C is reused while its source and the declarations shared by all
+files are unchanged, so an edit inside a function body generates only that file again. The C of
+a file that names other files in `#flag` or `$embed_file` is also keyed by their size and time,
+and its v.mod when it uses `@VMOD...`; a file that uses `$env`, `$tmpl`, `$veb`, pkg-config or
+the build time is always generated. The function references of each file and the C text of
+embedded files are kept the same way. `-nocache` or `V3_FASTC_NO_FILE_CACHE=1` turns this off.
 Explicit macro directives retain their source-file order around native implementations.
 With `-o program.c`, FastC writes C without invoking a native compiler or linker.
 C output is published only after the buffered writes, final flush, and close succeed.
