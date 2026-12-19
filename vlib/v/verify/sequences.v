@@ -44,7 +44,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			fixed_length = int(length)
 		}
 		mut element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
-		if !element.is_integer() && element != .boolean {
+		if !element.is_integer() && element != .boolean && !element.is_float() {
 			// Elements of other types are opaque: the length is modeled.
 			element = .opaque
 		}
@@ -79,6 +79,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		return Value{ term: symbol, typ: parameter.typ }
 	}
 	g.uses_arrays = true
+	if parameter.element_type.is_float() { g.uses_floats = true }
 	g.definitions << '(declare-fun ${symbol} () ${g.array_sort(parameter.element_type)})'
 	mut length := '(_ bv${parameter.fixed_length} ${g.word_bits})'
 	if parameter.fixed_length < 0 {
@@ -159,6 +160,7 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
 	if value.element_type == .opaque { return Value{ typ: .opaque } }
 	result := g.define(value.element_at(index_bits), value.element_type)
+	if value.element_type.is_float() { return result }
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -291,7 +293,7 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 		fixed_length = int(length)
 	}
 	element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
-	if !element.is_integer() && element != .boolean {
+	if !element.is_integer() && element != .boolean && !element.is_float() {
 		return Scalar.opaque, fixed_length
 	}
 	return element, fixed_length

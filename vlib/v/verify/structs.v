@@ -161,11 +161,7 @@ fn (mut g Generator) zero_leaf(field StructField) string {
 		mut term := g.fresh_array(field.element_type)
 		// Longer arrays keep unknown contents, which only adds behaviors.
 		if field.fixed_length <= max_zero_elements {
-			zero := if field.element_type == .boolean {
-				'false'
-			} else {
-				'(_ bv0 ${g.width(field.element_type)})'
-			}
+			zero := g.zero_term(field.element_type)
 			for index in 0 .. field.fixed_length {
 				term = '(store ${term} (_ bv${index} ${g.word_bits}) ${zero})'
 			}

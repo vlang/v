@@ -667,12 +667,20 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 		if tok == .eof { break }
 		// Statement `$if` chains are preserved and evaluated for the host target.
 		if previous == .dollar && tok !in [.key_if, .key_else] {
-			return error('unsupported verification syntax `$${tok}`')
+			return error('unsupported verification syntax `$${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		// `unsafe` blocks are preserved; translation accepts only bit reinterpretation.
 		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_static,
 			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
-			return error('unsupported verification syntax `${tok}`')
+			return error('unsupported verification syntax `${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		previous = tok
 	}

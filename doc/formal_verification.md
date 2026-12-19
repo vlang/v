@@ -481,6 +481,7 @@ The command stops at C source generation without running the user program.
 | --- | --- |
 | Files | Selected files or module directories, plus called imported functions |
 | Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `rune`, `f32`, `f64` |
+| Float arrays | `f32` and `f64` elements in arrays and array fields, zero `+0.0` |
 | Generics | One explicit scalar type argument, scalar arguments and result |
 | Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
@@ -586,7 +587,10 @@ belongs to the selection. A callee that panics or never returns only removes pat
 
 Abstract calls rely on V's mutability rules: an immutable parameter cannot change the
 caller's values. Arguments that are maps, channels, threads or references are rejected,
-because the callee could change state that the caller still observes. A fallible callee
+because the callee could change state that the caller still observes. An address argument
+such as `&x`, `&s.field` or `&s.items[i]` is checked like a read; when the callee is a C
+function or the parameter is `mut`, the local it points into gets a fresh value after the
+call, keeping array lengths. C code must not keep such a pointer after it returns. A fallible callee
 gives a fresh presence flag; its scalar, string or array payload is fresh, and other payloads
 are opaque. Multiple-result callees cannot be abstracted yet; a result of an unmodeled type is
 opaque. `v verify` reads builtin signatures from the compiler's `vlib`; it
@@ -767,7 +771,9 @@ are false. `msvc` and `mingw` are false except on Windows, and `native` is false
 Other flags, such as `tinyc`, `clang`, `debug`, `prod` and `-d` defines, are not decided by
 the proof. Each becomes a free Boolean, so every branch it allows must verify, and the
 result holds for every C compiler and define. Branches that the host target cannot compile
-are not translated. Compile-time comparisons and `$if` value expressions are unsupported.
+are not translated. `@BACKEND == 'c'` is true and `@BACKEND != 'c'` is false, because the proof
+models the C backend. Other compile-time comparisons and `$if` value expressions are
+unsupported.
 
 The compiler accepts one declaration of a function per file of a family that differs only by
 a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v` in the
@@ -818,10 +824,11 @@ fn read(value int) int
 
 Structs can be parameters, results and local values. Their integer, Boolean, string, fixed
 scalar array and nested struct fields are modeled; fields of other types are opaque. A field
-can be read, replaced as a whole and, for scalars, updated in place; `s.inner.x = 1` and
-`s.items[i] = 1` are skipped. Named literals use literal scalar defaults such as `y int = 3`
-and zero-initialize other omitted fields; fixed arrays longer than 64 elements start with
-unknown contents. A copy keeps its own values when a mutable field of the original changes.
+can be read, replaced as a whole and, for scalars, updated in place; elements of an array
+field can be assigned with a bounds check, as in `s.items[i] = 1`; `s.inner.x = 1` is
+skipped. Named literals use literal scalar defaults such as `y int = 3` and zero-initialize
+other omitted fields; fixed arrays longer than 64 elements start with unknown contents. A
+copy keeps its own values when a mutable field of the original changes.
 Ordinary function contracts can read fields of parameters and `result`.
 
 The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`

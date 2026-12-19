@@ -94,10 +94,10 @@ fn unmodeled(x u32) u8 {
 	return C._BitScanForward(&pos, x)
 }
 ', 64)!
-	assert program.functions == 2
-	// A C prototype has no V body; only its unmodeled caller is skipped.
-	assert program.skipped.len == 1
-	assert program.skipped[0].function_name == 'unmodeled'
+	// A C prototype has no V body. The unmodeled C call is abstract: `pos`,
+	// whose address C receives, gets a fresh value.
+	assert program.functions == 3
+	assert program.skipped.len == 0
 	if config := model_solver() {
 		results := statuses(program, config)!
 		for key, status in results {

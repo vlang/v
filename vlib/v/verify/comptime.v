@@ -109,6 +109,15 @@ fn comptime_condition(text string, mut atoms []string) !string {
 		return '(and ${l} ${r})'
 	}
 	if c.contains('==') || c.contains('!=') {
+		// The proof models the C backend, so `@BACKEND` is decided.
+		op := if c.contains('==') { '==' } else { '!=' }
+		left, right, _ := comptime_split(c, op)
+		value := right.trim_space()
+		if left.trim_space() == '@BACKEND' && value.len >= 2 && value[0] in [`'`, `"`]
+			&& value[value.len - 1] == value[0] {
+			equal := value[1..value.len - 1] == 'c'
+			return if equal == (op == '==') { 'true' } else { 'false' }
+		}
 		return error('compile-time comparisons are unsupported in verification')
 	}
 	if c.starts_with('!') {

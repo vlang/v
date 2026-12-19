@@ -656,7 +656,7 @@ fn (g &Generator) mut_argument(call &flat.Node, parameter Parameter, id flat.Nod
 fn (mut g Generator) havoc_value(name string, value Value, mut state State) Value {
 	return match value.typ {
 		.record { g.symbolic_record(value.record_name, '${name} after call') }
-		.array { g.loop_sequence('${name} after call', value, true, mut state) }
+		.array, .text { g.loop_sequence('${name} after call', value, true, mut state) }
 		.opaque { value }
 		else { g.fresh_scalar('${name} after call', value.typ) }
 	}

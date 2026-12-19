@@ -28,7 +28,7 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 		return g.failure(node, 'unsupported dynamic array initializer')
 	}
 	mut element := g.scalar(node, node.value_text()) or { Scalar.opaque }
-	if element != .boolean && !element.is_integer() {
+	if element != .boolean && !element.is_integer() && !element.is_float() {
 		element = .opaque
 	}
 	mut count := 0
@@ -46,7 +46,7 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 	}
 	g.uses_arrays = true
 	mut term := g.fresh_array(element)
-	zero := if element == .boolean { 'false' } else { '(_ bv0 ${g.width(element)})' }
+	zero := g.zero_term(element)
 	for index in 0 .. (if element == .opaque { 0 } else { count }) {
 		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${zero})'
 	}
@@ -63,6 +63,7 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 }
 
 fn (mut g Generator) fresh_array(element Scalar) string {
+	if element.is_float() { g.uses_floats = true }
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(declare-fun ${symbol} () ${g.array_sort(element)})'
@@ -70,6 +71,7 @@ fn (mut g Generator) fresh_array(element Scalar) string {
 }
 
 fn (mut g Generator) array_term(element Scalar, term string) string {
+	if element.is_float() { g.uses_floats = true }
 	symbol := 'a${g.next_symbol}'
 	g.next_symbol++
 	g.definitions << '(define-fun ${symbol} () ${g.array_sort(element)} ${term})'
@@ -104,6 +106,10 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 		return g.failure(lhs, 'expected a single array index')
 	}
 	owner := g.a.child_node(lhs, 0)
+	if owner.kind == .selector && owner.children_count == 1 {
+		g.write_field_element(node, lhs, owner, mut state)!
+		return
+	}
 	array := g.mutable_array(owner, state)!
 	index := g.checked_index(lhs, array, mut state)!
 	rhs := g.expression(g.a.child(node, 1), mut state)!
@@ -191,4 +197,37 @@ fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut s
 		length:       length
 		fixed_length: if value.typ == .text { -1 } else { value.fixed_length }
 	}
+}
+
+// write_field_element translates `s.items[i] = v` for a fixed array field of a
+// mutable local struct, with the same bounds obligation as a local array.
+fn (mut g Generator) write_field_element(node &flat.Node, lhs &flat.Node, owner &flat.Node, mut state State) ! {
+	if g.in_value_branch {
+		return g.failure(owner, 'expected a mutable array outside a value branch')
+	}
+	name := g.field_owner(node, owner, state)!
+	_, current := g.mutable_field(owner, name, state)!
+	if current.typ != .array { return g.failure(owner, 'expected an array field') }
+	index := g.checked_index(lhs, current, mut state)!
+	rhs := g.expression(g.a.child(node, 1), mut state)!
+	value := if node.op == .assign {
+		g.stored_value(g.coerce(node, rhs, current.element_type, false)!)
+	} else {
+		old := g.read_element(lhs, current, index)
+		g.assignment_result(node, old, rhs, mut state)!
+	}
+	// The right side may have changed the record; store into its latest value.
+	record, _ := g.mutable_field(owner, name, state)!
+	array := g.field_value(owner, record)!
+	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${value.term})')
+	g.store_field(name, record, owner.value, updated, mut state)
+}
+
+// zero_term is the zero value of a scalar element: false, 0 or +0.0.
+fn (g &Generator) zero_term(element Scalar) string {
+	if element == .boolean { return 'false' }
+	if element.is_float() {
+		return '((_ to_fp ${element.fp_format()}) (_ bv0 ${g.width(element)}))'
+	}
+	return '(_ bv0 ${g.width(element)})'
 }
