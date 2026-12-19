@@ -729,8 +729,8 @@ fn make_cache() map[string]&Item {
 
 fn main() {
 	cache := make_cache()
-	println(int_str(cache["alias"].value))
-	println(int_str(cache["direct"].value))
+	println(int_str(unsafe { cache["alias"].value }))
+	println(int_str(unsafe { cache["direct"].value }))
 }
 '
 			expected: '7\n7'
@@ -768,9 +768,9 @@ fn make_cache() map[string]&Item {
 
 fn main() {
 	cache := make_cache()
-	println(int_str(cache["first"].value))
-	println(int_str(cache["second"].value))
-	println(int_str(cache["outer"].value))
+	println(int_str(unsafe { cache["first"].value }))
+	println(int_str(unsafe { cache["second"].value }))
+	println(int_str(unsafe { cache["outer"].value }))
 }
 '
 			expected: '11\n22\n33'

@@ -879,9 +879,12 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
-	// prealloc/arena scope escape lint state
-	scope_alloc_locals               map[string]bool
-	scope_open                       bool
+	// prealloc/arena scope epoch lint state
+	scope_alloc_locals               map[string]int // local name -> allocation epoch
+	scope_epoch_stack                []int          // open allocation epochs, innermost last
+	scope_retired_epochs             []int          // popped epochs whose memory is still live
+	scope_dead_epochs                map[int]string // epoch -> call that invalidated it
+	scope_epoch_counter              int
 	local_decl_rhs_indexed           bool
 	local_decl_rhs_pending           bool
 	local_decl_rhs_range_lo          int = -1
@@ -952,7 +955,10 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
 	ctx.scope_alloc_locals.clear()
-	ctx.scope_open = false
+	ctx.scope_epoch_stack = []int{}
+	ctx.scope_retired_epochs = []int{}
+	ctx.scope_dead_epochs.clear()
+	ctx.scope_epoch_counter = 0
 	ctx.bool_condition_exprs.clear()
 	ctx.preflight_option_layers.clear()
 	// Nested snapshots and declaration generic parameters can share backing
@@ -1012,7 +1018,10 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
-		scope_open:                               src.scope_open
+		scope_epoch_stack:                        src.scope_epoch_stack.clone()
+		scope_retired_epochs:                     src.scope_retired_epochs.clone()
+		scope_dead_epochs:                        src.scope_dead_epochs.clone()
+		scope_epoch_counter:                      src.scope_epoch_counter
 		local_decl_rhs_indexed:                   src.local_decl_rhs_indexed
 		local_decl_rhs_pending:                   src.local_decl_rhs_pending
 		local_decl_rhs_range_lo:                  src.local_decl_rhs_range_lo
@@ -1193,6 +1202,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// Receiver calls that call resolution already checked, so the argument check
+	// does not check them again. A second check records the scopes inside them,
+	// such as an `or` block, twice, which shifts every later scope's cleanup.
+	receiver_checked_by_resolve      map[int]bool
 	runtime_type_indexes             map[u32]int
 	a                                &flat.FlatAst = unsafe { nil }
 	compiler_vroot                   string
@@ -17551,7 +17564,7 @@ fn (mut tc TypeChecker) check_type_string_for_unsupported_generics(typ_id u32, n
 			return
 		}
 	}
-	if syntax.named_type() && !tc.struct_init_is_synthetic_embed_file(node_id)
+	if syntax.named_type() && !tc.struct_init_is_synthetic_embed(node_id)
 		&& tc.record_invalid_type_module_qualifier(clean, node_id) {
 		return
 	}
@@ -20109,7 +20122,7 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 		if field.children_count == 0 && field_type is FnType && !node.value.starts_with('C.')
 			&& !tc.translated_files[tc.cur_file]
 			&& !struct_field_has_attr(*field, 'required') {
-			tc.record_notice_at(.assignment_mismatch, 'uninitialized `fn` struct fields are not allowed, since they can result in segfaults; use `?fn` or `@[required]` or initialize the field with `=` (if you absolutely want to have unsafe function pointers, use `= unsafe { nil }`)', field_id, tc.struct_field_declaration_pos(*field))
+			tc.record_warning_at(.assignment_mismatch, 'uninitialized `fn` struct fields are not allowed, since they can result in segfaults; use `?fn` or `@[required]` or initialize the field with `=` (if you absolutely want to have unsafe function pointers, use `= unsafe { nil }`)', field_id, tc.struct_field_declaration_pos(*field))
 		}
 	}
 	for i in 0 .. node.children_count {
@@ -20516,7 +20529,7 @@ fn enum_backing_value_bounds(typ Type) ?EnumBackingValueBounds {
 
 // Only record bounds representable by the checker's signed int. The default
 // integer size (0) uses the same signed range as i32.
-fn enum_integer_bounds(size u8, unsigned bool) EnumBackingValueBounds {
+fn enum_integer_bounds(size u16, unsigned bool) EnumBackingValueBounds {
 	bits := if size in [8, 16, 64] { int(size) } else { 32 }
 	has_max := size in [8, 16] || (!unsigned && size in [0, 32])
 	value_bits := if unsigned { bits } else { bits - 1 }

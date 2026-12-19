@@ -1274,9 +1274,22 @@ fn (mut g Gen) gen_instr(val_id int) {
 			if g.is_zero_const(src_id) && g.is_aggregate_type(dst_type) {
 				g.load_val_to_reg(int(r11), ptr_id)
 				asm_xor_reg_reg(mut g, rax)
-				for off := 0; off < dst_elem_size; off += 8 {
+				// Compact fields can end partway through a word. Leave the
+				// following field intact, even for an implicit zero initializer.
+				mut off := 0
+				for off + 8 <= dst_elem_size {
 					asm_mov_mem_base_disp_rax(mut g, r11, off)
+					off += 8
 				}
+				if dst_elem_size - off >= 4 {
+					asm_store_dword_base_disp(mut g, r11, off)
+					off += 4
+				}
+				if dst_elem_size - off >= 2 {
+					asm_store_word_base_disp(mut g, r11, off)
+					off += 2
+				}
+				if off < dst_elem_size { asm_store_byte_base_disp(mut g, r11, off) }
 				return
 			}
 

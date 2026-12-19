@@ -35,7 +35,10 @@ fn test_host_binds_loopback_only() {
 
 	// The actual bound address of the listening socket must be loopback IPv4,
 	// not the 0.0.0.0 / :: wildcard.
-	bound := net.addr_from_socket_handle(server.socket_fd)
+	bound := net.addr_from_socket_handle(server.socket_fd) or {
+		assert false, 'getsockname failed: ${err}'
+		return
+	}
 	assert bound.family() == .ip
 	assert bound.str() == '127.0.0.1:${host_bind_port}'
 

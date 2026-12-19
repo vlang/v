@@ -361,6 +361,38 @@ implicitly: `int(x)` says where the fraction is dropped. `int` follows the
 pointer width with the C backend, so 64 bits on a 64-bit target; use `i32` or
 `i64` when the width matters, as in a file format or a protocol.
 
+On C, AMD64 and ARM64, use a fixed-width integer such as `u24` or `u257` for arithmetic
+that wraps at that precision. Use `bitsof` for the declared width and `sizeof` for the
+number of bytes in storage. Use `packed: true` to store adjacent elements across byte
+boundaries. Both forms below create a fixed-size array of eight elements.
+
+```v
+fn main() {
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+	assert sizeof(u257) == 33
+	assert (u257(1) << 256) * 2 == 0
+	mut samples := [8]u7{packed: true}
+	samples[0] = 127
+	samples[1] = 65
+	assert samples[0] == 127 && samples[1] == 65
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
+	assert u24(0xff_ffff) + 1 == 0
+	assert f64(i24(-123)) == -123.0
+}
+```
+
+Direct floating-point casts are unsupported for custom integers wider than 64 bits.
+
+```v failcompile
+fn main() {
+	x := i65(1)
+	println(f64(x))
+}
+```
+
 Be explicit at the boundary, and prefer `strconv` over hand-rolled parsing.
 
 ## Validation

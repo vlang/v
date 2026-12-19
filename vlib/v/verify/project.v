@@ -17,6 +17,8 @@ pub:
 	imports     map[string]string
 	// Dependency files supply callees; only their reachable functions are checked.
 	is_dependency bool
+	// Signature files, such as `builtin`, only describe callees for abstract calls.
+	signatures_only bool
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -110,7 +112,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut modules := map[string]string{}
 	mut imports := map[string]map[string]string{}
 	mut dependency_files := map[string]bool{}
+	mut signature_parser := parser.Parser.new(prefs)
+	mut signature_modules := map[string]string{}
 	for input in sources {
+		if input.signatures_only {
+			signature_parser.parse_text(input.file, input.source)
+			signature_modules[input.file] = input.module_name
+			continue
+		}
 		if input.file in source_texts { return error('duplicate source file `${input.file}`') }
 		start := p.a.nodes.len
 		p.parse_text(input.file, input.source)
@@ -136,6 +145,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut attributes := map[int][]string{}
 	mut unsupported_files := map[string]string{}
 	mut unsupported_modules := map[string]string{}
+	// Declarations inside a top-level `$if` are verified whichever branch the
+	// target selects, like the declarations of a target-specific file family.
+	mut conditional := map[int]bool{}
 	for node in a.nodes {
 		if node.kind == .directive && node.value.starts_with('@attributes:') {
 			attributes[node.value.all_after(':').int()] = unsafe { flat.node_payload_at(node.payload) }.generic_params
@@ -155,7 +167,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			modules[file] = module_name
 		}
 		if source_has_hash_directive(file, source_texts[file], prefs) {
-			unsupported_modules[module_name] = 'C/compiler directives can change module semantics and are unsupported'
+			unsupported_modules[module_name] = 'C macro definitions or unknown compiler directives can change module semantics and are unsupported'
 		}
 		if execution := first_top_level_execution(a, flat.NodeId(raw)) {
 			if dependency_files[file] {
@@ -174,18 +186,27 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		for child in a.children_of(file_node) {
 			node := a.node(child)
-			if node.kind == .module_decl && attributes[int(child)].len > 0 {
+			if node.kind == .module_decl
+				&& attributes[int(child)].any(!is_neutral_module_attribute(it)) {
 				unsupported_files[file] = 'module attributes are unsupported in verification'
 			}
+			mut declared := []flat.NodeId{}
 			if node.kind in [.fn_decl, .c_fn_decl] {
-				name := qualified_function(module_name, node.value)
+				declared << child
+			} else if node.kind == .comptime_if {
+				collect_conditional_functions(a, child, mut declared)
+				for id in declared { conditional[int(id)] = true }
+			}
+			for id in declared {
+				name := qualified_function(module_name, a.node(id).value)
 				if name in declarations { duplicate_functions[name] = true }
-				declarations[name] = child
-				declaration_groups[name] << child
-				public_functions[name] = node.op == .arrow
-				functions << child
-				function_files[int(child)] = file
-			} else if node.kind == .const_decl {
+				declarations[name] = id
+				declaration_groups[name] << id
+				public_functions[name] = a.node(id).op == .arrow
+				functions << id
+				function_files[int(id)] = file
+			}
+			if node.kind == .const_decl {
 				mut module_constants := constants[module_name]
 				for value_id in a.children_of(node) {
 					value := a.node(value_id)
@@ -207,9 +228,6 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 				mut module_constants := constants[module_name]
 				block_unresolved_values(a, child, mut module_constants)
 				constants[module_name] = module_constants
-				if !dependency_files[file] {
-					collect_conditional_skips(a, child, file, source_texts[file], module_name, mut skipped)
-				}
 			}
 		}
 	}
@@ -222,6 +240,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	g.collect_structs(false, attributes)!
 	c_decls := g.standard_c_decls()
+	// Signatures let a call to a skipped or unavailable function be abstracted.
+	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
+	collect_signatures(a, modules, false, mut g.signatures)
 	// The compiler accepts one declaration per target-specific file of a family,
 	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
 	// call depends on all of them, so the proof holds whichever one is built.
@@ -229,11 +250,16 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for name, ids in declaration_groups {
 		if ids.len < 2 || !ids.all(a.node(it).kind == .fn_decl) { continue }
 		files := ids.map(function_files[int(it)])
-		if !is_source_override_group(files) { continue }
+		is_conditional := ids.any(conditional[int(it)])
+		if !is_conditional && !is_source_override_group(files) { continue }
 		duplicate_functions[name] = false
 		mut members := []string{}
 		for id in ids {
-			member := '${name}@${os.file_name(function_files[int(id)])}'
+			mut member := '${name}@${os.file_name(function_files[int(id)])}'
+			if is_conditional {
+				line, _ := source_position(source_texts[function_files[int(id)]], a.node(id).pos.offset)
+				member += ':${line}'
+			}
 			member_names[int(id)] = member
 			members << member
 		}
@@ -277,7 +303,7 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 		}
 		mut unsupported_attribute := ''
 		for attr in attributes[int(id)] {
-			if attr !in ['inline', 'direct_array_access', 'ignore_overflow'] {
+			if !is_neutral_function_attribute(attr) {
 				unsupported_attribute = attr
 				break
 			}
@@ -286,7 +312,11 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 			failures[name] = 'unsupported function attribute `${unsupported_attribute}`'
 			continue
 		}
-		end := a.formatter_node_ends[int(id)] or { int(original.pos.end) }
+		mut end := a.formatter_node_ends[int(id)] or { int(original.pos.end) }
+		if end <= int(original.pos.offset) {
+			// Operator overloads such as `==` record no end; use the matching `}`.
+			end = function_body_end(file, g.source, int(original.pos.offset), prefs)
+		}
 		function_preflight(file, g.source, int(original.pos.offset), end, prefs) or {
 			failures[name] = err.msg()
 			continue
@@ -331,12 +361,18 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for name in g.order {
 		function := g.functions[name]
 		mut blocked := ''
+		mut abstracted := []string{}
 		for callee in function.calls {
 			if callee in failures {
+				if g.can_abstract(callee) {
+					abstracted << callee
+					continue
+				}
 				blocked = callee
 				break
 			}
 		}
+		if blocked == '' { g.abstract_callees(name, abstracted) }
 		if blocked != '' {
 			failures[name] = 'depends on skipped function `${blocked}`: ${failures[blocked]}'
 			continue
@@ -462,15 +498,33 @@ fn (mut g Generator) order_supported_function(name string, mut colors map[string
 		return false
 	}
 	colors[name] = 1
+	mut abstracted := []string{}
 	for callee in function.calls {
 		if !g.order_supported_function(callee, mut colors, mut failures) {
+			if g.can_abstract(callee) {
+				abstracted << callee
+				continue
+			}
 			failures[name] = 'depends on skipped or unavailable function `${callee}`: ${failures[callee]}'
 		}
 	}
 	colors[name] = 2
 	if name in failures { return false }
+	g.abstract_callees(name, abstracted)
 	g.order << name
 	return true
+}
+
+// abstract_callees turns calls from `name` to skipped functions into
+// abstract calls. The caller's proof then no longer depends on them.
+fn (mut g Generator) abstract_callees(name string, callees []string) {
+	if callees.len == 0 { return }
+	for callee in callees { g.abstract_targets[callee] = true }
+	function := g.functions[name]
+	g.functions[name] = Function{
+		...function
+		calls: function.calls.filter(it !in callees)
+	}
 }
 
 fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]bool) {
@@ -564,17 +618,41 @@ fn resolve_call_targets(mut a flat.FlatAst, id flat.NodeId, module_name string, 
 	}
 }
 
-fn collect_conditional_skips(a &flat.FlatAst, id flat.NodeId, file string, source string, module_name string, mut skipped []SkippedFunction) {
+// collect_conditional_functions finds the function declarations in every branch
+// of a top-level `$if` chain, including nested chains.
+fn collect_conditional_functions(a &flat.FlatAst, id flat.NodeId, mut functions []flat.NodeId) {
 	if int(id) < 0 || int(id) >= a.nodes.len { return }
 	node := a.node(id)
 	if node.kind in [.fn_decl, .c_fn_decl] {
-		line, column := source_position(source, node.pos.offset)
-		skipped << SkippedFunction{qualified_function(module_name, node.value), file, line, column, 'compile-time conditional declaration is unsupported'}
+		functions << id
 		return
 	}
 	for child in a.children_of(node) {
-		collect_conditional_skips(a, child, file, source, module_name, mut skipped)
+		collect_conditional_functions(a, child, mut functions)
 	}
+}
+
+// function_body_end returns the offset after the `}` that closes the body of
+// the function declared at `start`, or -1 when the body cannot be found.
+fn function_body_end(file string, source string, start int, prefs &pref.Preferences) int {
+	if start < 0 || start >= source.len { return -1 }
+	mut s := scanner.new_scanner(prefs, .normal)
+	s.init(&token.File{ name: file, size: source.len - start }, source[start..])
+	mut braces := 0
+	for {
+		tok := s.scan()
+		match tok {
+			.eof { return -1 }
+			.lcbr { braces++ }
+			.rcbr {
+				braces--
+				if braces == 0 { return start + s.offset }
+				if braces < 0 { return -1 }
+			}
+			else {}
+		}
+	}
+	return -1
 }
 
 fn function_preflight(file string, source string, start int, end int, prefs &pref.Preferences) ! {
@@ -589,12 +667,20 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 		if tok == .eof { break }
 		// Statement `$if` chains are preserved and evaluated for the host target.
 		if previous == .dollar && tok !in [.key_if, .key_else] {
-			return error('unsupported verification syntax `$${tok}`')
+			return error('unsupported verification syntax `$${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		// `unsafe` blocks are preserved; translation accepts only bit reinterpretation.
 		if (previous == .lsbr && tok == .key_if) || tok in [.attribute, .hash, .key_static,
-			.key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
-			return error('unsupported verification syntax `${tok}`')
+			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
+			return error('unsupported verification syntax `${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		previous = tok
 	}
@@ -604,12 +690,98 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 fn source_has_hash_directive(file string, source string, prefs &pref.Preferences) bool {
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{ name: file, size: source.len }, source)
+	mut directives := []string{}
+	mut c_functions := map[string]bool{}
+	mut recent := []token.Token{}
+	mut recent_names := []string{}
 	for {
 		tok := s.scan()
-		if tok == .eof { return false }
-		if tok == .hash { return true }
+		if tok == .eof { break }
+		if tok == .hash { directives << s.lit }
+		// Remember `fn C.name` prototypes, which V code calls as `C.name(...)`.
+		if tok == .name && recent.len == 3 && recent[0] == .key_fn && recent[1] == .name
+			&& recent_names[1] == 'C' && recent[2] == .dot {
+			c_functions[s.lit] = true
+		}
+		recent << tok
+		recent_names << s.lit
+		if recent.len > 3 {
+			recent.delete(0)
+			recent_names.delete(0)
+		}
+	}
+	return directives.any(directive_changes_v_semantics(it, c_functions))
+}
+
+// attribute_name returns the name of a `name` or `name: value` attribute.
+fn attribute_name(attr string) string {
+	return attr.all_before(':').trim_space()
+}
+
+// is_neutral_module_attribute reports whether a module attribute leaves the
+// meaning of the module's function bodies unchanged. Globals stay unsupported
+// at their uses, so `has_globals` alone does not affect global-free functions.
+fn is_neutral_module_attribute(attr string) bool {
+	return attribute_name(attr) in ['has_globals', 'generated', 'manualfree', 'deprecated',
+		'deprecated_after']
+}
+
+// is_neutral_function_attribute reports whether a function attribute leaves the
+// function's V semantics unchanged. Bounds and overflow goals stay in force for
+// `direct_array_access` and `ignore_overflow`. Conditional (`if flag ?`),
+// `noreturn`, export and calling-convention attributes remain unsupported.
+fn is_neutral_function_attribute(attr string) bool {
+	return attribute_name(attr) in ['inline', 'noinline', 'direct_array_access', 'ignore_overflow',
+		'manualfree', 'markused', 'unsafe', 'must_use', 'deprecated', 'deprecated_after']
+}
+
+// directive_changes_v_semantics reports whether a `#` directive can change the C
+// meaning of V-generated code. Headers, inserted C, link flags and pkg-config
+// inputs belong to the trusted C toolchain, like the default preamble headers.
+// Raw C conditionals, `#error` and `#warning` stay in the directive section.
+// Macro definitions and `-D`/`-U` flags are accepted when they cannot rename
+// identifiers emitted for V code, see `harmless_macro_name`. Other macros,
+// forced includes, `#pragma` and unknown directives are rejected.
+fn directive_changes_v_semantics(directive string, c_functions map[string]bool) bool {
+	name := directive.all_before(' ').all_before('\t')
+	if name in ['include', 'preinclude', 'postinclude', 'insert', 'pkgconfig'] {
+		return false
+	}
+	// V emits these into the C directive section, where they guard only other
+	// directives, not generated function bodies. `#pragma` is rejected: it can
+	// change floating-point or optimization semantics.
+	if name in ['if', 'ifdef', 'ifndef', 'elif', 'else', 'endif', 'error', 'warning'] {
+		return false
+	}
+	if name in ['define', 'undef'] {
+		fields := directive.fields()
+		if fields.len < 2 { return true }
+		macro := fields[1].all_before('(')
+		// A shim macro for a `fn C.name` prototype is only reached as `C.name(...)`.
+		return !harmless_macro_name(macro) && !c_functions[macro]
+	}
+	if name != 'flag' {
+		return true
+	}
+	for arg in directive.fields()[1..] {
+		if arg.starts_with('-include') || arg.starts_with('-imacros') {
+			return true
+		}
+		if (arg.starts_with('-D') || arg.starts_with('-U'))
+			&& !harmless_macro_name(arg[2..].all_before('=')) {
+			return true
+		}
 	}
 	return false
+}
+
+// harmless_macro_name reports whether a C macro cannot rename an identifier
+// emitted for V code. V emits lowercase locals and module-prefixed names, and
+// `CUSTOM_DEFINE_` macros carry `-d` flags, which `$if flag ?` already treats
+// as undecided.
+fn harmless_macro_name(macro string) bool {
+	return macro != '' && (macro.starts_with('CUSTOM_DEFINE_')
+		|| !macro.bytes().any(it.is_letter() && it >= `a`))
 }
 
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {

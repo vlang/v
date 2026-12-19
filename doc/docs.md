@@ -1040,9 +1040,78 @@ Pointer subtraction returns `int`, including in translated C code.
 An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
 and `true` for every other value.
 
+### Arbitrary-width integers
+
+Write `uN` for an unsigned integer with exactly `N` bits of precision and `iN` for a signed
+two's-complement integer. Replace `N` with a decimal width from 1 to 65535, without leading
+zeroes. For example, `u24` holds 0 through 16777215, and `i7` holds -64 through 63.
+`i1` holds -1 and 0. The standard integer types keep their existing representations.
+
+```v
+fn main() {
+	mut color := u24(0xff_ffff)
+	color++
+	assert color == 0
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+
+	flag := u257(1) << 256
+	assert flag >> 256 == 1
+	assert i7(-1) >>> 1 == u7(63)
+}
+```
+
+`bitsof` takes a fixed-width integer type name and returns the precision as a compile-time
+constant. On the C backend an integer occupies the smallest whole number of bytes that can
+hold it. For example, `u24` uses three bytes and `u129` uses seventeen. Arithmetic uses a
+scalar or fixed 64-bit words and needs no heap allocation.
+
+Ordinary arrays give each element its own bytes. Use `[N]T{packed: true}` to store
+fixed-width integers back to back across byte boundaries. `[]T{len: N, packed: true}`
+makes the same fixed-size array. Both forms require a positive decimal literal for `N`.
+Use the bracketed length in field declarations and function signatures.
+
+The first element begins at the low bit of the first byte. Padding occurs only after
+the final element. You can read and write elements by index, but you cannot take the
+address of a packed element or slice a packed array.
+
+```v
+fn main() {
+	mut samples := [8]u7{packed: true}
+	samples[1] = 100
+	samples[2] = 17
+	assert samples[1] == 100
+	assert samples[2] == 17
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
+	assert sizeof([8]u7) == 8
+}
+```
+
+Arithmetic wraps at the declared width. Signed division truncates toward zero.
+`>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
+type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
+trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
+Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+Direct casts between floating-point values and custom integers wider than 64 bits
+are unsupported. The standard `i128` and `u128` types retain their numeric casts.
+
+The C, native AMD64 and native ARM64 backends support the full range of integer widths.
+On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
+multiword integers uses temporary storage on the stack.
+
+Bit-packed fixed arrays support indexing, updates and iteration on C, native AMD64,
+native ARM64, WebAssembly, the evaluator, JavaScript and FastC. The byte layout is the
+same on each backend, including for elements wider than 64 bits. WebAssembly's restrictions
+on ordinary fixed arrays still apply. The JavaScript compatibility generator uses
+`Uint8Array` storage and `BigInt` arithmetic. FastC generates byte arrays and uses
+temporary words for arithmetic. Both support packed arrays within their existing subsets
+of V.
+
 ### 128-bit integers
 
-The native ARM64 backend compares `i128` and `u128` using both 64-bit limbs.
+The native AMD64 and ARM64 backends compare `i128` and `u128` using both 64-bit limbs.
 Signed ordering uses the high limb's sign; equality compares every bit.
 Ordering follows the signedness of the leftmost 128-bit operand, as in the C backend.
 
@@ -1319,7 +1388,9 @@ To use a format specifier, follow this pattern:
   `0` as the padding character instead of the default `space` character, and `+` to show
   the sign of decimal integers and floats with a width or precision.
   The `+` flag may be combined with `-` and `0` in any order; left alignment uses trailing
-  spaces even when `0` is also present.
+  spaces even when `0` is also present. Binary (`b`), octal (`o`), and hexadecimal (`x`, `X`)
+  interpolation reject the `+` flag. Omit `+` to keep the specified base, as in `${value:06x}`.
+  For signed decimal formatting, use `d` with `+`, as in `${value:+06d}`.
   > **Note**
   >
   > V does not currently support the use of `'` or `#` as format flags.
@@ -1467,9 +1538,18 @@ assert `\xe2\x98\x85`.bytes() == [u8(0xe2), 0x98, 0x85]
 assert `\342\230\205`.bytes() == [u8(0xe2), 0x98, 0x85]
 ```
 
-Note that `rune` literals use the same escape syntax as strings, but they can only hold one unicode
-character. Therefore, if your code does not specify a single Unicode character, you will receive an
-error at compile time.
+A `rune` literal must decode to one Unicode character. In a rune, `\e` decodes to
+U+001B. An ordinary V string preserves `\e` as a backslash followed by `e`. C string
+literals pass `\e` through to the C compiler, where it is an extension. Use `\x1b`
+for a portable escape byte in V strings and C strings.
+
+```v
+assert '\e'.bytes() == [u8(92), 101]
+assert `\e` == `\x1b`
+assert '\x1b'[0] == 27
+text := c'\x1b'
+assert unsafe { text[0] } == 27
+```
 
 Also remember that strings are indexed as bytes, not runes, so beware:
 
@@ -1911,6 +1991,9 @@ even_fn := nums.filter(fn (x int) bool {
 println(even_fn)
 ```
 
+When a call supplies the callback to `.filter()`, the call runs once before the loop.
+The implicit `it` is only available while evaluating each element's predicate.
+
 ```v
 words := ['hello', 'world']
 upper := words.map(it.to_upper())
@@ -2327,6 +2410,27 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Field updates through nested maps, such as `m[outer][inner].count = 21`, `+=`, and `++`,
+also update the stored entries. A missing outer key first gets an empty inner map. Reads such as
+`m[outer][inner].count` do not insert keys.
+
+```v
+struct Counter {
+mut:
+	count int
+}
+
+fn main() {
+	mut counters := map[string]map[string]Counter{}
+	counters['group']['item'].count = 21
+	counters['other']['item'].count++
+	assert counters['group']['item'].count == 21
+	assert counters['other']['item'].count == 1
+	assert counters['missing']['item'].count == 0
+	assert 'missing' !in counters
+}
+```
+
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
 
@@ -2911,7 +3015,8 @@ match os {
 
 A match statement is a shorter way to write a sequence of `if - else` statements.
 When a matching branch is found, the following statement block will be run.
-The else branch will be run when no other branches match.
+The else branch will be run when no other branches match. Comma-separated case values are
+checked in order and evaluation stops when one matches.
 
 The subject of `match` is a full expression; parentheses may enclose only part of it.
 Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
@@ -3348,6 +3453,9 @@ because with the latter it's easy to forget to update the counter and get
 stuck in an infinite loop.
 
 Here `i` doesn't need to be declared with `mut` since it's always going to be mutable by definition.
+
+An unsigned counter in an inclusive loop stops at its type limit before `++` or `--`
+would wrap it. The counter can appear on either side of the comparison.
 
 #### Labelled break & continue
 
@@ -5043,6 +5151,11 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+When two modules each have a child directory named `leaf`, a bare `import leaf`
+in either parent can resolve to its own child. A `leaf` module at the project
+root takes precedence. You can also import a particular child by its qualified
+path, such as `import west.leaf`.
+
 To keep module lookup inside a project, place an empty `.v.mod.stop` file in
 its root. When V walks upward from a source file, it searches that directory
 but not its parents. The marker also prevents V from selecting a `v.mod` above
@@ -5155,6 +5268,9 @@ parameter whose alias has the same name as its underlying type in another module
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
 
+A function can return the address of a local map as a pointer type or a pointer alias.
+On the C backend, the map header remains valid after the function returns in either case.
+
 Numeric aliases use ordinary conversions for initialization:
 
 ```v
@@ -5168,6 +5284,9 @@ amount := Decimal(0.0)
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
 Flag enum initializers specify bit positions and must be known to the V compiler at compile time;
 Integer casts of known V enum values can supply these positions; C enum constants cannot.
+A flag enum without a backing type is stored as a 32-bit `int`. Its member at bit 31 compares
+equal to the same value held in a variable or parameter, or obtained through `$for` reflection;
+`int(member)` gives a negative number for that member.
 
 Methods on an ordinary enum keep their definitions even when another module declares a
 flag enum with the same type name.
@@ -5791,6 +5910,11 @@ References to a sum and reference variants refer to different storage:
 | `Value` with a `Point` variant | A point held directly in the sum |
 | `&Value` | The complete sum, including its selected variant |
 | `Value` with an `&Point` variant | A point allocated separately from the sum |
+
+If `value` already has sum type `Value`, use `&value` to refer to it. In safe code,
+`&Value(value)` is rejected because the cast would point to a copy. To refer to a separate
+copy, assign `copy := value` and take `&copy`. You can still use `&Value(point)` to construct
+a new sum from a declared variant, even when that variant is itself a sum type.
 
 Value and reference variants, including different reference depths, are distinct variants.
 Use the declared variant type in `is`, `as`, and `match`.
@@ -7602,6 +7726,9 @@ fn test_atoi() ! {
 }
 ```
 
+On the C backend, if an option-returning test propagates a Result with `!`,
+the test failure includes the Result's error message.
+
 ### Running tests
 
 To run test functions in an individual test file, use `v foo_test.v`.
@@ -7696,8 +7823,8 @@ no-op and memory is reclaimed in bulk at scope end or process exit.
 Request-scoped work should use `prealloc_scope_begin()` /
 `prealloc_scope_end()` (see `vlib/builtin/README.md`); that scope API is
 `unsafe` because a rewound or freed scope invalidates its pointers.
-`-prealloc` needs `_Thread_local` (bundled tcc is excluded on some CI jobs)
-and macOS support is partial.
+`-prealloc` needs `_Thread_local` (bundled tcc is excluded). Linux, the BSDs
+and Windows run it in CI; macOS is currently build-tested only.
 
 For scoped arenas, use the `arena` module: while an arena is pushed on a
 thread, all V allocations on that thread (strings, arrays, maps, ...) come
@@ -8751,11 +8878,14 @@ v env -json
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
 
+C compiler failures are reported locally. To send a report with the primary
+C diagnostic and toolchain metadata, set `V_C_ERROR_BUG_REPORT_URL` to a report
+endpoint. `V_C_ERROR_BUG_REPORT_DISABLED=1` disables sending even when a URL is set.
+
 If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
-V prints a dependency hint
-instead of uploading an automatic C compiler bug report. Install the development files that
-provide the named headers or correct your C compiler's include path. The build still fails.
-Other C compilation errors continue through the usual diagnostic and reporting path.
+V prints a local dependency hint and skips reporting even when a URL is configured.
+Install the development files that provide the named headers or correct your C compiler's
+include path. The build still fails.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
@@ -10387,6 +10517,11 @@ Comptime type expressions expose metadata through fields like `.idx`, `.typ`,
 `.unaliased_typ`, `.indirections`, `.key_type`, `.value_type`, `.element_type`,
 `.pointee_type`, `.payload_type`, and `.variant_types`.
 
+A generic type's `.pointee_type` can appear on either side of a `$if` type comparison
+or as the subject of a `$match`. It removes one pointer level. The pointee of
+`&&int` is `&int`, the pointee of `&?int` is `?int`, and the pointee of `?&int`
+is `int`.
+
 ```v
 fn zero_payload[T](x ?T) T {
 	return $zero(typeof(x).payload_type)
@@ -10826,6 +10961,53 @@ Its `.data()` method also accepts immutable values and constants, returning a by
 Use the returned value: discarding `$embed_file` as a statement is an error, including
 when it is the fallback value of an unused `or` expression with nested `or` blocks.
 Passing it as a call argument consumes the value, even when the call has an `or` block.
+
+#### `$embed_dir` and `$embed_files`
+
+`$embed_dir(<path>)` embeds a whole directory, recursively, and returns an
+[EmbeddedFS](https://modules.vlang.io/v.embed_file.html#EmbeddedFS), a read-only
+filesystem of the embedded files:
+
+```v ignore
+import io.fs
+import v.embed_file
+
+const assets = $embed_dir('assets')
+
+fn main() {
+	logo := fs.read_file(assets, 'images/logo.png')!
+	println(logo.len)
+	for entry in fs.read_dir(assets, 'images')! {
+		println(entry.name())
+	}
+}
+```
+
+`$embed_files(<pattern>...)` embeds the files matching one or more glob patterns
+instead. `*`, `?` and `[...]` match within one path element, like `path.match`,
+and a whole `**` element matches any number of elements. A pattern that names a
+directory matches everything below it. The filesystem is rooted at the common
+literal prefix of the patterns.
+
+```v ignore
+const web = $embed_files('web/**/*.html', 'web/**/*.css')
+```
+
+Paths are relative to the source file, and support the same `@VEXEROOT`,
+`@VMODROOT`, `@DIR`, `$d` and `$env` compile time parts as `$embed_file`.
+
+Names starting with `.` or `_` are skipped, including their subdirectories. Pass
+`all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
+non-regular files are skipped.
+
+As with `$embed_file`, a development build stores the absolute paths and reads
+the contents from disk on first use; `-prod` (and portable `-os cross` output)
+embeds the bytes. The list of files is fixed at build time in both: a file added
+to the directory needs a rebuild, while an edited file is re-read in development
+builds.
+
+`EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
+`StatFS` and `SubFS`), so every `io.fs` helper works with it.
 
 #### `$tmpl` for embedding and parsing V template files
 
@@ -11598,7 +11780,8 @@ println(qux)
 * `sizeof(value)` gives the size of the value's V type, including when its storage moves to
   the heap.
   Value expressions such as `sizeof(values[0])` and `sizeof(record.field)` use the visible
-  local or parameter, including when it shadows a module constant.
+  local or parameter, including when it shadows a module constant. `sizeof` does not run
+  a fixed-array initializer used as its operand.
 * `__offsetof(Struct, field_name)` gives the offset in bytes of a struct field.
 
 ```v

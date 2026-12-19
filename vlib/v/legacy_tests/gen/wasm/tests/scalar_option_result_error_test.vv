@@ -31,12 +31,12 @@ fn test_scalar_result_return_errors_cleanly() {
 	assert !res.output.contains('get_wasm_type: unreachable'), 'leaked the internal ICE: ${res.output}'
 }
 
-fn test_dynamic_map_errors_cleanly() {
-	res := compile_wasm('fn main() {\n\tmut values := map[string]int{}\n\tvalues["one"] = 1\n}\n',
-		'dynamic_map')
+fn test_nested_dynamic_array_errors_cleanly() {
+	res := compile_wasm('fn main() {\n\tmut values := [][]int{}\n\tvalues << [1]\n}\n',
+		'nested_array')
 	assert res.exit_code != 0, 'expected a compile error, got: ${res.output}'
-	assert res.output.contains('dynamic_map.v:1:1:'), res.output
-	assert res.output.contains('the wasm backend does not support type `map[string]int` yet'), res.output
+	assert res.output.contains('nested_array.v:1:4:'), res.output
+	assert res.output.contains('does not support type `[][]int` yet'), res.output
 
 	assert !res.output.contains('get_wasm_type: unreachable'), 'leaked the internal ICE: ${res.output}'
 }

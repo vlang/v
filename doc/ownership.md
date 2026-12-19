@@ -620,6 +620,14 @@ This also applies through an immutable local bound to that expression. The point
 must still be Send and Sync. A closure literal is checked through its captures.
 Opaque function values and interfaces lack enough information to verify their contents.
 
+A spawned thread handle that received a borrowed local must be joined before that local
+leaves scope. For `t := spawn work(unsafe { &value })`, calling `t.wait()` releases the
+requirement; a scope exit that drops `value`, or the function that declares it, while `t`
+has not been waited is rejected. This is tracked for handles bound to a local by
+declaration. Passing the handle on, as a call argument, by assigning it to another name,
+by appending it to an array, by storing it in a field, or by capturing it in a closure,
+ends the requirement: the receiver is then responsible for joining it, and is not checked.
+
 Struct authors can override inference independently for each property.
 
 | Attribute | Effect |
@@ -672,7 +680,7 @@ struct Config {
 }
 
 fn main() {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	other := config.clone() // another owner, Config is not cloned
 	println(config.strong_count()) // 2
 	println(arc.ptr_eq(&config, &other)) // true
@@ -691,7 +699,7 @@ struct Config {
 }
 
 fn make_weak() arc.Weak[Config] {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	// `config`, the last strong owner, drops the value when it leaves scope.
 	return config.downgrade()
 }

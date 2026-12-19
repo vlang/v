@@ -1242,7 +1242,7 @@ fn (mut tc TypeChecker) check_postfix(id flat.NodeId, node flat.Node) {
 				&& child.value in tc.fn_context.mut_param_base_types
 			if tc.unsafe_depth == 0 && !postfix_is_translated
 				&& !is_implicitly_dereferenced_mut_param {
-				tc.record_warning_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
+				tc.record_error_at(.assignment_mismatch, 'pointer arithmetic is only allowed in `unsafe` blocks', id, tc.prefix_operator_pos(id, op))
 			}
 			tc.check_lvalue_mutability_with_translated_rules(child_id, postfix_is_translated)
 			return
@@ -2529,11 +2529,17 @@ fn scope_lint_name_is(name string, short string) bool {
 }
 
 // track_prealloc_scope_decl records locals that were allocated from malloc
-// while a prealloc scope or a pushed arena was routing allocations. It feeds
-// the escape warning emitted at return/global-store sites. Scope and arena
-// handles themselves are not tracked: returning them is the constructor pattern.
+// while a prealloc scope or a pushed arena was routing allocations, together
+// with the epoch they were allocated in. A declaration always creates a new
+// binding, so an earlier record of the same name is dropped first. It feeds
+// the escape and use-after-invalidate warnings. Scope and arena handles
+// themselves are not tracked: returning them is the constructor pattern.
 fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.NodeId) {
-	if !tc.fn_context.scope_open || lhs_name.len == 0 || lhs_name == '_' {
+	if lhs_name.len == 0 || lhs_name == '_' {
+		return
+	}
+	tc.fn_context.scope_alloc_locals.delete(lhs_name)
+	if tc.fn_context.scope_epoch_stack.len == 0 {
 		return
 	}
 	rhs := tc.a.node(rhs_id)
@@ -2543,33 +2549,142 @@ fn (mut tc TypeChecker) track_prealloc_scope_decl(lhs_name string, rhs_id flat.N
 	name := tc.resolved_call_name(rhs_id) or { return }
 	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
 		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
-		tc.fn_context.scope_alloc_locals[lhs_name] = true
+		tc.fn_context.scope_alloc_locals[lhs_name] = tc.fn_context.scope_epoch_stack.last()
 	}
 }
 
-// track_prealloc_scope_call follows whether allocations are currently routed
-// to a scope: `prealloc_scope_begin` and `arena.Arena.push` open one; ending,
-// freeing, resetting or popping it stops the routing. Allocations made while
-// it was open stay tracked.
-fn (mut tc TypeChecker) track_prealloc_scope_call(name string) {
-	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push' {
-		tc.fn_context.scope_open = true
-	} else if tc.fn_context.scope_open && (scope_lint_name_is(name, 'prealloc_scope_end')
+// track_prealloc_scope_assign follows a plain assignment to a tracked local:
+// it replaces the recorded allocation, so a value from the heap (or a clone)
+// ends the tracking instead of keeping a stale epoch.
+fn (mut tc TypeChecker) track_prealloc_scope_assign(lhs_id flat.NodeId, rhs_id flat.NodeId, op flat.Op) {
+	if op != .assign || tc.fn_context.scope_alloc_locals.len == 0 {
+		return
+	}
+	lhs := tc.a.node(lhs_id)
+	if lhs.kind != .ident || lhs.value.len == 0 || lhs.value == '_' {
+		return
+	}
+	if lhs.value !in tc.fn_context.scope_alloc_locals {
+		return
+	}
+	tc.fn_context.scope_alloc_locals.delete(lhs.value)
+	if tc.fn_context.scope_epoch_stack.len == 0 {
+		return
+	}
+	rhs := tc.a.node(rhs_id)
+	if rhs.kind != .call {
+		return
+	}
+	name := tc.resolved_call_name(rhs_id) or { return }
+	if scope_lint_name_is(name, 'malloc') || scope_lint_name_is(name, 'malloc_noscan')
+		|| scope_lint_name_is(name, 'vcalloc') || scope_lint_name_is(name, 'vcalloc_noscan') {
+		tc.fn_context.scope_alloc_locals[lhs.value] = tc.fn_context.scope_epoch_stack.last()
+	}
+}
+
+// track_prealloc_scope_call follows allocation epochs: beginning a prealloc
+// scope, pushing an arena or beginning an arena temp scope opens a new epoch.
+// Popping only stops routing (the memory stays live), while ending/freeing/
+// resetting releases it and marks the epoch dead. Deferred bodies are skipped:
+// they are checked where they are written, not where they run.
+fn (mut tc TypeChecker) track_prealloc_scope_call(name string, id flat.NodeId) {
+	if tc.is_in_defer(id) {
+		return
+	}
+	if scope_lint_name_is(name, 'prealloc_scope_begin') || name == 'arena.Arena.push'
+		|| name == 'arena.Arena.temp_begin' {
+		tc.fn_context.scope_epoch_counter++
+		tc.fn_context.scope_epoch_stack << tc.fn_context.scope_epoch_counter
+	} else if scope_lint_name_is(name, 'prealloc_scope_end')
 		|| scope_lint_name_is(name, 'prealloc_scope_free_after') || name == 'arena.Arena.reset'
-		|| name == 'arena.Arena.free' || name == 'arena.Arena.pop') {
-		tc.fn_context.scope_open = false
+		|| name == 'arena.Arena.free' || name == 'arena.Arena.temp_end' {
+		mut epoch := 0
+		if tc.fn_context.scope_epoch_stack.len > 0 {
+			epoch = tc.fn_context.scope_epoch_stack.pop()
+		} else if tc.fn_context.scope_retired_epochs.len > 0 {
+			epoch = tc.fn_context.scope_retired_epochs.pop()
+		}
+		if epoch > 0 {
+			tc.fn_context.scope_dead_epochs[epoch] = name
+		}
+	} else if name == 'arena.Arena.pop' || name == 'arena.Arena.temp_keep' {
+		if tc.fn_context.scope_epoch_stack.len > 0 {
+			tc.fn_context.scope_retired_epochs << tc.fn_context.scope_epoch_stack.pop()
+		}
 	}
 }
 
 // warn_prealloc_scope_escape emits the shared diagnostic for a scope-derived
-// value that is about to outlive its function.
+// value that is about to outlive its function. A value from a dead epoch is
+// reported at its read instead, which names the call that invalidated it.
 fn (mut tc TypeChecker) warn_prealloc_scope_escape(kind TypeErrorKind, name string, id flat.NodeId, pos token.Pos) {
 	if tc.fn_context.scope_alloc_locals.len == 0 || !tc.should_diagnose(id) {
 		return
 	}
-	if name in tc.fn_context.scope_alloc_locals {
-		tc.record_warning_at(kind, '`${name}` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends', id, pos)
+	epoch := tc.fn_context.scope_alloc_locals[name] or { return }
+	if epoch in tc.fn_context.scope_dead_epochs {
+		return
 	}
+	tc.record_warning_at(kind, '`${name}` was allocated in a prealloc/arena scope and may outlive it; clone/copy it before the scope ends', id, pos)
+}
+
+// warn_prealloc_scope_dead_read reports a read of a local whose allocation
+// epoch was already invalidated by a reset or free.
+fn (mut tc TypeChecker) warn_prealloc_scope_dead_read(id flat.NodeId, node flat.Node) {
+	if tc.fn_context.scope_alloc_locals.len == 0 || tc.fn_context.scope_dead_epochs.len == 0 {
+		return
+	}
+	epoch := tc.fn_context.scope_alloc_locals[node.value_text()] or { return }
+	invalidator := tc.fn_context.scope_dead_epochs[epoch] or { return }
+	if tc.ident_is_write_only_use(id) || tc.ident_is_arena_lifetime_query(id) {
+		return
+	}
+	tc.record_warning_at(.assignment_mismatch, '`${node.value_text()}` was allocated in a prealloc/arena scope that `${invalidator}` invalidated; clone/copy it before resetting or freeing the scope', id, node.pos)
+}
+
+// ident_is_write_only_use reports whether the ident is the direct target of an
+// assignment, which writes it instead of reading its value.
+fn (tc &TypeChecker) ident_is_write_only_use(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) {
+		return false
+	}
+	parent := tc.a.node(parent_id)
+	if parent.kind !in [.assign, .decl_assign] {
+		return false
+	}
+	for i := 0; i + 1 < parent.children_count; i += 2 {
+		if tc.a.child(parent, i) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// ident_is_arena_lifetime_query reports whether the ident is only passed to an
+// arena/scope lifetime query, which inspects the address without reading the
+// memory, so it stays legal after the owning scope was reset or freed.
+fn (tc &TypeChecker) ident_is_arena_lifetime_query(id flat.NodeId) bool {
+	mut current := id
+	for _ in 0 .. 4 {
+		parent_id := tc.direct_parent_id(current)
+		if !tc.valid_node_id(parent_id) {
+			return false
+		}
+		parent := tc.a.node(parent_id)
+		if parent.kind in [.paren, .cast_expr, .as_expr] {
+			current = parent_id
+			continue
+		}
+		if parent.kind != .call || tc.a.child(parent, 0) == current {
+			return false
+		}
+		name := tc.resolved_call_name(parent_id) or { '' }
+		short := name.all_after_last('.')
+		return short == 'owns' || short.ends_with('_owns') || short == 'unowned_interval'
+			|| short.ends_with('_unowned_interval')
+	}
+	return false
 }
 
 // check_return validates check return state for types.
@@ -4639,6 +4754,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				tc.register_synth_type(id, unknown_type('generic call with unbound type argument'))
 				return
 			}
+		} else if callee.kind == .index && callee.children_count > 1
+			&& tc.call_callee_indexes_container(callee)
+			&& unalias_type(tc.resolve_type(tc.a.child(callee, 0))) is Map {
+			// A map index used as the callee is resolved without visiting the index
+			// expression, which would skip its missing-key diagnostics. Other containers
+			// (arrays, raw pointers, aliases of pointers) have no such diagnostics.
+			tc.check_node(callee_id)
 		}
 		if callee.kind == .ident && tc.ident_resolves_to_value(callee.value) {
 			callee_type := unalias_type(tc.resolve_type(callee_id))
@@ -4965,7 +5087,7 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 		tc.record_chained_bare_generic_struct_method_inference_error(id, node, info)
 		if info.name.len > 0 && !is_array_dsl_call_name(info.name) {
 			tc.remember_resolved_call(id, info.name)
-			tc.track_prealloc_scope_call(info.name)
+			tc.track_prealloc_scope_call(info.name, id)
 		}
 		if info.return_type !is Void && info.return_type !is Unknown {
 			tc.remember_expr_type(id, info.return_type)
@@ -4995,13 +5117,13 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 			if info.has_receiver && callee.kind == .selector {
 				method_name := info.name.trim_string_left('main.')
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'method `${method_name}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else if callee.kind == .selector && callee.children_count > 0
 				&& tc.a.child_node(callee, 0).value == 'C' {
 				name_pos := tc.method_call_name_pos(node, callee)
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, token.new_span(name_pos.id, name_pos.offset, node.pos.end))
 			} else {
-				tc.record_warning_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
+				tc.record_error_at(.call_arg_mismatch, 'function `${tc.call_display_name(node)}` must be called from an `unsafe` block', id, node.pos)
 			}
 		}
 		tc.check_call_deprecation(id, node, info)
@@ -8935,6 +9057,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 			if !checked {
 				tc.check_node(base_id)
+				tc.receiver_checked_by_resolve[int(base_id)] = true
 			}
 		}
 		callee_id := tc.a.child(&node, 0)
@@ -9670,14 +9793,34 @@ fn (tc &TypeChecker) is_builtin_hex_receiver(typ &Type) bool {
 		else {}
 	}
 	if clean is Primitive {
-		return prim_c_source_type_id(clean.props, clean.size) in [flat.source_type_u8,
-			flat.source_type_i8, flat.source_type_u16, flat.source_type_i16, flat.source_type_u32,
-			flat.source_type_int, flat.source_type_u64, flat.source_type_i64]
+		return is_custom_integer(clean) || prim_c_source_type_id(clean.props, clean.size) in [
+			flat.source_type_u8,
+			flat.source_type_i8,
+			flat.source_type_u16,
+			flat.source_type_i16,
+			flat.source_type_u32,
+			flat.source_type_int,
+			flat.source_type_u64,
+			flat.source_type_i64,
+		]
 	}
 	return clean is Rune || clean is Char
 }
 
 fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method string) ?CallInfo {
+	if method in ['hex', 'bin', 'str_base'] && is_custom_integer(base_type) {
+		params := if method == 'str_base' {
+			tarr2(base_type, builtin_int_type)
+		} else {
+			tarr1(base_type)
+		}
+		return known_method_call('${unalias_type(base_type).name()}.${method}', params, builtin_string_type)
+	}
+	// Nonstandard widths have no fixed-width builtin hex_full method.
+	// Falling through would resolve a compact receiver to a u8 method.
+	if method == 'hex_full' && is_custom_integer(unwrap_pointer(base_type)) {
+		return none
+	}
 	if !tc.is_builtin_hex_receiver(base_type) || method !in ['hex', 'hex_full'] {
 		return none
 	}
@@ -14509,7 +14652,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			fn_node = tc.a.child_node(fn_node, 0)
 		}
 		recv_id := tc.a.child(fn_node, 0)
-		tc.check_node(recv_id)
+		if int(recv_id) in tc.receiver_checked_by_resolve {
+			tc.receiver_checked_by_resolve.delete(int(recv_id))
+		} else {
+			tc.check_node(recv_id)
+		}
 		recv_type := tc.smartcast_type(recv_id) or {
 			tc.cached_expr_type(recv_id) or { tc.resolve_type(recv_id) }
 		}
@@ -16464,6 +16611,12 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		arg_type := tc.resolve_type(arg_id)
 		tc.pop_scope()
 		if fn_type := fn_type_from_type(arg_type) {
+			if method == 'filter' && arg.kind in [.call, .paren] {
+				if read := tc.filter_factory_it_read(arg_id) {
+					tc.record_error_at(.call_arg_mismatch, 'a filter callback factory cannot use the implicit `it`', read, tc.a.node(read).pos)
+					return true
+				}
+			}
 			if fn_type.return_type is OptionType {
 				tc.record_error_at(.call_arg_mismatch, 'option needs to be unwrapped before using it in map/filter', arg_id, tc.method_call_name_pos(node, callee))
 			}
@@ -16508,6 +16661,29 @@ fn (mut tc TypeChecker) check_builtin_array_call_args(id flat.NodeId, node flat.
 		tc.check_builtin_array_mutable_receiver(receiver_id)
 	}
 	return false
+}
+
+// filter_factory_it_read finds a read that would happen before the filter binds its element.
+fn (tc &TypeChecker) filter_factory_it_read(id flat.NodeId) ?flat.NodeId {
+	node := tc.a.node(id)
+	if node.kind == .ident && node.value == 'it' {
+		return id
+	}
+	if node.kind in [.fn_literal, .lambda_expr] {
+		return none
+	}
+	// A nested array predicate binds its own `it`; its receiver is still evaluated here.
+	count := if node.kind == .call && tc.call_binds_implicit_it(node) {
+		1
+	} else {
+		node.children_count
+	}
+	for i in 0 .. count {
+		if found := tc.filter_factory_it_read(tc.a.child(node, i)) {
+			return found
+		}
+	}
+	return none
 }
 
 fn (tc &TypeChecker) array_dsl_it_method_value(id flat.NodeId) bool {

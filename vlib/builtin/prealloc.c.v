@@ -348,6 +348,17 @@ fn prealloc_stats_add_used(delta i64) {
 	C.v_prealloc_atomic_add_i64(&g_prealloc_used_bytes, delta)
 }
 
+// prealloc_stats_after_bump adds the bytes a bump allocation really moved,
+// including the alignment padding before it. That padding is part of
+// vmemory_block_used(), so leaving it out lets a scope rewind subtract more
+// than was ever added and wrap the live counter.
+@[inline]
+fn prealloc_stats_after_bump(prev &u8, mb &VMemoryBlock) {
+	$if prealloc_stats ? {
+		prealloc_stats_add_used(i64(mb.current) - i64(prev))
+	}
+}
+
 // prealloc_stats_add_block adds `delta` to the live block counter. It is
 // inlined to nothing unless -d prealloc_stats is set.
 @[inline]
@@ -908,6 +919,7 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
+		mut prev := mb.current
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if _unlikely_(remaining < n) {
@@ -915,16 +927,17 @@ fn vmemory_block_malloc_aligned(n int, align int) &u8 {
 				panic('prealloc allocation limit exceeded')
 				return unsafe { nil }
 			}
+			prev = mb.current
 			current = vmemory_align_up(mb.current, align)
 		}
 		res := &u8(current)
 		mb.current = current
 		mb.current += n
+		prealloc_stats_after_bump(prev, mb)
 		$if prealloc_stats ? {
 			mb.mallocs++
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocated_bytes, i64(n))
-			prealloc_stats_add_used(i64(n))
 		} $else {
 			$if trace_prealloc ? {
 				mb.mallocs++
@@ -1827,20 +1840,22 @@ fn vmemory_block_try_malloc_aligned(n int, align int) ?&u8 {
 		$if prealloc_trace_malloc ? {
 			C.fprintf(C.stderr, c'vmemory_block_try_malloc g_memory_block.id: %d, n: %lld align: %d\n', mb.id, n, align)
 		}
+		mut prev := mb.current
 		mut current := vmemory_align_up(mb.current, align)
 		remaining := i64(mb.stop) - i64(current)
 		if remaining < n {
 			mb = vmemory_block_grow(mb, n, align) or { return none }
+			prev = mb.current
 			current = vmemory_align_up(mb.current, align)
 		}
 		res := &u8(current)
 		mb.current = current
 		mb.current += n
+		prealloc_stats_after_bump(prev, mb)
 		$if prealloc_stats ? {
 			mb.mallocs++
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocation_count, 1)
 			C.v_prealloc_atomic_add_i64(&g_prealloc_allocated_bytes, i64(n))
-			prealloc_stats_add_used(i64(n))
 		} $else {
 			$if trace_prealloc ? {
 				mb.mallocs++

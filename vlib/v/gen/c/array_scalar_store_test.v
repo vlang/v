@@ -176,6 +176,8 @@ fn test_checked_scalar_store_has_a_typed_success_path() {
 	helper := scalar_array_helper(generated, 'store')
 	assert helper.contains('->data'), helper
 	assert helper.contains('->len'), helper
+	// A C int would turn 1 << 32 into index zero before checking the length.
+	assert helper.contains('i64 __internal_symbol_scalar_store_index_'), helper
 	assert helper.contains('else { array__set('), helper
 	assert !store.contains('&(i64[]){'), store
 	// Composite and compound-assignment lowering keeps its established helpers.

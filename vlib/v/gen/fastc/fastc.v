@@ -1044,6 +1044,7 @@ fn fastc_bool_types_equal(left []bool, right []bool) bool {
 }
 
 struct FastcLocal {
+	packed_elem u32
 	is_mut       bool
 	is_reference bool
 	// A value local of an `@[heap]` struct uses pointer storage, but expressions
@@ -1128,8 +1129,9 @@ struct FastcExpressionToken {
 	is_storage           bool
 	is_build_metadata    bool
 mut:
-	typ u32
-	lit string
+	packed_elem u32
+	typ         u32
+	lit         string
 }
 
 struct FastcRenderedExpression {
@@ -1522,6 +1524,8 @@ struct FastcEnumInfo {
 	// attrs holds the enum's own attribute texts (`json_as_number`).
 	attrs   []string
 	is_flag bool
+	// backing is the C type of an enum declared `as u8` and the like, or '' for the default.
+	backing string
 }
 
 struct FastcTypeDeclarations {
@@ -1677,26 +1681,30 @@ struct Parser {
 	// word (see fastc_source_scan_flags), so block pre-scans for channel
 	// select statements can be skipped.
 	source_has_select bool = true
+	source_has_packed bool
 	// Every builtin numeric receiver lacks a source-defined arithmetic method.
 	numeric_ops_are_builtin bool
 	primitive_cmps_builtin  bool
 	has_startup_inits       bool
 	has_cleanup_hooks       bool
 mut:
-	uses_pthread_tls     bool
-	translated           bool
-	path                 string
-	source_offset        int
-	source_origins       []FastcSourceOrigin
-	source_line_offset   int
-	source_column_offset int
-	module_name          string
-	imports              map[string]string
-	s                    scanner.Scanner
-	tok                  token.Token
-	lit                  string
-	out                  strings.Builder
-	protos               strings.Builder
+	// escaping_address_locals names the locals of the current function whose address
+	// outlives it (`field: &local`, `return &local`), which live on the heap as in V.
+	escaping_address_locals map[string]bool
+	uses_pthread_tls        bool
+	translated              bool
+	path                    string
+	source_offset           int
+	source_origins          []FastcSourceOrigin
+	source_line_offset      int
+	source_column_offset    int
+	module_name             string
+	imports                 map[string]string
+	s                       scanner.Scanner
+	tok                     token.Token
+	lit                     string
+	out                     strings.Builder
+	protos                  strings.Builder
 	// The prototypes of this file's exported C functions: see FastcUnitLayout.
 	export_prototypes []string
 	// The function definitions of this file, recorded for the reachability
@@ -2283,6 +2291,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		}
 		translated:                    source_file.header.translated
 		source_has_select:             source_file.header.has_select
+		source_has_packed:             fastc_has_packed_attribute(source_file.source)
 		has_startup_inits:             ctx.has_startup_inits
 		has_cleanup_hooks:             ctx.has_cleanup_hooks
 		s:                             scanner.new_scanner(prefs, .normal)
@@ -2974,7 +2983,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	} else if prefs.building_v {
 		gc_heap + c_selfhost_preamble
 	} else {
-		c_preamble + c_collection_runtime
+		c_preamble + c_collection_runtime + fastc_packed_runtime(input_sources, prefs)
 	}
 	hoisted_body := fastc_partition_c_directive_ranges(body_len, body_directive_lines)
 	timer.mark('partition_directives')
@@ -4522,6 +4531,9 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 				text = if g > 0 { units.extern_texts[e] } else { units.define_texts[e] }
 			}
 		}
+		if g > 0 && (text.contains('_IMPL') || text.contains('.c"')) {
+			text = fastc_without_implementation_defines(text)
+		}
 		out.write_string(text)
 	}
 	if units.prototype_start < units.prototype_end && units.prototype_texts.len > 0
@@ -4561,6 +4573,32 @@ fn fastc_render_c_unit(pieces []string, units &FastcUnitLayout, g int, first_uni
 		out.write_string(pieces[k])
 	}
 	return fastc_take_string(mut out)
+}
+
+// fastc_without_implementation_defines drops `#define NAME_IMPL` and `#define
+// NAME_IMPLEMENTATION` lines, which make a single-header library such as sokol_app.h
+// define its functions, and includes of C source files such as `sokol_v_post.c`. Only the
+// first unit defines those functions; the other units see the headers' declarations and
+// link against the first.
+fn fastc_without_implementation_defines(text string) string {
+	mut out := strings.new_builder(text.len)
+	for line in text.split_into_lines() {
+		clean := line.trim_space()
+		if clean.starts_with('#') {
+			directive := clean[1..].trim_left(' \t')
+			if directive.starts_with('define') {
+				name := directive['define'.len..].trim_space().all_before(' ').all_before('\t')
+				if name.ends_with('_IMPL') || name.ends_with('_IMPLEMENTATION') {
+					continue
+				}
+			} else if directive.starts_with('include') && directive.ends_with('.c"') {
+				continue
+			}
+		}
+		out.write_string(line)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // fastc_mono_unit_bytes is roughly how much generic instance code forms one unit.
@@ -5098,10 +5136,10 @@ fn fastc_generate_interface_dispatches(declared_kinds map[u32]FastcDeclaredTypeK
 					continue
 				}
 				receiver_key := candidate_key.all_before_last('.')
+				// Aliases with methods (`strings.Builder`) implement interfaces too.
 				if fastc_declared_kind_value(declared_kinds, receiver_key) in [
 					.interface_,
 					.enum_,
-					.alias_,
 				] || !fastc_declared_kind_exists(declared_kinds, receiver_key) {
 					continue
 				}

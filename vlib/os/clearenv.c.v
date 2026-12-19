@@ -12,7 +12,7 @@ fn C.SetEnvironmentVariableW(name &u16, value &u16) i32
 // clearenv removes all environment variables from the current process.
 // It is safe to call repeatedly, including when the environment is already empty.
 pub fn clearenv() {
-	$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+	$if freestanding && (linux || (macos && amd64)) && !native {
 		fsys_environment_clear()
 	} $else {
 		$if windows {

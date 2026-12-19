@@ -10,11 +10,16 @@ fn is_literal_error(a &flat.FlatAst, node &flat.Node) bool {
 // The payload is never observed on failure, but needs a well-sorted term
 // for the conditional that joins the exits of an expanded call.
 fn (g &Generator) absent(typ Scalar) Value {
+	if typ in [.void, .opaque] { return Value{ typ: typ, present: 'false' } }
 	term := if typ == .boolean { 'false' } else { '(_ bv0 ${g.width(typ)})' }
 	return Value{ typ: typ, term: term, present: 'false' }
 }
 
 fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
+	if node.children_count == 0 && g.return_type == .void {
+		g.check_return(node, Value{ typ: .void, present: 'true' }, state)!
+		return
+	}
 	if node.children_count != 1 { return g.failure(node, 'expected one option or result value') }
 	id := g.a.child(node, 0)
 	expr := g.a.node(id)
@@ -23,7 +28,11 @@ fn (mut g Generator) fallible_return(node &flat.Node, mut state State) ! {
 		g.check_return(node, g.absent(g.return_type), state)!
 		return
 	}
-	value := g.expression(id, mut state)!
+	value := if g.return_type == .opaque {
+		g.forwarded_opaque(id, state) or { g.expression(id, mut state)! }
+	} else {
+		g.expression(id, mut state)!
+	}
 	payload := g.convert_value(node, value, g.return_type, '')!
 	g.check_return(node, Value{ ...payload, present: 'true' }, state)!
 }
@@ -68,25 +77,55 @@ fn (mut g Generator) handle_outcome(node &flat.Node, mut state State) !Value {
 	mut failed := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, negate(value.present)) }
 	success := State{ bindings: state.bindings.clone(), path: g.path_and(state.path, value.present) }
 	if node.value != '' {
-		if node.value != g.return_mode || g.in_defer || handler.kind != .empty || source.kind != .call
-			|| g.a.child_node(source, 0).kind != .ident || g.functions[g.a.child_node(source, 0).value].return_mode != node.value {
-			return g.failure(node, 'propagation requires a matching option or result function')
+		// A failure leaves the current function with a failure, whatever the
+		// callee; V's checker validates the combination of `?` and `!`.
+		if g.return_mode == '' || g.in_defer || handler.kind != .empty || source.kind != .call {
+			return g.failure(node, 'propagation requires an option or result function')
 		}
 		g.check_return(node, g.absent(g.return_type), failed)!
 		state.path = success.path
 		return payload
 	}
-	if handler.kind != .block || handler.children_count != 1 {
+	if handler.kind != .block || (handler.children_count != 1 && payload.typ != .void) {
 		return g.failure(handler, 'expected one fallback expression or return')
 	}
 	g.reject_error_access(g.a.child(node, 1))!
+	if payload.typ == .void {
+		// A handler of a call without a payload is a statement block.
+		g.statements(g.a.children_of(handler), mut failed)!
+		g.merge_states(node, value.present, success, failed, mut state)!
+		return Value{ typ: .void }
+	}
 	if g.a.child_node(handler, 0).kind == .return_stmt {
 		g.statement(g.a.child(node, 1), mut failed)!
 		state.path = success.path
 		return payload
 	}
+	if payload.typ == .opaque {
+		// The fallback must itself be an unmodeled value, such as a forwarded one.
+		inner := g.a.child_node(handler, 0)
+		if inner.kind != .expr_stmt || inner.children_count != 1 {
+			return g.failure(handler, 'expected an unmodeled fallback value')
+		}
+		g.forwarded_opaque(g.a.child(inner, 0), failed) or {
+			fallback := g.expression(g.a.child(inner, 0), mut failed)!
+			if fallback.typ != .opaque {
+				return g.failure(handler, 'expected an unmodeled fallback value')
+			}
+			fallback
+		}
+		g.merge_states(node, value.present, success, failed, mut state)!
+		return Value{ typ: .opaque }
+	}
 	fallback := g.value_branch(g.a.child(node, 1), mut failed)!
 	other := g.convert_value(node, fallback, payload.typ, '')!
 	g.merge_states(node, value.present, success, failed, mut state)!
+	if payload.typ in [.text, .array] {
+		if payload.typ == .array && (other.element_type != payload.element_type
+			|| other.fixed_length != payload.fixed_length) {
+			return g.failure(node, 'fallback array shape does not match the payload')
+		}
+		return g.merge_sequence(node, value.present, payload, other)
+	}
 	return g.define('(ite ${value.present} ${payload.term} ${other.term})', payload.typ)
 }

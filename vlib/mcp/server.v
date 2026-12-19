@@ -2348,7 +2348,9 @@ fn (s &Server) template_handler_for(uri string) ?ResourceTemplateHandler {
 	templates.sort()
 	for template in templates {
 		if uri_matches_template(template, uri) {
-			return s.resource_template_handlers[template]
+			if handler := s.resource_template_handlers[template] {
+				return handler
+			}
 		}
 	}
 	return none

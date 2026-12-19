@@ -4424,6 +4424,242 @@ fn main() {
 	assert filter_result.exit_code == 0, filter_result.output
 }
 
+fn test_borrowed_drop_field_conversion_is_rejected() {
+	v_bin := ownership_compiler
+	// An interface init or alias conversion copies its source into a new owner.
+	// Copying a borrowed Drop field must be rejected like any other by-value use
+	// instead of creating a second owner that double frees.
+	alias_cast := run_ownership_check(v_bin, 'borrowed_drop_alias_cast', '
+type Alias = Resource
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+struct Holder {
+	r Resource
+}
+
+fn make_alias(h &Holder) Alias {
+	return Alias(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_alias(&h)
+}
+')
+	assert alias_cast.exit_code != 0
+	assert alias_cast.output.contains('cannot copy borrowed'), alias_cast.output
+
+	interface_cast := run_ownership_check(v_bin, 'borrowed_drop_interface_cast', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn make_runner(h &Holder) Runner {
+	return Runner(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_runner(&h)
+}
+')
+	assert interface_cast.exit_code != 0
+	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
+}
+
+fn test_ownership_spawn_handle_outlives_borrowed_local() {
+	v_bin := ownership_compiler
+	fail := run_ownership_check(v_bin, 'spawn_handle_outlives_borrowed_local', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	_ = h
+	println(x)
+}
+')
+	assert fail.exit_code != 0
+	assert fail.output.contains('thread handle `h` outlives borrowed local `x`; call `h.wait()` first'), fail.output
+
+	ok := run_ownership_check(v_bin, 'spawn_handle_joined_before_local', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	println(h.wait())
+	println(x)
+}
+')
+	assert ok.exit_code == 0, ok.output
+
+	passed := run_ownership_check(v_bin, 'spawn_handle_passed_to_joiner', '
+fn read(p &int) int {
+	return *p
+}
+
+fn join(h thread int) int {
+	return h.wait()
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	println(join(h))
+	println(x)
+}
+')
+	assert passed.exit_code == 0, passed.output
+
+	renamed := run_ownership_check(v_bin, 'spawn_handle_renamed_and_joined', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	g := h
+	println(g.wait())
+	println(x)
+}
+')
+	assert renamed.exit_code == 0, renamed.output
+
+	appended := run_ownership_check(v_bin, 'spawn_handle_appended_and_joined', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	mut threads := []thread int{}
+	threads << h
+	println(threads.wait())
+	println(x)
+}
+')
+	assert appended.exit_code == 0, appended.output
+
+	captured := run_ownership_check(v_bin, 'spawn_handle_captured_and_joined', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	f := fn [h] () {
+		println(h.wait())
+	}
+	f()
+	k := spawn read(unsafe { &x })
+	g := fn [k] () int {
+		return k.wait()
+	}
+	println(g())
+	println(x)
+}
+')
+	assert captured.exit_code == 0, captured.output
+
+	inner := run_ownership_check(v_bin, 'spawn_handle_outlives_inner_local', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	{
+		y := 2
+		t := spawn read(unsafe { &y })
+		_ = t
+	}
+	println(1)
+}
+')
+	assert inner.exit_code != 0
+	assert inner.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), inner.output
+}
+
+fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
+	v_bin := ownership_compiler
+	// The clone-or-reject rule for an interface cast applies to the concrete source
+	// type: a borrowed struct that can be cloned is cloned before it is boxed.
+	code := '
+interface Shape {
+	area() int
+}
+
+struct Rect {
+	name string
+	w    int
+}
+
+fn (r Rect) area() int {
+	return r.w
+}
+
+struct Holder {
+	r Rect
+}
+
+fn get_shape(h &Holder) Shape {
+	return Shape(h.r)
+}
+
+fn main() {
+	h := Holder{
+		r: Rect{
+			name: "r".repeat(4)
+			w:    8
+		}
+	}
+	s := get_shape(&h)
+	println(s.area())
+	if s is Rect {
+		println(s.name)
+	}
+	println(h.r.name)
+}
+'
+	for name, result in {
+		'borrowed_cloneable_interface_cast_ownership': run_ownership_check(v_bin,
+			'borrowed_cloneable_interface_cast_ownership', code)
+		'borrowed_cloneable_interface_cast_autofree':  run_autofree_check(v_bin,
+			'borrowed_cloneable_interface_cast_autofree', code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
+	}
+}
+
 fn test_borrowed_drop_field_value_receiver_is_rejected() {
 	v_bin := ownership_compiler
 	res := run_ownership_check(v_bin, 'borrowed_drop_value_receiver', '

@@ -1272,8 +1272,7 @@ fn (g &Parser) render_raw_expression_tokens_impl(tokens []FastcExpressionToken, 
 				item.lit
 			} else if previous == .dot {
 				fastc_c_identifier(item.lit)
-			} else if previous == .comma && fastc_is_removed_integer_name(item.lit)
-				&& fastc_token_is_offsetof_member(tokens, i) {
+			} else if previous == .comma && fastc_token_is_offsetof_member(tokens, i) {
 				fastc_c_identifier(item.lit)
 			} else {
 				g.resolved_expression_name(item.lit, previous)
@@ -1330,7 +1329,7 @@ fn (g &Parser) render_raw_expression_tokens_impl(tokens []FastcExpressionToken, 
 	return g.render_enum_alias_member_references(tokens, fastc_take_string(mut result))
 }
 
-// __offsetof's second argument names a field even when a local has the same name.
+// __offsetof's second argument names a field even when a local or function has its name.
 // Raw rendering is also used for nested calls and array elements, after the
 // streaming expression reader has already resolved the field correctly.
 fn fastc_token_is_offsetof_member(tokens []FastcExpressionToken, index int) bool {

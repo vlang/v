@@ -17,7 +17,7 @@ mut:
 
 // bound_address returns the host:port a UDP socket is bound to.
 fn bound_address(conn &net.UdpConn) string {
-	return net.addr_from_socket_handle(conn.sock.handle).str()
+	return net.addr_from_socket_handle(conn.sock.handle) or { panic(err) }.str()
 }
 
 fn split_host_port(address string) (string, int) {

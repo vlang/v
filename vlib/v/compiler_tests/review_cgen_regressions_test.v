@@ -459,7 +459,7 @@ fn c_output_arguments_and_power_assignments_fixtures() []ReviewCgenCase {
 fn main() {
 	mut first := []int{len: 1}
 	mut second := []int{len: 1}
-	C.sscanf(c'4 2', c'%d %d', first.data, second.data)
+	unsafe { C.sscanf(c'4 2', c'%d %d', first.data, second.data) }
 	println(int_str(first[0] + second[0]))
 }
 ", '6'},
