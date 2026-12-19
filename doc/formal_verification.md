@@ -562,9 +562,9 @@ stay unread. Methods of opaque values and struct fields, such as `b.timer.stop()
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.
-The value is checked first. A local that it points to, or an array that shares its buffer,
-escapes and gets a fresh value after any later call that receives an opaque value. Any other
-read or write of an opaque value skips the function.
+The value is checked first; a map or handle cannot become opaque. A local that it points to,
+or an array that shares its buffer, escapes. Any other read or write of an opaque value skips
+the function.
 
 A function whose result type is outside the subset is checked too. Its return expressions are
 evaluated with their obligations and must produce an opaque value, such as the result of an
@@ -620,13 +620,22 @@ field and write through it, and any callee can hand a pointer to C code.
   or local whose memory an earlier call received; all of them get fresh values.
 - Arrays that share a buffer, as after `c := b`, get the same fresh value.
 - Local maps, channel and thread handles cannot be passed.
+- An array or string result cannot share storage with a mutable local, such as an argument
+  `buf` or `&buf[0]`. A result of a call with such arguments gets a fresh value with the
+  locals it can alias.
 
-C code must not keep a pointer after it returns. A checked function that can write memory
-it shares with its caller, by passing it to such a call, has the same effects on its
-caller's arguments. A call with reference parameters to a
-checked function is expanded, also without a result, and the callee's view of each target is
-written back; when it returns an array, a string or an opaque value it is not expanded and
-the targets get fresh values. Passing one local by reference twice is skipped.
+A local escapes when a call receives its address or buffer, or when a cast or an opaque
+field takes it, and so does `s` after `s.str` or `a` after `a.data`. Code that is not seen can
+keep the pointer, so every escaped local gets a fresh value after every later abstract call,
+even one without arguments; a string keeps its length. A checked function that can write
+memory it shares with its caller, by passing it to such a call, has the same effects on its
+caller's arguments. One that lets an argument escape, or calls code that is not seen, makes
+the caller's arguments escape or refreshes the caller's escaped locals.
+
+A call with reference parameters to a checked function is expanded, also without a result,
+and the callee's view of each target is written back; when it returns an array, a string or
+an opaque value it is not expanded and the targets get fresh values. Passing one local by
+reference twice is skipped.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the
