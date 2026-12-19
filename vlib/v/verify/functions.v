@@ -154,13 +154,16 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		}
 	}
 	if parameters.any(it.is_mut) {
-		// Two `mut` parameters, or a `mut` and a `&` parameter, can name the same
-		// caller object, so updates through one would be invisible in the other.
-		// An immutable array parameter can share a `mut` array's buffer.
-		if parameters.filter(it.is_mut).len > 1 || parameters.any(it.typ == .reference)
-			|| (parameters.any(it.is_mut && it.typ == .array)
-				&& parameters.filter(it.typ == .array).len > 1) {
-			return g.failure(node, 'a mut parameter beside another mut or reference parameter can alias it')
+		// Two `mut` parameters, or a `mut` and a `&` parameter, can name
+		// overlapping caller memory, so updates through one would be invisible
+		// in the other. An immutable array parameter can share a `mut` array's
+		// buffer.
+		for i, first in parameters {
+			for second in parameters[i + 1..] {
+				if (first.is_mut || second.is_mut) && g.parameters_may_alias(first, second) {
+					return g.failure(node, 'a mut parameter beside another mut or reference parameter can alias it')
+				}
+			}
 		}
 		if requires.len + ensures.len + return_bindings.len != 0 {
 			return g.failure(node, 'mut parameters do not support contracts or named returns')
@@ -830,4 +833,97 @@ fn (g &Generator) has_element_address_argument(function Function, argument_ids [
 		}
 	}
 	return false
+}
+
+// parameters_may_alias reports whether two parameters, one of them `mut`, can
+// share memory that both model. Struct values only overlap with their own type
+// or a nested struct, fixed array or scalar field; dynamic arrays only with
+// arrays of the same element type. Unmodeled parts are never read, so overlap
+// with them does not matter, and V's types rule out other sharing.
+fn (g &Generator) parameters_may_alias(first Parameter, second Parameter) bool {
+	if first.typ == .opaque || second.typ == .opaque { return false }
+	// A `mut` scalar parameter names a scalar of the caller, like a reference.
+	a := scalar_as_reference(first)
+	b := scalar_as_reference(second)
+	if !a.is_mut && !b.is_mut { return false }
+	// An immutable struct or scalar parameter is a copy.
+	if !a.is_mut && a.typ !in [.reference, .array] { return false }
+	if !b.is_mut && b.typ !in [.reference, .array] { return false }
+	return g.region_contains(a, b) || g.region_contains(b, a)
+}
+
+// region_contains reports whether the memory `outer` names can contain the
+// memory `inner` names.
+fn (g &Generator) region_contains(outer Parameter, inner Parameter) bool {
+	outer_record := if outer.typ == .record {
+		outer.record_name
+	} else if outer.typ == .reference && outer.element_type == .record {
+		outer.record_name
+	} else {
+		''
+	}
+	if outer.typ == .array && inner.typ == .array {
+		return outer.element_type == inner.element_type
+	}
+	if outer.typ == .array && inner.typ == .reference {
+		return outer.element_type == inner.element_type
+	}
+	if outer_record == '' {
+		if outer.typ == .reference && inner.typ == .reference {
+			return outer.element_type == inner.element_type
+				&& outer.record_name == inner.record_name
+		}
+		return false
+	}
+	inner_record := if inner.typ == .record || (inner.typ == .reference
+		&& inner.element_type == .record) {
+		inner.record_name
+	} else {
+		''
+	}
+	if inner_record != '' && inner_record == outer_record { return true }
+	for leaf in g.record_leaves(outer_record, '', 0) {
+		field := leaf.field
+		if inner_record != '' && leaf.key.contains('.') {
+			// A nested struct of the inner type is a prefix of a leaf key.
+			if g.record_has_nested(outer_record, inner_record, 0) { return true }
+		}
+		match inner.typ {
+			.array {
+				if field.typ == .array && field.element_type == inner.element_type
+					&& field.fixed_length == inner.fixed_length {
+					return true
+				}
+			}
+			.reference {
+				if inner.element_type != .record && field.typ == inner.element_type {
+					return true
+				}
+			}
+			else {}
+		}
+	}
+	return false
+}
+
+fn (g &Generator) record_has_nested(outer string, inner string, depth int) bool {
+	if depth > 8 || outer !in g.structs { return false }
+	for _, field in g.structs[outer] {
+		if field.typ == .record && (field.record_name == inner
+			|| g.record_has_nested(field.record_name, inner, depth + 1)) {
+			return true
+		}
+	}
+	return false
+}
+
+fn scalar_as_reference(parameter Parameter) Parameter {
+	if parameter.is_mut && (parameter.typ.is_scalar() || parameter.typ.is_float()) {
+		return Parameter{
+			...parameter
+			typ:          .reference
+			element_type: parameter.typ
+		}
+	}
+	return parameter
 }

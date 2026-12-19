@@ -120,6 +120,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	array := binding.value
+	// Each iteration reads the array's current contents: a call in the body
+	// can write its buffer, as V reads the element on every iteration.
+	saved_owner := g.loop_array_owner
+	g.loop_array_owner = owner.value
+	defer { g.loop_array_owner = saved_owner }
 	mut index_name := ''
 	mut element_name := key
 	if value_id != flat.empty_node {
@@ -212,10 +217,29 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	if key !in ['', '_'] {
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
 	}
+	owner := g.loop_array_owner
 	if element !in ['', '_'] {
-		state.bindings[element] = Binding{ value: g.read_element(node, array, index) }
+		current := if owner != '' {
+			state.bindings[owner] or { Binding{ value: array } }.value
+		} else {
+			array
+		}
+		if current.length != array.length {
+			return g.failure(node, 'the iterated array can change its length in the loop')
+		}
+		state.bindings[element] = Binding{ value: g.read_element(node, current, index) }
 	}
+	// Nested loops over other arrays name their own array.
+	g.loop_array_owner = ''
 	g.statements(body, mut state)!
+	g.loop_array_owner = owner
+	if owner != '' {
+		if after := state.bindings[owner] {
+			if after.value.length != array.length {
+				return g.failure(node, 'the iterated array can change its length in the loop')
+			}
+		}
+	}
 	// A new scope is entered on every iteration; only outer assignments
 	// survive. Continue snapshots rejoin the next iteration, while breaks
 	// are kept separate until after the entire loop.
