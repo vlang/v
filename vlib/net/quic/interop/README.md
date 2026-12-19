@@ -6,8 +6,9 @@ check the implementation against itself, while interop checks it against
 someone else's QUIC/HTTP/3 stack.
 
 **Current state: the local half runs; independent peers are surveyed and
-skipped.** `net.quic` has a client (`dial`) only -- server support is a later
-PR -- so a peer can currently act only as a *server*. Peer orchestration is
+skipped.** `net.quic` has a client connection (`dial`) only. The server side
+of the TLS 1.3 handshake has landed (#35054), but there is no server `Conn`
+yet, so a peer can currently act only as a *server*. Peer orchestration is
 deliberately not wired until there is a server side to test against clients
 too, and until a peer can be validated on a machine that has one.
 
@@ -73,22 +74,12 @@ future server side.
 `node` and `openssl` are detected only to explain why they are *not* peers:
 Node has no built-in HTTP/3 server, and `openssl s_server` has no QUIC support.
 
-## Machine survey (Windows, 2026-12-19)
+## Peer availability
 
-Reported by `run_interop.vsh --list` on this machine:
-
-- `curl` 8.22.0 (Schannel) -- **no HTTP3 feature**, so `--http3` is unavailable.
-- nghttp3 / ngtcp2 tools -- **not installed**.
-- quiche -- **not installed**.
-- `docker` 29.8.2 daemon running, with `caddy:2-alpine` cached (Caddy can serve
-  HTTP/3). Not used by default: the default path must not require docker.
-- `node` v24.18.1 -- no built-in HTTP/3 server.
-- `python` 3.14.6 -- **aioquic not installed** (`pip install` needs network).
-- `openssl` 3.6.3 -- not a QUIC/HTTP3 peer.
-
-So on this machine there is **no independent peer that can be run without
-network access**: the local part is the whole default run, and this is the
-documented gap.
+`run_interop.vsh --list` reports which peers are installed on the current
+machine. A peer that is missing, or that would need network access to install
+(e.g. `pip install aioquic`, pulling a docker image), is skipped; the local part
+is then the whole default run.
 
 ## Remaining work
 
@@ -96,7 +87,7 @@ documented gap.
   start it on loopback, pass its CA PEM to the client, run a `GET /`, assert the
   response. Needs `-d http3` for the `net.http` path or a direct
   `quic.H3Conn` driver.
-- Add the reverse direction (peer clients against the V server) when server
-  support lands.
+- Add the reverse direction (peer clients against the V server) once a server
+  `Conn` exists on top of the server TLS 1.3 handshake.
 - Optional CI job once a pinned peer binary can be fetched and checksummed,
   following the h2spec workflow's "pinned, never `@latest`" rule.
