@@ -4949,7 +4949,12 @@ fn (mut tc TypeChecker) ownership_prescan_returns_local_array(fn_node flat.Node)
 		child := tc.a.child_node(&fn_node, i)
 		if child.kind == .decl_assign && child.children_count == 2
 			&& tc.ownership_expr_names_local(tc.a.child(child, 0), result.value) {
-			rhs := tc.a.child(child, 1)
+			mut rhs := tc.a.child(child, 1)
+			// A cast to an alias of the array (`Columns([]Column{})`) is the same array.
+			rhs_node := tc.a.node(tc.ownership_unwrap_expr(rhs))
+			if rhs_node.kind == .cast_expr && rhs_node.children_count == 1 {
+				rhs = tc.a.child(rhs_node, 0)
+			}
 			if declared || tc.a.node(rhs).kind !in [.array_init, .array_literal]
 				|| !tc.ownership_array_uses_only_append(*tc.a.node(rhs), result.value, false) {
 				return false
@@ -5122,14 +5127,78 @@ fn (mut tc TypeChecker) ownership_prescan_appended_value_is_fresh(id flat.NodeId
 			for i in 1 .. node.children_count {
 				field := tc.a.child_node(node, i)
 				if field.kind != .field_init || field.children_count != 1
-					|| !tc.ownership_prescan_fresh_array_element(tc.a.child(field, 0), loop_types) {
+					|| !tc.ownership_prescan_appended_field_is_fresh(tc.a.child(field, 0), loop_values, loop_types) {
 					return false
 				}
 			}
 			return true
 		}
 	}
+	if node.kind == .struct_init && unalias_type(tc.resolve_type(id)) is Struct {
+		for i in 0 .. node.children_count {
+			field := tc.a.child_node(node, i)
+			if field.kind != .field_init || field.children_count != 1
+				|| !tc.ownership_prescan_appended_field_is_fresh(tc.a.child(field, 0), loop_values, loop_types) {
+				return false
+			}
+		}
+		return true
+	}
 	return tc.ownership_prescan_fresh_array_element(id, loop_types)
+}
+
+// ownership_prescan_appended_field_is_fresh reports whether the value of a field of a struct
+// literal that is appended is new storage: a fresh value, a loop binding, a field of a
+// loop binding or of a local, or an `if` whose branches are all one of these. A struct
+// literal moves a loop binding, and clones a field that it does not move (see
+// clone_borrowed_storage_projection).
+fn (mut tc TypeChecker) ownership_prescan_appended_field_is_fresh(id flat.NodeId, loop_values []string, loop_types map[string]Type) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	node := tc.a.node(clean_id)
+	if node.kind == .if_expr {
+		if node.children_count < 3 {
+			return false
+		}
+		then_tail := tc.branch_tail_expr_id(tc.a.child(node, 1))
+		else_id := tc.a.child(node, 2)
+		else_tail := if tc.valid_node_id(else_id) && tc.a.node(else_id).kind == .if_expr {
+			else_id
+		} else {
+			tc.branch_tail_expr_id(else_id)
+		}
+		return tc.valid_node_id(then_tail) && tc.valid_node_id(else_tail)
+			&& tc.ownership_prescan_appended_field_is_fresh(then_tail, loop_values, loop_types)
+			&& tc.ownership_prescan_appended_field_is_fresh(else_tail, loop_values, loop_types)
+	}
+	if node.kind == .ident && node.value in loop_values {
+		return true
+	}
+	if tc.ownership_prescan_is_projection(clean_id, loop_types) {
+		root := tc.ownership_prescan_projection_root(clean_id)
+		if root in loop_values || root in loop_types {
+			return true
+		}
+	}
+	if node.kind == .struct_init {
+		return tc.ownership_prescan_appended_value_is_fresh(clean_id, loop_values, loop_types)
+	}
+	return tc.ownership_prescan_fresh_array_element(clean_id, loop_types)
+}
+
+// ownership_prescan_projection_root is the name that the projection `a.b[i].c` starts at.
+fn (tc &TypeChecker) ownership_prescan_projection_root(id flat.NodeId) string {
+	mut cur := tc.ownership_unwrap_expr(id)
+	for tc.valid_node_id(cur) {
+		node := tc.a.node(cur)
+		if node.kind == .ident {
+			return node.value
+		}
+		if node.kind !in [.selector, .index] || node.children_count == 0 {
+			return ''
+		}
+		cur = tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	}
+	return ''
 }
 
 // ownership_prescan_if_guard_fresh_binding returns the binding of `if v := f() {`. Autofree
@@ -6065,7 +6134,13 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_array_element(id flat.NodeId, lo
 			}
 		}
 	}
-	typ := local_types[tc.ownership_expr_ident_name(id)] or { tc.resolve_type(id) }
+	// A field of a local (`o.typ`) is typed from the local, because the scopes of
+	// the parameters do not exist yet.
+	typ := local_types[tc.ownership_expr_ident_name(id)] or {
+		tc.ownership_prescan_field_chain_type(tc.ownership_unwrap_expr(id), local_types) or {
+			tc.resolve_type(id)
+		}
+	}
 	return typ !is Unknown && !tc.ownership_type_requires_destruction(typ)
 }
 
