@@ -3609,7 +3609,8 @@ fn (t &Transformer) type_needs_semantic_eq(typ_id u32) bool {
 	}
 	if t.is_fixed_array_type(clean_id) {
 		elem_type := fixed_array_elem_type(clean_id)
-		return elem_type != 0 && t.type_needs_semantic_eq(elem_type)
+		return elem_type != 0 && (is_float_type(t.normalize_type_alias(elem_type))
+			|| t.type_needs_semantic_eq(elem_type))
 	}
 	if t.is_optional_type_name(clean_id) || t.is_interface_type(clean_id) {
 		return true
