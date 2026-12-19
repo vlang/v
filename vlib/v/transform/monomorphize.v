@@ -5514,8 +5514,12 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 // spellings are bare as well: `datatypes.Set[int].add` is also `Set[int].add` and
 // `Set_int__add`, which name `main.Set[int].add` when the program has its own `Set`.
 fn specialization_name_is_bare_module_spelling(module string, name string, qname string) bool {
-	if !qualifies_names(module) || name == qname { return false }
-	return !name.starts_with('${module}.') && !name.starts_with('${c_name(module)}__')
+	if !qualifies_names(module) || name == qname || name.starts_with('${module}.') { return false }
+	// A lowered operator puts its namespace before the receiver's module.
+	if name.starts_with(naming.operator_method_c_prefix) {
+		return !name.starts_with('${naming.operator_method_c_prefix}${c_name(module)}__')
+	}
+	return !name.starts_with('${c_name(module)}__')
 }
 
 fn (mut t Transformer) specialized_fn_return_type_text(decl GenericFnDecl, args_ids []u32) u32 {

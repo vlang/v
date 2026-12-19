@@ -21,6 +21,15 @@ fn test_generic_method_receiver_index_separates_modules_and_preserves_order() {
 	assert beta.map(it.key) == ['beta.Box.first']
 }
 
+fn test_generic_operator_specializations_keep_only_module_qualified_c_names() {
+	for op in ['[]', '[]=', '+'] {
+		bare := 'Box[int].${op}'
+		qualified := 'pkg.boxes.${bare}'
+		assert !specialization_name_is_bare_module_spelling('pkg.boxes', c_name(qualified), qualified)
+		assert specialization_name_is_bare_module_spelling('pkg.boxes', c_name(bare), qualified)
+	}
+}
+
 fn test_generic_declaration_index_preserves_appended_templates_and_erasure() {
 	path := os.join_path(os.vtmp_dir(), 'generic_decl_index_${os.getpid()}.v')
 	os.write_file(path, 'module source\nstruct Box[T] { value T }\ntype Choice[T] = T | string\n')!
