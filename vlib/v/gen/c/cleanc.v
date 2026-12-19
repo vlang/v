@@ -30572,6 +30572,12 @@ fn integer_sign_kind(typ types.Type) int {
 	if typ is types.Primitive && typ.props.has(.integer) {
 		return if typ.props.has(.unsigned) { 1 } else { -1 }
 	}
+	if typ is types.USize || typ is types.Rune {
+		return 1
+	}
+	if typ is types.ISize {
+		return -1
+	}
 	return 0
 }
 
