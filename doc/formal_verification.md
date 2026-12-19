@@ -553,12 +553,17 @@ an unsupported struct, is opaque. A function that never reads or writes it is ch
 it can pass an opaque value on to an opaque parameter of a call, copy it to a new local or
 return it. Literals leave opaque fields at their defaults.
 
-A few reads of an opaque value give a fresh value of the declared type, unrelated to any
-other read: `.len` of an array, map or string, a comparison with `nil`, `key in m` for a
-map or array, and an integer, Boolean or float field of its struct type, as in `list.count`
-for a generic `List[T]`. Union fields, promoted fields of embedded structs and enum fields
+A few reads of an opaque value give a fresh value of the declared type: `.len` of an array,
+map or string, a comparison with `nil`, `key in m` for a map or array, and an integer,
+Boolean or float field of its struct type, as in `list.count` for a generic `List[T]`. An
+opaque dynamic array of builtin scalars, such as a field `buf []u8`, reads as an array, so
+`b.buf[i]` is checked against `b.buf.len`. Reads of one path agree until the next call or
+write that can change memory, such as an element or field assignment or an append; each
+loop iteration starts over. Union fields, promoted fields of embedded structs and enum fields
 stay unread. Methods of opaque values and struct fields, such as `b.timer.stop()` or
-`m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values.
+`m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
+methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and
+an element of `[]string` is a string of unknown bytes.
 
 A value can also become opaque: a cast to a pointer or another unmodeled type, such as
 `voidptr(&x)`, an initializer of an opaque field and `items << value` on an opaque array.

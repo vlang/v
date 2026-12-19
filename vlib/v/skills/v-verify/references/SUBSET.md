@@ -77,8 +77,9 @@ A parameter, field, result or array element of a type outside the subset is
 opaque. The function is checked while it only stores, returns or forwards that
 value; arrays of opaque elements keep their length. The `.len` of an opaque
 array, map or string, a `nil` comparison, `key in m` and a scalar field of an
-opaque struct are fresh values, unrelated to other reads: `size` and `empty`
-below are checked. A `mut` struct or scalar
+opaque struct are fresh values; reads of one path agree until the next call or
+write. `size` and `empty` below are checked, and `top` proves its index is in
+bounds. `has` and `all` of `@[flag]` enums are exact. A `mut` struct or scalar
 array parameter is a mutable local of the function's own proof; a caller's
 variable gets a fresh value after the call. Rune literals compare and match as
 character constants. Here all three functions are checked; `fill` proves its
@@ -107,6 +108,17 @@ fn size(s Stack[int]) int {
 
 fn empty(s Stack[int]) bool {
 	return s.count == 0
+}
+
+struct Bytes {
+	data []u8
+}
+
+fn top(b Bytes) u8 {
+	if b.data.len == 0 {
+		return 0
+	}
+	return b.data[b.data.len - 1]
 }
 
 fn fill(mut buf [8]u8, names []string) {

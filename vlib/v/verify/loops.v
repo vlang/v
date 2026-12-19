@@ -226,6 +226,9 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	g.loop_frames << LoopFrame{ active: true }
 	defer { g.loop_frames.delete_last() }
 	outer_names := state.bindings.keys()
+	// Each iteration binds new values to the loop variables, which can root
+	// snapshot paths such as `x.buf`.
+	g.memory_epoch++
 	if key !in ['', '_'] {
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
 	}
