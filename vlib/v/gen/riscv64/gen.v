@@ -112,7 +112,6 @@ pub fn (mut g Gen) gen() {
 	for fi in 0 .. g.m.funcs.len {
 		g.gen_func(fi)
 	}
-	g.gen_post_pass()
 }
 
 fn (g &Gen) text_offset() int {
@@ -302,24 +301,8 @@ fn rv_max_int(a int, b int) int {
 	return if a > b { a } else { b }
 }
 
-// generate pre pass output for riscv64.
-
+// gen_pre_pass assigns each symbol the offset of its actual initial data.
 fn (mut g Gen) gen_pre_pass() {
-	mut data_offset := u64(0)
-	for gi in 0 .. g.m.globals.len {
-		if g.m.globals[gi].linkage == .external {
-			continue
-		}
-		data_offset = (data_offset + 7) & ~u64(7)
-		g.elf.add_symbol(libc_name(g.m.globals[gi].name), data_offset, false, 2)
-		size := g.m.type_size(g.m.globals[gi].typ)
-		data_offset += u64(if size > 0 { size } else { 8 })
-	}
-}
-
-// generate post pass output for riscv64.
-
-fn (mut g Gen) gen_post_pass() {
 	// `C._wyp` is a generated C constant, not a libc symbol. Native builds must
 	// materialize it themselves because map hashing refers to it through SSA.
 	g.elf.add_symbol('_wyp', u64(g.elf.data_data.len), false, 2)
@@ -330,17 +313,26 @@ fn (mut g Gen) gen_post_pass() {
 		binary.little_endian_put_u64(mut bytes, secret)
 		g.elf.data_data << bytes
 	}
-	for gi in 0 .. g.m.globals.len {
-		if g.m.globals[gi].linkage == .external {
+	for gvar in g.m.globals {
+		if gvar.linkage == .external {
 			continue
 		}
 		for g.elf.data_data.len % 8 != 0 {
 			g.elf.data_data << 0
 		}
-		size := g.m.type_size(g.m.globals[gi].typ)
+		g.elf.add_symbol(libc_name(gvar.name), u64(g.elf.data_data.len), false, 2)
+		if gvar.initial_data.len > 0 {
+			g.elf.data_data << gvar.initial_data
+			continue
+		}
+		size := g.m.type_size(gvar.typ)
 		actual := if size > 0 { size } else { 8 }
-		for _ in 0 .. actual {
-			g.elf.data_data << 0
+		for i in 0 .. actual {
+			if gvar.is_constant && i < 8 {
+				g.elf.data_data << u8(u64(gvar.initial_value) >> (8 * i))
+			} else {
+				g.elf.data_data << 0
+			}
 		}
 	}
 }
@@ -589,24 +581,9 @@ fn (mut g Gen) reserve_value_stack_slot(val_id int, current_offset int) int {
 
 // ==================== Frame helpers ====================
 
-// rv_load_frame_const loads a non-negative byte count into `reg` (lui/addi
-// ladder; large values fall back to load_imm64).
+// rv_load_frame_const loads the frame size using the ordinary immediate encoder.
 fn (mut g Gen) rv_load_frame_const(reg int, val i64) {
-	if val <= 2047 {
-		g.emit32(rv_addi(reg, rv_reg_zero, int(val)))
-		return
-	}
-	if val >= 0 && val < 0x80000000 {
-		mut hi := (val + 0x800) >> 12
-		if hi >= i64(1) << 19 {
-			hi -= i64(1) << 20
-		}
-		lo := val - (hi << 12)
-		g.emit32(rv_lui(reg, u32(hi)))
-		g.emit32(rv_addi(reg, reg, int(lo)))
-		return
-	}
-	g.load_imm64(reg, val)
+	g.emit_mov_imm(reg, val)
 }
 
 // emit_stack_save stores `reg` at sp-relative offset `off` (prologue only,
@@ -665,6 +642,53 @@ fn (g &Gen) is_zero_const(val_id int) bool {
 	return val.kind == .constant && parse_rv_int(val.name) == 0
 }
 
+// emit_store_chunk copies the low bytes of a register to an aggregate.
+// Only stack slots have word padding. A field can end in the middle of a word.
+fn (mut g Gen) emit_store_chunk(src int, base int, off int, remaining int) {
+	if remaining >= 8 {
+		g.emit_store_reg_offset(src, rv_reg_t5, base, off)
+		return
+	}
+	mut addr := base
+	mut disp := off
+	if off + remaining > 2048 {
+		g.emit_mov_imm(rv_reg_t5, i64(off))
+		g.emit32(rv_add(rv_reg_t5, base, rv_reg_t5))
+		addr = rv_reg_t5
+		disp = 0
+	}
+	for i in 0 .. remaining {
+		if i == 0 || src == rv_reg_zero {
+			g.emit32(rv_sb(src, addr, disp + i))
+		} else {
+			g.emit32(rv_srli(rv_reg_t3, src, 8 * i))
+			g.emit32(rv_sb(rv_reg_t3, addr, disp + i))
+		}
+	}
+}
+
+// emit_load_chunk zero-pads a partial word without reading beyond the source.
+fn (mut g Gen) emit_load_chunk(dst int, base int, off int, remaining int) {
+	if remaining >= 8 {
+		g.emit_load_reg_offset(dst, rv_reg_t5, base, off)
+		return
+	}
+	mut addr := base
+	mut disp := off
+	if off + remaining > 2048 {
+		g.emit_mov_imm(rv_reg_t5, i64(off))
+		g.emit32(rv_add(rv_reg_t5, base, rv_reg_t5))
+		addr = rv_reg_t5
+		disp = 0
+	}
+	g.emit32(rv_lbu(dst, addr, disp))
+	for i in 1 .. remaining {
+		g.emit32(rv_lbu(rv_reg_t3, addr, disp + i))
+		g.emit32(rv_slli(rv_reg_t3, rv_reg_t3, 8 * i))
+		g.emit32(rv_or(dst, dst, rv_reg_t3))
+	}
+}
+
 // emit_zero_aggregate zeroes `max_size` bytes at [ptr_reg].
 fn (mut g Gen) emit_zero_aggregate(ptr_reg int, typ_id ssa.TypeID, max_size int) {
 	mut size := g.m.type_size(typ_id)
@@ -673,7 +697,7 @@ fn (mut g Gen) emit_zero_aggregate(ptr_reg int, typ_id ssa.TypeID, max_size int)
 	}
 	n_words := (size + 7) / 8
 	for wi in 0 .. n_words {
-		g.emit_store_reg_offset(rv_reg_zero, rv_reg_t5, ptr_reg, wi * 8)
+		g.emit_store_chunk(rv_reg_zero, ptr_reg, wi * 8, size - wi * 8)
 	}
 }
 
@@ -856,7 +880,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 			} else {
 				ptr_reg := g.load_val(ptr_id, rv_reg_t2)
 				dest_type := g.ptr_elem_type(ptr_id)
-				if g.is_zero_const(src_id) && g.is_aggregate_type(dest_type) {
+				if g.is_zero_const(src_id) && g.is_value_aggregate_type(dest_type) {
 					g.emit_zero_aggregate(ptr_reg, dest_type, g.aggregate_store_size(ptr_id, dest_type))
 					return
 				}
@@ -867,7 +891,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						n_words := (copy_size + 7) / 8
 						for wi in 0 .. n_words {
 							g.emit_load_fp(rv_reg_t0, src_off + wi * 8)
-							g.emit_store_reg_offset(rv_reg_t0, rv_reg_t2, ptr_reg, wi * 8)
+							g.emit_store_chunk(rv_reg_t0, ptr_reg, wi * 8, copy_size - wi * 8)
 						}
 					} else {
 						src_reg := g.load_val(src_id, rv_reg_t0)
@@ -905,7 +929,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						copy_words := (copy_size + 7) / 8
 						total_words := (result_size + 7) / 8
 						for wi in 0 .. copy_words {
-							g.emit_load_reg_offset(rv_reg_t0, rv_reg_t2, ptr_reg, wi * 8)
+							g.emit_load_chunk(rv_reg_t0, ptr_reg, wi * 8, copy_size - wi * 8)
 							g.emit_store_fp(rv_reg_t0, off + wi * 8)
 						}
 						if copy_words < total_words {
@@ -1052,6 +1076,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						} else {
 							g.emit32(rv_fcvt_lu_s(rv_reg_t0, 0))
 						}
+						g.normalize_int_result(rv_reg_t0, val.typ)
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.sitofp {
@@ -1180,6 +1205,7 @@ fn (mut g Gen) gen_instr(val_id int) {
 						} else {
 							g.emit32(rv_fcvt_lu_d(rv_reg_t0, 0))
 						}
+						g.normalize_int_result(rv_reg_t0, val.typ)
 						g.store_val(rv_reg_t0, val_id)
 					}
 					.sitofp {
@@ -1261,8 +1287,10 @@ fn (mut g Gen) gen_instr(val_id int) {
 					64
 				}
 				if src_width > 0 && src_width < 64 {
-					// Temporarily skip zext re-masking to avoid SIGILL.
-					_ = src_width
+					g.emit32(rv_slli(rv_reg_t0, src_reg, 64 - src_width))
+					g.emit32(rv_srli(rv_reg_t0, rv_reg_t0, 64 - src_width))
+				} else if src_reg != rv_reg_t0 {
+					g.emit32(rv_addi(rv_reg_t0, src_reg, 0))
 				}
 				g.store_val(rv_reg_t0, val_id)
 			}
@@ -1343,7 +1371,20 @@ fn (mut g Gen) gen_instr(val_id int) {
 					return
 				}
 				src_reg := g.load_val(src_id, rv_reg_t0)
-				if src_reg != rv_reg_t0 {
+				src_typ := g.m.values[src_id].typ
+				// SSA also uses bitcast for numeric conversions between float widths.
+				if g.is_float_type(src_typ) && g.is_float_type(val.typ)
+					&& g.is_f32_type(src_typ) != g.is_f32_type(val.typ) {
+					if g.is_f32_type(src_typ) {
+						g.emit32(rv_fmv_w_x(0, src_reg))
+						g.emit32(rv_fcvt_d_s(0, 0))
+						g.emit32(rv_fmv_x_d(rv_reg_t0, 0))
+					} else {
+						g.emit32(rv_fmv_d_x(0, src_reg))
+						g.emit32(rv_fcvt_s_d(0, 0))
+						g.emit32(rv_fmv_x_w(rv_reg_t0, 0))
+					}
+				} else if src_reg != rv_reg_t0 {
 					g.emit32(rv_addi(rv_reg_t0, src_reg, 0))
 				}
 				g.store_val(rv_reg_t0, val_id)
@@ -1570,17 +1611,17 @@ fn (mut g Gen) gen_instr(val_id int) {
 			// builder lowers into; nothing to emit here.
 		}
 		.switch_ {
-			if instr.operands.len < 3 {
+			if instr.operands.len < 2 {
 				return
 			}
 			g.load_val(instr.operands[0], rv_reg_t0)
-			for i := 2; i < instr.operands.len; i += 2 {
+			for i := 2; i + 1 < instr.operands.len; i += 2 {
 				g.load_val(instr.operands[i], rv_reg_t1)
-				g.emit32(rv_branch(0, rv_reg_t0, rv_reg_t1, 4))
+				// Skip the one-instruction case jump on a mismatch.
+				g.emit32(rv_branch(1, rv_reg_t0, rv_reg_t1, 8))
 				g.emit_branch_to_block(int(instr.operands[i + 1]))
 			}
-			def_idx := int(instr.operands[1])
-			g.emit_branch_to_block(def_idx)
+			g.emit_branch_to_block(int(instr.operands[1]))
 		}
 		else {}
 	}
@@ -1599,18 +1640,18 @@ fn (mut g Gen) gen_ret(val_id int, instr ssa.Instruction) {
 			if off := g.stack_slot(ret_id) {
 				for wi in 0 .. n_words {
 					g.emit_load_fp(rv_reg_t0, off + wi * 8)
-					g.emit_store_reg_offset(rv_reg_t0, rv_reg_t5, rv_reg_t2, wi * 8)
+					g.emit_store_chunk(rv_reg_t0, rv_reg_t2, wi * 8, ret_size - wi * 8)
 				}
 			} else {
 				g.emit32(rv_addi(rv_reg_t0, rv_reg_zero, 0))
 				for wi in 0 .. n_words {
-					g.emit_store_reg_offset(rv_reg_t0, rv_reg_t5, rv_reg_t2, wi * 8)
+					g.emit_store_chunk(rv_reg_t0, rv_reg_t2, wi * 8, ret_size - wi * 8)
 				}
 			}
 		} else {
 			g.emit32(rv_addi(rv_reg_t0, rv_reg_zero, 0))
 			for wi in 0 .. n_words {
-				g.emit_store_reg_offset(rv_reg_t0, rv_reg_t5, rv_reg_t2, wi * 8)
+				g.emit_store_chunk(rv_reg_t0, rv_reg_t2, wi * 8, ret_size - wi * 8)
 			}
 		}
 		g.emit_ret()
@@ -1854,6 +1895,14 @@ fn (mut g Gen) gen_call(val_id int, instr ssa.Instruction) {
 	}
 
 	if ret_indirect {
+		return
+	}
+	// Direct aggregate returns of 9..16 bytes occupy both ABI result registers.
+	if g.is_aggregate_type(instr.typ) {
+		if off := g.stack_slot(val_id) {
+			g.emit_store_fp(rv_reg_a0, off)
+			g.emit_store_fp(rv_reg_a0 + 1, off + 8)
+		}
 		return
 	}
 	if instr.typ != 0 {
@@ -2190,7 +2239,7 @@ fn (mut g Gen) emit_copy_ptr_to_fp(src_ptr_reg int, dst_off int, size int) {
 	n_words := (size + 7) / 8
 	tmp_reg := if src_ptr_reg == rv_reg_t0 { rv_reg_t1 } else { rv_reg_t0 }
 	for wi in 0 .. n_words {
-		g.emit_load_reg_offset(tmp_reg, rv_reg_t5, src_ptr_reg, wi * 8)
+		g.emit_load_chunk(tmp_reg, src_ptr_reg, wi * 8, size - wi * 8)
 		g.emit_store_fp(tmp_reg, dst_off + wi * 8)
 	}
 }
@@ -2373,17 +2422,6 @@ fn (mut g Gen) emit_lea_fp(reg int, off int) {
 		g.emit32(rv_addi(reg, rv_reg_fp, off))
 		return
 	}
-	if off >= 0 && off < 0x80000000 {
-		mut hi := (off + 0x800) >> 12
-		if hi >= 1 << 19 {
-			hi -= 1 << 20
-		}
-		lo := off - (hi << 12)
-		g.emit32(rv_lui(reg, u32(hi)))
-		g.emit32(rv_addi(reg, reg, int(lo)))
-		g.emit32(rv_add(reg, reg, rv_reg_fp))
-		return
-	}
 	g.emit_mov_imm(reg, i64(off))
 	g.emit32(rv_add(reg, rv_reg_fp, reg))
 }
@@ -2479,6 +2517,7 @@ fn (mut g Gen) emit_store_typed(src_reg int, ptr_reg int, typ ssa.TypeID) {
 	size := g.m.type_size(typ)
 	match size {
 		1 { g.emit32(rv_sb(src_reg, ptr_reg, 0)) }
+		3, 5, 6, 7 { g.emit_store_chunk(src_reg, ptr_reg, 0, size) }
 		2 { g.emit32(rv_sh(src_reg, ptr_reg, 0)) }
 		4 { g.emit32(rv_sw(src_reg, ptr_reg, 0)) }
 		else { g.emit32(rv_sd(src_reg, ptr_reg, 0)) }
@@ -2489,6 +2528,9 @@ fn (mut g Gen) emit_store_typed(src_reg int, ptr_reg int, typ ssa.TypeID) {
 fn (mut g Gen) emit_load_typed(dst_reg int, ptr_reg int, typ ssa.TypeID) {
 	size := g.m.type_size(typ)
 	match size {
+		3, 5, 6, 7 {
+			g.emit_load_chunk(dst_reg, ptr_reg, 0, size)
+		}
 		1 {
 			if g.is_signed_int_type(typ) {
 				g.emit32(rv_lb(dst_reg, ptr_reg, 0))
@@ -2541,7 +2583,8 @@ fn (mut g Gen) normalize_int_result(reg int, typ_id ssa.TypeID) {
 	}
 	shamt := 64 - typ.width
 	g.emit32(rv_slli(reg, reg, shamt))
-	if typ.is_unsigned {
+	// SSA uses i1 for booleans. True must remain 1.
+	if typ.is_unsigned || typ.width == 1 {
 		g.emit32(rv_srli(reg, reg, shamt))
 	} else {
 		g.emit32(rv_srai(reg, reg, shamt))
@@ -2573,29 +2616,17 @@ fn (mut g Gen) emit_mov_imm(reg int, val i64) {
 		g.emit32(rv_addi(reg, rv_reg_zero, int(val)))
 		return
 	}
-	if val < 0x80000000 && val >= -0x80000000 {
-		// Any signed 32-bit value: lui + addi pair (bit19 of hi handled by
-		// the standard rounding idiom).
-		mut hi := (val + 0x800) >> 12
-		if hi >= i64(1) << 19 {
-			hi -= i64(1) << 20
-		}
-		lo := val - (hi << 12)
+	if val >= -0x80000000 && val <= 0xffffffff {
+		// The rounded high part of 0x7ffff800..0x7fffffff sets bit 31.
+		// Add the signed low part at word width before extending the result.
+		hi := (val + 0x800) >> 12
+		lo := int(val - (hi << 12))
 		g.emit32(rv_lui(reg, u32(hi)))
-		g.emit32(rv_addi(reg, reg, int(lo)))
-		return
-	}
-	if val >= 0x80000000 && val <= 0xFFFFFFFF {
-		// Unsigned 32-bit: materialize sign-extended then zero-extend.
-		mut hi := (val + 0x800) >> 12
-		if hi >= i64(1) << 19 {
-			hi -= i64(1) << 20
+		g.emit32(rv_addiw(reg, reg, lo))
+		if val >= 0x80000000 {
+			g.emit32(rv_slli(reg, reg, 32))
+			g.emit32(rv_srli(reg, reg, 32))
 		}
-		lo := val - (hi << 12)
-		g.emit32(rv_lui(reg, u32(hi)))
-		g.emit32(rv_addi(reg, reg, int(lo)))
-		g.emit32(rv_slli(reg, reg, 32))
-		g.emit32(rv_srli(reg, reg, 32))
 		return
 	}
 	g.load_imm64(reg, val)
@@ -2679,6 +2710,11 @@ fn (mut g Gen) emit_ebreak_todo(msg string) {
 fn rv_addi(rd int, rs1 int, imm int) u32 {
 	uimm := u32(imm) & 0xfff
 	return (uimm << 20) | (u32(rs1) << 15) | (u32(rd) << 7) | 0x13
+}
+
+fn rv_addiw(rd int, rs1 int, imm int) u32 {
+	uimm := u32(imm) & 0xfff
+	return (uimm << 20) | (u32(rs1) << 15) | (u32(rd) << 7) | 0x1b
 }
 
 fn rv_lui(rd int, imm u32) u32 {

@@ -126,3 +126,42 @@ fn test_amd64_inline_assembly_accepts_canonical_and_legacy_backend_names() {
 		}
 	}
 }
+
+fn test_amd64_buffered_channel_evaluates_receive_operand_once() {
+	$if linux && amd64 {
+		compiler := amd64_test_compiler_path()
+		root := os.join_path(os.vtmp_dir(), 'amd64_channel_${os.getpid()}')
+		os.mkdir_all(root)!
+		defer {
+			os.rmdir_all(root) or {}
+		}
+		source := os.join_path(root, 'main.v')
+		output := os.join_path(root, 'main')
+		os.write_file(source, 'module main
+fn C.alarm(u32) u32
+fn pick_channel(ch chan int) chan int {
+	println("pick")
+	println(ch.cap)
+	println(ch.len)
+	return ch
+}
+fn main() {
+	C.alarm(5)
+	ch := chan int{cap: 2}
+	ch <- 42
+	value := <-pick_channel(ch)
+	println(value)
+	println(ch.len)
+	ch.close()
+	println(ch.closed)
+}
+')!
+		compiled := os.exec([compiler, '-no-retry-compilation', '-gc', 'none', '-b', 'amd64', '-o',
+			output, source])
+		assert compiled.exit_code == 0, compiled.output
+		// Exercise channel initialization even when glibc returns nonzero storage.
+		ran := os.exec(['env', 'MALLOC_PERTURB_=165', output])
+		assert ran.exit_code == 0, ran.output
+		assert ran.output.trim_space() == 'pick\n2\n1\n42\n0\ntrue', ran.output
+	}
+}

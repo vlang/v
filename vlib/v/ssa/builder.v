@@ -6451,6 +6451,12 @@ fn (b &Builder) target_lowers_atomics() bool {
 	return b.m.target.arch == 'arm64'
 }
 
+// Buffered channel operations can call the sync runtime on the 64-bit native
+// targets. Concurrent execution still requires real atomic instructions.
+fn (b &Builder) target_lowers_channels() bool {
+	return b.m.target.arch in ['amd64', 'arm64', 'riscv64', 'loongarch64']
+}
+
 fn (mut b Builder) generate_atomic_load_body(func_id int, typ TypeID) {
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	ptr_typ := b.m.type_store.get_ptr(typ)
@@ -9605,23 +9611,8 @@ fn (mut b Builder) build_function(node flat.Node, module_name string) {
 			typ_name_source_id_2 := typ_name_source_id
 
 			mut typ := b.resolve_type_in_module(typ_name_source_id, module_name)
-			// Detect channel type
-			mut is_channel_param := false
-			if typ_name_source_id != 0 && flat.source_type_shape(typ_name_source_id).has(.channel_type) {
-				is_channel_param = true
-			}
-			if typ > 0 && typ < b.m.type_store.types.len {
-				t := b.m.type_store.types[typ]
-				if t.kind == .ptr_t && t.elem_type > 0 && t.elem_type < b.m.type_store.types.len {
-					et := b.m.type_store.types[t.elem_type]
-					if et.kind == .struct_t && et.field_names.len > 0 && et.field_names[0] == 'ringbuf' {
-						is_channel_param = true
-					}
-				}
-				if t.kind == .struct_t && t.field_names.len > 0 && t.field_names[0] == 'ringbuf' {
-					is_channel_param = true
-				}
-			}
+			is_channel_param := typ_name_source_id != 0
+				&& flat.source_type_shape(typ_name_source_id).has(.channel_type)
 			if checked := b.checker_param_type(node.value_text(), module_name, param_index) {
 				if (checked is types.SumType || (checked is types.Struct
 					&& b.source_is_sum_type(flat.source_type_name(checked.source_type_id())))
@@ -9633,7 +9624,7 @@ fn (mut b Builder) build_function(node flat.Node, module_name string) {
 				typ = b.m.type_store.get_ptr(typ)
 			}
 			mut is_mut_value_param := false
-			if (child.is_mut || is_channel_param) && !b.is_pointer_type(typ) {
+			if child.is_mut && !b.is_pointer_type(typ) {
 				is_mut_value_param = true
 				typ = b.m.type_store.get_ptr(typ)
 			}
@@ -10105,25 +10096,6 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 		.expr_stmt {
 			expr_id := b.a.child(&node, 0)
 			expr := b.a.nodes[int(expr_id)]
-			if expr.kind == .infix && expr.op == .arrow {
-				lhs_id := b.a.child(&expr, 0)
-				rhs_id := b.a.child(&expr, 1)
-				type_name_id := b.checked_expr_type_name(lhs_id)
-				type_name := flat.source_type_name(type_name_id)
-				if type_name.starts_with('chan ') {
-					// Channel send: ch <- val
-					channel_val := b.build_expr(lhs_id)
-					val := b.build_expr(rhs_id)
-					val_slot := b.emit0(.alloca, b.m.type_store.get_ptr(b.value_type(val)))
-					b.emit2(.store, b.void_type, val, val_slot)
-					if push_id := b.fn_ids['sync.Channel.push'] {
-						push_fn_type := b.fn_types['sync.Channel.push']
-						push_ref := b.m.add_value(.func_ref, push_fn_type, 'sync.Channel.push', push_id)
-						b.emit3(.call, b.void_type, push_ref, channel_val, val_slot)
-					}
-					return
-				}
-			}
 			if expr.kind == .infix && expr.op == .left_shift && expr.value_text() == 'push' {
 				b.build_array_push_expr(expr)
 				return
@@ -13546,7 +13518,7 @@ fn (mut b Builder) build_wide_integer_comparison(node flat.Node) ValueID {
 }
 
 fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
-	if node.op == .arrow && b.target_lowers_atomics()
+	if node.op == .arrow && b.target_lowers_channels()
 		&& b.build_channel_send(b.a.child(&node, 0), b.a.child(&node, 1)) {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
@@ -14557,7 +14529,7 @@ fn (mut b Builder) build_short_circuit(node flat.Node) ValueID {
 }
 
 fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
-	if node.op == .arrow && b.target_lowers_atomics() {
+	if node.op == .arrow && b.target_lowers_channels() {
 		if received := b.build_channel_receive(b.a.child(&node, 0)) {
 			return received
 		}
@@ -14650,39 +14622,6 @@ fn (mut b Builder) build_prefix(node flat.Node, _id flat.NodeId) ValueID {
 				return b.emit1(.bitcast, b.resolve_type(fixed_type_name), val)
 			}
 			return b.emit1(.load, b.deref_type(val), val)
-		}
-		.arrow {
-			type_name_id := b.checked_expr_type_name(child_id)
-			type_name := flat.source_type_name(type_name_id)
-			if type_name.starts_with('chan ') {
-				// Resolve element type from "chan X"
-				elem_type_name_str := type_name[5..].trim_space()
-				elem_type_name := flat.source_type_id(elem_type_name_str)
-				elem_type := b.resolve_type(elem_type_name)
-				slot := b.emit0(.alloca, b.m.type_store.get_ptr(elem_type))
-				channel_val := b.build_expr(child_id)
-				ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
-				result_ptr := if b.value_type(slot) == ptr_i8 {
-					slot
-				} else {
-					b.emit1(.bitcast, ptr_i8, slot)
-				}
-				mut channel_ptr := channel_val
-				if b.m.values[channel_val].kind == .instruction {
-					instr := b.m.instrs[b.m.values[channel_val].index]
-					if instr.op == .alloca {
-						channel_ptr = b.emit1(.load, b.deref_type(channel_val), channel_val)
-					}
-				}
-
-				if pop_id := b.fn_ids['sync.Channel.pop'] {
-					pop_fn_type := b.fn_types['sync.Channel.pop']
-					pop_ref := b.m.add_value(.func_ref, pop_fn_type, 'sync.Channel.pop', pop_id)
-					b.emit3(.call, b.i1_type, pop_ref, channel_ptr, result_ptr)
-				}
-				return b.emit1(.load, elem_type, slot)
-			}
-			return val
 		}
 		else {
 			return val
@@ -17745,7 +17684,7 @@ fn (mut b Builder) build_channel_len_closed(base_id flat.NodeId, addr ValueID, f
 }
 
 fn (mut b Builder) build_selector(node flat.Node) ValueID {
-	if b.target_lowers_atomics() && node.value_text() in ['closed', 'len', 'cap'] {
+	if b.target_lowers_channels() && node.value_text() in ['closed', 'len', 'cap'] {
 		if property := b.build_channel_property(node) {
 			return property
 		}
@@ -18624,7 +18563,7 @@ fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_na
 fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
 	type_id := node.source_value_id()
 	type_shape := flat.source_type_shape(type_id)
-	if type_shape.has(.channel_type) && b.target_lowers_atomics() {
+	if type_shape.has(.channel_type) && b.target_lowers_channels() {
 		if channel := b.build_channel_init(node) {
 			return channel
 		}
@@ -19252,10 +19191,6 @@ fn (mut b Builder) get_field_ptr(base_addr ValueID, field_name string) ValueID {
 		}
 		typ := b.m.type_store.types[owner]
 		index := typ.field_names.index(storage_field)
-		if owner > 0 && owner < b.m.type_store.types.len && b.m.type_store.types[owner].field_names.len > 0 && b.m.type_store.types[owner].field_names[0] == 'ringbuf' {
-			if storage_field == 'cap' {
-			}
-		}
 		if index >= 0 && index < typ.fields.len {
 			offset := b.m.struct_field_offset(owner, index)
 			constant := b.m.get_or_add_const(b.i64_type, offset.str())
@@ -19429,25 +19364,6 @@ fn (mut b Builder) resolve_type(name_id u32) TypeID {
 	// C.atomic_uintptr_t is a typedef for void* (8 bytes on 64-bit)
 	if flat.source_type_name(name_id) == 'C.atomic_uintptr_t' {
 		return b.u64_type
-	}
-	// Channel types resolve to a pointer to the Channel struct type
-	if shape.has(.channel_type) {
-		mut chan_struct := TypeID(0)
-		if typ := b.struct_types[flat.source_type_id('Channel')] {
-			chan_struct = typ
-		} else if typ := b.struct_types[flat.source_type_id('sync.Channel')] {
-			chan_struct = typ
-		} else {
-			for k, v in b.struct_types {
-				if flat.source_type_name(k).ends_with('Channel') {
-					chan_struct = v
-					break
-				}
-			}
-		}
-		if chan_struct > 0 {
-			return b.m.type_store.get_ptr(chan_struct)
-		}
 	}
 	if shape.has(.map_type) || name_id in [ssa_map_source_type, ssa_nominal_map_source_type] {
 		return b.map_type

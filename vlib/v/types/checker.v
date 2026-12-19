@@ -9122,6 +9122,7 @@ fn (tc &TypeChecker) selective_import_fallback_files(name_id u32) []string {
 	return index.files_by_name[name_id] or { []string{} }
 }
 
+@[unsafe]
 fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 	mut cache := tc.import_info_cache
 	if isnil(cache) {
@@ -9138,7 +9139,7 @@ fn (tc &TypeChecker) current_file_import_info() &FileImportInfo {
 
 // resolve_import_alias resolves resolve import alias information for types.
 fn (tc &TypeChecker) resolve_import_alias(alias string) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9303,7 +9304,7 @@ fn (tc &TypeChecker) vsh_script_file() bool {
 // selective_import_candidates returns the spelling IDs of the declarations that
 // the current file can name with the selected `name_id`.
 fn (tc &TypeChecker) selective_import_candidates(name_id u32) ?[]u32 {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}
@@ -9548,7 +9549,7 @@ fn (tc &TypeChecker) imported_type_short_name(typ_id u32) ?u32 {
 
 // has_active_import reports whether has active import applies in types.
 fn (tc &TypeChecker) has_active_import(alias string) bool {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -16885,7 +16886,7 @@ fn (tc &TypeChecker) fixed_array_map_alias_generic_params(typ_id u32) []u32 {
 }
 
 fn (tc &TypeChecker) selective_imported_builtin_in_type(type_id u32) ?string {
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return none
 	}

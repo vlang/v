@@ -27,6 +27,12 @@ fn test_full_compiler_dispatch_respects_argument_boundaries() {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name
 		}
 	}
+	$if skip_loongarch64 ? {
+		for name in ['loongarch64', 'loongarch', 'la64'] {
+			assert full_compiler_is_required(['-b', name, 'main.v']), name
+		}
+		assert !full_compiler_is_required(['-compile-backend', 'loongarch64', 'cmd/v'])
+	}
 	$if skip_arm32 ? {
 		for name in ['arm32', 'arm', 'aarch32'] {
 			assert full_compiler_is_required(['-b', name, 'main.v']), name

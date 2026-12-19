@@ -178,7 +178,7 @@ fn (tc &TypeChecker) diagnostic_type_name(typ &Type) string {
 		return display
 	}
 	prefix := raw.all_before('.')
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return raw
 	}
@@ -208,7 +208,7 @@ fn (tc &TypeChecker) diagnostic_qualified_name(name string) ?string {
 			return module_path + name[module_name.len..]
 		}
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			if module_path != module_name && module_path.ends_with('.${module_name}') {
@@ -11229,7 +11229,7 @@ fn (tc &TypeChecker) c_struct_method_module_visible(name string) bool {
 	if module_name in [tc.cur_module, 'builtin'] {
 		return true
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if isnil(info) {
 		return false
 	}
@@ -12121,7 +12121,7 @@ pub fn (tc &TypeChecker) visible_c_fn_module(name string) ?string {
 	if c_fn_module_signature_key(tc.cur_module, name) in tc.c_fn_module_ret_types {
 		return tc.cur_module
 	}
-	info := tc.current_file_import_info()
+	info := unsafe { tc.current_file_import_info() }
 	if !isnil(info) {
 		for _, module_path in info.imports {
 			for module_name in [module_path, module_path.all_after_last('.')] {
@@ -18100,7 +18100,7 @@ fn (tc &TypeChecker) collapsed_field_diagnostic_type(field_name string, target &
 		if expected_id, _ := tc.struct_field_diagnostic_fn_type(param_struct.source_type_id(), field_name, 0) {
 			expected_text := flat.source_type_name(expected_id)
 			semantic_text := call_argument_type_name(expected)
-			imports := tc.current_file_import_info()
+			imports := unsafe { tc.current_file_import_info() }
 			if !isnil(imports) {
 				mut qualified_text := expected_text
 				for alias, module_path in imports.imports {

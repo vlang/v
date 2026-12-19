@@ -45,10 +45,6 @@ $if !skip_eval ? {
 $if !skip_arm64 ? {
 	import v.gen.arm64
 }
-$if !skip_arm32 ? {
-	import v.gen.arm32
-}
-
 // Older bootstrap compilers and build scripts still use skip_x64.
 $if !skip_amd64 ? && !skip_x64 ? {
 	import v.gen.amd64
@@ -59,36 +55,14 @@ $if !skip_riscv64 ? {
 $if !skip_loongarch64 ? {
 	import v.gen.loongarch64
 }
-$if !skip_ppc64le ? {
-	import v.gen.ppc64le
-}
 $if !skip_arm32 ? {
 	import v.gen.arm32
 }
-$if !skip_s390x ? {
-	import v.gen.s390x
-}
-$if !skip_riscv64 ? {
-	import v.gen.riscv64
-}
-$if !skip_loongarch64 ? {
-	import v.gen.loongarch64
-}
-$if !skip_loongarch64 ? {
-	import v.gen.loongarch64
-}
-$if !skip_riscv64 ? {
-	import v.gen.riscv64
-}
-$if !skip_riscv64 ? {
-	import v.gen.riscv64
-}
-$if !skip_riscv64 ? {
-	import v.gen.riscv64
-}
-
 $if !skip_ppc64le ? {
 	import v.gen.ppc64le
+}
+$if !skip_s390x ? {
+	import v.gen.s390x
 }
 
 $if !skip_ssa ? {
@@ -4951,6 +4925,9 @@ fn normalize_backend_name(name string) string {
 	return match name {
 		'js_browser', 'js_node' { 'js' }
 		'x64', 'x86_64', 'x86-64' { 'amd64' }
+		'riscv', 'rv64' { 'riscv64' }
+		'loongarch', 'la64' { 'loongarch64' }
+		'arm', 'aarch32' { 'arm32' }
 		else { name }
 	}
 }
@@ -11281,6 +11258,11 @@ pub fn run(args []string) {
 		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, arm32, x64, riscv64, ppc64le, s390x, loongarch64, wasm, or eval')
 		exit(1)
 	}
+	// These skeletons cannot yet encode complete function bodies for their targets.
+	if backend in ['arm32', 's390x', 'ppc64le'] {
+		eprintln('the experimental ${backend} backend cannot emit executable code yet')
+		exit(1)
+	}
 	if hot_fn != '' && backend != 'arm64' {
 		eprintln('option -hot-fn requires the ARM64 backend')
 		exit(1)
@@ -11292,7 +11274,8 @@ pub fn run(args []string) {
 	for requested in compile_backends {
 		for name in requested.split(',') {
 			if name.trim_space() !in ['c', 'fastc', 'arm64', 'aarch64', 'amd64', 'x64', 'x86_64',
-				'x86-64', 'riscv64', 'riscv', 'rv64', 'loongarch64', 'wasm', 'wasm32', 'eval'] {
+				'x86-64', 'riscv64', 'riscv', 'rv64', 'loongarch64', 'loongarch', 'la64',
+				'arm32', 'arm', 'aarch32', 'ppc64le', 's390x', 'wasm', 'wasm32', 'eval'] {
 				eprintln('unknown compile backend `${name.trim_space()}`')
 				exit(1)
 			}
@@ -11667,30 +11650,6 @@ pub fn run(args []string) {
 	if !include_s390x {
 		user_defines << 'skip_s390x'
 	}
-	if !include_riscv64 {
-		user_defines << 'skip_riscv64'
-	}
-	if !include_loongarch64 {
-		user_defines << 'skip_loongarch64'
-	}
-	if !include_riscv64 {
-		user_defines << 'skip_riscv64'
-	}
-	if !include_arm32 {
-		user_defines << 'skip_arm32'
-	}
-	if !include_riscv64 {
-		user_defines << 'skip_riscv64'
-	}
-	if !include_s390x {
-		user_defines << 'skip_s390x'
-	}
-	if !include_riscv64 {
-		user_defines << 'skip_riscv64'
-	}
-	if !include_ppc64le {
-		user_defines << 'skip_ppc64le'
-	}
 	if !include_wasm {
 		user_defines << 'skip_wasm'
 	}
@@ -11699,7 +11658,9 @@ pub fn run(args []string) {
 	// driver's gated `v.ssa` import.
 	if 'skip_arm64' in user_defines
 		&& ('skip_amd64' in user_defines || 'skip_x64' in user_defines)
-		&& 'skip_riscv64' in user_defines && 'skip_ppc64le' in user_defines
+		&& 'skip_riscv64' in user_defines && 'skip_loongarch64' in user_defines
+		&& 'skip_arm32' in user_defines && 'skip_s390x' in user_defines
+		&& 'skip_ppc64le' in user_defines
 		&& 'skip_wasm' in user_defines && 'skip_ssa' !in user_defines {
 		user_defines << 'skip_ssa'
 	}
@@ -15359,7 +15320,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa && !skip_riscv64 ? {
+		$if !skip_ssa ? && !skip_riscv64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15368,6 +15329,12 @@ pub fn run(args []string) {
 				exact_used_fns:    true
 				target:            ssa.TargetData{ os: prefs.target.os, arch: 'riscv64' }
 			})
+			if m.errors.len > 0 {
+				for message in m.errors {
+					eprintln(message)
+				}
+				exit(1)
+			}
 			b.step('ssa build')
 
 			mut g := riscv64.Gen.new(m)
@@ -15397,7 +15364,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa && !skip_loongarch64 ? {
+		$if !skip_ssa ? && !skip_loongarch64 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15406,6 +15373,12 @@ pub fn run(args []string) {
 				exact_used_fns:    true
 				target:            ssa.TargetData{ os: prefs.target.os, arch: 'loongarch64' }
 			})
+			if m.errors.len > 0 {
+				for message in m.errors {
+					eprintln(message)
+				}
+				exit(1)
+			}
 			b.step('ssa build')
 
 			mut g := loongarch64.Gen.new(m)
@@ -15433,7 +15406,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa && !skip_ppc64le ? {
+		$if !skip_ssa ? && !skip_ppc64le ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15442,6 +15415,12 @@ pub fn run(args []string) {
 				exact_used_fns:    true
 				target:            ssa.TargetData{ os: prefs.target.os, arch: 'ppc64le' }
 			})
+			if m.errors.len > 0 {
+				for message in m.errors {
+					eprintln(message)
+				}
+				exit(1)
+			}
 			b.step('ssa build')
 
 			mut g := ppc64le.Gen.new(m)
@@ -15470,7 +15449,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa && !skip_arm32 ? {
+		$if !skip_ssa ? && !skip_arm32 ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15479,6 +15458,12 @@ pub fn run(args []string) {
 				exact_used_fns:    true
 				target:            ssa.TargetData{ ptr_size: 4, os: prefs.target.os, arch: 'arm32' }
 			})
+			if m.errors.len > 0 {
+				for message in m.errors {
+					eprintln(message)
+				}
+				exit(1)
+			}
 			b.step('ssa build')
 
 			mut g := arm32.Gen.new(m)
@@ -15507,7 +15492,7 @@ pub fn run(args []string) {
 			eprintln(msg)
 			exit(1)
 		}
-		$if !skip_ssa && !skip_s390x ? {
+		$if !skip_ssa ? && !skip_s390x ? {
 			mut m := ssa.build_with_options(a, used_fns, pre_tc, ssa.BuildOptions{
 				track_uses:        false
 				thread_stack_size: prefs.thread_stack_size
@@ -15516,6 +15501,12 @@ pub fn run(args []string) {
 				exact_used_fns:    true
 				target:            ssa.TargetData{ endian_little: false, os: prefs.target.os, arch: 's390x' }
 			})
+			if m.errors.len > 0 {
+				for message in m.errors {
+					eprintln(message)
+				}
+				exit(1)
+			}
 			b.step('ssa build')
 
 			mut g := s390x.Gen.new(m)
@@ -22902,6 +22893,12 @@ fn skipped_backend_modules(prefs &pref.Preferences) map[string]bool {
 	}
 	if 'skip_amd64' in prefs.user_defines || 'skip_x64' in prefs.user_defines {
 		skipped['v.gen.amd64'] = true
+	}
+	if 'skip_riscv64' in prefs.user_defines {
+		skipped['v.gen.riscv64'] = true
+	}
+	if 'skip_loongarch64' in prefs.user_defines {
+		skipped['v.gen.loongarch64'] = true
 	}
 	if 'skip_ppc64le' in prefs.user_defines {
 		skipped['v.gen.ppc64le'] = true
