@@ -1959,6 +1959,18 @@ fn (mut t Transformer) wrap_sum_value_with_storage(expr_id NodeId, target_sum_id
 		else { u32(0) }
 	}
 	if t.resolve_sum_name(constructor_type) == resolved_sum_source_id_6 {
+		if expr.kind == .cast_expr && expr.children_count == 1 {
+			// The checker asks for a copy of a borrowed value (see
+			// ownership_return_clones_sum_cast_of_borrowing_guard).
+			value_id := t.first_child(expr)
+			value_type := t.node_type(value_id)
+			variant_id := t.resolve_variant(resolved_sum_source_id_6, value_type)
+			if variant_id != 0 && t.resolve_sum_name(value_type) != resolved_sum_source_id_6
+				&& t.borrowed_projection_clone_required(value_id, value_type) {
+				value := t.clone_borrowed_projection(value_id, t.transform_expr(value_id), value_type)
+				return t.make_sum_literal(resolved_sum_source_id_6, variant_id, value)
+			}
+		}
 		return t.transform_expr(expr_id)
 	}
 	if nil_variant_id := t.single_pointer_sum_nil_variant(expr_id, resolved_sum_source_id_6) {

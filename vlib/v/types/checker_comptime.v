@@ -4484,6 +4484,11 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if node.op == .amp && child.kind == .struct_init {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	child_type := unalias_type(tc.resolve_type(child_id))
 	if child_type is Unknown {
 		return
@@ -19667,6 +19672,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.check_node_with_expected_context(rhs_id, expected_type)
 		}
 		tc.mut_binding_value_id = saved_mut_binding_value_id
+		tc.track_prealloc_scope_assign(lhs_id, rhs_id, node.op)
 		if node.op == .assign {
 			tc.record_null_constant_reference_error(.assignment_mismatch, rhs_id, expected_type)
 		}

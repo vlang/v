@@ -56,3 +56,24 @@ fn test_find_all_skips_utf8_continuation_bytes() {
 	assert matches.len == 1
 	assert matches[0].text == 'a'
 }
+
+// Unbalanced parentheses are compile errors, like an unclosed `[` or `{`.
+fn test_unbalanced_parentheses_are_rejected() {
+	for pattern in ['(', '(a', '(?:a', '(?P<n>a', '(a|b', '((a)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		} else {
+			assert err.msg() == 'Missing closing parenthesis', pattern
+		}
+	}
+	for pattern in [')', 'a)', 'a)b', '(a))', 'a|b)'] {
+		if _ := pcre.compile(pattern) {
+			assert false, '${pattern} was accepted'
+		} else {
+			assert err.msg() == 'Unmatched closing parenthesis', pattern
+		}
+	}
+	for pattern in ['(a)', '(?:a)', '(?P<n>a)', '\\(\\)', '[()]', '(?i)a'] {
+		pcre.compile(pattern) or { assert false, '${pattern}: ${err}' }
+	}
+}

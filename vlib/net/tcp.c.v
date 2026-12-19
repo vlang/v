@@ -226,29 +226,40 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 		return error_with_code(err_timed_out.msg(), err_timed_out.code())
 	}
 	if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-		c.wait_for_read()!
-		res = if c.is_blocking {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
-		} else {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
-		}
-		if res == 0 {
-			return io.Eof{}
-		}
-		if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
-			return error_with_code(err_timed_out.msg(), err_timed_out.code())
-		}
-		$if trace_tcp ? {
-			eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
-				unsafe { buf_ptr.vstring_with_len(len) })
-		}
-		$if trace_tcp_data_read ? {
-			if res > 0 {
-				eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-					unsafe { buf_ptr.vstring_with_len(res) })
+		for {
+			c.wait_for_read()!
+			res = if c.is_blocking {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
+			} else {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
 			}
+			ecode = error_code()
+			if res == 0 {
+				return io.Eof{}
+			}
+			if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+				return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			}
+			if res < 0 {
+				if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+					return error_with_code(err_timed_out.msg(), err_timed_out.code())
+				}
+				if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+					continue
+				}
+			}
+			$if trace_tcp ? {
+				eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
+					unsafe { buf_ptr.vstring_with_len(len) })
+			}
+			$if trace_tcp_data_read ? {
+				if res > 0 {
+					eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+						unsafe { buf_ptr.vstring_with_len(res) })
+				}
+			}
+			return socket_error(res)
 		}
-		return socket_error(res)
 	} else {
 		wrap_error(ecode)!
 	}
@@ -601,11 +612,13 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	}
 
 	mut new_handle := C.accept(l.sock.handle, 0, 0)
-	code := error_code()
+	mut code := error_code()
 	if !l.is_blocking && new_handle <= 0 {
-		if code in [int(error_einprogress), int(error_ewouldblock), int(error_eagain), C.EINTR] {
+		for new_handle <= 0 && code in [int(error_einprogress), int(error_ewouldblock),
+			int(error_eagain), C.EINTR] {
 			l.wait_for_accept()!
 			new_handle = C.accept(l.sock.handle, 0, 0)
+			code = error_code()
 		}
 	}
 	if new_handle <= 0 {
@@ -694,8 +707,12 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 	s.set_dualstack(true) or {
 		// Not ipv6, we dont care
 	}
-	addr := addr_from_socket_handle(sockfd)
+	addr := addr_from_socket_handle(sockfd)!
 	s.set_default_options(addr.family())!
+	$if net_nonblocking_sockets ? {
+		// Accepted sockets do not inherit O_NONBLOCK on Linux.
+		set_blocking(sockfd, false)!
+	}
 
 	return s
 }

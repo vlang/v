@@ -543,6 +543,13 @@ pub fn raw_execute(cmd string) Result {
 // symlink creates a symbolic link named link_name, which points to target.
 // It returns a POSIX error message, if it can not do so.
 pub fn symlink(target string, link_name string) ! {
+	$if vlibc ? {
+		e := vlibc_symlink(target, link_name)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return
+	}
 	res := C.symlink(&char(target.str), &char(link_name.str))
 	if res == 0 {
 		return
@@ -565,6 +572,14 @@ pub fn readlink(path string) !string {
 			return error_with_code(fsys_errno_message(e), e)
 		}
 		return (&d[0]).vstring_with_len(nr).clone()
+	}
+	$if vlibc ? {
+		mut d := [max_path_buffer_size]u8{}
+		nr, e := vlibc_readlink(path, &d[0], d.len)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
 	}
 	// Use a region of stack to get information into; we'll return new memory of more precise size later.
 	mut buf := [max_path_buffer_size]u8{}

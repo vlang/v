@@ -284,7 +284,8 @@ fn bound_addr(addr string, fd int) string {
 	if !addr.ends_with(':0') {
 		return addr
 	}
-	port := net.addr_from_socket_handle(fd).port() or { return addr }
+	sock_addr := net.addr_from_socket_handle(fd) or { return addr }
+	port := sock_addr.port() or { return addr }
 	return addr[..addr.len - 1] + port.str()
 }
 

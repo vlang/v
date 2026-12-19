@@ -30,6 +30,9 @@ pub fn sum32(data []u8) u32 {
 }
 
 // sum32_struct returns a fnv1a hash of the struct `s`.
+// It hashes all `sizeof(T)` bytes of `s`, including padding between and after
+// fields, so the padding must be initialized (for example zeroed) for the
+// hash to be deterministic.
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum32_struct[T](s &T) u32 {
 	bp := unsafe { &u8(s) }
@@ -85,6 +88,9 @@ pub fn sum64_bytes(data &u8, data_len int) u64 {
 }
 
 // sum64_struct returns a fnv1a hash of the struct `s`.
+// It hashes all `sizeof(T)` bytes of `s`, including padding between and after
+// fields, so the padding must be initialized (for example zeroed) for the
+// hash to be deterministic.
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum64_struct[T](s &T) u64 {
 	bp := unsafe { &u8(s) }

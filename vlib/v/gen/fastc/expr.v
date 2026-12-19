@@ -2457,11 +2457,11 @@ fn (mut g Parser) render_expression_stream_token(mut expression_tokens []FastcEx
 	} else {
 		// Only legacy spellings need the extra context checks. Keep ordinary
 		// self-host names on the direct path above.
+		// __offsetof's second operand is a member, even if a local or function shares its name.
+		if stored_tok == .name && previous_token == .comma {
+			offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
+		}
 		if stored_tok == .name && previous_token != .dot && fastc_is_removed_integer_name(g.lit) {
-			// __offsetof's second operand is a member, even if a local shares its name.
-			if previous_token == .comma {
-				offsetof_member = fastc_token_is_offsetof_member(expression_tokens, expression_tokens.len - 1)
-			}
 			if !offsetof_member && g.expression_name_is_type_argument(expression_tokens) {
 				return g.unsupported(fastc_removed_integer_type(g.lit))
 			}
@@ -5895,6 +5895,8 @@ fn (g &Parser) render_selfhost_special_expression(tokens []FastcExpressionToken,
 				inner_source = array_expression.source
 			} else if defaulted_call := g.render_missing_call_arguments(inner_tokens) {
 				inner_source = defaulted_call.source
+			} else if sum_field := g.render_sumtype_common_field_access(inner_tokens) {
+				inner_source = sum_field.source
 			}
 			value_type := g.option_value_type_for_expression(inner_tokens)
 			temporary := '__vf_op'

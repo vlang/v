@@ -460,6 +460,28 @@ fn is_extended_unc_tag(path string, volume_len int) bool {
 		&& (path[5] == `N` || path[5] == `n`) && (path[6] == `C` || path[6] == `c`)
 }
 
+// is_unc_tag_without_share reports whether the Windows `path` is a `\\?\UNC` or `\\.\UNC` tag
+// that a server and a share do not both follow, as in `\\?\UNC` or `\\?\UNC\server\`. Such a
+// path names no folder, but Windows opens the tag alone as the network redirector device, so
+// CreateDirectoryW can succeed for it without making anything.
+fn is_unc_tag_without_share(path string) bool {
+	volume_len := win_volume_len(path)
+	if !is_extended_unc_tag(path, volume_len) {
+		return false
+	}
+	mut names := 0
+	mut in_name := false
+	for c in path[volume_len..] {
+		if is_slash(c) {
+			in_name = false
+		} else if !in_name {
+			in_name = true
+			names++
+		}
+	}
+	return names < 2
+}
+
 fn is_slash(b u8) bool {
 	$if windows {
 		return b == bslash || b == fslash

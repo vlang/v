@@ -5510,10 +5510,12 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 // a specialization of a function of `module`, is its bare name without the module.
 // A module's specialization does not register it: `json2.decode[[]int]` and
 // `main.decode[[]int]` are both `decode_T_Array_int` there, and the bare name is
-// the program's. Code of the module finds its own by the qualified name.
+// the program's. Code of the module finds its own by the qualified name. A method's
+// spellings are bare as well: `datatypes.Set[int].add` is also `Set[int].add` and
+// `Set_int__add`, which name `main.Set[int].add` when the program has its own `Set`.
 fn specialization_name_is_bare_module_spelling(module string, name string, qname string) bool {
-	return qualifies_names(module) && name != qname && !name.contains('.')
-		&& !name.contains('__')
+	if !qualifies_names(module) || name == qname { return false }
+	return !name.starts_with('${module}.') && !name.starts_with('${c_name(module)}__')
 }
 
 fn (mut t Transformer) specialized_fn_return_type_text(decl GenericFnDecl, args_ids []u32) u32 {
