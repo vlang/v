@@ -123,6 +123,59 @@ fn t() {
 	assert a.len == 3
 }
 '
+	'slice of an array passed to C':         'fn C.zap_arr(a []int)
+fn t(a []int) {
+	if a.len < 3 { return }
+	old := a[1]
+	C.zap_arr(a[1..])
+	assert a[1] == old
+}
+'
+	'slice of an array kept in a local':     'fn C.zap_arr(a []int)
+fn t(a []int) {
+	if a.len < 3 { return }
+	old := a[1]
+	b := a[1..]
+	C.zap_arr(b)
+	assert a[1] == old
+}
+'
+	'reference into a fixed array field':    'struct S {
+mut:
+	arr [4]int
+}
+fn t(mut s S, p &int) {
+	old := *p
+	s.arr[0] = old + 1
+	assert *p == old
+}
+'
+	'interface beside a mut struct':         'interface Getter {
+	x int
+}
+struct S {
+mut:
+	x int
+}
+fn t(mut s S, g Getter) {
+	old := g.x
+	if old > 100 || old < 0 { return }
+	s.x = old + 1
+	assert g.x == old
+}
+'
+	'range bound of an array that shrinks':  'fn C.vaudit_shrink(p voidptr)
+fn t(mut a []int) {
+	if a.len > 10 { return }
+	n0 := a.len
+	mut n := 0
+	for i in 0 .. a.len {
+		if i == 0 { C.vaudit_shrink(&a) }
+		n++
+	}
+	assert n == n0
+}
+'
 }
 
 fn test_aliased_writes_are_never_proved_away() ! {
@@ -201,5 +254,43 @@ fn result() {
 			&& it.description.starts_with('assertion')) {
 			assert check(goal, config)!.status != .proved, name
 		}
+	}
+}
+
+fn test_string_slices_read_the_bytes_of_their_string() ! {
+	kind := if os.getenv('VVERIFY_TEST_SOLVER') == 'cvc5' { SolverKind.cvc5 } else { SolverKind.z3 }
+	variable := if kind == .cvc5 { 'CVC5_EXE' } else { 'Z3_EXE' }
+	solver := os.find_abs_path_of_executable(os.getenv_opt(variable) or { kind.str() }) or {
+		eprintln('Skipping string slice solver checks with ${kind}')
+		return
+	}
+	config := SolverConfig{
+		kind:       kind
+		executable: solver
+		timeout_ms: 5000
+	}
+	program := generate_partial('slices.v', 'fn good(s string) {
+	if s.len < 3 { return }
+	x := s[1..3]
+	assert x.len == 2
+	assert x[0] == s[1]
+	assert s[1..].len == s.len - 1
+	assert s[..2][1] == s[1]
+}
+fn shifted(s string) {
+	if s.len < 3 { return }
+	assert s[1..][0] == s[0]
+}
+fn unchecked(s string, n int) string {
+	return s[n..]
+}
+', 64)!
+	assert program.skipped.len == 0
+	for goal in program.obligations.filter(it.function_name == 'good') {
+		assert check(goal, config)!.status == .proved, goal.description
+	}
+	for name in ['shifted', 'unchecked'] {
+		goals := program.obligations.filter(it.function_name == name)
+		assert goals.any(check(it, config)!.status == .disproved), name
 	}
 }

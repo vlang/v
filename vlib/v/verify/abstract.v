@@ -546,7 +546,9 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 				exposed = binding.value.target
 			} else if receives_opaque && (g.escaped[binding_name]
 				|| (binding_name in g.entry_bindings && (binding.value.typ == .array
-					|| (binding.is_mut && binding.value.typ == .record)))) {
+					|| (binding.is_mut && binding.value.typ == .record)
+					|| binding.value.interface_name != ''
+					|| binding.value.record_name in g.interfaces))) {
 				exposed = binding_name
 			}
 			if exposed != '' && exposed in state.bindings && exposed !in changed {

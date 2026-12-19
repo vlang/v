@@ -151,6 +151,8 @@ mut:
 	writes_shared         map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
 	loop_array_owner string
+	// The array whose `.len` bounds the innermost range loop being expanded.
+	loop_bound_owner string
 	// The enum that a `.member` expression resolves against, if any.
 	expected_enum    string
 	return_enum      string

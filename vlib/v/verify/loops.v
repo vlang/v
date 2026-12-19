@@ -101,6 +101,16 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	body := children[header..]
 	low := g.stable_range_bound(low_id, body, state)!
 	high := g.stable_range_bound(high_id, body, state)!
+	// V re-reads an `a.len` bound on every iteration, so a call in the body
+	// must not change that array's length.
+	high_node := g.a.node(high_id)
+	saved_bound := g.loop_bound_owner
+	g.loop_bound_owner = if high_node.kind == .selector && high_node.value == 'len' {
+		g.a.child_node(high_node, 0).value
+	} else {
+		''
+	}
+	defer { g.loop_bound_owner = saved_bound }
 	if g.a.node(low_id).kind == .int_literal && g.a.node(high_id).kind == .int_literal {
 		if high.literal_integer < low.literal_integer {
 			return g.failure(node, 'unsupported literal range bounds')
@@ -218,6 +228,12 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
 	}
 	owner := g.loop_array_owner
+	bound_owner := g.loop_bound_owner
+	bound_length := if bound_owner != '' {
+		state.bindings[bound_owner] or { Binding{} }.value.length
+	} else {
+		''
+	}
 	if element !in ['', '_'] {
 		current := if owner != '' {
 			state.bindings[owner] or { Binding{ value: array } }.value
@@ -231,8 +247,17 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	}
 	// Nested loops over other arrays name their own array.
 	g.loop_array_owner = ''
+	g.loop_bound_owner = ''
 	g.statements(body, mut state)!
 	g.loop_array_owner = owner
+	g.loop_bound_owner = bound_owner
+	if bound_owner != '' {
+		if after := state.bindings[bound_owner] {
+			if after.value.length != bound_length {
+				return g.failure(node, 'the array of a range bound can change its length in the loop')
+			}
+		}
+	}
 	if owner != '' {
 		if after := state.bindings[owner] {
 			if after.value.length != array.length {

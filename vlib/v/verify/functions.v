@@ -842,6 +842,12 @@ fn (g &Generator) has_element_address_argument(function Function, argument_ids [
 // with them does not matter, and V's types rule out other sharing.
 fn (g &Generator) parameters_may_alias(first Parameter, second Parameter) bool {
 	if first.typ == .opaque || second.typ == .opaque { return false }
+	// An interface value points to the caller's object, which a `mut`
+	// parameter can name or contain.
+	if (first.typ == .record && first.record_name in g.interfaces)
+		|| (second.typ == .record && second.record_name in g.interfaces) {
+		return true
+	}
 	// A `mut` scalar parameter names a scalar of the caller, like a reference.
 	a := scalar_as_reference(first)
 	b := scalar_as_reference(second)
@@ -896,7 +902,8 @@ fn (g &Generator) region_contains(outer Parameter, inner Parameter) bool {
 				}
 			}
 			.reference {
-				if inner.element_type != .record && field.typ == inner.element_type {
+				if inner.element_type != .record && (field.typ == inner.element_type
+					|| (field.typ == .array && field.element_type == inner.element_type)) {
 					return true
 				}
 			}
