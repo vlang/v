@@ -2576,7 +2576,7 @@ fn (mut e Eval) set_index_value(container Value, index Value, value Value) !Valu
 	match container {
 		ArrayValue {
 			mut arr := container
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= arr.array_len() {
 				return error('v.eval: array index out of bounds')
 			}
@@ -4864,13 +4864,20 @@ fn (mut e Eval) eval_index_flow(id flat.NodeId, node &flat.Node) !FlowSignal {
 	return value_flow(e.index_value(container, flow_value(index_signal))!)
 }
 
+fn (e &Eval) checked_index_value(index Value) !int {
+	if index is WideInteger && index.number.bit_len() >= sizeof(int) * 8 {
+		return error('v.eval: array index out of bounds')
+	}
+	return int(e.value_as_int(index)!)
+}
+
 fn (mut e Eval) index_value(container Value, index Value) !Value {
 	match container {
 		ReferenceValue {
 			return e.reference_read(e.reference_offset(container, e.value_as_int(index)!)!)
 		}
 		ArrayValue {
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= container.array_len() {
 				return error('v.eval: array index out of bounds')
 			}
@@ -4885,7 +4892,7 @@ fn (mut e Eval) index_value(container Value, index Value) !Value {
 			return e.clone_storage_value(container.default_value)
 		}
 		string {
-			idx := int(e.value_as_int(index)!)
+			idx := e.checked_index_value(index)!
 			if idx < 0 || idx >= container.len {
 				return error('v.eval: string index out of bounds')
 			}

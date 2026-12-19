@@ -19274,6 +19274,16 @@ fn (mut b Builder) check_wide_integer_index(node flat.Node) {
 	}
 }
 
+fn (mut b Builder) build_index_operand(base_id flat.NodeId, index_id flat.NodeId) ValueID {
+	value := b.build_expr(index_id)
+	typ := b.value_type(value)
+	if !b.is_multi_type(typ) || flat.source_type_shape(b.expr_type_name_for_map(base_id)).has(.map_type) {
+		return value
+	}
+	bits := int(b.m.type_store.types[typ].integer_bits)
+	return b.emit_runtime_call('v3_multi_index', b.i64_type, [b.multi_copy(value), b.multi_int(bits)])
+}
+
 fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	b.check_wide_integer_index(node)
 	if b.has_packed_arrays {
@@ -19282,7 +19292,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	base_id := b.a.child(&node, 0)
 	if node.children_count >= 2 {
 		if base, elem_type := b.build_const_int_array_arg(base_id) {
-			index := b.build_expr(b.a.child(&node, 1))
+			index := b.build_index_operand(base_id, b.a.child(&node, 1))
 			if b.index_needs_bounds_check(&node) {
 				b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), .array_get)
 			}
@@ -19295,7 +19305,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			if node.value == 'range' {
 				return b.build_fixed_array_slice(base_id, node, fixed_type_source_id)
 			}
-			index := b.build_expr(b.a.child(&node, 1))
+			index := b.build_index_operand(base_id, b.a.child(&node, 1))
 			elem_ptr, elem_type := b.build_fixed_array_index_addr(base_id, index, fixed_type_source_id,
 				&node)
 			if b.is_fixed_array_type_name(b.fixed_array_elem_type_name(fixed_type_source_id)) {
@@ -19387,7 +19397,7 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 		return b.m.get_or_add_const(b.i64_type, '0')
 	}
 	header := b.index_header(&node, base, base_typ)
-	index := b.build_expr(b.a.child(&node, 1))
+	index := b.build_index_operand(base_id, b.a.child(&node, 1))
 	if base_typ == b.str_type {
 		data := b.string_index_data(header, base, index)
 		elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(b.u8_type), data, index)
@@ -19563,7 +19573,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 	}
 	base_id := b.a.child(&node, 0)
 	if base, elem_type := b.build_const_int_array_arg(base_id) {
-		index := b.build_expr(b.a.child(&node, 1))
+		index := b.build_index_operand(base_id, b.a.child(&node, 1))
 		if b.index_needs_bounds_check(&node) {
 			b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), check_kind)
 		}
@@ -19572,7 +19582,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 		return b.emit2(.add, b.m.type_store.get_ptr(elem_type), base, offset)
 	}
 	if fixed_type_source_id := b.fixed_array_expr_type_name(base_id) {
-		index := b.build_expr(b.a.child(&node, 1))
+		index := b.build_index_operand(base_id, b.a.child(&node, 1))
 		elem_ptr, _ := b.build_fixed_array_index_addr(base_id, index, fixed_type_source_id,
 			&node)
 		return elem_ptr
@@ -19580,7 +19590,7 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 	base := b.build_expr(base_id)
 	base_typ := b.value_type(base)
 	header := b.index_header(&node, base, base_typ)
-	index := b.build_expr(b.a.child(&node, 1))
+	index := b.build_index_operand(base_id, b.a.child(&node, 1))
 	if base_typ == b.str_type {
 		data := b.string_index_data(header, base, index)
 		return b.emit2(.add, b.m.type_store.get_ptr(b.i8_type), data, index)
@@ -21178,13 +21188,14 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 		} else {
 			typ
 		}
-		if shifted := b.integer_shift(b.compound_to_op(op, shift_type), current, rhs, lhs_type_source_id) {
+		count := if b.is_multi_type(b.value_type(rhs)) { b.multi_shift_count(rhs) } else { rhs }
+		if shifted := b.integer_shift(b.compound_to_op(op, shift_type), current, count, lhs_type_source_id) {
 			return shifted
 		}
 		left := b.coerce_numeric_value(current, shift_type)
 		// Keep the full count: narrowing 256 to u8 would turn an oversized shift
 		// into a shift by zero.
-		value := b.emit2(b.compound_to_op(op, shift_type), shift_type, left, rhs)
+		value := b.emit2(b.compound_to_op(op, shift_type), shift_type, left, count)
 		return b.coerce_numeric_value(value, typ)
 	}
 	rhs_type := b.value_type(rhs)

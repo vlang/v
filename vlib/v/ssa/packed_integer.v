@@ -56,7 +56,7 @@ fn (mut b Builder) packed_access(id flat.NodeId, op flat.Op, rhs flat.NodeId) ?V
 	base_id := b.a.child(&node, 0)
 	info := b.packed_array_info(base_id)?
 	base := b.build_lvalue_addr(base_id)
-	index := b.coerce_int_value(b.build_expr(b.a.child(&node, 1)), b.i64_type)
+	index := b.coerce_int_value(b.build_index_operand(base_id, b.a.child(&node, 1)), b.i64_type)
 	bit := if !b.bounds_checks && b.unsafe_depth == 0 && !node.is_in_range_index() {
 		b.emit_runtime_call('v3_packed_offset', b.i64_type, [index, b.multi_int(info.len),
 			b.multi_int(info.bits)])

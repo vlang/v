@@ -121,9 +121,28 @@ fn (g &Parser) packed_base(name string) string {
 	return if g.locals[name].is_reference { '(*${c_name})' } else { c_name }
 }
 
+// Counts and indices are bounded before narrowing. A nonzero upper limb
+// must never turn a large count or an invalid index into zero.
+fn (mut g Parser) packed_count(stops []token.Token) !string {
+	mut scan := g.s
+	mut tok := g.tok
+	mut name := g.lit
+	for tok == .lpar {
+		tok = scan.scan()
+		name = scan.lit
+	}
+	if tok == .name {
+		if info := g.packed_wide_operand(name, scan) {
+			raw := g.packed_wide_expr(info, .lowest)!
+			return 'vfp_count(${raw}, ${info.bits})'
+		}
+	}
+	return g.read_expression(stops)
+}
+
 fn (mut g Parser) packed_index(info flat.PackedArray) !string {
 	g.expect(.lsbr)!
-	index := g.read_expression([token.Token.rsbr])!
+	index := g.packed_count([token.Token.rsbr])!
 	g.expect(.rsbr)!
 	return '((u64)builtin__v_fixed_index((i64)(${index}), ${info.len}) * ${info.bits})'
 }
@@ -293,14 +312,10 @@ fn (mut g Parser) packed_update_value(info flat.PackedArray, op token.Token, old
 	} else if info.bits > 64 {
 		g.packed_wide_expr(info, .lowest)!
 	} else {
-		value := g.read_expression([token.Token.semicolon, token.Token.rcbr])!
-		// Shift counts saturate at the element width. Narrowing first would
-		// turn a count such as 128 into zero on a seven-bit element.
-		bits := if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
-			64
-		} else {
-			info.bits
-		}
+		stops := [token.Token.semicolon, token.Token.rcbr]
+		shift := op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign]
+		value := if shift { g.packed_count(stops)! } else { g.read_expression(stops)! }
+		bits := if shift { 64 } else { info.bits }
 		'vfp_int((i64)(${value}), ${bits})'
 	}
 	if op != .assign {

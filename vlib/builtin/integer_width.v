@@ -190,6 +190,20 @@ fn v3_multi_count(src &u8, bits int) int {
 	return v3_multi_get(src, 0) | (v3_multi_get(src, 1) << 8)
 }
 
+// A nonzero upper limb (including a negative sign) cannot index an
+// array. Preserve every valid low word and let the normal bounds check
+// reject the sentinel before the address is computed.
+fn v3_multi_index(src &u8, bits int) i64 {
+	for i in 8 .. (bits + 7) / 8 {
+		if v3_multi_get(src, i) != 0 { return -1 }
+	}
+	mut index := u64(0)
+	for i in 0 .. 8 {
+		index |= u64(v3_multi_get(src, i)) << (8 * i)
+	}
+	return i64(index)
+}
+
 // Copy a field between disjoint spans. A fragment ends at the next byte
 // boundary in either span, including the last partial byte of the array.
 fn v3_packed_copy(dst &u8, dst_bit int, src &u8, src_bit int, bits int) {

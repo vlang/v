@@ -1022,7 +1022,7 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		}
 		if multi {
 			for helper in ['cast', 'compare', 'binary', 'multiply', 'divide', 'shift', 'count',
-				'format'] {
+				'index', 'format'] {
 				enqueue('v3_multi_' + helper, mut used, mut queue)
 			}
 		}

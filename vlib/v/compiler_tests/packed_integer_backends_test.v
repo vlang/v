@@ -29,7 +29,8 @@ fn test_packed_integer_backends() {
 		result := packed_run(target, source, output, runner, node)
 		assert result.exit_code == 0, '${target} failed\n${result.output}'
 		assert result.output.trim_space() == expected.trim_space(), target
-		for statement in ['i := -1\n\ta[i] = 4', 'i := 8\n\tprintln(int(a[i]))'] {
+		for statement in ['i := -1\n\ta[i] = 4', 'i := 8\n\tprintln(int(a[i]))',
+			'i := u65(1) << 64\n\ta[i] = 4', 'i := u65(1) << 64\n\tprintln(int(a[i]))'] {
 			bad := os.join_path(dir, 'bounds.v')
 			os.write_file(bad, 'fn main() {\n\tmut a := [8]u7{packed: true}\n\ta[1] = 17\n\t${statement}\n}\n')!
 			failed := packed_run(target, bad, output, runner, node)

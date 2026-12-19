@@ -121,4 +121,12 @@ fn main() {
 	one := u32(1)
 	assert int(colors[0] + one) == 16777216
 	assert int(one + colors[0]) == 16777216
+	small := u65(1)
+	huge := u65(1) << 64
+	a[small] = 45
+	assert int(a[small]) == 45
+	a[1] >>= small
+	assert int(a[1]) == 22
+	a[1] >>= huge
+	assert int(a[1]) == 0
 }

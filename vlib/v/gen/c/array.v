@@ -98,8 +98,7 @@ fn (mut g FlatGen) gen_array_index_operand(id flat.NodeId) {
 	if g.a.nodes[int(id)].kind != .int_literal {
 		typ := g.usable_expr_type(id)
 		if types.is_custom_integer(typ) {
-			bits, _ := types.integer_precision(typ) or { 0, false }
-			g.write(g.width_operand(id, typ, types.builtin_type_value('i64'), bits > 64))
+			g.write('((i64)(${g.width_count(id, typ)}))')
 			return
 		}
 	}
