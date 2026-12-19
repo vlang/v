@@ -4659,3 +4659,24 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+// An option whose base is an alias of another option shares the inner option's
+// C representation. The ownership storage temporary must read that payload, not
+// declare a second option wrapper over it.
+fn test_ownership_option_alias_of_sum_type_storage() {
+	v_bin := ownership_compiler
+	name := 'option_alias_sum_type_storage'
+	res := run_ownership_check(v_bin, name, r'
+type AorB = u8 | u16
+
+type MaybeAorB = ?AorB
+
+fn main() {
+	alias := ?MaybeAorB(u8(1))
+	assert "${alias}" == "Option(AorB(1))"
+}
+')
+	assert res.exit_code == 0, res.output
+	run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+	assert run.exit_code == 0, run.output
+}
