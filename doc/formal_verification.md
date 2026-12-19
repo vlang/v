@@ -563,7 +563,10 @@ literal of an opaque struct such as `Box[int]{ v: x }` is opaque unless a defaul
 code, and `for x in s.items` loops over an opaque array while the body writes nothing.
 Reads of one path without an index agree until the next call or write that can change memory,
 such as an element or field assignment, an append or an interpolation of a struct, whose
-`str` method can run any code; each loop iteration starts over. Union fields, promoted
+`str` method can run any code; each loop iteration starts over. Operator overloads, `in` on
+opaque arrays or maps of struct elements, reads of missing struct values and `str` methods
+run like abstract calls. A literal or `[]T{len: n}` is skipped when a default it creates, also
+inside nested, embedded or generic field types, can run code. Union fields, promoted
 fields of embedded structs and enum fields of opaque structs stay unread. Methods of opaque
 values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
