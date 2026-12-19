@@ -1329,11 +1329,11 @@ To use a format specifier, follow this pattern:
   runtime widths, wrap an `int` expression in parentheses, for example `${name:(width)}`.
 - precision: an integer value preceded by a `.` will guarantee that many digits after the decimal
   point without any insignificant trailing zeros. If displaying insignificant zero's is desired,
-  append an `f` specifier to the precision value (see examples below). An integer with an
-  inferred conversion ignores the precision and still applies its width and padding, so
+  append an `f` specifier to the precision value (see examples below). Precision applies only to
+  floats. An integer with an inferred conversion ignores the width and padding as well when a
+  precision is given (`${5:5.2}` is `5`); only zero padding with a `.0` precision is kept, so
   `${5:02.0}` is `05`. Explicit integer conversions such as `d` reject precision.
-  Runtime precisions use the same parenthesized
-  form, for example `${value:(width).(precision)f}`.
+  Runtime precisions use the same parenthesized form, for example `${value:(width).(precision)f}`.
   Negative zero keeps its sign when formatted, including when trailing zeros are omitted.
 - type: `f` and `F` specify the input is a float and should be rendered as such, `e` and `E` specify
   the input is a float and should be rendered as an exponent (partially broken), `g` and `G` specify
