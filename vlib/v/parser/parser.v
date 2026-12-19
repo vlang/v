@@ -5035,6 +5035,13 @@ fn (mut p Parser) parse_field_attrs_with_kinds_mode(single_group bool, check_pen
 							p.next()
 						}
 						arg = p.s.src[start..end].trim_space()
+						if track_call && !p.prefs.is_fmt && arg.contains('\n') {
+							// The checker sees only the text inside the brackets.
+							// Preserve the physical line's indentation for a first
+							// element written on the same line as the opening bracket.
+							indent := p.line_indent_for_pos(start)
+							arg = '[' + ' '.repeat(indent) + arg[1..].trim_left(' \t')
+						}
 					} else {
 						arg = p.lit.trim_space()
 						if p.tok == .dot && p.peek() == .name {
