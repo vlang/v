@@ -1943,6 +1943,11 @@ User-defined struct methods named `map` keep their declared return type, includi
 Additionally, `.any()` and `.all()` can be used to conveniently test
 for elements that satisfy a condition.
 
+Predicate evaluation can depend on the backend. The default C backend evaluates
+each element's predicate. With `-b fastc`, `.any()` stops at the first match and
+`.all()` stops at the first rejection. Use predicates without side effects for
+consistent behavior across backends.
+
 ```v
 nums := [1, 2, 3]
 println(nums.any(it == 2)) // true
