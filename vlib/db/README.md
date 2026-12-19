@@ -79,8 +79,9 @@ and perform any required session cleanup on the checked-out `Conn` before releas
 
 Closing a pool wakes waiting callers and closes idle connections. Checked-out connections
 remain usable until released, when they are closed. Acquisition errors from the factory
-are returned to the caller; construction itself does not connect. `db.open()` and existing
-backend-specific pools retain their current APIs.
+are returned to the caller; construction itself does not connect. `db.open()` retains its
+current API, while the backend-specific `mysql.ConnectionPool` and `sqlite.ConnectionPool`
+are deprecated in favor of the shared pool.
 
 Use a checked-out `Conn` to pin several statements to one session. `new_orm_conn` and
 `new_orm_tx` adapt pinned connections for the ORM; see [ORM adapter](#orm-adapter).
