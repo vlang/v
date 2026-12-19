@@ -119,3 +119,43 @@ int sem_destroy(sem_t *sem) {
     (void)sem;
     return 0;
 }
+
+// The runtime and the C ABI share one errno cell in a standalone build.
+extern int bf_last_errno_cell;
+
+int *__errno_location(void) {
+    return &bf_last_errno_cell;
+}
+
+char *strerror(int code) {
+    (void)code;
+    return (char *)"error";
+}
+
+// i386 keeps its native 32-bit file ABI but uses the time64 syscalls, so
+// V's 64-bit timespec stays correct.
+int clock_gettime(clockid_t clock, struct timespec *tp) {
+    long result;
+    __asm__ volatile ("int $0x80"
+                      : "=a"(result)
+                      : "a"(403), "b"((long)clock), "c"(tp)
+                      : "memory");
+    if ((unsigned long)result >= (unsigned long)-4095) {
+        errno = (int)-result;
+        return -1;
+    }
+    return (int)result;
+}
+
+int nanosleep(const struct timespec *request, struct timespec *remaining) {
+    long result;
+    __asm__ volatile ("int $0x80"
+                      : "=a"(result)
+                      : "a"(407), "b"(1), "c"(0), "d"(request), "S"(remaining)
+                      : "memory");
+    if ((unsigned long)result >= (unsigned long)-4095) {
+        errno = (int)-result;
+        return -1;
+    }
+    return (int)result;
+}
