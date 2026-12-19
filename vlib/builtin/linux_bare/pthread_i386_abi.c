@@ -8,6 +8,7 @@
 #include <pthread.h>
 #include <semaphore.h>
 #include <string.h>
+#include <time.h>
 
 int pthread_mutex_init(pthread_mutex_t *mutex, const pthread_mutexattr_t *attr) {
     (void)attr;
@@ -132,14 +133,30 @@ char *strerror(int code) {
     return (char *)"error";
 }
 
-// i386 keeps its native 32-bit file ABI but uses the time64 syscalls, so
-// V's 64-bit timespec stays correct.
-int clock_gettime(clockid_t clock, struct timespec *tp) {
+// The kernel's time64 timespec. The C header's `struct timespec` is only
+// 8 bytes on i386 unless the build defines _TIME_BITS=64, so the shims
+// convert between the two instead of passing the caller's struct through.
+struct v_i386_kernel_timespec {
+    long long tv_sec;
+    long long tv_nsec;
+};
+
+// The native 32-bit timespec for the legacy syscalls on kernels before 5.1.
+struct v_i386_old_timespec {
+    long tv_sec;
+    long tv_nsec;
+};
+
+static long v_i386_syscall4(long number, long a, long b, long c, long d) {
     long result;
     __asm__ volatile ("int $0x80"
                       : "=a"(result)
-                      : "a"(403), "b"((long)clock), "c"(tp)
+                      : "a"(number), "b"(a), "c"(b), "d"(c), "S"(d)
                       : "memory");
+    return result;
+}
+
+static int v_i386_syscall_result(long result) {
     if ((unsigned long)result >= (unsigned long)-4095) {
         errno = (int)-result;
         return -1;
@@ -147,15 +164,46 @@ int clock_gettime(clockid_t clock, struct timespec *tp) {
     return (int)result;
 }
 
+int clock_gettime(clockid_t clock, struct timespec *tp) {
+    struct v_i386_kernel_timespec ts64 = {0, 0};
+    // clock_gettime64
+    long result = v_i386_syscall4(403, (long)clock, (long)&ts64, 0, 0);
+    if (result == -ENOSYS) {
+        struct v_i386_old_timespec ts32 = {0, 0};
+        // clock_gettime
+        result = v_i386_syscall4(265, (long)clock, (long)&ts32, 0, 0);
+        ts64.tv_sec = ts32.tv_sec;
+        ts64.tv_nsec = ts32.tv_nsec;
+    }
+    if (result == 0 && tp != 0) {
+        tp->tv_sec = (time_t)ts64.tv_sec;
+        tp->tv_nsec = (long)ts64.tv_nsec;
+    }
+    return v_i386_syscall_result(result);
+}
+
 int nanosleep(const struct timespec *request, struct timespec *remaining) {
-    long result;
-    __asm__ volatile ("int $0x80"
-                      : "=a"(result)
-                      : "a"(407), "b"(1), "c"(0), "d"(request), "S"(remaining)
-                      : "memory");
-    if ((unsigned long)result >= (unsigned long)-4095) {
-        errno = (int)-result;
+    struct v_i386_kernel_timespec req64 = {0, 0};
+    struct v_i386_kernel_timespec rem64 = {0, 0};
+    if (request == 0) {
+        errno = EFAULT;
         return -1;
     }
-    return (int)result;
+    req64.tv_sec = (long long)request->tv_sec;
+    req64.tv_nsec = (long long)request->tv_nsec;
+    // clock_nanosleep_time64(CLOCK_MONOTONIC, 0, ...)
+    long result = v_i386_syscall4(407, 1, 0, (long)&req64, (long)&rem64);
+    if (result == -ENOSYS) {
+        struct v_i386_old_timespec req32 = {(long)request->tv_sec, request->tv_nsec};
+        struct v_i386_old_timespec rem32 = {0, 0};
+        // nanosleep
+        result = v_i386_syscall4(162, (long)&req32, (long)&rem32, 0, 0);
+        rem64.tv_sec = rem32.tv_sec;
+        rem64.tv_nsec = rem32.tv_nsec;
+    }
+    if (result == -EINTR && remaining != 0) {
+        remaining->tv_sec = (time_t)rem64.tv_sec;
+        remaining->tv_nsec = (long)rem64.tv_nsec;
+    }
+    return v_i386_syscall_result(result);
 }
