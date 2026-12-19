@@ -3844,6 +3844,12 @@ fn (mut tc TypeChecker) ownership_return_clones_sum_cast_of_borrowing_guard(expr
 		return false
 	}
 	st.borrowed_projection_actions[int(value_id)] = .clone_value
+	// The cast holds that clone, so it is a new value that the return does not clone
+	// again (see ownership_expr_borrows_storage).
+	st.borrowed_projection_actions[int(id)] = .owned_value
+	if expr_id != id {
+		st.borrowed_projection_actions[int(expr_id)] = .owned_value
+	}
 	return true
 }
 
