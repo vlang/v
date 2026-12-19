@@ -94,12 +94,12 @@ implements the optional `InterruptDriver.interrupt()` hook is interrupted when t
 fires, and the operation returns the context error instead of any rows. The interrupted
 connection is discarded rather than returned to the pool: the statement may have stopped
 mid-way, and an interrupt that arrives just after a statement finished applies to the next
-statement on that connection. SQLite implements the hook with `sqlite3_interrupt`,
-PostgreSQL with libpq's `PQgetCancel`/`PQcancel`, and MySQL with
-`mysql_thread_id`/`mysql_kill`. The MSSQL adapter does not implement it: each statement
-handle lives only inside its `exec` call, so another thread has nothing to cancel. An MSSQL
-query therefore finishes before the context-aware operation returns, as before; its
-connection is still released.
+statement on that connection. SQLite implements the hook with `sqlite3_interrupt` and
+PostgreSQL with libpq's `PQgetCancel`/`PQcancel`. MySQL is not implemented: killing the
+query over its own connection does not abort it (measured: the statement runs to completion).
+The MSSQL adapter cannot implement it either: each statement handle lives only inside its
+`exec` call, so another thread has nothing to cancel. Those queries therefore finish before
+the context-aware operation returns, as before; their connection is still released.
 
 Use a checked-out `Conn` to pin several statements to one session. `new_orm_conn` and
 `new_orm_tx` adapt pinned connections for the ORM; see [ORM adapter](#orm-adapter).

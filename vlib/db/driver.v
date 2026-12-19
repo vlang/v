@@ -353,10 +353,6 @@ $if db_mysql ? {
 		driver.conn.reset()!
 	}
 
-	fn (mut driver MysqlDriver) interrupt() {
-		driver.conn.interrupt()
-	}
-
 	fn (mut driver MysqlDriver) transaction(command TransactionCommand, name string) ! {
 		driver.exec(transaction_query(command, '`${name}`'))!
 	}

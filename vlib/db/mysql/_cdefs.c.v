@@ -105,15 +105,6 @@ fn C.mysql_reset_connection(mysql &C.MYSQL) i32
 // Returns zero if the connection to the server is active. Nonzero if an error occurred.
 fn C.mysql_ping(mysql &C.MYSQL) i32
 
-// C.mysql_thread_id returns the thread ID of the current connection. The ID is
-// what `mysql_kill()` expects; it changes if the connection reconnects.
-fn C.mysql_thread_id(mysql &C.MYSQL) u64
-
-// C.mysql_kill asks the server to kill the thread with the given ID. Passing
-// this connection's own thread ID asks the server to abort the statement it
-// is running.
-fn C.mysql_kill(mysql &C.MYSQL, pid u64) i32
-
 // C.mysql_store_result reads the entire result of a query to the client,
 // allocates a `MYSQL_RES` structure, and places the result into this structure.
 // It is a synchronous function.
