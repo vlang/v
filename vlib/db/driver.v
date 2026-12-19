@@ -205,6 +205,43 @@ fn (mut driver SqliteDriver) close() ! {
 	driver.conn.close()!
 }
 
+@[heap]
+struct SqlitePreparedStmt {
+mut:
+	stmt   sqlite.Stmt
+	closed bool
+}
+
+fn (mut prepared SqlitePreparedStmt) exec(params []string) ![]DriverRow {
+	if prepared.closed {
+		return error('db: prepared statement is closed')
+	}
+	return sqlite_rows_to_rows(prepared.stmt.exec_param_many(params)!)
+}
+
+fn (mut prepared SqlitePreparedStmt) exec_one(params []string) !DriverRow {
+	rows := prepared.exec(params)!
+	if rows.len == 0 {
+		return error('db: query returned no rows')
+	}
+	return rows[0]
+}
+
+fn (mut prepared SqlitePreparedStmt) close() ! {
+	if prepared.closed {
+		return
+	}
+	prepared.closed = true
+	prepared.stmt.close()
+}
+
+fn (mut driver SqliteDriver) prepare(query string) !PreparedStmt {
+	stmt := driver.conn.prepare_stmt(query)!
+	return &SqlitePreparedStmt{
+		stmt: stmt
+	}
+}
+
 $if db_mysql ? {
 	@[heap]
 	struct MysqlDriver {
