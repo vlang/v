@@ -29,6 +29,7 @@ const ext_quic_transport_parameters = u16(0x39)
 // RFC 8446 §4.2.7 NamedGroup. v1 offers only P-256 (secp256r1), matching
 // Phase 1's OpenSSL-backed ECDH support — no other group is wired up.
 const named_group_secp256r1 = u16(0x0017)
+const named_group_x25519 = u16(0x001d)
 
 // RFC 8446 §4.2.3 SignatureScheme values this client is willing to
 // verify, matching Phase 2c's planned CertificateVerify validation (mbedTLS
@@ -157,6 +158,34 @@ fn encode_signature_algorithms_cert_extension() ![]u8 {
 // secp256r1. `key_exchange` is Phase 1's `PublicKey.uncompressed_bytes()`
 // output (RFC 8446 §4.2.8.2's UncompressedPointRepresentation: 0x04 || X
 // || Y, 65 bytes for P-256).
+// encode_supported_groups_extension_for is encode_supported_groups_extension
+// for an explicit group list, in the client's preference order.
+fn encode_supported_groups_extension_for(groups []u16) ![]u8 {
+	mut list := []u8{}
+	for group in groups {
+		list << u8(group >> 8)
+		list << u8(group)
+	}
+	mut data := []u8{}
+	data << u8(list.len >> 8)
+	data << u8(list.len)
+	data << list
+	return encode_extension(ext_supported_groups, data)
+}
+
+// encode_cookie_extension encodes the cookie a client echoes from a
+// HelloRetryRequest (RFC 8446 §4.2.2: opaque cookie<1..2^16-1>).
+fn encode_cookie_extension(cookie []u8) ![]u8 {
+	if cookie.len == 0 || cookie.len > 0xffff {
+		return error('quic: cookie length ${cookie.len} out of range (1..2^16-1)')
+	}
+	mut data := []u8{}
+	data << u8(cookie.len >> 8)
+	data << u8(cookie.len)
+	data << cookie
+	return encode_extension(ext_cookie, data)
+}
+
 fn encode_key_share_extension(group u16, key_exchange []u8) ![]u8 {
 	// Sibling of encode_server_name_extension's identical bound fix (Codex
 	// P2, vlang/v#27680 pullrequestreview-4806500473): entry is
@@ -294,9 +323,17 @@ fn decode_alpn_response(data []u8) !string {
 // a fixed signature_algorithms list).
 pub struct ClientHelloParams {
 pub:
-	random               []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
-	server_name          string
-	ecdhe_public_key     []u8 // Phase 1 PublicKey.uncompressed_bytes() output, 65 bytes for P-256
+	random           []u8 // exactly 32 bytes; caller supplies so callers can use a real CSPRNG while tests stay deterministic
+	server_name      string
+	ecdhe_public_key []u8 // 65-byte uncompressed P-256 point or 32-byte X25519 key, matching `group`
+	// RFC 8446 §4.2.7 NamedGroup this ClientHello offers in both
+	// supported_groups and key_share. Defaults to secp256r1.
+	group u16 = named_group_secp256r1
+	// Groups to list in supported_groups, in preference order. Empty
+	// means just `group`.
+	supported_groups []u16
+	// Cookie to echo from a HelloRetryRequest (RFC 8446 §4.2.2).
+	cookie               ?[]u8
 	transport_parameters QuicTransportParameters
 	// Application-layer protocols this client is willing to speak, most
 	// preferred first (RFC 7301 §3.1) -- MANDATORY for QUIC (RFC 9001
@@ -382,11 +419,15 @@ pub fn build_client_hello(p ClientHelloParams) ![]u8 {
 	mut extensions := []u8{}
 	extensions << encode_server_name_extension(p.server_name)!
 	extensions << encode_supported_versions_extension()!
-	extensions << encode_supported_groups_extension()!
+	groups := if p.supported_groups.len > 0 { p.supported_groups } else { [p.group] }
+	extensions << encode_supported_groups_extension_for(groups)!
 	extensions << encode_signature_algorithms_extension()!
 	extensions << encode_signature_algorithms_cert_extension()!
 	extensions << encode_alpn_extension(p.alpn_protocols)!
-	extensions << encode_key_share_extension(named_group_secp256r1, p.ecdhe_public_key)!
+	extensions << encode_key_share_extension(p.group, p.ecdhe_public_key)!
+	if cookie := p.cookie {
+		extensions << encode_cookie_extension(cookie)!
+	}
 	extensions << encode_quic_transport_parameters_extension(p.transport_parameters)!
 
 	if extensions.len > 0xffff {
