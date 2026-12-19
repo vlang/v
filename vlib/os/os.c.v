@@ -1684,11 +1684,10 @@ pub fn fork() int {
 	} $else $if freestanding || syscalls {
 		return bf_fork()
 	} $else {
-		$if vlibc ?&& !i386 {
-			return int(vlibc_fork())
-		} $else {
-			return C.fork()
-		}
+		// Hosted vlibc builds keep libc's pthreads and allocator, so they must use
+		// libc's fork: it runs the pthread_atfork handlers (Boehm GC registers some)
+		// and resets libc's internal locks in the child.
+		return C.fork()
 	}
 }
 

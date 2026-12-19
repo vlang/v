@@ -253,6 +253,20 @@ pub fn utime(path string, actime i64, modtime i64) ! {
 	}
 }
 
+$if linux {
+	// vlibc_utsname_field copies a fixed-size, NUL-padded kernel utsname field.
+	fn vlibc_utsname_field(field [65]u8) string {
+		mut end := field.len
+		for i, b in field {
+			if b == 0 {
+				end = i
+				break
+			}
+		}
+		return field[..end].bytestr()
+	}
+}
+
 // uname returns information about the platform on which the program is running.
 // For example:
 // ```v ignore
@@ -272,20 +286,6 @@ pub fn utime(path string, actime i64, modtime i64) ! {
 // - `machine` is the name of the hardware type, on which the system is running
 //
 // See also https://pubs.opengroup.org/onlinepubs/7908799/xsh/sysutsname.h.html
-$if linux {
-	// vlibc_utsname_field copies a fixed-size, NUL-padded kernel utsname field.
-	fn vlibc_utsname_field(field [65]u8) string {
-		mut end := field.len
-		for i, b in field {
-			if b == 0 {
-				end = i
-				break
-			}
-		}
-		return field[..end].bytestr()
-	}
-}
-
 pub fn uname() Uname {
 	mut u := Uname{}
 	$if freestanding || syscalls {

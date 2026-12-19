@@ -61,11 +61,24 @@ fn main() {
 
 const vlibc_process_program = "import os
 
+#include <pthread.h>
+
+fn C.pthread_atfork(prepare voidptr, parent voidptr, child voidptr) int
+
+fn atfork_child() {
+	os.setenv('VLIBC_ATFORK_CHILD', '1', true)
+}
+
 fn main() {
 	assert os.getgid() == os.args[1].int()
 	assert os.getegid() == os.args[2].int()
+	assert C.pthread_atfork(unsafe { nil }, unsafe { nil }, voidptr(atfork_child)) == 0
 	pid := os.fork()
 	if pid == 0 {
+		// Hosted vlibc keeps libc's pthreads, so fork must run the atfork handlers.
+		if os.getenv('VLIBC_ATFORK_CHILD') != '1' {
+			exit(92)
+		}
 		os.execve('/bin/sh', ['-c', 'exit 42'], ['PATH=/usr/bin:/bin']) or { exit(90) }
 		exit(91)
 	}
@@ -263,6 +276,15 @@ fn test_vlibc_os_fork_execve() {
 		assert run.exit_code == 0, '${optimized}: ${run.output}'
 		assert run.output == 'process ok\n', run.output
 	}
+}
+
+fn test_uname_keeps_its_doc_comment() {
+	// A declaration between the doc comment and `pub fn uname` hides it from vdoc.
+	source := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'os', 'os_nix.c.v'))!
+	lines := source.split_into_lines()
+	idx := lines.index('pub fn uname() Uname {')
+	assert idx > 0
+	assert lines[idx - 1].starts_with('//'), lines[idx - 1]
 }
 
 fn test_vlibc_rejects_unsupported_backend_and_target() {
