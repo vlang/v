@@ -576,6 +576,16 @@ fn test_get_fmt_time_str() {
 	assert '9:23 p.m.' == time_to_test.get_fmt_time_str(.hhmm12)
 }
 
+fn test_get_fmt_time_str_nano_keeps_nine_digits() {
+	assert time.Time{ nanosecond: 123 }.get_fmt_time_str(.hhmmss24_nano) == '00:00:00.000000123'
+	assert time.Time{
+		hour:       1
+		minute:     2
+		second:     3
+		nanosecond: 456789
+	}.get_fmt_time_str(.hhmmss24_nano) == '01:02:03.000456789'
+}
+
 fn test_get_fmt_date_str() {
 	assert '11.07.1980' == time_to_test.get_fmt_date_str(.dot, .ddmmyyyy)
 	assert '11/07/1980' == time_to_test.get_fmt_date_str(.slash, .ddmmyyyy)
@@ -786,13 +796,17 @@ fn test_parse_format_rejects_invalid_meridiem() {
 	assert false, 'lowercase meridiem requires lowercase input'
 }
 
-fn test_parse_format_preserves_unmarked_hours() {
-	assert time.parse_format('00:00', 'hh:mm')!.hour == 0
-	assert time.parse_format('23:30', 'hh:mm')!.hour == 23
+fn test_parse_format_preserves_unmarked_12_hour_values() {
+	assert time.parse_format('01:00', 'hh:mm')!.hour == 1
+	assert time.parse_format('12:30', 'hh:mm')!.hour == 12
+	if _ := time.parse_format('23:30', 'hh:mm') {
+		assert false, 'hh is a 12-hour clock'
+	}
 }
 
 const clock_round_trip_layouts = ['YYYY-MM-DD k:m:s', 'YYYY-MM-DD H:m:s', 'YYYY-MM-DD h:m:sA',
-	'YYYY-MM-DD k:mm:ss', 'YYYY-MM-DD HH:m:ss', 'YYYY-MM-DD HH:mm:s']!
+	'YYYY-MM-DD k:mm:ss', 'YYYY-MM-DD HH:m:ss', 'YYYY-MM-DD HH:mm:s', 'YYYY-MM-DD hh:mm:ssA',
+	'YYYY-MM-DD kk:mm:ss']!
 
 fn test_parse_unpadded_clock_round_trip() {
 	for clock in [[0, 0, 0], [3, 4, 5], [9, 9, 9], [10, 10, 10], [23, 40, 50], [23, 59, 59]] {
@@ -805,10 +819,6 @@ fn test_parse_unpadded_clock_round_trip() {
 			second: clock[2]
 		)
 		for layout in clock_round_trip_layouts {
-			// custom_format uses 24 at midnight for k, while parse_format documents 0..23.
-			if clock[0] == 0 && layout.contains('k') {
-				continue
-			}
 			encoded := value.custom_format(layout)
 			decoded := time.parse_format(encoded, layout)!
 			assert decoded == value, '${layout}: ${encoded}'
@@ -823,7 +833,7 @@ fn test_unpadded_clock_accepts_leading_zero() {
 	assert zero.hour == 0 && zero.minute == 0 && zero.second == 0
 }
 
-const invalid_unpadded_clocks = ['24:0:0', '0:60:0', '0:0:60', '123:0:0', '0:123:0', '0:0:123',
+const invalid_unpadded_clocks = ['25:0:0', '0:60:0', '0:0:60', '123:0:0', '0:123:0', '0:0:123',
 	':0:0', '0::0', '0:0:', 'x:0:0', '0:x:0', '0:0:x']!
 const padded_clock_layouts = ['kk:m:s', 'k:mm:s', 'k:m:ss']!
 

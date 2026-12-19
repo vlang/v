@@ -6,10 +6,6 @@ pub const month_days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]!
 pub const months_string = 'JanFebMarAprMayJunJulAugSepOctNovDec'
 pub const long_months = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August',
 	'September', 'October', 'November', 'December']
-// The unsigned zero year for internal calculations.
-// Must be 1 mod 400, and times before it will not compute correctly,
-// but otherwise can be changed at will.
-pub const absolute_zero_year = i64(-292277022399)
 pub const seconds_per_minute = 60
 pub const seconds_per_hour = 60 * seconds_per_minute
 pub const seconds_per_day = 24 * seconds_per_hour
