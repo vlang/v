@@ -5947,6 +5947,11 @@ fn (t &Transformer) promote_numeric_literal_infix_type(lhs_id NodeId, lhs_type u
 // constant that the integer type `other_type` can hold: `u8(255) + c` stays a u8 for
 // `const c = 3`, while a value out of range leaves the operation an `int`.
 fn (t &Transformer) promote_int_constant_infix_type(const_id NodeId, const_type u32, other_type u32) ?u32 {
+	if const_type in [flat.source_type_int, transform_identity_int_literal]
+		&& flat.is_custom_integer_name(source_type_name(other_type)) {
+		mut path := []NodeId{}
+		if _ := t.untyped_int_constant_value(const_id, mut path) { return other_type }
+	}
 	if const_type != flat.source_type_int || other_type !in [flat.source_type_u8, flat.source_type_u16,
 		flat.source_type_i8, flat.source_type_i16, flat.source_type_u32, flat.source_type_u64,
 		flat.source_type_uint] {
@@ -6047,7 +6052,10 @@ fn int_stringify_rank(typ u32) int {
 		flat.source_type_i64, flat.source_type_u64, flat.source_type_isize, flat.source_type_uint {
 			64
 		}
-		else { 32 }
+		else {
+			width := int(flat.integer_width(source_type_name(typ)))
+			if width == 0 { 32 } else { width }
+		}
 	}
 }
 
@@ -6060,7 +6068,7 @@ fn (t &Transformer) is_numeric_stringify_type(typ_id u32) bool {
 		transform_identity_float_literal, flat.source_type_rune] {
 		return true
 	}
-	return typ_id in t.enum_types
+	return typ_id in t.enum_types || flat.is_custom_integer_name(source_type_name(typ_id))
 }
 
 // is_enum_stringify_type reports whether is enum stringify type applies in transform.
@@ -6292,6 +6300,9 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	if normalized_stringify_type != clean_typ {
 		return t.wrap_string_conversion(expr, normalized_stringify_type)
 	}
+	if clean_shape.has(.bracketed) && flat.packed_element(source_type_name(clean_type_id)) != '' {
+		return t.make_call_typed('__v3_packed_array_str', [expr], flat.source_type_string)
+	}
 	if t.is_fixed_array_type(clean_type_id) {
 		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
 		array_type := array_of(fixed_array_elem_type(clean_typ))
@@ -6465,6 +6476,17 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 			t.mark_fn_used_name(method_name)
 			return t.make_call_typed(method_name, [expr], flat.source_type_string)
 		}
+	}
+	if flat.is_custom_integer_name(source_type_name(clean_typ)) {
+		name := source_type_name(clean_typ)
+		// Native and WebAssembly share the scalar formatters with the C backend.
+		if flat.integer_width(name) < 64 {
+			if name[0] == `u` {
+				return t.make_scalar_str_call('u64.str', [t.cast_to(flat.source_type_u64, expr)])
+			}
+			return t.make_scalar_str_call('i64.str', [t.cast_to(flat.source_type_i64, expr)])
+		}
+		return t.make_call_typed(name + '__str', [expr], flat.source_type_string)
 	}
 	match clean_typ {
 		flat.source_type_bool {
@@ -9170,6 +9192,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 // would cut the value back to its low half.
 fn is_wide_integer_type_name(name_id u32) bool {
 	return name_id in [transform_source_type_u128, transform_source_type_i128]
+		|| flat.is_custom_integer_name(source_type_name(name_id))
 }
 
 // wide_integer_format_conversion lowers a format specifier on a 128-bit value. The
@@ -9212,11 +9235,16 @@ fn (mut t Transformer) wide_integer_format_conversion(expr NodeId, typ_id u32, f
 		width = w
 	}
 	if base > 0 {
-		text = t.make_call_typed('u128__str_base',
-			[
-				t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
-				t.make_int_literal(base),
-			], flat.source_type_string)
+		type_name := source_type_name(t.trimmed_type_id(typ_id))
+		if flat.is_custom_integer_name(type_name) {
+			text = t.make_call_typed(type_name + '__str_base', [expr, t.make_int_literal(base)], flat.source_type_string)
+		} else {
+			text = t.make_call_typed('u128__str_base',
+				[
+					t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
+					t.make_int_literal(base),
+				], flat.source_type_string)
+		}
 		if format == 'X' {
 			text = t.make_call_typed('v_string_upper_ascii', [text], flat.source_type_string)
 		}

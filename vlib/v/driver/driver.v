@@ -6001,6 +6001,9 @@ fn v_js_compat_call(a &flat.FlatAst, node &flat.Node, source string) ?string {
 	callee := a.child_node(node, 0)
 	arg := a.child_node(node, 1)
 	if callee.kind == .ident && callee.value == 'println' {
+		if integer := js_integer_expr(a, arg) {
+			return 'console.log((${integer.code}).toString());'
+		}
 		_ = v_js_compat_quoted_literal(source, arg) or { return none }
 		if !utf8.validate_str(arg.value) {
 			return none
@@ -6135,6 +6138,13 @@ fn emit_v_js_compat_program(input_file string, output_file string) ! {
 	emitted_global := has_globals
 		&& emit_v_js_exported_global_aliases(v_js_compat_source_without_comments(source, input_file), mut output)
 	mut emitted_statement := false
+	has_packed := a.nodes.any(it.kind in [.array_init, .field_decl, .param, .sizeof_expr]
+		&& flat.packed_array(if it.typ != 0 { it.typ } else { it.source_value_id() }) != none)
+	mut packed := JsPackedGen{ a: a }
+	if has_packed {
+		output.writeln(js_packed_runtime)
+		output.writeln(packed.functions_for_file(file))
+	}
 	// The global export fixture only needs the aliases. Its assertions are
 	// evaluated by the full JS backend.
 	if !emitted_global || !statements.all(a.node(it).kind == .assert_stmt) {
@@ -6146,6 +6156,13 @@ fn emit_v_js_compat_program(input_file string, output_file string) ! {
 			}
 			if stmt.kind == .expr_stmt && stmt.children_count == 1 {
 				if code := v_js_compat_call(a, a.child_node(stmt, 0), source) {
+					output.writeln(code)
+					emitted_statement = true
+					continue
+				}
+			}
+			if has_packed {
+				if code := packed.statement(stmt) {
 					output.writeln(code)
 					emitted_statement = true
 					continue
@@ -10849,8 +10866,8 @@ fn v_executable_content_signature(path string) string {
 	return 'w' + content_hash.sum64(data, 0).hex()
 }
 
-// v_cache_compiler_runtime_inputs lists root-relative `$embed_file` targets of the C backend,
-// which copies them into generated C code. A build of the compiler carries their bytes. A
+// v_cache_compiler_runtime_inputs lists the compiler's root-relative `$embed_file` targets,
+// including the headers copied into generated C. A build of the compiler carries their bytes. A
 // development build of another program that runs the backend keeps only their paths and
 // reads the files at run time, and so does a compiler that was built by an older V.
 const v_cache_compiler_runtime_inputs = [
@@ -10858,6 +10875,8 @@ const v_cache_compiler_runtime_inputs = [
 	'vlib/v/gen/c/freestanding_panic_jump.h',
 	'vlib/v/gen/c/int128_helpers.h',
 	'vlib/v/gen/c/int128_string.h',
+	'vlib/v/gen/c/integer_width.h',
+	'vlib/v/gen/fastc/packed_integer.h',
 	'vlib/builtin/gc_boehm_helpers.c',
 	'vlib/builtin/gc_debugger_linux.h',
 	'vlib/v/pthread_helper.h',
@@ -25548,8 +25567,8 @@ fn unsupported_arm64_c_source_error(a &flat.FlatAst) ?string {
 }
 
 fn unsupported_backend_error(a &flat.FlatAst, tc &types.TypeChecker, used_fns map[string]bool, backend string) ?string {
-	// Outside wasm the reachable walk below only rejects `**`, `**=` and `$res()`.
-	// Most programs contain neither, so one read of the node array answers without
+	// Outside wasm the reachable walk checks unsupported operators.
+	// Most programs contain none, so one read of the node array answers without
 	// walking every reachable body and collecting the constants they mention.
 	if backend != 'wasm' && !ast_has_backend_rejected_operator(a) {
 		return none
@@ -25915,7 +25934,10 @@ const wasm_supported_array_types = [flat.source_type_id('[]int'), flat.source_ty
 // primitive elements the wasm backend lowers today. Single dimension only:
 // nested arrays need inner-header handling that does not exist yet.
 fn wasm_supported_array_elem(type_id u32) bool {
-	return type_id in wasm_supported_array_types
+	if type_id in wasm_supported_array_types { return true }
+	name := flat.source_type_name(type_id)
+	return name.starts_with('[]') && flat.is_custom_integer_name(name[2..])
+		&& flat.integer_width(name[2..]) < 64
 }
 
 // wasm_supported_map reports whether a map type has a wasm lowering. Keys are
@@ -25953,10 +25975,12 @@ fn wasm_map_key_supported(typ types.Type) bool {
 	}
 }
 
-// wasm_supported_fixed_array reports whether a fixed array has an element type
-// the dynamic array allowlist already admits, so the same primitive set is the
-// single source of truth for both shapes.
+// wasm_supported_fixed_array accepts packed integers and ordinary fixed arrays
+// whose elements are on the primitive array allowlist.
 fn wasm_supported_fixed_array(type_id u32) bool {
+	if flat.packed_array(type_id) != none {
+		return true
+	}
 	syntax := flat.source_type_syntax(type_id)
 	if !syntax.fixed_array_type() {
 		return false
@@ -26061,7 +26085,7 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 				&& wasm_struct_field_supported(tc, *typ.value_type, depth)
 		}
 		types.ArrayFixed {
-			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+			return typ.is_packed || wasm_supported_fixed_elem(typ.elem_type.source_type_id())
 		}
 		types.SumType {
 			return wasm_sumtype_supported(tc, typ.name_id, depth)

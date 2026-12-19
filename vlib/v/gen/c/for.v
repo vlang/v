@@ -542,8 +542,14 @@ fn (mut g FlatGen) gen_for_in(node flat.Node) {
 				} else {
 					g.write('${c_elem} ${elem_var} = ')
 				}
-				g.gen_expr(g.a.child(&node, 2))
-				g.writeln('[${idx_var}];')
+				if af.is_packed {
+					base := g.expr_to_string(container_id)
+					item := 'vbi_read_${raw_integer_name(af.elem_type)}(${base}, ${idx_var})'
+					g.writeln(width_pack(item, af.elem_type) + ';')
+				} else {
+					g.gen_expr(g.a.child(&node, 2))
+					g.writeln('[${idx_var}];')
+				}
 				elem_scope_type := if node.op == .amp {
 					types.Type(types.Pointer{
 						base_type: af.elem_type

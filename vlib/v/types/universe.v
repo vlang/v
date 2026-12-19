@@ -151,6 +151,7 @@ const builtin_byteptr_type = Type(byteptr_)
 
 // is_builtin_type_name reports whether name is one of V's builtin type names.
 pub fn is_builtin_type_name(name string) bool {
+	if flat.is_custom_integer_name(name) { return true }
 	return match name.len {
 		2 { name in ['i8', 'u8'] }
 		3 { name in ['int', 'i16', 'i32', 'i64', 'u16', 'u32', 'u64', 'f32', 'f64', 'map', 'nil'] }
@@ -204,11 +205,7 @@ pub fn builtin_type_value(name string) Type {
 		'byteptr' { builtin_byteptr_type }
 		'nil' { builtin_nil_type }
 		'none' { builtin_none_type }
-		else {
-			Type(Unknown{
-				reason: 'unknown builtin type'
-			})
-		}
+		else { integer_type_or_unknown(name) }
 	}
 }
 
@@ -246,11 +243,7 @@ pub fn builtin_type_value_id(name_id u32) Type {
 		flat.source_type_byteptr { builtin_byteptr_type }
 		flat.source_type_nil { builtin_nil_type }
 		flat.source_type_none { builtin_none_type }
-		else {
-			Type(Unknown{
-				reason: 'unknown builtin type'
-			})
-		}
+		else { integer_type_or_unknown(flat.source_type_name(name_id)) }
 	}
 }
 
@@ -260,4 +253,18 @@ pub fn builtin_type(name string) ?Type {
 		return builtin_type_value(name)
 	}
 	return none
+}
+
+fn integer_type_or_unknown(name string) Type {
+	bits := flat.integer_width(name)
+	if bits > 0 && name[0] == `[` {
+		base := flat.packed_element(name)
+		n := name[1..].all_before(']').int()
+		return Type(ArrayFixed{ len: n, elem_type: new_type_reference(builtin_type_value(base)), is_packed: true })
+	}
+	if bits == 0 { return Type(Unknown{ reason: 'unknown builtin type' }) }
+	return Type(Primitive{
+		props: if name[0] == `u` { Properties.integer | .unsigned } else { Properties.integer }
+		size:  bits
+	})
 }
