@@ -1704,14 +1704,16 @@ pub fn resource_abs_path(path string) string {
 	mut base_path := real_path(dexe)
 	vresource := getenv('V_RESOURCE_PATH')
 	if vresource.len != 0 {
+		// base_path takes ownership of vresource, and is freed below.
 		unsafe { base_path.free() }
 		base_path = vresource
+	} else {
+		unsafe { vresource.free() }
 	}
 	fp := join_path_single(base_path, path)
 	res := real_path(fp)
 	unsafe {
 		fp.free()
-		vresource.free()
 		base_path.free()
 		dexe.free()
 		exe.free()
