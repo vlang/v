@@ -177,7 +177,7 @@ fn test_vlibc_os_file_operations() {
 			build := os.exec(args)
 			assert build.exit_code == 0, '${freestanding}/${optimized}: ${build.output}'
 			run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, path, missing, link,
-				os.getwd()])
+				os.getwd(), os.hostname()!])
 			assert run.exit_code == 0, '${freestanding}/${optimized}: ${run.output}'
 			assert run.output == 'file operations ok\n', run.output
 			assert os.stat(path)!.mode & 0o777 == 0o666
