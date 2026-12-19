@@ -1,0 +1,7 @@
+vlib/v/checker/tests/enum_u64_implicit_overflow_err.vv:4:2: error: enum value overflows type `u64`, which has a maximum value of 18446744073709551615
+    2 |     near = ~u64(1)
+    3 |     last
+    4 |     overflow
+      |     ~~~~~~~~
+    5 | }
+    6 |

@@ -57,11 +57,18 @@ const asm_intel_status_flags = asm_intel_flag_cf | asm_intel_flag_pf | asm_intel
 // mistaken for an operand is the one after them.
 const inline_asm_instruction_prefixes = ['lock', 'rep', 'repe', 'repz', 'repne', 'repnz']!
 
+// The x86 register table, built once because operand width checks look names up in it repeatedly.
+const inline_asm_x86_registers = inline_asm_name_set(util.x86_asm_register_names())
+
 // Intel memory operands can use these words to select an address, distance or
 // explicit operand size. They are syntax, not possible misspellings of registers.
 const inline_asm_intel_operand_keywords = ['ptr', 'byte', 'word', 'dword', 'qword', 'tbyte', 'oword',
 	'xmmword', 'ymmword', 'zmmword', 'short', 'near', 'far', 'offset', 'rel', 'abs', 'rn', 'rd',
 	'ru', 'rz', 'sae']!
+
+// Rotates and shifts without a size suffix. The operand width masks their count.
+const inline_asm_intel_rotates = ['rol', 'ror', 'rcl', 'rcr']
+const inline_asm_intel_shifts = ['sal', 'sar', 'shl', 'shr', 'shld', 'shrd']
 
 // Arm64 uses identifiers for shift and extension operators, condition codes,
 // barrier domains, and vector/predicate qualifiers inside otherwise structured operands.
@@ -121,6 +128,14 @@ fn (mut tc TypeChecker) check_inline_asm_block(id flat.NodeId, node flat.Node, s
 		&& header.arch in inline_asm_raw_x86_arches {
 		types := tc.inline_asm_raw_att_operand_types(node, block, sections)
 		tc.check_inline_asm_raw_att_widths(id, node, block, start, sections[0], header.arch, types)
+		// A block with no sections is emitted as basic asm, which cannot declare anything, and a
+		// `@[_naked]` body is the whole function, so no compiler code around it needs declarations.
+		// No function is known outside a function body: at file scope, and in an anonymous
+		// function in a constant's or a global's initializer or in a field's default value.
+		if tc.fn_context.node_id >= 0 && sections.len > 1
+			&& !tc.declaration_has_attribute(flat.NodeId(tc.fn_context.node_id), '_naked') {
+			tc.check_inline_asm_raw_clobbers(id, node, block, start, sections, header.arch, types)
+		}
 	}
 	if registers.len == 0 {
 		// Without a register table for this instruction set every name looks unknown.
@@ -158,8 +173,7 @@ fn inline_asm_goto_labels(source string) []string {
 	block := inline_asm_mask_comments(source)
 	open := inline_asm_index_of(block, 0, block.len, `{`) or { return [] }
 	close := inline_asm_last_index_of(block, open, block.len, `}`) or { return [] }
-	header := util.parse_inline_asm_header(block[..open])
-	if !header.is_goto {
+	if !util.parse_inline_asm_header(block[..open]).is_goto {
 		return []
 	}
 	sections := inline_asm_section_ranges(block, open + 1, close)
@@ -227,7 +241,9 @@ fn (tc &TypeChecker) inline_asm_intel_operand_width(typ Type) ?int {
 	}
 }
 
-fn (tc &TypeChecker) inline_asm_enum_backing_width(name_id u32) int {
+// inline_asm_explicit_enum_backing_type returns the `as` backing type of an enum, or none
+// when the enum is declared without one.
+fn (tc &TypeChecker) inline_asm_explicit_enum_backing_type(name_id u32) ?Type {
 	name_syntax := flat.source_type_syntax(name_id)
 	short_name_id := name_syntax.unqualified()
 	is_qualified := flat.source_type_shape(name_id).has(.dotted)
@@ -242,13 +258,16 @@ fn (tc &TypeChecker) inline_asm_enum_backing_width(name_id u32) int {
 			continue
 		}
 		if decl.enum_backing_type_id() != 0 {
-			if width := tc.inline_asm_intel_operand_width(tc.parse_type(decl.enum_backing_type_id())) {
-				return width
-			}
+			return *tc.parse_type(decl.enum_backing_type_id())
 		}
 		break
 	}
-	return 32
+	return none
+}
+
+fn (tc &TypeChecker) inline_asm_enum_backing_width(name_id u32) int {
+	backing := tc.inline_asm_explicit_enum_backing_type(name_id) or { return 32 }
+	return tc.inline_asm_intel_operand_width(backing) or { 32 }
 }
 
 // inline_asm_enum_decl_is_named reports whether an enum declared as `name` is
@@ -271,32 +290,13 @@ fn inline_asm_enum_module_is_qualifier(module_name string, qualifier_id u32) boo
 }
 
 fn (tc &TypeChecker) inline_asm_enum_backing_type(name_id u32) Type {
-	name_syntax := flat.source_type_syntax(name_id)
-	short_name_id := name_syntax.unqualified()
-	is_qualified := flat.source_type_shape(name_id).has(.dotted)
-	for index in tc.top_level_idx {
-		decl := tc.a.nodes[index]
-		if decl.kind != .enum_decl || !inline_asm_enum_decl_is_named(decl.value, short_name_id) {
-			continue
-		}
-		file := tc.a.source_files[decl.pos.id] or { continue }
-		module_name := tc.file_modules[file.name] or { '' }
-		if is_qualified && !inline_asm_enum_module_is_qualifier(module_name, name_syntax.qualifier()) {
-			continue
-		}
-		if decl.enum_backing_type_id() != 0 {
-			return *tc.parse_type(decl.enum_backing_type_id())
-		}
-		break
-	}
-	return Type(int_)
+	return tc.inline_asm_explicit_enum_backing_type(name_id) or { Type(int_) }
 }
 
 fn (tc &TypeChecker) inline_asm_intel_type_is_signed(typ Type) bool {
 	clean := unalias_type(typ)
 	return match clean {
 		Primitive { clean.props.has(.integer) && !clean.props.has(.unsigned) }
-		Char, Rune, USize, Pointer { false }
 		ISize { true }
 		Enum {
 			tc.inline_asm_intel_type_is_signed(tc.inline_asm_enum_backing_type(clean.source_type_id()))
@@ -305,6 +305,16 @@ fn (tc &TypeChecker) inline_asm_intel_type_is_signed(typ Type) bool {
 	}
 }
 
+fn inline_asm_name_set(names []string) map[string]bool {
+	mut set := map[string]bool{}
+	for name in names {
+		set[name] = true
+	}
+	return set
+}
+
+// inline_asm_intel_register_width returns the width in bits that a register name selects on the
+// current target, or 0 when it selects none. It goes by the prefix of the name.
 fn inline_asm_intel_register_width(name string) int {
 	register := name.to_lower_ascii()
 	if register in ['al', 'ah', 'bl', 'bh', 'cl', 'ch', 'dl', 'dh', 'bpl', 'sil', 'dil', 'spl']
@@ -328,11 +338,24 @@ fn inline_asm_intel_register_width(name string) int {
 	if register.starts_with('zmm') {
 		return 512
 	}
-	if register.starts_with('mm') || register.starts_with('cr') || register.starts_with('dr')
-		|| register.starts_with('r') || register in ['ip', 'flags', 'gdtr', 'idtr', 'tr', 'ldtr'] {
+	if register.starts_with('cr') || register.starts_with('dr') {
+		// Control and debug registers have the general register width of the target.
+		return platform_int_bits()
+	}
+	if register.starts_with('mm') || register.starts_with('r')
+		|| register in ['ip', 'flags', 'gdtr', 'idtr', 'tr', 'ldtr'] {
 		return 64
 	}
 	return 0
+}
+
+// inline_asm_intel_operand_register_width returns the register width of an Intel operand, or 0 for
+// a bare symbol, whose name can start like a register name.
+fn inline_asm_intel_operand_register_width(text string) int {
+	if text.to_lower_ascii() !in inline_asm_x86_registers {
+		return 0
+	}
+	return inline_asm_intel_register_width(text)
 }
 
 fn inline_asm_intel_parse_instructions(block string, section InlineAsmRange) []InlineAsmIntelInstruction {
@@ -481,7 +504,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_operand_widths(id flat.NodeId, no
 			}
 		}
 		tc.check_inline_asm_intel_instruction_widths(id, node, instruction, aliases, registers,
-			native_width, inline_asm_intel_flags_are_observed_after(instructions, index, native_width),
+			native_width, inline_asm_intel_flags_are_observed_after(instructions, index, aliases, native_width),
 			base)
 	}
 }
@@ -490,12 +513,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_address_widths(id flat.NodeId, no
 	if !arg.is_address {
 		return false
 	}
-	mut register_words := []InlineAsmWord{}
-	for word in arg.words {
-		if word.text in aliases || word.text.to_lower_ascii() in registers {
-			register_words << word
-		}
-	}
+	register_words := arg.words.filter(it.text in aliases || it.text.to_lower_ascii() in registers)
 	if register_words.len > 2 {
 		tc.record_inline_asm_intel_error(id, node, instruction,
 			'register-valued displacement creates a third address register in structured `intel` assembly; use at most a base and index register, or a `raw intel` block with an explicit address expression',
@@ -553,11 +571,9 @@ fn (mut tc TypeChecker) record_inline_asm_intel_error(id flat.NodeId, node flat.
 }
 
 fn inline_asm_intel_mnemonic_is_one_of(name string, mnemonics []string) bool {
-	if name in mnemonics {
-		return true
-	}
-	return name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`]
-		&& name[..name.len - 1] in mnemonics
+	return name in mnemonics
+		|| (name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`]
+			&& name[..name.len - 1] in mnemonics)
 }
 
 fn inline_asm_intel_condition_flags(instruction string) u8 {
@@ -592,10 +608,8 @@ fn inline_asm_intel_condition_flags(instruction string) u8 {
 
 fn inline_asm_intel_instruction_read_flags(instruction string) u8 {
 	name := inline_asm_intel_normalized_instruction_name(instruction)
-	if name == 'cmc' {
-		return asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adc', 'adcx', 'sbb', 'rcl', 'rcr']) {
+	if name == 'cmc' || inline_asm_intel_mnemonic_is_one_of(name, ['adc', 'adcx', 'sbb', 'rcl',
+		'rcr']) {
 		return asm_intel_flag_cf
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
@@ -618,17 +632,31 @@ fn inline_asm_intel_instruction_read_flags(instruction string) u8 {
 	return 0
 }
 
-fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
-	name := inline_asm_intel_normalized_instruction_name(instruction)
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
+// These instructions preserve part of the status register. Their defined
+// flags and their overwritten flags are identical.
+fn inline_asm_intel_partial_flags(name string) u8 {
+	if name in ['clc', 'cmc', 'stc'] || inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
 		return asm_intel_flag_cf
 	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
-		return asm_intel_flag_of
+	if name == 'sahf' {
+		return asm_intel_status_flags & ~asm_intel_flag_of
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['inc', 'dec']) {
 		return asm_intel_status_flags & ~asm_intel_flag_cf
 	}
+	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
+		return asm_intel_flag_of
+	}
+	return 0
+}
+
+fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
+	name := inline_asm_intel_normalized_instruction_name(instruction)
+	partial := inline_asm_intel_partial_flags(name)
+	return if partial != 0 { partial } else { inline_asm_intel_defined_flags(name) }
+}
+
+fn inline_asm_intel_defined_flags(name string) u8 {
 	if inline_asm_intel_mnemonic_is_one_of(name, ['and', 'or', 'test', 'xor']) {
 		return asm_intel_status_flags & ~asm_intel_flag_af
 	}
@@ -647,85 +675,102 @@ fn inline_asm_intel_instruction_set_flags(instruction string) u8 {
 	if inline_asm_intel_mnemonic_is_one_of(name, ['imul', 'mul']) {
 		return asm_intel_flag_cf | asm_intel_flag_of
 	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['popcnt']) {
-		return asm_intel_status_flags
-	}
-	if name in ['clc', 'cmc', 'stc'] {
-		return asm_intel_flag_cf
-	}
-	if name == 'sahf' {
-		return asm_intel_status_flags & ~asm_intel_flag_of
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['add', 'adc', 'cmp', 'cmpxchg', 'neg', 'sbb',
-		'sub', 'xadd']) {
+	if inline_asm_intel_mnemonic_is_one_of(name, ['popcnt', 'add', 'adc', 'cmp', 'cmpxchg', 'neg',
+		'sbb', 'sub', 'xadd']) {
 		return asm_intel_status_flags
 	}
 	return 0
 }
 
-fn inline_asm_intel_static_shift_count(instruction InlineAsmIntelInstruction, name string, native_width int) int {
-	is_double_shift := inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd'])
-	if !is_double_shift && instruction.args.len == 1 {
+// inline_asm_intel_shift_width returns the width in bits of a shift or rotate of `operand`. A
+// register selects it, else a mnemonic suffix, else a size keyword (`dword ptr`). Any other
+// operand, such as a named one, has the native width. A 16-bit suffix or keyword gives 32, since
+// both widths mask a count alike.
+fn inline_asm_intel_shift_width(name string, operand InlineAsmIntelArg, aliases map[string]Type, native_width int) int {
+	// Parentheses and the marks of `%%ebx` are no part of a name.
+	unwrapped := operand.text.trim('() \t')
+	if unwrapped in aliases {
+		return native_width
+	}
+	// On i386 `rbx` is a symbol.
+	register_width := inline_asm_intel_operand_register_width(unwrapped.trim_left('% \t'))
+	if register_width > 0 && register_width <= native_width {
+		return register_width
+	}
+	// The last letter of a mnemonic such as `shl` is not a suffix.
+	if name !in inline_asm_intel_shifts && name !in inline_asm_intel_rotates {
+		return match name[name.len - 1] {
+			`b` { 8 }
+			`q` { 64 }
+			else { 32 }
+		}
+	}
+	// Without a suffix a memory operand needs a size keyword, which stands directly before `ptr`.
+	words := inline_asm_words(operand.text, InlineAsmRange{ start: 0, end: operand.text.len })
+	for index in 1 .. words.len {
+		size := words[index - 1]
+		ptr := words[index]
+		if ptr.text.to_lower_ascii() == 'ptr'
+			&& operand.text[size.end..ptr.start].is_blank() {
+			return match size.text.to_lower_ascii() {
+				'byte' { 8 }
+				'qword', 'mmword', 'double' { 64 }
+				else { 32 }
+			}
+		}
+	}
+	return native_width
+}
+
+fn inline_asm_intel_static_shift_count(instruction InlineAsmIntelInstruction, name string, aliases map[string]Type, native_width int) int {
+	if instruction.args.len == 1 {
 		return 1
 	}
-	if instruction.args.len > 0 {
+	if instruction.args.len > 1 {
 		count := instruction.args.last()
 		if count.is_literal {
-			mut operand_width := native_width
-			destination := instruction.args[0]
-			if !destination.is_address {
-				register_width := inline_asm_intel_register_width(destination.text)
-				if register_width > 0 {
-					operand_width = register_width
-				} else if name.len > 1 && name[name.len - 1] in [`b`, `w`, `l`, `q`] {
-					operand_width = match name[name.len - 1] {
-						`b` { 8 }
-						`w` { 16 }
-						`l` { 32 }
-						else { 64 }
-					}
-				}
+			// The source of a double shift is always a register, so it has the operand size
+			// also when the destination is in memory.
+			is_double_shift := inline_asm_intel_mnemonic_is_one_of(name, ['shld', 'shrd'])
+			sized := instruction.args[if is_double_shift { 1 } else { 0 }]
+			width := inline_asm_intel_shift_width(name, sized, aliases, native_width)
+			// A `rex.w` prefix widens every operand but a byte to 64 bits.
+			has_rex_w := instruction.name.to_lower_ascii().starts_with('rex.w')
+			count_mask := if width == 64 || (has_rex_w && width != 8) { 63 } else { 31 }
+			// Assemblers read a number with a leading zero as octal.
+			value := if count.text.starts_with('0') {
+				'0o${count.text}'.int()
+			} else {
+				count.literal
 			}
-			count_mask := if operand_width == 64 { 63 } else { 31 }
-			return count.literal & count_mask
+			return value & count_mask
 		}
 	}
 	return 0
 }
 
-fn inline_asm_intel_instruction_overwritten_flags(instruction InlineAsmIntelInstruction, native_width int) u8 {
+fn inline_asm_intel_instruction_overwritten_flags(instruction InlineAsmIntelInstruction, aliases map[string]Type, native_width int) u8 {
 	name := inline_asm_intel_normalized_instruction_name(instruction.name)
 	if name in ['popf', 'popfd', 'popfq'] {
 		return asm_intel_status_flags
 	}
-	if name in ['clc', 'cmc', 'stc'] {
-		return asm_intel_flag_cf
-	}
-	if name == 'sahf' {
-		return asm_intel_status_flags & ~asm_intel_flag_of
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['inc', 'dec']) {
-		return asm_intel_status_flags & ~asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adcx']) {
-		return asm_intel_flag_cf
-	}
-	if inline_asm_intel_mnemonic_is_one_of(name, ['adox']) {
-		return asm_intel_flag_of
+	partial := inline_asm_intel_partial_flags(name)
+	if partial != 0 {
+		return partial
 	}
 	if inline_asm_intel_mnemonic_is_one_of(name, ['div', 'idiv']) {
 		return asm_intel_status_flags
 	}
-	shift_count := inline_asm_intel_static_shift_count(instruction, name, native_width)
+	shift_count := inline_asm_intel_static_shift_count(instruction, name, aliases, native_width)
 	if shift_count > 0 {
-		if inline_asm_intel_mnemonic_is_one_of(name, ['rol', 'ror', 'rcl', 'rcr']) {
+		if inline_asm_intel_mnemonic_is_one_of(name, inline_asm_intel_rotates) {
 			return asm_intel_flag_cf | if shift_count == 1 { asm_intel_flag_of } else { u8(0) }
 		}
-		if inline_asm_intel_mnemonic_is_one_of(name, ['sal', 'sar', 'shl', 'shr', 'shld', 'shrd']) {
+		if inline_asm_intel_mnemonic_is_one_of(name, inline_asm_intel_shifts) {
 			return asm_intel_status_flags
 		}
 	}
-	if inline_asm_intel_instruction_set_flags(name) != 0 {
+	if inline_asm_intel_defined_flags(name) != 0 {
 		return asm_intel_status_flags
 	}
 	return 0
@@ -736,7 +781,7 @@ fn inline_asm_intel_instruction_changes_control_flow(instruction string) bool {
 	return name.starts_with('j') || name == 'ljmp' || name.starts_with('loop')
 }
 
-fn inline_asm_intel_flags_are_observed_after(instructions []InlineAsmIntelInstruction, instruction_index int, native_width int) bool {
+fn inline_asm_intel_flags_are_observed_after(instructions []InlineAsmIntelInstruction, instruction_index int, aliases map[string]Type, native_width int) bool {
 	mut remaining_flags := inline_asm_intel_instruction_set_flags(instructions[instruction_index].name)
 	if remaining_flags == 0 {
 		return false
@@ -749,7 +794,7 @@ fn inline_asm_intel_flags_are_observed_after(instructions []InlineAsmIntelInstru
 			return true
 		}
 		remaining_flags &= asm_intel_status_flags ^
-			inline_asm_intel_instruction_overwritten_flags(instructions[index], native_width)
+			inline_asm_intel_instruction_overwritten_flags(instructions[index], aliases, native_width)
 		if remaining_flags == 0 {
 			return false
 		}
@@ -849,7 +894,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_signed_narrow_sources(id flat.Nod
 				destination_width = tc.inline_asm_intel_operand_width(typ) or { 0 }
 			}
 		} else if !destination.is_address {
-			destination_width = inline_asm_intel_register_width(destination.text)
+			destination_width = inline_asm_intel_operand_register_width(destination.text)
 		}
 	}
 	if destination_width <= 0 {
@@ -884,7 +929,7 @@ fn (mut tc TypeChecker) check_inline_asm_intel_extension_move_source(id flat.Nod
 		return
 	}
 	if !source.is_address {
-		register_width := inline_asm_intel_register_width(source.text)
+		register_width := inline_asm_intel_operand_register_width(source.text)
 		if register_width > 0 {
 			is_valid_source := if source_width > 0 {
 				register_width == source_width
@@ -1104,10 +1149,6 @@ fn (mut tc TypeChecker) check_inline_asm_intel_instruction_widths(id flat.NodeId
 		}
 		if name == 'mov' && register in ['cs', 'ss', 'ds', 'es', 'fs', 'gs']
 			&& (index == 1 || (index == 0 && register != 'cs')) {
-			continue
-		}
-		if name == 'mov' && native_width == 32
-			&& (register.starts_with('cr') || register.starts_with('dr')) {
 			continue
 		}
 		tc.record_inline_asm_intel_error(id, node, instruction,

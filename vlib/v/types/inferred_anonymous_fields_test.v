@@ -4,7 +4,7 @@ import v.parser
 import v.pref
 
 fn inferred_fields_errors(source string) []TypeError {
-	path := 'v3_inferred_fields.v'
+	path := 'v_inferred_fields.v'
 	mut p := parser.Parser.new(pref.new_preferences())
 	p.keep_source_texts = true
 	a := p.parse_text(path, source)

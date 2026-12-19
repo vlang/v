@@ -4,11 +4,12 @@ import os
 import v.pref
 import v.util.recompilation
 import v.util.vflags
+import v.util.winpath
 
 const args_ = arguments()
 const is_debug = args_.contains('-debug')
 const full_v_cli_source = 'cmd/v'
-const standalone_v3_source = 'vlib/v/v.v'
+const standalone_v_source = 'vlib/v/v.v'
 
 // support a renamed `v` executable too:
 const vexe = os.getenv_opt('VEXE') or { @VEXE }
@@ -30,7 +31,7 @@ fn main() {
 		if output == '' || pgo_compiler_kind(args.clone(), false) != 'clang' {
 			exit(1)
 		}
-		source := os.join_path(vroot, standalone_v3_source)
+		source := os.join_path(vroot, standalone_v_source)
 		if !compile_with_pgo(vroot, vexe, args, output, 'clang', false, source) {
 			eprintln('PGO training failed, falling back to a regular standalone build.')
 			exit(1)
@@ -155,7 +156,7 @@ fn main() {
 	}
 	// Only explicit FastC builds are standalone. Regular replacements must retain
 	// cmd/v so commands such as self, up, fmt, and version remain available.
-	compilation_source := if fastc_self_build { standalone_v3_source } else { full_v_cli_source }
+	compilation_source := if fastc_self_build { standalone_v_source } else { full_v_cli_source }
 	for run_idx in 0 .. repeat_count {
 		run_label := if repeat_count > 1 { ' [${run_idx + 1}/${repeat_count}]' } else { '' }
 		options := if args.len > 0 { '(${compile_args.join(' ')})' } else { '' }
@@ -267,14 +268,18 @@ fn self_build_backend_skips(args []string) []string {
 	mut skips := []string{}
 	mut needs_ssa := false
 	for backend, aliases in {
-		'fastc': ['fastc']
-		'arm64': ['arm64', 'aarch64']
-		'amd64': ['amd64', 'x64', 'x86_64', 'x86-64']
-		'wasm':  ['wasm', 'wasm32']
-		'eval':  ['eval']
+		'fastc':       ['fastc']
+		'arm64':       ['arm64', 'aarch64']
+		'amd64':       ['amd64', 'x64', 'x86_64', 'x86-64']
+		'riscv64':     ['riscv64', 'riscv', 'rv64']
+		's390x':       ['s390x']
+		'arm32':       ['arm32', 'arm', 'aarch32']
+		'loongarch64': ['loongarch64', 'loongarch', 'la64']
+		'wasm':        ['wasm', 'wasm32']
+		'eval':        ['eval']
 	} {
 		if aliases.any(it in included) {
-			if backend in ['arm64', 'amd64', 'wasm'] {
+			if backend in ['arm64', 'amd64', 'riscv64', 's390x', 'arm32', 'loongarch64', 'wasm'] {
 				needs_ssa = true
 			}
 			continue
@@ -657,7 +662,13 @@ fn compose_v_cmd(vexe string, args []string, source string) string {
 }
 
 fn run_cmd(cmd string) ! {
-	result := exec_cmd(cmd)
+	run_args(os.split_args(cmd) or { panic(err) })!
+}
+
+// run_args takes a list because os.split_args drops one of the two backslashes that start a
+// quoted Windows network path.
+fn run_args(args []string) ! {
+	result := os.exec(args)
 	if result.exit_code != 0 {
 		return error(result.output)
 	}
@@ -869,7 +880,9 @@ fn bootstrap_self_build(vroot string, args []string, final_binary string) ! {
 	}
 	if os.user_os() == 'windows' {
 		filter := os.join_path(vroot, 'cmd', 'tools', 'vc_compat_uint.ps1')
-		run_cmd('powershell -NoProfile -ExecutionPolicy Bypass -File ${os.quoted_path(filter)} -Source ${os.quoted_path(vc_source)} -Destination ${os.quoted_path(compat_source)}')!
+		powershell := winpath.find_powershell()!
+		run_args([powershell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', filter, '-Source',
+			vc_source, '-Destination', compat_source])!
 		vc_source = compat_source
 	}
 	cc := os.getenv_opt('CC') or {

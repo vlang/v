@@ -31,7 +31,7 @@ fn test_discard_names_survive_source_file_renumbering() {
 // parsed sources and directly for anything else, and must never add to the
 // table: threads read it concurrently once it is built.
 fn test_real_source_path_matches_os_real_path_and_never_grows_the_table() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_source_paths_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_source_paths_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'src')) or { panic(err) }
 	defer {
@@ -63,7 +63,7 @@ fn test_real_source_path_matches_os_real_path_and_never_grows_the_table() {
 // Paths the owning thread records before resolve_source_paths seed the table,
 // and resolve_source_paths reuses them instead of resolving those files again.
 fn test_record_source_path_seeds_the_table_for_resolve_source_paths() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_record_source_path_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_record_source_path_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -88,7 +88,7 @@ fn test_record_source_path_seeds_the_table_for_resolve_source_paths() {
 // because other threads read it without locks. Late calls still answer like
 // os.real_path.
 fn test_resolve_source_paths_freezes_the_table() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_frozen_source_paths_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_frozen_source_paths_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -114,7 +114,7 @@ fn test_resolve_source_paths_freezes_the_table() {
 
 // A frozen source-path table stays read-only for listed files too.
 fn test_record_listed_source_path_does_not_grow_a_frozen_table() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_listed_frozen_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_listed_frozen_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	late := os.join_path(root, 'late.v')
@@ -128,7 +128,7 @@ fn test_record_listed_source_path_does_not_grow_a_frozen_table() {
 // A listed entry resolves through the real path of its directory, and like
 // os.real_path through its target when the entry is a symbolic link.
 fn test_record_listed_source_path_matches_os_real_path() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_listed_source_paths_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_listed_source_paths_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'real')) or { panic(err) }
 	defer {
@@ -152,7 +152,7 @@ fn test_record_listed_source_path_matches_os_real_path() {
 }
 
 fn test_record_listed_source_path_in_matches_os_real_path() {
-	root := os.join_path(os.vtmp_dir(), 'v3_flat_listed_source_paths_in_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_flat_listed_source_paths_in_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'real')) or { panic(err) }
 	defer {

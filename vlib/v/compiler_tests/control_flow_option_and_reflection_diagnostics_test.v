@@ -49,27 +49,27 @@ fn main() { assert choose(true) }
 
 const diagnostic_vexe = @VEXE
 const diagnostic_tests_dir = os.dir(@FILE)
-const diagnostic_v3_dir = os.dir(diagnostic_tests_dir)
-const diagnostic_v3_src = os.join_path(diagnostic_v3_dir, 'v.v')
+const diagnostic_v_dir = os.dir(diagnostic_tests_dir)
+const diagnostic_v_src = os.join_path(diagnostic_v_dir, 'v.v')
 
 fn wasm_diagnostic_compiler(workspace string) string {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(diagnostic_v_src) {
 		return os.real_path(shared)
 	}
-	v3_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
+	v_bin := os.join_path(workspace, 'compiler') + $if windows { '.exe' } $else { '' }
 	build :=
-		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v3_bin, diagnostic_v3_src])
+		os.exec([diagnostic_vexe, '-gc', 'none', '-o', v_bin, diagnostic_v_src])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 fn test_undefined_sumtype_match_variant_stops_before_codegen() {
-	workspace := os.join_path(os.vtmp_dir(), 'v3_match_diagnostic_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_match_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	source_path := os.join_path(workspace, 'v3_undefined_sumtype_variant_${os.getpid()}.v')
+	source_path := os.join_path(workspace, 'v_undefined_sumtype_variant_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.')
 	os.write_file(source_path,
 		"type Value = int | string\n\nfn main() {\n\tvalue := Value(1)\n\tprintln(match value {\n\t\tNil { 'nil' }\n\t\telse { 'other' }\n\t})\n}\n")!
@@ -84,21 +84,59 @@ fn test_undefined_sumtype_match_variant_stops_before_codegen() {
 }
 
 fn test_wasm_unsupported_aggregate_reports_source_error() {
-	workspace := os.join_path(os.vtmp_dir(), 'v3_wasm_diagnostic_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_diagnostic_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
-	v3_bin := wasm_diagnostic_compiler(workspace)
-	source_path := os.join_path(workspace, 'v3_wasm_dynamic_map_${os.getpid()}.v')
+	v_bin := wasm_diagnostic_compiler(workspace)
+	// Maps of scalar/string keys are supported now; a nested dynamic array is not.
+	source_path := os.join_path(workspace, 'v_wasm_nested_array_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.') + '.wasm'
 	os.write_file(source_path,
-		'fn main() {\n\tmut values := map[string]int{}\n\tvalues["one"] = 1\n}\n')!
+		'fn main() {\n\tmut values := [][]int{}\n\tvalues << [1]\n}\n')!
 	result :=
-		os.exec([v3_bin, '-b', 'wasm', '-o', output_path, source_path])
+		os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('v3_wasm_dynamic_map_${os.getpid()}.v:1:4:'), result.output
-	assert result.output.contains('the V wasm backend does not support type `map[string]int` yet'), result.output
+	assert result.output.contains('v_wasm_nested_array_${os.getpid()}.v:1:4:'), result.output
+	assert result.output.contains('the V wasm backend does not support type `[][]int` yet'), result.output
 
 	assert !result.output.contains('panic:'), result.output
+}
+
+// Maps pass the wasm gate, but formatting, comparing and cloning them call runtime
+// helpers with no wasm body. They must stay clean diagnostics, not compiler panics.
+fn test_wasm_unsupported_map_helpers_report_errors() {
+	workspace := os.join_path(os.vtmp_dir(), 'v_wasm_map_diagnostic_${tempname.unique_token()}')
+	os.mkdir(workspace)!
+	defer { os.rmdir_all(workspace) or {} }
+	v_bin := wasm_diagnostic_compiler(workspace)
+	map_cases := [
+		['println', "fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\tprintln(m)\n}\n",
+			'does not support runtime value formatting yet'],
+		['interpolation',
+			"fn main() {\n\tmut m := map[string]int{}\n\tm['a'] = 1\n\ts := '\${m}'\n\tprintln(s)\n}\n",
+			'does not support runtime value formatting yet'],
+		['eq', "fn main() {\n\tm := {'a': 1}\n\tm2 := {'a': 1}\n\tprintln(m == m2)\n}\n",
+			'does not support `==` and `!=` for maps yet'],
+		['ne', "fn main() {\n\tm := {'a': 1}\n\tm2 := {'a': 1}\n\tprintln(m != m2)\n}\n",
+			'does not support `==` and `!=` for maps yet'],
+		['clone', "fn main() {\n\tm := {'a': 1}\n\tm2 := m.clone()\n\tprintln(m2['a'])\n}\n",
+			'does not support cloning maps yet'],
+		['nested',
+			"fn main() {\n\tmut mm := map[string]map[string]int{}\n\tmm['x'] = map[string]int{}\n\tmm['x']['y'] = 5\n}\n",
+			'does not support type `map[string]map[string]int` yet'],
+	]
+	for c in map_cases {
+		source_path := os.join_path(workspace, 'v_wasm_map_${c[0]}_${os.getpid()}.v')
+		output_path := source_path.all_before_last('.') + '.wasm'
+		os.write_file(source_path, c[1])!
+		result := os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
+		assert result.exit_code != 0, c[0] + ': ' + result.output
+		assert result.output.contains('v_wasm_map_${c[0]}_${os.getpid()}.v:1:4:'), c[0] + ': ' +
+			result.output
+		assert result.output.contains('error: the V wasm backend ${c[2]}'), c[0] + ': ' +
+			result.output
+		assert !result.output.contains('panic'), c[0] + ': ' + result.output
+	}
 }
 
 // Three things a match branch and a rune literal have to be read correctly for.
@@ -124,7 +162,7 @@ fn match_tail_build_and_run(root string, source string) os.Result {
 }
 
 fn test_runes_spelled_as_escapes_are_distinct_match_cases() {
-	root := os.join_path(os.vtmp_dir(), 'v3_rune_escape_cases_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_rune_escape_cases_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -166,7 +204,7 @@ fn main() {
 }
 
 fn test_a_match_returning_a_tuple_may_mix_a_call_with_a_listed_pair() {
-	root := os.join_path(os.vtmp_dir(), 'v3_tuple_match_tail_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_tuple_match_tail_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -230,6 +268,13 @@ struct ErrScopeDiagnostic {
 
 const undefined_err_messages = ['undefined ident: `err`', 'undefined variable: `err`']
 
+// option_err_hint follows the message when the block handles a failed Option.
+const option_err_hint = ' (an Option carries no error, so `err` is not bound when it fails; return a Result `!T` to get the error)'
+
+// option_err_cases names the rejected cases whose message ends with option_err_hint.
+const option_err_cases = ['second_guard_else', 'option_guard_else', 'option_or', 'map_guard_else',
+	'array_guard_else', 'option_fn_value_param_or']
+
 const cases = [
 	// outside any `or {}` block or guard `else`: an undefined identifier
 	Case{'after_guard', '', 'if x := fails() {\n\t\tprintln(x)\n\t} else {\n\t}\n\tprintln(«err»)', false},
@@ -268,6 +313,14 @@ const cases = [
 	Case{'const_named_err', 'const err = 5\n', 'println(«err» + 1)', true},
 ]
 
+// expected_err_messages returns the messages accepted for the rejected case `c`.
+fn expected_err_messages(c Case) []string {
+	if c.name in option_err_cases {
+		return undefined_err_messages.map(it + option_err_hint)
+	}
+	return undefined_err_messages
+}
+
 fn unmarked(text string) string {
 	return text.replace('«', '').replace('»', '')
 }
@@ -289,7 +342,7 @@ fn marked_position(c Case) (int, int) {
 
 // check_program runs `v -check` on the program of `c`.
 fn check_program(c Case) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_${c.name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_${c.name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -302,29 +355,37 @@ fn check_err_scope_source(path string, flags ...string) os.Result {
 	return os.exec([@VEXE, '-nocache', '-gc', 'none', '-nocolor', '-check', ...flags, path])
 }
 
-fn check_err_scope_batch(name string, batch []Case, expected_exit int) {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_batch_${name}_${os.getpid()}')
+// run_err_scope_batch runs `v -check` on one program that holds each case of `batch` as a module.
+fn run_err_scope_batch(name string, batch []Case) os.Result {
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_batch_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer { os.rmdir_all(dir) or {} }
-	mut imports := []string{cap: batch.len}
-	mut calls := []string{cap: batch.len}
-	for c in batch {
-		module_name := 'err_scope_${c.name}'
+	modules := batch.map('err_scope_${it.name}')
+	for i, c in batch {
+		module_name := modules[i]
 		module_dir := os.join_path(dir, module_name)
 		os.mkdir(module_dir) or { panic(err) }
 		// Keep the original entry point reachable and the marked use at its original location.
 		source := program(c).replace_once('module main\n', 'module ${module_name}\n').replace_once('\nfn main()',
 			'\npub fn exercise()')
 		os.write_file(os.join_path(module_dir, '${module_name}.v'), source) or { panic(err) }
-		imports << 'import ${module_name}'
-		calls << '\t${module_name}.exercise()'
 	}
+	imports := modules.map('import ${it}')
+	calls := modules.map('\t${it}.exercise()')
 	main_path := os.join_path(dir, 'main.v')
 	os.write_file(main_path, 'module main\n\n${imports.join('\n')}\n\nfn main() {\n${calls.join('\n')}\n}\n') or {
 		panic(err)
 	}
-	result := check_err_scope_source(main_path, '-json-errors')
-	assert result.exit_code == expected_exit, result.output
+	return check_err_scope_source(main_path, '-json-errors')
+}
+
+// wrong_in_batch reports a wrong exit code, any error when `expected_exit` is 0, and otherwise each case of
+// `batch` without its expected error. Other errors are not reported. `result` has JSON diagnostics.
+fn wrong_in_batch(batch []Case, result os.Result, expected_exit int) []string {
+	mut wrong := []string{}
+	if result.exit_code != expected_exit {
+		wrong << 'exit code: expected ${expected_exit}, got ${result.exit_code}\n${result.output}'
+	}
 	mut errors := map[string][]ErrScopeDiagnostic{}
 	for line in result.output.split_into_lines() {
 		if !line.starts_with('{') {
@@ -336,42 +397,156 @@ fn check_err_scope_batch(name string, batch []Case, expected_exit int) {
 		}
 	}
 	if expected_exit == 0 {
-		assert errors.len == 0, result.output
-		return
+		wrong << errors.keys().map('${it}: expected no errors, got: ${errors[it]}')
+		return wrong
 	}
 	for c in batch {
 		line, col := marked_position(c)
-		assert errors['err_scope_${c.name}.v'].any(it.line == line && it.col == col
-			&& it.message.all_before('\n') in undefined_err_messages), '${c.name}: expected undefined `err` at ${line}:${col}\n${result.output}'
+		expected := expected_err_messages(c)
+		found := errors['err_scope_${c.name}.v']
+		if !found.any(it.line == line && it.col == col && it.message.all_before('\n') in expected) {
+			wrong << '${c.name}: expected one of ${expected} at ${line}:${col}, got: ${found}'
+		}
 	}
+	return wrong
+}
+
+// wrong_in_program reports an accepted case that fails or prints an error, and a rejected case without its
+// expected error. Other errors of a rejected case are not reported.
+fn wrong_in_program(c Case, result os.Result) []string {
+	errors := result.output.split_into_lines().filter(it.contains(': error: '))
+	if c.ok {
+		if result.exit_code != 0 || errors.len > 0 {
+			return ['${c.name}: expected a successful check\n${result.output}']
+		}
+		return []
+	}
+	line, col := marked_position(c)
+	expected := expected_err_messages(c)
+	if errors.any(it.all_after('main.v:${line}:${col}: error: ') in expected) {
+		return []
+	}
+	return ['${c.name}: expected one of ${expected} at ${line}:${col}, got: ${errors}']
+}
+
+// wrong_err_scope_cases checks `all` with `run_batch`, or one by one with `run_program`.
+fn wrong_err_scope_cases(all []Case, vflags string, run_batch fn (string, []Case) os.Result, run_program fn (Case) os.Result) []string {
+	mut wrong := []string{}
+	// Custom flags can affect module lookup or limit diagnostics for the batch.
+	if vflags.trim_space() in ['', '-gc none'] {
+		accepted := all.filter(it.ok)
+		rejected := all.filter(!it.ok)
+		wrong << wrong_in_batch(accepted, run_batch('accepted', accepted), 0)
+		wrong << wrong_in_batch(rejected, run_batch('rejected', rejected), 1)
+		return wrong
+	}
+	for c in all {
+		wrong << wrong_in_program(c, run_program(c))
+	}
+	return wrong
 }
 
 fn test_err_exists_only_where_an_error_is_handled() {
-	// Custom flags can affect module lookup or limit diagnostics for the batch.
-	if os.getenv('VFLAGS').trim_space() in ['', '-gc none'] {
-		check_err_scope_batch('accepted', cases.filter(it.ok), 0)
-		check_err_scope_batch('rejected', cases.filter(!it.ok), 1)
-		return
-	}
-	mut wrong := []string{}
-	for c in cases {
-		result := check_program(c)
-		errors := result.output.split_into_lines().filter(it.contains(': error: '))
-		line, col := marked_position(c)
-		position := 'main.v:${line}:${col}: error: '
-		undefined := errors.any(it.contains(position) && it.all_after(position) in undefined_err_messages)
-		if c.ok && (result.exit_code != 0 || errors.len > 0) {
-			wrong << '${c.name}: expected a successful check\n${result.output}'
-		} else if !c.ok && !undefined {
-			wrong << '${c.name}: expected `undefined ident: \\`err\\`` at ${line}:${col}, got: ${errors}'
-		}
-	}
+	wrong := wrong_err_scope_cases(cases, os.getenv('VFLAGS'), run_err_scope_batch, check_program)
 	assert wrong.len == 0, wrong.join('\n')
+}
+
+const plain_err_message = 'undefined ident: `err`'
+const option_err_message = 'undefined variable: `err` (an Option carries no error, so `err` is not bound when it fails; return a Result `!T` to get the error)'
+
+// wrong_names returns the part of each description that names what is wrong.
+fn wrong_names(wrong []string) []string {
+	return wrong.map(it.all_before(':'))
+}
+
+// json_diagnostic returns a line of `-json-errors` output about the file `name`.
+fn json_diagnostic(name string, line int, col int, severity string, message string) string {
+	return '{"file":"/tmp/${name}","line":${line},"col":${col},"severity":"${severity}","message":"${message}"}'
+}
+
+fn test_wrong_batch_diagnostics_are_noticed() {
+	rejected := cases.filter(it.name in ['after_guard', 'option_or'])
+	plain := json_diagnostic('err_scope_after_guard.v', 19, 10, 'error', plain_err_message)
+	option := json_diagnostic('err_scope_option_or.v', 16, 11, 'error', option_err_message +
+		'\\nmore details')
+	right := ['a line that is not JSON', plain, option].join('\n')
+	assert wrong_in_batch(rejected, os.Result{1, right}, 1) == []
+	assert wrong_names(wrong_in_batch(rejected, os.Result{0, right}, 1)) == ['exit code']
+	wrong_lines := [
+		json_diagnostic('err_scope_option_or.v', 17, 11, 'error', option_err_message),
+		json_diagnostic('err_scope_option_or.v', 16, 12, 'error', option_err_message),
+		json_diagnostic('err_scope_option_or.v', 16, 11, 'warning', option_err_message),
+		json_diagnostic('err_scope_option_or.v', 16, 11, 'error', plain_err_message),
+		json_diagnostic('main.v', 16, 11, 'error', option_err_message),
+	]
+	assert wrong_lines.filter(wrong_names(wrong_in_batch(rejected, os.Result{1, plain + '\n' + it}, 1)) != [
+		'option_or',
+	]) == []
+	hinted := plain.replace(plain_err_message, plain_err_message + option_err_hint)
+	assert wrong_names(wrong_in_batch(rejected, os.Result{1, hinted + '\n' + option}, 1)) == [
+		'after_guard',
+	]
+	assert wrong_names(wrong_in_batch(rejected, os.Result{1, ''}, 1)) == ['after_guard', 'option_or']
+
+	accepted := cases.filter(it.name in ['or_block', 'guard_else'])
+	warning := json_diagnostic('err_scope_or_block.v', 15, 11, 'warning', 'unused')
+	assert wrong_in_batch(accepted, os.Result{0, warning}, 0) == []
+	assert wrong_names(wrong_in_batch(accepted, os.Result{0, right}, 0)) == [
+		'err_scope_after_guard.v',
+		'err_scope_option_or.v',
+	]
+}
+
+fn test_wrong_program_diagnostics_are_noticed() {
+	plain := cases.filter(it.name == 'after_guard')[0]
+	option := cases.filter(it.name == 'option_or')[0]
+	accepted := cases.filter(it.name == 'or_block')[0]
+	plain_line := '/tmp/main.v:19:10: error: ${plain_err_message}'
+	option_line := '/tmp/main.v:16:11: error: ${option_err_message}'
+	assert wrong_in_program(plain, os.Result{1, plain_line}) == []
+	assert wrong_in_program(option, os.Result{1, option_line}) == []
+	wrong_lines := [
+		'',
+		plain_line,
+		option_line.replace('16:11', '17:11'),
+		option_line.replace('16:11', '16:12'),
+		option_line.replace(option_err_message, plain_err_message),
+		option_line.replace('error:', 'warning:'),
+	]
+	assert wrong_lines.filter(wrong_names(wrong_in_program(option, os.Result{1, it})) != ['option_or']) == []
+	hinted := plain_line + option_err_hint
+	assert wrong_names(wrong_in_program(plain, os.Result{1, hinted})) == ['after_guard']
+
+	assert wrong_in_program(accepted, os.Result{0, '/tmp/main.v:15:11: warning: unused'}) == []
+	assert wrong_names(wrong_in_program(accepted, os.Result{1, ''})) == ['or_block']
+	assert wrong_names(wrong_in_program(accepted, os.Result{0, plain_line})) == ['or_block']
+}
+
+fn test_custom_flags_check_each_program_by_itself() {
+	some := cases.filter(it.name in ['after_guard', 'or_block', 'option_or'])
+	run_batch := fn (name string, batch []Case) os.Result {
+		return os.Result{2, '${name} ${batch.len}'}
+	}
+	run_program := fn (c Case) os.Result {
+		return os.Result{2, ''}
+	}
+	batch_flags := ['', '-gc none', ' -gc none ']
+	assert batch_flags.filter(wrong_names(wrong_err_scope_cases(some, it, run_batch, run_program)) != [
+		'exit code',
+		'exit code',
+		'after_guard',
+		'option_or',
+	]) == []
+	in_batch := wrong_err_scope_cases(some, '', run_batch, run_program)
+	assert in_batch[0] == 'exit code: expected 0, got 2\naccepted 1'
+	assert in_batch[1] == 'exit code: expected 1, got 2\nrejected 2'
+	one_by_one := wrong_err_scope_cases(some, '-cc tcc', run_batch, run_program)
+	assert wrong_names(one_by_one) == ['after_guard', 'or_block', 'option_or']
 }
 
 // build_program compiles `source` as `main.v` to check instantiated generic function bodies.
 fn build_program(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_err_scope_build_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_err_scope_build_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}

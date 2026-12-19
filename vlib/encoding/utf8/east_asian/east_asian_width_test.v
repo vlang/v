@@ -22,6 +22,15 @@ fn test_width() {
 	assert display_width('🐈👽📛', 1) == 6
 }
 
+fn test_width_at_entry_boundaries() {
+	// A code point where an entry starts belongs to that entry, not to the
+	// previous one, whose range ends one code point earlier.
+	assert east_asian_width_property_at(' ', 0) == .narrow // 0x20 starts narrow
+	assert east_asian_width_property_at('\x7f', 0) == .neutral // 0x7f starts neutral
+	assert east_asian_width_property_at('\u00a1', 0) == .ambiguous // 0xa1 starts ambiguous
+	assert east_asian_width_property_at('\u00a2', 0) == .narrow // 0xa2 starts narrow
+}
+
 fn test_width_table_uses_unsigned_unicode_bounds() {
 	assert typeof(east_asian_width_data[0].point).name == 'u32'
 	assert typeof(east_asian_width_data[0].len).name == 'u32'

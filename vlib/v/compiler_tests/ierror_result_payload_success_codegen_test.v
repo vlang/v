@@ -9,7 +9,7 @@ fn ierror_result_c_body(c_code string, header string) string {
 }
 
 fn test_ierror_shaped_result_payload_returns_success_before_error_boxing() {
-	root := os.join_path(os.vtmp_dir(), 'v3_ierror_result_payload_success_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_ierror_result_payload_success_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	src := os.join_path(root, 'main.v')
@@ -168,7 +168,7 @@ fn main() {
 		panic(err)
 	}
 
-	bin := os.join_path(root, 'v3_ierror_result_payload_success_out')
+	bin := os.join_path(root, 'v_ierror_result_payload_success_out')
 	compile := os.exec([@VEXE, '${src}', '-b', 'c', '-o', bin])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output

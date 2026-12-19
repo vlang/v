@@ -6,7 +6,7 @@ import v.types
 
 // parse_parser_regression_source reads parse parser regression source input for v3 tests.
 fn parse_parser_regression_source(name string, source string, defines ...string) &flat.FlatAst {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.user_defines << defines
@@ -19,7 +19,7 @@ fn parse_parser_regression_sources(name string, sources []string) &flat.FlatAst 
 	mut prefs := pref.new_preferences()
 	mut p := parser.Parser.new(prefs)
 	for i, source in sources {
-		src := os.join_path(os.temp_dir(), 'v3_${name}_${i}.v')
+		src := os.join_path(os.temp_dir(), 'v_${name}_${i}.v')
 		os.write_file(src, source) or { panic(err) }
 		p.parse_into(src)
 	}
@@ -27,7 +27,7 @@ fn parse_parser_regression_sources(name string, sources []string) &flat.FlatAst 
 }
 
 fn parse_parser_regression_diagnostics(name string, source string, defines ...string) []parser.Diagnostic {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.user_defines << defines
@@ -37,7 +37,7 @@ fn parse_parser_regression_diagnostics(name string, source string, defines ...st
 }
 
 fn parse_parser_regression_backend_diagnostics(name string, source string, backend string) []parser.Diagnostic {
-	src := os.join_path(os.temp_dir(), 'v3_${name}.v')
+	src := os.join_path(os.temp_dir(), 'v_${name}.v')
 	os.write_file(src, source) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.backend = backend
@@ -54,7 +54,7 @@ fn test_assert_message_requires_a_comma() {
 }
 
 fn test_vv_input_is_counted_as_v_source() {
-	path := os.join_path(os.temp_dir(), 'v3_parser_source_count_${os.getpid()}.vv')
+	path := os.join_path(os.temp_dir(), 'v_parser_source_count_${os.getpid()}.vv')
 	os.write_file(path, 'fn main() {}\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -271,7 +271,7 @@ fn test_isreftype_shared_local_parses_as_expression() {
 			continue
 		}
 		callee := a.child_node(&node, 0)
-		if callee.kind != .ident || callee.value != '__v3_isreftype' {
+		if callee.kind != .ident || callee.value != '__v_isreftype' {
 			continue
 		}
 		argument := a.child_node(&node, 1)
@@ -378,7 +378,7 @@ fn test_res_uses_a_dedicated_node_and_rejects_trailing_argument_tokens() {
 	result_nodes := valid.nodes.filter(it.kind == .defer_result)
 	assert result_nodes.len == 1, '${result_nodes}'
 	assert result_nodes[0].value == '0'
-	assert !valid.nodes.any(it.kind == .ident && it.value == '__v3_defer_result')
+	assert !valid.nodes.any(it.kind == .ident && it.value == '__v_defer_result')
 
 	max_index := parse_parser_regression_source('res_max_int_index',
 		'fn value() (int, int) {\n\tdefer {\n\t\t_ := $res(2147483647)\n\t}\n\treturn 1, 2\n}\n')

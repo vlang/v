@@ -69,7 +69,7 @@ fn script_fixture_host_compiler_args() []string {
 }
 
 fn test_implicit_main_script_with_imported_module() {
-	root := os.join_path(os.vtmp_dir(), 'v3_implicit_main_script_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_implicit_main_script_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'values'))!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'script_example' }\n")!
@@ -89,7 +89,7 @@ fn test_implicit_main_script_with_imported_module() {
 }
 
 fn test_script_statements_after_import_semicolons_are_checked() {
-	root := os.join_path(os.vtmp_dir(), 'v3_script_import_semicolons_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_script_import_semicolons_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'values'))!
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'script_semicolons' }\n")!
@@ -162,7 +162,7 @@ fn check_import_script_output(script string, binary string, serial bool, mut ver
 }
 
 fn test_main_module_requirement_counts_only_the_programs_own_exports() {
-	root := os.join_path(os.vtmp_dir(), 'v3_main_module_exports_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_main_module_exports_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	script := os.join_path(root, 'lib.v')

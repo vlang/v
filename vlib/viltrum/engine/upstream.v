@@ -19,13 +19,14 @@ pub:
 // UpstreamSpec is an upstream resolved at startup (new_upstream).
 pub struct UpstreamSpec {
 pub:
-	host string // the Host header: host[:port] as the URL gave it
-	addr net.Addr
+	host string   // the Host header: host[:port] as the URL gave it
+	addr net.Addr // resolved at startup
+	dial &HostAddr = &HostAddr{} // where connections go: addr, resolved again after a failed connect
 	opts UpstreamOptions
 }
 
-// new_upstream resolves an `http://host[:port]` URL once, at startup: the event loop
-// never waits on DNS.
+// new_upstream resolves an `http://host[:port]` URL at startup, and again, off the event
+// loop, after a connection to it failed (HostAddr): the event loop never waits on DNS.
 pub fn new_upstream(url string, opts UpstreamOptions) !UpstreamSpec {
 	if url.starts_with('https://') {
 		return error('viltrum: TLS upstreams are not supported yet: ${url}')
@@ -43,7 +44,8 @@ pub fn new_upstream(url string, opts UpstreamOptions) !UpstreamSpec {
 		}
 	}
 	has_port := if host.starts_with('[') { host.contains(']:') } else { host.contains(':') }
-	addrs := net.resolve_addrs(if has_port { host } else { host + ':80' }, .unspec, .tcp)!
+	name := if has_port { host } else { host + ':80' }
+	addrs := net.resolve_addrs(name, .unspec, .tcp)!
 	if addrs.len == 0 {
 		return error('viltrum: ${host} did not resolve')
 	}
@@ -53,6 +55,10 @@ pub fn new_upstream(url string, opts UpstreamOptions) !UpstreamSpec {
 	return UpstreamSpec{
 		host: host
 		addr: addrs[0]
+		dial: &HostAddr{
+			name: name
+			addr: addrs[0]
+		}
 		opts: opts
 	}
 }

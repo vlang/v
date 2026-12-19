@@ -47,7 +47,7 @@ fn main() { println(sha3.sum512([]u8{})) }
 		assert result.exit_code == 0, result.output
 		assert !os.exists(probe_log), 'C emission unexpectedly invoked the native compiler'
 		generated := os.read_file(output)!
-		assert generated.contains('v3_')
+		assert generated.contains('v_')
 		assert generated.contains('sha3__sum512')
 		for header in headers {
 			assert generated.contains(header), 'missing ${header} from C output'
@@ -192,7 +192,7 @@ fn test_missing_bundled_gc_library_reports_setup_failure() {
 const windows_cross_source = 'import os\n\nfn main() {\n\tprintln(os.args.len)\n}\n'
 
 fn windows_cross_test_dir(name string) string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_windows_cross_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_windows_cross_${name}_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	return dir

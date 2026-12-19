@@ -93,12 +93,12 @@ fn main() {
 }
 
 fn test_at_mod_codegen_in_named_module() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_at_mod_${tempname.unique_token()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_at_mod_${tempname.unique_token()}')
 	os.mkdir(tmp_dir)!
 	defer { os.rmdir_all(tmp_dir) or {} }
 
-	module_test_src := os.join_path(tmp_dir, 'v3_at_mod_module_test.v')
-	module_test_bin := os.join_path(tmp_dir, 'v3_at_mod_module_test')
+	module_test_src := os.join_path(tmp_dir, 'v_at_mod_module_test.v')
+	module_test_bin := os.join_path(tmp_dir, 'v_at_mod_module_test')
 	os.write_file(module_test_src,
 		"module sample\n\nfn test_at_mod() {\n\tassert @MOD == 'sample'\n}\n")!
 	module_test_result := os.exec([@VEXE, module_test_src, '-o', module_test_bin])
@@ -106,14 +106,14 @@ fn test_at_mod_codegen_in_named_module() {
 }
 
 fn test_main_pseudo_vars_and_imported_embed() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_main_pseudo_embed_${tempname.unique_token()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_main_pseudo_embed_${tempname.unique_token()}')
 	assets := os.join_path(tmp_dir, 'assets')
 	os.mkdir_all(assets)!
 	defer { os.rmdir_all(tmp_dir) or {} }
 	os.write_file(os.join_path(tmp_dir, 'v.mod'), 'Module { name: "imported_embed" }\n')!
 	os.write_file(os.join_path(assets, 'payload.txt'), 'hello')!
-	os.write_file(os.join_path(tmp_dir, 'v3_file_line_main.v'),
-		"fn file_line() {\n\tgot := @FILE_LINE\n\texpected := 'v3_file_line_main.v:' + @LINE.str()\n\tprintln(got)\n\tprintln(expected)\n}\n")!
+	os.write_file(os.join_path(tmp_dir, 'v_file_line_main.v'),
+		"fn file_line() {\n\tgot := @FILE_LINE\n\texpected := 'v_file_line_main.v:' + @LINE.str()\n\tprintln(got)\n\tprintln(expected)\n}\n")!
 	os.write_file(os.join_path(tmp_dir, 'variables.v'), "fn variables() {
 	assert @MOD == 'main'
 	\$if '@OS' == @OS {
@@ -141,7 +141,7 @@ fn main() {
 	assert compile.exit_code == 0, compile.output
 	for fixture, expected in {
 		'variables':      'ok\n'
-		'file_line':      'v3_file_line_main.v:2\nv3_file_line_main.v:3\n'
+		'file_line':      'v_file_line_main.v:2\nv_file_line_main.v:3\n'
 		'imported_embed': ''
 	} {
 		run := os.exec([bin, fixture])
@@ -152,7 +152,7 @@ fn main() {
 
 // Both the literal asset path and @FILE resolve beside the source file.
 fn test_embed_file_resolves_paths_from_relative_subdir() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_embed_file_at_file_codegen_${tempname.unique_token()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_embed_file_at_file_codegen_${tempname.unique_token()}')
 	os.mkdir_all(os.join_path(tmp_dir, 'sub'))!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
@@ -181,7 +181,7 @@ fn test_embed_file_resolves_paths_from_relative_subdir() {
 // test_prod_embed_file_keeps_bytes_after_source_removed validates that -prod
 // embeds do not reload the asset at runtime.
 fn test_prod_embed_file_keeps_bytes_after_source_removed() {
-	tmp_dir := os.join_path(os.vtmp_dir(), 'v3_prod_embed_file_codegen_${tempname.unique_token()}')
+	tmp_dir := os.join_path(os.vtmp_dir(), 'v_prod_embed_file_codegen_${tempname.unique_token()}')
 	os.mkdir(tmp_dir)!
 	defer {
 		os.rmdir_all(tmp_dir) or {}
@@ -208,7 +208,7 @@ fn test_prod_embed_file_keeps_bytes_after_source_removed() {
 //     return array__clone(&((array[]){array_slice(array.values, 0, array.cols)})[0]);
 
 fn local_shadow_fixture_dir(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_local_shadow_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_local_shadow_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -475,12 +475,12 @@ fn main() {
 }
 
 fn test_builtin_const_ref_from_imported_module_is_qualified() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_builtin_const_imported_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_builtin_const_imported_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
 	}
-	bin := os.join_path(dir, 'v3_builtin_const_imported_input')
+	bin := os.join_path(dir, 'v_builtin_const_imported_input')
 	src := bin + '.v'
 	os.write_file(src, "import strconv
 

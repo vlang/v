@@ -146,7 +146,7 @@ fn test_first_type_declaration_index_preserves_conflict_context_and_order() {
 }
 
 fn test_static_method_name_index_preserves_aliases_and_late_signatures() {
-	path := os.join_path(os.vtmp_dir(), 'v3_static_method_index_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_static_method_index_${os.getpid()}.v')
 	os.write_file(path, 'module main\nstruct Widget {}\ntype Alias = Widget\nfn Widget.make() Widget { return Widget{} }\n') or { panic(err) }
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -163,6 +163,16 @@ fn test_static_method_name_index_preserves_aliases_and_late_signatures() {
 	assert worker.static_assoc_fn_key_for_base(flat.source_type_id('Alias'), 'make')? == key
 	assert worker.static_assoc_fn_key_for_base(flat.source_type_id('Widget'), 'missing') == none
 	worker.free_parallel_check_worker_cache()
+
+	// A function literal of a static method gets a static name; registering it
+	// keeps the collected method names in step with the signatures.
+	literal_key := flat.encode_static_type_method_name('Widget', 'make__fn_literal_7')
+	signatures_before := tc.fn_ret_types.len
+	tc.register_generated_fn_return_type(literal_key, Type(int_))
+	tc.fn_param_types[literal_key] = []Type{}
+	assert tc.fn_ret_types.len == signatures_before + 1
+	assert tc.static_associated_method_names['make__fn_literal_7']
+	assert tc.static_assoc_fn_key_for_base(flat.source_type_id('Widget'), 'make__fn_literal_7')? == literal_key
 
 	late_key := flat.encode_static_type_method_name('Widget', 'late')
 	tc.fn_ret_types[late_key] = Type(int_)
@@ -474,7 +484,7 @@ fn test_fast_file_index_collects_translated_module_attribute() {
 			os.setenv('V3_NO_FILE_IDX', value, true)
 		}
 	}
-	path := os.join_path(os.vtmp_dir(), 'v3_translated_file_index_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_translated_file_index_${os.getpid()}.v')
 	os.write_file(path, '@[translated]\nmodule main\n\nfn main() {}\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -490,12 +500,12 @@ fn test_fast_file_index_collects_translated_module_attribute() {
 }
 
 fn test_parent_metadata_replay_matches_full_scan() {
-	fixture_dir := os.join_path(os.vtmp_dir(), 'v3_parent_metadata_${os.getpid()}')
+	fixture_dir := os.join_path(os.vtmp_dir(), 'v_parent_metadata_${os.getpid()}')
 	defer { os.rmdir_all(fixture_dir) or {} }
-	os.mkdir_all(os.join_path(fixture_dir, 'v3_parent_headers')) or { panic(err) }
-	os.mkdir_all(os.join_path(fixture_dir, 'v3_parent_system')) or { panic(err) }
+	os.mkdir_all(os.join_path(fixture_dir, 'v_parent_headers')) or { panic(err) }
+	os.mkdir_all(os.join_path(fixture_dir, 'v_parent_system')) or { panic(err) }
 	path := os.join_path(fixture_dir, 'main.v')
-	os.write_file(path, '@[translated]\nmodule main\nimport strings\n#flag -I @DIR/v3_parent_headers -D FEATURE\n#flag -isystem "@DIR/v3_parent_system" -Wall\n#flag -I @DIR/v3_parent_headers\n@[inline]\nfn make_builder() { mut b := strings.new_builder(10) }\n') or { panic(err) }
+	os.write_file(path, '@[translated]\nmodule main\nimport strings\n#flag -I @DIR/v_parent_headers -D FEATURE\n#flag -isystem "@DIR/v_parent_system" -Wall\n#flag -I @DIR/v_parent_headers\n@[inline]\nfn make_builder() { mut b := strings.new_builder(10) }\n') or { panic(err) }
 	mut p := parser.Parser.new(pref.new_preferences())
 	a := p.parse_file(path)
 	assert p.diagnostics.len == 0, p.diagnostics.str()
@@ -524,8 +534,8 @@ fn test_parent_metadata_replay_matches_full_scan() {
 	assert indexed.strings_builder_candidates == serial.strings_builder_candidates
 	assert indexed.insert_include_dirs_by_file == serial.insert_include_dirs_by_file
 	assert indexed.insert_include_dirs_by_file[path] == [
-		os.real_path(os.join_path(os.dir(path), 'v3_parent_headers')),
-		os.real_path(os.join_path(os.dir(path), 'v3_parent_system')),
+		os.real_path(os.join_path(os.dir(path), 'v_parent_headers')),
+		os.real_path(os.join_path(os.dir(path), 'v_parent_system')),
 	]
 	mut fn_index := -1
 	for idx, node in a.nodes {
@@ -660,7 +670,7 @@ fn test_parallel_interface_indexes_outlive_worker_scopes() {
 		source.writeln('struct Rejected${i} {}')
 		source.writeln('fn (item Rejected${i}) value_${i}() string { return "wrong" }')
 	}
-	path := os.join_path(os.vtmp_dir(), 'v3_parallel_interface_scopes_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_parallel_interface_scopes_${os.getpid()}.v')
 	os.write_file(path, source.str()) or { panic(err) }
 	defer { os.rm(path) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())
@@ -952,7 +962,7 @@ fn test_parallel_checker_preserves_all_dependency_edges() {
 		source.writeln('fn caller_${i}(flag bool) int { value := if flag { dependency_${i}() } else { ${i} }; return value }')
 	}
 	source.writeln('fn main() { println(caller_0(true)) }')
-	path := os.join_path(os.vtmp_dir(), 'v3_parallel_checker_dependencies_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_parallel_checker_dependencies_${os.getpid()}.v')
 	os.write_file(path, source.str()) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -981,7 +991,7 @@ fn test_parallel_checker_preserves_all_dependency_edges() {
 
 fn assert_preflight_error_keeps_function_semantics(name string, source string, initial_error string, collection_error bool) {
 	for want_parallel in [false, true] {
-		path := os.join_path(os.vtmp_dir(), 'v3_preflight_continuation_${name}_${want_parallel}_${os.getpid()}.v')
+		path := os.join_path(os.vtmp_dir(), 'v_preflight_continuation_${name}_${want_parallel}_${os.getpid()}.v')
 		os.write_file(path, source) or { panic(err) }
 		mut p := parser.Parser.new(pref.new_preferences())
 		mut a := p.parse_file(path)
@@ -1412,7 +1422,7 @@ fn test_loop_narrowing_resolves_assignment_rhs_before_its_write() {
 }
 
 fn test_lexical_parent_cache_matches_uncached_reachability_and_diagnostics() {
-	path := os.join_path(os.vtmp_dir(), 'v3_lexical_parent_differential_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_lexical_parent_differential_${os.getpid()}.v')
 	os.write_file(path, 'module main
 struct First { value int }
 struct Second { value string }

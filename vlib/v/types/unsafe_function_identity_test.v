@@ -54,12 +54,12 @@ fn main() {
 		mut tc := TypeChecker.new(a)
 		tc.collect(a)
 		_ = tc.check_semantics_opt(false)
-		assert tc.errors.len == 0, tc.errors.str()
-		unsafe_notices := tc.notices.filter(it.msg.contains('must be called from an `unsafe` block'))
-		assert unsafe_notices.len == 5, unsafe_notices.str()
+		unsafe_errors := tc.errors.filter(it.msg.contains('must be called from an `unsafe` block'))
+		assert tc.errors.len == unsafe_errors.len, tc.errors.str()
+		assert unsafe_errors.len == 5, unsafe_errors.str()
 		for name in ['remote.same', 'remote.both', 'both', 'local_only'] {
-			assert unsafe_notices.any(it.msg == 'function `${name}` must be called from an `unsafe` block'), unsafe_notices.str()
+			assert unsafe_errors.any(it.msg == 'function `${name}` must be called from an `unsafe` block'), unsafe_errors.str()
 		}
-		assert unsafe_notices.any(it.msg == 'method `dep.Item.value` must be called from an `unsafe` block'), unsafe_notices.str()
+		assert unsafe_errors.any(it.msg == 'method `dep.Item.value` must be called from an `unsafe` block'), unsafe_errors.str()
 	}
 }

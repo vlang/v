@@ -30,11 +30,10 @@ const cu_quarantine_slots = 1024
 // aligned platform allocation keeps the payload 16-byte aligned.
 struct CheckedHeader {
 mut:
-	magic u64
-	lower u64
-	upper u64
-	size  u32
-	pad   u32
+	magic  u64
+	lower  u64
+	upper  u64
+	offset u64
 }
 
 // Declared without initializers on purpose: V initializes globals in _vinit,
@@ -85,19 +84,39 @@ fn cu_platform_realloc(ptr voidptr, n int) voidptr {
 	}
 }
 
+// Reserve the one-past address that cu_checked_index associates with this block.
+// Otherwise an adjacent C allocation (including panic records) can occupy it.
+fn cu_block_size(n int, align int, can_fail bool) int {
+	if n < 0 || align < 1 || n > max_int - cu_header_size - align {
+		if can_fail { return 0 }
+		_memory_panic('checked allocation', n)
+	}
+	return n + cu_header_size + align
+}
+
 // cu_alloc allocates `n` bytes with a live header.
 fn cu_alloc(n int) &u8 {
-	base := cu_platform_malloc(n + cu_header_size)
+	return cu_alloc_aligned(n, 1, false)
+}
+
+fn cu_alloc_aligned(n int, align int, can_fail bool) &u8 {
+	size := cu_block_size(n, align, can_fail)
+	if size == 0 { return unsafe { nil } }
+	base := cu_platform_malloc(size)
 	if base == unsafe { nil } {
+		if can_fail { return unsafe { nil } }
 		_memory_panic('malloc', n)
 	}
-	h := unsafe { &CheckedHeader(voidptr(base)) }
-	payload := unsafe { &u8(base) + cu_header_size }
+	// Keep the header immediately before the payload and remember any leading padding.
+	mask := u64(align - 1)
+	addr := unsafe { u64(base) + u64(cu_header_size) }
+	offset := ((addr + mask) & ~mask) - addr
+	payload := unsafe { base + int(offset) + cu_header_size }
+	h := cu_header(payload)
 	h.magic = cu_live_magic
 	h.lower = unsafe { u64(payload) }
 	h.upper = h.lower + u64(n)
-	h.size = u32(n)
-	h.pad = 0
+	h.offset = offset
 	_ht_alloc(payload, n)
 	C.checked_unsafe_lock_acquire()
 	cu_registry_insert(h.lower, h.upper)
@@ -106,8 +125,9 @@ fn cu_alloc(n int) &u8 {
 }
 
 // cu_calloc allocates `n` zeroed bytes with a live header.
-fn cu_calloc(n int) &u8 {
-	res := cu_alloc(n)
+fn cu_calloc(n int, can_fail bool) &u8 {
+	res := cu_alloc_aligned(n, 1, can_fail)
+	if isnil(res) { return res }
 	unsafe { C.memset(res, 0, n) }
 	return res
 }
@@ -128,11 +148,20 @@ fn cu_realloc(b &u8, n int) &u8 {
 	if h.lower != unsafe { u64(b) } {
 		cu_panic('realloc of an interior pointer')
 	}
+	size := cu_block_size(n, 1, false)
 	old_lower := h.lower
 	old_upper := h.upper
 	_ht_free(voidptr(b))
+	if h.offset != 0 {
+		// The header is not the platform allocation base for a padded block.
+		copy := cu_alloc(n)
+		old_size := int(old_upper - old_lower)
+		unsafe { C.memcpy(copy, b, if n < old_size { n } else { old_size }) }
+		cu_free(b)
+		return copy
+	}
 	C.checked_unsafe_lock_acquire()
-	new_base := cu_platform_realloc(voidptr(h), n + cu_header_size)
+	new_base := cu_platform_realloc(voidptr(h), size)
 	if new_base == unsafe { nil } {
 		C.checked_unsafe_lock_release()
 		_memory_panic('realloc', n)
@@ -141,8 +170,7 @@ fn cu_realloc(b &u8, n int) &u8 {
 	nh.magic = cu_live_magic
 	nh.lower = unsafe { u64(nh) + u64(cu_header_size) }
 	nh.upper = nh.lower + u64(n)
-	nh.size = u32(n)
-	nh.pad = 0
+	nh.offset = 0
 	cu_registry_remove(old_lower, old_upper)
 	cu_registry_insert(nh.lower, nh.upper)
 	C.checked_unsafe_lock_release()
@@ -181,7 +209,7 @@ fn cu_free(ptr voidptr) {
 	}
 	lower := r.lower
 	upper := r.upper
-	unsafe { C.memset(ptr, 0xFD, int(h.size)) }
+	unsafe { C.memset(ptr, 0xFD, int(upper - lower)) }
 	h.magic = cu_freed_magic
 	h.upper = h.lower
 	C.checked_unsafe_lock_acquire()
@@ -201,7 +229,8 @@ fn cu_quarantine_push_locked(ptr voidptr, lower u64, upper u64) {
 		cu_quarantine_len = idx + 1
 	} else {
 		cu_registry_remove(lower, upper)
-		// The platform allocator owns the header base, not the payload.
-		cu_platform_free(unsafe { voidptr(u64(ptr) - u64(cu_header_size)) })
+		// Recover the platform allocation base, including any leading padding.
+		h := cu_header(ptr)
+		cu_platform_free(unsafe { voidptr(u64(h) - h.offset) })
 	}
 }

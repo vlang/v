@@ -6,8 +6,8 @@ import v.pref
 import v.tempname
 
 const pp_tests_dir = os.dir(@FILE)
-const pp_v3_dir = os.dir(pp_tests_dir)
-const pp_fixture_dir = os.join_path(os.vtmp_dir(), 'v3_parallel_parser_fixtures_${tempname.unique_token()}')
+const pp_v_dir = os.dir(pp_tests_dir)
+const pp_fixture_dir = os.join_path(os.vtmp_dir(), 'v_parallel_parser_fixtures_${tempname.unique_token()}')
 const pp_module_padding = '/*' + ' '.repeat(48 * 1024) + '*/\n'
 
 fn testsuite_begin() {
@@ -27,7 +27,7 @@ fn testsuite_end() {
 fn parallel_parse_input_files() []string {
 	mut files := []string{}
 	for sub in ['parser', 'markused', 'flat'] {
-		dir := os.join_path(pp_v3_dir, sub)
+		dir := os.join_path(pp_v_dir, sub)
 		mut names := os.ls(dir) or { continue }
 		names.sort()
 		for name in names {
@@ -118,7 +118,7 @@ fn test_parallel_parser_preserves_template_metadata_and_warning_severity() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	dir := os.join_path(os.temp_dir(), 'v3_parallel_template_metadata_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_parallel_template_metadata_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -184,7 +184,7 @@ fn test_parallel_parser_preserves_template_metadata_and_warning_severity() {
 }
 
 fn test_parser_counts_v_header_files() {
-	path := os.join_path(os.temp_dir(), 'v3_parser_header_count_${os.getpid()}.vh')
+	path := os.join_path(os.temp_dir(), 'v_parser_header_count_${os.getpid()}.vh')
 	os.write_file(path, 'module sample\n\npub fn value() int\n') or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -252,7 +252,7 @@ fn test_parallel_parse_seeds_cross_file_comptime_consts() {
 			os.unsetenv('VJOBS')
 		}
 	}
-	dir := os.join_path(os.temp_dir(), 'v3_parallel_const_seed_${os.getpid()}')
+	dir := os.join_path(os.temp_dir(), 'v_parallel_const_seed_${os.getpid()}')
 	os.rmdir_all(dir) or {}
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
@@ -275,12 +275,12 @@ fn test_parallel_parse_seeds_cross_file_comptime_consts() {
 			src.writeln('} \$else {')
 			src.writeln('\tconst raw_string_gate_leak = true')
 			src.writeln('}')
-			src.writeln('\$if v3_parallel_taken_const ? {')
+			src.writeln('\$if v_parallel_taken_const ? {')
 			src.writeln('\tconst branch_enabled = true')
 			src.writeln('} \$else {')
 			src.writeln('\tconst branch_enabled = false')
 			src.writeln('}')
-			src.writeln('\$if v3_parallel_untaken_const ? {')
+			src.writeln('\$if v_parallel_untaken_const ? {')
 			src.writeln('\tconst branch_leak = true')
 			src.writeln('} \$else {')
 			src.writeln('\tconst branch_fallback = true')
@@ -369,7 +369,7 @@ fn test_parallel_parse_seeds_cross_file_comptime_consts() {
 		files << path
 	}
 	mut prefs := pref.new_preferences()
-	prefs.user_defines << 'v3_parallel_taken_const'
+	prefs.user_defines << 'v_parallel_taken_const'
 	mut p := parser.Parser.new(prefs)
 	_, was_parallel := p.parse_files_dispatch(files, true)
 	// Parallel dispatch used to abort under Boehm GC's interior-pointer scanning

@@ -50,3 +50,40 @@ fn (mut g Generator) string_operation(node &flat.Node, op flat.Op, left Value, r
 	}
 	return g.define(if op == .eq { equal } else { negate(equal) }, .boolean)
 }
+
+// string_interpolation evaluates every interpolated expression with its own
+// obligations and returns a fresh string. The formatted text, including calls
+// to `str()` methods, is not modeled; a panic in them only removes paths.
+fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Value {
+	for child_id in g.a.children_of(node) {
+		child := g.a.node(child_id)
+		if child.kind == .string_literal { continue }
+		expr_id := if child.kind == .directive && child.value == 'string_interp_format'
+			&& child.children_count > 0 {
+			g.a.child(child, 0)
+		} else {
+			child_id
+		}
+		if _ := g.forwarded_opaque(expr_id, state) { continue }
+		value := g.expression(expr_id, mut state)!
+		if value.typ in [.channel, .worker, .reference, .dictionary] {
+			return g.failure(child, 'interpolating maps, handles or references is unsupported')
+		}
+	}
+	line, column := source_position(g.source, node.pos.offset)
+	return g.loop_sequence('interpolation at ${line}:${column}', Value{
+		typ:          .text
+		element_type: .unsigned8
+	}, true, mut state)
+}
+
+// unsafe_value evaluates `unsafe { ...; value }` like a block whose last
+// expression is its value. Locals declared inside go out of scope.
+fn (mut g Generator) unsafe_value(node &flat.Node, mut state State) !Value {
+	outer_names := state.bindings.keys()
+	value := g.value_statements(node, g.a.children_of(node), mut state)!
+	for name in state.bindings.keys() {
+		if name !in outer_names { state.bindings.delete(name) }
+	}
+	return value
+}

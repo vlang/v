@@ -93,7 +93,7 @@ fn Utf8String.decode_with_rule(bytes []u8, rule EncodingRule) !(Utf8String, int)
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('Utf8String: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	ust := Utf8String.from_bytes(content)!

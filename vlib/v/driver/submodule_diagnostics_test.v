@@ -7,7 +7,7 @@ import v.pref
 import v.types
 
 fn test_diagnostic_files_include_project_submodules() {
-	root := os.join_path(os.vtmp_dir(), 'v3_submodule_diagnostic_files_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_submodule_diagnostic_files_${os.getpid()}')
 	project := os.join_path(root, 'project')
 	private_root := os.join_path(root, 'private')
 	dependency_root := os.join_path(project, '.vmodules')
@@ -55,7 +55,7 @@ fn test_diagnostic_files_include_project_submodules() {
 }
 
 fn test_diagnostic_files_preserve_checker_fixture_selection() {
-	root := os.join_path(os.vtmp_dir(), 'v3_submodule_fixture_selection_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_submodule_fixture_selection_${os.getpid()}')
 	entry := os.join_path(root, 'main.vv')
 	imported := os.join_path(root, 'foo', 'foo.v')
 	mut a := flat.FlatAst.new()
@@ -70,7 +70,7 @@ fn test_diagnostic_files_preserve_checker_fixture_selection() {
 }
 
 fn submodule_source_errors(name string, source string) []types.TypeError {
-	root := os.join_path(os.vtmp_dir(), 'v3_submodule_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_submodule_${name}_${os.getpid()}')
 	path := os.join_path(root, 'foo', 'foo.v')
 	entry := os.join_path(root, 'main.v')
 	os.mkdir_all(os.dir(path)) or { panic(err) }

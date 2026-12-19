@@ -307,11 +307,15 @@ fn test_the_generated_tests_leave_a_comment_where_no_call_can_be_built() {
 }
 
 fn execute(cmd string) os.Result {
-	eprintln('Executing: ${cmd}')
-	args := os.split_args(cmd) or { panic(err) }
+	// Each coverage directory gives the nested test runner a new cache key.
+	// Avoid optimizing the temporary helpers for these small fixtures.
+	mut args := os.split_args(cmd) or { panic(err) }
+	args.insert(1, '-no-prod-options')
+	eprintln('Executing: ' + args.map(os.quoted_path(it)).join(' '))
 	// Suite selection applies to this test file; fixtures need to run in full.
 	return cmdexec.run_in_merged_with_env(args[0], args[1..], vroot, {
-		'VTEST_ONLY':    ''
-		'VTEST_ONLY_FN': ''
+		'VTOOLS_CACHE_DIR': os.join_path(tfolder, 'tools')
+		'VTEST_ONLY':       ''
+		'VTEST_ONLY_FN':    ''
 	})
 }

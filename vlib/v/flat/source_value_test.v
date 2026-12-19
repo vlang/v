@@ -31,12 +31,12 @@ fn test_source_value_canonicalization_covers_operand_kinds_and_internal_markers(
 		assert node.source_value == source_type_id('pkg.Original[T]')
 		assert node.value_text() == 'pkg.Original[T]'
 	}
-	array_id := ast.add_val_id(int(NodeKind.array_init), '__v3_comptime_type_array')
-	typeof_id := ast.add_val(.typeof_expr, '__v3_generic_type_name:T')
+	array_id := ast.add_val_id(int(NodeKind.array_init), '__v_comptime_type_array')
+	typeof_id := ast.add_val(.typeof_expr, '__v_generic_type_name:T')
 	assert ast.node(array_id).value == ''
-	assert ast.node(array_id).value_text() == '__v3_comptime_type_array'
+	assert ast.node(array_id).value_text() == '__v_comptime_type_array'
 	assert ast.node(typeof_id).value == ''
-	assert ast.node(typeof_id).value_text() == '__v3_generic_type_name:T'
+	assert ast.node(typeof_id).value_text() == '__v_generic_type_name:T'
 }
 
 fn test_source_value_setters_preserve_type_only_identifiers_and_clear_both_representations() {
@@ -111,10 +111,10 @@ fn test_source_value_intern_scans_canonicalize_raw_slots_without_ordinary_text_e
 	assert ast.nodes[0].value == ''
 	assert ast.nodes[0].source_value_id() == source_type_id('map[string]pkg.Value')
 	assert ast.text_count() == 0
-	ast.nodes << Node{ kind: .typeof_expr, value: '__v3_generic_type_name:T' }
+	ast.nodes << Node{ kind: .typeof_expr, value: '__v_generic_type_name:T' }
 	ast.intern_node_texts_range_wide(1, 2)
 	assert ast.nodes[1].value == ''
-	assert ast.nodes[1].value_text() == '__v3_generic_type_name:T'
+	assert ast.nodes[1].value_text() == '__v_generic_type_name:T'
 	assert ast.text_count() == 0
 }
 
@@ -127,7 +127,7 @@ struct SourceValueAppendCase {
 fn test_add_node_preserves_immutable_and_legacy_operands_with_and_without_capacity() {
 	original_id := source_type_id('pkg.Original[T]')
 	rewritten_id := source_type_id('pkg.Rewritten[int]')
-	marker := '__v3_generic_type_name:T'
+	marker := '__v_generic_type_name:T'
 	cases := [
 		SourceValueAppendCase{
 			node:           Node{ kind: .ident, value: 'ordinary_name' }

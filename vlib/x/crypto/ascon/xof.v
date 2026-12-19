@@ -149,9 +149,7 @@ pub fn (mut x Xof128) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		x.Digest.buf.free()
-	}
+	x.Digest.buf.free()
 	// Mark it as unusable
 	x.Digest.done = true
 }
@@ -309,9 +307,7 @@ pub fn (mut x CXof128) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		x.Digest.buf.free()
-	}
+	x.Digest.buf.free()
 	// Mark it as unusable
 	x.Digest.done = true
 }
@@ -327,7 +323,7 @@ fn cxof128_absorb_custom_string(mut s State, cs []u8) {
 	mut zlen := cs.len
 	mut zidx := 0
 	for zlen >= block_size {
-		block := unsafe { cs[zidx..zidx + block_size] }
+		block := cs[zidx..zidx + block_size]
 		s.e0 ^= binary.little_endian_u64(block)
 		ascon_pnr(mut s, .ascon_prnd_12)
 
@@ -336,7 +332,7 @@ fn cxof128_absorb_custom_string(mut s State, cs []u8) {
 		zidx += block_size
 	}
 	// absorb final customization string
-	last_block := unsafe { cs[zidx..] }
+	last_block := cs[zidx..]
 	s.e0 ^= load_bytes(last_block, last_block.len)
 	s.e0 ^= pad(last_block.len)
 	ascon_pnr(mut s, .ascon_prnd_12)
