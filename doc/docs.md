@@ -7620,6 +7620,9 @@ fn test_atoi() ! {
 }
 ```
 
+On the C backend, if an option-returning test propagates a Result with `!`,
+the test failure includes the Result's error message.
+
 ### Running tests
 
 To run test functions in an individual test file, use `v foo_test.v`.

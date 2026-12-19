@@ -1,5 +1,6 @@
 module transform
 
+import v.pref
 import v.flat { NodeId, Node, source_type_id, source_type_name, source_type_syntax, source_type_shape }
 import v.types
 
@@ -1543,6 +1544,22 @@ fn (mut t Transformer) make_none_return_stmt_with_err_expr(err_expr NodeId) Node
 		t.cur_fn_ret_type)
 }
 
+// Preserve a Result's error for the test harness before returning an empty Option.
+fn (mut t Transformer) make_test_aware_propagation_return(err_expr NodeId, source_id NodeId) NodeId {
+	ret := t.make_none_return_stmt_with_err_expr(err_expr)
+	if err_expr < 0 || !t.cur_fn_name.starts_with('test_')
+		|| !pref.is_test_file_for_backend(t.cur_file, 'c') {
+		return ret
+	}
+	value := t.first_child(t.a.nodes[ret])
+	if value < 0 || t.a.nodes[value].kind != .none_expr { return ret }
+	t.a.nodes[value].children_start = t.a.children.len
+	t.a.nodes[value].children_count = 1
+	if source_id >= 0 { t.a.nodes[value].pos = t.a.nodes[source_id].pos }
+	t.a.children << err_expr
+	return ret
+}
+
 fn (mut t Transformer) make_or_else_block(mode string, stmts []NodeId) NodeId {
 	// `!` and `?` lower to a branch the source never wrote, so it has no checker scope.
 	if mode == '!' || mode == '?' { return t.make_block_skip_scope_drops(stmts) }
@@ -2464,7 +2481,7 @@ fn (mut t Transformer) lower_or_body_to_multi_return_stmts(body_id NodeId, targe
 fn (mut t Transformer) lower_or_body_to_multi_return_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, field_types []types.Type, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return [t.make_test_aware_propagation_return(err_expr, body_id)]
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
@@ -2636,7 +2653,7 @@ fn (mut t Transformer) lower_or_multi_return_expr(expr_id NodeId, target_name st
 fn (mut t Transformer) lower_or_body_to_stmts_with_err_expr(body_id NodeId, target_name string, target_type_id u32, mode string, err_expr NodeId) []NodeId {
 	if mode == '!' || mode == '?' {
 		if t.is_optional_type_name(t.cur_fn_ret_type) {
-			return [t.make_none_return_stmt_with_err_expr(err_expr)]
+			return [t.make_test_aware_propagation_return(err_expr, body_id)]
 		}
 		return t.make_propagation_panic_stmts(mode, err_expr, body_id)
 	}
