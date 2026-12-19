@@ -1,0 +1,23 @@
+import sync
+
+struct Store {
+mut:
+	mu    sync.Mutex
+	value int @[guarded_by: 'mu']
+}
+
+struct Holder {
+mut:
+	stores []Store
+}
+
+fn main() {
+	mut h := Holder{
+		stores: [Store{}, Store{}]
+	}
+	mut idx := 0
+	h.stores[idx].mu.lock()
+	idx = 1
+	h.stores[idx].value = 42
+	h.stores[0].mu.unlock()
+}
