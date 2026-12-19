@@ -4484,6 +4484,11 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if node.op == .amp && child.kind == .struct_init {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	child_type := unalias_type(tc.resolve_type(child_id))
 	if child_type is Unknown {
 		return

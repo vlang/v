@@ -19786,6 +19786,24 @@ fn (mut tc TypeChecker) ownership_clone_autofree_outer_scope_string(target_name 
 	return true
 }
 
+// ownership_clone_heap_literal_param_fields copies each field of a by-value
+// parameter that a `&T{...}` literal takes. The heap value can live on after
+// the call (-autofree does not free it), but the caller still owns and frees
+// the parameter.
+fn (mut tc TypeChecker) ownership_clone_heap_literal_param_fields(id flat.NodeId) {
+	if !tc.autofree_mode || tc.ownership_effects_disabled() || !tc.valid_node_id(id) {
+		return
+	}
+	node := tc.a.nodes[int(id)]
+	for i in 0 .. node.children_count {
+		field := tc.a.child_node(&node, i)
+		if field.kind != .field_init || field.children_count == 0 {
+			continue
+		}
+		tc.ownership_clone_value_param_field_store('&.${field.value}', tc.a.child(field, 0))
+	}
+}
+
 // ownership_clone_value_param_field_store makes `x.f = param.g` (or a store in a
 // global) copy `param.g` under -autofree, when param is a by-value parameter. The
 // caller still owns the parameter and frees the field, but the stored value lives
