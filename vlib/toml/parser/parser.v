@@ -134,7 +134,10 @@ pub fn (mut p Parser) parse() !&ast.Root {
 	}
 	p.init()!
 	p.root_table()!
-	p.ast_root.table = p.root_map
+	// The AST keeps the parsed table after the parser is gone, so transfer the
+	// map storage instead of leaving `root_map` as a second owner that ownership
+	// cleanup would free (and with it the returned AST).
+	p.ast_root.table = p.root_map.move()
 	p.run_checker()!
 	p.run_decoder()!
 	return p.ast_root
@@ -440,6 +443,7 @@ fn (p &Parser) check_implicitly_declared(key DottedKey) ! {
 
 // find_table returns a shared reference to the current root table, allocating missing segments.
 // The returned heap header shares table storage without borrowing an inline value's address.
+@[manualfree]
 pub fn (mut p Parser) find_table() !&map[string]ast.Value {
 	table := p.find_table_view()!
 	return &table
@@ -447,6 +451,7 @@ pub fn (mut p Parser) find_table() !&map[string]ast.Value {
 
 // find_sub_table returns a shared reference to a subtable relative to the current root table.
 // Missing dotted-key segments are allocated before the reference is returned.
+@[manualfree]
 pub fn (mut p Parser) find_sub_table(key DottedKey) !&map[string]ast.Value {
 	table := p.find_sub_table_view(key)!
 	return &table
@@ -454,6 +459,7 @@ pub fn (mut p Parser) find_sub_table(key DottedKey) !&map[string]ast.Value {
 
 // find_in_table returns a shared reference to the dotted-key table within table.
 // Missing segments are allocated, and the returned heap header shares their storage.
+@[manualfree]
 pub fn (mut p Parser) find_in_table(mut table map[string]ast.Value, key DottedKey) !&map[string]ast.Value {
 	view := p.find_in_table_view(mut table, key)!
 	return &view
@@ -535,6 +541,9 @@ fn (mut p Parser) find_key_table_view(mut table map[string]ast.Value, key Dotted
 
 // find_in_table_path walks `key` from `table`, allocating missing segments.
 // With `enter_arrays`, a segment naming an array selects its last element.
+// The returned map shares `table`'s storage: it is a view, not an owned copy,
+// so ownership cleanup must not drop it (same reason as `array_of_tables`).
+@[manualfree]
 fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedKey, enter_arrays bool) !map[string]ast.Value {
 	mut current := unsafe { table }
 	for part in key {
@@ -560,6 +569,8 @@ fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedK
 }
 
 // is_all_tables returns `true` if *all* entries in `dotted_key` (`a.b.c`) are tables (`map[string]ast.Value`), `false` otherwise.
+// `current` is a view of `table`'s storage, not an owned copy.
+@[manualfree]
 fn is_all_tables(table map[string]ast.Value, dotted_key DottedKey) bool {
 	if dotted_key.len == 0 {
 		return false
@@ -600,6 +611,7 @@ pub fn (mut p Parser) find_array_of_tables() ![]ast.Value {
 // As in a table header, a segment before the last that names an array of tables
 // selects its last table, but the last segment must name a table: `[[a]]` followed
 // by `[a]` redeclares `a`.
+@[manualfree]
 pub fn (mut p Parser) allocate_in_table(mut table map[string]ast.Value, key DottedKey) ! {
 	if key.len == 0 {
 		return
@@ -641,6 +653,9 @@ pub fn (mut p Parser) dotted_key() !DottedKey {
 
 // root_table parses next tokens into the root map of `ast.Value`s.
 // The V `map` type is corresponding to a "table" in TOML.
+// The table views it writes through share `root_map`'s storage, so ownership
+// cleanup must not drop them (same reason as `array_of_tables`).
+@[manualfree]
 pub fn (mut p Parser) root_table() ! {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing root table...')
 
@@ -862,6 +877,9 @@ fn (p &Parser) excerpt() string {
 
 // table_contents parses next tokens into a map of `ast.Value`s.
 // The V `map` type is corresponding to a "table" in TOML.
+// The table views it writes through share `tbl`'s storage, so ownership
+// cleanup must not drop them (same reason as `array_of_tables`).
+@[manualfree]
 pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing table contents...')
 
@@ -1037,7 +1055,9 @@ fn (mut p Parser) inline_table_key_is_dotted() !bool {
 fn (mut p Parser) inline_key_value(mut tbl map[string]ast.Value) ! {
 	key := p.key_and_assign()!
 	mut value := ast.Value(ast.Null{})
-	p.assigned_value_into(DottedKey([key.text]), mut value)!
+	// `key.text` stays owned by `key`: give the parser state array its own copy,
+	// since leaving the key frees the array's entries (see begin_assigned_value).
+	p.assigned_value_into(DottedKey([key.text.clone()]), mut value)!
 	p.insert_inline_value(mut tbl, key.str(), mut value)!
 }
 
@@ -1063,7 +1083,7 @@ fn (mut p Parser) inline_dotted_key_value(mut tbl map[string]ast.Value) ! {
 
 // insert_inline_dotted_value inserts the value of a `dotted.key = value` pair into the
 // inline table `tbl`.
-@[noinline]
+@[manualfree; noinline]
 fn (mut p Parser) insert_inline_dotted_value(mut tbl map[string]ast.Value, dotted_key DottedKey, mut val ast.Value) ! {
 	sub_table, key := p.sub_table_key(dotted_key)
 	mut t := p.find_key_table_view(mut tbl, sub_table)!
@@ -1317,6 +1337,7 @@ fn (mut p Parser) array_table_contents(target_key DottedKey) !map[string]ast.Val
 
 // array_table_entry parses a key/value pair into `table`, the current table of an
 // array of tables, below the table header path `context`.
+@[manualfree]
 fn (mut p Parser) array_table_entry(mut table map[string]ast.Value, context DottedKey) ! {
 	mut path, value := p.dotted_key_value()!
 	last := path.len - 1
@@ -1549,7 +1570,9 @@ pub fn (mut p Parser) key_value() !(ast.Key, ast.Value) {
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsing key value pair...')
 	key := p.key_and_assign()!
 	mut value := ast.Value(ast.Null{})
-	p.assigned_value_into(DottedKey([key.text]), mut value)!
+	// `key.text` stays owned by `key`: give the parser state array its own copy,
+	// since leaving the key frees the array's entries (see begin_assigned_value).
+	p.assigned_value_into(DottedKey([key.text.clone()]), mut value)!
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'parsed key value pair. `${key} = ${value}`')
 	return key, value
 }
