@@ -1104,6 +1104,9 @@ fn (g &FlatGen) block_scope_drop_prefix_count(block flat.Node) int {
 }
 
 fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
+	if g.ownership_slots_paused {
+		return []types.OwnershipDropEntry{}
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_scope_exit(fn_name, g.cur_fn_source_file, g.ownership_scope_index)
 	g.ownership_scope_index++
@@ -1111,6 +1114,9 @@ fn (mut g FlatGen) take_scope_ownership_drops() []types.OwnershipDropEntry {
 }
 
 fn (mut g FlatGen) gen_loop_control_ownership_drops() {
+	if g.ownership_slots_paused {
+		return
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_loop_control(fn_name, g.cur_fn_source_file, g.ownership_loop_control_index)
 	g.ownership_loop_control_index++
@@ -1118,6 +1124,9 @@ fn (mut g FlatGen) gen_loop_control_ownership_drops() {
 }
 
 fn (mut g FlatGen) gen_loop_iteration_ownership_drops() {
+	if g.ownership_slots_paused {
+		return
+	}
 	fn_name := ownership_cleanup_fn_name(g.tc.cur_module, g.cur_fn_name)
 	entries := g.tc.ownership_drop_entries_at_loop_iteration(fn_name, g.cur_fn_source_file, g.ownership_loop_iteration_index)
 	g.ownership_loop_iteration_index++

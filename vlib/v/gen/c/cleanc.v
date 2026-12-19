@@ -1381,6 +1381,9 @@ mut:
 	optional_pointer_struct_tags   map[string]string
 	optional_payload_types         map[string]types.Type // C name -> struct or sum type, for option typedefs
 	optional_payload_types_from    int                   // the checker's struct and sum count it was built from
+	// Set while a panic landing pad emits its copy of a `defer` block. The
+	// checker records cleanup slots only for the copies run at each exit.
+	ownership_slots_paused bool
 	// cabi_int_out_args maps a C-call argument node to the C spelling to emit in its
 	// place (the address of a temporary C `int`), while a `&int` out-parameter is
 	// bridged by a temporary + copy-back around the wrapped call. Keyed by node id so
