@@ -475,7 +475,8 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 		return node.kind == .nil_literal || (node.kind == .int_literal && node.value == '0')
 	}
 	if !tc.ownership_type_requires_destruction(typ) { return true }
-	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, *tc.parse_type(expected)) {
+	// typ is the payload of an option or result.
+	if node.kind in [.ident, .selector, .index] && tc.ownership_independent_clone(id, typ) {
 		return true
 	}
 	match node.kind {
@@ -1358,8 +1359,14 @@ pub fn (tc &TypeChecker) ownership_discarded_call_is_owned(id flat.NodeId, name 
 	if name == '' { return false }
 	key := tc.fn_ownership_names[name] or { name }
 	st := tc.ownership
-	if st.ownership_fn_returns_param[key].len > 0 || st.ownership_fn_return_params[key].len > 0
-		|| st.ownership_fn_return_param_descs[key].len > 0 {
+	if st.ownership_fn_returns_param[key].len > 0 || st.ownership_fn_return_params[key].len > 0 {
+		return false
+	}
+	// Under -autofree a function that returns a part of a by-value parameter
+	// returns a copy of it. When the result is owned (as an assignment of it
+	// is), the discarded result is freed too.
+	if st.ownership_fn_return_param_descs[key].len > 0 && !(tc.autofree_mode
+		&& st.ownership_fns[key] && 0 in st.ownership_fn_return_slots[key]) {
 		return false
 	}
 	// A struct or a wrapped payload may own only a subset of its fields.
