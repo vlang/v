@@ -31,7 +31,8 @@ fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
 			assert false, source
 		}
 	}
-	for decl in [abs_decl_source, '@[inline]\n' + abs_decl_source, '#flag -DOTHER\n' + abs_decl_source] {
+	for decl in [abs_decl_source, '@[inline]\n' + abs_decl_source,
+		'#flag -Dabs=labs\n' + abs_decl_source] {
 		program := generate_sources([
 			SourceFile{ file: 'abs.c.v', module_name: 'lib', source: decl },
 			SourceFile{ file: 'main.c.v', module_name: 'main', source: 'fn f(x i32) { assert C.abs(x) == x }' },
@@ -39,7 +40,7 @@ fn test_abs_model_requires_same_module_and_unmodified_declaration() ! {
 		assert program.skipped.any(it.function_name == 'f')
 		assert program.obligations.len == 0
 	}
-	for source in ['@[inline]\n' + abs_decl_source, '#flag -DOTHER\n' + abs_decl_source] {
+	for source in ['@[inline]\n' + abs_decl_source, '#flag -Dabs=labs\n' + abs_decl_source] {
 		program := generate_partial('other.c.v', source + 'fn f(x i32) { assert C.abs(x) == x }', 64)!
 		assert program.skipped.any(it.function_name == 'f')
 		assert program.obligations.len == 0

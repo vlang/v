@@ -120,7 +120,7 @@ fn test_project_directives_in_one_file_block_the_whole_module() ! {
 	program := generate_sources([
 		SourceFile{
 			file:        'library/directives.v'
-			source:      'module library\n#flag -DVERIFY_MODULE_DIRECTIVE\n'
+			source:      'module library\n#flag -Dscalar=other_scalar\n'
 			module_name: 'library'
 		},
 		SourceFile{

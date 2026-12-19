@@ -49,6 +49,15 @@ Statement `$if` chains are evaluated for the host C target. Flags the target doe
 such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
 checked. Declarations of one function in a file family such as `bits.v`, `bits.c.v` and
 `bits.arm64.v` are each checked and reported as `name@file`; calls depend on all of them.
+Functions declared in the branches of a top-level `$if` chain are checked the same way, and
+a repeated name is reported as `name@file:line`.
+
+Parameters and struct fields of types outside the subset are opaque: a function that never
+reads or writes them is still checked, and any read or write skips it. `mut` scalar, struct
+and scalar array parameters are mutable locals of the callee's proof; calls to such
+functions are skipped because their effects on the caller are not modeled. C headers,
+inserted C, link flags and `-D`/`-U` of macros without lowercase letters are trusted
+toolchain inputs; other macro flags and unknown directives block the module.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
 the same snapshot and pass the complete function printed by the standard C backend

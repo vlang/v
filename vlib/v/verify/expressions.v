@@ -16,7 +16,12 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 0 {
 				return g.failure(node, 'unsupported identifier expression')
 			}
-			if binding := state.bindings[node.value] { return binding.value }
+			if binding := state.bindings[node.value] {
+				if binding.value.typ == .opaque {
+					return g.failure(node, '`${node.value}` has a type outside the verification model')
+				}
+				return binding.value
+			}
 			return g.constant_value(node, node.value)
 		}
 		.bool_literal {
@@ -171,9 +176,41 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported postfix expression')
 		}
 		.string_literal { return g.string_literal(node) }
+		.char_literal { return g.rune_literal(node) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
 		}
+	}
+}
+
+// rune_literal models an ASCII rune literal. The C backend emits it as a C
+// character constant, which compares and coerces like an untyped literal.
+fn (g &Generator) rune_literal(node &flat.Node) !Value {
+	text := node.value
+	value := if text.len == 1 && text[0] < 0x80 {
+		int(text[0])
+	} else if text.len == 2 && text[0] == `\\` {
+		match text[1] {
+			`n` { 10 }
+			`t` { 9 }
+			`r` { 13 }
+			`0` { 0 }
+			`\\`, `'`, `"`, `\`` { int(text[1]) }
+			else { -1 }
+		}
+	} else {
+		-1
+	}
+	if value < 0 {
+		return g.failure(node, 'only ASCII rune literals and simple escapes are supported in verification')
+	}
+	return Value{
+		term:            '(_ bv${value} 32)'
+		typ:             .unsigned
+		is_literal:      true
+		literal_integer: value
+		literal_atom:    true
+		rune_literal:    true
 	}
 }
 
