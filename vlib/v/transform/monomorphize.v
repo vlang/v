@@ -14595,6 +14595,11 @@ fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u
 		if pointee := t.generic_comptime_type_member(source_type_id(base), 'pointee_type') {
 			return source_type_name(pointee)
 		}
+		// Keep the selector on a substituted non-pointer base: it has no pointee, so
+		// conditions on it evaluate to false instead of staying unresolved.
+		if base != trimmed_transform_text(clean[..clean.len - suffix.len]) {
+			return base + suffix
+		}
 	}
 	if reflected_type, reflected_member := generic_comptime_typeof_operand(raw) {
 		if reflected_member == 'idx' {

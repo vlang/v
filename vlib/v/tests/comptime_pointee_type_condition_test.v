@@ -49,3 +49,49 @@ fn test_comptime_type_conditions_distinguish_optional_pointers() {
 	assert !int_is_pointee(pointer_to_option)
 	assert choose_pointee(pointer_to_option) == 3
 }
+
+interface ConditionPointeeIface {}
+
+struct ConditionPointeeStruct {
+	x int
+}
+
+struct ConditionPointeeGeneric[T] {
+	value T
+}
+
+fn pointee_kind[T](_ T) string {
+	$if T.pointee_type is $interface {
+		return 'interface'
+	} $else $if T.pointee_type is int {
+		return 'int'
+	} $else {
+		return 'other'
+	}
+}
+
+fn test_comptime_type_conditions_without_a_pointee_are_false() {
+	value := 1
+	assert !pointee_is_int(value)
+	assert !int_is_pointee(value)
+	assert choose_pointee(value) == 0
+	assert !pointee_is_int('s')
+	assert !int_is_pointee('s')
+	assert choose_pointee('s') == 0
+	assert !pointee_is_int(ConditionPointeeStruct{})
+	assert !int_is_pointee(ConditionPointeeStruct{})
+	assert choose_pointee(ConditionPointeeStruct{}) == 0
+	assert !pointee_is_int([1, 2])
+	assert choose_pointee({
+		'a': 1
+	}) == 0
+	assert choose_pointee(ConditionPointeeGeneric[int]{}) == 0
+	assert choose_pointee(?int(1)) == 0
+	assert pointee_kind(value) == 'other'
+	assert pointee_kind('s') == 'other'
+	assert pointee_kind(ConditionPointeeStruct{}) == 'other'
+	assert pointee_kind(ConditionPointeeIface(ConditionPointeeStruct{})) == 'other'
+	assert pointee_kind(&value) == 'int'
+	iface := ConditionPointeeIface(ConditionPointeeStruct{})
+	assert pointee_kind(&iface) == 'interface'
+}

@@ -8495,24 +8495,49 @@ fn comptime_condition_scalar_value(raw string) ?string {
 }
 
 // comptime_condition_type_operand resolves a type parameter's immediate pointee.
+// It returns none while the operand is still unknown, and 0 when a known type has
+// no pointee (it is not a pointer), so that the comparison is false.
 fn (tc &TypeChecker) comptime_condition_type_operand(id u32) ?u32 {
 	clean := trimmed_source_type_id(id)
 	name := flat.source_type_name(clean)
 	suffix := '.pointee_type'
-	if !name.ends_with(suffix) { return tc.instance_type_text(clean) }
+	if !name.ends_with(suffix) {
+		return tc.instance_type_text(clean)
+	}
 	base := tc.comptime_condition_type_operand(flat.source_type_id(name[..name.len - suffix.len]))?
+	if base == 0 {
+		return u32(0)
+	}
+	if flat.source_type_syntax(base).bare_generic() && !tc.type_name_known(base) {
+		return none
+	}
 	mut pointee := unalias_type(tc.parse_type(base))
+	if pointee is Unknown {
+		return none
+	}
 	if pointee is OptionType {
 		pointee = unalias_type(pointee.base_type)
 	}
-	if pointee is Pointer { return pointee.base_type.source_type_id() }
-	return none
+	if pointee is Pointer {
+		return pointee.base_type.source_type_id()
+	}
+	return u32(0)
+}
+
+fn comptime_is_pointee_operand(id u32) bool {
+	return flat.source_type_name(trimmed_source_type_id(id)).ends_with('.pointee_type')
 }
 
 // comptime_type_matches decides `actual is expected` in a `$if` for the spellings
 // of its two sides; `expected` can be a type group such as `$int`.
 fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source_id u32) ?bool {
 	mut actual_id := tc.comptime_condition_type_operand(actual_source_id) or { return none }
+	clean_expected := tc.comptime_condition_type_operand(expected_source_id) or { return none }
+	// A known type without a pointee never matches a `.pointee_type` operand.
+	if (actual_id == 0 && comptime_is_pointee_operand(actual_source_id))
+		|| (clean_expected == 0 && comptime_is_pointee_operand(expected_source_id)) {
+		return false
+	}
 	// The left side can also name a value: smartcasts and scopes are keyed by text.
 	actual_symbol := flat.source_type_name(actual_id)
 	if smartcast := tc.smartcasts[actual_symbol] {
@@ -8523,7 +8548,6 @@ fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source
 		}
 		actual_id = semantic_type.source_type_id()
 	}
-	clean_expected := tc.comptime_condition_type_operand(expected_source_id) or { return none }
 	if actual_id == 0 || clean_expected == 0
 		|| (flat.source_type_syntax(actual_id).bare_generic() && !tc.type_name_known(actual_id)) {
 		return none
