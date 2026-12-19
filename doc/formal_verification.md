@@ -396,9 +396,8 @@ require at least one known byte length of at most 256. A symbolic byte lookup ca
 up to 256 concatenations and conditional choices, counting reused parts each time.
 
 The verifier tracks lengths and contents across branches, loop iterations and deferred blocks.
-It skips shared mutable array storage, mutable parameters, slice operations, container returns,
-string byte writes, and sequence mutation inside value branches. Allocation and capacity
-management are outside the proof.
+It skips shared mutable array storage, slice operations, string byte writes, and sequence
+mutation inside value branches. Allocation and capacity management are outside the proof.
 
 Successful bounds proofs do not currently remove runtime checks. Such an optimization needs
 a compiler-integrated proof artifact tied to the exact source, dependencies, target, and build
@@ -485,17 +484,17 @@ The command stops at C source generation without running the user program.
 | Generics | One explicit scalar type argument, scalar arguments and result |
 | Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
-| Mutable inputs | `mut` scalars, plain structs and scalar arrays; calls to them are skipped |
+| Mutable inputs | `mut` plain structs and scalar arrays, including receivers |
 | Other types | Parameters and struct fields that the body never reads or writes |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
-| Calls | Direct recursion, cross-file calls and public contracts across modules |
+| Calls | Direct recursion, cross-file calls, public contracts, abstract calls |
 | Locals | Declarations, optional `mut`, assignments, `++`/`--`, multiple-return destructuring |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise operations | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean operations | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Integer casts with value-preservation obligations, `bool` to integer |
-| Containers | Bounds checks, scalar arrays, local updates, appends and string concatenation |
+| Containers | Bounds checks, local updates, appends, concatenation, string and array results |
 | Maps | Local scalar values, int or literal string keys, membership, reads and writes |
 | Options and results | Scalar payloads, guarded calls, fallback expressions and propagation |
 | Constants | Lazily checked supported scalar and array initializers |
@@ -531,11 +530,16 @@ do not change a body's meaning and are accepted too; other function attributes, 
 skipped. Other module attributes, such as `translated`, block verification of the file.
 
 `#include`, `#preinclude`, `#postinclude`, `#insert`, `#pkgconfig` and `#flag` directives
-belong to the trusted C toolchain, like the headers of the default C preamble. V emits
-lowercase local names and module-prefixed global names, so a `#flag -D` or `-U` of a macro
-without lowercase letters, such as `-DGC_THREADS`, cannot rename them. Any other macro flag,
-`-include`, `-imacros` and unknown directives block verification of their containing module.
-Headers and C inputs must not define macros that rename identifiers in the generated C.
+belong to the trusted C toolchain, like the headers of the default C preamble. Raw C
+conditionals (`#if`, `#ifdef`, `#ifndef`, `#elif`, `#else`, `#endif`), `#error` and `#warning`
+are emitted into the C directive section and only guard other directives. V emits lowercase
+local names and module-prefixed global names, so a `#define`, `#undef` or `#flag -D`/`-U` of
+a macro without lowercase letters, such as `-DGC_THREADS`, cannot rename them. `CUSTOM_DEFINE_`
+macros carry `-d` flags, which `$if flag ?` already leaves undecided, and a `#define` of a name
+that the same file declares as `fn C.name` is a shim reached only through `C.name(...)`. Other
+macros, `-include`, `-imacros`, `#pragma` and unknown directives block verification of their
+containing module. Headers and C inputs must not define macros that rename identifiers in the
+generated C.
 
 A parameter or struct field of a type outside the subset, such as `[]string`, `voidptr` or
 an unsupported struct, is opaque. A function that never reads or writes it is checked, and
@@ -543,11 +547,34 @@ it can pass an opaque parameter on to another opaque parameter of a call. Any ot
 write, and any initializer for an opaque field, skips the function. Literals leave opaque
 fields at their defaults.
 
-A `mut` parameter of a scalar, plain struct or scalar array type is a mutable local of the
-function's own proof. Its updates reach the caller, which the verifier does not model yet, so
-calls to such functions are skipped. A function with two `mut` parameters, or with a `mut`
-parameter beside a reference or another array parameter, is skipped because the arguments
-can alias. Functions with `mut` parameters cannot have contracts.
+A `mut` parameter of a plain struct or scalar array type is a mutable local of the function's
+own proof. A call passes a mutable local variable of the same type, which gets a fresh value
+of the same shape after the call; such calls are never expanded. A function with two `mut`
+parameters, or with a `mut` parameter beside a reference or another array parameter, is
+skipped because the arguments can alias. Functions with `mut` parameters cannot have
+contracts. A range loop over `.len` of an array is skipped when its body passes the array as
+a `mut` argument or calls a method on it.
+
+Functions can return strings and scalar arrays, including fixed arrays of the declared length.
+Calls to them are never expanded: the caller receives a fresh sequence of the declared type,
+constrained only by the callee's postconditions.
+
+### Abstract calls
+
+A call to a function whose body is skipped, to a `fn C.name` prototype, or to a builtin method
+of a string, array or scalar receiver, such as `s.starts_with('a')`, is an abstract call when
+the callee has one unambiguous, non-generic signature. The caller checks its arguments with
+their own obligations and receives a fresh value of the declared result type. A variable
+passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value too. The
+caller's proof does not depend on the callee, which is reported as skipped on its own when it
+belongs to the selection. A callee that panics or never returns only removes paths.
+
+Abstract calls rely on V's mutability rules: an immutable parameter cannot change the
+caller's values. Arguments that are maps, channels, threads or references are rejected,
+because the callee could change state that the caller still observes. Fallible and
+multiple-result callees, and results of other types, cannot be abstracted yet; a result of an
+unmodeled type is opaque. `v verify` reads builtin signatures from the compiler's `vlib`; it
+type-checks unchanged `vlib` files in place and fails when one changes during verification.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -782,13 +809,14 @@ comparisons and positional literals; nested struct fields are opaque. Use a sepa
 for an `if` or `match` value in a field initializer or in a call that takes a struct.
 
 Methods with a receiver of any parameter type, including operator overloads such as `==`,
-are checked as functions; calls resolve only struct receivers. The verifier checks the method
+are checked as functions. Calls resolve struct receivers, and builtin methods of other
+receivers are abstract calls. The verifier checks the method
 independently and expands value-returning calls with the actual receiver and arguments.
 A function can expand up to 64 calls across methods, fallible calls, generic specializations,
 interface consumers, functions with reference parameters and workers without contracts,
 including nested calls. Further expansion skips that function.
-Calls to methods with `mut` receivers, pointer and static receivers, recursion and contracts
-on methods remain unsupported.
+Calls to methods with `mut` receivers are not expanded; the receiver gets a fresh value.
+Pointer and static receivers, recursion and contracts on methods remain unsupported.
 
 ### Scalar generics and interfaces
 

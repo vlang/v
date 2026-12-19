@@ -43,7 +43,7 @@ absolute value model. The caller must ensure the linked symbol implements that m
 Each call emits a safety check excluding the most negative 32-bit integer. Unique exact
 declarations of the GCC/Clang `__builtin_clz`, `__builtin_ctz` and `__builtin_popcount`
 builtins (and their `ll` variants) are modeled too; `clz` and `ctz` calls require a nonzero
-argument. Other C prototypes are not counted as functions; calls to them skip the caller.
+argument. Other C prototypes are not counted as functions; calls to them are abstract calls.
 
 Statement `$if` chains are evaluated for the host C target. Flags the target does not decide,
 such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
@@ -53,11 +53,17 @@ Functions declared in the branches of a top-level `$if` chain are checked the sa
 a repeated name is reported as `name@file:line`.
 
 Parameters and struct fields of types outside the subset are opaque: a function that never
-reads or writes them is still checked, and any read or write skips it. `mut` scalar, struct
-and scalar array parameters are mutable locals of the callee's proof; calls to such
-functions are skipped because their effects on the caller are not modeled. C headers,
-inserted C, link flags and `-D`/`-U` of macros without lowercase letters are trusted
-toolchain inputs; other macro flags and unknown directives block the module.
+reads or writes them is still checked, and any read or write skips it. `mut` struct and
+scalar array parameters are mutable locals of the callee's proof; the caller's variable gets
+a fresh value after the call. Strings and scalar arrays can be returned; callers receive a
+fresh sequence. C headers, inserted C, link flags, raw C conditionals and macros that cannot
+rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
+unknown directives block the module.
+
+Calls to skipped functions, `fn C.name` prototypes and builtin methods are abstract calls when
+the callee has one unambiguous signature: arguments are checked, the result is a fresh value
+of the declared type, and `mut` arguments and receivers get fresh values. `SourceFile` inputs
+with `signatures_only: true`, such as the builtin module, only supply these signatures.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
 the same snapshot and pass the complete function printed by the standard C backend
