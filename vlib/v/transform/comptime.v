@@ -2820,7 +2820,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 					t.make_attribute_array_literal(method.attributes)
 				}
 				else {
-					t.clone_method_subst_children(node, var_name, method, inner_vars)
+					t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 				}
 			}
 		}
@@ -2849,7 +2849,7 @@ fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, met
 			return t.clone_method_subst_scoped(t.child(node, branch_idx), var_name, method, inner_vars)
 		}
 	}
-	clone := t.clone_method_subst_children(node, var_name, method, inner_vars)
+	clone := t.clone_method_subst_children(node, var_name, method, inner_vars) or { return none }
 	if node.kind == .ident {
 		semantic_type := t.node_type(id)
 
@@ -3063,7 +3063,7 @@ fn (t &Transformer) comptime_method_name_expr_matches(id NodeId, var_name string
 	return false
 }
 
-fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) NodeId {
+fn (mut t Transformer) clone_method_subst_children(node Node, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
 	return t.clone_method_subst_children_with_value(node, var_name, method, inner_vars, node.value)
 }
 
@@ -3107,9 +3107,10 @@ fn (mut t Transformer) transform_comptime_method_embedded_arg(arg_id NodeId, par
 	return t.make_address(embedded, param_type_id)
 }
 
-fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) NodeId {
+fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_name string, method MethodMeta, inner_vars []string, value string) ?NodeId {
 	child_inner_vars := comptime_nested_loop_vars(node, var_name, inner_vars)
 	mut children := []NodeId{cap: node.children_count}
+	mut skipped := false
 	for i in 0 .. node.children_count {
 		child_id := t.child(node, i)
 		child_node := t.a.node(child_id)
@@ -3119,7 +3120,16 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 		}
 		if child := t.clone_method_subst_scoped(child_id, var_name, method, child_inner_vars) {
 			children << child
+		} else {
+			skipped = true
 		}
+	}
+	if skipped && node.kind != .block {
+		// Rebuilding a parent without one of its required children (for example an
+		// infix operator with only its left operand) leaves a malformed AST that
+		// later stages cannot lower. Drop the whole expression instead; a block
+		// keeps the statements that were specialized successfully.
+		return none
 	}
 	start := t.a.children.len
 	t.a.children << children

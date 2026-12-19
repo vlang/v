@@ -14305,6 +14305,14 @@ fn (mut b Builder) build_wide_integer_comparison(node flat.Node) ValueID {
 }
 
 fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
+	if node.children_count < 2 {
+		// A missing operand means the AST was already malformed (for example a
+		// dropped child from a comptime specialization). Report it instead of
+		// indexing child -1.
+		location := if position := b.a.source_position(node.pos) { '${position}: ' } else { '' }
+		b.m.errors << '${location}error: malformed infix expression `${node.op}` with ${node.children_count} operand(s)'
+		return b.m.get_or_add_const(b.i64_type, '0')
+	}
 	if node.op == .arrow && b.target_lowers_atomics()
 		&& b.build_channel_send(b.a.child(&node, 0), b.a.child(&node, 1)) {
 		return b.m.get_or_add_const(b.i64_type, '0')
