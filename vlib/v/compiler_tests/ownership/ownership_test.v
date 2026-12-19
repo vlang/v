@@ -4504,6 +4504,28 @@ fn main() {
 ')
 	assert appended.exit_code == 0, appended.output
 
+	captured := run_ownership_check(v_bin, 'spawn_handle_captured_and_joined', '
+fn read(p &int) int {
+	return *p
+}
+
+fn main() {
+	x := 1
+	h := spawn read(unsafe { &x })
+	f := fn [h] () {
+		println(h.wait())
+	}
+	f()
+	k := spawn read(unsafe { &x })
+	g := fn [k] () int {
+		return k.wait()
+	}
+	println(g())
+	println(x)
+}
+')
+	assert captured.exit_code == 0, captured.output
+
 	inner := run_ownership_check(v_bin, 'spawn_handle_outlives_inner_local', '
 fn read(p &int) int {
 	return *p

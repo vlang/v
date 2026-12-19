@@ -510,3 +510,16 @@ fn (mut tc TypeChecker) ownership_release_passed_thread_handle(id flat.NodeId, n
 	}
 	st.thread_borrows.delete(key)
 }
+
+// ownership_release_captured_thread_handle stops tracking a spawned thread handle that a
+// fn literal captures: the closure receives a copy and is then responsible for joining it.
+fn (mut tc TypeChecker) ownership_release_captured_thread_handle(name string) {
+	if tc.ownership == unsafe { nil } {
+		return
+	}
+	mut st := tc.ownership_state()
+	if st.thread_borrows.len == 0 {
+		return
+	}
+	st.thread_borrows.delete('${st.cur_fn}\x01${name}')
+}
