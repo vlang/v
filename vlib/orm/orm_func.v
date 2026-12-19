@@ -1814,7 +1814,11 @@ fn (qb_ &QueryBuilder[T]) insert_many_values(values []T) !Primitive {
 	mut batch := qb.fill_insert_data_with_fields(values[0], []string{})!
 	batch.batch_rows = values.len
 	mut key := Primitive(Null{})
-	if batch.auto_fields.len > 0 {
+	// Without a primary field, a record's key is the driver's last_id(), which a batch
+	// INSERT reports only for its last row; records with child relations need their own.
+	has_primary := if _ := find_save_primary_field_name(qb.meta) { true } else { false }
+	needs_row_keys := !has_primary && orm_type_has_child_relations[T]()
+	if batch.auto_fields.len > 0 || needs_row_keys {
 		for value in values {
 			key = qb.insert_value_with_fields(value, []string{})!
 		}
@@ -2641,6 +2645,23 @@ fn load_relations[T](mut rows []T, raw_rows [][]Primitive, qb &QueryBuilder[T], 
 	}
 }
 
+// orm_type_has_child_relations reports whether `T` has array relation fields (`@[fkey]`).
+fn orm_type_has_child_relations[T]() bool {
+	$for field in T.fields {
+		$if field.unaliased_typ is $array {
+			if orm_field_fkey(field.attrs).len > 0 {
+				return true
+			}
+		} $else $if field.typ is $option {
+			if orm_type_name_is_optional_array(typeof(field).name)
+				&& orm_field_fkey(field.attrs).len > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 fn insert_relation_one[U](mut conn Connection, value U, initialized_fields []string) !Primitive {
 	mut qb := new_query_internal[U](conn)
 	return qb.insert_value_with_fields(value, initialized_fields)!
@@ -2742,7 +2763,7 @@ fn (qb_ &QueryBuilder[T]) insert_value_with_fields(value T, initialized_fields [
 	mut qb := unsafe { qb_ }
 	qb.prepare()!
 	mut conn := qb.conn
-	if conn is TransactionalConnection {
+	if conn is TransactionalConnection && can_begin_insert_transaction(conn) {
 		mut tx_conn := conn as TransactionalConnection
 		// The parent row and all child rows share one transaction: a failing
 		// child cannot leave an orphan parent behind, and the whole tree pays
@@ -2768,6 +2789,17 @@ fn (qb_ &QueryBuilder[T]) insert_value_with_fields(value T, initialized_fields [
 		return key
 	}
 	return qb.insert_value_with_fields_unwrapped(value, initialized_fields)!
+}
+
+// can_begin_insert_transaction reports whether an insert may open its own transaction
+// on `conn`: only when the driver reports that no transaction is open. A transaction
+// opened with the driver's own API (`db.begin()`, `exec('BEGIN')`) must not get a nested
+// BEGIN: SQLite rejects it, PostgreSQL and MySQL would commit the outer transaction early.
+fn can_begin_insert_transaction(conn Connection) bool {
+	if conn is TransactionStateConnection {
+		return !conn.orm_in_transaction()
+	}
+	return false
 }
 
 // insert_value_with_fields_unwrapped inserts a parent row and its child rows

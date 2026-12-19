@@ -265,3 +265,69 @@ fn test_insert_inside_existing_transaction_does_not_begin_another() {
 		select count from InsertBatchChild
 	}! == 2
 }
+
+@[table: 'orm_insert_user_tx_notes']
+struct InsertUserTxNote {
+	id       int @[primary; sql: serial]
+	text     string
+	children []InsertUserTxChild @[fkey: 'note_id']
+}
+
+@[table: 'orm_insert_user_tx_children']
+struct InsertUserTxChild {
+	id      int @[primary; sql: serial]
+	note_id int
+	text    string
+}
+
+fn test_insert_inside_user_opened_transaction_does_not_nest_and_rolls_back() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	sql db {
+		create table InsertUserTxNote
+		create table InsertUserTxChild
+	}!
+	mut log := &InsertCountLog{}
+	mut counted := CountingInsertConnection{
+		DB:  db
+		log: log
+	}
+	db.begin()!
+	mut notes := orm.new_query[InsertUserTxNote](counted)
+	notes.insert(InsertUserTxNote{
+		text:     'a'
+		children: [InsertUserTxChild{
+			text: 'child'
+		}]
+	})!
+	assert log.begins == 0
+	assert log.commits == 0
+	db.rollback()!
+	assert sql db {
+		select count from InsertUserTxNote
+	}! == 0
+	assert sql db {
+		select count from InsertUserTxChild
+	}! == 0
+}
+
+fn test_insert_after_raw_begin_does_not_nest_and_rolls_back() {
+	mut db := sqlite.connect(':memory:')!
+	defer {
+		db.close() or {}
+	}
+	sql db {
+		create table InsertUserTxNote
+	}!
+	db.exec('BEGIN')!
+	mut notes := orm.new_query[InsertUserTxNote](db)
+	notes.insert(InsertUserTxNote{
+		text: 'a'
+	})!
+	db.exec('ROLLBACK')!
+	assert sql db {
+		select count from InsertUserTxNote
+	}! == 0
+}
