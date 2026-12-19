@@ -184,3 +184,22 @@ fn test_glob_keeps_a_parent_prefix_before_a_wildcard_folder() {
 		assert os.glob('${prefix}*.v')! == ['${prefix}root.v']
 	}
 }
+
+fn test_glob_repeated_path_components() {
+	$if windows {
+		return
+	}
+	root := os.join_path(glob_root, 'repeated')
+	os.mkdir_all(os.join_path(root, 'a', 'b'))!
+	os.mkdir_all(os.join_path(root, 'same', 'same'))!
+	for name in ['top.txt', 'a/x.txt', 'a/b/y.txt', 'same/same/z.txt'] {
+		os.write_file(os.join_path(root, name), '')!
+	}
+	os.chdir(root)!
+	defer { os.chdir(@VMODROOT) or { panic(err) } }
+	assert os.glob('a/*')! == ['a/b/', 'a/x.txt']
+	assert os.glob('*/*')! == ['./a/b/', './a/x.txt', './same/same/']
+	assert os.glob('same/same/*')! == ['same/same/z.txt']
+	assert os.glob('${root}/same/same/*')! == ['${root}/same/same/z.txt']
+	assert os.glob('*/*/*')! == ['./a/b/y.txt', './same/same/z.txt']
+}

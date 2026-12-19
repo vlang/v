@@ -34,7 +34,8 @@ fn test_fixed_array_field_defaults_run_for_each_element() {
 	assert a > 0 && b > 0 && c > 0
 	assert g.group.items[1].other == 0
 	given := NativeDefaultGroup{
-		items: [NativeDefaultItem{value: 8}, NativeDefaultItem{value: 9}, NativeDefaultItem{value: 10}]!
+		items: [NativeDefaultItem{ value: 8 }, NativeDefaultItem{ value: 9 },
+			NativeDefaultItem{ value: 10 }]!
 	}
 	assert fixed_array_field_ticks == 3
 	assert given.items[0].value == 8

@@ -8,7 +8,7 @@ import v.pref
 import v.types
 
 fn test_cached_callers_keep_source_interface_implementations_and_their_helpers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cache_source_interface_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cache_source_interface_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -40,7 +40,7 @@ pub interface Reader { read() int }
 }
 
 fn test_mark_all_preserves_library_generic_calls_for_literal_output() {
-	root := os.join_path(os.vtmp_dir(), 'v3_mark_all_literal_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mark_all_literal_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -72,7 +72,7 @@ fn library_frontier_source(tail_body string) (&flat.FlatAst, &types.TypeChecker)
 }
 
 fn library_frontier_large_source(tail_body string, unused_count int) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -147,7 +147,7 @@ fn test_library_frontier_preserves_diagnostics_in_a_later_frontier() {
 
 fn test_library_frontier_keeps_destructor_discovered_in_a_late_body() {
 	$if ownership ? {
-		root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_drop_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'v_library_frontier_drop_${os.getpid()}')
 		os.mkdir_all(root) or { panic(err) }
 		defer { os.rmdir_all(root) or { panic(err) } }
 		main_path := os.join_path(root, 'main.v')
@@ -189,7 +189,7 @@ pub fn entry() int {
 }
 
 fn library_frontier_same_named_source(methods bool, first_module string) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_same_name_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_same_name_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -262,7 +262,7 @@ fn test_library_frontier_checks_same_named_function_after_a_builtin_body() {
 }
 
 fn library_frontier_multiple_errors_source(type_errors bool) (&flat.FlatAst, &types.TypeChecker) {
-	root := os.join_path(os.vtmp_dir(), 'v3_library_frontier_multiple_errors_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_frontier_multiple_errors_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')
@@ -329,7 +329,7 @@ fn test_library_frontier_reports_later_errors_in_legacy_diagnostic_order() {
 }
 
 fn test_large_library_fork_keeps_lazy_reachability_equal_to_eager_collection() {
-	root := os.join_path(os.vtmp_dir(), 'v3_large_library_reachability_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_large_library_reachability_${os.getpid()}')
 	os.mkdir_all(root) or { panic(err) }
 	defer { os.rmdir_all(root) or { panic(err) } }
 	main_path := os.join_path(root, 'main.v')

@@ -129,7 +129,7 @@ fn test_linux_default_self_build_preserves_full_cli() {
 	tool := vself_test_tool()
 	result :=
 		os.exec(['env', '-u', 'CC', 'VFLAGS=', 'VEXE=' + '${noop}', '${tool}', 'self', '-o',
-			'/tmp/vself_v3_c_backend_test'])
+			'/tmp/vself_v_c_backend_test'])
 	assert result.exit_code == 0, result.output
 	assert !result.output.contains('-b fastc'), result.output
 	assert result.output.contains('-prealloc'), result.output
@@ -179,7 +179,7 @@ fn test_macos_default_self_build_compiler_selection() {
 	assert_vself_preserves_prod_options(prod_result.output)
 }
 
-fn test_bsd_self_build_uses_system_cc_and_v3_safeguards() {
+fn test_bsd_self_build_uses_system_cc_and_v_safeguards() {
 	$if windows {
 		return
 	}
@@ -261,10 +261,10 @@ fn test_other_native_host_self_replacement_preserves_cli() {
 	program_source := os.join_path(root, 'main.v')
 	os.write_file(program_source, 'fn main() { println(42) }\n') or { panic(err) }
 	program := os.join_path(root, 'program')
-	v3_build :=
+	v_build :=
 		os.exec(['env', 'VFLAGS=', 'VOSARGS=', 'VEXE=' + '${isolated_vexe}', isolated_vexe, '-gc',
 			'none', '-silent', '-o', '${program}', program_source])
-	assert v3_build.exit_code == 0, v3_build.output
+	assert v_build.exit_code == 0, v_build.output
 	program_result := os.exec([program])
 	assert program_result.exit_code == 0, program_result.output
 	assert program_result.output.trim_space() == '42', program_result.output
@@ -394,14 +394,14 @@ fn test_self_bootstrap_handles_the_old_peak_rss_return_type() ! {
 #include <sys/stat.h>
 typedef long i64;
 #define V_PEAK_RSS_SCOPE
-V_PEAK_RSS_SCOPE long long v3_bench_peak_rss_kb(void) { return 42; }
-i64 v3_bench_peak_rss_kb(void);
+V_PEAK_RSS_SCOPE long long v_bench_peak_rss_kb(void) { return 42; }
+i64 v_bench_peak_rss_kb(void);
 int main(int argc, char **argv) {
     const char *output = NULL;
     for (int i = 1; i + 1 < argc; i++) {
         if (strcmp(argv[i], "-o") == 0) output = argv[i + 1];
     }
-    if (!output || v3_bench_peak_rss_kb() != 42) return 1;
+    if (!output || v_bench_peak_rss_kb() != 42) return 1;
     FILE *input = fopen(getenv("VSELF_TEST_STAGE2"), "rb");
     FILE *dest = fopen(output, "wb");
     if (!input || !dest) return 1;
@@ -425,6 +425,66 @@ int main(int argc, char **argv) {
 	assert os.is_executable(output), result.output
 	assert !os.exists(os.join_path(root, '.vself_bootstrap_v1'))
 	assert !os.exists(os.join_path(root, '.vself_bootstrap_v2'))
+}
+
+// The stand-in PowerShell reports its own path and arguments and then fails, which ends the
+// bootstrap before it needs a C compiler.
+fn test_windows_self_bootstrap_falls_back_to_pwsh() ! {
+	$if !windows {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vself pwsh ${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	os.mkdir_all(os.join_path(root, 'vc'))!
+	os.write_file(os.join_path(root, 'vc', 'v_win.c'), '')!
+	source := os.join_path(root, 'shell.v')
+	os.write_file(source, "import os
+
+println('ran ' + os.file_name(os.executable()) + ' with ' + os.args[1..].join('|'))
+exit(3)
+")!
+	pwsh := os.join_path(root, 'powershell 7', 'pwsh.exe')
+	powershell := os.join_path(root, 'windows powershell', 'powershell.exe')
+	empty := os.join_path(root, 'empty')
+	for folder in [os.dir(pwsh), os.dir(powershell), empty] {
+		os.mkdir_all(folder)!
+	}
+	build := os.exec([vexe, '-o', pwsh, source])
+	assert build.exit_code == 0, build.output
+	os.cp(pwsh, powershell)!
+	tool := vself_test_tool()
+	old_env := os.environ()
+	defer {
+		for name in ['PATH', 'VEXE', 'VFLAGS'] {
+			if name in old_env {
+				os.setenv(name, old_env[name], true)
+			} else {
+				os.unsetenv(name)
+			}
+		}
+	}
+	// No compiler is there, so the first self-build fails and the bootstrap starts.
+	os.setenv('VEXE', os.join_path(root, 'v.exe'), true)
+	os.setenv('VFLAGS', '', true)
+	filter := os.join_path(root, 'cmd', 'tools', 'vc_compat_uint.ps1')
+	arguments := 'with -NoProfile|-ExecutionPolicy|Bypass|-File|${filter}|-Source|'
+	mut cases := {
+		os.dir(pwsh):                            'ran pwsh.exe ${arguments}'
+		'${os.dir(pwsh)};${os.dir(powershell)}': 'ran powershell.exe ${arguments}'
+		empty:                                   'neither powershell.exe nor pwsh.exe'
+	}
+	// Both start with two backslashes, like a network path. Only some accounts can open the share.
+	cases[r'\\?\' + os.dir(pwsh)] = 'ran pwsh.exe ${arguments}'
+	share := r'\\localhost\' + os.dir(pwsh).replace_once(':', '$')
+	if os.is_dir(share) {
+		cases[share] = 'ran pwsh.exe ${arguments}'
+	}
+	for path, expected in cases {
+		os.setenv('PATH', path, true)
+		result := os.exec([tool, 'self', '-o', os.join_path(root, 'replacement.exe')])
+		assert result.exit_code != 0, result.output
+		assert result.output.contains(expected), result.output
+	}
 }
 
 fn test_arm64_self_build_preserves_native_options_and_full_cli() {
@@ -645,7 +705,8 @@ fn test_track_heap_guards_need_no_header() {
 	assert checked.exit_code == 0, checked.output
 
 	// Keep the generated C from each failed native build to check both stages.
-	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc'], ['-gc', 'none', '-prealloc']] {
+	// `-gc none -prealloc` is accepted: track_heap reports prealloc blocks (#32653).
+	for i, mode in [['-gc', 'boehm'], ['-gc', 'vgc']] {
 		name := 'invalid_${i}'
 		rejected := os.exec(['env', 'VTMP=${root}', vexe, '-nocache', '-no-retry-compilation',
 			'-keepc', '-cc', clang, ...mode, '-d', 'track_heap', '-o', os.join_path(root, name),

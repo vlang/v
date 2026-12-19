@@ -7,7 +7,7 @@
 	|| defined(__NetBSD__) || defined(__DragonFly__)
 #include <sys/stat.h>
 
-int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
+int v_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
 	uint64_t *size, uint64_t *mtime_seconds, uint64_t *mtime_nanoseconds,
 	uint64_t *ctime_seconds, uint64_t *ctime_nanoseconds) {
 	struct stat info;
@@ -34,10 +34,10 @@ int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *devic
 #include <stdlib.h>
 #include <windows.h>
 
-// v3_modulecache_filetime_parts splits a Windows file time (100 ns ticks since
+// v_modulecache_filetime_parts splits a Windows file time (100 ns ticks since
 // 1601) into whole seconds since the Unix epoch plus the leftover nanoseconds,
 // matching the stat() fields above.
-static void v3_modulecache_filetime_parts(uint64_t ticks, uint64_t *seconds, uint64_t *nanoseconds) {
+static void v_modulecache_filetime_parts(uint64_t ticks, uint64_t *seconds, uint64_t *nanoseconds) {
 	const uint64_t ticks_1601_to_1970 = 116444736000000000ULL;
 	if (ticks < ticks_1601_to_1970) {
 		*seconds = 0;
@@ -49,7 +49,7 @@ static void v3_modulecache_filetime_parts(uint64_t ticks, uint64_t *seconds, uin
 	*nanoseconds = (ticks % 10000000ULL) * 100ULL;
 }
 
-// v3_modulecache_file_basic_info mirrors FILE_BASIC_INFO, which the headers
+// v_modulecache_file_basic_info mirrors FILE_BASIC_INFO, which the headers
 // bundled with tcc do not declare.
 typedef struct {
 	LARGE_INTEGER creation_time;
@@ -57,28 +57,28 @@ typedef struct {
 	LARGE_INTEGER last_write_time;
 	LARGE_INTEGER change_time;
 	DWORD file_attributes;
-} v3_modulecache_file_basic_info;
+} v_modulecache_file_basic_info;
 
-typedef BOOL (WINAPI *v3_modulecache_get_file_information_by_handle_ex_fn)(HANDLE, int, LPVOID, DWORD);
+typedef BOOL (WINAPI *v_modulecache_get_file_information_by_handle_ex_fn)(HANDLE, int, LPVOID, DWORD);
 
-// v3_modulecache_change_time returns the handle's change time: unlike the write
+// v_modulecache_change_time returns the handle's change time: unlike the write
 // time, it also moves when the write time itself is set back, so a same-size
 // edit that restores the old write time is still visible. It returns 0 when no
 // change time is available: FAT and exFAT report 0, and the query itself can
 // fail. The function is looked up at run time because the kernel32 import list
 // bundled with tcc has no GetFileInformationByHandleEx.
-static uint64_t v3_modulecache_change_time(HANDLE handle) {
+static uint64_t v_modulecache_change_time(HANDLE handle) {
 	HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
 	if (kernel32 == NULL) {
 		return 0;
 	}
-	v3_modulecache_get_file_information_by_handle_ex_fn get_info =
-		(v3_modulecache_get_file_information_by_handle_ex_fn)GetProcAddress(kernel32,
+	v_modulecache_get_file_information_by_handle_ex_fn get_info =
+		(v_modulecache_get_file_information_by_handle_ex_fn)GetProcAddress(kernel32,
 		"GetFileInformationByHandleEx");
 	if (get_info == NULL) {
 		return 0;
 	}
-	v3_modulecache_file_basic_info info;
+	v_modulecache_file_basic_info info;
 	// 0 is FileBasicInfo in FILE_INFO_BY_HANDLE_CLASS.
 	if (!get_info(handle, 0, &info, sizeof(info)) || info.change_time.QuadPart <= 0) {
 		return 0;
@@ -90,7 +90,7 @@ static uint64_t v3_modulecache_change_time(HANDLE handle) {
 // would make every file on the volume share one identity. Go to the file handle
 // instead: the volume serial number and the 64 bit file index are the real
 // device/inode pair, and they come from the same call as the size and times.
-int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
+int v_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
 	uint64_t *size, uint64_t *mtime_seconds, uint64_t *mtime_nanoseconds,
 	uint64_t *ctime_seconds, uint64_t *ctime_nanoseconds) {
 	int wide_length = MultiByteToWideChar(CP_UTF8, 0, path, -1, NULL, 0);
@@ -121,7 +121,7 @@ int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *devic
 		CloseHandle(handle);
 		return 0;
 	}
-	uint64_t change_time = v3_modulecache_change_time(handle);
+	uint64_t change_time = v_modulecache_change_time(handle);
 	CloseHandle(handle);
 	uint64_t file_index = ((uint64_t)info.nFileIndexHigh << 32) | (uint64_t)info.nFileIndexLow;
 	if (file_index == 0 || change_time == 0) {
@@ -134,13 +134,13 @@ int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *devic
 	*device = (uint64_t)info.dwVolumeSerialNumber;
 	*inode = file_index;
 	*size = ((uint64_t)info.nFileSizeHigh << 32) | (uint64_t)info.nFileSizeLow;
-	v3_modulecache_filetime_parts(((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
+	v_modulecache_filetime_parts(((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32)
 		| (uint64_t)info.ftLastWriteTime.dwLowDateTime, mtime_seconds, mtime_nanoseconds);
-	v3_modulecache_filetime_parts(change_time, ctime_seconds, ctime_nanoseconds);
+	v_modulecache_filetime_parts(change_time, ctime_seconds, ctime_nanoseconds);
 	return 1;
 }
 #else
-int v3_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
+int v_modulecache_file_metadata(const char *path, int nofollow, uint64_t *device, uint64_t *inode,
 	uint64_t *size, uint64_t *mtime_seconds, uint64_t *mtime_nanoseconds,
 	uint64_t *ctime_seconds, uint64_t *ctime_nanoseconds) {
 	(void)path;

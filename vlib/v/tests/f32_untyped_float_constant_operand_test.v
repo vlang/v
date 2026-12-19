@@ -40,3 +40,17 @@ fn test_arithmetic_operands() {
 	assert p * (2.0) == 2.4
 	assert p - (0.6 + 0.6) == 0
 }
+
+const untyped_sum = 1.2 + 0.1
+
+@[noinline]
+fn narrow_sum() f32 {
+	return f32(1.3)
+}
+
+fn test_named_arithmetic_constant_rounds_after_evaluation() {
+	value := narrow_sum()
+	assert value == untyped_sum
+	assert untyped_sum == value
+	assert value != f64(1.3)
+}

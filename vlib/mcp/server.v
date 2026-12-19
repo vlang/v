@@ -1335,6 +1335,9 @@ fn (s &Server) replay_events_after(session_id string, last_event_id int) []Logge
 // also the only transport that can push notifications for a live
 // `subscriptions/listen` stream.
 pub fn (mut s Server) serve_stdio() ! {
+	$if windows {
+		set_stdin_binary_mode()
+	}
 	mut stdout := os.stdout()
 	mut source := StdinReader{}
 	mut sink := StdioWriter{
@@ -1721,22 +1724,36 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			continue
 		}
 		bytes_read := reader.read(mut chunk) or {
+			if err is os.Eof || err is io.Eof {
+				s.flush_stdio_framer(mut framer, work, session_id)
+				work.close()
+				handler.wait()!
+				return s.finish_stdio_stream(mut output)
+			}
 			work.close()
 			handler.wait()!
-			if err is os.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
-			if err is io.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
 			return err
 		}
 		if bytes_read == 0 {
+			s.flush_stdio_framer(mut framer, work, session_id)
 			work.close()
 			handler.wait()!
 			return s.finish_stdio_stream(mut output)
 		}
 		framer.chunk = chunk[..bytes_read]
+	}
+}
+
+// flush_stdio_framer hands the frame the stream ended without a delimiter for
+// to the handler, so a client that writes its last message and closes the pipe
+// still gets an answer. It must run before the work channel is closed.
+fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan string, session_id string) {
+	final := framer.flush()
+	if final == '' {
+		return
+	}
+	if !s.deliver_stdio_response(final, session_id) {
+		work <- final
 	}
 }
 
@@ -2331,7 +2348,9 @@ fn (s &Server) template_handler_for(uri string) ?ResourceTemplateHandler {
 	templates.sort()
 	for template in templates {
 		if uri_matches_template(template, uri) {
-			return s.resource_template_handlers[template]
+			if handler := s.resource_template_handlers[template] {
+				return handler
+			}
 		}
 	}
 	return none
@@ -3585,33 +3604,86 @@ fn build_sse_stream(events []LoggedEvent) string {
 	return chunks.join('')
 }
 
-// accept_modes describes which response Content-Types the client tolerates.
+// AcceptModes describes which response Content-Types the client tolerates.
+// A type is tolerated when its best matching q-value is above zero; the
+// q-values also decide which tolerated type is preferred.
 struct AcceptModes {
-	json bool
-	sse  bool
+	json   bool
+	sse    bool
+	json_q f64
+	sse_q  f64
+}
+
+// prefers_sse reports whether an SSE response should be chosen: SSE is
+// accepted, and it either is the only accepted type or has the higher q-value.
+fn (a AcceptModes) prefers_sse() bool {
+	return a.sse && (!a.json || a.sse_q > a.json_q)
+}
+
+// AcceptMatch keeps the q-value of the most specific Accept media range seen
+// for one supported media type. specificity is -1 until a range matches.
+struct AcceptMatch {
+mut:
+	specificity int = -1
+	q           f64
+}
+
+fn (mut m AcceptMatch) offer(specificity int, q f64) {
+	if specificity > m.specificity || (specificity == m.specificity && q > m.q) {
+		m.specificity = specificity
+		m.q = q
+	}
+}
+
+// accept_q returns the q-value of one media range, defaulting to 1.
+fn accept_q(params []string) f64 {
+	mut q := f64(1)
+	for param in params {
+		p := param.trim_space().to_lower()
+		if p.starts_with('q=') {
+			q = p[2..].trim_space().f64()
+		}
+	}
+	return q
 }
 
 // parse_accept extracts JSON/SSE acceptance from a comma-separated Accept header.
-// `*/*` and `application/*` / `text/*` wildcards count as accepting the matching type.
+// `*/*` and `application/*` / `text/*` wildcards match the corresponding type;
+// the most specific matching range decides its q-value, and q=0 refuses it.
 fn parse_accept(header http.Header) AcceptModes {
 	accept := header.get(.accept) or { '' }
 	if accept.trim_space() == '' {
 		return AcceptModes{
-			json: true
-			sse:  true
+			json:   true
+			sse:    true
+			json_q: 1
+			sse_q:  1
 		}
 	}
-	mut modes := AcceptModes{}
+	mut json_match := AcceptMatch{}
+	mut sse_match := AcceptMatch{}
 	for raw in accept.split(',') {
-		entry := raw.split(';')[0].trim_space().to_lower()
+		parts := raw.split(';')
+		entry := parts[0].trim_space().to_lower()
+		q := accept_q(parts[1..])
 		match entry {
-			'*/*', '' { modes = AcceptModes{true, true} }
-			'application/json', 'application/*' { modes = AcceptModes{true, modes.sse} }
-			'text/event-stream', 'text/*' { modes = AcceptModes{modes.json, true} }
+			'*/*', '' {
+				json_match.offer(0, q)
+				sse_match.offer(0, q)
+			}
+			'application/json' { json_match.offer(2, q) }
+			'application/*' { json_match.offer(1, q) }
+			'text/event-stream' { sse_match.offer(2, q) }
+			'text/*' { sse_match.offer(1, q) }
 			else {}
 		}
 	}
-	return modes
+	return AcceptModes{
+		json:   json_match.q > 0
+		sse:    sse_match.q > 0
+		json_q: json_match.q
+		sse_q:  sse_match.q
+	}
 }
 
 // origin_is_allowed enforces the spec MUST: validate Origin to prevent DNS rebinding.
@@ -3809,7 +3881,7 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
-	use_sse := accept.sse && !accept.json
+	use_sse := accept.prefers_sse()
 	mut body := ''
 	mut content_type := default_content_type
 	if use_sse {
@@ -3883,7 +3955,7 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	if mismatch := validate_stateless_headers(req, envelope) {
 		return error_http_response(.bad_request, mismatch)
 	}
-	if envelope.method == 'subscriptions/listen' && !(accept.sse && !accept.json) {
+	if envelope.method == 'subscriptions/listen' && !(accept.prefers_sse()) {
 		// An HTTP listen stream only exists as a finite SSE response.
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
@@ -3904,7 +3976,7 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	}
 	mut body := dispatch_result.response
 	mut content_type := default_content_type
-	if accept.sse && !accept.json {
+	if accept.prefers_sse() {
 		// The notifications of this request ride the same stream as its
 		// response; there is no session left to buffer them for later.
 		mut chunks := []string{cap: dispatch_result.events.len +

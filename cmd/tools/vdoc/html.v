@@ -1,7 +1,9 @@
 module main
 
 import os
+import arrays
 import net.urllib
+import encoding.base64
 import encoding.html
 import strings
 import x.markdown
@@ -85,7 +87,7 @@ fn (vd &VDoc) get_resource(name string, out Output) string {
 	*/
 	// TODO: Make SVG inline for now
 	if cfg.inline_assets || path.ends_with('.svg') {
-		return res
+		return if name.ends_with('.css') { vd.embed_fonts(res) } else { res }
 	} else {
 		output_path := os.join_path(out.path, name)
 		if !os.exists(output_path) {
@@ -94,6 +96,43 @@ fn (vd &VDoc) get_resource(name string, out Output) string {
 		}
 		return name
 	}
+}
+
+// theme_fonts returns the names of the files in the optional `fonts` folder of the theme.
+fn (vd &VDoc) theme_fonts() []string {
+	return os.ls(os.join_path(vd.cfg.theme_dir, 'fonts')) or { []string{} }
+}
+
+// embed_fonts replaces the links to the font files of the theme in `css` with their contents, so
+// that a page with inline assets needs no other file.
+fn (vd &VDoc) embed_fonts(css string) string {
+	mut res := css
+	for font in vd.theme_fonts() {
+		link := "url('fonts/${font}')"
+		if !res.contains(link) {
+			continue
+		}
+		data := os.read_bytes(os.join_path(vd.cfg.theme_dir, 'fonts', font)) or { panic(err) }
+		res = res.replace(link, 'url(data:font/woff2;base64,${base64.encode(data)})')
+	}
+	return res
+}
+
+// copy_fonts copies the font files of the theme, and their license, to the `fonts` folder next to
+// the generated pages.
+fn (vd &VDoc) copy_fonts(out Output) {
+	fonts := vd.theme_fonts()
+	if vd.cfg.inline_assets || fonts.len == 0 {
+		return
+	}
+	target := os.join_path(out.path, 'fonts')
+	os.mkdir_all(target) or { panic(err) }
+	for font in fonts {
+		os.cp(os.join_path(vd.cfg.theme_dir, 'fonts', font), os.join_path(target, font)) or {
+			panic(err)
+		}
+	}
+	println('Copied ${fonts.len} font files to `${target}` .')
 }
 
 fn (mut vd VDoc) collect_search_index(out Output) {
@@ -318,7 +357,6 @@ fn (vd &VDoc) gen_html(d doc.Doc) string {
 		description = description.limit(160)
 	}
 	result = result.replace('{{ description }}', html.escape(description))
-	result = result.replace('{{ sidebar }}', vd.gen_sidebar_html(d.head.name))
 	result = result.replace('{{ pager_links }}', vd.gen_pager_html(d.head.name))
 	result = result.replace('{{ light_icon }}', vd.assets['light_icon'])
 	result = result.replace('{{ dark_icon }}', vd.assets['dark_icon'])
@@ -427,33 +465,14 @@ fn (vd &VDoc) html_file_name(mod string) string {
 	return vd.get_file_name(mod, Output{ path: vd.cfg.output_path, typ: .html })
 }
 
-// sorted_doc_names returns the documented module names in a stable order.
+// sorted_doc_names returns the names of the documented modules in a stable order. Modules with the
+// same name, like several `main` programs, have one page, so their name is there once.
 fn (vd &VDoc) sorted_doc_names() []string {
-	mut names := vd.docs.map(it.head.name)
+	mut names := arrays.distinct(vd.docs.map(it.head.name))
 	if doc.should_sort {
 		names.sort()
 	}
 	return names
-}
-
-// gen_sidebar_html builds the module navigation, or nothing when there is only one module.
-fn (vd &VDoc) gen_sidebar_html(active_doc string) string {
-	names := vd.sorted_doc_names()
-	if names.len <= 1 {
-		return ''
-	}
-	mut sb := strings.new_builder(200)
-	sb.writeln('<aside class="doc-sidebar" aria-label="Documentation modules">')
-	for name in names {
-		active_attr := if name == active_doc {
-			' class="active" aria-current="page"'
-		} else {
-			''
-		}
-		sb.writeln('<a${active_attr} href="./${vd.html_file_name(name)}">${html.escape(name)}</a>')
-	}
-	sb.writeln('</aside>')
-	return sb.str()
 }
 
 // gen_pager_html builds the previous/next links between documented modules.

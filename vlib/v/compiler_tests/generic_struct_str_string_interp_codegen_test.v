@@ -142,7 +142,7 @@ pub fn (holder Box[T]) str() string {
 }
 
 fn generic_struct_str_run_project(name string, main_source string) (os.Result, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_struct_str_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_str_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	main_path := generic_struct_str_write_project(root, main_source)

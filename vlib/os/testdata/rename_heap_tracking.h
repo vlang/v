@@ -1,6 +1,8 @@
 #ifndef RENAME_HEAP_TRACKING_H
 #define RENAME_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "os.rename allocation tests require -d track_heap"
 #endif
@@ -18,7 +20,7 @@ static int rename_heap_overflow;
 static unsigned short rename_heap_text[RENAME_HEAP_TEXT_MAX];
 static int rename_heap_text_len;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     if (!pointer || rename_heap_size == 0 || size != rename_heap_size) return;
     for (int i = 0; i < RENAME_HEAP_SLOTS; i++) {
         if (!rename_heap_live[i]) {

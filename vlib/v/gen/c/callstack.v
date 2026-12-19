@@ -15,7 +15,7 @@ fn (mut g FlatGen) gen_callstack_call(id flat.NodeId, node &flat.Node, fn_node &
 		return false
 	}
 	name := if resolved_target_name.len > 0 { resolved_target_name } else { target_name }
-	if name.starts_with('C.') || name.starts_with('builtin.') || name.starts_with('__v3_')
+	if name.starts_with('C.') || name.starts_with('builtin.') || name.starts_with('__v_')
 		|| name in ['${mod}.callstack', '${mod}.callstack_push', '${mod}.callstack_restore'] {
 		return false
 	}

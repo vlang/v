@@ -738,8 +738,10 @@ fn activity_request(mut app ActivityApp, req http.Request, ssl bool) ?&Context {
 	return handle_request_and_route[ActivityApp, ActivityContext](mut app, req, 0, RequestParams{ routes: &routes, controllers_sorted: controllers })
 }
 
+const fixture_activity_ssl_modes = [false, true]!
+
 fn test_activity_hooks_balance_native_static_404_405_and_refusing_middleware() {
-	for ssl in [false, true] {
+	for ssl in fixture_activity_ssl_modes {
 		mut app := &ActivityApp{}
 		mut controller := &ActivityController{}
 		app.register_controller[ActivityController, ActivityContext]('/controller', mut controller) or { panic(err) }
@@ -770,7 +772,7 @@ fn test_activity_hooks_balance_native_static_404_405_and_refusing_middleware() {
 }
 
 fn test_activity_hooks_balance_when_form_parsing_fails_before_routing() {
-	for ssl in [false, true] {
+	for ssl in fixture_activity_ssl_modes {
 		mut app := &ActivityApp{}
 		ctx := activity_request(mut app, http.Request{
 			method: .post
@@ -789,6 +791,9 @@ fn test_activity_hooks_balance_when_form_parsing_fails_before_routing() {
 		assert app.begins == 1 && app.ends == 1 && app.active == 0
 	}
 }
+
+const fixture_static_encoding_names = ['gzip', 'zstd']!
+const fixture_static_methods = [http.Method.get, .head]!
 
 fn test_static_compression_with_unavailable_cache_directory() ! {
 	root := os.join_path(os.vtmp_dir(), 'veb_cache_unavailable_${os.getpid()}')
@@ -809,8 +814,8 @@ fn test_static_compression_with_unavailable_cache_directory() ! {
 	path := os.join_path(root, 'content.txt')
 	body := 'serve this response without a disk cache '.repeat(100)
 	os.write_file(path, body)!
-	for encoding in ['gzip', 'zstd'] {
-		for method in [http.Method.get, .head] {
+	for encoding in fixture_static_encoding_names {
+		for method in fixture_static_methods {
 			mut ctx := Context{
 				enable_static_compression:   true
 				static_compression_max_size: body.len + 1
@@ -839,6 +844,8 @@ fn test_static_compression_with_unavailable_cache_directory() ! {
 	}
 	assert !os.exists(os.join_path(blocked, 'cache'))
 }
+
+const fixture_encoding_refusals = ['gzip;q=0, zstd;q=0', 'gzip;\tq=0, zstd;q=0']!
 
 fn test_static_sidecars_obey_encoding_offers_and_refusals() {
 	root := os.join_path(os.vtmp_dir(), 'veb_encoding_${os.getpid()}')
@@ -881,7 +888,7 @@ fn test_static_sidecars_obey_encoding_offers_and_refusals() {
 		assert ctx.return_file == '${path}${ext}', offer
 		assert ctx.already_compressed == (expected != '')
 	}
-	for refusal in ['gzip;q=0, zstd;q=0', 'gzip;\tq=0, zstd;q=0'] {
+	for refusal in fixture_encoding_refusals {
 		mut ctx := Context{
 			enable_static_compression:   true
 			static_compression_max_size: 0
@@ -895,6 +902,8 @@ fn test_static_sidecars_obey_encoding_offers_and_refusals() {
 		assert !ctx.already_compressed
 	}
 }
+
+const fixture_cache_encodings = [ContentEncoding.gzip, .zstd]!
 
 fn test_static_cache_replacement_preserves_open_readers() ! {
 	root := os.join_path(os.vtmp_dir(), 'veb_cache_atomic_${os.getpid()}')
@@ -913,7 +922,7 @@ fn test_static_cache_replacement_preserves_open_readers() ! {
 	original := 'first response '.repeat(100)
 	replacement := 'replacement response '.repeat(100)
 	os.write_file(path, original)!
-	for encoding in [ContentEncoding.gzip, .zstd] {
+	for encoding in fixture_cache_encodings {
 		mut first := Context{}
 		first.serve_compressed_static('text/plain', path, original, encoding) or {
 			panic('compression failed')
@@ -990,7 +999,7 @@ fn test_static_cache_tracks_source_mtime_and_size() ! {
 		}
 		os.rmdir_all(root) or {}
 	}
-	for encoding in ['gzip', 'zstd'] {
+	for encoding in fixture_static_encoding_names {
 		path := os.join_path(root, '${encoding}.txt')
 		original := 'original '.repeat(100)
 		restored := 'restored '.repeat(100)

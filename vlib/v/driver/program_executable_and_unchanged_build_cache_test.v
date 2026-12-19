@@ -10,7 +10,7 @@ import v.pref
 import v.tempname
 
 fn link_inputs_fixture(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
@@ -38,7 +38,7 @@ fn test_program_link_inputs_are_the_files_and_library_candidates_of_a_link() {
 	os.write_file(system_library, '\x7fELF\x00')!
 	gone := os.join_path(root, 'gone.o')
 	absent_dir := os.join_path(root, 'absent')
-	inputs := v3_program_link_inputs(['-std=gnu11', '-o', 'out', 'src.c', object, gone, '-L${first}',
+	inputs := v_program_link_inputs(['-std=gnu11', '-o', 'out', 'src.c', object, gone, '-L${first}',
 		'-L', second, '-lfoo', '-l', 'bar', '-I${root}', '-Wl,-rpath,${root}', '-L${absent_dir}'],
 		linker, [system], '')
 	assert inputs.taken && inputs.unknown == ''
@@ -70,7 +70,7 @@ fn test_program_link_inputs_include_the_files_of_linker_options() {
 	path := fn [root] (name string) string {
 		return os.join_path(root, name)
 	}
-	inputs := v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,${path('direct.a')}',
+	inputs := v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,${path('direct.a')}',
 		'-Wl,--whole-archive,${path('whole.a')},--no-whole-archive',
 		'-Wl,-force_load,${path('forced.a')}', '-Xlinker', path('xlinker.a'), '-force_load',
 		path('loaded.a'), '-exported_symbols_list', path('symbols.txt'),
@@ -88,19 +88,19 @@ fn test_program_link_inputs_are_unknown_for_what_cannot_be_followed() {
 	}
 	thin := os.join_path(root, 'libthin.a')
 	os.write_file(thin, '!<thin>\n//                                              10        `\nmember.o/\n')!
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', thin], '', []string{}, '').unknown.contains('thin archive')
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lthin'], '', []string{}, '').unknown.contains('thin archive')
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,${thin}'], '', []string{}, '').unknown.contains('thin archive')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', thin], '', []string{}, '').unknown.contains('thin archive')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lthin'], '', []string{}, '').unknown.contains('thin archive')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,${thin}'], '', []string{}, '').unknown.contains('thin archive')
 	response := os.join_path(root, 'link.rsp')
 	os.write_file(response, thin)!
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '@${response}'], '', []string{}, '').unknown.len > 0
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-filelist', response], '', []string{}, '').unknown.len > 0
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-filelist,${response}'], '',
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '@${response}'], '', []string{}, '').unknown.len > 0
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-filelist', response], '', []string{}, '').unknown.len > 0
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-filelist,${response}'], '',
 		[]string{}, '').unknown.len > 0
 	// A script that does more than name its inputs.
 	script := os.join_path(root, 'libscript.so')
 	os.write_file(script, 'SEARCH_DIR(/somewhere)\nGROUP ( libother.so.1 )\n')!
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', script], '', []string{}, '').unknown.contains('linker script')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', script], '', []string{}, '').unknown.contains('linker script')
 }
 
 fn test_program_link_inputs_follow_a_linker_script() {
@@ -116,13 +116,13 @@ fn test_program_link_inputs_follow_a_linker_script() {
 	os.write_file(needed, '\x7fELF\x00')!
 	script := os.join_path(root, 'libscripted.so')
 	os.write_file(script, '/* GNU ld script */\nOUTPUT_FORMAT(elf64-x86-64)\nGROUP ( ${real_library} -lextra AS_NEEDED ( libneeded.so.1 ) )\n')!
-	inputs := v3_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lscripted'], '',
+	inputs := v_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lscripted'], '',
 		[]string{}, '')
 	assert inputs.unknown == ''
 	assert inputs.files == [script, real_library, extra, needed].sorted()
 	// A thin archive behind a script is found too.
 	os.write_file(extra, '!<thin>\n')!
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lscripted'], '', []string{}, '').unknown.contains('thin archive')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-L${root}', '-lscripted'], '', []string{}, '').unknown.contains('thin archive')
 }
 
 fn test_program_link_inputs_read_what_goes_to_the_linker_as_one_command() {
@@ -145,13 +145,13 @@ fn test_program_link_inputs_read_what_goes_to_the_linker_as_one_command() {
 	] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args
-		inputs := v3_program_link_inputs(command, '', []string{}, '')
+		inputs := v_program_link_inputs(command, '', []string{}, '')
 		assert inputs.unknown == '', args.str()
 		assert inputs.files == [archive], args.str()
 		assert os.join_path(libs, 'libanswer.dylib') in inputs.missing, args.str()
 	}
 	// The value of an option that names no input is none, though it is a file.
-	named := v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-soname,${archive}',
+	named := v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-soname,${archive}',
 		'-Wl,-rpath,${libs}', '-Wl,-install_name,${archive}', '-Wl,-z,now', '-Wl,-znow',
 		'-Wl,--build-id=sha1', '-Wl,-stack_size,0x4000000', '-Wl,-platform_version,macos,11.0,14.0',
 		'-Wl,--as-needed', '-Wl,-dead_strip', '-Wl,-undefined,dynamic_lookup', '-Wl,--exclude-libs,ALL',
@@ -170,21 +170,21 @@ fn test_program_link_inputs_read_what_goes_to_the_linker_as_one_command() {
 	] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args
-		unknown := v3_program_link_inputs(command, '', []string{}, '')
+		unknown := v_program_link_inputs(command, '', []string{}, '')
 		assert unknown.reason().len > 0, args.str()
 		// What an option of the linker reads is known when the linker tells it; the
 		// arguments of a file are those of the compiler as well.
 		assert (unknown.unknown_option.len > 0) == !args[0].contains('@'), args.str()
 	}
 	// The options of the compiler itself are many, and none of them is the linker's.
-	assert v3_program_link_inputs(['-O2', '-fwrapv', '--no-such-option', '-o', 'out', 'src.c'],
+	assert v_program_link_inputs(['-O2', '-fwrapv', '--no-such-option', '-o', 'out', 'src.c'],
 		'', []string{}, '').unknown == ''
 	// A relative path is one of the directory of the build, unless it leaves it.
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', 'module.o', '-Lcache', '-Wl,cache/a.o'],
+	assert v_program_link_inputs(['-o', 'out', 'src.c', 'module.o', '-Lcache', '-Wl,cache/a.o'],
 		'', []string{}, '').unknown == ''
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-L../libs', '-lanswer'], '', []string{}, '').unknown.len > 0
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '../libs/libanswer.a'], '', []string{}, '').unknown.len > 0
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,../libs/libanswer.a'], '',
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-L../libs', '-lanswer'], '', []string{}, '').unknown.len > 0
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '../libs/libanswer.a'], '', []string{}, '').unknown.len > 0
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,../libs/libanswer.a'], '',
 		[]string{}, '').unknown.len > 0
 }
 
@@ -212,17 +212,17 @@ fn test_program_link_inputs_give_an_option_the_value_that_follows_it_in_the_comm
 	] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args
-		inputs := v3_program_link_inputs(command, '', []string{}, '')
+		inputs := v_program_link_inputs(command, '', []string{}, '')
 		assert inputs.unknown == '', args.str()
 		assert inputs.files == [archive], args.str()
 	}
-	split := v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--version-script', symbols,
-		'-L${libs}', '-lanswer'], '', []string{}, '')
+	split := v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--version-script', symbols, '-L${libs}',
+		'-lanswer'], '', []string{}, '')
 	assert split.unknown == ''
 	assert split.files == [archive, symbols].sorted()
 	// A macro that the compiler is given a value for names no file, and neither
 	// does a value that is no absolute path.
-	defined := v3_program_link_inputs(['-o', 'out', 'src.c', '-DASSETS=../assets', '-DROOT=${archive}',
+	defined := v_program_link_inputs(['-o', 'out', 'src.c', '-DASSETS=../assets', '-DROOT=${archive}',
 		'-std=gnu11', '--sysroot=${root}', '-fprofile-use=${symbols}', '-march=native'], '',
 		[]string{}, '')
 	assert defined.unknown == ''
@@ -243,21 +243,21 @@ fn test_program_link_inputs_find_what_a_relative_path_names_outside_the_build() 
 	profile := os.join_path(root, 'default.profdata')
 	os.write_file(archive, '!<arch>\nanswer')!
 	os.write_file(profile, 'profile')!
-	inputs := v3_program_link_inputs(['-o', 'out', 'src.c', 'cache/module.o', '-L../libs', '-lanswer',
+	inputs := v_program_link_inputs(['-o', 'out', 'src.c', 'cache/module.o', '-L../libs', '-lanswer',
 		'-fprofile-use=../default.profdata', '-fdebug-prefix-map=../src=.', '-iframework',
 		'../Frameworks', '-Wl,-rpath,../libs', '-I../include'], '', []string{}, build_dir)
 	assert inputs.unknown == ''
 	assert inputs.files == [profile, archive].sorted()
 	// A file that is not there now may be there for the next build.
 	assert os.join_path(libs, 'libanswer.dylib') in inputs.missing
-	direct := v3_program_link_inputs(['-o', 'out', 'src.c', '../libs/libanswer.a',
+	direct := v_program_link_inputs(['-o', 'out', 'src.c', '../libs/libanswer.a',
 		'-Wl,../libs/libanswer.a'],
 		'', []string{}, build_dir)
 	assert direct.unknown == ''
 	assert direct.files == [archive]
 	// Where the directory of the build is not known, such a path names nothing
 	// that can be followed.
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-fprofile-use=../default.profdata'],
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-fprofile-use=../default.profdata'],
 		'', []string{}, '').unknown.len > 0
 }
 
@@ -273,48 +273,47 @@ fn test_program_link_inputs_tell_what_only_the_place_of_the_output_names() {
 	os.write_file(os.join_path(frameworks, 'Kit'), '!<arch>\nkit')!
 	// A relative path that leaves the directory of the build names a file by
 	// where the output goes: the executable must be kept for that place.
-	relative := v3_program_link_inputs(['-o', 'out', 'src.c', '-F../Frameworks', '-framework',
-		'Kit'],
+	relative := v_program_link_inputs(['-o', 'out', 'src.c', '-F../Frameworks', '-framework', 'Kit'],
 		'', []string{}, build_dir)
 	assert relative.unknown == ''
 	assert relative.files == [os.join_path(frameworks, 'Kit')]
 	assert os.join_path(frameworks, 'Kit.tbd') in relative.missing
 	assert relative.relative_paths
-	absolute := v3_program_link_inputs(['-o', 'out', 'src.c', '-F${os.dir(frameworks)}', '-framework',
+	absolute := v_program_link_inputs(['-o', 'out', 'src.c', '-F${os.dir(frameworks)}', '-framework',
 		'Kit'], '', []string{}, build_dir)
 	assert absolute.files == relative.files
 	assert !absolute.relative_paths
-	assert v3_flags_name_relative_paths(['-O2', '-L../libs'])
-	assert v3_flags_name_relative_paths(['-fprofile-use=../../p.profdata', '-lm'])
-	assert v3_flags_name_relative_paths(['-I', '..'])
+	assert v_flags_name_relative_paths(['-O2', '-L../libs'])
+	assert v_flags_name_relative_paths(['-fprofile-use=../../p.profdata', '-lm'])
+	assert v_flags_name_relative_paths(['-I', '..'])
 	// A `..` that ends a part of a path, wherever it is in a list.
-	assert v3_flags_name_relative_paths(['..:/usr/include'])
-	assert v3_flags_name_relative_paths(['/usr/include:..:/opt/include'])
-	assert v3_flags_name_relative_paths(['-Wp,-I..,-DX'])
-	assert v3_flags_name_relative_paths(['-I..'])
-	assert !v3_flags_name_relative_paths(['-L/abs/libs', '-lm', '-Wl,-rpath,/x', '-DV=1..2x',
-		'-DE=a...b', '-DR=0..9'])
+	assert v_flags_name_relative_paths(['..:/usr/include'])
+	assert v_flags_name_relative_paths(['/usr/include:..:/opt/include'])
+	assert v_flags_name_relative_paths(['-Wp,-I..,-DX'])
+	assert v_flags_name_relative_paths(['-I..'])
+	assert !v_flags_name_relative_paths(['-L/abs/libs', '-lm', '-Wl,-rpath,/x', '-DV=1..2x', '-DE=a...b',
+		'-DR=0..9'])
 	// A specs file tells the driver what to link with: nothing is kept of that.
 	for args in [['-specs', '/abs/my.specs'], ['-specs=/abs/my.specs'], ['--specs=/abs/my.specs']] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args
-		assert v3_program_link_inputs(command, '', []string{}, build_dir).unknown.contains('specs'), args.str()
+		assert v_program_link_inputs(command, '', []string{}, build_dir).unknown.contains('specs'), args.str()
 	}
 	// What an option that is not known is given may be a file that it reads.
 	list := os.join_path(root, 'symbols.list')
 	os.write_file(list, '_answer\n')!
-	given := v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--made-up-list=${list}'], '',
+	given := v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--made-up-list=${list}'], '',
 		[]string{}, build_dir)
 	assert given.unknown == '' && given.unknown_option.len > 0
 	assert given.files == [list]
 }
 
 fn test_an_argument_of_the_driver_is_told_from_one_that_it_hands_to_the_linker() {
-	assert v3_compiler_option_values('-iframework') == 1
-	assert v3_compiler_option_values('-sectcreate') == 3
-	assert v3_compiler_option_values('-L') == 1
-	assert v3_compiler_option_values('-O2') == 0
-	kind, value := v3_attached_linker_option('-L/dir')
+	assert v_compiler_option_values('-iframework') == 1
+	assert v_compiler_option_values('-sectcreate') == 3
+	assert v_compiler_option_values('-L') == 1
+	assert v_compiler_option_values('-O2') == 0
+	kind, value := v_attached_linker_option('-L/dir')
 	assert kind == .library_dir && value == '/dir'
 	for arg, expected in {
 		'-lanswer':      V3AttachedOption.library
@@ -328,7 +327,7 @@ fn test_an_argument_of_the_driver_is_told_from_one_that_it_hands_to_the_linker()
 		'-exported':     V3AttachedOption.no_option
 		'/abs/libfoo.a': V3AttachedOption.no_option
 	} {
-		found, _ := v3_attached_linker_option(arg)
+		found, _ := v_attached_linker_option(arg)
 		assert found == expected, arg
 	}
 }
@@ -354,21 +353,21 @@ fn test_program_link_inputs_follow_a_linker_script_of_any_name() {
 	] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args
-		inputs := v3_program_link_inputs(command, '', []string{}, '')
+		inputs := v_program_link_inputs(command, '', []string{}, '')
 		assert inputs.unknown == '', args.str()
 		assert inputs.files == [archive, script].sorted(), args.str()
 	}
 	// A script that lays the program out does more than name inputs.
 	layout := os.join_path(root, 'layout.x')
 	os.write_file(layout, 'SECTIONS { . = 0x10000; }\n')!
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', layout], '', []string{}, '').unknown.contains('linker script')
-	assert v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-T,${layout}'], '', []string{}, '').unknown.contains('linker script')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', layout], '', []string{}, '').unknown.contains('linker script')
+	assert v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,-T,${layout}'], '', []string{}, '').unknown.contains('linker script')
 	// A list of symbols is read as it is, and a source is compiled.
 	symbols := os.join_path(root, 'symbols.txt')
 	source := os.join_path(root, 'extra.c')
 	os.write_file(symbols, '_answer\n')!
 	os.write_file(source, 'int extra(void) { return 1; }\n')!
-	plain := v3_program_link_inputs(['-o', 'out', 'src.c', source, '-Wl,--version-script=${symbols}',
+	plain := v_program_link_inputs(['-o', 'out', 'src.c', source, '-Wl,--version-script=${symbols}',
 		'-exported_symbols_list', symbols, '-Wl,-exported_symbols_list,${symbols}'], '',
 		[]string{}, '')
 	assert plain.unknown == ''
@@ -376,7 +375,7 @@ fn test_program_link_inputs_follow_a_linker_script_of_any_name() {
 	// A text stub of a library names what the library exports, not other files.
 	stub := os.join_path(root, 'libstub.tbd')
 	os.write_file(stub, '--- !tapi-tbd\ntbd-version: 4\n')!
-	stubbed := v3_program_link_inputs(['-o', 'out', 'src.c', stub], '', []string{}, '')
+	stubbed := v_program_link_inputs(['-o', 'out', 'src.c', stub], '', []string{}, '')
 	assert stubbed.unknown == '' && stubbed.files == [stub]
 }
 
@@ -390,7 +389,7 @@ fn test_environment_of_a_link_is_part_of_what_identifies_its_executable() {
 		}
 	}
 	signature := fn () string {
-		return v3_program_executable_link_signature(['-lanswer'], false, []string{}, '')
+		return v_program_executable_link_signature(['-lanswer'], false, []string{}, '')
 	}
 	os.setenv('LIBRARY_PATH', '/first', true)
 	first := signature()
@@ -406,12 +405,12 @@ fn test_environment_of_a_link_is_part_of_what_identifies_its_executable() {
 	// What a compiler or a linker searches or writes into its output by.
 	for name in ['LIBRARY_PATH', 'CPATH', 'C_INCLUDE_PATH', 'LD_RUN_PATH', 'SDKROOT',
 		'MACOSX_DEPLOYMENT_TARGET'] {
-		assert name in v3_link_environment_names
+		assert name in v_link_environment_names
 	}
 }
 
 fn test_link_search_args_are_those_that_move_the_libraries_of_a_compiler() {
-	assert v3_link_search_args(['-O2', '-o', 'out', 'src.c', '--sysroot=/sdk', '-isysroot', '/sdk2',
+	assert v_link_search_args(['-O2', '-o', 'out', 'src.c', '--sysroot=/sdk', '-isysroot', '/sdk2',
 		'-m32', '-B/tools', '-lfoo', '-static', '-target', 'x86_64-linux-gnu', '-Wl,-s', '-I/inc']) == [
 		'--sysroot=/sdk',
 		'-isysroot',
@@ -448,7 +447,7 @@ fn test_linker_report_is_read_in_both_of_its_forms() {
 	bytes << '/sdk/usr/lib/libSystem.tbd'.bytes()
 	bytes << 0
 	os.write_bytes(info, bytes)!
-	found, not_found := v3_read_linker_report(.dependency_info, info) or {
+	found, not_found := v_read_linker_report(.dependency_info, info) or {
 		assert false, 'the report of Apple ld is not read'
 		return
 	}
@@ -456,12 +455,12 @@ fn test_linker_report_is_read_in_both_of_its_forms() {
 	assert not_found == ['/first/libanswer.a']
 	// A report that is cut off, or that is not there, is none.
 	os.write_bytes(info, bytes[..bytes.len - 3])!
-	assert v3_read_linker_report(.dependency_info, info) == none
-	assert v3_read_linker_report(.dependency_info, info + '.absent') == none
-	assert v3_read_linker_report(.no_report, info) == none
+	assert v_read_linker_report(.dependency_info, info) == none
+	assert v_read_linker_report(.dependency_info, info + '.absent') == none
+	assert v_read_linker_report(.no_report, info) == none
 	rule := os.join_path(root, 'dependency_file')
 	os.write_file(rule, 'out: /usr/lib/crt1.o /tmp/cc1.o \\\n /libs/libanswer.a /usr/lib/libc.so\n\n/usr/lib/crt1.o:\n\n/tmp/cc1.o:\n')!
-	read, none_missing := v3_read_linker_report(.dependency_file, rule) or {
+	read, none_missing := v_read_linker_report(.dependency_file, rule) or {
 		assert false, 'the report of GNU ld is not read'
 		return
 	}
@@ -470,13 +469,13 @@ fn test_linker_report_is_read_in_both_of_its_forms() {
 	// The report is named relative to the directory that the linker runs in: a
 	// compiler driver takes an argument for the linker apart at each comma, and
 	// the path of a directory can hold one.
-	assert v3_linker_report_args(.dependency_info) == [
-		'-Wl,-dependency_info,${v3_linker_report_file}',
+	assert v_linker_report_args(.dependency_info) == [
+		'-Wl,-dependency_info,${v_linker_report_file}',
 	]
-	assert v3_linker_report_args(.dependency_file) == [
-		'-Wl,--dependency-file=${v3_linker_report_file}',
+	assert v_linker_report_args(.dependency_file) == [
+		'-Wl,--dependency-file=${v_linker_report_file}',
 	]
-	assert v3_linker_report_args(.no_report) == []
+	assert v_linker_report_args(.no_report) == []
 	// A command that asks its compiler or its linker for a file besides the
 	// executable gets it from a build that compiles and links: no executable is
 	// kept of it. The driver reads what a command names before it adds anything.
@@ -503,27 +502,27 @@ fn test_linker_report_is_read_in_both_of_its_forms() {
 	] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args.split(' ')
-		assert v3_program_link_inputs(command, '', []string{}, '/build').unknown.contains('writes a file'), args
+		assert v_program_link_inputs(command, '', []string{}, '/build').unknown.contains('writes a file'), args
 	}
 	for args in ['-Wl,--as-needed -L/tmp -lm', '-O2 -MT x -o dependency_info', '-Wp,-DMD=1,-I/tmp'] {
 		mut command := ['-o', 'out', 'src.c']
 		command << args.split(' ')
-		assert v3_program_link_inputs(command, '', []string{}, '/build').unknown == '', args
+		assert v_program_link_inputs(command, '', []string{}, '/build').unknown == '', args
 	}
 	// A linker that does not know the option says which one.
-	assert v3_output_names_unknown_option(.dependency_file, "/usr/bin/ld: unrecognized option '--dependency-file=x'\ncollect2: error: ld returned 1")
-	assert v3_output_names_unknown_option(.dependency_info, 'ld: unknown options: -dependency_info')
-	assert !v3_output_names_unknown_option(.dependency_file, 'ld: cannot open dependency file x: No space left on device')
-	assert !v3_output_names_unknown_option(.dependency_file, 'ld: unknown options: -dependency_info')
-	assert !v3_output_names_unknown_option(.no_report, 'ld: unknown options: -dependency_info')
+	assert v_output_names_unknown_option(.dependency_file, "/usr/bin/ld: unrecognized option '--dependency-file=x'\ncollect2: error: ld returned 1")
+	assert v_output_names_unknown_option(.dependency_info, 'ld: unknown options: -dependency_info')
+	assert !v_output_names_unknown_option(.dependency_file, 'ld: cannot open dependency file x: No space left on device')
+	assert !v_output_names_unknown_option(.dependency_file, 'ld: unknown options: -dependency_info')
+	assert !v_output_names_unknown_option(.no_report, 'ld: unknown options: -dependency_info')
 	// The link of a build runs in the language of the user: a linker that fails
 	// over the option names it in any of them.
-	assert v3_output_names_linker_report(.dependency_file, "/usr/bin/ld: nicht erkannte Option '--dependency-file=x'")
-	assert v3_output_names_linker_report(.dependency_info, 'ld: unknown options: -dependency_info')
-	assert !v3_output_names_linker_report(.dependency_file, 'ld: undefined reference to `answer`')
-	assert !v3_output_names_linker_report(.no_report, 'ld: unknown options: -dependency_info')
+	assert v_output_names_linker_report(.dependency_file, "/usr/bin/ld: nicht erkannte Option '--dependency-file=x'")
+	assert v_output_names_linker_report(.dependency_info, 'ld: unknown options: -dependency_info')
+	assert !v_output_names_linker_report(.dependency_file, 'ld: undefined reference to `answer`')
+	assert !v_output_names_linker_report(.no_report, 'ld: unknown options: -dependency_info')
 	// What takes the libraries of a program away is no part of the question.
-	assert v3_linker_probe_args(['-fuse-ld=lld', '-static', '-nostdlib', '-m64']) == [
+	assert v_linker_probe_args(['-fuse-ld=lld', '-static', '-nostdlib', '-m64']) == [
 		'-fuse-ld=lld',
 		'-m64',
 	]
@@ -560,7 +559,7 @@ fn test_linker_report_adds_what_the_linker_found_by_itself() {
 			bytes << name.bytes()
 			bytes << 0
 		}
-		os.write_bytes(os.join_path(build_dir, v3_linker_report_file), bytes) or { panic(err) }
+		os.write_bytes(os.join_path(build_dir, v_linker_report_file), bytes) or { panic(err) }
 	}
 	write_report([named, implicit, made, gone, 'relative.o'], [absent])
 	later := time.utc().unix() + 10
@@ -572,7 +571,7 @@ fn test_linker_report_adds_what_the_linker_found_by_itself() {
 			unknown_option: 'the linker option `-no_order_inits` is not one whose inputs are known'
 		}
 	}
-	report_file := os.join_path(build_dir, v3_linker_report_file)
+	report_file := os.join_path(build_dir, v_linker_report_file)
 	mut inputs := new_inputs()
 	inputs.add_linker_report(.dependency_info, report_file, build_dir, later, []string{})
 	assert inputs.unknown == ''
@@ -589,7 +588,7 @@ fn test_linker_report_adds_what_the_linker_found_by_itself() {
 	assert inputs.missing == [absent]
 	// A rule of `make` tells no path where nothing was: what the option reads
 	// besides is not known.
-	os.write_file(os.join_path(build_dir, v3_linker_report_file), 'out: ${named} ${implicit}\n')!
+	os.write_file(os.join_path(build_dir, v_linker_report_file), 'out: ${named} ${implicit}\n')!
 	mut ruled := new_inputs()
 	ruled.add_linker_report(.dependency_file, report_file, build_dir, later, []string{})
 	assert ruled.unknown == ''
@@ -662,40 +661,40 @@ fn test_linker_is_asked_once_which_report_it_gives() {
 	// that leaves a line for each time that it runs.
 	writing := os.join_path(root, 'writing-cc')
 	runs := os.join_path(root, 'runs')
-	os.write_file(writing, '#!/bin/sh\necho run >> ${runs}\necho report > ${v3_linker_report_file}\nexit 0\n')!
+	os.write_file(writing, '#!/bin/sh\necho run >> ${runs}\necho report > ${v_linker_report_file}\nexit 0\n')!
 	os.chmod(writing, 0o755)!
 	expected := if os.user_os() == 'macos' {
 		V3LinkerReport.dependency_info
 	} else {
 		V3LinkerReport.dependency_file
 	}
-	assert v3_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == expected
+	assert v_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == expected
 	assert answers() == ['yes\n']
 	// Nothing of the question is left in the directory of the build.
 	assert os.ls(build_dir)! == []
 	// The answer is read back: the compiler is not run again.
-	assert v3_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == expected
+	assert v_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == expected
 	assert os.read_lines(runs)!.len == 1
 	// A linker that does not know the option says so, and is not asked again.
 	refusing := os.join_path(root, 'refusing-cc')
 	os.write_file(refusing, '#!/bin/sh\necho "ld: unknown options: -dependency_info" >&2\necho "ld: unrecognized option --dependency-file" >&2\nexit 1\n')!
 	os.chmod(refusing, 0o755)!
-	assert v3_linker_report(&manager, refusing, []string{}, os.user_os(), build_dir) == .no_report
+	assert v_linker_report(&manager, refusing, []string{}, os.user_os(), build_dir) == .no_report
 	assert answers() == ['no\n', 'yes\n']
 	// A compiler that fails for another reason is asked the next time.
 	failing := os.join_path(root, 'failing-cc')
 	os.write_file(failing, '#!/bin/sh\necho "ld: cannot open dependency file: No space left on device" >&2\nexit 1\n')!
 	os.chmod(failing, 0o755)!
-	assert v3_linker_report(&manager, failing, []string{}, os.user_os(), build_dir) == .no_report
+	assert v_linker_report(&manager, failing, []string{}, os.user_os(), build_dir) == .no_report
 	assert answers() == ['no\n', 'yes\n']
 	// A link that fails over the option takes a kept answer back.
-	v3_forget_linker_report(&manager, writing, []string{}, os.user_os())
+	v_forget_linker_report(&manager, writing, []string{}, os.user_os())
 	assert answers() == ['no\n', 'no\n']
-	assert v3_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == .no_report
+	assert v_linker_report(&manager, writing, []string{}, os.user_os(), build_dir) == .no_report
 	assert os.read_lines(runs)!.len == 1
 	// The linker of the system gives the report that it is asked for, or none.
 	if compiler := os.find_abs_path_of_executable('cc') {
-		real := v3_linker_report(&manager, compiler, []string{}, os.user_os(), build_dir)
+		real := v_linker_report(&manager, compiler, []string{}, os.user_os(), build_dir)
 		assert real in [expected, .no_report]
 		$if macos {
 			assert real == .dependency_info
@@ -708,15 +707,15 @@ fn test_library_search_dirs_are_read_from_what_a_compiler_prints() {
 	// gcc separates the directories with the path delimiter of its host (`;` on Windows).
 	sep := os.path_delimiter
 	gcc := 'install: /usr/lib/gcc/x86_64-linux-gnu/13/\nprograms: =/usr/bin\nlibraries: =/usr/lib/gcc/x86_64-linux-gnu/13/${sep}/usr/lib/x86_64-linux-gnu/${sep}/lib/\n'
-	assert v3_parse_library_search_dirs(gcc) == ['/usr/lib/gcc/x86_64-linux-gnu/13/',
+	assert v_parse_library_search_dirs(gcc) == ['/usr/lib/gcc/x86_64-linux-gnu/13/',
 		'/usr/lib/x86_64-linux-gnu/', '/lib/']
 	tcc := 'install: /tcc/lib\ninclude:\n  /tcc/lib/include\n  /usr/include\nlibraries:\n  thirdparty/tcc/lib\n  /usr/local/lib\n  /usr/lib\nlibtcc1:\n  /tcc/lib/libtcc1.a\n'
-	assert v3_parse_library_search_dirs(tcc) == ['thirdparty/tcc/lib', '/usr/local/lib', '/usr/lib']
-	assert v3_parse_library_search_dirs('') == []
+	assert v_parse_library_search_dirs(tcc) == ['thirdparty/tcc/lib', '/usr/local/lib', '/usr/lib']
+	assert v_parse_library_search_dirs('') == []
 }
 
 fn test_files_keep_identities_only_while_they_are_the_files_that_were_read() {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_file_identities_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_file_identities_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -727,37 +726,37 @@ fn test_files_keep_identities_only_while_they_are_the_files_that_were_read() {
 	identities := [modulecache.file_metadata_signature(source)]
 	if identities[0] == '' {
 		// This file system cannot tell a later edit apart: nothing is kept for it.
-		assert !v3_files_keep_identities([source], identities)
+		assert !v_files_keep_identities([source], identities)
 		return
 	}
-	assert v3_files_keep_identities([source], identities)
-	assert !v3_files_keep_identities([source, source], identities)
-	assert !v3_files_keep_identities([source], [''])
+	assert v_files_keep_identities([source], identities)
+	assert !v_files_keep_identities([source, source], identities)
+	assert !v_files_keep_identities([source], [''])
 	os.write_file(source, 'fn main() { println(1) }\n')!
-	assert !v3_files_keep_identities([source], identities)
+	assert !v_files_keep_identities([source], identities)
 }
 
 fn test_program_executable_link_signature_tells_builds_apart() {
-	base := v3_program_executable_link_signature(['-lm'], false, ['strict=false'], '')
-	assert base == v3_program_executable_link_signature(['-lm'], false, ['strict=false'], '')
-	assert base != v3_program_executable_link_signature(['-lm', '-lz'], false, ['strict=false'], '')
-	assert base != v3_program_executable_link_signature(['-lm'], true, ['strict=false'], '')
-	assert base != v3_program_executable_link_signature(['-lm'], false, ['strict=true'], '')
+	base := v_program_executable_link_signature(['-lm'], false, ['strict=false'], '')
+	assert base == v_program_executable_link_signature(['-lm'], false, ['strict=false'], '')
+	assert base != v_program_executable_link_signature(['-lm', '-lz'], false, ['strict=false'], '')
+	assert base != v_program_executable_link_signature(['-lm'], true, ['strict=false'], '')
+	assert base != v_program_executable_link_signature(['-lm'], false, ['strict=true'], '')
 }
 
 fn test_a_command_that_names_the_time_of_the_compilation_is_asked_about_it() {
-	named := v3_program_link_inputs(['-o', 'out', 'src.c', '-DBUILT=__TIME__'], '', []string{},
+	named := v_program_link_inputs(['-o', 'out', 'src.c', '-DBUILT=__TIME__'], '', []string{},
 		'/build')
 	assert named.unknown == '' && named.reason().contains('names a macro for the time')
-	part := v3_program_link_inputs(['-o', 'out', 'src.c', '-DHEAD=__TI', '-DTEXT="ME__"'],
+	part := v_program_link_inputs(['-o', 'out', 'src.c', '-DHEAD=__TI', '-DTEXT="ME__"'],
 		'', []string{}, '/build')
 	assert part.reason() == '' && part.time_parts == ['__TI']
-	plain := v3_program_link_inputs(['-o', 'out', 'src.c', '-DTIMEOUT=3'], '', []string{},
+	plain := v_program_link_inputs(['-o', 'out', 'src.c', '-DTIMEOUT=3'], '', []string{},
 		'/build')
 	assert plain.reason() == '' && plain.time_parts == []
 	// An argument is a text of its own: what opens a comment in one hides nothing
 	// of the next.
-	apart := v3_program_link_inputs(['-o', 'out', 'src.c', '-DNOTE=/*x', '-DHEAD=__TI', '-DTAIL=ME__'],
+	apart := v_program_link_inputs(['-o', 'out', 'src.c', '-DNOTE=/*x', '-DHEAD=__TI', '-DTAIL=ME__'],
 		'', []string{}, '/build')
 	assert apart.time_parts == ['ME__', '__TI']
 }
@@ -772,16 +771,16 @@ fn test_a_variable_that_makes_the_compiler_write_a_file_leaves_no_executable() {
 		}
 	}
 	os.unsetenv('DEPENDENCIES_OUTPUT')
-	assert v3_program_link_inputs(['-o', 'out', 'src.c'], '', []string{}, '/build').unknown == ''
+	assert v_program_link_inputs(['-o', 'out', 'src.c'], '', []string{}, '/build').unknown == ''
 	os.setenv('DEPENDENCIES_OUTPUT', '/tmp/deps.d', true)
-	assert v3_program_link_inputs(['-o', 'out', 'src.c'], '', []string{}, '/build').unknown.contains('`DEPENDENCIES_OUTPUT` makes the compiler write a file')
+	assert v_program_link_inputs(['-o', 'out', 'src.c'], '', []string{}, '/build').unknown.contains('`DEPENDENCIES_OUTPUT` makes the compiler write a file')
 }
 
 fn test_library_search_of_a_compiler_is_asked_again_in_another_environment() {
 	$if windows {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_library_search_env_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_library_search_env_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -803,11 +802,11 @@ fn test_library_search_of_a_compiler_is_asked_again_in_another_environment() {
 		}
 	}
 	os.setenv('GCC_EXEC_PREFIX', '/first/', true)
-	assert '/first/lib' in v3_default_link_library_dirs(&manager, compiler, []string{}, '', '')
-	assert '/first/lib' in v3_default_link_library_dirs(&manager, compiler, []string{}, '', '')
+	assert '/first/lib' in v_default_link_library_dirs(&manager, compiler, []string{}, '', '')
+	assert '/first/lib' in v_default_link_library_dirs(&manager, compiler, []string{}, '', '')
 	assert os.read_lines(runs)!.len == 1
 	os.setenv('GCC_EXEC_PREFIX', '/second/', true)
-	second := v3_default_link_library_dirs(&manager, compiler, []string{}, '', '')
+	second := v_default_link_library_dirs(&manager, compiler, []string{}, '', '')
 	assert '/second/lib' in second && '/first/lib' !in second
 	assert os.read_lines(runs)!.len == 2
 }
@@ -829,7 +828,7 @@ struct ReceiptFixture {
 }
 
 fn receipt_fixture(name string) !ReceiptFixture {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_unchanged_build_${name}_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_unchanged_build_${name}_${os.getpid()}')
 	source_dir := os.join_path(root, 'source')
 	fixture := ReceiptFixture{
 		root:        root
@@ -859,44 +858,44 @@ fn (f ReceiptFixture) receipt() UnchangedBuildReceipt {
 }
 
 fn test_file_sha256_streams_large_inputs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_file_sha256_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_file_sha256_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir_all(root)!
 	path := os.join_path(root, 'large.bin')
 	content := []u8{len: 256 * 1024, init: u8(`v`)}
 	os.write_file_array(path, content)!
-	digest := v3_file_sha256_hex(path)?
+	digest := v_file_sha256_hex(path)?
 	assert digest == sha256.sum(content).hex()
 }
 
 fn test_unchanged_build_cache_restores_and_invalidates_source_change() {
 	f := receipt_fixture('source')!
 	defer { os.rmdir_all(f.root) or {} }
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, v3_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
-	assert v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, v_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
+	assert v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 	assert os.read_file(f.destination)! == 'executable bytes'
 	// A new timestamp with the same content keeps the receipt.
 	os.utime(f.source, time.utc().unix() - 5, time.utc().unix() - 5)!
-	assert v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 	os.write_file(f.source, 'fn main() { println("changed") }\n')!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 }
 
 fn test_unchanged_build_cache_invalidates_native_header_change() {
 	f := receipt_fixture('header')!
 	defer { os.rmdir_all(f.root) or {} }
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, v3_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
-	assert v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, v_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
+	assert v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 	os.write_file(f.header, 'static inline int native_value(void) { return 2; }\n')!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 }
 
 fn test_unchanged_build_cache_invalidates_new_source_file() {
 	f := receipt_fixture('new_file')!
 	defer { os.rmdir_all(f.root) or {} }
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, v3_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, v_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
 	os.write_file(os.join_path(f.source_dir, 'added.v'), 'fn added() {}\n')!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 }
 
 fn test_unchanged_build_cache_checks_build_time_values() {
@@ -904,34 +903,34 @@ fn test_unchanged_build_cache_checks_build_time_values() {
 	defer { os.rmdir_all(f.root) or {} }
 	os.write_file(f.source, 'fn main() { println(@BUILD_DATE) }\n')!
 	age_unchanged_build_source(f.source)!
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, v3_unchanged_build_stamp(f.receipt(), f.cache_dir, '2026-11-08 1'))
-	assert v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '2026-11-08 1', &pref.Preferences{})
-	assert !v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '2026-11-09 2', &pref.Preferences{})
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, v_unchanged_build_stamp(f.receipt(), f.cache_dir, '2026-11-08 1'))
+	assert v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '2026-11-08 1', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '2026-11-09 2', &pref.Preferences{})
 }
 
 fn test_unchanged_build_cache_rejects_a_changed_cached_executable() {
 	f := receipt_fixture('executable')!
 	defer { os.rmdir_all(f.root) or {} }
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, v3_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, v_unchanged_build_stamp(f.receipt(), f.cache_dir, ''))
 	lines := os.read_lines(os.join_path(f.cache_dir, 'test.stamp'))!
-	artifact := v3_unchanged_build_artifact_name('test', lines[1].split('\t'))
+	artifact := v_unchanged_build_artifact_name('test', lines[1].split('\t'))
 	assert artifact != ''
 	os.write_file(os.join_path(f.cache_dir, artifact), 'other bytes')!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 }
 
 fn test_a_new_receipt_leaves_the_executable_of_the_previous_generation_intact() {
 	f := receipt_fixture('publication')!
 	defer { os.rmdir_all(f.root) or {} }
-	stamp := v3_unchanged_build_stamp(f.receipt(), f.cache_dir, '')
+	stamp := v_unchanged_build_stamp(f.receipt(), f.cache_dir, '')
 	assert stamp.ok
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, stamp)
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, stamp)
 	lines := os.read_lines(os.join_path(f.cache_dir, 'test.stamp'))!
-	first := os.join_path(f.cache_dir, v3_unchanged_build_artifact_name('test', lines[1].split('\t')))
+	first := os.join_path(f.cache_dir, v_unchanged_build_artifact_name('test', lines[1].split('\t')))
 	os.write_file(f.executable, 'next executable')!
-	assert v3_publish_unchanged_build(f.cache_dir, 'test', f.executable, stamp)
+	assert v_publish_unchanged_build(f.cache_dir, 'test', f.executable, stamp)
 	assert os.read_file(first)! == 'executable bytes'
-	assert v3_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
+	assert v_restore_unchanged_build(f.cache_dir, 'test', f.destination, '', &pref.Preferences{})
 	assert os.read_file(f.destination)! == 'next executable'
 }
 
@@ -945,9 +944,9 @@ fn test_receipt_requires_the_contents_actually_parsed() {
 			f.source: V3SourceRead{ signature: digest }
 		}
 	}
-	assert v3_unchanged_build_stamp(receipt, f.cache_dir, '').ok
+	assert v_unchanged_build_stamp(receipt, f.cache_dir, '').ok
 	aged_write(f.source, 'fn main() { println("different") }\n')!
-	assert !v3_unchanged_build_stamp(receipt, f.cache_dir, '').ok
+	assert !v_unchanged_build_stamp(receipt, f.cache_dir, '').ok
 }
 
 fn test_unchanged_build_cache_requires_opt_in_and_honors_opt_out() {
@@ -959,14 +958,14 @@ fn test_unchanged_build_cache_requires_opt_in_and_honors_opt_out() {
 	}
 	os.unsetenv('V3_DISABLE_UNCHANGED_BUILD_CACHE')
 	os.unsetenv('V3_ENABLE_UNCHANGED_BUILD_CACHE')
-	assert !v3_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
+	assert !v_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
 	os.setenv('V3_ENABLE_UNCHANGED_BUILD_CACHE', '1', true)
-	assert v3_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
-	assert !v3_unchanged_build_cache_opted_in(['-nocache', '-o', 'app', '.'], false)
+	assert v_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
+	assert !v_unchanged_build_cache_opted_in(['-nocache', '-o', 'app', '.'], false)
 	// The compiler's own restart without the module cache keeps the receipt.
-	assert v3_unchanged_build_cache_opted_in(['-nocache', '-o', 'app', '.'], true)
+	assert v_unchanged_build_cache_opted_in(['-nocache', '-o', 'app', '.'], true)
 	os.setenv('V3_DISABLE_UNCHANGED_BUILD_CACHE', '1', true)
-	assert !v3_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
+	assert !v_unchanged_build_cache_opted_in(['-o', 'app', '.'], false)
 }
 
 fn test_parallel_monomorphize_requires_explicit_opt_in() {
@@ -995,7 +994,7 @@ fn test_parallel_monomorphize_requires_explicit_opt_in() {
 }
 
 fn test_default_build_rechecks_compile_time_environment() {
-	root := os.join_path(os.vtmp_dir(), 'v3_receipt_env_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_receipt_env_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir_all(root)!
 	source := os.join_path(root, 'main.v')
@@ -1046,22 +1045,22 @@ fn test_unchanged_build_cache_does_not_vouch_for_a_file_changed_during_the_build
 	// Written after the build started: the build may have read the old text.
 	time.sleep(20 * time.millisecond)
 	os.write_file(f.header, 'static inline int native_value(void) { return 3; }\n')!
-	assert !v3_unchanged_build_stamp(f.receipt(), f.cache_dir, '').ok
+	assert !v_unchanged_build_stamp(f.receipt(), f.cache_dir, '').ok
 }
 
 fn test_unchanged_build_entry_key_belongs_to_this_process() {
-	old := os.getenv(v3_internal_receipt_entry_env)
+	old := os.getenv(v_internal_receipt_entry_env)
 	defer {
-		os.setenv(v3_internal_receipt_entry_env, old, true)
+		os.setenv(v_internal_receipt_entry_env, old, true)
 	}
-	os.unsetenv(v3_internal_receipt_entry_env)
-	v3_note_unchanged_build_entry_key('first')
+	os.unsetenv(v_internal_receipt_entry_env)
+	v_note_unchanged_build_entry_key('first')
 	// The key of the build the user started stays; a restart notes nothing new.
-	v3_note_unchanged_build_entry_key('second')
-	assert v3_unchanged_build_entry_key() == 'first'
+	v_note_unchanged_build_entry_key('second')
+	assert v_unchanged_build_entry_key() == 'first'
 	// A build of another program started by this one has another pid.
-	os.setenv(v3_internal_receipt_entry_env, '${os.getpid() + 1}:other', true)
-	assert v3_unchanged_build_entry_key() == ''
+	os.setenv(v_internal_receipt_entry_env, '${os.getpid() + 1}:other', true)
+	assert v_unchanged_build_entry_key() == ''
 }
 
 fn aged_write(path string, content string) ! {
@@ -1076,7 +1075,7 @@ fn native_receipt_inputs(f ReceiptFixture, flags []string) UnchangedBuildInputs 
 		sources:        [f.source]
 		dirs:           [f.source_dir]
 		output_dir:     f.root
-		output_listing: v3_unchanged_build_listing_signature(f.root)
+		output_listing: v_unchanged_build_listing_signature(f.root)
 		flags:          flags
 		cache_dir:      f.cache_dir
 		project_roots:  [f.root]
@@ -1087,10 +1086,10 @@ fn native_receipt_inputs(f ReceiptFixture, flags []string) UnchangedBuildInputs 
 // with the native inputs `native` that the C compiler and the linker told.
 fn publish_native_receipt(f ReceiptFixture, key string, inputs UnchangedBuildInputs, native UnchangedBuildNativeInputs) {
 	age_unchanged_build_source(f.source_dir) or { panic(err) }
-	stamp := v3_unchanged_build_with_native_inputs(v3_unchanged_build_prepare(inputs), native)
+	stamp := v_unchanged_build_with_native_inputs(v_unchanged_build_prepare(inputs), native)
 	assert stamp.ok
-	assert v3_publish_unchanged_build(f.cache_dir, key, f.executable, stamp)
-	assert v3_restore_unchanged_build(f.cache_dir, key, f.destination, '', &pref.Preferences{})
+	assert v_publish_unchanged_build(f.cache_dir, key, f.executable, stamp)
+	assert v_restore_unchanged_build(f.cache_dir, key, f.destination, '', &pref.Preferences{})
 }
 
 fn compiled_unit_issue(root string, args []string, unit string) string {
@@ -1102,10 +1101,10 @@ fn compiled_unit_issue(root string, args []string, unit string) string {
 		// An implicit Apple SDK adds SDKSettings.json even for a freestanding unit.
 		command << ['-isysroot', '/']
 	}
-	command << ['-w', '-c', '-o', 'src.o', 'src.c', '-MD', '-MF', v3_program_dependency_file]
+	command << ['-w', '-c', '-o', 'src.o', 'src.c', '-MD', '-MF', v_program_dependency_file]
 	result := cmdexec.run_in('cc', command, build_dir)
 	assert result.exit_code == 0, result.output
-	return v3_receipt_unit_issue(command, build_dir, 'src.c')
+	return v_receipt_unit_issue(command, build_dir, 'src.c')
 }
 
 fn test_receipt_accepts_a_headerless_unit_and_requires_its_compiler_report() {
@@ -1113,14 +1112,14 @@ fn test_receipt_accepts_a_headerless_unit_and_requires_its_compiler_report() {
 	defer { os.rmdir_all(f.root) or {} }
 	assert compiled_unit_issue(f.root, [], 'int value(void) { return 1; }\n') == ''
 	build := os.join_path(f.root, 'build')
-	depfile := os.join_path(build, v3_program_dependency_file)
+	depfile := os.join_path(build, v_program_dependency_file)
 	for report in ['', 'broken', 'out: other.c\n'] {
 		os.write_file(depfile, report)!
-		assert v3_receipt_unit_issue(['src.c'], build, 'src.c').contains('did not report')
+		assert v_receipt_unit_issue(['src.c'], build, 'src.c').contains('did not report')
 	}
 	// A native input in the private build directory is still a header.
 	os.write_file(os.join_path(build, 'local.h'), '#define VALUE 1\n')!
-	assert compiled_unit_issue(f.root, [], '#include "local.h"\nint value = VALUE;\n') == v3_native_header_cache_bypass
+	assert compiled_unit_issue(f.root, [], '#include "local.h"\nint value = VALUE;\n') == v_native_header_cache_bypass
 }
 
 fn test_receipt_does_not_inspect_headers_for_cache_eligibility() {
@@ -1135,7 +1134,7 @@ fn test_receipt_does_not_inspect_headers_for_cache_eligibility() {
 		'static int value(void) { return 1; }\n',
 	] {
 		aged_write(header, content)!
-		assert compiled_unit_issue(f.root, ['-I', include], unit) == v3_native_header_cache_bypass
+		assert compiled_unit_issue(f.root, ['-I', include], unit) == v_native_header_cache_bypass
 	}
 }
 
@@ -1144,12 +1143,12 @@ fn test_receipt_rejects_generated_time_macros_and_optional_header_lookups() {
 	defer { os.rmdir_all(f.root) or {} }
 	assert compiled_unit_issue(f.root, [], 'const char *built = __DATE__;\n').contains('time of its compilation')
 	unit := '#if __has_include("optional.h")\n#include "optional.h"\n#endif\n'
-	assert compiled_unit_issue(f.root, [], unit) == v3_native_header_cache_bypass
+	assert compiled_unit_issue(f.root, [], unit) == v_native_header_cache_bypass
 }
 
 fn test_receipt_requires_a_single_translation_unit() {
 	args := ['-x', 'c', '/p/native.h', '-x', 'none', 'src.c']
-	assert v3_receipt_unit_issue(args, os.vtmp_dir(), 'src.c').contains('found 2')
+	assert v_receipt_unit_issue(args, os.vtmp_dir(), 'src.c').contains('found 2')
 }
 
 fn test_receipt_is_not_recorded_for_a_file_that_changed_while_the_build_read_it() {
@@ -1157,15 +1156,15 @@ fn test_receipt_is_not_recorded_for_a_file_that_changed_while_the_build_read_it(
 	defer { os.rmdir_all(f.root) or {} }
 	archive := os.join_path(f.root, 'libnative.a')
 	aged_write(archive, '!<arch>\n')!
-	stamp := v3_unchanged_build_prepare(native_receipt_inputs(f, []))
-	assert v3_unchanged_build_with_native_inputs(stamp, UnchangedBuildNativeInputs{
+	stamp := v_unchanged_build_prepare(native_receipt_inputs(f, []))
+	assert v_unchanged_build_with_native_inputs(stamp, UnchangedBuildNativeInputs{
 		files:      [archive]
 		identities: {
 			archive: modulecache.file_metadata_signature(archive)
 		}
 	}).ok
 	// A link that came to point at another file before the receipt was recorded.
-	assert !v3_unchanged_build_with_native_inputs(stamp, UnchangedBuildNativeInputs{
+	assert !v_unchanged_build_with_native_inputs(stamp, UnchangedBuildNativeInputs{
 		files:      [archive]
 		identities: {
 			archive: 'metadata from before the link'
@@ -1176,7 +1175,7 @@ fn test_receipt_is_not_recorded_for_a_file_that_changed_while_the_build_read_it(
 fn test_receipt_is_not_published_with_options_that_hide_inputs() {
 	f := receipt_fixture('opaque')!
 	defer { os.rmdir_all(f.root) or {} }
-	assert !v3_unchanged_build_prepare(native_receipt_inputs(f, ['@response_file'])).ok
+	assert !v_unchanged_build_prepare(native_receipt_inputs(f, ['@response_file'])).ok
 }
 
 fn test_receipt_is_not_published_for_a_module_found_above_the_project() {
@@ -1187,11 +1186,11 @@ fn test_receipt_is_not_published_for_a_module_found_above_the_project() {
 		...inputs
 		project_roots: [os.join_path(f.root, 'elsewhere')]
 	}
-	assert !v3_unchanged_build_prepare(inputs).ok
+	assert !v_unchanged_build_prepare(inputs).ok
 }
 
 fn test_c_object_manifest_is_invalid_when_a_file_appears_at_an_absent_path() {
-	root := os.join_path(os.vtmp_dir(), 'v3_object_manifest_absent_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_object_manifest_absent_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	header := os.join_path(root, 'header.h')
 	object := os.join_path(root, 'cached.o')
@@ -1213,7 +1212,7 @@ fn test_c_object_manifest_is_invalid_when_a_file_appears_at_an_absent_path() {
 }
 
 fn test_missing_include_candidates_follow_the_order_of_the_search() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_include_candidates_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_include_candidates_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first')
 	second := os.join_path(root, 'second')
@@ -1234,7 +1233,7 @@ fn test_missing_include_candidates_follow_the_order_of_the_search() {
 	}
 	read := [os.join_path(second, 'sub', 'found.h'), os.join_path(system, 'plain.h'),
 		os.join_path(frameworks, 'Kit.framework', 'Headers', 'kit.h'), os.join_path(project, 'own.h')]
-	missing := v3_missing_include_candidates(search, [first, second], read, [], time.utc().unix())?
+	missing := v_missing_include_candidates(search, [first, second], read, [], time.utc().unix())?
 	assert never in missing
 	// `sub` is not in `first`: that one path stands for all that would be below it.
 	assert os.join_path(first, 'sub') in missing
@@ -1248,7 +1247,7 @@ fn test_missing_include_candidates_follow_the_order_of_the_search() {
 }
 
 fn test_missing_include_candidates_do_not_trust_a_file_newer_than_the_scan() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_include_recent_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_include_recent_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first')
 	second := os.join_path(root, 'second')
@@ -1259,7 +1258,7 @@ fn test_missing_include_candidates_do_not_trust_a_file_newer_than_the_scan() {
 		dirs: [first, second]
 	}
 	before := time.utc().unix() - 5
-	if _ := v3_missing_include_candidates(search, [first, second], [os.join_path(second, 'found.h')],
+	if _ := v_missing_include_candidates(search, [first, second], [os.join_path(second, 'found.h')],
 		[], before)
 	{
 		assert false, 'a header that appeared during the scan was accepted'
@@ -1267,16 +1266,16 @@ fn test_missing_include_candidates_do_not_trust_a_file_newer_than_the_scan() {
 }
 
 fn test_receipt_takes_every_form_of_a_library_from_the_link() {
-	root := os.join_path(os.vtmp_dir(), 'v3_receipt_libs_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_receipt_libs_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	lib_dir := os.join_path(root, 'lib')
 	earlier := os.join_path(root, 'earlier')
 	os.mkdir_all(earlier)!
 	aged_write(os.join_path(lib_dir, 'libnative.a'), '!<arch>\n')!
 	aged_write(os.join_path(lib_dir, 'libnative.so'), '\x7fELF\x02\x01\x01\x00\x00')!
-	link := v3_program_link_inputs(['-o', 'out', 'src.c', '-L', earlier, '-L', lib_dir, '-Wl,-Bstatic',
+	link := v_program_link_inputs(['-o', 'out', 'src.c', '-L', earlier, '-L', lib_dir, '-Wl,-Bstatic',
 		'-lnative', '-Wl,-Bdynamic'], '', []string{}, root)
-	found := v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true, link_reason: link.reason() }, false, &CObjectCacheStats{},
+	found := v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true, link_reason: link.reason() }, false, &CObjectCacheStats{},
 		[]string{})
 	assert found.unknown == ''
 	// Each is recorded by the path that the linker looks up, not by where it leads.
@@ -1285,9 +1284,9 @@ fn test_receipt_takes_every_form_of_a_library_from_the_link() {
 	// A library added earlier in the search would be the one linked.
 	assert os.join_path(earlier, 'libnative.a') in found.missing
 	assert os.join_path(earlier, 'libnative.so') in found.missing
-	unresolved := v3_program_link_inputs(['-o', 'out', 'src.c', '-L', lib_dir, '-lmissing_receipt_lib'],
+	unresolved := v_program_link_inputs(['-o', 'out', 'src.c', '-L', lib_dir, '-lmissing_receipt_lib'],
 		'', []string{}, root)
-	missing := v3_unchanged_build_native_inputs(&unresolved, &V3ReceiptHeaders{ told: true, link_reason: unresolved.reason() }, false,
+	missing := v_unchanged_build_native_inputs(&unresolved, &V3ReceiptHeaders{ told: true, link_reason: unresolved.reason() }, false,
 		&CObjectCacheStats{}, []string{})
 	$if macos {
 		// On macOS it may live in the dyld shared cache: the system version stands for it.
@@ -1301,37 +1300,37 @@ fn test_receipt_takes_every_form_of_a_library_from_the_link() {
 
 fn test_receipt_native_inputs_are_not_recorded_when_a_part_was_not_told() {
 	untaken := V3ProgramLinkInputs{}
-	assert v3_unchanged_build_native_inputs(&untaken, &V3ReceiptHeaders{}, false, &CObjectCacheStats{},
+	assert v_unchanged_build_native_inputs(&untaken, &V3ReceiptHeaders{}, false, &CObjectCacheStats{},
 		[]string{}).unknown != ''
 	link := V3ProgramLinkInputs{
 		taken: true
 	}
 	// The command compiled the unit, and could not tell its headers.
-	assert v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{
+	assert v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{
 		unknown: 'no headers'
 		told:    true
 	}, false, &CObjectCacheStats{}, []string{}).unknown == 'no headers'
 	// It compiled no unit, and the program has native inputs of its own.
-	assert v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{}, true, &CObjectCacheStats{},
+	assert v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{}, true, &CObjectCacheStats{},
 		[]string{}).unknown != ''
 	// An object built from source has no complete native-input certificate.
 	fallback := CObjectCacheStats{
 		requests: 1
 	}
-	assert v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false, &fallback,
+	assert v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false, &fallback,
 		[]string{}).unknown != ''
 	// The reason of the link is taken from before the headers were added.
 	blocked := V3ProgramLinkInputs{
 		taken:   true
 		unknown: 'native headers require C compiler processing'
 	}
-	assert v3_unchanged_build_native_inputs(&blocked, &V3ReceiptHeaders{
+	assert v_unchanged_build_native_inputs(&blocked, &V3ReceiptHeaders{
 		told: true
 	}, false, &CObjectCacheStats{}, []string{}).unknown == ''
 }
 
 fn test_receipt_native_inputs_track_linker_inputs_and_leave_out_what_the_build_made() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_objects_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_objects_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	made := os.join_path(root, 'cache')
 	header := os.join_path(root, 'native.h')
@@ -1340,23 +1339,23 @@ fn test_receipt_native_inputs_track_linker_inputs_and_leave_out_what_the_build_m
 		taken: true
 		files: [object, os.join_path(root, 'libx.a')]
 	}
-	found := v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false,
+	found := v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false,
 		&CObjectCacheStats{}, [made])
 	assert found.files == [os.join_path(root, 'libx.a')]
 
 	mut objects := CObjectCacheStats{}
 	aged_write(header, '#define VALUE 1\n')!
 	objects.file_signatures[header] = modulecache.file_signature(header)
-	assert v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false,
+	assert v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{ told: true }, false,
 		&objects, [made]).unknown.contains('C object was built from source')
 }
 
 // publish_receipt records `receipt` under `key` and checks that it restores.
 fn publish_receipt(f ReceiptFixture, key string, receipt UnchangedBuildReceipt) {
-	stamp := v3_unchanged_build_stamp(receipt, f.cache_dir, '')
+	stamp := v_unchanged_build_stamp(receipt, f.cache_dir, '')
 	assert stamp.ok
-	assert v3_publish_unchanged_build(f.cache_dir, key, f.executable, stamp)
-	assert v3_restore_unchanged_build(f.cache_dir, key, f.destination, '', &pref.Preferences{})
+	assert v_publish_unchanged_build(f.cache_dir, key, f.executable, stamp)
+	assert v_restore_unchanged_build(f.cache_dir, key, f.destination, '', &pref.Preferences{})
 }
 
 fn test_receipt_sees_a_library_link_that_comes_to_point_elsewhere() {
@@ -1367,9 +1366,9 @@ fn test_receipt_sees_a_library_link_that_comes_to_point_elsewhere() {
 	aged_write(os.join_path(lib_dir, 'two.a'), '!<arch>\ntwo\n')!
 	link := os.join_path(lib_dir, 'libreceipt.a')
 	os.symlink('one.a', link)!
-	inputs := v3_program_link_inputs(['-o', 'out', 'src.c', '-L', lib_dir, '-Wl,-Bstatic', '-lreceipt',
+	inputs := v_program_link_inputs(['-o', 'out', 'src.c', '-L', lib_dir, '-Wl,-Bstatic', '-lreceipt',
 		'-Wl,-Bdynamic'], '', []string{}, f.root)
-	found := v3_unchanged_build_native_inputs(&inputs, &V3ReceiptHeaders{ told: true, link_reason: inputs.reason() }, false, &CObjectCacheStats{},
+	found := v_unchanged_build_native_inputs(&inputs, &V3ReceiptHeaders{ told: true, link_reason: inputs.reason() }, false, &CObjectCacheStats{},
 		[]string{})
 	assert found.unknown == ''
 	// The linker opens the archive by the path that it looks up.
@@ -1378,7 +1377,7 @@ fn test_receipt_sees_a_library_link_that_comes_to_point_elsewhere() {
 	// Both archives stay; only the link that the linker finds changes.
 	os.rm(link)!
 	os.symlink('two.a', link)!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'library_link', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'library_link', f.destination, '', &pref.Preferences{})
 }
 
 fn test_receipt_sees_a_module_directory_link_that_comes_to_point_elsewhere() {
@@ -1407,13 +1406,13 @@ fn test_receipt_sees_a_module_directory_link_that_comes_to_point_elsewhere() {
 	}, UnchangedBuildNativeInputs{})
 	os.rm(link)!
 	os.symlink(second, link)!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'module_link', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'module_link', f.destination, '', &pref.Preferences{})
 }
 
 fn test_receipt_is_not_published_with_an_unknown_linker_option() {
-	link := v3_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--reads-a-file-we-do-not-know'],
+	link := v_program_link_inputs(['-o', 'out', 'src.c', '-Wl,--reads-a-file-we-do-not-know'],
 		'', []string{}, os.vtmp_dir())
-	assert v3_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{}, false, &CObjectCacheStats{},
+	assert v_unchanged_build_native_inputs(&link, &V3ReceiptHeaders{}, false, &CObjectCacheStats{},
 		[]string{}).unknown != ''
 }
 
@@ -1426,11 +1425,11 @@ fn test_receipt_covers_the_manifest_that_selects_the_sources() {
 	aged_write(manifest, "Module{ name: 'p' subdirs: ['one'] }\n")!
 	publish_native_receipt(f, 'manifest', native_receipt_inputs(f, []), UnchangedBuildNativeInputs{})
 	aged_write(manifest, "Module{ name: 'p' subdirs: ['two'] }\n")!
-	assert !v3_restore_unchanged_build(f.cache_dir, 'manifest', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'manifest', f.destination, '', &pref.Preferences{})
 }
 
 fn test_project_manifest_inputs_walk_up_to_the_nearest_manifest() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_manifest_walk_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_manifest_walk_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	source_dir := os.join_path(project, 'src', 'deep')
@@ -1438,7 +1437,7 @@ fn test_project_manifest_inputs_walk_up_to_the_nearest_manifest() {
 	os.mkdir_all(source_dir)!
 	os.mkdir_all(selected)!
 	aged_write(os.join_path(project, 'v.mod'), "Module{ name: 'p' subdirs: ['selected', 'absent'] }\n")!
-	found := v3_project_manifest_inputs([source_dir])
+	found := v_project_manifest_inputs([source_dir])
 	assert os.real_path(os.join_path(project, 'v.mod')) in found.files
 	assert project in found.dirs
 	// A manifest created nearer to the sources would be the one that counts.
@@ -1455,29 +1454,29 @@ fn test_project_manifest_inputs_cover_projects_inside_the_v_checkout() {
 	vroot := os.real_path(@VEXEROOT)
 	// A project or an example inside the checkout selects its sources with its own manifest.
 	project := os.join_path(vroot, 'vlib', 'v', 'tests', 'project_with_c_code_2')
-	found := v3_project_manifest_inputs([project])
+	found := v_project_manifest_inputs([project])
 	assert os.join_path(project, 'v.mod') in found.files
 	assert project in found.dirs
 	// A module of vlib reads the manifest of its own directory.
 	x11 := os.join_path(vroot, 'vlib', 'x', 'x11')
-	assert os.join_path(x11, 'v.mod') in v3_project_manifest_inputs([x11]).files
+	assert os.join_path(x11, 'v.mod') in v_project_manifest_inputs([x11]).files
 }
 
 fn test_manifest_subdirs_are_recorded_by_the_path_that_leads_to_them() {
-	root := os.join_path(os.vtmp_dir(), 'v3_manifest_link_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_manifest_link_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	os.mkdir_all(os.join_path(root, 'store', 'one'))!
 	os.mkdir_all(project)!
 	aged_write(os.join_path(project, 'v.mod'), "Module{ name: 'p' subdirs: ['selected'] }\n")!
 	os.symlink(os.join_path(root, 'store', 'one'), os.join_path(project, 'selected'))!
-	found := v3_project_manifest_inputs([project])
+	found := v_project_manifest_inputs([project])
 	assert os.join_path(project, 'v.mod') in found.files
 	assert os.join_path(project, 'selected') in found.dirs
 }
 
 fn test_receipt_is_not_published_for_a_module_above_a_project_inside_the_v_checkout() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_in_vroot_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_in_vroot_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	vroot := os.join_path(root, 'vroot')
 	project := os.join_path(vroot, 'examples', 'a', 'b', 'project')
@@ -1490,16 +1489,16 @@ fn test_receipt_is_not_published_for_a_module_above_a_project_inside_the_v_check
 		vroot:                  vroot
 		module_resolution_root: project
 	}
-	project_roots := v3_unchanged_build_roots(prefs)
-	assert v3_path_is_below_one_of(os.join_path(project, 'main.v'), project_roots)
-	assert v3_path_is_below_one_of(os.join_path(vroot, 'vlib', 'builtin', 'builtin.v'),
+	project_roots := v_unchanged_build_roots(prefs)
+	assert v_path_is_below_one_of(os.join_path(project, 'main.v'), project_roots)
+	assert v_path_is_below_one_of(os.join_path(vroot, 'vlib', 'builtin', 'builtin.v'),
 		project_roots)
 	// A module found by walking up from the project is outside it, also in the checkout.
-	assert !v3_path_is_below_one_of(os.join_path(above, 'foo.v'), project_roots)
+	assert !v_path_is_below_one_of(os.join_path(above, 'foo.v'), project_roots)
 }
 
 fn test_c_link_plan_is_invalid_when_a_file_appears_at_an_absent_path() {
-	root := os.join_path(os.vtmp_dir(), 'v3_link_plan_absent_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_link_plan_absent_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir_all(root)!
 	plan := os.join_path(root, 'link.manifest')
@@ -1514,11 +1513,11 @@ fn test_c_link_plan_is_invalid_when_a_file_appears_at_an_absent_path() {
 }
 
 fn test_unused_receipts_are_trimmed() {
-	root := os.join_path(os.vtmp_dir(), 'v3_receipt_trim_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_receipt_trim_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir_all(root)!
 	old := time.utc().unix() - (c_dependency_manifest_unused_days + 1) * 24 * 3600
-	os.write_file(os.join_path(root, 'kept.stamp'), '${v3_unchanged_build_cache_version}\nkept.1.exe\tsignature\n')!
+	os.write_file(os.join_path(root, 'kept.stamp'), '${v_unchanged_build_cache_version}\nkept.1.exe\tsignature\n')!
 	for name in ['old.stamp', 'old.1.exe', 'orphan.1.exe', 'native_probe_old.c', 'kept.1.exe'] {
 		path := os.join_path(root, name)
 		os.write_file(path, '')!
@@ -1531,18 +1530,18 @@ fn test_unused_receipts_are_trimmed() {
 }
 
 fn test_pkgconfig_directive_packages_skip_options_and_versions() {
-	assert v3_pkgconfig_packages('--cflags --libs gtk+-3.0 >= 3.24 glib-2.0') == [
+	assert v_pkgconfig_packages('--cflags --libs gtk+-3.0 >= 3.24 glib-2.0') == [
 		'gtk+-3.0',
 		'glib-2.0',
 	]
-	assert v3_pkgconfig_packages('sdl2') == ['sdl2']
+	assert v_pkgconfig_packages('sdl2') == ['sdl2']
 }
 
 fn test_pkgconfig_files_follow_requirements() {
 	if os.find_abs_path_of_executable('pkg-config') or { '' } == '' {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_receipt_pkgconfig_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_receipt_pkgconfig_${os.getpid()}')
 	old_path := os.getenv('PKG_CONFIG_PATH')
 	defer {
 		os.setenv('PKG_CONFIG_PATH', old_path, true)
@@ -1552,7 +1551,7 @@ fn test_pkgconfig_files_follow_requirements() {
 	os.write_file(os.join_path(root, 'receiptbase.pc'), 'Name: receiptbase\nDescription: base\nVersion: 1\nCflags: -I/tmp/receiptbase\n')!
 	os.write_file(os.join_path(root, 'receipttop.pc'), 'Name: receipttop\nDescription: top\nVersion: 1\nRequires: receiptbase\nLibs: -lreceipttop\n')!
 	os.setenv('PKG_CONFIG_PATH', root, true)
-	found := v3_pkgconfig_files(['receipttop'])
+	found := v_pkgconfig_files(['receipttop'])
 	if cmdexec.run('pkg-config', ['--print-requires', 'receipttop']).exit_code != 0 {
 		// Perl's PkgConfig, the `pkg-config` of Strawberry Perl on the Windows
 		// runners, has no --print-requires: the requirements of a package are not
@@ -1564,11 +1563,11 @@ fn test_pkgconfig_files_follow_requirements() {
 	assert os.join_path(root, 'receipttop.pc') in found.files
 	assert os.join_path(root, 'receiptbase.pc') in found.files
 	assert root in found.dirs
-	assert !v3_pkgconfig_files(['receipt_missing_package']).ok
+	assert !v_pkgconfig_files(['receipt_missing_package']).ok
 }
 
 fn test_tracked_dependencies_search_the_directory_of_the_unit_first() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_unit_quote_dir_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_unit_quote_dir_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	native := os.join_path(root, 'native')
 	later := os.join_path(root, 'later')
@@ -1584,7 +1583,7 @@ fn test_tracked_dependencies_search_the_directory_of_the_unit_first() {
 }
 
 fn test_missing_include_candidates_start_in_the_directory_of_the_unit() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_unit_candidates_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_unit_candidates_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	later := os.join_path(root, 'later')
 	native := os.join_path(root, 'native')
@@ -1595,9 +1594,9 @@ fn test_missing_include_candidates_start_in_the_directory_of_the_unit() {
 	}
 	read := [os.join_path(later, 'choice.h')]
 	unit := os.join_path(native, 'native.c')
-	missing := v3_missing_include_candidates(search, [later], read, [unit], time.utc().unix())?
+	missing := v_missing_include_candidates(search, [later], read, [unit], time.utc().unix())?
 	assert os.join_path(native, 'choice.h') in missing
-	without_unit := v3_missing_include_candidates(search, [later], read, [], time.utc().unix())?
+	without_unit := v_missing_include_candidates(search, [later], read, [], time.utc().unix())?
 	assert os.join_path(native, 'choice.h') !in without_unit
 }
 
@@ -1615,14 +1614,14 @@ fn test_receipt_knows_an_output_directory_of_sources_through_a_link() {
 		...f.receipt()
 		dirs:           [f.source_dir, link]
 		output_dir:     os.real_path(f.root)
-		output_listing: v3_unchanged_build_listing_signature(os.real_path(f.root))
+		output_listing: v_unchanged_build_listing_signature(os.real_path(f.root))
 	}
-	stamp := v3_unchanged_build_stamp(receipt, f.cache_dir, '')
+	stamp := v_unchanged_build_stamp(receipt, f.cache_dir, '')
 	assert stamp.ok
-	assert v3_publish_unchanged_build(f.cache_dir, 'output_link', f.executable, stamp)
+	assert v_publish_unchanged_build(f.cache_dir, 'output_link', f.executable, stamp)
 	// The executable written into the directory is no new source there.
-	assert v3_restore_unchanged_build(f.cache_dir, 'output_link', f.destination, '', &pref.Preferences{})
-	assert v3_restore_unchanged_build(f.cache_dir, 'output_link', f.destination, '', &pref.Preferences{})
+	assert v_restore_unchanged_build(f.cache_dir, 'output_link', f.destination, '', &pref.Preferences{})
+	assert v_restore_unchanged_build(f.cache_dir, 'output_link', f.destination, '', &pref.Preferences{})
 }
 
 // age_tree gives every file and directory below `root`, and `root` itself, a time
@@ -1735,14 +1734,14 @@ fn test_receipt_rejects_source_lookup_changed_after_preparation() {
 		}
 		dirs:           [f.source_dir]
 		output_dir:     f.source_dir
-		output_listing: v3_unchanged_build_listing_signature(f.source_dir)
+		output_listing: v_unchanged_build_listing_signature(f.source_dir)
 	}
-	stamp := v3_unchanged_build_stamp(receipt, f.cache_dir, '')
+	stamp := v_unchanged_build_stamp(receipt, f.cache_dir, '')
 	assert stamp.ok
 	os.rm(f.source)!
 	os.symlink(other, f.source)!
-	assert !v3_unchanged_build_stamp(receipt, f.cache_dir, '').ok
-	assert !v3_publish_unchanged_build(f.cache_dir, 'lookup_publication', f.executable, stamp)
+	assert !v_unchanged_build_stamp(receipt, f.cache_dir, '').ok
+	assert !v_publish_unchanged_build(f.cache_dir, 'lookup_publication', f.executable, stamp)
 }
 
 fn test_receipt_rechecks_a_direct_source_replaced_with_a_symlink() {
@@ -1754,12 +1753,12 @@ fn test_receipt_rechecks_a_direct_source_replaced_with_a_symlink() {
 		sources:        [f.source]
 		dirs:           [f.source_dir]
 		output_dir:     f.source_dir
-		output_listing: v3_unchanged_build_listing_signature(f.source_dir)
+		output_listing: v_unchanged_build_listing_signature(f.source_dir)
 	})
 	os.rm(f.source)!
 	os.symlink(target, f.source)!
 	assert modulecache.file_signature(f.source) == modulecache.file_signature(target)
-	assert !v3_restore_unchanged_build(f.cache_dir, 'direct_source', f.destination, '', &pref.Preferences{})
+	assert !v_restore_unchanged_build(f.cache_dir, 'direct_source', f.destination, '', &pref.Preferences{})
 }
 
 fn test_receipt_checks_the_output_listing_from_before_source_selection() {
@@ -1768,14 +1767,14 @@ fn test_receipt_checks_the_output_listing_from_before_source_selection() {
 	receipt := UnchangedBuildReceipt{
 		...f.receipt()
 		output_dir:     f.source_dir
-		output_listing: v3_unchanged_build_listing_signature(f.source_dir)
+		output_listing: v_unchanged_build_listing_signature(f.source_dir)
 	}
 	os.mkdir(os.join_path(f.source_dir, '.app.v3cc.1.2.3'))!
 	publish_receipt(f, 'output_listing', receipt)
 	// The substring alone does not make this a compiler scratch directory.
 	os.write_file(os.join_path(f.source_dir, 'choice.v3cc.extra.v'), 'module main\n')!
-	assert !v3_unchanged_build_stamp(receipt, f.cache_dir, '').ok
-	assert !v3_restore_unchanged_build(f.cache_dir, 'output_listing', f.destination, '',
+	assert !v_unchanged_build_stamp(receipt, f.cache_dir, '').ok
+	assert !v_restore_unchanged_build(f.cache_dir, 'output_listing', f.destination, '',
 		&pref.Preferences{})
 }
 
@@ -1784,7 +1783,7 @@ fn test_receipt_rechecks_source_symlinks_in_the_output_directory() {
 		if !os.is_executable(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
 			return
 		}
-		root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_source_link_${os.getpid()}')
+		root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_source_link_${os.getpid()}')
 		defer { os.rmdir_all(root) or {} }
 		project := os.join_path(root, 'project')
 		os.mkdir_all(project)!
@@ -1834,7 +1833,7 @@ fn test_receipt_replays_import_resolution_when_an_alias_changes() {
 		if !os.is_executable(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
 			return
 		}
-		root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_import_alias_${os.getpid()}')
+		root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_import_alias_${os.getpid()}')
 		defer { os.rmdir_all(root) or {} }
 		project := os.join_path(root, 'project')
 		aged_write(os.join_path(project, 'v.mod'), "Module { name: 'import_alias' }\n")!
@@ -1874,7 +1873,7 @@ fn test_receipt_replays_nested_manifest_boundaries() {
 		if !os.is_executable(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
 			return
 		}
-		root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_nested_manifest_${os.getpid()}')
+		root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_nested_manifest_${os.getpid()}')
 		defer { os.rmdir_all(root) or {} }
 		project := os.join_path(root, 'project')
 		nested := os.join_path(project, 'sub', 'nested')
@@ -1904,7 +1903,7 @@ fn test_receipt_replays_the_project_root_for_an_explicit_source() {
 		if !os.is_executable(os.join_path(@VEXEROOT, 'thirdparty', 'tcc', 'tcc.exe')) {
 			return
 		}
-		root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_project_root_${os.getpid()}')
+		root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_project_root_${os.getpid()}')
 		defer { os.rmdir_all(root) or {} }
 		project := os.join_path(root, 'project')
 		child := os.join_path(project, 'child')
@@ -1929,7 +1928,7 @@ fn test_receipt_replays_the_project_root_for_an_explicit_source() {
 }
 
 fn test_receipt_sees_a_header_of_an_object_that_the_build_compiles() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_c_object_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_c_object_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	os.mkdir_all(project)!
@@ -1946,7 +1945,7 @@ fn test_receipt_sees_a_header_of_an_object_that_the_build_compiles() {
 }
 
 fn test_receipt_sees_a_changed_header_of_the_program() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_receipt_program_header_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_receipt_program_header_${os.getpid()}')
 	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	include := os.join_path(project, 'include')
@@ -1983,7 +1982,7 @@ fn test_cached_module_closure_dependencies_outlive_prepare_scope() {
 			'void value() { kept_wrapper(); }'
 		}
 	}
-	prefix := '${v3_program_wrappers_begin}\nstatic void kept_wrapper(void) { closure__closure_data(); }\n${v3_program_wrappers_end}\n'
+	prefix := '${v_program_wrappers_begin}\nstatic void kept_wrapper(void) { closure__closure_data(); }\n${v_program_wrappers_end}\n'
 	cache_record_closure_dependencies(bodies, prefix, scope, mut state)
 	$if prealloc {
 		for i in 0 .. 64 {
@@ -2034,7 +2033,7 @@ fn test_cached_module_preserves_generated_closure_dependencies() {
 	assert state.headers['os'] == first_header
 	cache_record_closure_dependencies({
 		'other': 'void other__use() { kept_wrapper(); }'
-	}, '${v3_program_wrappers_begin}\nstatic void kept_wrapper(void) { closure__closure_data(); }\nstatic void unused_wrapper(void) { missing(); }\n${v3_program_wrappers_end}\n', unsafe { nil }, mut state)
+	}, '${v_program_wrappers_begin}\nstatic void kept_wrapper(void) { closure__closure_data(); }\nstatic void unused_wrapper(void) { missing(); }\n${v_program_wrappers_end}\n', unsafe { nil }, mut state)
 	assert cache_dependency_modules(&state, ['other']) == ['closure']
 }
 
@@ -2051,7 +2050,7 @@ fn test_cached_module_wrappers_without_closure_references_add_no_dependency() {
 	}
 	cache_record_closure_dependencies({
 		'plain': 'void plain__use() { plain_wrapper(); }'
-	}, 'void closure__closure_data(void);\n${v3_program_wrappers_begin}\nstatic void plain_wrapper(void) { missing(); }\n${v3_program_wrappers_end}\n',
+	}, 'void closure__closure_data(void);\n${v_program_wrappers_begin}\nstatic void plain_wrapper(void) { missing(); }\n${v_program_wrappers_end}\n',
 		unsafe { nil }, mut state)
 	assert !state.headers['plain'].contains('import builtin.closure')
 	assert cache_dependency_modules(&state, ['plain']).len == 0
@@ -2072,10 +2071,10 @@ fn test_cached_closure_dependencies_use_the_resolved_runtime_identity() {
 		state.module_sources[name] = ['/project/${name}/module.v']
 		state.headers[name] = 'module ${name}\nfn value()\n'
 	}
-	prefix := '${v3_program_wrappers_begin}
+	prefix := '${v_program_wrappers_begin}
 static void runtime_wrapper(void) { builtin__closure__closure_data(); }
 static void user_wrapper(void) { closure__sample(); }
-${v3_program_wrappers_end}\n'
+${v_program_wrappers_end}\n'
 	cache_record_closure_dependencies({
 		'direct':          'void direct__value() { builtin__closure__closure_data(); }'
 		'wrapped':         'void wrapped__value() { runtime_wrapper(); }'
@@ -2108,11 +2107,11 @@ fn test_cached_modules_keep_their_own_wrapper_closure_dependencies() {
 		state.module_sources[name] = ['/vlib/${name}/module.v']
 		state.headers[name] = 'module ${name}\nfn value()\n'
 	}
-	prefix := '${v3_program_wrappers_begin}
+	prefix := '${v_program_wrappers_begin}
 static void closure_wrapper(void) { closure__closure_data(); }
 static void outer_wrapper(void) { closure_wrapper(); }
 static void plain_wrapper(void) { puts("closure__not_a_call"); }
-${v3_program_wrappers_end}\n'
+${v_program_wrappers_end}\n'
 	cache_record_closure_dependencies({
 		'first':     'void first__value() { outer_wrapper(); }'
 		'second':    'void second__value() { closure_wrapper(); }'
@@ -2127,7 +2126,7 @@ ${v3_program_wrappers_end}\n'
 }
 
 fn test_module_cache_compiler_identity_changes_when_executable_changes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cache_vexe_identity_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cache_vexe_identity_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -2135,16 +2134,16 @@ fn test_module_cache_compiler_identity_changes_when_executable_changes() {
 	}
 	vexe := os.join_path(root, 'v')
 	os.write_file(vexe, 'old compiler')!
-	old_identity := v3_cache_compiler_executable_identity(vexe)
+	old_identity := v_cache_compiler_executable_identity(vexe)
 	os.write_file(vexe, 'new compiler executable')!
-	new_identity := v3_cache_compiler_executable_identity(vexe)
+	new_identity := v_cache_compiler_executable_identity(vexe)
 	assert old_identity != new_identity
 }
 
 // Without usable file metadata the compiler identity must fall back to the
 // executable contents.
 fn test_module_cache_compiler_identity_changes_without_file_metadata() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cache_vexe_no_metadata_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cache_vexe_no_metadata_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	name := 'V3_TEST_NO_FILE_METADATA'
@@ -2161,33 +2160,33 @@ fn test_module_cache_compiler_identity_changes_without_file_metadata() {
 	vexe := os.join_path(root, 'v')
 	os.write_file(vexe, 'old compiler')!
 	os.setenv(name, vexe, true)
-	old_identity := v3_cache_compiler_executable_identity(vexe)
+	old_identity := v_cache_compiler_executable_identity(vexe)
 	// Same size, different bytes.
 	os.write_file(vexe, 'new compiler')!
-	new_identity := v3_cache_compiler_executable_identity(vexe)
+	new_identity := v_cache_compiler_executable_identity(vexe)
 	assert old_identity != new_identity
 }
 
 // A development compiler reads its embedded C headers at run time, so editing one
 // must change the cache identity without a rebuild.
 fn test_module_cache_compiler_runtime_inputs_identity_changes_when_a_header_changes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_cache_runtime_inputs_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_cache_runtime_inputs_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	for name in v3_cache_compiler_runtime_inputs {
+	for name in v_cache_compiler_runtime_inputs {
 		path := os.join_path(root, name)
 		os.mkdir_all(os.dir(path))!
 		os.write_file(path, 'old header')!
 		// Keep a coarse file system clock from giving the rewrite the same time stamp.
 		os.utime(path, 1_000_000_000, 1_000_000_000)!
 	}
-	for name in v3_cache_compiler_runtime_inputs {
-		old_identity := v3_cache_compiler_runtime_inputs_identity(root)
+	for name in v_cache_compiler_runtime_inputs {
+		old_identity := v_cache_compiler_runtime_inputs_identity(root)
 		// Same size, different bytes.
 		os.write_file(os.join_path(root, name), 'new header')!
-		new_identity := v3_cache_compiler_runtime_inputs_identity(root)
+		new_identity := v_cache_compiler_runtime_inputs_identity(root)
 		assert old_identity != new_identity, name
 	}
 }
@@ -2218,26 +2217,26 @@ fn test_module_cache_compiler_runtime_inputs_cover_compiler_embedded_files() {
 				os.real_path(os.join_path(os.dir(file), name))
 			}
 			relative := os.path_rel(vroot, target)!.replace('\\', '/')
-			assert relative in v3_cache_compiler_runtime_inputs, '${file}: ${line}'
+			assert relative in v_cache_compiler_runtime_inputs, '${file}: ${line}'
 			embedded[relative] = true
 		}
 	}
-	assert embedded.len == v3_cache_compiler_runtime_inputs.len
+	assert embedded.len == v_cache_compiler_runtime_inputs.len
 }
 
 fn test_large_cold_cache_restarts_without_cache() {
 	limit := scoped_large_cold_cache_node_limit
-	assert should_restart_v3_large_cold_cache(true, true, limit, false, false, false)
-	assert !should_restart_v3_large_cold_cache(true, true, limit - 1, false, false, false)
-	assert !should_restart_v3_large_cold_cache(false, true, limit, false, false, false)
-	assert should_restart_v3_large_cold_cache(true, false, limit, false, false, false)
-	assert !should_restart_v3_large_cold_cache(true, true, limit, true, false, false)
-	assert !should_restart_v3_large_cold_cache(true, true, limit, false, true, false)
-	assert !should_restart_v3_large_cold_cache(true, true, limit, false, false, true)
+	assert should_restart_v_large_cold_cache(true, true, limit, false, false, false)
+	assert !should_restart_v_large_cold_cache(true, true, limit - 1, false, false, false)
+	assert !should_restart_v_large_cold_cache(false, true, limit, false, false, false)
+	assert should_restart_v_large_cold_cache(true, false, limit, false, false, false)
+	assert !should_restart_v_large_cold_cache(true, true, limit, true, false, false)
+	assert !should_restart_v_large_cold_cache(true, true, limit, false, true, false)
+	assert !should_restart_v_large_cold_cache(true, true, limit, false, false, true)
 }
 
 fn test_large_cold_cache_marker_bypasses_unchanged_sources_and_invalidates_changes() {
-	root := os.join_path(os.vtmp_dir(), 'v3_large_cold_cache_marker_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_large_cold_cache_marker_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -2245,25 +2244,25 @@ fn test_large_cold_cache_marker_bypasses_unchanged_sources_and_invalidates_chang
 	}
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'fn main() {}\n')!
-	marker_path := v3_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
-	assert write_v3_large_cold_cache_marker(marker_path, [source_path])
-	assert valid_v3_large_cold_cache_marker(marker_path)
+	marker_path := v_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
+	assert write_v_large_cold_cache_marker(marker_path, [source_path])
+	assert valid_v_large_cold_cache_marker(marker_path)
 
 	os.write_file(os.join_path(root, 'added.v'), 'fn added() {}\n')!
-	assert !valid_v3_large_cold_cache_marker(marker_path)
+	assert !valid_v_large_cold_cache_marker(marker_path)
 	assert !os.exists(marker_path)
 
-	assert write_v3_large_cold_cache_marker(marker_path, [source_path])
-	assert valid_v3_large_cold_cache_marker(marker_path)
+	assert write_v_large_cold_cache_marker(marker_path, [source_path])
+	assert valid_v_large_cold_cache_marker(marker_path)
 	os.write_file(source_path, 'fn main() { println(1) }\n')!
-	assert !valid_v3_large_cold_cache_marker(marker_path)
+	assert !valid_v_large_cold_cache_marker(marker_path)
 }
 
 fn test_large_cold_cache_marker_is_scoped_to_the_input_set() {
-	cache_dir := os.join_path(os.vtmp_dir(), 'v3_large_cold_cache_marker_paths')
-	first := v3_large_cold_cache_marker_path(cache_dir, '/project/main.v', [])
-	second := v3_large_cold_cache_marker_path(cache_dir, '/project/other.v', [])
-	with_list := v3_large_cold_cache_marker_path(cache_dir, '/project/main.v', [
+	cache_dir := os.join_path(os.vtmp_dir(), 'v_large_cold_cache_marker_paths')
+	first := v_large_cold_cache_marker_path(cache_dir, '/project/main.v', [])
+	second := v_large_cold_cache_marker_path(cache_dir, '/project/other.v', [])
+	with_list := v_large_cold_cache_marker_path(cache_dir, '/project/main.v', [
 		'/project/extra.v',
 	])
 	assert first != second
@@ -2271,7 +2270,7 @@ fn test_large_cold_cache_marker_is_scoped_to_the_input_set() {
 }
 
 fn test_large_cold_cache_marker_keeps_content_signatures_as_metadata_ages() {
-	root := os.join_path(os.vtmp_dir(), 'v3_large_cold_cache_no_metadata_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_large_cold_cache_no_metadata_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	name := 'V3_TEST_NO_FILE_METADATA'
@@ -2286,17 +2285,17 @@ fn test_large_cold_cache_marker_keeps_content_signatures_as_metadata_ages() {
 	source_path := os.join_path(root, 'main.v')
 	os.write_file(source_path, 'fn main() { println(1) }\n')!
 	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
-	marker_path := v3_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
+	marker_path := v_large_cold_cache_marker_path(os.join_path(root, 'cache'), source_path, [])
 
 	os.setenv(name, source_path, true)
-	assert write_v3_large_cold_cache_marker(marker_path, [source_path])
-	assert valid_v3_large_cold_cache_marker(marker_path)
+	assert write_v_large_cold_cache_marker(marker_path, [source_path])
+	assert valid_v_large_cold_cache_marker(marker_path)
 	os.unsetenv(name)
-	assert valid_v3_large_cold_cache_marker(marker_path)
+	assert valid_v_large_cold_cache_marker(marker_path)
 
 	os.write_file(source_path, 'fn main() { println(2) }\n')!
 	os.utime(source_path, 1_650_000_000, 1_650_000_000)!
-	assert !valid_v3_large_cold_cache_marker(marker_path)
+	assert !valid_v_large_cold_cache_marker(marker_path)
 	assert !os.exists(marker_path)
 }
 
@@ -2311,12 +2310,12 @@ fn test_whole_program_cache_is_not_persistent_for_test_inputs() {
 		}
 	}
 	os.unsetenv('V3CACHE')
-	assert persistent_program_cache_enabled(true, false, os.join_path(os.temp_dir(), 'v3_cache'))
-	assert !persistent_program_cache_enabled(true, true, os.join_path(os.temp_dir(), 'v3_cache'))
-	assert !persistent_program_cache_enabled(false, false, os.join_path(os.temp_dir(), 'v3_cache'))
+	assert persistent_program_cache_enabled(true, false, os.join_path(os.temp_dir(), 'v_cache'))
+	assert !persistent_program_cache_enabled(true, true, os.join_path(os.temp_dir(), 'v_cache'))
+	assert !persistent_program_cache_enabled(false, false, os.join_path(os.temp_dir(), 'v_cache'))
 	assert !persistent_program_cache_enabled(true, false, os.join_path(os.temp_dir(),
 		'tsession_test'))
-	os.setenv('V3CACHE', os.join_path(os.temp_dir(), 'bounded_v3_cache'), true)
+	os.setenv('V3CACHE', os.join_path(os.temp_dir(), 'bounded_v_cache'), true)
 	assert persistent_program_cache_enabled(true, false, os.join_path(os.temp_dir(),
 		'tsession_test'))
 }
@@ -2419,11 +2418,11 @@ static void gc_abort_callback_adapter_7(const char* arg0) { gc_abort((char*)arg0
 static void drop_context_3(void* data) { context* ctx = (context*)data;
 	string__free(&ctx->name); char brace = '}';
 }
-typedef void (*__v3_callback_identity_fn)(void);
-static __v3_callback_identity_fn __v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v3_callback_identity_fn)gc_abort; }
-	if (__v3_identity_candidate == (__v3_callback_identity_fn)other_callback_adapter_9) { return (__v3_callback_identity_fn)main__other; }
-	return __v3_identity_candidate;
+typedef void (*__v_callback_identity_fn)(void);
+static __v_callback_identity_fn __v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {
+	if (__v_identity_candidate == (__v_callback_identity_fn)gc_abort_callback_adapter_7) { return (__v_callback_identity_fn)gc_abort; }
+	if (__v_identity_candidate == (__v_callback_identity_fn)other_callback_adapter_9) { return (__v_callback_identity_fn)main__other; }
+	return __v_identity_candidate;
 }
 static void other_callback_adapter_9(int arg0) { main__other(arg0); }
 /* V3CACHE_PROGRAM_WRAPPERS_END */
@@ -2432,7 +2431,7 @@ static void other_callback_adapter_9(int arg0) { main__other(arg0); }
 fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	declarations := 'typedef struct string string;\n${test_wrapper_sections}int after;\n'
 	// The code of `builtin` passes its own callback adapter and compares callbacks.
-	builtin_body := 'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v3_callback_identity(a) == __v3_callback_identity(b); }\n'
+	builtin_body := 'void init(void) { GC_set_abort_func(gc_abort_callback_adapter_7); bool same = __v_callback_identity(a) == __v_callback_identity(b); }\n'
 	pruned := prune_foreign_program_wrappers(declarations, builtin_body)
 	assert pruned.contains('static void gc_abort_callback_adapter_7('), pruned
 	// The wrappers of the program refer to its functions: an object that carried
@@ -2445,8 +2444,8 @@ fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	assert !pruned.contains('other_callback_adapter_9'), pruned
 	assert !pruned.contains('main__other'), pruned
 	// The identity function stays, and knows the wrapper that stays.
-	assert pruned.contains('(__v3_callback_identity_fn)gc_abort_callback_adapter_7) { return'), pruned
-	assert pruned.contains('\treturn __v3_identity_candidate;\n}\n'), pruned
+	assert pruned.contains('(__v_callback_identity_fn)gc_abort_callback_adapter_7) { return'), pruned
+	assert pruned.contains('\treturn __v_identity_candidate;\n}\n'), pruned
 	// Declarations emit nothing, and what surrounds the sections is untouched.
 	assert pruned.contains('i64 Worker__value(main__Worker);'), pruned
 	assert pruned.contains('typedef struct { main__Worker receiver; } _mvctx_1;'), pruned
@@ -2459,10 +2458,10 @@ fn test_module_object_keeps_only_the_wrappers_its_code_refers_to() {
 	assert spawning.contains('static void* work_args_thread_wrapper('), spawning
 	assert spawning.contains('static void* work_thread_body('), spawning
 	assert !spawning.contains('_mvwrap_1'), spawning
-	assert !spawning.contains('__v3_callback_identity(__v3_callback_identity_fn __v3_identity_candidate) {'), spawning
+	assert !spawning.contains('__v_callback_identity(__v_callback_identity_fn __v_identity_candidate) {'), spawning
 
 	// Code that refers to every wrapper gets the declarations as they are.
-	everything := 'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper drop_context_3 other_callback_adapter_9 __v3_callback_identity'
+	everything := 'gc_abort_callback_adapter_7 _mvwrap_1 work_args_thread_wrapper drop_context_3 other_callback_adapter_9 __v_callback_identity'
 	assert prune_foreign_program_wrappers(declarations, everything) == declarations
 	assert prune_foreign_program_wrappers('int plain;\n', builtin_body) == 'int plain;\n'
 }
@@ -2507,17 +2506,17 @@ static void drop_list(main__List* _value) { main__free(_value); }
 	assert pruned.contains('static void drop_list(main__List* _value) { main__free(_value); }'), pruned
 	assert pruned.starts_with('int before;\n') && pruned.ends_with('int after;\n'), pruned
 	// The retained items are what keeps the objects of this program to itself.
-	opaque := v3_opaque_program_wrappers(declarations)
+	opaque := v_opaque_program_wrappers(declarations)
 	assert opaque.contains('static void (*handler)(void) = adapter;'), opaque
 	assert opaque.contains('int IShape__area(IShape* i) {'), opaque
 	assert !opaque.contains('adapter_helper'), opaque
 	// A variable whose initializer ends like a prototype is no declaration.
-	item := v3_program_wrapper_item('static void (*handler)(void) = (adapter);', 0, 1)
+	item := v_program_wrapper_item('static void (*handler)(void) = (adapter);', 0, 1)
 	assert !item.declares && item.function == ''
-	assert v3_static_prototype_name(item) == ''
-	assert v3_static_prototype_name(v3_program_wrapper_item('static void drop_tree(main__Tree* _value);',
+	assert v_static_prototype_name(item) == ''
+	assert v_static_prototype_name(v_program_wrapper_item('static void drop_tree(main__Tree* _value);',
 		0, 1)) == 'drop_tree'
-	assert v3_static_prototype_name(v3_program_wrapper_item('i64 Worker__value(main__Worker);',
+	assert v_static_prototype_name(v_program_wrapper_item('i64 Worker__value(main__Worker);',
 		0, 1)) == ''
 }
 
@@ -2525,43 +2524,43 @@ fn test_cached_object_signature_ignores_prunable_program_wrappers() {
 	// A build that parses a module from its header generates none of that module's
 	// wrappers, and has to find the object that the build from source published.
 	base := 'base signature'
-	plain := v3_cached_object_program_compile_signature(base, '')
+	plain := v_cached_object_program_compile_signature(base, '')
 	from_source := '#define V3CACHE_PROGRAM_UNIT 1\n${test_wrapper_sections}/* V3CACHE_BODY_BEGIN */\n'
 	from_header := '#define V3CACHE_PROGRAM_UNIT 1\n/* V3CACHE_BODY_BEGIN */\n'
-	assert v3_opaque_program_wrappers(from_source) == ''
-	assert v3_cached_object_program_compile_signature(base, from_source) == plain
-	assert v3_cached_object_program_compile_signature(base, from_header) == plain
+	assert v_opaque_program_wrappers(from_source) == ''
+	assert v_cached_object_program_compile_signature(base, from_source) == plain
+	assert v_cached_object_program_compile_signature(base, from_header) == plain
 }
 
 fn test_cached_object_signature_keeps_unprunable_program_wrappers_apart() {
 	// What a wrapper section holds besides functions and declarations stays in
 	// every module object of the build, so those objects serve that program only.
 	base := 'base signature'
-	plain := v3_cached_object_program_compile_signature(base, '')
+	plain := v_cached_object_program_compile_signature(base, '')
 	stateful := '/* V3CACHE_PROGRAM_WRAPPERS */\nstatic int wrapper_calls = 0;\nstatic void counted(void) { wrapper_calls++; }\n/* V3CACHE_PROGRAM_WRAPPERS_END */\n'
-	assert v3_opaque_program_wrappers(stateful) == 'static int wrapper_calls = 0;\n'
-	first := v3_cached_object_program_compile_signature(base, stateful)
+	assert v_opaque_program_wrappers(stateful) == 'static int wrapper_calls = 0;\n'
+	first := v_cached_object_program_compile_signature(base, stateful)
 	assert first != plain
-	other := v3_cached_object_program_compile_signature(base, stateful.replace('wrapper_calls = 0', 'wrapper_calls = 1'))
+	other := v_cached_object_program_compile_signature(base, stateful.replace('wrapper_calls = 0', 'wrapper_calls = 1'))
 	assert other != plain && other != first
 	exported := '/* V3CACHE_PROGRAM_WRAPPERS */\nint IShape__area(IShape* i) {\n\treturn 0;\n}\n/* V3CACHE_PROGRAM_WRAPPERS_END */\n'
-	assert v3_cached_object_program_compile_signature(base, exported) != plain
+	assert v_cached_object_program_compile_signature(base, exported) != plain
 	unfinished := '/* V3CACHE_PROGRAM_WRAPPERS */\nstatic void broken(void) {\n\tint x;\n'
-	assert v3_cached_object_program_compile_signature(base, unfinished) != plain
+	assert v_cached_object_program_compile_signature(base, unfinished) != plain
 }
 
 fn test_cached_object_signature_covers_the_arguments_of_the_object_compiler() {
 	// The system `cc` gets none, and its objects keep the key they had.
-	plain := v3_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '',
+	plain := v_cached_object_compile_signature(V3CachedObjectCompiler{}, 'c11', '', '',
 		'-w', []string{}, false, '')
 	assert !plain.contains('compiler_args=')
 	// TinyCC is given its resource directory and the include root of the SDK: an
 	// object compiled against another SDK is another object.
-	first_sdk := v3_cached_object_compile_signature(V3CachedObjectCompiler{
+	first_sdk := v_cached_object_compile_signature(V3CachedObjectCompiler{
 		path: 'tcc'
 		args: ['-B/v/thirdparty/tcc/lib', '-I/sdk/26.0/usr/include']
 	}, 'c11', '', '', '-w', []string{}, false, '')
-	second_sdk := v3_cached_object_compile_signature(V3CachedObjectCompiler{
+	second_sdk := v_cached_object_compile_signature(V3CachedObjectCompiler{
 		path: 'tcc'
 		args: ['-B/v/thirdparty/tcc/lib', '-I/sdk/26.5/usr/include']
 	}, 'c11', '', '', '-w', []string{}, false, '')
@@ -2573,11 +2572,11 @@ fn test_cached_object_signature_keeps_panic_frame_objects_apart() {
 	base := 'base signature'
 	plain := 'int declaration;\n/* V3CACHE_BODY_BEGIN */\n'
 	with_frames := 'typedef struct v_unwind_frame {\n\tstruct v_unwind_frame* prev;\n} v_unwind_frame;\n/* V3CACHE_BODY_BEGIN */\n'
-	no_frames := v3_cached_object_program_compile_signature(base, '')
-	assert v3_cached_object_program_compile_signature(base, plain) == no_frames
-	assert v3_cached_object_program_compile_signature(base, with_frames) != no_frames
+	no_frames := v_cached_object_program_compile_signature(base, '')
+	assert v_cached_object_program_compile_signature(base, plain) == no_frames
+	assert v_cached_object_program_compile_signature(base, with_frames) != no_frames
 	after_include := '#include <setjmp.h>\n${with_frames}'
-	assert v3_cached_object_program_compile_signature(base, after_include) != no_frames
+	assert v_cached_object_program_compile_signature(base, after_include) != no_frames
 }
 
 fn test_cached_object_signature_ignores_panic_frame_text_in_string_literals() {
@@ -2586,17 +2585,17 @@ fn test_cached_object_signature_ignores_panic_frame_text_in_string_literals() {
 	// literals must not give the objects of the cold build a different signature.
 	base := 'base signature'
 	literal := 'static const char _str_7[] = "typedef struct v_unwind_frame {";\n\tputs("typedef struct v_unwind_frame {");\n/* V3CACHE_BODY_BEGIN */\n'
-	assert v3_cached_object_program_compile_signature(base, literal) == v3_cached_object_program_compile_signature(base,
+	assert v_cached_object_program_compile_signature(base, literal) == v_cached_object_program_compile_signature(base,
 		'')
 }
 
 fn test_cached_object_signature_keeps_system_libc_header_layouts_apart() {
 	base := 'base signature'
-	headerless := v3_cached_object_program_compile_signature(base, 'int declaration;\n')
-	native := v3_cached_object_program_compile_signature(base, '// preamble\n#define V_MANUAL_STDLIB_HEADERS 1\nint declaration;\n')
+	headerless := v_cached_object_program_compile_signature(base, 'int declaration;\n')
+	native := v_cached_object_program_compile_signature(base, '// preamble\n#define V_MANUAL_STDLIB_HEADERS 1\nint declaration;\n')
 	assert headerless == '${base}\nsystem_libc_headers=false'
 	assert native == '${base}\nsystem_libc_headers=true'
-	assert v3_cached_object_program_compile_signature(base, 'const char *text = "#define V_MANUAL_STDLIB_HEADERS 1";\n') == headerless
+	assert v_cached_object_program_compile_signature(base, 'const char *text = "#define V_MANUAL_STDLIB_HEADERS 1";\n') == headerless
 }
 
 fn test_cache_function_reference_counts_scans_source_once() {
@@ -2788,7 +2787,7 @@ fn test_cache_function_reference_counts_looks_up_only_candidate_shapes() {
 // Programs that share a module splice the compiler's imports into different modules, and the one of
 // the closure runtime joins a header after a build compares it with the cached one.
 fn test_module_does_not_look_changed_for_its_implicit_imports() {
-	root := os.join_path(os.vtmp_dir(), 'v3_implicit_import_header_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_implicit_import_header_${os.getpid()}')
 	os.mkdir_all(root)!
 	previous := os.getenv_opt('V3CACHE')
 	os.setenv('V3CACHE', os.join_path(root, 'cache'), true)
@@ -2830,7 +2829,7 @@ fn test_module_does_not_look_changed_for_its_implicit_imports() {
 	state.objects['user'] = user.object
 	a := flat.FlatAst.new()
 	for header in [declarations, declarations + 'import sync\n\n', cached] {
-		state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', header)
+		state.headers['lib'] = v_header_with_cached_imports(&state, 'lib', header)
 		assert state.headers['lib'] == cached, header
 		os.write_file(user.object_stamp, 'stamp')!
 		assert !invalidate_changed_cache_dependents(mut state, &a), header
@@ -2838,7 +2837,7 @@ fn test_module_does_not_look_changed_for_its_implicit_imports() {
 	}
 	// Another declaration is a change, and so is another version of the sources.
 	changed := declarations + 'pub fn other() int\n\n'
-	state.headers['lib'] = v3_header_with_cached_imports(&state, 'lib', changed)
+	state.headers['lib'] = v_header_with_cached_imports(&state, 'lib', changed)
 	assert state.headers['lib'] == changed
 	assert invalidate_changed_cache_dependents(mut state, &a)
 	assert !os.exists(user.object_stamp)
@@ -2847,11 +2846,11 @@ fn test_module_does_not_look_changed_for_its_implicit_imports() {
 		manager:        modulecache.new_manager(@VEXEROOT, 'implicit imports', true, '', '')
 		module_sources: state.module_sources.clone()
 	}
-	assert v3_header_with_cached_imports(&edited, 'lib', declarations) == declarations
+	assert v_header_with_cached_imports(&edited, 'lib', declarations) == declarations
 }
 
 fn test_manifest_subdir_test_without_local_source_includes_whole_module() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_test_only_subdir_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_test_only_subdir_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'src', 'tests'))!
 	os.mkdir_all(os.join_path(root, 'src', 'parts'))!
 	defer { os.rmdir_all(root) or {} }
@@ -2881,7 +2880,7 @@ fn test_shadow_explicit_roots_preserves_filesystem_root() {
 }
 
 fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_project_siblings_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_project_siblings_${os.getpid()}')
 	project := os.join_path(root, 'project')
 	api := os.join_path(project, 'src', 'api')
 	local := os.join_path(project, 'src', 'config')
@@ -2948,7 +2947,7 @@ fn test_project_sibling_modules_keep_local_priority_and_project_boundaries() {
 }
 
 fn test_manifest_subdir_probe_stops_at_nested_modules() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_probe_nested_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_probe_nested_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	first_search_root := os.join_path(root, 'first')
 	second_search_root := os.join_path(root, 'second')
@@ -2974,7 +2973,7 @@ fn test_manifest_subdir_probe_stops_at_nested_modules() {
 }
 
 fn test_manifest_subdir_probe_uses_configured_source_root() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_probe_base_url_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_probe_base_url_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	module_root := os.join_path(root, 'sample')
 	source_subdir := os.join_path(module_root, 'src', 'core')
@@ -2993,7 +2992,7 @@ fn test_manifest_subdir_probe_uses_configured_source_root() {
 }
 
 fn test_manifest_subdir_probe_filters_sources_for_target() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_probe_target_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_probe_target_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	first_search_root := os.join_path(root, 'first')
 	second_search_root := os.join_path(root, 'second')
@@ -3022,7 +3021,7 @@ fn test_manifest_subdir_probe_filters_sources_for_target() {
 }
 
 fn test_cached_module_resolution_prefers_declared_workspace_members() {
-	root := os.join_path(os.vtmp_dir(), 'v3_workspace_precedence_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_workspace_precedence_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	previous_modules := os.getenv_opt('VMODULES')
 	defer {
@@ -3087,7 +3086,7 @@ fn test_cached_module_resolution_prefers_declared_workspace_members() {
 }
 
 fn test_project_module_lookup_stays_inside_the_project() {
-	root := os.join_path(os.vtmp_dir(), 'v3_project_import_scope_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_project_import_scope_${tempname.unique_token()}')
 	defer { os.rmdir_all(root) or {} }
 	project := os.join_path(root, 'project')
 	local := os.join_path(project, 'math')
@@ -3129,7 +3128,7 @@ fn test_project_module_lookup_stays_inside_the_project() {
 }
 
 fn test_declared_module_is_read_from_the_head_of_a_file() {
-	root := os.join_path(os.vtmp_dir(), 'v3_declared_module_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_declared_module_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root)!
 	defer {
@@ -3165,7 +3164,7 @@ fn test_declared_module_is_read_from_the_head_of_a_file() {
 // The CLI tests cover when the compiler reports this hint. The remaining
 // cases exercise the filesystem rules for the hint directly.
 fn test_removed_modules_layout_hint_for_migration_paths() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modules_migration_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modules_migration_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	prefs := pref.new_preferences()
@@ -3206,7 +3205,7 @@ fn test_removed_modules_layout_hint_for_migration_paths() {
 		'fw')
 	occupied_target_dir := os.join_path(occupied_root, 'gpu', 'agx', 'fw')
 	os.mkdir_all(occupied_target_dir) or { panic(err) }
-	os.write_file(os.join_path(occupied_target_dir, 'fw_d_v3_layout_never.v'), 'module fw\n') or {
+	os.write_file(os.join_path(occupied_target_dir, 'fw_d_v_layout_never.v'), 'module fw\n') or {
 		panic(err)
 	}
 	write_modules_layout_main(occupied_root, 'gpu.agx.fw')
@@ -3352,7 +3351,7 @@ fn write_modules_layout_main(root string, import_path string) {
 }
 
 fn test_resolve_ancestor_module_path_uses_base_url_source_root() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_resolve_base_url_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_resolve_base_url_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	foo_dir := os.join_path(root, 'foo')
 	bar_dir := os.join_path(foo_dir, 'src', 'bar')

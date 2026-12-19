@@ -77,13 +77,17 @@ fn test_isqrt_checked() {
 	assert false, 'isqrt_checked(-4) should have failed'
 }
 
+const isqrt_inputs = [2, 3, 5, 10, 17, 99, 101, 1000]!
+
 // NOTE: the doc comment calls the result "the closest integer square root", but the
 // observed behaviour is the floor: isqrt_checked(145) == 12, not 13.
 fn test_isqrt_checked_is_floor() {
-	for n in [2, 3, 5, 10, 17, 99, 101, 1000] {
-		r := big.integer_from_int(n).isqrt_checked() or { panic(err) }
-		assert r * r <= big.integer_from_int(n)
-		assert (r + big.one_int) * (r + big.one_int) > big.integer_from_int(n)
+	for n in isqrt_inputs {
+		input := big.integer_from_int(n)
+		r := input.isqrt_checked() or { panic(err) }
+		next := r + big.one_int
+		assert r * r <= input
+		assert next * next > input
 	}
 }
 
@@ -172,13 +176,16 @@ fn test_modular_powers_negative_bases() {
 	}
 }
 
+const negative_base_moduli = [97, 128, 100]!
+const negative_bases = [-3, -1, -97, -128]!
+
 fn test_modular_powers_negative_base_large_exponents() {
 	exponent := big.integer_from_string('18446744073709551617')!
 	// Odd, power-of-two and other even moduli exercise every windowed algorithm.
-	for modulus in [97, 128, 100] {
+	for modulus in negative_base_moduli {
 		m := big.integer_from_int(modulus)
 		negative_m := m.neg()
-		for value in [-3, -1, -97, -128]! {
+		for value in negative_bases {
 			base := big.integer_from_int(value)
 			mut e := u64(0xffffffffffffffff)
 			mut x := ((value % modulus) + modulus) % modulus
@@ -199,16 +206,19 @@ fn test_modular_powers_negative_base_large_exponents() {
 	}
 }
 
+const large_base_residues = [0, 1, 3, 127, 128]!
+const modulus_bit_shifts = [u32(7), 60, 61, 120]!
+
 fn test_modular_powers_large_bases_power_of_two_moduli() {
 	exponent := big.integer_from_string('18446744073709551617')!
 	// The high bits do not affect a power-of-two remainder. Keep the base much
 	// larger than the modulus to exercise the mask-based reduction for both signs.
 	high := big.one_int.left_shift(600000)
-	for value in [0, 1, 3, 127, 128]! {
+	for value in large_base_residues {
 		residue := big.integer_from_int(value)
 		base := high + residue
 		negative_base := base.neg()
-		for bits in [u32(7), 60, 61, 120]! {
+		for bits in modulus_bit_shifts {
 			m := big.one_int.left_shift(bits)
 			// 2^64 + 1 = (2^64 - 1) + 2, with the reference reduced before powering.
 			expected := (residue.mod_pow(u64(0xffffffffffffffff), m) * residue * residue) % m
@@ -245,6 +255,8 @@ fn test_mod_inverse_negative_operands() {
 	}
 }
 
+const even_modulus_bases = [-10, -3, -2, 2, 3, 6, 10]!
+
 fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 	// mont_even combines a^e mod m1 (odd) and a^e mod 2^k (k > digit_bits here). When the
 	// odd residue is the larger one, their difference must be negated modulo 2^k with all
@@ -253,7 +265,7 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 	odd_factors := [big.integer_from_int(3), big.integer_from_int(97),
 		big.integer_from_string('1152921504606846977')!]!
 	powers_of_two := [u32(61), 99, 120, 121]!.map(big.one_int.left_shift(it))
-	for value in [-10, -3, -2, 2, 3, 6, 10]! {
+	for value in even_modulus_bases {
 		base := big.integer_from_int(value)
 		for exponent in exponents {
 			// Each factor has the same residue across all pairings with the other factors.
@@ -281,12 +293,14 @@ fn test_big_mod_pow_even_moduli_with_wide_power_of_two_factors() {
 	assert big.integer_from_int(-2).big_mod_pow(big.one_int.left_shift(60) + big.one_int, m)! == want
 }
 
+const power_of_two_moduli = [128, 256, 1024]!
+
 fn test_modular_power_large_positive_base_power_of_two() {
 	// 4096 hexadecimal f digits followed by 0003.
 	high := big.one_int.left_shift(4096 * 4) - big.one_int
 	base := high.left_shift(16) + big.three_int
 	exponent := big.integer_from_string('18446744073709551617')!
-	for modulus in [128, 256, 1024] {
+	for modulus in power_of_two_moduli {
 		m := big.integer_from_int(modulus)
 		want := big.integer_from_int(3).big_mod_pow(exponent, m)!
 		assert base.big_mod_pow(exponent, m)! == want
@@ -381,10 +395,12 @@ fn test_mersenne_composites() {
 	assert !parse('137438953471').is_probably_prime(20)
 }
 
+const perfect_square_roots = [u64(1000003), 1000033, 32416190071]!
+
 fn test_perfect_squares() {
 	// A perfect square admits no D with Jacobi(D / n) == -1, so the Lucas
 	// step has to terminate on its own rather than search forever.
-	for n in [u64(1000003), 1000033, 32416190071] {
+	for n in perfect_square_roots {
 		x := big.integer_from_u64(n)
 		assert !(x * x).is_probably_prime(20)
 	}
@@ -499,4 +515,25 @@ fn test_dividing_big_numbers() {
 	c := a / b
 	assert c.str() == '2'
 	assert c.bit_len() == 2
+}
+
+// radix_str_panic records in `messages` the message of the panic that radix_str raises, if any.
+fn radix_str_panic(value big.Integer, radix u32, mut messages []string) {
+	defer {
+		if msg := recover() {
+			messages << msg
+		}
+	}
+	_ := value.radix_str(radix)
+}
+
+fn test_radix_str_panics_on_an_unsupported_radix_instead_of_looping() {
+	five := big.integer_from_int(5)
+	for radix in [u32(1), 37, 100] {
+		mut messages := []string{}
+		radix_str_panic(five, radix, mut messages)
+		assert messages == ['math.big: Radix must be between 2 and 36 (inclusive)']
+	}
+	assert five.radix_str(0) == '0'
+	assert five.radix_str(36) == '5'
 }

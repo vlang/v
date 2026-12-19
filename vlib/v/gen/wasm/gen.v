@@ -152,6 +152,26 @@ fn (g &Gen) bits_intrinsic_source_sig_ok(f FnInfo, width int) bool {
 	return false
 }
 
+fn (g &Gen) sqrt_intrinsic_op(f FnInfo) u8 {
+	if f.name !in ['sqrt', 'sqrtf'] || g.vroot.len == 0 || f.file.len == 0
+		|| os.real_path(f.file) != os.real_path(os.join_path(g.vroot, 'vlib', 'math', 'sqrt.v')) {
+		return 0
+	}
+	node := g.a.nodes[int(f.node_id)]
+	expected := if f.name == 'sqrt' { 'f64' } else { 'f32' }
+	if node.kind != .fn_decl || node.is_static_type_method() || node.generic_params().len > 0
+		|| node.typ_text() != expected || f.params.len != 1 {
+		return 0
+	}
+	for i in 0 .. node.children_count {
+		child := g.a.child_node(&node, i)
+		if child.kind == .param && child.typ_text() == expected {
+			return if f.name == 'sqrt' { u8(0x9f) } else { u8(0x91) }
+		}
+	}
+	return 0
+}
+
 // WasmImport is a host function that V source declared with
 // `@[wasm_import_namespace]` on a body-less fn in a `.wasm.v` file. To the
 // checker and to SSA it is an ordinary C extern; resolving it into a real wasm
@@ -189,6 +209,14 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 	// SSA supplies its own runtime helpers. AST reachability includes C runtime
 	// implementations that are not dependencies of the selected WASM functions.
 	mut used := map[string]bool{}
+	// Integer operations and packed field copies become runtime calls in SSA,
+	// after the traversal of user function bodies. Keep the private helpers
+	// without adding them to the module's public exports.
+	for name, live in g.used_fns {
+		if live && (name.starts_with('v3_packed_') || name.starts_with('v3_multi_')) {
+			used[name] = true
+		}
+	}
 	mut module_init := map[string]string{}
 	mut main_fn := ''
 	mut source_modules := map[string]string{}
@@ -218,7 +246,12 @@ pub fn (mut g Gen) ssa_configuration() !SSAConfiguration {
 		key := qualified_fn_key(f.module, f.name)
 		exports[key] = g.explicit_export_fn_name(f) or { export_fn_name(f.module, f.name) }
 		used[key] = true
-		if f.module in ['bits', 'math.bits'] {
+		if f.module == 'math' {
+			op := g.sqrt_intrinsic_op(f)
+			if op != 0 {
+				bits_intrinsics[key] = op
+			}
+		} else if f.module in ['bits', 'math.bits'] {
 			op, width := bits_intrinsic_leaf_op(f.name)
 			if op != 0 && is_vlib_math_bits_file(f.file, g.vroot)
 				&& g.bits_intrinsic_source_sig_ok(f, width) {
@@ -627,6 +660,36 @@ fn (g &Gen) wasm_param_may_be_aggregate(t types.Type) bool {
 	return wasm_aggregate_param_ok(g.tc, t, 0)
 }
 
+fn wasm_map_key_ok(typ types.Type) bool {
+	return match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.String {
+			true
+		}
+		types.Alias {
+			wasm_map_key_ok(typ.base_type)
+		}
+		else {
+			false
+		}
+	}
+}
+
+fn wasm_type_is_map(typ types.Type) bool {
+	return match typ {
+		types.Map { true }
+		types.Alias { wasm_type_is_map(typ.base_type) }
+		else { false }
+	}
+}
+
+const wasm_param_array_types = [flat.source_type_id('[]int'), flat.source_type_id('[]i8'),
+	flat.source_type_id('[]i16'), flat.source_type_id('[]i32'), flat.source_type_id('[]i64'),
+	flat.source_type_id('[]u8'), flat.source_type_id('[]u16'), flat.source_type_id('[]u32'),
+	flat.source_type_id('[]u64'), flat.source_type_id('[]isize'), flat.source_type_id('[]uint'),
+	flat.source_type_id('[]f32'), flat.source_type_id('[]f64'), flat.source_type_id('[]bool'),
+	flat.source_type_id('[]char'), flat.source_type_id('[]rune'), flat.source_type_id('[]string')]
+
 fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) bool {
 	if depth > 8 {
 		return false
@@ -635,6 +698,9 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
 		types.String {
 			return true
+		}
+		types.ArrayFixed {
+			return typ.is_packed
 		}
 		types.Alias {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth)
@@ -651,6 +717,20 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		types.Pointer {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
 		}
+		// A dynamic array is a runtime header struct passed by pointer like any
+		// other aggregate. Only the single-dimension primitive element types
+		// that the driver admits for array literals lower in this backend.
+		types.Array {
+			return typ.source_type_id() in wasm_param_array_types
+		}
+		// A map is a runtime struct passed by pointer like any other aggregate.
+		// It lowers when its key is a scalar or a string, the keys the shared
+		// map runtime hashes, and its value lowers. Map-valued maps stay refused:
+		// assigning through them needs `map__get_and_set`, which has no body here.
+		types.Map {
+			return wasm_map_key_ok(*typ.key_type) && !wasm_type_is_map(*typ.value_type)
+				&& wasm_aggregate_param_ok(tc, *typ.value_type, depth + 1)
+		}
 		// An option or a result is a struct_t in SSA with a leading `ok`, so it
 		// travels the same way a struct does. Its payload decides whether the
 		// whole thing lowers, which is what makes `?int` and `!int` representable
@@ -660,6 +740,35 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		}
 		types.ResultType {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
+		}
+		// A multi return is a tuple returned through the same aggregate
+		// channel, so every component has to lower.
+		types.MultiReturn {
+			if typ.types.len == 0 {
+				return false
+			}
+			for component in typ.types {
+				if !wasm_aggregate_param_ok(tc, component, depth + 1) {
+					return false
+				}
+			}
+			return true
+		}
+		// A sum type is an aggregate payload plus a type index. Validate every
+		// variant the way struct fields are validated, so a sum type whose
+		// variant holds an unlifted type stays refused.
+		types.SumType {
+			variants := tc.sum_types.type_ids(typ.name_id) or { return false }
+			if variants.len == 0 {
+				return false
+			}
+			for variant in variants {
+				parsed := tc.parse_canonical_type_cached(variant)
+				if !wasm_aggregate_param_ok(tc, *parsed, depth + 1) {
+					return false
+				}
+			}
+			return true
 		}
 		else {
 			return false
@@ -2951,7 +3060,8 @@ fn prim_wtype(t_ types.Type) ?WType {
 			return if t.size == 32 { WType.f32 } else { WType.f64 }
 		}
 		if t.props.has(.integer) {
-			return if t.size == 64 { WType.i64 } else { WType.i32 }
+			if t.size > 64 { return none }
+			return if t.size > 32 { WType.i64 } else { WType.i32 }
 		}
 		if t.props.has(.boolean) {
 			return WType.i32

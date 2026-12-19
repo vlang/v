@@ -6,7 +6,12 @@ import v.pref
 
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
-	name := node.typ_text()
+	// The AST spells a `mut x T` parameter's type as `&T`.
+	name := if node.is_mut && node.typ_text().starts_with('&') {
+		node.typ_text()[1..]
+	} else {
+		node.typ_text()
+	}
 	if name.starts_with('&') {
 		record := g.record_type(node, name[1..])
 		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
@@ -38,13 +43,19 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			}
 			fixed_length = int(length)
 		}
-		element := g.scalar(node, name[end + 1..])!
-		if !element.is_integer() && element != .boolean {
-			return g.failure(node, 'only immutable arrays of scalar elements are supported')
+		mut element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
+		if !element.is_integer() && element != .boolean && !element.is_float() {
+			// Elements of other types are opaque: the length is modeled.
+			element = .opaque
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
 	}
-	return Parameter{ node: node_id, name: node.value, typ: g.scalar(node, name)! }
+	return Parameter{
+		node:      node_id
+		name:      node.value
+		typ:       g.scalar(node, name)!
+		enum_name: g.enum_key(node, name)
+	}
 }
 
 fn (g &Generator) array_sort(element Scalar) string {
@@ -60,6 +71,14 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		}
 		return bind_reference(parameter, value, mut state.bindings)
 	}
+	if parameter.typ == .opaque {
+		node := g.a.node(parameter.node)
+		file, _ := g.node_source(node)
+		return Value{
+			typ:       .opaque
+			type_name: type_key(g.modules[file], node.typ_text())
+		}
+	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)
@@ -69,9 +88,10 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
-		return Value{ term: symbol, typ: parameter.typ }
+		return Value{ term: symbol, typ: parameter.typ, enum_name: parameter.enum_name }
 	}
 	g.uses_arrays = true
+	if parameter.element_type.is_float() { g.uses_floats = true }
 	g.definitions << '(declare-fun ${symbol} () ${g.array_sort(parameter.element_type)})'
 	mut length := '(_ bv${parameter.fixed_length} ${g.word_bits})'
 	if parameter.fixed_length < 0 {
@@ -150,7 +170,9 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	if value.element_type == .opaque { return Value{ typ: .opaque } }
 	result := g.define(value.element_at(index_bits), value.element_type)
+	if value.element_type.is_float() { return result }
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -269,4 +291,22 @@ fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
 		g.minimum_bits(typ)
 	}
 	return Value{ term: term, typ: typ }
+}
+
+// array_shape returns the element type and fixed length (-1 for dynamic) of a
+// scalar array type such as `[]u8` or `[4]int`.
+fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
+	end := name.index(']') or { return g.failure(node, 'invalid array type') }
+	mut fixed_length := -1
+	if end > 1 {
+		length := strconv.parse_uint(name[1..end], 10, 31) or {
+			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+		}
+		fixed_length = int(length)
+	}
+	element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
+	if !element.is_integer() && element != .boolean && !element.is_float() {
+		return Scalar.opaque, fixed_length
+	}
+	return element, fixed_length
 }

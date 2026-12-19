@@ -55,7 +55,7 @@ pub fn getenv_opt(key string) ?string {
 // setenv sets the value of an environment variable with `name` to `value`.
 pub fn setenv(name string, value string, overwrite bool) int {
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_set(name, value, overwrite)
 		} $else {
 			return -1
@@ -84,7 +84,7 @@ pub fn setenv(name string, value string, overwrite bool) int {
 // unsetenv clears an environment variable with `name`.
 pub fn unsetenv(name string) int {
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_unset(name)
 		} $else {
 			return -1
@@ -110,7 +110,7 @@ pub fn environ() map[string]string {
 	// TODO how to declare Virtual C globals?
 	// const C.environ &&char
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_all()
 		}
 		$if linux {

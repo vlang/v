@@ -329,16 +329,21 @@ fn test_mailbox_names_travel_encoded() {
 	]
 }
 
+fn append_body(text string) []u8 {
+	// APPEND reads these static literals without modifying them.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_append_sends_the_message_as_a_literal() {
 	mut l := net.listen_tcp(.ip, '127.0.0.1:0')!
 	seen := chan string{cap: 64}
 	port, th := start(mut l, mock_greeting, seen)!
 
 	mut c := new_client(server: '127.0.0.1', port: port)!
-	body := 'Subject: hi\r\n\r\nThe body, with a } and a { in it.\r\n'.bytes()
-	c.append('Sent', ['\\Seen'], time.unix(1739577600), body)!
+	body := 'Subject: hi\r\n\r\nThe body, with a } and a { in it.\r\n'
+	c.append('Sent', ['\\Seen'], time.unix(1739577600), append_body(body))!
 	// A message with no flags and no date is the common case.
-	c.append('Sent', [], time.Time{}, 'x'.bytes())!
+	c.append('Sent', [], time.Time{}, append_body('x'))!
 	c.close()!
 	th.wait()
 	l.close() or {}
@@ -346,7 +351,7 @@ fn test_append_sends_the_message_as_a_literal() {
 	sent := drain(seen)
 	// The literal is reported by the mock inside angle brackets, so the whole
 	// command including the payload is visible here.
-	assert sent[0] == 'a0001 APPEND "Sent" (\\Seen) "15-Feb-2025 00:00:00 +0000" {${body.len}}<${body.bytestr()}>'
+	assert sent[0] == 'a0001 APPEND "Sent" (\\Seen) "15-Feb-2025 00:00:00 +0000" {${body.len}}<${body}>'
 	assert sent[1] == 'a0002 APPEND "Sent" {1}<x>'
 	assert sent[2] == 'a0003 LOGOUT'
 }
@@ -690,7 +695,7 @@ fn test_a_wrong_literal_continuation_tag_closes_the_transport() {
 	seen := chan string{cap: 64}
 	port, th := start(mut l, mock_greeting, seen)!
 	mut c := new_client(server: '127.0.0.1', port: port)!
-	c.append('BadTag', [], time.Time{}, 'body'.bytes()) or {
+	c.append('BadTag', [], time.Time{}, append_body('body')) or {
 		assert err.msg().contains('a9999')
 		assert !c.transport_open
 		assert !c.is_open
@@ -707,7 +712,7 @@ fn test_a_refused_literal_continuation_keeps_the_session_usable() {
 	seen := chan string{cap: 64}
 	port, th := start(mut l, mock_greeting, seen)!
 	mut c := new_client(server: '127.0.0.1', port: port)!
-	c.append('Reject', [], time.Time{}, 'body'.bytes()) or {
+	c.append('Reject', [], time.Time{}, append_body('body')) or {
 		assert err.msg().contains('append refused')
 		assert c.transport_open
 		assert c.is_open

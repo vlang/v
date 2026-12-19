@@ -418,9 +418,9 @@ fn win_volume_len(path string) int {
 
 // win_root_len returns the length of the leading part of `path` that has no
 // parent directory. That is the Windows volume, except for an extended length
-// UNC path (`\\?\UNC\server\share`): `win_volume_len` stops at the `\\?\UNC`
-// tag, which does not name a location, so the server and the share belong to
-// the root as well. Like `win_volume_len`, it is 0 outside Windows.
+// UNC path (`\\?\UNC\server\share`, `\\.\UNC\server\share`): `win_volume_len`
+// stops at the `UNC` tag, which does not name a location, so the server and the
+// share belong to the root as well. Like `win_volume_len`, it is 0 outside Windows.
 fn win_root_len(path string) int {
 	volume_len := win_volume_len(path)
 	if volume_len == 0 || !is_extended_unc_tag(path, volume_len) {
@@ -454,11 +454,32 @@ fn is_drive_relative_path(path string) bool {
 }
 
 // is_extended_unc_tag reports whether `win_volume_len` stopped at the `\\?\UNC`
-// tag that introduces the server and share of an extended length UNC path.
+// or `\\.\UNC` tag that introduces the server and share of a device UNC path.
 fn is_extended_unc_tag(path string, volume_len int) bool {
-	return volume_len == 7 && starts_w_slash_slash(path) && path[2] == qmark
-		&& is_slash(path[3]) && (path[4] == `U` || path[4] == `u`)
+	return volume_len == 7 && has_device_prefix(path) && (path[4] == `U` || path[4] == `u`)
 		&& (path[5] == `N` || path[5] == `n`) && (path[6] == `C` || path[6] == `c`)
+}
+
+// is_unc_tag_without_share reports whether the Windows `path` is a `\\?\UNC` or `\\.\UNC` tag
+// that a server and a share do not both follow, as in `\\?\UNC` or `\\?\UNC\server\`. Such a
+// path names no folder, but Windows opens the tag alone as the network redirector device, so
+// CreateDirectoryW can succeed for it without making anything.
+fn is_unc_tag_without_share(path string) bool {
+	volume_len := win_volume_len(path)
+	if !is_extended_unc_tag(path, volume_len) {
+		return false
+	}
+	mut names := 0
+	mut in_name := false
+	for c in path[volume_len..] {
+		if is_slash(c) {
+			in_name = false
+		} else if !in_name {
+			in_name = true
+			names++
+		}
+	}
+	return names < 2
 }
 
 fn is_slash(b u8) bool {
@@ -482,6 +503,39 @@ fn starts_w_slash_slash(path string) bool {
 
 fn is_drive_rooted(path string) bool {
 	return path.len >= 3 && has_drive_letter(path) && is_slash(path[2])
+}
+
+// has_device_prefix reports whether the Windows `path` starts with `\\?\` or `\\.\`,
+// spelled with either separator. It is false outside Windows.
+fn has_device_prefix(path string) bool {
+	$if !windows {
+		return false
+	}
+	return path.len > 3 && starts_w_slash_slash(path) && path[2] in [qmark, dot]
+		&& is_slash(path[3])
+}
+
+// real_path_keep_prefix is real_path, but a Windows `path` with a device prefix gives a path with
+// one. real_path drops it, and the rest can name another file.
+fn real_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_real_path(path)
+		}
+	}
+	return real_path(path)
+}
+
+// full_path_keep_prefix returns a spelling of a Windows `path` with a device prefix that names the
+// same file for every function in this module, without a separator at its end. It follows no links,
+// so a link can be deleted by it. Any other path is returned unchanged.
+fn full_path_keep_prefix(path string) string {
+	$if windows && !js {
+		if has_device_prefix(path) {
+			return win_device_full_path(path).trim_right('\\')
+		}
+	}
+	return path.clone()
 }
 
 // is_normal_path returns `true` if the given

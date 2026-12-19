@@ -77,12 +77,12 @@ fn test_project_unchecked_imported_entry_blocks_its_module_and_reachable_callers
 				is_dependency: true
 			},
 		], 64)!
-		assert program.functions == 1
+		// The blocked dependency is an abstract call: its `ensures` is not assumed.
+		assert program.functions == 2
 		assert program.obligations.len == 1
 		assert program.obligations[0].function_name == 'safe'
-		assert program.skipped.len == 1
-		assert program.skipped[0].function_name == 'client'
-		assert program.skipped[0].reason.contains('top-level execution')
+		assert !program.skipped.any(it.function_name == 'client')
+		assert program.obligations.all('helpers.value' !in it.dependencies)
 	}
 }
 
@@ -120,7 +120,7 @@ fn test_project_directives_in_one_file_block_the_whole_module() ! {
 	program := generate_sources([
 		SourceFile{
 			file:        'library/directives.v'
-			source:      'module library\n#flag -DVERIFY_MODULE_DIRECTIVE\n'
+			source:      'module library\n#flag -Dscalar=other_scalar\n'
 			module_name: 'library'
 		},
 		SourceFile{

@@ -17,7 +17,7 @@ struct TaskResult[T] {
 pub struct Task[T] {
 mut:
 	ctx       context.Context
-	cancel    context.CancelFn = unsafe { nil }
+	cancel    context.CancelFn = nil
 	result_ch chan TaskResult[T]
 	// Guards the one-shot wait contract. The result channel carries the actual
 	// value/error, so no additional shared result state is needed.
@@ -38,7 +38,7 @@ pub fn run[T](f TaskFn[T]) !&Task[T] {
 // and return. The result channel is buffered so f can publish its single result
 // even if the owner has not called wait() yet.
 pub fn run_with_context[T](parent context.Context, f TaskFn[T]) !&Task[T] {
-	if f == unsafe { nil } {
+	if f == nil {
 		return error(err_nil_job)
 	}
 	ctx, cancel := new_cancel_context(parent)

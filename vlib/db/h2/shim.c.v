@@ -57,7 +57,7 @@ pub mut:
 }
 
 fn c_exec(conn voidptr, query string, params []string, null_flags []bool, param_types []i64) !Result {
-	mut param_ptrs := []&char{len: params.len, init: unsafe { nil }}
+	mut param_ptrs := []&char{len: params.len, init: nil}
 	mut null_ints := []i64{len: params.len, init: 0}
 	mut type_ints := []i64{len: params.len, init: 0}
 	for i, p in params {

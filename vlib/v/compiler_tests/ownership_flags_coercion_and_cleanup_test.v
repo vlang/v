@@ -255,9 +255,9 @@ $compile_error("ownership flag selected the non-ownership file")
 
 fn test_toml_decode_with_ownership() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -293,18 +293,18 @@ fn main() {
 
 fn test_generic_ownership_implicit_reference_coercions() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_coercion_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_coercion_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_generic_coercion_input.v')
-	output := os.join_path(root, 'v3_generic_coercion_program')
+	source := os.join_path(root, 'v_generic_coercion_input.v')
+	output := os.join_path(root, 'v_generic_coercion_program')
 	os.write_file(source, "interface Matcher {
 \tfind() int
 }

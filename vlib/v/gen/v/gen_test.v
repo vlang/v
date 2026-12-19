@@ -8,7 +8,7 @@ import v.flat
 // parse_source parses `src` on its own and returns the flat AST plus the id of
 // its trailing `.file` node (the one carrying the top-level declarations).
 fn parse_source(name string, src string) (&flat.FlatAst, flat.NodeId) {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.is_fmt = true
@@ -50,7 +50,7 @@ fn vfmt_file_with_json_migration(path string) string {
 }
 
 fn vfmt_with_json_migration(name string, source string) string {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_json_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_json_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -60,7 +60,7 @@ fn vfmt_with_json_migration(name string, source string) string {
 
 // reparse_diagnostics reports how many parse diagnostics `src` produces.
 fn reparse_diagnostics(name string, src string, user_defines ...string) int {
-	path := os.join_path(os.temp_dir(), 'v3_vfmt_rp_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_vfmt_rp_${name}_${os.getpid()}.v')
 	os.write_file(path, src) or { panic(err) }
 	mut prefs := pref.new_preferences()
 	prefs.user_defines << user_defines
@@ -286,9 +286,23 @@ fn test_formatter_preserves_multiline_call_struct_arguments() {
 }
 
 fn test_formatter_keeps_generic_anonymous_return_layout() {
-	source := '@[comptime]\nfn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
+	source := 'comptime fn values[T]() type {\n\treturn struct {\n\t\titems []T\n\t}\n}\n'
 	out := vfmt('anon_struct_return', source)
 	assert out == source, out
+}
+
+fn test_formatter_keeps_comptime_fn_syntax() {
+	source := 'comptime fn word(bits int) type {\n\treturn u32\n}\n\npub comptime fn twice(x int) int {\n\treturn x * 2\n}\n\n@[inline]\ncomptime fn last[T](a []T) T {\n\treturn a[a.len - 1]\n}\n\ntype Word = \$word(32)\n\nstruct Packet {\n\tdata \$word(64)\n}\n\nconst x = \$twice(3) + \$last[int]([1, 2])\n'
+	out := vfmt('comptime_fn_syntax', source)
+	assert out == source, out
+}
+
+fn test_formatter_rewrites_comptime_attribute_to_keyword() {
+	source := '@[comptime]\nfn word() type {\n\treturn u32\n}\n\n@[comptime; inline]\npub fn twice(x int) int {\n\treturn x * 2\n}\n'
+	expected := 'comptime fn word() type {\n\treturn u32\n}\n\n@[inline]\npub comptime fn twice(x int) int {\n\treturn x * 2\n}\n'
+	out := vfmt('comptime_attribute_to_keyword', source)
+	assert out == expected, out
+	assert vfmt('comptime_attribute_to_keyword_twice', out) == out
 }
 
 fn test_formatter_keeps_anonymous_struct_generic_type_arguments() {
@@ -1049,7 +1063,7 @@ fn test_formatter_does_not_duplicate_a_conditional_import() {
 fn test_formatter_preserves_isreftype_spelling() {
 	source := 'fn check[T](value T) {\n\t_ = isreftype(T)\n\t_ = isreftype[T]()\n\t_ = isreftype(value)\n\t_ = isreftype(sizeof(T))\n}\n'
 	out := vfmt('isreftype_spelling', source)
-	assert !out.contains('__v3_isreftype'), out
+	assert !out.contains('__v_isreftype'), out
 	assert out.contains('isreftype(T)'), out
 	assert out.contains('isreftype[T]()'), out
 	assert out.contains('isreftype(value)'), out
@@ -2569,7 +2583,7 @@ fn test_formatter_does_not_imply_an_import_from_a_type_named_like_a_module() {
 // `thread` embed, which no longer compiles. A user attribute must not be mistaken for that parser
 // metadata either.
 fn test_formatter_keeps_a_field_named_like_its_type() {
-	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v3_embedded_field]\n}\n'
+	source := 'struct Base {\n\tid int\n}\n\nstruct Child {\n\tBase\n\tname string\n}\n\nstruct Named {\n\tthread thread\n}\n\nstruct AttributedNamed {\n\tthread thread @[__v_embedded_field]\n}\n'
 	out := vfmt('field_named_like_type', source)
 	assert out == source, out
 	assert vfmt('field_named_like_type_twice', out) == out
@@ -3292,4 +3306,16 @@ fn test_json_migration_expands_long_encode_calls() {
 	empty := 'import json\n\nfn reply() string {\n\treturn json.encode_pretty()\n}\n'
 	empty_out := vfmt_with_json_migration('encode_pretty_no_args', empty)
 	assert vfmt('encode_pretty_no_args_twice', empty_out) == empty_out, empty_out
+}
+
+fn test_formatter_preserves_comptime_block() {
+	source := 'fn main() {
+	text := $comptime {
+		n := 10
+		n.str()
+	}
+	assert text == $comptime { 10.str() }
+}
+'
+	assert vfmt('comptime_block', source) == source
 }

@@ -5,18 +5,18 @@ import v.tempname
 
 fn test_concrete_pointer_forwarded_to_interface_pointer_is_boxed_once() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_interface_pointer_forward_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_interface_pointer_forward_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	project := os.join_path(root, 'v3_interface_pointer_forward_project')
-	output := os.join_path(root, 'v3_interface_pointer_forward_program')
+	project := os.join_path(root, 'v_interface_pointer_forward_project')
+	output := os.join_path(root, 'v_interface_pointer_forward_program')
 	os.mkdir_all(os.join_path(project, 'matcher')) or { panic(err) }
 	os.mkdir_all(os.join_path(project, 'printer')) or { panic(err) }
 	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_forward' }\n") or {
@@ -163,14 +163,14 @@ fn check_contextual_enum_branch() {
 // optional wrapper has fields `ok`/`err`/`value`, not the base struct's fields.
 fn test_optional_field_runtime_default_is_none_cross_module() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_opt_default_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_opt_default_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	os.mkdir(os.join_path(root, 'ig'))!
@@ -226,18 +226,18 @@ fn main() {
 
 fn test_optional_guard_clears_only_moved_source_wrapper() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_optional_guard_move_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_optional_guard_move_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_optional_guard_move_input.v')
-	output := os.join_path(root, 'v3_optional_guard_move_program')
+	source := os.join_path(root, 'v_optional_guard_move_input.v')
+	output := os.join_path(root, 'v_optional_guard_move_program')
 	os.write_file(source, "interface Drop {
 mut:
 \tdrop()
@@ -576,18 +576,18 @@ fn main() {
 
 fn test_reassign_from_mut_parameter_return_does_not_drop_aliased_storage() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_mut_param_return_reassign_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_mut_param_return_reassign_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_mut_param_return_reassign_input.v')
-	output := os.join_path(root, 'v3_mut_param_return_reassign_program')
+	source := os.join_path(root, 'v_mut_param_return_reassign_input.v')
+	output := os.join_path(root, 'v_mut_param_return_reassign_program')
 	os.write_file(source, "struct Owned implements IClone {
 mut:
 	values []int
@@ -650,24 +650,24 @@ fn interface_pointer_args_compiler(work_dir string) string {
 			return interface_pointer_args_vexe
 		}
 	}
-	v3_bin := os.join_path(work_dir, 'v3') + $if windows { '.exe' } $else { '' }
+	v_bin := os.join_path(work_dir, 'v3') + $if windows { '.exe' } $else { '' }
 	build := os.exec([interface_pointer_args_vexe, '-gc', 'none', '-d', 'ownership', '-path',
-		'${interface_pointer_args_vlib_dir}' + '|@vlib|@vmodules', '-o', v3_bin,
+		'${interface_pointer_args_vlib_dir}' + '|@vlib|@vmodules', '-o', v_bin,
 		interface_pointer_args_v_src])
 	assert build.exit_code == 0, build.output
-	return v3_bin
+	return v_bin
 }
 
 fn test_interface_pointer_arguments_preserve_value_and_storage_types() {
-	work_dir := os.join_path(os.temp_dir(), 'v3_interface_pointer_args_${os.getpid()}')
+	work_dir := os.join_path(os.temp_dir(), 'v_interface_pointer_args_${os.getpid()}')
 	os.mkdir_all(work_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(work_dir) or {}
 	}
-	v3_bin := interface_pointer_args_compiler(work_dir)
+	v_bin := interface_pointer_args_compiler(work_dir)
 
 	// #28734: a value cast passed to &Iface must not gain an extra address-of.
-	interface_pointer_args_run(v3_bin, work_dir, 'value_cast', "interface Widget {
+	interface_pointer_args_run(v_bin, work_dir, 'value_cast', "interface Widget {
 	x int
 }
 
@@ -709,7 +709,7 @@ fn main() {
 ")
 
 	// #28733: the loop binding has &&Widget storage, but reads as &Widget.
-	interface_pointer_args_run(v3_bin, work_dir, 'mutable_pointer_loop', "interface Widget {
+	interface_pointer_args_run(v_bin, work_dir, 'mutable_pointer_loop', "interface Widget {
 mut:
 	draw()
 }
@@ -808,7 +808,7 @@ pub fn (mut window Window) arrange(n int) {
 ') or {
 		panic(err)
 	}
-	interface_pointer_args_run(v3_bin, work_dir, 'qualified', "module main
+	interface_pointer_args_run(v_bin, work_dir, 'qualified', "module main
 
 import widgets
 
@@ -830,7 +830,7 @@ fn main() {
 ")
 }
 
-fn interface_pointer_args_run(v3_bin string, work_dir string, name string, source string) {
+fn interface_pointer_args_run(v_bin string, work_dir string, name string, source string) {
 	project := os.join_path(work_dir, name)
 	os.mkdir_all(project) or { panic(err) }
 	os.write_file(os.join_path(project, 'v.mod'), "Module { name: 'interface_pointer_arguments' }\n") or {
@@ -839,7 +839,7 @@ fn interface_pointer_args_run(v3_bin string, work_dir string, name string, sourc
 	main_file := os.join_path(project, 'main.v')
 	os.write_file(main_file, source) or { panic(err) }
 	output := os.join_path(project, 'program')
-	compile := cmdexec.run_in_merged_with_env(v3_bin, ['-ownership', '-d', 'ownership', '-nocache',
+	compile := cmdexec.run_in_merged_with_env(v_bin, ['-ownership', '-d', 'ownership', '-nocache',
 		'-no-parallel', '-o', output, main_file], '', {
 		'VFLAGS': ''
 	})

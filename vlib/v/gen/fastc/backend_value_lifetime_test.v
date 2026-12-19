@@ -678,7 +678,10 @@ pub fn boxed(value Value) &Value {
 
 const backend_value_lifetime_sum_conversion_reference = r'module main
 import values
-fn copied(value values.Value) &values.Value { return &values.Value(value) }
+fn copied(value values.Value) &values.Value {
+    // Exercise the explicit copy cast on both backends.
+    return unsafe { &values.Value(value) }
+}
 fn direct() &values.Value { return &values.Value(values.Number{value: 42}) }
 fn check_sum_conversion_reference() {
     number := values.boxed(values.Number{value: 21})
@@ -1866,7 +1869,7 @@ fn main() {
 		FastcRemainingCase{'empty_fixed_pointer_array', r'module main
 struct Named { name string }
 fn main() {
- mut a := [4]&Named{}
+ mut a := unsafe { [4]&Named{} }
  assert a.len == 4
  for p in a { assert isnil(p) }
  a[0] = &Named{"first"}

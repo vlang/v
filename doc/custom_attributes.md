@@ -28,19 +28,19 @@ same schema count as the same type.
 
 ## Unknown attribute names
 
-An attribute that is neither a builtin nor a registered schema warns (warn-first migration,
-[vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
+An attribute that is neither a builtin nor a registered schema causes a compile error
+([vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
 
 ```text
-unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are deprecated;
+unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are not allowed;
 declare a schema with `@[attribute]` or drop the attribute.
 ```
 
-The suggestion appears when a same-named schema exists in another module (qualify it,
-`mod.Name`), or when a schema or builtin name is close (first letter shared, small edit
-distance). An attribute call `@[Name(args)]` warns once, on its name, never per argument.
+The checker suggests a qualified name when a schema with that name exists in another
+module. It also suggests close matches among schema and builtin names. An attribute call
+`@[Name(args)]` produces one error for the unknown name.
 
-Whole-string metadata such as `@['legacy']` does not warn. Independently written names,
+Whole-string metadata such as `@['legacy']` remains valid. Independently written names,
 such as `@[foo; foo_bar]`, are checked separately, even when one name prefixes another.
 
 Struct attributes such as `heap`, `minify`, and `autostr` are builtins and do not require schemas.

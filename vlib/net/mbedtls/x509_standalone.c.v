@@ -143,7 +143,7 @@ pub fn public_key_curve_is_secp256r1(pk &C.mbedtls_pk_context) bool {
 // explicitly accepts MBEDTLS_PK_ECDSA verification requests against an
 // MBEDTLS_PK_ECKEY-typed key, not assumed from the type names alone.
 pub fn verify_ecdsa_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, hash []u8, signature []u8) ! {
-	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, unsafe { nil }, pk, i32(md_alg), hash.data,
+	ret := C.mbedtls_pk_verify_ext(pk_type_ecdsa, nil, pk, i32(md_alg), hash.data,
 		uint(hash.len), signature.data, uint(signature.len))
 	if ret != 0 {
 		return error_with_code('net.mbedtls: ECDSA signature verification failed, mbedtls ret: ${ret}',
@@ -184,10 +184,11 @@ pub fn verify_rsa_pss_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, 
 // verify_certificate_chain validates `chain` (from build_certificate_chain)
 // against `ca_bundle_pem`, one or more trusted CA certificates concatenated
 // in PEM format, AND that `hostname` matches the leaf certificate's
-// SAN/CN. This mirrors SSLConnectConfig.verify's existing contract in this
-// same module: the caller supplies the trust anchor explicitly — there is
-// no OS trust-store lookup anywhere in this codebase today, for any TLS
-// client (HTTP/1.1, HTTP/2, or this QUIC path).
+// SAN/CN. An empty `ca_bundle_pem` selects the default trust store (the OS
+// store, or an application-installed fallback when the OS has none); it never
+// means "skip verification". An explicitly configured but empty CA input must
+// be rejected by the caller before reaching here, so that case stays
+// distinguishable from "not configured".
 //
 // `hostname` is passed straight through as mbedtls_x509_crt_verify's `cn`
 // parameter — mbedTLS itself does the SAN/CN matching (DNS names and IP
@@ -199,12 +200,13 @@ pub fn verify_rsa_pss_signature(pk &C.mbedtls_pk_context, md_alg MbedtlsMdType, 
 // any real certificate's SAN/CN, so a caller that forgets to supply a real
 // hostname fails closed instead of silently disabling verification.
 pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string, hostname string) ! {
+	trust_pem := if ca_bundle_pem == '' { default_ca_store()!.pem } else { ca_bundle_pem }
 	mut ca_chain := C.mbedtls_x509_crt{}
 	C.mbedtls_x509_crt_init(&ca_chain)
 	defer {
 		C.mbedtls_x509_crt_free(&ca_chain)
 	}
-	// ca_bundle_pem.str (not .bytes()): mbedtls_x509_crt_parse's PEM path
+	// trust_pem.str (not .bytes()): mbedtls_x509_crt_parse's PEM path
 	// needs a real NUL-terminated buffer (it scans for
 	// "-----BEGIN CERTIFICATE-----" and buf[buflen-1]=='\0'). A V string's
 	// own .str buffer is always NUL-terminated internally for C interop,
@@ -214,8 +216,8 @@ pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string,
 	// heap-buffer-overflow in mbedtls_x509_crt_parse). Matches every other
 	// PEM-parsing call site's own convention in this module
 	// (new_sslcerts_in_memory_with_rng et al., which all pass `<string>.str`).
-	parse_ret := C.mbedtls_x509_crt_parse(&ca_chain, ca_bundle_pem.str,
-		uint(ca_bundle_pem.len + 1))
+	parse_ret := C.mbedtls_x509_crt_parse(&ca_chain, trust_pem.str,
+		uint(trust_pem.len + 1))
 	// != 0, not < 0: for a PEM bundle specifically (unlike the DER path in
 	// build_certificate_chain), mbedtls_x509_crt_parse can return a
 	// POSITIVE count of certificates it failed to parse when others in the
@@ -229,8 +231,8 @@ pub fn verify_certificate_chain(chain &C.mbedtls_x509_crt, ca_bundle_pem string,
 	}
 
 	mut flags := u32(0)
-	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, unsafe { nil }, &char(hostname.str),
-		&flags, unsafe { nil }, unsafe { nil })
+	verify_ret := C.mbedtls_x509_crt_verify(chain, &ca_chain, nil, &char(hostname.str),
+		&flags, nil, nil)
 	if verify_ret != 0 {
 		return error_with_code('net.mbedtls: certificate chain verification failed, mbedtls ret: ${verify_ret}, flags: 0x${flags:x}',
 			verify_ret)

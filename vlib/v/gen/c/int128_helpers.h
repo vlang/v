@@ -590,7 +590,27 @@ static inline float __v_u128_to_f32(u128 a) {
 	bool guard;
 	bool sticky;
 	if (a.hi == 0) {
-		return (float)a.lo;
+		if ((a.lo >> 24) == 0) {
+			return (float)a.lo;
+		}
+		/* Round the low limb here too: some C compilers (TinyCC on Windows) convert a
+		 * u64 to float through double, which rounds twice at a midpoint. */
+		bits = 64;
+		{
+			u64 top = a.lo;
+			while ((top >> 63) == 0) {
+				top <<= 1;
+				bits--;
+			}
+		}
+		shift = bits - 24;
+		keep = a.lo >> shift;
+		guard = ((a.lo >> (shift - 1)) & 1) != 0;
+		sticky = (a.lo & ((((u64)1) << (shift - 1)) - 1)) != 0;
+		if (guard && (sticky || (keep & 1) != 0)) {
+			keep++;
+		}
+		return (float)__v_u128_scale_pow2((double)keep, shift);
 	}
 	/* The count of significant bits, 65 to 128 here, so that the top 24 of them
 	 * are the ones a float can hold. */

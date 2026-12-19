@@ -136,6 +136,16 @@ pub fn (s &Sfnt) table_data(tag string) []u8 {
 	return s.data[rec.offset..imin(rec.offset + rec.length, s.data.len)]
 }
 
+// table_span answers where the named table sits in data: its start and end
+// offsets, or 0, 0 when the font has no such table. Slicing data with them
+// right where the bytes are needed shares the font's buffer: under
+// -ownership the view table_data returns is copied first.
+pub fn (s &Sfnt) table_span(tag string) (int, int) {
+	rec := s.record(tag) or { return 0, 0 }
+	start := imin(rec.offset, s.data.len)
+	return start, imin(rec.offset + rec.length, s.data.len)
+}
+
 // table_reader returns a Reader positioned at the start of the named table.
 pub fn (s &Sfnt) table_reader(tag string) ?Reader {
 	rec := s.record(tag) or { return none }

@@ -18,9 +18,21 @@ fn (g &Generator) loop_binding(id flat.NodeId, state State) !string {
 	return key.value
 }
 
+// body_writes_whole reports whether a loop body may change the length of the
+// mutable array `name`. Element writes keep the length; appends, assignments
+// and field writes to the array may not.
+fn (g &Generator) body_writes_whole(body []flat.NodeId, name string) bool {
+	mut writes := map[string]bool{}
+	for id in body { g.loop_writes(id, mut writes) }
+	for key, _ in writes {
+		if key == name || key.starts_with('${name}.') { return true }
+	}
+	return false
+}
+
 // The C lowering may re-evaluate the upper bound on every iteration. Only
 // accept bounds whose values cannot change in the body.
-fn (g &Generator) stable_range_bound(id flat.NodeId, state State) !Value {
+fn (g &Generator) stable_range_bound(id flat.NodeId, body []flat.NodeId, state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .int_literal {
 		value := g.integer_literal(node, false)!
@@ -40,7 +52,8 @@ fn (g &Generator) stable_range_bound(id flat.NodeId, state State) !Value {
 		owner := g.a.child_node(node, 0)
 		if owner.kind == .ident && owner.children_count == 0 {
 			if binding := state.bindings[owner.value] {
-				if !binding.is_mut && binding.value.typ == .array {
+				if binding.value.typ == .array
+					&& (!binding.is_mut || !g.body_writes_whole(body, owner.value)) {
 					return Value{ typ: .integer, term: binding.value.length }
 				}
 			}
@@ -85,9 +98,9 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		|| int(low_id) >= g.a.nodes.len || int(high_id) >= g.a.nodes.len {
 		return g.failure(node, 'missing range bounds or unexpected value binding')
 	}
-	low := g.stable_range_bound(low_id, state)!
-	high := g.stable_range_bound(high_id, state)!
 	body := children[header..]
+	low := g.stable_range_bound(low_id, body, state)!
+	high := g.stable_range_bound(high_id, body, state)!
 	if g.a.node(low_id).kind == .int_literal && g.a.node(high_id).kind == .int_literal {
 		if high.literal_integer < low.literal_integer {
 			return g.failure(node, 'unsupported literal range bounds')

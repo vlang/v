@@ -9,8 +9,8 @@ import v.types
 import v.util
 import v.workers
 
-const comptime_unsupported_late_generic_call = '__v3_comptime_unsupported_late_generic_call'
-const comptime_method_selector_marker = '__v3_comptime_method_selector'
+const comptime_unsupported_late_generic_call = '__v_comptime_unsupported_late_generic_call'
+const comptime_method_selector_marker = '__v_comptime_method_selector'
 const comptime_int_literal_type_id = source_type_id('int literal')
 const comptime_float_literal_type_id = source_type_id('float literal')
 const comptime_typ_member_id = source_type_id('typ')
@@ -3333,7 +3333,7 @@ fn (t &Transformer) subst_method_param_cond(cond string, var_name string, method
 				"''"
 			} else {
 				// Missing slots must not accidentally match a real type such as `void`.
-				'__v3_missing_method_param_type'
+				'__v_missing_method_param_type'
 			}
 			result = result[..start] + replacement + result[member_end..]
 			offset = start + replacement.len
@@ -4258,14 +4258,14 @@ fn (mut t Transformer) clone_variant_subst_with_smartcast(id NodeId, var_name st
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		// The marker can share its loop-variable leaf with the discarded generic
 		// template. The marker itself is sufficient to recover the variant type
 		// after that leaf has been pruned.
 		if member := t.variant_type_member(t.first_child(node), var_name, true) {
 			target_id := t.variant_member_type(member, item)
 
-			return if node.value == '__v3_comptime_new' {
+			return if node.value == '__v_comptime_new' {
 				t.comptime_new_value(target_id)
 			} else {
 				t.comptime_zero_value(target_id)
@@ -5232,11 +5232,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if id < 0 { return id }
 	node := t.node_value(id)
 	if node.kind == .string_literal && node.children_count > 0
-		&& node.value in ['__v3_comptime_zero', '__v3_comptime_new'] {
+		&& node.value in ['__v_comptime_zero', '__v_comptime_new'] {
 		target := t.comptime_field_type_accessor(t.first_child(node), var_name, fm) or {
 			return t.clone_field_subst_children(node, var_name, fm, inner_vars)
 		}
-		return if node.value == '__v3_comptime_new' {
+		return if node.value == '__v_comptime_new' {
 			t.comptime_new_value(target)
 		} else {
 			t.comptime_zero_value(target)
@@ -5273,9 +5273,9 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	if node.kind == .call && node.children_count == 2 {
 		callee := t.first_child_node(node)
 		arg := t.a.child_node(node, 1)
-		if callee.kind == .ident && callee.value == '__v3_isreftype' && arg.kind == .ident
+		if callee.kind == .ident && callee.value == '__v_isreftype' && arg.kind == .ident
 			&& arg.value == var_name {
-			return t.make_call('__v3_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
+			return t.make_call('__v_isreftype', [t.make_sizeof_type(fm.comptime_typ)])
 		}
 	}
 	if node.kind == .ident && node.value == var_name { return t.make_field_data_literal(fm) }
@@ -6374,20 +6374,20 @@ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
 					}
 				}
 			} else {
+				needle := comptime_cond_operand(needle_text) or { return none }
 				if list.starts_with('[') && list.ends_with(']') {
-					needle := comptime_cond_list_operand(needle_text) or { return none }
 					mut rest := trimmed_transform_text(list[1..list.len - 1])
 					for rest.len > 0 {
 						comma := comptime_condition_top_level_index(rest, ',')
 						item := if comma >= 0 { rest[..comma] } else { rest }
-						value := comptime_cond_list_operand(item) or { return none }
+						value := comptime_cond_operand(item) or { return none }
 						found = found || value == needle
+							|| comptime_cond_integer_list_match(needle_text, item)
 							|| t.comptime_cond_enum_list_match(needle_text, item)
 						if comma < 0 { break }
 						rest = trimmed_transform_text(rest[comma + 1..])
 					}
 				} else {
-					needle := comptime_cond_operand(needle_text) or { return none }
 					value := comptime_cond_string_member(list) or { list }
 					if !comptime_cond_is_quoted_literal(value) { return none }
 					found = comptime_unquote(value).contains(needle)
@@ -6439,17 +6439,22 @@ fn (t &Transformer) comptime_cond_enum_list_match(needle_text string, item_text 
 	target := source_type_id(item.all_before_last('.'))
 	if target !in t.tc.enum_names { return false }
 	if needle.starts_with('.') { return true }
-	return t.normalize_type_alias(source_type_id(needle.all_before_last('.'))) == target
+	return t.comptime_normalize_type_alias_chain(source_type_id(needle.all_before_last('.'))) == target
 }
 
-// Compare integer list operands by value on both sides of `in`, keeping
-// quoted strings such as '0x10' distinct from '16'.
-fn comptime_cond_list_operand(operand string) ?string {
-	clean := comptime_condition_strip_outer_parens(trimmed_transform_text(operand))
-	if clean.len > 0 && (clean[0].is_digit() || clean[0] == `-`) && comptime_attribute_is_integer_literal(clean) {
-		return types.attribute_integer_decimal(clean) or { clean }
+// An equal magnitude must fit in four bits per digit of the shorter
+// spelling. Compare signs separately so unsigned maxima never equal -1.
+fn comptime_cond_integer_list_match(needle_text string, item_text string) bool {
+	left := comptime_condition_strip_outer_parens(trimmed_transform_text(needle_text))
+	right := comptime_condition_strip_outer_parens(trimmed_transform_text(item_text))
+	if left.len == 0 || right.len == 0 || (!left[0].is_digit() && left[0] != `-`)
+		|| (!right[0].is_digit() && right[0] != `-`) {
+		return false
 	}
-	return comptime_cond_operand(clean)
+	width := int_min(65535, 4 * int_min(left.len, right.len))
+	a := util.integer_bits(left.trim_string_left('-'), width, false) or { return false }
+	b := util.integer_bits(right.trim_string_left('-'), width, false) or { return false }
+	return a == b && (left.starts_with('-') == right.starts_with('-') || a.all(it == 0))
 }
 
 // comptime_cond_operand returns a comparison operand as the text to compare: a string

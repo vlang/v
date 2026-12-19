@@ -37,6 +37,7 @@ fn (typ Scalar) name() string {
 		.channel { 'channel' }
 		.worker { 'thread' }
 		.dictionary { 'map' }
+		.opaque { 'unmodeled value' }
 		.void { 'void' }
 	}
 }
@@ -69,11 +70,10 @@ fn (g &Generator) resize(term string, source Scalar, target Scalar) string {
 fn (g &Generator) stored_value(value Value) Value {
 	return Value{
 		...value
-		term:            g.resize(value.term, g.actual_type(value), value.typ)
-		is_literal:      false
-		literal_atom:    false
-		promoted:        false
-		arithmetic_root: false
+		term:         g.resize(value.term, g.actual_type(value), value.typ)
+		is_literal:   false
+		literal_atom: false
+		promoted:     false
 	}
 }
 
@@ -88,7 +88,7 @@ fn (g &Generator) widen_operand(value Value, target Scalar) Value {
 	return Value{ term: g.resize(value.term, g.actual_type(value), target), typ: target }
 }
 
-fn (mut g Generator) define_promoted(term string, typ Scalar, arithmetic_root bool) Value {
+fn (mut g Generator) define_promoted(term string, typ Scalar) Value {
 	value := g.define(term, .signed32)
-	return Value{ ...value, typ: typ, promoted: true, arithmetic_root: arithmetic_root }
+	return Value{ ...value, typ: typ, promoted: true }
 }

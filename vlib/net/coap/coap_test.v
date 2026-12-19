@@ -3,6 +3,11 @@ module coap
 import net
 import time
 
+fn literal_payload(text string) []u8 {
+	// Only borrow static literals. Messages retain the view until encoding copies it.
+	return unsafe { text.str.vbytes(text.len) }
+}
+
 fn test_encode_golden_get() {
 	m := Message{
 		msg_type:   .con
@@ -30,7 +35,7 @@ fn test_roundtrip_with_payload() {
 		message_id: 7
 		token:      [u8(0xaa), 0xbb, 0xcc, 0xdd]
 		options:    [uint_option(opt_content_format, u32(format_application_json))]
-		payload:    '{"t":21.5}'.bytes()
+		payload:    literal_payload('{"t":21.5}')
 	}
 	decoded := decode(m.encode() or { panic(err) }) or { panic(err) }
 	assert decoded.msg_type == .non
@@ -103,7 +108,7 @@ fn test_decode_rejects_malformed() {
 
 fn handle(request Message, _addr net.Addr) Message {
 	return match request.uri_path() {
-		'/hello' { response(code_content, 'world'.bytes(), ?u16(format_text_plain)) }
+		'/hello' { response(code_content, literal_payload('world'), ?u16(format_text_plain)) }
 		'/echo' {
 			match request.code {
 				code_post { response(code_changed, request.payload, request.content_format()) }
@@ -136,12 +141,13 @@ fn test_client_server_loopback() ! {
 	}
 	hello := client.get('/hello')!
 	assert hello.code == code_content
-	assert hello.payload == 'world'.bytes()
+	assert hello.payload == literal_payload('world')
 	assert hello.content_format() or { 0 } == format_text_plain
 
-	echoed := client.post('/echo', 'ping'.bytes(), ?u16(format_text_plain))!
+	ping := literal_payload('ping')
+	echoed := client.post('/echo', ping, ?u16(format_text_plain))!
 	assert echoed.code == code_changed
-	assert echoed.payload == 'ping'.bytes()
+	assert echoed.payload == ping
 
 	missing := client.get('/missing')!
 	assert missing.code == code_not_found
@@ -221,7 +227,7 @@ fn test_empty_ack_and_reset_match_by_message_id() ! {
 fn observe_handler(request Message, _addr net.Addr) Message {
 	match request.uri_path() {
 		'/temp' {
-			return response(code_content, '21.5'.bytes(), ?u16(format_text_plain))
+			return response(code_content, literal_payload('21.5'), ?u16(format_text_plain))
 		}
 		else {
 			return response(code_not_found, []u8{}, none)
@@ -277,8 +283,8 @@ fn test_observe_notifications_and_cancel() ! {
 		}
 	})!
 	assert ts.server.observer_count('/temp') == 1
-	assert ts.server.notify('/temp', '22.0'.bytes(), ?u16(format_text_plain))! == 1
-	assert ts.server.notify('/temp', '23.0'.bytes(), ?u16(format_text_plain))! == 1
+	assert ts.server.notify('/temp', literal_payload('22.0'), ?u16(format_text_plain))! == 1
+	assert ts.server.notify('/temp', literal_payload('23.0'), ?u16(format_text_plain))! == 1
 	first := <-notifications
 	second := <-notifications
 	assert first.payload == '22.0'
@@ -296,7 +302,7 @@ fn test_observe_notifications_and_cancel() ! {
 	}
 	handle.cancel()!
 	assert ts.server.observer_count('/temp') == 0
-	assert ts.server.notify('/temp', '24.0'.bytes(), none)! == 0
+	assert ts.server.notify('/temp', literal_payload('24.0'), none)! == 0
 	select {
 		late := <-notifications {
 			_ = late
@@ -500,7 +506,7 @@ fn test_mismatched_block1_rejected() ! {
 		message_id: 2
 		token:      [u8(1)]
 		options:    options
-		payload:    'abc'.bytes()
+		payload:    literal_payload('abc')
 	}
 	resp := exchange_on(mut conn, request, time.second, 2, true)!
 	assert resp.code == code_request_entity_incomplete

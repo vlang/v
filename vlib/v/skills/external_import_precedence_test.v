@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_external_dependency_imports_stdlib_despite_project_shadow() {
-	root := os.join_path(os.vtmp_dir(), 'v3_external_import_scope_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_external_import_scope_${tempname.unique_token()}')
 	previous_modules := os.getenv_opt('VMODULES')
 	defer {
 		if value := previous_modules {

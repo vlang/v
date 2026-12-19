@@ -5,6 +5,10 @@ The compiler reports allocation sites with the root function, call chain, and so
 Checks run during ordinary compilation and `-check`, including instantiated generic functions.
 Allocations in startup code or unrelated functions do not violate the contract.
 
+For functions that need to allocate, [mandatory allocator contexts](allocator-contexts.md)
+declare the required allocator with `@[allocator]`. Build with `-explicit-alloc` to apply
+strict allocation checks to application functions without such a context.
+
 ```v
 @[noalloc]
 fn factorial(n int) int {

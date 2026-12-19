@@ -98,7 +98,7 @@ fn generate_region_c(source string, jobs string, percent string) (string, int) {
 // which then lowers more functions than with regions of the normal size, and that the generated C
 // is the same as from a one-job build, which lowers every function in source order on one thread.
 fn test_functions_that_do_not_fit_their_region_are_lowered_after_the_join() {
-	root := os.join_path(os.vtmp_dir(), 'v3_shared_region_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_shared_region_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	uniform := os.join_path(root, 'uniform.v')

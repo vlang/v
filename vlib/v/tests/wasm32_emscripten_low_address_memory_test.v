@@ -46,6 +46,7 @@ true
 // v_install_segfault_handler is referenced by V's C output but defined in a
 // helper file that is not part of it; weak, so a real definition wins.
 const stub_source = '__attribute__((weak)) void v_install_segfault_handler(void* fallback, void* main_argv) {}
+__attribute__((weak)) void v_segfault_set_printing_backtrace(int active) {}
 '
 
 fn testsuite_begin() {

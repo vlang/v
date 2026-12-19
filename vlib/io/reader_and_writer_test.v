@@ -616,8 +616,10 @@ fn test_tee_reader_rejects_short_writes() {
 	}
 }
 
+const test_invalid_reader_counts = [-1, 5]!
+
 fn test_reader_combinators_reject_invalid_counts() {
-	for count in [-1, 5] {
+	for count in test_invalid_reader_counts {
 		mut buf := []u8{len: 4}
 		mut limited := limited_reader(&OpsCountReader{ count: count }, 2)
 		mut section := section_reader(&OpsCountReader{ count: count }, 2)
@@ -714,15 +716,15 @@ fn test_seeker_with_os_file() {
 	assert buf == [u8(`e`)]
 }
 
-struct StringReader {
+struct TestStringReader {
 	data []u8
 mut:
 	place int
 }
 
-fn (mut s StringReader) read(mut buf []u8) !int {
+fn (mut s TestStringReader) read(mut buf []u8) !int {
 	$if debug {
-		eprintln('>>>> StringReader.read output buf.len: ${buf.len}')
+		eprintln('>>>> TestStringReader.read output buf.len: ${buf.len}')
 	}
 	// An exhausted input returns zero bytes to exercise the buffered reader's retries.
 	read := copy_bytes(mut buf, s.data[s.place..])
@@ -731,7 +733,7 @@ fn (mut s StringReader) read(mut buf []u8) !int {
 }
 
 fn read_one_byte_at_a_time(data []u8, capacity int, mut buf []u8, mut res []u8) {
-	mut stream := new_buffered_reader(reader: StringReader{ data: data }, cap: capacity)
+	mut stream := new_buffered_reader(reader: TestStringReader{ data: data }, cap: capacity)
 
 	mut i := 0
 	for {
@@ -762,7 +764,7 @@ pub fn test_reading_from_a_string() {
 pub fn test_buffered_reader_readline() {
 	text := 'hello\nworld'
 	want := text.split_into_lines()
-	mut stream := new_buffered_reader(reader: StringReader{ data: text.bytes() }, cap: 32)
+	mut stream := new_buffered_reader(reader: TestStringReader{ data: text.bytes() }, cap: 32)
 	mut i := 0
 	for {
 		line := stream.read_line() or {
@@ -1588,9 +1590,12 @@ fn test_byte_buffer_compact_and_rewind() {
 	assert b.remaining() == 0 && b.len() == 0
 }
 
+const test_buffer_widths = [1, 2, 4, 8]!
+const test_underflow_lengths = [-1, 2147483647, 3]!
+
 fn test_byte_buffer_underflow_does_not_consume() {
 	mut b := new_byte_buffer(0)
-	for width in [1, 2, 4, 8] {
+	for width in test_buffer_widths {
 		if _ := b.get_bytes(width) {
 			assert false
 		} else {
@@ -1621,7 +1626,7 @@ fn test_byte_buffer_underflow_does_not_consume() {
 	}
 	b.put_bytes([u8(1), 2, 3])
 	assert b.get_u8()! == 1
-	for n in [-1, 2147483647, 3] {
+	for n in test_underflow_lengths {
 		if _ := b.get_bytes(n) {
 			assert false, 'must reject ${n}'
 		} else {
@@ -1846,8 +1851,10 @@ fn test_copy_n_multiple_buffers_and_source_remainder() {
 	assert rest == data[n..]
 }
 
+const test_nonpositive_copy_limits = [i64(0), -1]!
+
 fn test_copy_n_nonpositive_is_noop() {
-	for n in [i64(0), -1]! {
+	for n in test_nonpositive_copy_limits {
 		mut src := MemReader{ data: copy_fixture_bytes('abc') }
 		mut dst := MemWriter{}
 		assert copy_n(mut dst, mut src, n)! == 0
@@ -1895,9 +1902,11 @@ fn (mut r CopyCountReader) read(mut _buf []u8) !int {
 	return r.count
 }
 
+const test_invalid_copy_read_counts = [-1, 32 * 1024 + 1]!
+
 fn test_copy_rejects_invalid_read_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 32 * 1024 + 1] {
+		for count in test_invalid_copy_read_counts {
 			mut src := CopyCountReader{ count: count }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1945,9 +1954,11 @@ fn (mut w CopyCountWriter) write(_buf []u8) !int {
 	return w.count
 }
 
+const test_invalid_copy_write_counts = [-1, 0, 5]!
+
 fn test_copy_rejects_invalid_write_counts() {
 	for variant in 0 .. 3 {
-		for count in [-1, 0, 5]! {
+		for count in test_invalid_copy_write_counts {
 			mut src := MemReader{ data: copy_fixture_bytes('abcd') }
 			mut dst := CopyCountWriter{ count: count }
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1975,9 +1986,11 @@ fn (mut r CopyErrorReader) read(mut buf []u8) !int {
 	return error_with_code('copy reader failure', 91)
 }
 
+const test_immediate_errors = [true, false]!
+
 fn test_copy_preserves_reader_errors() {
 	for variant in 0 .. 3 {
-		for immediate in [true, false] {
+		for immediate in test_immediate_errors {
 			mut src := CopyErrorReader{ immediate: immediate }
 			mut dst := MemWriter{}
 			if _ := run_copy_variant(variant, mut dst, mut src) {
@@ -1986,7 +1999,8 @@ fn test_copy_preserves_reader_errors() {
 				assert err.msg() == 'copy reader failure'
 				assert err.code() == 91
 			}
-			assert dst.data.bytestr() == if immediate { '' } else { 'ab' }
+			expected := if immediate { '' } else { 'ab' }
+			assert dst.data == copy_fixture_bytes(expected)
 		}
 	}
 }
@@ -1996,7 +2010,7 @@ fn test_cp_preserves_reader_error() {
 	mut dst := MemWriter{}
 	cp(mut src, mut dst) or {
 		assert err.code() == 91
-		assert dst.data.bytestr() == 'ab'
+		assert dst.data == copy_fixture_bytes('ab')
 		return
 	}
 	assert false, 'reader error must propagate'
@@ -2275,8 +2289,10 @@ fn pipe_test_read_until_close(r &PipeReader, started chan bool, done chan string
 	}
 }
 
+const test_reader_close_modes = [false, true]!
+
 fn test_pipe_close_wakes_all_readers() {
-	for close_reader in [false, true] {
+	for close_reader in test_reader_close_modes {
 		r, w := pipe()
 		started := chan bool{cap: 2}
 		done := chan string{cap: 2}
@@ -2336,4 +2352,162 @@ fn test_pipe_empty_operations_are_noops() {
 	w.close()
 	assert r.read(mut empty)! == 0
 	assert w.write(empty)! == 0
+}
+
+fn test_string_reader() {
+	mut r := new_string_reader('hello')
+	mut buf := []u8{len: 3}
+	n := r.read(mut buf) or { 0 }
+	assert n == 3
+	assert buf.bytestr() == 'hel'
+	assert r.len() == 2
+	r.reset('world')
+	assert r.len() == 5
+}
+
+fn test_string_reader_returns_eof_when_exhausted() {
+	mut r := new_string_reader('ab')
+	mut buf := []u8{len: 1}
+	assert r.read(mut buf)! == 1
+	assert buf[0] == `a`
+	assert r.read(mut buf)! == 1
+	assert buf[0] == `b`
+	r.read(mut buf) or {
+		assert err is Eof
+		return
+	}
+	assert false, 'expected Eof after StringReader is exhausted'
+}
+
+fn test_string_reader_composes_with_multi_reader_and_read_all() {
+	mut m := multi_reader([Reader(new_string_reader('a')), Reader(new_string_reader('b'))])
+	data := read_all(ReadAllConfig{ reader: m })!
+	assert data.bytestr() == 'ab'
+}
+
+fn test_empty_read_is_a_noop_for_every_reader() {
+	mut empty := []u8{}
+	mut limited := limited_reader(new_string_reader('abc'), 2)
+	assert limited.read(mut empty)! == 0
+	mut limited_buf := []u8{len: 2}
+	assert limited.read(mut limited_buf)! == 2
+	assert limited_buf == expected_bytes('ab')
+
+	mut multi := multi_reader([Reader(new_string_reader('abc'))])
+	assert multi.read(mut empty)! == 0
+	mut multi_buf := []u8{len: 2}
+	assert multi.read(mut multi_buf)! == 2
+	assert multi_buf == expected_bytes('ab')
+
+	mut str_reader := new_string_reader('abc')
+	assert str_reader.read(mut empty)! == 0
+	assert str_reader.len() == 3
+
+	mut section := section_reader(new_string_reader('abc'), 2)
+	assert section.read(mut empty)! == 0
+	mut section_buf := []u8{len: 2}
+	assert section.read(mut section_buf)! == 2
+	assert section_buf == expected_bytes('ab')
+
+	mut buffered := new_array_buffered_reader(copy_fixture_bytes('abc'), 4)
+	defer { buffered.free() }
+	assert buffered.read(mut empty)! == 0
+	assert buffered.buffered() == 0
+}
+
+fn test_peek_returns_only_buffer_capacity() {
+	mut br := new_array_buffered_reader(copy_fixture_bytes('abcdefgh'), 4)
+	defer { br.free() }
+	// Asking for more than the buffer can hold returns what fits, not an error.
+	assert br.peek(6)! == expected_bytes('abcd')
+	assert br.buffered() == 4
+}
+
+fn test_buffered_read_byte_after_end_of_stream() {
+	mut br := new_array_buffered_reader(copy_fixture_bytes('x'), 4)
+	defer { br.free() }
+	assert br.read_byte()! == `x`
+	br.read_byte() or { assert err is Eof }
+	// The stream is already known to be over; a later attempt must report Eof
+	// again instead of trying to refill forever.
+	br.read_byte() or { assert err is Eof }
+	assert br.end_of_stream()
+}
+
+fn test_read_line_limit_error_message() {
+	mut br := new_array_buffered_reader(copy_fixture_bytes('12345'), 8)
+	defer { br.free() }
+	if _ := br.read_line(max_len: 4) {
+		assert false, 'read_line accepted a line above max_len'
+	} else {
+		assert err is ReadLineLimitError
+		assert err.msg() == 'io.BufferedReader.read_line: line exceeds the configured maximum length'
+	}
+}
+
+fn test_buffered_writer_flush_empty_buffer_is_noop() {
+	mut aw := ArrayWriter{}
+	mut bw := new_buffered_writer(writer: &aw, cap: 4)!
+	bw.flush()!
+	assert aw.result.len == 0
+	assert bw.buffered() == 0
+	assert bw.available() == 4
+}
+
+fn test_flush_rejects_zero_progress_writer() {
+	mut zw := ZeroProgressWriter{}
+	mut bw := new_buffered_writer(writer: &zw, cap: 4)!
+	assert bw.write(copy_fixture_bytes('abc'))! == 3
+	if _ := bw.flush() {
+		assert false, 'flush must reject a writer that makes no progress'
+	} else {
+		assert err.msg() == 'writer returned an invalid number of bytes while flushing'
+	}
+	// Nothing was accepted, so the data stays buffered.
+	assert bw.buffered() == 3
+}
+
+fn test_byte_buffer_compact_without_consumed_bytes_is_noop() {
+	mut b := new_byte_buffer(4)
+	b.put_bytes(expected_bytes('abc'))
+	b.compact()
+	assert b.len() == 3
+	assert b.remaining() == 3
+	assert b.get_bytes(3)! == expected_bytes('abc')
+}
+
+fn test_not_expected_reports_cause_and_code() {
+	err := NotExpected{
+		cause: 'boom'
+		code:  7
+	}
+	assert err.msg() == 'boom'
+	assert err.code() == 7
+}
+
+struct GrowThenZeroReader {
+	data []u8
+mut:
+	pos int
+}
+
+fn (mut r GrowThenZeroReader) read(mut buf []u8) !int {
+	if r.pos >= r.data.len {
+		return 0
+	}
+	n := copy_bytes(mut buf, r.data[r.pos..])
+	r.pos += n
+	return n
+}
+
+fn test_read_any_grows_buffer_and_stops_on_zero_read() {
+	// 10250 bytes: the first read fills the initial 10240 byte buffer, so
+	// read_any has to grow it before the trailing bytes can be read.
+	data := 'ab'.repeat(5_125).bytes()
+	mut r := GrowThenZeroReader{
+		data: data
+	}
+	res := read_any(mut r)!
+	assert res.len == data.len
+	assert res == data
 }

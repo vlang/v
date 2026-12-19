@@ -177,7 +177,7 @@ fn test_mbedtls_ssl_listener_infers_hostname_family() ! {
 		defer {
 			listener.shutdown() or {}
 		}
-		family := net.addr_from_socket_handle(listener.server_fd.fd).family()
+		family := net.addr_from_socket_handle(listener.server_fd.fd)!.family()
 		assert addrs.any(it.family() == family)
 	}
 }
@@ -204,7 +204,9 @@ fn test_system_ca_file_prefers_ssl_cert_file() {
 	defer {
 		os.unsetenv('SSL_CERT_FILE')
 	}
-	assert system_ca_file() == ca_path
+	probe := probe_system_ca_store()
+	assert probe.state == .available
+	assert probe.path == ca_path
 }
 
 fn test_validate_without_verify_uses_the_system_ca_bundle() ! {
@@ -220,7 +222,7 @@ fn test_validate_without_verify_uses_the_system_ca_bundle() ! {
 		defer {
 			listener.shutdown() or {}
 		}
-		port := net.addr_from_socket_handle(listener.server_fd.fd).port()!
+		port := net.addr_from_socket_handle(listener.server_fd.fd)!.port()!
 		server := spawn fn [mut listener] () {
 			mut conn := listener.accept() or { return }
 			conn.shutdown() or {}

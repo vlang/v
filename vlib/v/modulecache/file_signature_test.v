@@ -5,7 +5,7 @@ import time
 import v.util
 
 fn test_file_signature_preserves_content_hash_across_partial_chunks() ! {
-	root := os.join_path(os.vtmp_dir(), 'v3_file_signature_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_file_signature_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'input.bin')
@@ -58,7 +58,7 @@ fn test_a_source_changed_during_the_build_is_not_published() ! {
 }
 
 fn test_file_hash_memo_reuses_hashes_until_the_file_changes() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_file_hashes_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_file_hashes_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -88,7 +88,7 @@ fn test_file_hash_memo_reuses_hashes_until_the_file_changes() {
 }
 
 fn test_file_hash_memo_skips_files_modified_during_the_build() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_recent_hashes_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_recent_hashes_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -120,7 +120,7 @@ fn test_build_start_time_is_one_time_for_all_threads() {
 }
 
 fn test_file_hash_memo_reads_only_the_shards_of_the_files_it_hashes() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_hash_shards_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_hash_shards_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'one'))!
 	os.mkdir_all(os.join_path(dir, 'two'))!
 	defer {
@@ -152,7 +152,7 @@ fn test_file_hash_memo_reads_only_the_shards_of_the_files_it_hashes() {
 
 fn test_file_hash_memo_survives_nested_prealloc_scopes() ! {
 	$if prealloc {
-		dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_scoped_hashes_${os.getpid()}')
+		dir := os.join_path(os.vtmp_dir(), 'v_modulecache_scoped_hashes_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		g_file_hash_memo = unsafe { nil }
@@ -185,7 +185,7 @@ fn test_file_metadata_signature_is_scoped_to_compiler_build() {
 // Only the change time still moves (restoring the time is itself a change), so
 // the signature must include it.
 fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_restored_mtime_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_restored_mtime_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -217,7 +217,7 @@ fn test_file_metadata_signature_sees_an_edit_behind_a_restored_mtime() {
 // The metadata of a file that changed moments ago can stay the same through another change, within
 // one step of the clock that the file system uses.
 fn test_settled_file_metadata_is_only_there_for_files_that_changed_a_while_ago() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_settled_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_settled_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -238,7 +238,7 @@ fn test_settled_file_metadata_is_only_there_for_files_that_changed_a_while_ago()
 }
 
 fn test_file_unchanged_since_compares_the_last_change() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_modulecache_unchanged_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_modulecache_unchanged_${os.getpid()}')
 	os.mkdir_all(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -276,7 +276,7 @@ fn test_paths_unchanged_since_sees_a_directory_or_link_that_was_replaced() {
 	$if !linux && !macos {
 		return
 	}
-	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v3_modulecache_paths_${os.getpid()}')
+	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v_modulecache_paths_${os.getpid()}')
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -366,7 +366,7 @@ fn test_paths_unchanged_since_accepts_a_known_directory_with_new_files() {
 	$if !linux && !macos {
 		return
 	}
-	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v3_modulecache_known_${os.getpid()}')
+	dir := os.join_path(os.real_path(os.vtmp_dir()), 'v_modulecache_known_${os.getpid()}')
 	defer {
 		os.rmdir_all(dir) or {}
 	}
@@ -455,7 +455,7 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 	helper_dir := os.join_path(@VEXEROOT, 'vlib', 'v', 'modulecache')
 
 	cc := os.find_abs_path_of_executable('cc') or { return }
-	temp_dir := os.join_path(os.temp_dir(), 'v3_modulecache_file_metadata_${os.getpid()}')
+	temp_dir := os.join_path(os.temp_dir(), 'v_modulecache_file_metadata_${os.getpid()}')
 	os.mkdir_all(temp_dir) or { panic(err) }
 	defer {
 		os.rmdir_all(temp_dir) or {}
@@ -474,7 +474,7 @@ fn test_file_metadata_helper_uses_generated_u64_abi() {
 #undef __OpenBSD__
 #undef __NetBSD__
 #undef __DragonFly__
-#define v3_modulecache_file_metadata v3_modulecache_file_metadata_fallback
+#define v_modulecache_file_metadata v_modulecache_file_metadata_fallback
 #include "file_metadata.c"
 ')!
 
@@ -486,8 +486,8 @@ ${alias}
 // Match the bodyless V binding in a separate translation unit.
 typedef int metadata_reader(const char *, int, u64 *, u64 *, u64 *, u64 *,
     u64 *, u64 *, u64 *);
-extern metadata_reader v3_modulecache_file_metadata;
-extern metadata_reader v3_modulecache_file_metadata_fallback;
+extern metadata_reader v_modulecache_file_metadata;
+extern metadata_reader v_modulecache_file_metadata_fallback;
 
 static int check_metadata(metadata_reader *read_metadata, int supported) {
 	u64 device = 0;
@@ -514,8 +514,8 @@ int check_${alias_index}(void) {
 #else
     int fallback_supported = 0;
 #endif
-    int native = check_metadata(v3_modulecache_file_metadata, native_supported);
-    int fallback = check_metadata(v3_modulecache_file_metadata_fallback, fallback_supported);
+    int native = check_metadata(v_modulecache_file_metadata, native_supported);
+    int fallback = check_metadata(v_modulecache_file_metadata_fallback, fallback_supported);
     return native ? 1 : fallback ? 2 : 0;
 }
 '

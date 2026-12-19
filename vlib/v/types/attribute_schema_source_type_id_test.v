@@ -85,6 +85,9 @@ fn test_attribute_array_integer_bounds() {
 	assert !attribute_integer_outside_range('0x10000000000000000', unsigned)
 	assert attribute_integer_outside_range('0x100000000000000000000000000000000', unsigned)
 	assert attribute_integer_outside_range('-1', unsigned)
+	assert !attribute_integer_outside_range('-18446744073709551616', IntegerTypeRange{ bits: 65 })
+	assert attribute_integer_outside_range('18446744073709551616', IntegerTypeRange{ bits: 65 })
+	assert !attribute_integer_outside_range('0x1' + '0'.repeat(64), IntegerTypeRange{ bits: 257, is_unsigned: true })
 }
 
 fn test_attribute_schema_enum_id_keeps_written_module_and_short_lookup_order() {

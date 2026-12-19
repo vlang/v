@@ -487,7 +487,7 @@ fn test_meta_type_return_diagnostics() ! {
 	meta_review_expect_batched_failures('type_missing_attribute', '', {
 		'missing_attribute': 'fn word() type { return u32 }\nfn main() {}'
 	}, {
-		'missing_attribute.v:1:': 'only `@[comptime]` functions can return `type`'
+		'missing_attribute.v:1:': 'only `comptime` functions can return `type`'
 	})!
 	meta_review_expect_batched_failures('type_value', '', {
 		'value_annotation': 'type Word = $comptime(42)\nfn main() {}'

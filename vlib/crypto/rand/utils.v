@@ -83,11 +83,11 @@ pub fn int_big(n big.Integer) !big.Integer {
 	for {
 		mut buf := bytes(k)!
 
-		// Clear bits in the first byte to increase the probability that the result is < max
+		// Clear bits in the first byte to increase the probability that the result is < n
 		buf[0] &= u8(int(1 << b) - 1)
 
 		result = big.integer_from_bytes(buf)
-		if result < max {
+		if result < n {
 			break
 		}
 	}

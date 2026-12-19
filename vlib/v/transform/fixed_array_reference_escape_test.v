@@ -534,7 +534,7 @@ fn test_promoted_fixed_array_storage_preserves_nested_element_alignment() {
 	for typ in ['Aligned', '[2]Aligned', '[2][3]Aligned'] {
 		call := t.make_memdup_call_for_type(t.make_ident('source'), flat.source_type_id(typ))
 		node := t.a.nodes[int(call)]
-		assert t.a.child_node(&node, 0).value == 'v3_aligned_memdup'
+		assert t.a.child_node(&node, 0).value == 'v_aligned_memdup'
 		alignment := t.a.child_node(&node, 3)
 		assert alignment.kind == .call
 		assert t.a.child_node(alignment, 0).value == '__alignof__'
@@ -582,7 +582,7 @@ fn test_fresh_aligned_fixed_array_addresses_promote_storage_but_existing_values_
 				assert t.normalize_type_alias(t.node_type(result)) == expected_pointer
 				allocation := t.a.child_node(&result_node, 0)
 				assert allocation.kind == .call
-				assert t.a.child_node(allocation, 0).value == 'v3_aligned_memdup'
+				assert t.a.child_node(allocation, 0).value == 'v_aligned_memdup'
 				alignment := t.a.child_node(allocation, 3)
 				assert alignment.kind == .call
 				assert t.a.child_node(alignment, 0).value == '__alignof__'
@@ -697,7 +697,7 @@ fn test_fixed_array_range_reference_headers_are_allocated_before_wrapping() {
 			assert payload_field.value == 'value'
 			header_call := t.a.child_node(payload_field, 0)
 			assert header_call.kind == .call
-			assert t.a.child_node(header_call, 0).value == 'v3_heap_array'
+			assert t.a.child_node(header_call, 0).value == 'v_heap_array'
 		}
 	}
 }

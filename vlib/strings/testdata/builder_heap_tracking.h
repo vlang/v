@@ -1,6 +1,8 @@
 #ifndef BUILDER_HEAP_TRACKING_H
 #define BUILDER_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "Builder allocation tests require -d track_heap"
 #endif
@@ -10,7 +12,7 @@ static int builder_heap_tracking;
 static int builder_heap_allocations;
 static int builder_heap_frees;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     (void)size;
     if (builder_heap_tracking && pointer) builder_heap_allocations++;
 }

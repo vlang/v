@@ -360,6 +360,11 @@ fn (mut app RouteArgumentsApp) ping(mut ctx RouteArgumentsContext) Result {
 	return ctx.text(ctx.req.method.str())
 }
 
+@['/methods'; put; patch; delete]
+fn (mut app RouteArgumentsApp) methods(mut ctx RouteArgumentsContext, value string) Result {
+	return ctx.text('${ctx.req.method.str()}:${value}')
+}
+
 fn route_arguments_request(method http.Method, url string, data string) &Context {
 	mut app := RouteArgumentsApp{}
 	routes := generate_routes[RouteArgumentsApp, RouteArgumentsContext](app) or { panic(err) }
@@ -447,8 +452,31 @@ fn test_route_arguments_context_only_handlers() {
 	for method in [http.Method.get, .post, .put, .patch, .delete, .head, .options] {
 		ctx := route_arguments_request(method, '/ping', '')
 		assert ctx.res.status_code == int(http.Status.ok)
-		assert ctx.res.body == method.str()
+		if method == .head {
+			// HEAD keeps the advertised length but must not carry a payload.
+			assert ctx.res.body == ''
+			assert ctx.res.header.get(.content_length) or { '' } == 'HEAD'.len.str()
+		} else {
+			assert ctx.res.body == method.str()
+		}
 	}
+}
+
+fn test_route_arguments_data_parameters_for_put_patch_and_delete() {
+	// PUT and PATCH carry a parsed body, DELETE has none, so its parameter
+	// comes from the query. All three used to be dropped before the handler
+	// ran, leaving the response unprepared.
+	put := route_arguments_request(.put, '/methods', 'value=put-form')
+	assert put.res.status_code == int(http.Status.ok)
+	assert put.res.body == 'PUT:put-form'
+
+	patch := route_arguments_request(.patch, '/methods', 'value=patch-form')
+	assert patch.res.status_code == int(http.Status.ok)
+	assert patch.res.body == 'PATCH:patch-form'
+
+	delete := route_arguments_request(.delete, '/methods?value=delete-query', '')
+	assert delete.res.status_code == int(http.Status.ok)
+	assert delete.res.body == 'DELETE:delete-query'
 }
 
 // A value that cannot fill its parameter is a 400.

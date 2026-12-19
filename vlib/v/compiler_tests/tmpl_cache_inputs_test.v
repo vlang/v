@@ -46,7 +46,7 @@ struct TemplateBuild {
 }
 
 fn tmpl_cache_vtmp_path() string {
-	return os.join_path(os.temp_dir(), 'v3_tmpl_cache_vtmp_${os.getpid()}')
+	return os.join_path(os.temp_dir(), 'v_tmpl_cache_vtmp_${os.getpid()}')
 }
 
 fn testsuite_begin() {
@@ -61,7 +61,7 @@ fn testsuite_end() {
 }
 
 fn new_template_project(name string) TemplateProject {
-	root := os.join_path(os.real_path(os.temp_dir()), 'v3_tmpl_cache_${name}_${os.getpid()}')
+	root := os.join_path(os.real_path(os.temp_dir()), 'v_tmpl_cache_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	write_module_cache_file(root, 'v.mod', "Module { name: 'templates' }\n")

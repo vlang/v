@@ -1,3 +1,5 @@
+// vtest build: !msvc
+
 module atomics
 
 const all_orderings = [Ordering.relaxed, Ordering.acquire, Ordering.release, Ordering.acq_rel,
@@ -69,6 +71,52 @@ fn test_u64_orderings() {
 	for o in all_orderings {
 		roundtrip(o, u64(1), u64(4_000_000_000), u64(0x00ff_ffff_ffff_ff00))
 	}
+}
+
+fn test_int_orderings() {
+	for o in all_orderings {
+		roundtrip(o, int(1), int(400_000), int(0x00ff_ff00))
+		roundtrip(o, int(-3), int(-400_000), int(-16))
+	}
+}
+
+fn test_uint_orderings() {
+	for o in all_orderings {
+		roundtrip(o, uint(1), uint(400_000), uint(0x00ff_ff00))
+	}
+}
+
+fn test_pointer_sized_full_width() {
+	for o in all_orderings {
+		mut u := uint(0)
+		store(&u, ~uint(0), o)
+		assert load(&u, o) == ~uint(0)
+		assert cas(&u, ~uint(0), uint(0), o)
+		assert u == 0
+		mut i := int(0)
+		store(&i, min_int, o)
+		assert load(&i, o) == min_int
+		assert !cas(&i, max_int, int(1), o)
+		assert i == min_int
+		assert swap(&i, max_int, o) == min_int
+		assert load(&i, o) == max_int
+	}
+}
+
+fn test_concurrent_add_uint() {
+	mut x := uint(0)
+	mut threads := []thread{cap: 4}
+	for _ in 0 .. 4 {
+		threads << spawn fn (p &uint) {
+			for _ in 0 .. 10_000 {
+				add(p, uint(1), .acq_rel)
+			}
+		}(&x)
+	}
+	for t in threads {
+		t.wait()
+	}
+	assert x == 40_000
 }
 
 fn test_cas_failure_all_types() {

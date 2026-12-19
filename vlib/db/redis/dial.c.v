@@ -55,7 +55,7 @@ fn dial_connection(config Config) !&net.TcpConn {
 				tv_sec:  u64(remaining / time.second)
 				tv_usec: u64((remaining % time.second).microseconds())
 			}
-			ready := C.select(socket.handle + 1, unsafe { nil }, &set, unsafe { nil }, &timeout)
+			ready := C.select(socket.handle + 1, nil, &set, nil, &timeout)
 			mut code := i32(0)
 			mut length := u32(sizeof(code))
 			if ready <= 0 || C.getsockopt(socket.handle, C.SOL_SOCKET, C.SO_ERROR, &code, &length) != 0 || code != 0 {

@@ -22,6 +22,56 @@ index 02ec5f1..d3a9577 100644
  }
  
  fn prepare_output_dir() string {
+diff --git a/src/analyzer/psi/element_factory.v b/src/analyzer/psi/element_factory.v
+index 9952eb1..cc0af51 100644
+--- a/src/analyzer/psi/element_factory.v
++++ b/src/analyzer/psi/element_factory.v
+@@ -51,8 +51,7 @@ pub fn create_element(node AstNode, containing_file ?&PsiFile) PsiElement {
+ 		}
+ 	}
+ 
+-	var := node_to_var_definition(node, containing_file, base_node)
+-	if !isnil(var) {
++	if var := node_to_var_definition(node, containing_file, base_node) {
+ 		return var
+ 	}
+ 
+@@ -454,7 +453,7 @@ pub fn create_element(node AstNode, containing_file ?&PsiFile) PsiElement {
+ }
+ 
+ @[inline]
+-pub fn node_to_var_definition(node AstNode, containing_file ?&PsiFile, base_node ?PsiElementImpl) &VarDefinition {
++pub fn node_to_var_definition(node AstNode, containing_file ?&PsiFile, base_node ?PsiElementImpl) ?&VarDefinition {
+ 	if node.type_name == .var_definition {
+ 		return &VarDefinition{
+ 			PsiElementImpl: base_node or { new_psi_node(containing_file, node) }
+@@ -462,15 +461,15 @@ pub fn node_to_var_definition(node AstNode, containing_file ?&PsiFile, base_node
+ 	}
+ 
+ 	if node.type_name == .reference_expression {
+-		parent := node.parent() or { return unsafe { nil } }
++		parent := node.parent() or { return none }
+ 		if parent.type_name != .expression_list && parent.type_name != .mutable_expression {
+-			return unsafe { nil }
++			return none
+ 		}
+ 
+-		grand := parent.parent() or { return unsafe { nil } }
++		grand := parent.parent() or { return none }
+ 
+ 		if grand.type_name == .var_declaration {
+-			var_list := grand.child_by_field_name('var_list') or { return unsafe { nil } }
++			var_list := grand.child_by_field_name('var_list') or { return none }
+ 			if var_list.is_parent_of(node) {
+ 				return &VarDefinition{
+ 					PsiElementImpl: base_node or { new_psi_node(containing_file, node) }
+@@ -486,5 +485,5 @@ pub fn node_to_var_definition(node AstNode, containing_file ?&PsiFile, base_node
+ 		}
+ 	}
+ 
+-	return unsafe { nil }
++	return none
+ }
 diff --git a/src/lsp/initialize.v b/src/lsp/initialize.v
 index ada1b1d..a742641 100644
 --- a/src/lsp/initialize.v
@@ -48,6 +98,40 @@ index bd7b8b4..375ac39 100644
  	if result.exit_code == 0 {
  		res << os.dir(result.output.trim_space())
  	}
+diff --git a/src/server/hints/InlayHintsVisitor.v b/src/server/hints/InlayHintsVisitor.v
+index 9263f20..cfa1372 100644
+--- a/src/server/hints/InlayHintsVisitor.v
++++ b/src/server/hints/InlayHintsVisitor.v
+@@ -79,18 +79,19 @@ pub fn (mut v InlayHintsVisitor) process_node(node psi.AstNode, containing_file
+ 	}
+ 
+ 	if v.cfg.enable_type_hints {
+-		def := psi.node_to_var_definition(node, containing_file, none)
+-		if !isnil(def) && def.name() != '_' {
+-			typ := def.get_type()
+-			range := def.text_range()
++		if def := psi.node_to_var_definition(node, containing_file, none) {
++			if def.name() != '_' {
++				typ := def.get_type()
++				range := def.text_range()
+ 
+-			v.result << lsp.InlayHint{
+-				position: lsp.Position{
+-					line:      range.line
+-					character: range.end_column
++				v.result << lsp.InlayHint{
++					position: lsp.Position{
++						line:      range.line
++						character: range.end_column
++					}
++					label:    ': ' + typ.readable_name()
++					kind:     .type_
+ 				}
+-				label:    ': ' + typ.readable_name()
+-				kind:     .type_
+ 			}
+ 		}
+ 	}
 diff --git a/src/server/inspections/compiler/utils.v b/src/server/inspections/compiler/utils.v
 index c54d0b4..5bf0829 100644
 --- a/src/server/inspections/compiler/utils.v
@@ -61,6 +145,20 @@ index c54d0b4..5bf0829 100644
  
  	if res.exit_code == 0 {
  		return none
+diff --git a/src/server/semantic/DumbAwareSemanticVisitor.v b/src/server/semantic/DumbAwareSemanticVisitor.v
+index 07b3aff..69aa7ca 100644
+--- a/src/server/semantic/DumbAwareSemanticVisitor.v
++++ b/src/server/semantic/DumbAwareSemanticVisitor.v
+@@ -148,8 +148,7 @@ fn (_ DumbAwareSemanticVisitor) highlight_node(node psi.AstNode, root psi.PsiEle
+ 			}
+ 		}
+ 		.reference_expression {
+-			def := psi.node_to_var_definition(node, containing_file, none)
+-			if !isnil(def) {
++			if def := psi.node_to_var_definition(node, containing_file, none) {
+ 				if def.is_mutable() {
+ 					result << element_to_semantic(node, .variable, 'mutable')
+ 				} else {
 diff --git a/src/streams/streams.v b/src/streams/streams.v
 index 7500dd9..74fa72e 100644
 --- a/src/streams/streams.v

@@ -52,7 +52,7 @@ static void string__free(string* value) {
 static void release_box(void* value) { box_frees++; free(value); }
 static void v_free(void* value) { release_box(value); }
 // Windows targets release owned pointer variants with the _aligned_malloc counterpart.
-static void v3_aligned_free(void* value) { release_box(value); }
+static void v_aligned_free(void* value) { release_box(value); }
 #define free release_box
 ${helpers}
 #undef free
@@ -138,7 +138,7 @@ fn packed_sum_cleanup_program() (string, string) {
 	g.gen_ownership_recursive_drop_helpers()
 	helpers := g.sb.str()
 	cleanup := g.ownership_drop_value_to_string(tc.parse_type(flat.source_type_id('[2]Packed')), 'items')
-	assert !cleanup.contains('__v3_ownership_drop_Choice(&(((items)'), cleanup
+	assert !cleanup.contains('__v_ownership_drop_Choice(&(((items)'), cleanup
 	packed_ct := g.value_c_type(tc.parse_type(flat.source_type_id('Packed')))
 	sum_ct := g.value_c_type(tc.parse_type(sum_id))
 	return '#include <assert.h>

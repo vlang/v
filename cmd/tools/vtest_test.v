@@ -125,7 +125,7 @@ fn test_vtest_accepts_windows_path_separators() {
 	}
 }
 
-fn test_strict_v3_flags_apply_only_to_top_level_test_compilation() {
+fn test_strict_v_flags_apply_only_to_top_level_test_compilation() {
 	$if !bsd && !linux {
 		// The embedded V3 compiler is currently available only on macOS, Linux, and BSD.
 		return
@@ -563,7 +563,10 @@ fn test_a() {
 	assert true
 }
 ')!
+	// VTEST_TIMEOUT takes precedence over VTEST_RUN_TIMEOUT, and CI jobs export it,
+	// so set both.
 	environment := {
+		'VTEST_TIMEOUT':     '8'
 		'VTEST_RUN_TIMEOUT': '8'
 		'VTEST_STUCK_ONCE':  os.join_path(root, 'marker')
 		'VTEST_NO_BATCH':    '0'

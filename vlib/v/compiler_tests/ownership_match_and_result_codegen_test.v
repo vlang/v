@@ -7,18 +7,18 @@ import v.tempname
 // must walk very large generated tables without overflowing the native stack.
 fn test_large_match_reannotation_does_not_overflow() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_large_match_reannotation_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_large_match_reannotation_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	src := os.join_path(root, 'v3_large_match_reannotation.v')
-	out := os.join_path(root, 'v3_large_match_reannotation_program')
+	src := os.join_path(root, 'v_large_match_reannotation.v')
+	out := os.join_path(root, 'v_large_match_reannotation_program')
 	mut branches := []string{cap: 1800}
 	for i in 0 .. 1800 {
 		branches << "\t\t'key_${i}' { return ${i} }"
@@ -53,9 +53,9 @@ fn main() {
 
 fn test_ownership_generated_result_cleanup_roots_ierror_sentinels() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
@@ -94,18 +94,18 @@ fn test_ownership_generated_result_cleanup_roots_ierror_sentinels() {
 
 fn test_return_only_generic_specializations_emit_bodies() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_return_only_generic_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_return_only_generic_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
-	source := os.join_path(root, 'v3_return_only_generic_input.v')
-	output := os.join_path(root, 'v3_return_only_generic_program')
+	source := os.join_path(root, 'v_return_only_generic_input.v')
+	output := os.join_path(root, 'v_return_only_generic_program')
 	os.write_file(source, "fn make_default[T]() T {
 	return T{}
 }
