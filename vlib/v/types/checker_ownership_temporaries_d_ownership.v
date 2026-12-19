@@ -1115,6 +1115,12 @@ pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec Owners
 			source = tc.a.child(node, 0)
 			continue
 		}
+		// `f()!` and `f()?` propagate an error, so the value is the result of the
+		// call, which is fresh when the call is.
+		if node.kind == .or_expr && node.children_count > 0
+			&& (node.children_count < 2 || node.value in ['!', '?']) {
+			return tc.ownership_fresh_argument(tc.a.child(node, 0), spec)
+		}
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init, .assoc] {
 			return tc.ownership_value_has_independent_storage(id, tc.resolve_type(id).source_type_id(), []flat.NodeId{}, 0)
 		}
