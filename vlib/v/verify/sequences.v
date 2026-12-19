@@ -138,6 +138,10 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
 		return g.raw_pointer(node, value, state)
 	}
+	// An element of an unmodeled array, as in `t.nodes[i].left`.
+	if value.typ == .opaque && value.type_name != '' {
+		return g.opaque_selector(node, value, mut state)
+	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
@@ -166,6 +170,15 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if node.value == 'range' { return g.string_slice(node, mut state) }
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
+	}
+	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+		if container_kind(unmodeled.type_name) == 'map' {
+			found := g.opaque_map_read(node, unmodeled, mut state)!
+			return Value{
+				...found
+				present: ''
+			}
+		}
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if value.typ == .dictionary {

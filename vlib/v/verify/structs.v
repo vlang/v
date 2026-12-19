@@ -46,14 +46,21 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			}
 		}
 	}
+	// Enums come before structs too, so a field can have an enum type that is
+	// declared later in the module.
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
 			if node.kind == .enum_decl {
 				g.collect_enum(node, qualified_function(g.modules[file.value], node.value))
-				continue
 			}
+		}
+	}
+	for raw in g.a.file_node_ids {
+		file := g.a.node(flat.NodeId(raw))
+		for id in g.a.children_of(file) {
+			node := g.a.node(id)
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
 			// Union fields reinterpret each other's bytes and are never read.
@@ -321,6 +328,9 @@ fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, rec
 
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
+	if name == '' && node.op == .none {
+		return g.unmodeled_struct_literal(node, mut state)
+	}
 	if name == '' || name in g.interfaces || node.op != .none {
 		return g.failure(node, 'unsupported struct literal')
 	}

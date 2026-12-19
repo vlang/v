@@ -136,7 +136,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 		if cached := g.snapshots[key] { return cached }
 		half := g.fresh_scalar(g.source_text(node), .integer)
 		length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
-		if root := g.address_root(g.a.child(node, 0)) {
+		if root := g.cache_root(g.a.child(node, 0)) {
 			g.snapshot_root(root, state)
 			g.snapshots[key] = length
 		}
@@ -151,7 +151,7 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
 	if cached := g.snapshots[key] { return cached }
 	value := g.fresh_scalar(g.source_text(node), field.typ)
-	if root := g.address_root(g.a.child(node, 0)) {
+	if root := g.cache_root(g.a.child(node, 0)) {
 		g.snapshot_root(root, state)
 		g.snapshots[key] = value
 	}
@@ -323,11 +323,16 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 	text := container_text(owner.type_name)
 	if !text.starts_with('[]') { return none }
 	element_name := text[2..]
-	if element_name !in snapshot_element_names { return none }
-	element := g.scalar(node, element_name) or { return none }
+	// Elements of other types, such as structs or `T`, are opaque values that
+	// keep their type for field reads.
+	element := if element_name in snapshot_element_names {
+		g.scalar(node, element_name) or { return none }
+	} else {
+		Scalar.opaque
+	}
 	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
 	if cached := g.snapshots[key] { return cached }
-	root := g.address_root(id) or { return none }
+	root := g.cache_root(id) or { return none }
 	g.snapshot_root(root, state)
 	g.uses_arrays = true
 	term := g.fresh_array(element)
@@ -340,6 +345,7 @@ fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
 		term:         term
 		length:       length
 		fixed_length: -1
+		type_name:    owner.type_name
 	}
 	g.escaped_terms[term] = true
 	g.snapshots[key] = value
@@ -410,4 +416,120 @@ fn (mut g Generator) fresh_text(name string) Value {
 		length:       length
 		fixed_length: -1
 	}
+}
+
+// cache_root names the local that roots a path of plain field selections,
+// such as `b` of `b.buf`. Paths with an index, such as `t.nodes[i]`, are not
+// cached: the index can change without a write to memory.
+fn (g &Generator) cache_root(id flat.NodeId) ?string {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident {
+			if node.children_count == 0 { node.value } else { none }
+		}
+		.paren, .selector {
+			if node.children_count == 1 { g.cache_root(g.a.child(node, 0)) } else { none }
+		}
+		else {
+			none
+		}
+	}
+}
+
+// opaque_map_read reads `m[key]` of an unmodeled map: the key is checked, and
+// the presence and the value are fresh. A missing key gives the zero value,
+// which a fresh value covers.
+fn (mut g Generator) opaque_map_read(node &flat.Node, owner Value, mut state State) !Value {
+	key := g.a.child(node, 1)
+	g.forget_value(key, mut state)!
+	present := g.fresh_scalar('${g.source_text(node)} exists', .boolean).term
+	value_name := map_value_type_name(owner.type_name)
+	value := if value_name == 'string' {
+		g.fresh_text(g.source_text(node))
+	} else if value_name in snapshot_element_names {
+		typ := g.scalar(node, value_name)!
+		g.fresh_scalar(g.source_text(node), typ)
+	} else {
+		Value{
+			typ:       .opaque
+			type_name: value_name
+		}
+	}
+	return Value{
+		...value
+		present: present
+	}
+}
+
+// map_value_type_name names the value type of a map type such as
+// `mod.map[string]Foo`, keeping the module prefix that `type_key` added.
+fn map_value_type_name(type_name string) string {
+	start := type_name.index('map[') or { return '' }
+	prefix := type_name[..start]
+	mut depth := 0
+	for i := start + 3; i < type_name.len; i++ {
+		if type_name[i] == `[` {
+			depth++
+		} else if type_name[i] == `]` {
+			depth--
+			if depth == 0 {
+				value := type_name[i + 1..]
+				if value == '' { return '' }
+				if prefix == '' || value.contains('.') || value in builtin_type_names
+					|| value == 'string' {
+					return value
+				}
+				return '${prefix}${value}'
+			}
+		}
+	}
+	return ''
+}
+
+// unmodeled_struct_literal translates a literal of a struct the proof does not
+// model, such as `Box[int]{ v: x }`, as an opaque value of its type. Field
+// values are checked and forgotten. Defaults run at construction, so a
+// struct whose defaults can call code or write memory is rejected.
+fn (mut g Generator) unmodeled_struct_literal(node &flat.Node, mut state State) !Value {
+	file, _ := g.node_source(node)
+	type_name := type_key(g.modules[file], node.value_text())
+	decl_id := g.struct_nodes[type_name.all_before('[')] or {
+		return g.failure(node, 'unsupported struct literal')
+	}
+	decl := g.a.node(decl_id)
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl { continue }
+		for child in g.a.children_of(field) {
+			if g.may_write(child) || g.contains_call_or_init(child) {
+				return g.failure(node, 'a struct literal with computed defaults is unsupported')
+			}
+		}
+	}
+	for id in g.a.children_of(node) {
+		init := g.a.node(id)
+		if init.kind != .field_init || init.children_count != 1 {
+			return g.failure(init, 'unsupported struct literal field')
+		}
+		g.forget_value(g.a.child(init, 0), mut state)!
+	}
+	return Value{
+		typ:       .opaque
+		type_name: type_name
+	}
+}
+
+// contains_call_or_init reports whether an expression can run code or allocate,
+// such as a call or a struct or array literal with its own defaults.
+fn (g &Generator) contains_call_or_init(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.call, .struct_init, .array_init, .map_init, .spawn_expr, .lock_expr, .sql_expr,
+		.fn_literal, .lambda_expr] {
+		return true
+	}
+	for child in g.a.children_of(node) {
+		if g.contains_call_or_init(child) { return true }
+	}
+	return false
 }

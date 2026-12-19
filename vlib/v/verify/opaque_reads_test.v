@@ -661,3 +661,89 @@ fn test_snapshots_never_outlive_a_write() ! {
 		assert !results.all(it == .proved), label
 	}
 }
+
+const element_source = 'struct Node {
+	left  int
+	right int
+}
+struct Tree {
+	nodes  []Node
+	keys   []string
+	succ   map[int][]int
+	counts map[string]int
+	mode   Mode
+}
+enum Mode {
+	fast
+	safe
+}
+struct Box[T] {
+	v T
+	n int = 3
+}
+struct Lazy {
+	x int = compute()
+}
+fn compute() int {
+	return 1
+}
+fn left_of(t Tree, idx int) int {
+	if idx < 0 || idx >= t.nodes.len {
+		return -1
+	}
+	return t.nodes[idx].left
+}
+fn moved_index(t Tree, i int, j int) {
+	if i < 0 || i >= t.nodes.len || j < 0 || j >= t.nodes.len {
+		return
+	}
+	mut k := i
+	x := t.nodes[k].left
+	k = j
+	assert t.nodes[k].left == x
+}
+fn successors(t Tree, from int) int {
+	o := t.succ[from]
+	return o.len
+}
+fn count(t Tree, k string) int {
+	c := t.counts[k] or { return 0 }
+	return c
+}
+fn is_safe(t Tree) bool {
+	return t.mode == .safe
+}
+fn boxed(x int) Box[int] {
+	return Box[int]{
+		v: x
+	}
+}
+fn lazy() Lazy {
+	return Lazy{}
+}
+fn longest(t Tree) int {
+	if t.keys.len > 3 {
+		return 0
+	}
+	mut m := 0
+	for key in t.keys {
+		if key.len > m {
+			m = key.len
+		}
+	}
+	assert m >= 0
+	return m
+}
+'
+
+fn test_elements_maps_literals_and_loops_of_unmodeled_values() ! {
+	program := generate_partial('elements.v', element_source, 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name in ['lazy', 'compute'], skipped.str()
+	}
+	assert program.skipped.any(it.function_name == 'lazy')
+	config := opaque_reads_config() or { return }
+	assert program.obligations.filter(it.function_name == 'left_of').all(check(it, config)!.status == .proved)
+	assert statuses(program, 'moved_index', config)! == [Status.disproved]
+	assert statuses(program, 'longest', config)!.all(it == .proved)
+}
