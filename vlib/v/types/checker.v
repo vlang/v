@@ -1193,6 +1193,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// Receiver calls that call resolution already checked, so the argument check
+	// does not check them again. A second check records the scopes inside them,
+	// such as an `or` block, twice, which shifts every later scope's cleanup.
+	receiver_checked_by_resolve      map[int]bool
 	runtime_type_indexes             map[u32]int
 	a                                &flat.FlatAst = unsafe { nil }
 	compiler_vroot                   string
