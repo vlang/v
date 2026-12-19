@@ -48,10 +48,10 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		}
 		if value.typ == .record {
 			mut fields := value.fields.clone()
-			for key, field in g.structs[value.record_name] {
-				if field.typ == .opaque { continue }
-				if writes[name] || writes['${name}.${key}'] {
-					fields[key] = g.fresh_scalar('loop ${name}.${key}', field.typ).term
+			for leaf in g.record_leaves(value.record_name, '', 0) {
+				top := leaf.key.all_before('.')
+				if writes[name] || writes['${name}.${top}'] {
+					g.store_fresh_leaf(mut fields, leaf, 'loop ${name}.${leaf.key}')
 				}
 			}
 			state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }

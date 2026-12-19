@@ -5,7 +5,28 @@ import v.flat
 struct StructField {
 	typ    Scalar
 	is_mut bool
+	// Term of a literal default value; empty for the zero value.
+	default_term string
+	// A nested struct field names its record; an array field has a fixed
+	// length and scalar elements. `type_text` resolves nested structs.
+	record_name  string
+	element_type Scalar
+	fixed_length int = -1
+	type_text    string
+	module_name  string
 }
+
+// RecordLeaf is one stored component of a record value: a scalar or fixed
+// array field, possibly inside nested struct fields (`inner.x`).
+struct RecordLeaf {
+	key   string
+	field StructField
+}
+
+// Struct attributes that only affect allocation, layout, initialization syntax
+// or warnings, never the values of fields.
+const neutral_struct_attributes = ['heap', 'params', 'noinit', 'markused', 'deprecated',
+	'deprecated_after', 'aligned', '_pack', 'minify']
 
 // Register declarations before signatures, including types defined in later files.
 // In partial mode an unavailable layout must not block unrelated functions.
@@ -17,7 +38,7 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			node := g.a.node(id)
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
-			if name in seen || attributes[int(id)].len != 0 {
+			if name in seen || attributes[int(id)].any(attribute_name(it) !in neutral_struct_attributes) {
 				if strict { return g.failure(node, 'duplicate or attributed struct') }
 				seen[name] = true
 				g.structs.delete(name)
@@ -29,17 +50,139 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 				g.collect_interface(node, name) or { if strict { return err } }
 				continue
 			}
-			fields := g.struct_fields(node) or {
+			mut fields := g.struct_fields(node) or {
 				if strict { return err }
 				continue
+			}
+			for key, field in fields {
+				if field.typ == .opaque {
+					fields[key] = StructField{
+						...field
+						module_name: g.modules[file.value]
+					}
+				}
 			}
 			g.structs[name] = fields
 		}
 	}
+	// Fields of struct types declared anywhere in the program are nested records.
+	for name, fields in g.structs {
+		if name in g.interfaces { continue }
+		mut resolved := fields.clone()
+		for key, field in fields {
+			if field.typ != .opaque || field.type_text == '' { continue }
+			record := qualified_function(field.module_name, field.type_text)
+			if record in g.structs && record !in g.interfaces && record != name {
+				resolved[key] = StructField{
+					...field
+					typ:         .record
+					record_name: record
+				}
+			}
+		}
+		g.structs[name] = resolved
+	}
+}
+
+// record_leaves lists the stored components of a record in a fixed order.
+// Opaque fields and nested structs that cannot be resolved have no leaves.
+fn (g &Generator) record_leaves(record string, prefix string, depth int) []RecordLeaf {
+	mut leaves := []RecordLeaf{}
+	if depth > 8 { return leaves }
+	if record !in g.structs { return leaves }
+	layout := g.structs[record]
+	mut keys := layout.keys()
+	keys.sort()
+	for key in keys {
+		field := layout[key]
+		match field.typ {
+			.opaque {}
+			.record {
+				leaves << g.record_leaves(field.record_name, '${prefix}${key}.', depth + 1)
+			}
+			else {
+				leaves << RecordLeaf{
+					key:   '${prefix}${key}'
+					field: field
+				}
+			}
+		}
+	}
+	return leaves
+}
+
+// sub_record extracts the value of a nested struct field from a flat record.
+fn (g &Generator) sub_record(owner Value, key string, record string) Value {
+	mut fields := map[string]string{}
+	for leaf in g.record_leaves(record, '', 0) {
+		fields[leaf.key] = owner.fields['${key}.${leaf.key}']
+		if leaf.field.typ == .text {
+			fields['${leaf.key}#len'] = owner.fields['${key}.${leaf.key}#len']
+		}
+	}
+	return Value{ typ: .record, record_name: record, fields: fields }
+}
+
+// store_zero_leaf stores the zero value, or the literal default, of a leaf.
+fn (mut g Generator) store_zero_leaf(mut fields map[string]string, leaf RecordLeaf) {
+	if leaf.field.typ == .text {
+		g.uses_arrays = true
+		fields[leaf.key] = g.fresh_array(.unsigned8)
+		fields['${leaf.key}#len'] = '(_ bv0 ${g.word_bits})'
+		return
+	}
+	fields[leaf.key] = g.zero_leaf(leaf.field)
+}
+
+// store_fresh_leaf stores an unknown value of a leaf. String lengths are
+// nonnegative for every value, so that fact is stated with the declaration.
+fn (mut g Generator) store_fresh_leaf(mut fields map[string]string, leaf RecordLeaf, label string) {
+	match leaf.field.typ {
+		.array {
+			g.uses_arrays = true
+			fields[leaf.key] = g.fresh_array(leaf.field.element_type)
+		}
+		.text {
+			g.uses_arrays = true
+			fields[leaf.key] = g.fresh_array(.unsigned8)
+			length := g.fresh_scalar('${label}.len', .integer).term
+			g.definitions << '(assert (bvsge ${length} (_ bv0 ${g.word_bits})))'
+			fields['${leaf.key}#len'] = length
+		}
+		else {
+			fields[leaf.key] = g.fresh_scalar(label, leaf.field.typ).term
+		}
+	}
+}
+
+fn (mut g Generator) zero_leaf(field StructField) string {
+	if field.typ == .array {
+		g.uses_arrays = true
+		mut term := g.fresh_array(field.element_type)
+		// Longer arrays keep unknown contents, which only adds behaviors.
+		if field.fixed_length <= max_zero_elements {
+			zero := if field.element_type == .boolean {
+				'false'
+			} else {
+				'(_ bv0 ${g.width(field.element_type)})'
+			}
+			for index in 0 .. field.fixed_length {
+				term = '(store ${term} (_ bv${index} ${g.word_bits}) ${zero})'
+			}
+			if field.fixed_length > 0 { term = g.array_term(field.element_type, term) }
+		}
+		return term
+	}
+	if field.default_term != '' { return field.default_term }
+	return if field.typ == .boolean { 'false' } else { '(_ bv0 ${g.width(field.typ)})' }
 }
 
 fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
-	if node.typ_text() != '' || node.generic_params().len != 0 || node.value.contains('.') {
+	// The declaration's type text lists markers such as `params`, `aligned=8`
+	// and `implements=...`, which leave the field values unchanged.
+	neutral := node.typ_text() == '' || node.typ_text().split(',').all(it == 'params'
+		|| it.starts_with('aligned') || it.starts_with('implements='))
+	if !neutral || node.generic_params().len != 0 || node.value.contains('.') {
 		return g.failure(node, 'only plain local structs are supported')
 	}
 	mut fields := map[string]StructField{}
@@ -47,21 +190,53 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 		field := g.a.node(id)
 		meta := field.generic_params()
 		flags := meta[0] or { '' }
-		if field.kind != .field_decl || field.value in fields || meta.len > 1
-			|| flags.contains('e') || flags.contains('v') {
+		// `@[required]` only constrains literals at compile time.
+		if field.kind != .field_decl || field.value in fields
+			|| (meta.len > 1 && meta[1..].any(it != 'required')) || flags.contains('e') || flags.contains('v') {
 			return g.failure(field, 'unsupported struct field declaration')
 		}
 		// Fields of other types are opaque: literals leave them at their
 		// defaults, and reads or writes reject the enclosing function.
 		typ := g.scalar(field, field.typ_text()) or { Scalar.opaque }
-		if !typ.is_integer() && typ != .boolean {
-			fields[field.value] = StructField{ typ: .opaque, is_mut: flags.contains('m') }
+		if field.typ_text().starts_with('[') && field.children_count == 0 {
+			if element, fixed := g.array_shape(field, field.typ_text()) {
+				if fixed >= 0 && element != .opaque {
+					fields[field.value] = StructField{
+						typ:          .array
+						is_mut:       flags.contains('m')
+						element_type: element
+						fixed_length: fixed
+					}
+					continue
+				}
+			}
+		}
+		if typ == .text && field.children_count == 0 {
+			// A string field is stored as its bytes and its length (`key#len`).
+			fields[field.value] = StructField{
+				typ:          .text
+				is_mut:       flags.contains('m')
+				element_type: .unsigned8
+			}
 			continue
 		}
-		if field.children_count != 0 {
-			return g.failure(field, 'scalar struct field defaults are unsupported')
+		if !typ.is_integer() && typ != .boolean {
+			fields[field.value] = StructField{
+				typ:       .opaque
+				is_mut:    flags.contains('m')
+				type_text: if field.children_count == 0 { field.typ_text() } else { '' }
+			}
+			continue
 		}
-		fields[field.value] = StructField{ typ: typ, is_mut: flags.contains('m') }
+		mut default_term := ''
+		if field.children_count != 0 {
+			default_term = g.literal_default(field, typ)!
+		}
+		fields[field.value] = StructField{
+			typ:          typ
+			is_mut:       flags.contains('m')
+			default_term: default_term
+		}
 	}
 	return fields
 }
@@ -88,9 +263,8 @@ fn (mut g Generator) fresh_scalar(name string, typ Scalar) Value {
 
 fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 	mut fields := map[string]string{}
-	for key, field in g.structs[record_name] {
-		if field.typ == .opaque { continue }
-		fields[key] = g.fresh_scalar('${name}.${key}', field.typ).term
+	for leaf in g.record_leaves(record_name, '', 0) {
+		g.store_fresh_leaf(mut fields, leaf, '${name}.${leaf.key}')
 	}
 	return Value{ typ: .record, record_name: record_name, fields: fields }
 }
@@ -113,9 +287,8 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	}
 	layout := g.structs[name]
 	mut fields := map[string]string{}
-	for key, field in layout {
-		if field.typ == .opaque { continue }
-		fields[key] = if field.typ == .boolean { 'false' } else { '(_ bv0 ${g.width(field.typ)})' }
+	for leaf in g.record_leaves(name, '', 0) {
+		g.store_zero_leaf(mut fields, leaf)
 	}
 	mut initialized := map[string]bool{}
 	for id in g.a.children_of(node) {
@@ -129,7 +302,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 			return g.failure(init, 'field `${init.value}` has a type outside the verification model')
 		}
 		value := g.expression(g.a.child(init, 0), mut state)!
-		fields[init.value] = g.stored_value(g.coerce(init, value, field.typ, false)!).term
+		g.set_field(init, mut fields, init.value, field, value)!
 		initialized[init.value] = true
 	}
 	return Value{ typ: .record, record_name: name, fields: fields }
@@ -142,6 +315,27 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 	}
 	if field.typ == .opaque {
 		return g.failure(node, 'field `${node.value}` has a type outside the verification model')
+	}
+	if field.typ == .record {
+		return g.sub_record(owner, node.value, field.record_name)
+	}
+	if field.typ == .text {
+		return Value{
+			typ:          .text
+			element_type: .unsigned8
+			fixed_length: -1
+			term:         owner.fields[node.value]
+			length:       owner.fields['${node.value}#len']
+		}
+	}
+	if field.typ == .array {
+		return Value{
+			typ:          .array
+			element_type: field.element_type
+			fixed_length: field.fixed_length
+			term:         owner.fields[node.value]
+			length:       '(_ bv${field.fixed_length} ${g.word_bits})'
+		}
 	}
 	return Value{ typ: field.typ, term: owner.fields[node.value] }
 }
@@ -188,6 +382,15 @@ fn (mut g Generator) assign_field(node &flat.Node, lhs &flat.Node, mut state Sta
 	name := g.field_owner(node, lhs, state)!
 	rhs := g.expression(g.a.child(node, 1), mut state)!
 	value, old := g.mutable_field(lhs, name, state)!
+	if old.typ in [.record, .array, .text] {
+		if node.op != .assign {
+			return g.failure(node, 'compound assignment to a struct or array field')
+		}
+		mut fields := value.fields.clone()
+		g.set_field(node, mut fields, lhs.value, g.structs[value.record_name][lhs.value], rhs)!
+		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...value, fields: fields } }
+		return
+	}
 	result := g.assignment_result(node, old, rhs, mut state)!
 	g.store_field(name, value, lhs.value, result.term, mut state)
 }
@@ -213,11 +416,81 @@ fn (mut g Generator) increment_field(node &flat.Node, lhs &flat.Node, mut state 
 
 fn (mut g Generator) merge_record(condition string, left Value, right Value) Value {
 	mut fields := left.fields.clone()
-	for key, term in left.fields {
-		other := right.fields[key]
-		if other != term {
-			fields[key] = g.define('(ite ${condition} ${term} ${other})', g.structs[left.record_name][key].typ).term
+	for leaf in g.record_leaves(left.record_name, '', 0) {
+		term := left.fields[leaf.key]
+		other := right.fields[leaf.key]
+		if other == term && (leaf.field.typ != .text
+			|| left.fields['${leaf.key}#len'] == right.fields['${leaf.key}#len']) {
+			continue
+		}
+		if leaf.field.typ == .text {
+			length := left.fields['${leaf.key}#len']
+			other_length := right.fields['${leaf.key}#len']
+			if length != other_length {
+				fields['${leaf.key}#len'] = g.define('(ite ${condition} ${length} ${other_length})',
+					.integer).term
+			}
+		}
+		fields[leaf.key] = if leaf.field.typ in [.array, .text] {
+			g.array_term(leaf.field.element_type, '(ite ${condition} ${term} ${other})')
+		} else {
+			g.define('(ite ${condition} ${term} ${other})', leaf.field.typ).term
 		}
 	}
 	return Value{ ...left, fields: fields }
+}
+
+// literal_default returns the term of a literal scalar field default, such as
+// `limit int = 10` or `enabled bool = true`. Other defaults are unsupported.
+fn (g &Generator) literal_default(field &flat.Node, typ Scalar) !string {
+	value_node := g.a.child_node(field, 0)
+	if typ == .boolean && value_node.kind == .bool_literal && value_node.value in [
+		'true',
+		'false',
+	] {
+		return value_node.value
+	}
+	literal := if value_node.kind == .int_literal {
+		g.integer_literal(value_node, false)!
+	} else if value_node.kind == .prefix && value_node.op == .minus
+		&& value_node.children_count == 1 && g.a.child_node(value_node, 0).kind == .int_literal {
+		g.integer_literal(g.a.child_node(value_node, 0), true)!
+	} else {
+		return g.failure(field, 'only literal scalar struct field defaults are supported')
+	}
+	return g.stored_value(g.coerce(field, literal, typ, false)!).term
+}
+
+// set_field stores `value` into the field `key` of a flat record map, checking
+// that nested structs and arrays have the field's type and shape.
+fn (g &Generator) set_field(node &flat.Node, mut fields map[string]string, key string, field StructField, value Value) ! {
+	match field.typ {
+		.record {
+			if value.typ != .record || value.record_name != field.record_name
+				|| value.interface_name != '' {
+				return g.failure(node, 'expected struct `${field.record_name}`')
+			}
+			for leaf in g.record_leaves(field.record_name, '', 0) {
+				fields['${key}.${leaf.key}'] = value.fields[leaf.key]
+				if leaf.field.typ == .text {
+					fields['${key}.${leaf.key}#len'] = value.fields['${leaf.key}#len']
+				}
+			}
+		}
+		.text {
+			if value.typ != .text { return g.failure(node, 'expected a string for `${key}`') }
+			fields[key] = value.term
+			fields['${key}#len'] = value.length
+		}
+		.array {
+			if value.typ != .array || value.element_type != field.element_type
+				|| value.fixed_length != field.fixed_length {
+				return g.failure(node, 'array value does not match the field `${key}`')
+			}
+			fields[key] = value.term
+		}
+		else {
+			fields[key] = g.stored_value(g.coerce(node, value, field.typ, false)!).term
+		}
+	}
 }
