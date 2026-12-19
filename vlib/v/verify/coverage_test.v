@@ -69,14 +69,14 @@ fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 
 fn test_struct_fields_of_unmodeled_types_are_opaque() ! {
 	program := generate_partial('fields.v', "struct Item {
-	name  string
+	name  []string
 	tags  []string
 	count int
 }
 fn count(item Item) int { return item.count }
 fn make(n int) Item { return Item{ count: n } }
 fn name(item Item) bool { return item.name.len > 0 }
-fn named() Item { return Item{ name: 'x' } }
+fn named() Item { return Item{ name: ['x'] } }
 ", 64)!
 	assert program.functions == 2, program.skipped.str()
 	assert skip_reason(program, 'name').contains('outside the verification model')

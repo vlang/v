@@ -507,7 +507,7 @@ The command stops at C source generation without running the user program.
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
 | Loop jumps | Unlabelled `break` and `continue` in expanded loops |
 | Defer | Direct function-body `defer` |
-| Structs | Scalar fields, named literals, copies, field updates, `++`/`--` and receivers |
+| Structs | Scalar, string, fixed array and nested struct fields, literals, updates |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
 | Concurrency | Private buffered scalar channels and isolated scalar workers |
 | Assertions | Ordinary `assert condition`, without an assertion message |
@@ -816,13 +816,19 @@ fn read(value int) int
 }
 ```
 
-Structs can be parameters, results and local values. Their integer and Boolean fields are
-modeled; fields of other types are opaque.
-Named literals zero-initialize omitted fields. A copy keeps its own values when a mutable
-field of the original changes. Ordinary function contracts can read fields of parameters
-and `result`. The verifier skips defaults of scalar fields, embedded structs, aggregate
-comparisons and positional literals; nested struct fields are opaque. Use a separate local
-for an `if` or `match` value in a field initializer or in a call that takes a struct.
+Structs can be parameters, results and local values. Their integer, Boolean, string, fixed
+scalar array and nested struct fields are modeled; fields of other types are opaque. A field
+can be read, replaced as a whole and, for scalars, updated in place; `s.inner.x = 1` and
+`s.items[i] = 1` are skipped. Named literals use literal scalar defaults such as `y int = 3`
+and zero-initialize other omitted fields; fixed arrays longer than 64 elements start with
+unknown contents. A copy keeps its own values when a mutable field of the original changes.
+Ordinary function contracts can read fields of parameters and `result`.
+
+The `heap`, `params`, `noinit`, `markused`, `deprecated`, `aligned`, `_pack` and `minify`
+struct attributes and the `required` field attribute leave field values unchanged and are
+accepted. The verifier skips other defaults, unions, generic, C and `typedef` structs,
+embedded structs, aggregate comparisons and positional literals. Use a separate local for an
+`if` or `match` value in a field initializer or in a call that takes a struct.
 
 Methods with a receiver of any parameter type, including operator overloads such as `==`,
 are checked as functions. Calls resolve struct receivers, and builtin methods of other
