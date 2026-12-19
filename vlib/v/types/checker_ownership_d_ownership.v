@@ -7987,8 +7987,23 @@ fn (mut tc TypeChecker) ownership_prescan_transfer_assoc_base_to_name(lhs_name s
 // Under -autofree an array or map literal is new storage that its owner frees.
 // So a function that returns one (or a local that holds one) returns an owned
 // value, and its callers free it. A fixed array has no storage to free.
+// A caller frees an owned array's elements with it, so an array whose elements
+// need destruction is owned only through the freshness proof that records
+// `fresh_array_returns`. Owning it here would make the caller's cleanup depend on
+// whether the callee's body was checked first (its return descendants win then),
+// and would free shared elements such as an appended local more than once.
 fn (tc &TypeChecker) ownership_prescan_literal_is_owned(id flat.NodeId) bool {
-	return tc.autofree_mode && unalias_type(tc.resolve_type(id)) !is ArrayFixed
+	if !tc.autofree_mode {
+		return false
+	}
+	typ := unalias_type(tc.resolve_type(id))
+	if typ is ArrayFixed {
+		return false
+	}
+	if typ is Array && tc.ownership_type_requires_destruction(typ.elem_type) {
+		return false
+	}
+	return true
 }
 
 // ownership_prescan_note_literal_owner records whether the local `lhs_name`
