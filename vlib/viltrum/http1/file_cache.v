@@ -23,9 +23,7 @@ mut:
 fn (mut c Context) stat_pbuf(info &C.viltrum_file_info) {
 	c.pbuf << 0
 	C.viltrum_file_stat(c.pbuf.data, info)
-	unsafe {
-		c.pbuf.len--
-	}
+	c.pbuf.len--
 }
 
 // load_pbuf is the regular file in pbuf, which stat_pbuf described in info: an fcache

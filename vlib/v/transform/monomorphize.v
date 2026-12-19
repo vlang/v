@@ -5510,10 +5510,12 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 // a specialization of a function of `module`, is its bare name without the module.
 // A module's specialization does not register it: `json2.decode[[]int]` and
 // `main.decode[[]int]` are both `decode_T_Array_int` there, and the bare name is
-// the program's. Code of the module finds its own by the qualified name.
+// the program's. Code of the module finds its own by the qualified name. A method's
+// spellings are bare as well: `datatypes.Set[int].add` is also `Set[int].add` and
+// `Set_int__add`, which name `main.Set[int].add` when the program has its own `Set`.
 fn specialization_name_is_bare_module_spelling(module string, name string, qname string) bool {
-	return qualifies_names(module) && name != qname && !name.contains('.')
-		&& !name.contains('__')
+	if !qualifies_names(module) || name == qname { return false }
+	return !name.starts_with('${module}.') && !name.starts_with('${c_name(module)}__')
 }
 
 fn (mut t Transformer) specialized_fn_return_type_text(decl GenericFnDecl, args_ids []u32) u32 {
@@ -5535,7 +5537,13 @@ fn (mut t Transformer) specialized_fn_return_display_type_text(decl GenericFnDec
 fn (t &Transformer) generic_fn_return_type_text(decl GenericFnDecl) u32 {
 	if isnil(t.tc) { return decl.node.typ }
 	qualified_value := transform_qualified_fn_name(decl.module, decl.node.value)
+	// A module's bare spelling can be the program's: `Set[T].add` of `datatypes` found
+	// `main.Set[T].add`'s `bool`, since its own `void` return is not recorded.
+	skip_bare_value := qualifies_names(decl.module) && decl.node.value != qualified_value
 	for name in [decl.key, decl.node.value, qualified_value, c_name(decl.key), c_name(qualified_value)] {
+		if skip_bare_value && name == decl.node.value {
+			continue
+		}
 		if text_id := t.tc.fn_ret_type_texts.type_id(name) {
 			if text_id != 0 { return text_id }
 		}
@@ -10778,6 +10786,9 @@ fn (t &Transformer) subtree_references_comptime_for_vars(id NodeId) bool {
 fn (mut t Transformer) clone_generic_node_with_return_context(id NodeId, args_ids []u32, return_context_id u32) NodeId {
 	node := t.checked_node(id) or { return id }
 	clone_id := t.clone_generic_node_from(node, args_ids, false, return_context_id)
+	if !isnil(t.tc) && clone_id != id {
+		t.tc.note_generated_borrowed_projection_copy(id, clone_id)
+	}
 	t.copy_cloned_resolution(id, clone_id)
 	if node.kind == .decl_assign {
 		cloned_decl := t.node_value(clone_id)
@@ -14584,7 +14595,20 @@ fn (t &Transformer) subst_comptime_type_operand(raw string, args_ids []u32) stri
 	return source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(clean), args_ids)))
 }
 
-fn (t &Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {
+fn (mut t Transformer) subst_comptime_type_test_operand(raw string, args_ids []u32) string {
+	clean := trimmed_transform_text(raw)
+	suffix := '.pointee_type'
+	if clean.ends_with(suffix) {
+		base := t.subst_comptime_type_test_operand(clean[..clean.len - suffix.len], args_ids)
+		if pointee := t.generic_comptime_type_member(source_type_id(base), 'pointee_type') {
+			return source_type_name(pointee)
+		}
+		// Keep the selector on a substituted non-pointer base: it has no pointee, so
+		// conditions on it evaluate to false instead of staying unresolved.
+		if base != trimmed_transform_text(clean[..clean.len - suffix.len]) {
+			return base + suffix
+		}
+	}
 	if reflected_type, reflected_member := generic_comptime_typeof_operand(raw) {
 		if reflected_member == 'idx' {
 			substituted := source_type_name(t.resolve_substituted_type_text(t.subst_type(source_type_id(reflected_type), args_ids)))

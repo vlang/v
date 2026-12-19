@@ -352,6 +352,28 @@ fn (cmd &Command) matches(token string) bool {
 	return cmd.name == token || (cmd.alias != '' && cmd.alias == token)
 }
 
+// resolve_sub_command finds the sub-command called `name` in this command or
+// in one of its ancestors. The default `help`, `man` and `version` commands
+// are sub-commands themselves, so the command the user names is usually a
+// sibling and not one of their own children.
+fn (cmd &Command) resolve_sub_command(name string) ?Command {
+	for sub in cmd.commands {
+		if sub.matches(name) {
+			return sub
+		}
+	}
+	mut walker := cmd.parent
+	for unsafe { walker != nil } {
+		for sub in walker.commands {
+			if sub.matches(name) {
+				return sub
+			}
+		}
+		walker = walker.parent
+	}
+	return none
+}
+
 fn (mut cmd Command) handle_cb(cb FnCommandCallback, label string) {
 	if !isnil(cb) {
 		cb(*cmd) or {

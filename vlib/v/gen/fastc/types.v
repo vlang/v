@@ -600,6 +600,10 @@ fn (g &Parser) infer_expression_type_range_impl(tokens []FastcExpressionToken, e
 		&& tokens[start + 2].tok == .name {
 		direct := g.infer_local_direct_member_type(tokens, start, end)
 		if direct != 0 { return direct }
+		if tokens[start].lit == 'C' && tokens[start + 2].lit == 'errno' {
+			// builtin declares `__global C.errno int`; `match C.errno {}` needs its type.
+			return flat.source_type_int
+		}
 	}
 	if tokens[start].tok == .question && tokens[end - 1].tok == .rpar {
 		for open in start + 2 .. end - 1 {
@@ -1608,6 +1612,22 @@ fn (g &Parser) sumtype_common_field_type(sum_type_id u32, field_name string) ?u3
 		return none
 	}
 	return common_type
+}
+
+// sumtype_common_option_value_type returns the wrapped type of a common sum-type field that
+// every variant declares as the same option, as `err ?ErrorKind` in each result variant.
+fn (g &Parser) sumtype_common_option_value_type(sum_type_id u32, field_name string) ?u32 {
+	g.sumtype_common_field_type(sum_type_id, field_name) or { return none }
+	mut payload := u32(0)
+	for variant in g.sum_type_leaf_variants(fastc_trim_pointer_type(sum_type_id)) {
+		field := g.struct_field_metadata(variant, field_name) or { return none }
+		if field.option_value_type == u32(0)
+			|| (payload != u32(0) && field.option_value_type != payload) {
+			return none
+		}
+		payload = field.option_value_type
+	}
+	return if payload == u32(0) { none } else { payload }
 }
 
 // resolve_cross_module_global_type returns the type of a `__global` declared in ANY module,

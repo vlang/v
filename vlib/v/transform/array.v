@@ -1448,6 +1448,8 @@ fn (mut t Transformer) finish_bulk_append(operand AppendOperand, rhs NodeId, rhs
 
 fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32) NodeId {
 	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
+	// `s[a..b]` is a new string (substr allocates), so the array owns it.
+	if !isnil(t.tc) && t.tc.ownership_expr_is_owned_string_range(source) { return value }
 	cloned := t.clone_borrowed_array_append_value(source, value, elem_type)
 	if cloned != value { return cloned }
 	return t.clone_borrowed_storage_projection(source, value, elem_type)
@@ -6424,10 +6426,10 @@ fn (mut t Transformer) lower_array_any_all_call(node Node, fn_node Node, base_ty
 	if method == 'all' {
 		not_predicate := t.make_prefix(.not, t.make_paren(predicate))
 		assign_false := t.make_assign(t.make_ident(result_name), t.make_bool_literal(false))
-		loop_body << t.make_if(not_predicate, t.make_block([assign_false]), t.make_empty())
+		loop_body << t.make_if_with_skip_ownership_drops(not_predicate, t.make_block([assign_false]), t.make_empty())
 	} else {
 		assign_true := t.make_assign(t.make_ident(result_name), t.make_bool_literal(true))
-		loop_body << t.make_if(predicate, t.make_block([assign_true]), t.make_empty())
+		loop_body << t.make_if_with_skip_ownership_drops(predicate, t.make_block([assign_true]), t.make_empty())
 	}
 	prefix << t.make_for_stmt(init, cond, post, loop_body, Node{
 		flags: flat.node_flag_skip_ownership_drops
@@ -6814,7 +6816,10 @@ fn (mut t Transformer) make_array_merge_sort_stmt(base NodeId, elem_type_id u32,
 	free_buf := t.make_call_stmt('array__free', [
 		t.make_prefix(.amp, t.make_ident(buf_name)),
 	])
-	return t.make_block([
+	// The checker has no scope for this block, so it must not consume a cleanup
+	// slot. Otherwise every later scope of the function gets the cleanup of the
+	// scope before it.
+	return t.make_block_skip_scope_drops([
 		t.make_decl_assign_typed(n_name, t.make_selector(base, 'len', flat.source_type_int), flat.source_type_int),
 		t.make_decl_assign_typed(buf_name, t.make_array_new_call(elem_type_id, t.make_ident(n_name), t.make_ident(n_name)), array_type),
 		t.make_decl_assign_typed(src_name, base, array_type),

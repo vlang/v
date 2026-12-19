@@ -494,6 +494,11 @@ fn fastc_flag_is_skippable(flag string) bool {
 			i += 2
 			continue
 		}
+		// Warning options such as `-Wno-psabi` only change diagnostics.
+		if part.starts_with('-W') && part.len > 2 {
+			i++
+			continue
+		}
 		// Bare native inputs are resolved and passed to the TinyCC driver.
 		if fastc_flag_is_native_input(part) {
 			i++
@@ -1125,6 +1130,7 @@ fn (mut g Parser) parse_function(enabled bool) ! {
 	g.write_line('${c_return_type} ${c_name}(${c_params}) {')
 	g.indent++
 	g.promote_spawn_parameter_storage()
+	g.escaping_address_locals = g.scan_escaping_address_locals()
 	if is_main && !g.prefs.target_libc_headers {
 		for line in fastc_c_main_binary_stdio_lines(g.prefs) {
 			g.write_line(line)

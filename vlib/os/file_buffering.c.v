@@ -48,7 +48,10 @@ pub fn (mut f File) set_line_buffered() {
 		return
 	}
 	$if !freestanding && !syscalls {
-		unsafe { f.setvbuf(&char(nil), .line_buffered, uint(0)) }
+		// The Windows CRT rejects a size below 2 for a buffered mode, even with a nil buffer, and
+		// its invalid parameter handler then ends the program.
+		size := $if windows { uint(C.BUFSIZ) } $else { uint(0) }
+		unsafe { f.setvbuf(&char(nil), .line_buffered, size) }
 	}
 }
 

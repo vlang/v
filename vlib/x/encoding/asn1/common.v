@@ -150,7 +150,7 @@ fn parse_sequence_or_set(tag Tag, content []u8, nesting_depth int) !Element {
 				return error('Need more bytes to read content')
 			}
 			// The bounds were checked above; borrow the payload without copying it.
-			unsafe { bytes[content_pos..content_pos + length] }
+			bytes[content_pos..content_pos + length]
 		}
 		frames[index].pos = content_pos + length
 		depth := nesting_depth + frames.len

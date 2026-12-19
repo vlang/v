@@ -11,18 +11,20 @@ import v.ssa
 // (`inline_string_init`) or loads now becomes three scalar phis, one per
 // field, which can live in registers.
 
-// string_fields returns the field offsets and types of the native string
-// layout {str, len, is_lit}, or none for any other type.
+// string_fields returns the field offsets and types of a small struct whose
+// fields are all scalars: the native string layout {str, len, is_lit}, and
+// options and results of a scalar (state, payload), which inlined `?T`
+// helpers merge in the same way. Other types give none.
 fn string_fields(m &ssa.Module, typ ssa.TypeID) ?([]i64, []ssa.TypeID) {
 	if typ <= 0 || typ >= m.type_store.types.len {
 		return none
 	}
 	t := m.type_store.types[typ]
-	if t.kind != .struct_t || t.field_names != ['str', 'len', 'is_lit'] || t.fields.len != 3 {
+	if t.kind != .struct_t || t.fields.len == 0 || t.fields.len > 4 || m.type_size(typ) > 32 {
 		return none
 	}
-	mut offsets := []i64{cap: 3}
-	for i in 0 .. 3 {
+	mut offsets := []i64{cap: t.fields.len}
+	for i in 0 .. t.fields.len {
 		if !memory_is_scalar(m, t.fields[i]) {
 			return none
 		}
@@ -57,9 +59,29 @@ fn split_string_phis(mut m ssa.Module) {
 
 fn split_string_phi(mut m ssa.Module, blk int, phi_id ssa.ValueID) bool {
 	offsets, types := string_fields(m, m.values[phi_id].typ) or { return false }
+	n := offsets.len
+	is_string := m.type_store.types[m.values[phi_id].typ].field_names == ['str', 'len', 'is_lit']
 	phi := m.instrs[m.values[phi_id].index]
 	if phi.operands.len < 4 {
 		return false
+	}
+	// Other structs cannot be rebuilt from their field phis: every use must
+	// be a store into a slot that is read field by field.
+	if !is_string {
+		for use in m.values[phi_id].uses {
+			u := m.values[use]
+			if u.kind != .instruction {
+				return false
+			}
+			st := m.instrs[u.index]
+			if st.op != .store || st.operands.len != 2 || st.operands[0] != phi_id {
+				return false
+			}
+			init := single_store_struct_slot(m, st.operands[1]) or { return false }
+			if init != use || !slot_reads_only_fields(m, st.operands[1], use, offsets, types) {
+				return false
+			}
+		}
 	}
 	// Every incoming value must expose its fields without a memory copy.
 	for i := 0; i + 1 < phi.operands.len; i += 2 {
@@ -68,18 +90,18 @@ fn split_string_phi(mut m ssa.Module, blk int, phi_id ssa.ValueID) bool {
 			return false
 		}
 		ins := m.instrs[iv.index]
-		if !(ins.op == .inline_string_init && ins.operands.len == 3)
+		if !(is_string && ins.op == .inline_string_init && ins.operands.len == 3)
 			&& !(ins.op == .load && ins.operands.len == 1) {
 			return false
 		}
 	}
 	// The fields of each incoming value, by operand position.
-	mut fields := [][]ssa.ValueID{len: 3}
+	mut fields := [][]ssa.ValueID{len: n}
 	for i := 0; i + 1 < phi.operands.len; i += 2 {
 		incoming := phi.operands[i]
 		ins := m.instrs[m.values[incoming].index]
 		if ins.op == .inline_string_init {
-			for f in 0 .. 3 {
+			for f in 0 .. n {
 				fields[f] << ins.operands[f]
 			}
 			continue
@@ -88,9 +110,7 @@ fn split_string_phi(mut m ssa.Module, blk int, phi_id ssa.ValueID) bool {
 		src := ins.operands[0]
 		lb := ins.block
 		mut at := m.blocks[lb].instrs.index(incoming) + 1
-		for f in 0 .. 3 {
-			word := m.type_store.types[m.type_store.get_int(64)]
-			_ = word
+		for f in 0 .. n {
 			addr := insert_instr_at(mut m, lb, at, .get_element_ptr, m.type_store.get_ptr(types[f]),
 				[src, m.get_or_add_const(m.type_store.get_int(64), '${offsets[f]}')])
 			value := insert_instr_at(mut m, lb, at + 1, .load, types[f], [addr])
@@ -99,8 +119,8 @@ fn split_string_phi(mut m ssa.Module, blk int, phi_id ssa.ValueID) bool {
 		}
 	}
 	// One phi per field, at the top of the block.
-	mut field_phis := []ssa.ValueID{cap: 3}
-	for f := 2; f >= 0; f-- {
+	mut field_phis := []ssa.ValueID{cap: n}
+	for f := n - 1; f >= 0; f-- {
 		mut ops := []ssa.ValueID{cap: phi.operands.len}
 		for i := 0; i + 1 < phi.operands.len; i += 2 {
 			ops << fields[f][i / 2]
@@ -164,6 +184,16 @@ fn split_string_phi(mut m ssa.Module, blk int, phi_id ssa.ValueID) bool {
 		}
 	}
 	dead[phi_id] = true
+	// A whole load that only fed the phi is dead now; leaving it would keep
+	// its slot looking read and block forwarding of the field stores.
+	for i := 0; i + 1 < phi.operands.len; i += 2 {
+		incoming := phi.operands[i]
+		iv := m.values[incoming]
+		if iv.kind == .instruction && m.instrs[iv.index].op == .load
+			&& iv.uses.all(it == phi_id || it in dead) {
+			dead[incoming] = true
+		}
+	}
 	for id, _ in dead {
 		m.detach_instruction_uses(id)
 	}

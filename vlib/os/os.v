@@ -71,9 +71,10 @@ fn executable_fallback() string {
 // On Unix, symbolic links encountered inside a directory are copied with their original
 // target text. A link passed as src is resolved before copying.
 // If the source is missing, the error includes its path.
+// On Windows, a name after `\\?\` is taken as it is: `\\?\C:\a.` is `a.`, where `C:\a.` is `a`.
 pub fn cp_all(src string, dst string, overwrite bool) ! {
-	source_path := real_path(src)
-	dest_path := real_path(dst)
+	source_path := real_path_keep_prefix(src)
+	dest_path := real_path_keep_prefix(dst)
 	if !exists(source_path) {
 		return error("Source path doesn't exist: ${src}")
 	}
@@ -145,11 +146,13 @@ pub:
 // It may be used when the paths are not on the same mount/partition.
 pub fn mv_by_cp(source string, target string, opts MvParams) ! {
 	cp_all(source, target, opts.overwrite)!
-	if is_dir(source) {
-		rmdir_all(source)!
+	// What is deleted has to be what cp_all read.
+	copied := full_path_keep_prefix(source)
+	if is_dir(copied) {
+		rmdir_all(copied)!
 		return
 	}
-	rm(source)!
+	rm(copied)!
 }
 
 // mv moves `source` into an existing directory or renames it to `target`.
@@ -1397,6 +1400,11 @@ pub:
 // `\\.\` prefix. See mkdir for what `\\?\` changes. In a path that starts with a server or a prefix,
 // several separators in a row count as one, also where mkdir gives an error for them.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
+	if is_unc_tag_without_share(opath) {
+		// Windows finds `\\?\UNC` as the network redirector device, so it must not count as an
+		// existing folder. mkdir returns the error for it.
+		return mkdir(opath, params)
+	}
 	if exists(opath) {
 		if is_dir(opath) {
 			return
@@ -1555,7 +1563,10 @@ pub fn temp_dir() string {
 				path = 'C:/tmp'
 			}
 		}
-		path = get_long_path(path) or { path }
+		long_path := get_long_path(path) or { path.clone() }
+		// Both are copies, so the old path has no other user.
+		unsafe { path.free() }
+		path = long_path
 	}
 	$if macos {
 		// avoid /var/folders/6j/cmsk8gd90pd.... on macs
@@ -1693,14 +1704,16 @@ pub fn resource_abs_path(path string) string {
 	mut base_path := real_path(dexe)
 	vresource := getenv('V_RESOURCE_PATH')
 	if vresource.len != 0 {
+		// base_path takes ownership of vresource, and is freed below.
 		unsafe { base_path.free() }
 		base_path = vresource
+	} else {
+		unsafe { vresource.free() }
 	}
 	fp := join_path_single(base_path, path)
 	res := real_path(fp)
 	unsafe {
 		fp.free()
-		vresource.free()
 		base_path.free()
 		dexe.free()
 		exe.free()

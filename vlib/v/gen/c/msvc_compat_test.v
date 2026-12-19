@@ -111,6 +111,15 @@ fn test_struct_self_casts_and_empty_initializers() {
 	assert out.contains('return s;')
 }
 
+// A local may shadow a struct typedef; the parenthesized variable is not a cast.
+fn test_parenthesized_local_shadowing_a_struct_typedef_is_kept() {
+	src := 'typedef struct a a;\nstruct a { int typ; };\nint f(Array a, int i) {\n\tint x = ((int*)((a).data))[i];\n\tint y = (a)[i].len;\n\treturn (a)->len + x + y;\n}\n'
+	out := msvc_norm(msvc_compat_c_source(src))
+	assert out.contains('((int*)((a).data))[i]'), out
+	assert out.contains('(a)[i].len'), out
+	assert out.contains('(a)->len'), out
+}
+
 fn test_static_initializers_drop_compound_literals() {
 	src := 'typedef struct P P;\ntypedef int A3[3];\nconst P p = (P){1, 2};\nconst P q = (P){};\nconst A3 a = (A3){1, 2, 3};\nP* r = &(P){1, 2};\n'
 	out := msvc_norm(msvc_compat_c_source(src))

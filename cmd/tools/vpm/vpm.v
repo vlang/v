@@ -47,7 +47,10 @@ fn main() {
 		vpm_registry(query)
 		return
 	}
-	ensure_vmodules_dir_exist()
+	// Help output must not depend on a writable module store.
+	if !settings.is_help {
+		ensure_vmodules_dir_exist()
+	}
 	match vpm_command {
 		'help' {
 			help.print_and_exit('vpm')

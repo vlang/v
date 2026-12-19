@@ -141,8 +141,8 @@ fn (c Chacha20Poly1305) generic_crypt(msg []u8, nonce []u8, ad []u8, mode Mode) 
 	mut src := unsafe { msg }
 	mut mac := []u8{} // used in decryption
 	if mode == .decrypt {
-		src = unsafe { msg[0..msg.len - c.overhead()] }
-		mac = unsafe { msg[msg.len - c.overhead()..] }
+		src = msg[0..msg.len - c.overhead()]
+		mac = msg[msg.len - c.overhead()..]
 	}
 
 	// generates 32-bytes of one-time key for later poly1305 operation

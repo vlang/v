@@ -1290,6 +1290,11 @@ pub fn mkdir(path string, params MkdirParams) ! {
 	// real_path drops a device prefix, and the rest can name another directory. `/` is replaced as
 	// in exists and is_dir, so that they find the directory that is made here.
 	apath := if has_device_prefix(path) { path.replace('/', '\\') } else { real_path(path) }
+	if is_unc_tag_without_share(apath) {
+		// There is no folder to make, so CreateDirectoryW is not asked: ERROR_BAD_PATHNAME.
+		return error_with_code('mkdir failed for "${apath}", because it names no share: ' +
+			get_error_msg(161), 161)
+	}
 	w_apath := apath.to_wide()
 	// to_wide allocates a buffer that nothing else holds, so it is freed here.
 	defer { unsafe { free(w_apath) } }
@@ -1793,7 +1798,7 @@ fn C.GetLongPathName(short_path &u16, long_path &u16, long_path_bufsize u32) u32
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
 	if !path.contains('~') {
-		return path
+		return path.clone()
 	}
 	input_short_path := path.to_wide()
 	defer {

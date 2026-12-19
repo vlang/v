@@ -879,9 +879,12 @@ mut:
 	pointer_alias_backward_goto_targets      map[string]bool
 	closure_forbidden_captures               map[string]bool
 	local_decl_rhs_by_name                   map[string][]LocalDeclRhs
-	// prealloc/arena scope escape lint state
-	scope_alloc_locals               map[string]bool
-	scope_open                       bool
+	// prealloc/arena scope epoch lint state
+	scope_alloc_locals               map[string]int // local name -> allocation epoch
+	scope_epoch_stack                []int          // open allocation epochs, innermost last
+	scope_retired_epochs             []int          // popped epochs whose memory is still live
+	scope_dead_epochs                map[int]string // epoch -> call that invalidated it
+	scope_epoch_counter              int
 	local_decl_rhs_indexed           bool
 	local_decl_rhs_pending           bool
 	local_decl_rhs_range_lo          int = -1
@@ -952,7 +955,10 @@ fn (mut ctx FunctionCheckContext) reset_for_sibling_check() {
 	ctx.closure_forbidden_captures.clear()
 	ctx.local_decl_rhs_by_name.clear()
 	ctx.scope_alloc_locals.clear()
-	ctx.scope_open = false
+	ctx.scope_epoch_stack = []int{}
+	ctx.scope_retired_epochs = []int{}
+	ctx.scope_dead_epochs.clear()
+	ctx.scope_epoch_counter = 0
 	ctx.bool_condition_exprs.clear()
 	ctx.preflight_option_layers.clear()
 	// Nested snapshots and declaration generic parameters can share backing
@@ -1012,7 +1018,10 @@ fn clone_function_check_context(src FunctionCheckContext) FunctionCheckContext {
 		closure_forbidden_captures:               src.closure_forbidden_captures.clone()
 		local_decl_rhs_by_name:                   src.local_decl_rhs_by_name.clone()
 		scope_alloc_locals:                       src.scope_alloc_locals.clone()
-		scope_open:                               src.scope_open
+		scope_epoch_stack:                        src.scope_epoch_stack.clone()
+		scope_retired_epochs:                     src.scope_retired_epochs.clone()
+		scope_dead_epochs:                        src.scope_dead_epochs.clone()
+		scope_epoch_counter:                      src.scope_epoch_counter
 		local_decl_rhs_indexed:                   src.local_decl_rhs_indexed
 		local_decl_rhs_pending:                   src.local_decl_rhs_pending
 		local_decl_rhs_range_lo:                  src.local_decl_rhs_range_lo
@@ -1193,6 +1202,10 @@ pub:
 @[heap]
 pub struct TypeChecker {
 pub mut:
+	// Receiver calls that call resolution already checked, so the argument check
+	// does not check them again. A second check records the scopes inside them,
+	// such as an `or` block, twice, which shifts every later scope's cleanup.
+	receiver_checked_by_resolve      map[int]bool
 	runtime_type_indexes             map[u32]int
 	a                                &flat.FlatAst = unsafe { nil }
 	compiler_vroot                   string

@@ -187,6 +187,9 @@ fn (mut g FlatGen) gen_test_failure_global() {
 		}
 		g.writeln('#include <setjmp.h>')
 		g.writeln('static int __test_failures = 0;')
+		g.needs_pthread_header = true
+		g.emit_thread_local_storage('__v_test_option_propagation_pending', 'int', '', '', 'static ')
+		g.writeln('static int __v_test_option_propagation_reported;')
 		g.writeln('static jmp_buf __v_test_jump_buffer;')
 		g.writeln('static int __v_test_jump_active = 0;')
 		g.writeln('void __v_test_fail_transfer(void) {')
@@ -2770,6 +2773,17 @@ fn qualify_name_in_module(module_name string, name string) string {
 		return name
 	}
 	if name.contains('.') {
+		return name
+	}
+	return '${module_name}.${name}'
+}
+
+// ownership_cleanup_fn_name is the name that the checker records the drops of a
+// function under (TypeChecker.qualify_fn_name always adds the module). A method
+// name such as `Row.total` has a dot, but it does not have the module yet.
+fn ownership_cleanup_fn_name(module_name string, name string) string {
+	if module_name.len == 0 || module_name == 'main' || module_name == 'builtin'
+		|| name.starts_with('${module_name}.') {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -6232,6 +6246,12 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.write_coverage_function_entry(node, generated_fn_name)
 	}
+	if g.is_current_option_test_fn() {
+		// Consume the harness entry marker. Recursive and other nested calls
+		// have their own activation and must return an Option as usual.
+		g.writeln('int __v_test_option_propagation_active = __v_test_option_propagation_pending;')
+		g.writeln('__v_test_option_propagation_pending = 0; (void)__v_test_option_propagation_active;')
+	}
 	g.gen_panic_owner_decl(g.uses_recover && g.node_defers(node_id))
 	g.gen_function_defer_prelude()
 	// A `@[_naked]` body has no compiler-generated frame for its own `ret` to
@@ -6278,7 +6298,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	if !is_naked_fn {
 		g.gen_profile_fn_exit()
 	}
-	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(qualify_name_in_module(module_name, node.value), g.cur_fn_source_file))
+	g.gen_ownership_drops(g.tc.ownership_drop_entries_at_fn_exit(ownership_cleanup_fn_name(module_name, node.value), g.cur_fn_source_file))
 	if is_entry_main {
 		g.writeln('return 0;')
 	} else if g.cur_fn_ret_is_optional {
@@ -6992,6 +7012,9 @@ fn (mut g FlatGen) gen_test_main() {
 		g.indent--
 		g.writeln('}')
 		g.writeln('__v_test_jump_active = 0;')
+		if test_fn.ret is types.OptionType {
+			g.writeln('__v_test_option_propagation_pending = 0;')
+		}
 		g.gen_test_panic_frames_reset()
 		if hooks.after_each.len > 0 {
 			g.writeln('__v_test_jump_active = 1;')
@@ -7145,8 +7168,17 @@ fn (mut g FlatGen) gen_test_fn_call(test_fn TestHarnessFn, idx int) {
 	if test_fn.ret is types.OptionType || test_fn.ret is types.ResultType {
 		ct := g.optional_type_name(test_fn.ret)
 		tmp_name := '__test_opt_${idx}'
+		if test_fn.ret is types.OptionType {
+			g.writeln('__v_test_option_propagation_reported = 0;')
+			g.writeln('__v_test_option_propagation_pending = 1;')
+		}
 		g.writeln('${ct} ${tmp_name} = ${test_fn.c_name}();')
-		g.writeln('if (!${tmp_name}.ok) {')
+		unreported := if test_fn.ret is types.OptionType {
+			' && !__v_test_option_propagation_reported'
+		} else {
+			''
+		}
+		g.writeln('if (!${tmp_name}.ok${unreported}) {')
 		g.indent++
 		message := if test_fn.ret is types.ResultType {
 			'IError__msg(&${tmp_name}.err)'
@@ -7864,7 +7896,7 @@ fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
 	g.writeln('if (v_unwind_setjmp(${frame}.buf)) {')
 	g.indent++
 	g.writeln('v_unwind_reload();')
-	g.gen_defer_block(body_id, frame)
+	g.gen_landing_defer_block(body_id, frame)
 	g.gen_panic_landing_return(frame)
 	g.indent--
 	g.writeln('}')
@@ -7887,12 +7919,22 @@ fn (mut g FlatGen) gen_fn_defer_panic_frame(defer_id flat.NodeId) {
 	g.writeln('v_unwind_reload();')
 	g.writeln('${count_name}--;')
 	g.writeln('if (${count_name} > 0) panic_frame_relink(&${frame});')
-	g.gen_defer_block(body_id, frame)
+	g.gen_landing_defer_block(body_id, frame)
 	g.gen_panic_landing_return(frame)
 	g.indent--
 	g.writeln('}')
 	g.indent--
 	g.writeln('}')
+}
+
+// gen_landing_defer_block emits the landing pad's copy of a deferred block. The
+// copy takes no cleanup slots: the checker records them only for the runs at
+// each exit, so taking them here would shift every later block's cleanup.
+fn (mut g FlatGen) gen_landing_defer_block(body_id flat.NodeId, frame string) {
+	paused := g.ownership_slots_paused
+	g.ownership_slots_paused = true
+	g.gen_defer_block(body_id, frame)
+	g.ownership_slots_paused = paused
 }
 
 fn (mut g FlatGen) gen_panic_frame_link(frame string, body_id flat.NodeId, count_name string) {
@@ -17683,7 +17725,7 @@ fn (g &FlatGen) flag_enum_mask_expr(enum_name u32) string {
 		}
 		return '(${parts.join(' | ')})'
 	}
-	return '${g.flag_enum_mask(enum_name)}'
+	return enum_int_c_text(g.flag_enum_mask(enum_name))
 }
 
 fn (g &FlatGen) flag_enum_mask(enum_name u32) int {
@@ -19026,6 +19068,7 @@ const c_manual_stdlib_declared_fns = {
 	'strncmp':          true
 	'strrchr':          true
 	'strstr':           true
+	'strtod':           true
 	'system':           true
 	'ungetc':           true
 	'unsetenv':         true
@@ -20811,7 +20854,10 @@ fn (mut g FlatGen) fn_node_param_types(node flat.Node, module_name string) []typ
 			return params
 		}
 	}
-	if !node.value.contains('.') {
+	// A source name spelled like a readable static method C name (`int__static__tag`)
+	// is also the C-name alias of that static method (`int.tag`). Its unqualified
+	// alias entry can belong to the method, so read the checker's signature instead.
+	if !node.value.contains('.') && !naming.word_name_needs_internal_namespace(node.value) {
 		full_name := qualify_name_in_module(module_name, node.value)
 		if params := g.fn_decl_param_types[full_name] {
 			if params.len == explicit_params {

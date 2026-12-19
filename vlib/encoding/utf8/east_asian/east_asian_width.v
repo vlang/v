@@ -44,8 +44,10 @@ pub fn east_asian_width_property_at(s string, index int) EastAsianWidthProperty 
 			continue
 		}
 
-		last := entry.point + entry.len
-		if codepoint > last {
+		// entry.len counts code points, so the entry covers
+		// point .. point + len - 1: a code point at point + len starts the
+		// next entry.
+		if codepoint >= entry.point + entry.len {
 			left = middle + 1
 			continue
 		}

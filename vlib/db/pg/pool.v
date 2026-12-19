@@ -80,7 +80,7 @@ fn new_pool(conninfo string, cfg PoolConfig) &Pool {
 fn (p &Pool) wrap_slot(slot IdleSlot) &Conn {
 	return &Conn{
 		conn:       slot.handle
-		pool:       unsafe { p }
+		pool:       p
 		created_at: slot.created_at
 		bad:        slot.bad
 	}
@@ -163,7 +163,7 @@ fn (mut p Pool) release(conn &Conn) {
 		created_at: c.created_at
 		bad:        c.bad
 	}
-	c.conn = unsafe { nil }
+	c.conn = nil
 	c.pool = unsafe { nil }
 	p.mu.lock()
 	if p.closed {
@@ -228,7 +228,7 @@ fn (mut p Pool) release(conn &Conn) {
 			waiter := p.waiters[0]
 			p.waiters.delete(0)
 			waiter <- IdleSlot{
-				handle: unsafe { nil }
+				handle: nil
 			}
 		}
 		p.mu.unlock()
@@ -320,7 +320,7 @@ fn (mut p Pool) set_max_open(n int) {
 			waiter := p.waiters[0]
 			p.waiters.delete(0)
 			waiter <- IdleSlot{
-				handle: unsafe { nil }
+				handle: nil
 			}
 			n_wake--
 		}

@@ -2301,11 +2301,11 @@ struct SortPageObject {
 }
 
 fn compare_page_object_keys_asc(a &SortPageObject, b &SortPageObject) int {
-	return a.key[0] - b.key[0]
+	return int(a.key[0]) - int(b.key[0])
 }
 
 fn compare_page_object_keys_desc(a &SortPageObject, b &SortPageObject) int {
-	return b.key[0] - a.key[0]
+	return int(b.key[0]) - int(a.key[0])
 }
 
 fn test_sorted_with_compare_2d_array() {

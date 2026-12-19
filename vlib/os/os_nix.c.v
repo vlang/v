@@ -253,6 +253,20 @@ pub fn utime(path string, actime i64, modtime i64) ! {
 	}
 }
 
+$if linux {
+	// vlibc_utsname_field copies a fixed-size, NUL-padded kernel utsname field.
+	fn vlibc_utsname_field(field [65]u8) string {
+		mut end := field.len
+		for i, b in field {
+			if b == 0 {
+				end = i
+				break
+			}
+		}
+		return field[..end].bytestr()
+	}
+}
+
 // uname returns information about the platform on which the program is running.
 // For example:
 // ```v ignore
@@ -292,19 +306,37 @@ pub fn uname() Uname {
 	} $else {
 		// `$else` keeps libc's uname out of freestanding builds: on FreeBSD the
 		// C preamble's inline uname calls libc's __xuname
-		unsafe {
-			d := &C.utsname(malloc_noscan(int(sizeof(C.utsname))))
-			// illumos returns 1 on success (SysV heritage), Linux and the BSDs
-			// return 0, and both return -1 on error, so anything non-negative
-			// means the struct is filled.
-			if C.uname(d) >= 0 {
-				u.sysname = cstring_to_vstring(d.sysname)
-				u.nodename = cstring_to_vstring(d.nodename)
-				u.release = cstring_to_vstring(d.release)
-				u.version = cstring_to_vstring(d.version)
-				u.machine = cstring_to_vstring(d.machine)
+		$if vlibc ? {
+			vu := vlibc_uname()
+			$if linux {
+				// Linux exposes the kernel's fixed-size utsname fields.
+				u.sysname = vlibc_utsname_field(vu.sysname)
+				u.nodename = vlibc_utsname_field(vu.nodename)
+				u.release = vlibc_utsname_field(vu.release)
+				u.version = vlibc_utsname_field(vu.version)
+				u.machine = vlibc_utsname_field(vu.machine)
+			} $else {
+				u.sysname = vu.sysname
+				u.nodename = vu.nodename
+				u.release = vu.release
+				u.version = vu.version
+				u.machine = vu.machine
 			}
-			free(d)
+		} $else {
+			unsafe {
+				d := &C.utsname(malloc_noscan(int(sizeof(C.utsname))))
+				// illumos returns 1 on success (SysV heritage), Linux and the BSDs
+				// return 0, and both return -1 on error, so anything non-negative
+				// means the struct is filled.
+				if C.uname(d) >= 0 {
+					u.sysname = cstring_to_vstring(d.sysname)
+					u.nodename = cstring_to_vstring(d.nodename)
+					u.release = cstring_to_vstring(d.release)
+					u.version = cstring_to_vstring(d.version)
+					u.machine = cstring_to_vstring(d.machine)
+				}
+				free(d)
+			}
 		}
 	}
 	return u
@@ -543,6 +575,13 @@ pub fn raw_execute(cmd string) Result {
 // symlink creates a symbolic link named link_name, which points to target.
 // It returns a POSIX error message, if it can not do so.
 pub fn symlink(target string, link_name string) ! {
+	$if vlibc ? {
+		e := vlibc_symlink(target, link_name)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return
+	}
 	res := C.symlink(&char(target.str), &char(link_name.str))
 	if res == 0 {
 		return
@@ -565,6 +604,14 @@ pub fn readlink(path string) !string {
 			return error_with_code(fsys_errno_message(e), e)
 		}
 		return (&d[0]).vstring_with_len(nr).clone()
+	}
+	$if vlibc ? {
+		mut d := [max_path_buffer_size]u8{}
+		nr, e := vlibc_readlink(path, &d[0], d.len)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return unsafe { (&d[0]).vstring_with_len(nr).clone() }
 	}
 	// Use a region of stack to get information into; we'll return new memory of more precise size later.
 	mut buf := [max_path_buffer_size]u8{}
@@ -712,12 +759,18 @@ pub fn geteuid() int {
 // getgid returns the real group ID of the calling process.
 @[inline]
 pub fn getgid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getgid())
+	}
 	return C.getgid()
 }
 
 // getegid returns the effective group ID of the calling process.
 @[inline]
 pub fn getegid() int {
+	$if vlibc ?&& !i386 {
+		return int(vlibc_sys_getegid())
+	}
 	return C.getegid()
 }
 
@@ -738,7 +791,7 @@ pub fn posix_set_permission_bit(path_s string, mode u32, enable bool) {
 // get_long_path has no meaning for *nix, but has for windows, where `c:\folder\some~1` for example
 // can be the equivalent of `c:\folder\some spa ces`. On *nix, it just returns a copy of the input path.
 fn get_long_path(path string) !string {
-	return path
+	return path.clone()
 }
 
 fn C.sysconf(name i32) i64

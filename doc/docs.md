@@ -281,6 +281,61 @@ uses it directly. A missing pinned compiler stops the command with an error.
 Install the requested compiler before retrying, or set `V_SKIP_VVMRC=1` to
 explicitly use the running compiler.
 
+### Pinning a project
+
+To pin a project, write just the version to `.vvmrc`.
+
+```sh
+printf '0.4.12\n' > .vvmrc
+```
+
+Use the version number from the `v --version` banner. Redirecting the entire banner
+to the file would make V search for an executable named after the banner.
+The scope, search, and error rules are described above.
+
+### Installing and switching versions
+
+`v --version` prints the current compiler banner. To switch compilers, install
+the requested version and update the pin file. For a pin of `0.4.12`, V checks
+these locations in order.
+
+1. Executables named `0.4.12` or `v0.4.12` on `PATH`.
+2. `/usr/lib/v/0.4.12/bin/v` and `/usr/local/bin/v0.4.12`.
+3. `0.4.12/bin/v` and `versions/0.4.12/bin/v` under each of `VVM_HOME` and
+   `VVM_DIR`, when set.
+
+On Windows, V skips the `/usr/lib/v` and `/usr/local/bin` locations.
+
+### GitHub Actions
+
+Keep the file to a single version line so that `vlang/setup-v` can read the
+same pin.
+
+```yaml
+- uses: vlang/setup-v@v1.7
+  with:
+    version-file: .vvmrc
+```
+
+### Docker
+
+Copy `.vvmrc` into the image before installing V. Install the pinned release
+during the image build and run a small V program in the image to verify the
+compiler and its dependencies.
+
+### Prebuilt binaries by platform
+
+Check the [V release assets](https://github.com/vlang/v/releases) for the
+pinned version and select an archive matching the operating system and CPU
+architecture. Run the unpacked compiler with `--version` on the target system
+to check that it starts. If there is no compatible archive, follow the source
+build instructions for that release.
+
+### Migrating from `oldv`
+
+Use `.vvmrc` to select a compiler that is already installed. For historical
+checkouts, the `oldv` tool in `cmd/tools/oldv.v` can run commands at a chosen revision.
+
 ## The default compiler
 
 On every native platform, the top-level `v` executable contains the default
@@ -1331,7 +1386,9 @@ To use a format specifier, follow this pattern:
   `0` as the padding character instead of the default `space` character, and `+` to show
   the sign of decimal integers and floats with a width or precision.
   The `+` flag may be combined with `-` and `0` in any order; left alignment uses trailing
-  spaces even when `0` is also present.
+  spaces even when `0` is also present. Binary (`b`), octal (`o`), and hexadecimal (`x`, `X`)
+  interpolation reject the `+` flag. Omit `+` to keep the specified base, as in `${value:06x}`.
+  For signed decimal formatting, use `d` with `+`, as in `${value:+06d}`.
   > **Note**
   >
   > V does not currently support the use of `'` or `#` as format flags.
@@ -1479,9 +1536,18 @@ assert `\xe2\x98\x85`.bytes() == [u8(0xe2), 0x98, 0x85]
 assert `\342\230\205`.bytes() == [u8(0xe2), 0x98, 0x85]
 ```
 
-Note that `rune` literals use the same escape syntax as strings, but they can only hold one unicode
-character. Therefore, if your code does not specify a single Unicode character, you will receive an
-error at compile time.
+A `rune` literal must decode to one Unicode character. In a rune, `\e` decodes to
+U+001B. An ordinary V string preserves `\e` as a backslash followed by `e`. C string
+literals pass `\e` through to the C compiler, where it is an extension. Use `\x1b`
+for a portable escape byte in V strings and C strings.
+
+```v
+assert '\e'.bytes() == [u8(92), 101]
+assert `\e` == `\x1b`
+assert '\x1b'[0] == 27
+text := c'\x1b'
+assert unsafe { text[0] } == 27
+```
 
 Also remember that strings are indexed as bytes, not runes, so beware:
 
@@ -1923,6 +1989,9 @@ even_fn := nums.filter(fn (x int) bool {
 println(even_fn)
 ```
 
+When a call supplies the callback to `.filter()`, the call runs once before the loop.
+The implicit `it` is only available while evaluating each element's predicate.
+
 ```v
 words := ['hello', 'world']
 upper := words.map(it.to_upper())
@@ -2011,7 +2080,9 @@ users.sort(a.name > b.name) // reverse sort by User.name string field
 ```
 
 V also supports custom sorting, through the `sort_with_compare` array method.
-Which expects a comparing function which will define the sort order.
+The comparison function takes two pointers to the array element type and returns an `int`.
+For arrays of pointers, an inline comparator can also take the pointer elements
+directly as `mut` parameters.
 Useful for sorting on multiple fields at the same time by custom sorting rules.
 The code below sorts the array ascending on `name` and descending `age`.
 
@@ -2209,8 +2280,9 @@ receives strings even when `values` is a generic array.
 Mapping a fixed size array preserves its length and uses the mapping expression or function
 return type as its element type. Filtering still produces a dynamic array.
 
-V also supports arrays with fixed size. Unlike ordinary arrays, their
-length is constant. You cannot append elements to them, nor shrink them.
+V also supports arrays with fixed size. Calling `sorted()` on a fixed size array
+returns a new ordinary array. Unlike ordinary arrays, fixed size arrays have a
+constant length. You cannot append elements to them, nor shrink them.
 You can only modify their elements in place.
 
 Assigning a fixed size array to a new variable copies its elements. For example, given an
@@ -2219,6 +2291,7 @@ Elements that contain references can still share the data they point to.
 
 A type alias for a fixed size array accepts the same `init:` field as the underlying type.
 
+Fixed size arrays support `first()` and `last()` to read their first and last elements.
 Iteration preserves the complete element type, including pointers to generic structs.
 For example, iterating over `[2]&Box[string]` yields `&Box[string]` values.
 
@@ -2335,6 +2408,27 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Field updates through nested maps, such as `m[outer][inner].count = 21`, `+=`, and `++`,
+also update the stored entries. A missing outer key first gets an empty inner map. Reads such as
+`m[outer][inner].count` do not insert keys.
+
+```v
+struct Counter {
+mut:
+	count int
+}
+
+fn main() {
+	mut counters := map[string]map[string]Counter{}
+	counters['group']['item'].count = 21
+	counters['other']['item'].count++
+	assert counters['group']['item'].count == 21
+	assert counters['other']['item'].count == 1
+	assert counters['missing']['item'].count == 0
+	assert 'missing' !in counters
+}
+```
+
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
 
@@ -2919,7 +3013,8 @@ match os {
 
 A match statement is a shorter way to write a sequence of `if - else` statements.
 When a matching branch is found, the following statement block will be run.
-The else branch will be run when no other branches match.
+The else branch will be run when no other branches match. Comma-separated case values are
+checked in order and evaluation stops when one matches.
 
 The subject of `match` is a full expression; parentheses may enclose only part of it.
 Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
@@ -3356,6 +3451,9 @@ because with the latter it's easy to forget to update the counter and get
 stuck in an infinite loop.
 
 Here `i` doesn't need to be declared with `mut` since it's always going to be mutable by definition.
+
+An unsigned counter in an inclusive loop stops at its type limit before `++` or `--`
+would wrap it. The counter can appear on either side of the comparison.
 
 #### Labelled break & continue
 
@@ -5051,6 +5149,11 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+When two modules each have a child directory named `leaf`, a bare `import leaf`
+in either parent can resolve to its own child. A `leaf` module at the project
+root takes precedence. You can also import a particular child by its qualified
+path, such as `import west.leaf`.
+
 To keep module lookup inside a project, place an empty `.v.mod.stop` file in
 its root. When V walks upward from a source file, it searches that directory
 but not its parents. The marker also prevents V from selecting a `v.mod` above
@@ -5163,6 +5266,9 @@ parameter whose alias has the same name as its underlying type in another module
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
 
+A function can return the address of a local map as a pointer type or a pointer alias.
+On the C backend, the map header remains valid after the function returns in either case.
+
 Numeric aliases use ordinary conversions for initialization:
 
 ```v
@@ -5176,6 +5282,9 @@ amount := Decimal(0.0)
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
 Flag enum initializers specify bit positions and must be known to the V compiler at compile time;
 Integer casts of known V enum values can supply these positions; C enum constants cannot.
+A flag enum without a backing type is stored as a 32-bit `int`. Its member at bit 31 compares
+equal to the same value held in a variable or parameter, or obtained through `$for` reflection;
+`int(member)` gives a negative number for that member.
 
 Methods on an ordinary enum keep their definitions even when another module declares a
 flag enum with the same type name.
@@ -5754,7 +5863,8 @@ An explicit pointer pattern such as `item is &T` requires `*item` to copy the st
 Mapping an array variant inside a `match` branch infers the result element type from the mapper.
 
 Assignments to common struct fields also work through sum type array elements, including
-compound assignments after filtering or smart casting other elements.
+compound assignments after filtering or smart casting other elements. An increment
+or decrement of a common field updates the field in the active variant.
 
 A sum type instance can hold a value of several different types. Use the `type`
 keyword to declare a sum type:
@@ -6086,6 +6196,8 @@ represent a value, or an error returned from a function.
 Compare an option with `none` before unwrapping it: `value == none` or `value != none`.
 After `call()?`, the expression has the payload type, so an expression such as
 `call()? == none` is a type error when the payload is not itself an option.
+An optional pointer can hold a present nil pointer. Printing it displays `&nil`
+as the payload without reading the pointed-to value.
 
 An option array initializer with fields, such as `?[]int{len: 2, init: 3}`,
 creates a present array. The empty option initializer `?[]int{}` creates `none`.
@@ -7607,6 +7719,9 @@ fn test_atoi() ! {
 }
 ```
 
+On the C backend, if an option-returning test propagates a Result with `!`,
+the test failure includes the Result's error message.
+
 ### Running tests
 
 To run test functions in an individual test file, use `v foo_test.v`.
@@ -8756,11 +8871,14 @@ v env -json
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
 
+C compiler failures are reported locally. To send a report with the primary
+C diagnostic and toolchain metadata, set `V_C_ERROR_BUG_REPORT_URL` to a report
+endpoint. `V_C_ERROR_BUG_REPORT_DISABLED=1` disables sending even when a URL is set.
+
 If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
-V prints a dependency hint
-instead of uploading an automatic C compiler bug report. Install the development files that
-provide the named headers or correct your C compiler's include path. The build still fails.
-Other C compilation errors continue through the usual diagnostic and reporting path.
+V prints a local dependency hint and skips reporting even when a URL is configured.
+Install the development files that provide the named headers or correct your C compiler's
+include path. The build still fails.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
@@ -10392,6 +10510,11 @@ Comptime type expressions expose metadata through fields like `.idx`, `.typ`,
 `.unaliased_typ`, `.indirections`, `.key_type`, `.value_type`, `.element_type`,
 `.pointee_type`, `.payload_type`, and `.variant_types`.
 
+A generic type's `.pointee_type` can appear on either side of a `$if` type comparison
+or as the subject of a `$match`. It removes one pointer level. The pointee of
+`&&int` is `&int`, the pointee of `&?int` is `?int`, and the pointee of `?&int`
+is `int`.
+
 ```v
 fn zero_payload[T](x ?T) T {
 	return $zero(typeof(x).payload_type)
@@ -11492,6 +11615,7 @@ assert unsafe { *p } == 7
 assert unsafe { p - &values[0] } == 2
 q := unsafe { &int(&values) + 1 }
 assert unsafe { *q } == 5
+assert unsafe { q[-1] } == 3 // The preceding element still belongs to values.
 ```
 
 Best practice is to avoid putting memory-safe expressions inside an `unsafe` block,
@@ -11602,7 +11726,8 @@ println(qux)
 * `sizeof(value)` gives the size of the value's V type, including when its storage moves to
   the heap.
   Value expressions such as `sizeof(values[0])` and `sizeof(record.field)` use the visible
-  local or parameter, including when it shadows a module constant.
+  local or parameter, including when it shadows a module constant. `sizeof` does not run
+  a fixed-array initializer used as its operand.
 * `__offsetof(Struct, field_name)` gives the offset in bytes of a struct field.
 
 ```v
@@ -12135,7 +12260,8 @@ Option and result globals can also be declared by type, such as `__global curren
 and `__global status !int`, and assigned or reassigned later.
 Global map references can be initialized with empty or populated map literals, such as
 `&map[string]bool{}` or `&{'enabled': true}`. The referenced map is allocated and initialized
-before the declaring module's `init()` function runs.
+before the declaring module's `init()` function runs. A global array initializer can
+use `index` in its `init:` expression, as in `[]int{len: 2, init: index + 10}`.
 Use `const` after `__global` (or inside the `__global ( ... )` block) when the symbol
 must stay a true C-level constant. Non-extern const globals currently require an explicit
 initializer that can be emitted directly in C global scope.
@@ -12225,7 +12351,8 @@ that happens to collide will not stop your build.
 
 V also supports *static variables*, which are like *global variables*, but
 available only *inside* a single unsafe function (you can look at them as
-namespaced globals).
+namespaced globals). Taking the address of a static variable preserves its storage
+across calls.
 
 Note: their use is discouraged too, for reasons similar to why globals
 are discouraged. The feature is supported to enable translating existing
@@ -12740,6 +12867,8 @@ read that value even when the V binding was declared without `mut`.
 
 Parameter names in `C.` function declarations may start with uppercase letters, as in C headers.
 The lowercase naming rule still applies to parameters of ordinary V functions.
+On Darwin ARM64, an `f32` passed as an unnamed argument to a C variadic function
+is promoted to `f64`.
 
 Fields of a C struct returned by value can be accessed directly on the call, for example
 `C.get_point(5).row`, without first assigning the result to a variable.
@@ -13650,10 +13779,122 @@ asm volatile ppc raw {
 }
 ```
 
-In x86 raw blocks, the compiler also checks that a size suffix such as `movl` or `incq` matches the
-width of the register or named operand it acts on, and reports an error for a mismatch, as the
-GNU assembler does. Use an operand modifier such as `%k[name]` to select a narrower view of a
-named operand, or change the suffix.
+In x86 raw blocks that use AT&T syntax, the compiler also checks that the size suffix of a common
+instruction, such as `movl` or `incq`, matches the width of a register or of a variable named with
+`%[name]`, and reports an error for a mismatch, as the GNU assembler does. It does not check an
+instruction with a prefix in the same statement, such as `lock addl` or `wait movl`, or with an
+encoding suffix such as the `.s` of `movl.s`, or an operand given by position, such as `%1`, or a
+named operand bound to a constant, a literal or another expression, such as a field `s.x` or an
+element `a[0]`. It does not check an operand bound with `A` either: clang prints a narrow one as
+`eax` in an i386 block and as `rax` in an amd64 block, where GCC prints a register of the operand's
+own width. Use an operand modifier such as `%k[name]` to select a narrower view of a named operand,
+or change the suffix. A prefix on a line of its own, or before a `;`, is a statement of its own, and
+the instruction after it is checked.
+
+Inside a function, a block with at least one `;` section is also checked for undeclared writes. A
+block with no sections is emitted as basic asm, which cannot declare anything. The compiler knows
+the destination of common instructions such as `mov`, `add` and `pop`, and the registers that `mul`,
+`div` and `cqo` write implicitly, and the count in `rcx` that a `rep` prefix uses with a string
+instruction such as `movsb`. It reports such a write to a general-purpose register from `rax` to
+`r15` other than `rsp`, unless an operand binds the register or the clobbers list it. An operand
+with several register letters, such as `=cS`, counts as binding each of them, although the compiler
+picks one. A write to one of the APX registers `r16` to `r31` is not reported. In an i386 block a
+64-bit clobber name such as `rax` does not count: clang ignores it there, and so does the check. An
+operand narrower than the `rax`:`rdx` pair whose constraint holds `A`, such as `=A`, `=Ar` or `0A`,
+does not reserve both registers, and the check does not know which one, if either, holds it. When no
+other operand's constraint names `rax` or `rdx` (`a`, `d`, `A` or a braced register name) and the
+clobbers name neither, a write to either register is reported for such an output, and for such an
+input bound to a variable; otherwise both registers count as declared. The report names no fix, as
+the right register depends on what the template reads, such as `eax` for `cltd` or `mul`. The check
+counts an `a` or `d` beside the `A`, as in `=Ad`, as declaring that register, although the compiler
+may place the operand in the other one. Counting registers as declared does not prove that they are:
+a compiler may place two narrow `A` outputs, or an `A` input and an `a` or `d` input with the same
+value, in one register. The compiler reports a common flag-setting instruction such as `addq`,
+unless the clobbers list `cc` or `flags`, or a flag output such as `"=@ccz"` declares the flags.
+Other instructions, such as `xchg` or `adc`, and the `rsi` and `rdi` pointers that a string
+instruction moves, are not checked, so no report does not prove that a template declares everything.
+This check reads the template in order, without knowing that a template never returns, and a
+template with a jump or a loop is not checked.
+
+A write between a `push` of a whole register and the `pop` that restores it is not reported, nor one
+between `push %%rbp`, `mov %%rsp, %%rbp` and the `leave`, or `mov %%rbp, %%rsp` and `pop %%rbp`,
+that end the frame, nor a flag-setting instruction between `pushf` and `popf`, or the i386 `pushfd`
+and `popfd` that LLVM accepts. Frames may nest, pushes and pops of other whole-width operands move
+the stack, and a `call` to a function named by a plain symbol leaves it as it was, when nothing the
+template pushed is still on the stack. A template that touches the stack in any other way is not
+checked for writes or flags at all: a push or pop of another width, or of an operand reference whose
+width the check does not know, such as one bound to a field, a pop into `%%rsp` or a stack address,
+any other instruction that names `%%rsp`, or `%%rbp` inside a frame, `enter`, `pusha`, `popa`, a
+16-bit `leavew`, a `leave` outside a frame, any form of `ret`, a far jump, call or return, `iret`,
+`uiret`, `eretu`, `erets`, `sysenter`, `sysret`, `sysexit`, `xbegin`, a 16-bit `callw`, a `call` to
+a label of the template, as in `call 1f; 1: pop %%rbx` or `call getpc@PLT; getpc:`, or to a
+target that is not a plain symbol name, such as `*%%rcx` or `.+5`, and a `call` while a value the
+template pushed is still on the stack, as the function owns the slots above its return address and
+may change them, or pop them with `ret $n`. A register that the template copies whole with `mov`,
+in any letter case, to another register from `rax` to `r15` other than `rsp`, or to an operand
+reference such as `%[slot]`, and later copies back whole from that same place, is not checked for
+writes at all, also when the copy goes through several such places or a `push` and a `pop`: the
+check does not follow whether the
+place changes in between, nor writes after the copy back. An operand is compared as written, so `%0`
+and `%[slot]`, `%q[slot]` and `%[slot]`, or `%[Slot]` and `%[slot]`, are different places, and an
+operand named `%[rbx]` is not the register. A copy to memory written in the template, such as
+`(%[p])` or `slot(%%rip)`, to an `mm`, `xmm`, control or debug register written in it, or to the
+register itself is not a save, and a narrower copy back, such as `movl %%r11d, %%ebp`, one from
+another place, and a save or copy back made with `cmov` do not count. An `xchg` of two such whole
+operands is a copy each way, so it counts as a save and as a copy back, alone or together with
+`mov`; one `xchg` alone restores nothing. What the template writes to the register between two
+`xchg` ends up on the other side, so a register place of an `xchg` must be in the clobbers or be
+bound by an output. A template must keep the value of an input, so for both `mov` and `xchg` an
+input operand, or a register that only inputs bind, is not a place, even when the template also
+restores the input. An input may change when its constraint only matches outputs, by number or by
+name as in `[out]`, or names fixed registers that are all outputs or clobbers. Neither a `push` and
+`pop` nor a `mov` or `xchg` copy keeps a general-purpose register, and its writes are reported, when
+the compiler may place an operand of the block, input or output, in that register, or its address,
+as `r`, `q`, `g` and `m` allow for every register: the restore then overwrites an output, and an
+input or a memory address read after the write has changed. A fixed register (`a`, `b`, `c`, `d`,
+`S`, `D` or a braced name such as `{rdx}`), a match to an output, a constant, the flags, and a
+vector (`x`, `v` or `Yz`), MMX (`y`), mask (`k`) or x87 register allow no other register. `Q` allows
+`rax` to `rdx`, `R` those and `rsi`, `rdi` and `rbp`, `U` the registers a call may change, and `A`
+`rax` and `rdx`. Any other constraint counts as allowing every register. V binds an operand without
+a constraint with `r` or `+r`, so no save counts beside it. A function that keeps a frame pointer
+cannot list `rbp` in its clobbers, as GCC refuses it there, so for `rbp` the report asks for a `mov`
+copy to a register in the clobbers and back with every operand bound to a fixed register or a
+constant. It does not suggest `push`: in an amd64 block a `push` may overwrite values the function
+keeps in the red zone below the stack pointer. The check still counts a `push` and `pop` as a save,
+and does not report that hazard. A lone `rep` is not counted for a string instruction after an
+alignment directive such as `.p2align`, as the prefix reaches that instruction only when the
+directive emits no padding. A `rep` that meets a `lock`, in the same statement or across lines that
+hold only prefixes, and a lone `rep wait`, are not counted either: a string instruction with both
+prefixes faults, GNU as refuses the other spellings, and LLVM's assembler, which clang uses, does
+not always put the `rep` on the string instruction. The `rcx` write of such a string instruction is
+not reported. The check reads past only the `lock`, `wait`, `rep`, `repe`, `repz`, `repne` and
+`repnz` prefixes. A template with any other prefix, such as `data16`, which changes the operand
+size, a segment override such as `ss`, a REX prefix such as `rex.b` or `rexz`, which changes the
+registers of the instruction after it, `addr32`, `notrack`, `xacquire` or a pseudo prefix such as
+`{load}`, is not checked either, and neither is a template with one of the encoding suffixes `.s`,
+`.d8` or `.d32`, such as the `.s` of `movq.s`, which choose the encoding as those pseudo prefixes
+do. The check skips `@[_naked]` functions, anonymous functions outside a function body, such as in
+the initializer of a constant or a global or in a field's default value, and a block with a clobber
+given by number. An instruction that cannot change its destination is not a write, though it may
+set the flags: `mov`, `or` or `and` of a register with itself, a `lea` of the register itself
+(`leaq 0(%%rsi), %%rsi`, `leaq (,%%rsi,1), %%rsi`), `add`, `sub`, `or` or `xor` of an immediate
+that is zero at the destination's width, `and` of one that is all ones there (`andb $255, %%bl`),
+and a shift by a count that the CPU masks to zero (`shlq $64, %%rbx`). Such a shift also leaves
+the flags as they were, so it needs no `cc`; the `add`, `sub`, `or`, `xor` and `and` forms here
+still set them. The check takes the shift's width from a register, a size suffix or an operand
+modifier such as `%k[x]`. Without one, as in `shl $32, %[x]`, it masks the count to 6 bits, so a
+count that only a narrower operand makes zero is still reported. The immediate is read as a number
+in decimal, octal, hex or binary, with `-`, `+`, `~`, `!` and parentheses; any other form, such as
+`1-1` or a symbol, counts as a change. A 32-bit destination in an amd64 block is always written,
+as the upper half is cleared. A value changed and changed back, as by two `notq`, is reported.
+
+Both checks read only plain instructions, labels, comments, and the `.cfi_` directives and the
+alignment and symbol directives `.align`, `.p2align`, `.balign`, `.globl`, `.global`, `.weak`,
+`.hidden`, `.local`, `.type` and `.size`. Any other directive, such as `.if`, `.macro`,
+`.intel_syntax`, `.set` or a data directive, and an alignment directive with a fill byte, such as
+`.p2align 1, 0x41`, whose fill can be a prefix of the next instruction, stop both checks for that
+template, and so does a `{`, as in a `{att|intel}` alternative, or a `//` comment. Neither check
+runs in a generic function in a normal build.
 
 For a loop over a V buffer, bind a pointer and a block count as read-write register operands, bump
 the pointer inside the template, and decrement the count until it reaches zero:
@@ -13674,7 +13915,7 @@ asm amd64 raw {
       [len] "+r" (len)
     ;
     ; memory
-    ; cc
+      cc
 }
 ```
 
@@ -13858,8 +14099,13 @@ the running binary instead of loading a shared library. Build with
 `-b arm64`; calls to `@[live]` functions go through a pointer that
 the reloader updates with freshly compiled machine code. Reload checks run in
 loops in `main`; changes are installed before the next iteration. Published code
-pages remain executable so saved function pointers continue to work. Failed
-rebuilds keep the old function and are retried on the next check.
+pages remain executable so saved function pointers continue to work.
+Reloads write temporary code files to the `os.vtmp_dir()` of the build
+(set it with `VTMP`); paths containing spaces are supported.
+
+A failed rebuild keeps the previous code running, and the next check retries
+it. After five consecutive failures for the same modification time, the
+program stops retrying until the source file changes again.
 Each file containing `@[live]` functions is watched with its own modification time,
 so editing another live source file also triggers a reload.
 

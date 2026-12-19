@@ -526,9 +526,11 @@ are skipped. C/compiler directives block verification of their containing module
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
-Narrow arithmetic accounts for C integer promotion before storage. A bit algorithm that
-intentionally wraps or truncates can fail the no-overflow or value-preserving-cast policy even
-when that behavior is intentional. This is not a functional specification of the algorithm.
+Narrow `+`, `-`, `*`, `<<`, negation, and complement wrap in their own type, like the C
+backend; other narrow operators account for C integer promotion before storage. A bit
+algorithm that intentionally wraps or truncates can fail the no-overflow or
+value-preserving-cast policy even when that behavior is intentional. This is not a functional
+specification of the algorithm.
 
 Ordinary assertions also model operand captures used by C-backend failure diagnostics;
 contract clauses evaluate their expressions directly. Some promoted narrow expressions mixed

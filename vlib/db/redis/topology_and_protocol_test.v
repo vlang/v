@@ -375,6 +375,49 @@ fn test_resp3_array_preserves_null_and_empty_bulk_string() {
 	assert db.read_response()! as string == 'OK'
 }
 
+fn test_resp3_attribute_frame_is_consumed_before_the_reply() {
+	// The attribute annotates the reply, so the reply itself must still be returned
+	// and the stream must stay in sync for the next read.
+	mut db := protocol_db_with_response('|1\r\n$3\r\nttl\r\n:60\r\n+PONG\r\n+OK\r\n', 3)!
+	defer { db.close() or {} }
+	assert db.read_response()! as string == 'PONG'
+	assert db.read_response()! as string == 'OK'
+}
+
+fn test_resp3_nested_attribute_frames_are_consumed() {
+	// The outer attribute's value is itself an attribute annotated reply (:42);
+	// the outer attribute then annotates :7, which is what the caller receives.
+	mut db := protocol_db_with_response('|1\r\n$1\r\na\r\n|1\r\n$1\r\nb\r\n:1\r\n:42\r\n:7\r\n', 3)!
+	defer { db.close() or {} }
+	assert db.read_response()! as i64 == 7
+}
+
+fn test_resp3_attribute_value_can_be_an_aggregate() {
+	mut db := protocol_db_with_response('|1\r\n$1\r\na\r\n*2\r\n:1\r\n:2\r\n$3\r\nfoo\r\n', 3)!
+	defer { db.close() or {} }
+	assert (db.read_response()! as []u8).bytestr() == 'foo'
+}
+
+fn test_resp3_attribute_before_error_reply() {
+	mut db := protocol_db_with_response('|0\r\n-ERR boom\r\n', 3)!
+	defer { db.close() or {} }
+	db.read_response() or {
+		assert err is CommandError
+		return
+	}
+	assert false, 'error reply behind an attribute was not reported'
+}
+
+fn test_resp3_attribute_is_rejected_in_resp2_mode() {
+	mut db := protocol_db_with_response('|0\r\n+PONG\r\n', 2)!
+	defer { db.close() or {} }
+	db.read_response() or {
+		assert err is ProtocolError
+		return
+	}
+	assert false, 'RESP3 attribute frame was accepted in RESP2 mode'
+}
+
 fn test_resp3_null_requires_crlf_terminator() {
 	for frame in ['_x\r\n', '_\r'] {
 		mut db := protocol_db_with_response(frame, 3)!
@@ -397,6 +440,92 @@ fn test_resp2_null_bulk_string_and_resp3_null_rejection() {
 		return
 	}
 	assert false, 'RESP3 null frame was accepted in RESP2 mode'
+}
+
+fn test_resp_null_markers_are_still_accepted() {
+	for frame in ['$-1\r\n', '*-1\r\n'] {
+		mut db := protocol_db_with_response(frame, 2)!
+		assert db.read_response()! is RedisNull
+		db.close() or {}
+	}
+}
+
+fn test_resp_lengths_below_null_are_protocol_errors() {
+	// -1 is the RESP null marker; any other negative length used to reach an
+	// allocation (e.g. `[]u8{len: -2}`) and panic the process.
+	for frame in ['$-2\r\n', '*-2\r\n', '%-2\r\n', '~-2\r\n', '>-2\r\n'] {
+		mut db := protocol_db_with_response(frame, 3)!
+		if value := db.read_response() {
+			assert false, 'invalid length in ${frame} was accepted: ${value}'
+		} else {
+			assert err is ProtocolError
+		}
+		db.close() or {}
+	}
+}
+
+fn protocol_send_large_response(mut server net.TcpConn, response string) {
+	defer { server.close() or {} }
+	server.write_string(response) or { panic(err) }
+}
+
+// protocol_db_with_large_response writes `response` from a separate thread, so a reply larger
+// than the socket buffers can be read while it is still being sent.
+fn protocol_db_with_large_response(response string, version int) !(DB, thread) {
+	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
+	defer { listener.close() or {} }
+	address := listener.addr()!
+	mut client := net.dial_tcp(address.str())!
+	client.set_read_timeout(10 * time.second)
+	mut server := listener.accept()!
+	server.set_write_timeout(10 * time.second)
+	writer := spawn protocol_send_large_response(mut server, response)
+	return DB{
+		version: version
+		conn:    client
+	}, writer
+}
+
+fn test_resp_aggregates_with_more_than_a_million_elements_are_accepted() {
+	// Redis does not limit the element count of a reply: LRANGE, KEYS, SMEMBERS or HGETALL on a
+	// large data set return more than 1M elements.
+	count := 1_048_586
+	for prefix in ['*', '~'] {
+		mut db, writer := protocol_db_with_large_response('${prefix}${count}\r\n' +
+			':1\r\n'.repeat(count), 3)!
+		value := db.read_response()!
+		elements := match value {
+			[]RedisValue { value }
+			RedisSet { value.elements }
+			else { []RedisValue{} }
+		}
+		assert elements.len == count
+		assert elements[0] as i64 == 1
+		assert elements[count - 1] as i64 == 1
+		writer.wait()
+		db.close() or {}
+	}
+}
+
+fn test_resp_large_bulk_string_is_read_completely() {
+	payload := 'abcdefgh'.repeat(40_000) // larger than the initial payload buffer
+	mut db, writer := protocol_db_with_large_response('$${payload.len}\r\n${payload}\r\n', 2)!
+	assert db.read_response()! as []u8 == payload.bytes()
+	writer.wait()
+	db.close() or {}
+}
+
+fn test_resp_announced_lengths_beyond_the_sent_data_are_errors() {
+	// A huge announced length must neither be truncated to a small `int` (2^32 + 3 used to read
+	// just `abc`) nor allocate the announced size before the data arrives.
+	for frame in ['$4294967299\r\nabc\r\n', '!4294967299\r\nabc\r\n', '=4294967299\r\ntxt:abc\r\n',
+		'$1099511627776\r\nabc\r\n'] {
+		mut db := protocol_db_with_response(frame, 3)!
+		if value := db.read_response() {
+			assert false, 'truncated payload in ${frame} was accepted: ${value}'
+		}
+		db.close() or {}
+	}
 }
 
 fn protocol_send_fragmented_empty_suffix(mut server net.TcpConn) {

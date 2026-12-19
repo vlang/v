@@ -27,6 +27,11 @@ fn test_zstd() {
 	assert decompress(compressed)! == roundtrip_input
 }
 
+fn test_zstd_empty_roundtrip() {
+	compressed := compress([]u8{})!
+	assert decompress(compressed)! == []u8{}
+}
+
 fn test_zstd_builds_with_cstrict_on_linux() {
 	$if linux {
 		root := os.join_path(os.vtmp_dir(), 'zstd_cstrict_${os.getpid()}')
@@ -252,6 +257,14 @@ fn test_zstd_store_load_array() {
 	}}
 	store_array[MemoryTrace](fname, traces, compression_level: 8)!
 	assert load_array[MemoryTrace](fname)! == traces
+}
+
+fn test_zstd_store_load_empty_array() {
+	fname := os.join_path(os.vtmp_dir(), 'zstd_empty_${os.getpid()}.zst')
+	defer { os.rm(fname) or {} }
+	empty := []MemoryTrace{}
+	store_array[MemoryTrace](fname, empty)!
+	assert load_array[MemoryTrace](fname)!.len == 0
 }
 
 fn assert_decompress_error(data []u8, reason string) ! {

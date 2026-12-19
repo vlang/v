@@ -44,6 +44,27 @@ fn test_orset_equality_rejects_different_tags() {
 	// A removal is part of the state even when both replicas share the add tags.
 	a.remove('x')
 	assert (a == d) == false, 'different remove-tag counts are not equal'
+
+	// Same add tags and same removal-tag count, but different removed elements or tags.
+	mut removed_x := new_orset[string]()
+	mut removed_y := new_orset[string]()
+	removed_x.add_with_tag('x', 'tag_x')
+	removed_x.add_with_tag('y', 'tag_y')
+	removed_y.add_with_tag('x', 'tag_x')
+	removed_y.add_with_tag('y', 'tag_y')
+	removed_x.remove('x')
+	removed_y.remove('y')
+	assert (removed_x == removed_y) == false, 'different removed elements are not equal'
+
+	mut tag_a := new_orset[string]()
+	mut tag_b := new_orset[string]()
+	tag_a.add_with_tag('x', 'tag_1')
+	tag_a.remove('x')
+	tag_a.add_with_tag('x', 'tag_2')
+	tag_b.add_with_tag('x', 'tag_2')
+	tag_b.remove('x')
+	tag_b.add_with_tag('x', 'tag_1')
+	assert (tag_a == tag_b) == false, 'different removed tags are not equal'
 }
 
 fn test_ormap_equality_rejects_different_tags() {
@@ -60,6 +81,23 @@ fn test_ormap_equality_rejects_different_tags() {
 	assert a == d
 	d.remove('k')
 	assert (a == d) == false, 'different remove-tag counts are not equal'
+
+	mut removed := new_ormap[string, string]()
+	removed.set_with_tag('k', 'v', 'tag_a')
+	mut live := new_ormap[string, string]()
+	live.set_with_tag('k', 'v', 'tag_a')
+	removed.remove('k')
+	assert (removed == live) == false, 'removed tags are part of equality'
+
+	mut swapped_a := new_ormap[string, string]()
+	swapped_a.set_with_tag('k', 'v', 'tag_1')
+	swapped_a.remove('k')
+	swapped_a.set_with_tag('k', 'v', 'tag_2')
+	mut swapped_b := new_ormap[string, string]()
+	swapped_b.set_with_tag('k', 'v', 'tag_2')
+	swapped_b.remove('k')
+	swapped_b.set_with_tag('k', 'v', 'tag_1')
+	assert (swapped_a == swapped_b) == false, 'different removed tags are not equal'
 }
 
 fn test_lwwmap_equality_rejects_different_keys() {
@@ -68,6 +106,20 @@ fn test_lwwmap_equality_rejects_different_keys() {
 	a.set_with_timestamp('k1', 1, 10)
 	b.set_with_timestamp('k2', 1, 10)
 	assert (a == b) == false, 'same size but different keys'
+
+	mut same_time_a := new_lwwmap_with_id[string, int]('node_a')
+	mut same_time_b := new_lwwmap_with_id[string, int]('node_a')
+	same_time_a.set_with_timestamp('k', 1, 10)
+	same_time_b.set_with_timestamp('k', 2, 10)
+	assert (same_time_a == same_time_b) == false, 'same timestamp and writer but different value'
+}
+
+fn test_mvregister_equality_rejects_different_values() {
+	mut a := new_mvregister_with_id[string]('node_a')
+	mut b := new_mvregister_with_id[string]('node_a')
+	a.set('left')
+	b.set('right')
+	assert (a == b) == false, 'same writer and sequence but different value'
 }
 
 fn test_lwweset_equality_checks_bias_and_timestamps() {
