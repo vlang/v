@@ -87,7 +87,7 @@ fn (e &Eval) clone_storage_value(value Value) !Value {
 			return StructValue{ ...value, fields: fields }
 		}
 		SumValue {
-			return SumValue{ ...value, payload: &Value(e.clone_storage_value(value.payload)!) }
+			return SumValue{ ...value, payload: new_value_reference(e.clone_storage_value(value.payload)!) }
 		}
 		else { return value }
 	}

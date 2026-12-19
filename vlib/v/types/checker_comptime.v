@@ -5257,17 +5257,18 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 		}
 		target_name := flat.source_type_name(target_name_id)
 		target_base := unalias_type(target_pointer.base_type)
-		// Casting a sum-type value to a pointer to that sum type yields a
-		// pointer to a temporary copy; V1 rejects it (see issue #31210).
-		if target_base is SumType && !fn_param_is_voidptr_type(actual)
-			&& unalias_type(actual) is SumType
-			&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
-			tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, node.pos)
-			return
-		}
-		if target_base is SumType && !fn_param_is_voidptr_type(actual)
-			&& tc.sum_type_contains_variant(target_base, unalias_type(actual)) {
-			return
+		if target_base is SumType && !fn_param_is_voidptr_type(actual) {
+			actual_base := unalias_type(actual)
+			// &Sum(value) would point to a copy when value is already a Sum.
+			// A distinct sum can itself be a variant of the target.
+			if actual_base is SumType && actual_base.name_id == target_base.name_id
+				&& tc.unsafe_depth == 0 && !tc.expr_is_inside_unsafe_block(id) {
+				tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`', id, node.pos)
+				return
+			}
+			if tc.sum_type_contains_variant(target_base, actual_base) {
+				return
+			}
 		}
 		alias_name_id := flat.source_type_syntax(target_name_id).pointer_raw_base()
 		alias_target_id := tc.type_aliases.type_id(alias_name_id) or {

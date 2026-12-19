@@ -1474,7 +1474,7 @@ fn test_fixed_array_address_to_byte_pointer_decl_uses_data_pointer() {
 	g.gen_decl_init_expr(rhs_id, a.nodes[int(rhs_id)], byte_pointer, 'u8*', true, '')
 	assert g.sb.str() == '((u8*)(buf))'
 	fixed_pointer := types.Type(types.Pointer{
-		base_type: &types.Type(fixed_type)
+		base_type: types.new_type_reference(fixed_type)
 	})
 	mut assign_gen := FlatGen.new()
 	assign_gen.a = &a
@@ -1490,7 +1490,7 @@ fn test_fixed_array_address_to_byte_pointer_decl_uses_data_pointer() {
 	int_buf_id := stmt_test_node(mut a, .ident, 'int_buf', [])
 	int_rhs_id := stmt_test_prefix(mut a, .amp, int_buf_id)
 	int_fixed_pointer := types.Type(types.Pointer{
-		base_type: &types.Type(int_fixed_type)
+		base_type: types.new_type_reference(int_fixed_type)
 	})
 	mut rejected_gen := FlatGen.new()
 	rejected_gen.a = &a
@@ -1534,7 +1534,7 @@ fn test_mut_parameter_power_assign_uses_scalar_result_type() {
 	g.tc = &tc
 	int_type := types.Type(types.int_)
 	ptr_type := types.Type(types.Pointer{
-		base_type: &types.Type(int_type)
+		base_type: types.new_type_reference(int_type)
 	})
 
 	tc.push_scope()
@@ -1700,7 +1700,7 @@ fn test_local_pointer_alias_branch_assignment_merges_outer_markers() {
 	g.tc = &tc
 	int_type := types.Type(types.int_)
 	ptr_type := types.Type(types.Pointer{
-		base_type: &types.Type(int_type)
+		base_type: types.new_type_reference(int_type)
 	})
 
 	tc.push_scope()
@@ -1760,7 +1760,7 @@ fn test_local_pointer_alias_branch_assignment_without_outer_marker_stays_conditi
 	g.tc = &tc
 	int_type := types.Type(types.int_)
 	ptr_type := types.Type(types.Pointer{
-		base_type: &types.Type(int_type)
+		base_type: types.new_type_reference(int_type)
 	})
 
 	tc.push_scope()
@@ -1789,7 +1789,7 @@ fn test_pointer_alias_stack_source_propagates_identifier_aliases() {
 	g.tc = &tc
 	int_type := types.Type(types.int_)
 	ptr_type := types.Type(types.Pointer{
-		base_type: &types.Type(int_type)
+		base_type: types.new_type_reference(int_type)
 	})
 
 	tc.push_scope()
@@ -1876,7 +1876,7 @@ fn test_heap_local_address_expr_copies_pointer_local_slot() {
 		base_type: &types.Type(types.int_)
 	})
 	int_ptr_ptr := types.Type(types.Pointer{
-		base_type: &types.Type(int_ptr)
+		base_type: types.new_type_reference(int_ptr)
 	})
 	tc.push_scope()
 	tc.cur_scope.insert_with_owner_id(flat.source_type_id('p'), 'p', int_ptr)
@@ -1901,10 +1901,10 @@ fn test_heap_local_address_expr_copies_selector_from_stack_alias() {
 		name_id: flat.source_type_id('S')
 	})
 	struct_ptr := types.Type(types.Pointer{
-		base_type: &types.Type(struct_type)
+		base_type: types.new_type_reference(struct_type)
 	})
 	int_ptr := types.Type(types.Pointer{
-		base_type: &types.Type(int_type)
+		base_type: types.new_type_reference(int_type)
 	})
 	tc.structs[flat.source_type_id('S')] = [types.StructField{
 		name: 'x'
