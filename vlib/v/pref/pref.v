@@ -36,6 +36,9 @@ pub enum Subsystem {
 pub struct Preferences {
 pub mut:
 	verbose bool
+	// partial_eval runs the flat-AST partial evaluator before transform lowers
+	// structured control flow.
+	partial_eval bool
 	// show_regalloc_stats asks the native backends to report register
 	// allocation statistics after code generation.
 	show_regalloc_stats bool
