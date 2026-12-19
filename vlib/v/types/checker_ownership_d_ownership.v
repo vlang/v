@@ -4869,7 +4869,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 	}
 	if tc.autofree_mode && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
 		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
-			fn_node)
+			fn_node, local_types)
 		if has_return && all_fresh {
 			st.own_summaries()
 			st.fresh_string_returns[fn_name] = true
@@ -5040,7 +5040,7 @@ fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
 // released by a caller that only reads it. The third result reports a return that wraps a
 // buffer the function allocated itself (see ownership_string_wraps_fresh_local_buffer).
-fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node) (bool, bool, bool) {
+fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node, local_types map[string]Type) (bool, bool, bool) {
 	if node.kind == .return_stmt {
 		if node.children_count != 1 {
 			return true, false, false
@@ -5053,7 +5053,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
-			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id) {
+			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id)
+			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
 			return true, true, tc.ownership_prescan_expr_carries_owner(expr_id)
@@ -5068,7 +5069,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr, .defer_stmt] {
 			continue
 		}
-		found, fresh, wraps := tc.ownership_prescan_fresh_string_returns(fn_node, *child)
+		found, fresh, wraps := tc.ownership_prescan_fresh_string_returns(fn_node, *child,
+			local_types)
 		if !fresh {
 			return true, false, false
 		}
@@ -5076,6 +5078,29 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_builtin_join_call reports a call of the builtin `[]string.join`, such as
+// `parts.join(', ')` of a local array, which builds a new string. The prescan resolves the
+// receiver from the prescanned local types, because the body is not checked yet.
+fn (mut tc TypeChecker) ownership_prescan_builtin_join_call(id flat.NodeId, local_types map[string]Type) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .call || node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'join' || callee.children_count == 0 {
+		return false
+	}
+	recv_id := tc.a.child(callee, 0)
+	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
+	clean := unalias_type(recv_type)
+	return clean is Array && unalias_type(clean.elem_type) is String
+		&& tc.ownership_fn_declared_in_builtin('[]string.join')
 }
 
 // ownership_prescan_unresolved_string_concat reports a returned `a + b` of a function that
