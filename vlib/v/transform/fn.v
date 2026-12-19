@@ -16400,9 +16400,24 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 	return false
 }
 
-// receiver_base_for_resolved_method
-// supports helper handling in transform.
+// receiver_base_for_resolved_method lowers the receiver of a resolved method call. A
+// by-value receiver that the checker marked as a copy of borrowed storage (for example
+// `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
+		receiver_param_type)
+	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
+		return base
+	}
+	if t.trim_pointer_type(t.node_type(base_id)) != t.trim_pointer_type(receiver_param_type) {
+		// An embedded receiver was already projected to the receiver type.
+		if !t.borrowed_projection_clone_required(base_id, receiver_param_type) { return base }
+		return t.make_compiler_default_borrowed_clone_value(base, receiver_param_type, true)
+	}
+	return t.clone_borrowed_projection(base_id, base, receiver_param_type)
+}
+
+fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
 	method_receiver_id := t.trim_pointer_type(source_type_id(owner_name_view(method_name)))
 	base_node := t.a.node(base_id)
 	if base_node.kind == .ident && base_node.value in t.heaped_amp_locals
