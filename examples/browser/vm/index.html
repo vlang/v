@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V browser VM adapter</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+pre { background: #111; color: #eee; padding: 1rem; border-radius: 6px; }
+#screen { min-height: 2rem; }
+</style>
+</head>
+<body>
+<h1>V browser VM adapter</h1>
+<p>This page uses a mock v86 object to verify the V control API. Swap the mock for
+libv86.js and real BIOS/disk images to boot an OS.</p>
+<div id="screen"></div>
+<pre id="out"></pre>
+<script>
+const out = document.getElementById('out');
+function log(line) { out.textContent += line + '\n'; }
+class MockV86 {
+	constructor(options) {
+		this.options = options;
+		this.listeners = {};
+		log('create ' + JSON.stringify({ memory_size: options.memory_size, disk: Object.keys(options).filter((k) => k === 'cdrom' || k === 'hda') }));
+	}
+	run() { log('run'); }
+	stop() { log('stop'); }
+	restart() { log('restart'); }
+	destroy() { log('destroy'); }
+	keyboard_send_scancodes(codes) { log('keys ' + codes.join(',')); }
+	serial0_send(text) { log('serial-in ' + text); this.listeners['serial0-output-byte']?.(65); }
+	add_listener(name, cb) { this.listeners[name] = cb; }
+	save_state() { return Promise.resolve('saved-state'); }
+	restore_state(state) { log('restore ' + state); }
+}
+window.V86 = MockV86;
+</script>
+<script src="vm_probe.js"></script>
+</body>
+</html>
