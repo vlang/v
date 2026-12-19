@@ -47,7 +47,7 @@ carries no 2026-only fields, and vice versa.
 | `resultType` on every result                                     | ✅ 2026-07-28      |
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
-| Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
+| Tasks extension (`tasks/get`, `tasks/update`, `tasks/cancel`)     | ✅ 2026-07-28      |
 | OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
 
 A comprehensive demo server lives at
@@ -330,6 +330,50 @@ fn read_skills(mut client mcp.Client) ! {
 	}
 }
 ```
+
+## Tasks extension
+
+The [MCP Tasks extension][tasks-ext] lets a server answer a request with a
+task handle instead of the final result, so long-running work can be polled
+and, when needed, cancelled. Turn it on with `enable_tasks`:
+
+[tasks-ext]: https://github.com/modelcontextprotocol/ext-tasks
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'tasks-demo', version: '0.1.0', enable_tasks: true)
+```
+
+A tool starts a task with `create_task` and returns it through
+`ToolResult.task`; the dispatcher answers with a `CreateTaskResult`
+(`resultType: "task"`) for clients that declared the extension:
+
+```v oksyntax
+import mcp
+
+fn slow_tool(ctx mcp.Context, _ string) !mcp.ToolResult {
+	mut server := ctx.server
+	task := server.create_task(mcp.TaskConfig{
+		ttl_ms:           60_000
+		poll_interval_ms: 1_000
+	})!
+	return mcp.ToolResult{
+		task: task
+	}
+}
+```
+
+Move the task along with `set_task_status`, `require_task_input`,
+`complete_task(task_id, result_json)` and `fail_task(task_id, error_json)`;
+`task(task_id)` reads the current state and `take_task_input_responses`
+collects what `tasks/update` delivered. On the client, `get_task(task_id)`
+polls, `update_task(task_id, responses_json)` answers `input_required`
+requests, and `cancel_task(task_id)` asks for cancellation.
+
+`notifications/tasks` is opt-in through `subscriptions/listen`: name the task
+ids in `SubscriptionFilter.task_ids` (wire field `taskIds`) and every status
+change is pushed with the full task state.
 
 ## Resource templates with handlers
 
