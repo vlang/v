@@ -2459,6 +2459,9 @@ fn (mut tc TypeChecker) check_string_interp_node(id flat.NodeId, node flat.Node)
 		} else if unalias_type(expr_type) is Char {
 			tc.record_error_at(.call_arg_mismatch, 'expression returning type `char` cannot be used in string interpolation directly, print its address or cast it to an integer instead', expr_id, tc.string_interpolation_expr_pos(expr_id))
 		}
+		$if ownership ? {
+			tc.ownership_check_string_interp_part(expr_id)
+		}
 		if part.kind == .directive && part.value == 'string_interp_format' {
 			tc.check_string_interpolation_format(part_id, part, expr_id)
 		}
@@ -8761,6 +8764,9 @@ fn (mut tc TypeChecker) check_infix(id flat.NodeId, node flat.Node) {
 	}
 	if info := tc.c_struct_infix_operator_call_info(node.op, lhs_type) {
 		tc.remember_resolved_call(id, info.name)
+	}
+	$if ownership ? {
+		tc.ownership_after_operator_infix(lhs_id, rhs_id, node.op, lhs_type)
 	}
 	if (lhs_type is Void && tc.expr_subtree_has_undefined_variable_error(lhs_id))
 		|| (rhs_type is Void && tc.expr_subtree_has_undefined_variable_error(rhs_id)) {
