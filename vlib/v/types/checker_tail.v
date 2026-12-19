@@ -8935,6 +8935,7 @@ fn (mut tc TypeChecker) resolve_call_info_uncached(id flat.NodeId, node flat.Nod
 			}
 			if !checked {
 				tc.check_node(base_id)
+				tc.receiver_checked_by_resolve[int(base_id)] = true
 			}
 		}
 		callee_id := tc.a.child(&node, 0)
@@ -14509,7 +14510,11 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			fn_node = tc.a.child_node(fn_node, 0)
 		}
 		recv_id := tc.a.child(fn_node, 0)
-		tc.check_node(recv_id)
+		if int(recv_id) in tc.receiver_checked_by_resolve {
+			tc.receiver_checked_by_resolve.delete(int(recv_id))
+		} else {
+			tc.check_node(recv_id)
+		}
 		recv_type := tc.smartcast_type(recv_id) or {
 			tc.cached_expr_type(recv_id) or { tc.resolve_type(recv_id) }
 		}
