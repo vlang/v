@@ -52,8 +52,9 @@ checked. Declarations of one function in a file family such as `bits.v`, `bits.c
 Functions declared in the branches of a top-level `$if` chain are checked the same way, and
 a repeated name is reported as `name@file:line`.
 
-Parameters, struct fields, results, option and result payloads, and array elements of types
-outside the subset are opaque: a function that only produces, stores or forwards them is
+Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
+scalar defaults. Parameters, struct fields, results, option and result payloads, and array
+elements of other types are opaque: a function that only produces, stores or forwards them is
 still checked, and any read skips it. Arrays of opaque elements keep their length. `mut` struct and
 scalar array parameters are mutable locals of the callee's proof; the caller's variable gets
 a fresh value after the call. Strings and scalar arrays can be returned; callers receive a
