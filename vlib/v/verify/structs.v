@@ -46,14 +46,21 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 			}
 		}
 	}
+	// Enums come before structs too, so a field can have an enum type that is
+	// declared later in the module.
 	for raw in g.a.file_node_ids {
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
 			if node.kind == .enum_decl {
 				g.collect_enum(node, qualified_function(g.modules[file.value], node.value))
-				continue
 			}
+		}
+	}
+	for raw in g.a.file_node_ids {
+		file := g.a.node(flat.NodeId(raw))
+		for id in g.a.children_of(file) {
+			node := g.a.node(id)
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
 			// Union fields reinterpret each other's bytes and are never read.
@@ -321,6 +328,9 @@ fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, rec
 
 fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 	name := g.record_type(node, node.value_text())
+	if name == '' && node.op == .none {
+		return g.unmodeled_struct_literal(node, mut state)
+	}
 	if name == '' || name in g.interfaces || node.op != .none {
 		return g.failure(node, 'unsupported struct literal')
 	}
@@ -346,7 +356,29 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		g.set_field(init, mut fields, init.value, field, value)!
 		initialized[init.value] = true
 	}
+	// Omitted fields take their defaults, which can run code, also inside
+	// unmodeled field types.
+	if g.omitted_fields_run_code(name, initialized) {
+		return g.failure(node, 'a struct literal with computed defaults is unsupported')
+	}
 	return Value{ typ: .record, record_name: name, fields: fields }
+}
+
+// omitted_fields_run_code reports whether a literal of `record` that leaves out
+// the fields not in `initialized` runs code to create their defaults.
+fn (g &Generator) omitted_fields_run_code(record string, initialized map[string]bool) bool {
+	decl_id := g.struct_nodes[record] or { return true }
+	decl := g.a.node(decl_id)
+	file, _ := g.node_source(decl)
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl || initialized[field.value] { continue }
+		for child in g.a.children_of(field) {
+			if !g.is_plain_default(child) { return true }
+		}
+		if g.type_runs_code(g.modules[file], field.typ_text(), 1) { return true }
+	}
+	return false
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {

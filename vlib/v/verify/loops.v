@@ -85,7 +85,7 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	} else {
 		range_node := g.a.node(low_id)
 		if range_node.kind != .range {
-			g.array_loop(node, key, children[1], range_node, children[header..], mut state)!
+			g.array_loop(node, key, children[1], low_id, children[header..], mut state)!
 			return
 		}
 		if range_node.children_count != 2 {
@@ -122,7 +122,21 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 	}
 }
 
-fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeId, owner &flat.Node, body []flat.NodeId, mut state State) ! {
+fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeId, owner_id flat.NodeId, body []flat.NodeId, mut state State) ! {
+	owner := g.a.node(owner_id)
+	// An unmodeled array such as `s.items` iterates over its snapshot while the
+	// body cannot write memory, so the snapshot holds in every iteration.
+	if owner.kind == .selector && !body.any(g.may_write(it)) {
+		if snapshot := g.snapshot(owner_id, state) {
+			writes := g.memory_writes
+			g.iterate_array(node, key, value_id, snapshot, body, mut state)!
+			// Code that runs implicitly, such as an overload, also writes.
+			if g.memory_writes != writes {
+				return g.failure(node, 'the body of a loop over an unmodeled array can write memory')
+			}
+			return
+		}
+	}
 	binding := state.bindings[owner.value] or {
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
@@ -137,6 +151,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	saved_owner := g.loop_array_owner
 	g.loop_array_owner = owner.value
 	defer { g.loop_array_owner = saved_owner }
+	g.iterate_array(node, key, value_id, array, body, mut state)!
+}
+
+// iterate_array expands a loop over the elements of `array`.
+fn (mut g Generator) iterate_array(node &flat.Node, key string, value_id flat.NodeId, array Value, body []flat.NodeId, mut state State) ! {
 	mut index_name := ''
 	mut element_name := key
 	if value_id != flat.empty_node {

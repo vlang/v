@@ -661,3 +661,576 @@ fn test_snapshots_never_outlive_a_write() ! {
 		assert !results.all(it == .proved), label
 	}
 }
+
+const element_source = 'struct Node {
+	left  int
+	right int
+}
+struct Tree {
+	nodes  []Node
+	keys   []string
+	succ   map[int][]int
+	counts map[string]int
+	mode   Mode
+}
+enum Mode {
+	fast
+	safe
+}
+struct Box[T] {
+	v T
+	n int = 3
+}
+struct Lazy {
+	x int = compute()
+}
+fn compute() int {
+	return 1
+}
+fn left_of(t Tree, idx int) int {
+	if idx < 0 || idx >= t.nodes.len {
+		return -1
+	}
+	return t.nodes[idx].left
+}
+fn moved_index(t Tree, i int, j int) {
+	if i < 0 || i >= t.nodes.len || j < 0 || j >= t.nodes.len {
+		return
+	}
+	mut k := i
+	x := t.nodes[k].left
+	k = j
+	assert t.nodes[k].left == x
+}
+fn successors(t Tree, from int) int {
+	o := t.succ[from]
+	return o.len
+}
+fn count(t Tree, k string) int {
+	c := t.counts[k] or { return 0 }
+	return c
+}
+fn is_safe(t Tree) bool {
+	return t.mode == .safe
+}
+fn boxed(x int) Box[int] {
+	return Box[int]{
+		v: x
+	}
+}
+fn lazy() Lazy {
+	return Lazy{}
+}
+fn longest(t Tree) int {
+	if t.keys.len > 3 {
+		return 0
+	}
+	mut m := 0
+	for key in t.keys {
+		if key.len > m {
+			m = key.len
+		}
+	}
+	assert m >= 0
+	return m
+}
+'
+
+fn test_elements_maps_literals_and_loops_of_unmodeled_values() ! {
+	program := generate_partial('elements.v', element_source, 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name in ['lazy', 'compute'], skipped.str()
+	}
+	assert program.skipped.any(it.function_name == 'lazy')
+	config := opaque_reads_config() or { return }
+	assert program.obligations.filter(it.function_name == 'left_of').all(check(it, config)!.status == .proved)
+	assert statuses(program, 'moved_index', config)! == [Status.disproved]
+	assert statuses(program, 'longest', config)!.all(it == .proved)
+}
+
+// Programs from a soundness audit of code that runs implicitly. The listed
+// assertion lines fail at run time, so some copy of each must not be proved.
+const implicit_code_cases = [
+	ImplicitCase{
+		label:  'str method writing during a for-in snapshot'
+		lines:  [20]
+		source: "struct S {
+	items []int
+	n     int
+}
+
+fn (s S) str() string {
+	unsafe {
+		s.items[1] = 99
+	}
+	return 's'
+}
+
+fn check(s S) {
+	if s.items.len != 2 || s.items[1] != 5 {
+		return
+	}
+	for i, x in s.items {
+		t := '\${s}'
+		if i == 1 {
+			assert x == 5
+		}
+	}
+}
+
+"
+	},
+	ImplicitCase{
+		label:  'missing map key building struct defaults'
+		lines:  [30]
+		source: "struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p += 6
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct R {
+	m map[string]Inner
+	c &Cell
+}
+
+fn check(r R) {
+	a := r.c.v
+	v := r.m['zz']
+	assert r.c.v == a
+}
+
+fn check_or(r R) {
+	a := r.c.v
+	v := r.m['zz'] or { return }
+	assert r.c.v == a
+}
+
+"
+	},
+	ImplicitCase{
+		label:  'operator overloads writing memory'
+		lines:  [30, 42]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+struct Node {
+	c &Cell
+	k int
+}
+
+fn (a Node) < (b Node) bool {
+	unsafe {
+		mut p := &int(voidptr(a.c))
+		*p = 7
+	}
+	return false
+}
+
+fn (a Node) + (b Node) Node {
+	unsafe {
+		mut p := &int(voidptr(a.c))
+		*p = 7
+	}
+	return a
+}
+
+fn check_lt(h Node, k Node) {
+	a := h.c.v
+	found := k < h
+	assert h.c.v == a
+}
+
+fn check_eq(h Node, k Node) {
+	a := h.c.v
+	found := k == h
+	assert h.c.v == a
+}
+
+fn check_plus(h Node, k Node) {
+	a := h.c.v
+	z := k + h
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'nested struct default in a literal'
+		lines:  [37]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct Box[T] {
+	v     T
+	inner Inner
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	b := Box[int]{
+		v: 1
+	}
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'embedded struct default in a literal'
+		lines:  [37]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct Box[T] {
+	Inner
+	v T
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	b := Box[int]{
+		v: 1
+	}
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'generic argument default in a literal'
+		lines:  [34]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct Box[T] {
+	v T
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	b := Box[Inner]{}
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'interpolated default in a literal'
+		lines:  [41]
+		source: "struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+struct Tag {
+	k int
+}
+
+fn (t Tag) str() string {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 'tag'
+}
+
+const tag = Tag{
+	k: 1
+}
+
+struct Box[T] {
+	v    T
+	name string = '\${tag}'
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	b := Box[int]{
+		v: 2
+	}
+	assert h.c.v == a
+}
+
+"
+	},
+	ImplicitCase{
+		label:  'array elements with defaults'
+		lines:  [30]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	arr := []Inner{len: 2}
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'omitted nested field of a modeled literal'
+		lines:  [37]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+const the_cell = &Cell{
+	v: 1
+}
+
+fn compute() int {
+	unsafe {
+		mut p := &int(voidptr(the_cell))
+		*p = 7
+	}
+	return 3
+}
+
+struct Inner {
+	x int = compute()
+}
+
+struct Outer {
+	inner Inner
+	n     int
+}
+
+struct H {
+	c &Cell
+	n int
+}
+
+fn check(h H) {
+	a := h.c.v
+	o := Outer{
+		n: 1
+	}
+	assert h.c.v == a
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'generic element named like a struct'
+		lines:  [16]
+		source: 'struct T {
+	x u8
+}
+
+struct Big {
+	x int
+}
+
+struct Box[T] {
+	items []T
+	n     int
+}
+
+fn check(b Box[Big]) {
+	if b.items.len > 0 {
+		assert b.items[0].x <= 255
+	}
+}
+
+'
+	},
+	ImplicitCase{
+		label:  'generic map value named like a struct'
+		lines:  [16]
+		source: "struct T {
+	x u8
+}
+
+struct Big {
+	x int
+}
+
+struct Reg[T] {
+	m map[string]T
+	n int
+}
+
+fn check(r Reg[Big]) {
+	v := r.m['a'] or { return }
+	assert v.x <= 255
+}
+
+"
+	},
+	ImplicitCase{
+		label:  'in with an overloaded =='
+		lines:  [27]
+		source: 'struct Cell {
+mut:
+	v int
+}
+
+struct Node {
+	c &Cell
+	k int
+}
+
+fn (a Node) == (b Node) bool {
+	unsafe {
+		mut p := &int(voidptr(a.c))
+		*p = 7
+	}
+	return false
+}
+
+struct S {
+	items []Node
+	c     &Cell
+}
+
+fn check(s S, k Node) {
+	a := s.c.v
+	found := k in s.items
+	assert s.c.v == a
+}
+
+'
+	},
+]
+
+struct ImplicitCase {
+	label  string
+	lines  []int
+	source string
+}
+
+fn test_code_that_runs_implicitly_has_effects() ! {
+	config := opaque_reads_config() or { return }
+	for case in implicit_code_cases {
+		program := generate_partial('implicit.c.v', case.source, 64)!
+		for line in case.lines {
+			goals := program.obligations.filter(it.line == line
+				&& it.description.starts_with('assertion'))
+			mut proved := 0
+			for goal in goals {
+				if check(goal, config)!.status == .proved { proved++ }
+			}
+			assert goals.len == 0 || proved < goals.len, '${case.label}: line ${line}'
+		}
+	}
+}

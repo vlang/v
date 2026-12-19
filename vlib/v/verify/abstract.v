@@ -61,8 +61,10 @@ fn merge_signature(name string, previous Signature, current Signature) Signature
 fn type_key(module_name string, text string) string {
 	name := text.trim_left('&')
 	// `Box[beta.Foo]` is still the local `Box`; only the base name decides.
+	// Arrays and maps keep the module, which names their element types
+	// without one, as in `mod.[]Node`.
 	base := if name.starts_with('[') || name.starts_with('map[') {
-		name
+		''
 	} else {
 		name.all_before('[')
 	}
@@ -229,9 +231,9 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
 	g.current_calls_unseen = true
-	g.memory_epoch++
+	g.memory_write()
 	defer {
-		g.memory_epoch++
+		g.memory_write()
 	}
 	mut changed := []string{}
 	// Writes through an element address or a shared array buffer keep the
@@ -469,7 +471,7 @@ fn (mut g Generator) builtin_abstract_value(node &flat.Node, name string, typ st
 	}
 	return Value{
 		typ:       .opaque
-		type_name: type_key(g.signatures[name].module_name, typ)
+		type_name: g.type_name_in(g.signatures[name].module_name, typ)
 	}
 }
 
@@ -515,7 +517,7 @@ fn (mut g Generator) abstract_value_in(node &flat.Node, context &flat.Node, name
 	}
 	opaque := Value{
 		typ:       .opaque
-		type_name: type_key(g.signatures[name].module_name, typ)
+		type_name: g.type_name_in(g.signatures[name].module_name, typ)
 	}
 	scalar := g.scalar(context, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
@@ -648,7 +650,7 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 			type_name: if field.type_text == '' {
 				''
 			} else {
-				type_key(field.module_name, field.type_text)
+				g.type_name_in(field.module_name, field.type_text)
 			}
 		}
 	}
@@ -701,7 +703,10 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 	if signature.ambiguous || signature.parameters.len != 2 {
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
-	return g.abstract_value(node, name, signature.result, mut state)
+	result := g.abstract_value(node, name, signature.result, mut state)!
+	// The overload is user code, like any abstract call.
+	g.unseen_effect(node, g.carries_pointers(left), mut state)!
+	return result
 }
 
 // escaped_header reports whether the address of a whole array local, which

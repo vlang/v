@@ -164,6 +164,23 @@ fn t(mut s S, g Getter) {
 	assert g.x == old
 }
 '
+	'str method run by an interpolation':    'fn C.keep(p voidptr)
+fn C.poke()
+struct B {
+	n int
+}
+fn (b B) str() string {
+	C.poke()
+	return ""
+}
+fn t(b B) {
+	mut x := 0
+	C.keep(voidptr(&x))
+	x = 0
+	s := "\${b}"
+	assert x == 0
+}
+'
 	'range bound of an array that shrinks':  'fn C.vaudit_shrink(p voidptr)
 fn t(mut a []int) {
 	if a.len > 10 { return }

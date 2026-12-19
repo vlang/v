@@ -93,11 +93,19 @@ fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
 		if container_kind(owner.type_name) in ['array', 'map'] {
 			key := g.a.child(node, 0)
-			if _ := g.opaque_operand(key, state) {
+			g.forget_value(key, mut state)!
+			result := g.fresh_scalar(g.source_text(node), .boolean)
+			// Comparing elements of other types can call an `==` overload.
+			text := container_text(owner.type_name)
+			element := if text.starts_with('map[') {
+				text.all_after('map[').all_before(']')
 			} else {
-				g.expression(key, mut state)!
+				text.all_after(']')
 			}
-			return g.fresh_scalar(g.source_text(node), .boolean)
+			if element !in snapshot_element_names && element != 'string' {
+				g.unseen_effect(node, true, mut state)!
+			}
+			return result
 		}
 	}
 	table := g.expression(g.a.child(node, 1), mut state)!

@@ -58,7 +58,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			typ:          .array
 			element_type: element
 			fixed_length: fixed_length
-			type_name:    type_key(g.modules[context_file], name)
+			type_name:    g.type_name_in(g.modules[context_file], name)
 		}
 	}
 	return Parameter{
@@ -88,7 +88,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		file, _ := g.node_source(node)
 		return Value{
 			typ:       .opaque
-			type_name: type_key(g.modules[file], node.typ_text())
+			type_name: g.type_name_in(g.modules[file], node.typ_text())
 		}
 	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
@@ -138,6 +138,10 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
 		return g.raw_pointer(node, value, state)
 	}
+	// An element of an unmodeled array, as in `t.nodes[i].left`.
+	if value.typ == .opaque && value.type_name != '' {
+		return g.opaque_selector(node, value, mut state)
+	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
@@ -166,6 +170,15 @@ fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
 	if node.value == 'range' { return g.string_slice(node, mut state) }
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
+	}
+	if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+		if container_kind(unmodeled.type_name) == 'map' {
+			found := g.opaque_map_read(node, unmodeled, mut state)!
+			return Value{
+				...found
+				present: ''
+			}
+		}
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if value.typ == .dictionary {

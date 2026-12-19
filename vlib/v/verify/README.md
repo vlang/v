@@ -56,8 +56,9 @@ Struct fields can be scalars, strings, fixed scalar arrays and nested structs, w
 scalar defaults. Parameters, struct fields, results, option and result payloads, and array
 elements of other types are opaque: a function that only produces, stores or forwards them is
 still checked. Their `.len`, `nil` comparisons, map and array membership and scalar struct
-fields are fresh values of the declared type, and opaque arrays of builtin scalars read as
-arrays; reads of one path agree until the next call or write. Other reads skip the function.
+fields are fresh values of the declared type, opaque arrays read as arrays whose elements
+keep their type, and opaque maps give fresh lookups; reads of one path agree until the next
+call or write. Other reads skip the function.
 Values cast to pointers or stored in opaque fields escape. Arrays of opaque elements keep
 their length.
 `mut` struct and scalar array parameters are mutable locals of the callee's proof; the

@@ -162,7 +162,9 @@ mut:
 	// Every statement and call starts a new epoch: memory that the proof does
 	// not model can only change between epochs. Snapshots of unmodeled arrays
 	// are shared by all reads in one epoch.
-	memory_epoch   int
+	memory_epoch int
+	// Counts the writes and calls translated so far.
+	memory_writes  int
 	snapshots      map[string]Value
 	snapshot_roots map[string]bool
 	// The array that the innermost `for x in array` loop iterates.
@@ -450,7 +452,7 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 	// Only writes and calls change memory, so a guard such as
 	// `if b.buf.len < 1 { return }` and the next statement share an epoch.
 	defer {
-		if g.may_write(id) { g.memory_epoch++ }
+		if g.may_write(id) { g.memory_write() }
 	}
 	match node.kind {
 		.index_assign {

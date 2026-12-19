@@ -45,6 +45,11 @@ fn (mut g Generator) outcome(id flat.NodeId, mut state State) !Value {
 		return g.failure(node, 'unsupported fallible expression')
 	}
 	if node.kind == .index && node.children_count == 2 && node.op == .none && node.value == '' {
+		if unmodeled := g.opaque_operand(g.a.child(node, 0), state) {
+			if container_kind(unmodeled.type_name) == 'map' {
+				return g.opaque_map_read(node, unmodeled, mut state)
+			}
+		}
 		owner := g.expression(g.a.child(node, 0), mut state)!
 		if owner.typ == .dictionary {
 			return g.map_lookup(owner, g.a.child(node, 1), mut state)

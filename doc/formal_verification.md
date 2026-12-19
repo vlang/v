@@ -556,11 +556,19 @@ return it. Literals leave opaque fields at their defaults.
 A few reads of an opaque value give a fresh value of the declared type: `.len` of an array,
 map or string, a comparison with `nil`, `key in m` for a map or array, and an integer,
 Boolean or float field of its struct type, as in `list.count` for a generic `List[T]`. An
-opaque dynamic array of builtin scalars, such as a field `buf []u8`, reads as an array, so
-`b.buf[i]` is checked against `b.buf.len`. Reads of one path agree until the next call or
-write that can change memory, such as an element or field assignment or an append; each
-loop iteration starts over. Union fields, promoted fields of embedded structs and enum fields
-stay unread. Methods of opaque values and struct fields, such as `b.timer.stop()` or
+opaque dynamic array, such as a field `buf []u8`, reads as an array, so `b.buf[i]` is checked
+against `b.buf.len`; elements of other types are opaque and keep their type, as in
+`t.nodes[i].left`. `m[key]` and `m[key] or { ... }` of an opaque map give a fresh value, a
+literal of an opaque struct such as `Box[int]{ v: x }` is opaque unless a default can run
+code, and `for x in s.items` loops over an opaque array while the body writes nothing.
+Reads of one path without an index agree until the next call or write that can change memory,
+such as an element or field assignment, an append or an interpolation of a struct, whose
+`str` method can run any code; each loop iteration starts over. Operator overloads, `in` on
+opaque arrays or maps of struct elements, reads of missing struct values and `str` methods
+run like abstract calls. A literal or `[]T{len: n}` is skipped when a default it creates, also
+inside nested, embedded or generic field types, can run code. Union fields, promoted
+fields of embedded structs and enum fields of opaque structs stay unread. Methods of opaque
+values and struct fields, such as `b.timer.stop()` or
 `m.keys.clear()`, are abstract calls; a `mut` receiver field gets fresh field values. So are
 methods of interface values and of enums. `has` and `all` of a `@[flag]` enum are exact, and
 an element of `[]string` is a string of unknown bytes.
