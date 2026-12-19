@@ -202,9 +202,10 @@ mut:
 	handshake_crypto_consumed    u64
 	handshake_crypto_send_offset u64
 
-	client_hello             []u8
-	pending_initial_crypto   ?[]u8
-	pending_handshake_crypto ?[]u8
+	client_hello               []u8
+	initial_crypto_send_offset u64
+	pending_initial_crypto     ?[]u8
+	pending_handshake_crypto   ?[]u8
 
 	loss_detection     &QuicLossDetectionTimer
 	congestion_control NewRenoCongestionControl
@@ -530,6 +531,7 @@ pub fn dial(params DialParams, now u64) !(&QuicConn, QuicDatagram) {
 			bytes: encode_crypto_frame(0, client_hello)!
 		},
 	], now)!
+	c.initial_crypto_send_offset = u64(client_hello.len)
 	return c, datagram
 }
 
@@ -726,6 +728,7 @@ fn (mut c QuicConn) process_retry(raw []u8, now u64) ! {
 	c.loss_detection.discard_space(.initial, now)
 	c.initial_sent_frames = SentFrames{}
 	c.congestion_control = new_newreno_congestion_control()
+	c.initial_crypto_send_offset = 0
 	c.pending_initial_crypto = c.client_hello
 }
 
@@ -1429,9 +1432,16 @@ fn (mut c QuicConn) dispatch_handshake_message(msg HandshakeMessage, framed []u8
 	state := c.handshake.state()
 	match state {
 		.wait_server_hello {
-			hs := c.handshake.process_server_hello(msg, framed)!
-			c.handshake_keys_client = derive_packet_protection_keys(hs.client_secret)!
-			c.handshake_keys_server = derive_packet_protection_keys(hs.server_secret)!
+			reply := c.handshake.process_server_hello_or_retry(msg, framed)!
+			match reply {
+				ClientHelloRetry {
+					c.pending_initial_crypto = reply.client_hello
+				}
+				HandshakeSecrets {
+					c.handshake_keys_client = derive_packet_protection_keys(reply.client_secret)!
+					c.handshake_keys_server = derive_packet_protection_keys(reply.server_secret)!
+				}
+			}
 		}
 		.wait_encrypted_extensions {
 			c.handshake.process_encrypted_extensions(msg, framed, c.peer_scid, c.original_dcid, c.retry_scid)!
@@ -1489,6 +1499,7 @@ fn (mut c QuicConn) discard_initial_keys(now u64) {
 	c.initial_received = ReceivedPacketSet{}
 	c.initial_ack_eliciting_pending = false
 	c.pending_initial_crypto = none
+	c.initial_crypto_send_offset = 0
 	c.initial_sent_frames = SentFrames{}
 }
 
@@ -1513,9 +1524,10 @@ fn (mut c QuicConn) drain_outgoing(now u64, mut result PollResult) ! {
 	if data := c.pending_initial_crypto {
 		result.outgoing << c.send_frames(.initial, [
 			&SentFrame{
-				bytes: encode_crypto_frame(0, data)!
+				bytes: encode_crypto_frame(c.initial_crypto_send_offset, data)!
 			},
 		], now)!
+		c.initial_crypto_send_offset += u64(data.len)
 		c.pending_initial_crypto = none
 	}
 	// RFC 9000 §13.2.1: gated on *_ack_eliciting_pending, not just

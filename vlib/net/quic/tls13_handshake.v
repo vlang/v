@@ -2,6 +2,7 @@ module quic
 
 import crypto.ecdsa
 import crypto.sha256
+import x.crypto.curve25519
 
 // TlsAlert is the subset of RFC 8446 §6's alert descriptions this
 // handshake actually produces -- not the full registry, matching this
@@ -101,7 +102,53 @@ pub:
 	transport_parameters QuicTransportParameters // this client's own offered set
 	ca_bundle_pem        string                  // trust anchor for the server's certificate chain
 	alpn_protocols       []string                // offered application protocols, most preferred first (RFC 7301 §3.1) -- e.g. ['h3']
+	// RFC 8446 §4.2.7 NamedGroup to offer in supported_groups and
+	// key_share. Defaults to secp256r1; x25519 is also supported.
+	group u16 = named_group_secp256r1
+	// Groups to list in supported_groups, in preference order. Empty
+	// means just `group`. Listing more than one is what makes a
+	// HelloRetryRequest group correction possible.
+	supported_groups []u16
 }
+
+// EphemeralKey owns the one ephemeral ECDHE key this handshake generated,
+// whichever group was negotiated. Exactly one of the two key fields is live,
+// selected by `group`; free() releases that one and is idempotent, so every
+// error path can call it unconditionally.
+struct EphemeralKey {
+mut:
+	group          u16
+	ecdsa_private  ?ecdsa.PrivateKey
+	x25519_private ?&curve25519.PrivateKey
+	freed          bool
+}
+
+fn (mut k EphemeralKey) free() {
+	if k.freed {
+		return
+	}
+	k.freed = true
+	if k.group == named_group_x25519 {
+		mut key := k.x25519_private or { return }
+		unsafe {
+			key.free()
+		}
+	} else {
+		mut key := k.ecdsa_private or { return }
+		key.free()
+	}
+}
+
+// ClientHelloRetry is the client's reply to a HelloRetryRequest: the
+// ClientHello2 to send before waiting for another ServerHello.
+pub struct ClientHelloRetry {
+pub:
+	client_hello []u8
+}
+
+// ClientServerHelloReply is what process_server_hello_or_retry produces:
+// either a ClientHello2 to send, or the derived Handshake secrets.
+pub type ClientServerHelloReply = ClientHelloRetry | HandshakeSecrets
 
 // Tls13ClientHandshake drives a single QUIC-scoped TLS 1.3 client
 // handshake (RFC 8446, restricted to the subset RFC 9001 needs) from
@@ -142,8 +189,16 @@ mut:
 	// synthetic message_hash substitution is a follow-up's job once HRR
 	// response generation exists.
 	got_hello_retry_request bool
-	ecdhe_private           ecdsa.PrivateKey
-	ca_bundle_pem           string
+	// Retained from ClientHello1 so a HelloRetryRequest can be answered
+	// with a ClientHello2 (RFC 8446 §4.1.4) and the synthetic
+	// message_hash transcript substitution (RFC 8446 §4.4.1).
+	client_hello1        []u8
+	client_hello_random  []u8
+	ecdhe_public_key     []u8
+	supported_groups     []u16
+	transport_parameters QuicTransportParameters
+	ephemeral            EphemeralKey
+	ca_bundle_pem        string
 	// The SNI hostname this client sent in its own ClientHello -- retained
 	// so process_certificate_or_request can pass it to
 	// verify_server_certificate_chain for SAN/CN matching (RFC 6066 §3);
@@ -238,7 +293,7 @@ pub fn (mut h Tls13ClientHandshake) free() {
 		return
 	}
 	h.freed = true
-	h.ecdhe_private.free()
+	h.ephemeral.free()
 	if h.verified_chain != unsafe { nil } {
 		h.verified_chain.free()
 	}
@@ -261,36 +316,74 @@ fn (h &Tls13ClientHandshake) transcript_hash() []u8 {
 // handshake object (state .wait_server_hello) and the ClientHello bytes to
 // send. `p.transport_parameters` is validated by build_client_hello itself
 // (rejects any server-only parameter) before anything is allocated.
-pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandshake, []u8) {
-	ecdhe_public, ecdhe_private := ecdsa.generate_key(nid: .prime256v1) or {
-		return handshake_error(.handshake_failure, 'quic: failed to generate ephemeral ECDHE keypair: ${err.msg()}')
+// generate_ephemeral_key generates a fresh ECDHE keypair for `group` and
+// returns its owner plus the public key bytes to put in key_share.
+fn generate_ephemeral_key(group u16) !(EphemeralKey, []u8) {
+	mut ephemeral := EphemeralKey{ group: group }
+	if group == named_group_x25519 {
+		mut x25519_private := curve25519.PrivateKey.new() or {
+			return error('quic: failed to generate ephemeral X25519 keypair: ${err.msg()}')
+		}
+		x25519_public := x25519_private.public_key() or {
+			unsafe {
+				x25519_private.free()
+			}
+			return error('quic: failed to encode ephemeral X25519 public key: ${err.msg()}')
+		}
+		public_bytes := x25519_public.bytes() or {
+			unsafe {
+				x25519_private.free()
+			}
+			return error('quic: failed to encode ephemeral X25519 public key: ${err.msg()}')
+		}
+		ephemeral.x25519_private = x25519_private
+		return ephemeral, public_bytes
 	}
+	ecdhe_public, ecdhe_private := ecdsa.generate_key(nid: .prime256v1) or {
+		return error('quic: failed to generate ephemeral ECDHE keypair: ${err.msg()}')
+	}
+	ephemeral.ecdsa_private = ecdhe_private
 	defer {
 		ecdhe_public.free()
 	}
-	ecdhe_public_bytes := ecdhe_public.uncompressed_bytes() or {
-		ecdhe_private.free()
-		return handshake_error(.handshake_failure, 'quic: failed to encode ephemeral ECDHE public key: ${err.msg()}')
+	public_bytes := ecdhe_public.uncompressed_bytes() or {
+		ephemeral.free()
+		return error('quic: failed to encode ephemeral ECDHE public key: ${err.msg()}')
+	}
+	return ephemeral, public_bytes
+}
+
+pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandshake, []u8) {
+	mut ephemeral, ecdhe_public_bytes := generate_ephemeral_key(p.group) or {
+		return handshake_error(.handshake_failure, err.msg())
 	}
 
 	client_hello := build_client_hello(ClientHelloParams{
 		random:               p.random
 		server_name:          p.server_name
+		group:                p.group
+		supported_groups:     p.supported_groups
 		ecdhe_public_key:     ecdhe_public_bytes
 		transport_parameters: p.transport_parameters
 		alpn_protocols:       p.alpn_protocols
 	}) or {
-		ecdhe_private.free()
+		ephemeral.free()
 		return handshake_error(.handshake_failure, 'quic: failed to build ClientHello: ${err.msg()}')
 	}
 
+	groups := if p.supported_groups.len > 0 { p.supported_groups.clone() } else { [p.group] }
 	mut h := &Tls13ClientHandshake{
-		state:          .wait_server_hello
-		transcript:     client_hello.clone()
-		ecdhe_private:  ecdhe_private
-		ca_bundle_pem:  p.ca_bundle_pem
-		server_name:    p.server_name
-		alpn_protocols: p.alpn_protocols
+		state:                .wait_server_hello
+		transcript:           client_hello.clone()
+		ephemeral:            ephemeral
+		client_hello1:        client_hello.clone()
+		client_hello_random:  p.random.clone()
+		ecdhe_public_key:     ecdhe_public_bytes
+		supported_groups:     groups
+		transport_parameters: p.transport_parameters
+		ca_bundle_pem:        p.ca_bundle_pem
+		server_name:          p.server_name
+		alpn_protocols:       p.alpn_protocols
 	}
 	return h, client_hello
 }
@@ -302,7 +395,7 @@ pub fn Tls13ClientHandshake.start(p ClientHandshakeParams) !(&Tls13ClientHandsha
 // once a real ServerHello completes the ECDHE exchange; Phase 3's job to
 // turn `.client_secret`/`.server_secret` into actual packet-protection
 // keys, once it exists.
-pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, framed_message []u8) !HandshakeSecrets {
+pub fn (mut h Tls13ClientHandshake) process_server_hello_or_retry(msg HandshakeMessage, framed_message []u8) !ClientServerHelloReply {
 	if h.state != .wait_server_hello {
 		return handshake_error(.unexpected_message, 'quic: received ServerHello/HelloRetryRequest while in state ${h.state}')
 	}
@@ -333,7 +426,7 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, f
 				return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest cipher_suite 0x${parsed.cipher_suite:04x} was not offered')
 			}
 			if selected_group := parsed.selected_group {
-				if selected_group != named_group_secp256r1 {
+				if selected_group != named_group_secp256r1 && selected_group != named_group_x25519 {
 					// v1 offers only secp256r1 (Phase 1's OpenSSL-backed ECDH
 					// support) -- a server asking for anything else cannot be
 					// satisfied, and there is no fallback group to try.
@@ -351,26 +444,84 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, f
 			// half-built here (see PROGRESS.md). A first HelloRetryRequest
 			// is therefore reported as unimplemented, not silently
 			// mishandled.
-			return handshake_error(.handshake_failure, 'quic: HelloRetryRequest handling is not yet implemented (only second-HRR rejection is)')
+			mut target_group := h.ephemeral.group
+			if selected_group := parsed.selected_group {
+				if selected_group !in h.supported_groups {
+					return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest selected group 0x${selected_group:04x}, which this client did not offer in supported_groups')
+				}
+				if selected_group == h.ephemeral.group {
+					return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest selected the group the client already shared')
+				}
+				target_group = selected_group
+			} else if parsed.cookie == none {
+				return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest neither requested a new group nor a cookie')
+			}
+
+			mut public_bytes := h.ecdhe_public_key.clone()
+			if target_group != h.ephemeral.group {
+				// A new group was selected: the old key can no longer be
+				// used, and ClientHello2 carries a fresh keypair.
+				h.ephemeral.free()
+				ephemeral, fresh_public_bytes := generate_ephemeral_key(target_group) or {
+					return handshake_error(.handshake_failure, err.msg())
+				}
+				h.ephemeral = ephemeral
+				public_bytes = fresh_public_bytes.clone()
+				h.ecdhe_public_key = public_bytes.clone()
+			}
+			client_hello2 := build_client_hello(ClientHelloParams{
+				random:               h.client_hello_random
+				server_name:          h.server_name
+				group:                target_group
+				supported_groups:     h.supported_groups
+				cookie:               parsed.cookie
+				ecdhe_public_key:     public_bytes
+				transport_parameters: h.transport_parameters
+				alpn_protocols:       h.alpn_protocols
+			}) or {
+				return handshake_error(.handshake_failure, 'quic: failed to build ClientHello2: ${err.msg()}')
+			}
+			// RFC 8446 §4.4.1: the transcript replaces ClientHello1 with
+			// message_hash(ClientHello1); the HRR and ClientHello2 then
+			// follow it as ordinary messages.
+			h.transcript = synthetic_client_hello1_hash(h.client_hello1)
+			h.transcript << framed_message
+			h.transcript << client_hello2
+			return ClientHelloRetry{
+				client_hello: client_hello2
+			}
 		}
 		ParsedServerHello {
 			if parsed.cipher_suite != cipher_suite_tls_aes_128_gcm_sha256 {
 				return handshake_error(.illegal_parameter, 'quic: ServerHello cipher_suite 0x${parsed.cipher_suite:04x} was not offered')
 			}
-			if parsed.key_share_group != named_group_secp256r1 {
+			if parsed.key_share_group != h.ephemeral.group {
 				return handshake_error(.illegal_parameter, 'quic: ServerHello key_share selected an unoffered group 0x${parsed.key_share_group:04x}')
 			}
 
-			peer_public := ecdsa.PublicKey.from_uncompressed_bytes(parsed.key_share_key_exchange,
-				nid: .prime256v1
-			) or {
-				return handshake_error(.decode_error, 'quic: malformed ServerHello key_share: ${err.msg()}')
-			}
-			defer {
-				peer_public.free()
-			}
-			shared_secret := h.ecdhe_private.derive_shared_secret(peer_public) or {
-				return handshake_error(.decrypt_error, 'quic: ECDHE shared secret derivation failed: ${err.msg()}')
+			mut shared_secret := []u8{}
+			if h.ephemeral.group == named_group_x25519 {
+				mut key := h.ephemeral.x25519_private or {
+					return handshake_error(.handshake_failure, 'quic: no X25519 key for the negotiated group')
+				}
+				shared_secret = key.x25519(parsed.key_share_key_exchange) or {
+					return handshake_error(.decrypt_error, 'quic: X25519 shared secret derivation failed: ${err.msg()}')
+				}
+			} else {
+				peer_public := ecdsa.PublicKey.from_uncompressed_bytes(parsed.key_share_key_exchange,
+					nid: .prime256v1
+				) or {
+					return handshake_error(.decode_error, 'quic: malformed ServerHello key_share: ${err.msg()}')
+				}
+				defer {
+					peer_public.free()
+				}
+				mut key := h.ephemeral.ecdsa_private or {
+					return handshake_error(.handshake_failure, 'quic: no ECDSA key for the negotiated group')
+				}
+				shared_secret = key.derive_shared_secret(peer_public) or {
+					return handshake_error(.decrypt_error, 'quic: ECDHE shared secret derivation failed: ${err.msg()}')
+				}
 			}
 
 			h.accumulate(framed_message)
@@ -380,6 +531,21 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, f
 			h.handshake_secrets = derive_handshake_secrets(early_secret, shared_secret, h.transcript_hash()) or { return handshake_error(.handshake_failure, err.msg()) }
 			h.state = .wait_encrypted_extensions
 			return h.handshake_secrets
+		}
+	}
+}
+
+// process_server_hello keeps the pre-HelloRetryRequest contract: it returns
+// the Handshake secrets directly and fails if the server sent an HRR.
+// Callers that can send ClientHello2 use process_server_hello_or_retry.
+pub fn (mut h Tls13ClientHandshake) process_server_hello(msg HandshakeMessage, framed_message []u8) !HandshakeSecrets {
+	reply := h.process_server_hello_or_retry(msg, framed_message)!
+	match reply {
+		HandshakeSecrets {
+			return reply
+		}
+		else {
+			return handshake_error(.handshake_failure, 'quic: HelloRetryRequest received; use process_server_hello_or_retry')
 		}
 	}
 }

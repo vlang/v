@@ -5,6 +5,7 @@ import crypto.ecdsa
 import crypto.sha256
 import encoding.base64
 import net.mbedtls
+import x.crypto.curve25519
 
 // Duplicated locally (rather than referenced from any other _test.v file)
 // deliberately, per this module's own established convention -- see
@@ -79,6 +80,10 @@ fn fake_server_sign_certificate_verify(signed_content []u8) ![]u8 {
 // extension's key_exchange bytes, which this file's fake server needs to
 // derive a shared secret with.
 fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
+	return extract_client_hello_key_exchange_for_group(client_hello_framed, named_group_secp256r1)
+}
+
+fn extract_client_hello_key_exchange_for_group(client_hello_framed []u8, group u16) ![]u8 {
 	msg, _ := parse_handshake_message(client_hello_framed)!
 	body := msg.body
 	mut cursor := 2 + 32 // legacy_version + random
@@ -97,9 +102,9 @@ fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 	// Client's key_share extension_data is client_shares<4..2^16-1>: a
 	// 2-byte list length, then exactly one KeyShareEntry (group(2) +
 	// key_exchange_len(2) + key_exchange), since v1 sends exactly one.
-	group := u16((u32(ks_ext.data[2]) << 8) | u32(ks_ext.data[3]))
-	if group != named_group_secp256r1 {
-		return error('test: unexpected client key_share group 0x${group:04x}')
+	offered := u16((u32(ks_ext.data[2]) << 8) | u32(ks_ext.data[3]))
+	if offered != group {
+		return error('test: unexpected client key_share group 0x${offered:04x}')
 	}
 	key_exchange_len := int((u32(ks_ext.data[4]) << 8) | u32(ks_ext.data[5]))
 	return ks_ext.data[6..6 + key_exchange_len].clone()
@@ -111,6 +116,10 @@ fn extract_client_hello_key_exchange(client_hello_framed []u8) ![]u8 {
 // parse_server_hello, since a client never sends one), so this hand-builds
 // it the same way tls13_server_hello_test.v's own fixtures do.
 fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
+	return build_fake_server_hello_for_group(server_random, named_group_secp256r1, key_exchange)
+}
+
+fn build_fake_server_hello_for_group(server_random []u8, group u16, key_exchange []u8) ![]u8 {
 	mut body := []u8{}
 	body << u8(0x03)
 	body << u8(0x03)
@@ -126,8 +135,8 @@ fn build_fake_server_hello(server_random []u8, key_exchange []u8) ![]u8 {
 	sv_ext := encode_extension(ext_supported_versions, sv_data)!
 
 	mut ks_entry := []u8{}
-	ks_entry << u8(named_group_secp256r1 >> 8)
-	ks_entry << u8(named_group_secp256r1)
+	ks_entry << u8(group >> 8)
+	ks_entry << u8(group)
 	ks_entry << u8(key_exchange.len >> 8)
 	ks_entry << u8(key_exchange.len)
 	ks_entry << key_exchange
@@ -826,6 +835,173 @@ fn test_process_certificate_or_request_preserves_illegal_extension_code() {
 		return
 	}
 	assert false, 'expected an error for a CertificateEntry containing an illegal extension'
+}
+
+fn test_x25519_client_hello_and_server_hello_agree() ! {
+	params := ClientHandshakeParams{
+		random:               []u8{len: 32, init: 0x11}
+		server_name:          'example.com'
+		transport_parameters: QuicTransportParameters{
+			initial_source_connection_id: []u8{len: 8}
+		}
+		ca_bundle_pem:        ''
+		alpn_protocols:       ['h3']
+		group:                named_group_x25519
+	}
+	mut h, client_hello := Tls13ClientHandshake.start(params)!
+	defer {
+		h.free()
+	}
+	client_public := extract_client_hello_key_exchange_for_group(client_hello, named_group_x25519)!
+
+	mut server_key := curve25519.PrivateKey.new()!
+	defer {
+		unsafe {
+			server_key.free()
+		}
+	}
+	server_public := server_key.public_key()!
+	server_public_bytes := server_public.bytes()!
+	server_hello := build_fake_server_hello_for_group([]u8{len: 32, init: 0x22},
+		named_group_x25519, server_public_bytes)!
+	sh_msg, _ := parse_handshake_message(server_hello)!
+	secrets := h.process_server_hello(sh_msg, server_hello)!
+
+	shared := server_key.x25519(client_public)!
+	mut transcript := client_hello.clone()
+	transcript << server_hello
+	expected := derive_handshake_secrets(derive_early_secret()!, shared, sha256.sum256(transcript))!
+	assert secrets.handshake_secret == expected.handshake_secret
+	assert secrets.client_secret == expected.client_secret
+	assert secrets.server_secret == expected.server_secret
+}
+
+// build_fake_hello_retry_request_with builds an HRR selecting `group` and
+// carrying `cookie` (RFC 8446 §4.1.4), the shape a retry-aware server sends.
+fn build_fake_hello_retry_request_with(group ?u16, cookie []u8) ![]u8 {
+	mut body := []u8{}
+	body << u8(0x03)
+	body << u8(0x03)
+	body << hello_retry_request_random[..].clone()
+	body << u8(0) // legacy_session_id_echo
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256 >> 8)
+	body << u8(cipher_suite_tls_aes_128_gcm_sha256)
+	body << u8(0) // legacy_compression_method
+	mut ext := []u8{}
+	mut sv := []u8{}
+	sv << u8(tls_version_1_3 >> 8)
+	sv << u8(tls_version_1_3)
+	ext << encode_extension(ext_supported_versions, sv)!
+	mut ks := []u8{}
+	if g := group {
+		ks << u8(g >> 8)
+		ks << u8(g)
+		ext << encode_extension(ext_key_share, ks)!
+	}
+	mut ck := []u8{}
+	if cookie.len > 0 {
+		ck << u8(cookie.len >> 8)
+		ck << u8(cookie.len)
+		ck << cookie
+		ext << encode_extension(ext_cookie, ck)!
+	}
+	body << u8(ext.len >> 8)
+	body << u8(ext.len)
+	body << ext
+	return encode_handshake_message(.server_hello, body)!
+}
+
+fn test_client_completes_hello_retry_with_cookie_and_new_group() ! {
+	params := ClientHandshakeParams{
+		random:               []u8{len: 32, init: 0x11}
+		server_name:          'example.com'
+		transport_parameters: QuicTransportParameters{
+			initial_source_connection_id: []u8{len: 8}
+		}
+		ca_bundle_pem:        ''
+		alpn_protocols:       ['h3']
+		group:                named_group_x25519
+		supported_groups:     [named_group_x25519, named_group_secp256r1]
+	}
+	mut h, client_hello1 := Tls13ClientHandshake.start(params)!
+	defer {
+		h.free()
+	}
+
+	// The server asks for P-256 and sets a cookie.
+	hrr := build_fake_hello_retry_request_with(named_group_secp256r1, 'retry-cookie'.bytes())!
+	hrr_msg, _ := parse_handshake_message(hrr)!
+	retry := h.process_server_hello_or_retry(hrr_msg, hrr)!
+	client_hello2 := match retry {
+		ClientHelloRetry { retry.client_hello }
+		else { panic('expected ClientHello2') }
+	}
+	ch2_msg, _ := parse_handshake_message(client_hello2)!
+	// ClientHello2 keeps ClientHello1's random (RFC 8446 §4.1.4).
+	assert ch2_msg.body[2..34] == []u8{len: 32, init: 0x11}
+
+	client_public := extract_client_hello_key_exchange_for_group(client_hello2, named_group_secp256r1)!
+	server_public, server_private := ecdsa.generate_key(nid: .prime256v1)!
+	defer {
+		server_public.free()
+		server_private.free()
+	}
+	server_public_bytes := server_public.uncompressed_bytes()!
+	server_hello := build_fake_server_hello_for_group([]u8{len: 32, init: 0x22},
+		named_group_secp256r1, server_public_bytes)!
+	sh_msg, _ := parse_handshake_message(server_hello)!
+	reply := h.process_server_hello_or_retry(sh_msg, server_hello)!
+	secrets := match reply {
+		HandshakeSecrets { reply }
+		else { panic('expected HandshakeSecrets') }
+	}
+
+	client_public_key := ecdsa.PublicKey.from_uncompressed_bytes(client_public,
+		nid: .prime256v1
+	)!
+	defer {
+		client_public_key.free()
+	}
+	mut server_priv := server_private
+	shared := server_priv.derive_shared_secret(client_public_key)!
+	mut transcript := synthetic_client_hello1_hash(client_hello1)
+	transcript << hrr
+	transcript << client_hello2
+	transcript << server_hello
+	expected := derive_handshake_secrets(derive_early_secret()!, shared, sha256.sum256(transcript))!
+	assert secrets.handshake_secret == expected.handshake_secret
+	assert secrets.client_secret == expected.client_secret
+	assert secrets.server_secret == expected.server_secret
+}
+
+// A cookie-only HelloRetryRequest changes nothing about the client's key
+// share (RFC 8446 §4.1.4: ClientHello2 keeps key_share unless the HRR
+// selected a group).
+fn test_cookie_only_hello_retry_keeps_the_key_share() ! {
+	params := ClientHandshakeParams{
+		random:               []u8{len: 32, init: 0x11}
+		server_name:          'example.com'
+		transport_parameters: QuicTransportParameters{
+			initial_source_connection_id: []u8{len: 8}
+		}
+		ca_bundle_pem:        ''
+		alpn_protocols:       ['h3']
+		group:                named_group_x25519
+	}
+	mut h, client_hello1 := Tls13ClientHandshake.start(params)!
+	defer {
+		h.free()
+	}
+	first_key := extract_client_hello_key_exchange_for_group(client_hello1, named_group_x25519)!
+	hrr := build_fake_hello_retry_request_with(none, 'cookie-only'.bytes())!
+	hrr_msg, _ := parse_handshake_message(hrr)!
+	retry := h.process_server_hello_or_retry(hrr_msg, hrr)!
+	client_hello2 := match retry {
+		ClientHelloRetry { retry.client_hello }
+		else { panic('expected ClientHello2') }
+	}
+	second_key := extract_client_hello_key_exchange_for_group(client_hello2, named_group_x25519)!
+	assert second_key == first_key
 }
 
 fn test_process_server_hello_rejects_unoffered_cipher_suite() {
