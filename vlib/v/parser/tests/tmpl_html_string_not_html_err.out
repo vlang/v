@@ -1,4 +1,4 @@
-vlib/v/parser/tests/tmpl_html_string_not_html_err.vv:4:10: error: cannot use `string` as `html.Html` in argument 1 to `__v_html_0`
+vlib/v/parser/tests/tmpl_html_string_not_html_err.vv:4:10: error: cannot use `string` as `html.Html` in argument 1 to `__v_html_templates.__v_html_656d88c4e4b406a2c9aa2f18baf7d335`
     2 | 
     3 | fn main() {
     4 |     println($html('tmpl_html_string_not_html_err.html', 'not trusted'))

@@ -160,9 +160,10 @@ where you can insert your src
 ```
 
 `@js` and `@css` are `$tmpl`/veb conveniences. `$html` does not support them: write
-`<script src="...">` and `<link rel="stylesheet" href="...">` explicitly. `@import`
-is a CSS at-rule inside `<style>`, not a template include; use `@html(...)` for
-composition in `$html`, or `@include` in `$tmpl`/`$veb.html`.
+`<script src="...">` and `<link rel="stylesheet" href="...">` explicitly. In `$html`,
+`@import` in the template header is a V module import (see below); inside `<style>` or
+after the first content line it is a literal CSS at-rule, not a template include. Use
+`@html(...)` for composition in `$html`, or `@include` in `$tmpl`/`$veb.html`.
 
 # Variables
 
@@ -190,14 +191,20 @@ relative to the calling file (`$html`) or the including template (`@html`), then
 that directory's `templates/` subdirectory, the nearest `templates/` root, and the
 nearest `v.mod` root. Every `$html` template becomes a function: without `@params` it
 takes no arguments and cannot see the caller's locals. Template bodies and `@params`
-are compiled in the caller's file, so they see the caller's import aliases: a template
-that uses `html.raw`/`html.Html` needs the caller to import the module as `html`, or
-to use the same alias consistently. For shared templates, pass trusted values as
-params and keep one alias for the `html.Html` parameter type, or use a wrapper module.
-A nested `$html`/`$tmpl` call inside a template body (including `${...}`) is not
-supported; use `@html` for a typed partial (it is expanded before the generated V
-function is parsed). An optional `?html.Html` is trusted when present and renders as
-an empty string when `none`; `?string` is escaped and a `none` of any type renders as
+are compiled in their own template context: they see `builtin`, the template's own
+header `@import`s, and an implicit `import x.templating.html as html`, but not the
+caller's imports, globals, or locals. Put template-local module imports in the header,
+before the first content line; `@import` and `@params` may appear in any order:
+`@import math`, `@import views as v`, `@import web.models { Page }`. Imports resolve
+relative to the template file's real path, never the caller's directory. The implicit
+`html` alias may be shadowed by declaring another `html` import; compiler-generated
+escaping and trust calls use a private internal alias, so callers may alias
+`x.templating.html` however they like. For shared templates, pass trusted values as
+params and import the parameter types in the template header. A nested `$html`/`$tmpl`
+call inside a template body (including `${...}`) is not supported; use `@html` for a
+typed partial (it is expanded before the generated V function is parsed). An optional
+`?html.Html` is trusted when present and renders as an empty string when `none`;
+`?string` is escaped and a `none` of any type renders as
 an empty string. `html.Html` is a nominal struct, not a `string` alias: a plain
 `string` is rejected where `html.Html` is expected, `h.str()` returns the underlying
 string, and `html.raw(s)` constructs a trusted value. Sum types containing `Html` are

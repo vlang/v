@@ -421,6 +421,9 @@ pub fn node_payload_at(id u32) &NodePayload {
 // node_flag_skip_ownership_drops marks a block/if/for/fn node whose scope must
 // not consume ownership drops (see Node.skip_ownership_drops()).
 pub const node_flag_skip_ownership_drops = u8(1)
+// node_flag_internal_template_file marks a synthetic `.file` node owned by the internal
+// typed-template module. The bit is shared with the block-only flag above.
+pub const node_flag_internal_template_file = u8(1)
 // node_flag_static_type_method marks a `fn Type.method()` declaration.
 pub const node_flag_static_type_method = u8(2)
 // node_flag_embed_payload marks the string literal holding the bytes that
@@ -660,6 +663,7 @@ pub fn (n &Node) is_embed_payload() bool {
 }
 
 const veb_template_input_type = 'template_input'
+const typed_template_input_type = 'typed_template_input'
 
 // veb_template_input_node records that a template read the file at `path`. A template
 // is expanded into statements at parse time, and they do not say which files they came
@@ -673,11 +677,47 @@ pub fn veb_template_input_node(path string) Node {
 	}
 }
 
+// typed_template_input_node records a typed `$html` template source input. Unlike legacy
+// templates, its expansion is a separate synthetic function tracked by the incremental
+// manifest, so incremental stamps may filter it out by itself.
+pub fn typed_template_input_node(path string) Node {
+	return Node{
+		kind:  .veb_template
+		value: path
+		typ:   source_type_id(typed_template_input_type)
+	}
+}
+
 // is_veb_template_input reports whether this node holds, in `value`, the path of a file
 // that a template read, rather than a template to expand.
 @[inline]
 pub fn (n &Node) is_veb_template_input() bool {
-	return n.kind == .veb_template && n.typ_text() == veb_template_input_type
+	return n.kind == .veb_template
+		&& (n.typ_text() == veb_template_input_type || n.typ_text() == typed_template_input_type)
+}
+
+// is_typed_template_input reports whether this node records a typed `$html` template input.
+@[inline]
+pub fn (n &Node) is_typed_template_input() bool {
+	return n.kind == .veb_template && n.typ_text() == typed_template_input_type
+}
+
+// internal_template_file_node creates the marker/trailing `.file` node for a synthetic
+// typed-template source. The explicit flag keeps classification independent of the path
+// spelling, which is only used to anchor module imports beside the real template.
+pub fn internal_template_file_node(path string) Node {
+	return Node{
+		kind:  .file
+		value: path
+		flags: node_flag_internal_template_file
+	}
+}
+
+// is_internal_template_file_node reports whether this `.file` node belongs to the internal
+// typed-template module.
+@[inline]
+pub fn (n &Node) is_internal_template_file_node() bool {
+	return n.kind == .file && (n.flags & node_flag_internal_template_file) != 0
 }
 
 // is_freed_assignment reports whether an assignment has the `@[freed]` attribute.

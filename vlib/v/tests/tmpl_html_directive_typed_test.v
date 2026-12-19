@@ -1,15 +1,7 @@
 module main
 
 import x.templating.html
-
-struct Card {
-	name string
-}
-
-@[params]
-struct Opts {
-	title string
-}
+import tmpl_html { Card }
 
 fn test_html_directive_renders_typed_partial() {
 	items := [Card{ name: '<x>' }, Card{ name: 'b' }]
@@ -59,4 +51,9 @@ fn test_typed_html_direct_struct_literal() {
 fn test_html_directive_in_zero_arg_parent() {
 	out := $html('tmpl_html/zero_arg_parent.html').str()
 	assert out.contains('<ul><p>%title</p>')
+}
+
+fn test_html_template_import_is_independent_of_caller_imports() {
+	out := $html('tmpl_html/import_only_in_template.html').str()
+	assert out.trim_space() == '<p>5</p>'
 }

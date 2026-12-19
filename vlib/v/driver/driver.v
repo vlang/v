@@ -6721,6 +6721,13 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 			dependencies['embedded-sha256:${real_path}'] = digest
 		}
 	}
+	// Template sources are read at compile time and generate function bodies. Whole-program
+	// caches must invalidate when one changes; incremental snapshots track each template
+	// function's signature instead and filter these keys out of their stamp.
+	for path in template_input_paths(a) {
+		real_path := os.real_path(path)
+		dependencies['template-input:${real_path}'] = modulecache.file_signature(real_path)
+	}
 	if state.external_inputs_ready {
 		dependencies['external-state:manifest'] = 'v3-external-inputs-5'
 		mut root_modules := state.module_native_roots.keys()
@@ -6761,6 +6768,77 @@ fn v_cgen_cache_input(a &flat.FlatAst, state &V3ModuleCacheState, user_files []s
 		dependency_inputs:    dependencies
 		generation_signature: user_c_flags.join('\x00')
 	}
+}
+
+// typed_template_source_paths returns the real template files that own synthetic typed
+// template functions. Legacy `$tmpl`/`$veb.html` templates expand into their callers and
+// must keep their source dependencies in the incremental stamp.
+fn typed_template_source_paths(a &flat.FlatAst) []string {
+	mut paths := map[string]bool{}
+	for node in a.nodes {
+		if node.kind != .file || node.children_count == 0
+			|| !node.is_internal_template_file_node() {
+			continue
+		}
+		source := parser.internal_template_source_path(node.value)
+		if source.len > 0 {
+			paths[source] = true
+		}
+	}
+	mut result := paths.keys()
+	result.sort()
+	return result
+}
+
+// incremental_template_dependency_paths returns the template sources whose incremental
+// stamp dependency can be dropped. A path used by both typed `$html` and legacy templates
+// stays in the stamp, because legacy expansion lives in caller functions.
+fn incremental_template_dependency_paths(a &flat.FlatAst) []string {
+	typed := typed_template_source_paths(a)
+	if typed.len == 0 {
+		return typed
+	}
+	mut legacy := map[string]bool{}
+	for node in a.nodes {
+		if node.is_veb_template_input() && !node.is_typed_template_input() {
+			legacy[os.real_path(node.value)] = true
+		}
+	}
+	return typed.filter(it !in legacy)
+}
+
+// v_incremental_dependency_inputs drops source signatures of typed templates from an
+// incremental program stamp: their synthetic template functions are tracked by the
+// incremental manifest, so a template edit can rebuild just that function. Legacy
+// template inputs stay in the stamp, because their expansion lives in caller functions.
+fn v_incremental_dependency_inputs(dependencies map[string]string, template_paths []string) map[string]string {
+	if template_paths.len == 0 {
+		return dependencies
+	}
+	mut templates := map[string]bool{}
+	for path in template_paths {
+		templates[path] = true
+	}
+	mut filtered := map[string]string{}
+	for key, value in dependencies {
+		if key.starts_with('template-input') {
+			// template-input:<real_path>
+			path := key.all_after_first(':')
+			if path in templates {
+				continue
+			}
+		} else if key.starts_with('external:') || key.starts_with('external-sha256:')
+			|| key.starts_with('external-meta:') {
+			// external:<module>:<path> and its digest/meta siblings.
+			rest := key.all_after_first(':')
+			path := rest.all_after_first(':')
+			if path in templates {
+				continue
+			}
+		}
+		filtered[key] = value
+	}
+	return filtered
 }
 
 // Cached declarations omit ordinary function bodies, including their embedded resources.
@@ -7919,7 +7997,7 @@ fn publish_v_program_executable(manager &modulecache.Manager, input V3CgenCacheI
 // `$embed_file` resources, still take part in every cache key.
 fn v_native_inputs(a &flat.FlatAst, prefs &pref.Preferences, user_files []string, user_c_flags []string) cgen.CacheNativeInputs {
 	return cgen.cache_native_inputs(a, prefs.vroot, prefs.target, user_c_flags, prefs.compile_values,
-		cgen.cache_program_file_set(a, user_files))
+		cgen.cache_program_file_set(a, program_cache_source_files(a, user_files)))
 }
 
 // v_program_supplies_native_inputs reports whether the program's own files, or
@@ -8552,6 +8630,22 @@ struct V3IncrementalSnapshot {
 	functions             []V3IncrementalFn
 }
 
+fn program_cache_source_files(a &flat.FlatAst, files []string) []string {
+	mut program_files := files.clone()
+	mut seen := map[string]bool{}
+	for file in files {
+		seen[file] = true
+	}
+	for node in a.nodes {
+		if node.children_count > 0 && node.is_internal_template_file_node()
+			&& node.value !in seen {
+			seen[node.value] = true
+			program_files << node.value
+		}
+	}
+	return program_files
+}
+
 fn incremental_cache_fn_key(file string, module_name string, name string) string {
 	mut hash := u64(1469598103934665603)
 	for part in [file, module_name, name] {
@@ -8695,6 +8789,25 @@ fn incremental_top_level_nodes(a &flat.FlatAst) []bool {
 	return result
 }
 
+// incremental_top_level_file_owners maps every top-level declaration node id to the
+// `.file` node value that owns it. Template function nodes point at the real `.html`
+// template for diagnostics, but their cache identity must use their synthetic file.
+fn incremental_top_level_file_owners(a &flat.FlatAst) map[int]string {
+	mut result := map[int]string{}
+	for node in a.nodes {
+		if node.children_count == 0 || !node.is_internal_template_file_node() {
+			continue
+		}
+		for child_idx in 0 .. node.children_count {
+			id := int(a.child(&node, child_idx))
+			if id >= 0 && id < a.nodes.len {
+				result[id] = node.value
+			}
+		}
+	}
+	return result
+}
+
 fn program_has_translated_module_attributes(a &flat.FlatAst) bool {
 	for node in a.nodes {
 		if node.kind != .directive || !node.value.starts_with('@attributes:') {
@@ -8746,15 +8859,25 @@ fn incremental_program_snapshot(a &flat.FlatAst, source_files []string) V3Increm
 	mut synthetic_main_parts := []string{}
 	mut functions := []V3IncrementalFn{}
 	top_level_nodes := incremental_top_level_nodes(a)
+	top_level_owners := incremental_top_level_file_owners(a)
 	declaration_attributes := incremental_declaration_attribute_signatures(a)
 	for idx, node in a.nodes {
-		file := a.source_files[node.pos.id] or { continue }
-		cur_file := file.name
-		real_file := a.real_source_path(cur_file)
-		if real_file !in source_paths {
-			continue
+		owner := top_level_owners[idx] or { '' }
+		internal_template := owner.len > 0
+		mut cur_file := ''
+		mut cur_module := ''
+		if internal_template {
+			cur_file = owner
+			cur_module = parser.internal_template_module_name
+		} else {
+			file := a.source_files[node.pos.id] or { continue }
+			cur_file = file.name
+			real_file := a.real_source_path(cur_file)
+			if real_file !in source_paths {
+				continue
+			}
+			cur_module = module_names[real_file] or { '' }
 		}
-		cur_module := module_names[real_file] or { '' }
 		match node.kind {
 			.fn_decl {
 				attribute_signature := declaration_attributes[idx] or { '' }
@@ -8893,7 +9016,7 @@ fn incremental_changed_functions_require_reachability_rebuild(a &flat.FlatAst, t
 	}
 	current, _ := markused.mark_used_with_generic_usage(a, tc)
 	mut program_files := map[string]bool{}
-	for file in user_files {
+	for file in program_cache_source_files(a, user_files) {
 		program_files[file] = true
 		program_files[a.real_source_path(file)] = true
 	}
@@ -11386,7 +11509,12 @@ fn input_uses_minimal_literal_output_builtin(input_file string, prefs &pref.Pref
 	// lets literal output programs avoid parsing and checking builtin declarations
 	// that markused will discard, without applying a text heuristic to V syntax.
 	mut candidate_parser := parser.Parser.new(prefs)
+	candidate_parser.defer_typed_templates = true
 	candidate_ast := candidate_parser.parse_file(input_file)
+	if candidate_parser.has_typed_template_requests() {
+		return false
+	}
+	candidate_parser.finalize_typed_templates()
 	if candidate_parser.diagnostics.len > 0 {
 		return false
 	}
@@ -15031,6 +15159,7 @@ pub fn run(args []string) {
 	program_cache_enabled := !cache_with_tcc && persistent_program_cache
 	mut cache_no_parallel_cgen := current_no_parallel
 	mut p := parser.Parser.new(prefs)
+	p.defer_typed_templates = true
 	mut source_owner := track_parser_sources(p)
 	defer {
 		source_owner.release()
@@ -15451,6 +15580,7 @@ pub fn run(args []string) {
 			}
 		}
 	}
+	p.finalize_typed_templates()
 	if is_linux_wayland_only_session(target.os, os.getenv('DISPLAY'), os.getenv('WAYLAND_DISPLAY'), os.getenv('XDG_SESSION_TYPE'))
 		&& !user_defines.any(it.all_before('=').trim_space() == 'sokol_wayland')
 		&& parsed_files_import_linux_gg(mut a, user_files) {
@@ -16156,7 +16286,8 @@ pub fn run(args []string) {
 					eprintln('  V3 incremental snapshot: declarations=${incremental_snapshot.declaration_signature} functions=${incremental_snapshot.functions.len}')
 				}
 			}
-			if entry := cache_state.manager.valid_incremental_program(input.source_files, incremental_snapshot.declaration_signature, input.generation_signature, input.dependency_inputs) {
+			incremental_dependencies := v_incremental_dependency_inputs(input.dependency_inputs, incremental_template_dependency_paths(a))
+			if entry := cache_state.manager.valid_incremental_program(input.source_files, incremental_snapshot.declaration_signature, input.generation_signature, incremental_dependencies) {
 				if os.getenv('V3_CACHE_TRACE') != '' {
 					eprintln('  V3 incremental cache stamp hit')
 				}
@@ -18594,10 +18725,11 @@ pub fn run(args []string) {
 		// embeds its C headers too (see parser.embed_file_uncompressed_data); those
 		// stay arrays, so that rebuilding V does not come to need an assembler.
 		mut embed_incbin_payloads := []cgen.EmbedIncbinPayload{}
+		program_cache_files := program_cache_source_files(a, user_files)
 		mut embed_incbin_assembler := ''
 		if (is_prod || prefs.output_cross_c)
 			&& v_embed_incbin_supported(prefs.normalized_target_os(), host_os, effective_c_compiler, backend, c_only, is_o, macos_linux_cross_compile, reusable_c_output, prefs.user_defines) {
-			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, user_files),
+			candidates := cgen.embed_incbin_payloads(a, cgen.cache_program_file_set(a, program_cache_files),
 				cache_state.manager.enabled)
 			if candidates.len > 0 {
 				if assembler := v_embed_incbin_assembler(c_compiler, effective_tcc, prefs.target,
@@ -18807,7 +18939,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_cache_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -18931,7 +19063,7 @@ pub fn run(args []string) {
 			g.set_embed_incbin(use_embed_incbin)
 			g.set_cache_native_input_paths(cache_scoped_native_input_paths(cache_state))
 			g.set_program_body_only(generic_cache_hit)
-			g.set_cache_program_files(a, user_files)
+			g.set_cache_program_files(a, program_cache_files)
 			g.set_cache_pruned_functions(pruned_declarations.names, pruned_declarations.modules)
 			g.set_incremental_fn_names(incremental_changed_names)
 			g.set_cached_support_declarations(incremental_known_declarations)
@@ -19831,7 +19963,8 @@ pub fn run(args []string) {
 					} else {
 						prepared_cache.tcc_program_declarations
 					}
-					cache_state.manager.write_incremental_program(published_incremental_input.source_files, incremental_snapshot.declaration_signature, published_incremental_input.generation_signature, published_incremental_input.dependency_inputs, encode_incremental_manifest(incremental_snapshot), incremental_body, encode_cached_used_fns(incremental_used), encode_monomorph_cache_specs(incremental_specs), prepared_cache.program_prefix_source, incremental_declarations, incremental_tcc_declarations, prepared_cache.objects, encode_v_cgen_metadata(generated_c_flags, interface_impl_signature, prefix_source_identity, windows_gui_entry_point, cached_checker_diagnostics)) or {}
+					incremental_dependencies := v_incremental_dependency_inputs(published_incremental_input.dependency_inputs, incremental_template_dependency_paths(a))
+					cache_state.manager.write_incremental_program(published_incremental_input.source_files, incremental_snapshot.declaration_signature, published_incremental_input.generation_signature, incremental_dependencies, encode_incremental_manifest(incremental_snapshot), incremental_body, encode_cached_used_fns(incremental_used), encode_monomorph_cache_specs(incremental_specs), prepared_cache.program_prefix_source, incremental_declarations, incremental_tcc_declarations, prepared_cache.objects, encode_v_cgen_metadata(generated_c_flags, interface_impl_signature, prefix_source_identity, windows_gui_entry_point, cached_checker_diagnostics)) or {}
 				}
 			}
 			prealloc_scope_leave_for_v3(cache_prepare_scope)
@@ -19852,7 +19985,7 @@ pub fn run(args []string) {
 			newly_cached_module_count = prepared_cache.newly_cached_modules
 			mut project_flags := refresh_project_flags.clone()
 			for group in cgen.cache_project_flag_groups(a, prefs.vroot, prefs.target, prefs.compile_values,
-				cgen.cache_program_file_set(a, user_files)) {
+				cgen.cache_program_file_set(a, program_cache_files)) {
 				project_flags << cache_refresh.FlagGroup{
 					...group
 					flags:    c_object_compile_flags(group.flags)
@@ -26602,6 +26735,12 @@ fn set_diagnostic_files_judged(mut tc types.TypeChecker, user_files []string, mu
 	}
 	// Exact-output fixtures deliberately diagnose only their selected input.
 	if tc.checker_fixture_mode {
+		for i in tc.a.file_node_ids {
+			node := tc.a.nodes[i]
+			if node.is_internal_template_file_node() {
+				tc.diagnostic_files[node.value] = true
+			}
+		}
 		return
 	}
 	ownership_key := '${os.getwd()}\x00${tc.shadow_diagnostic_root}\x00${tc.shadow_explicit_roots.join('\x01')}\x00${tc.shadow_dependency_roots.join('\x01')}'
@@ -26663,7 +26802,7 @@ fn v_library_source_files(a &flat.FlatAst, tc &types.TypeChecker, vroot string) 
 	for idx in tc.top_level_idx {
 		node := &a.nodes[idx]
 		if node.kind != .file || node.value.len == 0 || node.value in tc.diagnostic_files
-			|| types.is_module_cache_header(node.value) {
+			|| types.is_module_cache_header(node.value) || node.is_internal_template_file_node() {
 			continue
 		}
 		if real_path_is_in_dir(a.real_source_path(node.value), real_vlib) {
@@ -30144,7 +30283,8 @@ fn discover_eager_selfhost_modules(a &flat.FlatAst, prefs &pref.Preferences, fir
 	for node in a.nodes {
 		if node.kind == .file && node.value.len > 0 {
 			cur_file = node.value
-		} else if node.kind == .import_decl && node.value.len > 0 {
+		} else if node.kind == .import_decl && node.value.len > 0
+			&& !is_hidden_template_module_import(&node) {
 			pending << EagerSelfhostImport{
 				path:           node.value
 				importing_file: cur_file
@@ -30241,6 +30381,11 @@ fn discover_eager_selfhost_modules(a &flat.FlatAst, prefs &pref.Preferences, fir
 
 // resolve_imports parses the modules that the parsed code imports, wave by wave.
 // It continues `implicit_imports`, the scan of seed_implicit_imports.
+fn is_hidden_template_module_import(node &flat.Node) bool {
+	return node.kind == .import_decl && node.value == parser.internal_template_module_name
+		&& !node.pos.is_valid()
+}
+
 fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferences, initial_files []string, allow_parallel bool, skip_closure_runtime bool, check_overflow bool, mut cache_state V3ModuleCacheState, mut parse_timing V3ParseTiming, mut implicit_imports ImplicitImportScan, mut prepared PreparedImports) bool {
 	if 'is_coroutine' in prefs.user_defines && !prepared.ready {
 		a.add_node(flat.Node{
@@ -30398,6 +30543,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				file_end := if i + 1 < starts.len { starts[i + 1] } else { end_node }
 				canonicalize_imported_module_name(mut a, starts[i], file_end, canon)
 			}
+			p.finalize_typed_templates()
 			// Imported code can be the first user of embed/channel/closure syntax.
 			// Seed those compiler-provided modules before the authoritative resolver
 			// scans the now-complete AST. Continue the scan of the user's code, as
@@ -30551,8 +30697,8 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					continue
 				}
 				mod_name := scan_node.value
-				if mod_name in warm_requested || mod_name in parsed_modules
-					|| mod_name in parsed_module_identities {
+				if is_hidden_template_module_import(&scan_node) || mod_name in warm_requested
+					|| mod_name in parsed_modules || mod_name in parsed_module_identities {
 					continue
 				}
 				warm_requested[mod_name] = true
@@ -30665,6 +30811,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				continue
 			}
 			mut mod_name := node.value
+			if is_hidden_template_module_import(&node) {
+				node_idx++
+				continue
+			}
 			is_bundle_warmup_import := cur_module == 'builtin' && cur_file == bundle_import_file
 				&& mod_name in modulecache.builtin_bundle_imports
 			if is_bundle_warmup_import
@@ -31013,9 +31163,10 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 		}
 		starts, wave_parallel := parse_files_dispatch_profiled(mut p, wave_files, allow_parallel, mut parse_timing)
 		wave_file_flags := p.batch_file_scan_flags()
+		wave_end_nodes := a.nodes.len
+		p.finalize_typed_templates()
 		p.clear_preloaded_sources()
 		was_parallel = was_parallel || wave_parallel
-		wave_end_nodes := a.nodes.len
 		ri_t3 := time.sys_mono_now()
 		for i, canon in wave_canon {
 			if canon.len == 0 {
@@ -31387,7 +31538,8 @@ fn imports_from_file_nodes(a &flat.FlatAst, file_nodes []int) map[string]bool {
 		file_node := a.nodes[file_idx]
 		for i in 0 .. file_node.children_count {
 			child := a.child_node(&file_node, i)
-			if child.kind == .import_decl && child.value.len > 0 {
+			if child.kind == .import_decl && child.value.len > 0
+				&& !is_hidden_template_module_import(child) {
 				imports[child.value] = true
 			}
 		}

@@ -1,18 +1,7 @@
 module main
 
 import x.templating.html
-
-struct Page {
-	title string
-}
-
-@[params]
-struct Layout {
-pub:
-	title   string
-	content html.Html
-	sidebar ?html.Html
-}
+import tmpl_html { Layout, OptionalLayout, Page }
 
 fn test_typed_trailing_struct_params() {
 	page := Page{ title: 'P' }
@@ -33,10 +22,6 @@ fn test_typed_trailing_struct_can_be_omitted() {
 	page := Page{ title: 'P' }
 	out := $html('tmpl_html/layout.html', page).str()
 	assert out.trim_space() == '<title></title>\n<main></main>'
-}
-
-struct OptionalLayout {
-	sidebar ?html.Html
 }
 
 fn test_typed_optional_direct_interpolation() {

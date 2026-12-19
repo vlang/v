@@ -795,17 +795,13 @@ mut:
 	state TmplState
 }
 
-// GeneratedTemplateSource is a typed template function collected while parsing one file.
-// It is parsed at file scope once the file body is complete, so a template used inside a
-// function body still produces a top-level `fn`.
-struct GeneratedTemplateSource {
-	source        string
-	template_path string
-	call_pos      token.Pos
-	source_lines  []TemplateSourceLine
-	mode          TmplMode
-	helper        string
-	signature     TemplateSignature
+// TemplateRequest records a typed template needed by a parsed file. Requests are merged
+// across parallel workers and emitted once per unique (real template path, mode) after
+// parsing, before the checker runs.
+struct TemplateRequest {
+	path    string
+	mode    TmplMode
+	fn_name string
 }
 
 struct TemplateDiagnostic {
@@ -1026,37 +1022,35 @@ fn parts_template_output(bname string) TemplateOutput {
 // After the returned source runs, `bname` holds the rendered output. `mode` selects the
 // escaping rule and `helper` is the function that escapes a value (`veb.filter_html` or
 // `<alias>.filter`).
-fn (mut p Parser) compile_template_file(template_file string, bname string, mode TmplMode, helper string) (string, []TemplateSourceLine) {
+fn (mut p Parser) compile_template_file(template_file string, bname string, mode TmplMode, helper string, header TemplateHeader, preloaded_lines []string) (string, []TemplateSourceLine) {
 	if mode != .html {
 		// Legacy `$tmpl`/`$veb.html` compilation starts with a clean diagnostic set;
 		// `$html` keeps the parent diagnostics so a nested `@html` can report its own.
 		p.pending_template_diagnostics.clear()
 	}
-	raw_lines := os.read_lines(template_file) or {
-		p.record_diagnostic('reading from template ${template_file} failed', p.tok_pos)
-		return "mut ${bname} := ''\n", []TemplateSourceLine{}
+	raw_lines := if preloaded_lines.len > 0 {
+		preloaded_lines
+	} else {
+		os.read_lines(template_file) or {
+			p.record_diagnostic('reading from template ${template_file} failed', p.tok_pos)
+			return "mut ${bname} := ''\n", []TemplateSourceLine{}
+		}
 	}
 	root_path := os.real_path(template_file)
-	p.add_node(flat.veb_template_input_node(root_path))
+	if mode == .html {
+		p.add_node(flat.typed_template_input_node(root_path))
+	} else {
+		p.add_node(flat.veb_template_input_node(root_path))
+	}
 	mut lines := []TemplateSourceLine{cap: raw_lines.len}
-	mut params_line := 0
 	for line_index, line in raw_lines {
+		if mode == .html && (line_index + 1) in header.import_lines {
+			continue
+		}
 		if mode == .html && is_template_params_line(line.trim_space()) {
-			// `@params` is the typed-template signature, not output. It is consumed by
-			// `parse_typed_template_call`; skip it so the body compiler never renders it.
-			// A template has exactly one signature; a second line would be silently
-			// ignored by `template_params` and leave its names undefined in the body.
-			if params_line > 0 {
-				p.pending_template_diagnostics << TemplateDiagnostic{
-					path:    root_path
-					line:    line_index + 1
-					start:   0
-					end:     line.len
-					message: 'template "${os.file_name(template_file)}" must declare `@params` only once'
-				}
-			} else {
-				params_line = line_index + 1
-			}
+			// `@params` is the typed-template signature, not output. The header parser
+			// already reports duplicate and misplaced declarations; skip the line so the
+			// body compiler never renders it.
 			continue
 		}
 		lines << TemplateSourceLine{
@@ -1173,7 +1167,7 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 			continue
 		}
 		if mode == .html && state == .html && line.contains('@html(') {
-			line = p.expand_html_template_calls(line, lines[i].path, lines[i].line, helper, true)
+			line = p.expand_html_template_calls(line, lines[i].path, lines[i].line, true)
 			trimmed_line = line.trim_space()
 		}
 		// Keep an invalid keyword interpolation parseable here. The template parser
@@ -1509,13 +1503,15 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 	// Only `$html` has typed templates; `$tmpl`/`$veb.html` keep their legacy
 	// untyped behavior and do not consume `@params`.
 	if mode == .html {
-		params := template_params(path)
+		params := p.template_params_cached(path)
 		if params.text.len == 0 && args_src.trim_space().len > 0 {
-			message := '`\$html` template "${arg}" has no `@params`; extra arguments are not supported'
-			if args_span_end > args_span_start {
-				p.record_diagnostic_span(message, args_span_start, args_span_end)
-			} else {
-				p.record_diagnostic(message, p.tok_pos)
+			if !p.report_misplaced_params_diagnostics(path) {
+				message := '`\$html` template "${arg}" has no `@params`; extra arguments are not supported'
+				if args_span_end > args_span_start {
+					p.record_diagnostic_span(message, args_span_start, args_span_end)
+				} else {
+					p.record_diagnostic(message, p.tok_pos)
+				}
 			}
 			return p.add_val_id(5, '')
 		}
@@ -1536,7 +1532,7 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 		}
 		// Every `$html` template is a function: without `@params` it is a zero-argument
 		// function and cannot see the caller's locals.
-		return p.parse_typed_template_call(helper, path, params, args_src, args_span_start + 1, call_start)
+		return p.parse_typed_template_call(path, args_src, args_span_start + 1, call_start)
 	}
 	typ := match mode {
 		.veb { 'veb' }
@@ -1739,7 +1735,7 @@ fn (mut p Parser) parse_stmts_from_source(src string, template_path string, call
 		}
 	}
 	p.end_local_binding_scope()
-	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, none)
+	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, none, false)
 	p.restore_template_parser_state(saved)
 	return ids
 }
@@ -1749,7 +1745,7 @@ fn (mut p Parser) parse_stmts_from_source(src string, template_path string, call
 // parse_stmts_from_source, used to append generated typed-template functions.
 // `signature`, when present, maps the generated `fn ...(...)` line back to the template's
 // `@params` line.
-fn (mut p Parser) parse_top_level_from_source(src string, template_path string, call_pos token.Pos, source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature) []flat.NodeId {
+fn (mut p Parser) parse_top_level_from_source(src string, template_path string, call_pos token.Pos, source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature, typed_template bool) []flat.NodeId {
 	saved := p.save_template_parser_state()
 	file, stable_src, first_node, first_diagnostic := p.begin_generated_source(src,
 		'<template-fn>', call_pos)
@@ -1764,15 +1760,17 @@ fn (mut p Parser) parse_top_level_from_source(src string, template_path string, 
 			ids << id
 		}
 	}
-	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, signature)
+	p.remap_template_source(first_node, first_diagnostic, file, stable_src, template_path, call_pos, source_lines, mode, helper, signature, typed_template)
 	p.restore_template_parser_state(saved)
 	return ids
 }
 
-fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, generated_file &token.File, generated_source string, template_path string, call_pos token.Pos, expanded_source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature) {
+fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, generated_file &token.File, generated_source string, template_path string, call_pos token.Pos, expanded_source_lines []TemplateSourceLine, mode TmplMode, helper string, signature ?TemplateSignature, typed_template bool) {
 	root_path := os.real_path(template_path)
 	mut source_lines := expanded_source_lines.clone()
-	if source_lines.len == 0 {
+	// Typed templates own their source mapping: an empty body (header-only template) must
+	// stay empty instead of re-adding the header lines and duplicating `@params`.
+	if source_lines.len == 0 && !typed_template {
 		root_lines := os.read_lines(root_path) or { return }
 		for line_index, line in root_lines {
 			source_lines << TemplateSourceLine{
@@ -1796,6 +1794,12 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	}
 	mut registered_sources := map[string]RegisteredTemplateSource{}
 	for path in source_paths {
+		if typed_template {
+			if registered := p.typed_template_sources[path] {
+				registered_sources[path] = registered
+				continue
+			}
+		}
 		source := os.read_file(path) or { continue }
 		mut template_file_set := token.FileSet.new()
 		mut template_file := template_file_set.add_file(path, source.len)
@@ -1803,13 +1807,19 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		template_id := p.next_file_id
 		p.next_file_id++
 		p.a.source_files[template_id] = template_file
-		p.a.template_call_sites[template_id] = token.new_pos(call_pos.id, call_pos.offset)
-		p.a.template_actions[template_id] = action
-		registered_sources[path] = RegisteredTemplateSource{
+		if !typed_template {
+			p.a.template_call_sites[template_id] = token.new_pos(call_pos.id, call_pos.offset)
+			p.a.template_actions[template_id] = action
+		}
+		registered := RegisteredTemplateSource{
 			file:  template_file
 			lines: source.split_into_lines()
 			id:    template_id
 		}
+		if typed_template {
+			p.typed_template_sources[path] = registered
+		}
+		registered_sources[path] = registered
 	}
 
 	generated_lines := generated_source.split_into_lines()
@@ -1854,7 +1864,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			// the same expansion has to happen here. Without it a line with an `@html`
 			// call never matches its generated form and keeps the synthetic file name.
 			expanded_template_line = p.expand_html_template_calls(expanded_template_line,
-				source_line.path, source_line.line, helper, false)
+				source_line.path, source_line.line, false)
 		}
 		rendered_plain << tmpl_line_content(expanded_template_line, .text, '')
 		rendered_mode << tmpl_line_content(expanded_template_line, mode, helper)
@@ -1906,6 +1916,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			}
 		}
 	}
+	mut map_first_line_to_root := false
+	mut signature_mapped := false
 	if sig := signature {
 		if signature_index >= 0 {
 			source_line_map[0] = signature_index
@@ -1914,7 +1926,16 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			// column in the generated signature than in the `@params` line.
 			control_map[0] = true
 			control_column_delta[0] = sig.template_column - sig.generated_column
+			signature_mapped = true
 		}
+	}
+	if !signature_mapped && typed_template {
+		// A template without `@params` still needs its generated `fn` declaration to
+		// belong to the template source file, not the caller: downstream passes use
+		// the declaration position to pick the function's module and import context.
+		// Use the template file root rather than the first content line so the
+		// declaration span never covers unrelated template text.
+		map_first_line_to_root = true
 	}
 	// A generated line that matches no template line has no template location. For `$html`
 	// such a line is compiler-produced (the `_ = <fn>(...)` wrapper of a typed call, or an
@@ -1926,6 +1947,15 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 		generated_position := generated_file.position(node.pos)
 		line_index := generated_position.line - 1
 		if line_index < 0 || line_index >= source_line_map.len || !direct_map[line_index] {
+			if map_first_line_to_root && line_index == 0 {
+				if root_registered := registered_sources[root_path] {
+					p.a.nodes[index] = flat.Node{
+						...node
+						pos: token.new_pos(root_registered.id, 0)
+					}
+					continue
+				}
+			}
 			if mode == .html && user_call_pos.is_valid() {
 				p.a.nodes[index] = flat.Node{
 					...node
@@ -1966,7 +1996,14 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	}
 	for source_line in source_lines {
 		line := source_line.text
-		if source_line.state == .css || !line.trim_space().starts_with('@import ') {
+		trimmed := line.trim_space()
+		if source_line.state == .css || !trimmed.starts_with('@import ') {
+			continue
+		}
+		// `$html` owns `@import` in its header parser: header imports are consumed
+		// before compilation, misplaced V imports are diagnosed there, and CSS
+		// `@import` stays literal text. Do not report the old V-import errors too.
+		if mode == .html && is_template_import_line(trimmed) {
 			continue
 		}
 		registered := registered_sources[source_line.path] or { continue }
@@ -1993,7 +2030,17 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	}
 	mut diagnostic_sources := map[string]RegisteredTemplateSource{}
 	for diagnostic in p.pending_template_diagnostics {
-		mut registered := diagnostic_sources[diagnostic.path] or {
+		// Typed template diagnostics share the registered template source file. Legacy
+		// template diagnostics keep their own diagnostic-only file id so they do not gain
+		// a template call-stack note that existing legacy fixtures do not expect.
+		if typed_template {
+			if existing := registered_sources[diagnostic.path] {
+				p.append_template_source_diagnostic(existing, diagnostic.path, diagnostic.line,
+					diagnostic.start, diagnostic.end, diagnostic.message)
+				continue
+			}
+		}
+		registered := diagnostic_sources[diagnostic.path] or {
 			source := os.read_file(diagnostic.path) or { continue }
 			mut diagnostic_file_set := token.FileSet.new()
 			mut diagnostic_file := diagnostic_file_set.add_file(diagnostic.path, source.len)
@@ -2009,22 +2056,8 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 			diagnostic_sources[diagnostic.path] = created
 			created
 		}
-		if diagnostic.line <= 0 || diagnostic.line > registered.lines.len {
-			continue
-		}
-		line_text := registered.lines[diagnostic.line - 1]
-		line_start := registered.file.line_start(diagnostic.line)
-		start_column := int_max(0, int_min(diagnostic.start, line_text.len))
-		end_column := int_max(start_column + 1, int_min(diagnostic.end, line_text.len))
-		start := line_start + start_column
-		end := line_start + end_column
-		p.append_diagnostic(Diagnostic{
-			file:    diagnostic.path
-			pos:     token.new_span(registered.id, start, end)
-			line:    diagnostic.line
-			column:  diagnostic.start + 1
-			message: diagnostic.message
-		})
+		p.append_template_source_diagnostic(registered, diagnostic.path, diagnostic.line,
+			diagnostic.start, diagnostic.end, diagnostic.message)
 	}
 	p.pending_template_diagnostics.clear()
 }
@@ -2788,7 +2821,12 @@ fn (mut p Parser) veb_template_builder_source(tmpl flat.Node) (string, string, [
 		.html { '${p.template_module_alias()}.filter' }
 		.text { '' }
 	}
-	source, source_lines := p.compile_template_file(tmpl.value, bname, mode, helper)
+	header := if mode == .html {
+		p.load_template_header(tmpl.value, false)
+	} else {
+		TemplateHeader{}
+	}
+	source, source_lines := p.compile_template_file(tmpl.value, bname, mode, helper, header, []string{})
 	return bname, source, source_lines, mode, helper
 }
 

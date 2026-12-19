@@ -10986,18 +10986,22 @@ literal `@`. A `.txt`/`.svg` file passed to `$html` is compiled in simple text m
 do not run. `@endif` and `@endfor` are accepted as aliases of `@end`.
 `@js`/`@css` are `$tmpl`/veb conveniences, not `$html` directives: write
 `<script src="...">` / `<link rel="stylesheet" href="...">` explicitly. `@import`
-inside `<style>` is plain CSS.
-The module must be imported; it can be aliased (`import x.templating.html as thtml`),
-and the generated call uses that alias. Template bodies and `@params` are compiled
-in the caller's file, so they see the caller's imports too: a template that uses
-`html.raw`/`html.Html` needs the caller to import the module as `html` (or to use
-the same alias consistently). For a template shared by callers with different
-aliases, pass trusted values as params and keep one alias for the `html.Html`
-parameter type, or use a wrapper module. `$html` is a fixed spelling — there is no
-`$thtml.html`. `$html` is compile-time only: the path must be a string literal, a
-`const`/local with a known compile-time value, or a `+` of those. `$html` keeps
-HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`) is not active
-there. `$html` and `@html` name the template file exactly, extension included
+inside `<style>` or after the first content line is plain CSS; `@import` in the
+template header is a template-local V module import (see below).
+The module must be imported by the caller for `$html` itself; it can be aliased
+(`import x.templating.html as thtml`), and the caller uses that alias for its own
+`html.Html` types. Template bodies and `@params` are compiled in their own template
+context, with an implicit `import x.templating.html as html`, the template's header
+imports, and `builtin`; the caller's imports, globals, and locals are not visible.
+Declare template-local imports in the header, before the first content line, in any
+order with `@params` (`@import math`, `@import views as v`, `@import web.models { Page }`).
+Template imports resolve relative to the template file's real path, never the
+caller's directory. The implicit `html` alias may be shadowed by declaring another
+`html` import; compiler-generated calls use a private internal alias. `$html` is a
+fixed spelling — there is no `$thtml.html`. `$html` is compile-time only: the path must
+be a string literal, a `const`/local with a known compile-time value, or a `+` of
+those. `$html` keeps HTML literal: veb's tag sugar (`.class {`, `#id {`, `span.class {`)
+is not active there. `$html` and `@html` name the template file exactly, extension included
 (`$html('page.html')`, `@html('card.html', item)`); nothing is appended, and a missing
 extension is reported with the intended name as a hint. Both resolve the path relative
 to the calling file (`$html`) or the including template (`@html`), then try that
@@ -11029,13 +11033,14 @@ out := $html('page.html', '<b>', 3)
 // <h1>&lt;b&gt;</h1><p>3</p>
 ```
 
-A `$html` template is emitted as a private function once per calling
-file, so calling it several times does not duplicate code. The parameters use
-ordinary V syntax on a single line, including a trailing `@[params]` struct for
-named slots. Multi-line `@params` declarations and `/* ... */` block comments are
-not supported:
+A `$html` template is emitted as a function; calling it several times does not
+duplicate code. The parameters use ordinary V syntax on a single line, including a
+trailing `@[params]` struct for named slots. Multi-line `@params` declarations and
+`/* ... */` block comments are not supported. Types used by `@params` or the body
+must be imported in the template header, since caller imports are not visible:
 
 ```html
+@import web.models { Page, Layout }
 @params page &Page, layout Layout
 <main>${layout.content}</main>
 @if sidebar := layout.sidebar
@@ -11057,6 +11062,7 @@ $html('layout.html', page, title: page.title, content: html.raw('<b>body</b>'))
 Nested typed partials use `@html`:
 
 ```html
+@import web.models { Card }
 @params items []Card
 <ul>
 @for item in items

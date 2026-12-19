@@ -331,6 +331,7 @@ pub fn (mut p Parser) parse_files_dispatch(paths []string, allow_parallel bool) 
 		w.quick_source_sums = p.quick_source_sums
 		w.no_source_digests = p.no_source_digests
 		w.keep_source_texts = p.keep_source_texts
+		w.defer_typed_templates = p.defer_typed_templates
 		w.file_scan_hook = p.file_scan_hook
 		if p.preloaded_sources.len > 0 {
 			// The workers only read the table, and the texts stay with the master.
@@ -2090,6 +2091,32 @@ fn (mut p Parser) merge_parsed_worker_bookkeeping(mut w Parser, mut starts []int
 			detail_pos:     diagnostic.detail_pos
 			detail_message: diagnostic.detail_message.clone()
 		})
+	}
+	for key, req in w.template_requests {
+		if key !in p.template_requests {
+			p.template_requests[key.clone()] = TemplateRequest{
+				path:    req.path.clone()
+				mode:    req.mode
+				fn_name: req.fn_name.clone()
+			}
+		}
+	}
+	for key, diagnostic in w.deferred_header_diagnostics {
+		if key !in p.reported_template_diagnostics {
+			p.reported_template_diagnostics[key.clone()] = true
+			p.deferred_header_diagnostics[key.clone()] = TemplateDiagnostic{
+				path:    diagnostic.path.clone()
+				line:    diagnostic.line
+				start:   diagnostic.start
+				end:     diagnostic.end
+				message: diagnostic.message.clone()
+			}
+		}
+	}
+	for key, _ in w.reported_template_diagnostics {
+		if key !in p.reported_template_diagnostics {
+			p.reported_template_diagnostics[key.clone()] = true
+		}
 	}
 	for file_id, call_site in w.a.template_call_sites {
 		p.a.template_call_sites[file_id] = call_site
