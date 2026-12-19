@@ -236,13 +236,20 @@ For reflection over types at runtime there is none — that is what `$for` is fo
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
 
-Inside a field loop, use `$for attr in field.attributes` and `$if attr is Schema` to select
-custom attributes before instantiating generic calls. Fields with no matching attribute do not
-instantiate those calls:
+Inside a field loop, use `field.attributes` for typed metadata. The legacy `field.attrs`
+string array is deprecated. Narrow each attribute with `$if attr is Schema` before reading
+schema fields or calling schema methods. Omitted arguments use the schema's defaults.
+In this example, only the field with `@[Enabled]` instantiates `run_item`.
 
 ```v
 @[attribute]
-struct Enabled {}
+struct Enabled {
+	label string = 'item'
+}
+
+fn (e Enabled) matches(name string) bool {
+	return e.label == name
+}
 
 struct Item {}
 
@@ -264,6 +271,7 @@ fn main() {
 	$for field in Config.fields {
 		$for attr in field.attributes {
 			$if attr is Enabled {
+				assert attr.matches(field.name)
 				assert run_item(config.$(field.name)) == 7
 			}
 		}

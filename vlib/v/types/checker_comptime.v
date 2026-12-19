@@ -582,8 +582,13 @@ fn comptime_static_metadata_type_id(loop_kind string) u32 {
 }
 
 fn (tc &TypeChecker) comptime_static_metadata_member_type(member string, loop_kind string) ?Type {
-	// Narrowed schema fields take precedence over VAttribute metadata.
 	if loop_kind == 'attributes' {
+		// A narrowed schema method takes precedence over fields and the
+		// VAttribute view (vlang/rfcs#35).
+		if typ := tc.comptime_attribute_narrowed_method_type(member) {
+			return typ
+		}
+		// Narrowed schema fields take precedence over VAttribute metadata.
 		if typ := tc.comptime_attribute_union_member_type(member) {
 			return typ
 		}
