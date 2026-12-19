@@ -101,6 +101,16 @@ fn main() {
 	ex := reg.entries["x"]
 	ey := reg.entries["y"]
 	println("tour map field=\${ex * 10 + ey}")
+	mut fixed := [3]int{}
+	fixed[1] = 42
+	println("tour fixed=\${fixed[1]} len=\${fixed.len}")
+	mut fixed_copy := fixed
+	fixed[1] = 5
+	fixed_copy[0] = 9
+	mut fixed_set := [3]int{}
+	fixed_set = fixed
+	fixed[2] = 7
+	println("tour fixed copy=\${fixed_copy[1]} \${fixed[0]} \${fixed_set[1]} \${fixed_set[2]}")
 	c := Shape(Circle{
 		r: 2
 	})
@@ -131,6 +141,8 @@ const tour_expected = [
 	'tour map=6 len=3',
 	'tour map iter=6 after delete=2',
 	'tour map field=56',
+	'tour fixed=42 len=3',
+	'tour fixed copy=42 0 5 0',
 	'tour sumtype=6 12',
 	'tour sumtype field=12',
 	'tour tuple=3 2',

@@ -10736,7 +10736,10 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 				rhs_val = b.m.get_or_add_const(storage, '0')
 			}
 		}
-		if rhs_val == 0 { rhs_val = b.build_expr(rhs_id) }
+		if rhs_val == 0 {
+			rhs_val = b.build_expr(rhs_id)
+		}
+		rhs_val = b.copy_fixed_array_rhs(rhs_id, rhs_val)
 		mut rhs_type := b.value_type(rhs_val)
 		declared_type_source_id := b.declared_v_type_name(lhs_id, rhs_id)
 		declared_storage_type := if declared_type_source_id != 0 {
@@ -10841,11 +10844,11 @@ fn (mut b Builder) build_assign(node flat.Node) {
 		if lhs.kind == .ident {
 			if addr := b.vars.get(lhs.value_text()) {
 				if node.op == .assign {
-					rhs_val := if parallel_values.len > 0 {
+					rhs_val := b.copy_fixed_array_rhs(rhs_id, if parallel_values.len > 0 {
 						parallel_values[i / 2]
 					} else {
 						b.build_assign_rhs(lhs, rhs_id)
-					}
+					})
 					target_addr := if lhs.value_text() in b.mut_param_names
 						&& !b.mut_value_param_pointer_rebind(lhs.value_text(), b.deref_type(addr), rhs_id, rhs_val) {
 						b.build_lvalue_addr(lhs_id)
@@ -16718,6 +16721,31 @@ fn (mut b Builder) fixed_array_value(value ValueID, typ TypeID) ValueID {
 	}
 	storage := b.emit1(.bitcast, b.m.type_store.get_ptr(typ), value)
 	return b.emit1(.load, typ, storage)
+}
+
+// copy_fixed_array_rhs gives a fixed array read from existing storage (a
+// variable, field or element) its own slot. Inside a function a fixed array is
+// the pointer to its elements, so binding that pointer to another variable
+// would alias the storage, while V copies fixed arrays by value. Literals,
+// inits and calls already produce fresh storage.
+fn (mut b Builder) copy_fixed_array_rhs(rhs_id flat.NodeId, value ValueID) ValueID {
+	if int(rhs_id) < 0 || value <= 0 || !b.is_pointer_type(b.value_type(value)) {
+		return value
+	}
+	if b.a.nodes[int(rhs_id)].kind !in [.ident, .selector, .index, .prefix, .paren] {
+		return value
+	}
+	type_name := b.checked_expr_type_name(rhs_id)
+	if type_name == 0 || !b.is_fixed_array_type_name(type_name) {
+		return value
+	}
+	// resolve_type gives the element pointer a fixed array lives as; the copy
+	// needs the array value type itself.
+	typ := b.resolve_struct_storage_type(type_name, b.cur_module)
+	if typ <= 0 || typ >= b.m.type_store.types.len || b.m.type_store.types[typ].kind != .array_t {
+		return value
+	}
+	return b.fixed_array_storage(b.fixed_array_value(value, typ))
 }
 
 // fixed_array_storage keeps a fixed array returned by value in a slot of the

@@ -25925,6 +25925,24 @@ fn wasm_map_key_supported(typ types.Type) bool {
 	}
 }
 
+// wasm_supported_fixed_array reports whether a fixed array has an element type
+// the dynamic array allowlist already admits, so the same primitive set is the
+// single source of truth for both shapes.
+fn wasm_supported_fixed_array(type_id u32) bool {
+	syntax := flat.source_type_syntax(type_id)
+	if !syntax.fixed_array_type() {
+		return false
+	}
+	return wasm_supported_fixed_elem(syntax.raw_base())
+}
+
+fn wasm_supported_fixed_elem(elem u32) bool {
+	if elem == 0 {
+		return false
+	}
+	return flat.source_type_composition_one(flat.SourceTypeComposition.array, elem) in wasm_supported_array_types
+}
+
 // wasm_supported_struct reports whether every field of the named struct has a
 // wasm lowering: a primitive, a string, a pointer (an i32 on this target), or
 // another struct that satisfies the same rule. Structs are walked recursively
@@ -26014,6 +26032,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 			return wasm_map_key_supported(*typ.key_type)
 				&& wasm_struct_field_supported(tc, *typ.value_type, depth)
 		}
+		types.ArrayFixed {
+			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+		}
 		types.SumType {
 			return wasm_sumtype_supported(tc, typ.name_id, depth)
 		}
@@ -26061,11 +26082,13 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
 			unsupported_type = tc.resolve_type(id).source_type_id()
 			// Dynamic arrays of primitive elements lower in the wasm backend
-			// (literals, init, index, push, slices, for-in). Fixed arrays and
-			// nested arrays stay gated: they have no wasm lowering yet, and a
-			// silent miscompile would be worse than this error.
+			// (literals, init, index, push, slices, for-in), and so do fixed
+			// arrays of the same elements. Nested arrays stay gated: they have
+			// no wasm lowering yet, and a silent miscompile would be worse than
+			// this error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type)
+					|| wasm_supported_fixed_array(unsupported_type)) {
 				unsupported_type = 0
 			}
 			// Maps lower when their key and value types do.
