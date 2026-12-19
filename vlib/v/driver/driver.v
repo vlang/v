@@ -2733,7 +2733,27 @@ fn c_object_compiler_is_tinycc(compiler string, mut stats CObjectCacheStats) boo
 	if known := stats.tinycc_compilers[compiler] {
 		return known
 	}
+	// A group interrupt can end the --version probe. Check before TinyCC
+	// detection retries it with -v, and before starting the object compiler.
+	// Only the build thread can roll back the directory at a checkpoint.
+	watching := v3_c_debug_dir_load() & c_debug_dir_state_mask == c_debug_dir_armed
+		&& v3_c_debug_dir_on_the_build_thread()
+	if watching {
+		v3_c_debug_dir_checkpoint()
+		// Match pref's resolution, including a local wrapper before PATH.
+		path := pref.ccompiler_path_in(compiler, os.getwd())
+		if path != '' && os.is_file(path) && (os.user_os() == 'windows' || os.is_executable(path)) {
+			resolved := os.real_path(path)
+			if !pref.tinycc_file_name(os.file_name(resolved)) {
+				c_compiler_answer(resolved, mut stats)
+				v3_c_debug_dir_checkpoint()
+			}
+		}
+	}
 	is_tinycc := pref.ccompiler_is_tinycc_knowing(compiler, stats.compiler_answers)
+	if watching {
+		v3_c_debug_dir_checkpoint()
+	}
 	stats.tinycc_compilers[compiler] = is_tinycc
 	return is_tinycc
 }

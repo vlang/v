@@ -277,13 +277,27 @@ fi
 exec "\$C_DEBUG_DIR_TEST_GCC" "\$@"
 '
 
+// A version probe can precede the object compilation. An interrupt that
+// ends the probe must not start a second probe or the object compiler.
+fn test_an_interrupt_during_the_c_compiler_version_probe() {
+	$if linux {
+		interrupts_a_rebuild_in_a_c_compiler('interrupted_version', pausing_c_object_gcc_script)!
+		interrupts_a_rebuild_in_a_c_compiler('interrupted_local_version', pausing_c_object_gcc_script)!
+	}
+}
+
 // The same interrupt while the C compiler makes such an object. The interrupt ends that C
 // compiler too, and the build must not take its end for a failure of the program: it says
 // nothing, and ends by the signal with the sources in place. (Linux: there `builtin` brings
 // such an object along in every build.)
 fn test_an_interrupt_while_a_c_object_of_a_module_is_made_is_not_reported_as_a_failure() {
 	$if linux {
-		interrupts_a_rebuild_in_a_c_compiler('interrupted_c_object', pausing_c_object_gcc_script)!
+		// Let compiler identification finish so this tests the actual object build.
+		script := pausing_c_object_gcc_script.replace('#!/bin/sh', '#!/bin/sh
+case "\$1" in
+	--version|-v) exec "\$C_DEBUG_DIR_TEST_GCC" "\$@" ;;
+esac')
+		interrupts_a_rebuild_in_a_c_compiler('interrupted_c_object', script)!
 	}
 }
 
@@ -330,7 +344,12 @@ fn interrupts_a_rebuild_in_a_c_compiler(name string, gcc_script string) ! {
 	os.write_file(source, 'fn main() { println("second build") }')!
 	os.write_file(pause, 'pause')!
 	mut build := os.new_process(@VEXE)
-	build.set_args(build_args)
+	if name == 'interrupted_local_version' {
+		build.set_work_folder(os.dir(gcc))
+		build.set_args(['-cg', '-cc', 'gcc', '-gc', 'none', '-nocache', '-o', executable, source])
+	} else {
+		build.set_args(build_args)
+	}
 	build.use_pgroup = true
 	build.set_redirect_stdio()
 	build.run()
