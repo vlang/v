@@ -652,4 +652,22 @@ $if vulkan ? {
 		pipeline.release()!
 		program.release()!
 	}
+
+	// test_vulkan_texture_formats_round_trip uploads and downloads textures in
+	// the formats beyond rgba8_unorm.
+	fn test_vulkan_texture_formats_round_trip() ! {
+		mut device := new_device()!
+		defer {
+			device.close() or {}
+		}
+		mut uint_texture := device.texture(1, 1, .r32_uint)!
+		uint_texture.upload([u8(7), 0, 0, 0])!
+		assert uint_texture.download()! == [u8(7), 0, 0, 0]
+		uint_texture.release()!
+		mut wide := device.texture(2, 2, .rgba32_float)!
+		wide_pixels := []u8{len: 64, init: u8(3)}
+		wide.upload(wide_pixels)!
+		assert wide.download()! == wide_pixels
+		wide.release()!
+	}
 }

@@ -17,6 +17,8 @@ pub enum BufferUsage {
 pub enum TextureFormat {
 	rgba8_unorm
 	r32_float
+	r32_uint
+	rgba32_float
 }
 
 // bytes_per_texel returns the storage size of one pixel.
@@ -24,6 +26,8 @@ pub fn (format TextureFormat) bytes_per_texel() int {
 	return match format {
 		.rgba8_unorm { 4 }
 		.r32_float { 4 }
+		.r32_uint { 4 }
+		.rgba32_float { 16 }
 	}
 }
 

@@ -296,6 +296,10 @@ fn test_software_texture_upload_download_round_trip() ! {
 	float_pixels := []u8{len: 12, init: u8(7)}
 	backend.write_texture(float_id, float_pixels)!
 	assert backend.read_texture(float_id)! == float_pixels
+	wide_id := backend.create_texture(1, 2, TextureFormat.rgba32_float)!
+	assert backend.read_texture(wide_id)!.len == 32
+	uint_id := backend.create_texture(1, 1, TextureFormat.r32_uint)!
+	assert backend.read_texture(uint_id)!.len == 4
 	// Writing one texture must not change the other.
 	assert backend.read_texture(rgba_id)! == pixels
 }

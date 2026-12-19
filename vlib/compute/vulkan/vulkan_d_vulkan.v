@@ -24,7 +24,9 @@ const vk_image_view_type_2d = u32(1)
 const vk_component_swizzle_identity = u32(0)
 const vk_image_aspect_color_bit = u32(0x1)
 const vk_format_r8g8b8a8_unorm = u32(37)
+const vk_format_r32_uint = u32(98)
 const vk_format_r32_sfloat = u32(100)
+const vk_format_rgba32_sfloat = u32(109)
 const vk_image_layout_undefined = u32(0)
 const vk_image_layout_general = u32(1)
 const vk_image_layout_shader_read_only_optimal = u32(5)
@@ -693,6 +695,8 @@ pub fn (mut b VulkanBackend) create_texture(width int, height int,
 	format_value := match format {
 		.rgba8_unorm { vk_format_r8g8b8a8_unorm }
 		.r32_float { vk_format_r32_sfloat }
+		.r32_uint { vk_format_r32_uint }
+		.rgba32_float { vk_format_rgba32_sfloat }
 	}
 	create_info := C.VkImageCreateInfo{
 		sType:         vk_structure_type_image_create_info
