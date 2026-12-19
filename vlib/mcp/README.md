@@ -48,7 +48,9 @@ carries no 2026-only fields, and vice versa.
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
 | `Mcp-Method` / `Mcp-Name` request headers                        | ✅ 2026-07-28      |
 | Tasks utility (`tasks/*`)                                       | ⏳ deferred (experimental) |
-| OAuth Authorization                                              | ⏳ deferred (`SHOULD`)     |
+| OAuth Client Credentials extension (client side)                | ✅                 |
+| Enterprise-Managed Authorization extension (ID-JAG, client side) | ✅                |
+| OAuth Authorization (interactive flow)                          | ⏳ deferred (`SHOULD`)     |
 
 A comprehensive demo server lives at
 [`examples/mcp/server.v`](../../examples/mcp/server.v).
@@ -330,6 +332,49 @@ fn read_skills(mut client mcp.Client) ! {
 	}
 }
 ```
+
+## Authorization extensions
+
+The [MCP authorization extensions][auth-ext] cover deployments that the
+interactive OAuth flow does not fit. A client declares the ones it supports in
+its capabilities, and the streamable HTTP transport attaches the resulting
+bearer token to every request:
+
+```v oksyntax
+import mcp
+
+mut client := mcp.connect_http('https://mcp.example.com/mcp', mcp.ClientConfig{
+	capabilities: mcp.AuthExtensions{
+		oauth_client_credentials: true
+	}.capabilities()
+	auth:         mcp.OAuthClientCredentials{
+		token_endpoint: 'https://auth.example.com/token'
+		client_id:      'my-client'
+		client_secret:  'my-secret'
+		resource:       'https://mcp.example.com/mcp'
+		scope:          'mcp:read mcp:write'
+	}
+})!
+```
+
+`OAuthClientCredentials` implements the OAuth Client Credentials extension.
+It authenticates with a client secret (in the request body by default, or with
+`auth_method: mcp.client_secret_basic`) or with a signed JWT assertion when
+`private_key_pem` is set, and caches its token until it expires.
+
+`IdentityAssertionAuthorizationGrant` implements the Enterprise-Managed
+Authorization extension: it exchanges the ID token (or refresh token) of an
+enterprise single sign-on for an ID-JAG, then redeems the ID-JAG for an MCP
+access token.
+
+Both implement `mcp.AuthProvider`, so a type of your own can replace them. The
+transport refreshes the token once when a request is answered with HTTP 401.
+The discovery metadata the extensions rely on is available through
+`mcp.fetch_authorization_server_metadata(issuer)`,
+`mcp.fetch_protected_resource_metadata(resource)` and
+`mcp.resource_metadata_url(www_authenticate_header)`.
+
+[auth-ext]: https://modelcontextprotocol.io/extensions/auth/overview
 
 ## Resource templates with handlers
 
