@@ -505,6 +505,7 @@ The command stops at C source generation without running the user program.
 | Unsafe code | `unsafe` blocks of supported code, scalar reinterpretation `*unsafe { &T(&x) }` |
 | Enums | Literal members, `.member` in typed contexts, `@[flag]`, matches without `else` |
 | Type aliases | Aliases of scalar, string and array types, as `type Duration = i64` |
+| Alias resolution | Each alias and abstract result type resolves in its declaring module |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
 | Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
@@ -596,12 +597,15 @@ field and write through it, and any callee can hand a pointer to C code.
   the local behind it gets a fresh value; `&a` of a whole array also refreshes its length.
 - The target of a reference argument gets a fresh value, and so does every other reference
   target, which can be the same local.
-- An opaque argument, such as a `voidptr`, can point into any array parameter, `mut` struct
-  parameter or local whose memory an earlier abstract call received; all of them get fresh
-  values.
+- An opaque argument, such as a `voidptr`, a struct with unmodeled fields or an array of
+  unmodeled elements, can carry a pointer into any array parameter, `mut` struct parameter
+  or local whose memory an earlier call received; all of them get fresh values.
+- Arrays that share a buffer, as after `c := b`, get the same fresh value.
 - Local maps, channel and thread handles cannot be passed.
 
-C code must not keep a pointer after it returns. A call with reference parameters to a
+C code must not keep a pointer after it returns. A checked function that can write memory
+it shares with its caller, by passing it to such a call, has the same effects on its
+caller's arguments. A call with reference parameters to a
 checked function is expanded, also without a result, and the callee's view of each target is
 written back; when it returns an array, a string or an opaque value it is not expanded and
 the targets get fresh values. Passing one local by reference twice is skipped.
