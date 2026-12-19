@@ -5390,6 +5390,12 @@ fn (mut tc TypeChecker) check_cast_expr(id flat.NodeId, node flat.Node) {
 	}
 	clean_target := unalias_type(target)
 	clean_actual := unalias_type(actual)
+	if (clean_target is Primitive && clean_target.size > 64 && clean_target.is_custom_integer()
+		&& clean_actual.is_float()) || (clean_actual is Primitive && clean_actual.size > 64
+		&& clean_actual.is_custom_integer() && clean_target.is_float()) {
+		tc.record_error_at(.assignment_mismatch, 'cannot cast `${actual.name()}` to `${target.name()}`: floating-point conversions for custom integers wider than 64 bits are unsupported', id, node.pos)
+		return
+	}
 	if clean_actual is Map && clean_target is Pointer {
 		tc.record_error_at(.assignment_mismatch, 'cannot cast map `${actual.name()}` to `${target.name()}`', id, node.pos)
 		return

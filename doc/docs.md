@@ -1094,6 +1094,8 @@ Arithmetic wraps at the declared width. Signed division truncates toward zero.
 type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
 trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
 Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+Direct casts between floating-point values and custom integers wider than 64 bits
+are unsupported. The standard `i128` and `u128` types retain their numeric casts.
 
 The C, native AMD64 and native ARM64 backends support the full range of integer widths.
 On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on

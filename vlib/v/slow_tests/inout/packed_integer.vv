@@ -76,6 +76,12 @@ fn main() {
 	bytes[1] = 201
 	println(int(bytes[1]))
 
+	a[0] = 127
+	a[1] = 1
+	assert int(a[0] + 1) == 0
+	assert int(1 + a[0]) == 0
+	assert int(a[0] + a[1]) == 0
+	assert int((a[0] + 1) / 2) == 0
 	shift := 128
 	a[0] = 1
 	a[1] = 127

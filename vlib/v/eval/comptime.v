@@ -1,5 +1,6 @@
 module eval
 
+import math.big
 import strconv
 import v.flat
 import v.token
@@ -558,6 +559,14 @@ fn (e &Eval) comptime_cast(value Value, target_type u32, source_type u32) !Value
 	}
 	target := e.comptime_numeric_type(target_type)
 	source := e.comptime_numeric_type(source_type)
+	if value is i64 && source in [flat.source_type_u64, flat.source_type_uint] {
+		// The i64 carrier stores all 64 unsigned bits. Preserve the magnitude
+		// when extending it past the high bit of the carrier.
+		name := flat.source_type_name(target)
+		if flat.is_custom_integer_name(name) && flat.integer_width(name) > 64 {
+			return wide_value(target, big.integer_from_u64(u64(value)))
+		}
+	}
 	if value is i64 && source in [flat.source_type_u64, flat.source_type_uint]
 		&& target in [flat.source_type_f32, flat.source_type_f64] {
 		float_value := f64(u64(value))

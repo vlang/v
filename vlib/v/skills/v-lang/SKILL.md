@@ -380,6 +380,16 @@ fn main() {
 	assert sizeof(samples) == 7
 	assert sizeof(other) == 7
 	assert u24(0xff_ffff) + 1 == 0
+	assert f64(i24(-123)) == -123.0
+}
+```
+
+Direct floating-point casts are unsupported for custom integers wider than 64 bits.
+
+```v failcompile
+fn main() {
+	x := i65(1)
+	println(f64(x))
 }
 ```
 

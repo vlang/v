@@ -81,6 +81,10 @@ fn main() {
 	n := 17
 	assert i17(-2) >> n == -1
 	assert u63(0x7fff_ffff_ffff_ffff) + 1 == 0
+	high := u64(0xffff_ffff_ffff_ffff)
+	assert u65(high) == u65(18446744073709551615)
+	assert i129(high) == i129(18446744073709551615)
+	assert i129(i64(-1)) == -1
 }
 ') or { panic(err) }
 }

@@ -86,7 +86,7 @@ fn (mut b Builder) packed_access(id flat.NodeId, op flat.Op, rhs flat.NodeId) ?V
 	result := if op == .assign {
 		b.coerce_value_for_type(value, typ)
 	} else {
-		b.build_compound_assign_value(operation, current, value, id, info.elem)
+		b.build_compound_assign_value(operation, current, value, id, rhs, info.elem)
 	}
 	slot := b.multi_copy(b.coerce_value_for_type(result, typ))
 	b.emit_runtime_call('v3_packed_copy', b.void_type, [base, bit, slot, b.multi_int(0),

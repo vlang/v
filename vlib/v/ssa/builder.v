@@ -10906,7 +10906,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 					cur := b.emit1(.load, b.deref_type(target_addr), target_addr)
 					mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 					rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-					result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
+					result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id, rhs_id,
 						b.checked_expr_type_name(lhs_id))
 					b.emit2(.store, b.void_type, result, target_addr)
 				}
@@ -10936,7 +10936,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, addr)
 				mut rhs_val := b.build_assign_rhs(lhs, rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id, rhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, addr)
 			}
@@ -10969,7 +10969,7 @@ fn (mut b Builder) build_selector_assign(node flat.Node) {
 				cur := b.emit1(.load, field_type, field_ptr)
 				mut rhs_val := b.build_expr(rhs_id)
 				rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
+				result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id, rhs_id,
 					b.checked_expr_type_name(lhs_id))
 				b.emit2(.store, b.void_type, result, field_ptr)
 			}
@@ -11004,7 +11004,7 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 			cur := b.emit1(.load, field_type, addr)
 			mut rhs_val := b.build_expr(rhs_id)
 			rhs_val = b.coerce_flag_enum_assign_rhs(lhs_id, node.op, rhs_id, rhs_val)
-			result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id,
+			result := b.build_compound_assign_value(node.op, cur, rhs_val, lhs_id, rhs_id,
 				b.checked_expr_type_name(lhs_id))
 			b.emit2(.store, b.void_type, result, addr)
 		}
@@ -14439,6 +14439,10 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			}
 			if b.is_int_type(b.value_type(lhs)) && b.is_int_type(b.value_type(rhs)) {
 				if b.is_unsigned_type(b.value_type(lhs)) != b.is_unsigned_type(b.value_type(rhs)) {
+					if types.is_custom_integer(b.tc.resolve_type(lhs_id))
+						|| types.is_custom_integer(b.tc.resolve_type(rhs_id)) {
+						return b.build_mixed_integer_comparison(node.op, lhs, rhs)
+					}
 					width := int_max(b.scalar_type_width(b.value_type(lhs)), b.scalar_type_width(b.value_type(rhs)))
 					if b.m.target.ptr_size == 8 {
 						common_unsigned := b.m.type_store.get_uint(width)
@@ -19978,6 +19982,12 @@ fn (mut b Builder) build_field_value(expr_id flat.NodeId, field_type_name_id u32
 	if int(expr_id) >= 0 {
 		expr := b.a.nodes[int(expr_id)]
 		if expr.kind == .prefix && expr.op == .bit_not && expr.children_count > 0 {
+			// A custom integer must complement just its declared bits. Multiword
+			// values also require an aggregate operation instead of scalar XOR.
+			if flat.is_custom_integer_name(flat.source_type_name(field_type_name_id))
+				|| (!isnil(b.tc) && types.is_custom_integer(b.tc.resolve_type(expr_id))) {
+				return b.build_expr(expr_id)
+			}
 			value := b.build_field_value(b.a.child(&expr, 0), field_type_name_id)
 			if b.value_type(value) == b.wide_integer_type() {
 				return b.wide_integer_complement(value)
@@ -21111,9 +21121,18 @@ fn (mut b Builder) emit4(op OpCode, typ TypeID, a ValueID, c ValueID, d ValueID,
 	return b.m.add_instr(op, b.cur_block, typ, ops)
 }
 
-fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_id flat.NodeId, lhs_type_source_id u32) ValueID {
+fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs ValueID, lhs_id flat.NodeId, rhs_id flat.NodeId, lhs_type_source_id u32) ValueID {
 	typ := b.value_type(current)
-	if b.is_multi_type(typ) { return b.multi_operation(op, current, rhs, typ) }
+	if b.is_multi_type(typ) {
+		// i128 and u128 share a storage type. Recover the signedness before
+		// extending the right operand, keeping shift counts at full precision.
+		if b.value_type(rhs) == b.wide_integer_type()
+			&& op !in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+			value := b.multi_convert(rhs, typ, b.is_signed_wide_integer_expr(rhs_id))
+			return b.multi_operation(op, current, value, typ)
+		}
+		return b.multi_operation(op, current, rhs, typ)
+	}
 	if typ == b.wide_integer_type() && b.is_multi_type(b.value_type(rhs)) {
 		signed := b.is_signed_wide_integer_expr(lhs_id) || lhs_type_source_id == ssa_i128_source_type
 		storage := b.m.type_store.multi_integer_type(128, !signed)

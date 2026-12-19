@@ -3361,6 +3361,12 @@ fn (mut g Parser) finish_read_expression(mut result strings.Builder, mut express
 	}
 	mut flags := fastc_special_token_flags(expression_tokens)
 	mut rendered_expression := fastc_take_trimmed(mut result)
+	if g.source_has_packed && g.lower_packed_scalars(mut expression_tokens) {
+		flags = fastc_special_token_flags(expression_tokens)
+		rendered_expression = g.render_raw_expression_tokens(expression_tokens) or {
+			return g.unsupported('packed integer expression')
+		}
+	}
 	if g.selfhost && fastc_expression_tokens_contain_power(expression_tokens) {
 		// C has no `**`: each power becomes a typed atom, as `as` casts do below.
 		lowered := g.lower_power_expressions(expression_tokens) or {

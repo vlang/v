@@ -342,7 +342,7 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 			index := g.packed_index(info)!
 			read := 'vfp_read(${name}.data, ${index}, ${info.bits})'
 			code = fastc_packed_word(read + '.d[0]', info)
-			if flat.source_type_name(info.elem)[0] == `u` { typ = flat.source_type_u64 }
+			typ = info.elem
 		}
 	} else {
 		name := g.lit
@@ -353,9 +353,87 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 		value := g.read_expression([token.Token.rpar])!
 		g.expect(.rpar)!
 		code = fastc_packed_word(value, flat.PackedArray{ elem: flat.source_type_id(name), bits: bits })
-		if name[0] == `u` { typ = flat.source_type_u64 }
+		typ = flat.source_type_id(name)
 	}
 	return FastcExpressionToken{ tok: .name, lit: code, source: fastc_token_source(code), typ: typ }
+}
+
+// Keep the element type on an indexed read until arithmetic has been lowered.
+// Reduce the innermost operations first so that each intermediate wraps before
+// a surrounding cast, comparison or operation of a different width.
+fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
+	mut changed := false
+	for {
+		mut reduced := false
+		for i, item in tokens {
+			if i == 0 || i + 1 >= tokens.len || !item.tok.is_infix()
+				|| fastc_token_is_prefix_operator(tokens, i) { continue }
+			op := fastc_packed_opcode(item.tok) or { continue }
+			start := fastc_power_left_operand_start(tokens, i)
+			end := fastc_power_right_operand_end(tokens, i)
+			if start < 0 || end <= i + 1 { continue }
+			// A stronger adjacent operator owns one of these operands. At
+			// equal precedence the operator on the left takes priority.
+			if start > 0 && tokens[start - 1].tok.is_infix()
+				&& !fastc_token_is_prefix_operator(tokens, start - 1)
+				&& int(tokens[start - 1].tok.left_binding_power()) >= int(item.tok.left_binding_power()) {
+				continue
+			}
+			if end < tokens.len && tokens[end].tok.is_infix()
+				&& int(tokens[end].tok.left_binding_power()) > int(item.tok.left_binding_power()) {
+				continue
+			}
+			left := fastc_strip_paren_tokens(tokens[start..i])
+			right := fastc_strip_paren_tokens(tokens[i + 1..end])
+			lt := fastc_packed_scalar_type(left)
+			rt := fastc_packed_scalar_type(right)
+			shift := item.tok in [.left_shift, .right_shift, .right_shift_unsigned]
+			if lt == 0 && (shift || rt == 0) { continue }
+			mut typ := lt
+			if !shift {
+				if lt == 0 && fastc_integer_literal_operand(left) == none { continue }
+				if rt == 0 && fastc_integer_literal_operand(right) == none { continue }
+				if lt == 0 || (rt != 0 && flat.integer_width(flat.source_type_name(rt))
+					> flat.integer_width(flat.source_type_name(lt))) { typ = rt }
+			}
+			name := flat.source_type_name(typ)
+			bits := int(flat.integer_width(name))
+			signed := name[0] == `i`
+			lhs := g.render_raw_expression_tokens(left) or { continue }
+			rhs := g.render_raw_expression_tokens(right) or { continue }
+			count_bits := if shift { 64 } else { bits }
+			raw := 'vfp_op(vfp_int((i64)(${lhs}), ${bits}), vfp_int((i64)(${rhs}), ${count_bits}), ${bits}, ${int(signed)}, ${op}).d[0]'
+			if item.tok == .right_shift_unsigned { typ = flat.source_type_id('u${bits}') }
+			code := fastc_packed_word(raw, flat.PackedArray{ elem: typ, bits: bits })
+			tokens[start] = FastcExpressionToken{
+				tok:    .name
+				lit:    code
+				source: unsafe { fastc_token_source(code) }
+				typ:    typ
+			}
+			tokens.delete_many(start + 1, end - start - 1)
+			reduced = true
+			changed = true
+			break
+		}
+		if !reduced { break }
+	}
+	// The ordinary FastC renderer expects scalar C carrier types.
+	for mut item in tokens {
+		if item.typ == 0 || !item.has_source() { continue }
+		name := flat.source_type_name(item.typ)
+		if flat.is_custom_integer_name(name) && flat.integer_width(name) < 64 {
+			item.typ = if name[0] == `u` { flat.source_type_u64 } else { flat.source_type_i64 }
+		}
+	}
+	return changed
+}
+
+fn fastc_packed_scalar_type(tokens []FastcExpressionToken) u32 {
+	if tokens.len != 1 || !tokens[0].has_source() || tokens[0].typ == 0 { return 0 }
+	name := flat.source_type_name(tokens[0].typ)
+	if !flat.is_custom_integer_name(name) || flat.integer_width(name) > 64 { return 0 }
+	return tokens[0].typ
 }
 
 fn (mut g Parser) packed_for(info flat.PackedArray, key string, value string) ! {

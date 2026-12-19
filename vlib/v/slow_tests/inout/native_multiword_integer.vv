@@ -13,6 +13,18 @@ fn add_multiword(a u257, b u257) u257 {
 	return a + b
 }
 
+fn less_signed(a i7, b u7) bool {
+	return a < b
+}
+
+fn flip_small(x u7) u7 {
+	return ~x
+}
+
+fn flip_large(x u65) u65 {
+	return ~x
+}
+
 fn main() {
 	mut packet := MultiwordRecord{start: 71, tag: 83, last: 127}
 	packet.low = u65(-1)
@@ -62,4 +74,12 @@ fn main() {
 	assert wide > zero
 	assert i65(-1) < u128(0)
 	assert (u128(1) << 127) > negative
+	assert less_signed(i7(-1), u7(1))
+	assert !less_signed(i7(1), u7(0))
+	assert int(flip_small(u7(0))) == 127
+	assert flip_large(u65(0)) == u65(-1)
+	mut sum := i129(0)
+	minus_one := i128(-1)
+	sum += minus_one
+	assert sum == -1
 }
