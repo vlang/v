@@ -159,6 +159,8 @@ mut:
 	defer_registrations      []flat.NodeId
 	defer_scope_markers      []int
 	panic_cleanup_block      int
+	panic_unwinding_slot     int
+	panic_message_slot       int
 	defer_emission_depth     int
 	pending_loop_label       string
 	loop_targets             []LoopTargets
@@ -10066,6 +10068,8 @@ fn (mut b Builder) build_missing_result_panic(node flat.Node) {
 		message := b.m.add_value(.string_literal, b.str_type, text, 0)
 		panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', panic_fn)
 		b.emit2(.call, b.void_type, panic_ref, message)
+		b.end_internal_panic(b.cur_block)
+		return
 	}
 	b.emit0(.unreachable, b.void_type)
 }
@@ -10125,6 +10129,8 @@ fn (mut b Builder) reset_function_state() {
 	b.defer_registrations.clear()
 	b.defer_scope_markers.clear()
 	b.panic_cleanup_block = no_panic_cleanup_block
+	b.panic_unwinding_slot = no_panic_slot
+	b.panic_message_slot = no_panic_slot
 	b.defer_emission_depth = 0
 	b.pending_loop_label = ''
 	b.loop_targets.clear()
@@ -14210,10 +14216,11 @@ fn (mut b Builder) build_wide_unsigned_divrem(lhs ValueID, rhs ValueID) (ValueID
 		message := b.m.add_value(.string_literal, b.str_type, 'division by zero', 0)
 		panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', panic_id)
 		b.block_instr2(.call, zero_block, b.void_type, panic_ref, message)
+		b.end_internal_panic(zero_block)
 	} else {
 		b.block_instr2(.udiv, zero_block, b.u64_type, lhs_low, zero)
+		b.block_instr0(.unreachable, zero_block, b.void_type)
 	}
-	b.block_instr0(.unreachable, zero_block, b.void_type)
 
 	index := b.block_instr1(.load, check_block, b.i64_type, index_slot)
 	active := b.block_instr2(.gt, check_block, b.i1_type, index, zero_i64)
@@ -16149,7 +16156,7 @@ fn (mut b Builder) check_thread_status(status ValueID) {
 	message := b.m.add_value(.string_literal, b.str_type, 'native thread operation failed', 0)
 	panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', b.fn_ids['panic'])
 	b.block_instr2(.call, failure, b.void_type, panic_ref, message)
-	b.block_instr0(.unreachable, failure, b.void_type)
+	b.end_internal_panic(failure)
 	b.cur_block = success
 }
 

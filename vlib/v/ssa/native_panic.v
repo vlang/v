@@ -7,13 +7,17 @@ module ssa
 // check them: the panic stub stores the message and sets the flag, a check
 // after a call branches to the function's cleanup, and the cleanup runs the
 // pending deferred blocks and returns the zero value of the result type.
-// recover() in a deferred block clears the flag and yields the message, so the
-// caller that sees the flag cleared continues normally. An unrecovered panic
-// keeps the flag set through every return; main prints the message and exits.
+// While the cleanup runs the deferred blocks, the panic moves from the global
+// flag into slots of the function, so the calls those blocks make run normally.
+// recover() directly in a deferred block clears the slot and yields the message,
+// so the caller that sees the flag cleared continues normally. An unrecovered
+// panic sets the flag again before every return; main prints the message and
+// exits.
 
 const panic_active_global = '__ssa_panic_active'
 const panic_message_global = '__ssa_panic_message'
 const no_panic_cleanup_block = -1
+const no_panic_slot = -1
 
 // panic_recovery_enabled reports whether a kept function uses recover(),
 // directly or as a function value. Without it a panic keeps the fast path:
@@ -41,10 +45,28 @@ fn (mut b Builder) panic_message_addr() ValueID {
 	return b.vars.value(panic_message_global)
 }
 
-// build_recover_value lowers recover() for native: it stops the panic in
-// flight and yields its message, or none when there is no panic.
+// initialize_panic_slots allocates the unwinding state of a function that has
+// deferred blocks: a flag that is set while its cleanup runs them for a panic,
+// and the message of that panic.
+fn (mut b Builder) initialize_panic_slots() {
+	if !b.panic_recovery_enabled() || b.defer_body_ids.len == 0
+		|| b.panic_unwinding_slot != no_panic_slot {
+		return
+	}
+	slot := b.emit0(.alloca, b.m.type_store.get_ptr(b.i1_type))
+	b.emit2(.store, b.void_type, b.m.get_or_add_const(b.i1_type, '0'), slot)
+	b.panic_unwinding_slot = int(slot)
+	b.panic_message_slot = int(b.emit0(.alloca, b.m.type_store.get_ptr(b.str_type)))
+}
+
+// build_recover_value lowers recover() for native: in a deferred block that
+// runs for a panic, it stops that panic and yields its message. Anywhere else,
+// or when there is no panic, it yields none, as the C backend's recover does.
 fn (mut b Builder) build_recover_value(opt_typ TypeID) ValueID {
-	active_addr := b.panic_active_addr()
+	if b.panic_unwinding_slot == no_panic_slot || b.defer_emission_depth == 0 {
+		return b.build_option_value(opt_typ, false, ValueID(0))
+	}
+	active_addr := ValueID(b.panic_unwinding_slot)
 	active := b.emit1(.load, b.i1_type, active_addr)
 	some_block := b.m.add_block(b.cur_func, 'recover_some')
 	none_block := b.m.add_block(b.cur_func, 'recover_none')
@@ -57,8 +79,7 @@ fn (mut b Builder) build_recover_value(opt_typ TypeID) ValueID {
 	b.cur_block = some_block
 	zero := b.m.get_or_add_const(b.i1_type, '0')
 	b.emit2(.store, b.void_type, zero, active_addr)
-	msg_addr := b.panic_message_addr()
-	msg := b.emit1(.load, b.str_type, msg_addr)
+	msg := b.emit1(.load, b.str_type, ValueID(b.panic_message_slot))
 	some_value := b.build_option_value(opt_typ, true, msg)
 	if !b.current_block_terminated() {
 		incoming_values << some_value
@@ -122,26 +143,40 @@ fn (mut b Builder) panic_cleanup() BlockID {
 	b.panic_cleanup_block = int(cleanup)
 	saved := b.cur_block
 	b.cur_block = cleanup
-	b.emit_deferred_stmts()
+	active_addr := b.panic_active_addr()
+	if b.panic_unwinding_slot != no_panic_slot {
+		// Hand the panic to the deferred blocks: recover() reads it from the
+		// slots, and calls they make see no panic in flight.
+		unwinding := ValueID(b.panic_unwinding_slot)
+		message := ValueID(b.panic_message_slot)
+		b.emit2(.store, b.void_type, b.m.get_or_add_const(b.i1_type, '1'), unwinding)
+		b.emit2(.store, b.void_type, b.emit1(.load, b.str_type, b.panic_message_addr()),
+			message)
+		b.emit2(.store, b.void_type, b.m.get_or_add_const(b.i1_type, '0'), active_addr)
+		b.emit_deferred_stmts()
+		// An unrecovered panic goes on; it wins over a newer one raised in a
+		// deferred block, which is still in flight otherwise.
+		still := b.emit1(.load, b.i1_type, unwinding)
+		resume := b.m.add_block(b.cur_func, 'panic_resume')
+		done := b.m.add_block(b.cur_func, 'panic_unwound')
+		b.emit3(.br, b.void_type, still, ValueID(resume), ValueID(done))
+		b.cur_block = resume
+		b.emit2(.store, b.void_type, b.m.get_or_add_const(b.i1_type, '1'), active_addr)
+		b.emit2(.store, b.void_type, b.emit1(.load, b.str_type, message),
+			b.panic_message_addr())
+		b.emit2(.store, b.void_type, b.m.get_or_add_const(b.i1_type, '0'), unwinding)
+		b.emit1(.jmp, b.void_type, ValueID(done))
+		b.cur_block = done
+	} else {
+		b.emit_deferred_stmts()
+	}
 	if b.is_entry_function() {
-		active_addr := b.panic_active_addr()
 		active := b.emit1(.load, b.i1_type, active_addr)
 		fatal := b.m.add_block(b.cur_func, 'panic_fatal')
 		done := b.m.add_block(b.cur_func, 'panic_done')
 		b.emit3(.br, b.void_type, active, ValueID(fatal), ValueID(done))
 		b.cur_block = fatal
-		msg_addr := b.panic_message_addr()
-		msg := b.emit1(.load, b.str_type, msg_addr)
-		if eprintln_id := b.runtime_fn_lookup('eprintln') {
-			fn_ref := b.m.add_value(.func_ref, b.void_type, 'eprintln', eprintln_id)
-			b.emit2(.call, b.void_type, fn_ref, msg)
-		}
-		if exit_id := b.runtime_fn_lookup('exit') {
-			one := b.m.get_or_add_const(b.i64_type, '1')
-			fn_ref := b.m.add_value(.func_ref, b.void_type, 'exit', exit_id)
-			b.emit2(.call, b.void_type, fn_ref, one)
-		}
-		b.emit0(.unreachable, b.void_type)
+		b.emit_fatal_panic()
 		b.cur_block = done
 	}
 	ret_type := b.m.funcs[b.cur_func].typ
@@ -153,4 +188,53 @@ fn (mut b Builder) panic_cleanup() BlockID {
 	}
 	b.cur_block = saved
 	return cleanup
+}
+
+// emit_fatal_panic ends the current block by printing the recorded panic
+// message and exiting with status 1.
+fn (mut b Builder) emit_fatal_panic() {
+	msg_addr := b.panic_message_addr()
+	msg := b.emit1(.load, b.str_type, msg_addr)
+	if eprintln_id := b.runtime_fn_lookup('eprintln') {
+		fn_ref := b.m.add_value(.func_ref, b.void_type, 'eprintln', eprintln_id)
+		b.emit2(.call, b.void_type, fn_ref, msg)
+	}
+	if exit_id := b.runtime_fn_lookup('exit') {
+		one := b.m.get_or_add_const(b.i64_type, '1')
+		fn_ref := b.m.add_value(.func_ref, b.void_type, 'exit', exit_id)
+		b.emit2(.call, b.void_type, fn_ref, one)
+	}
+	b.emit0(.unreachable, b.void_type)
+}
+
+// end_internal_panic ends `block` of the current function after a direct call
+// of the panic stub (bounds checks, division by zero, thread errors), which
+// returns when recovery is enabled. The block unwinds to the function's
+// cleanup like a panic in a called function; inside a deferred block, which
+// has no cleanup of its own, the panic is fatal.
+fn (mut b Builder) end_internal_panic(block BlockID) {
+	if !b.panic_recovery_enabled() {
+		b.block_instr0(.unreachable, block, b.void_type)
+		return
+	}
+	if b.defer_emission_depth == 0 {
+		cleanup := b.panic_cleanup()
+		b.block_instr1(.jmp, block, b.void_type, ValueID(cleanup))
+		return
+	}
+	saved := b.cur_block
+	b.cur_block = block
+	b.emit_fatal_panic()
+	b.cur_block = saved
+}
+
+// end_panic_stub_call ends `block` of a generated runtime helper after its call
+// of the panic stub: with recovery the stub returns, and so does the helper,
+// leaving the unwinding to the caller.
+fn (mut b Builder) end_panic_stub_call(block BlockID) {
+	if b.panic_recovery_enabled() {
+		b.block_instr0(.ret, block, b.void_type)
+	} else {
+		b.block_instr0(.unreachable, block, b.void_type)
+	}
 }

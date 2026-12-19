@@ -37,6 +37,7 @@ fn (mut b Builder) initialize_deferred_stmts(body_ids []flat.NodeId) {
 			pending << b.a.child(&node, i - 1)
 		}
 	}
+	b.initialize_panic_slots()
 }
 
 // push_defer_scope starts a lexical scope. Deferred statements registered from
