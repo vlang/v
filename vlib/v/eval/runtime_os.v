@@ -82,7 +82,7 @@ fn (mut e Eval) maybe_call_runtime_os_builtin(fn_name string, args []Value) !May
 			return runtime_os_value(Value(MapValue{
 				key_type_name:   flat.source_type_string
 				value_type_name: flat.source_type_string
-				default_value:   &Value(Value(''))
+				default_value:   new_value_reference(Value(''))
 				entries:         entries
 			}))
 		}

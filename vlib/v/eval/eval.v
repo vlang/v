@@ -441,6 +441,11 @@ fn (mut e Eval) run_program() ![]Value {
 	return e.run_implicit_main()
 }
 
+// Keep a separate copy of the value for a sum payload or map default.
+fn new_value_reference(value Value) &Value {
+	return &value
+}
+
 fn void_value() Value {
 	return VoidValue{}
 }
@@ -2593,7 +2598,7 @@ fn (mut e Eval) set_selector_value(container Value, field_name string, value Val
 		}
 		SumValue {
 			mut sv := container
-			sv.payload = &Value(e.set_selector_value(sv.payload, field_name, value)!)
+			sv.payload = new_value_reference(e.set_selector_value(sv.payload, field_name, value)!)
 			return sv
 		}
 		else {
@@ -5271,7 +5276,7 @@ fn (mut e Eval) eval_map_init_flow(node &flat.Node) !FlowSignal {
 	mut m := MapValue{
 		key_type_name:   key_type
 		value_type_name: value_type
-		default_value:   &Value(e.zero_value_for_type_name(value_type)!)
+		default_value:   new_value_reference(e.zero_value_for_type_name(value_type)!)
 	}
 	for j, key in keys {
 		m = e.map_set_value(m, key, values[j])
@@ -6386,7 +6391,7 @@ fn (mut e Eval) call_value_method(receiver Value, receiver_type_name_id u32, met
 				receiver:         SumValue{
 					type_name:    receiver.type_name
 					variant_name: receiver.variant_name
-					payload:      &Value(result.receiver)
+					payload:      new_value_reference(result.receiver)
 				}
 				mutated_args:     result.mutated_args
 			}
@@ -7160,7 +7165,7 @@ fn (mut e Eval) zero_value_like(value Value) !Value {
 			return SumValue{
 				type_name:    value.type_name
 				variant_name: value.variant_name
-				payload:      &Value(e.zero_value_like(value.payload)!)
+				payload:      new_value_reference(e.zero_value_like(value.payload)!)
 			}
 		}
 		else {
@@ -7220,7 +7225,7 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 		return MapValue{
 			key_type_name:   qualified_key_type
 			value_type_name: qualified_value_type
-			default_value:   &Value(e.zero_value_for_type_name_in_module(qualified_value_type, module_name)!)
+			default_value:   new_value_reference(e.zero_value_for_type_name_in_module(qualified_value_type, module_name)!)
 		}
 	}
 	enum_name := e.resolve_enum_type_name(e.qualify_type_name(module_name, name))
@@ -7233,10 +7238,10 @@ fn (mut e Eval) zero_value_for_type_name_in_module(type_name_id u32, module_name
 	}
 	sum_name := e.qualify_type_name(module_name, name)
 	if e.sum_types.contains(sum_name) {
-		return SumValue{ type_name: sum_name, payload: &Value(void_value()) }
+		return SumValue{ type_name: sum_name, payload: new_value_reference(void_value()) }
 	}
 	if e.sum_types.contains(name) {
-		return SumValue{ type_name: name, payload: &Value(void_value()) }
+		return SumValue{ type_name: name, payload: new_value_reference(void_value()) }
 	}
 	struct_name := e.resolve_struct_type_name_in_module(name, module_name)
 	if struct_name in e.structs { return e.zero_struct_value(struct_name, []string{})! }
@@ -7509,7 +7514,7 @@ fn (e &Eval) adapt_value_to_type_name(value Value, type_name_id u32) Value {
 		mut m := MapValue{
 			key_type_name:   qualified_key_type_name
 			value_type_name: qualified_value_type_name
-			default_value:   &Value(e.adapt_value_to_type_name(value.default_value,
+			default_value:   new_value_reference(e.adapt_value_to_type_name(value.default_value,
 				qualified_value_type_name))
 		}
 		for entry in value.map_entries() {
@@ -7544,7 +7549,7 @@ fn (e &Eval) is_option_like_value(value Value) bool {
 }
 
 fn (e &Eval) wrap_sum_value(type_name_id u32, value Value) Value {
-	return SumValue{ type_name: type_name_id, variant_name: e.runtime_type_id(value), payload: &Value(value) }
+	return SumValue{ type_name: type_name_id, variant_name: e.runtime_type_id(value), payload: new_value_reference(value) }
 }
 
 fn (e &Eval) unwrap_sum_cast_value(value Value, type_name_id u32) Value {

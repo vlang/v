@@ -5842,6 +5842,11 @@ References to a sum and reference variants refer to different storage:
 | `&Value` | The complete sum, including its selected variant |
 | `Value` with an `&Point` variant | A point allocated separately from the sum |
 
+If `value` already has sum type `Value`, use `&value` to refer to it. In safe code,
+`&Value(value)` is rejected because the cast would point to a copy. To refer to a separate
+copy, assign `copy := value` and take `&copy`. You can still use `&Value(point)` to construct
+a new sum from a declared variant, even when that variant is itself a sum type.
+
 Value and reference variants, including different reference depths, are distinct variants.
 Use the declared variant type in `is`, `as`, and `match`.
 A reference to a selected value borrows that payload's storage. Keep the containing sum alive

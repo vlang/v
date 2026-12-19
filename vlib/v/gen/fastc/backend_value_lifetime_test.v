@@ -678,7 +678,10 @@ pub fn boxed(value Value) &Value {
 
 const backend_value_lifetime_sum_conversion_reference = r'module main
 import values
-fn copied(value values.Value) &values.Value { return &values.Value(value) }
+fn copied(value values.Value) &values.Value {
+    // Exercise the explicit copy cast on both backends.
+    return unsafe { &values.Value(value) }
+}
 fn direct() &values.Value { return &values.Value(values.Number{value: 42}) }
 fn check_sum_conversion_reference() {
     number := values.boxed(values.Number{value: 21})

@@ -172,6 +172,18 @@ fn main() {
 
 ## Pointer casts
 
+Take `&value` to refer to an existing sum. A cast to a pointer to the same sum would
+point to a copy and is rejected outside `unsafe`.
+
+```v failcompile
+type Value = int | string
+
+fn main() {
+	value := Value(42)
+	_ = &Value(value)
+}
+```
+
 Dereference an ordinary struct pointer with `*p`. An `as` cast cannot remove its pointer layer:
 
 ```v failcompile
