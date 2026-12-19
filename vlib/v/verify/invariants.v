@@ -125,6 +125,17 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 			}
 		}
 	}
+	if node.kind == .call && node.children_count > 0 {
+		// `mut` arguments and method receivers can be changed by the callee.
+		callee := g.a.child_node(node, 0)
+		if callee.kind == .selector && callee.children_count == 1 {
+			writes[g.a.child_node(callee, 0).value] = true
+		}
+		for child in g.a.children_of(node)[1..] {
+			argument := g.a.node(child)
+			if argument.is_mut { writes[argument.value] = true }
+		}
+	}
 	if node.kind == .asm_stmt {
 		// Conservatively treat every asm operand as written, including inputs.
 		for child in g.a.children_of(node) { writes[g.a.node(child).value] = true }

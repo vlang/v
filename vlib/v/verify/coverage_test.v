@@ -106,7 +106,7 @@ fn swap(mut a int, mut b int) { a, b = b, a }
 fn same(mut a []u8, b []u8) { a[0] = 1 }
 fn caller() { mut c := Counter{}; c.bump() }
 ', 64)!
-	assert program.functions == 3, program.skipped.str()
+	assert program.functions == 4, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'Counter.bump'
 		&& it.description.contains('c.n++'))
 	assert program.obligations.any(it.function_name == 'inc')
@@ -114,7 +114,8 @@ fn caller() { mut c := Counter{}; c.bump() }
 	assert skip_reason(program, 'grow').contains('range bounds')
 	assert skip_reason(program, 'swap').contains('alias')
 	assert skip_reason(program, 'same').contains('alias')
-	assert skip_reason(program, 'caller') != ''
+	// The caller's `c` gets a fresh value after the call.
+	assert skip_reason(program, 'caller') == ''
 }
 
 fn test_field_increments_are_havocked_by_invariant_loops() ! {

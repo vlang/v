@@ -114,8 +114,10 @@ fn unmodeled(x u32) u8 {
 		'plain.v':        'fn C.__builtin_clz(x u32) i32\nfn f(x u32) i32 { return C.__builtin_clz(x) }'
 	} {
 		untrusted := generate_partial(name, source, 64)!
-		assert untrusted.functions == 0, name
-		assert untrusted.skipped.len == 1, name
+		// The call is abstract: no zero-argument check and no counting model.
+		assert untrusted.functions == 1, name
+		assert untrusted.skipped.len == 0, name
+		assert !untrusted.obligations.any(it.description.contains('nonzero')), name
 	}
 }
 

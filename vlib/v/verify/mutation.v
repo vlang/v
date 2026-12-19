@@ -156,6 +156,7 @@ fn (mut g Generator) merge_sequence(node &flat.Node, condition string, left Valu
 }
 
 fn (mut g Generator) loop_sequence(name string, value Value, resized bool, mut state State) Value {
+	g.uses_arrays = true
 	mut length := value.length
 	if resized && (value.typ == .text || value.fixed_length < 0) {
 		length = g.fresh_scalar('loop ${name}.len', .integer).term

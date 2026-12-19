@@ -276,3 +276,21 @@ fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
 	}
 	return Value{ term: term, typ: typ }
 }
+
+// array_shape returns the element type and fixed length (-1 for dynamic) of a
+// scalar array type such as `[]u8` or `[4]int`.
+fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
+	end := name.index(']') or { return g.failure(node, 'invalid array type') }
+	mut fixed_length := -1
+	if end > 1 {
+		length := strconv.parse_uint(name[1..end], 10, 31) or {
+			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+		}
+		fixed_length = int(length)
+	}
+	element := g.scalar(node, name[end + 1..])!
+	if !element.is_integer() && element != .boolean {
+		return g.failure(node, 'only arrays of scalar elements are supported')
+	}
+	return element, fixed_length
+}

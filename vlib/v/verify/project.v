@@ -17,6 +17,8 @@ pub:
 	imports     map[string]string
 	// Dependency files supply callees; only their reachable functions are checked.
 	is_dependency bool
+	// Signature files, such as `builtin`, only describe callees for abstract calls.
+	signatures_only bool
 }
 
 // SkippedFunction describes a function for which no proof is claimed.
@@ -110,7 +112,14 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	mut modules := map[string]string{}
 	mut imports := map[string]map[string]string{}
 	mut dependency_files := map[string]bool{}
+	mut signature_parser := parser.Parser.new(prefs)
+	mut signature_modules := map[string]string{}
 	for input in sources {
+		if input.signatures_only {
+			signature_parser.parse_text(input.file, input.source)
+			signature_modules[input.file] = input.module_name
+			continue
+		}
 		if input.file in source_texts { return error('duplicate source file `${input.file}`') }
 		start := p.a.nodes.len
 		p.parse_text(input.file, input.source)
@@ -231,6 +240,9 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	}
 	g.collect_structs(false, attributes)!
 	c_decls := g.standard_c_decls()
+	// Signatures let a call to a skipped or unavailable function be abstracted.
+	collect_signatures(signature_parser.a, signature_modules, true, mut g.signatures)
+	collect_signatures(a, modules, false, mut g.signatures)
 	// The compiler accepts one declaration per target-specific file of a family,
 	// such as `bits.v` and `bits.c.v`. Verify each declaration separately; a
 	// call depends on all of them, so the proof holds whichever one is built.
@@ -349,12 +361,18 @@ pub fn generate_sources(sources []SourceFile, word_bits int) !Program {
 	for name in g.order {
 		function := g.functions[name]
 		mut blocked := ''
+		mut abstracted := []string{}
 		for callee in function.calls {
 			if callee in failures {
+				if g.can_abstract(callee) {
+					abstracted << callee
+					continue
+				}
 				blocked = callee
 				break
 			}
 		}
+		if blocked == '' { g.abstract_callees(name, abstracted) }
 		if blocked != '' {
 			failures[name] = 'depends on skipped function `${blocked}`: ${failures[blocked]}'
 			continue
@@ -480,15 +498,33 @@ fn (mut g Generator) order_supported_function(name string, mut colors map[string
 		return false
 	}
 	colors[name] = 1
+	mut abstracted := []string{}
 	for callee in function.calls {
 		if !g.order_supported_function(callee, mut colors, mut failures) {
+			if g.can_abstract(callee) {
+				abstracted << callee
+				continue
+			}
 			failures[name] = 'depends on skipped or unavailable function `${callee}`: ${failures[callee]}'
 		}
 	}
 	colors[name] = 2
 	if name in failures { return false }
+	g.abstract_callees(name, abstracted)
 	g.order << name
 	return true
+}
+
+// abstract_callees turns calls from `name` to skipped functions into
+// abstract calls. The caller's proof then no longer depends on them.
+fn (mut g Generator) abstract_callees(name string, callees []string) {
+	if callees.len == 0 { return }
+	for callee in callees { g.abstract_targets[callee] = true }
+	function := g.functions[name]
+	g.functions[name] = Function{
+		...function
+		calls: function.calls.filter(it !in callees)
+	}
 }
 
 fn collect_local_names(a &flat.FlatAst, id flat.NodeId, mut names map[string]bool) {
@@ -646,12 +682,27 @@ fn function_preflight(file string, source string, start int, end int, prefs &pre
 fn source_has_hash_directive(file string, source string, prefs &pref.Preferences) bool {
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{ name: file, size: source.len }, source)
+	mut directives := []string{}
+	mut c_functions := map[string]bool{}
+	mut recent := []token.Token{}
+	mut recent_names := []string{}
 	for {
 		tok := s.scan()
-		if tok == .eof { return false }
-		if tok == .hash && directive_changes_v_semantics(s.lit) { return true }
+		if tok == .eof { break }
+		if tok == .hash { directives << s.lit }
+		// Remember `fn C.name` prototypes, which V code calls as `C.name(...)`.
+		if tok == .name && recent.len == 3 && recent[0] == .key_fn && recent[1] == .name
+			&& recent_names[1] == 'C' && recent[2] == .dot {
+			c_functions[s.lit] = true
+		}
+		recent << tok
+		recent_names << s.lit
+		if recent.len > 3 {
+			recent.delete(0)
+			recent_names.delete(0)
+		}
 	}
-	return false
+	return directives.any(directive_changes_v_semantics(it, c_functions))
 }
 
 // attribute_name returns the name of a `name` or `name: value` attribute.
@@ -679,13 +730,27 @@ fn is_neutral_function_attribute(attr string) bool {
 // directive_changes_v_semantics reports whether a `#` directive can change the C
 // meaning of V-generated code. Headers, inserted C, link flags and pkg-config
 // inputs belong to the trusted C toolchain, like the default preamble headers.
-// V emits lowercase local and module-prefixed names, so `-D`/`-U` of a macro
-// without lowercase letters, such as `-DGC_THREADS`, cannot rename them.
-// Other macro flags, forced includes and unknown directives are rejected.
-fn directive_changes_v_semantics(directive string) bool {
+// Raw C conditionals, `#error` and `#warning` stay in the directive section.
+// Macro definitions and `-D`/`-U` flags are accepted when they cannot rename
+// identifiers emitted for V code, see `harmless_macro_name`. Other macros,
+// forced includes, `#pragma` and unknown directives are rejected.
+fn directive_changes_v_semantics(directive string, c_functions map[string]bool) bool {
 	name := directive.all_before(' ').all_before('\t')
 	if name in ['include', 'preinclude', 'postinclude', 'insert', 'pkgconfig'] {
 		return false
+	}
+	// V emits these into the C directive section, where they guard only other
+	// directives, not generated function bodies. `#pragma` is rejected: it can
+	// change floating-point or optimization semantics.
+	if name in ['if', 'ifdef', 'ifndef', 'elif', 'else', 'endif', 'error', 'warning'] {
+		return false
+	}
+	if name in ['define', 'undef'] {
+		fields := directive.fields()
+		if fields.len < 2 { return true }
+		macro := fields[1].all_before('(')
+		// A shim macro for a `fn C.name` prototype is only reached as `C.name(...)`.
+		return !harmless_macro_name(macro) && !c_functions[macro]
 	}
 	if name != 'flag' {
 		return true
@@ -694,14 +759,21 @@ fn directive_changes_v_semantics(directive string) bool {
 		if arg.starts_with('-include') || arg.starts_with('-imacros') {
 			return true
 		}
-		if arg.starts_with('-D') || arg.starts_with('-U') {
-			macro := arg[2..].all_before('=')
-			if macro == '' || macro.bytes().any(it.is_letter() && it >= `a`) {
-				return true
-			}
+		if (arg.starts_with('-D') || arg.starts_with('-U'))
+			&& !harmless_macro_name(arg[2..].all_before('=')) {
+			return true
 		}
 	}
 	return false
+}
+
+// harmless_macro_name reports whether a C macro cannot rename an identifier
+// emitted for V code. V emits lowercase locals and module-prefixed names, and
+// `CUSTOM_DEFINE_` macros carry `-d` flags, which `$if flag ?` already treats
+// as undecided.
+fn harmless_macro_name(macro string) bool {
+	return macro != '' && (macro.starts_with('CUSTOM_DEFINE_')
+		|| !macro.bytes().any(it.is_letter() && it >= `a`))
 }
 
 fn (mut g Generator) precondition_feasibility(node &flat.Node, path string) {
