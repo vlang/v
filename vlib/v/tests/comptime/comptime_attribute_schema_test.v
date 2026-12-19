@@ -552,7 +552,7 @@ struct TestArraySchema {
 	nums  []int
 }
 
-@[TestArraySchema(paths: ['/a' '/b' '\101'], nums: [1, - 010, -0o10])]
+@[TestArraySchema(paths: ['/a', '/b', '\101'], nums: [1 -010, - 0o10])]
 fn test_array_schema_fn() {}
 
 fn test_attribute_schema_array_values() {

@@ -18928,10 +18928,6 @@ pub fn attribute_array_parts(inner string) []string {
 	mut prev := token.Token.eof
 	for {
 		kind := lexer.scan()
-		// Ignore automatic semicolons after newlines and at end of input.
-		if kind == .semicolon && (lexer.pos >= inner.len || inner[lexer.pos] != `;`) {
-			continue
-		}
 		// A C string token starts at its quote. Keep the prefix so it cannot
 		// pass the schema's ordinary string literal check.
 		pos := if kind == .char && lexer.lit.starts_with('c:') && lexer.pos > 0 {
@@ -18939,12 +18935,15 @@ pub fn attribute_array_parts(inner string) []string {
 		} else {
 			lexer.pos
 		}
-		// V permits whitespace between adjacent literals. A minus following
-		// a number is a binary operator, so it cannot start the next element.
-		separated := start >= 0 && pos > end && ((prev in [.number, .key_true, .key_false, .string]
-			&& kind in [.number, .key_true, .key_false, .string])
-			|| (prev == .name && kind == .dot && (prefix == '.' || inner[start] == `.`)))
-		if kind == .eof || (depth == 0 && (kind == .comma || separated)) {
+		// Match the parser's comma-less literals: [1 -2] has two elements,
+		// while [1 - 2] contains an expression and must fail literal checking.
+		attached_minus := kind == .minus && lexer.offset < inner.len
+			&& inner[lexer.offset].is_digit()
+		separated := start >= 0 && pos > end && ((prev in [.number, .key_true, .key_false]
+			&& (kind in [.number, .key_true, .key_false] || attached_minus))
+			|| ((prev == .name || prev.is_keyword()) && kind == .dot
+				&& (prefix == '.' || inner[start] == `.`)))
+		if kind == .eof || (depth == 0 && (kind in [.comma, .semicolon] || separated)) {
 			if start >= 0 {
 				parts << prefix + inner[start..end]
 			} else if kind == .comma {
@@ -18955,14 +18954,14 @@ pub fn attribute_array_parts(inner string) []string {
 			}
 			start = -1
 			prefix = ''
-			if kind == .comma {
+			if kind in [.comma, .semicolon] {
 				continue
 			}
 		}
 		if start < 0 {
 			start = pos
 		} else if end == start + 1 && prefix == ''
-			&& ((prev == .minus && kind == .number) || (prev == .dot && kind == .name)) {
+			&& ((prev == .minus && kind == .number) || (prev == .dot && (kind == .name || kind.is_keyword()))) {
 			// Allow comments and whitespace after a unary sign or enum dot.
 			prefix = inner[start..end]
 			start = pos
