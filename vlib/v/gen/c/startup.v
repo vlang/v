@@ -137,16 +137,22 @@ fn startup_linux_arm64() string {
 );'
 }
 
-// startup_linux_i386 returns the 32-bit ELF entry for Linux i386: argc is at
-// the initial stack pointer, argv follows it, and cdecl passes both to main.
+// startup_linux_i386 returns the 32-bit ELF entry for Linux i386: the initial
+// stack pointer goes to the TLS setup, then argc (at the stack pointer) and
+// argv (just above it) are passed to main with the cdecl convention.
 fn startup_linux_i386() string {
 	return r'__asm__ (
 	".pushsection .text\n\t"
 	".globl _start\n\t"
 	"_start:\n\t"
 	"xor %ebp, %ebp\n\t"
-	"mov (%esp), %eax\n\t"
-	"lea 4(%esp), %edx\n\t"
+	"mov %esp, %esi\n\t"
+	"and $-16, %esp\n\t"
+	"sub $16, %esp\n\t"
+	"mov %esi, (%esp)\n\t"
+	"call v_bare_tls_init\n\t"
+	"mov (%esi), %eax\n\t"
+	"lea 4(%esi), %edx\n\t"
 	"and $-16, %esp\n\t"
 	"sub $8, %esp\n\t"
 	"push %edx\n\t"

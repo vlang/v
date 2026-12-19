@@ -118,11 +118,19 @@ fn test_hlc_causal_message_chain() {
 }
 
 fn test_hlc_timestamp_comparison_and_replica_tiebreak() {
+	t0 := HLCTimestamp{
+		physical: 9
+		logical:  99
+		replica:  'node_z'
+	}
 	t1 := HLCTimestamp{
 		physical: 10
 		logical:  2
 		replica:  'node_a'
 	}
+	assert t0 < t1
+	assert t1.compare(&t0) == 1
+	assert t0.compare(&t1) == -1
 	t2 := HLCTimestamp{
 		physical: 10
 		logical:  2
@@ -158,4 +166,71 @@ fn test_hlc_restored_state_and_tick() {
 	next2 := restored.tick_at(600)
 	assert next2.physical == 600
 	assert next2.logical == 0
+}
+
+fn test_hlc_wall_clock_tick_and_receive() {
+	mut a := new_hlc_with_id('node_a')
+	mut b := new_hlc_with_id('node_b')
+	sent := a.tick()
+	assert sent.physical > 0
+	assert sent == a.current()
+	remote := b.tick()
+	received := a.receive(&remote)
+	assert sent < received
+	assert a.current() == received
+}
+
+fn test_hlc_tick_at_counter_exhaustion() {
+	mut hlc := new_hlc_with_state('node_a', 10, max_u64)
+	defer {
+		message := recover() or { panic('expected HLC logical counter exhaustion') }
+		assert message == 'crdt: HLC logical counter exhausted for replica node_a'
+		assert hlc.current().logical == max_u64
+	}
+	hlc.tick_at(5)
+}
+
+fn test_hlc_receive_at_equal_physical_counter_exhaustion() {
+	mut hlc := new_hlc_with_state('node_a', 10, max_u64)
+	remote := HLCTimestamp{
+		physical: 10
+		logical:  0
+		replica:  'node_b'
+	}
+	defer {
+		message := recover() or { panic('expected HLC logical counter exhaustion') }
+		assert message == 'crdt: HLC logical counter exhausted for replica node_a'
+		assert hlc.current().logical == max_u64
+	}
+	hlc.receive_at(&remote, 5)
+}
+
+fn test_hlc_receive_at_local_ahead_counter_exhaustion() {
+	mut hlc := new_hlc_with_state('node_a', 10, max_u64)
+	remote := HLCTimestamp{
+		physical: 9
+		logical:  0
+		replica:  'node_b'
+	}
+	defer {
+		message := recover() or { panic('expected HLC logical counter exhaustion') }
+		assert message == 'crdt: HLC logical counter exhausted for replica node_a'
+		assert hlc.current().logical == max_u64
+	}
+	hlc.receive_at(&remote, 5)
+}
+
+fn test_hlc_receive_at_remote_ahead_counter_exhaustion() {
+	mut hlc := new_hlc_with_state('node_a', 9, 0)
+	remote := HLCTimestamp{
+		physical: 10
+		logical:  max_u64
+		replica:  'node_b'
+	}
+	defer {
+		message := recover() or { panic('expected HLC logical counter exhaustion') }
+		assert message == 'crdt: HLC logical counter exhausted for replica node_a'
+		assert hlc.current().physical == 9
+	}
+	hlc.receive_at(&remote, 5)
 }

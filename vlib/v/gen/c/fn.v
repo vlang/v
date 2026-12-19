@@ -7875,7 +7875,7 @@ fn (mut g FlatGen) gen_block_defer_panic_frame(body_id flat.NodeId) {
 	g.writeln('if (v_unwind_setjmp(${frame}.buf)) {')
 	g.indent++
 	g.writeln('v_unwind_reload();')
-	g.gen_defer_block(body_id, frame)
+	g.gen_landing_defer_block(body_id, frame)
 	g.gen_panic_landing_return(frame)
 	g.indent--
 	g.writeln('}')
@@ -7898,12 +7898,22 @@ fn (mut g FlatGen) gen_fn_defer_panic_frame(defer_id flat.NodeId) {
 	g.writeln('v_unwind_reload();')
 	g.writeln('${count_name}--;')
 	g.writeln('if (${count_name} > 0) panic_frame_relink(&${frame});')
-	g.gen_defer_block(body_id, frame)
+	g.gen_landing_defer_block(body_id, frame)
 	g.gen_panic_landing_return(frame)
 	g.indent--
 	g.writeln('}')
 	g.indent--
 	g.writeln('}')
+}
+
+// gen_landing_defer_block emits the landing pad's copy of a deferred block. The
+// copy takes no cleanup slots: the checker records them only for the runs at
+// each exit, so taking them here would shift every later block's cleanup.
+fn (mut g FlatGen) gen_landing_defer_block(body_id flat.NodeId, frame string) {
+	paused := g.ownership_slots_paused
+	g.ownership_slots_paused = true
+	g.gen_defer_block(body_id, frame)
+	g.ownership_slots_paused = paused
 }
 
 fn (mut g FlatGen) gen_panic_frame_link(frame string, body_id flat.NodeId, count_name string) {

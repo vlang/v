@@ -148,10 +148,10 @@ pub fn (mut h HLC) receive_at(remote &HLCTimestamp, wall_millis i64) HLCTimestam
 		}
 		h.logical++
 	} else if max_physical == remote.physical {
-		h.physical = remote.physical
 		if remote.logical == max_u64 {
 			panic('crdt: HLC logical counter exhausted for replica ${h.replica_id}')
 		}
+		h.physical = remote.physical
 		h.logical = remote.logical + 1
 	} else {
 		h.physical = wall_millis
