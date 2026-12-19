@@ -18096,6 +18096,8 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		args << arg
 	}
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
+	// A function value or closure can panic like a direct callee.
+	b.emit_panic_check()
 	return b.coerce_numeric_value(b.fixed_array_storage(result), result_type)
 }
 

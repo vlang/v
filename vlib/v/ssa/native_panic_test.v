@@ -345,3 +345,48 @@ fn main() {
 	instrs := m.blocks[target].instrs
 	assert instrs.len == 1 && m.instrs[m.values[instrs[0]].index].op == .ret, 'a panic raised by a call in a deferred body must stop that body'
 }
+
+// has_indirect_panic_check reports whether every indirect call in `func` is
+// followed at once by the load of the panic flag that checks it.
+fn (m &Module) has_indirect_panic_check(func Function) bool {
+	mut found := false
+	for block_id in func.blocks {
+		instrs := m.blocks[block_id].instrs
+		for i, value_id in instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op != .call_indirect {
+				continue
+			}
+			found = true
+			if i + 1 >= instrs.len {
+				return false
+			}
+			next := m.instrs[m.values[instrs[i + 1]].index]
+			if next.op != .load || m.values[next.operands[0]].name != panic_active_global {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+fn test_fn_value_calls_check_for_a_panic() {
+	m := build_panic_fixture('fn_value_check', 'module main
+fn boom() {
+    panic("boom")
+}
+fn guard(name string, cb fn ()) {
+    defer {
+        if m := recover() { println("\${name} rec \${m}") }
+    }
+    cb()
+    println("after")
+}
+fn main() {
+    guard("plain", boom)
+    println("done")
+}
+',
+		['main', 'guard', 'boom', 'recover'])
+	assert m.has_indirect_panic_check(m.func_named('guard')), 'a panic raised through a function value must unwind right after the call'
+}
