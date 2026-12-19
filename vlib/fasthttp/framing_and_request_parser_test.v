@@ -463,3 +463,183 @@ fn test_run_errors_on_unresolvable_host() {
 	}
 	assert false, 'run() should have returned an error for an unresolvable host'
 }
+
+fn test_parse_http1_request_line_edge_forms() ! {
+	// Request line shorter than the minimum length.
+	mut short_req := HttpRequest{
+		buffer: 'GET /'.bytes()
+	}
+	if _ := parse_http1_request_line(mut short_req) {
+		return error('expected too-short request line to fail')
+	} else {
+		assert err.msg() == 'Too short'
+	}
+
+	mut no_method := HttpRequest{
+		buffer: '   / HTTP/1.1\r\n'.bytes()
+	}
+	if _ := parse_http1_request_line(mut no_method) {
+		return error('expected missing method to fail')
+	} else {
+		assert err.msg() == 'Invalid method'
+	}
+
+	mut no_path := HttpRequest{
+		buffer: 'GET          \r\n'.bytes()
+	}
+	if _ := parse_http1_request_line(mut no_path) {
+		return error('expected missing path to fail')
+	} else {
+		assert err.msg() == 'Missing path'
+	}
+
+	mut no_version := HttpRequest{
+		buffer: 'GET /          \r\n'.bytes()
+	}
+	if _ := parse_http1_request_line(mut no_version) {
+		return error('expected missing HTTP version to fail')
+	} else {
+		assert err.msg() == 'Missing HTTP version'
+	}
+
+	// HTTP/0.9-style request line with only method and path.
+	mut path_only := HttpRequest{
+		buffer: 'GET /only/path\r\n'.bytes()
+	}
+	next_pos := parse_http1_request_line(mut path_only)!
+	assert next_pos == path_only.buffer.len
+	assert path_only.method.to_string(path_only.buffer) == 'GET'
+	assert path_only.path.to_string(path_only.buffer) == '/only/path'
+	assert path_only.version.len == 0
+
+	// Bare LF line ending is accepted without a preceding CR.
+	mut lf_only := HttpRequest{
+		buffer: 'GET /lf HTTP/1.1\n'.bytes()
+	}
+	assert parse_http1_request_line(mut lf_only)! == lf_only.buffer.len
+	assert lf_only.path.to_string(lf_only.buffer) == '/lf'
+	assert lf_only.version.to_string(lf_only.buffer) == 'HTTP/1.1'
+}
+
+fn test_chunked_hex_digit_value_uppercase_and_invalid() {
+	assert chunked_hex_digit_value(`0`) == 0
+	assert chunked_hex_digit_value(`9`) == 9
+	assert chunked_hex_digit_value(`a`) == 10
+	assert chunked_hex_digit_value(`f`) == 15
+	assert chunked_hex_digit_value(`A`) == 10
+	assert chunked_hex_digit_value(`F`) == 15
+	assert chunked_hex_digit_value(`G`) == -1
+	assert chunked_hex_digit_value(`g`) == -1
+	assert chunked_hex_digit_value(`:`) == -1
+}
+
+fn test_frame_chunked_extensions_and_malformed_lines() {
+	valid := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;foo=bar\r\nWiki\r\n0\r\n\r\n'.bytes()
+	assert frame_request_length_lim_idx(valid, 0, 0) == valid.len
+
+	invalid := [
+		// Size line starts with LF or uses bare LF without CR.
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n\n',
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\nWiki\r\n0\r\n\r\n',
+		// Invalid hex size, missing digits, and control byte in extension.
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\ng\r\nx\r\n0\r\n\r\n',
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n;foo\r\nx\r\n0\r\n\r\n',
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4;foo\x01bar\r\nWiki\r\n0\r\n\r\n',
+		// Trailer errors: bare LF, invalid header syntax.
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nX: y\n\r\n',
+		'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nWiki\r\n0\r\nBad Trailer: v\r\n\r\n',
+	]
+	for req in invalid {
+		assert frame_request_length_lim_idx(req.bytes(), 0, 0) == frame_err_malformed, req
+	}
+}
+
+fn test_frame_chunked_header_and_body_limits() {
+	head := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n'
+	head_len := frame_head_len(head.bytes())
+	assert head_len > 0
+
+	// A chunk size line longer than max_header hits the 431 sentinel.
+	long_size := head + '4;' + 'x'.repeat(head_len) + '\r\nWiki\r\n0\r\n\r\n'
+	assert frame_request_length_lim_idx(long_size.bytes(), head_len, 0) == frame_err_header
+
+	// A truncated chunk size line at the header cap hits 431, not -1.
+	truncated := head + 'x'.repeat(head_len)
+	assert frame_request_length_lim_idx(truncated.bytes(), head_len, 0) == frame_err_header
+
+	// A trailer line over max_header hits 431 as well.
+	long_trailer := head + '0\r\nX: ' + 'y'.repeat(head_len) + '\r\n\r\n'
+	assert frame_request_length_lim_idx(long_trailer.bytes(), head_len, 0) == frame_err_header
+
+	// An incomplete trailer line at the header cap also hits 431.
+	truncated_trailer := head + '0\r\n' + 'y'.repeat(head_len)
+	assert frame_request_length_lim_idx(truncated_trailer.bytes(), head_len, 0) == frame_err_header
+
+	// Chunk body over max_body reports 413 through the Result wrapper.
+	chunked := 'POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n'.bytes()
+	assert frame_request_length_lim_idx(chunked, 0, 4) == frame_err_body
+	mut code := 0
+	frame_request_length_lim(chunked, 0, 4) or { code = err.code() }
+	assert code == 413
+}
+
+fn test_request_head_validation_edge_cases() {
+	malformed := [
+		'GET / HTTP/1.1\r\nBad Header: x\r\n\r\n',
+		'GET / HTTP/1.1\r\n: value\r\n\r\n',
+		'GET / HTTP/1.1\r\nHost: bad\x01value\r\n\r\n',
+		'GET / HTTP/1.1\r\nNoColon\r\n\r\n',
+		'GET / HTTP/1.1\r\nHost: x\r\nContent-Length:   \r\n\r\n',
+		'GET / HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: \r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: ,chunked\r\n\r\n0\r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip,\r\n\r\n0\r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: chunked;foo=bar\r\n\r\n0\r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip ;\r\n\r\n0\r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip ; foo\x01bar, chunked\r\n\r\n0\r\n\r\n',
+		'GET / HTTP/1.1\r\nTransfer-Encoding: gzip, chunked, gzip\r\n\r\n0\r\n\r\n',
+	]
+	for req in malformed {
+		assert frame_request_length_lim_idx(req.bytes(), 0, 0) == frame_err_malformed, req
+	}
+
+	// Parameters on non-chunked transfer codings are allowed when non-empty.
+	params := 'POST / HTTP/1.1\r\nTransfer-Encoding: gzip ; foo=bar, chunked\r\n\r\n0\r\n\r\n'.bytes()
+	assert frame_request_length_lim_idx(params, 0, 0) == params.len
+
+	// A trailing CR waiting for the final LF is incomplete, or 431 at the cap.
+	partial_cr := 'GET / HTTP/1.1\r\nHost: h\r'.bytes()
+	assert frame_request_length_lim_idx(partial_cr, 0, 0) == -1
+	assert frame_request_length_lim_idx(partial_cr, partial_cr.len, 0) == frame_err_header
+
+	partial_header := 'GET / HTTP/1.1\r\nHost: h'.bytes()
+	assert frame_request_length_lim_idx(partial_header, 0, 0) == -1
+	assert frame_request_length_lim_idx(partial_header, partial_header.len, 0) == frame_err_header
+
+	// Empty and header-incomplete inputs do not report a complete request.
+	assert frame_request_length_lim_idx([]u8{}, 0, 0) == -1
+	assert frame_expected_total([]u8{}) == -1
+	assert frame_expected_total('GET / HTTP/1.1\r\nHost:'.bytes()) == -1
+
+	// A huge Content-Length is not pre-sized by the hint.
+	overflow := 'POST / HTTP/1.1\r\nContent-Length: ${max_int}\r\n\r\n'.bytes()
+	assert frame_expected_total(overflow) == -1
+}
+
+fn test_decode_http_request_malformed_framing_and_headerless() ! {
+	bad := 'GET / HTTP/1.1\r\nBad Header: x\r\n\r\n'.bytes()
+	if _ := decode_http_request(bad) {
+		return error('expected malformed header framing to fail')
+	} else {
+		assert err.code() == 400
+		assert err.msg() == 'malformed request framing'
+	}
+
+	// A request line with no header block is still decodable for callers that
+	// only need method/path/version.
+	headerless := decode_http_request('GET / HTTP/1.1\r\n'.bytes())!
+	assert headerless.method.to_string(headerless.buffer) == 'GET'
+	assert headerless.path.to_string(headerless.buffer) == '/'
+	assert headerless.version.to_string(headerless.buffer) == 'HTTP/1.1'
+	assert headerless.header_fields.len == 0
+	assert headerless.body.len == 0
+}
