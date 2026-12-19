@@ -4869,7 +4869,7 @@ fn (mut tc TypeChecker) ownership_prescan_fn_return_node(fn_name string, fn_node
 	}
 	if tc.autofree_mode && tc.ownership_type_returns_string(tc.parse_type(fn_node.typ)) {
 		has_return, all_fresh, wraps_buffer := tc.ownership_prescan_fresh_string_returns(fn_node,
-			fn_node)
+			fn_node, local_types)
 		if has_return && all_fresh {
 			st.own_summaries()
 			st.fresh_string_returns[fn_name] = true
@@ -5127,7 +5127,7 @@ fn (tc &TypeChecker) ownership_type_returns_string(typ Type) bool {
 // concatenation or an interpolation. A literal's free is a no-op, so such a result can be
 // released by a caller that only reads it. The third result reports a return that wraps a
 // buffer the function allocated itself (see ownership_string_wraps_fresh_local_buffer).
-fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node) (bool, bool, bool) {
+fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node, node flat.Node, local_types map[string]Type) (bool, bool, bool) {
 	if node.kind == .return_stmt {
 		if node.children_count != 1 {
 			return true, false, false
@@ -5139,7 +5139,9 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
 			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
-			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id) {
+			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id)
+			|| tc.ownership_prescan_unresolved_string_concat(fn_node, expr_id)
+			|| tc.ownership_prescan_builtin_join_call(expr_id, local_types) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
 			return true, true, tc.ownership_prescan_expr_carries_owner(expr_id)
@@ -5154,7 +5156,8 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		if child.kind in [.fn_decl, .fn_literal, .lambda_expr, .defer_stmt] {
 			continue
 		}
-		found, fresh, wraps := tc.ownership_prescan_fresh_string_returns(fn_node, *child)
+		found, fresh, wraps := tc.ownership_prescan_fresh_string_returns(fn_node, *child,
+			local_types)
 		if !fresh {
 			return true, false, false
 		}
@@ -5162,6 +5165,59 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		wraps_buffer = wraps_buffer || wraps
 	}
 	return has_return, true, wraps_buffer
+}
+
+// ownership_prescan_builtin_join_call reports a call of the builtin `[]string.join`, such as
+// `parts.join(', ')` of a local array, which builds a new string. The prescan resolves the
+// receiver from the prescanned local types, because the body is not checked yet.
+fn (mut tc TypeChecker) ownership_prescan_builtin_join_call(id flat.NodeId, local_types map[string]Type) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .call || node.children_count == 0 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'join' || callee.children_count == 0 {
+		return false
+	}
+	recv_id := tc.a.child(callee, 0)
+	recv_type := local_types[tc.ownership_expr_ident_name(recv_id)] or { tc.resolve_type(recv_id) }
+	clean := unalias_type(recv_type)
+	return clean is Array && unalias_type(clean.elem_type) is String
+		&& tc.ownership_fn_declared_in_builtin('[]string.join')
+}
+
+// ownership_prescan_unresolved_string_concat reports a returned `a + b` of a function that
+// returns `string` (or `?string`, `!string`), when the prescan cannot resolve its type yet. A
+// field of the receiver or a parameter (`t.name + i.str()`) has no type before the body is
+// checked. The builtin concatenation always allocates. An overloaded `+` returns its own named
+// type, so a return type of exactly `string` excludes it, as do operands of another known type.
+fn (mut tc TypeChecker) ownership_prescan_unresolved_string_concat(fn_node flat.Node, id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.node(clean_id)
+	if node.kind != .infix || node.op != .plus || node.children_count != 2
+		|| tc.resolve_type(clean_id) !is Unknown {
+		return false
+	}
+	for i in 0 .. 2 {
+		operand := tc.resolve_type(tc.a.child(node, i))
+		if operand !is Unknown && operand !is String {
+			return false
+		}
+	}
+	ret := tc.parse_type(fn_node.typ)
+	return match ret {
+		String { true }
+		OptionType { ret.base_type is String }
+		ResultType { ret.base_type is String }
+		else { false }
+	}
 }
 
 // ownership_prescan_return_carries_no_string reports a `return error(...)`, `return none` or
@@ -6867,7 +6923,11 @@ fn (mut tc TypeChecker) ownership_prescan_add_return_param_descendant_from_expr(
 				}
 			}
 		}
-		is_multi_return := tc.fn_ret_types[info.name] is MultiReturn
+		is_multi_return := if ret := tc.fn_ret_types[info.name] {
+			ret is MultiReturn
+		} else {
+			false
+		}
 		mut marked := false
 		for desc in descs {
 			slot_suffix := if is_multi_return { '[${desc.slot_idx}]' } else { '' }
@@ -15835,7 +15895,11 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 						call_borrows << recv_name
 					}
 				} else if recv_requires_move {
-					if recv_name.len > 0 {
+					if tc.ownership_borrowed_projection_action(recv_id, recv_id) != .not_borrowed {
+						// The receiver is a shallow copy of retained storage. The
+						// clone-or-reject decision was recorded above; never also
+						// move the source into the callee.
+					} else if recv_name.len > 0 {
 						tc.ownership_reject_global_move(recv_name, id, call_name, true)
 						if recv_name in st.owned_vars {
 							descendants := tc.ownership_owned_descendant_names(recv_name)
@@ -18956,6 +19020,11 @@ fn (tc &TypeChecker) ownership_expr_moves_named_storage(source_id flat.NodeId, t
 	}
 	fn_node := tc.a.child_node(&node, 0)
 	call_name := tc.ownership_call_name(source_id)
+	// Each return of the callee is a new string (such as a concatenation of a field of its
+	// receiver), so the result has none of the storage of its arguments.
+	if tc.ownership_fn_returns_fresh_string(call_name) {
+		return false
+	}
 	params := tc.fn_param_types_for_name(call_name)
 	has_receiver := tc.ownership_call_has_receiver(node, fn_node, params)
 	if has_receiver && fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -19664,6 +19733,12 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		st.borrowed_projection_actions[int(clean_id)] = .owned_value
 		return .owned_value
 	}
+	if source_id := tc.ownership_interface_cast_source(clean_id) {
+		// Interface boxing clones a borrowed concrete source before boxing it, so the
+		// clone-or-reject decision belongs to the source type, not the interface.
+		action := tc.ownership_projection_action(source_id, pos, retained)
+		return if action == .clone_value { .not_borrowed } else { action }
+	}
 	is_string_view := tc.ownership_expr_is_string_view(id)
 	if !retained && !is_string_view && !tc.ownership_expr_borrows_storage(id) {
 		return .not_borrowed
@@ -19681,6 +19756,27 @@ fn (mut tc TypeChecker) ownership_projection_action(id flat.NodeId, pos flat.Nod
 		st.borrowed_projection_actions[int(clean_id)] = action
 	}
 	return action
+}
+
+// ownership_interface_cast_source returns the concrete operand of a value cast to an
+// interface, such as `Shape(h.r)`.
+fn (tc &TypeChecker) ownership_interface_cast_source(id flat.NodeId) ?flat.NodeId {
+	if !tc.valid_node_id(id) {
+		return none
+	}
+	node := tc.a.nodes[int(id)]
+	if node.kind != .cast_expr || node.children_count == 0 {
+		return none
+	}
+	target := tc.resolve_type(id)
+	if target is Pointer || unalias_type(target) !is Interface {
+		return none
+	}
+	source_id := tc.a.child(&node, 0)
+	if unalias_type(tc.resolve_type(source_id)) is Interface {
+		return none
+	}
+	return source_id
 }
 
 // ownership_projection_is_string_view reports whether `id` reads a string view. Unlike
@@ -20263,6 +20359,14 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 		return false
 	}
 	node := tc.a.nodes[int(clean_id)]
+	if node.kind == .cast_expr && node.children_count > 0 {
+		// An interface init or alias conversion copies its source into a new
+		// owner. The copy borrows whatever storage the source borrowed from, so
+		// it must obey the same clone-or-reject rules as any by-value use.
+		source_id := tc.a.child(&node, 0)
+		return tc.ownership_expr_borrows_storage(source_id)
+			&& tc.ownership_type_requires_destruction(tc.resolve_type(source_id))
+	}
 	if node.kind !in [.ident, .selector, .index, .prefix, .as_expr] {
 		return false
 	}

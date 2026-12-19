@@ -79,7 +79,8 @@ fn (mut t Transformer) autofree_call_arg_types(id NodeId, call Node, name string
 			|| (!t.tc.ownership_fresh_argument(arg, t.autofree_generic_return_spec(arg, false))
 				&& !t.tc.ownership_call_array_literal_borrows_elements(arg, arg_type)
 				&& t.autofree_temporary_projection_root(arg) == none
-				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0)
+				&& t.tc.ownership_struct_literal_fresh_fields(arg).len == 0
+				&& t.tc.ownership_struct_literal_shallow_fields(arg).len == 0)
 			|| t.tc.ownership_call_result_source_args(arg).len > 0 {
 			continue
 		}
@@ -248,7 +249,8 @@ fn (mut t Transformer) materialize_autofree_partial_struct_arg(arg_id NodeId, ty
 		return none
 	}
 	fields := t.tc.ownership_struct_literal_fresh_fields(arg_id)
-	if fields.len == 0 {
+	shallow_fields := t.tc.ownership_struct_literal_shallow_fields(arg_id)
+	if fields.len == 0 && shallow_fields.len == 0 {
 		return none
 	}
 	value := t.transform_expr(arg_id)
@@ -264,6 +266,17 @@ fn (mut t Transformer) materialize_autofree_partial_struct_arg(arg_id NodeId, ty
 		}
 		drops << t.make_call_stmt('drop_owned', [
 			t.make_selector(t.make_ident_typed(name, typ), field, field_type),
+		])
+	}
+	// The elements of these arrays are borrowed, so only the storage of each
+	// array is freed.
+	if shallow_fields.len > 0 {
+		t.mark_fn_used('array.free')
+	}
+	for field in shallow_fields {
+		field_type := t.tc.struct_field_type_name(typ, field) or { continue }
+		drops << t.make_call_stmt('array__free', [
+			t.make_prefix(.amp, t.make_selector(t.make_ident_typed(name, typ), field, field_type)),
 		])
 	}
 	return t.make_ident_typed(name, typ)

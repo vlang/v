@@ -541,6 +541,41 @@ fn test_resources_read_returns_resource_not_found_with_uri() {
 	assert dispatch.response.contains('"data":{"uri":"res://missing"}')
 }
 
+// 2026-07-28 renumbered resource-not-found from -32002 to -32602; the legacy
+// revision keeps the old code, which the test above pins.
+fn test_resources_read_not_found_uses_32602_on_2026_07_28() {
+	mut server := new_server(name: 's', version: '0')
+	params := '{"uri":"res://missing","_meta":{"${meta_protocol_version_key}":"${protocol_version_2026_07_28}",' +
+		'"${meta_client_capabilities_key}":{}}}'
+	dispatch := server.dispatch_message(Request{
+		id:     encode_id(2)
+		method: 'resources/read'
+		params: params
+	}.encode(), stdio_session_id, .stdio)!
+	assert dispatch.response.contains('"code":-32602')
+	assert dispatch.response.contains('"data":{"uri":"res://missing"}')
+}
+
+fn test_trace_context_meta_is_injected_and_extracted() {
+	mut client := Client{
+		transport: unsafe { nil }
+		config:    ClientConfig{
+			protocol_version: protocol_version_2026_07_28
+			traceparent:      '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+			tracestate:       'congo=t61rcWkgMzE'
+			baggage:          'userId=alice'
+		}
+	}
+	request := client.inject_stateless_meta(new_request(1, 'tools/list', empty))
+	assert request.params.contains('"traceparent":"00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"')
+	assert request.params.contains('"tracestate":"congo=t61rcWkgMzE"')
+	assert request.params.contains('"baggage":"userId=alice"')
+	traceparent, tracestate, baggage := extract_trace_meta(request.params)
+	assert traceparent == '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+	assert tracestate == 'congo=t61rcWkgMzE'
+	assert baggage == 'userId=alice'
+}
+
 fn test_elicitation_completion_notification_has_id() {
 	mut server := new_server(name: 's', version: '0')
 	build_initialized_session(mut server)

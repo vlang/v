@@ -4,12 +4,12 @@ fn test_anon_fn_in_map() {
 			return 'whoopity whoop'
 		}
 	}
-	assert woop['what']() == 'whoopity whoop'
+	assert unsafe { woop['what']() } == 'whoopity whoop'
 
 	woop['shat'] = fn () string {
 		return 'shoopity shoop'
 	}
-	assert woop['shat']() == 'shoopity shoop'
+	assert unsafe { woop['shat']() } == 'shoopity shoop'
 }
 
 fn test_anon_fn_in_array() {

@@ -2,7 +2,8 @@ import os
 
 // The result of `[]string.join` is a new string, so a local that holds it is
 // freed: the callers free everything that they allocate. The test also runs
-// with VJOBS=4, where the call resolves to `[]string.join`.
+// with VJOBS=4, where the call resolves to `[]string.join`. The storage of the
+// array literal receiver comes from vcalloc, which only -d trace_vcalloc logs.
 const autofree_join_result_owned_source = "fn join_literal(a string) int {
 	s := [a, a].join('.')
 	return s.len
@@ -49,7 +50,8 @@ fn run_traced(name string, src string) []string {
 	for jobs in ['1', '4'] {
 		os.setenv('VJOBS', jobs, true)
 		out := os.exec([@VEXE, '-no-retry-compilation', '-no-memory-limit', '-nocache', '-autofree',
-			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', 'run', source])
+			'-gc', 'none', '-d', 'trace_free', '-d', 'trace_malloc', '-d', 'trace_vcalloc', 'run',
+			source])
 		assert out.exit_code == 0, '${jobs}: ${out.output}'
 		outputs << out.output
 	}
@@ -61,7 +63,7 @@ fn test_autofree_frees_join_result() {
 		for name in ['literal', 'param'] {
 			r := region(output, name)
 			allocs := r.split_into_lines().filter(it.starts_with('_v_malloc')
-				|| it.starts_with('malloc_noscan')).len
+				|| it.starts_with('malloc_noscan') || it.starts_with('vcalloc')).len
 			assert allocs > 0, output
 			assert r.count('free ptr:') == allocs, '${name}: ${output}'
 		}

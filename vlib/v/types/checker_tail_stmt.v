@@ -443,7 +443,7 @@ fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) expr_source_contains_embed_file(id flat.NodeId) bool {
-	return tc.source_text_for_node(id).contains('$embed_file')
+	return tc.source_text_for_node(id).contains('$embed_')
 }
 
 fn (tc &TypeChecker) nested_embed_file_value(id flat.NodeId) ?flat.NodeId {
@@ -4507,12 +4507,12 @@ fn (tc &TypeChecker) extract_else_branch_smartcasts(id flat.NodeId) []LocalBindi
 	return []LocalBinding{}
 }
 
-// The parser gives `$embed_file` a runtime struct type that is not written in
-// source. A handwritten literal of that same type still follows import rules.
-fn (tc &TypeChecker) struct_init_is_synthetic_embed_file(id flat.NodeId) bool {
+// The parser gives `$embed_file`, `$embed_dir` and `$embed_files` runtime
+// struct types that are not written in source. A handwritten literal of those
+// same types still follows import rules.
+fn (tc &TypeChecker) struct_init_is_synthetic_embed(id flat.NodeId) bool {
 	node := tc.a.node(id)
-	if node.kind != .struct_init
-		|| node.source_value_id() != checker_tail_source_embed_file_data {
+	if node.kind != .struct_init {
 		return false
 	}
 	source := tc.source_text_for_node(id)
@@ -4521,7 +4521,12 @@ fn (tc &TypeChecker) struct_init_is_synthetic_embed_file(id flat.NodeId) bool {
 	}
 	// Whitespace and comments may separate `$` from the compile-time name.
 	first, _ := code_bounds_of(source[1..])
-	return first >= 0 && source[first + 1..].starts_with('embed_file')
+	if first < 0 {
+		return false
+	}
+	name := source[first + 1..]
+	return name.starts_with('embed_file') || name.starts_with('embed_dir')
+		|| name.starts_with('embed_files')
 }
 
 // struct_init_private_type_id checks each C-alias target from the module that
@@ -4587,7 +4592,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		node.source_value_id()
 	}
 	init_type_text := flat.source_type_name(init_type_id)
-	is_synthetic_embed_file := tc.struct_init_is_synthetic_embed_file(id)
+	is_synthetic_embed := tc.struct_init_is_synthetic_embed(id)
 	// A materialized value carries its canonical type, not a constructor written
 	// at the requesting expression. Its retained original source owns access
 	// checks; the generated fields still undergo normal type checking below.
@@ -4595,7 +4600,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		&& node.flags & flat.node_flag_meta_materialized_struct != 0
 	// Synthesized literals have no source spelling of their type: meta values,
 	// `$embed_file`, and `Expr.Count(x)`, lowered to a hidden variant struct literal.
-	raw_source_type_text := if is_synthetic_embed_file
+	raw_source_type_text := if is_synthetic_embed
 		|| is_meta_materialized
 		|| flat.source_type_syntax(node.source_value_id()).named_variant() {
 		''
@@ -4920,7 +4925,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					expected = typ
 					found = true
 				}
-				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file && !is_meta_materialized
+				if found && tc.unsafe_depth == 0 && !is_synthetic_embed && !is_meta_materialized
 					&& tc.resolve_selective_import_type_symbol_id(init_type_id) == none {
 					owner_base_id := if flat.source_type_shape(init_name_id).has(.leading_bracket) {
 						init_name_id
@@ -7710,7 +7715,7 @@ fn (mut tc TypeChecker) check_selector(id flat.NodeId, node flat.Node) {
 		&& !tc.expr_is_inside_unsafe_block(id) && !tc.current_fn_declared_unsafe()
 		&& !tc.node_is_in_translated_file(id) {
 		if method_name := tc.unsafe_interface_method_value(clean_recv, node.value) {
-			tc.record_warning_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
+			tc.record_error_at(.call_arg_mismatch, 'method `${method_name}` must be referenced from an `unsafe` block', id, tc.node_value_diagnostic_pos(id))
 		}
 	}
 	// Selectors see through every pointer layer (`pp.field` with `pp` of type `&&Box`),
@@ -8815,6 +8820,10 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 		return
 	}
 	if node.value == 'range' {
+		if base_type is ArrayFixed && base_type.is_packed {
+			tc.record_error(.cannot_index, 'cannot slice a bit-packed array', id)
+			return
+		}
 		// Slicing a string or a fixed array copies it; slicing an array shares
 		// the array's buffer.
 		if base_type is String {
@@ -8912,7 +8921,7 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 			if tc.unsafe_depth == 0 && unalias_type(base_type.value_type) is SumType
 				&& !tc.index_is_handled_by_guard_or_or_block(id)
 				&& !tc.index_is_assignment_target(id) {
-				tc.record_warning_at(.cannot_index, '`or {}` block required when indexing a map with sum type value', id, token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end))
+				tc.record_error_at(.cannot_index, '`or {}` block required when indexing a map with sum type value', id, token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end))
 			}
 			if tc.cur_file in tc.strict_map_index_files
 				&& !tc.index_is_handled_by_guard_or_or_block(id)
@@ -8924,11 +8933,14 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 				value_type := unalias_type(base_type.value_type)
 				index_pos := token.new_span(node.pos.id, tc.a.node(base_id).pos.end, node.pos.end)
 				if value_type is Pointer {
-					tc.record_warning_at(.cannot_index, 'accessing a pointer map value requires an `or {}` block outside `unsafe`', id, index_pos)
+					tc.record_error_at(.cannot_index, 'accessing a pointer map value requires an `or {}` block outside `unsafe`', id, index_pos)
+				}
+				if value_type is FnType {
+					tc.record_error_at(.cannot_index, 'accessing a function map value requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 				mut visited := map[u32]bool{}
 				if tc.type_contains_pointer(value_type, mut visited) {
-					tc.record_warning_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
+					tc.record_error_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 			}
 			tc.register_synth_type(id, base_type.value_type)
@@ -9847,6 +9859,9 @@ fn (mut tc TypeChecker) resolve_expr(id flat.NodeId, expected Type) Type {
 	expected_raw := expected
 	node := tc.a.nodes[int(id)]
 	clean_expected := unalias_type(expected)
+	if node.kind in [.int_literal, .prefix] && is_custom_integer(clean_expected) && tc.should_diagnose(id) {
+		tc.check_integer_literal_cast_overflow(id, node, id, expected)
+	}
 	if clean_expected.is_float()
 		&& (tc.is_untyped_float_literal_expr(id) || tc.integer_literal_source(id) != none) {
 		return tc.adopt_expr_type(id, expected_raw)
@@ -11164,6 +11179,7 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 		}
 	}
 	if expected is Array {
+		if actual is ArrayFixed && actual.is_packed { return false }
 		match actual {
 			Array, ArrayFixed {
 				return tc.dynamic_array_elem_types_compatible(actual.elem_type, expected.elem_type)
@@ -11384,7 +11400,7 @@ fn (tc &TypeChecker) container_elem_layouts_differ_with_fn_scalar_abi(actual Typ
 		}
 		ArrayFixed {
 			if clean_actual is ArrayFixed {
-				return tc.container_elem_layouts_differ_with_fn_scalar_abi(clean_actual.elem_type, clean_expected.elem_type, allow_fn_scalar_abi)
+				return clean_actual.is_packed != clean_expected.is_packed || tc.container_elem_layouts_differ_with_fn_scalar_abi(clean_actual.elem_type, clean_expected.elem_type, allow_fn_scalar_abi)
 			}
 			return clean_actual is Array
 		}
@@ -11718,6 +11734,9 @@ fn call_arg_numeric_promotion_index(name_id u32) int {
 }
 
 fn call_arg_implicit_numeric_widening(actual &Type, expected &Type) bool {
+	if is_custom_integer(actual) || is_custom_integer(expected) {
+		return width_can_widen(actual, expected)
+	}
 	actual_name_id := unalias_type(actual).source_type_id()
 	expected_name_id := unalias_type(expected).source_type_id()
 	if actual_name_id == flat.source_type_f32 && expected_name_id == flat.source_type_f64 {
@@ -11810,6 +11829,7 @@ fn is_runtime_array_type(t &Type) bool {
 
 // fixed_array_lengths_compatible supports fixed array lengths compatible handling for TypeChecker.
 fn (tc &TypeChecker) fixed_array_lengths_compatible(actual ArrayFixed, expected ArrayFixed) bool {
+	if actual.is_packed != expected.is_packed { return false }
 	if actual.len > 0 && expected.len > 0 {
 		return actual.len == expected.len
 	}
@@ -12672,8 +12692,9 @@ fn (tc &TypeChecker) const_uint_expr(id flat.NodeId, module_name string, seen []
 
 fn (tc &TypeChecker) const_sizeof_type_value(type_name_id u32) ?int {
 	typ := unalias_type(tc.parse_type(type_name_id))
+	if typ is ArrayFixed && typ.is_packed { return typ.packed_bytes() }
 	if typ is Primitive && typ.size > 0 {
-		return int(typ.size) / 8
+		return typ.storage_bytes()
 	}
 	if typ is Char {
 		return 1
@@ -21924,12 +21945,17 @@ fn (tc &TypeChecker) c_type_uncached(t &Type) string {
 		if t.size == 0 && t.props.has(.integer) && !t.props.has(.unsigned) {
 			return platform_int_c_type
 		}
+		if is_custom_integer(t) {
+			prefix := if is_packed_integer(t) { '__v_packed_' } else { '__v_' }
+			return prefix + prim_name_from(t.props, t.size)
+		}
 		return prim_c_type_from(t.props, t.size)
 	}
 	if t is Array {
 		return 'Array'
 	}
 	if t is ArrayFixed {
+		if t.is_packed { return 'Array_packed_${t.elem_type.name()}_${t.len}' }
 		// The typedef name preserves the source length text while
 		// the emitted C dimension is folded separately by fixed_array_len_value.
 		len_text := if v := tc.fixed_array_len_value(t) {
@@ -23392,7 +23418,7 @@ pub fn (tc &TypeChecker) int_literal_promoted_infix_type(lit_id flat.NodeId, oth
 		return other_type
 	}
 	if clean_type is Primitive && clean_type.props.has(.integer)
-		&& clean_type.size in [u8(8), 16] {
+		&& clean_type.size in [u16(8), 16] {
 		if small_integer_type_accepts_int_literal(clean_type, value) {
 			return clean_type
 		}
@@ -23539,7 +23565,7 @@ fn int_literal_fits_32_bit_type(t Primitive, value int) bool {
 }
 
 fn small_integer_type_accepts_int_literal(t Primitive, value int) bool {
-	if t.size !in [u8(8), 16] || !t.props.has(.integer) {
+	if t.size !in [u16(8), 16] || !t.props.has(.integer) {
 		return false
 	}
 	if t.props.has(.unsigned) {
@@ -23582,14 +23608,14 @@ fn infix_operator_name(op flat.Op) ?string {
 }
 
 // prim_c_source_type_id is the spelling id of prim_c_type_from's C type name.
-fn prim_c_source_type_id(props Properties, size u8) u32 {
+fn prim_c_source_type_id(props Properties, size u16) u32 {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
 		return if size == 32 { checker_source_float } else { checker_source_double }
 	}
 	return primitive_source_type_id(props, size)
 }
 
-fn prim_c_type_from(props Properties, size u8) string {
+fn prim_c_type_from(props Properties, size u16) string {
 	if props.has(.float) && !props.has(.boolean) && !props.has(.integer) {
 		return if size == 32 { 'float' } else { 'double' }
 	}

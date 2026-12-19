@@ -1795,6 +1795,7 @@ fn (mut t Transformer) fixed_array_data_to_array(data_id NodeId, fixed_type_id u
 // transform_array_init_expr transforms .array_init nodes (e.g. `[]int{len: n}`).
 // Recursively transforms any child expressions (len, cap, init values).
 fn (mut t Transformer) transform_array_init_expr(id NodeId, node Node) NodeId {
+	if flat.packed_element(node.value_text()) != '' { return id }
 	if fixed := t.transform_fixed_array_init_expr(node) { return fixed }
 	lowered := t.lower_array_init_to_runtime(id, node)
 	if lowered != id { return lowered }
