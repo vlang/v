@@ -808,6 +808,8 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	has_server_card       bool
+	server_card           ServerCard
 	notification_handler  NotificationHandler = unsafe { nil }
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
@@ -3836,6 +3838,12 @@ fn (mut s Server) handle_http_get(req http.Request, session_id string) http.Resp
 // handle_http_request serves one MCP request received by a host HTTP server,
 // letting an existing server own the port instead of `serve_http`.
 pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
+	if s.has_server_card && req.method == .get && req.url.all_before('?') == s.server_card_path() {
+		// Cards are public, read-only metadata, so wide-open CORS is intended.
+		mut response := json_http_response(.ok, s.server_card_json(), default_content_type)
+		response.header.set_custom('Access-Control-Allow-Origin', '*') or {}
+		return response
+	}
 	if req.url.all_before('?') != s.http_path {
 		return json_http_response(.not_found, '', '')
 	}

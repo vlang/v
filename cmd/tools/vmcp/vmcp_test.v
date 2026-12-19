@@ -114,6 +114,17 @@ fn mcp_text_of(json_text string) string {
 	return ''
 }
 
+fn test_card_for_builds_a_valid_server_card() {
+	card := card_for('https://example.com/')
+	card.validate() or { panic(err.msg()) }
+	assert card.remotes.len == 1
+	assert card.remotes[0].url == 'https://example.com/mcp'
+	assert card.remotes[0].supported_protocol_versions == [
+		mcp.protocol_version_2025_11_25,
+		mcp.protocol_version_2026_07_28,
+	]
+}
+
 fn test_server_config_honours_the_protocol_version() {
 	ws := probe_workspace()
 	assert server_config(ws, '').protocol_version == mcp.protocol_version

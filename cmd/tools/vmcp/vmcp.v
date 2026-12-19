@@ -38,6 +38,7 @@ import os
 const usage = 'Usage: v mcp serve [options]\n' +
 	'       v mcp fs [options]\n' +
 	'       v mcp tools\n' +
+	'       v mcp card [--url URL] [--public-url URL]\n' +
 	'       v mcp mount|ls|cat|search|call [options] (--http URL | --stdio -- CMD ARGS...)\n' +
 	'       v mcp install [client] [--project] [--print]\n' +
 	'       v mcp uninstall [client|--all] [--project]\n' +
@@ -47,6 +48,8 @@ const usage = 'Usage: v mcp serve [options]\n' +
 	'  --root <dir>     resolve relative paths against <dir> (default: cwd)\n' +
 	'  --protocol-version <rev>\n' +
 	'                   preferred revision: 2026-07-28 or 2025-11-25 (default)\n' +
+	'  --public-url <url>\n' +
+	"                   publish this server's Server Card at <url>/mcp/server-card\n" +
 	'  --read-only      register no tool that writes a file\n' +
 	'  --instructions   print the model instructions and exit\n' +
 	'  -h, --help       show this help and exit\n' +
@@ -91,6 +94,9 @@ fn main() {
 		'tools' {
 			list_tools()
 		}
+		'card' {
+			card_command(args[1..])
+		}
 		'install' {
 			install(args[1..])
 		}
@@ -112,6 +118,7 @@ fn serve(args []string) {
 	mut read_only := false
 	mut show_instructions := false
 	mut protocol_version := ''
+	mut public_url := ''
 	mut i := 0
 	for i < args.len {
 		match args[i] {
@@ -125,6 +132,13 @@ fn serve(args []string) {
 					mcp.protocol_version_2026_07_28] {
 					fail('unsupported protocol version `${protocol_version}`; use ${mcp.protocol_version_2025_11_25} or ${mcp.protocol_version_2026_07_28}')
 				}
+			}
+			'--public-url' {
+				i++
+				if i >= args.len {
+					fail('--public-url needs a URL')
+				}
+				public_url = args[i]
 			}
 			'--http' {
 				i++
@@ -158,6 +172,9 @@ fn serve(args []string) {
 		return
 	}
 	mut server := mcp.new_server(server_config(ws, protocol_version))
+	if public_url != '' {
+		server.set_server_card(card_for(public_url)) or { fail(err.msg()) }
+	}
 	register_all(mut server, ws) or { fail(err.msg()) }
 	register_resources(mut server, ws) or { fail(err.msg()) }
 	if http_addr != '' {
@@ -194,6 +211,62 @@ diagnostics, the standard library documentation and the bundled agent skills.'
 fn list_tools() {
 	for spec in tool_specs() {
 		println('${spec.tool.name}\t${spec.read_only()}\t${spec.tool.description.replace('\n', ' ')}')
+	}
+}
+
+// card_command runs `v mcp card`: print this server's Server Card, or fetch
+// the card a remote server publishes.
+fn card_command(args []string) {
+	mut public_url := 'http://127.0.0.1:8080'
+	mut fetch_url := ''
+	mut i := 0
+	for i < args.len {
+		match args[i] {
+			'--url' {
+				i++
+				if i >= args.len {
+					fail('--url needs a server URL')
+				}
+				fetch_url = args[i]
+			}
+			'--public-url' {
+				i++
+				if i >= args.len {
+					fail('--public-url needs a URL')
+				}
+				public_url = args[i]
+			}
+			else {
+				fail('unknown option `${args[i]}`')
+			}
+		}
+		i++
+	}
+	if fetch_url != '' {
+		println(mcp.fetch_server_card(fetch_url) or { fail(err.msg()) })
+		return
+	}
+	println(card_for(public_url).encode())
+}
+
+// card_for builds the Server Card this server publishes for `public_url`, the
+// public base URL a client reaches it at.
+fn card_for(public_url string) mcp.ServerCard {
+	return mcp.ServerCard{
+		schema:      mcp.server_card_schema_url
+		name:        'vlang.io/v-mcp'
+		version:     server_version
+		description: 'The V compiler as MCP tools and resources.'
+		title:       'V language server'
+		website_url: 'https://vlang.io'
+		remotes:     [
+			mcp.ServerCardRemote{
+				type_:                       'streamable-http'
+				url:                         public_url.trim_right('/') + '/mcp'
+				supported_protocol_versions: [mcp.protocol_version_2025_11_25,
+					mcp.protocol_version_2026_07_28]
+			},
+		]
 	}
 }
 
