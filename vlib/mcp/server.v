@@ -325,6 +325,10 @@ pub:
 	annotations   ToolAnnotations
 	icons         []Icon @[omitempty]
 	execution     ToolExecution
+pub mut:
+	// meta is the tool's `_meta` object as raw JSON. The MCP Apps extension
+	// puts its metadata under the `ui` member (see `Tool.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // Resource describes a concrete MCP resource exposed by the server.
@@ -338,6 +342,11 @@ pub:
 	size        ?int
 	icons       []Icon @[omitempty]
 	annotations Annotations
+pub mut:
+	// meta is the resource's `_meta` object as raw JSON. The MCP Apps
+	// extension puts its metadata under the `ui` member (see
+	// `Resource.attach_ui_meta`).
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // ResourceTemplate describes a parameterized MCP resource URI template.
@@ -359,6 +368,9 @@ pub:
 	mime_type string @[json: mimeType; omitempty]
 	text      string @[omitempty]
 	blob      string @[omitempty]
+	// meta is the contents `_meta` object as raw JSON. A UI resource repeats
+	// its `_meta.ui` (CSP, permissions) here so the host can sandbox it.
+	meta string @[json: '_meta'; omitempty; raw]
 }
 
 // ReadResourceResult is returned by `resources/read`.
@@ -489,6 +501,10 @@ pub:
 	// Skills extension and lets clients call `resources/directory/read`.
 	// Disabled by default.
 	enable_directory_read bool
+	// enable_ui declares the MCP Apps extension
+	// (`io.modelcontextprotocol/ui`), whose tools link to `ui://` view
+	// resources. Disabled by default.
+	enable_ui bool
 	// allowed_origins lists the Origin header values accepted on Streamable
 	// HTTP. Use `*` to accept any origin (NOT recommended). When empty the
 	// server only accepts requests without an Origin header or from the
@@ -808,6 +824,7 @@ mut:
 	enable_logging        bool
 	enable_skills         bool
 	enable_directory_read bool
+	enable_ui             bool
 	has_server_card       bool
 	server_card           ServerCard
 	notification_handler  NotificationHandler = unsafe { nil }
@@ -852,6 +869,7 @@ pub fn new_server(config ServerConfig) Server {
 		enable_logging:             config.enable_logging
 		enable_skills:              config.enable_skills
 		enable_directory_read:      config.enable_directory_read
+		enable_ui:                  config.enable_ui
 		notification_handler:       config.notification_handler
 		tools:                      map[string]RegisteredTool{}
 		resources:                  map[string]RegisteredResource{}
@@ -884,6 +902,7 @@ pub fn (mut s Server) add_tool(tool Tool, handler ToolHandler) ! {
 		annotations:   tool.annotations
 		icons:         tool.icons
 		execution:     tool.execution
+		meta:          tool.meta
 	}
 	s.tools[tool.name] = RegisteredTool{
 		tool:    normalized
@@ -1639,6 +1658,9 @@ fn encode_tool(tool Tool) string {
 	}
 	if tool.execution.task_support != '' {
 		fields << '"execution":{"taskSupport":${json.encode(tool.execution.task_support)}}'
+	}
+	if tool.meta.trim_space() != '' {
+		fields << '"_meta":${tool.meta.trim_space()}'
 	}
 	return '{${fields.join(',')}}'
 }
@@ -2769,9 +2791,10 @@ fn (s &Server) capabilities_json(version string) string {
 		parts << '"tools":{"listChanged":true}'
 	}
 	if s.resource_uris.len != 0 || s.resource_template_ids.len != 0 || s.enable_skills
-		|| s.skills.len != 0 {
-		// The Skills extension depends on the Resources primitive, so a server
-		// that declares it must also declare `resources`.
+		|| s.skills.len != 0 || s.enable_ui {
+		// The Skills and MCP Apps extensions depend on the Resources
+		// primitive, so a server that declares either must also declare
+		// `resources`.
 		parts << '"resources":{"listChanged":true,"subscribe":true}'
 	}
 	if s.prompt_names.len != 0 {
@@ -2783,12 +2806,23 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
+	mut extensions := []string{}
 	if s.enable_skills && version == protocol_version_2026_07_28 {
 		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
 		// Skills extension is specified against that revision. Directory reads
 		// are a setting of the extension, so they are advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
-		parts << '"extensions":{"${skills_extension}":${settings}}'
+		extensions << '"${skills_extension}":${settings}'
+	}
+	if s.enable_ui {
+		// MCP Apps is negotiated through the initialize `extensions` map on
+		// every revision (its spec shows it on 2024-11-05), so it is not tied
+		// to 2026-07-28 like the Skills extension. A server declares the
+		// extension with an empty settings object.
+		extensions << '"${ui_extension}":{}'
+	}
+	if extensions.len != 0 {
+		parts << '"extensions":{${extensions.join(',')}}'
 	}
 	return '{${parts.join(',')}}'
 }
