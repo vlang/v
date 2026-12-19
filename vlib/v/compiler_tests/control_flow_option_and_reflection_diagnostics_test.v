@@ -121,6 +121,9 @@ fn test_wasm_unsupported_map_helpers_report_errors() {
 			'does not support `==` and `!=` for maps yet'],
 		['clone', "fn main() {\n\tm := {'a': 1}\n\tm2 := m.clone()\n\tprintln(m2['a'])\n}\n",
 			'does not support cloning maps yet'],
+		['nested',
+			"fn main() {\n\tmut mm := map[string]map[string]int{}\n\tmm['x'] = map[string]int{}\n\tmm['x']['y'] = 5\n}\n",
+			'does not support type `map[string]map[string]int` yet'],
 	]
 	for c in map_cases {
 		source_path := os.join_path(workspace, 'v_wasm_map_${c[0]}_${os.getpid()}.v')

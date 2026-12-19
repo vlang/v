@@ -25907,10 +25907,21 @@ fn wasm_supported_array_elem(type_id u32) bool {
 fn wasm_supported_map(tc &types.TypeChecker, type_id u32) bool {
 	parsed := tc.parse_canonical_type_cached(type_id)
 	if parsed is types.Map {
-		return wasm_map_key_supported(*parsed.key_type)
+		return wasm_map_key_supported(*parsed.key_type) && !wasm_type_is_map(*parsed.value_type)
 			&& wasm_struct_field_supported(tc, *parsed.value_type, 0)
 	}
 	return false
+}
+
+// wasm_type_is_map reports whether a type is a map, through aliases. Map-valued
+// maps stay gated: assigning through them calls `map__get_and_set`, which has
+// no wasm body.
+fn wasm_type_is_map(typ types.Type) bool {
+	return match typ {
+		types.Map { true }
+		types.Alias { wasm_type_is_map(typ.base_type) }
+		else { false }
+	}
 }
 
 fn wasm_map_key_supported(typ types.Type) bool {
@@ -26029,7 +26040,7 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
 		}
 		types.Map {
-			return wasm_map_key_supported(*typ.key_type)
+			return wasm_map_key_supported(*typ.key_type) && !wasm_type_is_map(*typ.value_type)
 				&& wasm_struct_field_supported(tc, *typ.value_type, depth)
 		}
 		types.ArrayFixed {
@@ -26128,6 +26139,9 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 					}
 					'map__clone' {
 						return '${fallback_location}error: the V wasm backend does not support cloning maps yet'
+					}
+					'map__get_and_set' {
+						return '${fallback_location}error: the V wasm backend does not support assigning through a nested map yet'
 					}
 					else {}
 				}

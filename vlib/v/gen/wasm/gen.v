@@ -652,6 +652,29 @@ fn (g &Gen) wasm_param_may_be_aggregate(t types.Type) bool {
 	return wasm_aggregate_param_ok(g.tc, t, 0)
 }
 
+fn wasm_map_key_ok(typ types.Type) bool {
+	return match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.String {
+			true
+		}
+		types.Alias {
+			wasm_map_key_ok(typ.base_type)
+		}
+		else {
+			false
+		}
+	}
+}
+
+fn wasm_type_is_map(typ types.Type) bool {
+	return match typ {
+		types.Map { true }
+		types.Alias { wasm_type_is_map(typ.base_type) }
+		else { false }
+	}
+}
+
 fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) bool {
 	if depth > 8 {
 		return false
@@ -675,6 +698,14 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		}
 		types.Pointer {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
+		}
+		// A map is a runtime struct passed by pointer like any other aggregate.
+		// It lowers when its key is a scalar or a string, the keys the shared
+		// map runtime hashes, and its value lowers. Map-valued maps stay refused:
+		// assigning through them needs `map__get_and_set`, which has no body here.
+		types.Map {
+			return wasm_map_key_ok(*typ.key_type) && !wasm_type_is_map(*typ.value_type)
+				&& wasm_aggregate_param_ok(tc, *typ.value_type, depth + 1)
 		}
 		// An option or a result is a struct_t in SSA with a leading `ok`, so it
 		// travels the same way a struct does. Its payload decides whether the
