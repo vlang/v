@@ -26049,6 +26049,12 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		types.SumType {
 			return wasm_sumtype_supported(tc, typ.name_id, depth)
 		}
+		types.Array {
+			// A dynamic array field lowers like the array locals the backend
+			// already supports, so accept exactly the single-dimension
+			// primitive allowlist that gates array literals.
+			return wasm_supported_array_elem(typ.source_type_id())
+		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
 		}
