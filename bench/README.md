@@ -129,3 +129,32 @@ The word scan gives ~3.8x on `is_pure_ascii`, but only ~1.3x on the case folds,
 because gcc auto-vectorizes the scalar byte loops. With tcc the word paths
 measure 1.6-1.8x; the word loop is gated to `-prod` or tcc builds because
 unoptimized gcc is faster with the byte loop.
+
+## String word ops (equal_fold, hamming_distance)
+
+Compares the 64-bit word-at-a-time (SWAR) fast paths in `strings.equal_fold` and
+`strings.hamming_distance` against scalar references of the previous byte loops,
+on 1MB strings, 100 alternating rounds per case. Measured on macOS arm64.
+
+```
+v -prod -cc gcc -cflags -fno-lto -o bench_string_swar.exe bench/bench_string_swar.v
+./bench_string_swar.exe
+```
+
+```
+equal_fold, equal-after-fold (1MB x 100):
+scalar                         94 ms  (acc 50)
+strings.equal_fold             23 ms  (acc 50)
+  speedup vs scalar: 4.09x
+
+hamming_distance, 10% differing (1MB x 100):
+scalar                         21 ms  (acc 5242900)
+strings.hamming_distance       16 ms  (acc 5242900)
+  speedup vs scalar: 1.31x
+```
+
+The C compiler auto-vectorizes the scalar Hamming loop, so the word path gains less
+there. With tcc the word paths measure about 3x (`equal_fold`) and 5.6x
+(`hamming_distance`). Like the `to_lower_ascii` word loop, they are gated to `-prod`
+or tcc builds and do not import the `simd` module, which would make every program
+that imports `strings` (and so `os`) parse and check it.
