@@ -4603,7 +4603,7 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 			tc.record_error_at(.assignment_mismatch, 'operator `<-` can only be used with `chan` types, but the value after `<-` is of type `${child_type.name()}` instead', id, tc.prefix_operator_pos(id, '<-'))
 		} else {
 			// RFC 008: received channel values must be sendable.
-			channel := channel_type as Channel
+			channel := unalias_and_unwrap_pointer_type(child_type) as Channel
 			tc.check_sendable_channel_pop(id, *channel.elem_type)
 		}
 		return
