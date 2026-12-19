@@ -1467,9 +1467,18 @@ assert `\xe2\x98\x85`.bytes() == [u8(0xe2), 0x98, 0x85]
 assert `\342\230\205`.bytes() == [u8(0xe2), 0x98, 0x85]
 ```
 
-Note that `rune` literals use the same escape syntax as strings, but they can only hold one unicode
-character. Therefore, if your code does not specify a single Unicode character, you will receive an
-error at compile time.
+A `rune` literal must decode to one Unicode character. In a rune, `\e` decodes to
+U+001B. An ordinary V string preserves `\e` as a backslash followed by `e`. C string
+literals pass `\e` through to the C compiler, where it is an extension. Use `\x1b`
+for a portable escape byte in V strings and C strings.
+
+```v
+assert '\e'.bytes() == [u8(92), 101]
+assert `\e` == `\x1b`
+assert '\x1b'[0] == 27
+text := c'\x1b'
+assert unsafe { text[0] } == 27
+```
 
 Also remember that strings are indexed as bytes, not runes, so beware:
 
