@@ -864,7 +864,10 @@ fn (mut p Parser) parse_buffer(path string, stable_src string) {
 	if p.prefs.is_fmt {
 		p.a.formatter_migrate_json2 = p.prefs.migrate_json2
 		p.a.formatter_file_sources[p.cur_file_id] = stable_src
-		p.collect_formatter_comments(file, stable_src)
+		p.collect_source_comments(file, stable_src)
+	} else if p.prefs.backend in ['js', 'ts'] {
+		// The JS/TS backends carry preceding doc comments into the JSDoc they emit.
+		p.collect_source_comments(file, stable_src)
 	}
 	p.report_misplaced_line_directives()
 	p.collect_scanner_diagnostics()
@@ -1034,7 +1037,9 @@ fn (mut p Parser) vsh_implicit_os_import(ids []flat.NodeId) ?flat.NodeId {
 	})
 }
 
-fn (mut p Parser) collect_formatter_comments(file &token.File, source string) {
+// collect_source_comments records every comment of a file for syntax-preserving
+// tools (vfmt) and for backends that reproduce documentation (js/ts).
+fn (mut p Parser) collect_source_comments(file &token.File, source string) {
 	mut s := scanner.new_scanner(p.prefs, .scan_comments)
 	s.init(file, source)
 	for {
@@ -1875,6 +1880,11 @@ fn (mut p Parser) apply_decl_attrs(decl_id flat.NodeId) {
 	if p.prefs.is_fmt && p.pending_decl_attr_sources.len > 0 {
 		p.a.formatter_sources[int(attr_id)] = p.pending_decl_attr_sources.join('\n')
 	}
+	if p.pending_decl_attrs.any(it.all_before(':').trim_space() == 'deprecated') {
+		// Mirror the attribute on the declaration itself: backends and tools
+		// that only need "is this deprecated" should not scan directives.
+		p.a.nodes[int(id)].flags |= flat.node_flag_deprecated
+	}
 	p.pending_decl_attrs.clear()
 	p.pending_decl_attr_kinds.clear()
 	p.pending_decl_attr_sources.clear()
@@ -2088,14 +2098,15 @@ fn (mut p Parser) fn_decl() flat.NodeId {
 		if p.tok == .dot {
 			qualified_start := name_pos
 			p.next()
-			if name == 'C' || name == 'JS' {
-				// C.func or JS.func
+			if name == 'C' || name == 'JS' || name == 'TS' {
+				// C.func, JS.func or TS.func
 				interop_prefix := name
 				if (p.cur_file.ends_with('.c.v') || p.cur_file.ends_with('.c.vv'))
-					&& interop_prefix == 'JS' && !p.prefs.is_fmt {
-					p.record_diagnostic_span('JS code is not allowed in .c.v files, please move it to a .js.v file',
+					&& interop_prefix in ['JS', 'TS'] && !p.prefs.is_fmt {
+					p.record_diagnostic_span('${interop_prefix} code is not allowed in .c.v files, please move it to a .${interop_prefix.to_lower()}.v file',
 						qualified_start, qualified_start + interop_prefix.len)
-				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv'))
+				} else if (p.cur_file.ends_with('.js.v') || p.cur_file.ends_with('.js.vv')
+					|| p.cur_file.ends_with('.ts.v') || p.cur_file.ends_with('.ts.vv'))
 					&& interop_prefix == 'C' && !p.prefs.is_fmt {
 					p.record_diagnostic_span('C code is not allowed in .js.v files, please move it to a .c.v file',
 						qualified_start, qualified_start + interop_prefix.len)
@@ -2994,7 +3005,7 @@ fn (mut p Parser) struct_decl() flat.NodeId {
 	name_start := p.tok_pos
 	mut name := p.expect(.name)
 	name_end := name_start + name.len
-	if (name == 'C' || name == 'JS') && p.tok == .dot {
+	if (name == 'C' || name == 'JS' || name == 'TS') && p.tok == .dot {
 		for p.tok == .dot {
 			p.next()
 			name += '.' + p.expect_name_or_keyword()
@@ -3981,9 +3992,9 @@ fn (mut p Parser) type_decl() flat.NodeId {
 	is_pub := p.pending_decl_pub
 	p.pending_decl_pub = false
 	p.next() // skip 'type'
-	// C. or JS. prefix
+	// C., JS. or TS. prefix
 	mut language_prefix := ''
-	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS') {
+	if p.tok == .name && (p.lit == 'C' || p.lit == 'JS' || p.lit == 'TS') {
 		language_prefix = p.lit + '.'
 		p.next()
 		if p.tok == .dot {

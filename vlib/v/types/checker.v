@@ -13313,6 +13313,7 @@ fn (mut tc TypeChecker) check_c_js_generic_declarations() {
 				continue
 			}
 			if !node.value.starts_with('C.') && !node.value.starts_with('JS.')
+				&& !node.value.starts_with('TS.')
 				&& !tc.file_declares_c_js_fn(node.pos.id, mut c_js_fn_files) {
 				continue
 			}
@@ -13359,6 +13360,9 @@ fn (tc &TypeChecker) c_js_declaration_namespace(id flat.NodeId, node &flat.Node)
 	if node.value.starts_with('JS.') {
 		return 'JS'
 	}
+	if node.value.starts_with('TS.') {
+		return 'TS'
+	}
 	pos := tc.source_line_declaration_pos(id)
 	source := tc.source_for_span(pos)?
 	line := source[pos.offset..pos.end]
@@ -13368,19 +13372,22 @@ fn (tc &TypeChecker) c_js_declaration_namespace(id flat.NodeId, node &flat.Node)
 	if line.starts_with('fn JS.') {
 		return 'JS'
 	}
+	if line.starts_with('fn TS.') {
+		return 'TS'
+	}
 	return none
 }
 
 // file_declares_c_js_fn reports whether the source of the file `file_id` has a
-// `fn C.` or `fn JS.` in it: without one, no line of the file starts with them
-// (see c_js_declaration_namespace). `files` keeps the answers.
+// `fn C.`, `fn JS.` or `fn TS.` in it: without one, no line of the file starts
+// with them (see c_js_declaration_namespace). `files` keeps the answers.
 fn (tc &TypeChecker) file_declares_c_js_fn(file_id int, mut files map[int]bool) bool {
 	if declares := files[file_id] {
 		return declares
 	}
 	file := tc.a.source_files[file_id] or { return false }
 	source := tc.source_texts_by_file[file.name] or { '' }
-	declares := source.contains('fn C.') || source.contains('fn JS.')
+	declares := source.contains('fn C.') || source.contains('fn JS.') || source.contains('fn TS.')
 	files[file_id] = declares
 	return declares
 }
@@ -13793,7 +13800,7 @@ fn (tc &TypeChecker) should_check_type_declaration_name(id flat.NodeId, node fla
 }
 
 fn snake_case_name_is_valid(name string) bool {
-	if name.starts_with('C.') || name.starts_with('JS.') {
+	if name.starts_with('C.') || name.starts_with('JS.') || name.starts_with('TS.') {
 		return true
 	}
 	// Names with `__` are valid in ordinary files, but `check_snake_case_name` rejects
@@ -13803,7 +13810,7 @@ fn snake_case_name_is_valid(name string) bool {
 }
 
 fn pascal_case_name_is_valid(name string) bool {
-	if name.starts_with('C.') || name.starts_with('JS.') {
+	if name.starts_with('C.') || name.starts_with('JS.') || name.starts_with('TS.') {
 		return true
 	}
 	short_name := name.all_after_last('.')
@@ -17876,7 +17883,8 @@ fn (mut tc TypeChecker) record_invalid_type_module_qualifier(name string, node_i
 }
 
 fn (tc &TypeChecker) unknown_type_module_qualifier(name string, node_id flat.NodeId) ?string {
-	if !name.contains('.') || name.starts_with('C.') || name.starts_with('JS.') {
+	if !name.contains('.') || name.starts_with('C.') || name.starts_with('JS.')
+		|| name.starts_with('TS.') {
 		return none
 	}
 	// Dots in generic arguments belong to their types, not to the module
@@ -21168,7 +21176,7 @@ fn (tc &TypeChecker) type_declaration_name_pos(node_id flat.NodeId) token.Pos {
 fn qualify_decl_name_in_module(name string, module_name string) string {
 	if module_name == '' || module_name == 'main' || module_name == 'builtin'
 		|| name.starts_with('${module_name}.') || name.starts_with('C.')
-		|| name.starts_with('JS.') {
+		|| name.starts_with('JS.') || name.starts_with('TS.') {
 		return name
 	}
 	return '${module_name}.${name}'
