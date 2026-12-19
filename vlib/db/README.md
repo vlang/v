@@ -81,8 +81,44 @@ remain usable until released, when they are closed. Acquisition errors from the 
 are returned to the caller; construction itself does not connect. `db.open()` and existing
 backend-specific pools retain their current APIs.
 
-Use a checked-out `Conn` to pin several statements to one session. The shared pool does
-not yet provide an ORM adapter or a pooled prepared-statement manager.
+Use a checked-out `Conn` to pin several statements to one session. The shared pool
+does not yet provide an ORM adapter.
+
+## Pooled prepared statements
+
+`DB.prepare(query)` returns a `Stmt` shared by the pool's physical connections.
+Each connection prepares the query lazily on first use and keeps its own handle,
+so the statement can be reused across checkouts and from several threads:
+
+```v ignore
+import db
+
+mut database := db.open_pooled(db.DriverConfig{
+	kind: .sqlite
+	path: ':memory:'
+}, max_open_conns: 1, max_idle_conns: 1)
+defer { database.close() or {} }
+
+database.exec('create table users (name text)')!
+mut insert := database.prepare('insert into users (name) values (?)')!
+defer { insert.close() or {} }
+insert.exec(['alice'])!
+insert.exec(['bob'])!
+```
+
+`Stmt.exec(params)` returns all rows and `Stmt.exec_one(params)` returns one row.
+`Stmt` is safe to use from several threads; operations on one physical connection
+are serialized by the pool. `Stmt.close()` releases every prepared handle and is
+idempotent; using the statement after close returns an error.
+
+A driver can implement `PrepareDriver`, a `Driver` that adds
+`prepare(query) !PreparedStmt`, to provide real prepared statements. SQLite does.
+Drivers without it remain fully usable: their `Stmt` operations call
+`exec_param_many` on each checkout, so nothing is cached and the driver prepares
+the query for every execution. Prepared handles belong to their physical
+connection and are released before that connection is discarded or closed. A
+`PrepareDriver`'s `reset()` must keep its prepared statements valid; the pool
+reuses them across checkouts.
 
 ## Shared transactions
 
