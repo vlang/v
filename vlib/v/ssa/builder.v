@@ -16911,7 +16911,7 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
 	b.emit_panic_check()
 	if b.call_never_returns(id, resolved_name, is_c_call) {
-		b.emit0(.unreachable, b.void_type)
+		b.end_never_returning_call()
 	}
 	return b.fixed_array_storage(result)
 }
@@ -19429,7 +19429,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				if substr_id := b.runtime_fn_lookup(substr_name) {
 					// `string.substr` checks the bounds itself.
 					substr_ref := b.m.add_value(.func_ref, b.str_type, substr_name, substr_id)
-					return b.emit4(.call, b.str_type, substr_ref, base, start, end)
+					sliced := b.emit4(.call, b.str_type, substr_ref, base, start, end)
+					b.emit_panic_check()
+					return sliced
 				}
 			}
 			if checked {
@@ -19444,7 +19446,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			b.emit_slice_bounds_check(start, end, container_len)
 		}
 		fn_ref := b.m.add_value(.func_ref, b.array_type, 'array_slice', b.runtime_fn_id('array_slice'))
-		return b.emit4(.call, b.array_type, fn_ref, base, start, end)
+		sliced := b.emit4(.call, b.array_type, fn_ref, base, start, end)
+		b.emit_panic_check()
+		return sliced
 	}
 	if node.children_count < 2 {
 		return b.m.get_or_add_const(b.i64_type, '0')

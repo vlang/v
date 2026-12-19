@@ -137,3 +137,102 @@ fn main() {
 	}
 	assert cleared, 'the cleanup must clear the panic flag before the deferred blocks call functions'
 }
+
+fn test_panic_in_deferred_body_returns_to_the_caller() {
+	m := build_panic_fixture('defer_panic', 'module main
+fn r() {
+    defer {
+        if m := recover() { println(m) }
+    }
+}
+fn closer() int {
+    defer {
+        panic("close failed")
+    }
+    println("working")
+    return 1
+}
+fn main() {
+    r()
+    println(closer())
+    defer {
+        panic("main defer")
+    }
+}
+',
+		['main', 'r', 'closer', 'recover'])
+	closer := m.func_named('closer')
+	assert !m.calls_then_unreachable(closer, 'panic'), 'a panic in a deferred body must not run into a trap when the panic stub returns'
+	mut returns := false
+	for block_id in closer.blocks {
+		instrs := m.blocks[block_id].instrs
+		for i, value_id in instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op == .call && instr.operands.len > 0
+				&& m.values[instr.operands[0]].name == 'panic' {
+				assert i + 1 < instrs.len
+				next := m.instrs[m.values[instrs[i + 1]].index]
+				assert next.op == .ret, 'the panic call in the deferred body is followed by ${next.op}'
+				returns = true
+			}
+		}
+	}
+	assert returns, 'closer has no panic call'
+	// main has no caller: the panic in its deferred body exits the program.
+	main_fn := m.func_named('main')
+	mut exits := false
+	for block_id in main_fn.blocks {
+		mut panicked := false
+		for value_id in m.blocks[block_id].instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op != .call || instr.operands.len == 0 {
+				continue
+			}
+			callee := m.values[instr.operands[0]].name
+			if callee == 'panic' {
+				panicked = true
+			} else if panicked && callee == 'exit' {
+				exits = true
+			}
+		}
+	}
+	assert exits, 'a panic in the deferred body of main must exit, not trap'
+}
+
+// has_panic_check_after reports whether a call of `callee` in `func` is the
+// last instruction before the load of the panic flag that checks it.
+fn (m &Module) has_panic_check_after(func Function, callee string) bool {
+	for block_id in func.blocks {
+		instrs := m.blocks[block_id].instrs
+		for i, value_id in instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op != .call || instr.operands.len == 0
+				|| m.values[instr.operands[0]].name != callee || i + 1 >= instrs.len {
+				continue
+			}
+			next := m.instrs[m.values[instrs[i + 1]].index]
+			if next.op == .load && m.values[next.operands[0]].name == panic_active_global {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+fn test_slice_calls_check_for_a_panic() {
+	m := build_panic_fixture('slice_check', 'module main
+fn r() {
+    defer {
+        if m := recover() { println(m) }
+    }
+}
+fn main() {
+    r()
+    a := [1, 2, 3]
+    j := 1
+    println(a[2..j])
+}
+',
+		['main', 'r', 'recover'])
+	assert m.has_panic_check_after(m.func_named('main'), 'array_slice'), 'a panic raised by array_slice must unwind right after the call'
+}

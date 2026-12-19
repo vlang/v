@@ -179,6 +179,14 @@ fn (mut b Builder) panic_cleanup() BlockID {
 		b.emit_fatal_panic()
 		b.cur_block = done
 	}
+	b.emit_zero_return()
+	b.cur_block = saved
+	return cleanup
+}
+
+// emit_zero_return ends the current block by returning the zero value of the
+// current function's result type.
+fn (mut b Builder) emit_zero_return() {
 	ret_type := b.m.funcs[b.cur_func].typ
 	if ret_type == b.void_type {
 		b.emit0(.ret, b.void_type)
@@ -186,8 +194,30 @@ fn (mut b Builder) panic_cleanup() BlockID {
 		zero := b.default_value_for_type(ret_type)
 		b.emit1(.ret, b.void_type, zero)
 	}
-	b.cur_block = saved
-	return cleanup
+}
+
+// emit_deferred_panic_exit ends the current block of a deferred body after a
+// panic in it. A deferred body has no cleanup of its own, so the function
+// returns at once with the panic in flight, and the caller's check unwinds it
+// as the C backend does; in main, which has no caller, the panic is fatal.
+fn (mut b Builder) emit_deferred_panic_exit() {
+	if b.is_entry_function() {
+		b.emit_fatal_panic()
+	} else {
+		b.emit_zero_return()
+	}
+}
+
+// end_never_returning_call ends the current block after a call that never
+// returns. With recovery the panic stub returns; in a deferred body, where the
+// call has no panic check, the function leaves with the panic in flight
+// instead of running into the trap.
+fn (mut b Builder) end_never_returning_call() {
+	if b.panic_recovery_enabled() && b.defer_emission_depth > 0 {
+		b.emit_deferred_panic_exit()
+		return
+	}
+	b.emit0(.unreachable, b.void_type)
 }
 
 // emit_fatal_panic ends the current block by printing the recorded panic
@@ -211,7 +241,7 @@ fn (mut b Builder) emit_fatal_panic() {
 // of the panic stub (bounds checks, division by zero, thread errors), which
 // returns when recovery is enabled. The block unwinds to the function's
 // cleanup like a panic in a called function; inside a deferred block, which
-// has no cleanup of its own, the panic is fatal.
+// has no cleanup of its own, the function returns with the panic in flight.
 fn (mut b Builder) end_internal_panic(block BlockID) {
 	if !b.panic_recovery_enabled() {
 		b.block_instr0(.unreachable, block, b.void_type)
@@ -224,7 +254,7 @@ fn (mut b Builder) end_internal_panic(block BlockID) {
 	}
 	saved := b.cur_block
 	b.cur_block = block
-	b.emit_fatal_panic()
+	b.emit_deferred_panic_exit()
 	b.cur_block = saved
 }
 
