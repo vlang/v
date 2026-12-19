@@ -1319,7 +1319,9 @@ To use a format specifier, follow this pattern:
   `0` as the padding character instead of the default `space` character, and `+` to show
   the sign of decimal integers and floats with a width or precision.
   The `+` flag may be combined with `-` and `0` in any order; left alignment uses trailing
-  spaces even when `0` is also present. Binary interpolation (`b`) rejects the `+` flag.
+  spaces even when `0` is also present. Binary (`b`), octal (`o`), and hexadecimal (`x`, `X`)
+  interpolation reject the `+` flag. Omit `+` to keep the specified base, as in `${value:06x}`.
+  For signed decimal formatting, use `d` with `+`, as in `${value:+06d}`.
   > **Note**
   >
   > V does not currently support the use of `'` or `#` as format flags.
@@ -1467,9 +1469,18 @@ assert `\xe2\x98\x85`.bytes() == [u8(0xe2), 0x98, 0x85]
 assert `\342\230\205`.bytes() == [u8(0xe2), 0x98, 0x85]
 ```
 
-Note that `rune` literals use the same escape syntax as strings, but they can only hold one unicode
-character. Therefore, if your code does not specify a single Unicode character, you will receive an
-error at compile time.
+A `rune` literal must decode to one Unicode character. In a rune, `\e` decodes to
+U+001B. An ordinary V string preserves `\e` as a backslash followed by `e`. C string
+literals pass `\e` through to the C compiler, where it is an extension. Use `\x1b`
+for a portable escape byte in V strings and C strings.
+
+```v
+assert '\e'.bytes() == [u8(92), 101]
+assert `\e` == `\x1b`
+assert '\x1b'[0] == 27
+text := c'\x1b'
+assert unsafe { text[0] } == 27
+```
 
 Also remember that strings are indexed as bytes, not runes, so beware:
 
@@ -2330,6 +2341,27 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
+Field updates through nested maps, such as `m[outer][inner].count = 21`, `+=`, and `++`,
+also update the stored entries. A missing outer key first gets an empty inner map. Reads such as
+`m[outer][inner].count` do not insert keys.
+
+```v
+struct Counter {
+mut:
+	count int
+}
+
+fn main() {
+	mut counters := map[string]map[string]Counter{}
+	counters['group']['item'].count = 21
+	counters['other']['item'].count++
+	assert counters['group']['item'].count == 21
+	assert counters['other']['item'].count == 1
+	assert counters['missing']['item'].count == 0
+	assert 'missing' !in counters
+}
+```
+
 Internal map methods, such as `get`, are private and cannot be passed as function values.
 Use indexing (`m[key]`) and the public map operations to access entries.
 
@@ -5050,6 +5082,11 @@ Besides package metadata, `v.mod` also acts as a relative module anchor:
 V prepends the folder containing `v.mod` to the module lookup path, so
 files beside or below it can import sibling modules under the same tree.
 
+When two modules each have a child directory named `leaf`, a bare `import leaf`
+in either parent can resolve to its own child. A `leaf` module at the project
+root takes precedence. You can also import a particular child by its qualified
+path, such as `import west.leaf`.
+
 To keep module lookup inside a project, place an empty `.v.mod.stop` file in
 its root. When V walks upward from a source file, it searches that directory
 but not its parents. The marker also prevents V from selecting a `v.mod` above
@@ -5161,6 +5198,9 @@ parameter whose alias has the same name as its underlying type in another module
 
 Enum aliases stored in struct fields support `.str()` and interpolation using the enum's value name.
 Aliases also inherit custom `.str()` methods, including after unwrapping an optional alias value.
+
+A function can return the address of a local map as a pointer type or a pointer alias.
+On the C backend, the map header remains valid after the function returns in either case.
 
 Numeric aliases use ordinary conversions for initialization:
 
@@ -7611,6 +7651,9 @@ fn test_atoi() ! {
 	assert strconv.atoi('one')! == 1 // test will fail
 }
 ```
+
+On the C backend, if an option-returning test propagates a Result with `!`,
+the test failure includes the Result's error message.
 
 ### Running tests
 
@@ -10399,6 +10442,11 @@ serializers for any data format. V has compile time `if` and `for` constructs:
 Comptime type expressions expose metadata through fields like `.idx`, `.typ`,
 `.unaliased_typ`, `.indirections`, `.key_type`, `.value_type`, `.element_type`,
 `.pointee_type`, `.payload_type`, and `.variant_types`.
+
+A generic type's `.pointee_type` can appear on either side of a `$if` type comparison
+or as the subject of a `$match`. It removes one pointer level. The pointee of
+`&&int` is `&int`, the pointee of `&?int` is `?int`, and the pointee of `?&int`
+is `int`.
 
 ```v
 fn zero_payload[T](x ?T) T {

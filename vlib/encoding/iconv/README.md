@@ -14,7 +14,8 @@
 
 Use an encoding name supported by the system, such as `UTF-8` or
 `ISO-8859-1`. For UTF-16 and UTF-32, specify the byte order explicitly,
-for example `UTF-16LE` or `UTF-32BE`.
+for example `UTF-16LE` or `UTF-32BE`. A name made only of digits, such as
+`1252`, names that code page on every platform (`CP1252`).
 
 ```v
 import encoding.iconv

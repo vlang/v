@@ -32,7 +32,7 @@ const salts = [
 
 fn (b &BloomFilter[T]) free() {
 	unsafe {
-		free(b.table)
+		b.table.free()
 	}
 }
 

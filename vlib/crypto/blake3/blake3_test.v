@@ -494,6 +494,21 @@ fn test_various_test_cases() {
 	}
 }
 
+fn test_keyed_hash_rejects_wrong_key_length() {
+	for bad_len in [0, 1, 31, 33] {
+		if _ := Digest.new_keyed_hash([]u8{len: bad_len}) {
+			assert false, 'new_keyed_hash accepted a ${bad_len}-byte key'
+		} else {
+			assert err.msg().contains('must be ${key_length} bytes')
+		}
+	}
+	if _ := Digest.new_keyed_hash([]u8{len: key_length}) {
+		assert true
+	} else {
+		assert false, 'new_keyed_hash rejected a ${key_length}-byte key: ${err}'
+	}
+}
+
 // The one-shot keyed and derive-key wrappers must agree with the same official
 // vectors that the streaming test above uses.
 fn test_one_shot_keyed_and_derive_key() {

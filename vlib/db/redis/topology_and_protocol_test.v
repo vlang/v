@@ -375,6 +375,49 @@ fn test_resp3_array_preserves_null_and_empty_bulk_string() {
 	assert db.read_response()! as string == 'OK'
 }
 
+fn test_resp3_attribute_frame_is_consumed_before_the_reply() {
+	// The attribute annotates the reply, so the reply itself must still be returned
+	// and the stream must stay in sync for the next read.
+	mut db := protocol_db_with_response('|1\r\n$3\r\nttl\r\n:60\r\n+PONG\r\n+OK\r\n', 3)!
+	defer { db.close() or {} }
+	assert db.read_response()! as string == 'PONG'
+	assert db.read_response()! as string == 'OK'
+}
+
+fn test_resp3_nested_attribute_frames_are_consumed() {
+	// The outer attribute's value is itself an attribute annotated reply (:42);
+	// the outer attribute then annotates :7, which is what the caller receives.
+	mut db := protocol_db_with_response('|1\r\n$1\r\na\r\n|1\r\n$1\r\nb\r\n:1\r\n:42\r\n:7\r\n', 3)!
+	defer { db.close() or {} }
+	assert db.read_response()! as i64 == 7
+}
+
+fn test_resp3_attribute_value_can_be_an_aggregate() {
+	mut db := protocol_db_with_response('|1\r\n$1\r\na\r\n*2\r\n:1\r\n:2\r\n$3\r\nfoo\r\n', 3)!
+	defer { db.close() or {} }
+	assert (db.read_response()! as []u8).bytestr() == 'foo'
+}
+
+fn test_resp3_attribute_before_error_reply() {
+	mut db := protocol_db_with_response('|0\r\n-ERR boom\r\n', 3)!
+	defer { db.close() or {} }
+	db.read_response() or {
+		assert err is CommandError
+		return
+	}
+	assert false, 'error reply behind an attribute was not reported'
+}
+
+fn test_resp3_attribute_is_rejected_in_resp2_mode() {
+	mut db := protocol_db_with_response('|0\r\n+PONG\r\n', 2)!
+	defer { db.close() or {} }
+	db.read_response() or {
+		assert err is ProtocolError
+		return
+	}
+	assert false, 'RESP3 attribute frame was accepted in RESP2 mode'
+}
+
 fn test_resp3_null_requires_crlf_terminator() {
 	for frame in ['_x\r\n', '_\r'] {
 		mut db := protocol_db_with_response(frame, 3)!

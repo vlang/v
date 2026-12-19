@@ -281,3 +281,14 @@ fn test_lwweset_merge() {
 	s2.merge(&s1)
 	assert s1 == s2
 }
+
+fn test_gcounter_rejects_negative_increment() {
+	mut counter := new_gcounter_with_id('node_a')
+	counter.increment_value(2)
+	defer {
+		message := recover() or { panic('expected negative increment panic') }
+		assert message == 'cannot decrement a GCounter'
+		assert counter.value() == 2
+	}
+	counter.increment_value(-1)
+}

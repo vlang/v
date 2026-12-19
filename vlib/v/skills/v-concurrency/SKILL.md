@@ -313,7 +313,7 @@ The command and API examples are exercised by
 
 ## Coroutines with -use-coroutines
 
-With `-use-coroutines` (hosted macOS/Linux C backend, `-gc none`), a detached
+With `-use-coroutines` (hosted macOS/Linux/Windows C backend, `-gc none`), a detached
 `go` queues work on the main thread's local scheduler. Drive that scheduler with
 `coroutines.sleep()` from the main function. `spawn` and joinable `go` handles
 still use native threads. Plain `net` socket waits yield to the scheduler;

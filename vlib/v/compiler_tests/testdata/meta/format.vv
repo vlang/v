@@ -31,7 +31,7 @@ fn formatted_values() []string {
 		'${unsigned:020u}|${unsigned:x}|${unsigned:016X}|${unsigned:b}|${unsigned:o}',
 		'${narrow:04u}|${narrow:04x}|${narrow:08b}|${narrow:04o}',
 		'${value:+06d}|${value:-06d}|${value:08x}|${value:-8x}',
-		'${value:+06x}',
+		'${value:06x}|${value:06o}',
 		'${letter:c}|${letter:4c}|${letter:-4c}',
 		'[${text:7s}][${text:-7s}]',
 		'[${text:2r}][${text:2R}]',

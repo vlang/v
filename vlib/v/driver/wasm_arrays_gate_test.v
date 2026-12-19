@@ -9,8 +9,8 @@ import v.transform
 import v.types
 
 // The wasm backend lowers dynamic arrays of primitive and string elements, so the
-// driver gate must admit them while still rejecting maps, structs, fixed
-// arrays and nested arrays. A rejection here is a hard error before any wasm
+// driver gate must admit them while still rejecting the maps, structs, fixed
+// arrays and nested arrays it has no lowering for. A rejection here is a hard error before any wasm
 // is emitted; an admission it should not make would miscompile silently
 // instead, so both directions are pinned.
 fn wasm_gate_check(src string) string {
@@ -69,14 +69,24 @@ fn test_wasm_gate_admits_structs_with_supported_fields() {
 	assert wasm_gate_check('module main\nstruct Leaf {\n\tid int\n}\nstruct P {\n\tleaf &Leaf\n\tn    int\n}\nfn main() {\n\tp := P{\n\t\tleaf: unsafe { nil }\n\t\tn:    2\n\t}\n\tprintln(p.n)\n}\n') == ''
 }
 
-fn test_wasm_gate_rejects_maps_structs_fixed_nested() {
-	map_msg := wasm_gate_check("module main\nfn main() {\n\tm := {'a': 1}\n\tprintln(m)\n}\n")
-	assert map_msg.contains('does not support type')
+// Maps with scalar or string keys (41f336e9fb) and fixed arrays of primitive
+// elements (eb82ef367d) lower in the wasm backend, so the gate admits them,
+// including as struct fields.
+fn test_wasm_gate_admits_supported_maps_and_fixed_arrays() {
+	assert wasm_gate_check("module main\nfn main() {\n\tm := {'a': 1}\n\tprintln(m.len)\n}\n") == ''
+	assert wasm_gate_check('module main\nstruct P {\n\tm map[string]int\n}\nfn main() {\n\tp := P{}\n\tprintln(p.m.len)\n}\n') == ''
+	assert wasm_gate_check('module main\nfn main() {\n\ta := [2]int[1, 2]\n\tprintln(a[0])\n}\n') == ''
+}
+
+fn test_wasm_gate_rejects_unsupported_maps_structs_fixed_nested() {
+	// Map-valued maps have no wasm lowering for assignment through them.
+	map_msg := wasm_gate_check("module main\nfn main() {\n\tm := {'a': {'b': 1}}\n\tprintln(m.len)\n}\n")
+	assert map_msg.contains('does not support type'), map_msg
 	// A struct field the backend cannot lower keeps the whole literal
 	// rejected: admitting it would silently miscompile the field copy.
-	bad_field := wasm_gate_check('module main\nstruct P {\n\tm map[string]int\n}\nfn main() {\n\tp := P{}\n\tprintln(p.m)\n}\n')
+	bad_field := wasm_gate_check('module main\nstruct P {\n\tm map[string]map[string]int\n}\nfn main() {\n\tp := P{}\n\tprintln(p.m.len)\n}\n')
 	assert bad_field.contains('does not support type'), bad_field
-	fixed_msg := wasm_gate_check('module main\nfn main() {\n\ta := [2]int[1, 2]\n\tprintln(a[0])\n}\n')
+	fixed_msg := wasm_gate_check('module main\nfn main() {\n\ta := [2][]int{}\n\tprintln(a.len)\n}\n')
 	assert fixed_msg.contains('does not support type'), fixed_msg
 	nested_msg := wasm_gate_check('module main\nfn main() {\n\tm := [[1, 2], [3]]\n\tprintln(m[0][0])\n}\n')
 	assert nested_msg.contains('does not support type')
