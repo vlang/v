@@ -1037,9 +1037,17 @@ fn (mut p Parser) vsh_implicit_os_import(ids []flat.NodeId) ?flat.NodeId {
 fn (mut p Parser) collect_formatter_comments(file &token.File, source string) {
 	mut s := scanner.new_scanner(p.prefs, .scan_comments)
 	s.init(file, source)
+	mut attr_depth := 0
 	for {
 		tok := s.scan()
-		if tok == .comment {
+		if tok == .attribute || (tok == .lsbr && attr_depth > 0) {
+			attr_depth++
+		} else if tok == .rsbr && attr_depth > 0 {
+			attr_depth--
+		}
+		// Attribute array arguments retain their source, including comments.
+		// Collecting them again would print another copy above the declaration.
+		if tok == .comment && attr_depth < 2 {
 			p.a.comments << flat.Comment{
 				text: s.lit.replace('\r\n', '\n').trim_right('\r')
 				pos:  token.new_span(p.cur_file_id, s.pos, s.offset)
