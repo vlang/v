@@ -88,6 +88,9 @@ fn (mut g Generator) map_lookup(table Value, id flat.NodeId, mut state State) !V
 
 fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 { return g.failure(node, 'expected a map membership test') }
+	if g.a.child_node(node, 1).kind == .array_literal {
+		return g.literal_membership(node, mut state)
+	}
 	// Membership in an unmodeled map or array is a fresh Boolean; the key is
 	// still checked.
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
@@ -150,4 +153,34 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 	if entries.len > max_map_entries { return g.failure(node, 'map write budget exceeded') }
 	length := g.define('(ite ${condition} ${left.length} ${right.length})', .integer)
 	return Value{ ...original, entries: entries, length: length.term }
+}
+
+// literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
+// Like `||`, V stops at the first match, so an element is only evaluated when
+// no earlier one matched. An enum shorthand such as `.ok` takes `x`'s enum.
+fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
+	needle := g.expression(g.a.child(node, 0), mut state)!
+	if !needle.typ.is_scalar() {
+		return g.failure(node, 'membership in an array literal requires a scalar value')
+	}
+	literal := g.a.child_node(node, 1)
+	mut matched := 'false'
+	for id in g.a.children_of(literal) {
+		if g.contains_call(id) {
+			return g.failure(node, 'membership in an array literal with calls is unsupported')
+		}
+		mut element_state := State{
+			bindings: state.bindings.clone()
+			path:     g.path_and(state.path, negate(matched))
+		}
+		element := g.expecting_enum(id, needle.enum_name, mut element_state)!
+		equal := g.binary(node, .eq, needle, element, mut element_state)!
+		// Facts of this element hold when it was evaluated.
+		state.path = g.path_and(state.path, '(or ${matched} ${element_state.path})')
+		matched = g.define('(or ${matched} ${equal.term})', .boolean).term
+	}
+	return Value{
+		typ:  .boolean
+		term: matched
+	}
 }

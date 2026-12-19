@@ -678,3 +678,12 @@ fn (g &Generator) is_plain_default(id flat.NodeId) bool {
 		}
 	}
 }
+
+// is_c_global reports whether `id` is `C.name`, a C global, constant or macro.
+fn (g &Generator) is_c_global(id flat.NodeId, state State) bool {
+	node := g.a.node(id)
+	if node.kind != .selector || node.children_count != 1 { return false }
+	owner := g.a.child_node(node, 0)
+	return owner.kind == .ident && owner.value == 'C' && owner.children_count == 0
+		&& 'C' !in state.bindings
+}
