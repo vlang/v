@@ -7,6 +7,7 @@ import text.shape
 fn C.text_heap_start()
 fn C.text_heap_stop() int
 fn C.text_heap_allocation_count() int
+fn C.text_heap_keep(system voidptr)
 
 const ownership_font_path = @VMODROOT + '/examples/assets/fonts/RobotoMono-Regular.ttf'
 
@@ -28,6 +29,7 @@ fn rasterize_and_measure(f &shape.Font, gid u16) int {
 // glyf table for every glyph.
 fn test_rasterize_and_box_release_their_scratch_under_ownership() {
 	mut ts := text.new_text_system()
+	C.text_heap_keep(ts)
 	f := ts.load_font(ownership_font_path) or { panic(err) }
 	gid := f.face.glyph_index(`g`)
 	assert gid != 0
@@ -53,6 +55,7 @@ fn layout_once(mut ts text.TextSystem) int {
 
 fn test_layout_releases_its_scratch_under_ownership() {
 	mut ts := text.new_text_system()
+	C.text_heap_keep(ts)
 	assert layout_once(mut ts) == 28
 	C.text_heap_start()
 	assert layout_once(mut ts) == 28

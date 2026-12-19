@@ -262,6 +262,7 @@ mut:
 	owned_var_types                  flat.TypeTextBindings
 	moved_vars                       map[string]MovedVar
 	borrowed_vars                    map[string][]BorrowInfo
+	thread_borrows                   map[string][]ThreadHandleBorrow
 	ownership_fns                    map[string]bool
 	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
@@ -482,6 +483,7 @@ fn new_ownership_state() &OwnershipState {
 		owned_var_types:                  flat.TypeTextBindings{}
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
+		thread_borrows:                   map[string][]ThreadHandleBorrow{}
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
 		fresh_string_returns:             map[string]bool{}
@@ -1972,6 +1974,7 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 		mut st := tc.ownership_state()
 		frame = st.scope_frames.pop()
 	}
+	tc.ownership_check_thread_scope_exit(frame)
 	if frame.is_fn_scope {
 		entries := fn_entries
 		if entries.len > 0 {
@@ -2064,6 +2067,15 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// scope-drop slot. Counting them shifts every later lexical scope.
 		return
 	}
+	if scope_node.kind == .block && scope_node.value == 'comma_exprs'
+		&& tc.ownership_comma_exprs_is_inline_value_list(frame.scope_id) {
+		// The values of a multi-value `if` branch (`x, y`) are flattened into the
+		// branch by the transformer, and `a, b` in an `or` block of a multi-value
+		// assignment is a value list; cgen emits no block for either, so they do not
+		// consume a codegen scope-drop slot. A multi-value `match` branch keeps them
+		// in their own block.
+		return
+	}
 	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
 		// The root defer block is emitted inline by cgen each time the defer runs. It
 		// does not consume a scope-drop slot; nested blocks still do.
@@ -2088,6 +2100,18 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		st.drop_at_scope_exit['${frame.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
 		tc.ownership_note_drop_types(frame.cur_fn, entries)
 	}
+}
+
+// ownership_comma_exprs_is_inline_value_list reports whether the `comma_exprs`
+// block `id` holds the values of an `if` branch or of an `or { x, y }` fallback,
+// which are emitted inline without a block of their own.
+fn (tc &TypeChecker) ownership_comma_exprs_is_inline_value_list(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .block {
+		return false
+	}
+	parent_kind := tc.direct_parent_kind(parent_id)
+	return parent_kind == .if_expr || parent_kind == .or_expr
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEntry {
@@ -8924,6 +8948,8 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_captures(node flat.Node, fn
 		if target := tc.ownership_state().pointer_index_aliases[child.value] {
 			pointer_aliases[child.value] = target
 		}
+		// A captured thread handle is copied into the closure, which joins it.
+		tc.ownership_release_captured_thread_handle(child.value)
 		captures << tc.ownership_consume_fn_literal_capture(child.value, fn_name, child_id)
 	}
 	return captures, pointer_aliases
@@ -10834,7 +10860,8 @@ fn (mut tc TypeChecker) ownership_clear_branch_overwritten_owned(group Ownership
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, _node flat.Node) {
+fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, node flat.Node) {
+	tc.ownership_release_passed_thread_handle(id, node)
 	if tc.ownership_effects_disabled() {
 		return
 	}
@@ -10919,7 +10946,10 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_note_decl(lhs_name)
-	if tc.autofree_mode && tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
+	if tc.ownership_checks_threads() {
+		tc.ownership_record_thread_handle(lhs_name, lhs_id, rhs_id)
+	}
+	if tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
 		mut static_st := tc.ownership_state()
 		static_st.autofree_static_locals['${static_st.cur_fn}\x01${lhs_name}'] = true
 	}
@@ -11412,6 +11442,10 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 					&& tc.ownership_type_is_owned(rhs_type.types[i]) {
 					tc.ownership_clone_retained_tuple_projection(value_id, lhs_ids, assign_id)
 				}
+				if tc.autofree_mode && !is_decl && i < lhs_ids.len && i < rhs_type.types.len {
+					tc.ownership_clone_multi_assign_named_value(value_id, lhs_ids, i,
+						rhs_type.types[i])
+				}
 				if track_slots && i < rhs_type.types.len
 					&& tc.ownership_type_requires_destruction(rhs_type.types[i]) {
 					// A named fallback or a call returning it retains its source storage.
@@ -11550,6 +11584,36 @@ fn (mut tc TypeChecker) ownership_after_multi_return_assign_impl(lhs_ids []flat.
 			tc.ownership_mark_owned(name, rhs_type.types[i], assign_id)
 		}
 	}
+}
+
+// ownership_clone_multi_assign_named_value copies a named branch value of a multi-value
+// reassignment (`x, y = if c { p := ...; p, q } else { ... }`). The named local keeps its
+// own cleanup, at the end of its branch or scope, so the target must not share its storage.
+// A value naming one of the targets keeps the existing move bookkeeping, as in a swap.
+fn (mut tc TypeChecker) ownership_clone_multi_assign_named_value(value_id flat.NodeId, lhs_ids []flat.NodeId, idx int, typ Type) {
+	lhs_name := tc.ownership_lhs_name(lhs_ids[idx])
+	if lhs_name.len == 0 || lhs_name == '_' || !tc.ownership_type_requires_destruction(typ) {
+		return
+	}
+	name := tc.ownership_expr_ident_name(value_id)
+	if name.len == 0 {
+		return
+	}
+	for lhs_id in lhs_ids {
+		target := tc.ownership_lhs_name(lhs_id)
+		if target.len > 0 && ownership_storage_keys_overlap(name, target) {
+			return
+		}
+	}
+	if action := tc.ownership.borrowed_projection_actions[int(value_id)] {
+		if action != .not_borrowed {
+			return
+		}
+	}
+	if tc.ownership_borrowed_copy_missing_clone(value_id, typ) != none {
+		return
+	}
+	tc.ownership_state().borrowed_projection_actions[int(value_id)] = .clone_value
 }
 
 // An owned tuple binding must not share a field with an aggregate that is still dropped.
@@ -15267,6 +15331,7 @@ fn (tc &TypeChecker) ownership_array_call_borrows_inputs(node flat.Node, info Ca
 }
 
 fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, info CallInfo) {
+	tc.ownership_clear_waited_thread_handle(node)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
 		return
 	}

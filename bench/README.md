@@ -94,3 +94,38 @@ Average key generation time:   9 µs
 Average sign time:            11 µs
 Average verify time:          30 µs
 ```
+
+## ASCII string word ops (is_pure_ascii, to_lower_ascii, to_upper_ascii)
+
+Compares the 64-bit word-at-a-time (SWAR) implementations of `is_pure_ascii`,
+`to_lower_ascii` and `to_upper_ascii` against scalar references of the previous
+byte loops, on 1MB strings alternated between two inputs over 100 rounds.
+Measured on Windows 11 x64 with gcc -O3; timing uses `time.sys_mono_now()`
+because Windows `time.ticks()` is quantized to ~15.6 ms.
+
+```
+v -prod -cc gcc -cflags -fno-lto -o bench_ascii_swar.exe bench/bench_ascii_swar.v
+./bench_ascii_swar.exe
+```
+
+```
+is_pure_ascii, 1MB x 100 (pure vs non-ASCII in last byte):
+scalar                       77.69 ms  (acc 50)
+string.is_pure_ascii         20.44 ms  (acc 50)
+  speedup vs scalar: 3.80x
+
+to_lower_ascii, 1MB x 100 (base vs uppercased):
+scalar                       57.32 ms  (acc 104869200)
+string.to_lower_ascii        41.13 ms  (acc 104869200)
+  speedup vs scalar: 1.39x
+
+to_upper_ascii, 1MB x 100 (base vs uppercased):
+scalar                       49.47 ms  (acc 104866000)
+string.to_upper_ascii        37.90 ms  (acc 104866000)
+  speedup vs scalar: 1.31x
+```
+
+The word scan gives ~3.8x on `is_pure_ascii`, but only ~1.3x on the case folds,
+because gcc auto-vectorizes the scalar byte loops. With tcc the word paths
+measure 1.6-1.8x; the word loop is gated to `-prod` or tcc builds because
+unoptimized gcc is faster with the byte loop.

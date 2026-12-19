@@ -271,6 +271,34 @@ orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
 ```
 
+#### ORSWOT[T] (Observed-Remove Set Without Tombstones)
+An add-wins observed-remove set backed by a `DottedVersionVector` causal
+context and active dots per element. `add(elem)` creates a fresh dot for this
+replica and returns it; `add_with_dot(elem, dot)` applies an explicit fresh dot
+and ignores zero or already-observed dots; `remove(elem)` deletes active dots
+while the context remembers that they were observed, so stale replicas cannot
+resurrect removed elements. `lookup(elem)` / `contains(elem)` report membership,
+`elements()`, `len()`, `is_empty()`, and `dots(elem)` inspect the active state.
+`merge(other)` keeps dots active on both replicas plus unobserved concurrent
+additions and is commutative, associative, and idempotent.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_orswot_with_id[string]('node_a')
+mut b := crdt.new_orswot_with_id[string]('node_b')
+
+a.add('doc')
+b.add('doc') // concurrent add on another replica
+a.merge(&b)
+println(a.lookup('doc')) // true
+println(a.dots('doc').len) // 2
+
+a.remove('doc')
+b.merge(&a)
+println(b.lookup('doc')) // false
+```
+
 ### Maps
 
 #### LWWMap[K, V] (Last-Write-Wins Map)

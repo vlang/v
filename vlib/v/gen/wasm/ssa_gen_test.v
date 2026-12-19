@@ -452,6 +452,38 @@ assert.ok(Number.isNaN(e.frem64(1, 0)));
 ')
 }
 
+fn test_ssa_wasm_const_array_element_width() {
+	dir := ssa_wasm_test_dir('const_array')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('const_array_${production}', '
+const table = [u64(0xdc9f96fd1e7ec180), u64(0x0103e29f5c2b18be)]
+
+pub fn first() u64 {
+	return table[0]
+}
+
+pub fn second() u64 {
+	return table[1]
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'first':  'first'
+			'second': 'second'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'const_array_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+assert.equal(BigInt.asUintN(64, e.first()), 15897591223523656064n);
+assert.equal(BigInt.asUintN(64, e.second()), 73151193042065598n);
+')
+}
+
 fn test_ssa_wasm_interface_dispatch() {
 	dir := ssa_wasm_test_dir('interface')
 	defer { os.rmdir_all(dir) or {} }

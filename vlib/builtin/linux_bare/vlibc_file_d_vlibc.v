@@ -75,6 +75,14 @@ $if !i386 {
 		return s, VlibcErrno.enoerror
 	}
 
+	// vlibc_symlink creates a symbolic link at link_name pointing to target.
+	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
+		// AT_FDCWD (-100) in the low 32 bits, as the kernel reads it.
+		_, e := vlibc_split(sys_call3(vlibc_sys_nr_symlinkat, u64(target.str), u64(0xffffff9c),
+			u64(link_name.str)))
+		return e
+	}
+
 	// vlibc_open opens a path with native flags and permissions subject to the process umask.
 	pub fn vlibc_open(path string, flags u64, mode u64) (i64, VlibcErrno) {
 		return vlibc_sys_openat(-100, path.str, flags, mode)
