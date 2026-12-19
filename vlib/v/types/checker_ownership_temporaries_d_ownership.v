@@ -1271,15 +1271,22 @@ pub fn (tc &TypeChecker) ownership_call_array_literal_borrows_elements(id flat.N
 	}
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind != .array_literal || node.children_count == 0 { return false }
+	mut has_ident := false
 	for i in 0 .. node.children_count {
 		element := tc.a.child(node, i)
-		if tc.a.node(tc.ownership_unwrap_expr(element)).kind != .ident
+		kind := tc.a.node(tc.ownership_unwrap_expr(element)).kind
+		// A string literal is static, so the array can borrow it too.
+		if kind == .string_literal && element_type is String {
+			continue
+		}
+		if kind != .ident
 			|| unalias_type(tc.resolve_type(element)).source_type_id() != element_type.source_type_id()
 			|| tc.ownership_expr_is_borrowed_projection(element) {
 			return false
 		}
+		has_ident = true
 	}
-	return true
+	return has_ident
 }
 
 // ownership_lowered_string_is_fresh handles calls introduced after source checking,
