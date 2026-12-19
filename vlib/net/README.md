@@ -85,10 +85,13 @@ fn main() {
 }
 ```
 
+On macOS, the system anchor certificates are read from the Keychain through
+the Security framework, so no `SSL_CERT_FILE` is needed there.
+
 On Windows, the mbedTLS/HTTP-3 path does not read the Windows certificate store
 yet: HTTP/1.1 and HTTP/2 use SChannel there, while HTTP/3 needs
-`SSL_CERT_FILE` or the opt-in fallback. Native CryptoAPI and macOS Keychain
-integration is follow-up work.
+`SSL_CERT_FILE` or the opt-in fallback. Native CryptoAPI integration is
+follow-up work.
 
 ## IPv4 subnets
 
