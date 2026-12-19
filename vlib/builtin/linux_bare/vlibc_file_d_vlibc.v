@@ -75,6 +75,19 @@ $if !i386 {
 		return s, VlibcErrno.enoerror
 	}
 
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		$if arm64 {
+			n, e := vlibc_split(sys_call4(vlibc_sys_nr_readlinkat, u64(0xffffff9c), u64(path.str),
+				u64(buf), u64(size)))
+			return int(n), e
+		} $else {
+			n, e := vlibc_split(sys_call3(vlibc_sys_nr_readlink, u64(path.str), u64(buf),
+				u64(size)))
+			return int(n), e
+		}
+	}
+
 	// vlibc_symlink creates a symbolic link at link_name pointing to target.
 	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
 		// AT_FDCWD (-100) in the low 32 bits, as the kernel reads it.

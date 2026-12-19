@@ -478,6 +478,13 @@ $if !i386 {
 		return vlibc_sys_close(fd)
 	}
 
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		rc, er := sys_call3(ob_nr_readlink, u64(path.str), u64(buf), u64(size))
+		n, e := bsd_split(rc, er)
+		return int(n), e
+	}
+
 	// vlibc_symlink creates a symbolic link at link_name pointing to target.
 	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
 		rc, er := sys_call2(ob_nr_symlink, u64(target.str), u64(link_name.str))
