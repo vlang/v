@@ -2460,14 +2460,51 @@ fn resend_test_pings(mut c QuicConn, space QuicPacketNumberSpace, n int, now u64
 }
 
 // resend_test_handshake gives `c` Handshake keys and has it send `data` as
-// its Handshake CRYPTO stream, in packet 0.
+// its Handshake CRYPTO stream, reassembling whatever number of packets the
+// bounded CRYPTO chunking produces.
 fn resend_test_handshake(mut c QuicConn, data []u8, now u64) !QuicPacketProtectionKeys {
 	keys := c.initial_keys_client
 	c.handshake_keys_client = keys
 	c.pending_handshake_crypto = data.clone()
 	sent := c.poll(none, now)!
-	assert resend_test_crypto(sent.outgoing[0], keys)![0].data == data
+	mut reassembled := []u8{}
+	for datagram in sent.outgoing {
+		for frame in resend_test_crypto(datagram, keys)! {
+			reassembled << frame.data
+		}
+	}
+	assert reassembled == data
 	return keys
+}
+
+// A Handshake CRYPTO message larger than one packet is split into bounded
+// CRYPTO frames that keep consecutive offsets, and every piece is recorded
+// for retransmission.
+fn test_large_handshake_crypto_is_split_into_bounded_packets() {
+	mut c := resend_test_dial()!
+	defer {
+		c.handshake.free()
+	}
+	keys := c.initial_keys_client
+	c.handshake_keys_client = keys
+	data := []u8{len: max_crypto_frame_data * 2 + 5, init: 0x5a}
+	c.pending_handshake_crypto = data.clone()
+	sent := c.poll(none, u64(1000))!
+	assert sent.outgoing.len == 3
+	mut reassembled := []u8{}
+	for datagram in sent.outgoing {
+		frames := resend_test_crypto(datagram, keys)!
+		assert frames.len == 1
+		// Independent of max_crypto_frame_data: the whole encoded frame
+		// (type + up to 8-byte offset + 2-byte length) must fit the packet
+		// payload bound.
+		assert frames[0].data.len + 11 <= max_control_frame_payload
+		assert frames[0].offset == u64(reassembled.len)
+		reassembled << frames[0].data
+	}
+	assert reassembled == data
+	assert c.handshake_crypto_send_offset == u64(data.len)
+	assert c.pending_handshake_crypto == none
 }
 
 // event_test_start returns a connection with one frame to repair in flight
@@ -2772,8 +2809,9 @@ fn test_handshake_crypto_is_sent_again() {
 	assert c.handshake_crypto_send_offset == u64('client-finished'.len)
 }
 
-// One lost frame larger than max_control_frame_payload goes out alone, with
-// no empty packet before it.
+// A lost CRYPTO chunk is sent again alone, at its original offset and size,
+// with no empty packet before it. The pending Handshake CRYPTO stream is now
+// chunked, so each sent frame is already within max_control_frame_payload.
 fn test_large_lost_crypto_is_one_packet() {
 	mut c := resend_test_dial()!
 	defer {
@@ -2785,7 +2823,11 @@ fn test_large_lost_crypto_is_one_packet() {
 	resend_test_ack(mut c, .handshake, 1, 3, 1000)
 	result := c.poll(none, 1000)!
 	assert result.outgoing.len == 1
-	assert resend_test_crypto(result.outgoing[0], keys)![0].data == data
+	resent := resend_test_crypto(result.outgoing[0], keys)!
+	assert resent.len == 1
+	assert resent[0].offset == 0
+	expected := data[..max_crypto_frame_data].clone()
+	assert resent[0].data == expected
 }
 
 // The PTO probe repeats an unacknowledged RETIRE_CONNECTION_ID, and never
