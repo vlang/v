@@ -268,6 +268,26 @@ fn (mut g Parser) packed_update(name string, base string, info flat.PackedArray)
 	if op != .assign {
 		g.write_line('VfpValue ${old} = vfp_read(${addr}, ${temporary}, ${info.bits});')
 	}
+	rhs := g.packed_update_value(info, op, old)!
+	g.write_line('vfp_write(${addr}, ${temporary}, ${info.bits}, ${rhs}); }')
+	g.consume_statement_end()
+}
+
+fn (mut g Parser) packed_scalar_update(target string, local FastcLocal) ! {
+	if !local.is_mut { return g.unsupported('assignment to an immutable local') }
+	elem := local.packed_elem
+	bits := int(flat.integer_width(flat.source_type_name(elem)))
+	info := flat.PackedArray{ elem: elem, bits: bits }
+	op := g.tok
+	g.next()
+	old := 'vfp_int((i64)(${target}), ${bits})'
+	rhs := g.packed_update_value(info, op, old)!
+	result := fastc_packed_word('(${rhs}).d[0]', info)
+	g.write_line('${target} = ${result};')
+	g.consume_statement_end()
+}
+
+fn (mut g Parser) packed_update_value(info flat.PackedArray, op token.Token, old string) !string {
 	mut rhs := if op in [.inc, .dec] {
 		'vfp_int(1, ${info.bits})'
 	} else if info.bits > 64 {
@@ -288,8 +308,7 @@ fn (mut g Parser) packed_update(name string, base string, info flat.PackedArray)
 		signed := flat.source_type_name(info.elem)[0] == `i`
 		rhs = 'vfp_op(${old}, ${rhs}, ${info.bits}, ${int(signed)}, ${operator})'
 	}
-	g.write_line('vfp_write(${addr}, ${temporary}, ${info.bits}, ${rhs}); }')
-	g.consume_statement_end()
+	return rhs
 }
 
 fn (mut g Parser) packed_atom() !FastcExpressionToken {
@@ -364,10 +383,45 @@ fn (mut g Parser) packed_atom() !FastcExpressionToken {
 // Reduce the innermost operations first so that each intermediate wraps before
 // a surrounding cast, comparison or operation of a different width.
 fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
+	// Scalar locals use ordinary C carriers. Restore their declared precision
+	// while processing operations on values copied out of a packed array.
+	for i, item in tokens {
+		if item.tok != .name || item.has_source() || (i > 0 && tokens[i - 1].tok == .dot) { continue }
+		local := g.locals[item.lit] or { continue }
+		if local.packed_elem == 0 { continue }
+		code := fastc_c_value_identifier(item.lit)
+		tokens[i] = FastcExpressionToken{
+			tok:    .name
+			lit:    code
+			source: unsafe { fastc_token_source(code) }
+			typ:    local.packed_elem
+		}
+	}
 	mut changed := false
 	for {
 		mut reduced := false
 		for i, item in tokens {
+			if item.tok == .bit_not || (item.tok == .minus && fastc_token_is_prefix_operator(tokens, i)) {
+				end := fastc_power_right_operand_end(tokens, i)
+				if end <= i + 1 { continue }
+				operand := fastc_strip_paren_tokens(tokens[i + 1..end])
+				typ := fastc_packed_scalar_type(operand)
+				if typ == 0 { continue }
+				bits := int(flat.integer_width(flat.source_type_name(typ)))
+				arg := g.render_raw_expression_tokens(operand) or { continue }
+				op := if item.tok == .bit_not { '~' } else { '-' }
+				code := fastc_packed_word('${op}((u64)(${arg}))', flat.PackedArray{ elem: typ, bits: bits })
+				tokens[i] = FastcExpressionToken{
+					tok:    .name
+					lit:    code
+					source: unsafe { fastc_token_source(code) }
+					typ:    typ
+				}
+				tokens.delete_many(i + 1, end - i - 1)
+				reduced = true
+				changed = true
+				break
+			}
 			if i == 0 || i + 1 >= tokens.len || !item.tok.is_infix()
 				|| fastc_token_is_prefix_operator(tokens, i) { continue }
 			op := fastc_packed_opcode(item.tok) or { continue }
@@ -425,6 +479,7 @@ fn (g &Parser) lower_packed_scalars(mut tokens []FastcExpressionToken) bool {
 		if item.typ == 0 || !item.has_source() { continue }
 		name := flat.source_type_name(item.typ)
 		if flat.is_custom_integer_name(name) && flat.integer_width(name) < 64 {
+			item.packed_elem = item.typ
 			item.typ = if name[0] == `u` { flat.source_type_u64 } else { flat.source_type_i64 }
 		}
 	}
@@ -460,7 +515,7 @@ fn (mut g Parser) packed_for(info flat.PackedArray, key string, value string) ! 
 		} else {
 			word := fastc_packed_word(read + '.d[0]', info)
 			g.write_line('i64 ${fastc_c_value_identifier(elem)} = ${word};')
-			g.locals[elem] = FastcLocal{ typ: flat.source_type_i64 }
+			g.locals[elem] = FastcLocal{ typ: flat.source_type_i64, packed_elem: info.elem }
 		}
 	}
 	_ = g.parse_loop_block_body()!

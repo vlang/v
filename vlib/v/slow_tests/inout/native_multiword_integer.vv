@@ -97,4 +97,10 @@ fn main() {
 	dividend = -9
 	dividend %= divisor
 	assert dividend == -1
+	compact_values := [3]u24{init: 3}
+	wide_values := [3]u65{init: 3}
+	for i in 0 .. 3 {
+		assert int(compact_values[i]) == 3
+		assert int(wide_values[i]) == 3
+	}
 }

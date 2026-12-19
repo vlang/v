@@ -1798,6 +1798,10 @@ fn (mut g Parser) parse_simple_statement() ! {
 				}
 			}
 		}
+		if g.source_has_packed && is_known_local && statement_local.packed_elem != 0
+			&& (g.tok in [.inc, .dec] || (g.tok.is_assignment() && g.tok != .decl_assign)) {
+			return g.packed_scalar_update(c_target, statement_local)
+		}
 		if g.source_has_packed && g.tok == .lsbr {
 			if info := g.packed_local(name) { return g.packed_update(name, c_target, info) }
 		}
@@ -3577,6 +3581,12 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 	mut expression := g.read_expression([token.Token.semicolon, token.Token.rcbr,
 		token.Token.attribute])!
 	g.expected_expression_type = previous_declaration_expected
+	packed_elem := if g.source_has_packed {
+		rhs := fastc_strip_paren_tokens(g.last_expression)
+		if rhs.len == 1 { rhs[0].packed_elem } else { u32(0) }
+	} else {
+		u32(0)
+	}
 	if g.selfhost && g.last_expression.len == 1 && g.last_expression[0].tok == .name
 		&& !g.last_expression[0].has_source() {
 		if local := g.locals[g.last_expression[0].lit] {
@@ -3742,6 +3752,7 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 		g.mono_functions[fn_signature_key] = signature
 	}
 	g.set_scoped_local(name, FastcLocal{
+		packed_elem:          packed_elem
 		is_mut:               is_mut
 		c_name:               local_c_name
 		typ:                  local_type_id

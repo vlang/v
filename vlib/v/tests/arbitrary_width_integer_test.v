@@ -364,3 +364,16 @@ fn test_float_compact_integer_conversions() {
 	assert f32(value) == 16777215.0
 	assert u24(f64(value)) == value
 }
+
+fn test_compact_integer_indices() {
+	index := u24(1)
+	mut dynamic := [11, 22, 33]
+	mut fixed := [3]int{}
+	mut packed := [3]u7{packed: true}
+	assert dynamic[index] == 22
+	dynamic[index] = 44
+	fixed[index] = dynamic[index]
+	packed[index] = 45
+	assert fixed[index] == 44
+	assert int(packed[index]) == 45
+}

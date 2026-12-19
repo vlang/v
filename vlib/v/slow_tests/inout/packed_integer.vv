@@ -73,6 +73,9 @@ fn main() {
 	wide[0] = u65(all_bits)
 	assert int(wide[0] >> 63) == 1
 	assert int(wide[0] >> 64) == 0
+	wide[0] = all_bits
+	assert int(wide[0] >> 63) == 1
+	assert int(wide[0] >> 64) == 0
 	wide[0] = 0
 	println(sizeof(wide))
 	println(int(wide[0]))
@@ -88,6 +91,21 @@ fn main() {
 	a[0] = 127
 	a[1] = 1
 	assert int(a[0] + 1) == 0
+	mut cell := a[0]
+	assert int(cell + 1) == 0
+	cell++
+	assert int(cell) == 0
+	cell -= 1
+	assert int(cell) == 127
+	cell += 2
+	assert int(cell) == 1
+	assert int(~a[0]) == 0
+	assert int(-a[0]) == 1
+	mut edge := [1]u7{packed: true}
+	edge[0] = 127
+	for item in edge {
+		assert int(item + 1) == 0
+	}
 	assert int(1 + a[0]) == 0
 	assert int(a[0] + a[1]) == 0
 	assert int((a[0] + 1) + u32(2)) == 2

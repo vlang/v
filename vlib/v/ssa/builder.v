@@ -13290,7 +13290,11 @@ fn (mut b Builder) build_fixed_array_init(node flat.Node) ValueID {
 		if child.kind == .field_init {
 			continue
 		}
-		value := b.coerce_numeric_value(b.build_expr(child_id), elem_type)
+		value := if b.is_multi_type(elem_type) {
+			b.multi_operand(child_id, elem_type)
+		} else {
+			b.coerce_numeric_value(b.build_expr(child_id), elem_type)
+		}
 		offset := b.m.get_or_add_const(b.i64_type, '${elem_index * actual_elem_size}')
 		slot_i8 := b.emit2(.get_element_ptr, ptr_i8, data, offset)
 		if nested_fixed {

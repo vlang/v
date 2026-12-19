@@ -20304,7 +20304,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
 							g.write(') + (')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write(')))')
 							return
 						}
@@ -20325,7 +20325,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						}
 						if accessor.len == 0 {
 							g.write(', ')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 						}
 						g.write('))')
 					} else {
@@ -20352,7 +20352,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							}
 							g.gen_expr(base_id)
 							g.write(', ')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
 							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
@@ -20362,7 +20362,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 								g.write('${helper}(')
 								g.gen_expr(base_id)
 								g.write(', ')
-								g.gen_expr(index_id)
+								g.gen_array_index_operand(index_id)
 								g.write(')')
 								return
 							}
@@ -20372,7 +20372,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write('(')
 							g.gen_expr(base_id)
 							g.write(').str[')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write(']')
 						} else if base_type is types.Pointer {
 							ptr_type := base_type

@@ -1935,6 +1935,12 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 	}
 	rhs := flow_value(rhs_signal)
 	if op == .assign || op == .none {
+		if rhs is i64 && rhs < 0 && expected_type_id != 0 {
+			target := flat.source_type_name(expected_type_id)
+			if flat.is_custom_integer_name(target) && flat.integer_width(target) > 64 {
+				return value_flow(e.comptime_cast(rhs, expected_type_id, e.infer_expr_type_name(rhs_id))!)
+			}
+		}
 		// A struct copy owns its inline fixed arrays, including packed buffers.
 		// Dynamic fields retain their original backing storage.
 		if rhs is StructValue && e.node(rhs_id).kind != .struct_init {

@@ -92,11 +92,25 @@ fn fixed_array_index_info(t types.Type) (bool, bool, types.ArrayFixed) {
 	return false, false, types.ArrayFixed{}
 }
 
+// Array accessors take a scalar index. Unpack compact integer storage
+// before passing the index to C, rejecting a wide index that cannot fit.
+fn (mut g FlatGen) gen_array_index_operand(id flat.NodeId) {
+	if g.a.nodes[int(id)].kind != .int_literal {
+		typ := g.usable_expr_type(id)
+		if types.is_custom_integer(typ) {
+			bits, _ := types.integer_precision(typ) or { 0, false }
+			g.write(g.width_operand(id, typ, types.builtin_type_value('i64'), bits > 64))
+			return
+		}
+	}
+	g.gen_expr(id)
+}
+
 fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 	index_node := g.a.nodes[int(index_id)]
 	skip_check := !g.checked_unsafe && (g.direct_array_access || g.unsafe_depth > 0)
 	if skip_check || index_node.kind == .int_literal {
-		g.gen_expr(index_id)
+		g.gen_array_index_operand(index_id)
 		return
 	}
 	index_type := unalias_type(g.usable_expr_type(index_id))
@@ -107,7 +121,7 @@ fn (mut g FlatGen) gen_fixed_array_index(index_id flat.NodeId, len string) {
 		else { 'v_fixed_index' }
 	}
 	g.write('${helper}(')
-	g.gen_expr(index_id)
+	g.gen_array_index_operand(index_id)
 	g.write(', ${len})')
 }
 
@@ -474,7 +488,11 @@ fn (mut g FlatGen) gen_fixed_array_data_arg(id flat.NodeId, arr types.ArrayFixed
 					continue
 				}
 			}
-			g.gen_expr(child_id)
+			if types.is_custom_integer(arr.elem_type) {
+				g.gen_expr_with_expected_type(child_id, arr.elem_type)
+			} else {
+				g.gen_expr(child_id)
+			}
 		}
 		g.write('}')
 		return
@@ -2150,7 +2168,7 @@ fn (mut g FlatGen) gen_scalar_array_elem_store(node flat.Node, arr_type types.Ar
 	}
 	g.gen_expr(base_id)
 	g.write('), (')
-	g.gen_expr(idx_id)
+	g.gen_array_index_operand(idx_id)
 	g.write('), (')
 	g.gen_expr_with_expected_type(g.a.child(&node, 1), arr_type.elem_type)
 	g.writeln('));')
@@ -2284,7 +2302,7 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		g.gen_expr(base_id)
 	}
 	g.write('; int ${index_tmp} = ')
-	g.gen_expr(idx_id)
+	g.gen_array_index_operand(idx_id)
 	g.write('; ')
 	// The lvalue of one element, in the same spelling the direct element load in
 	// cleanc.v uses: (*((${c_elem}*)((<base>).data) + (<idx>)))
@@ -2474,7 +2492,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				g.gen_expr(base_id)
 			}
 			g.write('; int _i${tmp} = ')
-			g.gen_expr(g.a.child(&lhs, 1))
+			g.gen_array_index_operand(g.a.child(&lhs, 1))
 			if node.op == .assign {
 				if fixed := array_fixed_type(arr_type.elem_type) {
 					g.write('; array__set(_a${tmp}, _i${tmp}, ')
@@ -2624,7 +2642,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 			if fixed_len.len > 0 {
 				g.gen_fixed_array_index(g.a.child(&lhs, 1), fixed_len)
 			} else {
-				g.gen_expr(g.a.child(&lhs, 1))
+				g.gen_array_index_operand(g.a.child(&lhs, 1))
 			}
 			g.write('] ${g.op_str(node.op)} ')
 			g.gen_expr_with_expected_type(g.a.child(&node, 1), expected_type)
