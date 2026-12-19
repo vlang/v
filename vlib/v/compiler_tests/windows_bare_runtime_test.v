@@ -1,0 +1,111 @@
+import os
+
+// The Windows bare runtime builds a console executable without CRT startup:
+// kernel32 is its only import, argv comes from the PEB, and the exit code is
+// wmain's result. The C entry point is v_windows_entry (see startup.v).
+fn test_windows_freestanding_hello_runs() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_hello_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "import os
+
+fn main() {
+	println('hello')
+	println(os.args[0].ends_with('main.exe'))
+	exit(7)
+}
+")!
+	executable := os.join_path(root, 'main.exe')
+	build := os.exec([@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-cc', cc, '-o',
+		executable, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([executable])
+	assert run.exit_code == 7, run.output
+	assert run.output == 'hello\ntrue\n', run.output
+}
+
+// The bare os surface over the Win32-backed bf_* calls: directory listing,
+// file creation, readlink of a reparse point, and chmod's read-only bit.
+fn test_windows_freestanding_os_ls_and_readlink_runs() {
+	$if !windows {
+		return
+	}
+	$if !amd64 {
+		return
+	}
+	cc := os.find_abs_path_of_executable('gcc') or { return }
+	root := os.join_path(os.vtmp_dir(), 'windows_bare_os_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	work := os.join_path(root, 'work')
+	os.mkdir(work)!
+	os.write_file(os.join_path(work, 'alpha.txt'), 'alpha')!
+	os.write_file(os.join_path(work, 'beta.txt'), 'beta')!
+	os.mkdir(os.join_path(work, 'sub'))!
+	// A real symlink needs SeCreateSymbolicLinkPrivilege or Developer Mode; a
+	// junction is an unprivileged reparse point, and readlink reads both.
+	link := os.join_path(work, 'link')
+	mut expected := 'alpha.txt'
+	mut linked := true
+	os.symlink('alpha.txt', link) or {
+		expected = os.join_path(work, 'sub')
+		linked = os.exec(['cmd', '/c', 'mklink', '/J', link, expected]).exit_code == 0
+	}
+	assert linked, 'could not create a symlink or a junction in ${work}'
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "import os
+
+fn main() {
+	dir := os.args[1]
+	mut entries := os.ls(dir)!
+	entries.sort()
+	println(entries.join(','))
+	os.write_file(os.join_path(dir, 'gamma.txt'), 'gamma')!
+	os.mkdir(os.join_path(dir, 'newdir'))!
+	mut again := os.ls(dir)!
+	again.sort()
+	println(again.join(','))
+	os.chmod(os.join_path(dir, 'alpha.txt'), 0o444)!
+	os.write_file(os.join_path(dir, 'alpha.txt'), 'x') or {
+		println('readonly write: \${err.code()}')
+	}
+	os.chmod(os.join_path(dir, 'alpha.txt'), 0o644)!
+	os.write_file(os.join_path(dir, 'alpha.txt'), 'alpha')!
+	os.readlink(os.join_path(dir, 'alpha.txt')) or {
+		println('readlink file: \${err.code()}')
+	}
+	mut f := os.open(os.join_path(dir, 'alpha.txt'))!
+	println(os.fd_is_pending(f.fd))
+	mut chunk := []u8{len: 5}
+	f.read(mut chunk)!
+	println(os.fd_is_pending(f.fd))
+	f.close()
+	if os.args.len > 2 {
+		println(os.readlink(os.args[2])!)
+	}
+}
+")!
+	executable := os.join_path(root, 'main.exe')
+	command := [@VEXE, '-no-retry-compilation', '-nocache', '-freestanding', '-cc', cc, '-o',
+		executable, source]
+	build := os.exec(command)
+	assert build.exit_code == 0, build.output
+	run := os.exec([executable, work, link])
+	assert run.exit_code == 0, run.output
+	lines := run.output.trim_space().split_into_lines()
+	assert lines[0] == 'alpha.txt,beta.txt,link,sub', run.output
+	assert lines[1] == 'alpha.txt,beta.txt,gamma.txt,link,newdir,sub', run.output
+	assert lines[2] == 'readonly write: 13', run.output
+	assert lines[3] == 'readlink file: 22', run.output
+	assert lines[4] == 'true', run.output
+	assert lines[5] == 'false', run.output
+	assert lines[6] == expected, run.output
+}

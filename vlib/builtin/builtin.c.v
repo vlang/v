@@ -31,7 +31,7 @@ fn C._vcleanup()
 // exit terminates execution and returns exit `code` to the shell.
 @[noreturn]
 pub fn exit(code int) {
-	$if freestanding && (linux || macos) {
+	$if freestanding && (linux || macos || windows) {
 		// the freestanding runtime (builtin/freestanding.c.v, linux_bare or
 		// macos_bare) supplies __exit with the exit syscall; on the native arm64
 		// backend `C.exit` would bind to this function itself

@@ -364,7 +364,9 @@ fn test_freestanding_os_program_runs_without_libc() {
 	$if !amd64 && !arm64 {
 		return
 	}
-	// `-freestanding` has no Windows runtime yet (see vlib/builtin/README.vlibc.md).
+	// The shared probe expects the POSIX layout (/ separators, permission bits
+	// and directory iteration). The Windows bare runtime is covered by
+	// windows_bare_runtime_test.v in vlib/v/compiler_tests.
 	$if windows {
 		return
 	}

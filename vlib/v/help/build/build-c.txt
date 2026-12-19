@@ -117,6 +117,8 @@ see also `v help build`.
       the targets it supports, and never beside a custom bare directory.
       On Linux amd64/arm64, C shared libraries remain allowed. Use
       `-ldflags -static` to request static linking explicitly.
+      On Windows amd64, a console executable links kernel32 as its OS ABI and
+      starts at V's own PE entry point, `v_windows_entry`, without CRT startup.
 
    -syscalls, -bare
       Use the freestanding V runtime with libc available for C interoperability.
