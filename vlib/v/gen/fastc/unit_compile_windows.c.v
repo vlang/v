@@ -56,7 +56,7 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 // fastc_compile_c_units compiles the translation units to objects with
 // concurrent TinyCC processes and returns the object paths, or the output of
 // the first compile that failed.
-pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits) ![]string {
+pub fn fastc_compile_c_units(tcc string, base_args []string, unit_paths []string, prepared FastcPreparedUnits, _ FastcUnitObjectCache) ![]string {
 	mut compiles := []FastcUnitCompile{cap: unit_paths.len}
 	for i in fastc_unit_compile_order(unit_paths, prepared) {
 		unit_path := unit_paths[i]
@@ -105,7 +105,7 @@ pub fn fastc_compile_c_unit_texts(tcc string, base_args []string, unit_paths []s
 	for i, source in sources {
 		os.write_file(unit_paths[i], source)!
 	}
-	return fastc_compile_c_units(tcc, base_args, unit_paths, prepared)
+	return fastc_compile_c_units(tcc, base_args, unit_paths, prepared, FastcUnitObjectCache{})
 }
 
 // fastc_run_command runs the program with the argument vector and returns
