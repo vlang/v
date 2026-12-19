@@ -203,6 +203,19 @@ see also `v help build`.
          bare directory. The module declaration should be `builtin`. The default
          Linux implementation can be found in `vlib/builtin/linux_bare`.
 
+   -platform <dir>
+      The general spelling of `-bare-builtin-dir`: use the platform module in
+      <dir> instead of the per-OS bare runtime. It requires `-freestanding` or
+      `-syscalls`, and does not select either of them itself. The directory
+      holds V files, normally `module builtin`, that implement the runtime
+      hooks listed under `-bare-builtin-dir`; the module owns the process entry
+      point, so the C backend does not generate `_start` beside it. A file that
+      is an explicit input is not compiled a second time, so a program may live
+      in the same directory as its platform module. `-platform` and
+      `-bare-builtin-dir` cannot be combined.
+      See doc/bare_metal.md for the platform contract, and
+      https://github.com/vlang/v/issues/35055 for the tracking issue.
+
    -cross
       Produce portable C, like `-os cross` (see the `-os` entry below), but as a
       modifier that combines with an explicit target, so that

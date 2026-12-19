@@ -12597,6 +12597,19 @@ fn native_freestanding_uses_bare_dir(prefs &pref.Preferences) bool {
 		&& prefs.target.os in ['macos', 'darwin']
 }
 
+// explicit_input_paths returns the resolved paths of the sources the user
+// asked to compile. `-` (stdin) names no path and is skipped.
+fn explicit_input_paths(inputs []string) []string {
+	mut paths := []string{cap: inputs.len}
+	for input in inputs {
+		if input == '' || input == '-' {
+			continue
+		}
+		paths << os.real_path(input)
+	}
+	return paths
+}
+
 // run executes the V3 compiler driver with `args`.
 // run compiles the input selected by args using the requested backend and flags.
 pub fn run(args []string) {
@@ -12768,6 +12781,7 @@ pub fn run(args []string) {
 	mut generate_c_project := ''
 	mut module_search_path_spec := ''
 	mut bare_builtin_dir := ''
+	mut platform_dir := ''
 	mut exclude_patterns := []string{}
 	mut file_list := []string{}
 	mut run_args := []string{}
@@ -13211,6 +13225,13 @@ pub fn run(args []string) {
 				exit(1)
 			}
 			i++
+		} else if args[i] == '-platform' && i + 1 < args.len {
+			platform_dir = args[i + 1]
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory; the C backend must not generate a second
+			// `_start` beside it.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+			i += 2
 		} else if args[i] == '-exclude' && i + 1 < args.len {
 			for pattern in args[i + 1].split_any(',') {
 				trimmed := pattern.trim_space()
@@ -13579,6 +13600,16 @@ pub fn run(args []string) {
 			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
 			exit(1)
 		}
+	}
+	// -platform is the general spelling of -bare-builtin-dir; the two name the
+	// same runtime directory, so accepting both would silently pick one.
+	if platform_dir.len > 0 && bare_builtin_dir.len > 0 {
+		eprintln('`-platform` and `-bare-builtin-dir` cannot be used together')
+		exit(1)
+	}
+	if platform_dir.len > 0 && 'freestanding' !in user_defines && 'syscalls' !in user_defines {
+		eprintln('`-platform` (or `-bare-builtin-dir`) must be used with `-freestanding` or `-syscalls`')
+		exit(1)
 	}
 	if backend == 'native' {
 		// Resolve after parsing so the last -arch applies in either flag order.
@@ -15218,8 +15249,11 @@ pub fn run(args []string) {
 	if ('freestanding' in prefs.user_defines || 'syscalls' in prefs.user_defines
 		|| 'vlibc' in prefs.user_defines)
 		&& (prefs.backend == 'c' || native_freestanding_uses_bare_dir(prefs)) {
-		bare_dir := if bare_builtin_dir.len > 0 && 'freestanding' in prefs.user_defines {
-			bare_builtin_dir
+		// -platform is the general spelling of -bare-builtin-dir. The two are
+		// mutually exclusive (checked right after the argument loop).
+		custom_bare_dir := if platform_dir.len > 0 { platform_dir } else { bare_builtin_dir }
+		bare_dir := if custom_bare_dir.len > 0 && 'freestanding' in prefs.user_defines {
+			custom_bare_dir
 		} else {
 			// Per-OS freestanding runtime. Each OS has its own syscall ABI, so a
 			// dedicated bare directory is used when present; linux_bare is the
@@ -15252,6 +15286,15 @@ pub fn run(args []string) {
 		}
 		mut bare_files := prefs.without_excluded(pref.get_v_files_from_dir_for_backend_target(bare_dir,
 			builtin_defines, prefs.backend, prefs.target))
+		if platform_dir.len > 0 {
+			// A platform directory may also contain the program it supports;
+			// the program's explicit inputs are compiled once, not again as
+			// part of the runtime.
+			input_paths := explicit_input_paths([input_file, ...file_list, ...extra_test_inputs])
+			if input_paths.len > 0 {
+				bare_files = bare_files.filter(os.real_path(it) !in input_paths)
+			}
+		}
 		if 'freestanding' !in prefs.user_defines || 'v_bare_libc' in prefs.user_defines {
 			bare_files = bare_files.filter(syscalls_bare_file_names.contains(os.file_name(it))
 				|| ('vlibc' in prefs.user_defines && (os.file_name(it).ends_with('_d_vlibc.v')
