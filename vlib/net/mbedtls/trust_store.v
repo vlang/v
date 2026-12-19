@@ -91,6 +91,12 @@ pub fn probe_system_ca_store() CaStoreProbe {
 		}
 		return probe
 	}
+	$if windows {
+		native := probe_native_ca_store()
+		if native.state != .absent {
+			return native
+		}
+	}
 	return probe_ca_candidates(system_ca_files)
 }
 

@@ -1,8 +1,9 @@
 # net.mbedtls
 
 With `validate: true` and an empty `verify`, SSL clients load trusted CA certificates from the
-OS trust store: `SSL_CERT_FILE` when set (authoritatively), otherwise the first available common
-system CA bundle. An existing but empty or unreadable store is an error; it is never silently
+OS trust store: `SSL_CERT_FILE` when set (authoritatively), otherwise the native store -- the
+Windows ROOT store through CryptoAPI on Windows, and the first available common system CA
+bundle elsewhere. An existing but empty or unreadable store is an error; it is never silently
 replaced with public roots. Applications on systems without a trust store can opt in to the
 embedded Mozilla snapshot by importing `net.mbedtls.fallback` and calling
 `fallback.install()`. Set `verify` explicitly to select a CA file or in-memory CA certificates
