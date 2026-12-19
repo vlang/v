@@ -3,6 +3,28 @@ module pref
 import os
 import v.cmdexec
 
+fn test_cached_tools_ignore_checkouts_above_the_cache() {
+	root := os.join_path(os.vtmp_dir(), 'v_pref_cached_root_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	fake_root := os.join_path(root, 'unrelated_checkout')
+	cache := os.join_path(fake_root, 'tools', 'probe-cache-entry')
+	os.mkdir_all(os.join_path(fake_root, 'vlib', 'builtin'))!
+	os.mkdir_all(cache)!
+	outside := os.join_path(root, 'project')
+	os.mkdir_all(outside)!
+	source := os.join_path(outside, 'probe.v')
+	os.write_file(source, 'import v.pref\nfn main() { println(pref.new_preferences().vroot) }\n')!
+	exe_ext := $if windows { '.exe' } $else { '' }
+	binary := os.join_path(cache, 'probe${exe_ext}')
+	build := cmdexec.run(@VEXE, ['-gc', 'none', '-d', 'v_cached_tool', '-o', binary, source])
+	assert build.exit_code == 0, build.output
+	assert os.real_path(detect_vroot_from(binary)) == os.real_path(fake_root)
+	result := cmdexec.run_in(binary, [], outside)
+	assert result.exit_code == 0, result.output
+	assert result.output.trim_space() == os.real_path(@VMODROOT), result.output
+}
+
 fn test_detect_vroot_follows_the_installed_executable_before_its_build_checkout() {
 	root := os.join_path(os.vtmp_dir(), 'v_pref_relocation_${os.getpid()}')
 	os.mkdir_all(root)!
@@ -10,11 +32,7 @@ fn test_detect_vroot_follows_the_installed_executable_before_its_build_checkout(
 		os.rmdir_all(root) or {}
 	}
 	exe_ext := $if windows { '.exe' } $else { '' }
-	vexe := if os.base(@VEXE) in ['v1_fallback', 'v1_fallback.exe'] {
-		os.join_path(@VMODROOT, 'v${exe_ext}')
-	} else {
-		@VEXE
-	}
+	vexe := @VEXE
 	// VTMP can itself live in a checkout. Put the standalone executable beyond
 	// that checkout's bounded ancestor search so this case exercises the fallback.
 	mut standalone_dir := root
@@ -29,7 +47,7 @@ fn test_detect_vroot_follows_the_installed_executable_before_its_build_checkout(
 	source := os.join_path(root, 'probe.v')
 	standalone := os.join_path(standalone_dir, 'probe${exe_ext}')
 	os.write_file(source, 'import v.pref\nfn main() { println(pref.new_preferences().vroot) }\n')!
-	build := cmdexec.run(vexe, ['-new-compiler', '-gc', 'none', '-o', standalone, source])
+	build := cmdexec.run(vexe, ['-gc', 'none', '-o', standalone, source])
 	assert build.exit_code == 0, build.output
 	outside := os.join_path(root, 'unrelated project')
 	os.mkdir_all(outside)!

@@ -27,12 +27,20 @@ pub fn args_quote_paths(args []string) string {
 }
 
 // find_all_v_files resolves V files below the supplied files and directories.
+// Each directory contributes its `.v` files before its `.vsh` files.
 pub fn find_all_v_files(roots []string) ![]string {
 	mut files := []string{}
 	for file in roots {
 		if os.is_dir(file) {
-			files << os.walk_ext(file, '.v')
-			files << os.walk_ext(file, '.vsh')
+			mut scripts := []string{}
+			for entry in os.walk_ext(file, '') {
+				if entry.ends_with('.v') {
+					files << entry
+				} else if entry.ends_with('.vsh') {
+					scripts << entry
+				}
+			}
+			files << scripts
 			continue
 		}
 		if !file.ends_with('.v') && !file.ends_with('.vv') && !file.ends_with('.vsh') {
@@ -355,4 +363,20 @@ fn short_module_name(name string) string {
 
 fn highlight_suggestion(message string) string {
 	return ansi.bright_blue_stderr(message)
+}
+
+// embed_pattern_prefix returns the literal path before the first wildcard
+// element of an `$embed_dir`/`$embed_files` pattern, using `/` as separator.
+// The parser and the module cache both use it, so they agree on which
+// directory a pattern reads.
+pub fn embed_pattern_prefix(pattern string) string {
+	parts := pattern.replace('\\', '/').split('/')
+	for i, part in parts {
+		for c in part {
+			if c in [`*`, `?`, `[`] {
+				return parts[..i].join('/')
+			}
+		}
+	}
+	return parts.join('/')
 }

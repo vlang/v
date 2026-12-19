@@ -106,7 +106,7 @@ pub fn (e &InvalidUtf8Error) msg() string {
 	return 'cbor: invalid UTF-8 in text string at pos ${e.pos}'
 }
 
-@[cold; inline]
+@[inline]
 fn eof_at(pos int) IError {
 	return UnexpectedEofError{
 		pos:       pos
@@ -115,7 +115,7 @@ fn eof_at(pos int) IError {
 	}
 }
 
-@[cold; inline]
+@[inline]
 fn eof_needing(pos int, need i64, remaining int) IError {
 	return UnexpectedEofError{
 		pos:       pos
@@ -128,7 +128,7 @@ fn eof_needing(pos int, need i64, remaining int) IError {
 // the host can represent, clamped to i64::max so callers see a sensible
 // number rather than a negative wrap-around. Used by string/bytes
 // chunk readers where the wire length is u64.
-@[cold; inline]
+@[inline]
 fn eof_oversized(pos int, want u64, remaining int) IError {
 	clamped := if want > u64(max_i64) { max_i64 } else { i64(want) }
 	return UnexpectedEofError{
@@ -138,7 +138,7 @@ fn eof_oversized(pos int, want u64, remaining int) IError {
 	}
 }
 
-@[cold; inline]
+@[inline]
 fn malformed(pos int, reason string) IError {
 	return MalformedError{
 		pos:    pos
@@ -146,7 +146,7 @@ fn malformed(pos int, reason string) IError {
 	}
 }
 
-@[cold; inline]
+@[inline]
 fn type_mismatch(pos int, expected string, got u8) IError {
 	return TypeMismatchError{
 		pos:      pos
@@ -155,7 +155,7 @@ fn type_mismatch(pos int, expected string, got u8) IError {
 	}
 }
 
-@[cold; inline]
+@[inline]
 fn int_range(pos int, target string, value string) IError {
 	return IntRangeError{
 		pos:    pos

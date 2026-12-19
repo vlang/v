@@ -10,7 +10,7 @@ fn test_unsigned_shift_alias_uses_underlying_width() {
 	})
 	nested := types.Type(types.Alias{
 		name_id:   flat.source_type_id('NestedSmall')
-		base_type: &types.Type(small)
+		base_type: types.new_type_reference(small)
 	})
 	base := unalias_type(nested)
 	assert base.name() == 'i8'

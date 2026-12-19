@@ -1,0 +1,30 @@
+module main
+import storage
+struct Item { a u64 b u64 }
+struct Record {
+mut:
+    words []u16
+    pointers []&Item
+    charge storage.Charge
+}
+@[export: "native_generic_sizeof_entry"]
+fn entry() i32 {
+    mut record := Record{}
+    storage.reserve(mut record.words, mut record.charge, 9) or { return -1 }
+    storage.reserve(mut record.pointers, mut record.charge, 7) or { return -2 }
+    assert record.words.cap >= 9 && record.pointers.cap >= 7
+    assert record.charge.bytes == 9 * 2 + 7 * u64(sizeof(&Item))
+    mut words := []u16{}
+    mut charge := storage.Charge{}
+    storage.reserve[u16](mut words, mut charge, 11) or { return -3 }
+    assert words.cap >= 11 && charge.bytes == 22
+    mut cache := storage.Cache{}
+    cache.reserve(mut words, 13) or { return -4 }
+    assert words.cap >= 13 && cache.charge.bytes == 26
+    storage.reserve(mut record.words, mut record.charge, -1) or {
+        assert record.charge.bytes == 9 * 2 + 7 * u64(sizeof(&Item))
+        return 42
+    }
+    return -5
+}
+fn main() {}

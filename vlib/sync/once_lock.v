@@ -75,7 +75,7 @@ pub fn (mut o OnceLock[T]) get_or_init(f fn () T) T {
 pub struct LazyLock[T] {
 mut:
 	inner &OnceLock[T]
-	init  fn () T
+	init  fn () T @[required]
 }
 
 // new_lazy_lock creates a lazy value computed by `f` on first `get`.

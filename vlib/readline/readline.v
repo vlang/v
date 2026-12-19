@@ -17,6 +17,21 @@ struct Winsize {
 	ws_ypixel u16
 }
 
+// strip_line_ending removes one trailing `\n` or `\r\n`, which os.get_raw_line
+// keeps and the readline API does not return. It is applied after the
+// empty-line check, where a line holding only its ending is still
+// distinguishable from EOF (no input at all).
+fn strip_line_ending(line []rune) []rune {
+	mut end := line.len
+	if end > 0 && line[end - 1] == `\n` {
+		end--
+		if end > 0 && line[end - 1] == `\r` {
+			end--
+		}
+	}
+	return line[..end]
+}
+
 // Readline is the key struct for reading and holding user input via a terminal.
 pub struct Readline {
 pub mut:
@@ -36,6 +51,12 @@ pub mut:
 	last_completion_offset int
 	completion_list        []string
 	completion_callback    fn (string) []string = unsafe { nil }
+	// highlight_callback, when set, is given the line being edited each time it's
+	// drawn, and returns the text to print in its place, such as the same text with
+	// ANSI color codes added. It must only add codes that take up no columns, and
+	// leave the visible text unchanged, since the cursor is placed using the text
+	// before it's highlighted. It's only used on Unix terminals.
+	highlight_callback fn (string) string = unsafe { nil }
 mut:
 	orig_stdin_mode u32 // Windows
 }

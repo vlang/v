@@ -1,0 +1,7 @@
+vlib/v/checker/tests/wire_generic_struct_err.vv:4:8: error: wire struct `GenericHeader` cannot have generic parameters
+    2 | 
+    3 | @[wire: 'little_endian']
+    4 | struct GenericHeader[T] {
+      |        ~~~~~~~~~~~~~
+    5 |     value T
+    6 | }

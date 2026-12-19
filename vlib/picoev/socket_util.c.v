@@ -21,7 +21,7 @@ $if windows {
 @[inline]
 fn get_time() i64 {
 	// time.now() is slow
-	return i64(C.time(unsafe { nil }))
+	return i64(C.time(nil))
 }
 
 @[inline]
@@ -110,7 +110,10 @@ fn listen(config Config) !int {
 	// The options take a C `int`: with a V `int` of 64 bits, macOS rejects IPV6_V6ONLY.
 	flag := i32(1)
 	flag_zero := i32(0)
-	net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, &flag, sizeof(i32)))!
+	// On Windows, SO_REUSEADDR lets a second socket bind a port that is already listening.
+	$if !windows {
+		net.socket_error(C.setsockopt(fd, C.SOL_SOCKET, C.SO_REUSEADDR, &flag, sizeof(i32)))!
+	}
 	if config.family == .ip6 {
 		// set socket to dualstack so connections to both ipv4 and ipv6 addresses
 		// can be accepted

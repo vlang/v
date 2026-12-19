@@ -148,11 +148,10 @@ fn remove_replaced_phi(mut m ssa.Module, val_id int) {
 	m.values[val_id] = dead
 }
 
-// --- Critical edge splitting ---
-// Inserts an empty block on every edge whose source has multiple successors and
-// whose target has multiple predecessors, so phi-elimination copies have a unique
-// home. Operands here are raw block ids (v3 convention).
-fn split_critical_edges(mut m ssa.Module) {
+// split_critical_phi_edges gives phi-elimination copies their own block on
+// edges from a multi-successor block into a multi-predecessor phi block.
+fn split_critical_phi_edges(mut m ssa.Module) {
+	block_count := m.blocks.len
 	for fi in 0 .. m.funcs.len {
 		mut edges_to_split := [][]int{}
 		func := m.funcs[fi]
@@ -165,7 +164,13 @@ fn split_critical_edges(mut m ssa.Module) {
 					if succ_id < 0 || succ_id >= m.blocks.len {
 						continue
 					}
-					if m.blocks[succ_id].preds.len > 1 {
+					succ := m.blocks[succ_id]
+					if succ.preds.len < 2 || succ.instrs.len == 0 {
+						continue
+					}
+					// Phi instructions precede ordinary instructions in an SSA block.
+					first := m.values[succ.instrs[0]]
+					if first.kind == .instruction && m.instrs[first.index].op == .phi {
 						edges_to_split << [int(blk_id), int(succ_id)]
 					}
 				}
@@ -216,13 +221,15 @@ fn split_critical_edges(mut m ssa.Module) {
 			}
 		}
 	}
-	build_cfg(mut m)
+	if m.blocks.len != block_count {
+		build_cfg(mut m)
+	}
 }
 
 // eliminate_phi_nodes lowers phis to `assign` copies placed in predecessor blocks,
 // sequencing the per-predecessor parallel copies (Briggs) to respect dependencies.
 fn eliminate_phi_nodes(mut m ssa.Module) {
-	split_critical_edges(mut m)
+	split_critical_phi_edges(mut m)
 
 	n_blocks := m.blocks.len
 	mut pred_copy_dests := [][]int{len: n_blocks}
@@ -485,4 +492,61 @@ fn insert_before_terminator(mut m ssa.Module, blk_id int, new_values []int) {
 	}
 	blk.instrs = new_instrs
 	m.blocks[blk_id] = blk
+}
+
+// Thread short circuits through a join that only tests its incoming boolean.
+// A constant edge can go straight to the result. An unconditional edge can
+// test the incoming value at its definition, where flags may still be live.
+fn thread_boolean_join(mut m ssa.Module, block int) bool {
+	ids := m.blocks[block].instrs
+	if ids.len != 2 || m.values[ids[0]].kind != .instruction || m.values[ids[1]].kind != .instruction
+		|| m.values[ids[0]].uses.len != 1 || m.values[ids[0]].uses[0] != ids[1] {
+		return false
+	}
+	phi := m.instrs[m.values[ids[0]].index]
+	br := m.instrs[m.values[ids[1]].index]
+	if phi.op != .phi || br.op != .br || br.operands.len != 3 || br.operands[0] != ids[0]
+		|| phi.operands.len == 0
+		|| phi.operands.len != 2 * m.blocks[block].preds.len {
+		return false
+	}
+	// Changing incoming edges would also require updating successor phis.
+	for target in br.operands[1..] {
+		if target == block { return false }
+		for id in m.blocks[target].instrs {
+			if m.values[id].kind == .instruction && m.instrs[m.values[id].index].op == .phi {
+				return false
+			}
+		}
+	}
+	for i := 0; i < phi.operands.len; i += 2 {
+		pred := int(phi.operands[i + 1])
+		if pred == block || pred !in m.blocks[block].preds
+			|| m.values[phi.operands[i]].typ != phi.typ {
+			return false
+		}
+		end := m.blocks[pred].instrs.last()
+		term := m.instrs[m.values[end].index]
+		incoming := m.values[phi.operands[i]]
+		if term.op == .jmp && term.operands[0] == block { continue }
+		if term.op != .br || incoming.kind != .constant || incoming.name !in ['0', '1']
+			|| (term.operands[1] != block && term.operands[2] != block) {
+			return false
+		}
+	}
+	for i := 0; i < phi.operands.len; i += 2 {
+		value := phi.operands[i]
+		end := m.blocks[phi.operands[i + 1]].instrs.last()
+		term := m.instrs[m.values[end].index]
+		if term.op == .jmp {
+			m.rewrite_instruction(end, .br, [value, br.operands[1], br.operands[2]])
+		} else {
+			target := br.operands[if m.values[value].name == '1' { 1 } else { 2 }]
+			mut ops := term.operands.clone()
+			if ops[1] == block { ops[1] = target }
+			if ops[2] == block { ops[2] = target }
+			m.rewrite_instruction(end, .br, ops)
+		}
+	}
+	return true
 }

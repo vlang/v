@@ -97,6 +97,8 @@ fn test_ordinary_escape_prescreen_rejects_every_address_source_category() {
 		t.cur_module = 'main'
 		t.set_cur_fn_ret_type(flat.source_type_int)
 		value := t.make_ident('value')
+		// Wrapped parameters borrow this named value until the analysis below.
+		pointer := types.Type(types.Pointer{ base_type: types.Type(types.int_) })
 		mut source := value
 		match mode {
 			'address' {
@@ -135,7 +137,6 @@ fn test_ordinary_escape_prescreen_rejects_every_address_source_category() {
 				source = escape_prescreen_node(mut a, flat.Node{ kind: .spawn_expr }, [call])
 			}
 			else {
-				pointer := types.Type(types.Pointer{ base_type: types.Type(types.int_) })
 				param := match mode {
 					'pointer_param' { pointer }
 					'wrapped_pointer' {
@@ -199,7 +200,7 @@ fn test_ordinary_escape_prescreen_rejects_inferred_generic_reference_signature()
 	mut tc := types.TypeChecker.new(&a)
 	// The source placeholder T resolves to a scalar alias in the declaration
 	// parameter view, but the inferred call parameter is a fixed-array pointer.
-	tc.file_scope.insert('T', types.Type(types.Alias{ name_id: flat.source_type_id('T'), base_type: types.Type(types.int_) }))
+	tc.file_scope.insert_id(flat.source_type_id('T'), 'T', types.Type(types.Alias{ name_id: flat.source_type_id('T'), base_type: types.Type(types.int_) }))
 	tc.fn_param_types['retain'] = [types.Type(types.int_)]
 	tc.fn_ret_types['retain'] = types.Type(types.int_)
 	param := a.add_node(flat.Node{ kind: .param, value: 'arg', typ: flat.source_type_id('T') })

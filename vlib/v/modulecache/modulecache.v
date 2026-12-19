@@ -1,10 +1,12 @@
 module modulecache
 
 import os
+import os.filelock
 import crypto.sha256
 import strings
 import v.flat
 import v.pref
+import v.scanner
 import v.tempname
 import v.types
 import v.util
@@ -13,7 +15,7 @@ import v.util.cache_refresh
 pub const builtin_bundle_imports = ['strconv', 'strings', 'hash', 'math.bits']
 pub const builtin_bundle_modules = ['builtin', 'strconv', 'strings', 'hash', 'bits', 'math.bits']
 
-const cache_format = 'v3-module-cache-58'
+const cache_format = 'v3-module-cache-61'
 const c_body_begin = '/* V3CACHE_BODY_BEGIN */'
 const c_body_end = '/* V3CACHE_BODY_END */'
 const c_module_prefix = '/* V3CACHE_MODULE '
@@ -29,7 +31,7 @@ const source_body_marker = '// v3cache: source bodies required'
 // build that reads it cannot tell otherwise that the program reaches that call.
 const recover_call_marker = '// v3cache: calls recover'
 const c_struct_source_marker = '// v3cache: c struct source '
-const source_signature_cache_format = 'v3-source-signature-cache-12'
+const source_signature_cache_format = 'v3-source-signature-cache-15'
 const program_executable_format = 'v3-program-executable-2'
 const source_type_void_pointer_head = flat.source_type_id('&void')
 
@@ -232,12 +234,36 @@ mut:
 	frozen   bool
 }
 
+// ParsedSources lists, by resolved path, the files that the parser of this build
+// read from their source text. Every `$pkgconfig` condition that such a file
+// reaches was evaluated in this process (see pref.note_pkgconfig_condition).
+@[heap]
+struct ParsedSources {
+mut:
+	paths map[string]bool
+}
+
+// parsed_sources_cover reports whether the parser of this build read all of
+// `paths` from their source text.
+fn parsed_sources_cover(parsed &ParsedSources, paths []string) bool {
+	if isnil(parsed) || paths.len == 0 {
+		return false
+	}
+	for path in paths {
+		if !parsed.paths[path] {
+			return false
+		}
+	}
+	return true
+}
+
 // Manager owns persistent v3 module cache paths for one compiler configuration.
 pub struct Manager {
 	build_pseudo_values   string
 	version_pseudo_values string
 	pkg_probes            &PkgConfigProbes = unsafe { nil }
 	source_paths          &SourcePaths     = unsafe { nil }
+	parsed_sources        &ParsedSources   = unsafe { nil }
 pub:
 	dir     string
 	enabled bool
@@ -249,6 +275,9 @@ pub struct Entry {
 	source_bodies       bool
 	source_bodies_known bool
 	calls_recover       bool
+	// auto_str_types lists the types of the auto-str helpers that the object of the
+	// module calls, see header_auto_str_types.
+	auto_str_types []string
 pub:
 	header         string
 	object         string
@@ -339,6 +368,23 @@ pub fn new_manager(vroot string, salt string, enabled bool, build_pseudo_values 
 		version_pseudo_values: version_pseudo_values
 		pkg_probes:            &PkgConfigProbes{}
 		source_paths:          &SourcePaths{}
+		parsed_sources:        &ParsedSources{}
+	}
+}
+
+// note_parsed_sources records that the parser of this build read `files` from
+// their source text. The source signature of a set of such files then depends on
+// the answers of only the `$pkgconfig` conditions that the build evaluated: a
+// condition in a branch that is never taken cannot change what is compiled.
+pub fn (m &Manager) note_parsed_sources(files []string) {
+	if isnil(m.parsed_sources) {
+		return
+	}
+	// The table is the one place a manager, handed around by value and by
+	// immutable reference, keeps the files that were parsed.
+	mut parsed := unsafe { &ParsedSources(voidptr(m.parsed_sources)) }
+	for file in files {
+		parsed.paths[m.real_source_path(file)] = true
 	}
 }
 
@@ -521,8 +567,8 @@ pub fn source_signature(source_files []string) string {
 // source_files_use_build_time_pseudo reports whether selected sources depend on build time.
 pub fn source_files_use_build_time_pseudo(source_files []string) bool {
 	for file in source_files {
-		source := os.read_file(file) or { continue }
-		if source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']) {
+		facts := source_file_facts(file) or { continue }
+		if facts.uses_build_pseudo {
 			return true
 		}
 	}
@@ -533,7 +579,78 @@ struct SourceSignatureDetails {
 	signature      string
 	validation     []string
 	source_digests []string
-	cacheable      bool
+	// The module each source declares, as declared_module_in_source reads it.
+	declared_modules []string
+	cacheable        bool
+}
+
+// declared_module_in_source returns the module that the source text `content`
+// declares, or an empty string when it declares none.
+pub fn declared_module_in_source(content string) string {
+	mut in_block_comment := false
+	mut in_attr := false
+	mut line_start := 0
+	for line_start < content.len {
+		// The lines that `split_into_lines` makes of the file, one at a time: the
+		// declaration is among the first of them, and the rest is never looked at.
+		mut line_end := line_start
+		for line_end < content.len && content[line_end] != `\n` && content[line_end] != `\r` {
+			line_end++
+		}
+		raw_line := content[line_start..line_end]
+		line_start = if line_end + 1 < content.len && content[line_end] == `\r`
+			&& content[line_end + 1] == `\n` {
+			line_end + 2
+		} else {
+			line_end + 1
+		}
+		mut line := raw_line.trim_space()
+		if in_block_comment {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+				in_block_comment = false
+			} else {
+				continue
+			}
+		}
+		if in_attr {
+			if line.contains(']') {
+				in_attr = false
+			}
+			continue
+		}
+		for line.starts_with('/*') {
+			if end := line.index('*/') {
+				line = line[end + 2..].trim_space()
+			} else {
+				in_block_comment = true
+				line = ''
+				break
+			}
+		}
+		if line.len == 0 || line.starts_with('//') {
+			continue
+		}
+		if line.starts_with('@[') || line.starts_with('[') {
+			if !line.contains(']') {
+				in_attr = true
+			}
+			continue
+		}
+		if line.starts_with('module ') {
+			mut module_name := line[7..]
+			if comment := module_name.index('//') {
+				module_name = module_name[..comment]
+			}
+			if comment := module_name.index('/*') {
+				module_name = module_name[..comment]
+			}
+			module_name = module_name.trim_space()
+			return module_name
+		}
+		return ''
+	}
+	return ''
 }
 
 fn source_signature_details(source_files []string, build_pseudo_values string, version_pseudo_values string) SourceSignatureDetails {
@@ -542,6 +659,24 @@ fn source_signature_details(source_files []string, build_pseudo_values string, v
 }
 
 fn source_signature_details_probed(source_files []string, build_pseudo_values string, version_pseudo_values string, cache_dir string, probes &PkgConfigProbes) SourceSignatureDetails {
+	return source_signature_details_scoped(source_files, build_pseudo_values, version_pseudo_values,
+		cache_dir, probes, PkgConditionScope{})
+}
+
+// PkgConditionScope tells which `$pkgconfig` answers a set of sources depends on.
+// Without either, it depends on every package its text names in a condition.
+struct PkgConditionScope {
+	// Every source was parsed in this process: on the packages asked about here.
+	parsed_here bool
+	// The sources had these digests when only `names` were asked about, under the
+	// same compile-time inputs: on those packages while the contents are the same.
+	previous_digests []string
+	previous_names   map[string]bool
+}
+
+// source_signature_details_scoped is source_signature_details_probed for the
+// `$pkgconfig` answers that `scope` names.
+fn source_signature_details_scoped(source_files []string, build_pseudo_values string, version_pseudo_values string, cache_dir string, probes &PkgConfigProbes, scope PkgConditionScope) SourceSignatureDetails {
 	mut files := source_files.clone()
 	files.sort()
 	mut hash := u64(1469598103934665603)
@@ -552,28 +687,29 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 	mut cacheable := true
 	mut validation := []string{}
 	mut source_digests := []string{cap: files.len}
+	mut declared_modules := []string{cap: files.len}
 	for file in files {
 		path := os.real_path(file)
 		hash = hash_bytes(hash, path.bytes())
 		hash = hash_bytes(hash, [u8(0)])
-		content := os.read_bytes(file) or { return SourceSignatureDetails{} }
-		digest := sha256.sum(content)
-		source_digests << digest[..].hex()
-		hash = hash_bytes(hash, content)
+		// Reuse the digest and compile-time facts of an unchanged source file.
+		digest := file_sha256(path) or { return SourceSignatureDetails{} }
+		facts := source_file_facts(path) or { return SourceSignatureDetails{} }
+		source_digests << digest
+		hash = hash_bytes(hash, digest.bytes())
 		hash = hash_bytes(hash, [u8(0xff)])
-		source := content.bytestr()
-		if source_uses_pseudo(source, [
-			'@BUILD_TIMESTAMP',
-			'@BUILD_DATE',
-			'@BUILD_TIME',
-		]) {
+		declared_modules << facts.declared_module
+		if facts.uses_spec_contracts {
+			cacheable = false
+		}
+		if facts.uses_build_pseudo {
 			uses_build_pseudo = true
 		}
-		if source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']) {
+		if facts.uses_version_pseudo {
 			uses_version_pseudo = true
 		}
-		uses_vmod_hash := source_uses_pseudo(source, ['@VMODHASH'])
-		if uses_vmod_hash || source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']) {
+		uses_vmod_hash := facts.uses_vmod_hash
+		if uses_vmod_hash || facts.uses_vmod_root {
 			root, vmod_file := signature_vmod_root(file)
 			vmod_metadata := if vmod_file.len > 0 {
 				file_change_signature(vmod_file)
@@ -605,10 +741,10 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 				hash = hash_bytes(hash, [u8(0xff)])
 			}
 		}
-		for name in compile_time_env_names(source) {
+		for name in facts.env_names {
 			env_names[name] = true
 		}
-		for name in compile_time_pkgconfig_names(source) {
+		for name in facts.pkgconfig_names {
 			pkgconfig_names[name] = true
 		}
 	}
@@ -627,7 +763,7 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 	mut names := env_names.keys()
 	names.sort()
 	for name in names {
-		value := pref.macos_v3_caller_env_value(name)
+		value := pref.macos_v_caller_env_value(name)
 		validation << 'env=${name}\t${hash_text(value)}'
 		hash = hash_bytes(hash, [u8(0xfe)])
 		hash = hash_bytes(hash, name.bytes())
@@ -637,6 +773,17 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 	}
 	mut packages := pkgconfig_names.keys()
 	packages.sort()
+	evaluated_only := scope.parsed_here
+		|| (scope.previous_digests.len > 0 && scope.previous_digests == source_digests)
+	if evaluated_only {
+		// Recorded before the answers, so that a reader knows which it has.
+		validation << pkg_conditions_evaluated_line
+		packages = packages.filter(if scope.parsed_here {
+			pref.pkgconfig_condition_may_be_evaluated(it)
+		} else {
+			it in scope.previous_names
+		})
+	}
 	for name in packages {
 		available := pkg_config_exists(name, cache_dir, probes)
 		validation << 'pkg=${name}\t${if available { 1 } else { 0 }}'
@@ -654,15 +801,110 @@ fn source_signature_details_probed(source_files []string, build_pseudo_values st
 		hash = hash_bytes(hash, os.getpid().str().bytes())
 	}
 	return SourceSignatureDetails{
-		signature:      hash.hex()
-		validation:     validation
-		source_digests: source_digests
-		cacheable:      cacheable
+		signature:        hash.hex()
+		validation:       validation
+		source_digests:   source_digests
+		declared_modules: declared_modules
+		cacheable:        cacheable
+	}
+}
+
+// SourceFileFacts are what a source file's text decides about the compile-time
+// inputs of a build besides the file itself: the pseudo variables it reads, the
+// environment variables its `$env` calls name and the packages it probes.
+struct SourceFileFacts {
+	declared_module     string
+	uses_build_pseudo   bool
+	uses_version_pseudo bool
+	uses_vmod_hash      bool
+	uses_vmod_root      bool
+	uses_spec_contracts bool
+	env_names           []string
+	pkgconfig_names     []string
+}
+
+// source_file_facts returns the facts of the file at `path`, remembered with its
+// content hashes (memoized_file_hash) so that an unchanged file is not read again.
+fn source_file_facts(path string) ?SourceFileFacts {
+	encoded := memoized_file_hash(path, source_file_facts_kind, source_file_facts_uncached)
+	if encoded.len == 0 {
+		return none
+	}
+	return decode_source_file_facts(encoded)
+}
+
+// source_file_facts_kind names the facts in the memo of file hashes; it changes
+// with their encoding (encode_source_fact_names).
+const source_file_facts_kind = 'facts4'
+
+fn source_file_facts_uncached(path string) string {
+	source := os.read_file(path) or { return '' }
+	mut flags := []u8{cap: 5}
+	for used in [
+		source_uses_pseudo(source, ['@BUILD_TIMESTAMP', '@BUILD_DATE', '@BUILD_TIME']),
+		source_uses_pseudo(source, ['@VHASH', '@VCURRENTHASH']),
+		source_uses_pseudo(source, ['@VMODHASH']),
+		source_uses_pseudo(source, ['@VMODROOT', '@VMOD_FILE', '@VROOT']),
+		source_contains_spec_contracts(source),
+	] {
+		flags << if used { u8(`1`) } else { u8(`0`) }
+	}
+	return 'f${flags.bytestr()}|${encode_source_fact_names(compile_time_env_names(source))}|${encode_source_fact_names(compile_time_pkgconfig_names(source))}|${encode_source_fact_names([declared_module_in_source(source)])}'
+}
+
+// encode_source_fact_names writes each of `names` in hexadecimal, separated by
+// spaces: a name of `$env` can hold a space or a `|` (`$env('A B')`), and the facts
+// of a file stay one line of the memo.
+fn encode_source_fact_names(names []string) string {
+	return names.map(it.bytes().hex()).join(' ')
+}
+
+fn hex_digit_value(c u8) ?u8 {
+	return match c {
+		`0`...`9` { c - `0` }
+		`a`...`f` { c - `a` + 10 }
+		else { none }
+	}
+}
+
+// decode_source_fact_names reads the names of encode_source_fact_names.
+fn decode_source_fact_names(encoded string) ?[]string {
+	mut names := []string{}
+	for field in encoded.fields() {
+		if field.len % 2 != 0 {
+			return none
+		}
+		mut bytes := []u8{cap: field.len / 2}
+		for i := 0; i < field.len; i += 2 {
+			bytes << (hex_digit_value(field[i])? << 4) | hex_digit_value(field[i + 1])?
+		}
+		names << bytes.bytestr()
+	}
+	return names
+}
+
+fn decode_source_file_facts(encoded string) ?SourceFileFacts {
+	parts := encoded.split('|')
+	if parts.len != 4 || parts[0].len != 6 || parts[0][0] != `f` {
+		return none
+	}
+	flags := parts[0][1..]
+	modules := decode_source_fact_names(parts[3])?
+	return SourceFileFacts{
+		declared_module:     if modules.len > 0 { modules[0] } else { '' }
+		uses_build_pseudo:   flags[0] == `1`
+		uses_version_pseudo: flags[1] == `1`
+		uses_vmod_hash:      flags[2] == `1`
+		uses_vmod_root:      flags[3] == `1`
+		uses_spec_contracts: flags[4] == `1`
+		env_names:           decode_source_fact_names(parts[1])?
+		pkgconfig_names:     decode_source_fact_names(parts[2])?
 	}
 }
 
 fn source_uses_pseudo(source string, names []string) bool {
-	if !source.contains('@') {
+	// Every use spells one of the names, so text without any of them needs no scan.
+	if !names.any(source.contains(it)) {
 		return false
 	}
 	mut pos := 0
@@ -698,7 +940,7 @@ fn source_uses_pseudo(source string, names []string) bool {
 		}
 		if source[pos] == `$` {
 			mut matched_path_call := false
-			for fn_name in ['embed_file', 'tmpl', 'res'] {
+			for fn_name in ['embed_file', 'embed_dir', 'embed_files', 'tmpl', 'res'] {
 				name_start := pos + 1
 				name_end := name_start + fn_name.len
 				if name_end > source.len || source[name_start..name_end] != fn_name
@@ -802,7 +1044,7 @@ fn signature_directive_mentions_pseudo(source string, start int, names []string)
 		pos++
 	}
 	directive := source[name_start..pos]
-	scan_quoted := directive in ['include', 'insert', 'flag']
+	scan_quoted := directive in ['include', 'insert', 'preinclude', 'postinclude', 'flag']
 	for pos < source.len && source[pos] != `\n` {
 		if pos + 1 < source.len && source[pos] == `/` && source[pos + 1] == `/` {
 			for pos < source.len && source[pos] != `\n` {
@@ -878,6 +1120,27 @@ fn (m &Manager) source_signature(source_files []string) string {
 	return m.source_signature_details(source_files).signature
 }
 
+// sources_changed_during_build reports whether a source file may be newer than
+// what this build compiled. Stamps are written after compiling and sign the
+// sources as they are then, so publishing one would vouch for the edited file
+// with an artifact of its earlier version. Go fixes a build's view of a file once
+// (cache.FileHash) and Zig writes the digests taken in Manifest.hit; V's stamps
+// hash again, so they are not written at all.
+fn (m &Manager) sources_changed_during_build(source_files []string) bool {
+	if !build_is_marked() {
+		return false
+	}
+	for path in m.real_source_paths(source_files) {
+		if file_changed_during_build(path) {
+			if os.getenv('V3_CACHE_TRACE') != '' {
+				eprintln('  V3 module cache not published: ${path} changed during the build')
+			}
+			return true
+		}
+	}
+	return false
+}
+
 fn (m &Manager) cacheable_source_signature(source_files []string) ?string {
 	details := m.source_signature_details(source_files)
 	if !details.cacheable {
@@ -888,11 +1151,20 @@ fn (m &Manager) cacheable_source_signature(source_files []string) ?string {
 
 fn (m &Manager) source_signature_details(source_files []string) SourceSignatureDetails {
 	return cached_source_signature_details_resolved(m.dir, 'module', m.real_source_paths(source_files),
-		m.build_pseudo_values, m.version_pseudo_values, m.pkg_probes)
+		m.build_pseudo_values, m.version_pseudo_values, m.pkg_probes, m.parsed_sources)
 }
 
-// cached_source_signature returns a content signature while using precise file
-// metadata to avoid rereading unchanged inputs on subsequent compiler runs.
+// cached_source_signature_with_build_values is cached_source_signature for a
+// build whose build-time pseudo variables (@BUILD_DATE, @BUILD_TIME,
+// @BUILD_TIMESTAMP) are `build_values`: the signature covers them when a source
+// reads one of them.
+pub fn cached_source_signature_with_build_values(cache_dir string, namespace string, source_files []string, build_values string) string {
+	return cached_source_signature_details_with_build_values(cache_dir, namespace, source_files,
+		build_values, '').signature
+}
+
+// cached_source_signature returns a content signature using file metadata to
+// avoid rereading unchanged inputs on subsequent compiler runs.
 pub fn cached_source_signature(cache_dir string, namespace string, source_files []string) string {
 	return cached_source_signature_details_with_build_values(cache_dir, namespace, source_files, '', '').signature
 }
@@ -904,27 +1176,38 @@ fn cached_source_signature_details_with_build_values(cache_dir string, namespace
 
 fn cached_source_signature_details_probed(cache_dir string, namespace string, source_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes) SourceSignatureDetails {
 	return cached_source_signature_details_resolved(cache_dir, namespace, source_files.map(os.real_path(it)),
-		build_pseudo_values, version_pseudo_values, probes)
+		build_pseudo_values, version_pseudo_values, probes, unsafe { nil })
 }
 
 // cached_source_signature_details_resolved is cached_source_signature_details_probed
 // for source files that are given by their resolved paths.
-fn cached_source_signature_details_resolved(cache_dir string, namespace string, resolved_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes) SourceSignatureDetails {
+// A build that parsed all of the files knows which `$pkgconfig` conditions they
+// reach, and records the answers of only those; see note_parsed_sources.
+fn cached_source_signature_details_resolved(cache_dir string, namespace string, resolved_files []string, build_pseudo_values string, version_pseudo_values string, probes &PkgConfigProbes, parsed &ParsedSources) SourceSignatureDetails {
 	mut paths := resolved_files.clone()
 	paths.sort()
-	cache_key := hash_text(namespace + '\n' + paths.join('\n'))
-	cache_path := os.join_path(cache_dir, '.source_signature_${cache_key}')
+	cache_path := source_signature_cache_path(cache_dir, namespace, paths)
 	metadata := source_files_metadata_signature(paths)
+	parsed_here := parsed_sources_cover(parsed, paths)
+	mut cached := ''
 	if metadata.len > 0 {
-		cached := os.read_file(cache_path) or { '' }
+		cached = os.read_file(cache_path) or { '' }
 		if details := valid_cached_source_signature(cached, metadata, build_pseudo_values,
-			version_pseudo_values, paths.len, cache_dir, probes)
+			version_pseudo_values, paths.len, cache_dir, probes, parsed_here)
 		{
 			return details
 		}
 	}
-	details := source_signature_details_probed(paths, build_pseudo_values, version_pseudo_values,
-		cache_dir, probes)
+	mut scope := PkgConditionScope{
+		parsed_here: parsed_here
+	}
+	if !parsed_here {
+		// Touched but unchanged sources still ask about the packages they did.
+		scope = previous_pkg_condition_scope(cached, build_pseudo_values, version_pseudo_values,
+			paths.len, cache_dir, probes)
+	}
+	details := source_signature_details_scoped(paths, build_pseudo_values, version_pseudo_values,
+		cache_dir, probes, scope)
 	if details.signature.len == 0 || !details.cacheable {
 		return details
 	}
@@ -936,6 +1219,111 @@ fn cached_source_signature_details_resolved(cache_dir string, namespace string, 
 		}
 	}
 	return details
+}
+
+// cached_resolved_file_digests returns the SHA-256 digest of each of the files at the
+// resolved `paths`, by path. The digests come from a record in `cache_dir` while the
+// files' metadata is as it was when they were taken, as for a source signature.
+pub fn cached_resolved_file_digests(cache_dir string, namespace string, paths []string) ?map[string]string {
+	if cache_dir.len == 0 || paths.len == 0 {
+		return none
+	}
+	details := cached_source_signature_details_resolved(cache_dir, namespace, paths, '', '',
+		&PkgConfigProbes{}, unsafe { nil })
+	if details.signature.len == 0 || details.source_digests.len != paths.len {
+		return none
+	}
+	return source_digest_map(paths, details.source_digests)
+}
+
+// source_signature_cache_path is the record of the source signature of the
+// sorted resolved `paths`.
+fn source_signature_cache_path(cache_dir string, namespace string, paths []string) string {
+	cache_key := hash_text(namespace + '\n' + paths.join('\n'))
+	return os.join_path(cache_dir, '.source_signature_${cache_key}')
+}
+
+// recorded_declared_modules returns the module that each of `source_files`
+// declares, by resolved path, from the record of their source signature, without
+// reading them. A record only holds while the files are as they were, so none is
+// returned for a set of files that changed since, or that has no record.
+pub fn (m &Manager) recorded_declared_modules(source_files []string) ?map[string]string {
+	if !m.enabled || source_files.len == 0 {
+		return none
+	}
+	mut paths := m.real_source_paths(source_files)
+	paths.sort()
+	metadata := source_files_metadata_signature(paths)
+	if metadata.len == 0 {
+		return none
+	}
+	content := os.read_file(source_signature_cache_path(m.dir, 'module', paths)) or {
+		return none
+	}
+	lines := content.split_into_lines()
+	if lines.len < 4 || lines[0] != 'format=${source_signature_cache_format}'
+		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
+		return none
+	}
+	mut declared := map[string]string{}
+	mut next := 0
+	for line in lines {
+		if line.starts_with('declared=') {
+			if next >= paths.len {
+				return none
+			}
+			declared[paths[next]] = line['declared='.len..]
+			next++
+		}
+	}
+	if next != paths.len {
+		return none
+	}
+	return declared
+}
+
+// pkg_conditions_evaluated_line marks a cached source signature whose `pkg=`
+// answers are those of the `$pkgconfig` conditions that were evaluated, not of
+// every condition the sources name.
+const pkg_conditions_evaluated_line = 'pkgconditions=evaluated'
+
+// previous_pkg_condition_scope returns the packages that an earlier record of
+// the same sources depended on, with the digests the sources had then. Which
+// conditions are evaluated depends on the other compile-time inputs too, so the
+// record must still hold for all of them but the metadata of the files. The
+// scope is empty when the record depended on every package, or does not hold.
+fn previous_pkg_condition_scope(content string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes) PkgConditionScope {
+	if !content.contains(pkg_conditions_evaluated_line) {
+		return PkgConditionScope{}
+	}
+	lines := content.split_into_lines()
+	if lines.len < 4 || !lines[1].starts_with('metadata=')
+		|| pkg_conditions_evaluated_line !in lines {
+		return PkgConditionScope{}
+	}
+	_ := valid_cached_source_signature(content, lines[1]['metadata='.len..], build_pseudo_values,
+		version_pseudo_values, source_count, cache_dir, probes, false) or {
+		return PkgConditionScope{}
+	}
+	mut digests := []string{}
+	mut names := map[string]bool{}
+	for line in lines {
+		if line.starts_with('digest=') {
+			digests << line.all_after('digest=')
+		} else if line.starts_with('pkg=') {
+			name := line['pkg='.len..].all_before('\t')
+			if name.len > 0 {
+				names[name] = true
+			}
+		}
+	}
+	if digests.len == 0 {
+		return PkgConditionScope{}
+	}
+	return PkgConditionScope{
+		previous_digests: digests
+		previous_names:   names
+	}
 }
 
 fn source_signature_cache_content(metadata string, fresh_metadata string, details SourceSignatureDetails) ?string {
@@ -950,6 +1338,9 @@ fn source_signature_cache_content(metadata string, fresh_metadata string, detail
 	}
 	for digest in details.source_digests {
 		out.writeln('digest=${digest}')
+	}
+	for declared in details.declared_modules {
+		out.writeln('declared=${declared}')
 	}
 	out.writeln('source=${details.signature}')
 	out.writeln('complete=1')
@@ -971,14 +1362,19 @@ fn source_files_metadata_signature(paths []string) string {
 	return hash.hex()
 }
 
-fn valid_cached_source_signature(content string, metadata string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes) ?SourceSignatureDetails {
+// With `parsed_here`, a record that has the answer of a package which no
+// condition of this build asked about is not used: the build can record a
+// signature that does not depend on that answer.
+fn valid_cached_source_signature(content string, metadata string, build_pseudo_values string, version_pseudo_values string, source_count int, cache_dir string, probes &PkgConfigProbes, parsed_here bool) ?SourceSignatureDetails {
 	lines := content.split_into_lines()
+	mut evaluated_only := false
 	if lines.len < 4 || lines[0] != 'format=${source_signature_cache_format}'
 		|| lines[1] != 'metadata=${metadata}' || lines.last() != 'complete=1' {
 		return none
 	}
 	mut signature := ''
 	mut source_digests := []string{cap: source_count}
+	mut declared_modules := []string{cap: source_count}
 	for line in lines[2..lines.len - 1] {
 		if line.starts_with('source=') {
 			if signature.len > 0 {
@@ -993,6 +1389,10 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 				return none
 			}
 			source_digests << digest
+			continue
+		}
+		if line.starts_with('declared=') {
+			declared_modules << line['declared='.len..]
 			continue
 		}
 		if line.starts_with('build=') {
@@ -1010,14 +1410,21 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		if line.starts_with('env=') {
 			parts := line['env='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0
-				|| hash_text(pref.macos_v3_caller_env_value(parts[0])) != parts[1] {
+				|| hash_text(pref.macos_v_caller_env_value(parts[0])) != parts[1] {
 				return none
 			}
+			continue
+		}
+		if line == pkg_conditions_evaluated_line {
+			evaluated_only = true
 			continue
 		}
 		if line.starts_with('pkg=') {
 			parts := line['pkg='.len..].split('\t')
 			if parts.len != 2 || parts[0].len == 0 {
+				return none
+			}
+			if parsed_here && !evaluated_only && !pref.pkgconfig_condition_may_be_evaluated(parts[0]) {
 				return none
 			}
 			available := pkg_config_exists(parts[0], cache_dir, probes)
@@ -1062,13 +1469,15 @@ fn valid_cached_source_signature(content string, metadata string, build_pseudo_v
 		}
 		return none
 	}
-	if signature.len == 0 || source_digests.len != source_count {
+	if signature.len == 0 || source_digests.len != source_count
+		|| declared_modules.len != source_count {
 		return none
 	}
 	return SourceSignatureDetails{
-		signature:      signature
-		source_digests: source_digests
-		cacheable:      true
+		signature:        signature
+		source_digests:   source_digests
+		declared_modules: declared_modules
+		cacheable:        true
 	}
 }
 
@@ -1380,7 +1789,7 @@ pub fn (m &Manager) valid_entry_with_metadata_cache(module_name string, source_f
 		cache_trace_module_miss(module_name, 'object stamp is missing')
 		return none
 	}
-	if !object_stamp_valid_with_metadata_cache(object_stamp, expected, mut dependency_metadata) {
+	if !object_stamp_valid_with_metadata_cache(m.dir, object_stamp, expected, mut dependency_metadata) {
 		cache_trace_module_miss(module_name, 'object dependency changed')
 		return none
 	}
@@ -1389,6 +1798,7 @@ pub fn (m &Manager) valid_entry_with_metadata_cache(module_name string, source_f
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1420,6 +1830,7 @@ pub fn (m &Manager) valid_header(module_name string, source_files []string) ?Ent
 		source_bodies:       flags.source_bodies
 		source_bodies_known: true
 		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
 		source_digests:      source_digest_map(m.real_source_paths(source_files), source_details.source_digests)
 	}
 }
@@ -1446,6 +1857,14 @@ pub fn header_calls_recover(entry Entry) bool {
 	return entry.calls_recover
 }
 
+// header_auto_str_types returns the types of the auto-str helpers that the object
+// of the module of a valid header calls. The program unit defines every auto-str
+// helper, and a build that reads the module from its header does not lower the
+// code that asks for them, so it learns them from here.
+pub fn header_auto_str_types(entry Entry) []string {
+	return entry.auto_str_types
+}
+
 // header_text_calls_recover is header_calls_recover for the text of a header.
 pub fn header_text_calls_recover(header string) bool {
 	return header.contains('\n${recover_call_marker}\n')
@@ -1456,11 +1875,25 @@ pub fn header_text_calls_recover(header string) bool {
 // come only from the V declarations serialized into the cache.
 pub fn header_c_struct_sources(header string) map[string]string {
 	mut sources := map[string]string{}
-	for line in header.split_into_lines() {
-		if !line.starts_with(c_struct_source_marker) {
+	// Find the marker lines without splitting the whole header: a line starts the
+	// header or follows `\n` or `\r`, and ends before the next one of them.
+	mut pos := 0
+	for pos < header.len {
+		at := header.index_after_(c_struct_source_marker, pos)
+		if at < 0 {
+			break
+		}
+		pos = at + 1
+		if at > 0 && header[at - 1] != `\n` && header[at - 1] != `\r` {
 			continue
 		}
-		entry := line[c_struct_source_marker.len..]
+		start := at + c_struct_source_marker.len
+		mut end := start
+		for end < header.len && header[end] != `\n` && header[end] != `\r` {
+			end++
+		}
+		pos = end
+		entry := header[start..end]
 		name := entry.all_before(' ')
 		source := entry.all_after(' ')
 		if name.starts_with('C.') && source.len > 0 && source != entry {
@@ -1482,7 +1915,7 @@ pub fn (m &Manager) valid_object(cache_name string, source_files []string) ?Entr
 	}
 	stamp := os.read_file(entry.object_stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	if !object_stamp_valid(stamp, entry_stamp(m.salt, source_hash)) {
+	if !object_stamp_valid(m.dir, stamp, entry_stamp(m.salt, source_hash)) {
 		cache_trace_module_miss(cache_name, 'object source or dependency changed')
 		return none
 	}
@@ -1496,66 +1929,277 @@ pub fn (m &Manager) write_entry(module_name string, source_files []string, heade
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.header, header)!
+	if m.sources_changed_during_build(source_files) {
+		os.rm(entry.header_stamp) or {}
+		return entry
+	}
 	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
 	return entry
 }
 
 // write_header commits one declaration-only module header and its source stamp.
 pub fn (m &Manager) write_header(module_name string, source_files []string, header string) !Entry {
+	return m.write_header_with_auto_str_types(module_name, source_files, header, []string{})
+}
+
+// write_header_with_auto_str_types is write_header for a module whose object calls
+// the auto-str helpers of `auto_str_types`, which the stamp of the header records
+// (see header_auto_str_types).
+pub fn (m &Manager) write_header_with_auto_str_types(module_name string, source_files []string, header string, auto_str_types []string) !Entry {
 	if !m.ensure_dir() {
 		return error('v3 module cache directory is unavailable')
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.header, header)!
-	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files), header))!
+	if m.sources_changed_during_build(source_files) {
+		os.rm(entry.header_stamp) or {}
+		return entry
+	}
+	write_atomic(entry.header_stamp, header_entry_stamp(m.salt, m.source_signature(source_files),
+		header) + auto_str_stamp_lines(auto_str_types))!
 	return entry
+}
+
+// auto_str_stamp_lines records the types of auto-str helpers in a header stamp,
+// one line for each, in a stable order.
+fn auto_str_stamp_lines(auto_str_types []string) string {
+	if auto_str_types.len == 0 {
+		return ''
+	}
+	mut sorted := auto_str_types.clone()
+	sorted.sort()
+	mut out := strings.new_builder(64 * sorted.len)
+	mut previous := ''
+	for name in sorted {
+		if name.len == 0 || name == previous || name.contains_any('\r\n') {
+			continue
+		}
+		previous = name
+		out.write_string(auto_str_stamp_prefix)
+		out.write_string(name)
+		out.write_u8(`\n`)
+	}
+	return out.str()
 }
 
 // valid_object_for_compile_signature reports whether the flag-specific object
 // matches its sources, dependency headers, and effective C compilation flags.
 pub fn (m &Manager) valid_object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) ?Entry {
+	mut dependency_metadata := map[string]string{}
 	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
-		dependency_inputs, true)
+		dependency_inputs, true, mut dependency_metadata)
+}
+
+// valid_object_for_compile_signature_with_metadata_cache is valid_object_for_compile_signature
+// that reuses the metadata of the dependencies other objects of this build listed: the
+// objects of most modules depend on the same C headers.
+pub fn (m &Manager) valid_object_for_compile_signature_with_metadata_cache(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, mut dependency_metadata map[string]string) ?Entry {
+	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
+		dependency_inputs, true, mut dependency_metadata)
 }
 
 // reusable_object is valid_object_for_compile_signature for a build that has the C
 // of the module and compiles it when the object is not there: nothing is missing
 // then, so nothing is traced.
 pub fn (m &Manager) reusable_object(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) ?Entry {
+	mut dependency_metadata := map[string]string{}
 	return m.object_for_compile_signature(cache_name, source_files, compile_signature,
-		dependency_inputs, false)
+		dependency_inputs, false, mut dependency_metadata)
 }
 
-fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool) ?Entry {
-	entry := m.object_entry(cache_name, source_files, compile_signature)
-	if !os.is_file(entry.object) || !os.is_file(entry.object_stamp) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'no object for these C compilation flags and this generated C')
-		}
-		return none
-	}
-	stamp := os.read_file(entry.object_stamp) or { return none }
+fn (m &Manager) object_for_compile_signature(cache_name string, source_files []string, compile_signature string, dependency_inputs map[string]string, trace bool, mut dependency_metadata map[string]string) ?Entry {
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	if !object_stamp_valid(stamp, entry_stamp(m.salt, source_hash)) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'object source or dependency changed')
+	exact := m.object_variant_entry_for_key(cache_name, source_files, compile_signature,
+		object_variant_key(m.dir, source_hash, dependency_inputs))
+	mut reason := m.object_variant_miss(exact, source_hash, compile_signature, dependency_inputs, mut
+		dependency_metadata)
+	if reason == '' {
+		return exact
+	}
+	// A previous build whose dependency map covers this build can serve it too.
+	keys := m.object_variant_keys(cache_name, source_files, compile_signature)
+	for i := keys.len - 1; i >= 0; i-- {
+		candidate := m.object_variant_entry_for_key(cache_name, source_files, compile_signature,
+			keys[i])
+		if candidate.object == exact.object {
+			continue
 		}
-		return none
+		miss := m.object_variant_miss(candidate, source_hash, compile_signature, dependency_inputs, mut
+			dependency_metadata)
+		if miss == '' {
+			return candidate
+		}
+		if reason == object_variant_missing {
+			reason = miss
+		}
+	}
+	if trace {
+		cache_trace_module_miss(cache_name, reason)
+	}
+	return none
+}
+
+const object_variant_missing = 'no object for these C compilation flags and this generated C'
+const max_object_variants = 16
+
+// object_variant_miss is the reason why `entry` cannot serve a build with these
+// sources, C compilation flags, and dependency inputs, or '' when it can.
+fn (m &Manager) object_variant_miss(entry Entry, source_hash string, compile_signature string, dependency_inputs map[string]string, mut dependency_metadata map[string]string) string {
+	if !os.is_file(entry.object) || !os.is_file(entry.object_stamp) {
+		return object_variant_missing
+	}
+	stamp := os.read_file(entry.object_stamp) or { return object_variant_missing }
+	if !object_stamp_valid_with_metadata_cache(m.dir, stamp, entry_stamp(m.salt, source_hash), mut
+		dependency_metadata) {
+		return 'object source or dependency changed'
 	}
 	expected := 'compile=${hash_text(compile_signature)}'
 	if !stamp.split_into_lines().any(it == expected) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'object stamp names other C compilation flags')
-		}
-		return none
+		return 'object stamp names other C compilation flags'
 	}
-	if !object_stamp_dependencies_match(stamp, dependency_inputs) {
-		if trace {
-			cache_trace_module_miss(cache_name, 'object was built against other dependency interfaces')
-		}
-		return none
+	if !object_stamp_dependencies_match(m.dir, stamp, dependency_inputs) {
+		return 'object was built against other dependency interfaces${object_stamp_dependency_mismatch(m.dir, stamp, dependency_inputs)}'
 	}
-	return entry
+	return ''
+}
+
+fn (m &Manager) object_variant_entry_for_key(module_name string, source_files []string, compile_signature string, key string) Entry {
+	entry := m.object_entry(module_name, source_files, compile_signature)
+	base := entry.object.all_before_last('.o')
+	return Entry{
+		header:       entry.header
+		object:       '${base}_${key}.o'
+		header_stamp: entry.header_stamp
+		object_stamp: '${base}_${key}.o.stamp'
+		c_source:     '${base}_${key}.c'
+	}
+}
+
+fn (m &Manager) object_variants_path(module_name string, source_files []string, compile_signature string) string {
+	return m.object_entry(module_name, source_files, compile_signature).object.all_before_last('.o') +
+		'.variants'
+}
+
+// object_variant_keys returns the dependency keys of the variants that builds
+// recorded for one generated C, oldest first.
+fn (m &Manager) object_variant_keys(module_name string, source_files []string, compile_signature string) []string {
+	content := os.read_file(m.object_variants_path(module_name, source_files, compile_signature)) or {
+		return []string{}
+	}
+	return content.split_into_lines().filter(it.len > 0 && !it.contains_any(' \t/\\'))
+}
+
+// record_object_variant updates the lookup index and marks old artifacts for
+// collection. An active compiler may still be about to link one of them.
+fn (m &Manager) record_object_variant(module_name string, source_files []string, compile_signature string, key string) ! {
+	mut index_lock := object_cache_lock(os.join_path(m.dir, 'object_variants.lock'), .exclusive)!
+	index_lock.acquire()!
+	defer { index_lock.release() }
+	mut keys := m.object_variant_keys(module_name, source_files, compile_signature).filter(it != key)
+	keys << key
+	retired := os.join_path(m.dir, 'retired_object_variants')
+	if keys.len > max_object_variants {
+		os.mkdir_all(retired)!
+		for evicted in keys[..keys.len - max_object_variants] {
+			entry := m.object_variant_entry_for_key(module_name, source_files, compile_signature,
+				evicted)
+			os.write_file(os.join_path(retired, os.file_name(entry.object)), '')!
+		}
+		keys = keys[keys.len - max_object_variants..].clone()
+	}
+	write_atomic(m.object_variants_path(module_name, source_files, compile_signature),
+		keys.join('\n') + '\n')!
+	entry := m.object_variant_entry_for_key(module_name, source_files, compile_signature, key)
+	os.rm(os.join_path(retired, os.file_name(entry.object))) or {}
+}
+
+fn object_cache_lock(path string, mode filelock.LockMode) !filelock.FileLock {
+	if !os.exists(path) {
+		os.write_file(path, '') or {
+			if !os.is_file(path) {
+				return err
+			}
+		}
+	}
+	return filelock.new_file(path, mode: mode)
+}
+
+// begin_object_cache_build acquires a shared lease on cached module artifacts.
+// Only a compiler that can acquire the exclusive lease may delete retired
+// objects, so paths handed to the linker remain valid throughout a build.
+pub fn (m &Manager) begin_object_cache_build() !filelock.FileLock {
+	if !m.ensure_dir() {
+		return error('v3 module cache directory is unavailable')
+	}
+	path := os.join_path(m.dir, 'object_cache_build.lock')
+	retired := os.join_path(m.dir, 'retired_object_variants')
+	if os.is_dir(retired) {
+		mut cleanup := object_cache_lock(path, .exclusive)!
+		if cleanup.try_acquire() {
+			m.collect_retired_object_variants(retired)
+			cleanup.release()
+		}
+	}
+	mut build := object_cache_lock(path, .shared)!
+	build.acquire()!
+	return build
+}
+
+fn (m &Manager) collect_retired_object_variants(retired string) {
+	names := os.ls(retired) or { return }
+	for name in names {
+		if !name.ends_with('.o') {
+			continue
+		}
+		stem := name.all_before_last('.o')
+		index := os.join_path(m.dir, stem.all_before_last('_') + '.variants')
+		key := stem.all_after_last('_')
+		// An interrupted publisher can leave a marker for an indexed object.
+		content := os.read_file(index) or { continue }
+		if key !in content.split_into_lines() {
+			object := os.join_path(m.dir, name)
+			os.rm(object) or { if os.exists(object) { continue } }
+			os.rm(object + '.stamp') or { if os.exists(object + '.stamp') { continue } }
+			source := os.join_path(m.dir, stem + '.c')
+			os.rm(source) or { if os.exists(source) { continue } }
+			m.retire_shared_object_copy(object)
+		}
+		os.rm(os.join_path(retired, name)) or {}
+	}
+	os.rmdir(retired) or {}
+}
+
+// The shared pool is an optional cache. Linked artifacts in other
+// configurations remain valid even if a concurrent lookup misses this copy.
+fn (m &Manager) retire_shared_object_copy(object string) {
+	marker := object + '.pool'
+	key := os.read_file(marker) or { return }
+	defer { os.rm(marker) or {} }
+	if key.len != 64 || !key.bytes().all(it.is_hex_digit()) {
+		return
+	}
+	base := os.join_path(os.dir(m.dir), '.shared_objects', key)
+	for extension in ['.o', '.c'] {
+		if info := os.stat(base + extension) {
+			if info.nlink > 1 {
+				return
+			}
+		}
+	}
+	os.rm(base + '.sha256') or {}
+	os.rm(base + '.o') or {}
+	os.rm(base + '.c') or {}
+}
+
+fn object_variant_key(dir string, source_hash string, dependency_inputs map[string]string) string {
+	// Use the same cache-relative names as object stamps. Two cache roots can
+	// hold identical compiler-generated interfaces for the same sources.
+	mut inputs := []string{cap: dependency_inputs.len}
+	for path, signature in dependency_inputs {
+		inputs << '${stamp_dependency_name(dir, path)}\x00${signature}\n'
+	}
+	inputs.sort()
+	return hash_text(source_hash + '\n' + hash_text(inputs.join('')))
 }
 
 // valid_cgen reports whether a whole-program C plan matches its program sources,
@@ -1570,7 +2214,7 @@ pub fn (m &Manager) valid_cgen(source_files []string, generation_signature strin
 	}
 	stamp := os.read_file(entry.stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	expected := cgen_entry_stamp(m.salt, source_hash, dependency_inputs, generation_signature)
+	expected := cgen_entry_stamp(m.dir, m.salt, source_hash, dependency_inputs, generation_signature)
 	if stamp != expected {
 		return none
 	}
@@ -1601,7 +2245,7 @@ pub fn (m &Manager) cached_cgen_dependency_inputs(source_files []string, generat
 	stamp := os.read_file(entry.stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
 	expected_head := entry_stamp(m.salt, source_hash) + 'generation=${hash_text(generation_signature)}\n'
-	return cached_dependency_inputs_from_stamp(stamp, expected_head, fixed_dependencies, restored_prefixes)
+	return cached_dependency_inputs_from_stamp(m.dir, stamp, expected_head, fixed_dependencies, restored_prefixes)
 }
 
 // cached_incremental_dependency_inputs restores dependency records from a
@@ -1621,10 +2265,10 @@ pub fn (m &Manager) cached_incremental_dependency_inputs(source_files []string, 
 		return none
 	}
 	expected_head := entry_stamp(m.salt, declaration_signature) + 'generation=${hash_text('incremental-v5\n${generation_signature}')}\n'
-	return cached_dependency_inputs_from_stamp(stamp, expected_head, fixed_dependencies, restored_prefixes)
+	return cached_dependency_inputs_from_stamp(m.dir, stamp, expected_head, fixed_dependencies, restored_prefixes)
 }
 
-fn cached_dependency_inputs_from_stamp(stamp string, expected_head string, fixed_dependencies map[string]string, restored_prefixes []string) ?map[string]string {
+fn cached_dependency_inputs_from_stamp(dir string, stamp string, expected_head string, fixed_dependencies map[string]string, restored_prefixes []string) ?map[string]string {
 	if !stamp.starts_with(expected_head) {
 		trace_dependency_restore_miss('stamp header changed')
 		return none
@@ -1642,7 +2286,7 @@ fn cached_dependency_inputs_from_stamp(stamp string, expected_head string, fixed
 			trace_dependency_restore_miss('malformed dependency value')
 			return none
 		}
-		key := value[..tab]
+		key := stamp_dependency_path(dir, value[..tab])
 		signature := value[tab + 1..]
 		if key in restored || fixed_seen[key] {
 			trace_dependency_restore_miss('duplicate dependency ${key}')
@@ -1690,7 +2334,7 @@ pub fn (m &Manager) valid_generic_program(source_files []string, semantic_signat
 		return none
 	}
 	stamp := os.read_file(entry.stamp) or { return none }
-	expected := cgen_entry_stamp(m.salt, semantic_signature, dependency_inputs, 'generic-v6\n${generation_signature}')
+	expected := cgen_entry_stamp(m.dir, m.salt, semantic_signature, dependency_inputs, 'generic-v6\n${generation_signature}')
 	if stamp != expected {
 		return none
 	}
@@ -1709,7 +2353,10 @@ pub fn (m &Manager) write_cgen(source_files []string, generation_signature strin
 	os.rm(entry.prepared_stamp) or {}
 	write_atomic(entry.source, source)!
 	write_atomic(entry.metadata, metadata)!
-	stamp := cgen_entry_stamp(m.salt, m.source_signature(source_files), dependency_inputs, generation_signature)
+	if m.sources_changed_during_build(source_files) {
+		return entry
+	}
+	stamp := cgen_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, generation_signature)
 	write_atomic(entry.stamp, stamp)!
 	return entry
 }
@@ -1729,7 +2376,7 @@ pub fn (m &Manager) write_generic_program(source_files []string, semantic_signat
 	write_atomic(entry.body, body)!
 	write_atomic(entry.literals, literals)!
 	write_atomic(entry.metadata, metadata)!
-	stamp := cgen_entry_stamp(m.salt, semantic_signature, dependency_inputs, 'generic-v6\n${generation_signature}')
+	stamp := cgen_entry_stamp(m.dir, m.salt, semantic_signature, dependency_inputs, 'generic-v6\n${generation_signature}')
 	write_atomic(entry.stamp, stamp)!
 	return entry
 }
@@ -1761,7 +2408,7 @@ pub fn (m &Manager) valid_incremental_program(source_files []string, declaration
 		trace_incremental_cache_miss('stamp cannot be read')
 		return none
 	}
-	expected := cgen_entry_stamp(m.salt, declaration_signature, dependency_inputs, 'incremental-v5\n${generation_signature}')
+	expected := cgen_entry_stamp(m.dir, m.salt, declaration_signature, dependency_inputs, 'incremental-v5\n${generation_signature}')
 	if stamp != expected {
 		if os.getenv('V3_CACHE_TRACE') != '' {
 			actual_lines := stamp.split_into_lines()
@@ -1803,7 +2450,7 @@ pub fn (m &Manager) write_incremental_program(source_files []string, declaration
 	write_atomic(entry.tcc_declarations, tcc_declarations)!
 	write_atomic(entry.objects, objects.join('\n'))!
 	write_atomic(entry.metadata, metadata)!
-	stamp := cgen_entry_stamp(m.salt, declaration_signature, dependency_inputs, 'incremental-v5\n${generation_signature}')
+	stamp := cgen_entry_stamp(m.dir, m.salt, declaration_signature, dependency_inputs, 'incremental-v5\n${generation_signature}')
 	write_atomic(entry.stamp, stamp)!
 	return entry
 }
@@ -1875,7 +2522,7 @@ fn (m &Manager) program_executable_slot(source_files []string) string {
 fn (m &Manager) program_executable_identity(source_files []string, generation_signature string, dependency_inputs map[string]string, link_signature string) ?string {
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
 	return 'executable_format=${program_executable_format}\n' +
-		cgen_entry_stamp(m.salt, source_hash, dependency_inputs, generation_signature) +
+		cgen_entry_stamp(m.dir, m.salt, source_hash, dependency_inputs, generation_signature) +
 		'link=${hash_text(link_signature)}\n'
 }
 
@@ -2033,6 +2680,9 @@ pub fn (m &Manager) write_program_executable(source_files []string, generation_s
 	if link_files.len != link_identities.len {
 		return error('the link inputs have no identities')
 	}
+	if m.sources_changed_during_build(source_files) {
+		return error('a source file changed during the build')
+	}
 	slot := m.program_executable_slot(source_files)
 	identity := m.program_executable_identity(source_files, generation_signature, dependency_inputs,
 		link_signature) or { return error('the program sources cannot be cached') }
@@ -2105,22 +2755,63 @@ fn program_executable_of_stamp(stamp string, slot string) string {
 	return '${slot}_${hash_text(stamp[..identity_end + 1])}.exe'
 }
 
+// object_publish_entry picks an artifact path before compilation, independent of
+// which other processes have already written an object or its stamp. Builds
+// that read different inputs cannot overwrite an object another build will link.
+pub fn (m &Manager) object_publish_entry(module_name string, source_files []string, compile_signature string, dependency_inputs map[string]string) Entry {
+	return m.object_variant_entry_for_key(module_name, source_files, compile_signature,
+		object_variant_key(m.dir, m.source_signature(source_files), dependency_inputs))
+}
+
 // write_stamp refreshes a cache stamp after the object and header are durable.
+// The object is the one of object_publish_entry for the same arguments.
 // dependency_inputs maps every transitive imported `.vh` and non-V input path
 // to the content signature that the object was compiled against.
 pub fn (m &Manager) write_stamp(module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
+	m.write_object_stamp(m.object_publish_entry(module_name, source_files, compile_signature,
+		dependency_inputs), module_name, source_files, dependency_inputs, compile_signature)!
+}
+
+// write_object_stamp is write_stamp for the object that a build published in
+// `object`, an entry of object_publish_entry.
+pub fn (m &Manager) write_object_stamp(object Entry, module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
 	entry := m.entry(module_name, source_files)
-	object_entry := m.object_entry(module_name, source_files, compile_signature)
-	stamp := object_entry_stamp(m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
-	write_atomic(object_entry.object_stamp, stamp)!
+	if m.sources_changed_during_build(source_files) {
+		os.rm(object.object_stamp) or {}
+		os.rm(entry.object_stamp) or {}
+		return
+	}
+	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
+	write_atomic(object.object_stamp, stamp)!
 	write_atomic(entry.object_stamp, stamp)!
+	m.record_object_variant(module_name, source_files, compile_signature, object.object.all_before_last('.o').all_after_last('_'))!
+}
+
+// write_reused_stamp records, for a build that links an object which another
+// build published, the dependency inputs of its module. The stamp of that object
+// keeps the inputs it was built against: rewriting it with a smaller set would
+// keep the object from the programs it was built for.
+pub fn (m &Manager) write_reused_stamp(module_name string, source_files []string, dependency_inputs map[string]string, compile_signature string) ! {
+	if m.sources_changed_during_build(source_files) {
+		return
+	}
+	entry := m.entry(module_name, source_files)
+	write_atomic(entry.object_stamp, object_entry_stamp(m.dir, m.salt, m.source_signature(source_files),
+		dependency_inputs, compile_signature))!
 }
 
 fn write_atomic(path string, content string) ! {
 	// The temporary name must be unique per writer, not just per process: a
 	// persistent worker pool can publish the same cache path from several
 	// threads at once, and `${path}.tmp.${pid}` would collide between them.
-	tmp := '${path}.tmp.${tempname.unique_token()}'
+	mut tmp := '${path}.tmp.${tempname.unique_token()}'
+	$if windows {
+		// Publication is a same-directory rename; the staging name does not
+		// need to repeat the destination's basename.
+		if tmp.len >= 240 {
+			tmp = os.join_path_single(os.dir(path), '.tmp.${tempname.compact_unique_token()}')
+		}
+	}
 	defer {
 		os.rm(tmp) or {}
 	}
@@ -2139,15 +2830,46 @@ fn header_entry_stamp(salt string, source_hash string, header string) string {
 
 // HeaderStampFlags is what the stamp of a header says about its text.
 struct HeaderStampFlags {
-	source_bodies bool
-	calls_recover bool
+	source_bodies  bool
+	calls_recover  bool
+	auto_str_types []string
 }
+
+// auto_str_stamp_prefix starts a line of a header stamp that names the type of an
+// auto-str helper that the object of the module calls.
+const auto_str_stamp_prefix = 'auto_str='
 
 fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	if !stamp.starts_with(expected_entry) {
 		return none
 	}
-	rest := stamp[expected_entry.len..]
+	// The two flag lines come first; the types of auto-str helpers follow them.
+	first_end := stamp.index_after_('\n', expected_entry.len)
+	if first_end < 0 {
+		return none
+	}
+	flags_end := stamp.index_after_('\n', first_end + 1)
+	if flags_end < 0 {
+		return none
+	}
+	mut flags := header_stamp_flag_lines(stamp[expected_entry.len..flags_end + 1])?
+	if flags_end + 1 < stamp.len {
+		mut auto_str_types := []string{}
+		for line in stamp[flags_end + 1..].split_into_lines() {
+			if !line.starts_with(auto_str_stamp_prefix) || line.len == auto_str_stamp_prefix.len {
+				return none
+			}
+			auto_str_types << line[auto_str_stamp_prefix.len..]
+		}
+		flags = HeaderStampFlags{
+			...flags
+			auto_str_types: auto_str_types
+		}
+	}
+	return flags
+}
+
+fn header_stamp_flag_lines(rest string) ?HeaderStampFlags {
 	if rest == 'source_bodies=0\nrecover=0\n' {
 		return HeaderStampFlags{}
 	}
@@ -2170,41 +2892,71 @@ fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	return none
 }
 
-fn object_entry_stamp(salt string, source_hash string, dependency_inputs map[string]string, compile_signature string) string {
+// cache_dir_dependency_prefix starts the name that a stamp records for a dependency inside
+// the cache directory, such as an imported module header. The rest of the name is relative
+// to the directory, so a copy of the cache at another path, or a copy restored to the same
+// path, is still valid: headers are checked by content once their metadata changes.
+const cache_dir_dependency_prefix = '@cache/'
+
+// stamp_dependency_name returns the name under which a stamp records `path`.
+fn stamp_dependency_name(dir string, path string) string {
+	if dir.len > 0 && path.len > dir.len + 1 && path.starts_with(dir)
+		&& (path[dir.len] == `/` || path[dir.len] == `\\`) {
+		return cache_dir_dependency_prefix + path[dir.len + 1..]
+	}
+	return path
+}
+
+// stamp_dependency_path returns the path of a dependency that a stamp records as `name`.
+fn stamp_dependency_path(dir string, name string) string {
+	if name.starts_with(cache_dir_dependency_prefix) {
+		return os.join_path(dir, name[cache_dir_dependency_prefix.len..])
+	}
+	return name
+}
+
+fn object_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, compile_signature string) string {
 	mut out := strings.new_builder(256 + dependency_inputs.len * 96)
 	out.write_string(entry_stamp(salt, source_hash))
 	out.writeln('compile=${hash_text(compile_signature)}')
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${path}\t${dependency_inputs[path]}\t${file_metadata_signature(path)}')
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}\t${file_metadata_signature_from_before_build(path)}')
 	}
 	return out.str()
 }
 
-fn cgen_entry_stamp(salt string, source_hash string, dependency_inputs map[string]string, generation_signature string) string {
+fn cgen_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, generation_signature string) string {
 	mut out := strings.new_builder(256 + dependency_inputs.len * 96)
 	out.write_string(entry_stamp(salt, source_hash))
 	out.writeln('generation=${hash_text(generation_signature)}')
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
-		out.writeln('dependency=${path}\t${dependency_inputs[path]}')
+		out.writeln('dependency=${stamp_dependency_name(dir, path)}\t${dependency_inputs[path]}')
 	}
 	return out.str()
 }
 
-fn object_stamp_valid(stamp string, expected_entry string) bool {
+fn object_stamp_valid(dir string, stamp string, expected_entry string) bool {
 	mut dependency_metadata := map[string]string{}
-	return object_stamp_valid_with_metadata_cache(stamp, expected_entry, mut dependency_metadata)
+	return object_stamp_valid_with_metadata_cache(dir, stamp, expected_entry, mut dependency_metadata)
 }
 
-fn object_stamp_valid_with_metadata_cache(stamp string, expected_entry string, mut dependency_metadata map[string]string) bool {
+// A build validates the stamps of dozens of objects, with hundreds of dependencies each that are
+// nearly the same ones: the lines are looked at in place, and nothing is copied for those that the
+// build has validated before.
+@[direct_array_access]
+fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_entry string, mut dependency_metadata map[string]string) bool {
 	if !stamp.starts_with(expected_entry) {
 		return false
 	}
 	mut has_compile_signature := false
-	for line in stamp[expected_entry.len..].split_into_lines() {
+	mut start := expected_entry.len
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if line.len == 0 {
 			continue
 		}
@@ -2215,12 +2967,9 @@ fn object_stamp_valid_with_metadata_cache(stamp string, expected_entry string, m
 			has_compile_signature = true
 			continue
 		}
-		if !line.starts_with('dependency=') {
-			return false
-		}
-		dependency := parse_object_stamp_dependency(line) or { return false }
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
 		current_metadata := dependency_metadata[dependency.path] or {
-			metadata := file_metadata_signature(dependency.path)
+			metadata := file_metadata_signature(dependency.path.clone())
 			dependency_metadata[dependency.path] = metadata
 			metadata
 		}
@@ -2232,7 +2981,7 @@ fn object_stamp_valid_with_metadata_cache(stamp string, expected_entry string, m
 		// run even when it appears in many transitive object stamps.
 		signature_key := '\x00${dependency.path}'
 		current_signature := dependency_metadata[signature_key] or {
-			signature := file_signature(dependency.path)
+			signature := file_signature(dependency.path.clone())
 			dependency_metadata[signature_key] = signature
 			signature
 		}
@@ -2246,13 +2995,52 @@ fn object_stamp_valid_with_metadata_cache(stamp string, expected_entry string, m
 	return has_compile_signature
 }
 
+// stamp_line_at returns the line of `text` that starts at `start`, as a view of it.
+@[direct_array_access]
+fn stamp_line_at(text string, start int) string {
+	mut end := start
+	for end < text.len && text[end] != `\n` {
+		end++
+	}
+	// The view is within the text.
+	return unsafe { text.substr_unsafe(start, end) }
+}
+
 struct ObjectStampDependency {
 	path      string
 	signature string
 	metadata  string
 }
 
-fn parse_object_stamp_dependency(line string) ?ObjectStampDependency {
+// parse_object_stamp_dependency_view is parse_object_stamp_dependency with fields that are views of
+// `line`, other than a path in the cache directory.
+@[direct_array_access]
+fn parse_object_stamp_dependency_view(dir string, line string) ?ObjectStampDependency {
+	prefix := 'dependency='
+	if !line.starts_with(prefix) {
+		return none
+	}
+	mut metadata_tab := line.len - 1
+	for metadata_tab >= prefix.len && line[metadata_tab] != `\t` {
+		metadata_tab--
+	}
+	mut signature_tab := metadata_tab - 1
+	for signature_tab >= prefix.len && line[signature_tab] != `\t` {
+		signature_tab--
+	}
+	if signature_tab <= prefix.len || signature_tab + 1 >= metadata_tab {
+		return none
+	}
+	// The views are within the line.
+	name := unsafe { line.substr_unsafe(prefix.len, signature_tab) }
+	return ObjectStampDependency{
+		path:      stamp_dependency_path(dir, name)
+		signature: unsafe { line.substr_unsafe(signature_tab + 1, metadata_tab) }
+		metadata:  unsafe { line.substr_unsafe(metadata_tab + 1, line.len) }
+	}
+}
+
+fn parse_object_stamp_dependency(dir string, line string) ?ObjectStampDependency {
 	if !line.starts_with('dependency=') {
 		return none
 	}
@@ -2267,33 +3055,124 @@ fn parse_object_stamp_dependency(line string) ?ObjectStampDependency {
 		return none
 	}
 	return ObjectStampDependency{
-		path:      path_and_signature[..signature_tab]
+		path:      stamp_dependency_path(dir, path_and_signature[..signature_tab])
 		signature: path_and_signature[signature_tab + 1..]
 		metadata:  value[metadata_tab + 1..]
 	}
 }
 
-fn object_stamp_dependencies_match(stamp string, expected map[string]string) bool {
+// object_stamp_dependency_mismatch names, for a cache trace, the first expected
+// dependency that the stamp lacks or records with another signature.
+fn object_stamp_dependency_mismatch(dir string, stamp string, expected map[string]string) string {
 	mut actual := map[string]string{}
 	for line in stamp.split_into_lines() {
+		if line.starts_with('dependency=') {
+			dependency := parse_object_stamp_dependency(dir, line) or { return ': malformed stamp' }
+			actual[dependency.path] = dependency.signature
+		}
+	}
+	mut paths := expected.keys()
+	paths.sort()
+	for path in paths {
+		if path !in actual {
+			return ': stamp lacks ${path}'
+		}
+		if actual[path] != expected[path] {
+			return ': ${path} has another signature'
+		}
+	}
+	return ''
+}
+
+// object_stamp_dependencies_match reports whether the stamp has each of the `expected` dependencies,
+// once and with the same signature. It can have others.
+@[direct_array_access]
+fn object_stamp_dependencies_match(dir string, stamp string, expected map[string]string) bool {
+	mut matched := 0
+	mut previous := ''
+	mut start := 0
+	for start < stamp.len {
+		line := stamp_line_at(stamp, start)
+		start += line.len + 1
 		if !line.starts_with('dependency=') {
 			continue
 		}
-		dependency := parse_object_stamp_dependency(line) or { return false }
-		if dependency.path in actual {
+		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
+		// The dependencies of a stamp are sorted.
+		if dependency.path == previous {
 			return false
 		}
-		actual[dependency.path] = dependency.signature
+		previous = dependency.path
+		signature := expected[dependency.path] or { continue }
+		if signature != dependency.signature {
+			return false
+		}
+		matched++
 	}
-	for path, signature in expected {
-		if path !in actual {
-			return false
+	return matched == expected.len
+}
+
+// implicit_header_imports are the imports that the compiler adds to a program. One of them is
+// spliced into the module that first needs it, which differs from program to program, or joins a
+// header when the C of the module is known (closures).
+const implicit_header_imports = ['import sync', 'import v.embed_file',
+	'import builtin.closure as __v_builtin_closure_runtime', 'import v.debug as __v_debugger_runtime',
+	'import builtin.overflow as __v_builtin_overflow_runtime']
+
+// split_implicit_imports returns `header` without its implicit imports, and these.
+fn split_implicit_imports(header string) (string, []string) {
+	mut rest := header
+	mut imports := []string{}
+	// Those that a header got at its end (header_with_implicit_imports_of, and the closure runtime).
+	for {
+		mut found := false
+		for text in implicit_header_imports {
+			if rest.ends_with('\n\n' + text + '\n') {
+				rest = rest[..rest.len - text.len - 2]
+				imports << text
+				found = true
+			}
 		}
-		if actual[path] != signature {
-			return false
+		if !found {
+			break
 		}
 	}
-	return true
+	for text in implicit_header_imports {
+		spliced := '\n' + text + '\n\n'
+		if index := rest.index(spliced) {
+			rest = rest[..index + 1] + rest[index + spliced.len..]
+			imports << text
+		}
+	}
+	return rest, imports
+}
+
+// headers_declare_the_same reports whether two headers of a module differ only in the imports that
+// the compiler adds to a program.
+pub fn headers_declare_the_same(first string, second string) bool {
+	first_declarations, _ := split_implicit_imports(first)
+	second_declarations, _ := split_implicit_imports(second)
+	return first_declarations == second_declarations
+}
+
+// header_with_implicit_imports_of returns `header`, which declares the same as the cached header
+// `cached` of the module, with the implicit imports of both. It is the cached text when that has
+// them all. Programs that share the module splice these imports into different modules; each of
+// them made the header look changed to the others, which discarded the objects of everything that
+// imports the module, and built them again. The object of the module can link against any of them.
+pub fn header_with_implicit_imports_of(cached string, header string) string {
+	_, cached_imports := split_implicit_imports(cached)
+	_, imports := split_implicit_imports(header)
+	if imports.all(it in cached_imports) {
+		return cached
+	}
+	mut merged := header
+	for text in cached_imports {
+		if text !in imports {
+			merged += '\n' + text + '\n'
+		}
+	}
+	return merged
 }
 
 // header_signature returns the stable content signature stored in dependent
@@ -2304,25 +3183,19 @@ pub fn header_signature(header string) string {
 
 // file_signature returns a stable content signature for a cache input file.
 pub fn file_signature(path string) string {
-	mut file := os.open(path) or { return '' }
-	defer { file.close() }
-	mut hash := u64(1469598103934665603)
-	mut buffer := []u8{len: 64 * 1024}
-	for {
-		read := file.read(mut buffer) or {
-			if err is os.Eof {
-				break
-			}
-			return ''
-		}
-		if read == 0 {
-			break
-		}
-		for value in buffer[..read] {
-			hash = (hash ^ u64(value)) * u64(1099511628211)
-		}
-	}
-	return hash.hex()
+	return memoized_file_hash(path, 'fnv', file_signature_uncached)
+}
+
+// file_content_signature signs bytes already read by the compiler in the same
+// format as file_signature.
+pub fn file_content_signature(data []u8) string {
+	return hash_bytes(u64(1469598103934665603), data).hex()
+}
+
+// file_signature_uncached reads and signs the current file even if a memo is available.
+pub fn file_signature_uncached(path string) string {
+	data := os.read_bytes(path) or { return '' }
+	return file_content_signature(data)
 }
 
 fn sanitize_name(name string) string {
@@ -2339,13 +3212,28 @@ fn sanitize_name(name string) string {
 }
 
 fn hash_text(value string) string {
-	return hash_bytes(u64(1469598103934665603), value.bytes()).hex()
+	return hash_string(u64(1469598103934665603), value).hex()
 }
 
+// hash_bytes continues the hash `initial` over `bytes`, as hash_string does over
+// the bytes of a string. It indexes the array as that one indexes the string:
+// `for c in bytes` calls array_get for each byte, also with direct_array_access.
+@[direct_array_access]
 fn hash_bytes(initial u64, bytes []u8) u64 {
 	mut hash := initial
-	for c in bytes {
-		hash = (hash ^ u64(c)) * u64(1099511628211)
+	for i in 0 .. bytes.len {
+		hash = (hash ^ u64(bytes[i])) * u64(1099511628211)
+	}
+	return hash
+}
+
+// hash_string is hash_bytes over the bytes of `value`, without copying them. Module
+// headers are hashed for every cached object that depends on them.
+@[direct_array_access]
+fn hash_string(initial u64, value string) u64 {
+	mut hash := initial
+	for i in 0 .. value.len {
+		hash = (hash ^ u64(value[i])) * u64(1099511628211)
 	}
 	return hash
 }
@@ -2475,7 +3363,7 @@ fn cached_c_string_symbol(value string) string {
 	for c in value.bytes() {
 		hash = (hash ^ u64(c)) * u64(1099511628211)
 	}
-	return '_v3_lit_${value.len}_${hash.hex()}'
+	return '_v_lit_${value.len}_${hash.hex()}'
 }
 
 fn cached_c_escape(value string) string {
@@ -2751,6 +3639,225 @@ pub fn prune_unreferenced_static_string_definitions(prefix string) string {
 	return out.str()
 }
 
+// StaticStringDefinitionSpan is one generated literal definition of an indexed
+// C text.
+struct StaticStringDefinitionSpan {
+	symbol     string
+	first_line int
+	end_line   int // just past the last line of the definition
+	references int // how often the indexed text names the symbol, the definition included
+}
+
+// StaticStringIndex is what prune_unreferenced_static_string_definitions reads
+// of a C text, taken down once. A build compiles each cached module with the
+// declarations of the whole program, so that text is the same for every module
+// while the code that follows it is not.
+pub struct StaticStringIndex {
+	source string
+	// False for a text that the index can not answer for: every query is `none`.
+	usable bool
+	// The offset that each line of `source` starts at, and `source.len` last.
+	line_starts []int
+	// For each line: -1, or the entry of `line_symbols` for the generated literals
+	// that a line outside a definition names.
+	line_symbol_index []int
+	line_symbols      [][]string
+	// For each line: 0 outside a definition, 1 inside one, 2 for the last line of
+	// a definition whose initializer does not end there.
+	line_kinds  []u8
+	definitions []StaticStringDefinitionSpan
+	references  map[string]int
+}
+
+// new_static_string_index indexes the generated literal definitions and
+// references of `source` for StaticStringIndex.prune_unreferenced.
+pub fn new_static_string_index(source string) &StaticStringIndex {
+	// Offsets stand for lines only in a text that writing its lines back, each
+	// with a newline, leaves as it is: one with no `\r`, and (see below) with a
+	// newline after its last line.
+	if source.contains_u8(`\r`) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	units := c_source_units(source)
+	mut line_starts := []int{cap: units.len + 1}
+	mut line_symbol_index := []int{cap: units.len}
+	mut line_symbols := [][]string{}
+	mut line_kinds := []u8{cap: units.len}
+	mut definitions := []StaticStringDefinitionSpan{}
+	mut references := map[string]int{}
+	mut offset := 0
+	for unit in units {
+		symbols := generated_string_symbols(unit.text)
+		for symbol in symbols {
+			references[symbol]++
+		}
+		first_line := line_symbol_index.len
+		line_starts << offset
+		for i in 0 .. unit.text.len {
+			if unit.text[i] == `\n` {
+				line_starts << offset + i + 1
+			}
+		}
+		offset += unit.text.len + 1
+		unit_lines := line_starts.len - first_line
+		if unit.symbol == '' {
+			if symbols.len > 0 {
+				line_symbol_index << line_symbols.len
+				line_symbols << symbols
+			} else {
+				line_symbol_index << -1
+			}
+			line_kinds << 0
+			continue
+		}
+		for _ in 0 .. unit_lines {
+			line_symbol_index << -1
+			line_kinds << 1
+		}
+		if !unit.text.trim_space().ends_with(';') {
+			line_kinds[line_kinds.len - 1] = 2
+		}
+		definitions << StaticStringDefinitionSpan{
+			symbol:     unit.symbol
+			first_line: first_line
+			end_line:   first_line + unit_lines
+		}
+	}
+	line_starts << offset
+	// The lines add up to the text when its last one ends with a newline. A
+	// definition that the text does not end could go on in what follows it.
+	if offset != source.len || (line_kinds.len > 0 && line_kinds[line_kinds.len - 1] == 2) {
+		return &StaticStringIndex{
+			source: source
+		}
+	}
+	for i, definition in definitions {
+		definitions[i] = StaticStringDefinitionSpan{
+			...definition
+			references: references[definition.symbol]
+		}
+	}
+	return &StaticStringIndex{
+		source:            source
+		usable:            true
+		line_starts:       line_starts
+		line_symbol_index: line_symbol_index
+		line_symbols:      line_symbols
+		line_kinds:        line_kinds
+		definitions:       definitions
+		references:        references
+	}
+}
+
+// prune_unreferenced returns what prune_unreferenced_static_string_definitions
+// returns for `prefix`, the indexed text without its lines `dropped_lines`, and
+// `body`, in that order. `dropped_lines` are line numbers of the indexed text,
+// from 0 and ascending. The result is `none` when the index can not tell: the
+// caller then prunes the joined text.
+@[direct_array_access]
+pub fn (x &StaticStringIndex) prune_unreferenced(prefix string, dropped_lines []int, body string) ?string {
+	if !x.usable || (prefix.len > 0 && prefix[prefix.len - 1] != `\n`) {
+		return none
+	}
+	line_count := x.line_kinds.len
+	// Taking a line out must leave every definition with the lines it had: no
+	// line of a definition goes, and no line that separates an unfinished
+	// definition from what could continue it.
+	mut previous := -2
+	for line in dropped_lines {
+		if line <= previous || line < 0 || line >= line_count || x.line_kinds[line] != 0 {
+			return none
+		}
+		if line > 0 && previous != line - 1 && x.line_kinds[line - 1] == 2 {
+			return none
+		}
+		previous = line
+	}
+	prefix_units := c_source_units(prefix)
+	if prefix_units.len > 0 {
+		last := prefix_units[prefix_units.len - 1]
+		if last.symbol != '' && !last.text.trim_space().ends_with(';') {
+			return none
+		}
+	}
+	body_units := c_source_units(body)
+	// How often the text around the indexed one names a literal, less what the
+	// dropped lines name.
+	mut outside := map[string]int{}
+	for unit in prefix_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	for unit in body_units {
+		for symbol in generated_string_symbols(unit.text) {
+			outside[symbol]++
+		}
+	}
+	mut dropped_references := false
+	for line in dropped_lines {
+		index := x.line_symbol_index[line]
+		if index >= 0 {
+			dropped_references = true
+			for symbol in x.line_symbols[index] {
+				outside[symbol]--
+			}
+		}
+	}
+	mut out := strings.new_builder(prefix.len + x.source.len + body.len)
+	for unit in prefix_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	// The kept lines of the indexed text are copied in runs. A dropped line is
+	// in no definition, so the two ascending lists merge into one.
+	mut run_start := 0
+	mut next_dropped := 0
+	for definition in x.definitions {
+		// A definition named twice in the indexed text stays unless a dropped
+		// line named it.
+		if definition.references != 1 && !dropped_references {
+			continue
+		}
+		if definition.references + outside[definition.symbol] != 1 {
+			continue
+		}
+		for next_dropped < dropped_lines.len && dropped_lines[next_dropped] < definition.first_line {
+			x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+			run_start = dropped_lines[next_dropped] + 1
+			next_dropped++
+		}
+		x.write_lines(mut out, run_start, definition.first_line)
+		run_start = definition.end_line
+	}
+	for next_dropped < dropped_lines.len {
+		x.write_lines(mut out, run_start, dropped_lines[next_dropped])
+		run_start = dropped_lines[next_dropped] + 1
+		next_dropped++
+	}
+	x.write_lines(mut out, run_start, line_count)
+	for unit in body_units {
+		if unit.symbol != '' && x.references[unit.symbol] + outside[unit.symbol] == 1 {
+			continue
+		}
+		out.writeln(unit.text)
+	}
+	return out.str()
+}
+
+// write_lines appends the lines `first` up to `end` of the indexed text.
+@[direct_array_access]
+fn (x &StaticStringIndex) write_lines(mut out strings.Builder, first int, end int) {
+	if end > first {
+		// The lines are adjacent bytes of `source`: one copy, no string per line.
+		out.write_string(unsafe { x.source.substr_unsafe(x.line_starts[first], x.line_starts[end]) })
+	}
+}
+
 // static_string_definition_texts returns each generated literal definition of
 // source, without its final newline. A definition can span several lines.
 pub fn static_string_definition_texts(source string) []string {
@@ -2776,9 +3883,9 @@ pub fn static_string_definitions(source string) string {
 // without_duplicate_static_string_definitions removes literal storage already
 // supplied by an earlier cached C prefix while retaining new body-only literals.
 pub fn without_duplicate_static_string_definitions(source string, existing_source string) string {
-	if !(source.contains('static string _v3_lit_') || source.contains('static const string _v3_lit_'))
-		|| !(existing_source.contains('static string _v3_lit_')
-			|| existing_source.contains('static const string _v3_lit_')) {
+	if !(source.contains('static string _v_lit_') || source.contains('static const string _v_lit_'))
+		|| !(existing_source.contains('static string _v_lit_')
+			|| existing_source.contains('static const string _v_lit_')) {
 		return source.clone()
 	}
 	mut existing := map[string]bool{}
@@ -2851,6 +3958,10 @@ pub fn materialize_cached_body_string_definitions(source string) string {
 }
 
 fn generated_static_string_definition_symbol(line string) ?string {
+	// Most lines are not definitions: tell them by their first character, untrimmed.
+	if c_line_first_code_byte(line) != `s` {
+		return none
+	}
 	clean := line.trim_space()
 	prefix := if clean.starts_with('static const string ') {
 		'static const string '
@@ -2865,7 +3976,7 @@ fn generated_static_string_definition_symbol(line string) ?string {
 	for end < clean.len && c_generated_identifier_byte(clean[end]) {
 		end++
 	}
-	if end == start || !clean[start..end].starts_with('_v3_lit_') {
+	if end == start || !clean[start..end].starts_with('_v_lit_') {
 		return none
 	}
 	tail := clean[end..].trim_space()
@@ -2879,17 +3990,20 @@ fn generated_string_symbols(line string) []string {
 	mut symbols := []string{}
 	mut i := 0
 	for i < line.len {
-		relative := line[i..].index('_v3_lit_') or { break }
-		start := i + relative
+		// Searching from `i` copies nothing of the line, which can be long.
+		start := line.index_after_('_v_lit_', i)
+		if start < 0 {
+			break
+		}
 		if start > 0 && c_generated_identifier_byte(line[start - 1]) {
 			i = start + 1
 			continue
 		}
-		mut end := start + '_v3_lit_'.len
+		mut end := start + '_v_lit_'.len
 		for end < line.len && c_generated_identifier_byte(line[end]) {
 			end++
 		}
-		if end > start + '_v3_lit_'.len
+		if end > start + '_v_lit_'.len
 			&& (end == line.len || !c_generated_identifier_byte(line[end])) {
 			symbols << line[start..end]
 		}
@@ -2966,7 +4080,7 @@ fn c_native_localize_function_definitions(source string) string {
 				continue
 			}
 			if last_code == `;` {
-				out.write_string(pending.str())
+				pending.transfer_to(mut out)
 			}
 			in_block_comment = next_comment
 			continue
@@ -2976,7 +4090,7 @@ fn c_native_localize_function_definitions(source string) string {
 		in_block_comment = next_comment
 	}
 	if pending.len > 0 {
-		out.write_string(pending.str())
+		pending.transfer_to(mut out)
 	}
 	return out.str()
 }
@@ -4196,19 +5310,27 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 	mut preprocessor_in_item := false
 	mut in_extern_c_block := false
 	type_declaration_macros := c_type_declaration_macro_names(prefix)
-	static_storage_macros := c_sources_macro_identifiers_referencing([prefix], {
+	// Both macro sets come from the same `#define`s of the prefix: collect them once.
+	macro_replacements := c_source_macro_replacements(prefix)
+	static_storage_macros := c_macro_identifiers_referencing(macro_replacements, {
 		'static': true
 	})
-	definition_preserving_macros := c_definition_preserving_macro_names(prefix)
+	definition_preserving_macros := c_definition_preserving_macros(macro_replacements)
 	lines := prefix.split_into_lines()
 	for line_idx, raw_line in lines {
-		line := raw_line + '\n'
-		trimmed := raw_line.trim_space()
+		// Only lines that begin with these characters, or none, are told apart by
+		// their trimmed text; any other line answers every test below as itself.
+		first := c_line_first_code_byte(raw_line)
+		trimmed := if first in [u8(0), `e`, `}`, `#`, `/`] {
+			raw_line.trim_space()
+		} else {
+			raw_line
+		}
 		if in_preprocessor_directive {
 			if preprocessor_in_item {
-				item.write_string(line)
+				write_c_line(mut item, raw_line)
 			} else {
-				out.write_string(line)
+				write_c_line(mut out, raw_line)
 			}
 			in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 			if !in_preprocessor_directive {
@@ -4223,13 +5345,13 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 			if item.len > 0 {
 				pending := item.str()
 				if trim_leading_c_comments(pending).len != 0 {
-					item.write_string(line)
+					write_c_line(mut item, raw_line)
 					continue
 				}
 				out.write_string(pending)
 				item_head.clear()
 			}
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			in_extern_c_block = is_extern_c_open
 			continue
 		}
@@ -4244,7 +5366,7 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 						function_conditional_depth--
 					}
 				}
-				item.write_string(line)
+				write_c_line(mut item, raw_line)
 				in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 				preprocessor_in_item = in_preprocessor_directive
 				continue
@@ -4257,22 +5379,22 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 					has_brace = false
 				} else {
 					item.write_string(pending)
-					item.write_string(line)
+					write_c_line(mut item, raw_line)
 					in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 					preprocessor_in_item = in_preprocessor_directive
 					continue
 				}
 			}
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			in_preprocessor_directive = c_preprocessor_line_continues(raw_line)
 			continue
 		}
 		if !in_block_comment && brace_depth == 0 && item.len == 0
 			&& (trimmed.len == 0 || trimmed.starts_with('//')) {
-			out.write_string(line)
+			write_c_line(mut out, raw_line)
 			continue
 		}
-		item.write_string(line)
+		write_c_line(mut item, raw_line)
 		delta, saw_brace, next_comment, last_code, first_open := c_line_braces(raw_line, in_block_comment)
 		in_block_comment = next_comment
 		brace_depth += delta
@@ -4285,7 +5407,7 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 				function_has_conditionals = false
 				function_conditional_depth = 0
 			} else {
-				item_head.write_string(line)
+				write_c_line(mut item_head, raw_line)
 			}
 			has_brace = saw_brace
 		}
@@ -4365,12 +5487,30 @@ fn c_declaration_header_mode(prefix string, types_only bool) (string, bool, bool
 	return out.str(), has_static_storage, has_replicated_function_static_storage, declares_types, types_complete, defines_external_symbols
 }
 
+// write_c_line writes `line` and the newline that splitting C into lines removed.
+fn write_c_line(mut out strings.Builder, line string) {
+	out.write_string(line)
+	out.write_u8(`\n`)
+}
+
+// c_line_first_code_byte is the first character of `line` that `trim_space` keeps,
+// or 0 for a line of only space.
+@[direct_array_access]
+fn c_line_first_code_byte(line string) u8 {
+	for i in 0 .. line.len {
+		if !is_declaration_space(line[i]) {
+			return line[i]
+		}
+	}
+	return 0
+}
+
 fn c_type_declaration_macro_names(source string) map[string]bool {
 	mut seen := map[string]bool{}
 	mut type_macros := map[string]bool{}
 	mut directive := strings.new_builder(128)
 	for raw_line in source.split_into_lines() {
-		if directive.len == 0 && !raw_line.trim_space().starts_with('#') {
+		if directive.len == 0 && c_line_first_code_byte(raw_line) != `#` {
 			continue
 		}
 		directive.writeln(raw_line)
@@ -4445,6 +5585,12 @@ pub fn c_sources_macro_identifiers_referencing(sources []string, identifiers map
 			replacements[name] << bodies
 		}
 	}
+	return c_macro_identifiers_referencing(replacements, identifiers)
+}
+
+// c_macro_identifiers_referencing is c_sources_macro_identifiers_referencing for the
+// macro `replacements` of the sources, by macro name.
+fn c_macro_identifiers_referencing(replacements map[string][]string, identifiers map[string]bool) map[string]bool {
 	mut reachable := identifiers.clone()
 	mut result := map[string]bool{}
 	for _ in 0 .. replacements.len {
@@ -4473,7 +5619,7 @@ fn c_source_macro_replacements(source string) map[string][]string {
 	mut replacements := map[string][]string{}
 	mut directive := strings.new_builder(128)
 	for raw_line in source.split_into_lines() {
-		if directive.len == 0 && !raw_line.trim_space().starts_with('#') {
+		if directive.len == 0 && c_line_first_code_byte(raw_line) != `#` {
 			continue
 		}
 		directive.writeln(raw_line)
@@ -4680,9 +5826,12 @@ fn c_declaration_item(item string, has_brace bool, types_only bool, definition_p
 	return c_extern_storage_decl(clean.trim_right(';'))
 }
 
-fn c_definition_preserving_macro_names(source string) map[string]bool {
+// c_definition_preserving_macros returns the macros, of the `#define` replacements of a
+// source by macro name, whose every replacement is a declaration head that keeps its
+// definition in a header.
+fn c_definition_preserving_macros(macro_replacements map[string][]string) map[string]bool {
 	mut result := map[string]bool{}
-	for name, replacements in c_source_macro_replacements(source) {
+	for name, replacements in macro_replacements {
 		if replacements.len > 0
 			&& replacements.all(c_declaration_head_keeps_definition(it.trim_space())) {
 			result[name] = true
@@ -4845,8 +5994,8 @@ fn c_static_declaration_head_is_function(value string) bool {
 
 fn c_declaration_head_is_control_flow(value string) bool {
 	clean := trim_leading_c_comments(value.trim_space())
-	for keyword in ['if', 'for', 'while', 'switch'] {
-		if clean.starts_with('${keyword}(') || clean.starts_with('${keyword} (') {
+	for keyword in ['if(', 'if (', 'for(', 'for (', 'while(', 'while (', 'switch(', 'switch ('] {
+		if clean.starts_with(keyword) {
 			return true
 		}
 	}
@@ -4874,7 +6023,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -4910,7 +6059,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 			quote = c
 			continue
 		}
-		if c != name[0] || i + name.len > value.len || value[i..i + name.len] != name {
+		if c != name[0] || !source_has_text_at(value, i, value.len, name) {
 			continue
 		}
 		prev := if i > 0 { value[i - 1] } else { u8(0) }
@@ -4924,7 +6073,7 @@ fn c_code_contains_identifier(value string, name string) bool {
 
 fn c_contains_top_level_parenthesized_pointer_declarator(value string) bool {
 	mut depth := 0
-	for i, c in value.bytes() {
+	for i, c in value {
 		if c == `)` {
 			if depth > 0 {
 				depth--
@@ -5062,7 +6211,7 @@ fn c_split_top_level_declarators(value string) []string {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -5142,7 +6291,7 @@ fn c_top_level_assign_index(value string) ?int {
 	mut escaped := false
 	mut block_comment := false
 	mut line_comment := false
-	for i, c in value.bytes() {
+	for i, c in value {
 		if quote != 0 {
 			if escaped {
 				escaped = false
@@ -5232,6 +6381,9 @@ fn trim_leading_c_comments(value string) string {
 	return clean
 }
 
+// c_line_braces scans a `line` of C. The loop indexes only within the line, which it
+// does not copy: it runs for every line of the generated C.
+@[direct_array_access]
 fn c_line_braces(line string, initial_block_comment bool) (int, bool, bool, u8, int) {
 	mut depth := 0
 	mut saw := false
@@ -5241,10 +6393,9 @@ fn c_line_braces(line string, initial_block_comment bool) (int, bool, bool, u8, 
 	mut escaped := false
 	mut block_comment := initial_block_comment
 	mut i := 0
-	bytes := line.bytes()
-	for i < bytes.len {
-		c := bytes[i]
-		next := if i + 1 < bytes.len { bytes[i + 1] } else { u8(0) }
+	for i < line.len {
+		c := line[i]
+		next := if i + 1 < line.len { line[i + 1] } else { u8(0) }
 		if block_comment {
 			if c == `*` && next == `/` {
 				block_comment = false
@@ -5500,6 +6651,10 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 	mut seen := map[string]bool{}
 	mut seen_types := map[u64]bool{}
 	mut selected_imports := map[string]bool{}
+	mut mapped_declarations := []string{}
+	// Built on the first declaration that names an anonymous struct or union.
+	mut anonymous_sources := map[string]string{}
+	mut anonymous_sources_ready := false
 	const_replacements, const_files := module_header_const_replacements(a, tc, module_name, file_ids, const_order)
 	for file_id in file_ids {
 		file_node := a.node(file_id)
@@ -5539,22 +6694,36 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 					|| node_creates_generic_specialization(a, tc, effective_id, generic_specialization_callees)
 				source_embedded := embed_source_bodies && needs_declaration_source
 					&& declaration_node_source_is_embeddable(a, effective_id)
-				source_attrs_text := declaration_source_attrs_text(a, node, source_file, mut source_cache)
-				source_is_public := declaration_source_is_public(a, node, source_file, mut source_cache)
+				// Locating a declaration in its file scans the source: do it once.
+				declaration_source := declaration_source_with_line(a, node, source_file, mut
+					source_cache) or { CachedDeclarationSource{} }
+				source_attrs_text := declaration_text_attrs(declaration_source.text)
+				source_is_public := declaration_text_is_public(declaration_source.text)
 				mut effective_attrs := attrs.attrs.clone()
 				for source_attr in declaration_source_attr_values(source_attrs_text) {
 					if source_attr !in effective_attrs {
 						effective_attrs << source_attr
 					}
 				}
+				raw_source := if source_embedded {
+					declaration_source
+				} else {
+					CachedDeclarationSource{}
+				}
 				mut text := if source_embedded {
-					raw_source := declaration_source_with_line(a, node, source_file, mut source_cache) or { CachedDeclarationSource{} }
 					cached_embedded_declaration_source(raw_source.text, vroot, source_file, raw_source.line)
 				} else {
 					decl_text(a, tc, module_name, node, vroot, source_file, import_paths, effective_attrs, source_is_public)
 				}
 				if text.len == 0 {
 					continue
+				}
+				if !source_embedded && (text.contains('AnonStruct_') || text.contains('AnonUnion_')) {
+					if !anonymous_sources_ready {
+						anonymous_sources = anonymous_aggregate_sources(a, mut source_cache)
+						anonymous_sources_ready = true
+					}
+					text = spell_anonymous_aggregates(text, anonymous_sources)
 				}
 				// Prefer the declaration's source spelling. Attribute marker node ids are
 				// internal parser bookkeeping and can differ when a cache warmup replaces
@@ -5572,8 +6741,19 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 						'@[trusted]'
 					}
 				}
+				mut prefix_lines := 0
 				if attrs_text.len > 0 && (!source_embedded || !text.trim_space().starts_with('@[')) {
 					text = '${attrs_text}\n${text}'
+					prefix_lines = attrs_text.count('\n') + 1
+				}
+				// A panic in an embedded body reports its .v position, so map the body
+				// back to its source file. Only such bodies get a directive: the header
+				// is its dependents' signature, and line numbers make every edit above
+				// the declaration change it.
+				line_directive := if source_embedded && node_calls_panic(a, effective_id) {
+					cached_declaration_line_directive(a, node, raw_source.start, prefix_lines)
+				} else {
+					''
 				}
 				if type_key != 0 {
 					seen_types[type_key] = true
@@ -5584,8 +6764,14 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 					origin := cached_struct_sources[node.value] or { source_file }
 					out.writeln('${c_struct_source_marker}${node.value} ${escape_v_string(origin)}')
 				}
-				out.writeln(text)
-				out.writeln('')
+				if line_directive.len > 0 {
+					// A `#line` directive maps all the lines after it, so the mapped
+					// declarations go last, each after its own directive.
+					mapped_declarations << '${line_directive}\n${text}'
+				} else {
+					out.writeln(text)
+					out.writeln('')
+				}
 			}
 		}
 	}
@@ -5601,6 +6787,10 @@ fn module_header_indexed(a &flat.FlatAst, tc &types.TypeChecker, module_name str
 		}
 		text := header_import_text(a, node, import_paths, mut selected_imports)
 		seen[key] = true
+		out.writeln(text)
+		out.writeln('')
+	}
+	for text in mapped_declarations {
 		out.writeln(text)
 		out.writeln('')
 	}
@@ -5636,22 +6826,55 @@ fn cached_declaration_attrs(a &flat.FlatAst) map[int]CachedDeclarationAttrs {
 }
 
 fn cached_declaration_attrs_text(data CachedDeclarationAttrs) string {
-	mut lines := []string{cap: data.attrs.len}
-	for i, raw_attr in data.attrs {
-		attr := cached_declaration_attr_source(raw_attr, if i < data.kinds.len {
-			data.kinds[i]
-		} else {
-			0
-		})
-		if attr.len > 0 {
-			lines << '@[${attr}]'
-		}
-	}
-	return lines.join('\n')
+	return cached_attribute_sources(data.attrs, data.kinds).map('@[${it}]').join('\n')
 }
 
-fn declaration_source_attrs_text(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) string {
-	text := declaration_source_text(a, node, file_name, mut source_cache) or { return '' }
+fn cached_attribute_sources(attrs []string, kinds []int) []string {
+	mut result := []string{cap: attrs.len}
+	mut i := 0
+	for i < attrs.len {
+		kind := if i < kinds.len { kinds[i] } else { 0 }
+		raw := attrs[i]
+		if kind & flat.attribute_kind_call != 0 {
+			base := raw.all_before(':').trim_space()
+			mut args := []string{}
+			if raw.contains(':') {
+				args << raw.all_after(':').trim_space()
+			}
+			end := flat.attribute_use_end(kinds, i)
+			for j in i + 1 .. end {
+				key := attrs[j].all_before(':').trim_space()[base.len + 1..]
+				value := attrs[j].all_after(':').trim_space()
+				args << if key.bytes().all(it.is_digit()) { value } else { '${key}: ${value}' }
+			}
+			result << '${base}(${args.join(', ')})'
+			i = end
+			continue
+		}
+		attr := cached_declaration_attr_source(raw, kind)
+		if attr.len > 0 {
+			result << attr
+		}
+		i++
+	}
+	return result
+}
+
+fn cached_field_attribute_sources(field &flat.Node, attrs []string) []string {
+	kinds_id := field.attribute_kinds_id()
+	if kinds_id == 0 || attrs.len == 0 {
+		return attrs
+	}
+	kinds := flat.source_type_name(kinds_id).split(',').map(it.int())
+	if !kinds.any(it & flat.attribute_kind_call != 0) {
+		return attrs
+	}
+	return cached_attribute_sources(attrs, kinds)
+}
+
+// declaration_text_attrs returns the attribute lines that start the source
+// `text` of a declaration.
+fn declaration_text_attrs(text string) string {
 	mut attrs := []string{}
 	for line in text.split_into_lines() {
 		clean := line.trim_space()
@@ -5707,8 +6930,9 @@ fn declaration_source_attr_values(attrs_text string) []string {
 	return attrs
 }
 
-fn declaration_source_is_public(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) bool {
-	text := declaration_source_text(a, node, file_name, mut source_cache) or { return false }
+// declaration_text_is_public reports whether the source `text` of a declaration
+// declares it `pub`.
+fn declaration_text_is_public(text string) bool {
 	for line in text.split_into_lines() {
 		clean := line.trim_space()
 		if clean.len == 0 || clean.starts_with('@[') {
@@ -5820,13 +7044,79 @@ fn declaration_node_source_is_embeddable(a &flat.FlatAst, id flat.NodeId) bool {
 }
 
 struct CachedDeclarationSource {
-	text string
-	line int
+	text  string
+	line  int
+	start int // byte offset of `text` in its source file
 }
 
 fn declaration_source_text(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) ?string {
 	source := declaration_source_with_line(a, node, file_name, mut source_cache)?
 	return source.text
+}
+
+// anonymous_aggregate_sources maps the names that the parser made up for the
+// anonymous structs and unions of `a` to their source spelling, `struct { ... }`.
+// A header has no declaration for such a name, as the source has none: it spells
+// the type out, and parsing the header makes the anonymous type again.
+fn anonymous_aggregate_sources(a &flat.FlatAst, mut source_cache map[string]string) map[string]string {
+	mut sources := map[string]string{}
+	if a.synthesized_anon_struct_types.len == 0 {
+		return sources
+	}
+	for node in a.nodes {
+		if node.kind != .struct_decl
+			|| !(node.value.starts_with('AnonStruct_') || node.value.starts_with('AnonUnion_')) {
+			continue
+		}
+		if !a.synthesized_anon_struct_types[flat.source_type_id(node.value)] {
+			continue
+		}
+		if !node.pos.is_valid() || node.pos.offset < 0 || node.pos.end <= node.pos.offset {
+			continue
+		}
+		file := a.source_files[node.pos.id] or { continue }
+		source := source_cache[file.name] or {
+			loaded := os.read_file(file.name) or { continue }
+			source_cache[file.name] = loaded
+			loaded
+		}
+		if node.pos.end > source.len {
+			continue
+		}
+		text := source[node.pos.offset..node.pos.end].trim_space()
+		if text.starts_with('struct') || text.starts_with('union') {
+			sources[node.value] = text
+		}
+	}
+	return sources
+}
+
+// spell_anonymous_aggregates replaces each made-up anonymous type name in the
+// header text `text` by its source spelling from `sources`.
+fn spell_anonymous_aggregates(text string, sources map[string]string) string {
+	mut out := strings.new_builder(text.len)
+	mut i := 0
+	for i < text.len {
+		if text[i] == `A` && (i == 0 || !is_header_ident_char(text[i - 1]))
+			&& (text[i..].starts_with('AnonStruct_') || text[i..].starts_with('AnonUnion_')) {
+			mut end := i
+			for end < text.len && is_header_ident_char(text[end]) {
+				end++
+			}
+			if spelled := sources[text[i..end]] {
+				out.write_string(spelled)
+				i = end
+				continue
+			}
+		}
+		out.write_u8(text[i])
+		i++
+	}
+	return out.str()
+}
+
+fn is_header_ident_char(c u8) bool {
+	return c.is_letter() || c.is_digit() || c == `_`
 }
 
 fn declaration_source_with_line(a &flat.FlatAst, node flat.Node, file_name string, mut source_cache map[string]string) ?CachedDeclarationSource {
@@ -5851,8 +7141,9 @@ fn declaration_source_with_line(a &flat.FlatAst, node flat.Node, file_name strin
 	}
 	text := source[start..end]
 	return CachedDeclarationSource{
-		text: text
-		line: if text.contains('@LINE') || text.contains('@FILE_LINE') {
+		text:  text
+		start: start
+		line:  if text.contains('@LINE') || text.contains('@FILE_LINE') {
 			source[..start].count('\n') + 1
 		} else {
 			1
@@ -5864,6 +7155,58 @@ struct CachedSourcePathEdit {
 	start       int
 	end         int
 	replacement string
+}
+
+// CachedEmbedArgument is the first argument of one `$embed_*` call in a source
+// file, with the offsets of the argument text (inside the quotes) and its end.
+struct CachedEmbedArgument {
+	start int
+	end   int
+	value string
+}
+
+const cached_embed_call_names = ['embed_file', 'embed_dir', 'embed_files']
+
+// node_calls_panic reports whether the declaration `id` calls `panic`. It matches
+// the callee by name, because the bodies of generic functions stay unresolved; a
+// function of that name of the module's own only costs a needless directive.
+fn node_calls_panic(a &flat.FlatAst, id flat.NodeId) bool {
+	mut pending := [id]
+	for pending.len > 0 {
+		current := pending.pop()
+		if int(current) < 0 || int(current) >= a.nodes.len {
+			continue
+		}
+		node := a.nodes[int(current)]
+		if node.kind == .call && node.children_count > 0 {
+			callee := a.child_node(&node, 0)
+			if callee.kind == .ident && callee.value == 'panic' {
+				return true
+			}
+		}
+		for i in 0 .. node.children_count {
+			pending << a.child(&node, i)
+		}
+	}
+	return false
+}
+
+// cached_declaration_line_directive returns a `#line` directive that maps the
+// declaration source starting at byte `start` (preceded by `prefix_lines` extra
+// header lines) back to its logical source position.
+fn cached_declaration_line_directive(a &flat.FlatAst, node flat.Node, start int, prefix_lines int) string {
+	file := a.source_files[node.pos.id] or { return '' }
+	if start < 0 || start > file.size {
+		return ''
+	}
+	// A header that is cached again keeps the position its own directives give.
+	position := file.logical_position_at(start)
+	line := position.line - prefix_lines
+	if line < 1 || position.filename.len == 0 {
+		return ''
+	}
+	name := position.filename.replace('\\', '\\\\').replace('"', '\\"')
+	return '#line ${line} "${name}"'
 }
 
 fn cached_embedded_declaration_source(source string, vroot string, source_file string, source_line int) string {
@@ -5979,6 +7322,12 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 				continue
 			}
 		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
+		}
 		if c in [`'`, `"`] {
 			quote = c
 			raw_string = i > 0 && source[i - 1] == `r` && (i < 2 || (!source[i - 2].is_alnum()
@@ -5986,12 +7335,21 @@ fn cached_embedded_source_paths(source string, vroot string, source_file string,
 			i++
 			continue
 		}
-		if c == `$` && i + 1 < source.len && source[i + 1..].starts_with('embed_file') {
-			if edit := cached_embed_file_path_edit(source, i, vroot, source_file) {
-				out.write_string(source[last..edit.start])
-				out.write_string(edit.replacement)
-				last = edit.end
-				i = edit.end
+		if c == `$` && i + 1 < source.len {
+			mut edit := ?CachedSourcePathEdit(none)
+			for call_name in cached_embed_call_names {
+				if source[i + 1..].starts_with(call_name) {
+					edit = cached_embed_call_path_edit(source, i, call_name, vroot, source_file)
+					if edit != none {
+						break
+					}
+				}
+			}
+			if found := edit {
+				out.write_string(source[last..found.start])
+				out.write_string(found.replacement)
+				last = found.end
+				i = found.end
 				continue
 			}
 		}
@@ -6062,8 +7420,10 @@ fn cached_source_pseudo_edit(source string, start int, source_file string, line_
 	}
 }
 
-fn cached_embed_file_path_edit(source string, start int, vroot string, source_file string) ?CachedSourcePathEdit {
-	mut pos := start + 1 + 'embed_file'.len
+// cached_embed_argument reads the first argument of `$call_name(...)` at
+// `start`, when it is a string literal or `@FILE`.
+fn cached_embed_argument(source string, start int, call_name string) ?CachedEmbedArgument {
+	mut pos := start + 1 + call_name.len
 	if pos > source.len || (pos < source.len && (source[pos].is_alnum() || source[pos] == `_`)) {
 		return none
 	}
@@ -6083,11 +7443,10 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 		if end < source.len && (source[end].is_alnum() || source[end] == `_`) {
 			return none
 		}
-		path := os.real_path(source_file)
-		return CachedSourcePathEdit{
-			start:       argument_start
-			end:         end
-			replacement: "'${escape_v_string(path)}'"
+		return CachedEmbedArgument{
+			start: argument_start
+			value: '@FILE'
+			end:   end
 		}
 	}
 	mut is_raw := false
@@ -6119,36 +7478,179 @@ fn cached_embed_file_path_edit(source string, start int, vroot string, source_fi
 	}
 	raw_path := source[content_start..content_end]
 	path_value := if is_raw { raw_path } else { cached_unescape_v_string(raw_path) }
-	path := cached_resolve_embedded_source_path(path_value, vroot, source_file) or { return none }
-	return CachedSourcePathEdit{
-		start:       argument_start
-		end:         content_end + 1
-		replacement: "'${escape_v_string(path)}'"
+	return CachedEmbedArgument{
+		start: argument_start
+		value: path_value
+		end:   content_end + 1
 	}
 }
 
-// embedded_source_paths lists the resolved `$embed_file` paths in one source
-// file. Callers use it to keep resources that cached declaration bodies omit in
-// the whole-program cache identity.
+// cached_embed_call_path_edit rewrites the path argument of a cached `$embed_*`
+// call to an absolute one, so that a declaration header re-parsed from the cache
+// directory still names the files of the module it came from.
+fn cached_embed_call_path_edit(source string, start int, call_name string, vroot string, source_file string) ?CachedSourcePathEdit {
+	argument := cached_embed_argument(source, start, call_name) or { return none }
+	if argument.value == '@FILE' {
+		if call_name != 'embed_file' {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(os.real_path(source_file))}'"
+		}
+	}
+	if call_name == 'embed_file' {
+		resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) or {
+			return none
+		}
+		return CachedSourcePathEdit{
+			start:       argument.start
+			end:         argument.end
+			replacement: "'${escape_v_string(resolved)}'"
+		}
+	}
+	prefix := util.embed_pattern_prefix(argument.value)
+	mut resolved_prefix := if prefix.len == 0 {
+		os.real_path(os.dir(source_file))
+	} else {
+		cached_embedded_source_abs(prefix, vroot, source_file)
+	}
+	if !os.exists(resolved_prefix) {
+		return none
+	}
+	resolved_prefix = os.real_path(resolved_prefix)
+	rest := if prefix.len == 0 { argument.value } else { argument.value[prefix.len..] }
+	separator := if prefix.len == 0 { '/' } else { '' }
+	new_value := resolved_prefix + separator + rest
+	return CachedSourcePathEdit{
+		start:       argument.start
+		end:         argument.end
+		replacement: "'${escape_v_string(new_value)}'"
+	}
+}
+
+// add_embedded_file adds an existing file, by its real path, once.
+fn add_embedded_file(mut paths []string, mut seen map[string]bool, file string) {
+	if !os.is_file(file) {
+		return
+	}
+	real := os.real_path(file)
+	if real !in seen {
+		seen[real] = true
+		paths << real
+	}
+}
+
+// add_embedded_tree adds every regular file below root, without following links.
+fn add_embedded_tree(mut paths []string, mut seen map[string]bool, root string) {
+	if !os.is_dir(root) {
+		return
+	}
+	mut pending := [root]
+	for pending.len > 0 {
+		dir := pending.pop()
+		for name in os.ls(dir) or { continue } {
+			full := os.join_path_single(dir, name)
+			attr := os.lstat(full) or { continue }
+			match attr.get_filetype() {
+				.directory { pending << full }
+				.regular { add_embedded_file(mut paths, mut seen, full) }
+				else {}
+			}
+		}
+	}
+}
+
+// embedded_source_paths lists the resolved `$embed_file`, `$embed_dir` and
+// `$embed_files` inputs in one source file. Embedded directories are expanded
+// to their current files, so a file added to one changes the set too. Callers
+// use it to keep resources that cached declaration bodies omit in the
+// whole-program cache identity.
 pub fn embedded_source_paths(source_file string, vroot string) []string {
 	source := os.read_file(source_file) or { return [] }
 	mut paths := []string{}
-	mut search_from := 0
-	for {
-		marker := source.index_after('$embed_file', search_from) or { break }
-		search_from = marker + '$embed_file'.len
-		edit := cached_embed_file_path_edit(source, marker, vroot, source_file) or { continue }
-		if edit.replacement.len < 3 {
-			continue
+	mut seen := map[string]bool{}
+	for call_name in cached_embed_call_names {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			if argument.value == '@FILE' {
+				if call_name == 'embed_file' {
+					add_embedded_file(mut paths, mut seen, os.real_path(source_file))
+				}
+				continue
+			}
+			if call_name == 'embed_file' {
+				if resolved := cached_resolve_embedded_source_path(argument.value, vroot, source_file) {
+					add_embedded_file(mut paths, mut seen, resolved)
+				}
+				continue
+			}
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_tree(mut paths, mut seen, root)
 		}
-		escaped_path := edit.replacement[1..edit.replacement.len - 1]
-		path := cached_unescape_v_string(escaped_path)
-		if os.is_file(path) && path !in paths {
-			paths << path
-		}
-		search_from = edit.end
 	}
 	return paths
+}
+
+// add_embedded_dirs adds root and every directory below it, without following links.
+fn add_embedded_dirs(mut dirs []string, mut seen map[string]bool, root string) {
+	if !os.is_dir(root) {
+		return
+	}
+	mut pending := [root]
+	for pending.len > 0 {
+		dir := pending.pop()
+		real := os.real_path(dir)
+		if real !in seen {
+			seen[real] = true
+			dirs << real
+		}
+		for name in os.ls(dir) or { continue } {
+			full := os.join_path_single(dir, name)
+			attr := os.lstat(full) or { continue }
+			if attr.get_filetype() == .directory {
+				pending << full
+			}
+		}
+	}
+}
+
+// embedded_source_dir_paths lists every directory below an `$embed_dir` or
+// `$embed_files` root named in one source file. A directory's metadata changes
+// when an entry is added to it, so a file added anywhere in an embedded tree
+// changes at least one signed input even when a cached AST still has the old
+// file list.
+pub fn embedded_source_dir_paths(source_file string, vroot string) []string {
+	source := os.read_file(source_file) or { return [] }
+	mut dirs := []string{}
+	mut seen := map[string]bool{}
+	for call_name in ['embed_dir', 'embed_files'] {
+		mut search_from := 0
+		for {
+			marker := source.index_after('$' + call_name, search_from) or { break }
+			search_from = marker + 1 + call_name.len
+			argument := cached_embed_argument(source, marker, call_name) or { continue }
+			search_from = argument.end
+			prefix := util.embed_pattern_prefix(argument.value)
+			root := if prefix.len == 0 {
+				os.real_path(os.dir(source_file))
+			} else {
+				cached_embedded_source_abs(prefix, vroot, source_file)
+			}
+			add_embedded_dirs(mut dirs, mut seen, root)
+		}
+	}
+	return dirs
 }
 
 fn cached_unescape_v_string(value string) string {
@@ -6250,10 +7752,9 @@ fn cached_v_string_hex_digit(c u8) ?u32 {
 	return none
 }
 
-fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
-	if path.len == 0 || source_file.len == 0 {
-		return none
-	}
+// cached_embedded_source_abs resolves the compile time parts of an embed path
+// against the source file, without requiring it to exist.
+fn cached_embedded_source_abs(path string, vroot string, source_file string) string {
 	mut resolved := path
 	if resolved.starts_with('@VEXEROOT') && vroot.len > 0 {
 		resolved = vroot + resolved['@VEXEROOT'.len..]
@@ -6267,31 +7768,39 @@ fn cached_resolve_embedded_source_path(path string, vroot string, source_file st
 	if !os.is_abs_path(resolved) {
 		resolved = os.join_path_single(os.dir(source_file), resolved)
 	}
+	return resolved
+}
+
+fn cached_resolve_embedded_source_path(path string, vroot string, source_file string) ?string {
+	if path.len == 0 || source_file.len == 0 {
+		return none
+	}
+	resolved := cached_embedded_source_abs(path, vroot, source_file)
 	if !os.exists(resolved) {
 		return none
 	}
 	return os.real_path(resolved)
 }
 
+// declaration_source_start finds where the declaration of `node` begins in `source`,
+// attributes included, from `anchor` on. The loops index only within `source`.
+@[direct_array_access]
 fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anchor int) ?int {
 	if anchor < 0 || anchor > source.len {
 		return none
 	}
 	if node.kind in [.const_decl, .global_decl] {
-		mut line_start := 0
-		for line_start < source.len {
-			line_end := source.index_after('\n', line_start) or { source.len }
-			line := source[line_start..line_end].trim_space()
-			for i in 0 .. node.children_count {
-				name := a.child_node(&node, i).value
-				if name.len > 0 && declaration_source_named_line_matches(line, node.kind, name) {
-					return declaration_source_attribute_start(source, line_start)
-				}
+		mut names := []string{cap: node.children_count}
+		for i in 0 .. node.children_count {
+			name := a.child_node(&node, i).value
+			if name.len > 0 {
+				names << name
 			}
-			if line_end >= source.len {
-				break
+		}
+		if names.len > 0 {
+			if line_start := declaration_source_named_line_start(source, node.kind, names) {
+				return declaration_source_attribute_start(source, line_start)
 			}
-			line_start = line_end + 1
 		}
 	}
 	mut pos := if anchor == source.len && anchor > 0 { anchor - 1 } else { anchor }
@@ -6304,8 +7813,7 @@ fn declaration_source_start(a &flat.FlatAst, source string, node flat.Node, anch
 		for end < source.len && source[end] != `\n` {
 			end++
 		}
-		line := source[start..end].trim_space()
-		if declaration_source_line_matches(line, node.kind) {
+		if declaration_source_line_matches(source, start, end, node.kind) {
 			return declaration_source_attribute_start(source, start)
 		}
 		if start == 0 {
@@ -6336,14 +7844,99 @@ fn declaration_source_attribute_start(source string, declaration_start int) int 
 	return start
 }
 
-fn declaration_source_named_line_matches(line string, kind flat.NodeKind, name string) bool {
+// declaration_source_named_line_start returns the start of the first line of
+// `source` that declares one of `names` as a constant or global of `kind`. It
+// compares the lines in place: a file has many lines, and few declare anything.
+@[direct_array_access]
+fn declaration_source_named_line_start(source string, kind flat.NodeKind, names []string) ?int {
+	keywords := if kind == .const_decl {
+		['const ', 'pub const ']
+	} else if kind == .global_decl {
+		['__global ']
+	} else {
+		[]string{}
+	}
+	mut line_start := 0
+	for line_start < source.len {
+		line_end := source.index_after_('\n', line_start)
+		end_of_line := if line_end < 0 { source.len } else { line_end }
+		mut start := line_start
+		for start < end_of_line && is_declaration_space(source[start]) {
+			start++
+		}
+		mut end := end_of_line
+		for end > start && is_declaration_space(source[end - 1]) {
+			end--
+		}
+		for keyword in keywords {
+			if !source_has_text_at(source, start, end, keyword) {
+				continue
+			}
+			name_start := start + keyword.len
+			for name in names {
+				name_end := name_start + name.len
+				if name_end < end && source_has_text_at(source, name_start, end, name)
+					&& source[name_end] in [` `, `=`] {
+					return line_start
+				}
+			}
+		}
+		if end_of_line >= source.len {
+			break
+		}
+		line_start = end_of_line + 1
+	}
+	return none
+}
+
+// declaration_source_line_matches reports whether the line of `source` from
+// `line_start` to `line_end`, without its surrounding space, begins a
+// declaration of `kind`.
+@[direct_array_access]
+fn declaration_source_line_matches(source string, line_start int, line_end int, kind flat.NodeKind) bool {
+	if line_start < 0 || line_end > source.len || line_start > line_end {
+		return false
+	}
+	mut start := line_start
+	mut end := line_end
+	for start < end && is_declaration_space(source[start]) {
+		start++
+	}
+	for end > start && is_declaration_space(source[end - 1]) {
+		end--
+	}
 	return match kind {
+		.fn_decl {
+			source_has_text_at(source, start, end, 'fn ')
+				|| source_has_text_at(source, start, end, 'pub fn ')
+		}
+		.struct_decl {
+			source_has_text_at(source, start, end, 'struct ')
+				|| source_has_text_at(source, start, end, 'pub struct ')
+				|| source_has_text_at(source, start, end, 'union ')
+				|| source_has_text_at(source, start, end, 'pub union ')
+		}
+		.enum_decl {
+			source_has_text_at(source, start, end, 'enum ')
+				|| source_has_text_at(source, start, end, 'pub enum ')
+		}
+		.interface_decl {
+			source_has_text_at(source, start, end, 'interface ')
+				|| source_has_text_at(source, start, end, 'pub interface ')
+		}
+		.type_decl {
+			source_has_text_at(source, start, end, 'type ')
+				|| source_has_text_at(source, start, end, 'pub type ')
+		}
 		.const_decl {
-			line.starts_with('const ${name} ') || line.starts_with('const ${name}=')
-				|| line.starts_with('pub const ${name} ') || line.starts_with('pub const ${name}=')
+			source_has_text_at(source, start, end, 'const ')
+				|| source_has_text_at(source, start, end, 'pub const ')
 		}
 		.global_decl {
-			line.starts_with('__global ${name} ') || line.starts_with('__global ${name}=')
+			source_has_text_at(source, start, end, '__global')
+		}
+		.comptime_if {
+			source_has_text_at(source, start, end, '\$if ')
 		}
 		else {
 			false
@@ -6351,38 +7944,25 @@ fn declaration_source_named_line_matches(line string, kind flat.NodeKind, name s
 	}
 }
 
-fn declaration_source_line_matches(line string, kind flat.NodeKind) bool {
-	clean := line.trim_left(' \t')
-	return match kind {
-		.fn_decl {
-			clean.starts_with('fn ') || clean.starts_with('pub fn ')
-		}
-		.struct_decl {
-			clean.starts_with('struct ') || clean.starts_with('pub struct ')
-				|| clean.starts_with('union ') || clean.starts_with('pub union ')
-		}
-		.enum_decl {
-			clean.starts_with('enum ') || clean.starts_with('pub enum ')
-		}
-		.interface_decl {
-			clean.starts_with('interface ') || clean.starts_with('pub interface ')
-		}
-		.type_decl {
-			clean.starts_with('type ') || clean.starts_with('pub type ')
-		}
-		.const_decl {
-			clean.starts_with('const ') || clean.starts_with('pub const ')
-		}
-		.global_decl {
-			clean.starts_with('__global')
-		}
-		.comptime_if {
-			clean.starts_with('\$if ')
-		}
-		else {
-			false
+// is_declaration_space reports whether `c` is one of the characters that
+// `trim_space` removes.
+fn is_declaration_space(c u8) bool {
+	return c == ` ` || (c >= `\t` && c <= `\r`)
+}
+
+// source_has_text_at reports whether `text` is in `source` at `pos` and ends at
+// or before `end`.
+@[direct_array_access]
+fn source_has_text_at(source string, pos int, end int, text string) bool {
+	if pos < 0 || end > source.len || pos + text.len > end {
+		return false
+	}
+	for i in 0 .. text.len {
+		if source[pos + i] != text[i] {
+			return false
 		}
 	}
+	return true
 }
 
 fn declaration_descendant_end(a &flat.FlatAst, node flat.Node) int {
@@ -6416,7 +7996,13 @@ fn declaration_source_end(source string, kind flat.NodeKind, start int, descenda
 	return end
 }
 
+// source_value_declaration_end finds the end of the constant or global declaration
+// of `kind` that begins at `start` in `source`. The loop indexes only within `source`.
+@[direct_array_access]
 fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?int {
+	if start < 0 {
+		return none
+	}
 	mut quote := u8(0)
 	mut escaped := false
 	mut line_comment := false
@@ -6435,7 +8021,7 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 			if c == `\n` {
 				line_comment = false
 				saw_declaration = saw_declaration
-					|| declaration_source_line_matches(source[line_start..i].trim_space(), kind)
+					|| declaration_source_line_matches(source, line_start, i, kind)
 				if saw_declaration && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0
 					&& !source_value_line_continues(last_code) {
 					return i
@@ -6475,6 +8061,13 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 			i += 2
 			continue
 		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				last_code = source[end - 1]
+				continue
+			}
+		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
 			last_code = c
@@ -6492,7 +8085,7 @@ fn source_value_declaration_end(source string, kind flat.NodeKind, start int) ?i
 		}
 		if c == `\n` {
 			saw_declaration = saw_declaration
-				|| declaration_source_line_matches(source[line_start..i].trim_space(), kind)
+				|| declaration_source_line_matches(source, line_start, i, kind)
 			if saw_declaration && paren_depth == 0 && bracket_depth == 0 && brace_depth == 0
 				&& !source_value_line_continues(last_code) {
 				return i
@@ -6513,7 +8106,14 @@ fn source_value_line_continues(last_code u8) bool {
 	return last_code in [`=`, `,`, `+`, `-`, `*`, `/`, `%`, `&`, `|`, `^`, `.`, `?`, `:`, `\\`]
 }
 
+// source_balanced_declaration_end finds the end of the block, delimited by `open` and
+// `close`, of the declaration that begins at `start` in `source`. The loop indexes only
+// within `source`.
+@[direct_array_access]
 fn source_balanced_declaration_end(source string, start int, open u8, close u8) ?int {
+	if start < 0 {
+		return none
+	}
 	mut quote := u8(0)
 	mut escaped := false
 	mut line_comment := false
@@ -6560,6 +8160,12 @@ fn source_balanced_declaration_end(source string, start int, open u8, close u8) 
 			block_comment = true
 			i += 2
 			continue
+		}
+		if c == `'` {
+			if end := scanner.lifetime_end_at(source, i) {
+				i = end
+				continue
+			}
 		}
 		if c in [`'`, `"`, `\``] {
 			quote = c
@@ -6992,7 +8598,7 @@ fn decl_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node fl
 			global_text(a, tc, module_name, node)
 		}
 		.const_decl {
-			const_text(a, tc, node, source_is_public)
+			const_text(a, tc, module_name, node, source_is_public)
 		}
 		.enum_decl {
 			enum_text(a, node, declaration_attrs, source_is_public)
@@ -7013,8 +8619,8 @@ fn decl_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node fl
 }
 
 fn cached_directive_text(node flat.Node, vroot string, source_file string) string {
-	if node.value !in ['include', 'insert', 'flag', 'pkgconfig', 'define', 'undef', 'ifdef', 'ifndef',
-		'if', 'elif', 'else', 'endif', 'pragma', 'error', 'warning'] {
+	if node.value !in ['include', 'insert', 'preinclude', 'postinclude', 'flag', 'pkgconfig', 'define',
+		'undef', 'ifdef', 'ifndef', 'if', 'elif', 'else', 'endif', 'pragma', 'error', 'warning'] {
 		return ''
 	}
 	value := cached_directive_value(node.value, node.typ_text(), vroot, source_file)
@@ -7026,7 +8632,7 @@ fn cached_directive_value(directive string, value string, vroot string, source_f
 		return cached_resolve_flag_value(value, vroot, source_file)
 	}
 	result := cached_expand_pseudo_paths(value, vroot, source_file)
-	if directive in ['include', 'insert'] {
+	if directive in ['include', 'insert', 'preinclude', 'postinclude'] {
 		return cached_resolve_relative_include_path(result, source_file)
 	}
 	return result
@@ -7486,7 +9092,8 @@ fn struct_text(a &flat.FlatAst, node flat.Node, declaration_attrs []string, sour
 			section = wanted
 		}
 		if field_params.len > 1 {
-			out.writeln('\t@[${field_params[1..].join('; ')}]')
+			attrs := cached_field_attribute_sources(field, field_params[1..])
+			out.writeln('\t@[${attrs.join('; ')}]')
 		}
 		mut line := '\t${field.value}'
 		if field.typ != 0 && !flags.contains('e') {
@@ -7544,7 +9151,7 @@ fn global_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node 
 
 fn cached_global_source_type_id(tc &types.TypeChecker, module_name string, name string) u32 {
 	for candidate in [name, '${module_name}.${name}', '${module_name.all_after_last('.')}.${name}'] {
-		if typ := tc.file_scope.lookup(candidate) {
+		if typ := tc.file_scope.lookup_id(flat.source_type_id(candidate)) {
 			source_id := typ.source_type_id()
 			if source_id in [flat.source_type_nil, flat.source_type_none, flat.source_type_unknown] {
 				return flat.source_type_voidptr
@@ -7586,7 +9193,37 @@ fn const_initializer_is_stored(a &flat.FlatAst, expr_id flat.NodeId, typ types.T
 		|| (a.node(expr_id).kind == .call && typ !is types.FnType)
 }
 
-fn const_text(a &flat.FlatAst, tc &types.TypeChecker, node flat.Node, source_is_public bool) string {
+// type_name_with_module returns the type spelling `name` with the prefix `module_name` before the
+// types that this module declares. The checker leaves it out for some of them, depending on what
+// else the program made it look at.
+fn type_name_with_module(tc &types.TypeChecker, name string, module_name string) string {
+	mut out := strings.new_builder(name.len + module_name.len + 1)
+	mut i := 0
+	for i < name.len {
+		mut end := i
+		for end < name.len && (name[end].is_letter() || name[end].is_digit() || name[end] in [
+			`_`,
+			`.`,
+		]) {
+			end++
+		}
+		if end == i {
+			out.write_u8(name[i])
+			i++
+			continue
+		}
+		word := name[i..end]
+		if word[0].is_capital() && !word.contains('.')
+			&& tc.is_locally_declared_bare_type(flat.source_type_id('${module_name}.${word}')) {
+			out.write_string('${module_name}.')
+		}
+		out.write_string(word)
+		i = end
+	}
+	return out.str()
+}
+
+fn const_text(a &flat.FlatAst, tc &types.TypeChecker, module_name string, node flat.Node, source_is_public bool) string {
 	mut lines := []string{cap: node.children_count}
 	for i in 0 .. node.children_count {
 		field := a.child_node(&node, i)
@@ -7597,7 +9234,7 @@ fn const_text(a &flat.FlatAst, tc &types.TypeChecker, node flat.Node, source_is_
 			if const_initializer_is_stored(a, expr_id, typ) {
 				// Stored constants belong to the module object. Its interface needs
 				// the checked type, not the table or the code that initializes it.
-				lines << '${line} ${cached_type_source_name(typ)}'
+				lines << '${line} ${type_name_with_module(tc, cached_type_source_name(typ), module_name)}'
 				continue
 			}
 			value := expr_text(a, expr_id)
@@ -7645,7 +9282,7 @@ fn enum_text(a &flat.FlatAst, node flat.Node, declaration_attrs []string, source
 	out.writeln('${head} {')
 	for i in 0 .. node.children_count {
 		field := a.child_node(&node, i)
-		for attr in field.generic_params() {
+		for attr in cached_field_attribute_sources(field, field.generic_params()) {
 			out.writeln('\t@[${attr}]')
 		}
 		mut line := '\t${field.value}'
@@ -7720,7 +9357,12 @@ fn interface_field_text(a &flat.FlatAst, field &flat.Node) string {
 			params << '${prefix}arg${pi} ${flat.source_type_name(param_type)}'
 		}
 		ret := if field.typ != 0 { ' ${field.typ_text()}' } else { '' }
-		return '\t${field.value}(${params.join(', ')})${ret}'
+		attr := if field.flags & flat.node_flag_unsafe_interface_method != 0 {
+			'\t@[unsafe]\n'
+		} else {
+			''
+		}
+		return '${attr}\t${field.value}(${params.join(', ')})${ret}'
 	}
 	if field.typ != 0 {
 		return '\t${field.value} ${field.typ_text()}'
@@ -8026,4 +9668,26 @@ fn c_string_expr_text(value string) string {
 	if escaped { out.write_string('\\\\') }
 	out.write_u8(`"`)
 	return out.str()
+}
+
+// Conservative lexical detection: false positives merely disable caching.
+// Declaration-only cache headers cannot yet carry inherited contract metadata.
+fn source_contains_spec_contracts(source string) bool {
+	mut offset := 0
+	for offset < source.len {
+		index := source.index_after('spec', offset) or { return false }
+		offset = index + 4
+		if index > 0 && signature_name_char(source[index - 1]) {
+			continue
+		}
+		if offset >= source.len || signature_name_char(source[offset]) {
+			continue
+		}
+		next := skip_signature_space_and_comments(source, offset)
+		if next < source.len && (source[next..].starts_with('fn')
+			|| source[next..].starts_with('interface')) {
+			return true
+		}
+	}
+	return false
 }

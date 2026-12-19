@@ -1,9 +1,9 @@
 // segfault_handler_nix.h installs V's SIGSEGV/SIGBUS handler for hosted Unix programs.
 //
 // A stack overflow leaves no room on the faulting thread's own stack, so the handler
-// runs on an alternate signal stack (`sigaltstack`). A fault address inside or just
-// below the stack of the faulting thread is reported as a stack overflow. Any other
-// fault goes to the handler that was installed before (if any), or for SIGSEGV to V's
+// runs on an alternate signal stack (`sigaltstack`). A fault inside or just below the
+// stack is reported as an overflow when the interrupted stack pointer is near the bottom.
+// Other faults go to the handler installed before (if any), or for SIGSEGV to V's
 // `v_segmentation_fault_handler`. The stack overflow path is
 // async-signal-safe: it only uses write(2), sigaltstack(2), backtrace_symbols_fd and
 // _exit.
@@ -70,6 +70,15 @@ static v_segfault_fallback_fn v_segfault_fallback = 0;
 static struct sigaction v_segfault_previous[2];
 // Saved actions stay immutable. Atomically consume one-shot handlers across threads.
 static int v_segfault_previous_consumed[2];
+// Set while panic() prints its backtrace (see v_segfault_set_printing_backtrace).
+static volatile sig_atomic_t v_segfault_printing_backtrace = 0;
+
+// v_segfault_set_printing_backtrace marks the backtrace part of a panic. A fault there
+// must end the process with the panic's exit code 1, before the fault reaches an earlier
+// handler (TCC's `-bt` runtime exits with 255).
+V_SEGFAULT_HANDLER_SCOPE void v_segfault_set_printing_backtrace(int active) {
+	v_segfault_printing_backtrace = active;
+}
 
 static int v_segfault_consume_previous(int index) {
 #if defined(__TINYC__)
@@ -139,7 +148,7 @@ static uintptr_t v_segfault_code_address(uintptr_t addr) {
 	return addr;
 }
 
-static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t* fp) {
+static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t* fp, uintptr_t* sp) {
 	if (context == NULL) {
 		return 0;
 	}
@@ -147,17 +156,20 @@ static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t*
 	ucontext_t* uc = (ucontext_t*)context;
 	*pc = (uintptr_t)uc->uc_mcontext->__ss.__pc;
 	*fp = (uintptr_t)uc->uc_mcontext->__ss.__fp;
+	*sp = (uintptr_t)uc->uc_mcontext->__ss.__sp;
 	return 1;
 #elif defined(__APPLE__) && defined(__x86_64__)
 	ucontext_t* uc = (ucontext_t*)context;
 	*pc = (uintptr_t)uc->uc_mcontext->__ss.__rip;
 	*fp = (uintptr_t)uc->uc_mcontext->__ss.__rbp;
+	*sp = (uintptr_t)uc->uc_mcontext->__ss.__rsp;
 	return 1;
 #elif defined(__linux__) && defined(__x86_64__)
 	ucontext_t* uc = (ucontext_t*)context;
-	// REG_RIP and REG_RBP, without depending on _GNU_SOURCE:
+	// REG_RIP, REG_RBP and REG_RSP, without depending on _GNU_SOURCE:
 	*pc = (uintptr_t)uc->uc_mcontext.gregs[16];
 	*fp = (uintptr_t)uc->uc_mcontext.gregs[10];
+	*sp = (uintptr_t)uc->uc_mcontext.gregs[15];
 	return 1;
 #elif defined(__linux__) && defined(__aarch64__)
 	// uc_mcontext is 16-byte aligned. TCC ignores that alignment attribute, which
@@ -166,10 +178,12 @@ static int v_segfault_context_registers(void* context, uintptr_t* pc, uintptr_t*
 	mcontext_t* mc = (mcontext_t*)((char*)context + offset);
 	*pc = (uintptr_t)mc->pc;
 	*fp = (uintptr_t)mc->regs[29];
+	*sp = (uintptr_t)mc->sp;
 	return 1;
 #else
 	(void)pc;
 	(void)fp;
+	(void)sp;
 	return 0;
 #endif
 }
@@ -197,7 +211,8 @@ static void v_segfault_flush_frames(void** frames, int* len) {
 static void v_stack_overflow_backtrace(void* context, uintptr_t lo, uintptr_t hi) {
 	uintptr_t pc = 0;
 	uintptr_t fp = 0;
-	if (!v_segfault_context_registers(context, &pc, &fp)) {
+	uintptr_t sp = 0;
+	if (!v_segfault_context_registers(context, &pc, &fp, &sp)) {
 		return;
 	}
 	// The recorded bounds can be estimates, see v_install_segfault_handler and
@@ -247,7 +262,7 @@ static void v_stack_overflow_backtrace(void* context, uintptr_t lo, uintptr_t hi
 	v_segfault_flush_frames(frames, &nframes);
 }
 
-static int v_segfault_is_stack_overflow(siginfo_t* info) {
+static int v_segfault_is_stack_overflow(siginfo_t* info, void* context) {
 	uintptr_t lo = 0;
 	uintptr_t hi = 0;
 	// si_code <= 0 means that the signal was sent by a process, not raised by a fault.
@@ -256,11 +271,28 @@ static int v_segfault_is_stack_overflow(siginfo_t* info) {
 	}
 	uintptr_t addr = (uintptr_t)info->si_addr;
 	uintptr_t lowest = lo > V_STACK_OVERFLOW_SLACK ? lo - V_STACK_OVERFLOW_SLACK : 0;
-	return addr >= lowest && addr < hi;
+	if (addr < lowest || addr >= hi) {
+		return 0;
+	}
+	// An incremental GC write barrier can fault on a heap page just below the
+	// stack. Check the interrupted stack pointer before claiming the fault.
+	uintptr_t pc = 0;
+	uintptr_t fp = 0;
+	uintptr_t sp = 0;
+	if (v_segfault_context_registers(context, &pc, &fp, &sp)
+		&& sp > lo && sp - lo > V_STACK_OVERFLOW_SLACK) {
+		return 0;
+	}
+	return 1;
 }
 
 static void v_segfault_signal_handler(int sig, siginfo_t* info, void* context) {
-	if (v_segfault_is_stack_overflow(info)) {
+	if (v_segfault_printing_backtrace) {
+		// The panic message is already printed and stdout is flushed.
+		v_segfault_write_str("(the backtrace of the panic above crashed)\n");
+		_exit(1);
+	}
+	if (v_segfault_is_stack_overflow(info, context)) {
 		v_segfault_write_str("V panic: stack overflow\n");
 #if !defined(CUSTOM_DEFINE_no_backtrace)
 		uintptr_t lo = 0;
@@ -392,6 +424,25 @@ static void v_segfault_install_signal(int sig) {
 // builtin_init. `main_argv` is the argv of C's main, which the startup code
 // places above the frames of main on the initial stack.
 V_SEGFAULT_HANDLER_SCOPE void v_install_segfault_handler(void* fallback, void* main_argv) {
+#if defined(__TINYC__) && defined(__linux__)
+	// TCC's `-bt` runtime also catches SIGABRT, and walks the frame pointer chain from
+	// where abort() raised it: inside libc, which keeps other values in that register
+	// (glibc 2.35 keeps the thread id there). Once that value is not a small number, the
+	// walk faults while the runtime holds its lock, and the handler of the fault then
+	// waits for that lock forever, so the program hangs instead of aborting. Restore the
+	// default action, which the program also gets without TCC.
+	{
+		struct sigaction abort_action;
+		memset(&abort_action, 0, sizeof(abort_action));
+		if (sigaction(SIGABRT, NULL, &abort_action) == 0 && abort_action.sa_handler != SIG_DFL
+			&& abort_action.sa_handler != SIG_IGN) {
+			memset(&abort_action, 0, sizeof(abort_action));
+			abort_action.sa_handler = SIG_DFL;
+			sigemptyset(&abort_action.sa_mask);
+			sigaction(SIGABRT, &abort_action, NULL);
+		}
+	}
+#endif
 	// Sanitizers report stack overflows themselves; they are excluded at compile time.
 	int install_segv = v_segfault_save_previous(SIGSEGV, &v_segfault_previous[0]);
 	int install_bus = v_segfault_save_previous(SIGBUS, &v_segfault_previous[1]);
@@ -436,6 +487,10 @@ V_SEGFAULT_HANDLER_SCOPE void v_install_segfault_handler(void* fallback, void* m
 V_SEGFAULT_HANDLER_SCOPE void v_install_segfault_handler(void* fallback, void* main_argv) {
 	(void)fallback;
 	(void)main_argv;
+}
+
+V_SEGFAULT_HANDLER_SCOPE void v_segfault_set_printing_backtrace(int active) {
+	(void)active;
 }
 
 #endif

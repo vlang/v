@@ -118,8 +118,9 @@ mut:
 // because every body is still to come.
 fn (m &Module) new_worker_module() &Module {
 	mut wts := TypeStore{
-		types: []Type{cap: m.type_store.types.len + 1024}
-		cache: m.type_store.cache.clone()
+		types:                []Type{cap: m.type_store.types.len + 1024}
+		cache:                m.type_store.cache.clone()
+		has_compact_integers: m.type_store.has_compact_integers
 	}
 	for t in m.type_store.types {
 		wts.types << t
@@ -186,12 +187,16 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.runtime_fn_ids = main.runtime_fn_ids.clone()
 	w.runtime_fn_types = main.runtime_fn_types.clone()
 	w.struct_types = main.struct_types.clone()
+	w.program_struct_names = main.program_struct_names.clone()
 	w.multi_return_types = main.multi_return_types.clone()
 	w.multi_return_field_types = main.multi_return_field_types.clone()
 	w.ssa_type_names = main.ssa_type_names.clone()
 	w.interface_types = main.interface_types.clone()
 	w.interface_type_names = main.interface_type_names.clone()
 	w.sum_types_registering = main.sum_types_registering.clone()
+	w.structs_registering = main.structs_registering.clone()
+	w.sum_type_variants = main.sum_type_variants.clone()
+	w.sum_type_canonical = main.sum_type_canonical.clone()
 	w.struct_embeds = main.struct_embeds.clone()
 	w.option_types = main.option_types.clone()
 	w.option_types_by_payload = main.option_types_by_payload.clone()
@@ -220,6 +225,7 @@ fn (main &Builder) fork_function_worker(tc &types.TypeChecker) &Builder {
 	w.continue_labels = map[string]BlockID{}
 	w.defer_body_ids = []flat.NodeId{}
 	w.defer_active_slots = map[flat.NodeId]ValueID{}
+	w.defer_body_enabled = map[flat.NodeId]bool{}
 	w.loop_targets = []LoopTargets{}
 	w.break_targets = []BlockID{}
 	w.continue_targets = []BlockID{}
@@ -276,7 +282,7 @@ fn (mut b Builder) run_function_jobs(mut jobs []FunctionJob) {
 	thread_count := b.function_worker_count(jobs.len)
 	if thread_count == 0 {
 		for job in jobs {
-			b.build_function(b.a.nodes[job.node_index], job.module_name)
+			b.build_function(job.node_index, job.module_name)
 		}
 		return
 	}
@@ -356,7 +362,7 @@ fn (mut worker FunctionWorker) build_job(job FunctionJob) FunctionFragment {
 	m.fragment_value_start = m.values.len
 	m.function_consts.clear()
 	b.spawn_counter = 0
-	b.build_function(b.a.nodes[job.node_index], job.module_name)
+	b.build_function(job.node_index, job.module_name)
 	if m.target.ptr_size == 8 {
 		// Per function work that only touches the function's own range belongs
 		// in the worker instead of a serial pass over the whole program.
@@ -615,8 +621,14 @@ fn (mut b Builder) intern_worker_type(mut worker FunctionWorker, local TypeID, m
 }
 
 fn (mut b Builder) intern_structural_type(mut worker FunctionWorker, t Type, mut anonymous_types map[string]TypeID) TypeID {
+	if t.integer_bits > 64 {
+		return b.m.type_store.multi_integer_type(int(t.integer_bits), t.is_unsigned)
+	}
 	match t.kind {
 		.int_t {
+			if t.integer_bits > 0 {
+				return b.m.type_store.compact_integer_type(int(t.integer_bits), t.is_unsigned)
+			}
 			return if t.is_unsigned {
 				b.m.type_store.get_uint(t.width)
 			} else {

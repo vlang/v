@@ -114,6 +114,7 @@ pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 	if r.current.len == 0 {
 		return error('empty line')
 	}
+	r.current = strip_line_ending(r.current)
 	return r.current
 }
 

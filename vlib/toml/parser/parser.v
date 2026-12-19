@@ -15,6 +15,14 @@ pub const space_formatting = [token.Kind.whitespace, .tab]
 pub const keys_and_space_formatting = [token.Kind.whitespace, .tab, .minus, .bare, .quoted, .boolean,
 	.number, .underscore]
 
+// max_nesting_depth guards the `value_into` recursion of nested arrays and
+// inline tables: the C/WASM backends run on a fixed-size stack, which the
+// parser's mutual recursion can exhaust at a few thousand nesting levels
+// (measured ~4,400 arrays / ~2,800 inline tables on an 8 MiB main-thread
+// stack). 1024 keeps the 1001-level valid fixtures of the external TOML
+// test suites parseable while leaving stack headroom. See issue #31946.
+const max_nesting_depth = 1024
+
 type DottedKey = []string
 
 // str returns the dotted key as a string.
@@ -58,6 +66,9 @@ mut:
 	// Array of Tables state
 	last_aot       DottedKey
 	last_aot_index int
+	// nesting_depth is the depth of nested arrays/inline tables reached by
+	// the current value_into chain; see max_nesting_depth.
+	nesting_depth int
 	// Root of the tree
 	ast_root &ast.Root = &ast.Root{}
 }
@@ -493,7 +504,7 @@ fn (mut p Parser) find_sub_table_view(key DottedKey) !map[string]ast.Value {
 	ky << p.root_map_key
 	ky << key
 	if p.root_map_key.len == 0 {
-		ky = unsafe { key }
+		ky = key
 	}
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 		'locating "${ky}" in map ${ptr_str(p.root_map)}')
@@ -535,7 +546,7 @@ fn (mut p Parser) find_in_table_path(mut table map[string]ast.Value, key DottedK
 			return error('empty array of tables `${part}`')
 		}
 		selected := if enter_arrays && value is []ast.Value {
-			&value[value.len - 1]
+			unsafe { &value[value.len - 1] }
 		} else {
 			value
 		}
@@ -575,14 +586,13 @@ pub fn (mut p Parser) find_array_of_tables() ![]ast.Value {
 		p.last_aot
 	}
 	util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'locating "${key}" in map ${ptr_str(t)}')
-	unsafe {
-		if val := t[key.str()] {
-			util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'found key "${key}" in ${t.keys()}')
-			if val is []ast.Value {
-				return val
-			}
+	if val := t[key.str()] {
+		util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN, 'found key "${key}" in ${t.keys()}')
+		if val is []ast.Value {
+			return val
 		}
 	}
+
 	return error(@MOD + '.' + @STRUCT + '.' + @FN + 'no key `${key}` found in map ${ptr_str(t)}"')
 }
 
@@ -689,26 +699,22 @@ pub fn (mut p Parser) root_table() ! {
 
 					mut t := p.find_table_view()!
 					t = p.find_key_table_view(mut t, sub_table)!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key}" = ${val} in table ${ptr_str(t)}')
-						t[key.str()] = val
-					}
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
 					key, val := p.key_value()!
 
-					t := p.find_table_view()!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key.str()}" = ${val} in table ${ptr_str(t)}')
-						key_str := key.str()
-						if _ := t[key_str] {
-							return error(@MOD + '.' + @STRUCT + '.' + @FN +
-								' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-						}
-						t[key_str] = val
+					mut t := p.find_table_view()!
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key.str()}" = ${val} in table ${ptr_str(t)}')
+					key_str := key.str()
+					if _ := t[key_str] {
+						return error(@MOD + '.' + @STRUCT + '.' + @FN +
+							' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 					}
+					t[key_str] = val
 				}
 				p.peek_for_correct_line_ending_or_fail()!
 			}
@@ -733,9 +739,8 @@ pub fn (mut p Parser) root_table() ! {
 
 				if p.tok.kind == .lsbr {
 					// Parse `[[table]]`
-					unsafe {
-						p.array_of_tables(mut &p.root_map)!
-					}
+					p.array_of_tables(mut &p.root_map)!
+
 					p.skip_next = true // skip calling p.next() in coming iteration
 					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
 						'leaving double bracket at "${p.tok.kind}" "${p.tok.lit}". NEXT is "${p.peek_tok.kind} "${p.peek_tok.lit}"')
@@ -892,26 +897,22 @@ pub fn (mut p Parser) table_contents(mut tbl map[string]ast.Value) ! {
 
 					sub_table, key := p.sub_table_key(dotted_key)
 
-					t := p.find_key_table_view(mut tbl, sub_table)!
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key}" = ${val} in table ${ptr_str(t)}')
-						t[key.str()] = val
-					}
+					mut t := p.find_key_table_view(mut tbl, sub_table)!
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key}" = ${val} in table ${ptr_str(t)}')
+					t[key.str()] = val
 				} else {
 					p.ignore_while(space_formatting)!
 					key, val := p.key_value()!
 
-					unsafe {
-						util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
-							'setting "${key.str()}" = ${val} in table ${ptr_str(tbl)}')
-						key_str := key.str()
-						if _ := tbl[key_str] {
-							return error(@MOD + '.' + @STRUCT + '.' + @FN +
-								' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-						}
-						tbl[key_str] = val
+					util.printdbg(@MOD + '.' + @STRUCT + '.' + @FN,
+						'setting "${key.str()}" = ${val} in table ${ptr_str(tbl)}')
+					key_str := key.str()
+					if _ := tbl[key_str] {
+						return error(@MOD + '.' + @STRUCT + '.' + @FN +
+							' key "${key}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 					}
+					tbl[key_str] = val
 				}
 				p.peek_for_correct_line_ending_or_fail()!
 			}
@@ -1077,13 +1078,11 @@ fn (mut p Parser) insert_inline_dotted_value(mut tbl map[string]ast.Value, dotte
 	key_str := key.str()
 	util.printdbg(@MOD + '.' + @STRUCT + '.inline_table',
 		'inserting @6 "${key_str}" = ${val} into ${ptr_str(t)}')
-	unsafe {
-		if _ := t[key_str] {
-			return error(@MOD + '.' + @STRUCT + '.inline_table' +
-				' key "${key_str}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
-		}
-		t[key_str] = val
+	if _ := t[key_str] {
+		return error(@MOD + '.' + @STRUCT + '.inline_table' +
+			' key "${key_str}" is already initialized with a value. At "${p.tok.kind}" "${p.tok.lit}" in this (excerpt): "...${p.excerpt()}..."')
 	}
+	t[key_str] = val
 }
 
 // inline_table_token_error returns the error for a token that cannot start a key/value pair
@@ -1470,11 +1469,14 @@ pub fn (mut p Parser) key() !ast.Key {
 		if p.peek_tok.kind == .minus {
 			mut lits := p.tok.lit
 			pos := p.tok.pos()
-			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr {
+			for p.peek_tok.kind != .assign && p.peek_tok.kind != .period && p.peek_tok.kind != .rsbr && p.peek_tok.kind !in space_formatting {
 				p.next()!
-				if p.tok.kind !in space_formatting {
+				if p.tok.kind in [.bare, .minus, .underscore, .number, .boolean] {
 					lits += p.tok.lit
+					continue
 				}
+				return error(@MOD + '.' + @STRUCT + '.' + @FN +
+					' bare key expected .bare, .minus, .underscore, .number or .boolean but got "${p.tok.kind}"')
 			}
 			return ast.Key(ast.Bare{
 				text: lits
@@ -1640,12 +1642,26 @@ fn (mut p Parser) value_into(mut value ast.Value) ! {
 		'parsing value from token "${p.tok.kind}" "${p.tok.lit}"...')
 	match p.tok.kind {
 		.lsbr {
+			if p.nesting_depth >= max_nesting_depth {
+				return error('exceeded the maximum nesting depth')
+			}
+			p.nesting_depth++
+			defer {
+				p.nesting_depth--
+			}
 			value = ast.Value([]ast.Value{})
 			if mut value is []ast.Value {
 				p.array_into(mut value)!
 			}
 		}
 		.lcbr {
+			if p.nesting_depth >= max_nesting_depth {
+				return error('exceeded the maximum nesting depth')
+			}
+			p.nesting_depth++
+			defer {
+				p.nesting_depth--
+			}
 			p.ignore_while(space_formatting)!
 			value = ast.Value(map[string]ast.Value{})
 			if mut value is map[string]ast.Value {

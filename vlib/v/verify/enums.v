@@ -1,0 +1,130 @@
+module verify
+
+import v.flat
+
+// EnumInfo is a V enum with literal member values. Enum values are modeled as
+// integers of the backing type; casts such as `Color(5)` can produce any of
+// them, so a value is not constrained to the members.
+struct EnumInfo {
+	base    Scalar
+	members map[string]i64
+}
+
+fn (mut g Generator) collect_enum(node &flat.Node, name string) {
+	is_flag := node.typ_text() == 'flag'
+	backing := node.enum_backing_type_id()
+	base := if backing == 0 {
+		Scalar.signed32
+	} else {
+		g.scalar(node, flat.source_type_name(backing)) or { return }
+	}
+	if !base.is_integer() { return }
+	mut members := map[string]i64{}
+	mut next := if is_flag { i64(1) } else { i64(0) }
+	for id in g.a.children_of(node) {
+		field := g.a.node(id)
+		if field.kind != .enum_field { continue }
+		mut value := next
+		if field.children_count > 0 {
+			literal := g.a.child_node(field, 0)
+			value = if literal.kind == .int_literal {
+				(g.integer_literal(literal, false) or { return }).literal_integer
+			} else if literal.kind == .prefix && literal.op == .minus && literal.children_count == 1
+				&& g.a.child_node(literal, 0).kind == .int_literal {
+				(g.integer_literal(g.a.child_node(literal, 0), true) or { return }).literal_integer
+			} else {
+				// Computed member values are not modeled; the enum stays opaque.
+				return
+			}
+		}
+		members[field.value] = value
+		next = if is_flag {
+			if value <= 0 { i64(1) } else { value * 2 }
+		} else {
+			value + 1
+		}
+	}
+	g.enums[name] = EnumInfo{
+		base:    base
+		members: members
+	}
+}
+
+// enum_key returns the qualified name of an enum type spelled at `node`.
+fn (g &Generator) enum_key(node &flat.Node, name string) string {
+	key := g.type_key_at(node, name)
+	return if key in g.enums { key } else { '' }
+}
+
+fn (g &Generator) enum_info(node &flat.Node, name string) ?EnumInfo {
+	key := g.enum_key(node, name)
+	return if key == '' { none } else { g.enums[key] }
+}
+
+// enum_member returns the value of `.member` for the enum `enum_name`.
+fn (g &Generator) enum_member(node &flat.Node, enum_name string) !Value {
+	info := g.enums[enum_name] or {
+		return g.failure(node, '`.${node.value}` needs an enum type from its context')
+	}
+	value := info.members[node.value] or {
+		return g.failure(node, 'unknown enum member `${node.value}`')
+	}
+	width := g.width(info.base)
+	bits := if value < 0 { (u64(1) << u32(width)) - u64(-value) } else { u64(value) }
+	masked := if width >= 64 { bits } else { bits & ((u64(1) << u32(width)) - 1) }
+	return Value{
+		term:      '(_ bv${masked} ${width})'
+		typ:       info.base
+		enum_name: enum_name
+	}
+}
+
+// qualified_enum_member resolves `Color.red` when `Color` is an enum type and
+// not a local variable.
+fn (g &Generator) qualified_enum_member(node &flat.Node, state State) ?Value {
+	if node.children_count != 1 { return none }
+	owner := g.a.child_node(node, 0)
+	if owner.kind != .ident || owner.children_count != 0 || owner.value in state.bindings {
+		return none
+	}
+	key := g.enum_key(owner, owner.value)
+	if key == '' { return none }
+	return g.enum_member(node, key) or { return none }
+}
+
+// expecting_enum evaluates an expression where `.member` names a member of
+// `enum_name`, such as a field initializer or an argument.
+fn (mut g Generator) expecting_enum(id flat.NodeId, enum_name string, mut state State) !Value {
+	saved := g.expected_enum
+	g.expected_enum = enum_name
+	defer { g.expected_enum = saved }
+	return g.expression(id, mut state)
+}
+
+// alias_target returns the target of a type alias such as `type Duration = i64`.
+// V3 emits the target type, so the alias has the same values.
+fn (g &Generator) alias_target(node &flat.Node, name string) ?string {
+	key := g.alias_key(node, name)
+	if key == '' { return none }
+	// An alias with an operator overload is not its target type: `a + b` calls
+	// the overload, and arithmetic results would not keep the alias.
+	for operator in overloadable_operators {
+		if '${key}.${operator}' in g.signatures { return none }
+	}
+	mut target := g.aliases[key]
+	// Follow chains of aliases, which cannot be cyclic.
+	for _ in 0 .. 8 {
+		next := g.aliases[g.alias_key(node, target)] or { break }
+		target = next
+	}
+	return target
+}
+
+// alias_key returns the qualified name of an alias spelled at `node`.
+fn (g &Generator) alias_key(node &flat.Node, name string) string {
+	key := g.type_key_at(node, name)
+	return if key in g.aliases { key } else { '' }
+}
+
+const overloadable_operators = ['+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '^',
+	'|', '&', '<<', '>>']

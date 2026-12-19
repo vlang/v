@@ -1,3 +1,10 @@
+vlib/v/checker/tests/reference_fixed_array_alias_raw_pointer_err.vv:4:9: error: a function that is not `@[unsafe]` cannot return a null `&FA`; return `?&FA` or mark the function `@[unsafe]`
+    2 | 
+    3 | fn get_ptr() &FA {
+    4 |     return unsafe { nil }
+      |            ~~~~~~~~~~~~~
+    5 | }
+    6 |
 vlib/v/checker/tests/reference_fixed_array_alias_raw_pointer_err.vv:15:8: error: cannot reference fixed array `p` outside `unsafe` blocks as it is supposed to be stored on stack
    13 |     mut arr := FA{}
    14 |     p := unsafe { &arr }

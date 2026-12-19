@@ -96,3 +96,31 @@ fn test_cut_to() {
 	assert sb.cut_to(32) == ''
 	assert sb.len == 0
 }
+
+fn test_try_write_string_only_within_capacity() {
+	mut sb := strings.new_builder(4)
+	// Empty writes always succeed, even with no spare capacity.
+	assert sb.try_write_string('')
+	assert sb.len == 0
+	assert sb.try_write_string('abcd')
+	assert sb.len == 4
+	// At capacity: refused, and the buffer is unchanged.
+	assert !sb.try_write_string('e')
+	assert sb.len == 4
+	assert sb.str() == 'abcd'
+	// After growth the same write succeeds.
+	mut sb2 := strings.new_builder(4)
+	sb2.write_string('abcd')
+	sb2.write_string('e')
+	assert sb2.try_write_string('f')
+	assert sb2.str() == 'abcdef'
+}
+
+fn test_try_write_bytes_only_within_capacity() {
+	mut sb := strings.new_builder(3)
+	assert sb.try_write([u8(1), 2])
+	assert !sb.try_write([u8(3), 4])
+	assert sb.len == 2
+	assert sb.try_write([u8(3)])
+	assert sb.str().bytes() == [u8(1), 2, 3]
+}

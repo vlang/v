@@ -64,7 +64,7 @@ fn main() {
 '
 
 fn parse_cached_interface(name string, extra_declarations ...string) (&flat.FlatAst, string) {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	header := os.join_path(root, 'cachedmod.vh')
@@ -150,6 +150,9 @@ fn test_synthesized_trace_hooks_keep_cached_declarations() {
 	mut a, root := parse_cached_interface('trace_hooks', '
 pub fn before_call_hook(name string)
 pub fn after_call_hook(name string)
+pub fn callstack(depth int)
+pub fn callstack_push()
+pub fn callstack_restore()
 pub fn irrelevant_hook(name string)
 ')
 	defer {
@@ -161,6 +164,9 @@ pub fn irrelevant_hook(name string)
 	kinds := function_kinds(a, header)
 	assert kinds['before_call_hook'] == .fn_decl
 	assert kinds['after_call_hook'] == .fn_decl
+	assert kinds['callstack'] == .fn_decl
+	assert kinds['callstack_push'] == .fn_decl
+	assert kinds['callstack_restore'] == .fn_decl
 	assert kinds['irrelevant_hook'] == .empty
 }
 
@@ -181,29 +187,29 @@ fn test_messages_that_spell_a_function_that_left_are_found() {
 	}
 	pruned.short['helper'] = true
 	pruned.short['tos2'] = true
-	assert v3_pruned_functions_named_in('unknown function: helper', &pruned) == ['helper']
-	assert v3_pruned_functions_named_in("src.c:3: error: implicit declaration of function 'mymod__helper'",
+	assert v_pruned_functions_named_in('unknown function: helper', &pruned) == ['helper']
+	assert v_pruned_functions_named_in("src.c:3: error: implicit declaration of function 'mymod__helper'",
 		&pruned) == ['helper']
-	assert v3_pruned_functions_named_in('call to undeclared function `tos2`; and helper too', &pruned) == [
+	assert v_pruned_functions_named_in('call to undeclared function `tos2`; and helper too', &pruned) == [
 		'tos2',
 		'helper',
 	]
-	assert v3_pruned_functions_named_in('helpers and helper2 are other names', &pruned) == []
-	assert v3_pruned_functions_named_in('helper', &V3PrunedDeclarations{}) == []
+	assert v_pruned_functions_named_in('helpers and helper2 are other names', &pruned) == []
+	assert v_pruned_functions_named_in('helper', &V3PrunedDeclarations{}) == []
 }
 
 fn test_errors_of_a_source_are_told_from_errors_of_the_link() {
-	assert v3_c_output_reports_source_error("src.c:3118: error: '{' expected (got ';')")
-	assert v3_c_output_reports_source_error("main.c:3353:2: error: call to undeclared function 'tos2'")
-	assert v3_c_output_reports_source_error("warning: x\n/tmp/a.c:1: error: implicit declaration of function 'f'")
-	assert !v3_c_output_reports_source_error("tcc: error: unresolved reference to '_closure__closure_try_destroy'")
-	assert !v3_c_output_reports_source_error('clang: error: linker command failed with exit code 1')
-	assert !v3_c_output_reports_source_error('ld: library not found for -lfoo')
-	assert !v3_c_output_reports_source_error('')
+	assert v_c_output_reports_source_error("src.c:3118: error: '{' expected (got ';')")
+	assert v_c_output_reports_source_error("main.c:3353:2: error: call to undeclared function 'tos2'")
+	assert v_c_output_reports_source_error("warning: x\n/tmp/a.c:1: error: implicit declaration of function 'f'")
+	assert !v_c_output_reports_source_error("tcc: error: unresolved reference to '_closure__closure_try_destroy'")
+	assert !v_c_output_reports_source_error('clang: error: linker command failed with exit code 1')
+	assert !v_c_output_reports_source_error('ld: library not found for -lfoo')
+	assert !v_c_output_reports_source_error('')
 }
 
 fn test_functions_that_a_build_missed_are_kept_by_the_next_one() {
-	root := os.join_path(os.vtmp_dir(), 'v3_driver_kept_cached_functions_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_driver_kept_cached_functions_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	saved := os.getenv_opt('V3CACHE')
 	os.setenv('V3CACHE', root, true)
@@ -216,17 +222,10 @@ fn test_functions_that_a_build_missed_are_kept_by_the_next_one() {
 		os.rmdir_all(root) or {}
 	}
 	manager := modulecache.new_manager(root, 'salt', true, '', '')
-	assert v3_kept_cached_functions(&manager) == []
-	v3_remember_kept_cached_functions(&manager, ['second', 'first'])
-	v3_remember_kept_cached_functions(&manager, ['first', 'third', 'not a name'])
-	assert v3_kept_cached_functions(&manager) == ['first', 'second', 'third']
-}
-
-// stage_literal_words returns the words that the stages of the compiler spell in
-// their string literals.
-fn stage_literal_words() map[string]bool {
-	words, _ := stage_literal_words_and_names()
-	return words
+	assert v_kept_cached_functions(&manager) == []
+	v_remember_kept_cached_functions(&manager, ['second', 'first'])
+	v_remember_kept_cached_functions(&manager, ['first', 'third', 'not a name'])
+	assert v_kept_cached_functions(&manager) == ['first', 'second', 'third']
 }
 
 // Keep offsets and literals intact while excluding quotes in comments and runes.
@@ -271,69 +270,55 @@ fn test_stage_source_for_literals_excludes_comments_and_runes() {
 	assert clean.contains('"kept.name"')
 }
 
-// stage_literal_words_and_names returns the words that the stages of the compiler
-// spell in their string literals, and the names with dots among them, as
-// `dl.interface_export_find`.
-fn stage_literal_words_and_names() (map[string]bool, map[string]bool) {
-	mut words := map[string]bool{}
-	mut names := map[string]bool{}
-	for dir in ['gen/c', 'transform', 'markused', 'types'] {
-		stage_dir := os.join_path(@VMODROOT, 'vlib', 'v', dir)
-		for file in os.ls(stage_dir) or { []string{} } {
-			if !file.ends_with('.v') || file.ends_with('_test.v') {
-				continue
-			}
-			source := stage_source_for_literals(os.read_file(os.join_path_single(stage_dir,
-				file)) or { continue })
-			mut i := 0
-			for i < source.len {
-				quote := source[i]
-				i++
-				if quote !in [`'`, `"`] {
-					continue
-				}
-				mut word := []u8{}
-				mut name := []u8{}
-				for i < source.len && source[i] != quote && source[i] != `\n` {
-					c := source[i]
-					if c == `\\` {
-						// An escape ends a word, and is none of its letters.
-						i += 2
-						if word.len > 0 {
-							words[word.bytestr()] = true
-							word.clear()
-						}
-						if name.len > 0 {
-							names[name.bytestr()] = true
-							name.clear()
-						}
-						continue
-					}
-					if c.is_letter() || c.is_digit() || c == `_` {
-						word << c
-					} else if word.len > 0 {
-						words[word.bytestr()] = true
-						word.clear()
-					}
-					if c.is_letter() || c.is_digit() || c in [`_`, `.`] {
-						name << c
-					} else if name.len > 0 {
-						names[name.bytestr()] = true
-						name.clear()
-					}
-					i++
-				}
+// collect_stage_literal_words_and_names tracks literal words and qualified names,
+// such as `dl.interface_export_find`.
+fn collect_stage_literal_words_and_names(source string, mut words map[string]bool, mut names map[string]bool) {
+	mut i := 0
+	for i < source.len {
+		quote := source[i]
+		i++
+		if quote !in [`'`, `"`] {
+			continue
+		}
+		mut word := []u8{}
+		mut name := []u8{}
+		for i < source.len && source[i] != quote && source[i] != `\n` {
+			c := source[i]
+			if c == `\\` {
+				// An escape ends a word, and is none of its letters.
+				i += 2
 				if word.len > 0 {
 					words[word.bytestr()] = true
+					word.clear()
 				}
 				if name.len > 0 {
 					names[name.bytestr()] = true
+					name.clear()
 				}
-				i++
+				continue
 			}
+			if c.is_letter() || c.is_digit() || c == `_` {
+				word << c
+			} else if word.len > 0 {
+				words[word.bytestr()] = true
+				word.clear()
+			}
+			if c.is_letter() || c.is_digit() || c in [`_`, `.`] {
+				name << c
+			} else if name.len > 0 {
+				names[name.bytestr()] = true
+				name.clear()
+			}
+			i++
 		}
+		if word.len > 0 {
+			words[word.bytestr()] = true
+		}
+		if name.len > 0 {
+			names[name.bytestr()] = true
+		}
+		i++
 	}
-	return words, names
 }
 
 const always_loaded_module_dirs = ['builtin', 'builtin/closure', 'strconv', 'strings', 'hash',
@@ -401,15 +386,15 @@ struct V3LibraryFunctions {
 
 // library_plain_functions returns the plain functions of every module of vlib
 // that a program can link, a directory at a time.
-fn library_plain_functions() []V3LibraryFunctions {
-	vlib := os.join_path(@VMODROOT, 'vlib')
+fn library_plain_functions(vlib string) []V3LibraryFunctions {
 	mut dirs := map[string]bool{}
 	for file in os.walk_ext(vlib, '.v') {
 		dirs[os.dir(file)] = true
 	}
 	mut modules := []V3LibraryFunctions{}
 	for dir, _ in dirs {
-		relative := dir[vlib.len + 1..]
+		// Module directories are compared and turned into module names with `/`.
+		relative := dir[vlib.len + 1..].replace(os.path_separator, '/')
 		if relative.contains('tests') || relative.contains('testdata')
 			|| (relative == 'v' || relative.starts_with('v/'))
 				&& !runtime_modules_of_the_compiler.any(relative == it || relative.starts_with(it + '/')) {
@@ -424,13 +409,31 @@ fn library_plain_functions() []V3LibraryFunctions {
 	return modules
 }
 
+fn test_library_inventory_distinguishes_temporary_test_modules() ! {
+	root := os.join_path(os.vtmp_dir(), 'cached_library_inventory_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for name in ['ordinary_module', 'tests_o_123', 'testdata_cache_embed_123'] {
+		dir := os.join_path(root, name)
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'source.v'), 'module ${name}\npub fn value() int { return 1 }\n')!
+	}
+	libraries := library_plain_functions(root)
+	assert libraries.len == 1
+	assert libraries[0].module_name == 'ordinary_module'
+	assert libraries[0].names == ['value']
+	assert stage_built_function_name_patterns(['*.value'], libraries) == ['*.value']
+	assert !built_pattern_is_covered_by_named_functions('*.value', libraries)
+}
+
 // module_functions_that_stages_name returns the plain functions of the other
 // modules of vlib that a stage spells with the name of their module, as
 // `module.function` or as the C name `module__function`.
-fn module_functions_that_stages_name() []string {
-	words, names := stage_literal_words_and_names()
+fn module_functions_that_stages_name(words map[string]bool, names map[string]bool, libraries []V3LibraryFunctions) []string {
 	mut found := map[string]bool{}
-	for library in library_plain_functions() {
+	for library in libraries {
 		if library.dir in always_loaded_module_dirs {
 			continue
 		}
@@ -449,8 +452,7 @@ fn module_functions_that_stages_name() []string {
 	return sorted
 }
 
-fn test_runtime_function_names_cover_what_the_stages_spell() {
-	words := stage_literal_words()
+fn check_runtime_function_names_cover_what_the_stages_spell(words map[string]bool) {
 	assert words.len > 1000
 	assert words['gc_runtime_init'] && words['tos2']
 	functions := always_loaded_plain_functions()
@@ -467,8 +469,8 @@ fn test_runtime_function_names_cover_what_the_stages_spell() {
 	assert missing == [], 'runtime functions that a stage names: ${missing}'
 }
 
-fn test_module_function_names_cover_what_the_stages_spell() {
-	functions := module_functions_that_stages_name()
+fn check_module_function_names_cover_what_the_stages_spell(words map[string]bool, names map[string]bool, libraries []V3LibraryFunctions) {
+	functions := module_functions_that_stages_name(words, names, libraries)
 	assert 'dl.interface_export_find' in functions
 	mut missing := []string{}
 	for name in functions {
@@ -530,11 +532,90 @@ fn built_name_is_specific(pattern string) bool {
 	return weight >= 3
 }
 
-// stage_built_name_patterns returns the names that the stages of the compiler put
-// together when they run, as far as a string literal shows it: a literal that is a
-// name with interpolations in it, or a name that is joined to something with `+`.
-// `*` stands for what is filled in.
-fn stage_built_name_patterns() []string {
+// collect_stage_built_name_patterns tracks names built with interpolation or
+// concatenation. `*` stands for what is filled in.
+fn collect_stage_built_name_patterns(source string, mut patterns map[string]bool) {
+	mut i := 0
+	for i < source.len {
+		quote := source[i]
+		if quote !in [`'`, `"`] {
+			i++
+			continue
+		}
+		start := i
+		i++
+		mut pattern := []u8{}
+		mut is_name := true
+		mut interpolated := false
+		for i < source.len && source[i] != quote && source[i] != `\n` {
+			c := source[i]
+			if c == `\\` {
+				is_name = false
+				i += 2
+				continue
+			}
+			if c == `$` && i + 1 < source.len && source[i + 1] == `{` {
+				mut depth := 1
+				i += 2
+				for i < source.len && depth > 0 && source[i] != `\n` {
+					if source[i] == `{` {
+						depth++
+					} else if source[i] == `}` {
+						depth--
+					}
+					i++
+				}
+				interpolated = true
+				if pattern.len == 0 || pattern.last() != `*` {
+					pattern << `*`
+				}
+				continue
+			}
+			if c.is_letter() || c.is_digit() || c in [`_`, `.`] {
+				pattern << c
+			} else {
+				is_name = false
+			}
+			i++
+		}
+		end := i
+		i++
+		if !is_name || pattern.len == 0 {
+			continue
+		}
+		mut text := pattern.bytestr()
+		if !interpolated {
+			mut before := start - 1
+			for before >= 0 && source[before] in [` `, `\t`, `\n`] {
+				before--
+			}
+			mut after := end + 1
+			for after < source.len && source[after] in [` `, `\t`, `\n`] {
+				after++
+			}
+			joined_before := before >= 0 && source[before] == `+`
+			joined_after := after + 1 < source.len && source[after] == `+`
+				&& source[after + 1] != `=`
+			if !joined_before && !joined_after {
+				continue
+			}
+			if joined_before {
+				text = '*' + text
+			}
+			if joined_after {
+				text += '*'
+			}
+		}
+		if built_name_is_specific(text) {
+			patterns[text] = true
+		}
+	}
+}
+
+// stage_function_names reads and prepares each compiler source once for both scans.
+fn stage_function_names() (map[string]bool, map[string]bool, []string) {
+	mut words := map[string]bool{}
+	mut names := map[string]bool{}
 	mut patterns := map[string]bool{}
 	for dir in ['gen/c', 'transform', 'markused', 'types'] {
 		stage_dir := os.join_path(@VMODROOT, 'vlib', 'v', dir)
@@ -544,96 +625,22 @@ fn stage_built_name_patterns() []string {
 			}
 			source := stage_source_for_literals(os.read_file(os.join_path_single(stage_dir,
 				file)) or { continue })
-			mut i := 0
-			for i < source.len {
-				quote := source[i]
-				if quote !in [`'`, `"`] {
-					i++
-					continue
-				}
-				start := i
-				i++
-				mut pattern := []u8{}
-				mut is_name := true
-				mut interpolated := false
-				for i < source.len && source[i] != quote && source[i] != `\n` {
-					c := source[i]
-					if c == `\\` {
-						is_name = false
-						i += 2
-						continue
-					}
-					if c == `$` && i + 1 < source.len && source[i + 1] == `{` {
-						mut depth := 1
-						i += 2
-						for i < source.len && depth > 0 && source[i] != `\n` {
-							if source[i] == `{` {
-								depth++
-							} else if source[i] == `}` {
-								depth--
-							}
-							i++
-						}
-						interpolated = true
-						if pattern.len == 0 || pattern.last() != `*` {
-							pattern << `*`
-						}
-						continue
-					}
-					if c.is_letter() || c.is_digit() || c in [`_`, `.`] {
-						pattern << c
-					} else {
-						is_name = false
-					}
-					i++
-				}
-				end := i
-				i++
-				if !is_name || pattern.len == 0 {
-					continue
-				}
-				mut text := pattern.bytestr()
-				if !interpolated {
-					mut before := start - 1
-					for before >= 0 && source[before] in [` `, `\t`, `\n`] {
-						before--
-					}
-					mut after := end + 1
-					for after < source.len && source[after] in [` `, `\t`, `\n`] {
-						after++
-					}
-					joined_before := before >= 0 && source[before] == `+`
-					joined_after := after + 1 < source.len && source[after] == `+`
-						&& source[after + 1] != `=`
-					if !joined_before && !joined_after {
-						continue
-					}
-					if joined_before {
-						text = '*' + text
-					}
-					if joined_after {
-						text += '*'
-					}
-				}
-				if built_name_is_specific(text) {
-					patterns[text] = true
-				}
-			}
+			collect_stage_literal_words_and_names(source, mut words, mut names)
+			collect_stage_built_name_patterns(source, mut patterns)
 		}
 	}
 	mut sorted := patterns.keys()
 	sorted.sort()
-	return sorted
+	return words, names, sorted
 }
 
 // stage_built_function_name_patterns returns the names that the stages put
 // together and that a plain function of a library module has: the others are
 // names of something else.
-fn stage_built_function_name_patterns() []string {
-	libraries := library_plain_functions()
+fn stage_built_function_name_patterns(built []string, libraries []V3LibraryFunctions) []string {
 	mut fitting := []string{}
-	for text in stage_built_name_patterns() {
-		pattern := v3_name_pattern(text)
+	for text in built {
+		pattern := v_name_pattern(text)
 		for library in libraries {
 			module_name := library.module_name.all_after_last('.')
 			if library.names.any(pattern.fits(module_name, it)) {
@@ -646,7 +653,7 @@ fn stage_built_function_name_patterns() []string {
 }
 
 fn built_pattern_is_covered_by_named_functions(text string, libraries []V3LibraryFunctions) bool {
-	pattern := v3_name_pattern(text)
+	pattern := v_name_pattern(text)
 	mut matched := false
 	for library in libraries {
 		module_name := library.module_name.all_after_last('.')
@@ -681,8 +688,15 @@ fn test_built_patterns_still_require_every_matching_function_to_be_kept() {
 	])
 }
 
-fn test_function_name_patterns_cover_what_the_stages_build() {
-	built := stage_built_name_patterns()
+fn test_cached_function_names_cover_what_the_compiler_stages_generate() {
+	words, names, built := stage_function_names()
+	libraries := library_plain_functions(os.join_path(@VMODROOT, 'vlib'))
+	check_runtime_function_names_cover_what_the_stages_spell(words)
+	check_module_function_names_cover_what_the_stages_spell(words, names, libraries)
+	check_function_name_patterns_cover_what_the_stages_build(built, libraries)
+}
+
+fn check_function_name_patterns_cover_what_the_stages_build(built []string, libraries []V3LibraryFunctions) {
 	assert built.len > 50
 	// `'${name}_str'`, `'map_hash_int_${size}'`: names with a part of their own.
 	assert '*_str' in built
@@ -692,10 +706,9 @@ fn test_function_name_patterns_cover_what_the_stages_build() {
 	assert built_name_is_specific('*_free') && built_name_is_specific('overflow.*_checked')
 	assert !built_name_is_specific('*.*') && !built_name_is_specific('builtin__*')
 	assert !built_name_is_specific('math.bits.*') && !built_name_is_specific('*_*')
-	patterns := stage_built_function_name_patterns()
+	patterns := stage_built_function_name_patterns(built, libraries)
 	assert patterns.len > 10 && patterns.len < built.len
 	assert '*_str' in patterns && 'map_hash_int_*' in patterns
-	libraries := library_plain_functions()
 	mut missing := []string{}
 	for pattern in patterns {
 		if pattern !in cached_function_name_patterns
@@ -715,9 +728,9 @@ fn test_function_name_patterns_cover_what_the_stages_build() {
 
 fn test_name_patterns_fit_the_names_that_they_stand_for() {
 	patterns := ['*_str', 'map_hash_int_*', 'new_*_noscan', '*_key_*', 'overflow.*_i8', '*.free',
-		'sync__*_st', 'exact_name*', 'builtin__overflow__*_u8', '__new_*', '*__clone'].map(v3_name_pattern(it))
+		'sync__*_st', 'exact_name*', 'builtin__overflow__*_u8', '__new_*', '*__clone'].map(v_name_pattern(it))
 	fits := fn [patterns] (module_name string, name string) bool {
-		return v3_name_fits_a_pattern(patterns, module_name, name)
+		return v_name_fits_a_pattern(patterns, module_name, name)
 	}
 	for function in [
 		['builtin', 'ptr_str'],
@@ -752,26 +765,26 @@ fn test_name_patterns_fit_the_names_that_they_stand_for() {
 		assert !fits(function[0], function[1]), function.str()
 	}
 	// The module of a pattern is the last part of its name, or any.
-	assert v3_name_pattern('builtin.overflow.add_*').module_name == 'overflow'
-	assert v3_name_pattern('*.len').module_name == ''
-	assert v3_name_pattern('*_str').module_name == ''
-	assert v3_name_pattern('__new_array*').module_name == ''
+	assert v_name_pattern('builtin.overflow.add_*').module_name == 'overflow'
+	assert v_name_pattern('*.len').module_name == ''
+	assert v_name_pattern('*_str').module_name == ''
+	assert v_name_pattern('__new_array*').module_name == ''
 	// The name of a function can start with `__` after the name of its module.
 	for text in ['builtin.__new_*', 'builtin____new_*', 'builtin__overflow____new_*'] {
-		pattern := v3_name_pattern(text)
+		pattern := v_name_pattern(text)
 		assert pattern.module_name in ['builtin', 'overflow'], text
 		assert pattern.parts == ['__new_'], text
 		assert pattern.fits(pattern.module_name, '__new_array'), text
 		assert !pattern.fits(pattern.module_name, 'new_array'), text
 	}
 	// A pattern of one part with nothing to fill in is the whole name.
-	assert v3_name_pattern('abc').fits('m', 'abc')
-	assert !v3_name_pattern('abc').fits('m', 'abcd')
-	assert v3_name_pattern('abc*').fits('m', 'abcdef')
-	assert !v3_name_pattern('abc*').fits('m', 'xabc')
+	assert v_name_pattern('abc').fits('m', 'abc')
+	assert !v_name_pattern('abc').fits('m', 'abcd')
+	assert v_name_pattern('abc*').fits('m', 'abcdef')
+	assert !v_name_pattern('abc*').fits('m', 'xabc')
 	// Parts in a row do not share letters of the name.
-	assert v3_name_pattern('ab*bc').fits('m', 'abbc')
-	assert !v3_name_pattern('ab*bc').fits('m', 'abc')
+	assert v_name_pattern('ab*bc').fits('m', 'abbc')
+	assert !v_name_pattern('ab*bc').fits('m', 'abc')
 }
 
 fn test_functions_that_a_built_name_stands_for_stay() {

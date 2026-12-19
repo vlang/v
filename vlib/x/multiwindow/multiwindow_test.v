@@ -1903,7 +1903,7 @@ fn test_appkit_prototype_header_is_c_only_and_shared_with_implementation() {
 	render_header_prototypes := header_prototypes.filter(it in render_prototypes)
 
 	assert header.contains('int v_multiwindow_appkit_is_main_thread(void);')
-	assert header.contains('VMultiwindowNativePrimitive v_multiwindow_appkit_create_window(void *device_ptr, const char *title, int width, int height, int min_width, int min_height, int resizable, int visible, int high_dpi, int borderless, int fullscreen, int *out_width, int *out_height, int *out_framebuffer_width, int *out_framebuffer_height);')
+	assert header.contains('VMultiwindowNativePrimitive v_multiwindow_appkit_create_window(void *device_ptr, const char *title, int width, int height, int min_width, int min_height, int flags, int *out_width, int *out_height, int *out_framebuffer_width, int *out_framebuffer_height);')
 	assert header.contains('int v_multiwindow_appkit_resize_window(void *state_ptr, int width, int height, int *out_width, int *out_height, int *out_framebuffer_width, int *out_framebuffer_height);')
 	assert header.contains('VMultiwindowNativePrimitive v_multiwindow_appkit_begin_frame(void *state_ptr, void *device_ptr);')
 	assert header.contains('VMultiwindowNativePrimitive v_multiwindow_appkit_end_frame(void *state_ptr, void *drawable_ptr);')
@@ -2244,7 +2244,8 @@ fn test_appkit_macos_cgen_emits_record_and_literal_input_mapping() {
 	v1_exact := v1_typedef_indices.len == 1 && v1_struct_indices.len == 1
 		&& v1_prototype_indices.len == 1 && v1_definition_indices.len == 1
 		&& v1_mapping_line_count == 2
-	v3_exact := v3_typedef_indices.len == 2 && v3_struct_indices.len == 1
+	// The v3 backend emits each forward typedef once (C89 forbids redefining a typedef).
+	v3_exact := v3_typedef_indices.len == 1 && v3_struct_indices.len == 1
 		&& v3_prototype_indices.len == 1 && v3_definition_indices.len == 1
 		&& v3_mapping_line_count == 2
 	assert v1_exact != v3_exact
@@ -2263,10 +2264,9 @@ fn test_appkit_macos_cgen_emits_record_and_literal_input_mapping() {
 		assert v1_prototype_indices.len == 0
 		assert v1_definition_indices.len == 0
 		assert v1_mapping_line_count == 0
-		assert v3_typedef_indices[0] < v3_typedef_indices[1]
 		assert v3_prototype_indices[0] < v3_definition_indices[0]
 		assert v3_typedef_indices[0] < v3_prototype_indices[0]
-		assert v3_typedef_indices[1] < v3_prototype_indices[0]
+		assert v3_typedef_indices[0] < v3_struct_indices[0]
 		assert v3_struct_indices[0] < v3_definition_indices[0]
 	}
 }

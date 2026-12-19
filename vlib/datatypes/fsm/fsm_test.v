@@ -66,6 +66,61 @@ fn test_simple_loop() {
 	assert receiver.data[10] == 'on_state_entry: B -> A'
 }
 
+fn test_run_rejects_unknown_destination() {
+	mut receiver := MyReceiver{}
+	mut s := fsm.new()
+	s.add_state('A', on_state_entry, on_state_run, on_state_exit)
+	s.add_transition('A', 'missing', condition_transition)
+
+	s.run(&receiver) or {
+		current := s.get_state()
+		assert err.msg() == 'unknown state: missing'
+		assert current == 'A'
+		assert receiver.data.len == 0
+		return
+	}
+	assert false, 'expected an error for the unknown destination'
+}
+
+fn test_set_state_checks_the_state_name() {
+	mut s := fsm.new()
+	s.add_state('A', on_state_entry, on_state_run, on_state_exit)
+	s.add_state('B', on_state_entry, on_state_run, on_state_exit)
+	assert s.get_state() == 'A'
+	s.set_state('B')!
+	assert s.get_state() == 'B'
+	if _ := s.set_state('missing') {
+		assert false, 'setting an unknown state must fail'
+	} else {
+		assert err.msg() == 'unknown state: missing'
+	}
+	assert s.get_state() == 'B', 'a failed set_state must keep the current state'
+}
+
+fn test_the_first_matching_transition_wins() {
+	mut receiver := MyReceiver{}
+	mut s := fsm.new()
+	s.add_state('A', on_state_entry, on_state_run, on_state_exit)
+	s.add_state('B', on_state_entry, on_state_run, on_state_exit)
+	s.add_state('C', on_state_entry, on_state_run, on_state_exit)
+	// The second transition from A is taken because the first does not match.
+	s.add_transition('A', 'B', condition_never)
+	s.add_transition('A', 'C', condition_transition)
+	s.run(&receiver)!
+	assert s.get_state() == 'C'
+	assert receiver.data[0] == 'on_state_exit: A -> C'
+}
+
+fn test_running_an_unconfigured_machine_reports_no_transitions() {
+	mut receiver := MyReceiver{}
+	mut s := fsm.new()
+	s.run(&receiver) or {
+		assert err.msg() == 'no more transitions'
+		return
+	}
+	assert false, 'an empty state machine must report that it has no transitions'
+}
+
 // Helper functions
 
 fn on_state_entry(mut receiver MyReceiver, from string, to string) {
@@ -85,4 +140,8 @@ fn condition_transition(receiver &MyReceiver, from string, to string) bool {
 	// It can return true or false, based on external events/state.
 	// For these tests however, that is not used, and it simply always returns true.
 	return true
+}
+
+fn condition_never(_ &MyReceiver, _ string, _ string) bool {
+	return false
 }

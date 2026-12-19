@@ -1,0 +1,22 @@
+module main
+struct Lock {
+mut:
+	count int
+}
+struct Event {
+mut:
+	@lock Lock
+	@type int
+}
+fn (mut gate Lock) acquire() { gate.count++ }
+fn main() {
+	mut events := [Event{}, Event{}]
+	events[1].@lock.acquire()
+	events[1].@type = 7
+	assert events[0].@lock.count == 0
+	assert events[1].@lock.count == 1 && events[1].@type == 7
+	mut @type := 41
+	@type++
+	assert @type == 42
+	assert @FN == "main"
+}

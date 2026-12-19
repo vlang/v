@@ -111,11 +111,10 @@ fn test_bootstrap_script_is_syntax_valid_network_free_and_ordered() {
 	assert cli_index < oracle_index
 	assert source.contains(r'-d "tccbin_contract_sha=${contract_sha}"')
 	// build_v_program holds one direct invocation per branch; every cmd/v build goes through it.
-	assert source.count('-new-compiler -no-parallel -nocache -cc "$cc_command"') == 2
-	assert source.count('export V_MACOS_V3_NO_FALLBACK=1') == 1
+	assert source.count('-no-parallel -nocache -cc "$cc_command"') == 2
 	assert source.count(r'sh "$vc_compat" "$vc_source" "$cc_command" -std=c99') == 1
 	assert source.contains(r'vc_compat="$private_contract_root/cmd/tools/vc_compat.sh"')
-	assert source.contains('powershell -NoProfile -ExecutionPolicy Bypass')
+	assert source.contains(r'"$powershell" -NoProfile -ExecutionPolicy Bypass')
 	assert source.contains(r'-File "$private_contract_root/cmd/tools/vc_compat_uint.ps1"')
 	assert source.contains(r'-Source "$vc_source" -Destination "$vc_windows_compat"')
 	assert source.contains(r'-o "$private_contract_root/v1.exe" "$vc_windows_compat"')
@@ -163,7 +162,6 @@ build_v_program record_compiler "output path" -gc none -d "contract value" "pack
 	result := os.exec(['bash', '-c', script])
 	assert result.exit_code == 0, result.output
 	assert result.output.split_into_lines() == [
-		'<-new-compiler>',
 		'<-no-parallel>',
 		'<-nocache>',
 		'<-cc>',
@@ -178,6 +176,50 @@ build_v_program record_compiler "output path" -gc none -d "contract value" "pack
 		'<output path>',
 		'<package path>',
 	]
+}
+
+// The script's own lines run here, with stand-ins that report their name and arguments.
+fn test_bootstrap_filters_the_windows_snapshot_with_powershell_or_pwsh() ! {
+	source := os.read_file(os.join_path(automation_root(), 'bootstrap', 'bootstrap.sh'))!
+	first := r'vc_windows_compat="$work_root/v_win_compat.c"' + '\n'
+	last := r'-Destination "$vc_windows_compat"' + '\n'
+	start := source.index(first) or { panic('snapshot filter missing') }
+	end := source[start..].index(last) or { panic('snapshot filter end missing') }
+	filter := source[start..start + end + last.len]
+	root := os.join_path(os.vtmp_dir(), 'tccbin_powershell_${os.getpid()}')
+	defer { os.rmdir_all(root) or {} }
+	for folder, names in {
+		'both pwsh': ['powershell', 'pwsh']
+		'only pwsh': ['pwsh']
+		'neither':   []string{}
+	} {
+		os.mkdir_all(os.join_path(root, folder))!
+		for name in names {
+			program := os.join_path(root, folder, name)
+			os.write_file(program, '#!/bin/sh\nprintf "<%s>" ${name} "\$@"\n')!
+			os.chmod(program, 0o755)!
+		}
+	}
+	script_path := os.join_path(root, 'filter.sh')
+	os.write_file(script_path, r'set -euo pipefail
+cd "$1"
+PATH="./$2"
+die() { echo "died: $*"; exit 1; }
+work_root="work root"
+private_contract_root="private root"
+vc_source="v win.c"
+' + filter)!
+	arguments := '<-NoProfile><-ExecutionPolicy><Bypass><-File><private root/cmd/tools/vc_compat_uint.ps1>' +
+		'<-Source><v win.c><-Destination><work root/v_win_compat.c>'
+	for folder, expected in {
+		'both pwsh': '<powershell>${arguments}'
+		'only pwsh': '<pwsh>${arguments}'
+		'neither':   'died: neither powershell nor pwsh was found on PATH'
+	} {
+		result := os.exec(['bash', script_path, root, folder])
+		assert result.output.trim_space() == expected, folder
+		assert result.exit_code == if folder == 'neither' { 1 } else { 0 }, folder
+	}
 }
 
 fn test_bootstrap_contract_rejects_republished_cli_path_expressions() {
@@ -295,6 +337,57 @@ fn prepare_contract_bootstrap_checkout(source_root string, destination string, r
 		['-C', destination, 'config', '--local', 'user.email', 'ci@example.invalid'],
 		['-C', destination, 'config', '--local', 'user.name', 'Bootstrap Contract Test'],
 		['-C', destination, 'remote', 'set-url', 'origin', remote],
+		['-C', destination, 'checkout', '--quiet', '--detach', '--force', 'HEAD'],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	return destination
+}
+
+// prepare_contract_bootstrap_snapshot makes a non-shallow checkout with one parentless commit
+// of the source HEAD tree. bootstrap.sh copies its contract input with `git clone --no-local`,
+// which packs everything reachable. With the full V history as input, the seven clones of this
+// file's two bootstrap tests took about half of their time.
+fn prepare_contract_bootstrap_snapshot(source_root string, destination string, remote string) string {
+	template_root := '${destination}.empty-template'
+	os.mkdir_all(template_root) or { panic(err) }
+	init := bootstrap_test_git(['init', '--quiet', '--template=${template_root}', destination])
+	assert init.exit_code == 0, init.output
+	os.rmdir_all(template_root) or { panic(err) }
+	common_dir := bootstrap_test_git(['-C', source_root, 'rev-parse', '--path-format=absolute',
+		'--git-common-dir'])
+	assert common_dir.exit_code == 0, common_dir.output
+	tree := bootstrap_test_git(['-C', source_root, 'rev-parse', '--verify', 'HEAD^{tree}'])
+	assert tree.exit_code == 0, tree.output
+	// Borrow the source objects only until `repack -a` has copied the snapshot's own objects.
+	alternates_path := os.join_path(destination, '.git', 'objects', 'info', 'alternates')
+	os.mkdir_all(os.dir(alternates_path)) or { panic(err) }
+	os.write_file(alternates_path, os.join_path(common_dir.output.trim_space(), 'objects') + '\n') or {
+		panic(err)
+	}
+	for args in [
+		['-C', destination, 'config', '--local', 'core.autocrlf', 'false'],
+		['-C', destination, 'config', '--local', 'user.email', 'ci@example.invalid'],
+		['-C', destination, 'config', '--local', 'user.name', 'Bootstrap Contract Test'],
+		['-C', destination, 'remote', 'add', 'origin', remote],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	commit := bootstrap_test_git(['-C', destination, 'commit-tree', tree.output.trim_space(), '-m',
+		'bootstrap contract snapshot'])
+	assert commit.exit_code == 0, commit.output
+	for args in [
+		['-C', destination, 'update-ref', '--no-deref', 'HEAD', commit.output.trim_space()],
+		['-C', destination, 'repack', '-a', '-d', '-q'],
+	] {
+		result := bootstrap_test_git(args)
+		assert result.exit_code == 0, result.output
+	}
+	os.rm(alternates_path) or { panic(err) }
+	for args in [
+		['-C', destination, 'fsck', '--connectivity-only', '--no-dangling'],
 		['-C', destination, 'checkout', '--quiet', '--detach', '--force', 'HEAD'],
 	] {
 		result := bootstrap_test_git(args)
@@ -524,8 +617,8 @@ fn test_bootstrap_compiles_the_real_local_contract_without_network_or_moving_inp
 		defer {
 			os.rmdir_all(base) or {}
 		}
-		contract_input := prepare_contract_bootstrap_checkout(source_root, os.join_path(base,
-			'contract-input'), 'https://github.com/GGRei/v', false)
+		contract_input := prepare_contract_bootstrap_snapshot(source_root, os.join_path(base,
+			'contract-input'), 'https://github.com/GGRei/v')
 		contract_sha := commit_current_automation_contract(source_root, contract_input)
 		vc_input := prepare_locked_vc_capsule(vc_source_root, os.join_path(base, 'vc-input'),
 			'https://github.com/vlang/vc', vc_lock)
@@ -567,8 +660,8 @@ fn test_bootstrap_rejects_missing_selected_and_nonselected_vc_objects_and_cleans
 		defer {
 			os.rmdir_all(base) or {}
 		}
-		contract_input := prepare_contract_bootstrap_checkout(source_root, os.join_path(base,
-			'contract-input'), 'https://github.com/GGRei/v', false)
+		contract_input := prepare_contract_bootstrap_snapshot(source_root, os.join_path(base,
+			'contract-input'), 'https://github.com/GGRei/v')
 		contract_sha := commit_current_automation_contract(source_root, contract_input)
 		cases := [
 			MissingVcObjectCase{

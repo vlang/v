@@ -21,9 +21,10 @@ fn insert(ll LinkedList, val int) LinkedList {
 			return LLNode{val, &LinkedList(ll)}
 		}
 		LLNode {
+			tail := insert(ll.link, val)
 			return LLNode{
 				...ll
-				link: &LinkedList(insert(ll.link, val))
+				link: &tail
 			}
 		}
 	}
