@@ -135,8 +135,8 @@ pub fn (mut p Pool) acquire() !&Conn {
 
 // acquire_ctx returns a fresh handle like acquire, but stops waiting when ctx is
 // canceled or its deadline passes. Cancellation covers waiting for pool capacity
-// and the checkout checks; it does not interrupt a query that is already running,
-// because Driver has no interrupt hook.
+// and the checkout checks; a running query is interrupted by the context-aware
+// exec methods when the driver implements InterruptDriver.
 pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 	for {
 		check_context(mut ctx)!

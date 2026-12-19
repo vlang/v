@@ -34,6 +34,70 @@ fn test_exec_ctx_runs_queries_with_a_live_context() {
 	assert database.exec_one_ctx(mut ctx, 'SELECT name FROM users')!.val(0) == 'alice'
 }
 
+// slow_recursive_query takes far longer than the test timeouts below, so the
+// context always expires while SQLite is still stepping it. Without an
+// interrupt hook it runs to completion instead of aborting.
+const slow_recursive_query = 'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt LIMIT 5000000) SELECT sum(x) FROM cnt'
+
+fn test_exec_ctx_interrupts_a_running_query() {
+	mut database := open_pooled(DriverConfig{ kind: .sqlite, path: ':memory:' },
+		max_open_conns: 1
+		max_idle_conns: 1
+	)
+	defer { database.close() or {} }
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 20 * time.millisecond)
+	defer { cancel() }
+	start := time.now()
+	if _ := database.exec_ctx(mut ctx, slow_recursive_query) {
+		assert false, 'an interrupted query must not return rows'
+	} else {
+		assert err.msg() == 'context deadline exceeded', err.msg()
+	}
+	elapsed := time.since(start)
+	assert elapsed < 5 * time.second, 'query was not interrupted promptly: ${elapsed}'
+	stats := database.stats()
+	assert stats.in_use == 0
+	// The interrupted connection is discarded, and the pool opens a fresh one.
+	rows := database.exec('SELECT 1 AS n')!
+	assert rows[0].val(0) == '1'
+}
+
+fn test_exec_one_ctx_interrupts_a_running_query() {
+	mut database := open_pooled(DriverConfig{ kind: .sqlite, path: ':memory:' },
+		max_open_conns: 1
+	)
+	defer { database.close() or {} }
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 20 * time.millisecond)
+	defer { cancel() }
+	if _ := database.exec_one_ctx(mut ctx, slow_recursive_query) {
+		assert false, 'an interrupted query must not return a row'
+	} else {
+		assert err.msg() == 'context deadline exceeded', err.msg()
+	}
+	assert database.stats().in_use == 0
+	database.exec('SELECT 1')!
+}
+
+fn test_exec_param_many_ctx_interrupts_a_running_query() {
+	mut database := open_pooled(DriverConfig{ kind: .sqlite, path: ':memory:' },
+		max_open_conns: 1
+	)
+	defer { database.close() or {} }
+	mut bg := context.background()
+	mut ctx, cancel := context.with_timeout(mut bg, 20 * time.millisecond)
+	defer { cancel() }
+	query := 'WITH RECURSIVE cnt(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM cnt LIMIT ?) SELECT sum(x) FROM cnt'
+	if _ := database.exec_param_many_ctx(mut ctx, query, ['5000000']) {
+		assert false, 'an interrupted query must not return rows'
+	} else {
+		assert err.msg() == 'context deadline exceeded', err.msg()
+	}
+	assert database.stats().in_use == 0
+	database.exec('SELECT 1')!
+}
+
 fn test_pool_acquire_ctx_times_out_waiting_and_removes_the_waiter() {
 	mut database := open_pooled(DriverConfig{ kind: .sqlite, path: ':memory:' },
 		max_open_conns: 1
