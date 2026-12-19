@@ -6812,6 +6812,20 @@ fn (mut tc TypeChecker) ownership_prescan_return_aggregate_literal_descendants(f
 					continue
 				}
 				explicit_fields[field_name] = true
+				// A copy of a field that owns no storage and has no reference, such as a
+				// struct of numbers, shares nothing with a parameter.
+				if init_type is Struct {
+					if field_type_name := tc.struct_field_type_name(init_type.source_type_id(),
+						field_name)
+					{
+						field_type := tc.parse_type(field_type_name)
+						mut seen := map[u32]bool{}
+						if !tc.ownership_type_requires_destruction(field_type)
+							&& tc.ownership_copy_has_independent_storage(field_type, mut seen) {
+							continue
+						}
+					}
+				}
 				value_id := tc.a.child(field, 0)
 				suffix := '${base_suffix}.${field_name}'
 				if tc.ownership_prescan_return_aggregate_literal_descendants(fn_name, slot_idx, suffix, value_id, param_names, mut owned_locals, mut local_types)
