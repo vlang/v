@@ -387,6 +387,11 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 
 fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
+	// `[]string.join` copies its strings into a new allocation (or returns a
+	// literal). The call resolves to `[]string.join`, or to `array.join`.
+	if name in ['array.join', '[]string.join'] {
+		return tc.ownership_fn_declared_in_builtin('[]string.join')
+	}
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
 		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
 		'string.to_lower_ascii'] {
