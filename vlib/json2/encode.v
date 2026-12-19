@@ -1127,13 +1127,7 @@ fn (mut encoder Encoder) encode_plain_struct_fields[T](val T, was_first bool) bo
 	mut is_first := was_first
 	mut i := 0
 	$for field in T.fields {
-		mut field_is_skip := false
-		$for attr in field.attributes {
-			$if attr.name == 'skip' {
-				field_is_skip = true
-			}
-		}
-		if !field_is_skip {
+		if !field.attributes.any(it.name == 'skip') {
 			$if field.typ is $shared {
 				shared field_value := unsafe { val.$(field.name) }
 				rlock field_value {
@@ -1156,12 +1150,6 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 	mut i := 0
 
 	$for field in T.fields {
-		mut field_is_skip := false
-		$for attr in field.attributes {
-			$if attr.name == 'skip' {
-				field_is_skip = true
-			}
-		}
 		$if field.is_embed {
 			mut child_reserved_keys := reserved_keys.clone()
 			mut reserved_i := 0
@@ -1186,7 +1174,7 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 					used_keys, child_reserved_keys, new_prefix)
 			}
 		} $else {
-			if !field_is_skip {
+			if !field.attributes.any(it.name == 'skip') {
 				$if field.typ is $shared {
 					shared field_value := unsafe { val.$(field.name) }
 					rlock field_value {

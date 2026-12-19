@@ -175,7 +175,11 @@ fn json_form_value(value json2.Any) ?string {
 fn route_attrs_strings(attrs []VAttribute) []string {
 	mut out := []string{}
 	for attr in attrs {
-		if attr.has_arg {
+		if attr.has_arg && attr.name == 'description' {
+			// route_description removes the outer delimiters. Keep quotes and
+			// whitespace that belong to the decoded description itself.
+			out << "description: '${attr.arg}'"
+		} else if attr.has_arg {
 			out << '${attr.name}: ${attr.arg}'
 		} else {
 			out << attr.name

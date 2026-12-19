@@ -1,7 +1,14 @@
-vlib/v/checker/tests/attribute_attrs_deprecated_warn.vv:7:11: warning: field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)
-    5 | fn main() {
-    6 |     $for field in Config.fields {
-    7 |         println(field.attrs)
+vlib/v/checker/tests/attribute_attrs_deprecated_warn.vv:17:11: warning: field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)
+   15 | fn main() {
+   16 |     $for field in Config.fields {
+   17 |         println(field.attrs)
       |                 ~~~~~~~~~~~
-    8 |     }
-    9 | }
+   18 |         names := field.attrs
+   19 |         println(names)
+vlib/v/checker/tests/attribute_attrs_deprecated_warn.vv:18:12: warning: field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)
+   16 |     $for field in Config.fields {
+   17 |         println(field.attrs)
+   18 |         names := field.attrs
+      |                  ~~~~~~~~~~~
+   19 |         println(names)
+   20 |     }

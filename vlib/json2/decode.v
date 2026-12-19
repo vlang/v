@@ -795,12 +795,6 @@ fn decode_struct_key[T](mut decoder Decoder, val T, key_info ValueInfo, prefix s
 	mut i := 0
 	$for field in T.fields {
 		field_info := field_infos[i]
-		mut field_is_skip := false
-		$for attr in field.attributes {
-			$if attr.name == 'skip' {
-				field_is_skip = true
-			}
-		}
 		$if !field.is_embed {
 			if decoder.json_key_matches(key_info, field_info.key_name)!
 				|| (prefix != ''
@@ -818,7 +812,7 @@ fn decode_struct_key[T](mut decoder Decoder, val T, key_info ValueInfo, prefix s
 					}
 				}
 
-				if !field_is_skip {
+				if !field.attributes.any(it.name == 'skip') {
 					if field_info.is_required {
 						seen_required << prefix + field.name
 					}
@@ -949,13 +943,7 @@ fn (mut decoder Decoder) decode_struct_fields[T](mut val T, struct_info ValueInf
 		field_info := field_info_cache.field_infos[field_idx]
 		mut i := 0
 		$for field in T.fields {
-			mut field_is_skip := false
-			$for attr in field.attributes {
-				$if attr.name == 'skip' {
-					field_is_skip = true
-				}
-			}
-			if field_is_skip {
+			if field.attributes.any(it.name == 'skip') {
 				// Handled above, without decoding (or even compiling a decoder for) its type.
 			} else if i == field_idx {
 				$if field.is_shared {

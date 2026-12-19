@@ -2,8 +2,25 @@ struct Config {
 	value int @[json: 'v']
 }
 
+@[attribute]
+struct Custom {
+	attrs string = ''
+	count int = 0
+	enabled bool = false
+}
+
+@[Custom]
+struct Target {}
+
 fn main() {
 	$for field in Config.fields {
 		println(field.attrs)
+		names := field.attrs
+		println(names)
+	}
+	$for attr in Target.attributes {
+		$if attr is Custom {
+			println(attr.attrs)
+		}
 	}
 }

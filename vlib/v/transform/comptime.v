@@ -1812,10 +1812,6 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 	}
 }
 
-// subst_attribute_schema_field_cond replaces the bound fields of a schema use
-// in a `$if` condition. A field named like a `VAttribute` member (`name`,
-// `arg`, `has_arg`, `kind`) is replaced only where the use is narrowed;
-// elsewhere that name keeps meaning the `VAttribute` member.
 // attribute_schema_has_method reports whether `method` is a method of the
 // schema's underlying struct type.
 fn (t &Transformer) attribute_schema_has_method(attr AttributeMeta, method string) bool {
@@ -1878,6 +1874,10 @@ fn (mut t Transformer) make_attribute_schema_method_selector(method string, attr
 	})
 }
 
+// subst_attribute_schema_field_cond replaces the bound fields of a schema use
+// in a `$if` condition. A field named like a `VAttribute` member (`name`,
+// `arg`, `has_arg`, `kind`) is replaced only where the use is narrowed;
+// elsewhere that name keeps meaning the `VAttribute` member.
 fn subst_attribute_schema_field_cond(cond string, var_name string, attr AttributeMeta) string {
 	if isnil(attr.schema) || !cond.contains('${var_name}.') {
 		return cond
@@ -5307,7 +5307,7 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 	// lowering runtime array work for operations whose result is already known
 	// for this unrolled field.
 	if node.kind == .call {
-		if contains := t.comptime_attrs_condition(id, var_name, fm.attrs) {
+		if contains := t.comptime_field_attrs_condition(id, var_name, fm) {
 			return t.make_bool_literal(contains)
 		}
 	}
@@ -5457,12 +5457,11 @@ fn (mut t Transformer) clone_field_subst_scoped(id NodeId, var_name string, fm F
 			return t.make_selector(receiver, fm.name, fm.comptime_typ)
 		}
 	}
-	// A normal `if !field.attrs.contains('skip')` inside a reflected field loop is
-	// compile-time data even though V exposes `attrs` as an array. Fold it before
+	// A test for a literal attribute name is compile-time data. Fold it before
 	// generic discovery so calls in a skipped field's branch do not instantiate
 	// serializers for types that can never be visited at runtime.
 	if node.kind == .if_expr && node.children_count >= 2 {
-		if taken := t.comptime_attrs_condition(t.first_child(node), var_name, fm.attrs) {
+		if taken := t.comptime_field_attrs_condition(t.first_child(node), var_name, fm) {
 			branch_idx := if taken { 1 } else { 2 }
 			if branch_idx >= node.children_count { return none }
 			return t.clone_field_subst_scoped(t.child(node, branch_idx), var_name, fm, inner_vars)
@@ -5564,6 +5563,45 @@ fn (mut t Transformer) clone_field_match_branch_body(branch Node, body_start int
 	}
 	t.close_comptime_field_scope(scope)
 	return t.make_block(body)
+}
+
+// comptime_field_attrs_condition folds a literal name check on field.attributes
+// and keeps supporting the legacy field.attrs.contains form.
+fn (t &Transformer) comptime_field_attrs_condition(id NodeId, var_name string, fm &FieldMeta) ?bool {
+	if !t.valid_node_id(id) { return none }
+	node := t.a.node(id)
+	if node.kind == .prefix && node.op == .not && node.children_count == 1 {
+		value := t.comptime_field_attrs_condition(t.first_child(node), var_name, fm)?
+		return !value
+	}
+	if node.kind != .call || node.children_count != 2 { return none }
+	callee := t.first_child_node(node)
+	if callee.kind != .selector || callee.children_count == 0 { return none }
+	if callee.value == 'contains' {
+		return t.comptime_attrs_condition(id, var_name, fm.attrs)
+	}
+	if callee.value != 'any' { return none }
+	attrs := t.first_child_node(callee)
+	if attrs.kind != .selector || attrs.value != 'attributes' || attrs.children_count != 1 {
+		return none
+	}
+	base := t.first_child_node(attrs)
+	if base.kind != .ident || base.value != var_name { return none }
+	// Only fold the exact predicate `it.name == 'literal'`. Other predicates
+	// must retain their normal evaluation and any side effects.
+	predicate := t.a.child_node(node, 1)
+	if predicate.kind != .infix || predicate.op != .eq || predicate.children_count != 2 {
+		return none
+	}
+	member := t.first_child_node(predicate)
+	needle := t.a.child_node(predicate, 1)
+	if member.kind != .selector || member.value != 'name' || member.children_count != 1
+		|| needle.kind != .string_literal {
+		return none
+	}
+	item := t.first_child_node(member)
+	if item.kind != .ident || item.value != 'it' { return none }
+	return fm.attribute_metas().any(it.name == needle.value)
 }
 
 // comptime_attrs_condition folds `[!]<var>.attrs.contains('lit')` for a field or method

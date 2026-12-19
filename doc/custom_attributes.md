@@ -121,10 +121,13 @@ Outside narrowing, metadata members retain the `VAttribute` view.
 
 ## Defaults and methods on schema instances
 
-A schema field may declare a default value. When a use omits that argument, the
-default is bound exactly as if it were written explicitly. The checker evaluates
-the default at compile time and rejects one it cannot represent faithfully, such
-as a cast expression whose width the integer evaluator would lose.
+An omitted argument uses the default declared on its schema field. An explicit
+default of `0`, `false`, or `''` also makes that argument optional. The checker
+rejects defaults it cannot evaluate faithfully, including integer expressions
+that contain casts.
+
+After narrowing the attribute with `$if`, you can call the schema's methods.
+Here `label()` reads the supplied path and the default HTTP method.
 
 ```v
 @[attribute]
@@ -135,11 +138,7 @@ struct Route {
 
 @[Route('/index')]
 fn index() {}
-```
 
-A narrowed schema instance also exposes the schema's own methods:
-
-```v
 fn (r Route) label() string {
 	return '${r.method.to_upper()} ${r.path}'
 }

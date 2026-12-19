@@ -19159,14 +19159,16 @@ fn (tc &TypeChecker) attribute_schema_default_raw(field AttributeSchemaField, de
 			return tc.attribute_schema_bool_default_raw(default_id, module)
 		}
 		.string_ {
+			// The parser already decoded these bytes. Restore the literal delimiters
+			// expected by the transformer, including when quotes are part of the value.
 			if node.kind == .string_literal {
-				return node.value
+				return comptime_static_string_literal(node.value)
 			}
 			if node.kind == .ident {
-				expr_id := tc.attribute_schema_const_initializer(node.value, module)?
+				expr_id, _ := tc.attribute_schema_const_initializer(node.value, module)?
 				init := tc.a.node(expr_id)
 				if init.kind == .string_literal {
-					return init.value
+					return comptime_static_string_literal(init.value)
 				}
 			}
 			return none
@@ -19195,14 +19197,14 @@ fn (tc &TypeChecker) attribute_schema_int_default_is_faithful(id flat.NodeId, mo
 	}
 	if node.kind in [.ident, .selector] {
 		const_name := if node.kind == .ident { node.value } else { tc.source_text_for_node(id) }
-		if const_name !in seen {
-			if expr_id := tc.attribute_schema_const_initializer(const_name, module) {
-				return tc.attribute_schema_int_default_is_faithful(expr_id, module, [
-					...seen,
-					const_name,
-				])
-			}
+		if const_name in seen {
+			return false
 		}
+		// If we cannot inspect the initializer, we cannot rule out a cast.
+		expr_id, owner := tc.attribute_schema_const_initializer(const_name, module) or {
+			return false
+		}
+		return tc.attribute_schema_int_default_is_faithful(expr_id, owner, [...seen, const_name])
 	}
 	for i in 0 .. node.children_count {
 		if !tc.attribute_schema_int_default_is_faithful(tc.a.child(node, i), module, seen) {
@@ -19247,23 +19249,49 @@ fn (tc &TypeChecker) attribute_schema_bool_default_raw(default_id flat.NodeId, m
 		return none
 	}
 	if node.kind == .ident {
-		expr_id := tc.attribute_schema_const_initializer(node.value, module)?
+		expr_id, _ := tc.attribute_schema_const_initializer(node.value, module)?
 		init := tc.a.node(expr_id)
 		if init.kind == .bool_literal {
 			return init.value
 		}
 		return none
 	}
-	if value := tc.constant_bool_value(default_id) {
-		return value.str()
+	if node.kind != .infix || node.children_count != 2 {
+		return none
 	}
-	return none
+	left := tc.unwrap_paren_expr_id(tc.a.child(node, 0))
+	right := tc.unwrap_paren_expr_id(tc.a.child(node, 1))
+	if node.op in [.logical_and, .logical_or] {
+		lhs := tc.attribute_schema_bool_default_raw(left, module)?
+		rhs := tc.attribute_schema_bool_default_raw(right, module)?
+		if node.op == .logical_and {
+			return (lhs == 'true' && rhs == 'true').str()
+		}
+		return (lhs == 'true' || rhs == 'true').str()
+	}
+	// The general comparison helper converts integers to f64, which rounds
+	// adjacent values above 2^53 to the same number.
+	lhs := tc.a.node(left)
+	rhs := tc.a.node(right)
+	if lhs.kind == .int_literal && rhs.kind == .int_literal {
+		a := strconv.common_parse_uint(lhs.value, util.v_literal_parse_base(lhs.value), 64, true, true) or { return none }
+		b := strconv.common_parse_uint(rhs.value, util.v_literal_parse_base(rhs.value), 64, true, true) or { return none }
+		result := match node.op {
+			.eq { a == b }
+			.ne { a != b }
+			.lt { a < b }
+			.le { a <= b }
+			.gt { a > b }
+			.ge { a >= b }
+			else { return none }
+		}
+		return result.str()
+	}
+	return tc.constant_comparison_value(left, right, node.op)?.str()
 }
 
-// attribute_schema_enum_default_raw normalizes an enum schema field default
-// to the dot form explicit arguments use: `.beta` stays as is, `Mode.beta`
-// drops its qualifier when it names the field's enum, and a bare `beta`
-// gains its dot when it is a value of the field's enum.
+// attribute_schema_enum_default_raw normalizes enum literals and constants to
+// the dot form used by explicit arguments.
 fn (tc &TypeChecker) attribute_schema_enum_default_raw(field AttributeSchemaField, default_id flat.NodeId, module string) ?string {
 	if !tc.valid_node_id(default_id) {
 		return none
@@ -19272,13 +19300,12 @@ fn (tc &TypeChecker) attribute_schema_enum_default_raw(field AttributeSchemaFiel
 	if node.kind == .enum_val {
 		return '.' + node.value
 	}
-	decl_id := tc.attribute_enum_decl(field.type_id, module) or { return none }
 	if node.kind == .ident {
-		if tc.attribute_enum_has_value(decl_id, node.value) {
-			return '.' + node.value
-		}
-		return none
+		// A bare identifier names a constant even when an enum member shares its name.
+		expr_id, owner := tc.attribute_schema_const_initializer(node.value, module)?
+		return tc.attribute_schema_enum_default_raw(field, expr_id, owner)
 	}
+	decl_id := tc.attribute_enum_decl(field.type_id, module) or { return none }
 	if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 		base := tc.a.child_node(node, 0)
 		if base.kind == .ident && tc.attribute_schema_enum_base_matches(field, decl_id, base.value)
@@ -19303,45 +19330,38 @@ fn (tc &TypeChecker) attribute_schema_enum_base_matches(field AttributeSchemaFie
 
 // attribute_schema_const_initializer resolves a constant name visible from
 // `module` to its defining initializer, following plain constant aliases.
-// Selectors must already be qualified as written; import aliases are not
-// resolved here.
-fn (tc &TypeChecker) attribute_schema_const_initializer(name string, module string) ?flat.NodeId {
+// Return the declaring module so nested names resolve in their original scope.
+fn (tc &TypeChecker) attribute_schema_const_initializer(name string, module string) ?(flat.NodeId, string) {
 	mut current := name
+	mut owner := module
 	mut seen := []string{}
-	for _ in 0 .. 4 {
-		if current in seen {
-			return none
-		}
-		seen << current
-		mut candidates := []string{}
+	for {
+		mut key := current
 		if current.contains('.') {
-			candidates << current
-		} else {
-			if module !in ['', 'main', 'builtin'] {
-				candidates << '${module}.${current}'
+			alias_key, ambiguous := tc.const_import_alias_key(current.all_before_last('.'),
+				current.all_after_last('.'))
+			if ambiguous {
+				return none
 			}
-			if tc.bare_const_key_is_visible_in_module(current, module) {
-				candidates << current
+			if alias_key != '' {
+				key = alias_key
 			}
-		}
-		mut aliased := false
-		for key in candidates {
-			if expr_id := tc.const_exprs[key] {
-				if !tc.valid_node_id(expr_id) {
-					return none
-				}
-				init := tc.a.node(expr_id)
-				if init.kind == .ident {
-					current = init.value
-					aliased = true
-					break
-				}
-				return expr_id
-			}
-		}
-		if !aliased {
+		} else if owner !in ['', 'main', 'builtin'] && '${owner}.${current}' in tc.const_exprs {
+			key = '${owner}.${current}'
+		} else if !tc.bare_const_key_is_visible_in_module(current, owner) {
 			return none
 		}
+		if key in seen {
+			return none
+		}
+		seen << key
+		expr_id := tc.const_exprs[key] or { return none }
+		init := tc.checked_node(expr_id) or { return none }
+		owner = tc.const_modules[key] or { owner }
+		if init.kind != .ident {
+			return expr_id, owner
+		}
+		current = init.value
 	}
 	return none
 }
@@ -20389,6 +20409,10 @@ fn (mut tc TypeChecker) check_struct_field_defaults(node_id flat.NodeId, node fl
 			if source_field_decl_is_mut(*field) && field_type is Map && default.kind == .ident
 				&& tc.const_key_for_name(default.value) != none {
 				tc.record_error_at(.assignment_mismatch, 'cannot copy map: call `clone` method (or use a reference)', default_id, default.pos)
+			}
+			// An explicit zero default makes a schema argument optional.
+			if tc.declaration_has_attribute(node_id, 'attribute') {
+				continue
 			}
 			if default.kind == .int_literal && default.value == '0' && field_type.is_integer() {
 				tc.record_warning_at(.assignment_mismatch, 'unnecessary default value of `0`: struct fields are zeroed by default', default_id, default.pos)
@@ -23601,6 +23625,10 @@ fn (mut tc TypeChecker) check_comptime_members(id flat.NodeId, var_name string, 
 		base_id := tc.a.child(&node, 0)
 		if tc.valid_node_id(base_id) {
 			base := tc.a.nodes[int(base_id)]
+			if loop_kind == 'fields' && base.kind == .ident && base.value == var_name
+				&& node.value == 'attrs' {
+				tc.record_warning_at(.assignment_mismatch, 'field `.attrs` (`[]string`) is deprecated; use `.attributes` instead (vlang/rfcs#35)', id, node.pos)
+			}
 			if base.kind == .ident && base.value == var_name && node.value != '\$'
 				&& !comptime_metadata_has_member(loop_kind, node.value) {
 				tc.record_error(.unknown_field, 'unknown ${meta_name} member `${node.value}`', id)

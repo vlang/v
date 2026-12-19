@@ -170,13 +170,16 @@ struct TestDefaults {
 fn test_defaults_fn() {}
 
 fn test_attribute_schema_default_values() {
+	mut seen := false
 	$for attr in test_defaults_fn.attributes {
 		$if attr is TestDefaults {
+			seen = true
 			assert attr.path == '/default'
 			assert attr.count == 7
 			assert attr.active == true
 		}
 	}
+	assert seen
 }
 
 @[attribute]
@@ -202,6 +205,8 @@ const schema_default_count = 21
 const schema_default_path = '/const-path'
 const schema_default_path_alias = schema_default_path
 const schema_default_active = true
+const schema_quoted_path = "'with quotes'"
+const alpha = SchemaDefaultMode.beta
 
 enum SchemaDefaultMode {
 	alpha
@@ -219,15 +224,22 @@ struct TestComputedDefaults {
 	path    string            = schema_default_path
 	aliased string            = schema_default_path_alias
 	direct  SchemaDefaultMode = .gamma
-	qual    SchemaDefaultMode = SchemaDefaultMode.alpha
+	qual    SchemaDefaultMode = SchemaDefaultMode.beta
+	state   SchemaDefaultMode = alpha
+	quoted  string            = '"hello"'
+	text    string            = schema_quoted_path
+	same    bool              = 9007199254740992 == 9007199254740993
+	ordered bool              = true && (9007199254740992 < 9007199254740993)
 }
 
 @[TestComputedDefaults]
 fn test_computed_defaults_fn() {}
 
 fn test_attribute_schema_computed_default_values() {
+	mut seen := false
 	$for attr in test_computed_defaults_fn.attributes {
 		$if attr is TestComputedDefaults {
+			seen = true
 			assert attr.sum == 5
 			assert attr.doubled == 42
 			assert attr.neg == -21
@@ -236,18 +248,25 @@ fn test_attribute_schema_computed_default_values() {
 			assert attr.path == '/const-path'
 			assert attr.aliased == '/const-path'
 			assert attr.direct == SchemaDefaultMode.gamma
-			assert attr.qual == SchemaDefaultMode.alpha
+			assert attr.qual == SchemaDefaultMode.beta
+			assert attr.state == SchemaDefaultMode.beta
+			assert attr.quoted == '"hello"'
+			assert attr.text == schema_quoted_path
+			assert !attr.same
+			assert attr.ordered
 		}
 	}
+	assert seen
 }
 
 @[attribute]
 struct TestMethodSchema {
-	path string
+	path   string
+	suffix string = "'end'"
 }
 
 fn (m TestMethodSchema) key() string {
-	return 'KEY:' + m.path
+	return 'KEY:' + m.path + m.suffix
 }
 
 fn (m TestMethodSchema) with_prefix(p string) string {
@@ -258,13 +277,16 @@ fn (m TestMethodSchema) with_prefix(p string) string {
 fn test_method_fn() {}
 
 fn test_attribute_schema_method_calls() {
+	mut seen := false
 	$for attr in test_method_fn.attributes {
 		$if attr is TestMethodSchema {
-			assert attr.key() == 'KEY:/idx'
+			seen = true
+			assert attr.key() == "KEY:/idx'end'"
 			assert attr.with_prefix('/api') == '/api/idx'
 			assert attr.path == '/idx'
 		}
 	}
+	assert seen
 }
 
 type SchemaPath = string

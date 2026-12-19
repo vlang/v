@@ -12,3 +12,10 @@ vlib/v/checker/tests/attribute_schema_default_expr_err.vv:10:14: error: attribut
       |                 ~~~~~~~~~~~~~~~~
    11 | }
    12 |
+vlib/v/checker/tests/attribute_schema_default_expr_err.vv:21:14: error: attribute schema `AliasedMask` field `value` default must be an integer literal or a constant integer expression
+   19 | @[attribute]
+   20 | struct AliasedMask {
+   21 |     value u64 = mask_d
+      |                 ~~~~~~
+   22 | }
+   23 |
