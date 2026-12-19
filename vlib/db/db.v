@@ -54,6 +54,29 @@ pub fn (mut database DB) exec_param_many(query string, params []string) ![]Drive
 	return c.exec_param_many(query, params)
 }
 
+// query executes query and returns a Rows cursor over its result.
+//
+// The result is currently materialized before query returns, so the acquired
+// connection is already back in the pool and Rows holds no connection. Call
+// close when finished, or read to the end, which closes the cursor.
+pub fn (mut database DB) query(query string) !&Rows {
+	return database.query_param_many(query, [])
+}
+
+// query_param_many executes a parameterized query and returns a Rows cursor.
+// It uses exec_param_many only when params is non-empty, so drivers without
+// parameter support still work for plain queries.
+pub fn (mut database DB) query_param_many(query string, params []string) !&Rows {
+	mut c := database.acquire()!
+	defer { c.close() or {} }
+	rows := if params.len == 0 { c.exec(query)! } else { c.exec_param_many(query, params)! }
+	names := if rows.len > 0 { rows[0].names.clone() } else { []string{} }
+	return &Rows{
+		names: names
+		rows:  rows
+	}
+}
+
 // ping verifies that a connection can be acquired and validated.
 pub fn (mut database DB) ping() ! {
 	mut c := database.acquire()!

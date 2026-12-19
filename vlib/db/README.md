@@ -84,6 +84,68 @@ backend-specific pools retain their current APIs.
 Use a checked-out `Conn` to pin several statements to one session. The shared pool does
 not yet provide an ORM adapter or a pooled prepared-statement manager.
 
+## Rows iterator and typed scan
+
+`DB.query()` and `DB.query_param_many()` return a `Rows` cursor with `next()`,
+`close()`, column metadata, typed accessors, and `scan()` into a struct:
+
+```v ignore
+import db
+import time
+
+mut database := db.open_pooled(db.DriverConfig{
+	kind: .sqlite
+	path: ':memory:'
+}, max_open_conns: 1, max_idle_conns: 1)
+defer { database.close() or {} }
+
+database.exec('create table users (id integer primary key, name text, born text)')!
+database.exec("insert into users (name, born) values ('alice', '2024-01-02 03:04:05')")!
+
+struct User {
+	id   int
+	name string
+	born time.Time
+}
+
+mut rows := database.query('select id, name, born from users')!
+defer { rows.close() }
+for rows.next() {
+	assert rows.columns() == ['id', 'name', 'born']
+	mut user := User{}
+	rows.scan(mut user)!
+	assert rows.get_int(0)! == user.id
+}
+```
+
+Fetching is not incremental yet. `Driver` returns fully materialized rows, so
+`query()` reads the whole result before returning, and the pooled connection is
+already back in the pool. `Rows` holds no connection. The cursor API is kept small so
+an optional streaming driver capability can implement it later without changing callers.
+
+Lifetime rules: call `next()` before reading a row. It returns `false` at the end and
+closes the cursor. `close()` is idempotent, releases the buffered rows, and should be
+deferred. Reads after `close()` return an error, while `next()` returns `false`.
+`columns()` remains available after close, but is empty for a result with no rows,
+because `DriverRow` carries column names per row.
+
+`get_string`, `get_int`, `get_i64`, `get_f64`, `get_bool`, and `get_time` read the
+current row by column index; use `column_index(name)` to resolve a name once.
+Conversions are strict and return an error instead of a zero value when the text does
+not parse. `get_bool` accepts `true`/`t`/`1` and `false`/`f`/`0`. `get_time` accepts a
+Unix timestamp in seconds, RFC 3339, ISO 8601, `YYYY-MM-DD HH:MM:SS`, and `YYYY-MM-DD`;
+an all-digit value is read as a Unix timestamp first.
+
+`scan()` matches struct field names to column names exactly; use SQL aliases when they
+differ. Every field must have a matching column, and extra columns are ignored. It
+supports `string`, `int`, `i64`, `f64`, `bool`, `time.Time`, and their `?T` forms;
+other types are reported as unsupported.
+
+`DriverRow.vals` contains only strings, so SQL `NULL` and an empty string are
+indistinguishable. Both become `''` in non-optional fields and `none` in optional ones.
+Backends that preserve NULL (such as `db.pg`'s `Row.val_opt`) are more precise, but that
+information is lost when a query goes through the shared `Driver` interface.
+
 ## Shared transactions
 
 `DB.begin()` returns a `Tx` that owns one connection until `commit()` or `rollback()`.
