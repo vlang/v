@@ -3485,6 +3485,12 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		return ['-target', 'x86_64-linux-gnu', '-isystem',
 			os.join_path(linux_cross_sysroot, 'include')]
 	}
+	if !compiler_explicit && host.os == 'linux' && host.arch == 'amd64' && target.os == 'linux'
+		&& target.arch == 'x86' {
+		// The default 64-bit gcc/clang needs -m32 to produce 32-bit objects and links.
+		// An explicitly selected compiler may already target i386 by itself.
+		return ['-m32']
+	}
 	// emcc encodes its wasm target itself, whether it was named explicitly or
 	// defaulted by v_select_c_compiler for an implicit wasm32_emscripten build.
 	if target.os == 'wasm32_emscripten' && c_compiler == 'emcc' {
@@ -12099,7 +12105,9 @@ $if !skip_fastc ? {
 		} else {
 			'-O0'
 		}, '-Werror=implicit-function-declaration', '-Wno-incompatible-function-pointer-types',
-			'-Wno-typedef-redefinition']
+			'-Wno-typedef-redefinition', '-fbracket-depth=4096']
+		// FastC lowers expressions to nested statement expressions, which exceed Clang's
+		// default nesting limit of 256 brackets in large programs.
 		if wrapv_flag != '' { compile_flags << wrapv_flag }
 		if sdk_root != '' { compile_flags << ['-isysroot', sdk_root] }
 		if is_debug { compile_flags << '-g' }
@@ -13876,9 +13884,10 @@ pub fn run(args []string) {
 		exit(1)
 	}
 	if 'is_coroutine' in user_defines
-		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux']
+		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
+			'windows']
 			|| output_cross_c || no_builtin || 'freestanding' in user_defines || is_shared || race) {
-		eprintln('-use-coroutines requires a hosted macOS or Linux C executable')
+		eprintln('-use-coroutines requires a hosted macOS, Linux or Windows C executable')
 		exit(1)
 	}
 	if show_test_stats && (backend != 'c' || is_test_command
@@ -15071,14 +15080,6 @@ pub fn run(args []string) {
 		|| 'syscalls' in prefs.user_defines) {
 		eprintln('v: -freestanding and -syscalls are not supported for an openbsd target yet')
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
-		exit(1)
-	}
-	// -syscalls also defines freestanding internally but keeps libc startup
-	// (v_bare_no_startup); only a libc-free i386 build is unsupported.
-	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
-		&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
-		eprintln('v: -freestanding is not supported for a linux i386 target yet')
-		eprintln('(the i386 bare runtime lacks TLS, threads and atomics; use -syscalls with libc)')
 		exit(1)
 	}
 	if 'syscalls' in prefs.user_defines {
@@ -19253,8 +19254,11 @@ pub fn run(args []string) {
 				}
 			}
 		}
+		// The i386 bare runtime owns no TLS image yet, so it has nothing the GNU
+		// loader must provide and links statically.
 		if (!c_only || generate_c_project != '') && !is_o && !is_shared && !effective_tcc
-			&& prefs.normalized_target_os() == 'linux' && v_uses_bare_dynamic_loader(prefs.user_defines) {
+			&& prefs.normalized_target_os() == 'linux' && prefs.target.arch != 'x86'
+			&& v_uses_bare_dynamic_loader(prefs.user_defines) {
 			_ := v_freestanding_dynamic_loader(c_compiler, prefs.target.arch,
 				environment_c_flags, target_args, resolved_c_flags, link_ld_flags) or {
 				eprintln('v: dynamic vlibc requires a target GNU ELF loader; use -ldflags -static for a static executable')
@@ -19349,7 +19353,11 @@ pub fn run(args []string) {
 			is_freestanding:        'freestanding' in prefs.user_defines
 			no_system_libc:         'no_system_libc' in prefs.user_defines
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
+			// The i386 bare runtime has no TLS image for the GNU loader to own,
+			// so a freestanding i386 executable is self-contained by default.
 			static_link:            'v_bare_static' in prefs.user_defines
+				|| ('freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines
+					&& prefs.target.arch == 'x86')
 			race:                   race
 			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
 				&& host_target.os == target.os && host_target.arch == target.arch
@@ -25893,6 +25901,24 @@ fn wasm_supported_array_elem(type_id u32) bool {
 	return type_id in wasm_supported_array_types
 }
 
+// wasm_supported_fixed_array reports whether a fixed array has an element type
+// the dynamic array allowlist already admits, so the same primitive set is the
+// single source of truth for both shapes.
+fn wasm_supported_fixed_array(type_id u32) bool {
+	syntax := flat.source_type_syntax(type_id)
+	if !syntax.fixed_array_type() {
+		return false
+	}
+	return wasm_supported_fixed_elem(syntax.raw_base())
+}
+
+fn wasm_supported_fixed_elem(elem u32) bool {
+	if elem == 0 {
+		return false
+	}
+	return flat.source_type_composition_one(flat.SourceTypeComposition.array, elem) in wasm_supported_array_types
+}
+
 // wasm_supported_struct reports whether every field of the named struct has a
 // wasm lowering: a primitive, a string, a pointer (an i32 on this target), or
 // another struct that satisfies the same rule. Structs are walked recursively
@@ -25922,7 +25948,31 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 		if inner in tc.structs { return wasm_supported_struct(tc, inner) }
 		return false
 	}
+	if tc.sum_types.contains(name_id) {
+		return wasm_sumtype_supported(tc, name_id, 0)
+	}
 	return wasm_struct_fields_supported(tc, type_id, 0)
+}
+
+// wasm_sumtype_supported reports whether every variant of a sum type has a
+// wasm lowering. The variants come from the checker's source type bindings and
+// are validated with the struct field rules, because a sum type value is an
+// aggregate holding one variant payload.
+fn wasm_sumtype_supported(tc &types.TypeChecker, name_id u32, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	variants := tc.sum_types.type_ids(name_id) or { return false }
+	if variants.len == 0 {
+		return false
+	}
+	for variant in variants {
+		parsed := tc.parse_canonical_type_cached(variant)
+		if !wasm_struct_field_supported(tc, *parsed, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn wasm_struct_fields_supported(tc &types.TypeChecker, type_id u32, depth int) bool {
@@ -25953,6 +26003,12 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		}
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
+		}
+		types.ArrayFixed {
+			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+		}
+		types.SumType {
+			return wasm_sumtype_supported(tc, typ.name_id, depth)
 		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
@@ -26003,7 +26059,8 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			// lowering yet, and a silent miscompile would be worse than this
 			// error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type)
+					|| wasm_supported_fixed_array(unsupported_type)) {
 				unsupported_type = 0
 			}
 			// Struct literals lower too, when every field has a lowering: the
