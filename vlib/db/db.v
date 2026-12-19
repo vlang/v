@@ -1,5 +1,6 @@
 module db
 
+import context
 import time
 
 struct ConfigDriverFactory {
@@ -33,10 +34,25 @@ pub fn (mut database DB) acquire() !&Conn {
 	return database.pool.acquire()
 }
 
+// acquire_ctx pins a connection like acquire, stopping if ctx is canceled while
+// waiting for pool capacity.
+pub fn (mut database DB) acquire_ctx(mut ctx context.Context) !&Conn {
+	return database.pool.acquire_ctx(mut ctx)
+}
+
 // exec executes query on an acquired connection and returns it to the pool.
 pub fn (mut database DB) exec(query string) ![]DriverRow {
 	mut c := database.acquire()!
 	defer { c.close() or {} }
+	return c.exec(query)
+}
+
+// exec_ctx executes query like exec, checking ctx before the query starts.
+// Cancellation covers checkout and this check; it cannot interrupt a running query.
+pub fn (mut database DB) exec_ctx(mut ctx context.Context, query string) ![]DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
 	return c.exec(query)
 }
 
@@ -47,10 +63,27 @@ pub fn (mut database DB) exec_one(query string) !DriverRow {
 	return c.exec_one(query)
 }
 
+// exec_one_ctx returns one row like exec_one, checking ctx before the query starts.
+pub fn (mut database DB) exec_one_ctx(mut ctx context.Context, query string) !DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
+	return c.exec_one(query)
+}
+
 // exec_param_many executes a parameterized query and releases the acquired connection.
 pub fn (mut database DB) exec_param_many(query string, params []string) ![]DriverRow {
 	mut c := database.acquire()!
 	defer { c.close() or {} }
+	return c.exec_param_many(query, params)
+}
+
+// exec_param_many_ctx executes a parameterized query like exec_param_many,
+// checking ctx before the query starts.
+pub fn (mut database DB) exec_param_many_ctx(mut ctx context.Context, query string, params []string) ![]DriverRow {
+	mut c := database.acquire_ctx(mut ctx)!
+	defer { c.close() or {} }
+	check_context(mut ctx)!
 	return c.exec_param_many(query, params)
 }
 
