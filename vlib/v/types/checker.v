@@ -18915,9 +18915,7 @@ fn attribute_integer_literal(value string) bool {
 
 // attribute_array_parts splits an attribute array body for validation and lowering.
 pub fn attribute_array_parts(inner string) []string {
-	// Use the V scanner for quoted strings and comments, including nested block
-	// comments. Keep the span from the first to last token in each element so
-	// a compound expression cannot turn into a literal when comments disappear.
+	// Token boundaries handle raw strings and nested comments as in ordinary V.
 	mut files := token.FileSet.new()
 	mut file := files.add_file('<attribute array>', inner.len)
 	mut lexer := scanner.new_scanner(pref.new_preferences(), .skip_interpolation)
@@ -18926,27 +18924,51 @@ pub fn attribute_array_parts(inner string) []string {
 	mut start := -1
 	mut end := 0
 	mut depth := 0
+	mut prefix := ''
+	mut prev := token.Token.eof
 	for {
 		kind := lexer.scan()
-		if kind == .eof {
-			if start >= 0 {
-				parts << inner[start..end]
-			}
-			break
-		}
 		// Ignore automatic semicolons after newlines and at end of input.
 		if kind == .semicolon && (lexer.pos >= inner.len || inner[lexer.pos] != `;`) {
 			continue
 		}
-		if kind == .comma && depth == 0 {
-			parts << if start < 0 { '' } else { inner[start..end] }
+		// A C string token starts at its quote. Keep the prefix so it cannot
+		// pass the schema's ordinary string literal check.
+		pos := if kind == .char && lexer.lit.starts_with('c:') && lexer.pos > 0 {
+			lexer.pos - 1
+		} else {
+			lexer.pos
+		}
+		// V permits whitespace between adjacent literals. A minus following
+		// a number is a binary operator, so it cannot start the next element.
+		separated := start >= 0 && pos > end && ((prev in [.number, .key_true, .key_false, .string]
+			&& kind in [.number, .key_true, .key_false, .string])
+			|| (prev == .name && kind == .dot && (prefix == '.' || inner[start] == `.`)))
+		if kind == .eof || (depth == 0 && (kind == .comma || separated)) {
+			if start >= 0 {
+				parts << prefix + inner[start..end]
+			} else if kind == .comma {
+				parts << ''
+			}
+			if kind == .eof {
+				break
+			}
 			start = -1
-			continue
+			prefix = ''
+			if kind == .comma {
+				continue
+			}
 		}
 		if start < 0 {
-			start = lexer.pos
+			start = pos
+		} else if end == start + 1 && prefix == ''
+			&& ((prev == .minus && kind == .number) || (prev == .dot && kind == .name)) {
+			// Allow comments and whitespace after a unary sign or enum dot.
+			prefix = inner[start..end]
+			start = pos
 		}
 		end = lexer.offset
+		prev = kind
 		if kind in [.lsbr, .lcbr, .lpar] {
 			depth++
 		} else if kind in [.rsbr, .rcbr, .rpar] && depth > 0 {

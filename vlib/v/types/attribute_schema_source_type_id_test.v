@@ -56,6 +56,13 @@ fn test_attribute_schema_field_ids_keep_alias_and_wrapper_classification() {
 	}
 }
 
+fn test_attribute_array_token_boundaries() {
+	assert attribute_array_parts("c'abc'") == ["c'abc'"]
+	assert attribute_array_parts('1 2\n3, - /* sign */ 4') == ['1', '2', '3', '-4']
+	assert attribute_array_parts('.read .write') == ['.read', '.write']
+	assert attribute_array_parts('1 - 2') == ['1 - 2']
+}
+
 fn test_attribute_array_integer_bounds() {
 	signed := IntegerTypeRange{
 		bits: 128
