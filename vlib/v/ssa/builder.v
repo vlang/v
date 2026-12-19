@@ -158,6 +158,11 @@ mut:
 	defer_body_enabled       map[flat.NodeId]bool
 	defer_registrations      []flat.NodeId
 	defer_scope_markers      []int
+	panic_cleanup_block      int
+	panic_cleanup_defers     int
+	panic_unwinding_slot     int
+	panic_message_slot       int
+	defer_emission_depth     int
 	pending_loop_label       string
 	loop_targets             []LoopTargets
 	top_level_main           bool
@@ -1811,6 +1816,7 @@ fn (mut b Builder) register_globals() {
 	b.ensure_runtime_global('g_main_argc', b.i64_type)
 	b.ensure_runtime_global('g_main_argv',
 		b.m.type_store.get_ptr(b.m.type_store.get_ptr(b.i8_type)))
+	b.register_panic_globals()
 }
 
 fn (mut b Builder) initialize_global(index int, id flat.NodeId) {
@@ -4878,6 +4884,16 @@ fn (mut b Builder) generate_print_body(func_id int, fd_value string, newline boo
 fn (mut b Builder) generate_panic_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	message := b.func_add_argument(func_id, b.str_type, 'message')
+	if b.panic_recovery_enabled() {
+		// Record the panic; the call-site check unwinds it.
+		active_addr := b.panic_active_addr()
+		one := b.m.get_or_add_const(b.i1_type, '1')
+		b.block_instr2(.store, entry, b.void_type, one, active_addr)
+		msg_addr := b.panic_message_addr()
+		b.block_instr2(.store, entry, b.void_type, message, msg_addr)
+		b.block_instr0(.ret, entry, b.void_type)
+		return
+	}
 	if eprintln_id := b.runtime_fn_lookup('eprintln') {
 		fn_ref := b.m.add_value(.func_ref, b.void_type, 'eprintln', eprintln_id)
 		b.block_instr2(.call, entry, b.void_type, fn_ref, message)
@@ -10053,6 +10069,8 @@ fn (mut b Builder) build_missing_result_panic(node flat.Node) {
 		message := b.m.add_value(.string_literal, b.str_type, text, 0)
 		panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', panic_fn)
 		b.emit2(.call, b.void_type, panic_ref, message)
+		b.end_internal_panic(b.cur_block)
+		return
 	}
 	b.emit0(.unreachable, b.void_type)
 }
@@ -10111,6 +10129,11 @@ fn (mut b Builder) reset_function_state() {
 	b.defer_body_enabled.clear()
 	b.defer_registrations.clear()
 	b.defer_scope_markers.clear()
+	b.panic_cleanup_block = no_panic_cleanup_block
+	b.panic_cleanup_defers = 0
+	b.panic_unwinding_slot = no_panic_slot
+	b.panic_message_slot = no_panic_slot
+	b.defer_emission_depth = 0
 	b.pending_loop_label = ''
 	b.loop_targets.clear()
 	template := b.module_var_template()
@@ -14195,10 +14218,11 @@ fn (mut b Builder) build_wide_unsigned_divrem(lhs ValueID, rhs ValueID) (ValueID
 		message := b.m.add_value(.string_literal, b.str_type, 'division by zero', 0)
 		panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', panic_id)
 		b.block_instr2(.call, zero_block, b.void_type, panic_ref, message)
+		b.end_internal_panic(zero_block)
 	} else {
 		b.block_instr2(.udiv, zero_block, b.u64_type, lhs_low, zero)
+		b.block_instr0(.unreachable, zero_block, b.void_type)
 	}
-	b.block_instr0(.unreachable, zero_block, b.void_type)
 
 	index := b.block_instr1(.load, check_block, b.i64_type, index_slot)
 	active := b.block_instr2(.gt, check_block, b.i1_type, index, zero_i64)
@@ -16134,7 +16158,7 @@ fn (mut b Builder) check_thread_status(status ValueID) {
 	message := b.m.add_value(.string_literal, b.str_type, 'native thread operation failed', 0)
 	panic_ref := b.m.add_value(.func_ref, b.void_type, 'panic', b.fn_ids['panic'])
 	b.block_instr2(.call, failure, b.void_type, panic_ref, message)
-	b.block_instr0(.unreachable, failure, b.void_type)
+	b.end_internal_panic(failure)
 	b.cur_block = success
 }
 
@@ -16647,6 +16671,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	if !is_c_call && fn_node.kind == .ident && b.is_local_function_value(id, fn_node_id) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
+	if !is_c_call && b.panic_recovery_enabled() && resolved_name in ['recover', 'builtin.recover'] {
+		return b.build_recover_value(b.option_type_id(flat.source_type_id('string'), false))
+	}
 
 	mut fn_idx := 0
 	runtime_call := !is_c_call && node.pos == token.Pos{} && resolved_name in b.runtime_fn_ids
@@ -16885,7 +16912,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	}
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
 	if b.call_never_returns(id, resolved_name, is_c_call) {
-		b.emit0(.unreachable, b.void_type)
+		b.end_never_returning_call()
+	} else {
+		b.emit_panic_check()
 	}
 	return b.fixed_array_storage(result)
 }
@@ -18067,6 +18096,8 @@ fn (mut b Builder) build_indirect_call_value(id flat.NodeId, node flat.Node, cal
 		args << arg
 	}
 	result := b.m.add_instr(.call_indirect, b.cur_block, abi_result_type, args)
+	// A function value or closure can panic like a direct callee.
+	b.emit_panic_check()
 	return b.coerce_numeric_value(b.fixed_array_storage(result), result_type)
 }
 
@@ -19403,7 +19434,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 				if substr_id := b.runtime_fn_lookup(substr_name) {
 					// `string.substr` checks the bounds itself.
 					substr_ref := b.m.add_value(.func_ref, b.str_type, substr_name, substr_id)
-					return b.emit4(.call, b.str_type, substr_ref, base, start, end)
+					sliced := b.emit4(.call, b.str_type, substr_ref, base, start, end)
+					b.emit_panic_check()
+					return sliced
 				}
 			}
 			if checked {
@@ -19418,7 +19451,9 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 			b.emit_slice_bounds_check(start, end, container_len)
 		}
 		fn_ref := b.m.add_value(.func_ref, b.array_type, 'array_slice', b.runtime_fn_id('array_slice'))
-		return b.emit4(.call, b.array_type, fn_ref, base, start, end)
+		sliced := b.emit4(.call, b.array_type, fn_ref, base, start, end)
+		b.emit_panic_check()
+		return sliced
 	}
 	if node.children_count < 2 {
 		return b.m.get_or_add_const(b.i64_type, '0')
