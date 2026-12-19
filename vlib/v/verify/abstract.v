@@ -360,7 +360,13 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		if parameter.is_mut {
 			return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 		}
-		value := g.expression(argument_ids[index], mut state)!
+		// An enum shorthand such as `.not_found` takes the parameter's enum.
+		enum_name := g.type_name_in(signature.module_name, parameter.typ)
+		value := if enum_name in g.enums {
+			g.expecting_enum(argument_ids[index], enum_name, mut state)!
+		} else {
+			g.expression(argument_ids[index], mut state)!
+		}
 		if value.typ in [.channel, .worker] {
 			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
 		}

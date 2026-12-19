@@ -88,6 +88,9 @@ fn (mut g Generator) map_lookup(table Value, id flat.NodeId, mut state State) !V
 
 fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 { return g.failure(node, 'expected a map membership test') }
+	if g.a.child_node(node, 1).kind == .array_literal {
+		return g.literal_membership(node, mut state)
+	}
 	// Membership in an unmodeled map or array is a fresh Boolean; the key is
 	// still checked.
 	if owner := g.opaque_operand(g.a.child(node, 1), state) {
@@ -150,4 +153,23 @@ fn (mut g Generator) merge_map(node &flat.Node, condition string, original Value
 	if entries.len > max_map_entries { return g.failure(node, 'map write budget exceeded') }
 	length := g.define('(ite ${condition} ${left.length} ${right.length})', .integer)
 	return Value{ ...original, entries: entries, length: length.term }
+}
+
+// literal_membership translates `x in [a, b, c]` as `x == a || x == b || x == c`.
+// V evaluates every element; an enum shorthand such as `.ok` takes `x`'s enum.
+fn (mut g Generator) literal_membership(node &flat.Node, mut state State) !Value {
+	needle := g.expression(g.a.child(node, 0), mut state)!
+	if !needle.typ.is_scalar() {
+		return g.failure(node, 'membership in an array literal requires a scalar value')
+	}
+	literal := g.a.child_node(node, 1)
+	mut terms := []string{}
+	for id in g.a.children_of(literal) {
+		element := g.expecting_enum(id, needle.enum_name, mut state)!
+		equal := g.binary(node, .eq, needle, element, mut state)!
+		terms << equal.term
+	}
+	if terms.len == 0 { return Value{ typ: .boolean, term: 'false' } }
+	if terms.len == 1 { return g.define(terms[0], .boolean) }
+	return g.define('(or ${terms.join(' ')})', .boolean)
 }

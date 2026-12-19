@@ -1234,3 +1234,60 @@ fn test_code_that_runs_implicitly_has_effects() ! {
 		}
 	}
 }
+
+const enum_argument_source = 'enum Status {
+	ok
+	not_found
+	gone
+}
+fn C.vtest_status(s Status) int
+fn C.fflush(f voidptr) int
+fn send() int {
+	return C.vtest_status(.not_found)
+}
+fn known(s Status) bool {
+	return s in [.ok, .not_found, .gone]
+}
+fn not_gone(s Status) {
+	assert s in [.ok, .not_found]
+}
+fn flush() int {
+	return C.fflush(C.stdout) + int(C.EOF) * 0
+}
+'
+
+fn test_enum_arguments_literal_membership_and_c_globals() ! {
+	program := generate_partial('enums.c.v', enum_argument_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'not_gone', config)! == [Status.disproved]
+}
+
+fn test_returns_of_ierror_calls_fail_the_function() ! {
+	program := generate_partial('errors.v', 'fn fail(n int) IError {
+	for {}
+}
+fn parse(n int) !int {
+	if n < 0 || n > 1000 {
+		return fail(n)
+	}
+	return n * 2
+}
+fn user(n int) int {
+	x := parse(n) or { return -1 }
+	assert x >= 0
+	return x
+}
+fn wrong(n int) int {
+	x := parse(n) or { return -1 }
+	assert x < 0
+	return x
+}
+', 64)!
+	for skipped in program.skipped {
+		assert skipped.function_name == 'fail', skipped.str()
+	}
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'user', config)! == [Status.proved]
+	assert statuses(program, 'wrong', config)! == [Status.disproved]
+}

@@ -23,49 +23,113 @@ fn (g &Generator) check_array_source(id flat.NodeId, mutable bool, state State) 
 // Explicit stores keep the default Z3 and cvc5 array theories compatible.
 const max_zero_elements = 64
 
-fn (mut g Generator) zero_array(node &flat.Node) !Value {
-	if node.children_count > 1 || node.typ_text() != '[]${node.value_text()}' {
+fn (mut g Generator) zero_array(node &flat.Node, mut state State) !Value {
+	text := node.typ_text()
+	fixed := text.starts_with('[') && !text.starts_with('[]')
+	if !fixed && text != '[]${node.value_text()}' {
 		return g.failure(node, 'unsupported dynamic array initializer')
 	}
-	mut element := g.scalar(node, node.value_text()) or { Scalar.opaque }
-	if element != .boolean && !element.is_integer() && !element.is_float() {
-		element = .opaque
+	mut element := Scalar.opaque
+	mut fixed_length := -1
+	if fixed {
+		element, fixed_length = g.array_shape(node, text)!
+	} else {
+		element = g.scalar(node, node.value_text()) or { Scalar.opaque }
+		if element != .boolean && !element.is_integer() && !element.is_float() {
+			element = .opaque
+		}
 	}
-	// `[]T{len: n}` creates `n` zero values, whose defaults can run code.
+	mut len_id := flat.empty_node
+	mut cap_id := flat.empty_node
+	mut init_id := flat.empty_node
+	for id in g.a.children_of(node) {
+		field := g.a.node(id)
+		if field.kind != .field_init || field.children_count != 1 {
+			return g.failure(node, 'unsupported array initializer field')
+		}
+		match field.value {
+			'len' { len_id = g.a.child(field, 0) }
+			'cap' { cap_id = g.a.child(field, 0) }
+			'init' { init_id = g.a.child(field, 0) }
+			else { return g.failure(node, 'unsupported array initializer field') }
+		}
+	}
+	if fixed && (len_id != flat.empty_node || cap_id != flat.empty_node) {
+		return g.failure(node, 'unsupported fixed array initializer')
+	}
+	// Zero values of other types can run their defaults.
 	file, _ := g.node_source(node)
-	if element == .opaque && node.children_count == 1
+	if element == .opaque && (fixed_length > 0 || len_id != flat.empty_node)
+		&& init_id == flat.empty_node
 		&& g.type_runs_code(g.modules[file], node.value_text(), 0) {
 		return g.failure(node, 'array elements with computed defaults are unsupported')
 	}
-	mut count := 0
-	if node.children_count == 1 {
-		field := g.a.child_node(node, 0)
-		if field.kind != .field_init || field.value != 'len' || field.children_count != 1
-			|| g.a.child_node(field, 0).kind != .int_literal {
-			return g.failure(node, 'array initializer requires a literal length')
+	mut length := '(_ bv${if fixed { fixed_length } else { 0 }} ${g.word_bits})'
+	for id in [len_id, cap_id] {
+		if id == flat.empty_node { continue }
+		value := g.expression(id, mut state)!
+		if !value.typ.is_integer() { return g.failure(node, 'an array length must be an integer') }
+		value_type := g.actual_type(value)
+		wide := g.resize(value.term, value_type, .unsigned64)
+		nonnegative := if value_type.is_unsigned() {
+			'true'
+		} else {
+			'(bvsge ${wide} (_ bv0 64))'
 		}
-		length := g.integer_literal(g.a.child_node(field, 0), false)!
-		if length.literal_integer > max_zero_elements {
-			return g.failure(node, 'zero-filled array expansion budget exceeded')
+		fits := '(bvule ${wide} (_ bv${g.maximum(.integer)} 64))'
+		condition := '(and ${nonnegative} ${fits})'
+		g.safety(node, 'array length or capacity is not negative', condition, mut state)
+		state.path = g.path_and(state.path, condition)
+		if id == len_id {
+			length = g.resize(wide, .unsigned64, .integer)
 		}
-		count = int(length.literal_integer)
 	}
 	g.uses_arrays = true
-	mut term := g.fresh_array(element)
-	zero := g.zero_term(element)
-	for index in 0 .. (if element == .opaque { 0 } else { count }) {
-		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${zero})'
+	if element.is_float() { g.uses_floats = true }
+	if element == .opaque {
+		// Elements of other types are not modeled; `init` is still checked.
+		if init_id != flat.empty_node { g.forget_value(init_id, mut state)! }
+		return Value{
+			typ:          .array
+			element_type: element
+			term:         g.fresh_array(element)
+			length:       length
+			fixed_length: fixed_length
+		}
+	}
+	mut fill := g.zero_term(element)
+	if init_id != flat.empty_node {
+		// `index` in `init` names each element's index; a call could run once
+		// per element.
+		if g.mentions_ident(init_id, 'index') || g.contains_call(init_id) {
+			return g.failure(node, 'array init expressions with calls or `index` are unsupported')
+		}
+		value := g.expecting_enum(init_id, g.enum_key(node, node.value_text()), mut state)!
+		fill = g.stored_value(g.coerce(node, value, element, false)!).term
 	}
 	return Value{
 		typ:          .array
 		element_type: element
-		term:         if count > 0 && element != .opaque {
-			g.array_term(element, term)
-		} else {
-			term
-		}
-		length:       '(_ bv${count} ${g.word_bits})'
+		term:         g.array_term(element, '((as const ${g.array_sort(element)}) ${fill})')
+		length:       length
+		fixed_length: fixed_length
 	}
+}
+
+// mentions_ident reports whether an expression uses the identifier `name`.
+fn (g &Generator) mentions_ident(id flat.NodeId, name string) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind == .ident && node.value == name { return true }
+	return g.a.children_of(node).any(g.mentions_ident(it, name))
+}
+
+// contains_call reports whether an expression contains a call.
+fn (g &Generator) contains_call(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	if node.kind in [.call, .string_interp, .struct_init, .array_init, .map_init] { return true }
+	return g.a.children_of(node).any(g.contains_call(it))
 }
 
 fn (mut g Generator) fresh_array(element Scalar) string {

@@ -191,6 +191,13 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.selector {
 			if value := g.qualified_enum_member(node, state) { return value }
 			if snapshot := g.snapshot(id, state) { return snapshot }
+			if g.is_c_global(id, state) {
+				// `C.stdout` or `C.SIG_IGN`: a C global or macro, not modeled.
+				return Value{
+					typ:       .opaque
+					type_name: g.source_text(node)
+				}
+			}
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
@@ -198,7 +205,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.map_init { return g.map_literal(node, mut state) }
 		.in_expr { return g.map_contains(node, mut state) }
 		.index { return g.sequence_index(node, mut state) }
-		.array_init { return g.zero_array(node) }
+		.array_init { return g.zero_array(node, mut state) }
 		.array_literal { return g.array_literal(node, false, mut state) }
 		.postfix {
 			if node.op == .not && node.children_count == 1 && g.a.child_node(node, 0).kind == .array_literal {
