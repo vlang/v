@@ -16021,37 +16021,90 @@ fn (mut t Transformer) inplace_struct_update_target(id NodeId, node Node, has_ow
 	}
 	// The temporary lowering evaluates every field value against the target and
 	// then replaces the whole target, discarding changes a value made to it. An
-	// in-place update cannot discard them, so only mutation-free values qualify.
+	// in-place update cannot discard them. A call can reach the target through
+	// any pointer (a `mut` argument, a field of another struct, a global), so only
+	// values that run no user code qualify.
 	for i in 1 .. assoc.children_count {
 		field := t.a.child_node(assoc, i)
-		if is_field_init(field) && t.assoc_value_may_mutate_target(t.first_child(field), name) {
+		if !is_field_init(field) { continue }
+		value_id := t.first_child(field)
+		if !t.assoc_value_runs_no_user_code(value_id, 0)
+			|| t.assoc_value_takes_target_address(value_id, name) {
 			return none
 		}
 	}
 	return name
 }
 
-// assoc_value_may_mutate_target reports whether evaluating `id` can write to
-// the struct named by `target`, or take a reference through which a callee can.
-fn (t &Transformer) assoc_value_may_mutate_target(id NodeId, target string) bool {
-	if id < 0 { return false }
+// assoc_value_runs_no_user_code reports whether evaluating `id` only reads
+// values and applies builtin operators: it contains no call, closure, nested
+// struct initializer (field defaults can call functions), assignment, or
+// operator, index or string conversion that may dispatch to a user method.
+fn (t &Transformer) assoc_value_runs_no_user_code(id NodeId, depth int) bool {
+	if id < 0 { return true }
+	if depth > 32 { return false }
 	node := t.node_value(id)
-	if node.kind in [.call, .fn_literal, .lambda_expr] {
-		// A call can pass the target by reference (a `mut` argument, or a
-		// pointer parameter), and a closure literal can capture it.
-		if t.expr_subtree_references_key(id, target) { return true }
-	}
-	if node.kind == .prefix && node.op == .amp {
-		if t.expr_subtree_references_key(id, target) { return true }
-	}
-	if node.kind in [.assign, .selector_assign, .index_assign] {
-		if t.expr_subtree_references_key(t.first_child(node), target) { return true }
-	}
-	if node.kind == .postfix && node.op in [.inc, .dec] {
-		if t.expr_subtree_references_key(id, target) { return true }
+	match node.kind {
+		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .nil_literal,
+		.none_expr, .enum_val, .sizeof_expr, .typeof_expr, .offsetof_expr, .ident {
+			return true
+		}
+		.paren, .cast_expr, .as_expr, .is_expr, .selector, .array_literal, .range {}
+		.prefix {
+			if node.op !in [.minus, .not, .bit_not, .amp, .mul] { return false }
+		}
+		.infix {
+			if node.op !in [.plus, .minus, .mul, .div, .mod, .eq, .ne, .lt, .gt, .le, .ge, .amp,
+				.pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .logical_and,
+				.logical_or] || node.children_count != 2
+				|| !t.assoc_value_has_builtin_operators(t.first_child(node))
+				|| !t.assoc_value_has_builtin_operators(t.child(node, 1)) {
+				return false
+			}
+		}
+		.index {
+			if node.children_count == 0 { return false }
+			base_id := t.first_child(node)
+			if !t.node_type_is_array(base_id)
+				&& t.normalize_type_alias(t.normalized_node_type(base_id)) != flat.source_type_string {
+				return false
+			}
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				child := t.child(node, i)
+				if child < 0 || t.node_value(child).kind == .string_literal { continue }
+				if !t.assoc_value_has_builtin_operators(child) { return false }
+			}
+		}
+		else {
+			return false
+		}
 	}
 	for i in 0 .. node.children_count {
-		if t.assoc_value_may_mutate_target(t.child(node, i), target) { return true }
+		if !t.assoc_value_runs_no_user_code(t.child(node, i), depth + 1) { return false }
+	}
+	return true
+}
+
+// assoc_value_has_builtin_operators reports whether operators and string
+// conversion of the value of `id` are builtin: it is a number, bool, rune or
+// string, so no overloaded operator or custom `str()` method runs.
+fn (t &Transformer) assoc_value_has_builtin_operators(id NodeId) bool {
+	typ := t.normalize_type_alias(t.normalized_node_type(id))
+	return t.is_scalar_select_type(typ) || typ == flat.source_type_string
+}
+
+// assoc_value_takes_target_address reports whether `id` takes the address of
+// the struct named by `target` or of one of its fields.
+fn (t &Transformer) assoc_value_takes_target_address(id NodeId, target string) bool {
+	if id < 0 { return false }
+	node := t.node_value(id)
+	if node.kind == .prefix && node.op == .amp && t.expr_subtree_references_key(id, target) {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.assoc_value_takes_target_address(t.child(node, i), target) { return true }
 	}
 	return false
 }

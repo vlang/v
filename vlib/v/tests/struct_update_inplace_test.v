@@ -32,6 +32,38 @@ fn test_field_value_mutating_target_keeps_whole_assignment_semantics() {
 	assert p.y == 2
 }
 
+struct AliasHolder {
+mut:
+	p &MutBasePoint
+}
+
+fn (mut h AliasHolder) touch() int {
+	h.p.y = 42
+	return 5
+}
+
+fn write_through_alias(mut q MutBasePoint) int {
+	q.y = 42
+	return 5
+}
+
+fn test_field_value_mutating_target_through_holder_pointer() {
+	mut p := MutBasePoint{ x: 1, y: 2 }
+	mut h := AliasHolder{ p: &p }
+	p = MutBasePoint{ ...p, x: h.touch() }
+	// The call writes `p.y` through `h.p`; the whole-struct copy discards it.
+	assert p.x == 5
+	assert p.y == 2
+}
+
+fn test_field_value_mutating_target_through_alias() {
+	mut p := MutBasePoint{ x: 1, y: 1 }
+	mut q := &p
+	p = MutBasePoint{ ...p, x: write_through_alias(mut q) }
+	assert p.x == 5
+	assert p.y == 1
+}
+
 fn record_field(mut order []string, name string) int {
 	order << name
 	return order.len
