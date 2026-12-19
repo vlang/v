@@ -58,8 +58,11 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 				}
 				instr := m.instrs[val.index]
 				if instr.op == .alloca {
-					if is_promotable(m, val_id) {
+					ok, reason := is_promotable(m, val_id)
+					if ok {
 						promotable << val_id
+					} else {
+						m.fallbacks.record('mem2reg', reason, func.name, '', 0)
 					}
 				}
 			}
@@ -159,9 +162,10 @@ fn promote_memory_to_register(mut m ssa.Module, dom DomInfo, cfg &CfgData) {
 	rebuild_use_lists(mut m)
 }
 
-// is_promotable returns true if every use of the alloca is a direct load/store,
+// is_promotable reports whether every use of the alloca is a direct load/store,
 // i.e. the pointer never escapes. Array- and pointer-backed slots stay in memory.
-fn is_promotable(m &ssa.Module, alloc_id int) bool {
+// The second result is the short reason when it is not promotable.
+fn is_promotable(m &ssa.Module, alloc_id int) (bool, string) {
 	if alloc_id > 0 && alloc_id < m.values.len {
 		alloc_typ_id := m.values[alloc_id].typ
 		if alloc_typ_id > 0 && alloc_typ_id < m.type_store.types.len {
@@ -175,7 +179,7 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 					// thread by-value aggregates through phi copies, which the v3
 					// arm64 lowering does not yet handle reliably.
 					if elem_typ.kind in [.ptr_t, .array_t, .struct_t] {
-						return false
+						return false, 'alloca backed by pointer/array/struct'
 					}
 				}
 			}
@@ -188,26 +192,26 @@ fn is_promotable(m &ssa.Module, alloc_id int) bool {
 		}
 		user := m.values[u]
 		if user.kind != .instruction {
-			return false
+			return false, 'alloca has non-instruction user'
 		}
 		instr := m.instrs[user.index]
 		match instr.op {
 			.load {
 				if instr.operands.len == 0 || instr.operands[0] != alloc_id {
-					return false
+					return false, 'alloca use is not a direct load/store'
 				}
 			}
 			.store {
 				if instr.operands.len < 2 || instr.operands[1] != alloc_id {
-					return false
+					return false, 'alloca use is not a direct load/store'
 				}
 			}
 			else {
-				return false
+				return false, 'alloca use is not a direct load/store'
 			}
 		}
 	}
-	return true
+	return true, ''
 }
 
 // compute_dominance_frontier_flat supports compute dominance frontier flat handling for optimize.

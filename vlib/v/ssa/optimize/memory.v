@@ -166,10 +166,13 @@ fn optimize_memory(mut m ssa.Module) {
 			continue
 		}
 		memory_roots(m, fi, mut roots)
+		fn_name := m.funcs[fi].name
+		mut reported := map[string]bool{}
 		for blk_id in m.funcs[fi].blocks {
 			known.clear()
 			pending.clear()
-			optimize_memory_block(mut m, blk_id, &roots, mut known, mut pending, mut dead, mut dead_flag)
+			optimize_memory_block(mut m, blk_id, fn_name, &roots, mut known, mut pending, mut
+				dead, mut dead_flag, mut reported)
 		}
 		// Stores to slots nothing can ever read.
 		for blk_id in m.funcs[fi].blocks {
@@ -239,17 +242,21 @@ fn memory_lookup(entries []MemoryEntry, address int) ?ssa.ValueID {
 	return none
 }
 
-fn memory_remember(mut entries []MemoryEntry, address int, value ssa.ValueID) {
+fn memory_remember(mut entries []MemoryEntry, address int, value ssa.ValueID) bool {
+	mut overflowed := false
 	if entries.len >= memory_tracked_addresses {
 		entries.clear()
+		overflowed = true
 	}
 	entries << MemoryEntry{
 		address: address
 		value:   value
 	}
+	return overflowed
 }
 
-fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) {
+fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) int {
+	before := entries.len
 	mut out := 0
 	for entry in entries {
 		base := if entry.address > 0 && entry.address < roots.root.len {
@@ -263,9 +270,20 @@ fn memory_forget_escaping(roots &MemoryRoots, mut entries []MemoryEntry) {
 		}
 	}
 	entries.trim(out)
+	return before - out
 }
 
-fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut known []MemoryEntry, mut pending []MemoryEntry, mut dead []ssa.ValueID, mut dead_flag []bool) {
+// record_memory_fallback notes a memory-pass bail-out once per function and
+// reason, so a large function cannot flood the log.
+fn record_memory_fallback(mut m ssa.Module, fn_name string, reason string, mut reported map[string]bool) {
+	if reason in reported {
+		return
+	}
+	reported[reason] = true
+	m.fallbacks.record('memory', reason, fn_name, '', 0)
+}
+
+fn optimize_memory_block(mut m ssa.Module, blk_id int, fn_name string, roots &MemoryRoots, mut known []MemoryEntry, mut pending []MemoryEntry, mut dead []ssa.ValueID, mut dead_flag []bool, mut reported map[string]bool) {
 	for val_id in m.blocks[blk_id].instrs {
 		val := m.values[val_id]
 		if val.kind != .instruction {
@@ -285,7 +303,9 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 						continue
 					}
 				}
-				memory_remember(mut known, address, val_id)
+				if memory_remember(mut known, address, val_id) {
+					record_memory_fallback(mut m, fn_name, 'tracked address table overflow', mut reported)
+				}
 			}
 			.store {
 				stored := instr.operands[0]
@@ -306,13 +326,20 @@ fn optimize_memory_block(mut m ssa.Module, blk_id int, roots &MemoryRoots, mut k
 					}
 				}
 				memory_forget(roots, mut pending, address, false)
-				memory_remember(mut pending, address, val_id)
-				memory_remember(mut known, address, stored)
+				if memory_remember(mut pending, address, val_id) {
+					record_memory_fallback(mut m, fn_name, 'tracked address table overflow', mut reported)
+				}
+				if memory_remember(mut known, address, stored) {
+					record_memory_fallback(mut m, fn_name, 'tracked address table overflow', mut reported)
+				}
 			}
 			else {
 				if memory_operation_may_write(instr.op) {
-					memory_forget_escaping(roots, mut known)
-					memory_forget_escaping(roots, mut pending)
+					mut dropped := memory_forget_escaping(roots, mut known)
+					dropped += memory_forget_escaping(roots, mut pending)
+					if dropped > 0 {
+						record_memory_fallback(mut m, fn_name, 'may-write invalidation', mut reported)
+					}
 				}
 			}
 		}

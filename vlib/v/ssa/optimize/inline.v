@@ -26,7 +26,11 @@ fn inline_functions(mut m ssa.Module) {
 	mut costs := []int{len: m.funcs.len, init: -1}
 	for fi in order {
 		inline_calls_in(mut m, fi, costs)
-		costs[fi] = inline_function_cost(m, fi)
+		cost, reason := inline_function_cost(m, fi)
+		if cost < 0 {
+			m.fallbacks.record('inline', reason, m.funcs[fi].name, '', 0)
+		}
+		costs[fi] = cost
 	}
 }
 
@@ -77,19 +81,19 @@ fn is_inline_scalar(m &ssa.Module, typ ssa.TypeID) bool {
 }
 
 // inline_function_cost returns the function's cost, or -1 when it cannot be
-// copied into a caller.
-fn inline_function_cost(m &ssa.Module, fi int) int {
+// copied into a caller. The second result is the short reason for a -1.
+fn inline_function_cost(m &ssa.Module, fi int) (int, string) {
 	func := m.funcs[fi]
 	if func.name == 'main' || func.is_variadic || func.is_c_extern || func.blocks.len == 0
 		|| func.name in m.noinline_fns {
-		return -1
+		return -1, 'not inlinable'
 	}
 	if func.typ != 0 && !is_inline_scalar(m, func.typ) && m.type_store.types[func.typ].kind != .void_t {
-		return -1
+		return -1, 'non-scalar return type'
 	}
 	for param in func.params {
 		if !is_inline_scalar(m, m.values[param].typ) {
-			return -1
+			return -1, 'non-scalar parameter'
 		}
 	}
 	mut cost := 0
@@ -102,11 +106,11 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 			instr := m.instrs[val.index]
 			match instr.op {
 				.inline_asm, .call_sret, .switch_ {
-					return -1
+					return -1, 'unsupported instruction'
 				}
 				.alloca {
 					if instr.operands.len > 0 && m.values[instr.operands[0]].kind != .constant {
-						return -1
+						return -1, 'dynamic alloca'
 					}
 				}
 				.call, .call_indirect {
@@ -123,16 +127,17 @@ fn inline_function_cost(m &ssa.Module, fi int) int {
 				}
 			}
 			if cost > inline_budget {
-				return -1
+				return -1, 'budget'
 			}
 		}
 	}
-	return cost
+	return cost, ''
 }
 
 fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 	mut queue := m.funcs[caller].blocks.clone()
 	mut grown := 0
+	mut growth_recorded := false
 	mut head := 0
 	for head < queue.len {
 		blk_id := queue[head]
@@ -144,8 +149,15 @@ fn inline_calls_in(mut m ssa.Module, caller int, costs []int) {
 				at++
 				continue
 			}
-			if callee == caller || costs[callee] < 0 || grown > inline_caller_growth_limit
-				|| !inline_arguments_match(m, val_id, callee) {
+			if callee == caller || costs[callee] < 0 || !inline_arguments_match(m, val_id, callee) {
+				at++
+				continue
+			}
+			if grown > inline_caller_growth_limit {
+				if !growth_recorded {
+					m.fallbacks.record('inline', 'caller growth budget', m.funcs[caller].name, '', 0)
+					growth_recorded = true
+				}
 				at++
 				continue
 			}
