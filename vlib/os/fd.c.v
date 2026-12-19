@@ -17,7 +17,17 @@ pub fn fd_close(fd int) int {
 		return bf_close(fd)
 	}
 	$if !freestanding && !syscalls {
-		return C.close(fd)
+		$if vlibc ? {
+			e := vlibc_close(i64(fd))
+			if e != .enoerror {
+				// Callers read the failure through os.last_error(), which is C errno.
+				C.errno = int(e)
+				return -1
+			}
+			return 0
+		} $else {
+			return C.close(fd)
+		}
 	}
 }
 
@@ -47,15 +57,35 @@ pub fn fd_write(fd int, s string) {
 		return
 	}
 	$if !freestanding && !syscalls {
-		mut sp := s.str
-		mut remaining := s.len
-		for remaining > 0 {
-			written := int(C.write(fd, sp, remaining))
-			if written < 0 {
-				return
+		$if vlibc ? {
+			mut sp := s.str
+			mut remaining := s.len
+			for remaining > 0 {
+				written, we := vlibc_sys_write(i64(fd), &u8(sp), u64(remaining))
+				if we == .eintr {
+					continue
+				}
+				if we != .enoerror || written <= 0 {
+					if we != .enoerror {
+						// Callers read the failure through os.last_error(), which is C errno.
+						C.errno = int(we)
+					}
+					return
+				}
+				remaining = remaining - int(written)
+				sp = unsafe { voidptr(uint(sp) + uint(written)) }
 			}
-			remaining = remaining - written
-			sp = unsafe { voidptr(uint(sp) + uint(written)) }
+		} $else {
+			mut sp := s.str
+			mut remaining := s.len
+			for remaining > 0 {
+				written := int(C.write(fd, sp, remaining))
+				if written < 0 {
+					return
+				}
+				remaining = remaining - written
+				sp = unsafe { voidptr(uint(sp) + uint(written)) }
+			}
 		}
 	}
 }

@@ -473,7 +473,11 @@ fn (mut p Process) unix_stop_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 17 } $else { 19 }, false)
 	} $else {
-		C.kill(p.pid, C.SIGSTOP)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGSTOP)
+		} $else {
+			C.kill(p.pid, C.SIGSTOP)
+		}
 	}
 }
 
@@ -481,7 +485,11 @@ fn (mut p Process) unix_resume_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal($if macos { 19 } $else { 18 }, false)
 	} $else {
-		C.kill(p.pid, C.SIGCONT)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGCONT)
+		} $else {
+			C.kill(p.pid, C.SIGCONT)
+		}
 	}
 }
 
@@ -489,7 +497,11 @@ fn (mut p Process) unix_term_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(15, false)
 	} $else {
-		C.kill(p.pid, C.SIGTERM)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGTERM)
+		} $else {
+			C.kill(p.pid, C.SIGTERM)
+		}
 	}
 }
 
@@ -497,7 +509,11 @@ fn (mut p Process) unix_kill_process() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, false)
 	} $else {
-		C.kill(p.pid, C.SIGKILL)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(p.pid), C.SIGKILL)
+		} $else {
+			C.kill(p.pid, C.SIGKILL)
+		}
 	}
 }
 
@@ -505,7 +521,11 @@ fn (mut p Process) unix_kill_pgroup() {
 	$if (freestanding || syscalls) && !native && ((linux && (amd64 || arm64)) || (macos && amd64)) {
 		p.fsys_process_signal(9, true)
 	} $else {
-		C.kill(-p.pid, C.SIGKILL)
+		$if vlibc ?&& !freestanding && !syscalls {
+			vlibc_kill(i64(-p.pid), C.SIGKILL)
+		} $else {
+			C.kill(-p.pid, C.SIGKILL)
+		}
 	}
 }
 

@@ -3485,6 +3485,12 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		return ['-target', 'x86_64-linux-gnu', '-isystem',
 			os.join_path(linux_cross_sysroot, 'include')]
 	}
+	if !compiler_explicit && host.os == 'linux' && host.arch == 'amd64' && target.os == 'linux'
+		&& target.arch == 'x86' {
+		// The default 64-bit gcc/clang needs -m32 to produce 32-bit objects and links.
+		// An explicitly selected compiler may already target i386 by itself.
+		return ['-m32']
+	}
 	// emcc encodes its wasm target itself, whether it was named explicitly or
 	// defaulted by v_select_c_compiler for an implicit wasm32_emscripten build.
 	if target.os == 'wasm32_emscripten' && c_compiler == 'emcc' {
@@ -3510,13 +3516,11 @@ fn c_error_report_url(is_test bool) string {
 		return ''
 	}
 	url := os.getenv(c_error_report_url_env).trim_space().trim_right('/')
-	if url != '' && url != default_c_error_report_url {
-		return url
-	}
-	if is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '' {
+	if url == default_c_error_report_url
+		&& (is_test || os.getenv('GITHUB_ACTIONS') == 'true' || os.getenv('GITHUB_JOB') != '') {
 		return ''
 	}
-	return default_c_error_report_url
+	return url
 }
 
 fn c_error_report_diagnostic(output string) string {
@@ -12101,7 +12105,9 @@ $if !skip_fastc ? {
 		} else {
 			'-O0'
 		}, '-Werror=implicit-function-declaration', '-Wno-incompatible-function-pointer-types',
-			'-Wno-typedef-redefinition']
+			'-Wno-typedef-redefinition', '-fbracket-depth=4096']
+		// FastC lowers expressions to nested statement expressions, which exceed Clang's
+		// default nesting limit of 256 brackets in large programs.
 		if wrapv_flag != '' { compile_flags << wrapv_flag }
 		if sdk_root != '' { compile_flags << ['-isysroot', sdk_root] }
 		if is_debug { compile_flags << '-g' }
@@ -13742,6 +13748,9 @@ pub fn run(args []string) {
 			exit(1)
 		}
 		gc_mode = 'none'
+		// Coroutines share the main thread, so sockets must be nonblocking and
+		// their waits must yield instead of stalling every coroutine in recv/send.
+		record_user_define(mut user_defines, mut compile_values, 'net_nonblocking_sockets')
 	}
 	// An explicit MinGW compiler may target a different architecture from V.
 	// Resolve it before selecting the runtime, source files, integer width and cache.
@@ -13875,9 +13884,10 @@ pub fn run(args []string) {
 		exit(1)
 	}
 	if 'is_coroutine' in user_defines
-		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux']
+		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
+			'windows']
 			|| output_cross_c || no_builtin || 'freestanding' in user_defines || is_shared || race) {
-		eprintln('-use-coroutines requires a hosted macOS or Linux C executable')
+		eprintln('-use-coroutines requires a hosted macOS, Linux or Windows C executable')
 		exit(1)
 	}
 	if show_test_stats && (backend != 'c' || is_test_command
@@ -15070,14 +15080,6 @@ pub fn run(args []string) {
 		|| 'syscalls' in prefs.user_defines) {
 		eprintln('v: -freestanding and -syscalls are not supported for an openbsd target yet')
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
-		exit(1)
-	}
-	// -syscalls also defines freestanding internally but keeps libc startup
-	// (v_bare_no_startup); only a libc-free i386 build is unsupported.
-	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
-		&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
-		eprintln('v: -freestanding is not supported for a linux i386 target yet')
-		eprintln('(the i386 bare runtime lacks TLS, threads and atomics; use -syscalls with libc)')
 		exit(1)
 	}
 	if 'syscalls' in prefs.user_defines {
@@ -19252,8 +19254,11 @@ pub fn run(args []string) {
 				}
 			}
 		}
+		// The i386 bare runtime owns no TLS image yet, so it has nothing the GNU
+		// loader must provide and links statically.
 		if (!c_only || generate_c_project != '') && !is_o && !is_shared && !effective_tcc
-			&& prefs.normalized_target_os() == 'linux' && v_uses_bare_dynamic_loader(prefs.user_defines) {
+			&& prefs.normalized_target_os() == 'linux' && prefs.target.arch != 'x86'
+			&& v_uses_bare_dynamic_loader(prefs.user_defines) {
 			_ := v_freestanding_dynamic_loader(c_compiler, prefs.target.arch,
 				environment_c_flags, target_args, resolved_c_flags, link_ld_flags) or {
 				eprintln('v: dynamic vlibc requires a target GNU ELF loader; use -ldflags -static for a static executable')
@@ -19348,7 +19353,11 @@ pub fn run(args []string) {
 			is_freestanding:        'freestanding' in prefs.user_defines
 			no_system_libc:         'no_system_libc' in prefs.user_defines
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
+			// The i386 bare runtime has no TLS image for the GNU loader to own,
+			// so a freestanding i386 executable is self-contained by default.
 			static_link:            'v_bare_static' in prefs.user_defines
+				|| ('freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines
+					&& prefs.target.arch == 'x86')
 			race:                   race
 			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
 				&& host_target.os == target.os && host_target.arch == target.arch
@@ -25892,6 +25901,59 @@ fn wasm_supported_array_elem(type_id u32) bool {
 	return type_id in wasm_supported_array_types
 }
 
+// wasm_supported_map reports whether a map type has a wasm lowering. Keys are
+// limited to scalars and strings, the types the shared map runtime hashes with
+// primitives; values reuse the struct field rules.
+fn wasm_supported_map(tc &types.TypeChecker, type_id u32) bool {
+	parsed := tc.parse_canonical_type_cached(type_id)
+	if parsed is types.Map {
+		return wasm_map_key_supported(*parsed.key_type) && !wasm_type_is_map(*parsed.value_type)
+			&& wasm_struct_field_supported(tc, *parsed.value_type, 0)
+	}
+	return false
+}
+
+// wasm_type_is_map reports whether a type is a map, through aliases. Map-valued
+// maps stay gated: assigning through them calls `map__get_and_set`, which has
+// no wasm body.
+fn wasm_type_is_map(typ types.Type) bool {
+	return match typ {
+		types.Map { true }
+		types.Alias { wasm_type_is_map(typ.base_type) }
+		else { false }
+	}
+}
+
+fn wasm_map_key_supported(typ types.Type) bool {
+	return match typ {
+		types.Primitive, types.Char, types.Rune, types.ISize, types.USize, types.Enum,
+		types.String {
+			true
+		}
+		else {
+			false
+		}
+	}
+}
+
+// wasm_supported_fixed_array reports whether a fixed array has an element type
+// the dynamic array allowlist already admits, so the same primitive set is the
+// single source of truth for both shapes.
+fn wasm_supported_fixed_array(type_id u32) bool {
+	syntax := flat.source_type_syntax(type_id)
+	if !syntax.fixed_array_type() {
+		return false
+	}
+	return wasm_supported_fixed_elem(syntax.raw_base())
+}
+
+fn wasm_supported_fixed_elem(elem u32) bool {
+	if elem == 0 {
+		return false
+	}
+	return flat.source_type_composition_one(flat.SourceTypeComposition.array, elem) in wasm_supported_array_types
+}
+
 // wasm_supported_struct reports whether every field of the named struct has a
 // wasm lowering: a primitive, a string, a pointer (an i32 on this target), or
 // another struct that satisfies the same rule. Structs are walked recursively
@@ -25921,7 +25983,31 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 		if inner in tc.structs { return wasm_supported_struct(tc, inner) }
 		return false
 	}
+	if tc.sum_types.contains(name_id) {
+		return wasm_sumtype_supported(tc, name_id, 0)
+	}
 	return wasm_struct_fields_supported(tc, type_id, 0)
+}
+
+// wasm_sumtype_supported reports whether every variant of a sum type has a
+// wasm lowering. The variants come from the checker's source type bindings and
+// are validated with the struct field rules, because a sum type value is an
+// aggregate holding one variant payload.
+fn wasm_sumtype_supported(tc &types.TypeChecker, name_id u32, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	variants := tc.sum_types.type_ids(name_id) or { return false }
+	if variants.len == 0 {
+		return false
+	}
+	for variant in variants {
+		parsed := tc.parse_canonical_type_cached(variant)
+		if !wasm_struct_field_supported(tc, *parsed, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn wasm_struct_fields_supported(tc &types.TypeChecker, type_id u32, depth int) bool {
@@ -25952,6 +26038,22 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		}
 		types.OptionType {
 			return wasm_struct_field_supported(tc, typ.base_type, depth)
+		}
+		types.Map {
+			return wasm_map_key_supported(*typ.key_type) && !wasm_type_is_map(*typ.value_type)
+				&& wasm_struct_field_supported(tc, *typ.value_type, depth)
+		}
+		types.ArrayFixed {
+			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+		}
+		types.SumType {
+			return wasm_sumtype_supported(tc, typ.name_id, depth)
+		}
+		types.Array {
+			// A dynamic array field lowers like the array locals the backend
+			// already supports, so accept exactly the single-dimension
+			// primitive allowlist that gates array literals.
+			return wasm_supported_array_elem(typ.source_type_id())
 		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
@@ -25997,19 +26099,23 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 		if node.kind in [.array_literal, .array_init, .map_init, .struct_init] {
 			unsupported_type = tc.resolve_type(id).source_type_id()
 			// Dynamic arrays of primitive elements lower in the wasm backend
-			// (literals, init, index, push, slices, for-in). Anything else
-			// stays gated: maps, fixed arrays, and nested arrays have no wasm
-			// lowering yet, and a silent miscompile would be worse than this
-			// error.
+			// (literals, init, index, push, slices, for-in), and so do fixed
+			// arrays of the same elements. Nested arrays stay gated: they have
+			// no wasm lowering yet, and a silent miscompile would be worse than
+			// this error.
 			if (node.kind == .array_literal || node.kind == .array_init)
-				&& wasm_supported_array_elem(unsupported_type) {
+				&& (wasm_supported_array_elem(unsupported_type)
+					|| wasm_supported_fixed_array(unsupported_type)) {
+				unsupported_type = 0
+			}
+			// Maps lower when their key and value types do.
+			if node.kind == .map_init && wasm_supported_map(tc, unsupported_type) {
 				unsupported_type = 0
 			}
 			// Struct literals lower too, when every field has a lowering: the
 			// backend already copies aggregates through pointers and returns
-			// them through the sret slot. Nested structs, strings and pointers
-			// are accepted; arrays, maps, options and results as fields are
-			// not, so a struct holding one stays rejected.
+			// them through the sret slot. Nested structs, strings, pointers,
+			// dynamic arrays of primitives and supported maps are accepted.
 			if node.kind == .struct_init && wasm_supported_struct(tc, unsupported_type) {
 				unsupported_type = 0
 			}
@@ -26017,11 +26123,34 @@ fn unsupported_backend_node_error(a &flat.FlatAst, tc &types.TypeChecker, id fla
 			callee := a.child_node(&node, 0)
 			if callee.kind == .ident && callee.value == 'new_map' {
 				unsupported_type = tc.resolve_type(id).source_type_id()
+				if wasm_supported_map(tc, unsupported_type) {
+					unsupported_type = 0
+				}
 			}
 			// Runtime auto-formatters need a recursion guard with no wasm body.
 			// Constant array text is folded before this post-transform check.
 			if callee.kind == .ident && callee.value == 'autostr_addr_type_push' {
 				return '${fallback_location}error: the V wasm backend does not support runtime value formatting yet'
+			}
+			// Map formatting, map equality and map cloning call runtime helpers
+			// that have no wasm/SSA body yet. Without this gate the backend
+			// panics on the unknown helper instead of reporting an error.
+			if callee.kind == .ident {
+				match callee.value {
+					'v_map_str', 'v_map_str_piece' {
+						return '${fallback_location}error: the V wasm backend does not support runtime value formatting yet'
+					}
+					'map_map_eq', 'v_map_map_eq' {
+						return '${fallback_location}error: the V wasm backend does not support `==` and `!=` for maps yet'
+					}
+					'map__clone' {
+						return '${fallback_location}error: the V wasm backend does not support cloning maps yet'
+					}
+					'map__get_and_set' {
+						return '${fallback_location}error: the V wasm backend does not support assigning through a nested map yet'
+					}
+					else {}
+				}
 			}
 		}
 		if unsupported_type != 0 {
@@ -30535,7 +30664,7 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				node_idx++
 				continue
 			}
-			mod_name := node.value
+			mut mod_name := node.value
 			is_bundle_warmup_import := cur_module == 'builtin' && cur_file == bundle_import_file
 				&& mod_name in modulecache.builtin_bundle_imports
 			if is_bundle_warmup_import
@@ -30562,6 +30691,27 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			importing_file := a.cached_header_sources[cur_file] or {
 				if cur_file.len > 0 { cur_file } else { first_file }
 			}
+			mut local_collision_dir := ''
+			if !prefs.building_v && !is_bundle_warmup_import && cur_module.len > 0 && cur_module != 'main'
+				&& !mod_name.contains('.') && importing_file.len > 0 {
+				// A dotted import can already own the short identity without
+				// having recorded the bare spelling as an import path.
+				known := parsed_module_identities[mod_name] or { mod_name }
+				if old_dir := parsed_identity_dirs[known] {
+					child := os.join_path_single(os.dir(importing_file), mod_name)
+					if old_dir.len > 0 && child != old_dir && os.is_dir(child) {
+						resolved := resolve_project_or_pref_module_path_cached(prefs, mod_name, importing_file,
+							project_root, mut module_path_cache)
+						if resolved != '' && import_dir_real_path(resolved) == import_dir_real_path(child)
+							&& import_dir_real_path(resolved) != import_dir_real_path(old_dir) {
+							// The bare spelling was resolved from another importer. Qualify this
+							// child so each directory retains its own declarations and cache.
+							mod_name = '${cur_module}.${mod_name}'
+							local_collision_dir = resolved
+						}
+					}
+				}
+			}
 			if unresolved_modules[mod_name] {
 				a.missing_imports[node_idx] = mod_name
 				record_missing_import_hint(mut a, prefs, node_idx, mod_name, importing_file)
@@ -30582,7 +30732,9 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 				continue
 			}
 
-			mod_dir := if is_bundle_warmup_import {
+			mod_dir := if local_collision_dir != '' {
+				local_collision_dir
+			} else if is_bundle_warmup_import {
 				prefs.get_vlib_module_path(mod_name)
 			} else {
 				resolve_project_or_pref_module_path_cached(prefs, mod_name, importing_file, project_root, mut module_path_cache)
@@ -30600,7 +30752,11 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 			if cache_state.record_source_selections && mod_dir_exists {
 				cache_state.source_selections << v_receipt_source_selection(mod_dir, false, mod_files)
 			}
-			mut module_identity := import_module_identity_cached(prefs, mod_name, importing_file, project_root, mod_dir, mut module_path_cache, mut module_identity_cache)
+			mut module_identity := if local_collision_dir != '' {
+				mod_name
+			} else {
+				import_module_identity_cached(prefs, mod_name, importing_file, project_root, mod_dir, mut module_path_cache, mut module_identity_cache)
+			}
 			// Set when this import spells the path of an already parsed directory in a
 			// new way, so its module declarations still get checked below.
 			mut check_reused_dir := false

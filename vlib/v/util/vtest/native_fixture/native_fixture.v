@@ -73,3 +73,33 @@ pub fn build(backend string, compiler string, output string) {
 	assert result.exit_code == 0, result.output
 	assert os.is_executable(output), 'missing native fixture compiler ${output}'
 }
+
+// remove_stale_outputs removes the files named `<prefix><pid>` (with `.exe` on Windows) in
+// `folder` whose process has ended. A test that names its output after its own pid calls it
+// before it builds, because a run that `v test` kills at its time limit never reaches its
+// cleanup. Folders, links, other names and files of processes that may still run are kept, and
+// so is a file it cannot remove.
+pub fn remove_stale_outputs(folder string, prefix string) {
+	names := os.ls(folder) or { return }
+	for name in names {
+		if !name.starts_with(prefix) {
+			continue
+		}
+		rest := name[prefix.len..]
+		if !rest.ends_with(exe_suffix) {
+			continue
+		}
+		digits := rest[..rest.len - exe_suffix.len]
+		pid := digits.int()
+		if pid.str() != digits {
+			continue
+		}
+		path := os.join_path(folder, name)
+		if os.is_link(path) || !os.is_file(path) {
+			continue
+		}
+		if process_has_ended(pid) {
+			os.rm(path) or {}
+		}
+	}
+}

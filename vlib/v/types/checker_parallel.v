@@ -6045,13 +6045,21 @@ fn (tc &TypeChecker) fork_for_parallel_check_impl(share_summaries bool) &TypeChe
 	// Parallel checker workers may populate this cache concurrently, so each
 	// worker (and each disposable scoped batch) owns mutable result/miss maps while
 	// sharing the declaration index that collect completed before checking starts.
-	w.visible_mutation_cache = &VisibleMutationCache{
-		decls:            tc.visible_mutation_cache.decls
-		global_decls:     tc.visible_mutation_cache.global_decls
-		decl_misses:      map[string]bool{}
-		results:          map[u64]bool{}
-		rebind_results:   map[u64]bool{}
-		decl_index_ready: tc.visible_mutation_cache.decl_index_ready
+	// Transform forks release this cache because visible-mutation analysis only
+	// runs while checking, but an ownership query can re-enter the checker from
+	// a transform worker and fork a checking view here. Such a view gets an empty
+	// private cache, which visible_mutation_fn_decl fills on demand.
+	w.visible_mutation_cache = if isnil(tc.visible_mutation_cache) {
+		new_visible_mutation_cache()
+	} else {
+		&VisibleMutationCache{
+			decls:            tc.visible_mutation_cache.decls
+			global_decls:     tc.visible_mutation_cache.global_decls
+			decl_misses:      map[string]bool{}
+			results:          map[u64]bool{}
+			rebind_results:   map[u64]bool{}
+			decl_index_ready: tc.visible_mutation_cache.decl_index_ready
+		}
 	}
 	w.scope_parallel_check_workers = tc.scope_parallel_check_workers
 	w.capture_items = tc.capture_items
