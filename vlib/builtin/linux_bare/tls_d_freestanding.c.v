@@ -298,7 +298,8 @@ $if !native && i386 && !v_bare_no_startup ? {
 	}
 
 	// The thread pointer is the TCB, whose first word is its own address (the
-	// pthread self pointer). The TLS image ends where the TCB begins.
+	// pthread self pointer). The TLS block (image plus linker padding) ends
+	// where the TCB begins.
 	const bare_i386_tcb_size = u32(16)
 	const bare_i386_user_desc_flags = u32(0x51) // seg_32bit | limit_in_pages | useable
 
@@ -308,6 +309,28 @@ $if !native && i386 && !v_bare_no_startup ? {
 		sys_call3(4, 2, u64(message.str), u64(message.len))
 		sys_call1(1, 127)
 		for {}
+	}
+
+	// bare_i386_tls_layout returns the distance from the thread pointer down to
+	// the image start and the thread pointer alignment. Like the linkers (lld's
+	// getTlsTpOffset, GNU ld's tls_size rounding), it rounds memsz up so that TP
+	// is aligned to p_align while the image keeps its address modulo p_align;
+	// placing TP right after memsz bytes misplaces mixed-alignment variables.
+	fn bare_i386_tls_layout(image_mod uint, memsz uint, alignment uint) (uint, uint, bool) {
+		if alignment == 0 || alignment & (alignment - 1) != 0 {
+			return 0, 0, false
+		}
+		mask := alignment - 1
+		padding := (alignment - (((image_mod & mask) + (memsz & mask)) & mask)) & mask
+		if memsz > ~uint(0) - padding {
+			return 0, 0, false
+		}
+		offset := memsz + padding
+		tp_align := if alignment < 16 { uint(16) } else { alignment }
+		if offset > uint(max_int) - bare_i386_tcb_size - tp_align {
+			return 0, 0, false
+		}
+		return offset, tp_align, true
 	}
 
 	@[export: 'v_bare_tls_init'; markused]
@@ -369,17 +392,17 @@ $if !native && i386 && !v_bare_no_startup ? {
 			if tls.alignment != 0 { alignment = uint(tls.alignment) }
 			if filesz > memsz { bare_tls_startup_failure_i386() }
 		}
-		if alignment & (alignment - 1) != 0 || memsz > ~uint(0) - alignment - bare_i386_tcb_size {
-			bare_tls_startup_failure_i386()
-		}
-		mapping_size := alignment + memsz + bare_i386_tcb_size
+		offset, tp_align, valid := bare_i386_tls_layout(uint(image), memsz, alignment)
+		if !valid { bare_tls_startup_failure_i386() }
+		mapping_size := tp_align - 1 + offset + bare_i386_tcb_size
 		mapping, err := sys_mmap(unsafe { nil }, u64(mapping_size), unsafe { MemProt(3) },
 			unsafe { MapFlags(0x22) }, -1, 0)
 		if err != .enoerror { bare_tls_startup_failure_i386() }
 		base := uint(mapping)
 		if base > ~uint(0) - mapping_size { bare_tls_startup_failure_i386() }
-		image_start := (base + alignment - 1) & ~(alignment - 1)
-		tp := image_start + memsz
+		// TP is aligned to p_align; the image starts `offset` bytes below it.
+		tp := (base + offset + tp_align - 1) & ~(tp_align - 1)
+		image_start := tp - offset
 		unsafe {
 			// Anonymous mappings supply the zero-filled .tbss tail.
 			if filesz != 0 {
