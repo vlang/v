@@ -27,9 +27,9 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 	if node.children_count > 1 || node.typ_text() != '[]${node.value_text()}' {
 		return g.failure(node, 'unsupported dynamic array initializer')
 	}
-	element := g.scalar(node, node.value_text())!
+	mut element := g.scalar(node, node.value_text()) or { Scalar.opaque }
 	if element != .boolean && !element.is_integer() {
-		return g.failure(node, 'array elements must be scalar')
+		element = .opaque
 	}
 	mut count := 0
 	if node.children_count == 1 {
@@ -47,13 +47,17 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 	g.uses_arrays = true
 	mut term := g.fresh_array(element)
 	zero := if element == .boolean { 'false' } else { '(_ bv0 ${g.width(element)})' }
-	for index in 0 .. count {
+	for index in 0 .. (if element == .opaque { 0 } else { count }) {
 		term = '(store ${term} (_ bv${index} ${g.word_bits}) ${zero})'
 	}
 	return Value{
 		typ:          .array
 		element_type: element
-		term:         if count > 0 { g.array_term(element, term) } else { term }
+		term:         if count > 0 && element != .opaque {
+			g.array_term(element, term)
+		} else {
+			term
+		}
 		length:       '(_ bv${count} ${g.word_bits})'
 	}
 }
@@ -103,6 +107,13 @@ fn (mut g Generator) write_element(node &flat.Node, mut state State) ! {
 	array := g.mutable_array(owner, state)!
 	index := g.checked_index(lhs, array, mut state)!
 	rhs := g.expression(g.a.child(node, 1), mut state)!
+	if array.element_type == .opaque {
+		if node.op != .assign {
+			return g.failure(node, 'compound assignment to an unmodeled element')
+		}
+		g.store_element(owner.value, array, index, '', array.length, mut state)
+		return
+	}
 	value := if node.op == .assign {
 		g.stored_value(g.coerce(node, rhs, array.element_type, false)!)
 	} else {
@@ -121,12 +132,23 @@ fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	array := g.mutable_array(owner, state)!
 	if array.fixed_length >= 0 { return g.failure(node, 'cannot append to a fixed array') }
 	rhs := g.expression(g.a.child(node, 1), mut state)!
-	value := g.stored_value(g.coerce(node, rhs, array.element_type, false)!)
+	// Any value can be appended to an array of opaque elements; V's checker
+	// has validated its type.
+	value := if array.element_type == .opaque {
+		Value{ typ: .opaque }
+	} else {
+		g.stored_value(g.coerce(node, rhs, array.element_type, false)!)
+	}
 	length := g.grown_length(node, array.length, '(_ bv1 ${g.word_bits})', false, mut state)
 	g.store_element(owner.value, array, array.length, value.term, length, mut state)
 }
 
 fn (mut g Generator) store_element(name string, array Value, index string, term string, length string, mut state State) {
+	if array.element_type == .opaque {
+		// Opaque contents are not modeled; only the length changes.
+		state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, length: length } }
+		return
+	}
 	updated := g.array_term(array.element_type, '(store ${array.term} ${index} ${term})')
 	state.bindings[name] = Binding{ is_mut: true, value: Value{ ...array, term: updated, length: length } }
 }

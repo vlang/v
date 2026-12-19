@@ -193,12 +193,24 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 	} else if result_record != '' {
 		Scalar.record
 	} else if mode == '' && result_name.starts_with('[') {
-		result_element, result_fixed = g.array_shape(node, result_name)!
-		Scalar.array
+		if element, fixed := g.array_shape(node, result_name) {
+			result_element, result_fixed = element, fixed
+			Scalar.array
+		} else {
+			Scalar.opaque
+		}
+	} else if mode == '' && !result_name.starts_with('(') {
+		// A result of an unmodeled type is opaque: only opaque values, such as
+		// abstract call results, can be returned, and callers cannot read it.
+		g.scalar(node, result_name) or { Scalar.opaque }
+	} else if result_name[mode.len..] == '' {
+		Scalar.void
 	} else {
-		g.scalar(node, result_name[mode.len..])!
+		// An unmodeled option or result payload is opaque; the presence is modeled.
+		g.scalar(node, result_name[mode.len..]) or { Scalar.opaque }
 	}
-	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0 || (!result_type.is_integer() && result_type != .boolean)) {
+	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0
+		|| (!result_type.is_integer() && result_type !in [.boolean, .void, .opaque])) {
 		return g.failure(node, 'expected an option or result with a scalar payload and no contracts')
 	}
 	if parameters.any(it.record_name in g.interfaces) && requires.len + ensures.len + return_bindings.len != 0 {
@@ -212,7 +224,7 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		.text,
 		.opaque,
 	])
-		|| result_type in [.void, .record]) {
+		|| result_type in [.void, .record, .opaque]) {
 		return g.failure(node, 'generic verification requires scalar parameters and a single scalar result without contracts')
 	}
 	return Function{
@@ -328,7 +340,9 @@ fn (mut g Generator) check_body(function Function) ! {
 		return g.failure(node, 'non-void function must return on every path')
 	}
 	if g.return_type == .void && g.return_bindings.len == 0 && state.path != 'false' {
-		g.check_return(node, Value{ typ: .void }, state)!
+		// Reaching the end of a `!` or `?` function without a payload succeeds.
+		present := if g.return_mode != '' { 'true' } else { '' }
+		g.check_return(node, Value{ typ: .void, present: present }, state)!
 	}
 }
 
@@ -540,7 +554,7 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if is_group && (function.return_mode != '' || expand) {
 		return g.failure(node, 'calls to target-specific declarations cannot be expanded')
 	}
-	container_result := function.result_type in [.array, .text]
+	container_result := function.result_type in [.array, .text, .opaque]
 	if function.result_type == .array && function.result_fixed < 0 {
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
@@ -571,6 +585,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 	} else if function.result_type == .record {
 		result = g.symbolic_record(function.result_record, 'result of ${function.name}')
+		contract.bindings['result'] = Binding{ value: result }
+	} else if function.result_type == .opaque {
+		result = Value{ typ: .opaque }
 		contract.bindings['result'] = Binding{ value: result }
 	} else if container_result {
 		// Calls to container-returning functions are never expanded.

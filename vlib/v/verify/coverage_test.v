@@ -55,10 +55,10 @@ fn shifted(r rune) rune { return `a` << 1 }
 }
 
 fn test_unmodeled_parameters_are_checked_until_they_are_read() ! {
-	program := generate_partial('opaque.v', 'fn scale(names []string, x i32) i32 { assert x < 1000; return x }
-fn forward(names []string, x i32) i32 { return scale(names, x) }
-fn reads(names []string) int { return names.len }
-fn rebuilds(x i32) i32 { return scale([]string{}, x) }
+	program := generate_partial('opaque.v', 'fn scale(names map[string]int, x i32) i32 { assert x < 1000; return x }
+fn forward(names map[string]int, x i32) i32 { return scale(names, x) }
+fn reads(names map[string]int) int { return names.len }
+fn rebuilds(x i32) i32 { return scale(map[string]int{}, x) }
 ', 64)!
 	assert program.functions == 2, program.skipped.str()
 	assert program.obligations.any(it.function_name == 'scale')

@@ -43,9 +43,10 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			}
 			fixed_length = int(length)
 		}
-		element := g.scalar(node, name[end + 1..])!
+		mut element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
 		if !element.is_integer() && element != .boolean {
-			return g.failure(node, 'only immutable arrays of scalar elements are supported')
+			// Elements of other types are opaque: the length is modeled.
+			element = .opaque
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
 	}
@@ -156,6 +157,7 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	if value.element_type == .opaque { return Value{ typ: .opaque } }
 	result := g.define(value.element_at(index_bits), value.element_type)
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
@@ -288,9 +290,9 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 		}
 		fixed_length = int(length)
 	}
-	element := g.scalar(node, name[end + 1..])!
+	element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
 	if !element.is_integer() && element != .boolean {
-		return g.failure(node, 'only arrays of scalar elements are supported')
+		return Scalar.opaque, fixed_length
 	}
 	return element, fixed_length
 }

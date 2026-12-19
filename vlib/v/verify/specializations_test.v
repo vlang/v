@@ -58,7 +58,7 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 	source := 'module client
 		import helpers as h
 		fn usage(x int) { assert h.identity[int](x) == x }
-		fn blocked() ?[]int { h.unused(); return none }'
+		fn blocked[A, B](a A, b B) { h.unused() }'
 	library := 'module helpers
 		pub fn identity[T](x T) T { assert x == x; return x }
 		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
