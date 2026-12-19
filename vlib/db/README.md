@@ -61,9 +61,10 @@ and `conn_max_lifetime` (zero disables expiration). The limits can also be chang
 `stats()` reports open, idle, in-use, and waiting connections. Negative count limits
 are normalized to zero.
 
-Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `new_pool`
-or `new_db`. The factory must support concurrent calls and return an independent physical
-connection each time. `Pool.acquire()` and `DB.acquire()` return fresh `Conn` handles;
+Implement `DriverFactory.connect() !&Driver` to use a third-party driver with `new_pool`,
+`new_db`, or the named registry described below. The factory must support concurrent calls
+and return an independent physical connection each time. `Pool.acquire()` and `DB.acquire()`
+return fresh `Conn` handles;
 `Conn.close()` returns the physical connection. A released handle remains invalid even
 when another caller acquires the same physical connection. Copies of a `Conn` share the same
 checkout: releasing any copy invalidates every copy and returns the physical connection once.
@@ -83,6 +84,39 @@ backend-specific pools retain their current APIs.
 
 Use a checked-out `Conn` to pin several statements to one session. The shared pool does
 not yet provide an ORM adapter or a pooled prepared-statement manager.
+
+## Driver registration and raw connections
+
+A third-party driver can register a named factory at runtime instead of being selected by
+`DriverKind`:
+
+```v ignore
+import db
+
+struct MyFactory {
+	config MyConfig
+}
+
+fn (factory MyFactory) connect() !&db.Driver {
+	return my_open(factory.config)!
+}
+
+db.register('mydb', MyFactory{ config: cfg })!
+mut database := db.open_named('mydb', max_open_conns: 4)!
+defer { database.close() or {} }
+database.exec('create table t (id integer)')!
+```
+
+`register(name, factory)` rejects empty and duplicate names. `open_named(name, cfg)`
+returns a pooled `&DB` and fails immediately for an unknown name; connection errors are
+reported when a connection is first acquired, exactly like `open_pooled`. The registry is
+process-global and guarded by a read/write mutex, so registration and lookup are safe from
+concurrent threads. Registered factories live for the whole process; there is no
+unregister. Register during startup unless you intentionally coordinate names at runtime.
+
+`open_direct(config)` is the explicit escape hatch for one raw, unpooled connection: it
+returns `&Driver` and is a thin alias for `open(config)`. Prefer `open_pooled` or
+`open_named` when a single pinned connection is not required.
 
 ## Shared transactions
 
