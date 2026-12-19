@@ -1,3 +1,4 @@
 /*.js
 !hybrid/main.js
+!container/main.js
 dist/

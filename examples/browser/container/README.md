@@ -1,0 +1,16 @@
+# browser container example
+
+Builds a WASI guest with V and runs it in a browser worker.
+
+```sh
+v run build.vsh
+v browser serve dist
+```
+
+The guest imports `browser.host_seed` from the worker, prints its value, and exits. The page
+shows stdout, the exit code, and a controlled stop.
+
+For a real OCI image, convert it to a WASI module with
+[container2wasm](https://github.com/container2wasm/container2wasm) first, then point
+`container_worker.js` at that module. The included runner is a WASI sandbox, not a full
+Linux kernel.

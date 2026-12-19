@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>V browser container</title>
+<style>
+body { font-family: system-ui, sans-serif; margin: 2rem; }
+pre { background: #111; color: #eee; padding: 1rem; border-radius: 6px; min-height: 6rem; }
+</style>
+</head>
+<body>
+<h1>V browser container</h1>
+<p>A WASI guest runs in a worker with a virtual filesystem and a browser host import.</p>
+<pre id="out"></pre>
+<script src="runtime.js"></script>
+<script src="main.js"></script>
+</body>
+</html>
