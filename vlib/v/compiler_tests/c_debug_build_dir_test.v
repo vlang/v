@@ -596,8 +596,8 @@ fn test_an_interrupt_of_the_compiler_alone_is_answered_when_the_c_compiler_is_ov
 	assert waiting, 'the second build did not reach the C compiler: ${build.stdout_slurp()} ${build.stderr_slurp()}'
 	assert os.read_file(os.join_path(set_aside, 'src.c'))! == first_c
 	// Another process must not take the live build for an interrupted one.
-	competing := os.exec([@VEXE, '-cg', '-cc', real_gcc, '-gc', 'none', '-nocache', '-o',
-		executable, source])
+	competing := os.exec([@VEXE, '-cg', '-cc', real_gcc, '-gc', 'none', '-nocache', '-o', executable,
+		source])
 	assert competing.exit_code != 0 && competing.output.contains('cannot lock'), competing.output
 	assert os.read_bytes(executable)! == first_executable
 	assert os.read_file(os.join_path(set_aside, 'src.c'))! == first_c
