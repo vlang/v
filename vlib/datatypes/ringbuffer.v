@@ -34,9 +34,9 @@ pub fn (mut rb RingBuffer[T]) pop() !T {
 		return error('Buffer is empty')
 	}
 	item := rb.content[rb.reader]
-	// A default fixed array clears references without allocating a new T object.
-	empty := [1]T{}
-	rb.content[rb.reader] = empty[0]
+	// Move the value out bitwise: zeroing the slot directly avoids the assignment
+	// freeing/dropping the old value, which `item` still shares (-autofree, -ownership).
+	unsafe { vmemset(&rb.content[rb.reader], 0, int(sizeof(T))) }
 	rb.move_reader()
 	return item
 }
