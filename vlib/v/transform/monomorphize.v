@@ -14170,7 +14170,10 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 	if shape.has(.dotted) { return clean }
 	// Resolve declaration IDs after numeric syntax and recursive type handling finish.
 	main_name := qualified_type(generic_main_module_id, clean)
-	if flat.source_type_query(clean).has(.generic_fn_name) {
+	// A main type spelled like a generic parameter (`T`, `P`) collides only
+	// with a parameter of that name declared in the specialization's module.
+	if flat.source_type_query(clean).has(.generic_fn_name)
+		&& t.module_declares_generic_param(module_name, clean) {
 		if info := t.structs[clean] {
 			if info.module in ['', 'main'] { return main_name }
 		}
@@ -14217,6 +14220,31 @@ fn (t &Transformer) lock_colliding_main_generic_type_text(typ_id u32, module_nam
 		return main_name
 	}
 	return clean
+}
+
+// module_declares_generic_param reports whether a generic function, method,
+// struct, sum type, interface or alias of `module_name` declares a type
+// parameter spelled `name_id`. Without a checker it answers true, keeping the lock.
+fn (t &Transformer) module_declares_generic_param(module_name string, name_id u32) bool {
+	if isnil(t.tc) { return true }
+	prefix := module_name + '.'
+	for name, params in t.tc.fn_generic_params {
+		if name_id in params && name.starts_with(prefix) { return true }
+	}
+	module_id := source_type_id(module_name)
+	return type_params_declare_in_module(t.tc.struct_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.sum_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.interface_generic_params, module_id, name_id)
+		|| type_params_declare_in_module(t.tc.type_alias_generic_params, module_id, name_id)
+}
+
+// type_params_declare_in_module reports whether a declaration of module
+// `module_id` in `table` (declaration -> type parameters) declares `name_id`.
+fn type_params_declare_in_module(table map[u32][]u32, module_id u32, name_id u32) bool {
+	for decl, params in table {
+		if name_id in params && source_type_syntax(decl).qualifier() == module_id { return true }
+	}
+	return false
 }
 
 fn (t &Transformer) lock_colliding_main_generic_type_text_bytes(typ string, module_name string) string {
