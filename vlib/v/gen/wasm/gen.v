@@ -675,6 +675,13 @@ fn wasm_type_is_map(typ types.Type) bool {
 	}
 }
 
+const wasm_param_array_types = [flat.source_type_id('[]int'), flat.source_type_id('[]i8'),
+	flat.source_type_id('[]i16'), flat.source_type_id('[]i32'), flat.source_type_id('[]i64'),
+	flat.source_type_id('[]u8'), flat.source_type_id('[]u16'), flat.source_type_id('[]u32'),
+	flat.source_type_id('[]u64'), flat.source_type_id('[]isize'), flat.source_type_id('[]uint'),
+	flat.source_type_id('[]f32'), flat.source_type_id('[]f64'), flat.source_type_id('[]bool'),
+	flat.source_type_id('[]char'), flat.source_type_id('[]rune'), flat.source_type_id('[]string')]
+
 fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) bool {
 	if depth > 8 {
 		return false
@@ -698,6 +705,12 @@ fn wasm_aggregate_param_ok(tc &types.TypeChecker, typ types.Type, depth int) boo
 		}
 		types.Pointer {
 			return wasm_aggregate_param_ok(tc, typ.base_type, depth + 1)
+		}
+		// A dynamic array is a runtime header struct passed by pointer like any
+		// other aggregate. Only the single-dimension primitive element types
+		// that the driver admits for array literals lower in this backend.
+		types.Array {
+			return typ.source_type_id() in wasm_param_array_types
 		}
 		// A map is a runtime struct passed by pointer like any other aggregate.
 		// It lowers when its key is a scalar or a string, the keys the shared

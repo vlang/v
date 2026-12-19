@@ -48,6 +48,32 @@ struct Bag {
 	xs []int
 }
 
+fn bag_first(b Bag) int {
+	return b.xs[0]
+}
+
+fn bag_make(n int) Bag {
+	return Bag{
+		xs: [n, n + 1, n + 2]
+	}
+}
+
+fn bag_sum(b Bag) int {
+	mut s := 0
+	for x in b.xs {
+		s += x
+	}
+	return s
+}
+
+fn ints_last(xs []int) int {
+	return xs[xs.len - 1]
+}
+
+fn ints_make(n int) []int {
+	return [n, n * 2]
+}
+
 fn fib(n int) int {
 	if n < 2 {
 		return n
@@ -157,6 +183,10 @@ fn main() {
 		xs: [4, 5, 6]
 	}
 	println("tour bag=\${bag.xs[1]}")
+	made_bag := bag_make(7)
+	println("tour bag fn=\${bag_first(bag)} \${made_bag.xs[2]} \${bag_sum(made_bag)} \${made_bag.xs.len}")
+	made_ints := ints_make(6)
+	println("tour array fn=\${ints_last(bag.xs)} \${ints_last(made_ints)} \${made_ints.len}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -179,6 +209,8 @@ const tour_expected = [
 	'tour sumtype field=12',
 	'tour tuple=3 2',
 	'tour bag=5',
+	'tour bag fn=4 9 24 3',
+	'tour array fn=6 12 2',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]
