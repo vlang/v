@@ -19617,7 +19617,7 @@ fn (tc &TypeChecker) ownership_string_range_is_borrowed(id flat.NodeId) bool {
 	}
 }
 
-fn (tc &TypeChecker) ownership_expr_is_owned_string_range(id flat.NodeId) bool {
+pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(id flat.NodeId) bool {
 	clean_id := tc.ownership_unwrap_expr(id)
 	if !tc.valid_node_id(clean_id) {
 		return false

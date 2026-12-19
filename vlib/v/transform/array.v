@@ -1448,6 +1448,8 @@ fn (mut t Transformer) finish_bulk_append(operand AppendOperand, rhs NodeId, rhs
 
 fn (mut t Transformer) prepare_insert_element(source NodeId, expr NodeId, elem_type u32) NodeId {
 	value := t.coerce_transformed_expr_to_type(expr, source, elem_type)
+	// `s[a..b]` is a new string (substr allocates), so the array owns it.
+	if !isnil(t.tc) && t.tc.ownership_expr_is_owned_string_range(source) { return value }
 	cloned := t.clone_borrowed_array_append_value(source, value, elem_type)
 	if cloned != value { return cloned }
 	return t.clone_borrowed_storage_projection(source, value, elem_type)

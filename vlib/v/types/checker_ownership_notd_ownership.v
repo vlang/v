@@ -312,3 +312,8 @@ pub fn (mut tc TypeChecker) ownership_temporary_projection_root(_ flat.NodeId, _
 pub fn (mut tc TypeChecker) ownership_independent_call_result(_ flat.NodeId) bool {
 	return false
 }
+
+// ownership_expr_is_owned_string_range requires ownership analysis.
+pub fn (tc &TypeChecker) ownership_expr_is_owned_string_range(_ flat.NodeId) bool {
+	return false
+}
