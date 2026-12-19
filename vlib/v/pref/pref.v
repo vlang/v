@@ -45,6 +45,10 @@ pub mut:
 	user_defines        []string
 	compile_values      map[string]string
 	backend             string = 'c'
+	// ext_backend_command is the program of `-b ext:<command>`. The C backend
+	// still generates the C; the program replaces the final C compile/link step.
+	// It is one executable path, never a shell command line.
+	ext_backend_command string
 	// fastc_native_bridge selects separate native ownership for executable output.
 	fastc_native_bridge bool
 	ccompiler           string = 'gcc'
