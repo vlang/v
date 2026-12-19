@@ -464,7 +464,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		target = g.method_targets[int(g.a.child(node, 0))] or {
 			if callee.value == 'clone' && node.children_count == 1 && callee.children_count == 1 {
 				value := g.expression(g.a.child(callee, 0), mut state)!
-				if value.typ == .array && value.fixed_length < 0 { return value }
+				if value.typ == .array && value.fixed_length < 0 && !g.alias_defines_method('clone') {
+					return value
+				}
 			}
 			if method := g.abstract_methods[int(g.a.child(node, 0))] {
 				return g.abstract_method_call(node, callee, method, named || worker, mut state)
@@ -598,6 +600,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 				}
 			}
 		}
+		if g.callee_writes_shared(target) {
+			g.call_effects(node, argument_ids, mut state)!
+		}
 		return value
 	}
 	for clause_id in function.requires {
@@ -675,7 +680,23 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			value:  g.havoc_value(name, state.bindings[name].value, mut state)
 		}
 	}
+	if g.callee_writes_shared(target) {
+		g.call_effects(node, argument_ids, mut state)!
+	}
 	return result
+}
+
+// callee_writes_shared reports whether a checked callee, or any declaration of
+// a target-specific group, can write memory it shares with its caller, such as
+// an array argument's buffer that it hands to C. A summary that is not known
+// yet, as for a recursive call, counts as writing.
+fn (g &Generator) callee_writes_shared(target string) bool {
+	names := g.override_groups[target] or { [target] }
+	for name in names {
+		writes := g.writes_shared[name] or { return true }
+		if writes { return true }
+	}
+	return false
 }
 
 // mut_argument resolves the caller variable passed to a `mut` parameter. Only

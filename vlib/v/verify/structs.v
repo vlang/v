@@ -40,7 +40,9 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
 			if node.kind == .type_decl && node.children_count == 0 && node.typ_text() != '' {
-				g.aliases[qualified_function(g.modules[file.value], node.value)] = node.typ_text()
+				key := qualified_function(g.modules[file.value], node.value)
+				g.aliases[key] = node.typ_text()
+				g.alias_nodes[key] = id
 			}
 		}
 	}
@@ -297,6 +299,8 @@ fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 }
 
 fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
+	// An unmodeled destination forgets the value, which is always sound.
+	if target == .opaque { return Value{ typ: .opaque } }
 	if target == .record && record_name in g.interfaces {
 		g.check_interface(node, value, record_name)!
 		return Value{ ...value, record_name: record_name, interface_name: record_name }

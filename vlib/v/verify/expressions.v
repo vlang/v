@@ -197,6 +197,8 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.string_literal { return g.string_literal(node) }
 		.enum_val { return g.enum_member(node, g.expected_enum) }
 		.string_interp { return g.string_interpolation(node, mut state) }
+		// A `nil` pointer can be passed on, like any other unmodeled value.
+		.nil_literal { return Value{ typ: .opaque, type_name: 'voidptr' } }
 		.block {
 			if node.value == 'unsafe' && node.children_count > 0 {
 				return g.unsafe_value(node, mut state)
