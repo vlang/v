@@ -43,6 +43,7 @@ carries no 2026-only fields, and vice versa.
 | Stateless operation (no handshake, per-request `_meta`)          | ✅ 2026-07-28      |
 | `subscriptions/listen`                                           | ✅ 2026-07-28      |
 | Skills extension (`skills/list`, `skills/get`, `resources/directory/read`) | ✅ 2026-07-28 |
+| MCP Apps extension (`ui://` views, `_meta.ui` metadata)          | ✅ (extension)     |
 | Multi Round-Trip Requests (MRTR, `resultType: input_required`)   | ✅ 2026-07-28      |
 | `resultType` on every result                                     | ✅ 2026-07-28      |
 | CacheableResult `ttlMs` / `cacheScope`                           | ✅ 2026-07-28      |
@@ -419,6 +420,63 @@ requests, and `cancel_task(task_id)` asks for cancellation.
 `notifications/tasks` is opt-in through `subscriptions/listen`: name the task
 ids in `SubscriptionFilter.task_ids` (wire field `taskIds`) and every status
 change is pushed with the full task state.
+
+## MCP Apps extension
+
+The [MCP Apps extension][apps-ext] attaches interactive HTML views to tools.
+A tool points at a view with `_meta.ui.resourceUri`; the view is a `ui://`
+resource whose content type is `text/html;profile=mcp-app`.
+
+[apps-ext]: https://github.com/modelcontextprotocol/ext-apps
+
+Turn the extension capability on with `enable_ui`:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'apps-demo', version: '0.1.0', enable_ui: true)
+```
+
+`add_ui_resource` registers a view, forces the HTML MIME type and stores its
+CSP and permissions under `_meta.ui`:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'apps-demo', version: '0.1.0', enable_ui: true)
+server.add_ui_resource(mcp.Resource{
+	uri:  'ui://apps-demo/weather'
+	name: 'weather dashboard'
+}, mcp.UiResourceMeta{
+	csp:            mcp.UiCsp{
+		connect_domains: ['https://api.openweathermap.org']
+	}
+	prefers_border: true
+}, fn (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+	return mcp.ui_html_result(uri, '<!DOCTYPE html><html></html>', mcp.UiResourceMeta{})
+})!
+```
+
+Link a tool to the view with `attach_ui_meta`, which writes
+`_meta.ui.resourceUri` (and optionally `visibility`):
+
+```v oksyntax
+import mcp
+
+fn weather(mut server mcp.Server) ! {
+	mut tool := mcp.Tool{
+		name: 'get_weather'
+	}
+	tool.attach_ui_meta(mcp.new_ui_tool_meta('ui://apps-demo/weather'))
+	server.add_tool(tool, fn (_ mcp.Context, _ string) !mcp.ToolResult {
+		return mcp.tool_text_result('sunny')
+	})!
+}
+```
+
+The `ui/*` message types (`UiInitializeParams`, `UiInitializeResult`,
+`UiHostContext`, `UiMessageParams`, ...) and the `ui_method_*` constants
+describe the host/view channel that runs beside the MCP transport.
 
 ## Resource templates with handlers
 
