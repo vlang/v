@@ -1833,7 +1833,17 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 					if elem_is_string {
 						elems << t.make_string_literal(comptime_attr_unquote(p))
 					} else if elem_is_int {
-						elems << t.make_int_literal_typed(p, elem_type_id)
+						// Keep the sign separate so the backend sees the magnitude's
+						// radix prefix and can lower wide integer casts correctly.
+						negative := p.starts_with('-')
+						magnitude := if negative { p[1..] } else { p }
+						digits := t.make_int_literal_typed(magnitude, flat.source_type_int)
+						value := if negative { t.make_prefix(.minus, digits) } else { digits }
+						elems << if elem_type_id == flat.source_type_int {
+							value
+						} else {
+							t.cast_to(elem_type_id, value)
+						}
 					} else if elem_is_bool {
 						elems << t.make_bool_literal(p == 'true')
 					} else if elem_is_enum {
@@ -6570,6 +6580,13 @@ fn comptime_cond_unescape(value string) string {
 			for i < value.len && value[i] in [` `, `\t`] {
 				i++
 			}
+			continue
+		}
+		if i + 3 < value.len && next >= `0` && next <= `7` && value[i + 2] >= `0`
+			&& value[i + 2] <= `7` && value[i + 3] >= `0` && value[i + 3] <= `7` {
+			octal := int(next - `0`) * 64 + int(value[i + 2] - `0`) * 8 + int(value[i + 3] - `0`)
+			out.write_u8(u8(octal))
+			i += 4
 			continue
 		}
 		if next == `x` && i + 3 < value.len {

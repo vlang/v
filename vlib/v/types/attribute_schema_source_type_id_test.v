@@ -56,6 +56,22 @@ fn test_attribute_schema_field_ids_keep_alias_and_wrapper_classification() {
 	}
 }
 
+fn test_attribute_array_integer_bounds() {
+	signed := IntegerTypeRange{
+		bits: 128
+	}
+	unsigned := IntegerTypeRange{
+		bits:        128
+		is_unsigned: true
+	}
+	assert !attribute_integer_outside_range('9223372036854775808', signed)
+	assert !attribute_integer_outside_range('-170141183460469231731687303715884105728', signed)
+	assert attribute_integer_outside_range('170141183460469231731687303715884105728', signed)
+	assert !attribute_integer_outside_range('0x10000000000000000', unsigned)
+	assert attribute_integer_outside_range('0x100000000000000000000000000000000', unsigned)
+	assert attribute_integer_outside_range('-1', unsigned)
+}
+
 fn test_attribute_schema_enum_id_keeps_written_module_and_short_lookup_order() {
 	mut a := flat.FlatAst.new()
 	written := a.add_val(.enum_decl, 'declared.Method')

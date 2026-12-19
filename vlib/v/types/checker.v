@@ -19946,7 +19946,7 @@ fn (mut tc TypeChecker) check_attribute_arg_value(node_id flat.NodeId, schema At
 						continue
 					}
 					if bounds := integer_type_range(elem) {
-						if integer_literal_outside_range(item.replace('_', ''), bounds) {
+						if attribute_integer_outside_range(item.replace('_', ''), bounds) {
 							tc.record_error_at(.assignment_mismatch, 'value `${item}` is outside the range of `${bounds.name_text()}` in attribute array', node_id, pos)
 						}
 					}
@@ -19956,6 +19956,30 @@ fn (mut tc TypeChecker) check_attribute_arg_value(node_id flat.NodeId, schema At
 			}
 		}
 	}
+}
+
+// The standard range helper parses up to 64 bits. Compare wider literals
+// using the same decimal magnitudes as integer cast checking.
+fn attribute_integer_outside_range(literal string, bounds IntegerTypeRange) bool {
+	if bounds.bits <= 64 {
+		return integer_literal_outside_range(literal, bounds)
+	}
+	negative := literal.starts_with('-')
+	if negative && bounds.is_unsigned {
+		return true
+	}
+	magnitude := integer_literal_magnitude(literal) or { return true }
+	digits := decimal_magnitude_of_base(magnitude, integer_literal_radix(magnitude)) or {
+		return true
+	}
+	limit := if bounds.is_unsigned {
+		'340282366920938463463374607431768211455'
+	} else if negative {
+		'170141183460469231731687303715884105728'
+	} else {
+		'170141183460469231731687303715884105727'
+	}
+	return decimal_magnitude_exceeds(digits, limit)
 }
 
 // attribute_kind_word phrases an expected argument kind for diagnostics.

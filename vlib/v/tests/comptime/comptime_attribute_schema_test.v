@@ -552,20 +552,19 @@ struct TestArraySchema {
 	nums  []int
 }
 
-@[TestArraySchema(paths: ['/a', '/b'], nums: [1, 2, 3])]
+@[TestArraySchema(paths: ['/a', '/b', '\101'], nums: [1, -010, -0o10])]
 fn test_array_schema_fn() {}
 
 fn test_attribute_schema_array_values() {
+	mut seen := false
 	$for attr in test_array_schema_fn.attributes {
 		$if attr is TestArraySchema {
-			assert attr.paths.len == 2
-			assert attr.paths[0] == '/a'
-			assert attr.paths[1] == '/b'
-			assert attr.nums.len == 3
-			assert attr.nums[0] == 1
-			assert attr.nums[2] == 3
+			assert attr.paths == ['/a', '/b', 'A']
+			assert attr.nums == [1, -10, -8]
+			seen = true
 		}
 	}
+	assert seen
 }
 
 enum TestArrayEdgeMode {
