@@ -1798,20 +1798,30 @@ fn (qb &QueryBuilder[T]) v_sql_upsert_conflict_groups() [][]string {
 // Uses batch INSERT for efficiency when inserting multiple records.
 pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	mut qb := unsafe { qb_ }
+	_ = qb.insert_many_values(values)!
+	return qb
+}
+
+// insert_many_values inserts `values` and returns the primary key of the last one.
+// It uses one batch INSERT when the records have no serial/default fields that
+// need per-row handling, and falls back to one insert per record otherwise.
+fn (qb_ &QueryBuilder[T]) insert_many_values(values []T) !Primitive {
+	mut qb := unsafe { qb_ }
 	defer {
 		qb.reset()
 	}
 	qb.prepare()!
 	if values.len == 0 {
-		return error('${@FN}(): `insert` need at least one record')
+		return error('insert_many(): `insert` need at least one record')
 	}
 	mut batch := qb.fill_insert_data_with_fields(values[0], []string{})!
 	batch.batch_rows = values.len
+	mut key := Primitive(Null{})
 	if batch.auto_fields.len > 0 {
 		for value in values {
-			_ = qb.insert_value_with_fields(value, []string{})!
+			key = qb.insert_value_with_fields(value, []string{})!
 		}
-		return qb
+		return key
 	}
 	for i in 1 .. values.len {
 		next := qb.fill_insert_data_with_fields(values[i], []string{})!
@@ -1822,10 +1832,10 @@ pub fn (qb_ &QueryBuilder[T]) insert_many[T](values []T) !&QueryBuilder[T] {
 	qb.conn.insert(qb.config.table, batch)!
 	for value in values {
 		data := fill_data_with_struct[T](value, qb.meta)
-		key := qb.inserted_primary_value(value, data)
+		key = qb.inserted_primary_value(value, data)
 		qb.insert_child_relations(value, key, []string{})!
 	}
-	return qb
+	return key
 }
 
 // save updates mapped fields except sql_insert_only fields, using the primary key or `id`.
@@ -2390,12 +2400,20 @@ fn insert_optional_relation_one[U](mut conn Connection, value ?U, initialized_fi
 }
 
 fn insert_relation_array[U](mut conn Connection, values []U, key Primitive, fkey string) ! {
+	if values.len == 0 {
+		return
+	}
 	field_key := primitive_for_field[U](key, fkey)
+	mut children := []U{cap: values.len}
 	for value in values {
 		mut child := value
 		set_field_from_primitive[U](mut child, fkey, field_key)
-		_ = insert_relation_one[U](mut conn, child, []string{})!
+		children << child
 	}
+	// insert_many_values batches the children into one INSERT when they have no
+	// serial/default fields that need per-row handling, and falls back per row otherwise.
+	mut qb := new_query_internal[U](conn)
+	_ = qb.insert_many_values(children)!
 }
 
 fn insert_optional_relation_array_values[U](mut conn Connection, values ?[]U, key Primitive, fkey string) ! {
@@ -2465,6 +2483,39 @@ fn (qb &QueryBuilder[T]) insert_child_relations(value T, key Primitive, initiali
 fn (qb_ &QueryBuilder[T]) insert_value_with_fields(value T, initialized_fields []string) !Primitive {
 	mut qb := unsafe { qb_ }
 	qb.prepare()!
+	mut conn := qb.conn
+	if conn is TransactionalConnection {
+		mut tx_conn := conn as TransactionalConnection
+		// The parent row and all child rows share one transaction: a failing
+		// child cannot leave an orphan parent behind, and the whole tree pays
+		// for one commit instead of one per statement.
+		// A `Tx` is not a `TransactionalConnection`, so an insert that already
+		// runs inside `sql tx { ... }` keeps using the caller's transaction.
+		mut tx := begin(mut tx_conn)!
+		original_conn := qb.conn
+		qb.conn = tx
+		key := qb.insert_value_with_fields_unwrapped(value, initialized_fields) or {
+			qb.conn = original_conn
+			tx.rollback() or {}
+			return err
+		}
+		qb.conn = original_conn
+		tx.commit() or {
+			commit_err := err
+			if tx.is_active() {
+				tx.rollback() or {}
+			}
+			return commit_err
+		}
+		return key
+	}
+	return qb.insert_value_with_fields_unwrapped(value, initialized_fields)!
+}
+
+// insert_value_with_fields_unwrapped inserts a parent row and its child rows
+// without opening a transaction of its own.
+fn (qb_ &QueryBuilder[T]) insert_value_with_fields_unwrapped(value T, initialized_fields []string) !Primitive {
+	mut qb := unsafe { qb_ }
 	data := qb.fill_insert_data_with_fields(value, initialized_fields)!
 	qb.conn.insert(qb.config.table, data)!
 	key := qb.inserted_primary_value(value, data)
