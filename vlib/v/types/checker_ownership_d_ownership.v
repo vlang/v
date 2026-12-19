@@ -14311,8 +14311,8 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 }
 
 // ownership_unwrapped_call_returns_uncopied_param reports whether the `!`, `?` or `or {}`
-// source `id` is an -autofree call that can return an argument the caller does not own,
-// when the success type has a custom free() but no clone(), so it cannot get a copy.
+// source `id` is an -autofree call that can return one of its arguments, when the
+// success type has a custom free() but no clone(), so it cannot get a copy.
 fn (mut tc TypeChecker) ownership_unwrapped_call_returns_uncopied_param(id flat.NodeId) bool {
 	if !tc.autofree_mode {
 		return false
@@ -14332,11 +14332,12 @@ fn (mut tc TypeChecker) ownership_unwrapped_call_returns_uncopied_param(id flat.
 		&& tc.ownership_borrowed_copy_missing_clone(call_id, typ) == none {
 		return false
 	}
+	// Any argument the call can return keeps the local a borrow: an owned local of the
+	// caller still frees its own storage, and a nested call or other expression may
+	// return storage the caller does not own.
 	node := tc.a.nodes[int(call_id)]
 	for param_idx in params {
-		arg_id := tc.ownership_call_arg_for_return_param(call_id, node, param_idx) or { continue }
-		arg_name := tc.ownership_expr_ident_name(arg_id)
-		if arg_name.len > 0 && arg_name !in tc.ownership_state().owned_vars {
+		if _ := tc.ownership_call_arg_for_return_param(call_id, node, param_idx) {
 			return true
 		}
 	}
