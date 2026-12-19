@@ -12389,9 +12389,16 @@ fn (g &FlatGen) is_current_test_fn() bool {
 	return g.cur_fn_name.starts_with('test_') && g.test_files.len > 0
 }
 
+// is_current_option_test_fn reports whether the current fn is an Option-returning
+// `test_*` fn declared in one of the test files. Same-named fns in imported modules
+// may be built as separate objects without the harness-only propagation globals.
 fn (g &FlatGen) is_current_option_test_fn() bool {
-	return g.test_files.len > 0 && g.cur_fn_name.starts_with('test_')
-		&& g.cur_fn_ret is types.OptionType
+	if g.test_files.len == 0 || !g.cur_fn_name.starts_with('test_')
+		|| g.cur_fn_ret !is types.OptionType {
+		return false
+	}
+	return g.test_files[g.cur_fn_source_file]
+		|| g.test_files[g.a.real_source_path(g.cur_fn_source_file)]
 }
 
 fn (mut g FlatGen) gen_test_propagation_failure(node flat.Node, is_result bool) {

@@ -199,6 +199,43 @@ fn test_catches_recursive_failure() ? {
 	assert !filtered.output.contains('filtered result sentinel'), filtered.output
 }
 
+fn test_v_option_test_marker_skips_imported_module_test_fns() {
+	root := write_project('option_marker_module', {
+		'mymod/mymod.v': 'module mymod
+
+fn helper() ?int {
+	return none
+}
+
+pub fn test_thing() ? {
+	x := helper()?
+	assert x == 1
+}
+'
+		'b_test.v':      'import mymod
+
+fn test_a() {
+	mymod.test_thing() or { return }
+	assert false
+}
+'
+	})
+	c_path := os.join_path(root, 'out.c')
+	gen := run_harness_compiler(v_bin, [os.join_path(root, 'b_test.v'), '-o', c_path])
+	assert gen.exit_code == 0, gen.output
+	c_code := os.read_file(c_path) or { panic(err) }
+	fn_start := c_code.index('mymod__test_thing(void) {') or {
+		panic('missing mymod__test_thing definition')
+	}
+	fn_end := c_code.index_after('\n}', fn_start) or { c_code.len }
+	assert !c_code[fn_start..fn_end].contains('__v_test_option_propagation'), c_code[fn_start..fn_end]
+	// `v test` with an external C compiler builds `mymod` as a separate cached object,
+	// which does not see the harness-only propagation globals.
+	run := run_harness_compiler(v_bin, ['-cc', 'cc', 'test', root])
+	assert run.exit_code == 0, run.output
+	assert run.output.contains('1 passed, 1 total'), run.output
+}
+
 fn test_v_test_file_harness_measures_stats_durations() {
 	run_only := os.getenv('VTEST_ONLY_FN')
 	os.unsetenv('VTEST_ONLY_FN')
