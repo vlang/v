@@ -634,9 +634,27 @@ fn (tc &TypeChecker) ownership_decl_parameter_does_not_escape(declaration flat.N
 	return has_body
 }
 
+// ownership_param_value_has_nothing_to_free reports a value that a drop does not
+// free and that has no pointer to storage of the argument.
+fn (tc &TypeChecker) ownership_param_value_has_nothing_to_free(typ Type) bool {
+	return match unalias_type(typ) {
+		Primitive, Char, Rune, Enum { true }
+		Struct, FnType { !tc.ownership_type_requires_destruction(typ) }
+		else { false }
+	}
+}
+
 fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter string, param_type Type) ?Type {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind == .ident && node.value == parameter { return param_type }
+	// An element of an array of the parameter, such as `p.items[i]`.
+	if node.kind == .index && node.children_count == 2 {
+		base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
+		if base is Array {
+			return *base.elem_type
+		}
+		return none
+	}
 	if node.kind != .selector || node.children_count != 1 { return none }
 	base := unalias_type(tc.ownership_param_projection_type(tc.a.child(node, 0), parameter, param_type) or { return none })
 	if base is Struct {
@@ -649,6 +667,34 @@ fn (tc &TypeChecker) ownership_param_projection_type(id flat.NodeId, parameter s
 	return none
 }
 
+// ownership_param_strings_map_clone reports `p.f.map(it.clone())`, where `p.f` is a
+// `[]string` of the parameter. The result is a new array of new strings, so it
+// shares no storage with the parameter.
+fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee flat.Node, parameter string, param_type Type) bool {
+	if node.children_count != 2 || callee.kind != .selector || callee.value != 'map'
+		|| callee.children_count != 1 {
+		return false
+	}
+	typ := tc.ownership_param_projection_type(tc.a.child(&callee, 0), parameter, param_type) or {
+		return false
+	}
+	clean := unalias_type(typ)
+	if clean !is Array || unalias_type(*(clean as Array).elem_type) !is String {
+		return false
+	}
+	arg := tc.a.node(tc.ownership_unwrap_expr(tc.a.child(&node, 1)))
+	if arg.kind != .call || arg.children_count != 1 {
+		return false
+	}
+	clone := tc.a.child_node(arg, 0)
+	if clone.kind != .selector || clone.value != 'clone' || clone.children_count != 1 {
+		return false
+	}
+	it := tc.a.child_node(clone, 0)
+	return it.kind == .ident && it.value == 'it'
+		&& tc.ownership_fn_declared_in_builtin('string.clone')
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -657,7 +703,33 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 			if tc.ownership_independent_clone(id, typ) {
 				return true
 			}
+			// A value that a drop does not free (a scalar, a struct that owns
+			// nothing, or a function value) shares nothing with the argument when
+			// it is copied.
+			if tc.ownership_param_value_has_nothing_to_free(typ) {
+				return true
+			}
 		}
+	}
+	// A map lookup `m[key]` only reads its key, so the parameter does not escape
+	// through the key. The map itself must not come from the parameter.
+	if node.kind == .index && node.children_count == 2 {
+		base_id := tc.a.child(node, 0)
+		if unalias_type(tc.resolve_type(base_id)) is Map
+			&& !tc.ownership_expr_mentions_name(base_id, parameter) {
+			if typ := tc.ownership_param_projection_type(tc.a.child(node, 1), parameter, param_type) {
+				if unalias_type(typ) is String || tc.ownership_param_value_has_nothing_to_free(typ) {
+					return true
+				}
+			}
+		}
+	}
+	// `&T{...}` puts a new struct on the heap. It keeps only what its fields
+	// keep, as `T{...}` does.
+	if node.kind == .prefix && node.op == .amp && node.children_count == 1
+		&& tc.a.child_node(node, 0).kind == .struct_init {
+		return tc.ownership_param_does_not_escape(tc.a.child(node, 0), parameter, param_type,
+			depth)
 	}
 	if node.kind in [.fn_literal, .lambda_expr, .spawn_expr, .asm_stmt, .sql_expr]
 		|| (node.kind == .prefix && node.op == .amp) {
@@ -686,6 +758,9 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
+		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type) {
+			return true
+		}
 		mut receiver := flat.empty_node
 		if node.children_count == 1 && callee.kind == .selector && callee.value == 'clone'
 			&& callee.children_count == 1 {
