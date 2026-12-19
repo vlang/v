@@ -362,7 +362,7 @@ const memory_fallback_may_write = 1
 // record_memory_fallback notes a memory-pass bail-out once per function and
 // reason, so a large function cannot flood the log.
 fn record_memory_fallback(mut m ssa.Module, fi int, kind int, mut reported []bool) {
-	if reported[kind] {
+	if !m.fallbacks.enabled || reported[kind] {
 		return
 	}
 	reported[kind] = true

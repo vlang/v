@@ -6,6 +6,7 @@ import v.ssa
 // struct, which mem2reg deliberately leaves in memory.
 fn build_struct_alloca_sample() &ssa.Module {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	i32_t := m.type_store.get_int(32)
 	struct_t := m.type_store.register(ssa.Type{
 		kind:        .struct_t
@@ -29,6 +30,7 @@ fn build_struct_alloca_sample() &ssa.Module {
 // promotable, so no pass has anything to bail out on.
 fn build_promotable_sample() &ssa.Module {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	i32_t := m.type_store.get_int(32)
 	ptr_t := m.type_store.get_ptr(i32_t)
 	fid := m.new_function('g', i32_t)
@@ -67,8 +69,24 @@ fn test_clean_function_records_no_fallback() {
 	assert m.fallbacks.entries.len == 0
 }
 
-fn test_fallback_str_and_summary() {
+// Without -stats / -v the driver leaves the log disabled, so the passes
+// record nothing and build no entries.
+fn test_disabled_log_records_nothing() {
+	mut m := build_struct_alloca_sample()
+	m.fallbacks.enabled = false
+	optimize_with_options(mut m, OptimizeOptions{
+		mem2reg: true
+	})
+	assert m.fallbacks.entries.len == 0
 	mut log := ssa.FallbackLog{}
+	log.record('inline', 'budget', 'g', '', 0)
+	assert log.entries.len == 0
+}
+
+fn test_fallback_str_and_summary() {
+	mut log := ssa.FallbackLog{
+		enabled: true
+	}
 	log.record('mem2reg', 'alloca has non-instruction user', 'f', 'a.v', 12)
 	log.record('inline', 'budget', 'g', '', 0)
 	log.record('inline', 'not inlinable', 'h', '', 0)
@@ -92,6 +110,7 @@ fn has_fallback(m &ssa.Module, pass string, reason string, fn_name string) bool 
 // only reached through a constant field GEP, or escapes into a call.
 fn build_struct_field_sample(escape bool) &ssa.Module {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	m.target = ssa.TargetData{
 		arch: 'arm64'
 	}
@@ -142,6 +161,7 @@ fn test_arm64_escaping_struct_records_mem2reg_fallback() {
 
 fn test_noinline_callee_records_inline_fallback() {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	i64_t := m.type_store.get_int(64)
 	helper := m.new_function('main.helper', i64_t)
 	helper_entry := m.add_block(helper, 'entry')
@@ -158,6 +178,7 @@ fn test_noinline_callee_records_inline_fallback() {
 
 fn test_inlinable_callee_has_no_reason() {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	i64_t := m.type_store.get_int(64)
 	helper := m.new_function('main.helper', i64_t)
 	helper_entry := m.add_block(helper, 'entry')
@@ -171,6 +192,7 @@ fn test_inlinable_callee_has_no_reason() {
 // memory pass forgets what it knew and records it once per function.
 fn test_call_after_store_records_memory_fallback_once() {
 	mut m := ssa.Module.new()
+	m.fallbacks.enabled = true
 	i64_t := m.type_store.get_int(64)
 	ptr_t := m.type_store.get_ptr(i64_t)
 	other := m.new_function('main.other', 0)

@@ -22,9 +22,12 @@ pub fn (f Fallback) str() string {
 	return '${s}: ${f.reason}'
 }
 
-// FallbackLog collects the fallbacks of one optimization run.
+// FallbackLog collects the fallbacks of one optimization run. Recording is
+// off by default so builds that do not print the report pay nothing for it;
+// the driver sets `enabled` for -stats / -v.
 pub struct FallbackLog {
 pub mut:
+	enabled bool
 	entries []Fallback
 }
 
@@ -32,7 +35,11 @@ pub mut:
 // short explanation of why it bailed out, and fn_name the SSA function it was
 // working on. file and line are optional source location hints (0/'' when the
 // SSA instruction carries no usable position).
+// Nothing is recorded unless the log is enabled.
 pub fn (mut l FallbackLog) record(pass string, reason string, fn_name string, file string, line int) {
+	if !l.enabled {
+		return
+	}
 	l.entries << Fallback{
 		pass:    pass
 		reason:  reason

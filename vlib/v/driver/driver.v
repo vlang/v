@@ -18229,10 +18229,17 @@ pub fn run(args []string) {
 	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
 	// They are copied to plain data here because v.ssa is only imported when the
 	// SSA-consuming backends are compiled in.
+	// The log is only recorded when it will be printed, and only builds that
+	// ran the SSA optimizer print a report.
+	report_native_fallbacks := show_test_stats || verbose
+	mut native_optimizer_ran := false
 	mut native_fallback_lines := []string{}
 	mut native_fallback_counts := map[string]int{}
 	defer {
-		print_native_fallbacks(native_fallback_lines, native_fallback_counts, show_test_stats, verbose)
+		if native_optimizer_ran {
+			print_native_fallbacks(native_fallback_lines, native_fallback_counts, show_test_stats,
+				verbose)
+		}
 	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
@@ -18259,9 +18266,13 @@ pub fn run(args []string) {
 			b.step('ssa build')
 			if is_prod {
 				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
-				record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-					native_fallback_counts)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			}
 			m.release_codegen_analysis_metadata()
@@ -18358,9 +18369,13 @@ pub fn run(args []string) {
 
 			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
 			if run_ssa_optimizer {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
-				record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-					native_fallback_counts)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			} else if is_prod && verbose {
 				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
@@ -18636,9 +18651,13 @@ pub fn run(args []string) {
 			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
 
 			if is_prod {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
-				record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
-					native_fallback_counts)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 				b.metric('SSA values after optimize', m.values.len, 'values')
 				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
