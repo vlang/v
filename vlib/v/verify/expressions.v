@@ -155,7 +155,16 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return result
 			}
 			right := g.expression(g.a.child(node, 1), mut state)!
-			return g.binary(node, node.op, left, right, mut state)
+			result := g.binary(node, node.op, left, right, mut state)!
+			// `Flag.a | Flag.b` is still a value of the flag enum.
+			if node.op in [.pipe, .amp, .xor] && left.enum_name != ''
+				&& left.enum_name == right.enum_name {
+				return Value{
+					...result
+					enum_name: left.enum_name
+				}
+			}
+			return result
 		}
 		.cast_expr {
 			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
@@ -181,6 +190,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		.match_stmt { return g.scalar_match(node, true, mut state) }
 		.selector {
 			if value := g.qualified_enum_member(node, state) { return value }
+			if snapshot := g.snapshot(id, state) { return snapshot }
 			return g.selector(node, mut state)
 		}
 		.struct_init { return g.struct_literal(node, mut state) }
