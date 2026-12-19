@@ -5051,6 +5051,7 @@ fn (mut tc TypeChecker) ownership_prescan_fresh_string_returns(fn_node flat.Node
 		}
 		if tc.ownership_expr_is_fresh_string(expr_id)
 			|| tc.ownership_prescan_param_interp_allocates(fn_node, expr_id)
+			|| tc.ownership_prescan_param_str_call(fn_node, expr_id)
 			|| tc.ownership_prescan_returns_value_param_field(fn_node, expr_id) {
 			// A returned call result that already owns its storage carries that
 			// ownership to the caller, who must release it. A literal needs none.
@@ -5131,6 +5132,30 @@ fn (mut tc TypeChecker) ownership_prescan_param_interp_allocates(fn_node flat.No
 	}
 	typ := tc.ownership_prescan_param_value_type(fn_node, part_id, 0) or { return false }
 	return tc.ownership_interp_part_str_is_new(typ, 0)
+}
+
+// ownership_prescan_param_str_call reports a builtin `.str()` of a number parameter of
+// `fn_node`, as in `return n.str()`, which always allocates a new string. The prescan runs
+// before the body is checked, so the receiver's type comes from the declaration.
+fn (mut tc TypeChecker) ownership_prescan_param_str_call(fn_node flat.Node, id flat.NodeId) bool {
+	cur := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(cur) {
+		return false
+	}
+	node := tc.a.node(cur)
+	if node.kind != .call || node.children_count != 1 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'str' || callee.children_count != 1 {
+		return false
+	}
+	typ := tc.ownership_prescan_param_value_type(fn_node, tc.a.child(callee, 0), 0) or {
+		return false
+	}
+	type_name := resolve_type_name_for_method(typ)
+	return type_name != 0
+		&& tc.ownership_builtin_fresh_copy_call_name('${flat.source_type_name(type_name)}.str')
 }
 
 // ownership_prescan_returns_value_param_field reports a return of a field of a by-value
@@ -17872,6 +17897,23 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 		}
 		else { return false }
 	}
+}
+
+// ownership_unwrapped_fresh_string reports an unwrap of a call that returns fresh strings
+// (`f()!`, or `f() or { ... }` whose block yields a literal or a fresh string). The value is
+// new storage or a literal, so a caller that only reads it can free it.
+pub fn (tc &TypeChecker) ownership_unwrapped_fresh_string(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) { return false }
+	node := tc.a.node(clean_id)
+	if node.kind != .or_expr || node.children_count == 0 { return false }
+	source_id := tc.ownership_unwrap_expr(tc.a.child(node, 0))
+	if !tc.valid_node_id(source_id) || tc.a.node(source_id).kind != .call
+		|| !tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id)) {
+		return false
+	}
+	if node.value == '!' { return true }
+	return node.children_count > 1 && tc.ownership_fresh_string_branch(tc.a.child(node, 1))
 }
 
 // ownership_sum_constructor_payload reads only constructor syntax and declaration

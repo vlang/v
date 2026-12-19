@@ -918,6 +918,9 @@ fn (mut tc TypeChecker) ownership_temporary_fallback_is_fresh(id flat.NodeId) bo
 // ownership_fresh_argument reports whether a temporary can own the argument's storage.
 // A dynamic function value can shadow a declaration with a fresh-return summary.
 pub fn (mut tc TypeChecker) ownership_fresh_argument(id flat.NodeId, spec OwnershipTemporaryCallSpec) bool {
+	if tc.ownership_unwrapped_fresh_string(id) {
+		return true
+	}
 	mut source := id
 	for tc.valid_node_id(source) {
 		node := tc.a.node(source)
