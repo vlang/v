@@ -36,16 +36,50 @@ fn run(n int, tx ?chan int) int {
 	return total
 }
 
+fn loops(n int) int {
+	defer {
+		for i in 0 .. 4 {
+			s := "y".repeat(i)
+			if i == 2 {
+				break
+			}
+			if i == 0 {
+				continue
+			}
+			println(s.len)
+		}
+	}
+	mut total := 0
+	for j in 0 .. 3 {
+		w := "w".repeat(j)
+		if j == 1 {
+			continue
+		}
+		total += w.len
+	}
+	z := "z".repeat(n)
+	println(z)
+	return total + n
+}
+
 fn main() {
 	guarded()
 	ch := chan int{cap: 1}
 	println(run(3, ch))
+	println(loops(3))
 }
 ')!
 	exe := os.join_path(dir, 'main')
-	build := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', exe, source])
-	assert build.exit_code == 0, build.output
-	run := os.exec([exe])
-	assert run.exit_code == 0, run.output
-	assert run.output.trim_space() == '3'
+	for cc in ['', 'cc'] {
+		mut args := [@VEXE, '-nocache', '-autofree', '-gc', 'none']
+		if cc != '' {
+			args << ['-cc', cc]
+		}
+		args << ['-o', exe, source]
+		build := os.exec(args)
+		assert build.exit_code == 0, build.output
+		run := os.exec([exe])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '3\nzzz\n1\n5'
+	}
 }
