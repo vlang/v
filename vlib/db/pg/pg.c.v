@@ -691,7 +691,8 @@ pub fn (mut c Conn) exec_param2(query string, param string, param2 string) ![]Ro
 	return c.exec_param_many(query, [param, param2])
 }
 
-// prepare submits a request to create a prepared statement with the given parameters, and waits for completion. You must provide the number of parameters (`$1, $2, $3 ...`) used in the statement
+// prepare submits a request to create a prepared statement with the given parameters, and waits for completion. You must provide the number of parameters (`$1, $2, $3 ...`) used in the statement.
+// Prepared statements are session-scoped: prepare, execute, and deallocate them on the same connection.
 pub fn (mut c Conn) prepare(name string, query string, num_params int) ! {
 	c.ensure_active()!
 	res :=
@@ -727,6 +728,16 @@ pub fn (mut c Conn) exec_prepared_result(name string, params []string) !Result {
 		res := C.PQexecPrepared(c.conn, &char(name.str), params.len, param_vals.data, 0, 0, 0)
 		return c.handle_error_or_result(res, 'exec_prepared_result')
 	}
+}
+
+// deallocate releases a prepared statement created with prepare.
+// Prepared statements are session-scoped, so this must run on the connection that created it.
+pub fn (mut c Conn) deallocate(name string) ! {
+	c.ensure_active()!
+	quoted := '"' + name.replace('"', '""') + '"'
+	query := 'DEALLOCATE ${quoted}'
+	res := C.PQexec(c.conn, &char(query.str))
+	return c.handle_error(res, 'deallocate')
 }
 
 fn (mut c Conn) mark_bad_if_disconnected() {
