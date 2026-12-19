@@ -3458,6 +3458,42 @@ fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
 	}
 }
 
+// v_manifest_target resolves the pref.Target of a manifest target the compiler
+// does not know. The manifest states the platform facts; the host supplies what
+// it leaves unset, and a platform module paired with it supplies the runtime.
+fn v_manifest_target(manifest target_spec.TargetSpec, host pref.Target) pref.Target {
+	resolved := manifest.with_defaults(v_target_spec_from_target(host))
+	return pref.Target{
+		os:            resolved.os
+		arch:          resolved.arch
+		abi:           if resolved.family != '' { resolved.family } else { 'gnu' }
+		endian:        resolved.endian
+		pointer_bits:  resolved.data_model.pointer * 8
+		object_format: resolved.object_format
+	}
+}
+
+// v_target_link_flags returns the C link options a target manifest asks for:
+// its linker script and entry symbol. They only apply to a link, and the GNU
+// spelling is what gcc-compatible drivers accept; MSVC has no equivalent for a
+// linker script, so asking for one there is an error instead of a silent drop.
+fn v_target_link_flags(linker_script string, entry string, c_compiler string, c_only bool, is_o bool) ![]string {
+	if c_only || is_o || (linker_script == '' && entry == '') {
+		return []string{}
+	}
+	if c_compiler == 'msvc' {
+		return error('a target manifest linker_script or entry is not supported with the MSVC toolchain')
+	}
+	mut flags := []string{}
+	if linker_script != '' {
+		flags << '-Wl,-T,${linker_script}'
+	}
+	if entry != '' {
+		flags << '-Wl,-e,${entry}'
+	}
+	return flags
+}
+
 // v_host_char_signed reports whether plain C char is signed on the host. It
 // only describes the host default printed by `-dump-target`; a manifest states
 // its own data model.
@@ -12670,6 +12706,13 @@ pub fn run(args []string) {
 	mut target_arch_explicit := false
 	mut target_spec_file := ''
 	mut dump_target := false
+	// Fields a manifest contributes beyond the OS/arch pair, resolved once:
+	// the platform directory, its preludes, and the link inputs.
+	mut custom_target := false
+	mut manifest_dir := ''
+	mut manifest_preludes := []string{}
+	mut manifest_linker_script := ''
+	mut manifest_entry := ''
 	mut c_compiler := 'cc'
 	mut c_compiler_explicit := false
 	mut c_compiler_arg_index := -1
@@ -13540,6 +13583,7 @@ pub fn run(args []string) {
 	mut target_manifest := target_spec.TargetSpec{}
 	if target_spec_file.len > 0 {
 		manifest_path := os.real_path(target_spec_file)
+		manifest_dir = os.dir(manifest_path)
 		manifest_text := os.read_file(manifest_path) or {
 			eprintln('cannot read target manifest `${target_spec_file}`: ${err.msg()}')
 			exit(1)
@@ -13548,13 +13592,23 @@ pub fn run(args []string) {
 			eprintln('invalid target manifest `${target_spec_file}`: ${err.msg()}')
 			exit(1)
 		}
-		manifest_problems := target_manifest.validate(os.dir(manifest_path))
+		manifest_problems := target_manifest.validate(manifest_dir)
 		if manifest_problems.len > 0 {
 			for problem in manifest_problems {
 				eprintln('invalid target manifest `${target_spec_file}`: ${problem}')
 			}
 			exit(1)
 		}
+	}
+	// The platform directory is what pairs a manifest with a runtime: `-platform`
+	// on the command line wins over the manifest's own `platform_dir`, which is
+	// relative to the manifest.
+	manifest_platform_dir := if platform_dir.len > 0 {
+		platform_dir
+	} else if target_spec_file.len > 0 && target_manifest.platform_dir.len > 0 {
+		os.join_path(manifest_dir, target_manifest.platform_dir)
+	} else {
+		''
 	}
 	if dump_target {
 		host_spec := v_target_spec_from_target(pref.host_target())
@@ -13576,6 +13630,20 @@ pub fn run(args []string) {
 				resolved = v_target_spec_from_target(known)
 			}
 		}
+		// After the built-in description, so -platform and -freestanding are
+		// shown also without a manifest.
+		if manifest_platform_dir.len > 0 {
+			resolved.platform_dir = manifest_platform_dir
+		}
+		if resolved.libc == 'none' {
+			// `libc: none` is the freestanding profile.
+			resolved.profile = 'freestanding'
+		}
+		if 'freestanding' in user_defines {
+			resolved.profile = 'freestanding'
+		} else if 'syscalls' in user_defines && resolved.profile == '' {
+			resolved.profile = 'syscalls'
+		}
 		println(resolved.to_json())
 		exit(0)
 	}
@@ -13595,10 +13663,55 @@ pub fn run(args []string) {
 		if manifest_target := pref.target_from(manifest_os, manifest_arch) {
 			target_os = manifest_target.os
 			target_arch = manifest_target.arch
+		} else if manifest_platform_dir.len > 0 {
+			// A platform module supplies the runtime of a target this compiler
+			// does not know, so the manifest can describe it.
+			target_os = manifest_os
+			target_arch = manifest_arch
+			custom_target = true
 		} else {
 			eprintln('v: target `${target_manifest.name}` (${manifest_os}/${manifest_arch}) is not known to this compiler')
 			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
 			exit(1)
+		}
+		if manifest_platform_dir.len > 0 {
+			platform_dir = manifest_platform_dir
+			// A platform module owns its process entry point, exactly like a
+			// custom bare directory.
+			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
+		}
+		if target_manifest.libc == 'none' {
+			if manifest_platform_dir.len == 0 {
+				eprintln('v: target `${target_manifest.name}` declares `libc: none`, which needs a platform directory')
+				eprintln('v: pass `-platform <dir>`, or set `platform_dir` in the manifest')
+				exit(1)
+			}
+			// The freestanding profile: the same internal defines as
+			// `-freestanding`, without requiring the flag.
+			record_user_define(mut user_defines, mut compile_values, 'freestanding')
+			no_cache = true
+		}
+		for define in target_manifest.defines {
+			record_user_define(mut user_defines, mut compile_values, define)
+		}
+		if !target_manifest.threads {
+			// v1 has no threadless runtime of its own: the platform module sees
+			// the define and supplies stubs. `spawn` is not rejected yet.
+			record_user_define(mut user_defines, mut compile_values, 'no_threads')
+		}
+		if target_manifest.linker_script.len > 0 {
+			manifest_linker_script = os.join_path(manifest_dir, target_manifest.linker_script)
+		}
+		if target_manifest.entry.len > 0 {
+			manifest_entry = target_manifest.entry
+		}
+		for prelude in target_manifest.preludes {
+			path := os.join_path(manifest_dir, prelude)
+			if !os.is_file(path) {
+				eprintln('target manifest `${target_spec_file}` names a missing prelude `${prelude}`')
+				exit(1)
+			}
+			manifest_preludes << path
 		}
 	}
 	// -platform is the general spelling of -bare-builtin-dir; the two name the
@@ -14031,9 +14144,14 @@ pub fn run(args []string) {
 			}
 		}
 	}
-	target := pref.target_from(target_os, target_arch) or {
-		eprintln(err.msg())
-		exit(1)
+	mut target := pref.Target{}
+	if custom_target {
+		target = v_manifest_target(target_manifest, pref.host_target())
+	} else {
+		target = pref.target_from(target_os, target_arch) or {
+			eprintln(err.msg())
+			exit(1)
+		}
 	}
 	if 'is_coroutine' in user_defines
 		&& (backend != 'c' || target != compatibility_host || target.os !in ['macos', 'linux',
@@ -14434,6 +14552,13 @@ pub fn run(args []string) {
 		&& !is_o && !is_shared && v_uses_bare_dynamic_loader(user_defines) {
 		// Enable TLS for the interpreter selected by the target C toolchain.
 		user_c_flags << '-DV_BARE_DYNAMIC_LOADER=1'
+	}
+	// A manifest's linker script and entry belong to the final link only:
+	// `-o file.c` and object output never reach a linker.
+	link_ld_flags << v_target_link_flags(manifest_linker_script, manifest_entry,
+		effective_c_compiler, c_only, is_o) or {
+		eprintln('v: ${err.msg()}')
+		exit(1)
 	}
 	mut native_prefix := ''
 	if backend == 'c' && target.os == 'linux' && v_omit_system_libc(user_defines)
@@ -15559,6 +15684,12 @@ pub fn run(args []string) {
 			exit(1)
 		}
 		v_parser_diagnostics_printed(true)
+	}
+	if manifest_preludes.len > 0 {
+		// A manifest's preludes are program sources, like the compiler's own
+		// preludes: parsed before the user files so they can declare what the
+		// program uses.
+		parse_files_dispatch_profiled(mut p, manifest_preludes, false, mut parse_timing)
 	}
 	if is_prof {
 		user_files << os.join_path(prefs.vroot, 'vlib', 'v', 'preludes', 'profiled_program.v')

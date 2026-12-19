@@ -56,8 +56,8 @@ example `atomics.c.v`, `start_arm32.v`, or `allocator_d_vlibc.v`.
 ## Required declarations per libc mode
 
 The long-term contract is a list of declarations per libc mode. The manifest
-that will declare the mode is not implemented yet; the modes below describe the
-contract.
+that declares the mode is `-target` (see the integration section below); the
+`provides` list is not implemented yet, so the modes describe the contract.
 
 ### `libc: none`
 
@@ -158,7 +158,9 @@ must be used with `-freestanding` or `-syscalls`, and sets
 **`-platform <dir>`** is the general spelling of `-bare-builtin-dir`: same
 requirements, same runtime selection, and it does not imply a profile. It
 cannot be combined with `-bare-builtin-dir`. When the directory also holds the
-program, the program's explicit inputs are not compiled a second time.
+program, the program's explicit inputs are not compiled a second time. A target
+manifest with `libc: none` enables the freestanding profile, so `-platform` may
+then be used without `-freestanding`.
 
 **`-no-system-libc`** disables automatic CRT/libc linkage independently of
 the runtime selection. **`-vlibc`** enables the `vlibc_*` API with the regular
@@ -201,11 +203,46 @@ v -platform my_platform/ main.v
 - `examples/embedded/cortex_m/`: the same board with the runtime hooks in a
   classic `-bare-builtin-dir` layout.
 
+## Integration with target manifests
+
+A target manifest ([targets.md](targets.md)) describes a platform as data. Paired
+with a platform module, it can compile for a target the compiler does not know:
+
+```json
+{
+  "schema": 1,
+  "name": "myboard",
+  "os": "none",
+  "family": "bare",
+  "arch": "arm32",
+  "libc": "none",
+  "threads": false,
+  "entry": "_start",
+  "linker_script": "link.ld",
+  "platform_dir": "platform"
+}
+```
+
+```sh
+v -target myboard/target.json -o firmware.elf src/main.v
+v -target myboard/target.json -platform other_runtime/ src/main.v
+v -target myboard/target.json -dump-target
+```
+
+The manifest selects the runtime: `platform/` replaces the per-OS bare runtime
+exactly as `-platform` does, and `-platform` on the command line wins over
+`platform_dir`. `libc: none` turns on the freestanding profile without an extra
+`-freestanding` (the same internal defines, the same `_start` ownership rules),
+and requires a platform directory. `defines` and `preludes` are applied;
+`linker_script` and `entry` become `-Wl,-T` and `-Wl,-e` at the final link, and
+`threads: false` adds the `no_threads` define. `-dump-target` prints the
+resolved manifest, platform directory and profile.
+
 ## Status
 
-The target manifest, `libc` modes, `provides` lists and `-dump-target` are
-planned, not implemented. Today `-platform` is a general spelling of
-`-bare-builtin-dir` with the same runtime selection; it does not yet read a
-manifest, imply a profile, or verify the contract's required declarations.
+`-target` and `-dump-target` are implemented, and a manifest now pairs with
+`-platform` (see above). The `provides` list and the contract test for the
+required declarations are still planned; the data model, endianness and suffix
+families are printed, not applied. A custom C toolchain comes from #32356.
 Follow [vlang/v#35055](https://github.com/vlang/v/issues/35055) for the
 remaining phases.

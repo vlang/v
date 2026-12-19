@@ -206,13 +206,14 @@ see also `v help build`.
    -platform <dir>
       The general spelling of `-bare-builtin-dir`: use the platform module in
       <dir> instead of the per-OS bare runtime. It requires `-freestanding` or
-      `-syscalls`, and does not select either of them itself. The directory
-      holds V files, normally `module builtin`, that implement the runtime
-      hooks listed under `-bare-builtin-dir`; the module owns the process entry
-      point, so the C backend does not generate `_start` beside it. A file that
-      is an explicit input is not compiled a second time, so a program may live
-      in the same directory as its platform module. `-platform` and
-      `-bare-builtin-dir` cannot be combined.
+      `-syscalls`, unless a target manifest with `libc: none` selects the
+      freestanding profile, and does not select either of them itself. The
+      directory holds V files, normally `module builtin`, that implement the
+      runtime hooks listed under `-bare-builtin-dir`; the module owns the
+      process entry point, so the C backend does not generate `_start` beside
+      it. A file that is an explicit input is not compiled a second time, so a
+      program may live in the same directory as its platform module.
+      `-platform` and `-bare-builtin-dir` cannot be combined.
       See doc/bare_metal.md for the platform contract, and
       https://github.com/vlang/v/issues/35055 for the tracking issue.
 
@@ -327,10 +328,10 @@ see also `v help build`.
       Read a target manifest (JSON, schema 1) that describes the platform
       to build for, and apply its OS and architecture. `-dump-target`
       prints the manifest merged with defaults. Relative paths inside the
-      manifest resolve against its own directory. A manifest naming an OS
-      or architecture the compiler does not know is refused: custom
-      targets need the platform contract tracked in
-      https://github.com/vlang/v/issues/35055 . See doc/targets.md.
+      manifest resolve against its own directory. Paired with a platform
+      directory (`-platform`, or the manifest's `platform_dir`), a manifest
+      can describe an OS or architecture the compiler does not know;
+      without one such a target is refused. See doc/targets.md.
 
    -dump-target
       Print the resolved target specification as JSON and exit, without
