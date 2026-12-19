@@ -262,6 +262,7 @@ mut:
 	owned_var_types                  flat.TypeTextBindings
 	moved_vars                       map[string]MovedVar
 	borrowed_vars                    map[string][]BorrowInfo
+	thread_borrows                   map[string][]ThreadHandleBorrow
 	ownership_fns                    map[string]bool
 	fresh_array_returns              map[string]bool // function and source file -> all returns are fresh arrays/maps
 	fresh_string_returns             map[string]bool // function -> all returns are new strings or literals
@@ -482,6 +483,7 @@ fn new_ownership_state() &OwnershipState {
 		owned_var_types:                  flat.TypeTextBindings{}
 		moved_vars:                       map[string]MovedVar{}
 		borrowed_vars:                    map[string][]BorrowInfo{}
+		thread_borrows:                   map[string][]ThreadHandleBorrow{}
 		ownership_fns:                    map[string]bool{}
 		fresh_array_returns:              map[string]bool{}
 		fresh_string_returns:             map[string]bool{}
@@ -1972,6 +1974,7 @@ fn (mut tc TypeChecker) ownership_pop_scope() {
 		mut st := tc.ownership_state()
 		frame = st.scope_frames.pop()
 	}
+	tc.ownership_check_thread_scope_exit(frame)
 	if frame.is_fn_scope {
 		entries := fn_entries
 		if entries.len > 0 {
@@ -8945,6 +8948,8 @@ fn (mut tc TypeChecker) ownership_consume_fn_literal_captures(node flat.Node, fn
 		if target := tc.ownership_state().pointer_index_aliases[child.value] {
 			pointer_aliases[child.value] = target
 		}
+		// A captured thread handle is copied into the closure, which joins it.
+		tc.ownership_release_captured_thread_handle(child.value)
 		captures << tc.ownership_consume_fn_literal_capture(child.value, fn_name, child_id)
 	}
 	return captures, pointer_aliases
@@ -10855,7 +10860,8 @@ fn (mut tc TypeChecker) ownership_clear_branch_overwritten_owned(group Ownership
 	}
 }
 
-fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, _node flat.Node) {
+fn (mut tc TypeChecker) ownership_check_ident(id flat.NodeId, node flat.Node) {
+	tc.ownership_release_passed_thread_handle(id, node)
 	if tc.ownership_effects_disabled() {
 		return
 	}
@@ -10940,7 +10946,10 @@ fn (mut tc TypeChecker) ownership_after_decl_assign(lhs_id flat.NodeId, rhs_id f
 		}
 	}
 	tc.ownership_note_decl(lhs_name)
-	if tc.autofree_mode && tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
+	if tc.ownership_checks_threads() {
+		tc.ownership_record_thread_handle(lhs_name, lhs_id, rhs_id)
+	}
+	if tc.valid_node_id(assign_id) && tc.a.node(assign_id).value == 'static' {
 		mut static_st := tc.ownership_state()
 		static_st.autofree_static_locals['${static_st.cur_fn}\x01${lhs_name}'] = true
 	}
@@ -15322,6 +15331,7 @@ fn (tc &TypeChecker) ownership_array_call_borrows_inputs(node flat.Node, info Ca
 }
 
 fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, info CallInfo) {
+	tc.ownership_clear_waited_thread_handle(node)
 	if tc.ownership_array_call_borrows_inputs(node, info) {
 		return
 	}
