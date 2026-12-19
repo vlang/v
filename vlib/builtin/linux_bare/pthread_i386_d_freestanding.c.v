@@ -1,0 +1,9 @@
+module builtin
+
+// The i386 bare runtime has no thread layer yet. The sync module's libc
+// fallback still references the pthread and semaphore entry points for its
+// global mutexes, so a single-threaded freestanding program supplies minimal
+// implementations.
+$if linux && i386 && freestanding && !v_bare_no_startup ? {
+	#flag @DIR/pthread_i386_abi.c
+}

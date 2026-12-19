@@ -76,6 +76,29 @@ println(a.version('node_a')) // 3
 println(a.dot_count()) // 3
 ```
 
+#### HLC (Hybrid Logical Clock)
+A per-replica logical clock combining physical UTC milliseconds with a logical
+counter. `tick()` advances the clock for a local event at the current wall time;
+`receive(remote)` incorporates a remote `HLCTimestamp` and returns the new local
+timestamp. The clock stays monotonic when wall time moves backwards, remote
+timestamps are ahead, or the wall time jumps forward. `tick_at(wall_millis)` and
+`receive_at(remote, wall_millis)` accept an explicit wall time for deterministic
+clocks and tests; `new_hlc_with_state` restores a persisted state, `current()`
+reads the timestamp without advancing, and `id()` returns the replica identity.
+`HLCTimestamp.compare(other)` orders by physical time, logical counter, and then
+replica id; `==` checks exact equality and `<` sorts in that total order.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_hlc_with_id('node_a')
+mut b := crdt.new_hlc_with_id('node_b')
+sent := a.tick_at(1000)
+received := b.receive_at(&sent, 1000)
+println(sent < received) // true
+println(received.physical) // 1000
+```
+
 ### Registers
 
 #### LWWRegister[T] (Last-Write-Wins Register)
@@ -246,6 +269,34 @@ orset.add('doc')
 orset.remove('doc')
 orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
+```
+
+#### ORSWOT[T] (Observed-Remove Set Without Tombstones)
+An add-wins observed-remove set backed by a `DottedVersionVector` causal
+context and active dots per element. `add(elem)` creates a fresh dot for this
+replica and returns it; `add_with_dot(elem, dot)` applies an explicit fresh dot
+and ignores zero or already-observed dots; `remove(elem)` deletes active dots
+while the context remembers that they were observed, so stale replicas cannot
+resurrect removed elements. `lookup(elem)` / `contains(elem)` report membership,
+`elements()`, `len()`, `is_empty()`, and `dots(elem)` inspect the active state.
+`merge(other)` keeps dots active on both replicas plus unobserved concurrent
+additions and is commutative, associative, and idempotent.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_orswot_with_id[string]('node_a')
+mut b := crdt.new_orswot_with_id[string]('node_b')
+
+a.add('doc')
+b.add('doc') // concurrent add on another replica
+a.merge(&b)
+println(a.lookup('doc')) // true
+println(a.dots('doc').len) // 2
+
+a.remove('doc')
+b.merge(&a)
+println(b.lookup('doc')) // false
 ```
 
 ### Maps

@@ -4333,6 +4333,7 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	mut letters := []u8{}
 	mut paren_depth := 0
 	mut invalid_idx := -1
+	mut plus_pos := -1
 	for i, ch in fmt {
 		if ch == `(` {
 			paren_depth++
@@ -4348,6 +4349,9 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 		}
 		if paren_depth > 0 {
 			continue
+		}
+		if ch == `+` {
+			plus_pos = i
 		}
 		if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) {
 			letters << ch
@@ -4379,6 +4383,12 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	}
 	spec := letters[0]
 	spec_pos := token.new_span(node.pos.id, node.pos.end - 1, node.pos.end)
+	if spec == `b` && plus_pos >= 0 {
+		plus_span := token.new_span(node.pos.id, node.pos.offset + plus_pos, node.pos.offset +
+			plus_pos + 1)
+		tc.record_error_at(.call_arg_mismatch, 'binary interpolation does not support the `+` sign flag', id, plus_span)
+		return
+	}
 	known := spec in [`d`, `u`, `x`, `X`, `o`, `b`, `c`, `s`, `S`, `e`, `E`, `f`, `F`, `g`, `G`,
 		`r`, `R`, `p`]
 	if !known {
@@ -4474,6 +4484,11 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if node.op == .amp && child.kind == .struct_init {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	child_type := unalias_type(tc.resolve_type(child_id))
 	if child_type is Unknown {
 		return
@@ -19657,6 +19672,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.check_node_with_expected_context(rhs_id, expected_type)
 		}
 		tc.mut_binding_value_id = saved_mut_binding_value_id
+		tc.track_prealloc_scope_assign(lhs_id, rhs_id, node.op)
 		if node.op == .assign {
 			tc.record_null_constant_reference_error(.assignment_mismatch, rhs_id, expected_type)
 		}

@@ -3055,6 +3055,9 @@ fn (g &Parser) option_value_type_for_expression(tokens []FastcExpressionToken) u
 			if field := g.struct_field_metadata(receiver_type, tokens.last().lit) {
 				if field.option_value_type != 0 { return field.option_value_type }
 			}
+			if payload := g.sumtype_common_option_value_type(receiver_type, tokens.last().lit) {
+				return payload
+			}
 			receiver_layout := flat.source_type_name(fastc_trim_pointer_type(fastc_normalize_inferred_type(receiver_type)))
 			field_name := tokens.last().lit
 			if fields := g.struct_field_info[receiver_layout] {
@@ -3607,9 +3610,14 @@ fn (mut g Parser) parse_declaration_after_name(name string, is_mut bool, is_stat
 	// `@[heap]` promises that a struct's addresses outlive the frame that made it,
 	// so a callee may store `&local` or a `mut local` argument. As in the C
 	// backend, every local of such a struct lives on the heap: the C variable
-	// holds the pointer and the V local is a reference to it.
-	if g.selfhost && !is_static && !is_volatile && g.heap_structs.len > 0 && local_type_id != 0
-		&& !fastc_is_pointer_type(local_type_id) && local_type in g.heap_structs {
+	// holds the pointer and the V local is a reference to it. So does a local whose
+	// struct whose address the function returns or stores (scan_escaping_address_locals).
+	if g.selfhost && !is_static && !is_volatile && local_type_id != 0
+		&& !fastc_is_pointer_type(local_type_id) && (local_type in g.heap_structs
+		|| (name in g.escaping_address_locals
+			&& g.declared_kinds[g.semantic_type_key(local_type_id)] == .struct_
+			&& !local_type.starts_with('Array_') && !local_type.starts_with('FixedArray_')
+			&& !local_type.starts_with('Map_'))) {
 		storage_type := fastc_output_c_type(local_type)
 		pointer_type := flat.source_type_composition_two(.concat, local_type_id, flat.source_type_id('*'))
 		g.write_line('${storage_type} *${c_name};')

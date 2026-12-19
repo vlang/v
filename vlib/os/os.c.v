@@ -351,13 +351,22 @@ pub fn rename_dir(src string, dst string) ! {
 			)
 		}
 	} $else {
-		ret := C.rename(&char(src.str), &char(dst.str))
-		if ret != 0 {
-			code := C.errno
-			return error_posix(
-				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
-				code: code
-			)
+		$if vlibc ? {
+			e := vlibc_rename(src, dst)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+					code)
+			}
+		} $else {
+			ret := C.rename(&char(src.str), &char(dst.str))
+			if ret != 0 {
+				code := C.errno
+				return error_posix(
+					msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+					code: code
+				)
+			}
 		}
 	}
 }
@@ -1756,8 +1765,15 @@ pub fn chmod(path string, mode int) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		if C.chmod(&char(path.str), mode) != 0 {
-			return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+		$if vlibc ? {
+			e := vlibc_chmod(path, u64(mode))
+			if e != .enoerror {
+				return error_with_code('chmod failed: ' + posix_get_error_msg(int(e)), int(e))
+			}
+		} $else {
+			if C.chmod(&char(path.str), mode) != 0 {
+				return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+			}
 		}
 	}
 }

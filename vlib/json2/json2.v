@@ -305,7 +305,7 @@ pub fn (f Any) to_time() !time.Time {
 			return time.unix(f)
 		}
 		string {
-			is_iso8601 := f[4] == `-` && f[7] == `-`
+			is_iso8601 := f.len >= 8 && f[4] == `-` && f[7] == `-`
 			if is_iso8601 {
 				return time.parse_iso8601(f)!
 			}

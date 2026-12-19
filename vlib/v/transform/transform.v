@@ -355,6 +355,15 @@ mut:
 	// borrowed in place (see borrow_first_last_accessor / transform_selector_expr).
 	suppress_first_last_accessor_borrow bool
 
+	// inplace_assoc_target names the assignment target while `x = T{...x, ...}`
+	// is being lowered, and inplace_assoc_node_id identifies that assoc node so
+	// nested struct updates do not consume the context. inplace_assoc_used
+	// reports that the target's fields were updated in place and the outer
+	// assignment can be dropped.
+	inplace_assoc_target  string
+	inplace_assoc_node_id int = -1
+	inplace_assoc_used    bool
+
 	autolock_depth                         int
 	shared_map_read_locks                  map[int]NodeId // reads of `shared` maps -> the map they read-lock, see try_autolock_shared_map_read
 	shared_map_read_ids                    []int
@@ -14035,6 +14044,13 @@ fn (t &Transformer) promoted_sizeof_value_type(node Node) ?u32 {
 
 fn (mut t Transformer) transform_sizeof_expr(id NodeId, node Node) NodeId {
 	if value_type := t.promoted_sizeof_value_type(node) { return t.make_sizeof_type(value_type) }
+	if node.children_count == 1 {
+		operand := t.unwrap_parens(t.first_child(node))
+		if t.node_value(operand).kind == .array_init {
+			array_type := t.node_type(operand)
+			if t.is_fixed_array_type(array_type) { return t.make_sizeof_type(array_type) }
+		}
+	}
 	contexts := t.smartcasts_for(t.sizeof_operand_name(node))
 	mut value_id := u32(0)
 	if contexts.len > 0 {
@@ -15964,6 +15980,157 @@ fn qualified_const_key_matches(key string, qualifier string, name string) bool {
 		&& key.starts_with(qualifier) && key[qualifier.len] == `.` && key.ends_with(name)
 }
 
+// inplace_struct_update_target returns the assignment target when `node` is
+// `x = T{...x, ...}` and the struct update can write the overridden fields of `x`
+// in place instead of copying the whole struct through a temporary. Only a plain
+// assignment to an ident of the assoc's own struct type qualifies. Ownership
+// cleanup keeps the temporary lowering, which decides which replaced fields to
+// destroy.
+fn (mut t Transformer) inplace_struct_update_target(id NodeId, node Node, has_ownership_drops bool) ?string {
+	if node.kind != .assign || node.op != .assign || node.children_count != 2 { return none }
+	if int(id) in t.local_closure_field_cleanups {
+		return none
+	}
+	if _ := t.local_closure_overwrite_name(id, node) {
+		return none
+	}
+	if t.fn_value_self_capture_refresh_source(node) { return none }
+	lhs := t.first_child_node(node)
+	if lhs.kind != .ident || lhs.value_text() == '_' { return none }
+	name := lhs.value_text()
+	rhs_id := t.unwrap_parens(t.child(node, 1))
+	if rhs_id < 0 { return none }
+	assoc := t.node_value(rhs_id)
+	if assoc.kind != .assoc || assoc.children_count == 0 { return none }
+	base_id := t.unwrap_parens(t.first_child(assoc))
+	if base_id < 0 || t.expr_key(base_id) != name { return none }
+	// A smartcast target is read and written through its payload storage, and a
+	// shared variable needs the lock that a whole-variable assignment takes.
+	if _ := t.find_smartcast(name) { return none }
+	for sc in t.smartcast_stack {
+		if sc.expr_name.starts_with('${name}.') { return none }
+	}
+	if t.shared_local_decl_names[name] || t.heaped_amp_locals[name] { return none }
+	mut lhs_type := t.var_type(name)
+	if lhs_type == 0 { lhs_type = t.raw_var_type(name) }
+	if lhs_type == 0 || is_pointer_type(lhs_type) { return none }
+	if _ := t.lookup_struct_info(t.normalize_type_alias(lhs_type)) {} else { return none }
+	// A spread from another struct type needs the temporary to convert.
+	assoc_type := assoc.source_value_id()
+	if assoc_type != 0 && t.normalize_type_alias(assoc_type) != t.normalize_type_alias(lhs_type) {
+		return none
+	}
+	if has_ownership_drops { return none }
+	if t.borrowed_projection_clone_required(base_id, lhs_type) { return none }
+	if !isnil(t.tc) {
+		if t.cur_fn_manualfree || t.tc.autofree_enabled() { return none }
+		if t.tc.ownership_assoc_base_moves_value(base_id) { return none }
+	}
+	// The temporary lowering evaluates every field value against the target and
+	// then replaces the whole target, discarding changes a value made to it. An
+	// in-place update cannot discard them. A call can reach the target through
+	// any pointer (a `mut` argument, a field of another struct, a global), so only
+	// values that run no user code qualify.
+	for i in 1 .. assoc.children_count {
+		field := t.a.child_node(assoc, i)
+		if !is_field_init(field) { continue }
+		value_id := t.first_child(field)
+		if !t.assoc_value_runs_no_user_code(value_id, 0)
+			|| t.assoc_value_takes_target_address(value_id, name) {
+			return none
+		}
+	}
+	return name
+}
+
+// assoc_value_runs_no_user_code reports whether evaluating `id` only reads
+// values and applies builtin operators: it contains no call, closure, nested
+// struct initializer (field defaults can call functions), assignment, or
+// operator, index or string conversion that may dispatch to a user method.
+fn (t &Transformer) assoc_value_runs_no_user_code(id NodeId, depth int) bool {
+	if id < 0 { return true }
+	if depth > 32 { return false }
+	node := t.node_value(id)
+	match node.kind {
+		.int_literal, .float_literal, .bool_literal, .char_literal, .string_literal, .nil_literal,
+		.none_expr, .enum_val, .sizeof_expr, .typeof_expr, .offsetof_expr, .ident {
+			return true
+		}
+		.paren, .cast_expr, .as_expr, .is_expr, .selector, .array_literal, .range {}
+		.prefix {
+			if node.op !in [.minus, .not, .bit_not, .amp, .mul] { return false }
+		}
+		.infix {
+			if node.op !in [.plus, .minus, .mul, .div, .mod, .eq, .ne, .lt, .gt, .le, .ge, .amp,
+				.pipe, .xor, .left_shift, .right_shift, .right_shift_unsigned, .logical_and,
+				.logical_or] || node.children_count != 2
+				|| !t.assoc_value_has_builtin_operators(t.first_child(node))
+				|| !t.assoc_value_has_builtin_operators(t.child(node, 1)) {
+				return false
+			}
+		}
+		.index {
+			if node.children_count == 0 { return false }
+			base_id := t.first_child(node)
+			if !t.node_type_is_array(base_id)
+				&& t.normalize_type_alias(t.normalized_node_type(base_id)) != flat.source_type_string {
+				return false
+			}
+		}
+		.string_interp {
+			for i in 0 .. node.children_count {
+				child := t.child(node, i)
+				if child < 0 || t.node_value(child).kind == .string_literal { continue }
+				if !t.assoc_value_has_builtin_operators(child) { return false }
+			}
+		}
+		else {
+			return false
+		}
+	}
+	for i in 0 .. node.children_count {
+		if !t.assoc_value_runs_no_user_code(t.child(node, i), depth + 1) { return false }
+	}
+	return true
+}
+
+// assoc_value_has_builtin_operators reports whether operators and string
+// conversion of the value of `id` are builtin: it is a number, bool, rune or
+// string, so no overloaded operator or custom `str()` method runs.
+fn (t &Transformer) assoc_value_has_builtin_operators(id NodeId) bool {
+	typ := t.normalize_type_alias(t.normalized_node_type(id))
+	return t.is_scalar_select_type(typ) || typ == flat.source_type_string
+}
+
+// assoc_value_takes_target_address reports whether `id` takes the address of
+// the struct named by `target` or of one of its fields.
+fn (t &Transformer) assoc_value_takes_target_address(id NodeId, target string) bool {
+	if id < 0 { return false }
+	node := t.node_value(id)
+	if node.kind == .prefix && node.op == .amp && t.expr_subtree_references_key(id, target) {
+		return true
+	}
+	for i in 0 .. node.children_count {
+		if t.assoc_value_takes_target_address(t.child(node, i), target) { return true }
+	}
+	return false
+}
+
+// expr_subtree_references_key reports whether `id` or any descendant names the
+// storage of `target` (the ident itself or one of its fields or elements).
+fn (t &Transformer) expr_subtree_references_key(id NodeId, target string) bool {
+	if id < 0 { return false }
+	key := t.expr_key(id)
+	if key == target || key.starts_with('${target}.') || key.starts_with('${target}[') {
+		return true
+	}
+	node := t.node_value(id)
+	for i in 0 .. node.children_count {
+		if t.expr_subtree_references_key(t.child(node, i), target) { return true }
+	}
+	return false
+}
+
 // transform_assign_stmt transforms transform assign stmt data for transform.
 fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 	if node.children_count == 0 { return [id] }
@@ -15994,6 +16161,15 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 		t.assoc_target_overwritten_fields(t.child(node, 1), t.first_child(node))
 	} else {
 		?[]string(none)
+	}
+	inplace_target := t.inplace_struct_update_target(id, node, assoc_drop_fields != none)
+	saved_inplace_target := t.inplace_assoc_target
+	saved_inplace_node := t.inplace_assoc_node_id
+	saved_inplace_used := t.inplace_assoc_used
+	if target := inplace_target {
+		t.inplace_assoc_target = target
+		t.inplace_assoc_node_id = int(t.unwrap_parens(t.child(node, 1)))
+		t.inplace_assoc_used = false
 	}
 	mut new_children := []NodeId{cap: node.children_count}
 	mut index_lhs_pending_end := 0
@@ -16082,6 +16258,17 @@ fn (mut t Transformer) transform_assign_stmt(id NodeId, node Node) []NodeId {
 				}
 			}
 		}
+	}
+	inplace_used := inplace_target != none && t.inplace_assoc_used
+	t.inplace_assoc_target = saved_inplace_target
+	t.inplace_assoc_node_id = saved_inplace_node
+	t.inplace_assoc_used = saved_inplace_used
+	if inplace_used {
+		// The struct update already wrote every overridden field of the target,
+		// so the whole-value assignment would only copy the target onto itself.
+		mut result := []NodeId{}
+		t.drain_pending(mut result)
+		return result
 	}
 	// Whole-variable assignments replace the declared storage, even when a read
 	// is smartcast to a sum variant or optional payload. Capture that storage type
@@ -21418,7 +21605,9 @@ fn (mut t Transformer) lower_multi_if_assign(node Node, tail GuardReturnTail) []
 		else_node := t.node_value(else_id)
 		if else_node.kind == .if_expr {
 			else_stmts := t.lower_multi_if_assign(else_node, tail)
-			else_block = t.make_block(else_stmts)
+			// The `else if` has no source block of its own, so this wrapper takes no
+			// cleanup slot; its branches take theirs.
+			else_block = t.make_block_skip_scope_drops(else_stmts)
 		} else {
 			else_block = t.multi_if_assign_block(else_id, tail)
 		}
@@ -24263,8 +24452,10 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 				arg := t.node_value(arg_id)
 				na := if i < autofree_arg_types.len && autofree_arg_types[i] != 0 {
 					t.materialize_autofree_projection_borrow(arg_id, mut autofree_arg_drops) or {
-						shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
-						t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+						t.materialize_autofree_partial_struct_arg(arg_id, autofree_arg_types[i], mut autofree_arg_drops) or {
+							shallow := t.tc.ownership_call_array_literal_borrows_elements(arg_id, t.tc.resolve_type(arg_id))
+							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(arg_id), autofree_arg_types[i], shallow, mut autofree_arg_drops)
+						}
 					}
 				} else if arg.kind == .field_init {
 					// Trailing params-struct fields are still individual call children here.
@@ -31155,6 +31346,7 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 	}
 	mut result := flat.empty_node
 	for i in 0 .. n_conds {
+		pending_start := t.pending_stmts.len
 		cond_val_id := t.child(branch, i)
 		cond_val := t.node_value(cond_val_id)
 		variant_name_type := t.match_type_pattern_for_subject(match_expr_id, cond_val_id) or { u32(0) }
@@ -31172,6 +31364,17 @@ fn (mut t Transformer) build_match_cond(match_expr_id NodeId, branch Node) NodeI
 		}
 		if result < 0 {
 			result = cmp
+		} else if t.pending_stmts.len > pending_start {
+			// A case expression can materialize a value before its comparison.
+			// Run that setup only if none of the earlier cases matched.
+			mut setup := t.take_pending_since(pending_start)
+			matched := t.new_temp('match_case')
+			t.pending_stmts << t.make_decl_assign_typed(matched, result, flat.source_type_bool)
+			result = t.make_ident_typed(matched, flat.source_type_bool)
+			setup << t.make_named_assign(matched, cmp)
+			unmatched := t.make_prefix(.not, result)
+			t.pending_stmts << t.make_if_with_skip_ownership_drops(unmatched,
+				t.make_block_skip_scope_drops(setup), t.make_empty())
 		} else {
 			result = t.add_binary(result, cmp, Node{ kind: .infix, op: .logical_or })
 		}

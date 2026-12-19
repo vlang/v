@@ -2389,7 +2389,7 @@ fn (mut g FlatGen) enum_decls() {
 						field_values[f.value] = i64(val)
 						cfield := g.cname(f.value)
 						comma := if i + 1 < node.children_count { ',' } else { '' }
-						g.writeln('\t${cn}__${cfield} = ${1 << val}${comma}')
+						g.writeln('\t${cn}__${cfield} = ${enum_int_c_text(flag_enum_bit_value(val))}${comma}')
 						val++
 					}
 				} else {

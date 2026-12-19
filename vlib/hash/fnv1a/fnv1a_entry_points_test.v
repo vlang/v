@@ -52,10 +52,13 @@ fn test_fnv1a_struct_hash_matches_its_bytes() {
 		fnv1a.sum64_bytes(&u8(&pair), int(sizeof(StrPair)))
 	}
 
-	mut mixed := MixedBytes{
-		flag:  true
-		count: -7
-	}
+	// MixedBytes has padding after `flag` and `tail`, and the struct hashes
+	// read it. A struct literal leaves padding uninitialized (MemorySanitizer
+	// reports it), so zero the whole value before setting the fields.
+	mut mixed := MixedBytes{}
+	unsafe { vmemset(&mixed, 0, int(sizeof(MixedBytes))) }
+	mixed.flag = true
+	mixed.count = -7
 	mixed.tail[2] = 9
 	assert fnv1a.sum32_struct(mixed) == unsafe {
 		fnv1a.sum32_bytes(&u8(&mixed), int(sizeof(MixedBytes)))

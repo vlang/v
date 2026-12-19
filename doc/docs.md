@@ -1319,7 +1319,7 @@ To use a format specifier, follow this pattern:
   `0` as the padding character instead of the default `space` character, and `+` to show
   the sign of decimal integers and floats with a width or precision.
   The `+` flag may be combined with `-` and `0` in any order; left alignment uses trailing
-  spaces even when `0` is also present.
+  spaces even when `0` is also present. Binary interpolation (`b`) rejects the `+` flag.
   > **Note**
   >
   > V does not currently support the use of `'` or `#` as format flags.
@@ -1910,6 +1910,9 @@ even_fn := nums.filter(fn (x int) bool {
 })
 println(even_fn)
 ```
+
+When a call supplies the callback to `.filter()`, the call runs once before the loop.
+The implicit `it` is only available while evaluating each element's predicate.
 
 ```v
 words := ['hello', 'world']
@@ -2911,7 +2914,8 @@ match os {
 
 A match statement is a shorter way to write a sequence of `if - else` statements.
 When a matching branch is found, the following statement block will be run.
-The else branch will be run when no other branches match.
+The else branch will be run when no other branches match. Comma-separated case values are
+checked in order and evaluation stops when one matches.
 
 The subject of `match` is a full expression; parentheses may enclose only part of it.
 Separate `match` from a parenthesized subject with whitespace. An adjacent `match(...)`
@@ -3348,6 +3352,9 @@ because with the latter it's easy to forget to update the counter and get
 stuck in an infinite loop.
 
 Here `i` doesn't need to be declared with `mut` since it's always going to be mutable by definition.
+
+An unsigned counter in an inclusive loop stops at its type limit before `++` or `--`
+would wrap it. The counter can appear on either side of the comparison.
 
 #### Labelled break & continue
 
@@ -5168,6 +5175,9 @@ amount := Decimal(0.0)
 C enum constants can initialize V enum members through `C.name`, including lowercase C names.
 Flag enum initializers specify bit positions and must be known to the V compiler at compile time;
 Integer casts of known V enum values can supply these positions; C enum constants cannot.
+A flag enum without a backing type is stored as a 32-bit `int`. Its member at bit 31 compares
+equal to the same value held in a variable or parameter, or obtained through `$for` reflection;
+`int(member)` gives a negative number for that member.
 
 Methods on an ordinary enum keep their definitions even when another module declares a
 flag enum with the same type name.
@@ -8751,11 +8761,14 @@ v env -json
 one of them. For a bug report, use `v doctor` instead: it also shows compiler
 versions, git state and C toolchain details.
 
+C compiler failures are reported locally. To send a report with the primary
+C diagnostic and toolchain metadata, set `V_C_ERROR_BUG_REPORT_URL` to a report
+endpoint. `V_C_ERROR_BUG_REPORT_DISABLED=1` disables sending even when a URL is set.
+
 If the only C compiler errors are missing headers ending in `.h`, `.hh`, `.hpp` or `.hxx`,
-V prints a dependency hint
-instead of uploading an automatic C compiler bug report. Install the development files that
-provide the named headers or correct your C compiler's include path. The build still fails.
-Other C compilation errors continue through the usual diagnostic and reporting path.
+V prints a local dependency hint and skips reporting even when a URL is configured.
+Install the development files that provide the named headers or correct your C compiler's
+include path. The build still fails.
 
 On Windows, V disables system loader dialogs for its child processes. A tool with a missing DLL
 can therefore fail without blocking commands such as `v doctor` on a popup. The tool's exit status
@@ -11598,7 +11611,8 @@ println(qux)
 * `sizeof(value)` gives the size of the value's V type, including when its storage moves to
   the heap.
   Value expressions such as `sizeof(values[0])` and `sizeof(record.field)` use the visible
-  local or parameter, including when it shadows a module constant.
+  local or parameter, including when it shadows a module constant. `sizeof` does not run
+  a fixed-array initializer used as its operand.
 * `__offsetof(Struct, field_name)` gives the offset in bytes of a struct field.
 
 ```v
