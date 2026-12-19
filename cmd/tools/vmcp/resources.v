@@ -77,12 +77,57 @@ fn register_resources(mut server mcp.Server, ws &Workspace) ! {
 	register_skills(mut server, ws)!
 }
 
-// register_skills publishes the skills bundled with this compiler through the
-// MCP Skills extension, so a host can discover them with `skills/list` and read
-// them as `skill://<name>/...` resources.
+// register_skills publishes the skills bundled with this compiler and the ones
+// installed for this project or user through the MCP Skills extension, so a host
+// can discover them with `skills/list` and read them as `skill://<prefix>/...`
+// resources.
+//
+// Each source gets its own URI prefix: the bundled catalog is unprefixed, and
+// installed skills are `project/` or `global/`. The prefixes keep the URIs
+// unique when the same skill name exists in several sources, which the
+// extension requires.
 fn register_skills(mut server mcp.Server, ws &Workspace) ! {
 	for skill in skills.catalog(ws.vroot) {
 		server.add_skill_dir('', skill.directory)!
+	}
+	for source in installed_skill_sources(ws.project_root) {
+		register_installed_skills(mut server, source)
+	}
+}
+
+// InstalledSkillSource is one directory skills are installed in, with the URI
+// prefix they are published under.
+struct InstalledSkillSource {
+	dir    string
+	prefix string
+}
+
+// installed_skill_sources returns where skills are installed for this project
+// and this user. The prefixes keep the URIs apart from the bundled catalog and
+// from each other, because the extension requires every skill URI to be unique.
+fn installed_skill_sources(project_root string) []InstalledSkillSource {
+	return [
+		InstalledSkillSource{
+			dir:    skills.target_dir(.project_root, project_root)
+			prefix: 'project'
+		},
+		InstalledSkillSource{
+			dir:    skills.target_dir(.home_dir, '')
+			prefix: 'global'
+		},
+	]
+}
+
+// register_installed_skills publishes every skill installed in `source`.
+//
+// An installed skill is user content and may be broken or half-removed, so a
+// directory the extension cannot serve is skipped with a note on standard error
+// rather than failing the whole server: the other skills still work.
+fn register_installed_skills(mut server mcp.Server, source InstalledSkillSource) {
+	for name in skills.installed(source.dir) {
+		server.add_skill_dir(source.prefix, os.join_path_single(source.dir, name)) or {
+			eprintln('v mcp: skipping installed skill `${name}` in ${source.dir}: ${err.msg()}')
+		}
 	}
 }
 

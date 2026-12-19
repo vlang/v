@@ -187,6 +187,7 @@ Package management is `v search`, `v show`, `v list`, `v outdated`, `v update`,
 v skills list           # what is bundled, and what is installed
 v skills add v-tools    # install one
 v skills update         # refresh what a new V revision changed
+v skills list --from --http http://localhost:8000/mcp  # what an MCP server advertises
 ```
 
 ## Related Skills

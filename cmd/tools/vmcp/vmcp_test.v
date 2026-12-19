@@ -764,6 +764,36 @@ fn test_bundled_skills_are_published_as_resources() {
 	assert skills.catalog(ws.vroot).len > 0
 }
 
+fn test_installed_skill_sources_are_the_project_and_the_user() {
+	sources := installed_skill_sources('/work')
+	assert sources.len == 2
+	assert sources[0].prefix == 'project'
+	assert sources[0].dir == skills.target_dir(.project_root, '/work')
+	assert sources[1].prefix == 'global'
+	assert sources[1].dir == skills.target_dir(.home_dir, '')
+	// Distinct prefixes keep equal skill names in different sources apart.
+	assert sources[0].prefix != sources[1].prefix
+}
+
+fn test_installed_project_skills_are_published_with_their_own_prefix() {
+	root := probe_root()!
+	project_skill := os.join_path(root, '.agents', 'skills', 'project-probe')
+	os.mkdir_all(project_skill)!
+	os.write_file(os.join_path(project_skill, 'SKILL.md'),
+		'---\nname: project-probe\ndescription: A project skill.\n---\n')!
+	mut client := mcp.connect_stdio(@VEXE, wire_server_args(root, true), mcp.ClientConfig{
+		stateless_2026: true
+	})!
+	client.initialize()!
+	defer {
+		client.close()
+	}
+	list := client.list_skills()!
+	uris := list.skills.map(it.uri)
+	assert 'skill://v-lang/SKILL.md' in uris, uris.join(', ')
+	assert 'skill://project/project-probe/SKILL.md' in uris, uris.join(', ')
+}
+
 fn test_eval_runs_a_snippet() {
 	answer := call_tool('v_eval', '{"code":"println(6 * 7)"}')
 	assert answer.contains('"ok":\ttrue') || answer.contains('"ok": true'), answer
