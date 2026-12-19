@@ -6,6 +6,7 @@ module text
 fn C.text_heap_start()
 fn C.text_heap_stop() int
 fn C.text_heap_allocation_count() int
+fn C.text_heap_keep(system voidptr)
 
 const allocations_font_path = @VMODROOT + '/examples/assets/fonts/RobotoMono-Regular.ttf'
 
@@ -14,6 +15,7 @@ const allocations_font_path = @VMODROOT + '/examples/assets/fonts/RobotoMono-Reg
 @[manualfree]
 fn test_rasterize_and_box_release_their_scratch() {
 	mut ts := new_text_system()
+	C.text_heap_keep(ts)
 	f := ts.load_font(allocations_font_path) or { panic(err) }
 	gid := f.face.glyph_index(`g`)
 	assert gid != 0
@@ -39,6 +41,7 @@ fn test_rasterize_and_box_release_their_scratch() {
 @[manualfree]
 fn test_layout_releases_its_scratch() {
 	mut ts := new_text_system()
+	C.text_heap_keep(ts)
 	style := TextStyle{
 		font_path: allocations_font_path
 		size:      16.0

@@ -19,6 +19,27 @@ struct Point {
 	y int
 }
 
+type Shape = Circle | Square
+
+struct Circle {
+	r int
+}
+
+struct Square {
+	s int
+}
+
+struct Canvas {
+	shape Shape
+}
+
+fn area(sh Shape) int {
+	match sh {
+		Circle { return sh.r * 3 }
+		Square { return sh.s * 4 }
+	}
+}
+
 fn fib(n int) int {
 	if n < 2 {
 		return n
@@ -32,6 +53,10 @@ fn sum_to(n int) int {
 		s += i
 	}
 	return s
+}
+
+fn divmod(a int, b int) (int, int) {
+	return a / b, a % b
 }
 
 fn main() {
@@ -51,6 +76,21 @@ fn main() {
 	mut fixed := [3]int{}
 	fixed[1] = 42
 	println("tour fixed=\${fixed[1]} len=\${fixed.len}")
+	c := Shape(Circle{
+		r: 2
+	})
+	sq := Shape(Square{
+		s: 3
+	})
+	println("tour sumtype=\${area(c)} \${area(sq)}")
+	canvas := Canvas{
+		shape: Shape(Circle{
+			r: 4
+		})
+	}
+	println("tour sumtype field=\${area(canvas.shape)}")
+	q, r := divmod(17, 5)
+	println("tour tuple=\${q} \${r}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -64,6 +104,9 @@ const tour_expected = [
 	'tour sum100=4950',
 	'tour point=3004',
 	'tour fixed=42 len=3',
+	'tour sumtype=6 12',
+	'tour sumtype field=12',
+	'tour tuple=3 2',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]

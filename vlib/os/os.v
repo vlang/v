@@ -1400,6 +1400,11 @@ pub:
 // `\\.\` prefix. See mkdir for what `\\?\` changes. In a path that starts with a server or a prefix,
 // several separators in a row count as one, also where mkdir gives an error for them.
 pub fn mkdir_all(opath string, params MkdirParams) ! {
+	if is_unc_tag_without_share(opath) {
+		// Windows finds `\\?\UNC` as the network redirector device, so it must not count as an
+		// existing folder. mkdir returns the error for it.
+		return mkdir(opath, params)
+	}
 	if exists(opath) {
 		if is_dir(opath) {
 			return

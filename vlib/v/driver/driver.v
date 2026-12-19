@@ -3485,6 +3485,12 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		return ['-target', 'x86_64-linux-gnu', '-isystem',
 			os.join_path(linux_cross_sysroot, 'include')]
 	}
+	if !compiler_explicit && host.os == 'linux' && host.arch == 'amd64' && target.os == 'linux'
+		&& target.arch == 'x86' {
+		// The default 64-bit gcc/clang needs -m32 to produce 32-bit objects and links.
+		// An explicitly selected compiler may already target i386 by itself.
+		return ['-m32']
+	}
 	// emcc encodes its wasm target itself, whether it was named explicitly or
 	// defaulted by v_select_c_compiler for an implicit wasm32_emscripten build.
 	if target.os == 'wasm32_emscripten' && c_compiler == 'emcc' {
@@ -15075,14 +15081,6 @@ pub fn run(args []string) {
 		eprintln('(OpenBSD kills raw syscall instructions outside libc; see vlib/builtin/README.vlibc.md)')
 		exit(1)
 	}
-	// -syscalls also defines freestanding internally but keeps libc startup
-	// (v_bare_no_startup); only a libc-free i386 build is unsupported.
-	if prefs.target.os == 'linux' && prefs.target.arch == 'x86'
-		&& 'freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines {
-		eprintln('v: -freestanding is not supported for a linux i386 target yet')
-		eprintln('(the i386 bare runtime lacks TLS, threads and atomics; use -syscalls with libc)')
-		exit(1)
-	}
 	if 'syscalls' in prefs.user_defines {
 		if prefs.backend != 'c' {
 			eprintln('v: -syscalls is only supported by the C backend (-b c) for now')
@@ -19255,8 +19253,11 @@ pub fn run(args []string) {
 				}
 			}
 		}
+		// The i386 bare runtime owns no TLS image yet, so it has nothing the GNU
+		// loader must provide and links statically.
 		if (!c_only || generate_c_project != '') && !is_o && !is_shared && !effective_tcc
-			&& prefs.normalized_target_os() == 'linux' && v_uses_bare_dynamic_loader(prefs.user_defines) {
+			&& prefs.normalized_target_os() == 'linux' && prefs.target.arch != 'x86'
+			&& v_uses_bare_dynamic_loader(prefs.user_defines) {
 			_ := v_freestanding_dynamic_loader(c_compiler, prefs.target.arch,
 				environment_c_flags, target_args, resolved_c_flags, link_ld_flags) or {
 				eprintln('v: dynamic vlibc requires a target GNU ELF loader; use -ldflags -static for a static executable')
@@ -19351,7 +19352,11 @@ pub fn run(args []string) {
 			is_freestanding:        'freestanding' in prefs.user_defines
 			no_system_libc:         'no_system_libc' in prefs.user_defines
 			freestanding_with_libc: 'v_bare_libc' in prefs.user_defines
+			// The i386 bare runtime has no TLS image for the GNU loader to own,
+			// so a freestanding i386 executable is self-contained by default.
 			static_link:            'v_bare_static' in prefs.user_defines
+				|| ('freestanding' in prefs.user_defines && 'v_bare_no_startup' !in prefs.user_defines
+					&& prefs.target.arch == 'x86')
 			race:                   race
 			parallel_selfhost:      cmd_v_build && use_parallel_c_compilation
 				&& host_target.os == target.os && host_target.arch == target.arch
@@ -25942,7 +25947,31 @@ fn wasm_supported_struct(tc &types.TypeChecker, type_id u32) bool {
 		if inner in tc.structs { return wasm_supported_struct(tc, inner) }
 		return false
 	}
+	if tc.sum_types.contains(name_id) {
+		return wasm_sumtype_supported(tc, name_id, 0)
+	}
 	return wasm_struct_fields_supported(tc, type_id, 0)
+}
+
+// wasm_sumtype_supported reports whether every variant of a sum type has a
+// wasm lowering. The variants come from the checker's source type bindings and
+// are validated with the struct field rules, because a sum type value is an
+// aggregate holding one variant payload.
+fn wasm_sumtype_supported(tc &types.TypeChecker, name_id u32, depth int) bool {
+	if depth > 8 {
+		return false
+	}
+	variants := tc.sum_types.type_ids(name_id) or { return false }
+	if variants.len == 0 {
+		return false
+	}
+	for variant in variants {
+		parsed := tc.parse_canonical_type_cached(variant)
+		if !wasm_struct_field_supported(tc, *parsed, depth + 1) {
+			return false
+		}
+	}
+	return true
 }
 
 fn wasm_struct_fields_supported(tc &types.TypeChecker, type_id u32, depth int) bool {
@@ -25976,6 +26005,9 @@ fn wasm_struct_field_supported(tc &types.TypeChecker, typ types.Type, depth int)
 		}
 		types.ArrayFixed {
 			return wasm_supported_fixed_elem(typ.elem_type.source_type_id())
+		}
+		types.SumType {
+			return wasm_sumtype_supported(tc, typ.name_id, depth)
 		}
 		types.Struct {
 			return wasm_struct_fields_supported(tc, typ.source_type_id(), depth + 1)
