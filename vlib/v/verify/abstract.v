@@ -87,6 +87,8 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 				ids << child
 			} else if node.kind == .comptime_if {
 				collect_conditional_functions(a, child, mut ids)
+			} else if node.kind == .interface_decl && node.generic_params().len == 0 {
+				collect_interface_signatures(a, node, module_name, unqualified, mut signatures)
 			}
 		}
 		for id in ids {
@@ -110,6 +112,40 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 			}
 			signatures[name] = signature
 		}
+	}
+}
+
+// collect_interface_signatures records each interface method as a method of
+// the interface type, such as `rand.PRNG.u32`. Any implementation can run, so
+// calls to it are abstract.
+fn collect_interface_signatures(a &flat.FlatAst, node &flat.Node, module_name string, unqualified bool, mut signatures map[string]Signature) {
+	interface_name := if unqualified && module_name == 'builtin' {
+		node.value
+	} else {
+		qualified_function(module_name, node.value)
+	}
+	for id in a.children_of(node) {
+		member := a.node(id)
+		if member.kind != .interface_field || member.op != .dot { continue }
+		name := '${interface_name}.${member.value}'
+		mut signature := function_signature(a, member) or { Signature{ ambiguous: true } }
+		mut parameters := [SignatureParameter{
+			name:   'it'
+			typ:    node.value
+			is_mut: member.is_mut
+		}]
+		parameters << signature.parameters
+		signature = Signature{
+			...signature
+			parameters:  parameters
+			module_name: module_name
+			decl:        if unqualified { flat.empty_node } else { id }
+		}
+		if previous := signatures[name] {
+			signatures[name] = merge_signature(name, previous, signature)
+			continue
+		}
+		signatures[name] = signature
 	}
 }
 
@@ -193,6 +229,10 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
 	g.current_calls_unseen = true
+	g.memory_epoch++
+	defer {
+		g.memory_epoch++
+	}
 	mut changed := []string{}
 	// Writes through an element address or a shared array buffer keep the
 	// array's length; `&a` exposes the array header itself.
@@ -493,6 +533,9 @@ fn (g &Generator) record_name_for(node &flat.Node, typ string) ?string {
 // abstract_method_target names the builtin method for a receiver whose type
 // the call graph pass could not resolve, such as `s.starts_with` on a string.
 fn (g &Generator) abstract_method_target(receiver Value, method string) string {
+	if receiver.enum_name != '' && '${receiver.enum_name}.${method}' in g.signatures {
+		return '${receiver.enum_name}.${method}'
+	}
 	if receiver.typ != .opaque && receiver.type_name != ''
 		&& '${receiver.type_name}.${method}' in g.signatures {
 		return '${receiver.type_name}.${method}'
@@ -545,6 +588,20 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	} else {
 		peeked = false
 		g.expression(receiver_id, mut state)!
+	}
+	if value.enum_name != '' && method in ['has', 'all'] && node.children_count == 2
+		&& '${value.enum_name}.${method}' !in g.signatures {
+		// `@[flag]` enums: `e.has(f)` is `e & f != 0` and `e.all(f)` is
+		// `e & f == f`. V only offers them on flag enums.
+		flag := g.expecting_enum(g.a.children_of(node)[1], value.enum_name, mut state)!
+		if flag.typ != value.typ { return g.failure(node, 'expected a flag of the same enum') }
+		masked := '(bvand ${value.term} ${flag.term})'
+		zero := '(_ bv0 ${g.width(value.typ)})'
+		return g.define(if method == 'has' {
+			'(not (= ${masked} ${zero}))'
+		} else {
+			'(= ${masked} ${flag.term})'
+		}, .boolean)
 	}
 	target := g.abstract_method_target(value, method)
 	if target == '' || !g.can_abstract(target) {
@@ -745,7 +802,11 @@ fn (g &Generator) carries_pointers(value Value) bool {
 	return match value.typ {
 		.opaque, .reference { true }
 		.array { value.element_type == .opaque }
-		.record { g.record_carries_pointers(value.record_name, 0) }
+		// An interface value points to the object that implements it.
+		.record {
+			value.record_name in g.interfaces || value.interface_name != ''
+				|| g.record_carries_pointers(value.record_name, 0)
+		}
 		else { false }
 	}
 }

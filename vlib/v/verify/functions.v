@@ -326,6 +326,9 @@ fn (mut g Generator) check_body(function Function) ! {
 	g.escaped = map[string]bool{}
 	g.escaped_headers = map[string]bool{}
 	g.escaped_terms = map[string]bool{}
+	g.snapshots = map[string]Value{}
+	g.snapshot_roots = map[string]bool{}
+	g.memory_epoch++
 	mut dependencies := []string{}
 	g.function_dependencies(function.name, mut dependencies)
 	g.dependencies = dependencies
@@ -454,6 +457,12 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
+	// The callee can write unmodeled memory, and an expanded body reuses
+	// names of the caller.
+	g.memory_epoch++
+	defer {
+		g.memory_epoch++
+	}
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {
 		return g.failure(node, 'calls inside constant initializers are unsupported')

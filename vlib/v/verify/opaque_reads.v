@@ -125,8 +125,21 @@ fn container_text(type_name string) string {
 // opaque_selector reads `.len` or a scalar field of an unmodeled value.
 fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state State) !Value {
 	if node.value == 'len' && container_kind(owner.type_name) != '' {
-		length := g.fresh_scalar(g.source_text(node), .integer)
-		state.path = g.path_and(state.path, '(bvsge ${length.term} (_ bv0 ${g.word_bits}))')
+		if snapshot := g.snapshot(g.a.child(node, 0), state) {
+			return Value{
+				typ:  .integer
+				term: snapshot.length
+			}
+		}
+		// One length per path and memory epoch, like a snapshot.
+		key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+		if cached := g.snapshots[key] { return cached }
+		half := g.fresh_scalar(g.source_text(node), .integer)
+		length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer)
+		if root := g.address_root(g.a.child(node, 0)) {
+			g.snapshot_roots[root] = true
+			g.snapshots[key] = length
+		}
 		return length
 	}
 	field := g.opaque_field(owner, node.value) or {
@@ -135,7 +148,14 @@ fn (mut g Generator) opaque_selector(node &flat.Node, owner Value, mut state Sta
 	if field.typ == .opaque {
 		return g.failure(node, 'field `${node.value}` has a type outside the verification model')
 	}
-	return g.fresh_scalar(g.source_text(node), field.typ)
+	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+	if cached := g.snapshots[key] { return cached }
+	value := g.fresh_scalar(g.source_text(node), field.typ)
+	if root := g.address_root(g.a.child(node, 0)) {
+		g.snapshot_roots[root] = true
+		g.snapshots[key] = value
+	}
+	return value
 }
 
 // is_nil reports whether `id` is `nil` or `unsafe { nil }`.
@@ -281,4 +301,104 @@ fn type_names(text string) []string {
 	}
 	if start >= 0 { names << text[start..] }
 	return names
+}
+
+// snapshot returns the contents of an unmodeled dynamic array of builtin
+// scalars, such as a field `b.buf []u8`, as an array value. All reads of the
+// same path in one memory epoch share it, so a bound checked against
+// `b.buf.len` holds for `b.buf[i]`. A local that copies it can share the
+// buffer, so unseen calls refresh it like an escaped local.
+fn (mut g Generator) snapshot(id flat.NodeId, state State) ?Value {
+	node := g.a.node(id)
+	if node.kind != .selector { return none }
+	owner := g.opaque_operand(id, state) or { return none }
+	text := container_text(owner.type_name)
+	if !text.starts_with('[]') { return none }
+	element_name := text[2..]
+	if element_name !in snapshot_element_names { return none }
+	element := g.scalar(node, element_name) or { return none }
+	key := '${g.memory_epoch}|${owner.type_name}|${g.source_text(node)}'
+	if cached := g.snapshots[key] { return cached }
+	root := g.address_root(id) or { return none }
+	g.snapshot_roots[root] = true
+	g.uses_arrays = true
+	term := g.fresh_array(element)
+	// A fresh length below 2^(w-1) is a nonnegative `int` on every path.
+	half := g.fresh_scalar('${g.source_text(node)}.len', Scalar.integer)
+	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+	value := Value{
+		typ:          .array
+		element_type: element
+		term:         term
+		length:       length
+		fixed_length: -1
+	}
+	g.escaped_terms[term] = true
+	g.snapshots[key] = value
+	return value
+}
+
+const snapshot_element_names = ['u8', 'byte', 'u16', 'u32', 'u64', 'i8', 'i16', 'i32', 'i64', 'int',
+	'rune', 'bool', 'f32', 'f64']
+
+// may_write reports whether a statement can change memory that a snapshot
+// reads: a call, an element or field write, an append, or an assignment to a
+// local that roots a snapshot path, such as `b` of `b.buf`.
+fn (g &Generator) may_write(id flat.NodeId) bool {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return false }
+	node := g.a.node(id)
+	match node.kind {
+		.call, .spawn_expr, .index_assign, .selector_assign, .lock_expr, .asm_stmt, .sql_expr {
+			return true
+		}
+		.infix {
+			if node.op in [.left_shift, .arrow] { return true }
+		}
+		.assign, .decl_assign, .postfix {
+			// Any side of a multiple assignment can name a snapshot root, and a
+			// write through `*p` can reach any memory.
+			for child in g.a.children_of(node) {
+				target := g.a.node(child)
+				if target.kind == .prefix && target.op == .mul { return true }
+				if target.kind in [.ident, .selector, .index, .paren] {
+					root := g.address_root(child) or { return true }
+					if g.snapshot_roots[root] || g.escaped[root] { return true }
+				}
+			}
+		}
+		else {}
+	}
+	for child in g.a.children_of(node) {
+		if g.may_write(child) { return true }
+	}
+	return false
+}
+
+// element_type_name names the element type of an array type such as
+// `mod.[]Foo`, keeping the module prefix that `type_key` added.
+fn element_type_name(type_name string) string {
+	index := type_name.index('[]') or { return '' }
+	prefix := type_name[..index]
+	element := type_name[index + 2..]
+	if element == '' || element.starts_with('[') { return '' }
+	if prefix == '' || element.contains('.') || element in builtin_type_names
+		|| element == 'string' {
+		return element
+	}
+	return '${prefix}${element}'
+}
+
+// fresh_text returns a string of unknown bytes and nonnegative length.
+fn (mut g Generator) fresh_text(name string) Value {
+	g.uses_arrays = true
+	term := g.fresh_array(.unsigned8)
+	half := g.fresh_scalar('${name}.len', .integer)
+	length := g.define('(bvlshr ${half.term} (_ bv1 ${g.word_bits}))', .integer).term
+	return Value{
+		typ:          .text
+		element_type: .unsigned8
+		term:         term
+		length:       length
+		fixed_length: -1
+	}
 }

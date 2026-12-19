@@ -62,6 +62,14 @@ fn same_count(h Node[int]) {
 	x := h.count
 	assert x == h.count
 }
+fn count_after_call(h Node[int]) {
+	x := h.count
+	touch(h)
+	assert x == h.count
+}
+fn touch(h Node[int]) {
+	for {}
+}
 fn null(h H) int {
 	if h.p == unsafe { nil } {
 		return 0
@@ -106,13 +114,14 @@ fn label(n int, s string) ?string {
 fn test_reads_through_unmodeled_values_are_fresh() ! {
 	program := generate_partial('opaque_reads.v', opaque_read_source, 64)!
 	for skipped in program.skipped {
-		assert skipped.function_name == 'Inner.reset', skipped.str()
+		assert skipped.function_name in ['Inner.reset', 'touch'], skipped.str()
 	}
 	config := opaque_reads_config() or { return }
 	assert statuses(program, 'nonneg', config)! == [Status.proved]
 	assert statuses(program, 'positive', config)! == [Status.disproved]
-	// Two reads of one unmodeled field are not related.
-	assert statuses(program, 'same_count', config)! == [Status.disproved]
+	// Two reads of one unmodeled field without a write in between agree.
+	assert statuses(program, 'same_count', config)! == [Status.proved]
+	assert statuses(program, 'count_after_call', config)! == [Status.disproved]
 	assert statuses(program, 'field_receiver', config)! == [Status.proved]
 	assert statuses(program, 'field_receiver_changes', config)! == [Status.disproved]
 	assert statuses(program, 'count_bytes', config)!.all(it == .proved)
@@ -433,4 +442,111 @@ fn run() {
 	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
 		assert check(goal, config)!.status != .proved, goal.description
 	}
+}
+
+const snapshot_source = 'fn C.zap(p voidptr)
+struct B {
+mut:
+	buf []u8
+	pos int
+}
+fn next(b B) u8 {
+	if b.pos >= 0 && b.pos < b.buf.len {
+		return b.buf[b.pos]
+	}
+	return 0
+}
+fn guarded(b B) {
+	if b.buf.len < 1 {
+		return
+	}
+	assert b.buf[0] == b.buf[0]
+}
+fn after_call(b B) {
+	if b.buf.len < 1 {
+		return
+	}
+	x := b.buf[0]
+	C.zap(voidptr(&b))
+	assert b.buf[0] == x
+}
+fn through_reference(b B, p &u8) {
+	if b.buf.len < 1 {
+		return
+	}
+	x := b.buf[0]
+	unsafe {
+		*p = x + 1
+	}
+	assert b.buf[0] == x
+}
+'
+
+fn test_unmodeled_arrays_are_snapshots_between_writes() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_partial('snapshots.c.v', snapshot_source, 64)!
+	for name in ['next', 'guarded'] {
+		assert program.obligations.filter(it.function_name == name).all(check(it, config)!.status == .proved), name
+	}
+	for name in ['after_call', 'through_reference'] {
+		for goal in program.obligations.filter(it.function_name == name
+			&& it.description.starts_with('assertion')) {
+			assert check(goal, config)!.status != .proved, name
+		}
+	}
+}
+
+const method_source = '@[flag]
+enum Perm {
+	read
+	write
+	exec
+}
+enum Kind {
+	word
+	space
+}
+fn (k Kind) is_word() bool {
+	return k == .word
+}
+interface Source {
+mut:
+	next() int
+}
+fn flags(p Perm) {
+	if p.has(.read) {
+		assert p.has(.read | .write)
+	}
+	both := Perm.read | Perm.exec
+	assert both.all(.read | .exec)
+	assert !both.has(.write)
+}
+fn any_flag(p Perm) {
+	assert p.has(.read)
+}
+fn words(k Kind) bool {
+	return k.is_word()
+}
+fn pull(mut s Source) int {
+	return s.next()
+}
+fn option(args []string) bool {
+	if args.len < 1 {
+		return false
+	}
+	a := args[0]
+	if a.len > 1 && a[0] == `-` {
+		return a[1] == `-`
+	}
+	return false
+}
+'
+
+fn test_methods_of_enums_interfaces_and_string_elements() ! {
+	program := generate_partial('methods.v', method_source, 64)!
+	assert program.skipped.len == 0, program.skipped.str()
+	config := opaque_reads_config() or { return }
+	assert statuses(program, 'flags', config)!.all(it == .proved)
+	assert statuses(program, 'any_flag', config)! == [Status.disproved]
+	assert program.obligations.filter(it.function_name == 'option').all(check(it, config)!.status == .proved)
 }
