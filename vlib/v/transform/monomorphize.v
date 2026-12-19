@@ -5537,7 +5537,13 @@ fn (mut t Transformer) specialized_fn_return_display_type_text(decl GenericFnDec
 fn (t &Transformer) generic_fn_return_type_text(decl GenericFnDecl) u32 {
 	if isnil(t.tc) { return decl.node.typ }
 	qualified_value := transform_qualified_fn_name(decl.module, decl.node.value)
+	// A module's bare spelling can be the program's: `Set[T].add` of `datatypes` found
+	// `main.Set[T].add`'s `bool`, since its own `void` return is not recorded.
+	skip_bare_value := qualifies_names(decl.module) && decl.node.value != qualified_value
 	for name in [decl.key, decl.node.value, qualified_value, c_name(decl.key), c_name(qualified_value)] {
+		if skip_bare_value && name == decl.node.value {
+			continue
+		}
 		if text_id := t.tc.fn_ret_type_texts.type_id(name) {
 			if text_id != 0 { return text_id }
 		}
