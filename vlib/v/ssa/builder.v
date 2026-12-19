@@ -10530,7 +10530,7 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 		}
 		.defer_stmt {
 			if node.children_count > 0 {
-				b.activate_deferred_stmt(b.a.child(&node, 0))
+				b.activate_deferred_stmt(b.a.child(&node, 0), node.value == 'function')
 			}
 		}
 		.for_stmt {
