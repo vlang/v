@@ -16,6 +16,41 @@ struct Signature {
 	result      string
 	ambiguous   bool
 	module_name string
+	// Declarations of one C function that disagree on the result type leave
+	// the result opaque.
+	result_unknown bool
+}
+
+// merge_signature combines two declarations of one function. Parameter names
+// do not matter. A C function can be declared with different V types, for
+// example in `$if` branches; its parameters are `mut` if any declaration says
+// so, and a disagreeing result is opaque. Other functions must agree.
+fn merge_signature(name string, previous Signature, current Signature) Signature {
+	if previous.ambiguous || current.ambiguous
+		|| previous.parameters.len != current.parameters.len {
+		return Signature{ ambiguous: true }
+	}
+	is_c := name.starts_with('C.')
+	mut parameters := []SignatureParameter{}
+	for i, parameter in previous.parameters {
+		other := current.parameters[i]
+		if !is_c && (parameter.typ != other.typ || parameter.is_mut != other.is_mut) {
+			return Signature{ ambiguous: true }
+		}
+		parameters << SignatureParameter{
+			...parameter
+			is_mut: parameter.is_mut || other.is_mut
+		}
+	}
+	if previous.result != current.result && !is_c {
+		return Signature{ ambiguous: true }
+	}
+	return Signature{
+		...previous
+		parameters:     parameters
+		result_unknown: previous.result_unknown || current.result_unknown
+			|| previous.result != current.result
+	}
 }
 
 // type_key names a declared type for method lookups, as signatures do:
@@ -60,9 +95,7 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 				module_name: module_name
 			}
 			if previous := signatures[name] {
-				if previous != signature {
-					signatures[name] = Signature{ ambiguous: true }
-				}
+				signatures[name] = merge_signature(name, previous, signature)
 				continue
 			}
 			signatures[name] = signature
@@ -254,7 +287,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			}
 		}
 	}
-	result := g.abstract_value(node, name, signature.result, mut state)!
+	result := if signature.result_unknown {
+		Value{ typ: .opaque }
+	} else {
+		g.abstract_value(node, name, signature.result, mut state)!
+	}
 	for variable in changed {
 		previous := state.bindings[variable]
 		fresh := if keep_length[variable] && previous.value.typ in [.array, .text] {

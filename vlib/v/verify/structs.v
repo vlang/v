@@ -297,6 +297,8 @@ fn (mut g Generator) symbolic_record(record_name string, name string) Value {
 }
 
 fn (g &Generator) convert_value(node &flat.Node, value Value, target Scalar, record_name string) !Value {
+	// An unmodeled destination forgets the value, which is always sound.
+	if target == .opaque { return Value{ typ: .opaque } }
 	if target == .record && record_name in g.interfaces {
 		g.check_interface(node, value, record_name)!
 		return Value{ ...value, record_name: record_name, interface_name: record_name }
