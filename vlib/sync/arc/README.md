@@ -26,7 +26,7 @@ struct Config {
 }
 
 fn main() {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	other := config.clone() // another owner, Config is not cloned
 	println(other.strong_count()) // 2
 	weak := config.downgrade()
