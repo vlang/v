@@ -87,9 +87,16 @@ fn sharing() int {
 	values["a"] = 1
 	return hard(values)
 }
+fn C.send(c chan int)
+fn handles() {
+	c := chan int{cap: 1}
+	C.send(c)
+}
 ')!
 	assert abstract_skip_reason(program, 'ambiguous') != ''
-	assert abstract_skip_reason(program, 'sharing').contains('maps')
+	// An immutable map cannot be written through; a channel can always be used.
+	assert abstract_skip_reason(program, 'sharing') == ''
+	assert abstract_skip_reason(program, 'handles').contains('channel')
 }
 
 fn test_container_results_are_fresh_sequences_at_call_sites() ! {

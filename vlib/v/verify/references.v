@@ -84,7 +84,9 @@ fn bind_reference(parameter Parameter, value Value, mut bindings map[string]Bind
 	return Value{ typ: .reference, target: name }
 }
 
-fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut state State, mut bindings map[string]Binding) !Value {
+// reference_argument binds a reference parameter to a copy of the caller's
+// target. It also returns the target, so an expanded call can write back.
+fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut state State, mut bindings map[string]Binding) !(Value, string) {
 	node := g.a.node(id)
 	ref := if node.kind == .prefix && node.op == .amp && node.children_count == 1 {
 		g.address_of(node, mut state)!
@@ -96,5 +98,5 @@ fn (mut g Generator) reference_argument(parameter Parameter, id flat.NodeId, mut
 	if value.typ != parameter.element_type || value.record_name != parameter.record_name {
 		return g.failure(node, 'incompatible reference argument')
 	}
-	return bind_reference(parameter, value, mut bindings)
+	return bind_reference(parameter, value, mut bindings), ref.target
 }

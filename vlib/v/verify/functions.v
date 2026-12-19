@@ -479,7 +479,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	}
 	argument_ids << g.a.children_of(node)[1..]
 	if target in g.abstract_targets || (target !in g.functions && target !in g.override_groups
-		&& g.can_abstract(target)) {
+		&& g.can_abstract(target)) || (target in g.functions && !named && !worker
+		&& concrete == .void && g.can_abstract(target)
+		&& g.has_element_address_argument(g.functions[target], argument_ids)) {
 		if named || worker || concrete != .void {
 			return g.failure(node, 'abstract calls cannot be spawned, destructured or specialized')
 		}
@@ -516,6 +518,8 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		return g.failure(node, 'struct or reference arguments beside value branches require explicit local snapshots')
 	}
 	mut argument_bindings := map[string]Binding{}
+	// Copies of the caller's reference targets, by the callee's binding name.
+	mut reference_targets := map[string]string{}
 	for index, parameter in function.parameters {
 		if parameter.is_mut {
 			name, value := g.mut_argument(node, parameter, argument_ids[index], state)!
@@ -530,8 +534,10 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 			continue
 		}
 		if parameter.typ == .reference {
-			binding := g.reference_argument(parameter, argument_ids[index], mut state, mut argument_bindings)!
+			binding, referenced := g.reference_argument(parameter, argument_ids[index], mut state, mut
+				argument_bindings)!
 			argument_bindings[parameter.name] = Binding{ value: binding }
+			reference_targets[binding.target] = referenced
 			continue
 		}
 		mut value := g.expecting_enum(argument_ids[index], parameter.enum_name, mut state)!
@@ -543,6 +549,9 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 		}
 		if has_value_branch && value.promoted {
 			return g.failure(node, 'promoted narrow call arguments beside value branches require explicit typed variables')
+		}
+		if parameter.typ == .record && value.typ == .reference {
+			value = g.dereference(node, value, state)!
 		}
 		converted := g.convert_value(node, value, parameter.typ, parameter.record_name)!
 		if parameter.typ in [.array, .text] && (converted.element_type != parameter.element_type
@@ -562,9 +571,25 @@ fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named b
 	if function.result_type == .array && function.result_fixed < 0 {
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
-	if function.return_mode != '' || (expand && function.result_type != .void && !container_result) {
+	// A call with reference parameters is expanded even without a result: its
+	// body, or C code it reaches, can write through them.
+	if function.return_mode != '' || (expand && (function.result_type != .void
+		|| reference_targets.len > 0) && !container_result) {
 		value := g.inline_result(function, mut contract)!
 		state.path = contract.path
+		// Write the callee's view of each reference target back to the caller.
+		for copy, target in reference_targets {
+			updated := contract.bindings[copy] or { continue }
+			previous := state.bindings[target] or { continue }
+			if updated.value.term != previous.value.term || updated.value.fields != previous.value.fields
+				|| updated.value.length != previous.value.length {
+				g.check_local_effect(node)!
+				state.bindings[target] = Binding{
+					value:  updated.value
+					is_mut: previous.is_mut
+				}
+			}
+		}
 		return value
 	}
 	for clause_id in function.requires {
@@ -752,4 +777,18 @@ fn (g &Generator) same_interface(a Function, b Function) bool {
 		if g.source_text(g.a.node(clause)) != g.source_text(g.a.node(b.ensures[i])) { return false }
 	}
 	return true
+}
+
+// has_element_address_argument reports whether a reference parameter receives
+// an address such as `&s.items[i]`, which only abstract calls translate.
+fn (g &Generator) has_element_address_argument(function Function, argument_ids []flat.NodeId) bool {
+	for index, parameter in function.parameters {
+		if parameter.typ != .reference || index >= argument_ids.len { continue }
+		argument := g.a.node(argument_ids[index])
+		if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1
+			&& g.a.child_node(argument, 0).kind !in [.ident, .struct_init] {
+			return true
+		}
+	}
+	return false
 }

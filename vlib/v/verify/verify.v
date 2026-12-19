@@ -100,6 +100,8 @@ struct Value {
 	rune_literal bool
 	// An enum value keeps its enum, which resolves `.member` beside it.
 	enum_name string
+	// An opaque value keeps its declared type, which resolves its methods.
+	type_name string
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar

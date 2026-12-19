@@ -71,7 +71,14 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		}
 		return bind_reference(parameter, value, mut state.bindings)
 	}
-	if parameter.typ == .opaque { return Value{ typ: .opaque } }
+	if parameter.typ == .opaque {
+		node := g.a.node(parameter.node)
+		file, _ := g.node_source(node)
+		return Value{
+			typ:       .opaque
+			type_name: type_key(g.modules[file], node.typ_text())
+		}
+	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)

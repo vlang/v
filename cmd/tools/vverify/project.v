@@ -70,6 +70,7 @@ fn load_verification_project(paths []string) !VerificationProject {
 	if pending.len == 0 { return error('no V source files found') }
 	mut sources := []verify.SourceFile{}
 	mut seen := map[string]bool{}
+	mut signature_directories := map[string]string{}
 	mut cursor := 0
 	for cursor < pending.len {
 		file := pending[cursor]
@@ -96,8 +97,14 @@ fn load_verification_project(paths []string) !VerificationProject {
 				module_directories[module_name] = directory
 			}
 			aliases[imported.alias] = module_name
-			// Unused imports remain compiler context, without requesting their proofs.
-			if imported.functions.len == 0 { continue }
+			// Imports used only for their types supply method signatures for
+			// abstract calls, without requesting their proofs.
+			if imported.functions.len == 0 {
+				if directory !in signature_directories {
+					signature_directories[directory] = module_name
+				}
+				continue
+			}
 			for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c',
 				prefs.target).filter(c_backend_source(it)) {
 				dependency := os.real_path(input)
@@ -112,6 +119,22 @@ fn load_verification_project(paths []string) !VerificationProject {
 			module_name:   file_modules[file]
 			imports:       aliases
 			is_dependency: file !in root_files
+		}
+	}
+	for directory, module_name in signature_directories {
+		if directory in import_directories.values() && module_name in file_modules.values() {
+			continue
+		}
+		for input in pref.get_v_files_from_dir_for_backend_target(directory, []string{}, 'c',
+			prefs.target).filter(c_backend_source(it)) {
+			file := os.real_path(input)
+			if file in seen || file in file_modules { continue }
+			sources << verify.SourceFile{
+				file:            file
+				source:          os.read_file(file)!
+				module_name:     module_name
+				signatures_only: true
+			}
 		}
 	}
 	// Builtin functions and methods are never proved here, but their declared
@@ -138,7 +161,9 @@ fn check_project_sources(project VerificationProject) ! {
 }
 
 fn compile_project_snapshot(project VerificationProject, backend_function string) !string {
-	directory := os.join_path(os.temp_dir(), 'v_verify_project_${rand.uuid_v4()}')
+	// The process id keeps concurrent runs apart even when their time-seeded
+	// UUIDs coincide.
+	directory := os.join_path(os.temp_dir(), 'v_verify_project_${os.getpid()}_${rand.uuid_v4()}')
 	os.mkdir(directory, mode: 0o700)!
 	defer { os.rmdir_all(directory) or {} }
 	dependencies := os.join_path(directory, 'dependencies')

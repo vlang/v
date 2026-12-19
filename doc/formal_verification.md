@@ -586,16 +586,24 @@ passed to a `mut` parameter or receiver, as in `buf.clear()`, gets a fresh value
 caller's proof does not depend on the callee, which is reported as skipped on its own when it
 belongs to the selection. A callee that panics or never returns only removes paths.
 
-Abstract calls rely on V's mutability rules: an immutable parameter cannot change the
-caller's values. Arguments that are maps, channels, threads or references are rejected,
-because the callee could change state that the caller still observes. An address argument
-such as `&x`, `&s.field` or `&s.items[i]` is checked like a read; when the callee is a C
-function or the parameter is `mut`, the local it points into gets a fresh value after the
-call, keeping array lengths. C code must not keep such a pointer after it returns. A fallible callee
-gives a fresh presence flag; its scalar, string or array payload is fresh, and other payloads
-are opaque. Multiple-result callees cannot be abstracted yet; a result of an unmodeled type is
-opaque. `v verify` reads builtin signatures from the compiler's `vlib`; it
-type-checks unchanged `vlib` files in place and fails when one changes during verification.
+Abstract calls rely on V's mutability rules: an immutable value or map parameter cannot
+change the caller's values. Channel and thread handles can always be used, so they are
+rejected. An address argument such as `&x`, `&s.field` or `&s.items[i]` is checked like a
+read, and the local behind it, or behind a reference argument, gets a fresh value after the
+call, keeping array lengths: the callee is not seen, and it can hand the pointer to C code
+that writes through it even when the V parameter is immutable. C code must not keep such a
+pointer after it returns. A call with reference parameters to a checked function is
+expanded, also without a result, and the callee's view of each target is written back.
+
+A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
+resolves by the value's declared type and is an abstract call. `v verify` reads the
+signatures of imported modules that are used only for their types. A method through a
+reference, `p.method()` with `p &T`, calls `T.method` and dereferences `p` for a value
+receiver. A fallible callee gives a fresh presence flag; its scalar, string or array payload
+is fresh, and other payloads are opaque. Multiple-result callees cannot be abstracted yet; a
+result of an unmodeled type is opaque. `v verify` reads builtin signatures from the
+compiler's `vlib`; it type-checks unchanged `vlib` files in place and fails when one changes
+during verification.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.

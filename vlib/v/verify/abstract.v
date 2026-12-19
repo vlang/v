@@ -12,9 +12,20 @@ struct SignatureParameter {
 // Signature is the declared interface of a function, independent of whether its
 // body can be verified. It lets a caller treat the function as an abstract call.
 struct Signature {
-	parameters []SignatureParameter
-	result     string
-	ambiguous  bool
+	parameters  []SignatureParameter
+	result      string
+	ambiguous   bool
+	module_name string
+}
+
+// type_key names a declared type for method lookups, as signatures do:
+// `Foo` in module `m` is `m.Foo`; builtin and qualified names stay as written.
+fn type_key(module_name string, text string) string {
+	name := text.trim_left('&')
+	if name == '' || name.contains('.') || module_name in ['', 'main', 'builtin'] {
+		return name
+	}
+	return '${module_name}.${name}'
 }
 
 // collect_signatures records the signatures of all functions in `a`. Signature
@@ -40,10 +51,14 @@ fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bo
 			if node.kind == .c_fn_decl {
 				if !name.starts_with('C:') { continue }
 				name = 'C.${name.all_after('C:')}'
-			} else if !unqualified {
+			} else if !unqualified || module_name != 'builtin' {
 				name = qualified_function(module_name, name)
 			}
-			signature := function_signature(a, node) or { Signature{ ambiguous: true } }
+			mut signature := function_signature(a, node) or { Signature{ ambiguous: true } }
+			signature = Signature{
+				...signature
+				module_name: module_name
+			}
 			if previous := signatures[name] {
 				if previous != signature {
 					signatures[name] = Signature{ ambiguous: true }
@@ -118,9 +133,22 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	mut addressed := map[string]bool{}
 	for index, parameter in signature.parameters {
 		argument := g.a.node(argument_ids[index])
+		// An opaque value or field is not modeled; changes to it are invisible.
+		if _ := g.forwarded_opaque(argument_ids[index], state) { continue }
 		if argument.kind == .ident && argument.children_count == 0 {
 			if binding := state.bindings[argument.value] {
 				if binding.value.typ == .opaque { continue }
+				if binding.value.typ == .reference {
+					// The callee, or C code it calls, can write the local behind a
+					// reference, even through an immutable parameter.
+					target := binding.value.target
+					if target !in state.bindings {
+						return g.failure(argument, 'reference target is out of scope')
+					}
+					g.check_local_effect(node)!
+					if target !in changed { changed << target }
+					continue
+				}
 				if parameter.is_mut {
 					if !binding.is_mut || binding.value.typ !in [.record, .array]
 						&& !binding.value.typ.is_scalar() && !binding.value.typ.is_float() {
@@ -133,9 +161,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			}
 		}
 		if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
-			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read.
-			// A C callee, or a `mut` parameter, can write through the pointer, so
-			// the local it points into gets a fresh value after the call.
+			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read,
+			// and the local it points into gets a fresh value after the call.
 			operand_id := g.a.child(argument, 0)
 			root := g.address_root(operand_id) or {
 				return g.failure(argument, 'an address argument must point into a local variable')
@@ -150,19 +177,21 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			if g.a.node(operand_id).kind != .ident {
 				g.expression(operand_id, mut state)!
 			}
-			if name.starts_with('C.') || parameter.is_mut {
-				g.check_local_effect(node)!
-				if root !in changed { changed << root }
-				addressed[root] = true
-			}
+			// The body is not seen, and any callee can pass the pointer on to C
+			// code that writes through it, whatever V's mutability says.
+			g.check_local_effect(node)!
+			if root !in changed { changed << root }
+			addressed[root] = true
 			continue
 		}
 		if parameter.is_mut {
 			return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 		}
 		value := g.expression(argument_ids[index], mut state)!
-		if value.typ in [.channel, .worker, .reference, .dictionary] {
-			return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
+		// An immutable map or reference cannot be written through; channel and
+		// thread handles can always be used, so they stay unsupported.
+		if value.typ in [.channel, .worker] {
+			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
 		}
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
@@ -235,11 +264,18 @@ fn (mut g Generator) abstract_value(node &flat.Node, name string, typ string, mu
 		return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
 			true, mut state)
 	}
-	scalar := g.scalar(node, typ) or { return Value{ typ: .opaque } }
+	if typ.starts_with('[') || typ.starts_with('map[') || typ.starts_with('?') {
+		return Value{ typ: .opaque }
+	}
+	opaque := Value{
+		typ:       .opaque
+		type_name: type_key(g.signatures[name].module_name, typ)
+	}
+	scalar := g.scalar(node, typ) or { return opaque }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
 		return g.fresh_scalar(label, scalar)
 	}
-	return Value{ typ: .opaque }
+	return opaque
 }
 
 fn (g &Generator) record_name_for(node &flat.Node, typ string) ?string {
@@ -254,6 +290,7 @@ fn (g &Generator) abstract_method_target(receiver Value, method string) string {
 	type_name := match receiver.typ {
 		.text { 'string' }
 		.array { 'array' }
+		.opaque { receiver.type_name }
 		else {
 			if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
 				receiver.typ.name()
@@ -274,7 +311,9 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	receiver_id := g.a.child(callee, 0)
 	receiver := g.a.node(receiver_id)
 	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
-	value := if receiver.kind == .ident && receiver.children_count == 0
+	value := if opaque := g.forwarded_opaque(receiver_id, state) {
+		opaque
+	} else if receiver.kind == .ident && receiver.children_count == 0
 		&& receiver.value in state.bindings {
 		state.bindings[receiver.value].value
 	} else {
@@ -286,7 +325,8 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 	}
 	mut argument_ids := [receiver_id]
 	argument_ids << g.a.children_of(node)[1..]
-	if receiver.kind == .ident && receiver.children_count == 0 && receiver.value in state.bindings {
+	if value.typ == .opaque
+		|| (receiver.kind == .ident && receiver.children_count == 0 && receiver.value in state.bindings) {
 		return g.abstract_call(node, target, argument_ids, mut state)
 	}
 	// The receiver was evaluated above; pass the remaining arguments only.
@@ -305,9 +345,46 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
 	node := g.a.node(id)
+	if node.kind == .selector && node.children_count == 1 {
+		// `s.field` of an opaque type, read from a local struct or reference.
+		owner := g.record_path(g.a.child(node, 0), state) or { return none }
+		layout := if owner.interface_name != '' { owner.interface_name } else { owner.record_name }
+		field := g.structs[layout][node.value] or { return none }
+		if field.typ != .opaque { return none }
+		return Value{
+			typ:       .opaque
+			type_name: if field.type_text == '' {
+				''
+			} else {
+				type_key(field.module_name, field.type_text)
+			}
+		}
+	}
 	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
 	binding := state.bindings[node.value] or { return none }
 	return if binding.value.typ == .opaque { binding.value } else { none }
+}
+
+// record_path reads a struct value through locals, references and nested
+// struct fields without any effect.
+fn (g &Generator) record_path(id flat.NodeId, state State) ?Value {
+	node := g.a.node(id)
+	if node.kind == .ident && node.children_count == 0 {
+		binding := state.bindings[node.value] or { return none }
+		value := if binding.value.typ == .reference {
+			state.bindings[binding.value.target] or { return none }.value
+		} else {
+			binding.value
+		}
+		return if value.typ == .record { value } else { none }
+	}
+	if node.kind == .selector && node.children_count == 1 {
+		owner := g.record_path(g.a.child(node, 0), state) or { return none }
+		field := g.structs[owner.record_name][node.value] or { return none }
+		if field.typ != .record { return none }
+		return g.sub_record(owner, node.value, field.record_name)
+	}
+	return none
 }
 
 // operator_overload translates an operator on two structs of the same type as
