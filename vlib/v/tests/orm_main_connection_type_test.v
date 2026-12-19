@@ -40,10 +40,13 @@ fn main() {
 ')!
 	// Check compiler diagnostics separately from the program's exact output.
 	mut args := ['-nocache']
-	// The MemorySanitizer shard puts an instrumented SQLite on the pkg-config
-	// path, so the program needs the MemorySanitizer runtime at its final link.
-	// vtest-self removes VFLAGS before running each test.
-	if os.getenv('SANITIZER_GITHUB_JOB') == 'sanitize-memory-clang' {
+	// The sanitize-memory-linux shards put an instrumented SQLite on the
+	// pkg-config path, so the program needs the MemorySanitizer runtime at its
+	// final link. vtest-self removes VFLAGS before running each test. The
+	// instrumented-compiler shards share the job name but link the system
+	// SQLite, which MemorySanitizer cannot track, so they build it plainly.
+	if os.getenv('SANITIZER_GITHUB_JOB') == 'sanitize-memory-clang'
+		&& os.getenv('PKG_CONFIG_PATH').contains('v-msan-sqlite') {
 		args << ['-cc', 'clang', '-gc', 'none', '-cflags', '-fsanitize=memory']
 	}
 	build := os.exec([@VEXE, ...args, '-o', binary, input])
