@@ -2065,10 +2065,12 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		return
 	}
 	if scope_node.kind == .block && scope_node.value == 'comma_exprs'
-		&& tc.ownership_comma_exprs_in_if_branch(frame.scope_id) {
+		&& tc.ownership_comma_exprs_is_inline_value_list(frame.scope_id) {
 		// The values of a multi-value `if` branch (`x, y`) are flattened into the
-		// branch by the transformer, so they do not consume a codegen scope-drop slot
-		// either. A multi-value `match` branch keeps them in their own block.
+		// branch by the transformer, and `a, b` in an `or` block of a multi-value
+		// assignment is a value list; cgen emits no block for either, so they do not
+		// consume a codegen scope-drop slot. A multi-value `match` branch keeps them
+		// in their own block.
 		return
 	}
 	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
@@ -2097,14 +2099,16 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 	}
 }
 
-// ownership_comma_exprs_in_if_branch reports whether the `comma_exprs` block `id`
-// holds the values of an `if` branch, which the transformer emits inline.
-fn (tc &TypeChecker) ownership_comma_exprs_in_if_branch(id flat.NodeId) bool {
+// ownership_comma_exprs_is_inline_value_list reports whether the `comma_exprs`
+// block `id` holds the values of an `if` branch or of an `or { x, y }` fallback,
+// which are emitted inline without a block of their own.
+fn (tc &TypeChecker) ownership_comma_exprs_is_inline_value_list(id flat.NodeId) bool {
 	parent_id := tc.direct_parent_id(id)
 	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .block {
 		return false
 	}
-	return tc.direct_parent_kind(parent_id) == .if_expr
+	parent_kind := tc.direct_parent_kind(parent_id)
+	return parent_kind == .if_expr || parent_kind == .or_expr
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEntry {
