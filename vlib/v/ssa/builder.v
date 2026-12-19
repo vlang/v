@@ -159,6 +159,7 @@ mut:
 	defer_registrations      []flat.NodeId
 	defer_scope_markers      []int
 	panic_cleanup_block      int
+	panic_cleanup_defers     int
 	panic_unwinding_slot     int
 	panic_message_slot       int
 	defer_emission_depth     int
@@ -10129,6 +10130,7 @@ fn (mut b Builder) reset_function_state() {
 	b.defer_registrations.clear()
 	b.defer_scope_markers.clear()
 	b.panic_cleanup_block = no_panic_cleanup_block
+	b.panic_cleanup_defers = 0
 	b.panic_unwinding_slot = no_panic_slot
 	b.panic_message_slot = no_panic_slot
 	b.defer_emission_depth = 0
@@ -16909,9 +16911,10 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		args = b.fix_native_map_callback_args(node, mut args)
 	}
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
-	b.emit_panic_check()
 	if b.call_never_returns(id, resolved_name, is_c_call) {
 		b.end_never_returning_call()
+	} else {
+		b.emit_panic_check()
 	}
 	return b.fixed_array_storage(result)
 }

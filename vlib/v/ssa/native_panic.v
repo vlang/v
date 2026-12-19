@@ -112,13 +112,23 @@ fn (mut b Builder) build_recover_value(opt_typ TypeID) ValueID {
 
 // emit_panic_check branches to the function's panic cleanup when the call just
 // made left a panic in flight. The continue block receives the call's result
-// for the recovered case.
+// for the recovered case. Inside a deferred body, which has no cleanup of its
+// own, the panic stops the body and leaves the function at once.
 fn (mut b Builder) emit_panic_check() {
-	if !b.panic_recovery_enabled() || b.defer_emission_depth > 0 {
+	if !b.panic_recovery_enabled() {
 		return
 	}
 	active_addr := b.panic_active_addr()
 	active := b.emit1(.load, b.i1_type, active_addr)
+	if b.defer_emission_depth > 0 {
+		exit_block := b.m.add_block(b.cur_func, 'defer_panic_exit')
+		next_block := b.m.add_block(b.cur_func, 'panic_continue')
+		b.emit3(.br, b.void_type, active, ValueID(exit_block), ValueID(next_block))
+		b.cur_block = exit_block
+		b.emit_deferred_panic_exit()
+		b.cur_block = next_block
+		return
+	}
 	cleanup := b.panic_cleanup()
 	next_block := b.m.add_block(b.cur_func, 'panic_continue')
 	b.emit3(.br, b.void_type, active, ValueID(cleanup), ValueID(next_block))
@@ -131,16 +141,20 @@ fn (b &Builder) is_entry_function() bool {
 	return b.m.funcs[b.cur_func].name == 'main'
 }
 
-// panic_cleanup returns the one cleanup block of the function, building it on
-// first use: it runs the pending deferred blocks and returns the zero value of
-// the result type, so the caller's check continues after a recover and unwinds
-// otherwise.
+// panic_cleanup returns the cleanup block of the function: it runs the pending
+// deferred blocks and returns the zero value of the result type, so the
+// caller's check continues after a recover and unwinds otherwise. A cleanup
+// runs only the deferred blocks whose defer statements were built before it,
+// so a new one is built once another defer statement has been reached; the
+// activation slots decide at run time which of them run.
 fn (mut b Builder) panic_cleanup() BlockID {
-	if b.panic_cleanup_block != no_panic_cleanup_block {
+	if b.panic_cleanup_block != no_panic_cleanup_block
+		&& b.panic_cleanup_defers == b.defer_body_enabled.len {
 		return BlockID(b.panic_cleanup_block)
 	}
 	cleanup := b.m.add_block(b.cur_func, 'panic_cleanup')
 	b.panic_cleanup_block = int(cleanup)
+	b.panic_cleanup_defers = b.defer_body_enabled.len
 	saved := b.cur_block
 	b.cur_block = cleanup
 	active_addr := b.panic_active_addr()
@@ -209,14 +223,15 @@ fn (mut b Builder) emit_deferred_panic_exit() {
 }
 
 // end_never_returning_call ends the current block after a call that never
-// returns. With recovery the panic stub returns; in a deferred body, where the
-// call has no panic check, the function leaves with the panic in flight
-// instead of running into the trap.
+// returns. With recovery the panic stub returns: the call unwinds to the
+// function's cleanup, or, in a deferred body, the function leaves with the
+// panic in flight instead of running into the trap.
 fn (mut b Builder) end_never_returning_call() {
 	if b.panic_recovery_enabled() && b.defer_emission_depth > 0 {
 		b.emit_deferred_panic_exit()
 		return
 	}
+	b.emit_panic_check()
 	b.emit0(.unreachable, b.void_type)
 }
 

@@ -236,3 +236,112 @@ fn main() {
 		['main', 'r', 'recover'])
 	assert m.has_panic_check_after(m.func_named('main'), 'array_slice'), 'a panic raised by array_slice must unwind right after the call'
 }
+
+// panic_target_of returns the block a panic check right after a call of
+// `callee` in `func` branches to when the panic flag is set, or -1.
+fn (m &Module) panic_target_of(func Function, callee string) int {
+	for block_id in func.blocks {
+		instrs := m.blocks[block_id].instrs
+		for i, value_id in instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op != .call || instr.operands.len == 0
+				|| m.values[instr.operands[0]].name != callee || i + 2 >= instrs.len {
+				continue
+			}
+			load := m.instrs[m.values[instrs[i + 1]].index]
+			br := m.instrs[m.values[instrs[i + 2]].index]
+			if load.op == .load && m.values[load.operands[0]].name == panic_active_global
+				&& br.op == .br {
+				return int(br.operands[1])
+			}
+		}
+	}
+	return -1
+}
+
+// reaches_block reports whether a block whose name starts with `prefix` is
+// reachable from `start`.
+fn (m &Module) reaches_block(start int, prefix string) bool {
+	mut seen := map[int]bool{}
+	mut pending := [start]
+	for pending.len > 0 {
+		block_id := pending.pop()
+		if block_id in seen {
+			continue
+		}
+		seen[block_id] = true
+		if m.blocks[block_id].name.starts_with(prefix) {
+			return true
+		}
+		for value_id in m.blocks[block_id].instrs {
+			instr := m.instrs[m.values[value_id].index]
+			if instr.op == .br && instr.operands.len == 3 {
+				pending << int(instr.operands[1])
+				pending << int(instr.operands[2])
+			} else if instr.op == .jmp && instr.operands.len == 1 {
+				pending << int(instr.operands[0])
+			}
+		}
+	}
+	return false
+}
+
+fn test_panic_cleanup_runs_defers_registered_after_the_first_call() {
+	m := build_panic_fixture('late_defer', 'module main
+fn boom() {
+    panic("boom")
+}
+fn work() {
+    println("start")
+    defer {
+        println("work defer")
+    }
+    boom()
+}
+fn top() {
+    defer {
+        if m := recover() { println(m) }
+    }
+    work()
+}
+fn main() {
+    top()
+}
+',
+		['main', 'top', 'work', 'boom', 'recover'])
+	work := m.func_named('work')
+	target := m.panic_target_of(work, 'boom')
+	assert target >= 0, 'the call of boom has no panic check'
+	assert m.reaches_block(target, 'defer_run'), 'the cleanup of a panic after a defer statement must run that deferred block'
+}
+
+fn test_callee_panic_stops_a_deferred_body() {
+	m := build_panic_fixture('defer_callee_panic', 'module main
+fn helper() {
+    panic("helper")
+}
+fn f() {
+    defer {
+        helper()
+        println("after helper in defer")
+    }
+    println("f body")
+}
+fn top() {
+    defer {
+        if m := recover() { println(m) }
+    }
+    f()
+}
+fn main() {
+    top()
+}
+',
+		['main', 'top', 'f', 'helper', 'recover'])
+	f := m.func_named('f')
+	target := m.panic_target_of(f, 'helper')
+	assert target >= 0, 'a call in a deferred body must check for a panic'
+	// The panic leaves the function at once, skipping the rest of the body.
+	instrs := m.blocks[target].instrs
+	assert instrs.len == 1 && m.instrs[m.values[instrs[0]].index].op == .ret, 'a panic raised by a call in a deferred body must stop that body'
+}
