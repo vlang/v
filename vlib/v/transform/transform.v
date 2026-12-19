@@ -24378,7 +24378,13 @@ fn (mut t Transformer) transform_call_expr_inner(id NodeId, node Node) NodeId {
 				new_recv := if autofree_arg_types.len > 0 && autofree_arg_types[0] != 0 {
 					changed = true
 					t.materialize_autofree_projection_borrow(recv_id, mut autofree_arg_drops) or {
-						t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+						// An array literal of borrowed elements owns only its storage.
+						if t.tc.ownership_call_array_literal_borrows_elements(recv_id, t.tc.resolve_type(recv_id)) {
+							t.materialize_autofree_call_arg_with_cleanup(t.transform_expr(recv_id),
+								autofree_arg_types[0], true, mut autofree_arg_drops)
+						} else {
+							t.materialize_autofree_temporary(t.transform_expr(recv_id), autofree_arg_types[0], mut autofree_arg_drops)
+						}
 					}
 				} else if t.is_value_match_or_if_operand(recv_id) {
 					r := t.materialize_value_branch_operand(recv_id)
