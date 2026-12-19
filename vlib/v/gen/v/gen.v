@@ -5846,7 +5846,10 @@ fn formatter_attribute_parts(group string) []string {
 		} else if kind == .rsbr {
 			bracket_depth--
 		} else if kind in [.semicolon, .comma] && paren_depth == 0 && bracket_depth == 0
-			&& lexer.pos >= start && lexer.pos < content.len && content[lexer.pos] in [`;`, `,`] {
+			&& lexer.pos >= start && lexer.pos < content.len && content[lexer.pos] in [
+			`;`,
+			`,`,
+		] {
 			piece := content[start..lexer.pos].trim_space()
 			if piece.len > 0 {
 				parts << piece
