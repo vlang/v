@@ -148,6 +148,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
+	if node.value == 'range' { return g.string_slice(node, mut state) }
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
@@ -318,4 +319,48 @@ fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
 		return Scalar.opaque, fixed_length
 	}
 	return element, fixed_length
+}
+
+// string_slice models `s[low..high]`, flattened to the string, the optional
+// low bound (`empty` when left out) and the optional high bound. The result is
+// a fresh string reading the same bytes; strings are immutable, so sharing them
+// is unobservable. Array slices share their buffer and are rejected.
+fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
+	if node.children_count !in [2, 3] || node.op != .none {
+		return g.failure(node, 'unsupported slice expression')
+	}
+	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ != .text {
+		return g.failure(node, 'array slices share their buffer and are not supported')
+	}
+	length64 := g.resize(value.length, .integer, .unsigned64)
+	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
+	high := if node.children_count == 3 {
+		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
+	} else {
+		length64
+	}
+	bounds := '(and (bvule ${low} ${high}) (bvule ${high} ${length64}))'
+	g.safety(node, 'slice bounds are in range', bounds, mut state)
+	state.path = g.path_and(state.path, bounds)
+	start := g.resize(low, .unsigned64, .integer)
+	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
+	body := value.element_at('(bvadd i ${start})')
+	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// slice_bound returns one bound of a slice as a 64-bit term that the caller
+// compares unsigned; a negative bound fails the obligation it adds.
+fn (mut g Generator) slice_bound(node &flat.Node, id flat.NodeId, default string, mut state State) !string {
+	if g.a.node(id).kind == .empty { return default }
+	bound := g.expression(id, mut state)!
+	if !bound.typ.is_integer() { return g.failure(node, 'a slice bound must be an integer') }
+	bound_type := g.actual_type(bound)
+	bound64 := g.resize(bound.term, bound_type, .unsigned64)
+	if !bound_type.is_unsigned() {
+		nonnegative := '(bvsge ${bound64} (_ bv0 64))'
+		g.safety(node, 'slice bound is not negative', nonnegative, mut state)
+		state.path = g.path_and(state.path, nonnegative)
+	}
+	return bound64
 }

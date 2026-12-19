@@ -58,7 +58,8 @@ elements of other types are opaque: a function that only produces, stores or for
 still checked, and any read skips it. Arrays of opaque elements keep their length. `mut` struct and
 scalar array parameters are mutable locals of the callee's proof; the caller's variable gets
 a fresh value after the call. Strings and scalar arrays can be returned; callers receive a
-fresh sequence. C headers, inserted C, link flags, raw C conditionals and macros that cannot
+fresh sequence. String slices are checked and read the same bytes; array slices are skipped.
+C headers, inserted C, link flags, raw C conditionals and macros that cannot
 rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
 unknown directives block the module.
 

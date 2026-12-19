@@ -22,7 +22,7 @@ ones, and never turns a skipped function into a proof.
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Supported integer casts, with value-preservation obligations |
-| Containers | `.len`, indexed reads, bounds checks, string and scalar array results |
+| Containers | `.len`, indexed reads, string slices, bounds checks, string and array results |
 | Constants | Lazily checked supported scalar and array initializers |
 | Control flow | `if`/`else`, conditional values, blocks, early returns |
 | Assertions | Ordinary `assert condition`, without a message |
@@ -31,6 +31,22 @@ ones, and never turns a skipped function into a proof.
 unsigned ordering. There is no cross-target verification: the proof model and
 the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
+
+String slices check that their bounds are in order and within the string, and
+read the same bytes. Array slices share their buffer and are skipped.
+
+```v shared
+module properties
+
+pub fn check_slice(s string) {
+	if s.len < 3 {
+		return
+	}
+	middle := s[1..3]
+	assert middle.len == 2
+	assert middle[0] == s[1]
+}
+```
 
 ## Bounded loops
 
