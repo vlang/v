@@ -68,15 +68,15 @@ fn main() {
 		mut prefs := pref.new_preferences()
 		prefs.is_fmt = is_fmt
 		mut p := Parser.new(prefs)
-		p.parse_text('v3_fn_decl_inside_fn_anon_${is_fmt}.v', anonymous)
+		p.parse_text('v_fn_decl_inside_fn_anon_${is_fmt}.v', anonymous)
 		assert p.diagnostics.len == 0, p.diagnostics.str()
 
-		p.parse_text('v3_fn_decl_inside_fn_decl_${is_fmt}.v', declaration)
+		p.parse_text('v_fn_decl_inside_fn_decl_${is_fmt}.v', declaration)
 		assert p.diagnostics.len == 1, p.diagnostics.str()
 		assert p.diagnostics[0].message == 'unexpected function declaration, expecting `}` to close function `Foo.helper`'
 		assert p.diagnostics[0].line == 9
 
-		p.parse_text('v3_fn_decl_inside_fn_op_${is_fmt}.v', operator_overload)
+		p.parse_text('v_fn_decl_inside_fn_op_${is_fmt}.v', operator_overload)
 		assert p.diagnostics.len == 2, p.diagnostics.str()
 		assert p.diagnostics[1].message == 'unexpected function declaration, expecting `}` to close function `helper`'
 		assert p.diagnostics[1].line == 11

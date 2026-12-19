@@ -678,7 +678,10 @@ pub fn boxed(value Value) &Value {
 
 const backend_value_lifetime_sum_conversion_reference = r'module main
 import values
-fn copied(value values.Value) &values.Value { return &values.Value(value) }
+fn copied(value values.Value) &values.Value {
+    // Exercise the explicit copy cast on both backends.
+    return unsafe { &values.Value(value) }
+}
 fn direct() &values.Value { return &values.Value(values.Number{value: 42}) }
 fn check_sum_conversion_reference() {
     number := values.boxed(values.Number{value: 21})
@@ -1334,15 +1337,20 @@ fn check_float_interpolation() {
 	w := 0.000012345
 	println('[\${x:.2}] [\${x:8.2}] [\${x:-8.2}] [\${x:.2f}] [\${y:.3}] [\${y:.1f}]')
 	println('[\${z:.3}] [\${w:.4}] [\${x:.0}] [\${f32(1.5):.1}] [\${100.0:.2}]')
+	width := 7
+	narrow := -7
+	precision := 3
+	println('[\${x:(width).(precision)f}] [\${y:(narrow).(precision)f}] [\${\'界\':(-width)}]')
 }
 "
 
 // `${x:.2}`, `${x:8.2}`, `${x:-8.2}` and `${x:.2f}` format a float as the C backend does:
-// the precision rounds, `f` keeps trailing zeros, and the plain form trims them.
+// the precision rounds, `f` keeps trailing zeros, and the plain form trims them. A run-time
+// width and precision, `${x:(width).(precision)f}`, pad by display width like `${s:(width)}`.
 fn test_fastc_float_interpolation_formats_match_the_c_backend() {
 	$if macos || linux {
 		run := run_backend_value_lifetime_case('fastc', 'float_interpolation', .cached)!
-		assert run.output.trim_space() == '[3.14] [    3.14] [3.14    ] [3.14] [-2.5] [-2.5]\n[1.23e+06] [0] [3] [1.5] [100]'
+		assert run.output.trim_space() == '[3.14] [    3.14] [3.14    ] [3.14] [-2.5] [-2.5]\n[1.23e+06] [0] [3] [1.5] [100]\n[  3.142] [-2.500 ] [界     ]'
 	}
 }
 
@@ -1861,7 +1869,7 @@ fn main() {
 		FastcRemainingCase{'empty_fixed_pointer_array', r'module main
 struct Named { name string }
 fn main() {
- mut a := [4]&Named{}
+ mut a := unsafe { [4]&Named{} }
  assert a.len == 4
  for p in a { assert isnil(p) }
  a[0] = &Named{"first"}

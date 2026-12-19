@@ -39,6 +39,9 @@ fn build_v_with_prealloc() {
 	exec_args(['./vprealloc', '-o', 'v3', 'cmd/v'])
 	exec_args(['./v3', '-o', 'v4', 'cmd/v'])
 	exec_args(['./v4', '-d', 'debug_malloc', '-d', 'debug_realloc', '-o', 'vdebug1', 'cmd/v'])
+	// The prealloc tests are behind `$if prealloc`, so a normal test run does
+	// not execute them. Run them explicitly with the flags each group needs.
+	common.run_prealloc_tests(os.split_args(prealloc_cc_flag) or { panic(err) })
 	if common.is_github_job {
 		println('::endgroup::')
 	}
@@ -114,7 +117,12 @@ fn test_inline_assembly() {
 fn run_essential_tests() {
 	if common.is_github_job {
 		println('::group::Run essential tests')
-		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'v', '-silent', 'test-self'])
+		// vlib/v/compiler_errors_test.v and vlib/v/slow_tests/inout/compiler_test.v start about
+		// 1,900 and 100 compilations, one at a time with VJOBS=1 (below). With two at a time,
+		// compiler_errors_test.v took 7-8.5 minutes on this VM; one at a time, its fixtures take
+		// over 12. Give both more than the 300 s default limit of one test; a hang still fails.
+		exec_args(['env', 'VTEST_JUST_ESSENTIAL=1', 'VTEST_RUN_TIMEOUT=1800', 'v', '-silent',
+			'test-self'])
 		println('::endgroup::')
 	} else {
 		println('### Run essential tests')

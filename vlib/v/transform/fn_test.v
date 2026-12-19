@@ -232,10 +232,10 @@ fn test_callback_payload_checks_symbolic_fixed_array_lengths() {
 	t := new_transformer(mut a, &tc, map[string]bool{})
 	int_type := types.Type(types.int_)
 	two := types.Type(types.Array{
-		elem_type: &types.Type(types.ArrayFixed{ elem_type: &types.Type(int_type), len_expr: 'two' })
+		elem_type: &types.Type(types.ArrayFixed{ elem_type: types.new_type_reference(int_type), len_expr: 'two' })
 	})
 	three := types.Type(types.Array{
-		elem_type: &types.Type(types.ArrayFixed{ elem_type: &types.Type(int_type), len_expr: 'three' })
+		elem_type: &types.Type(types.ArrayFixed{ elem_type: types.new_type_reference(int_type), len_expr: 'three' })
 	})
 	assert t.callback_payload_type_compatible(two, two, false)
 	assert !t.callback_payload_type_compatible(two, three, false)
@@ -246,8 +246,8 @@ fn test_callback_payload_checks_channel_mutability() {
 	mut tc := types.TypeChecker.new(&a)
 	t := new_transformer(mut a, &tc, map[string]bool{})
 	elem_type := types.Type(types.Pointer{ base_type: &types.Type(types.int_) })
-	mutable := types.Type(types.Channel{ elem_type: &types.Type(elem_type), is_mut: true })
-	read_only := types.Type(types.Channel{ elem_type: &types.Type(elem_type) })
+	mutable := types.Type(types.Channel{ elem_type: types.new_type_reference(elem_type), is_mut: true })
+	read_only := types.Type(types.Channel{ elem_type: types.new_type_reference(elem_type) })
 	assert t.callback_payload_type_compatible(mutable, mutable, false)
 	assert !t.callback_payload_type_compatible(mutable, read_only, false)
 }
@@ -864,7 +864,7 @@ fn test_generic_specialized_type_matching_preserves_name_spellings() {
 	for spelling in ['Box[int]', 'Box_int', 'main.Box_v_int', 'main__Box_v_int'] {
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(spelling), 'main.Box', flat.TypeTextList.from_names(['int']).ids)
 	}
-	for base in ['Box_Name', 'pkg.Box__Name', 'C.Box', '__v3_internal_symbol_Box'] {
+	for base in ['Box_Name', 'pkg.Box__Name', 'C.Box', '__internal_symbol_Box'] {
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id('${base}[int]'), base, flat.TypeTextList.from_names(['int']).ids)
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(c_name('${base}[int]')), base, flat.TypeTextList.from_names(['int']).ids)
 		assert generic_specialized_type_matches_flat_name(flat.source_type_id(c_name('${base}[int]').replace('__', '.')), base, flat.TypeTextList.from_names(['int']).ids)
@@ -894,12 +894,12 @@ fn test_auto_str_helper_call_uses_type_owner_module() {
 	call := t.request_auto_str_helper(value, flat.source_type_id('v.token.Pos'))
 	callee := a.child_node(a.node(call), 0)
 
-	assert callee.value == '__v3_autostr_v__token__Pos'
+	assert callee.value == '__v_autostr_v__token__Pos'
 	assert t.auto_str_types[flat.source_type_id('v.token.Pos')].helper_module == 'token'
 	t.synthesize_auto_str_helpers()
 	mut helper_idx := -1
 	for i, node in a.nodes {
-		if node.kind == .fn_decl && node.value == '__v3_autostr_v__token__Pos' {
+		if node.kind == .fn_decl && node.value == '__v_autostr_v__token__Pos' {
 			helper_idx = i
 			break
 		}
@@ -972,7 +972,7 @@ fn test_default_clone_helper_drops_owned_rvalue_after_saving_clone() {
 	assert clone_decl.kind == .decl_assign
 	clone_call := a.child_node(clone_decl, 1)
 	assert clone_call.kind == .call
-	assert a.child_node(clone_call, 0).value == '__v3_default_clone_Entry'
+	assert a.child_node(clone_call, 0).value == '__v_default_clone_Entry'
 
 	drop_stmt := a.node(t.pending_stmts[2])
 	assert drop_stmt.kind == .expr_stmt
@@ -1014,7 +1014,7 @@ fn test_program_sum_equality_helper_does_not_collide_with_cached_module_helper()
 	t.make_sum_semantic_eq_expr(lhs, rhs, flat.source_type_id('orm.Primitive'), []EqualityTypeVisit{})
 
 	module_helper := sum_eq_helper_name('orm.Primitive')
-	program_helper := '${module_helper}__v3_program'
+	program_helper := '${module_helper}__v_program'
 	assert module_helper in t.sum_eq_types
 	assert program_helper in t.sum_eq_types
 	assert t.sum_eq_types[module_helper].helper_module == 'orm'
@@ -1152,7 +1152,7 @@ fn test_lowered_generic_operator_call_records_operator_use() {
 	}
 	mut indexer := Transformer{}
 	lowered_operator_uses := indexer.lowered_generic_struct_operator_uses_for_specs(specs, decls)
-	operator_c_name := '__v3_internal_symbol_op_Box_int__plus'
+	operator_c_name := '__internal_symbol_op_Box_int__plus'
 	assert operator_c_name in lowered_operator_uses
 	assert lowered_operator_uses[operator_c_name] == ['Box[int].+']
 	// `Box_int__plus` is the C name of an ordinary method `plus`, not of the operator.
@@ -2123,4 +2123,20 @@ fn test_receiver_method_guard_preserves_direct_and_alias_candidates() {
 	assert t.receiver_method_matches_type_name('Thing.run', flat.source_type_id('main.AliasAgain'))
 	assert !t.receiver_method_matches_type_name('other.Thing.run', flat.source_type_id('Thing'))
 	assert !t.receiver_method_matches_type_name('Different.run', flat.source_type_id('AliasAgain'))
+}
+
+fn test_decimal_format_accepts_only_complete_precision_and_supported_suffixes() {
+	trimmed := decimal_format('.3') or { panic('missing trimmed format') }
+	assert trimmed.precision == 3
+	assert trimmed.suffix == 0
+	for suffix in ['f', 'e', 'E', 'g', 'G'] {
+		spec := decimal_format('-012.04' + suffix) or { panic(suffix) }
+		assert spec.width == 12
+		assert spec.precision == 4
+		assert spec.zero && spec.left
+		assert spec.suffix == suffix[0]
+	}
+	for invalid in ['', '.', 'g', '12f', '2.e', '.3F', '1.2fg', '3.2x'] {
+		assert decimal_format(invalid) == none
+	}
 }

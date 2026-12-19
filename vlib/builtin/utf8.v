@@ -29,6 +29,9 @@ pub fn utf32_to_str(code u32) string {
 // utf32_to_str_no_malloc writes the UTF-8 encoding of the code point `code` to `buf`,
 // followed by a 0 byte, and returns a string that uses `buf` as its storage.
 // `buf` must have room for at least 5 bytes.
+// The caller retains ownership of `buf` and must keep it alive while using the result.
+// Use `result.clone()` before releasing or reusing the buffer, or call
+// `utf32_to_str(code)` to return a new string with its own storage.
 // See `utf32_decode_to_buffer` for what is written for an invalid `code`.
 @[manualfree; unsafe]
 pub fn utf32_to_str_no_malloc(code u32, mut buf &u8) string {
@@ -195,6 +198,8 @@ pub fn utf8_str_visible_length(s string) int {
 // NOTE: The ANSI string return is not null-terminated, then you can use `os.write_file_array` write an ANSI file.
 pub fn string_to_ansi_not_null_terminated(_str string) []u8 {
 	wstr := _str.to_wide()
+	// to_wide allocates a buffer that nothing else holds, so it is freed here.
+	defer { unsafe { free(wstr) } }
 	mut ansi := wide_to_ansi(wstr)
 	if ansi.len > 0 {
 		unsafe { ansi.len-- } // remove tailing zero

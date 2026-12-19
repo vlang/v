@@ -14,10 +14,6 @@ A server's `on_connect` callback runs before its handshake response is written. 
 `on_attached` or `on_attached_ref` to push frames after the handshake response has been written
 and the client's callbacks have been registered.
 
-When a peer sends a close frame, `listen()` invokes the close callbacks once with the peer's
-status code and reason. A disconnected stream without a close frame reports code 1006
-(abnormal closure) locally; that reserved code is never sent to the peer.
-
 ## Explicit write batching
 
 Opening handshakes reject empty input and malformed header lines with an error.
@@ -66,6 +62,18 @@ local machine only. The host must be an address of the server's family (`'::1'` 
 
 ## Owning a client connection
 
+Each connection emits one close event. A peer's close code and reason are preserved;
+an unexpected read failure without a close frame reports 1006 (abnormal closure),
+which is never sent as a close frame.
+
+When `listen()` is running, `close()` sends the closing frame and shuts down the TCP
+socket to wake the reader. The listener then closes the descriptor, releases TLS and
+fragment state, and emits the close event. Join the listener before reconnecting or
+disposing the client. Closing a client without a running listener performs cleanup
+synchronously. Pending frame writes finish before the socket is released.
+Winsock does not wake a blocked wait when another thread shuts the socket down, so on
+Windows a plain socket reader rechecks for `close()` every 100 ms while it waits.
+
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
 after `close`.
@@ -87,6 +95,7 @@ After parsing and validating an HTTP upgrade request, pass its stream and
 The `ServerTransport` provides `read`, `write`, and `close`. Its reads must include
 any unread bytes already buffered by the HTTP parser. A TLS adapter must
 serialize access to its TLS session while allowing pending writes to proceed.
+Its `close` method must be safe to call from another thread and wake a pending `read`.
 
 The method sends the opening response, dispatches callbacks until the connection
 ends, and closes the transport on both success and failure.

@@ -55,9 +55,10 @@ struct FlatCgenCostArgs {
 	g         voidptr // &FlatGen, non-nil in fused prep mode (read-only access)
 	windows   bool    // Windows target, for the scan that runs without a FlatGen
 mut:
-	refs  map[string]bool
-	cands []FlatCgenPrepCandidate
-	scope voidptr // disposable arena holding refs/cands until the master replays them
+	refs          map[string]bool
+	cands         []FlatCgenPrepCandidate
+	prelude_nodes []flat.NodeId
+	scope         voidptr // disposable arena holding refs/cands until the master replays them
 }
 
 struct FlatCgenDynamicArgs {
@@ -181,33 +182,24 @@ fn moved_fn_gen_candidates(candidates []FlatFnGenCandidate) []FlatFnGenCandidate
 }
 
 // own_fn_gen_candidates copies the candidates of a selection task out of its
-// scratch arena, with the names that the arena owns. A candidate's C name is
-// its preferred name.
+// scratch arena, with the names that the arena owns.
 @[direct_array_access]
 fn own_fn_gen_candidates(scratch voidptr, candidates []FlatFnGenCandidate) []FlatFnGenCandidate {
 	mut owned := []FlatFnGenCandidate{cap: candidates.len}
 	for i in 0 .. candidates.len {
 		candidate := unsafe { &candidates[i] }
-		preferred_name := own_cgen_string(scratch, candidate.preferred_name)
-		c_name := if candidate.item.c_name.str == candidate.preferred_name.str
-			&& candidate.item.c_name.len == candidate.preferred_name.len {
-			preferred_name
-		} else {
-			own_cgen_string(scratch, candidate.item.c_name)
-		}
 		owned << moved_flat_fn_gen_candidate(FlatFnGenCandidate{
-			preferred_name: preferred_name
-			item:           FlatFnGenItem{
+			item: FlatFnGenItem{
 				node_id:                   candidate.item.node_id
 				file:                      own_cgen_string(scratch, candidate.item.file)
 				module:                    own_cgen_string(scratch, candidate.item.module)
-				c_name:                    c_name
+				c_name:                    own_cgen_string(scratch, candidate.item.c_name)
 				is_program_specialization: candidate.item.is_program_specialization
 				is_program:                candidate.item.is_program
 				direct_array_access:       candidate.item.direct_array_access
 				ignore_overflow:           candidate.item.ignore_overflow
 				cost:                      candidate.item.cost
-				skip_prelude_scan:         candidate.item.skip_prelude_scan
+				prelude:                   candidate.item.prelude
 			}
 		})
 	}
@@ -563,9 +555,9 @@ fn flat_cgen_cost_range(mut a FlatCgenCostArgs) {
 					cur_module = item_module
 					text_cache.generation++
 				}
-				cost, needs_prelude_scan := exact_flat_fn_gen_item_cost_and_prep(g, items[idx].node_id, idx, mut a.refs, mut stack, mut a.cands, mut text_cache, mut type_seen, mut resolved_call_cache)
+				cost, plan := exact_flat_fn_gen_item_cost_and_prep(g, items[idx].node_id, idx, mut a.refs, mut stack, mut a.cands, mut text_cache, mut type_seen, mut resolved_call_cache, mut a.prelude_nodes)
 				items[idx].cost = cost
-				items[idx].skip_prelude_scan = !needs_prelude_scan
+				items[idx].prelude = plan
 			}
 		}
 		return
@@ -574,7 +566,7 @@ fn flat_cgen_cost_range(mut a FlatCgenCostArgs) {
 		unsafe {
 			cost, needs_prelude_scan := exact_flat_fn_gen_item_cost(a.a, items[idx].node_id, a.windows, mut a.refs, mut stack)
 			items[idx].cost = cost
-			items[idx].skip_prelude_scan = !needs_prelude_scan
+			items[idx].prelude = FnPreludePlan{ ready: !needs_prelude_scan }
 		}
 	}
 	return
@@ -780,6 +772,10 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 	// already-complete const/global metadata is read-only.
 	// The tail worker is private, so its scratch can live in a disposable
 	// arena; only its two output texts are published into this thread's arena.
+	// The offsets live in the declaration arena, alongside the published text.
+	if !w.cache_split {
+		w.parallel_str_lit_offsets = []int{len: w.str_lits.len + 1}
+	}
 	tail_scope := cgen_worker_scope_begin(w.scope_parallel_workers)
 	mut tail := w.new_parallel_tail_worker(max_flat_cgen_jobs + 1)
 	if !w.cache_split {
@@ -791,8 +787,10 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 		n_literals := w.str_lits.len
 		tail.sb = strings.new_builder(n_literals * 48 + 4096)
 		for i in 0 .. n_literals {
+			w.parallel_str_lit_offsets[i] = tail.sb.len
 			tail.write_string_literal_def(i, tail.str_lits[i])
 		}
+		w.parallel_str_lit_offsets[n_literals] = tail.sb.len
 		w.parallel_string_literal_defs = cgen_publish_builder_text(mut tail.sb, tail_scope)
 		w.parallel_string_literal_count = n_literals
 		tail.sb = strings.new_builder(4096)
@@ -815,6 +813,8 @@ fn parallel_type_decls_thread(arg voidptr) voidptr {
 		tail.sb = strings.new_builder(0)
 	}
 	cgen_worker_scope_leave(tail_scope)
+	// Tail stubs and initializers can use literals that no function body reaches.
+	_ = w.publish_worker_string_literals(tail)
 	cgen_worker_scope_free(tail_scope)
 	w.timing_profile('  [ttime]       td init defs  ${f64(tdpsw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	w.restore_scratch_lookup_caches(saved_lookup_caches)
@@ -877,6 +877,13 @@ fn checker_signature_support_thread(arg voidptr) voidptr {
 	w.collect_checker_declaration_signature_types()
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// This is a dedicated spawned thread. Its results belong to the detached
+	// scope; the otherwise-unused root arena created by scope_begin can go.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
@@ -934,6 +941,13 @@ fn optional_support_selection_thread(arg voidptr) voidptr {
 	w.timing_profile('  [ttime]       fs opt types   ${f64(osw.elapsed().microseconds()) / 1000.0:7.2f} ms')
 	w.worker_scope = scope
 	cgen_worker_scope_leave(scope)
+	// Both this scope and the metadata worker's scope have been transferred.
+	// Without a scope, published data still belongs to the root and must stay.
+	$if prealloc {
+		if scope != unsafe { nil } {
+			unsafe { prealloc_thread_cleanup() }
+		}
+	}
 	return unsafe { nil }
 }
 
@@ -1423,6 +1437,35 @@ fn flat_cgen_dynamic_thread(arg voidptr) voidptr {
 	return unsafe { nil }
 }
 
+// fn_range_contexts finds the file and module at each worker boundary.
+// Look back only as far as the preceding boundary, inheriting its context
+// when a large file spans multiple ranges.
+fn (g &FlatGen) fn_range_contexts(nodes []i32, jobs int, default_module string) ([]string, []string) {
+	mut files := []string{len: jobs}
+	mut modules := []string{len: jobs, init: default_module}
+	for job in 1 .. jobs {
+		files[job] = files[job - 1]
+		modules[job] = modules[job - 1]
+		mut found_module := false
+		start := nodes.len * (job - 1) / jobs
+		for pos := nodes.len * job / jobs - 1; pos >= start; pos-- {
+			node := g.a.nodes[nodes[pos]]
+			if node.kind == .file {
+				files[job] = node.value
+				if !found_module {
+					modules[job] = default_module
+				}
+				break
+			}
+			if node.kind == .module_decl && !found_module {
+				modules[job] = node.value
+				found_module = true
+			}
+		}
+	}
+	return files, modules
+}
+
 fn (mut g FlatGen) collect_fn_gen_candidates_parallel(direct_array_access_fns DirectArrayAccessFns, ignore_overflow_fns DirectArrayAccessFns, program_modules map[string]bool) []FlatFnGenCandidate {
 	nodes := g.top_level_nodes()
 	if isnil(g.a.worker_pool) || g.a.worker_pool.size() == 0 || nodes.len < 2048 {
@@ -1435,25 +1478,7 @@ fn (mut g FlatGen) collect_fn_gen_candidates_parallel(direct_array_access_fns Di
 	if n_jobs > nodes.len {
 		n_jobs = nodes.len
 	}
-	mut files := []string{len: n_jobs}
-	mut modules := []string{len: n_jobs}
-	mut boundary := 0
-	mut cur_file := ''
-	mut cur_module := ''
-	for pos in 0 .. nodes.len {
-		for boundary < n_jobs && pos == nodes.len * boundary / n_jobs {
-			files[boundary] = cur_file
-			modules[boundary] = cur_module
-			boundary++
-		}
-		node := g.a.nodes[nodes[pos]]
-		if node.kind == .file {
-			cur_file = node.value
-			cur_module = ''
-		} else if node.kind == .module_decl {
-			cur_module = node.value
-		}
-	}
+	files, modules := g.fn_range_contexts(nodes, n_jobs, '')
 	mut args := []FlatCgenSelectArgs{cap: n_jobs}
 	for job in 0 .. n_jobs {
 		args << FlatCgenSelectArgs{
@@ -1566,10 +1591,12 @@ fn (mut g FlatGen) scan_collect_gen_info(no_parallel bool) CollectGenInfoScanCou
 	g.ast_string_literals = []string{cap: string_count}
 	g.ast_string_literals_parsed = parsed_string_count
 	g.type_metadata_node_ids = []i32{cap: type_metadata_count}
+	g.integer_widths = []int{}
 	g.embed_payload_node_ids = []i32{cap: embed_count}
 	g.sizeof_offsetof_node_ids = []i32{cap: sizeof_count}
 	for i in 0 .. args.len {
 		arg := unsafe { &args[i] }
+		g.integer_widths << arg.type_text_cache.integer_widths
 		// Plain copies of the slices: the literal texts are AST storage.
 		unsafe {
 			g.top_level_node_ids.push_many(arg.top_levels.data, arg.top_levels.len)
@@ -1607,7 +1634,7 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 	// Signature groups and the three fn-decl node maps each fill their own maps.
 	n_tasks := fn_signature_registration_groups + 3
 	mut args := []FnSignatureRegistrationArgs{cap: n_tasks}
-	mut tasks := []workers.Task{cap: n_tasks + 2}
+	mut tasks := []workers.Task{cap: n_tasks + 3}
 	for group in 0 .. n_tasks {
 		args << FnSignatureRegistrationArgs{
 			g:                 voidptr(g)
@@ -1634,6 +1661,14 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 		g: voidptr(g)
 	}
 	if overlap {
+		// Without a program cache the attribute scan only reads the AST.
+		// Cached builds also memoize resolved paths and stay on the master.
+		if g.cache_program_files.len == 0 {
+			tasks << workers.Task{
+				run: collect_selection_attrs_thread
+				arg: voidptr(g)
+			}
+		}
 		tasks << workers.Task{
 			run: collect_overlap_literals_thread
 			arg: voidptr(literals)
@@ -1657,6 +1692,13 @@ fn (mut g FlatGen) apply_fn_signature_registrations(registration_lists [][]FnSig
 		g.ast_string_literals = []string{}
 		g.ast_string_literals_parsed = 0
 	}
+}
+
+fn collect_selection_attrs_thread(arg voidptr) voidptr {
+	mut g := unsafe { &FlatGen(arg) }
+	direct, overflow, _ := g.fn_gen_selection_info()
+	g.prepared_selection = &FnSelectionAttrs{direct, overflow}
+	return unsafe { nil }
 }
 
 // CollectOverlapLiterals is the literal numbering task that runs beside the
@@ -1791,30 +1833,7 @@ fn (mut g FlatGen) collect_gen_info_fn_preps(node_ids []i32, no_parallel bool, w
 	}
 	n_jobs := flat_cgen_job_count(g.a.worker_pool.size() + 1, node_ids.len,
 		g.flat_cgen_job_limit())
-	mut context_files := []string{len: n_jobs}
-	mut context_modules := []string{len: n_jobs}
-	mut cur_file := ''
-	mut cur_module := 'main'
-	mut boundary := 0
-	for pos in 0 .. node_ids.len {
-		for boundary < n_jobs && pos == node_ids.len * boundary / n_jobs {
-			context_files[boundary] = cur_file
-			context_modules[boundary] = cur_module
-			boundary++
-		}
-		node := g.a.nodes[node_ids[pos]]
-		if node.kind == .file {
-			cur_file = node.value
-			cur_module = 'main'
-		} else if node.kind == .module_decl {
-			cur_module = node.value
-		}
-	}
-	for boundary < n_jobs {
-		context_files[boundary] = cur_file
-		context_modules[boundary] = cur_module
-		boundary++
-	}
+	files, modules := g.fn_range_contexts(node_ids, n_jobs, 'main')
 	mut args := []CollectGenInfoFnPrepArgs{cap: n_jobs}
 	mut tasks := []workers.Task{cap: n_jobs}
 	for job in 0 .. n_jobs {
@@ -1823,8 +1842,8 @@ fn (mut g FlatGen) collect_gen_info_fn_preps(node_ids []i32, no_parallel bool, w
 			node_ids_ptr:  unsafe { voidptr(&node_ids) }
 			start:         node_ids.len * job / n_jobs
 			end:           node_ids.len * (job + 1) / n_jobs
-			file:          context_files[job]
-			module_name:   context_modules[job]
+			file:          files[job]
+			module_name:   modules[job]
 			registrations: with_registrations
 		}
 	}
@@ -1986,6 +2005,7 @@ fn (mut g FlatGen) refine_fn_item_costs(no_parallel bool, reserve_worker bool) {
 		for arg in args {
 			n_cands += arg.cands.len
 		}
+		g.join_fn_preludes(args)
 		g.replay_prep_candidates(args)
 		g.timing_profile('  [ttime]     cg replay      ${f64(rpsw.elapsed().microseconds()) / 1000.0:7.2f} ms (cands: ${n_cands})')
 		g.prep_costs_pending = false
@@ -1993,6 +2013,29 @@ fn (mut g FlatGen) refine_fn_item_costs(no_parallel bool, reserve_worker bool) {
 	g.prep_externs_pending = false
 	for arg in args {
 		cgen_worker_scope_free(arg.scope)
+	}
+}
+
+// Copy the sparse lists out of the disposable cost arenas before releasing
+// them. Only nonempty ranges need their offsets rebased.
+fn (mut g FlatGen) join_fn_preludes(args []FlatCgenCostArgs) {
+	mut total := 0
+	for arg in args {
+		total += arg.prelude_nodes.len
+	}
+	g.fn_prelude_nodes = []flat.NodeId{cap: total}
+	for arg in args {
+		if arg.prelude_nodes.len == 0 {
+			continue
+		}
+		base := g.fn_prelude_nodes.len
+		g.fn_prelude_nodes << arg.prelude_nodes
+		for i in arg.start .. arg.end {
+			if g.fn_gen_items[i].prelude.end > g.fn_gen_items[i].prelude.start {
+				g.fn_gen_items[i].prelude.start += base
+				g.fn_gen_items[i].prelude.end += base
+			}
+		}
 	}
 }
 
@@ -2033,7 +2076,7 @@ fn (mut g FlatGen) preintern_ast_string_literals() {
 	if g.ast_string_literals_ready {
 		parsed := int_min(g.ast_string_literals_parsed, g.ast_string_literals.len)
 		for i in 0 .. parsed {
-			g.intern_string(g.ast_string_literals[i])
+			g.reserve_string(g.ast_string_literals[i])
 		}
 		g.intern_synthesized_string_literals(g.ast_string_literals[parsed..])
 		return
@@ -2044,7 +2087,7 @@ fn (mut g FlatGen) preintern_ast_string_literals() {
 		node := unsafe { &g.a.nodes[i] }
 		if node.kind == .string_literal && !node.is_embed_payload() {
 			if i < parsed_end {
-				g.intern_string(node.value)
+				g.reserve_string(node.value)
 			} else {
 				synthesized << node.value
 			}
@@ -2066,7 +2109,7 @@ fn (mut g FlatGen) intern_synthesized_string_literals(values []string) {
 	}
 	fresh.sort()
 	for value in fresh {
-		g.intern_string(value)
+		g.reserve_string(value)
 	}
 }
 
@@ -2138,6 +2181,7 @@ fn (mut g FlatGen) prepare_pre_dispatch_master() {
 			// into the enclosing cgen arena rather than the retained item arena.
 			g.str_lits = clone_cgen_string_list(g.str_lits)
 			g.str_lit_ids = clone_cgen_string_int_map(g.str_lit_ids)
+			g.str_lit_used = g.str_lit_used.clone()
 			g.specialized_method_c_names = clone_cgen_string_map(g.specialized_method_c_names)
 			g.fn_ptr_types = clone_cgen_string_map(g.fn_ptr_types)
 			g.used_fn_ptr_types = clone_cgen_string_bool_map(g.used_fn_ptr_types)
@@ -2174,7 +2218,7 @@ fn (mut g FlatGen) prepare_pre_dispatch_master() {
 	}
 	// Force the lazily-built const short-name index now: workers share it
 	// read-only, so it must be complete before any fork starts.
-	_ = g.unique_const_ref_name('__v3_prewarm__') or { '' }
+	_ = g.unique_const_ref_name('__v_prewarm__') or { '' }
 }
 
 fn clone_array_method_receiver_cache(values map[u64]map[string]string) map[u64]map[string]string {
@@ -3340,7 +3384,7 @@ fn (mut g FlatGen) fn_item_cost_and_c_extern_prep(node_id flat.NodeId, mut stack
 		}
 		node := unsafe { &g.a.nodes[idx] }
 		cost++
-		if node.kind == .selector {
+		if node.kind == .selector || (node.kind == .ident && node.value.starts_with('C.')) {
 			g.collect_c_extern_ref_from_node(node)
 		}
 		for i := node.children_count - 1; i >= 0; i-- {
@@ -3404,7 +3448,7 @@ fn (mut g FlatGen) prepare_parallel_node(id flat.NodeId, mut stack []flat.NodeId
 		}
 		node := unsafe { &g.a.nodes[idx] }
 		if node.kind == .string_literal && !node.is_embed_payload() {
-			g.intern_string(node.value)
+			g.reserve_string(node.value)
 		}
 		g.collect_c_extern_ref_from_node(node)
 		if node.typ != 0
@@ -3474,6 +3518,8 @@ struct FlatCgenPrepCandidate {
 
 struct ResolvedCallTypeCache {
 mut:
+	// Canonical checker references without nested fn types, local to this cost task.
+	non_fn  [4096]voidptr
 	ptrs    [4096]voidptr
 	lens    [4096]int
 	indexes [4096]u32
@@ -3488,10 +3534,18 @@ mut:
 // and checker access is read-only (nothing writes the dense expr caches during
 // cgen; every remember_expr_type caller is a mut check-phase path).
 @[direct_array_access]
-fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_idx int, mut c_extern_refs map[string]bool, mut stack []flat.NodeId, mut cands []FlatCgenPrepCandidate, mut text_cache PrepTypTextCache, mut type_seen PreseedTypeSeen, mut resolved_call_cache ResolvedCallTypeCache) (int, bool) {
+fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_idx int, mut c_extern_refs map[string]bool, mut stack []flat.NodeId, mut cands []FlatCgenPrepCandidate, mut text_cache PrepTypTextCache, mut type_seen PreseedTypeSeen, mut resolved_call_cache ResolvedCallTypeCache, mut prelude_nodes []flat.NodeId) (int, FnPreludePlan) {
 	a := g.a
 	mut cost := 0
-	mut needs_prelude_scan := false
+	prelude_start := prelude_nodes.len
+	mut full_scan := false
+	mut suppressed_depth := -1
+	tc := g.tc
+	dense_end := if tc.expr_type_values.len < tc.expr_type_set.len {
+		tc.expr_type_values.len
+	} else {
+		tc.expr_type_set.len
+	}
 	// `stack` is a reusable buffer: `top` is the live depth, entries below the
 	// array length are overwritten in place and only a deeper tree appends, so no
 	// per-node push/pop bookkeeping runs. The visiting order is unchanged.
@@ -3511,10 +3565,28 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 		}
 		node := unsafe { &a.nodes[idx] }
 		cost += flat_cgen_node_cost(node.kind)
-		if node.kind == .lock_expr || node.kind == .label_stmt
-			|| (node.kind == .defer_stmt && node.value == 'function')
-			|| c_call_needs_prelude_scan(a, node) {
-			needs_prelude_scan = true
+		// The stack holds pending siblings. After a nested function or function
+		// defer, ignore calls and defers until those siblings resume. Labels
+		// need the complete lock stack, even inside suppressed subtrees.
+		if node.kind in [.label_stmt, .lock_expr] {
+			full_scan = true
+		} else if top < suppressed_depth || suppressed_depth < 0 {
+			suppressed_depth = -1
+			if node.kind == .defer_stmt && node.value == 'function' {
+				prelude_nodes << id
+				suppressed_depth = top
+			} else if id != node_id && node.kind in [.fn_decl, .c_fn_decl, .fn_literal] {
+				suppressed_depth = top
+			} else if c_call_needs_prelude_scan(a, node) {
+				prelude_nodes << id
+			}
+		}
+		// Keep address-taken C names when transform represents them as qualified idents.
+		if node.kind == .ident && node.value.starts_with('C.') {
+			raw_cfn := naming.c_name(node.value)
+			c_extern_refs[node.value] = true
+			c_extern_refs[raw_cfn] = true
+			c_extern_refs[g.c_extern_export_name(raw_cfn)] = true
 		}
 		if node.kind == .selector && node.children_count > 0 && node.value.len > 0 {
 			base_id := a.children[node.children_start]
@@ -3545,14 +3617,23 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 				}
 			}
 		}
-		if expr_type := g.parallel_cached_expr_type_with_cache(id, node, mut resolved_call_cache) {
-			// preseed_parallel_fn_ptr_type registers nothing for a value without a
-			// nested fn type, which is most checked expression types; skip hashing them.
-			if type_may_hold_fn_type(expr_type) && type_seen.insert(expr_type) {
-				cands << FlatCgenPrepCandidate{
-					is_expr:  true
-					typ:      expr_type
-					item_idx: item_idx
+		// Most nodes have no cached type or share a canonical leaf. Keep those
+		// paths out of the optional return and name lookup for resolved calls.
+		sparse := tc.parallel_check_sparse && (idx < tc.check_range_lo || idx > tc.check_range_hi)
+		if !sparse && idx < dense_end && tc.expr_type_set[idx] {
+			typ := tc.expr_type_values[idx]
+			slot := int((u64(voidptr(typ)) >> 4) & 4095)
+			if resolved_call_cache.non_fn[slot] != voidptr(typ) {
+				if !type_may_hold_fn_type(*typ) {
+					resolved_call_cache.non_fn[slot] = voidptr(typ)
+				} else if type_seen.insert(typ) {
+					cands << FlatCgenPrepCandidate{ is_expr: true, typ: *typ, item_idx: item_idx }
+				}
+			}
+		} else if sparse || node.kind == .call {
+			if typ := g.parallel_call_or_sparse_type(id, node, sparse, mut resolved_call_cache) {
+				if type_may_hold_fn_type(typ) && type_seen.insert(typ) {
+					cands << FlatCgenPrepCandidate{ is_expr: true, typ: typ, item_idx: item_idx }
 				}
 			}
 		}
@@ -3568,17 +3649,18 @@ fn exact_flat_fn_gen_item_cost_and_prep(g &FlatGen, node_id flat.NodeId, item_id
 			}
 		}
 	}
-	return cost, needs_prelude_scan
+	if full_scan {
+		prelude_nodes.trim(prelude_start)
+		return cost, FnPreludePlan{}
+	}
+	return cost, FnPreludePlan{ ready: true, start: prelude_start, end: prelude_nodes.len }
 }
 
 @[direct_array_access]
-fn (g &FlatGen) parallel_cached_expr_type_with_cache(id flat.NodeId, node &flat.Node, mut cache ResolvedCallTypeCache) ?types.Type {
+fn (g &FlatGen) parallel_call_or_sparse_type(id flat.NodeId, node &flat.Node, sparse bool, mut cache ResolvedCallTypeCache) ?types.Type {
 	idx := int(id)
-	if idx < 0 {
-		return none
-	}
 	mut name := ''
-	if g.tc.parallel_check_sparse && (idx < g.tc.check_range_lo || idx > g.tc.check_range_hi) {
+	if sparse {
 		// Same answer as parallel_cached_expr_type; the call's declared return
 		// type goes through the name-keyed cache below like a parsed call's.
 		if g.tc.sparse_expr_type_values.len != 0 {
@@ -3591,10 +3673,6 @@ fn (g &FlatGen) parallel_cached_expr_type_with_cache(id flat.NodeId, node &flat.
 		}
 		name = g.resolved_call_name(id) or { return none }
 	} else {
-		if idx < g.tc.expr_type_set.len && idx < g.tc.expr_type_values.len
-			&& g.tc.expr_type_set[idx] {
-			return *g.tc.expr_type_values[idx]
-		}
 		if node.kind != .call || idx >= g.tc.resolved_call_set.len
 			|| idx >= g.tc.resolved_calls.len || !g.tc.resolved_call_set[idx] {
 			return none
@@ -3908,6 +3986,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		used_fns:                           g.used_fns
 		used_fn_names:                      g.used_fn_names
 		fn_gen_items:                       g.fn_gen_items
+		fn_prelude_nodes:                   g.fn_prelude_nodes
 		top_level_node_ids:                 g.top_level_node_ids
 		type_metadata_node_ids:             g.type_metadata_node_ids
 		type_metadata_nodes_ready:          g.type_metadata_nodes_ready
@@ -3931,6 +4010,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		is_prod:                            g.is_prod
 		is_debug:                           g.is_debug
 		race:                               g.race
+		vrace:                              g.vrace
 		line_directives:                    g.line_directives
 		vlines:                             g.vlines
 		uses_recover:                       g.uses_recover
@@ -3939,6 +4019,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		check_casts:                        g.check_casts
 		check_scope_vlib_prefixes:          g.check_scope_vlib_prefixes
 		force_bounds_checking:              g.force_bounds_checking
+		checked_unsafe:                     g.checked_unsafe
 		object_file_mode:                   g.object_file_mode
 		cache_program_files:                g.cache_program_files
 		incremental_fn_names:               g.incremental_fn_names
@@ -3959,6 +4040,8 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.str_lit_ids.clone()
 		}
 		str_lits_shared:                    g.scope_parallel_workers && (!result_only || g.str_lits_shared)
+		// Demand is local even when the preseeded ID table is shared.
+		str_lit_used:                       []u64{}
 		str_lits_base_len:                  g.str_lits.len
 		global_types:                       g.global_types
 		global_raw_type_texts:              g.global_raw_type_texts
@@ -3976,6 +4059,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		global_inits:                       g.global_inits
 		global_init_order:                  g.global_init_order
 		c_decl_abi_names:                   g.c_decl_abi_names
+		c_decl_callconvs:                   g.c_decl_callconvs
 		c_extern_forced_decls:              g.c_extern_forced_decls
 		export_c_abi_decls:                 g.export_c_abi_decls
 		main_export_owners:                 g.main_export_owners
@@ -4020,6 +4104,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 			g.clone_parallel_type_checker()
 		}
 		has_builtins:                       g.has_builtins
+		integer_widths:                     g.integer_widths
 		cache_split:                        g.cache_split
 		cache_stable_symbols:               g.cache_stable_symbols
 		embed_incbin:                       g.embed_incbin
@@ -4028,6 +4113,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		compile_defines:                    g.compile_defines
 		compile_values:                     g.compile_values
 		trace_calls:                        g.trace_calls
+		callstack:                          g.callstack
 		is_trace_calls:                     g.is_trace_calls
 		trace_fns:                          g.trace_fns
 		skip_generics:                      g.skip_generics
@@ -4058,6 +4144,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		generic_fn_keys_by_cname:           g.generic_fn_keys_by_cname
 		generic_fn_key_ordinal:             g.generic_fn_key_ordinal
 		struct_decl_infos:                  g.struct_decl_infos
+		c_anon_struct_ids:                  g.c_anon_struct_ids
 		struct_decl_short_infos:            g.struct_decl_short_infos
 		decl_attrs:                         g.decl_attrs
 		decl_attrs_by_source_position:      g.decl_attrs_by_source_position
@@ -4171,6 +4258,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		} else {
 			clone_array_method_receiver_cache(g.array_method_receiver_cache)
 		}
+		array_method_names:                 g.array_method_names
 		param_types_cache:                  if result_only {
 			g.param_types_cache
 		} else {
@@ -4182,6 +4270,7 @@ fn (g &FlatGen) new_parallel_worker_config(worker_id int, result_only bool) &Fla
 		generic_struct_context_ct_cache:    &TypeNameLookupCache{}
 		struct_cname_cache:                 &TypeNameLookupCache{}
 		unique_struct_ct_cache:             &TypeNameLookupCache{}
+		generic_init_ct_cache:              &TypeNameLookupCache{}
 		alias_method_cache:                 &AliasMethodLookupCache{}
 		import_alias_cache:                 &ContextStringLookupCache{}
 		enum_selector_cache:                &ContextSourceTypeLookupCache{}
@@ -4298,6 +4387,8 @@ fn (g &FlatGen) clone_parallel_type_checker_legacy() &types.TypeChecker {
 		enum_names:                            g.tc.enum_names
 		enum_fields:                           g.tc.enum_fields
 		flag_enums:                            g.tc.flag_enums
+		spec_interface_files:                  g.tc.spec_interface_files
+		spec_contract_structs:                 g.tc.spec_contract_structs
 		interface_names:                       g.tc.interface_names
 		interface_generic_params:              g.tc.interface_generic_params
 		interface_fields:                      g.tc.interface_fields
@@ -4375,12 +4466,13 @@ fn (mut g FlatGen) publish_worker_string_literals(w &FlatGen) map[int]int {
 		global_id := if existing_id := g.str_lit_ids[literal] {
 			existing_id
 		} else {
-			g.intern_string(literal.clone())
+			g.reserve_string(literal.clone())
 		}
 		if global_id != local_id {
 			remap[local_id] = global_id
 		}
 	}
+	g.merge_string_literal_usage(w, common_len, remap)
 	return remap
 }
 
@@ -4413,7 +4505,7 @@ fn (mut g FlatGen) publish_dispatch_literals_in_chunk_order(dispatchers []voidpt
 	literals.sort_with_compare(compare_dispatch_literals)
 	for literal in literals {
 		if literal.value !in g.str_lit_ids {
-			g.intern_string(literal.value.clone())
+			g.reserve_string(literal.value.clone())
 		}
 	}
 }
@@ -4568,7 +4660,7 @@ fn (mut g FlatGen) merge_parallel_worker_into(w &FlatGen, mut ordered []string, 
 	}
 	if g.cache_split {
 		for literal in w.str_lits {
-			g.intern_string(literal.clone())
+			g.reserve_string(literal.clone())
 		}
 	}
 	for opt_name, val_type_id in w.needed_optional_types.ids {

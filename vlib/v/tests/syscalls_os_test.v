@@ -288,7 +288,7 @@ ${hosted_process_dispatch}}
 }
 
 // test_syscalls_is_rejected_where_it_is_not_supported checks the combinations that
-// have no runtime yet: native backends and OpenBSD. An explicit -freestanding
+// have no runtime yet: native backends, Windows and OpenBSD. An explicit -freestanding
 // instead disables the optional libc without changing the selected V runtime.
 fn test_syscalls_is_rejected_where_it_is_not_supported() {
 	$if !amd64 {
@@ -309,12 +309,118 @@ fn test_syscalls_is_rejected_where_it_is_not_supported() {
 		assert native.output.contains('only supported by the C backend'), native.output
 	}
 	both := os.exec([vexe, '-nocache', '-syscalls', '-freestanding', '-o', exe, source])
-	assert both.exit_code == 0, both.output
-	ran := os.exec([exe])
-	assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	$if windows {
+		// Windows has no syscall runtime; the driver rejects -syscalls for it.
+		assert both.exit_code != 0
+		assert both.output.contains('not supported for a windows target'), both.output
+	} $else {
+		assert both.exit_code == 0, both.output
+		ran := os.exec([exe])
+		assert ran.exit_code == 0 && ran.output == '1\n', ran.output
+	}
 	for flag in ['-syscalls', '-freestanding'] {
 		openbsd := os.exec([vexe, '-nocache', flag, '-os', 'openbsd', '-o', exe, source])
 		assert openbsd.exit_code != 0
 		assert openbsd.output.contains('not supported for an openbsd target'), openbsd.output
 	}
+}
+
+// test_syscalls_linux_i386_uses_i386_syscall_numbers checks the C generated for
+// a linux i386 -syscalls build: its bf_* wrappers must use the int 0x80 syscall
+// table and sign extend the 32-bit kernel result, since the x86_64 numbers mean
+// other syscalls there (79 is settimeofday, not getcwd). An explicit
+// -freestanding build generates the i386 bare startup, which initializes TLS.
+fn test_syscalls_linux_i386_uses_i386_syscall_numbers() {
+	root := os.join_path(os.vtmp_dir(), 'syscalls_i386_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'import os\n\nfn main() {\n\tprintln(os.getwd())\n\tmut f := os.open(os.args[0]) or { return }\n\tf.seek(3, .start) or {}\n\tos.rm(os.args[0]) or {}\n}\n')!
+	freestanding_c_file := os.join_path(root, 'i386_freestanding.c')
+	i386_freestanding := os.exec([vexe, '-nocache', '-freestanding', '-os', 'linux', '-arch', 'i386',
+		'-o', freestanding_c_file, source])
+	assert i386_freestanding.exit_code == 0, i386_freestanding.output
+	freestanding_c := os.read_file(freestanding_c_file)!
+	assert freestanding_c.count('_start:') == 1
+	assert freestanding_c.contains('call v_bare_tls_init')
+	assert freestanding_c.contains('bare_i386_tls_layout(')
+	c_file := os.join_path(root, 'i386_syscalls.c')
+	i386_syscalls := os.exec([vexe, '-nocache', '-syscalls', '-os', 'linux', '-arch', 'i386', '-o',
+		c_file, source])
+	assert i386_syscalls.exit_code == 0, i386_syscalls.output
+	c := os.read_file(c_file)!
+	for name, nr in {
+		'getcwd':   183
+		'thr_self': 224
+		'openat':   295
+		'llseek':   140
+		'unlink':   10
+		'close':    6
+	} {
+		assert c.contains('bf_nr_${name} (((u64)(${nr})))'), 'bf_nr_${name} is not ${nr}'
+	}
+	assert !c.contains('bf_nr_getcwd (((u64)(79)))')
+	assert c.contains('(i64)((i32)((u32)(rc)))'), 'bf_signed must sign extend on i386'
+}
+
+// test_freestanding_linux_i386_tls_layout_matches_the_linker runs the generated
+// i386 TLS layout arithmetic on the host. Linkers place TLS variables relative to
+// a thread pointer at start + roundup(memsz, p_align) (keeping p_vaddr modulo
+// p_align), so TP must not sit right after memsz bytes: with
+// `__thread long long b; __thread char a;` (memsz 9, align 8) ld.lld reads b at
+// %gs:-16 and a at %gs:-8.
+fn test_freestanding_linux_i386_tls_layout_matches_the_linker() {
+	if !os.exists_in_system_path('cc') {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'freestanding_i386_tls_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, "fn main() {\n\tprintln('hi')\n}\n")!
+	c_file := os.join_path(root, 'main.c')
+	build := os.exec([vexe, '-nocache', '-freestanding', '-os', 'linux', '-arch', 'i386', '-o',
+		c_file, source])
+	assert build.exit_code == 0, build.output
+	c := os.read_file(c_file)!
+	signature := 'multi_return_size_t_size_t_bool bare_i386_tls_layout(size_t image_mod, size_t memsz, size_t alignment) {'
+	start := c.index(signature) or { panic('bare_i386_tls_layout definition is missing') }
+	end := c.index_after('\n}\n', start) or { panic('bare_i386_tls_layout has no end') }
+	harness := '#include <stddef.h>
+#include <stdbool.h>
+#include <stdio.h>
+typedef struct { size_t arg0; size_t arg1; bool arg2; } multi_return_size_t_size_t_bool;
+#define builtin__max_int 2147483647
+#define builtin__bare_i386_tcb_size ((size_t)16)
+${c[start..end + 3]}
+int main(void) {
+	size_t cases[][3] = {{0, 9, 8}, {0, 12, 4}, {4, 9, 8}, {0, 0, 1}, {0, 33, 32}, {3, 1, 4}};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		multi_return_size_t_size_t_bool r = bare_i386_tls_layout(cases[i][0], cases[i][1], cases[i][2]);
+		printf("%zu %zu %d\\n", r.arg0, r.arg1, (int)r.arg2);
+	}
+	return 0;
+}
+'
+	harness_file := os.join_path(root, 'harness.c')
+	os.write_file(harness_file, harness)!
+	exe := os.join_path(root, 'harness')
+	cc := os.exec(['cc', '-o', exe, harness_file])
+	assert cc.exit_code == 0, cc.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	// offset (TP - image start), TP alignment, valid. The image start keeps its
+	// address modulo p_align: image_start = TP - offset.
+	assert run.output.split_into_lines() == [
+		'16 16 1', // b (8-aligned, offset 0) at TP-16, a at TP-8
+		'12 16 1', // already a multiple of p_align
+		'12 16 1', // p_vaddr % 8 == 4: TP - 12 is 4 modulo 8
+		'0 16 1', // no PT_TLS
+		'64 32 1', // p_align above the TCB alignment
+		'1 16 1', // p_vaddr % 4 == 3, memsz 1: TP - 1 is 3 modulo 4
+	]
 }

@@ -41,15 +41,13 @@ pub fn (mut r Readline) read_line_utf8(prompt string) ![]rune {
 		r.previous_lines[0] = []rune{}
 	}
 	print(r.prompt)
-	line := os.get_raw_line()
-	if line.len >= 0 {
-		r.current = line.runes()
-	}
+	r.current = os.get_raw_line().runes()
 	r.previous_lines[0] = []rune{}
 	r.search_index = 0
 	if r.current.len == 0 {
 		return error('empty line')
 	}
+	r.current = strip_line_ending(r.current)
 	return r.current
 }
 

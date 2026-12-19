@@ -255,7 +255,7 @@ $if (freestanding || syscalls) && !i386 {
 	}
 
 	pub fn bf_fchmodat(path string, mode u64) int {
-		rc, er := sys_call3(bf_nr_fchmodat, u64(u32(bf_at_fdcwd)), u64(path.str), mode)
+		rc, er := sys_call4(bf_nr_fchmodat, u64(u32(bf_at_fdcwd)), u64(path.str), mode, 0)
 		return bf_err_of(rc, er)
 	}
 

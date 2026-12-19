@@ -5,9 +5,9 @@ import v.pref
 
 // A dependency prefix contains target-built headers, archives and pkg-config
 // metadata. It supplies native dependencies, never a second C runtime.
-fn v3_freestanding_native_prefix(target pref.Target, defines []string, backend string, is_o bool, is_shared bool, modules string, configured string) !string {
-	if backend != 'c' || target.os != 'linux' || !v3_omit_system_libc(defines) || 'vlibc_shim_object' in defines
-		|| (('v_bare_no_startup' in defines || 'v_bare_libc' in defines) && !v3_needs_vlibc_shim(defines))
+fn v_freestanding_native_prefix(target pref.Target, defines []string, backend string, is_o bool, is_shared bool, modules string, configured string) !string {
+	if backend != 'c' || target.os != 'linux' || !v_omit_system_libc(defines) || 'vlibc_shim_object' in defines
+		|| (('v_bare_no_startup' in defines || 'v_bare_libc' in defines) && !v_needs_vlibc_shim(defines))
 		|| is_o || is_shared {
 		return ''
 	}
@@ -34,7 +34,7 @@ fn v3_freestanding_native_prefix(target pref.Target, defines []string, backend s
 	return prefix
 }
 
-fn v3_freestanding_pkgconfig_path(prefix string, existing string) string {
+fn v_freestanding_pkgconfig_path(prefix string, existing string) string {
 	mut paths := [os.join_path(prefix, 'lib', 'pkgconfig'), os.join_path(prefix, 'share', 'pkgconfig')]
 	if existing != '' { paths << existing }
 	return paths.join(os.path_delimiter)

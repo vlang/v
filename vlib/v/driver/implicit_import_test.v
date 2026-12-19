@@ -15,7 +15,7 @@ fn test_default_bin_file_strips_backend_source_extension() {
 }
 
 fn test_default_bin_file_for_directory_is_source_adjacent() {
-	root := os.join_path(os.temp_dir(), 'v3_default_bin_directory_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_default_bin_directory_${os.getpid()}')
 	source_dir := os.join_path(root, 'app')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(source_dir)!
@@ -27,7 +27,7 @@ fn test_default_bin_file_for_directory_is_source_adjacent() {
 }
 
 fn test_profile_optional_arg_recognizes_vv_source() {
-	value, consumed := v3_profile_optional_arg_value(['-profile', 'fixture.vv', '-o', 'out'], 0, false)
+	value, consumed := v_profile_optional_arg_value(['-profile', 'fixture.vv', '-o', 'out'], 0, false)
 	assert value == '-'
 	assert !consumed
 }
@@ -42,7 +42,7 @@ fn test_default_bin_file_uses_safe_hidden_source_name() {
 
 fn test_default_bin_file_resolves_source_symlink() {
 	$if !windows {
-		root := os.join_path(os.temp_dir(), 'v3_default_bin_symlink_${os.getpid()}')
+		root := os.join_path(os.temp_dir(), 'v_default_bin_symlink_${os.getpid()}')
 		os.rmdir_all(root) or {}
 		os.mkdir_all(os.join_path(root, 'source'))!
 		os.mkdir_all(os.join_path(root, 'links'))!
@@ -68,14 +68,15 @@ fn test_c_executable_bin_file_uses_target_postfix() {
 }
 
 fn test_c_compiler_output_name_uses_target_postfix() {
-	assert c_compiler_output_name_for_target('windows', false, false) == 'out.exe'
-	assert c_compiler_output_name_for_target('linux', false, false) == 'out'
-	assert c_compiler_output_name_for_target('windows', true, false) == 'out'
-	assert c_compiler_output_name_for_target('windows', false, true) == 'out.obj'
+	assert c_compiler_output_name_for_target('windows', false, false, 'app.exe') == 'out.exe'
+	assert c_compiler_output_name_for_target('linux', false, false, 'app') == 'out'
+	assert c_compiler_output_name_for_target('windows', true, false, 'bin/library.dll') == 'library.dll'
+	assert c_compiler_output_name_for_target('linux', true, false, 'bin/library.so') == 'out'
+	assert c_compiler_output_name_for_target('windows', false, true, 'unit.o') == 'out.obj'
 }
 
 fn scan_implicit_import_source(name string, source string) ImplicitImportScan {
-	path := os.join_path(os.temp_dir(), 'v3_implicit_import_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_implicit_import_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -89,7 +90,7 @@ fn scan_implicit_import_source(name string, source string) ImplicitImportScan {
 }
 
 fn test_continued_implicit_scan_reads_its_seeded_imports() {
-	path := os.join_path(os.temp_dir(), 'v3_implicit_import_continue_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_implicit_import_continue_${os.getpid()}.v')
 	os.write_file(path, '
 fn run(f fn () int) int {
 	return f()
@@ -349,7 +350,7 @@ fn use(flag bool, text string, items map[string]Item) int {
 // scan_implicit_import_source_after_builtin scans `source` as the code of a user
 // that follows `builtin_file`, a source of builtin.
 fn scan_implicit_import_source_after_builtin(name string, builtin_file string, source string) ImplicitImportScan {
-	path := os.join_path(os.temp_dir(), 'v3_implicit_import_${name}_${os.getpid()}.v')
+	path := os.join_path(os.temp_dir(), 'v_implicit_import_${name}_${os.getpid()}.v')
 	os.write_file(path, source) or { panic(err) }
 	defer {
 		os.rm(path) or {}
@@ -495,6 +496,32 @@ fn main() {
 	assert local_scan.needs_sync
 }
 
+fn test_channel_generic_type_arguments_require_sync_runtime() {
+	for type_arg in ['chan int', 'int', 'string'] {
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('generic_channel.v', 'module main
+struct Holder[T] {
+	v T
+}
+fn mk[T]() Holder[T] {
+	return Holder[T]{}
+}
+fn main() {
+	q := mk[${type_arg}]()
+	println(typeof(q).name)
+	println("chan int")
+}
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		needs_sync := type_arg == 'chan int'
+		mut scan := ImplicitImportScan{}
+		scan_implicit_imports(a, a.nodes.len, mut scan)
+		assert scan.needs_sync == needs_sync, type_arg
+		flags := implicit_import_file_flags(a, 0, a.nodes.len)
+		assert (flags & implicit_file_needs_sync != 0) == needs_sync, type_arg
+	}
+}
+
 fn test_known_fields_and_call_returns_do_not_require_closure_runtime() {
 	scan := scan_implicit_import_source('known_fields', '
 type Builder = []u8
@@ -618,6 +645,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 			ast.add_node(flat.Node{ kind: .ident, value: name })
 		}
 		ast.children = [flat.NodeId(0), 1, 2, 3, 4, 5, flat.empty_node]
+		ast.nodes[5].typ = flat.source_type_id('[]typeof(__expr_4)')
 		ast.nodes[5].children_start = 0
 		ast.nodes[5].children_count = i32(ast.children.len)
 		ast.user_code_start = 2
@@ -631,6 +659,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 		assert ast.nodes.map(it.value) == ['first', 'a', 'b', 'second', 'third', 'c', 'd', 'e',
 			'f', 'last']
 		assert ast.children == [flat.NodeId(1), 2, 5, 6, 7, 8, flat.empty_node]
+		assert flat.source_type_name(ast.nodes[8].typ) == '[]typeof(__expr_7)'
 		assert ast.nodes[8].children_start == 0
 		assert ast.nodes[8].children_count == ast.children.len
 		assert ast.user_code_start == 5
@@ -650,7 +679,7 @@ fn test_synthetic_import_insertion_reuses_capacity_and_remaps_edges() {
 }
 
 fn test_synthetic_import_insertion_preserves_file_index_and_import_order() {
-	root := os.join_path(os.vtmp_dir(), 'v3_synthetic_file_index_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_synthetic_file_index_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first.v')
@@ -700,7 +729,7 @@ fn test_synthetic_import_insertion_preserves_file_index_and_import_order() {
 }
 
 fn test_file_index_gap_preserves_bundle_file_context() {
-	root := os.join_path(os.vtmp_dir(), 'v3_file_index_gap_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_file_index_gap_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	mut p := parser.Parser.new(pref.new_preferences())

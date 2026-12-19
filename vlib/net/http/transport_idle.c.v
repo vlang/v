@@ -5,7 +5,7 @@ import net
 // idle_tcp_closed checks for peer EOF without consuming data or waiting. The
 // connection is checked out exclusively, so no other reader can race the peek.
 fn (c &H1PooledConn) idle_tcp_closed() bool {
-	if c.tcp == unsafe { nil } {
+	if c.tcp == nil {
 		return false
 	}
 	handle := c.tcp.sock.handle
@@ -22,7 +22,7 @@ fn (c &H1PooledConn) idle_tcp_closed() bool {
 	C.FD_ZERO(&read_set)
 	C.FD_SET(handle, &read_set)
 	timeout := C.timeval{}
-	if C.select(handle + 1, &read_set, unsafe { nil }, unsafe { nil }, &timeout) <= 0 {
+	if C.select(handle + 1, &read_set, nil, nil, &timeout) <= 0 {
 		return false
 	}
 	mut byte := u8(0)

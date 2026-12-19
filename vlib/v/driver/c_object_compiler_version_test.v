@@ -5,7 +5,7 @@ import os
 
 fn test_compiler_cache_matches_a_clean_build_after_a_configuration_change() ! {
 	compiler := os.find_abs_path_of_executable('cc')!
-	root := os.join_path(os.vtmp_dir(), 'v3_native_wrapper_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_native_wrapper_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	wrapper := os.join_path(root, 'wrapper-cc')
@@ -13,7 +13,7 @@ fn test_compiler_cache_matches_a_clean_build_after_a_configuration_change() ! {
 exec ${os.quoted_path(compiler)} "-DTEST_NATIVE_VALUE=\$V_TEST_NATIVE_VALUE" "$@"
 ')!
 	os.chmod(wrapper, 0o755)!
-	assert !v3_native_compiler_cacheable(wrapper)
+	assert !v_native_compiler_cacheable(wrapper)
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'native_wrapper' }\n")!
 	os.write_file(os.join_path(root, 'native.c'), 'int native_value(void) { return TEST_NATIVE_VALUE; }\n')!
 	source := os.join_path(root, 'main.v')
@@ -24,7 +24,7 @@ fn main() { println(C.native_value()) }
 	program := os.join_path(root, 'program')
 	for configured_cc in [wrapper, compiler] {
 		is_wrapper := configured_cc == wrapper
-		if !is_wrapper && !v3_native_compiler_cacheable(compiler) {
+		if !is_wrapper && !v_native_compiler_cacheable(compiler) {
 			continue
 		}
 		// With tracing disabled the build may reuse the saved link plan.
@@ -72,14 +72,34 @@ fn test_native_compiler_cache_accepts_tinycc_from_the_selected_checkout() ! {
 	if !os.is_executable(bundled) {
 		return
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_nested_native_compiler_' + os.getpid().str())
+	root := os.join_path(os.vtmp_dir(), 'v_nested_native_compiler_' + os.getpid().str())
 	compiler := os.join_path(root, 'thirdparty', 'tcc', 'tcc.exe')
 	os.mkdir_all(os.dir(compiler))!
 	defer { os.rmdir_all(root) or {} }
 	os.cp(bundled, compiler)!
 	os.chmod(compiler, 0o755)!
-	assert !v3_native_compiler_cacheable(compiler)
-	assert v3_native_compiler_cacheable_in_root(compiler, root)
+	assert !v_native_compiler_cacheable(compiler)
+	assert v_native_compiler_cacheable_in_root(compiler, root)
 	os.write_file(compiler, '#!/bin/sh\nexit 0\n')!
-	assert !v3_native_compiler_cacheable_in_root(compiler, root)
+	assert !v_native_compiler_cacheable_in_root(compiler, root)
+}
+
+fn test_native_compiler_args_start_the_compiler_only_for_a_search_prefix() ! {
+	root := os.join_path(os.vtmp_dir(), 'v_native_args_probe_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	started := os.join_path(root, 'started')
+	compiler := os.join_path(root, 'probe-cc')
+	os.write_file(compiler, '#!/bin/sh
+echo started >> ${os.quoted_path(started)}
+echo "clang version 1.0.0"
+')!
+	os.chmod(compiler, 0o755)!
+	// The cache checks the arguments of every native object: a gg program on macOS has 118.
+	assert v_native_compiler_args_cacheable(compiler, ['-O2', '-I', root, '-Bstatic', '-Bdynamic'])
+	assert !v_native_compiler_args_cacheable(compiler, ['@flags.txt', '-B${root}'])
+	assert !os.exists(started)
+	// Only a `-B` search prefix depends on the kind of the compiler, which it then asks.
+	assert !v_native_compiler_args_cacheable(compiler, ['-O2', '-B${root}'])
+	assert os.exists(started)
 }

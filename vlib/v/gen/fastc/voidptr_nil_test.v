@@ -96,3 +96,27 @@ fn test_fastc_generator_rejects_invalid_nil_in_assignments_and_initializers() {
 		}
 	}
 }
+
+// V3 accepts a bare `nil` as the default of a fn-typed field, also through a fn type alias,
+// and any `nil` in a `.c.v` file (vlib/toml and vlib/sync rely on both since #34723/#34736).
+fn test_fastc_accepts_nil_where_v_does() {
+	mut prefs := pref.new_preferences()
+	prefs.building_v = true
+	fn_defaults := generate('module main\ntype Callback = fn ()\nstruct Handles {\n\tcallback Callback = nil\n\tfunction fn () = nil\n}\nfn main() { handles := Handles{}; println(isnil(handles.callback)); println(isnil(handles.function)) }\n',
+		'fn_field_default_nil.v', prefs) or { panic(err) }
+	assert fn_defaults.contains('NULL'), fn_defaults
+	c_interop := generate('module main\nstruct Node { next &Node = nil }\nfn take(p &int) bool { return p == nil }\nfn main() { mut node := &Node{}; node.next = nil; println(take(nil)) }\n',
+		'pointer_nil.c.v', prefs) or { panic(err) }
+	assert c_interop.contains('NULL'), c_interop
+	for source in [
+		'module main\nstruct Node { next &Node = nil }\nfn main() { println(isnil(Node{}.next)) }\n',
+		'module main\ntype Callback = fn ()\nstruct Handles { mut: callback Callback = nil }\nfn main() { mut handles := Handles{}; handles.callback = nil }\n',
+	] {
+		mut message := ''
+		_ := generate(source, 'typed_nil_default.v', prefs) or {
+			message = err.msg()
+			''
+		}
+		assert message.contains('`nil` outside an `unsafe` block'), message
+	}
+}

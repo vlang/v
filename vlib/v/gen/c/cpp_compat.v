@@ -12,13 +12,13 @@ struct CppInitializerField {
 // before any system include, and the capture packs are ordinary C++11 aggregates.
 fn (mut g FlatGen) cpp_runtime_helpers() {
 	if g.ccompiler != 'cplusplus' { return }
-	g.writeln('template<class T> static inline T&& __v3_internal_symbol_cpp_array(T&& value) { return static_cast<T&&>(value); }')
-	g.writeln('template<class... T> struct __v3_internal_symbol_cpp_values;')
-	g.writeln('template<> struct __v3_internal_symbol_cpp_values<> {};')
-	g.writeln('template<class T, class... Rest> struct __v3_internal_symbol_cpp_values<T, Rest...> { T value; __v3_internal_symbol_cpp_values<Rest...> rest; };')
+	g.writeln('template<class T> static inline T&& __internal_symbol_cpp_array(T&& value) { return static_cast<T&&>(value); }')
+	g.writeln('template<class... T> struct __internal_symbol_cpp_values;')
+	g.writeln('template<> struct __internal_symbol_cpp_values<> {};')
+	g.writeln('template<class T, class... Rest> struct __internal_symbol_cpp_values<T, Rest...> { T value; __internal_symbol_cpp_values<Rest...> rest; };')
 	// GCC 9/10 cannot designate both members of the anonymous metadata struct.
 	// Assign the existing bitfields without assuming their target-specific layout.
-	g.writeln('template<class T, class Tag, class Boxed> static inline T __v3_internal_symbol_cpp_interface(T value, Tag tag, Boxed boxed) { value._typ = tag; value._object_is_boxed = boxed; return value; }')
+	g.writeln('template<class T, class Tag, class Boxed> static inline T __internal_symbol_cpp_interface(T value, Tag tag, Boxed boxed) { value._typ = tag; value._object_is_boxed = boxed; return value; }')
 }
 
 // cpp_order_struct_initializer keeps C++ designators in declaration order while
@@ -124,7 +124,7 @@ fn (mut g FlatGen) cpp_order_struct_initializer(start int, name string, owner u3
 		}
 	}
 	fields.sort(a.order < b.order)
-	capture_type := '__v3_internal_symbol_cpp_values<${capture_types.join(', ')}>'
+	capture_type := '__internal_symbol_cpp_values<${capture_types.join(', ')}>'
 	mut ordered := strings.new_builder(source.len + 128)
 	defer { unsafe { ordered.free() } }
 	ordered.write_string(source[..marker_start])
@@ -132,7 +132,7 @@ fn (mut g FlatGen) cpp_order_struct_initializer(start int, name string, owner u3
 		ordered.write_string('([](const ${capture_type}& ${capture_name}) { return ')
 	}
 	if metadata {
-		ordered.write_string('__v3_internal_symbol_cpp_interface(')
+		ordered.write_string('__internal_symbol_cpp_interface(')
 	}
 	ordered.write_string(source[marker_start..open + 1])
 	mut tag := '0'
@@ -174,7 +174,7 @@ fn (g &FlatGen) cpp_ierror_initializer(object string, tag int, boxed bool) strin
 		ownership := if boxed { ', ._object_is_boxed = true' } else { '' }
 		return '(IError){._object = ${object}, ._typ = ${tag}${ownership}}'
 	}
-	return '__v3_internal_symbol_cpp_interface((IError){._object = ${object}}, ${tag}, ${boxed})'
+	return '__internal_symbol_cpp_interface((IError){._object = ${object}}, ${tag}, ${boxed})'
 }
 
 fn cpp_initializer_zero_braces(value string) bool {
@@ -206,7 +206,7 @@ fn cpp_initializer_field(source string, order []string) ?CppInitializerField {
 // this helper is never used to give escaping storage a longer lifetime.
 fn (g &FlatGen) cpp_copy_source(source string) string {
 	if g.ccompiler == 'cplusplus' {
-		return '__v3_internal_symbol_cpp_array(${source})'
+		return '__internal_symbol_cpp_array(${source})'
 	}
 	return source
 }
@@ -221,7 +221,7 @@ fn (g &FlatGen) cpp_c_linkage(declaration string) string {
 }
 
 fn (g &FlatGen) cpp_copy_source_prefix() string {
-	return if g.ccompiler == 'cplusplus' { '__v3_internal_symbol_cpp_array(' } else { '' }
+	return if g.ccompiler == 'cplusplus' { '__internal_symbol_cpp_array(' } else { '' }
 }
 
 fn (g &FlatGen) cpp_copy_source_suffix() string {

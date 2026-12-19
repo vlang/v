@@ -395,12 +395,12 @@ fn test_fixed_array_allocators_generate_windows_c() {
 	}
 	plain := generated.all_after('void plain_scope(void) {').all_before('\n}')
 	assert plain.contains('memdup('), plain
-	assert !plain.contains('v3_aligned_memdup('), plain
+	assert !plain.contains('v_aligned_memdup('), plain
 	assert plain.contains('v_free(holder);'), plain
 	for name in ['aligned_call_scope', 'aligned_literal_scope', 'nested_literal_scope'] {
 		body := generated.all_after('void ${name}(void) {').all_before('\n}')
-		assert body.contains('v3_aligned_memdup('), body
-		assert body.contains('v3_aligned_free(holder);'), body
+		assert body.contains('v_aligned_memdup('), body
+		assert body.contains('v_aligned_free(holder);'), body
 		assert !body.contains('v_free(holder);'), body
 	}
 	// Scalar reads borrow the root; returning the header above must still promote it.
@@ -408,7 +408,7 @@ fn test_fixed_array_allocators_generate_windows_c() {
 		body := generated.all_after('void ${name}(void) {').all_before('\n}')
 		assert !body.contains('memdup('), body
 		assert !body.contains('v_free(holder);'), body
-		assert !body.contains('v3_aligned_free(holder);'), body
+		assert !body.contains('v_aligned_free(holder);'), body
 	}
 }
 

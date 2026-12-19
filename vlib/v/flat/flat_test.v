@@ -1,5 +1,15 @@
 module flat
 
+fn test_generic_parameter_and_embed_payload_flags_are_kind_specific() {
+	param := Node{ kind: .param, flags: node_flag_generic_value_param }
+	literal := Node{ kind: .string_literal, flags: node_flag_embed_payload }
+	for node in [param, literal] {
+		clone := Node{ kind: node.kind, flags: clone_node_flags(node, false) }
+		assert clone.is_generic_value_param() == (node.kind == .param)
+		assert clone.is_embed_payload() == (node.kind == .string_literal)
+	}
+}
+
 fn discard_capacity_on_worker() bool {
 	test_discard_unused_capacity_preserves_live_nodes_and_later_appends()
 	$if prealloc {
@@ -358,7 +368,7 @@ fn test_node_payloads_survive_gc_collections() {
 		gc_collect()
 	}
 	for i, id in ids {
-		params := node_payload_at(id).generic_params
+		params := unsafe { node_payload_at(id) }.generic_params
 		assert params.len == 2
 		assert params[0] == 'T${i}'
 		assert params[1] == 'U'
@@ -553,4 +563,78 @@ fn test_forked_parents_copy_only_written_pages() {
 	nested.free_parents()
 	worker.free_parents()
 	base.free_parents()
+}
+
+struct ParentsTestFork {
+	base           FlatAst
+	worker         FlatAst
+	original       NodeId
+	replacement    NodeId
+	outer          NodeId
+	untouched      NodeId
+	untouched_wrap NodeId
+}
+
+// parents_test_fork builds a fork whose first parent page is private. The page
+// is reachable only through the fork's page table once this returns.
+@[noinline]
+fn parents_test_fork() &ParentsTestFork {
+	mut base := FlatAst.new()
+	original := base.add_val(.ident, 'original')
+	replacement := base.add_val(.ident, 'replacement')
+	outer := parents_test_paren(mut base, original)
+	for _ in 0 .. parent_page_size {
+		base.add_node(Node{ kind: .ident })
+	}
+	untouched := base.add_val(.ident, 'untouched')
+	untouched_wrap := parents_test_paren(mut base, untouched)
+	mut worker := parents_test_worker(&base)
+	worker.set_child_slot(outer, worker.nodes[int(outer)].children_start, replacement)
+	return &ParentsTestFork{
+		base:           base
+		worker:         worker
+		original:       original
+		replacement:    replacement
+		outer:          outer
+		untouched:      untouched
+		untouched_wrap: untouched_wrap
+	}
+}
+
+// parents_test_clobber_stack overwrites the stack that parents_test_fork used.
+@[noinline]
+fn parents_test_clobber_stack() int {
+	mut words := [4096]u64{}
+	for i in 0 .. words.len {
+		words[i] = u64(i)
+	}
+	return int(words[words.len - 1])
+}
+
+fn test_parent_index_is_collector_memory_that_survives_collections() {
+	t := parents_test_fork()
+	$if gcboehm ? {
+		$if !gcboehm_leak ? {
+			// The collector owns the index, so a tree that is dropped without
+			// free_parents does not leak it. A weak reference needs the base of a
+			// collectable allocation.
+			assert unsafe { gc_weak_reference(t.base.parents.data) } != none
+			assert unsafe { gc_weak_reference(t.base.parents_snapshot.data) } != none
+			assert unsafe { gc_weak_reference(t.worker.parent_pages) } != none
+		}
+		// The collector finds the pages of the fork through its page table.
+		assert parents_test_clobber_stack() == 4095
+		gc_collect()
+		for _ in 0 .. 64 {
+			garbage := parent_storage(parent_page_size)
+			unsafe { vmemset(garbage.data, 0x07, parent_page_size * int(sizeof(NodeId))) }
+		}
+	}
+	mut worker := t.worker
+	assert worker.parent(t.original) == empty_node
+	assert worker.parent(t.replacement) == t.outer
+	assert worker.parent(t.untouched) == t.untouched_wrap
+	mut base := t.base
+	assert base.parent(t.original) == t.outer
+	assert base.parent(t.untouched) == t.untouched_wrap
 }

@@ -8,7 +8,7 @@ const fnv64_offset_basis = u64(14695981039346656037)
 const fnv32_offset_basis = u32(2166136261)
 const fnv32_prime = u32(16777619)
 
-// sum32 returns a fnv1a hash of the string, described by `data`
+// sum32_string returns a fnv1a hash of the string, described by `data`
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum32_string(data string) u32 {
 	mut hash := fnv32_offset_basis
@@ -29,7 +29,10 @@ pub fn sum32(data []u8) u32 {
 	return hash
 }
 
-// sum32_bytes returns a fnv1a hash of the struct `s`.
+// sum32_struct returns a fnv1a hash of the struct `s`.
+// It hashes all `sizeof(T)` bytes of `s`, including padding between and after
+// fields, so the padding must be initialized (for example zeroed) for the
+// hash to be deterministic.
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum32_struct[T](s &T) u32 {
 	bp := unsafe { &u8(s) }
@@ -52,7 +55,7 @@ pub fn sum32_bytes(data &u8, data_len int) u32 {
 	return hash
 }
 
-// sum64 returns a fnv1a hash of the string, described by `data`
+// sum64_string returns a fnv1a hash of the string, described by `data`
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum64_string(data string) u64 {
 	mut hash := fnv64_offset_basis
@@ -84,7 +87,10 @@ pub fn sum64_bytes(data &u8, data_len int) u64 {
 	return hash
 }
 
-// sum64_bytes returns a fnv1a hash of the struct `s`.
+// sum64_struct returns a fnv1a hash of the struct `s`.
+// It hashes all `sizeof(T)` bytes of `s`, including padding between and after
+// fields, so the padding must be initialized (for example zeroed) for the
+// hash to be deterministic.
 @[direct_array_access; ignore_overflow; inline]
 pub fn sum64_struct[T](s &T) u64 {
 	bp := unsafe { &u8(s) }

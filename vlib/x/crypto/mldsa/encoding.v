@@ -54,7 +54,7 @@ fn pk_decode(pk []u8, p Params) !([]u8, [][]u16) {
 			t1[r][j + 1] = u16(b1 >> 2) | (u16(b2 & 0x0f) << 6)
 			t1[r][j + 2] = u16(b2 >> 4) | (u16(b3 & 0x3f) << 4)
 			t1[r][j + 3] = u16(b3 >> 6) | (u16(b4) << 2)
-			data = unsafe { data[5..] }
+			data = data[5..]
 			j += 4
 		}
 	}

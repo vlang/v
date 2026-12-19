@@ -53,7 +53,7 @@ fn check_program(name string, source string, flags ...string) os.Result {
 }
 
 fn check_program_form(name string, source string, flags []string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -70,7 +70,7 @@ struct ConstraintDiagnosticCase {
 }
 
 fn constraint_diagnostic_batch(name string, sources map[string]string) map[string][]string {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -152,7 +152,7 @@ fn check_fixture(name string, source string) os.Result {
 }
 
 fn check_fixture_form(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_fixture_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_fixture_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -188,7 +188,7 @@ fn check_whole(name string, source string) os.Result {
 }
 
 fn check_whole_form(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_whole_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_whole_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -210,7 +210,7 @@ fn run_program(name string, source string) os.Result {
 }
 
 fn run_program_form(name string, source string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_run_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_run_${name}_${os.getpid()}')
 	os.mkdir_all(dir) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}
@@ -1661,7 +1661,8 @@ fn main() {
 fn test_generic_type_arguments_in_declarations_and_expressions_are_checked() {
 	// Each invalid application is reported where it is written.
 	// The corresponding uses of Box[User] are valid.
-	// Raise the message limit so all 23 errors are printed.
+	// Struct map keys are not supported either (`keyed`).
+	// Raise the message limit so all 24 errors are printed.
 	res := check_program('written_type_arguments', 'struct Box[T Named] {
 	item T
 }
@@ -1732,6 +1733,7 @@ fn main() {}
 		'10:8: ${int_without_name}',
 		'11:8: ${int_without_name}',
 		'16:2: ${int_without_name}',
+		'17:8: map key type `Box[int]` not supported',
 		'17:12: ${int_without_name}',
 		"18:11: `Box[User]` doesn't implement field `name` of interface `Named`",
 		'21:9: ${int_without_name}',
@@ -1931,7 +1933,7 @@ fn main() {
 // check_shapes checks a program of a module `shapes`, with its interface `Named`
 // and then `decls`, and a `main` of `body` that imports it.
 fn check_shapes(name string, decls string, body string) os.Result {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_constraints_${name}_${os.getpid()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_constraints_${name}_${os.getpid()}')
 	os.mkdir_all(os.join_path(dir, 'shapes')) or { panic(err) }
 	defer {
 		os.rmdir_all(dir) or {}

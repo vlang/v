@@ -80,7 +80,7 @@ pub:
 	// response body), the cumulative body bytes received so far (including this
 	// chunk), the body length from Content-Length (0 when not present), and the
 	// response status code.
-	on_data H2DataFn = unsafe { nil }
+	on_data H2DataFn = nil
 	// stop_copying_limit, when >= 0, caps the cumulative body bytes copied into
 	// the response body; further DATA chunks are dropped but the callback keeps
 	// firing and the stream is drained to completion.
@@ -339,7 +339,7 @@ fn (mut c H2Conn) read_response(stream_id u32, req H2ClientRequest) !H2ClientRes
 							resp.body << frame.data
 						}
 					}
-					if req.on_data != unsafe { nil } {
+					if req.on_data != nil {
 						req.on_data(frame.data, body_so_far, body_expected, resp.status)!
 					}
 				}

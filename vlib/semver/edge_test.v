@@ -1,0 +1,55 @@
+// Edge cases for `vlib/semver` that the corpus does not exercise: the error
+// messages `from` reports, the ordering of prerelease tags with different
+// identifier counts, and range shapes that are bounded or refused in a way no
+// existing case pins.
+
+import semver
+
+fn test_from_reports_empty_input() {
+	mut msg := ''
+	semver.from('') or { msg = err.msg() }
+	assert msg == 'Empty input', msg
+}
+
+fn test_from_reports_invalid_version_format() {
+	mut msg := ''
+	semver.from('1.2') or { msg = err.msg() }
+	assert msg == 'Invalid version format for input "1.2"', msg
+}
+
+// A prerelease with more identifiers outranks the prefix it extends, so the
+// comparison must not stop at the shorter tag's last identifier.
+fn test_a_longer_prerelease_sorts_above_its_prefix() {
+	prefix := semver.from('1.0.0-alpha') or { panic(err) }
+	longer := semver.from('1.0.0-alpha.1') or { panic(err) }
+	assert prefix < longer
+	assert !(longer < prefix)
+	assert longer != prefix
+}
+
+// The upper end of a hyphen range that names a wildcard minor runs to the end
+// of that major, the same reading `2` gets, rather than stopping at `2.0.0`.
+fn test_hyphen_range_with_a_wildcard_upper_minor() {
+	inside := semver.from('2.9.9') or { panic(err) }
+	outside := semver.from('3.0.0') or { panic(err) }
+	assert inside.satisfies('1.2.3 - 2.x')
+	assert !outside.satisfies('1.2.3 - 2.x')
+}
+
+// ` - ` occurs once in a hyphen range; a second separator is not a range.
+fn test_hyphen_range_with_two_separators_is_rejected() {
+	rng := '1.0.0 - 2.0.0 - 3.0.0'
+	ver := semver.from('1.5.0') or { panic(err) }
+	assert !semver.is_valid_range(rng)
+	assert !ver.satisfies(rng)
+}
+
+// A version has at most three components. A fourth one is refused even when a
+// wildcard makes the operand look expandable, and even with a prerelease tag.
+fn test_ranges_with_more_than_three_components_are_rejected() {
+	ver := semver.from('1.2.3') or { panic(err) }
+	for rng in ['1.2.3.4.x', '>=1.2.3.4.x', '1.2.3.x-a'] {
+		assert !semver.is_valid_range(rng), rng
+		assert !ver.satisfies(rng), rng
+	}
+}

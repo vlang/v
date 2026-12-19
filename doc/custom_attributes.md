@@ -28,19 +28,19 @@ same schema count as the same type.
 
 ## Unknown attribute names
 
-An attribute that is neither a builtin nor a registered schema warns (warn-first migration,
-[vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
+An attribute that is neither a builtin nor a registered schema causes a compile error
+([vlang/rfcs#35](https://github.com/vlang/rfcs/pull/35)):
 
 ```text
-unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are deprecated;
+unknown attribute `Rout`. Did you mean `Route`? Unvalidated attributes are not allowed;
 declare a schema with `@[attribute]` or drop the attribute.
 ```
 
-The suggestion appears when a same-named schema exists in another module (qualify it,
-`mod.Name`), or when a schema or builtin name is close (first letter shared, small edit
-distance). An attribute call `@[Name(args)]` warns once, on its name, never per argument.
+The checker suggests a qualified name when a schema with that name exists in another
+module. It also suggests close matches among schema and builtin names. An attribute call
+`@[Name(args)]` produces one error for the unknown name.
 
-Whole-string metadata such as `@['legacy']` does not warn. Independently written names,
+Whole-string metadata such as `@['legacy']` remains valid. Independently written names,
 such as `@[foo; foo_bar]`, are checked separately, even when one name prefixes another.
 
 Struct attributes such as `heap`, `minify`, and `autostr` are builtins and do not require schemas.
@@ -48,13 +48,17 @@ Struct attributes such as `heap`, `minify`, and `autostr` are builtins and do no
 The standard `flag` module's metadata names, including `doc`, `xdoc`, `footer`, `name`,
 `version`, and `ignore`, are recognized builtins and do not require a custom attribute schema.
 
+The `viltrum.protobuf` field attribute `pb` selects a field number or omits the field with
+`@[pb: '-']`.
+
 The `veb` metadata names `description` and `example`, and its HTTP method attributes, including
 `connect` and `trace`, are also recognized. Builtin names are case-sensitive.
 
 ## Structured reflection on fields and enum values
 
 Struct fields and enum values expose the same typed `.attributes` view as
-declarations, alongside the legacy `.attrs` (`[]string`, kept working):
+declarations, alongside the legacy `.attrs` (`[]string`), which is deprecated
+and warns when read in a compile-time field loop:
 
 ```v
 struct Cfg {
@@ -114,6 +118,39 @@ uses. Inside that narrowed branch, schema fields named `name`, `arg`, `has_arg`,
 `kind` take precedence over the metadata members. Method calls such as `attr.str()`
 keep the `VAttribute` method even when a schema declares a `str` field.
 Outside narrowing, metadata members retain the `VAttribute` view.
+
+## Defaults and methods on schema instances
+
+An omitted argument uses the default declared on its schema field. An explicit
+default of `0`, `false`, or `''` also makes that argument optional. The checker
+rejects defaults it cannot evaluate faithfully, including integer expressions
+that contain casts.
+
+After narrowing the attribute with `$if`, you can call the schema's methods.
+Here `label()` reads the supplied path and the default HTTP method.
+
+```v
+@[attribute]
+struct Route {
+	path   string
+	method string = 'get'
+}
+
+@[Route('/index')]
+fn index() {}
+
+fn (r Route) label() string {
+	return '${r.method.to_upper()} ${r.path}'
+}
+
+fn main() {
+	$for attr in index.attributes {
+		$if attr is Route {
+			println(attr.label()) // GET /index
+		}
+	}
+}
+```
 
 ## Checking schema field access
 

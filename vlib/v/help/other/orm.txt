@@ -1,0 +1,18 @@
+Check ORM code against a database schema.
+
+Usage:
+  v orm dump --sqlite <file> [-o <snapshot>]
+  v orm check --sqlite <file> [v options] [files]
+  v orm check -orm-schema <snapshot> [v options] [files]
+
+`dump` reads the tables, columns, nullability and keys of a SQLite database
+and prints a schema snapshot, or writes it to the file after -o.
+
+`check` dumps the schema first (or uses an existing snapshot), then runs the
+compiler with -orm-schema. The compiler reports tables and columns that a
+`sql db { ... }` statement uses but the database does not have, and warns
+when a nullable column maps to a non-option field or a column type does not
+match the V field type.
+
+The db.pg and db.mysql drivers expose the same schema_snapshot() method, so
+an application can dump those schemas too and pass them with -orm-schema.

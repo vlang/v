@@ -14,7 +14,7 @@ fn check_c_receiver_fixture(root string, flags ...string) os.Result {
 }
 
 fn test_c_receiver_extensions_keep_visibility_and_import_usage() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_extension_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_extension_import_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'provider'))!
 	os.mkdir_all(os.join_path(root, 'extensions'))!
 	defer { os.rmdir_all(root) or {} }
@@ -80,9 +80,9 @@ __VISIBILITY__fn (mut c C.Iterator) next() ?int {
 fn test_c_backed_alias_inherits_nearest_alias_method() {
 	mut tc := TypeChecker.new(&flat.FlatAst{})
 	base := Type(Struct{ name_id: flat.source_type_id('C.Counter') })
-	inner := Type(Alias{ name_id: flat.source_type_id('Base'), base_type: &Type(base) })
-	middle := Type(Alias{ name_id: flat.source_type_id('Middle'), base_type: &Type(inner) })
-	outer := Type(Alias{ name_id: flat.source_type_id('Wrapped'), base_type: &Type(middle) })
+	inner := Type(Alias{ name_id: flat.source_type_id('Base'), base_type: new_type_reference(base) })
+	middle := Type(Alias{ name_id: flat.source_type_id('Middle'), base_type: new_type_reference(inner) })
+	outer := Type(Alias{ name_id: flat.source_type_id('Wrapped'), base_type: new_type_reference(middle) })
 	tc.fn_ret_types['C.Counter.read'] = Type(int_)
 	tc.fn_ret_types['Base.read'] = Type(int_)
 	tc.fn_ret_types['Middle.read'] = Type(int_)
@@ -91,7 +91,7 @@ fn test_c_backed_alias_inherits_nearest_alias_method() {
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'Base.read'
 	tc.fn_ret_types['Wrapped.read'] = Type(int_)
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'Wrapped.read'
-	assert tc.c_struct_receiver_method_name(Type(Pointer{ base_type: &Type(outer) }), 'read') or { '' } == 'Wrapped.read'
+	assert tc.c_struct_receiver_method_name(Type(Pointer{ base_type: new_type_reference(outer) }), 'read') or { '' } == 'Wrapped.read'
 	tc.fn_ret_types.delete('Wrapped.read')
 	tc.fn_ret_types.delete('Base.read')
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'C.Counter.read'
@@ -100,9 +100,9 @@ fn test_c_backed_alias_inherits_nearest_alias_method() {
 fn test_c_pointer_alias_inherits_methods_without_losing_pointer_eligibility() {
 	mut tc := TypeChecker.new(&flat.FlatAst{})
 	base := Type(Struct{ name_id: flat.source_type_id('C.Counter') })
-	pointer := Type(Pointer{ base_type: &Type(base) })
-	inner := Type(Alias{ name_id: flat.source_type_id('CounterRef'), base_type: &Type(pointer) })
-	outer := Type(Alias{ name_id: flat.source_type_id('OuterRef'), base_type: &Type(inner) })
+	pointer := Type(Pointer{ base_type: new_type_reference(base) })
+	inner := Type(Alias{ name_id: flat.source_type_id('CounterRef'), base_type: new_type_reference(pointer) })
+	outer := Type(Alias{ name_id: flat.source_type_id('OuterRef'), base_type: new_type_reference(inner) })
 	tc.fn_ret_types['C.Counter.read'] = Type(int_)
 	assert tc.c_struct_receiver_method_name(outer, 'read') or { '' } == 'C.Counter.read'
 	tc.fn_ret_types['CounterRef.read'] = Type(int_)
@@ -184,7 +184,7 @@ fn JS.DOMQuad.fromQuad[T](other JS.DOMQuad) T
 }
 
 fn test_c_receiver_method_lookup_keeps_module_visibility_and_ambiguity_checks() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_receiver_methods_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_receiver_methods_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'left'))!
 	os.mkdir_all(os.join_path(root, 'right'))!
 	os.mkdir_all(os.join_path(root, 'facade'))!
@@ -296,7 +296,7 @@ fn main() {
 }
 
 fn test_hex_pointer_receivers_keep_local_and_imported_eligibility() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_hex_candidates_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_hex_candidates_${os.getpid()}')
 	for name in ['left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_hex_candidates' }\n")!
@@ -394,7 +394,7 @@ fn assert_c_index_operator_errors(result os.Result) {
 }
 
 fn test_imported_c_index_operators_keep_visibility_and_import_usage() {
-	root := os.join_path(os.vtmp_dir(), 'v3_c_index_operators_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_c_index_operators_${os.getpid()}')
 	for name in ['provider', 'left', 'right'] { os.mkdir_all(os.join_path(root, name))! }
 	defer { os.rmdir_all(root) or {} }
 	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'c_index_operators' }\n")!

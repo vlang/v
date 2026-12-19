@@ -171,8 +171,12 @@ jobs:
         if: ${{ github.event_name != 'pull_request' && !cancelled() && steps.build.outcome == 'success' && steps.dependencies.outcome == 'success' }}
         run: |
           v retry -- v install ui
-          v -no-parallel ~/.vmodules/ui/examples/rectangles.v
-          v -no-parallel ~/.vmodules/ui/examples/users.v
+          # Remove once UI registers fallback fonts with gg's text.shape font sets.
+          if grep -q 'ctx\.ft\.fons' "$HOME/.vmodules/ui/core/ui_immediate.c.v"; then
+            git -C "$HOME/.vmodules/ui" apply "$GITHUB_WORKSPACE/.github/ui_current_v.patch"
+          fi
+          v -no-parallel ~/.vmodules/ui/examples/rectangles
+          v -no-parallel ~/.vmodules/ui/examples/users
           # v run ~/.vmodules/ui/examples/build_examples.vsh
 
       - name: Build vlang/v-analyzer
@@ -242,6 +246,13 @@ jobs:
         run: |
           echo "Install msgpack"
           v retry -- v install msgpack
+          # Remove once the decoder uses $zero(T) to populate required fields.
+          msgpack_patch="$GITHUB_WORKSPACE/.github/msgpack_current_v.patch"
+          if git -C ~/.vmodules/msgpack apply --check "$msgpack_patch"; then
+            git -C ~/.vmodules/msgpack apply "$msgpack_patch"
+          else
+            git -C ~/.vmodules/msgpack apply --reverse --check "$msgpack_patch"
+          fi
           echo "Build msgpack"
           v -shared ~/.vmodules/msgpack/
           echo "Run msgpack tests"
@@ -369,7 +380,8 @@ jobs:
       - name: Apply gitly first-run compatibility fixes
         shell: pwsh
         run: |
-          # Remove this patch when the ci/windows-first-run branch includes the fixes.
+          # Remove this patch when the ci/windows-first-run branch includes the fixes
+          # (including the dropped `orm` field attributes, which V never consumed).
           git -C gitly apply --check ../.github/gitly_windows_first_run.patch
           if ($LASTEXITCODE -eq 0) {
             git -C gitly apply ../.github/gitly_windows_first_run.patch

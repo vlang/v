@@ -67,11 +67,11 @@ fn main() {
 }
 
 fn test_plain_call_prefers_current_module_return_authority() {
-	root := os.join_path(os.vtmp_dir(), 'v3_current_module_call_return_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_current_module_call_return_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := current_module_write_project(root)
-	out := os.join_path(root, 'v3_current_module_call_return_out')
+	out := os.join_path(root, 'v_current_module_call_return_out')
 	compile := os.exec([@VEXE, main_path, '-b', 'c', '-o', '${out}'])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([out])

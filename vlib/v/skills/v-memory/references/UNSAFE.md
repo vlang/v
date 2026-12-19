@@ -18,6 +18,97 @@ What the checker will no longer verify inside the block:
 
 Anything you assert in a comment, you are asserting instead of proving.
 
+An `@[unsafe]` method can satisfy an interface method declared `@[unsafe]`. Call that method
+through the interface inside an `unsafe` block, just as you would call the concrete method.
+
+```v
+interface Reader {
+	@[unsafe]
+	read() int
+}
+
+struct Device {
+	value int
+}
+
+@[unsafe]
+fn (device Device) read() int {
+	return device.value
+}
+
+fn main() {
+	reader := Reader(Device{ value: 7 })
+	// This device keeps its reading in the value copied into the interface.
+	assert unsafe { reader.read() } == 7
+}
+```
+
+## Negative pointer offsets
+
+An index can be negative when the pointer and the resulting address refer to
+elements of the same allocation.
+
+```v
+values := [3, 5, 7]!
+// The pointer starts at the second element, so offset -1 reads the first.
+assert unsafe { (&values[1])[-1] } == 3
+```
+
+## Casting nil to a typed pointer
+
+The compiler rejects a direct cast from `nil` to a typed pointer outside `unsafe`.
+
+```v failcompile
+struct Box {}
+
+x := &Box(nil)
+println(isnil(x))
+```
+
+If an API needs a null pointer, keep the `unsafe` block around the null value.
+
+```v
+struct Box {}
+
+// This sentinel is only checked for nil and never dereferenced.
+x := &Box(unsafe { nil })
+assert isnil(x)
+```
+
+## Returning a null reference
+
+A function that is not `@[unsafe]` cannot return a null non-option reference, even
+from inside an `unsafe` block.
+
+```v failcompile
+struct Box {}
+
+fn find_box() &Box {
+	return unsafe { nil }
+}
+
+println(isnil(find_box()))
+```
+
+Return `?&T` and `none` for a missing value. Mark the function `@[unsafe]` only when a nil
+result is a deliberate sentinel; its callers then call it inside `unsafe`.
+
+```v
+struct Box {}
+
+fn find_box() ?&Box {
+	return none
+}
+
+@[unsafe]
+fn box_or_nil() &Box {
+	return unsafe { nil }
+}
+
+assert find_box() == none
+assert isnil(unsafe { box_or_nil() })
+```
+
 ## The discipline
 
 The V repository's own rule, and a good one:

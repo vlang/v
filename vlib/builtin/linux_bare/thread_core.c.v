@@ -1,7 +1,7 @@
 module builtin
 
 // Shared by hosted vlibc and freestanding builds. Only the latter owns ELF TLS.
-$if amd64 || arm64 {
+$if amd64 || arm64 || i386 {
 	// bare_cas_u32 compares and exchanges a word with acquire/release ordering.
 	@[inline]
 	fn bare_cas_u32(ptr &u32, old u32, new u32) bool {
@@ -33,6 +33,19 @@ $if amd64 || arm64 {
 				  x5
 				  x6
 				  x7
+				  cc
+				  memory
+			}
+		} $else $if i386 {
+			asm volatile i386 {
+				mov eax, old
+				lock cmpxchg [ptr], new
+				sete swapped
+				; =r (swapped)
+				; r (old)
+				  r (ptr)
+				  r (new)
+				; eax
 				  cc
 				  memory
 			}
@@ -68,6 +81,15 @@ $if amd64 || arm64 {
 				  memory
 			}
 			value = u32(loaded_word)
+		} $else $if i386 {
+			// x86 loads are acquire operations; the memory clobber keeps the
+			// compiler from moving them across this point.
+			asm volatile i386 {
+				mov value, [ptr]
+				; =r (value)
+				; r (ptr)
+				; memory
+			}
 		} $else {
 			asm volatile amd64 {
 				mov value, [ptr]
@@ -92,6 +114,15 @@ $if amd64 || arm64 {
 				; x4
 				  memory
 			}
+		} $else $if i386 {
+			// x86 stores are release operations; the memory clobber keeps the
+			// compiler from moving them across this point.
+			asm volatile i386 {
+				mov [ptr], val
+				; ; r (ptr)
+				    r (val)
+				; memory
+			}
 		} $else {
 			asm volatile amd64 {
 				mov [ptr], val
@@ -101,7 +132,9 @@ $if amd64 || arm64 {
 			}
 		}
 	}
+}
 
+$if amd64 || arm64 {
 	// VlibcThreadFn is the entry point of a freestanding thread.
 	pub type VlibcThreadFn = fn (u64)
 
@@ -215,7 +248,9 @@ $if amd64 || arm64 {
 		tid        u32
 	}
 
-	fn (t &VlibcThread) bare_stack_header() &BareThreadStackHeader {
+	// The header lives in the stack mapping. Pass the handle by value so the
+	// temporary handle used during thread creation can stay on the stack.
+	fn (t VlibcThread) bare_stack_header() &BareThreadStackHeader {
 		return unsafe { &BareThreadStackHeader(u64(t.stack) + t.stack_size - sizeof(BareThreadStackHeader)) }
 	}
 

@@ -2,7 +2,7 @@ module quic
 
 import crypto.ecdsa
 import crypto.sha256
-import x.crypto.curve25519
+import crypto.x25519
 
 // TlsAlert is the subset of RFC 8446 §6's alert descriptions this
 // handshake actually produces -- not the full registry, matching this
@@ -119,7 +119,7 @@ struct EphemeralKey {
 mut:
 	group          u16
 	ecdsa_private  ?ecdsa.PrivateKey
-	x25519_private ?&curve25519.PrivateKey
+	x25519_private ?&x25519.PrivateKey
 	freed          bool
 }
 
@@ -157,7 +157,7 @@ pub type ClientServerHelloReply = ClientHelloRetry | HandshakeSecrets
 // it (Phase 4's job, not yet built) and get back either the next message
 // to send or an error carrying the QUIC CONNECTION_CLOSE code to use (see
 // handshake_error). The caller MUST call `free()` when done, successful or
-// not -- ecdhe_private and verified_chain both own C/OpenSSL-heap
+// not -- the ephemeral key and verified_chain both own C/OpenSSL-heap
 // resources with no GC visibility.
 //
 // ANY error from a process_* method is fatal to the whole handshake, not
@@ -225,7 +225,7 @@ mut:
 	// processed, consumed when CertificateVerify is processed next.
 	certificate_transcript_hash []u8
 	// Guards free() against a second call -- see free()'s own doc comment
-	// for why this can't just be "check whether ecdhe_private was already
+	// for why this can't just be "check whether the ephemeral key was already
 	// freed" the way VerifiedCertificateChain.free() checks its own
 	// pointer: ecdsa.PrivateKey.free() has no such self-check, and calling
 	// it twice on the same value is a real, empirically-confirmed crash
@@ -279,14 +279,14 @@ pub fn (h &Tls13ClientHandshake) handshake_secrets() HandshakeSecrets {
 	}
 }
 
-// free releases ecdhe_private (an OpenSSL EVP_PKEY, Phase 1's
-// crypto.ecdsa) and verified_chain (an mbedTLS certificate chain, Phase
+// free releases the ephemeral key (a crypto.ecdsa EVP_PKEY or a
+// crypto.x25519 key) and verified_chain (an mbedTLS certificate chain, Phase
 // 2c's net.mbedtls), if either was ever allocated. Idempotent: safe to
 // call more than once -- guarded by `freed` rather than checking each
 // owned resource's own pointer (VerifiedCertificateChain.free() can do
 // that, since it nulls its own pointer after freeing, but
 // ecdsa.PrivateKey.free() has no equivalent self-guard, so a bare second
-// h.ecdhe_private.free() call would still double-free even if
+// h.ephemeral.free() call would still double-free even if
 // verified_chain's own check were copied here).
 pub fn (mut h Tls13ClientHandshake) free() {
 	if h.freed {
@@ -294,7 +294,7 @@ pub fn (mut h Tls13ClientHandshake) free() {
 	}
 	h.freed = true
 	h.ephemeral.free()
-	if h.verified_chain != unsafe { nil } {
+	if h.verified_chain != nil {
 		h.verified_chain.free()
 	}
 }
@@ -321,7 +321,7 @@ fn (h &Tls13ClientHandshake) transcript_hash() []u8 {
 fn generate_ephemeral_key(group u16) !(EphemeralKey, []u8) {
 	mut ephemeral := EphemeralKey{ group: group }
 	if group == named_group_x25519 {
-		mut x25519_private := curve25519.PrivateKey.new() or {
+		mut x25519_private := x25519.PrivateKey.new() or {
 			return error('quic: failed to generate ephemeral X25519 keypair: ${err.msg()}')
 		}
 		x25519_public := x25519_private.public_key() or {
@@ -427,23 +427,16 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello_or_retry(msg HandshakeM
 			}
 			if selected_group := parsed.selected_group {
 				if selected_group != named_group_secp256r1 && selected_group != named_group_x25519 {
-					// v1 offers only secp256r1 (Phase 1's OpenSSL-backed ECDH
-					// support) -- a server asking for anything else cannot be
-					// satisfied, and there is no fallback group to try.
-					return handshake_error(.handshake_failure, 'quic: HelloRetryRequest selected an unsupported group 0x${selected_group:04x} (v1 only offers secp256r1)')
+					// This client implements only secp256r1 and x25519; a
+					// server asking for anything else cannot be satisfied.
+					return handshake_error(.handshake_failure, 'quic: HelloRetryRequest selected an unsupported group 0x${selected_group:04x} (only secp256r1 and x25519 are supported)')
 				}
 			}
-			// Absent key_share (cookie-only HRR): the client's already-
-			// offered secp256r1 share stands, nothing to validate here.
 			h.got_hello_retry_request = true
-			// Regenerating ClientHello2 (a fresh ECDHE keypair, echoing any
-			// cookie extension, re-hashing the transcript per RFC 8446
-			// §4.4.1's synthetic message_hash substitution) needs
-			// build_client_hello to support a cookie extension it does not
-			// speak yet -- deliberately deferred to a follow-up rather than
-			// half-built here (see PROGRESS.md). A first HelloRetryRequest
-			// is therefore reported as unimplemented, not silently
-			// mishandled.
+			// Answer with ClientHello2 (RFC 8446 §4.1.4): the same random,
+			// any cookie echoed, and a fresh key share only if the HRR
+			// selected a different group. A cookie-only HRR keeps the
+			// already-offered share.
 			mut target_group := h.ephemeral.group
 			if selected_group := parsed.selected_group {
 				if selected_group !in h.supported_groups {

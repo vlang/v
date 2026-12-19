@@ -31,6 +31,9 @@ doc := xml.XMLDocument.from_file('test/sample.xml')!
 ```
 
 Attribute names must be unique within an element. Repeated attribute names produce a parse error.
+Literal tabs, line breaks and CRLF pairs in attribute values are read as single spaces, as
+XML 1.0 requires; use `&#9;`, `&#10;` or `&#13;` to keep those characters. Serialization writes
+them as such references, so attribute values survive a round trip.
 
 ### Parsing One XML Document from a String
 
