@@ -21,6 +21,10 @@ fn sleep_ms(ms i64) {
 	$if !freestanding && !syscalls {
 		$if windows {
 			C.Sleep(u32(ms))
+		} $else $if vlibc ? {
+			if ms > 0 {
+				vlibc_sleep_ns(u64(ms) * 1_000_000)
+			}
 		} $else {
 			mut req := C.timespec{ms / 1000, 1_000_000 * (ms % 1000)}
 			rem := C.timespec{}

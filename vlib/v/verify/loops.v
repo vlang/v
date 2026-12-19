@@ -18,9 +18,21 @@ fn (g &Generator) loop_binding(id flat.NodeId, state State) !string {
 	return key.value
 }
 
+// body_writes_whole reports whether a loop body may change the length of the
+// mutable array `name`. Element writes keep the length; appends, assignments
+// and field writes to the array may not.
+fn (g &Generator) body_writes_whole(body []flat.NodeId, name string) bool {
+	mut writes := map[string]bool{}
+	for id in body { g.loop_writes(id, mut writes) }
+	for key, _ in writes {
+		if key == name || key.starts_with('${name}.') { return true }
+	}
+	return false
+}
+
 // The C lowering may re-evaluate the upper bound on every iteration. Only
 // accept bounds whose values cannot change in the body.
-fn (g &Generator) stable_range_bound(id flat.NodeId, state State) !Value {
+fn (g &Generator) stable_range_bound(id flat.NodeId, body []flat.NodeId, state State) !Value {
 	node := g.a.node(id)
 	if node.kind == .int_literal {
 		value := g.integer_literal(node, false)!
@@ -40,7 +52,8 @@ fn (g &Generator) stable_range_bound(id flat.NodeId, state State) !Value {
 		owner := g.a.child_node(node, 0)
 		if owner.kind == .ident && owner.children_count == 0 {
 			if binding := state.bindings[owner.value] {
-				if !binding.is_mut && binding.value.typ == .array {
+				if binding.value.typ == .array
+					&& (!binding.is_mut || !g.body_writes_whole(body, owner.value)) {
 					return Value{ typ: .integer, term: binding.value.length }
 				}
 			}
@@ -85,9 +98,19 @@ fn (mut g Generator) range_loop(id flat.NodeId, mut state State) ! {
 		|| int(low_id) >= g.a.nodes.len || int(high_id) >= g.a.nodes.len {
 		return g.failure(node, 'missing range bounds or unexpected value binding')
 	}
-	low := g.stable_range_bound(low_id, state)!
-	high := g.stable_range_bound(high_id, state)!
 	body := children[header..]
+	low := g.stable_range_bound(low_id, body, state)!
+	high := g.stable_range_bound(high_id, body, state)!
+	// V re-reads an `a.len` bound on every iteration, so a call in the body
+	// must not change that array's length.
+	high_node := g.a.node(high_id)
+	saved_bound := g.loop_bound_owner
+	g.loop_bound_owner = if high_node.kind == .selector && high_node.value == 'len' {
+		g.a.child_node(high_node, 0).value
+	} else {
+		''
+	}
+	defer { g.loop_bound_owner = saved_bound }
 	if g.a.node(low_id).kind == .int_literal && g.a.node(high_id).kind == .int_literal {
 		if high.literal_integer < low.literal_integer {
 			return g.failure(node, 'unsupported literal range bounds')
@@ -107,6 +130,11 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 		return g.failure(owner, 'array iteration requires an immutable array binding')
 	}
 	array := binding.value
+	// Each iteration reads the array's current contents: a call in the body
+	// can write its buffer, as V reads the element on every iteration.
+	saved_owner := g.loop_array_owner
+	g.loop_array_owner = owner.value
+	defer { g.loop_array_owner = saved_owner }
 	mut index_name := ''
 	mut element_name := key
 	if value_id != flat.empty_node {
@@ -199,10 +227,44 @@ fn (mut g Generator) range_iteration(node &flat.Node, key string, element string
 	if key !in ['', '_'] {
 		state.bindings[key] = Binding{ value: Value{ term: index, typ: .integer } }
 	}
-	if element !in ['', '_'] {
-		state.bindings[element] = Binding{ value: g.read_element(node, array, index) }
+	owner := g.loop_array_owner
+	bound_owner := g.loop_bound_owner
+	bound_length := if bound_owner != '' {
+		state.bindings[bound_owner] or { Binding{} }.value.length
+	} else {
+		''
 	}
+	if element !in ['', '_'] {
+		current := if owner != '' {
+			state.bindings[owner] or { Binding{ value: array } }.value
+		} else {
+			array
+		}
+		if current.length != array.length {
+			return g.failure(node, 'the iterated array can change its length in the loop')
+		}
+		state.bindings[element] = Binding{ value: g.read_element(node, current, index) }
+	}
+	// Nested loops over other arrays name their own array.
+	g.loop_array_owner = ''
+	g.loop_bound_owner = ''
 	g.statements(body, mut state)!
+	g.loop_array_owner = owner
+	g.loop_bound_owner = bound_owner
+	if bound_owner != '' {
+		if after := state.bindings[bound_owner] {
+			if after.value.length != bound_length {
+				return g.failure(node, 'the array of a range bound can change its length in the loop')
+			}
+		}
+	}
+	if owner != '' {
+		if after := state.bindings[owner] {
+			if after.value.length != array.length {
+				return g.failure(node, 'the iterated array can change its length in the loop')
+			}
+		}
+	}
 	// A new scope is entered on every iteration; only outer assignments
 	// survive. Continue snapshots rejoin the next iteration, while breaks
 	// are kept separate until after the entire loop.

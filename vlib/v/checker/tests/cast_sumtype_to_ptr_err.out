@@ -1,0 +1,7 @@
+vlib/v/checker/tests/cast_sumtype_to_ptr_err.vv:15:7: error: cannot cast `Expr` to `&Expr`
+   13 | fn main() {
+   14 |     e := Expr(IfExpr{1})
+   15 |     p := &Expr(e)
+      |          ~~~~~~~~
+   16 |     println(p)
+   17 | }

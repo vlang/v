@@ -21,10 +21,10 @@ fn test_global_init() {
 	numberfns['two'] = fn () int {
 		return 2
 	}
-	f := numberfns['one']
+	f := unsafe { numberfns['one'] }
 	n := f()
 	assert n == 1
-	m := numberfns['two']()
+	m := unsafe { numberfns['two']() }
 	assert m == 2
 	got := <-ch
 	assert got == 12.5

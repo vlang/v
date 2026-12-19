@@ -42,3 +42,31 @@ fn main() {
 ')!
 	assert errors.any(it.msg == 'cannot cast `&[]Value` to `Value`'), errors.str()
 }
+
+fn test_sum_pointer_cast_accepts_nested_sums_and_unsafe_identity() {
+	errors := sum_pointer_cast_errors('module main
+type Expr = int | string
+type Outer = Expr | bool
+struct Nothing {}
+type Maybe[T] = Nothing | T
+type Inner = Maybe[string]
+type GenericOuter = Maybe[Inner]
+fn wrap(value Expr) &Outer { return &Outer(value) }
+fn wrap_generic(value Inner) &GenericOuter { return &GenericOuter(value) }
+fn explicit_copy(value Expr) &Expr { return unsafe { &Expr(value) } }
+fn main() {}
+')!
+	assert errors.len == 0, errors.str()
+}
+
+fn test_sum_pointer_cast_rejects_aliases_of_the_same_specialization() {
+	errors := sum_pointer_cast_errors('module main
+struct Nothing {}
+type Maybe[T] = Nothing | T
+type Inner = Maybe[string]
+type Other = Maybe[string]
+fn copy_value(value Inner) &Other { return &Other(value) }
+fn main() {}
+')!
+	assert errors.any(it.msg == 'cannot cast `Inner` to `&Other`'), errors.str()
+}

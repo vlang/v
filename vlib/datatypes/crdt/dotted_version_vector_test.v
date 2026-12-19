@@ -217,6 +217,15 @@ fn test_dotted_version_vector_equality_and_causality() {
 	assert !a1.happens_after(&a1)
 }
 
+fn test_dotted_version_vector_equality_rejects_different_explicit_dots() {
+	assert from_dots([new_dot('node_a', 2)]) != from_dots([new_dot('node_b', 2)])
+	assert from_dots([new_dot('node_a', 2)]) != from_dots([new_dot('node_a', 2), new_dot('node_a', 4)])
+	assert from_dots([new_dot('node_a', 2), new_dot('node_a', 4)]) != from_dots([
+		new_dot('node_a', 2),
+		new_dot('node_a', 5),
+	])
+}
+
 fn test_dotted_version_vector_max_counter() {
 	mut dvv := new_dotted_version_vector()
 	dvv.add(new_dot('node_a', max_u64))

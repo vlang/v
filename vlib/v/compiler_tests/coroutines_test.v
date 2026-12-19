@@ -389,13 +389,14 @@ fn main() {
 '
 
 fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
-	$if macos || linux {
+	$if macos || linux || windows {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutines_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		os.write_file(program, coroutine_program)!
-		args := [@VEXE, '-cc', 'cc', '-use-coroutines', 'run', program]
+		cc := $if windows { @CCOMPILER } $else { 'cc' }
+		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
 		run := os.exec(args)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'ran no-arg coroutine', run.output
@@ -417,7 +418,7 @@ fn test_detached_go_uses_coroutines_when_thread_local_state_allows_it() ! {
 }
 
 fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
-	$if macos || linux {
+	$if macos || linux || windows {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_codegen_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
@@ -441,13 +442,14 @@ fn test_use_coroutines_loads_its_runtime_without_an_explicit_import() ! {
 }
 
 fn test_coroutine_sockets_do_not_stall_siblings() ! {
-	$if macos || linux {
+	$if macos || linux || windows {
 		dir := os.join_path(os.vtmp_dir(), 'native_coroutine_sockets_${os.getpid()}')
 		os.mkdir_all(dir)!
 		defer { os.rmdir_all(dir) or {} }
 		program := os.join_path(dir, 'main.v')
 		os.write_file(program, coroutine_socket_program)!
-		args := [@VEXE, '-cc', 'cc', '-use-coroutines', 'run', program]
+		cc := $if windows { @CCOMPILER } $else { 'cc' }
+		args := [@VEXE, '-cc', cc, '-use-coroutines', 'run', program]
 		run := os.exec(args)
 		assert run.exit_code == 0, run.output
 		assert run.output.trim_space() == 'socket coroutine ok', run.output

@@ -26,7 +26,7 @@ fn test_indexed_fn_field_call_with_mut_ref_param() {
 	h.list[i](mut h, 10)
 	assert h.total == 21
 	h.named['add'] = add
-	h.named['add'](mut h, 100)
+	unsafe { h.named['add'](mut h, 100) }
 	assert h.total == 121
 }
 

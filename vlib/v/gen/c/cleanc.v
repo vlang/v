@@ -1179,6 +1179,7 @@ mut:
 	libc_compat_fns                map[string]bool
 	tc                             &types.TypeChecker = unsafe { nil }
 	has_builtins                   bool
+	integer_widths                 []int
 	tmp_count                      int
 	line_start                     bool
 	field_name_set                 map[string]bool   // every struct field's C name (lazy) — for const/field collision checks
@@ -1381,6 +1382,9 @@ mut:
 	optional_pointer_struct_tags   map[string]string
 	optional_payload_types         map[string]types.Type // C name -> struct or sum type, for option typedefs
 	optional_payload_types_from    int                   // the checker's struct and sum count it was built from
+	// Set while a panic landing pad emits its copy of a `defer` block. The
+	// checker records cleanup slots only for the copies run at each exit.
+	ownership_slots_paused bool
 	// cabi_int_out_args maps a C-call argument node to the C spelling to emit in its
 	// place (the address of a temporary C `int`), while a `&int` out-parameter is
 	// bridged by a temporary + copy-back around the wrapped call. Keyed by node id so
@@ -1518,9 +1522,10 @@ mut:
 
 struct TypeMetadataTextCache {
 mut:
-	texts  flat.TypeTextTable
-	ids    [4096]u32
-	states [4096]u8
+	integer_widths []int
+	texts          flat.TypeTextTable
+	ids            [4096]u32
+	states         [4096]u8
 }
 
 // AST text is immutable during collection. Remember both positive and negative
@@ -2436,14 +2441,20 @@ fn is_type_metadata_node_of_class(node &flat.Node, class u8, mut cache TypeMetad
 	if class & cgen_kind_class_shared_marker != 0 && decl_assign_is_shared_marker(node.value) {
 		return true
 	}
+	if class & cgen_kind_class_typedef_text != 0 {
+		text := node.value_text()
+		if flat.is_custom_integer_name(text) || flat.packed_element(text) != '' {
+			cache.integer_widths << int(flat.integer_width(text))
+		}
+	}
 	if cache.may_need_array_type_id(node.typ) {
 		return true
 	}
 	if class & cgen_kind_class_sizeof != 0 && is_optional_sizeof_node(node) {
 		return true
 	}
-	return class & cgen_kind_class_typedef_text != 0
-		&& cache.may_need_array_typedef(node.value_text())
+	if class & cgen_kind_class_typedef_text == 0 { return false }
+	return cache.may_need_array_typedef(node.value_text())
 }
 
 @[direct_array_access]
@@ -4674,6 +4685,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	// only depend on the checked declarations: start them now.
 	g.start_iface_impls_lane(effective_no_parallel)
 	g.collect_gen_info(effective_no_parallel)
+	g.collect_integer_widths()
 	g.index_shared_field_names()
 	if g.target_libc_headers {
 		g.precompute_thread_type_usage()
@@ -5047,6 +5059,7 @@ pub fn (mut g FlatGen) gen_with_used_options(a &flat.FlatAst, used_fns map[strin
 	} else {
 		g.gen_pre_body_support_declarations()
 	}
+	g.emit_integer_width_helpers()
 	g.release_scoped_fn_items()
 	g.callback_wrapper_decls()
 	g.spawn_wrapper_decls()
@@ -7074,6 +7087,7 @@ fn (mut g FlatGen) scan_collect_gen_info_serial() CollectGenInfoScanCounts {
 			else {}
 		}
 	}
+	g.integer_widths = cache.integer_widths
 	g.type_metadata_nodes_ready = true
 	g.embed_payload_nodes_ready = true
 	g.sizeof_offsetof_nodes_ready = true
@@ -14012,6 +14026,13 @@ fn (mut g FlatGen) reserve_fn_signature_registrations(registration_lists [][]FnS
 	g.fn_decl_mut_receivers.reserve(u32(g.fn_decl_mut_receivers.len) + mutable)
 }
 
+// fn_signature_registration_is_program_owned reports whether `registration` is of a
+// function of the program (module `main`), whose bare spellings it owns.
+fn fn_signature_registration_is_program_owned(registration &FnSignatureRegistration) bool {
+	return registration.module_key.starts_with('\x01')
+		|| registration.module_key.starts_with('main\x01')
+}
+
 // fn_signature_registration_groups is the number of independent map groups that
 // apply_fn_signature_registration_group fills.
 const fn_signature_registration_groups = 5
@@ -14029,6 +14050,13 @@ fn (mut g FlatGen) apply_fn_signature_registration_groups(registration_lists [][
 }
 
 fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatureRegistration, group int) {
+	// The first declaration of a spelling owns it, except that a function of the program
+	// owns its bare names: a module's `generic_names.decode_elements[int]` is also
+	// `decode_elements_T_v_int`, like `main.decode_elements[int]`, and when the module's
+	// declaration came first (one binary of several _test.v files), `main`'s calls took
+	// its parameters, appending the module's default arguments. The module's own
+	// calls find it by its module key and qualified spellings.
+	program_owned := fn_signature_registration_is_program_owned(registration)
 	match group {
 		0 {
 			g.fn_decl_param_types[registration.module_key] = registration.ptypes
@@ -14037,10 +14065,12 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			}
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_param_types {
+				if program_owned || alias !in g.fn_decl_param_types {
 					g.fn_decl_param_types[alias] = registration.ptypes
 					if registration.is_variadic {
 						g.fn_decl_variadic[alias] = true
+					} else if program_owned {
+						g.fn_decl_variadic.delete(alias)
 					}
 				}
 			}
@@ -14049,18 +14079,20 @@ fn (mut g FlatGen) apply_fn_signature_registration_group(registration &FnSignatu
 			g.fn_decl_ret_types[registration.module_key] = registration.return_type
 			for alias_idx in 0 .. registration.alias_count {
 				alias := registration.aliases[alias_idx]
-				if alias !in g.fn_decl_ret_types {
+				if program_owned || alias !in g.fn_decl_ret_types {
 					g.fn_decl_ret_types[alias] = registration.return_type
 				}
 			}
 		}
 		2 {
-			if registration.shared_params.len > 0 {
-				for alias_idx in 0 .. registration.alias_count {
-					alias := registration.aliases[alias_idx]
-					if alias !in g.fn_decl_shared_params {
+			for alias_idx in 0 .. registration.alias_count {
+				alias := registration.aliases[alias_idx]
+				if registration.shared_params.len > 0 {
+					if program_owned || alias !in g.fn_decl_shared_params {
 						g.fn_decl_shared_params[alias] = registration.shared_params
 					}
+				} else if program_owned {
+					g.fn_decl_shared_params.delete(alias)
 				}
 			}
 		}
@@ -15130,6 +15162,7 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 	// Scalar literals need no storage conversion. Keep the f32 rounding and
 	// 128-bit widening paths below, including their portable representations.
 	if expected_type is types.Primitive && expected_type.size <= 64
+		&& !types.is_packed_integer(expected_type)
 		&& (node.kind in [.int_literal, .bool_literal]
 			|| (node.kind == .float_literal && !is_f32_primitive(expected_type))) {
 		if g.known_expr_type_id == int(id) {
@@ -15251,6 +15284,9 @@ fn (mut g FlatGen) gen_expr_with_expected_type_inner(id flat.NodeId, expected_ty
 			g.gen_expr_with_expected_type(g.a.child(node, 0), expected)
 			return
 		}
+	}
+	if g.integer_widths.len > 0 && g.gen_width_cast(semantic_expected, id, semantic_actual, false) {
+		return
 	}
 	if expected is types.Primitive && expected.size <= 64
 		&& !is_f32_primitive(expected) && semantic_actual is types.Primitive
@@ -17734,6 +17770,9 @@ fn (mut g FlatGen) const_expr_to_string(id flat.NodeId, seen []string) string {
 		&& g.callback_target_overrides.len == 0 {
 		return numeric_literal_c_text(&node)
 	}
+	if g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(id)) {
+		return g.expr_to_string(id)
+	}
 	if _ := int128_signedness(g.usable_expr_type(id)) {
 		// A 128-bit constant has to reach C as an expression built from the helpers.
 		// A cast to the struct representation plus a plain `<<` does not compile on
@@ -18499,6 +18538,7 @@ fn fixed_array_len_ident_char(ch u8) bool {
 }
 
 fn (mut g FlatGen) fixed_array_decl_parts(arr types.ArrayFixed) (string, string) {
+	if arr.is_packed { return 'u8', '[${arr.packed_bytes()}]' }
 	len_expr := g.fixed_array_len_value(arr)
 	if arr.elem_type is types.ArrayFixed {
 		base_ct, suffix := g.fixed_array_decl_parts(arr.elem_type)
@@ -18519,6 +18559,7 @@ fn (mut g FlatGen) fixed_array_elem_c_type(elem types.Type) string {
 }
 
 fn (mut g FlatGen) fixed_array_c_type(arr types.ArrayFixed) string {
+	if arr.is_packed { return g.tc.c_type(types.Type(arr)) }
 	// Function signatures use TypeChecker.c_type(), whose fixed-array name preserves
 	// the V spelling of `sizeof` length targets. Keep the emitted typedef identical
 	// so references resolve. This matters for pointer targets (`sizeof(&T)`) and for
@@ -19043,7 +19084,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 				g.gen_boolean_infix(node, lhs_id, rhs_id)
 				return
 			}
-			if g.gen_int128_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type) {
+			if (g.integer_widths.len > 0 && g.gen_width_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type))
+				|| g.gen_int128_infix(id, node, lhs_id, rhs_id, lhs_type, rhs_type) {
 				g.expected_enum = old_expected_enum
 				return
 			}
@@ -19265,7 +19307,7 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					return
 				}
 			}
-			if g.gen_int128_prefix(node, child_id) {
+			if (g.integer_widths.len > 0 && g.gen_width_prefix(node.op, child_id)) || g.gen_int128_prefix(node, child_id) {
 				return
 			}
 			if node.op == .minus && g.gen_checked_integer_negation(id, child_id) {
@@ -19630,7 +19672,8 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 					return
 				}
 			}
-			if g.gen_int128_inc_dec(node.op, child_id, g.usable_expr_type(child_id)) {
+			if g.gen_width_update(node.op, child_id, flat.empty_node, g.usable_expr_type(child_id), types.Type(types.int_))
+				|| g.gen_int128_inc_dec(node.op, child_id, g.usable_expr_type(child_id)) {
 				return
 			}
 			if child.kind == .ident && g.current_param_is_mut(child.value) {
@@ -19656,12 +19699,25 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
-				_ = g.take_propagation_ownership_drops()
+				g.skip_forwarded_propagation_cleanup()
 			}
 			g.write(')')
 		}
 		else { g.gen_access_expr(id, node) }
 	}
+}
+
+// skip_forwarded_propagation_cleanup keeps the ownership records in step for a
+// `return f()!` that returns the result of `f()` as it is. The checker records the
+// cleanup of the `!` (and the scopes of the defers that it runs) as for any other
+// `!`, so they are generated here and then removed.
+fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+	_ = g.take_propagation_ownership_drops()
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_fn_exit_lock_leaves_and_defers()
+	g.sb.go_back_to(start)
+	g.line_start = line_start
 }
 
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
@@ -20195,6 +20251,10 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 				}
 				is_fixed_array_index, fixed_is_ptr, fixed := fixed_array_index_info(index_base_type)
 				if is_fixed_array_index {
+					if fixed.is_packed {
+						g.gen_packed_index(*node, fixed, fixed_is_ptr)
+						return
+					}
 					if fixed_is_ptr {
 						g.write('(*')
 						g.gen_expr(base_id)
@@ -20244,7 +20304,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.gen_expr(base_id)
 							g.write(if is_ptr { ')->data' } else { ').data' })
 							g.write(') + (')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write(')))')
 							return
 						}
@@ -20265,7 +20325,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 						}
 						if accessor.len == 0 {
 							g.write(', ')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 						}
 						g.write('))')
 					} else {
@@ -20292,7 +20352,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							}
 							g.gen_expr(base_id)
 							g.write(', ')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write('))')
 						} else if unalias_type(base_type) is types.String {
 							if (g.checked_unsafe || (!g.direct_array_access && g.unsafe_depth == 0))
@@ -20302,7 +20362,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 								g.write('${helper}(')
 								g.gen_expr(base_id)
 								g.write(', ')
-								g.gen_expr(index_id)
+								g.gen_array_index_operand(index_id)
 								g.write(')')
 								return
 							}
@@ -20312,7 +20372,7 @@ fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
 							g.write('(')
 							g.gen_expr(base_id)
 							g.write(').str[')
-							g.gen_expr(g.a.child(node, 1))
+							g.gen_array_index_operand(g.a.child(node, 1))
 							g.write(']')
 						} else if base_type is types.Pointer {
 							ptr_type := base_type
@@ -20388,7 +20448,8 @@ fn (mut g FlatGen) gen_remaining_expr(id flat.NodeId, node &flat.Node) {
 			}
 			g.closure_wasm_note_cast(cast_arg_id, ct)
 			cast_arg := g.a.nodes[int(cast_arg_id)]
-			if g.gen_int128_cast(target_type, g.a.child(node, 0)) {
+			if (g.integer_widths.len > 0 && g.gen_width_cast(target_type, cast_arg_id, cast_arg_type, true))
+				|| g.gen_int128_cast(target_type, g.a.child(node, 0)) {
 				return
 			}
 			if shared_alias_ptr := g.shared_alias_pointer_type_from_text(target_type_id) {
@@ -22008,6 +22069,7 @@ fn (mut g FlatGen) preamble() {
 	g.writeln('typedef i64 int_literal;')
 	g.writeln('typedef double float_literal;')
 	g.emit_int128_preamble()
+	g.emit_integer_width_types()
 	g.writeln('struct sync__Channel;')
 	g.writeln('typedef struct sync__Channel* chan;')
 	g.writeln('#if !defined(__STDC_VERSION__) || __STDC_VERSION__ <= 201710L')
@@ -23125,6 +23187,9 @@ fn (mut g FlatGen) headerless_libc_preamble() {
 	g.writeln('#endif')
 	g.writeln('#ifndef _IONBF')
 	g.writeln('#define _IONBF 0x0004')
+	g.writeln('#endif')
+	g.writeln('#ifndef BUFSIZ')
+	g.writeln('#define BUFSIZ 512')
 	g.writeln('#endif')
 	g.writeln('#else')
 	g.writeln('#ifndef _IOFBF')
@@ -27090,7 +27155,11 @@ fn (mut g FlatGen) emit_fixed_array_typedef(name string, info FixedArrayTypedefI
 	g.emit_fixed_array_elem_deps(arr.elem_type, needed, mut emitted)
 	elem_ct := g.fixed_array_elem_c_type(arr.elem_type)
 	len_expr := g.fixed_array_len_value(arr)
-	g.writeln('typedef ${elem_ct} ${name}[${len_expr}];')
+	if arr.is_packed {
+		g.writeln('typedef u8 ${name}[${arr.packed_bytes()}];')
+	} else {
+		g.writeln('typedef ${elem_ct} ${name}[${len_expr}];')
+	}
 	g.tc.cur_module = old_module
 	emitted[name] = true
 	// Array-dependent pointer-slot aliases must precede structs/callbacks that use them.
@@ -29592,7 +29661,7 @@ fn (mut g FlatGen) write_fixed_array_value_initializer_from_text(mut builder str
 }
 
 fn (mut g FlatGen) write_empty_fixed_array_initializer(mut builder strings.Builder, fixed types.ArrayFixed) {
-	if g.fixed_array_empty_initializer_is_zero(fixed) {
+	if fixed.is_packed || g.fixed_array_empty_initializer_is_zero(fixed) {
 		builder.write_string('{0}')
 		return
 	}
@@ -30529,7 +30598,12 @@ fn (mut g FlatGen) gen_guarded_shift_from_text(lhs_text string, rhs_id flat.Node
 // upper half has to count, because a count past 64 bits is past every width and
 // the guard around this value turns it into a zero result.
 fn (mut g FlatGen) gen_shift_count_value(rhs_id flat.NodeId) {
-	if int128_signedness(g.usable_expr_type(rhs_id)) != none {
+	typ := g.usable_expr_type(rhs_id)
+	if g.integer_widths.len > 0 && types.is_custom_integer(typ) {
+		g.write(g.width_count(rhs_id, typ))
+		return
+	}
+	if int128_signedness(typ) != none {
 		g.write('__v_u128_shift_count(')
 		g.gen_expr(rhs_id)
 		g.write(')')
@@ -30558,6 +30632,12 @@ fn integer_sign_kind(typ types.Type) int {
 	}
 	if typ is types.Primitive && typ.props.has(.integer) {
 		return if typ.props.has(.unsigned) { 1 } else { -1 }
+	}
+	if typ is types.USize || typ is types.Rune {
+		return 1
+	}
+	if typ is types.ISize {
+		return -1
 	}
 	return 0
 }
@@ -30885,7 +30965,11 @@ fn (mut g FlatGen) gen_safe_integer_division(id flat.NodeId, node flat.Node, lhs
 	lhs_tmp := g.tmp_name()
 	rhs_tmp := g.tmp_name()
 	g.write('({ ${c_type} ${lhs_tmp} = (${c_type})(')
-	g.gen_expr(lhs_id)
+	if g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(lhs_id)) {
+		g.gen_expr_with_expected_type(lhs_id, result_type)
+	} else {
+		g.gen_expr(lhs_id)
+	}
 	g.write('); ')
 	g.gen_checked_integer_division_value(lhs_tmp, rhs_tmp, rhs_id, result_type, c_type,
 		node.op, bounds.min_value, !g.expr_is_in_translated_file(lhs_id))
@@ -30901,7 +30985,7 @@ fn (mut g FlatGen) gen_checked_integer_division_value(lhs_text string, rhs_tmp s
 	compound := op in [.div_assign, .mod_assign]
 	rhs_type := if compound { g.value_c_type(operand_type) } else { c_type }
 	g.write('${rhs_type} ${rhs_tmp} = (${rhs_type})(')
-	if compound {
+	if compound || (g.integer_widths.len > 0 && types.is_custom_integer(g.usable_expr_type(rhs_id))) {
 		// Like the other compound assignments, the divisor of `*p /= y` is generated
 		// as a value of the operand type (a plain `gen_expr` can emit it as `&y`).
 		g.gen_expr_with_expected_type(rhs_id, operand_type)

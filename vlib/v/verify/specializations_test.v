@@ -58,8 +58,7 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 	source := 'module client
 		import helpers as h
 		fn usage(x int) { assert h.identity[int](x) == x }
-		fn unavailable() string { return "x" }
-		fn blocked() { h.unused(); unavailable() }'
+		fn blocked[A, B](a A, b B) { h.unused() }'
 	library := 'module helpers
 		pub fn identity[T](x T) T { assert x == x; return x }
 		pub fn unused() { assert identity[f64](1.0) == 1.0 }'
@@ -81,7 +80,8 @@ fn test_cross_module_specializations_ignore_unreachable_calls() ! {
 				is_dependency: true
 			},
 		], 64)!
-		assert program.skipped.len == 2, program.skipped.str()
+		assert program.skipped.len == 1, program.skipped.str()
+		assert program.skipped[0].function_name == 'client.blocked'
 		expected_functions := if include_float { 4 } else { 2 }
 		assert program.functions == expected_functions, program.skipped.str()
 		mut types := []string{}

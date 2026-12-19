@@ -88,6 +88,8 @@ static int viltrum_tls_conf(mbedtls_ssl_config *conf, int (*cert_cb)(mbedtls_ssl
 // socket is empty until epoll says otherwise (level-triggered, so it will): no
 // EAGAIN syscall to find that out. fd points at the Conn's V int, fd_size bytes wide
 // (4 on V 0.5.2, 8 on V master's 64-bit int).
+// exact turns the read-ahead off: each recv takes no more than mbedtls asks for, so
+// whatever the client sends behind its Finished stays in the socket for kTLS.
 typedef struct {
 	const void *fd;
 	int fd_size;
@@ -96,6 +98,7 @@ typedef struct {
 	size_t off;
 	size_t len;
 	int drained;
+	int exact;
 } viltrum_bio;
 
 static int viltrum_bio_fd(const viltrum_bio *b) {
@@ -119,6 +122,18 @@ static int viltrum_tls_recv(void *ctx, unsigned char *buf, size_t len) {
 	if (b->off == b->len) {
 		if (b->drained) {
 			return MBEDTLS_ERR_SSL_WANT_READ;
+		}
+		if (b->exact) {
+			ssize_t n = recv(viltrum_bio_fd(b), buf, len, 0);
+			if (n < 0) {
+				if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+					b->drained = 1;
+					return MBEDTLS_ERR_SSL_WANT_READ;
+				}
+				return MBEDTLS_ERR_NET_RECV_FAILED;
+			}
+			b->drained = (size_t)n < len;
+			return (int)n;
 		}
 		ssize_t n = recv(viltrum_bio_fd(b), b->buf, b->cap, 0);
 		if (n < 0) {
@@ -154,6 +169,7 @@ static void viltrum_tls_bio_init(viltrum_bio *b, const void *fd, int fd_size, un
 	b->off = 0;
 	b->len = 0;
 	b->drained = 0;
+	b->exact = 1; // until the handshake is done (viltrum_ktls_install or the fallback)
 }
 
 // viltrum_tls_bind_bio puts ssl on b, whatever b has read ahead already: hs13 may have
@@ -186,6 +202,7 @@ typedef struct {
 	unsigned char server[48];
 	size_t len;
 	int have; // 1: client, 2: server
+	int suite; // the cipher suite, once the kernel has the records (viltrum_ktls_install)
 } viltrum_tls_secrets;
 
 static void viltrum_tls_export(void *p, mbedtls_ssl_key_export_type type, const unsigned char *secret,
@@ -245,6 +262,261 @@ static int viltrum_tls13_expand(int sha384, const unsigned char *secret, size_t 
 		return -1;
 	}
 	return mbedtls_hkdf_expand(md, secret, secret_len, info, 10 + ll, out, out_len);
+}
+
+// kTLS: once mbedtls' handshake is done, a TLS 1.3 session's records are sealed and
+// opened by the kernel, with the key and IV expanded from mbedtls' traffic secrets
+// and the sequence numbers mbedtls reached. The socket is then read and written
+// with plain recv and send.
+#include <linux/tls.h>
+#include <netinet/tcp.h>
+#ifndef SOL_TLS
+#define SOL_TLS 282
+#endif
+#ifndef TCP_ULP
+#define TCP_ULP 31
+#endif
+
+#define VILTRUM_TLS13_AES128 0x1301
+#define VILTRUM_TLS13_AES256 0x1302
+#define VILTRUM_TLS13_CHACHA 0x1303
+
+// viltrum_ktls_dir installs one direction (TLS_TX or TLS_RX) from its traffic secret.
+static int viltrum_ktls_dir(int fd, int dir, int suite, const unsigned char *secret, size_t secret_len,
+		const unsigned char seq[8]) {
+	int sha384 = suite == VILTRUM_TLS13_AES256;
+	size_t klen = suite == VILTRUM_TLS13_AES128 ? 16 : 32;
+	unsigned char key[32], iv[12];
+	int rc = -1;
+	if (viltrum_tls13_expand(sha384, secret, secret_len, "key", key, klen) != 0
+		|| viltrum_tls13_expand(sha384, secret, secret_len, "iv", iv, 12) != 0) {
+		goto out;
+	}
+	if (suite == VILTRUM_TLS13_AES128) {
+		struct tls12_crypto_info_aes_gcm_128 ci;
+		memset(&ci, 0, sizeof ci);
+		ci.info.version = TLS_1_3_VERSION;
+		ci.info.cipher_type = TLS_CIPHER_AES_GCM_128;
+		memcpy(ci.salt, iv, 4);
+		memcpy(ci.iv, iv + 4, 8);
+		memcpy(ci.key, key, 16);
+		memcpy(ci.rec_seq, seq, 8);
+		rc = setsockopt(fd, SOL_TLS, dir, &ci, sizeof ci);
+		viltrum_tls_wipe(&ci, sizeof ci);
+	} else if (suite == VILTRUM_TLS13_AES256) {
+		struct tls12_crypto_info_aes_gcm_256 ci;
+		memset(&ci, 0, sizeof ci);
+		ci.info.version = TLS_1_3_VERSION;
+		ci.info.cipher_type = TLS_CIPHER_AES_GCM_256;
+		memcpy(ci.salt, iv, 4);
+		memcpy(ci.iv, iv + 4, 8);
+		memcpy(ci.key, key, 32);
+		memcpy(ci.rec_seq, seq, 8);
+		rc = setsockopt(fd, SOL_TLS, dir, &ci, sizeof ci);
+		viltrum_tls_wipe(&ci, sizeof ci);
+	}
+#ifdef TLS_CIPHER_CHACHA20_POLY1305
+	else if (suite == VILTRUM_TLS13_CHACHA) {
+		struct tls12_crypto_info_chacha20_poly1305 ci;
+		memset(&ci, 0, sizeof ci);
+		ci.info.version = TLS_1_3_VERSION;
+		ci.info.cipher_type = TLS_CIPHER_CHACHA20_POLY1305;
+		memcpy(ci.iv, iv, 12);
+		memcpy(ci.key, key, 32);
+		memcpy(ci.rec_seq, seq, 8);
+		rc = setsockopt(fd, SOL_TLS, dir, &ci, sizeof ci);
+		viltrum_tls_wipe(&ci, sizeof ci);
+	}
+#endif
+out:
+	viltrum_tls_wipe(key, sizeof key);
+	viltrum_tls_wipe(iv, sizeof iv);
+	return rc;
+}
+
+// viltrum_ktls_ulp attaches the kernel's TLS layer to fd: 0 done; -3 the kernel has no
+// tls ULP (ENOENT: not built, or the module cannot be loaded), so no socket will get it;
+// -1 this socket was refused for its own state (ENOTCONN: the client left right after
+// its Finished), and the next one may well take it.
+static int viltrum_ktls_ulp(int fd) {
+	if (setsockopt(fd, IPPROTO_TCP, TCP_ULP, "tls", sizeof("tls")) == 0) {
+		return 0;
+	}
+	return errno == ENOENT ? -3 : -1;
+}
+
+// viltrum_ktls_keys installs both directions on a socket with the tls ULP: 0 done; -1 the
+// kernel refused the first (TX: a kernel before 5.1 has no TLS 1.3, one before 5.11 no
+// ChaCha20), and a socket with no keys passes bytes through untouched, so mbedtls carries
+// the records; -2 TX went in but RX did not, and the connection cannot go on.
+static int viltrum_ktls_keys(int fd, int suite, const viltrum_tls_secrets *s, const unsigned char tx[8],
+		const unsigned char rx[8]) {
+	if (viltrum_ktls_dir(fd, TLS_TX, suite, s->server, s->len, tx) != 0) {
+		return -1;
+	}
+	if (viltrum_ktls_dir(fd, TLS_RX, suite, s->client, s->len, rx) != 0) {
+		return -2;
+	}
+	return 0;
+}
+
+// viltrum_ktls_install gives the session's records to the kernel: 0 done; -1 not this
+// session (TLS 1.2, a suite the kernel or its headers lack, a socket the kernel refused),
+// the records stay on mbedtls; -3 the kernel has no kTLS, the socket untouched; -2 the
+// kernel took one direction's keys but not the other's, so the connection cannot go on.
+static int viltrum_ktls_install(int fd, mbedtls_ssl_context *ssl, viltrum_tls_secrets *s) {
+	int suite = mbedtls_ssl_get_ciphersuite_id_from_ssl(ssl);
+	if (mbedtls_ssl_get_version_number(ssl) != MBEDTLS_SSL_VERSION_TLS1_3 || s->have != 3) {
+		return -1;
+	}
+	if (suite != VILTRUM_TLS13_AES128 && suite != VILTRUM_TLS13_AES256) {
+#ifdef TLS_CIPHER_CHACHA20_POLY1305
+		if (suite != VILTRUM_TLS13_CHACHA) {
+			return -1;
+		}
+#else
+		return -1;
+#endif
+	}
+	int ulp = viltrum_ktls_ulp(fd);
+	if (ulp != 0) {
+		return ulp;
+	}
+	// the record numbers mbedtls would use next, each direction's from its own counter
+	unsigned char rx[8], tx[8];
+	memcpy(rx, ssl->MBEDTLS_PRIVATE(in_ctr), 8);
+	memcpy(tx, ssl->MBEDTLS_PRIVATE(cur_out_ctr), 8);
+	int keys = viltrum_ktls_keys(fd, suite, s, tx, rx);
+	if (keys != 0) {
+		return keys;
+	}
+	s->suite = suite;
+#ifdef TLS_RX_EXPECT_NO_PAD
+	// clients do not pad: let the kernel decrypt straight into our buffer
+	int one = 1;
+	setsockopt(fd, SOL_TLS, TLS_RX_EXPECT_NO_PAD, &one, sizeof one);
+#endif
+	return 0;
+}
+
+// viltrum_ktls_recv reads plaintext from a kTLS socket: bytes read, 0 at the peer's
+// close, -1 nothing now, -2 an error, -3 the next record is not application data.
+static int viltrum_ktls_recv(int fd, unsigned char *buf, size_t n) {
+	ssize_t r = recv(fd, buf, n, 0);
+	if (r >= 0) {
+		return (int)r;
+	}
+	if (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) {
+		return -1;
+	}
+	return errno == EIO ? -3 : -2;
+}
+
+// viltrum_ktls_control reads the record a recv stopped at because it is not application
+// data, and its type into *type: bytes read, 0 at the peer's close, -1 nothing now, -2
+// an error.
+static int viltrum_ktls_control(int fd, unsigned char *buf, size_t n, int *type) {
+	char cbuf[CMSG_SPACE(sizeof(unsigned char))];
+	struct iovec iov = {buf, n};
+	struct msghdr msg;
+	memset(&msg, 0, sizeof msg);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof cbuf;
+	ssize_t r = recvmsg(fd, &msg, MSG_DONTWAIT);
+	if (r < 0) {
+		return errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR ? -1 : -2;
+	}
+	*type = 23;
+	struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+	if (cm != NULL && cm->cmsg_level == SOL_TLS && cm->cmsg_type == TLS_GET_RECORD_TYPE) {
+		*type = *CMSG_DATA(cm);
+	}
+	return (int)r;
+}
+
+// viltrum_ktls_rekey moves one direction (TLS_TX or TLS_RX) of a kTLS session to its next
+// traffic secret (RFC 8446 7.2), with record numbers from 0: 0 done, -1 not (a kernel
+// before 6.14 takes no second key).
+static int viltrum_ktls_rekey(int fd, viltrum_tls_secrets *s, int dir) {
+	unsigned char *secret = dir == TLS_TX ? s->server : s->client;
+	unsigned char next[48];
+	static const unsigned char zero[8] = {0};
+	int rc = -1;
+	if (viltrum_tls13_expand(s->suite == VILTRUM_TLS13_AES256, secret, s->len, "traffic upd", next, s->len) == 0) {
+		memcpy(secret, next, s->len);
+		rc = viltrum_ktls_dir(fd, dir, s->suite, secret, s->len, zero) == 0 ? 0 : -1;
+	}
+	viltrum_tls_wipe(next, sizeof next);
+	return rc;
+}
+
+// viltrum_ktls_record sends one record of type (21 alert, 22 handshake) with body on a
+// kTLS socket: 0 sent, -1 the socket is full, -2 an error (one non-blocking attempt).
+static int viltrum_ktls_record(int fd, unsigned char type, const unsigned char *body, size_t n) {
+	char cbuf[CMSG_SPACE(sizeof(unsigned char))];
+	memset(cbuf, 0, sizeof cbuf);
+	struct iovec iov = {(void *)body, n};
+	struct msghdr msg;
+	memset(&msg, 0, sizeof msg);
+	msg.msg_iov = &iov;
+	msg.msg_iovlen = 1;
+	msg.msg_control = cbuf;
+	msg.msg_controllen = sizeof cbuf;
+	struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+	cm->cmsg_level = SOL_TLS;
+	cm->cmsg_type = TLS_SET_RECORD_TYPE;
+	cm->cmsg_len = CMSG_LEN(sizeof(unsigned char));
+	*CMSG_DATA(cm) = type;
+	ssize_t r = sendmsg(fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+	if (r == (ssize_t)n) {
+		return 0;
+	}
+	return r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+}
+
+// viltrum_ktls_key_update sends our KeyUpdate (update_not_requested), under the keys it
+// retires: 0 sent, -1 the socket is full, -2 an error.
+static int viltrum_ktls_key_update(int fd) {
+	static const unsigned char msg[5] = {24, 0, 0, 1, 0};
+	return viltrum_ktls_record(fd, 22, msg, 5);
+}
+
+// viltrum_ktls_close_notify sends the close_notify alert (warning, 0).
+static void viltrum_ktls_close_notify(int fd) {
+	static const unsigned char alert[2] = {1, 0};
+	viltrum_ktls_record(fd, 21, alert, 2);
+}
+
+// viltrum_ktls_send writes plaintext; the kernel makes the records: bytes taken, -1
+// when the socket is full, -2 an error. The kernel pushes each full record to TCP on
+// its own unless MSG_MORE is set, which on a large write means four times the packets
+// (and the per-packet work: softirq, netfilter) of one sealed batch. So the full
+// records go with MSG_MORE and the last one without, which pushes them all; a write cut
+// short by a full socket is taken up again from where it stopped, and its last send
+// still closes the record.
+static int viltrum_ktls_send(int fd, const unsigned char *buf, size_t n) {
+	size_t head = n > 16384 ? (n - 1) / 16384 * 16384 : 0;
+	size_t done = 0;
+	if (head > 0) {
+		ssize_t r = send(fd, buf, head, MSG_NOSIGNAL | MSG_MORE);
+		if (r < 0) {
+			return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
+		}
+		if ((size_t)r < head) {
+			return (int)r;
+		}
+		done = head;
+	}
+	ssize_t r = send(fd, buf + done, n - done, MSG_NOSIGNAL);
+	if (r >= 0) {
+		return (int)(done + r);
+	}
+	if (done > 0) {
+		return (int)done;
+	}
+	return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? -1 : -2;
 }
 
 // FileId tells a replaced file from the one already loaded: a rename onto the path

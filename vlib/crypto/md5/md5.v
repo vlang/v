@@ -35,6 +35,7 @@ pub fn (mut d Digest) free() {
 	$if prealloc {
 		return
 	}
+	d.s.free()
 	d.x.free()
 }
 

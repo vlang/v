@@ -725,7 +725,7 @@ fn test_fixed_array_typedef_allows_opaque_pointer_elements() {
 	})
 	assert g.fixed_array_type_has_unknown_struct(opaque)
 	assert !g.fixed_array_type_has_unknown_struct(types.Type(types.Pointer{
-		base_type: &types.Type(opaque)
+		base_type: types.new_type_reference(opaque)
 	}))
 }
 

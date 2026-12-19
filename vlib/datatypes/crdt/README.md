@@ -271,6 +271,62 @@ orset.add('doc') // Re-added with a fresh unique tag
 println(orset.lookup('doc')) // true
 ```
 
+#### ORSWOT[T] (Observed-Remove Set Without Tombstones)
+An add-wins observed-remove set backed by a `DottedVersionVector` causal
+context and active dots per element. `add(elem)` creates a fresh dot for this
+replica and returns it; `add_with_dot(elem, dot)` applies an explicit fresh dot
+and ignores zero or already-observed dots; `remove(elem)` deletes active dots
+while the context remembers that they were observed, so stale replicas cannot
+resurrect removed elements. `lookup(elem)` / `contains(elem)` report membership,
+`elements()`, `len()`, `is_empty()`, and `dots(elem)` inspect the active state.
+`merge(other)` keeps dots active on both replicas plus unobserved concurrent
+additions and is commutative, associative, and idempotent.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_orswot_with_id[string]('node_a')
+mut b := crdt.new_orswot_with_id[string]('node_b')
+
+a.add('doc')
+b.add('doc') // concurrent add on another replica
+a.merge(&b)
+println(a.lookup('doc')) // true
+println(a.dots('doc').len) // 2
+
+a.remove('doc')
+b.merge(&a)
+println(b.lookup('doc')) // false
+```
+
+#### DeltaORSet[T] (Delta-state Observed-Remove Set)
+A delta-state ORSWOT: the full state is an `ORSWOT[T]` and operations also
+accumulate a compact pending delta. `add(elem)` and `add_with_dot(elem, dot)`
+update the state and pending additions; `remove(elem)` records observed active
+dots as removals in the delta context. `take_delta()` returns an independent
+`ORSWOT[T]` delta and resets the pending buffer; `merge_delta(delta)` applies a
+delta and buffers it for forwarding, while full `merge(other)` combines states
+and forwards remote state. `lookup`/`contains`, `elements`, `len`, `is_empty`,
+and `dots` inspect the full state; `==` compares full states and ignores local
+pending buffers.
+
+```v nofmt
+import datatypes.crdt
+
+mut a := crdt.new_delta_or_set_with_id[string]('node_a')
+mut b := crdt.new_delta_or_set_with_id[string]('node_b')
+
+a.add('doc')
+delta := a.take_delta()
+b.merge_delta(&delta)
+println(b.lookup('doc')) // true
+
+b.remove('doc')
+removal := b.take_delta()
+a.merge_delta(&removal)
+println(a.lookup('doc')) // false
+```
+
 ### Maps
 
 #### LWWMap[K, V] (Last-Write-Wins Map)

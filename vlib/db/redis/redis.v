@@ -1178,8 +1178,11 @@ fn (mut db DB) read_response_payload(prefix u8, allow_error bool) !RedisValue {
 			if db.version < 3 {
 				return ProtocolError{ message: '`read_response()`: unknown response prefix: ${db.resp_buf.bytestr()}' }
 			}
-			// Attributes are parsed like maps; reuse map parsing (attrs preserved as map[string]RedisValue)
-			return db.read_resp3_map_payload()!
+			// An attribute annotates the reply that follows it; it is not the reply.
+			// Consume the attribute payload, then parse the real reply (recursively,
+			// so nested attributes are handled too).
+			db.read_resp3_attr_payload()!
+			return db.read_response_value(allow_error)
 		}
 		else {
 			// Fallback: this should be unreachable because we validated prefixes above,

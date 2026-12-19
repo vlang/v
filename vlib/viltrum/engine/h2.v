@@ -22,9 +22,8 @@ const h2_small_window = 16 * 1024 // a SETTINGS_INITIAL_WINDOW_SIZE below this h
 const h2_max_held = 64 * 1024 // what the windows of such a client may hold back before new streams are refused
 // Output staged in wbuf before it is flushed: by h2_pump, and by h2_process answering
 // the requests of one read. Past it the frames wait in rbuf for the next round. With
-// a response on top it still fits the TLS records one send takes (tls13_out_records),
-// so the write buffer is all sealed and can go back while the socket is full, and it
-// stays 64 KiB: a 64 KiB batch was no faster and needed 128 KiB buffers.
+// a response on top it stays within a 64 KiB write buffer: a 64 KiB batch was no
+// faster and needed 128 KiB buffers.
 const h2_pump_max = 32 * 1024
 
 // H2Stream is a stream still in progress: its request's body is coming, or its

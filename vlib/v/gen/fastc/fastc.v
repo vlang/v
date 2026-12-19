@@ -1044,6 +1044,7 @@ fn fastc_bool_types_equal(left []bool, right []bool) bool {
 }
 
 struct FastcLocal {
+	packed_elem u32
 	is_mut       bool
 	is_reference bool
 	// A value local of an `@[heap]` struct uses pointer storage, but expressions
@@ -1128,8 +1129,9 @@ struct FastcExpressionToken {
 	is_storage           bool
 	is_build_metadata    bool
 mut:
-	typ u32
-	lit string
+	packed_elem u32
+	typ         u32
+	lit         string
 }
 
 struct FastcRenderedExpression {
@@ -1679,6 +1681,7 @@ struct Parser {
 	// word (see fastc_source_scan_flags), so block pre-scans for channel
 	// select statements can be skipped.
 	source_has_select bool = true
+	source_has_packed bool
 	// Every builtin numeric receiver lacks a source-defined arithmetic method.
 	numeric_ops_are_builtin bool
 	primitive_cmps_builtin  bool
@@ -1688,20 +1691,20 @@ mut:
 	// escaping_address_locals names the locals of the current function whose address
 	// outlives it (`field: &local`, `return &local`), which live on the heap as in V.
 	escaping_address_locals map[string]bool
-	uses_pthread_tls     bool
-	translated           bool
-	path                 string
-	source_offset        int
-	source_origins       []FastcSourceOrigin
-	source_line_offset   int
-	source_column_offset int
-	module_name          string
-	imports              map[string]string
-	s                    scanner.Scanner
-	tok                  token.Token
-	lit                  string
-	out                  strings.Builder
-	protos               strings.Builder
+	uses_pthread_tls        bool
+	translated              bool
+	path                    string
+	source_offset           int
+	source_origins          []FastcSourceOrigin
+	source_line_offset      int
+	source_column_offset    int
+	module_name             string
+	imports                 map[string]string
+	s                       scanner.Scanner
+	tok                     token.Token
+	lit                     string
+	out                     strings.Builder
+	protos                  strings.Builder
 	// The prototypes of this file's exported C functions: see FastcUnitLayout.
 	export_prototypes []string
 	// The function definitions of this file, recorded for the reachability
@@ -2288,6 +2291,7 @@ fn fastc_generate_single_file(ctx &FastcFileGenContext, source_file FastcSourceF
 		}
 		translated:                    source_file.header.translated
 		source_has_select:             source_file.header.has_select
+		source_has_packed:             fastc_has_packed_attribute(source_file.source)
 		has_startup_inits:             ctx.has_startup_inits
 		has_cleanup_hooks:             ctx.has_cleanup_hooks
 		s:                             scanner.new_scanner(prefs, .normal)
@@ -2979,7 +2983,7 @@ fn generate_source_pieces(input_sources []FastcSourceFile, module_aliases map[st
 	} else if prefs.building_v {
 		gc_heap + c_selfhost_preamble
 	} else {
-		c_preamble + c_collection_runtime
+		c_preamble + c_collection_runtime + fastc_packed_runtime(input_sources, prefs)
 	}
 	hoisted_body := fastc_partition_c_directive_ranges(body_len, body_directive_lines)
 	timer.mark('partition_directives')
