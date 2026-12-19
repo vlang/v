@@ -18939,6 +18939,7 @@ pub fn attribute_array_parts(inner string) []string {
 	mut end := 0
 	mut depth := 0
 	mut prefix := ''
+	mut element_start := 0
 	mut prev := token.Token.eof
 	mut line_break := false
 	for {
@@ -18963,7 +18964,7 @@ pub fn attribute_array_parts(inner string) []string {
 			|| ((prev == .name || prev.is_keyword()) && kind == .dot
 				&& (prefix == '.' || inner[start] == `.`)))
 		continued := line_break && kind == .minus && !attached_minus
-			&& attribute_array_indent(inner, pos) > attribute_array_indent(inner, start)
+			&& attribute_array_indent(inner, pos) > attribute_array_indent(inner, element_start)
 		next_element := separated || (line_break && !continued)
 		line_break = false
 		if kind == .eof || (depth == 0 && (kind == .comma || next_element)) {
@@ -18982,6 +18983,9 @@ pub fn attribute_array_parts(inner string) []string {
 			}
 		}
 		if start < 0 {
+			// Indentation belongs to the first token even when the magnitude
+			// of a signed literal starts on a different line.
+			element_start = pos
 			start = pos
 		} else if end == start + 1 && prefix == ''
 			&& ((prev == .minus && kind == .number) || (prev == .dot && (kind == .name || kind.is_keyword()))) {

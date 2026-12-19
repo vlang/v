@@ -67,6 +67,8 @@ fn test_attribute_array_token_boundaries() {
 	assert attribute_array_parts('\n  1\n    - 2\n') == ['1\n    - 2']
 	assert attribute_array_parts('\n  1\n  - 2\n') == ['1', '-2']
 	assert attribute_array_parts('\n  1\n    -2\n') == ['1', '-2']
+	assert attribute_array_parts('-\n  1\n - 2') == ['-1\n - 2']
+	assert attribute_array_parts('-\n  1\n- 2') == ['-1', '-2']
 }
 
 fn test_attribute_array_integer_bounds() {
