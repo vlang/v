@@ -253,10 +253,16 @@ $if !native && (amd64 || arm64) {
 // names the TCB and the static TLS image sits below it, so every variable's
 // offset from the thread pointer is negative. set_thread_area installs the
 // segment base and the kernel allocates the GDT entry.
-$if !native && i386 && !v_bare_no_startup ? {
+$if !native && i386 {
 	#include "@VEXEROOT/vlib/builtin/linux_bare/tls.h"
 
 	__global C.__ehdr_start u8
+	__global g_bare_i386_tls_ready bool
+	__global g_bare_i386_tls_image voidptr
+	__global g_bare_i386_tls_filesz uint
+	__global g_bare_i386_tls_offset uint
+	__global g_bare_i386_tls_align uint
+	__global g_bare_i386_tls_entry u32
 
 	struct BareElf32Header {
 		ident     [16]u8
@@ -309,6 +315,66 @@ $if !native && i386 && !v_bare_no_startup ? {
 		sys_call3(4, 2, u64(message.str), u64(message.len))
 		sys_call1(1, 127)
 		for {}
+	}
+
+	struct BareTlsAllocation {
+		mapping      voidptr
+		mapping_size uint
+		pointer      voidptr
+		desc         voidptr
+	}
+
+	// bare_tls_allocate gives a new thread its own copy of the static TLS image
+	// and a TCB whose first word points at itself. The user_desc lives above the
+	// TCB for the thread's lifetime: clone reads it to install the child's TLS.
+	fn bare_tls_allocate() (BareTlsAllocation, Errno) {
+		if !g_bare_i386_tls_ready {
+			return BareTlsAllocation{}, .einval
+		}
+		align := g_bare_i386_tls_align
+		if align == 0 || align & (align - 1) != 0 {
+			return BareTlsAllocation{}, .einval
+		}
+		if g_bare_i386_tls_offset > uint(max_int) - bare_i386_tcb_size - align - sizeof(BareI386UserDesc) {
+			return BareTlsAllocation{}, .einval
+		}
+		mapping_size := align - 1 + g_bare_i386_tls_offset + bare_i386_tcb_size + uint(sizeof(BareI386UserDesc))
+		mapping, err := sys_mmap(unsafe { nil }, u64(mapping_size), unsafe { MemProt(3) },
+			unsafe { MapFlags(0x22) }, -1, 0)
+		if err != .enoerror {
+			return BareTlsAllocation{}, err
+		}
+		base := uint(mapping)
+		if base > ~uint(0) - mapping_size {
+			unsafe { sys_munmap(mapping, u64(mapping_size)) }
+			return BareTlsAllocation{}, .einval
+		}
+		tp := (base + g_bare_i386_tls_offset + align - 1) & ~(align - 1)
+		image_start := tp - g_bare_i386_tls_offset
+		desc := unsafe { &BareI386UserDesc(tp + bare_i386_tcb_size) }
+		unsafe {
+			// Anonymous mappings supply the zero-filled .tbss tail.
+			if g_bare_i386_tls_filesz != 0 {
+				source := &u8(g_bare_i386_tls_image)
+				output := &u8(image_start)
+				for i in 0 .. int(g_bare_i386_tls_filesz) {
+					output[i] = source[i]
+				}
+			}
+			*&u32(tp) = u32(tp)
+			*desc = BareI386UserDesc{
+				entry_number: g_bare_i386_tls_entry
+				base_addr:    u32(tp)
+				limit:        0xfffff
+				flags:        bare_i386_user_desc_flags
+			}
+		}
+		return BareTlsAllocation{
+			mapping:      mapping
+			mapping_size: mapping_size
+			pointer:      voidptr(tp)
+			desc:         voidptr(desc)
+		}, .enoerror
 	}
 
 	// bare_i386_tls_layout returns the distance from the thread pointer down to
@@ -421,6 +487,12 @@ $if !native && i386 && !v_bare_no_startup ? {
 		result := sys_call1(243, u64(&desc)) // set_thread_area
 		if int(result) != 0 { bare_tls_startup_failure_i386() }
 		selector := u16((desc.entry_number << 3) | 3)
+		g_bare_i386_tls_image = voidptr(image)
+		g_bare_i386_tls_filesz = filesz
+		g_bare_i386_tls_offset = offset
+		g_bare_i386_tls_align = tp_align
+		g_bare_i386_tls_entry = desc.entry_number
+		g_bare_i386_tls_ready = true
 		// The plain architecture guard lets portable C output parse the
 		// instruction under `-os cross`, where the enclosing condition is
 		// deferred to the C preprocessor.

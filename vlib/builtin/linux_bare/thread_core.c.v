@@ -134,7 +134,7 @@ $if amd64 || arm64 || i386 {
 	}
 }
 
-$if amd64 || arm64 {
+$if amd64 || arm64 || i386 {
 	// VlibcThreadFn is the entry point of a freestanding thread.
 	pub type VlibcThreadFn = fn (u64)
 
@@ -168,8 +168,8 @@ $if amd64 || arm64 {
 				mov x8, #220
 				svc #0
 				cbnz x0, '1f'
-				ldr x9, [sp]
-				ldr x0, [sp, #8]
+				ldr x0, [sp]
+				ldr x9, [sp, #8]
 				blr x9
 				mov x0, #0
 				mov x8, #93
@@ -192,6 +192,43 @@ $if amd64 || arm64 {
 				  cc
 				  memory
 			}
+		} $else $if i386 {
+			// i386 clone (120) takes flags, stack, parent_tid, tls, child_tid in
+			// ebx, ecx, edx, esi, edi. With CLONE_SETTLS the tls argument is a
+			// user_desc pointer, not a thread pointer. Every register is an
+			// operand, so no register is both an input and a clobber.
+			flags32 := u32(flags)
+			newsp32 := uint(newsp)
+			tid32 := uint(tid_addr)
+			tid32b := tid32
+			tls32 := uint(tls_pointer)
+			mut result32 := u32(0)
+			asm volatile i386 {
+				mov eax, 120
+				int 0x80
+				test eax, eax
+				jnz '1f'
+				mov eax, [esp + 8]
+				mov ebx, [esp]
+				mov ecx, [esp + 4]
+				sub esp, 16
+				mov [esp], ebx
+				mov [esp + 4], ecx
+				call eax
+				mov eax, 1
+				xor ebx, ebx
+				int 0x80
+				1:
+				; =a (result32)
+				; b (flags32)
+				  c (newsp32)
+				  d (tid32)
+				  S (tls32)
+				  D (tid32b)
+				; cc
+				  memory
+			}
+			result = i64(i32(result32))
 		} $else {
 			asm volatile amd64 {
 				mov rsi, newsp
@@ -203,8 +240,8 @@ $if amd64 || arm64 {
 				syscall
 				test rax, rax
 				jnz '1f'
-				mov rax, [rsp]
-				mov rdi, [rsp + 8]
+				mov rax, [rsp + 8]
+				mov rdi, [rsp]
 				call rax
 				mov rax, 60
 				xor rdi, rdi
@@ -232,18 +269,23 @@ $if amd64 || arm64 {
 	// Startup preserves AT_PAGESZ before running native constructors. An embedded
 	// runtime can ask the host libc for its page size instead.
 	fn bare_thread_page_size() u64 {
-		$if linux && freestanding && !native && !v_bare_no_startup ?&& !v_bare_libc ? {
+		$if i386 {
+			// The i386 startup keeps no auxv copy; Linux i386 mappings are 4 KiB.
+			return u64(4096)
+		} $else $if linux && freestanding && !native && !v_bare_no_startup ?&& !v_bare_libc ? {
 			return u64(bare_native_getauxval(6))
 		} $else {
 			return u64(C.sysconf(C._SC_PAGESIZE))
 		}
 	}
 
-	// The clone trampoline reads the first two words from the initial stack pointer.
+	// The clone trampoline reads the argument and entry words from the initial
+	// stack pointer. `argument` stays first so the u64 occupies offsets 0..8 on
+	// every architecture; `entry` (an address-sized pointer) follows at 8.
 	// The kernel TID cell and mapping metadata stay above the child's active stack.
 	struct BareThreadStackHeader {
-		entry      u64
 		argument   u64
+		entry      uint
 		guard_size u64
 		tid        u32
 	}
@@ -289,7 +331,7 @@ $if amd64 || arm64 {
 		t.stack = voidptr(u64(mem) + guard_size)
 		header := t.bare_stack_header()
 		// The new mapping is private and writable until clone publishes it.
-		unsafe { *header = BareThreadStackHeader{ entry: u64(fn_ptr), argument: arg, guard_size: guard_size } }
+		unsafe { *header = BareThreadStackHeader{ entry: uint(fn_ptr), argument: arg, guard_size: guard_size } }
 		t.tid_addr = &header.tid
 		mut tls_pointer := voidptr(unsafe { nil })
 		$if freestanding && !native && !v_bare_libc ? {
@@ -303,6 +345,9 @@ $if amd64 || arm64 {
 			t.tls_mapping = tls.mapping
 			t.tls_mapping_size = u64(tls.mapping_size)
 			tls_pointer = tls.pointer
+			$if i386 {
+				tls_pointer = tls.desc
+			}
 		}
 		t.tid = bare_clone_raw(header, t.tid_addr, tls_pointer)
 		if t.tid < 0 {
