@@ -32,8 +32,9 @@ fn slice_to_64(s []u8) [64]u8 {
 }
 
 pub struct PrivateKey {
+	pk PublicKey
+mut:
 	seed [32]u8
-	pk   PublicKey
 	s1   []NttElement // len = l
 	s2   []NttElement // len = k
 	t0   []NttElement // len = k
@@ -80,6 +81,46 @@ pub fn (sk &PrivateKey) seed() []u8 {
 		s[i] = sk.seed[i]
 	}
 	return s
+}
+
+// zeroize wipes the secret key material (seed, k, s1, s2 and t0) in place.
+// The public key is left intact, so it can still verify earlier signatures.
+// It is safe to call it more than once. Note that `PrivateKey` is a value type,
+// so copies made before calling `zeroize()` keep their own secret material.
+pub fn (mut sk PrivateKey) zeroize() {
+	unsafe {
+		mut seed := voidptr_bytes(&sk.seed[0], sk.seed.len)
+		subtle.secure_zero(mut seed)
+		mut k := voidptr_bytes(&sk.k[0], sk.k.len)
+		subtle.secure_zero(mut k)
+	}
+	zeroize_ntt_elements(mut sk.s1)
+	zeroize_ntt_elements(mut sk.s2)
+	zeroize_ntt_elements(mut sk.t0)
+}
+
+fn zeroize_ntt_elements(mut elems []NttElement) {
+	if elems.len == 0 {
+		return
+	}
+	unsafe {
+		mut b := voidptr_bytes(elems.data, elems.len * int(sizeof(NttElement)))
+		subtle.secure_zero(mut b)
+	}
+}
+
+// voidptr_bytes returns a borrowed byte view of `len` bytes at `p`, without allocating.
+@[unsafe]
+fn voidptr_bytes(p voidptr, len int) []u8 {
+	return unsafe {
+		array{
+			element_size: 1
+			data:         p
+			len:          len
+			cap:          len
+			flags:        .noshrink | .noslices | .nogrow | .nofree
+		}
+	}
 }
 
 pub fn (sk &PrivateKey) bytes() []u8 {

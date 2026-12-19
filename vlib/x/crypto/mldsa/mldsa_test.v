@@ -218,3 +218,35 @@ fn test_private_key_roundtrip() {
 		assert sk.equal(&sk2), 'roundtripped private key not equal for ${kind}'
 	}
 }
+
+fn test_private_key_zeroize() {
+	for kind in [Kind.ml_dsa_44, .ml_dsa_65, .ml_dsa_87] {
+		seed := []u8{len: 32, init: u8(index + 1)}
+		mut sk := PrivateKey.from_seed(seed, kind)!
+		pk_bytes := sk.public_key().bytes()
+		msg := 'hello'.bytes()
+		sig := sk.sign(msg)!
+		sk.zeroize()
+		assert sk.seed() == []u8{len: 32}
+		assert sk.k == [32]u8{}
+		for e in sk.s1 {
+			assert e == NttElement{}
+		}
+		for e in sk.s2 {
+			assert e == NttElement{}
+		}
+		for e in sk.t0 {
+			assert e == NttElement{}
+		}
+		assert sk.public_key().bytes() == pk_bytes
+		assert sk.public_key().verify(msg, sig)!
+		// idempotent
+		sk.zeroize()
+		assert sk.seed() == []u8{len: 32}
+		mut sk2 := PrivateKey.from_bytes(PrivateKey.from_seed(seed, kind)!.bytes(), kind)!
+		sk2.zeroize()
+		assert sk2.k == [32]u8{}
+	}
+	mut empty := PrivateKey{}
+	empty.zeroize()
+}
