@@ -112,7 +112,7 @@ fn test_inline_code_forwards_recognized_commands_and_flags() {
 }
 
 fn assert_inline_interrupt_cleanup(eval_args []string, ready_message string, signal string, case_id int) {
-	root := os.join_path(@VEXEROOT, '.v3_inline_interrupt_${os.getpid()}_${case_id}')
+	root := os.join_path(os.vtmp_dir(), '.v3_inline_interrupt_${os.getpid()}_${case_id}')
 	os.mkdir(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}

@@ -330,7 +330,7 @@ fn test_arm64_object_is_not_published_when_a_header_moved_during_the_compile() {
 
 fn test_arm64_object_declines_reuse_with_a_time_macro_in_a_header() {
 	$if macos && arm64 {
-		root := os.join_path(@VEXEROOT, 'arm64_cache_time_${os.getpid()}')
+		root := os.join_path(os.vtmp_dir(), 'arm64_cache_time_${os.getpid()}')
 		os.mkdir_all(root)!
 		defer { os.rmdir_all(root) or {} }
 		header := os.join_path(root, 'choice.h')

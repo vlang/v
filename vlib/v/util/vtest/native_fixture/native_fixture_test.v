@@ -223,3 +223,82 @@ fn test_remove_stale_outputs_goes_on_after_a_name_it_skips() {
 		check_names_after_a_skipped_one(kind)!
 	}
 }
+
+fn test_remove_stale_folders_removes_only_folders_of_ended_runs() {
+	root := os.join_path(os.vtmp_dir(), 'native_fixture_stale_folders_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	prefix := 'tool_dir_'
+	dead := absent_test_pid
+	dead_other := absent_test_pid - 4
+	dead_file := absent_test_pid - 8
+	dead_link := absent_test_pid - 12
+	dead_file_link := absent_test_pid - 16
+	// what a link inside a removed folder points at, which must survive it
+	outside := os.join_path(root, 'outside')
+	os.mkdir(outside)!
+	outside_file := os.join_path(outside, 'keep')
+	os.write_file(outside_file, 'outside')!
+	// two removable folders, so that a loop that reads only some of the names fails in any order
+	removed := [os.join_path(root, '${prefix}${dead}'), os.join_path(root, '${prefix}${dead_other}')]
+	for path in removed {
+		os.mkdir_all(os.join_path(path, 'nested'))!
+		os.write_file(os.join_path(path, 'nested', 'file'), 'from an ended run')!
+	}
+	mut made_links := true
+	os.symlink(outside, os.join_path(removed[0], 'link')) or {
+		// Windows may refuse a link to an account without the right to make one.
+		$if windows {
+			made_links = false
+		} $else {
+			panic(err)
+		}
+	}
+	mut kept := [
+		'${prefix}${os.getpid()}', // a run that is still going
+		'${prefix}${dead}.exe',
+		'${prefix}0',
+		'${prefix}-1',
+		prefix,
+		'${prefix}abc',
+		'${prefix}${dead}x',
+		'${prefix}0${dead}',
+		'${prefix}+${dead}',
+		'${prefix}4294967297', // wraps to pid 1 as an i32
+		'${prefix}${i64(dead) + 4294967296}',
+		'tool_dix_${dead}', // another prefix of the same length
+	].map(os.join_path(root, it))
+	$if !windows {
+		kept << os.join_path(root, '${prefix}1')
+	}
+	for path in kept {
+		os.mkdir(path)!
+	}
+	file := os.join_path(root, '${prefix}${dead_file}')
+	os.write_file(file, 'a file, not a folder')!
+	folder_link := os.join_path(root, '${prefix}${dead_link}')
+	file_link := os.join_path(root, '${prefix}${dead_file_link}')
+	if made_links {
+		os.symlink(outside, folder_link)!
+		os.symlink(outside_file, file_link)!
+	}
+
+	remove_stale_folders(root, prefix)
+
+	for path in removed {
+		assert !os.exists(path), path
+	}
+	for path in kept {
+		assert os.is_dir(path), path
+	}
+	assert os.is_file(file)
+	if made_links {
+		assert os.is_link(folder_link)
+		assert os.is_link(file_link)
+	}
+	assert os.read_file(outside_file)! == 'outside'
+	// a folder that cannot be listed is left alone
+	remove_stale_folders(os.join_path(root, 'missing'), prefix)
+}
