@@ -252,6 +252,8 @@ pub fn generate(file string, source string, word_bits int) !Program {
 // pseudo-variable such as `@FN` or `@VEXE`. An `@` before a lowercase name,
 // as in `@union` or `@type`, only escapes a keyword and names an identifier.
 fn is_compile_time_name(lit string) bool {
+	// `@BACKEND` is decided in `$if` conditions; other uses fail translation.
+	if lit == '@BACKEND' { return false }
 	return lit.starts_with('@') && !(lit.len > 1 && (lit[1] == `_` || lit[1].is_letter() && lit[1] >= `a`))
 }
 
@@ -275,7 +277,11 @@ fn preflight(file string, source string, prefs &pref.Preferences) ! {
 		if legacy_attribute || tok in [.dollar, .attribute, .hash, .key_unsafe, .key_static,
 			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			line, column := source_position(source, s.pos)
-			return error('${file}:${line}:${column}: unsupported verification syntax `${tok}`')
+			return error('${file}:${line}:${column}: unsupported verification syntax `${if tok == .name {
+				s.lit
+			} else {
+				tok.str()
+			}}`')
 		}
 		match tok {
 			.key_fn { in_function = true }

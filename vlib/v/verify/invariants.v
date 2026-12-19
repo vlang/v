@@ -110,7 +110,13 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 	if node.kind == .index_assign && node.children_count == 2 {
 		index := g.a.child_node(node, 0)
 		if index.kind == .index && index.children_count == 2 {
-			writes['${g.a.child_node(index, 0).value}[]'] = true
+			owner := g.a.child_node(index, 0)
+			if owner.kind == .selector && owner.children_count == 1 {
+				// An element of a struct's array field changes that field.
+				writes['${g.a.child_node(owner, 0).value}.${owner.value}'] = true
+			} else {
+				writes['${owner.value}[]'] = true
+			}
 		}
 	}
 	if node.kind == .expr_stmt && node.children_count == 1 {

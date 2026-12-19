@@ -114,6 +114,8 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
 	mut changed := []string{}
+	// Writes through an address keep the length of the array they point into.
+	mut addressed := map[string]bool{}
 	for index, parameter in signature.parameters {
 		argument := g.a.node(argument_ids[index])
 		if argument.kind == .ident && argument.children_count == 0 {
@@ -130,6 +132,31 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 				}
 			}
 		}
+		if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
+			// `&x`, `&x.f` or `&x.items[i]`: the operand is checked like a read.
+			// A C callee, or a `mut` parameter, can write through the pointer, so
+			// the local it points into gets a fresh value after the call.
+			operand_id := g.a.child(argument, 0)
+			root := g.address_root(operand_id) or {
+				return g.failure(argument, 'an address argument must point into a local variable')
+			}
+			binding := state.bindings[root] or {
+				return g.failure(argument, 'an address argument must point into a local variable')
+			}
+			if binding.value.typ in [.reference, .channel, .worker, .dictionary] {
+				return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
+			}
+			if binding.value.typ == .opaque { continue }
+			if g.a.node(operand_id).kind != .ident {
+				g.expression(operand_id, mut state)!
+			}
+			if name.starts_with('C.') || parameter.is_mut {
+				g.check_local_effect(node)!
+				if root !in changed { changed << root }
+				addressed[root] = true
+			}
+			continue
+		}
 		if parameter.is_mut {
 			return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 		}
@@ -140,12 +167,38 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
 	for variable in changed {
+		previous := state.bindings[variable]
+		fresh := if addressed[variable] && previous.value.typ in [.array, .text] {
+			g.loop_sequence('${variable} after call', previous.value, false, mut state)
+		} else {
+			g.havoc_value(variable, previous.value, mut state)
+		}
 		state.bindings[variable] = Binding{
-			is_mut: true
-			value:  g.havoc_value(variable, state.bindings[variable].value, mut state)
+			is_mut: previous.is_mut
+			value:  fresh
 		}
 	}
 	return result
+}
+
+// address_root names the local variable that an address operand such as
+// `x`, `x.f` or `x.items[i]` points into.
+fn (g &Generator) address_root(id flat.NodeId) ?string {
+	node := g.a.node(id)
+	return match node.kind {
+		.ident {
+			if node.children_count == 0 { node.value } else { none }
+		}
+		.paren, .selector {
+			if node.children_count == 1 { g.address_root(g.a.child(node, 0)) } else { none }
+		}
+		.index {
+			if node.children_count == 2 { g.address_root(g.a.child(node, 0)) } else { none }
+		}
+		else {
+			none
+		}
+	}
 }
 
 // abstract_value returns a fresh value of the declared type `typ`.
@@ -176,7 +229,7 @@ fn (mut g Generator) abstract_value(node &flat.Node, name string, typ string, mu
 	}
 	if typ.starts_with('[]') {
 		mut element := g.scalar(node, typ[2..]) or { Scalar.opaque }
-		if !element.is_integer() && element != .boolean {
+		if !element.is_integer() && element != .boolean && !element.is_float() {
 			element = .opaque
 		}
 		return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
