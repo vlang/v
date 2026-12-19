@@ -200,7 +200,7 @@ fn nested[T](mut out []u8, val T) bool {
 	for _ in 0 .. extra {
 		_ = put(mut out, 0)
 	}
-	unsafe {
+	unsafe { // raw pointer writes into out's reserved bytes
 		p := &u8(out.data)
 		if extra > 0 {
 			C.memmove(p + start + extra, p + start, n)
@@ -265,7 +265,7 @@ fn decode_field[T](b []u8, p int, end int, wt int, mut v T) int {
 	} $else $if T.unaliased_typ is string {
 		q, l := span(b, p, end, wt)
 		if q >= 0 {
-			v = unsafe { tos(&u8(b.data) + q, l) }
+			v = unsafe { tos(&u8(b.data) + q, l) } // zero-copy view of b
 		}
 		return if q < 0 { -1 } else { q + l }
 	} $else $if T.unaliased_typ is $struct {
@@ -303,7 +303,7 @@ fn decode_scalar[T](b []u8, p int, end int, wt int, mut v T) int {
 		$if T.unaliased_typ is bool {
 			v = x != 0
 		} $else $if T.unaliased_typ is $enum {
-			v = unsafe { T(int(i32(u32(x)))) }
+			v = T(int(i32(u32(x))))
 		} $else $if T.unaliased_typ is i64 || T.unaliased_typ is u64 {
 			v = T(x)
 		} $else $if T.unaliased_typ is u32 || T.unaliased_typ is u16 || T.unaliased_typ is u8 {

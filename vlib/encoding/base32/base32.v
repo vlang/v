@@ -81,7 +81,7 @@ pub fn new_std_encoding() Encoding {
 	return new_encoding_with_padding(std_alphabet, std_padding)
 }
 
-// new_std_encoding creates a standard Base32 `Encoding` identical to
+// new_std_encoding_with_padding creates a standard Base32 `Encoding` identical to
 // `new_std_encoding` but with a specified character `padding`,
 // or `no_padding` to disable padding.
 // The `padding` character must not be '\r' or '\n', must not

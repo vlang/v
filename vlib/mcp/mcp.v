@@ -1333,15 +1333,8 @@ fn (mut f StdioFramer) next() !string {
 			f.pending << f.chunk[start..end]
 		}
 		if complete {
-			f.frame_bytes = 0
-			mut trimmed_end := f.pending.len
-			for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
-				trimmed_end--
-			}
-			if trimmed_end > 0 {
-				f.pending.trim(trimmed_end)
-				message := f.pending.bytestr()
-				f.pending.clear()
+			message := f.take_pending()
+			if message != '' {
 				return message
 			}
 		}
@@ -1349,6 +1342,35 @@ fn (mut f StdioFramer) next() !string {
 	f.chunk = []
 	f.offset = 0
 	return ''
+}
+
+// take_pending returns the frame collected so far without its trailing stdio
+// whitespace, and resets the frame state. An all-whitespace frame is dropped:
+// it is not a message.
+fn (mut f StdioFramer) take_pending() string {
+	f.frame_bytes = 0
+	mut trimmed_end := f.pending.len
+	for trimmed_end > 0 && is_stdio_space(f.pending[trimmed_end - 1]) {
+		trimmed_end--
+	}
+	if trimmed_end == 0 {
+		f.pending.clear()
+		return ''
+	}
+	f.pending.trim(trimmed_end)
+	message := f.pending.bytestr()
+	f.pending.clear()
+	return message
+}
+
+// flush returns the frame still pending when the stream ends without its
+// newline delimiter, and resets the frame state. A client may write its last
+// message and close the pipe, so the read loop calls this once at EOF.
+fn (mut f StdioFramer) flush() string {
+	if f.discarding {
+		return ''
+	}
+	return f.take_pending()
 }
 
 fn is_stdio_space(b u8) bool {

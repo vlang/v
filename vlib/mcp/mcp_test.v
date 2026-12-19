@@ -1,5 +1,6 @@
 module mcp
 
+import net.http
 import os
 import time
 
@@ -159,7 +160,7 @@ fn test_stdio_messages_strip_embedded_newlines() {
 fn test_stdio_messages_skip_blank_lines() {
 	payload := new_notification('ping', empty).encode()
 	mut framer := new_stdio_framer(0)
-	framer.chunk = '\n'.repeat(100_000).bytes()
+	framer.chunk = []u8{len: 100_000, init: `\n`}
 	assert framer.next()! == ''
 	framer.chunk = ' \t \r\n \t'.bytes()
 	assert framer.next()! == ''
@@ -169,12 +170,35 @@ fn test_stdio_messages_skip_blank_lines() {
 	assert framer.next()! == ''
 }
 
+fn test_stdio_messages_flush_a_final_frame_without_a_delimiter() {
+	payload := new_notification('ping', empty).encode()
+	mut framer := new_stdio_framer(0)
+	framer.chunk = payload[..10].bytes()
+	assert framer.next()! == ''
+	framer.chunk = payload[10..].bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == payload
+	assert framer.flush() == ''
+	// a frame that holds only whitespace is not a message
+	framer.chunk = ' \t\r'.bytes()
+	assert framer.next()! == ''
+	assert framer.flush() == ''
+}
+
+fn test_stdio_messages_flush_discards_an_oversized_frame() {
+	mut framer := new_stdio_framer(4)
+	framer.chunk = 'xxxxx'.bytes()
+	framer.next() or { assert err.code() == invalid_request.code }
+	assert framer.flush() == ''
+}
+
 fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
 	payload := '{"jsonrpc":"2.0","method":"ping","params":{"padding":"${'x'.repeat(256 * 1024)}"}}'
+	data := payload.bytes()
 	mut framer := new_stdio_framer(payload.len)
 	for start := 0; start < payload.len; start += 4096 {
 		end := if start + 4096 < payload.len { start + 4096 } else { payload.len }
-		framer.chunk = payload[start..end].bytes()
+		framer.chunk = data[start..end]
 		assert framer.next()! == ''
 	}
 	framer.chunk = '\n'.bytes()
@@ -183,14 +207,15 @@ fn test_stdio_messages_accept_a_large_frame_at_the_byte_limit() {
 
 fn test_stdio_messages_count_whitespace_and_discard_oversized_frames() {
 	mut framer := new_stdio_framer(64)
-	framer.chunk = 'x'.repeat(64).bytes()
+	framer.chunk = []u8{len: 64, init: `x`}
 	assert framer.next()! == ''
 	framer.chunk = ' '.bytes()
 	framer.next() or { assert err.code() == invalid_request.code }
 	assert framer.pending.len == 0
 	capacity := framer.pending.cap
+	chunk := []u8{len: 4096, init: `x`}
 	for _ in 0 .. 64 {
-		framer.chunk = 'x'.repeat(4096).bytes()
+		framer.chunk = chunk
 		assert framer.next()! == ''
 		assert framer.pending.cap == capacity
 	}
@@ -220,6 +245,29 @@ fn test_stdio_process_rejects_an_oversized_frame_and_reads_the_next_frame() {
 	}
 	assert message == ''
 	assert decode_notification(client.transport.receive()!)!.method == 'ping'
+}
+
+fn test_stdio_stdin_stays_readable_past_a_control_sub_byte() {
+	$if !windows {
+		return
+	}
+	mut transport := new_process_transport(os.executable(), [stdio_listen_probe, 'server'], 0)!
+	defer {
+		transport.close()
+	}
+	// In text mode the CRT treats 0x1A as end of file: everything after it,
+	// including this initialize, would never reach the server.
+	transport.process.stdin_write('x\x1a\n')
+	transport.send('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${protocol_version}","capabilities":{},"clientInfo":{"name":"c","version":"0"}}}')!
+	mut answered := false
+	for _ in 0 .. 50 {
+		message := transport.receive() or { break }
+		if message.contains('"id":1') {
+			answered = true
+			break
+		}
+	}
+	assert answered, 'the server stopped reading stdin at the 0x1A byte'
 }
 
 fn test_close_delegates_to_the_transport() {
@@ -586,15 +634,15 @@ fn test_external_stdio_client_returns_after_acknowledgment() {
 	process.set_args([stdio_listen_probe, 'client'])
 	process.set_redirect_stdio()
 	process.run()
-	deadline := time.now().add(30 * time.second)
+	timer := time.new_stopwatch()
 	mut timed_out := false
 	for process.is_alive() {
-		if time.now() > deadline {
+		if timer.elapsed() >= 30 * time.second {
 			timed_out = true
 			process.signal_kill()
 			break
 		}
-		time.sleep(10 * time.millisecond)
+		time.sleep(time.millisecond)
 	}
 	process.wait()
 	output := process.stdout_slurp() + process.stderr_slurp()
@@ -653,4 +701,191 @@ fn test_subscription_id_accepts_strings_and_numbers_only() {
 		}
 		assert subscription_id_of(notification) == none
 	}
+}
+
+fn test_split_json_payloads_reencodes_batched_envelopes() {
+	body := '[{"jsonrpc":"2.0","method":"notifications/progress","params":{"progress":1}},' +
+		'{"jsonrpc":"2.0","id":7,"method":"ping"},' +
+		'{"jsonrpc":"2.0","id":7,"result":{"ok":true}}]'
+	messages := split_json_payloads(body)!
+	assert messages.len == 3
+	assert decode_notification(messages[0])!.method == 'notifications/progress'
+	request := decode_request(messages[1])!
+	assert request.id == '7'
+	assert request.method == 'ping'
+	assert decode_response(messages[2])!.result == '{"ok":true}'
+}
+
+fn test_connect_validates_the_endpoint_and_builds_an_http_client() {
+	if _ := connect('') {
+		assert false, 'an empty endpoint must be rejected'
+	} else {
+		assert err.msg().contains('empty url')
+	}
+	if _ := connect('ftp://example.com/mcp') {
+		assert false, 'a non-http endpoint must be rejected'
+	} else {
+		assert err.msg().contains('http://')
+	}
+	mut client := connect('http://127.0.0.1:1/mcp')!
+	assert client.transport is HttpTransport
+	client.close()
+}
+
+fn test_send_notification_writes_to_the_transport() {
+	mut transport := &MockTransport{
+		incoming: [
+			new_response(1, InitializeResult{
+				protocol_version: protocol_version
+				capabilities:     '{}'
+				server_info:      Implementation{
+					name:    'mock-server'
+					version: '1.0.0'
+				}
+			}, ResponseError{}).encode(),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{})
+	client.initialize()!
+	client.send_notification(new_notification('notifications/progress', {
+		'progress': '1'
+	}))!
+	assert transport.sent.len == 3
+	sent := decode_notification(transport.sent[2])!
+	assert sent.method == 'notifications/progress'
+	assert sent.params == '{"progress":"1"}'
+
+	// The initialized notification is sent by the handshake itself.
+	client.send_notification(new_notification('notifications/initialized', empty)) or {
+		assert err.msg().contains('sent automatically')
+		return
+	}
+	assert false, 'notifications/initialized must be rejected'
+}
+
+fn test_read_negotiated_version_reads_the_initialize_result() {
+	body := new_response(1, InitializeResult{
+		protocol_version: protocol_version_2026_07_28
+		capabilities:     '{}'
+		server_info:      Implementation{
+			name:    's'
+			version: '1'
+		}
+	}, ResponseError{}).encode()
+	assert read_negotiated_version(body) == protocol_version_2026_07_28
+
+	// Unreadable envelopes and results that are not InitializeResults yield ''.
+	assert read_negotiated_version('not json') == ''
+	assert read_negotiated_version('{"jsonrpc":"2.0","id":1,"result":"nope"}') == ''
+	assert read_negotiated_version(new_response(1, map[string]string{
+		'a': 'b'
+	},
+		ResponseError{}).encode()) == ''
+}
+
+fn test_client_listen_accepts_a_bare_subscription_filter() {
+	mut transport := &MockTransport{
+		incoming: [
+			discover_response_json(),
+			build_notification_message(listen_acknowledged_method,
+				'{"notifications":{"toolsListChanged":true},"_meta":{"io.modelcontextprotocol/subscriptionId":2}}'),
+		]
+	}
+	mut client := new_client(transport, ClientConfig{
+		protocol_version: protocol_version_2026_07_28
+	})
+	filter := client.listen(SubscriptionFilter{
+		tools_list_changed: true
+	})!
+	assert filter.tools_list_changed
+	request := decode_request(transport.sent[1])!
+	assert request.method == 'subscriptions/listen'
+	assert request.params.contains('"toolsListChanged":true')
+}
+
+struct FailingWriter {}
+
+fn (mut w FailingWriter) write(_ []u8) !int {
+	return error('mcp test: the stdio writer is broken')
+}
+
+fn test_stdio_handler_drains_the_queue_when_a_write_fails() {
+	mut server := new_server(name: 'drain', version: '1')
+	work := chan string{cap: 4}
+	work <- new_request(1, 'ping', empty).encode()
+	work <- new_request(2, 'ping', empty).encode()
+	work <- new_request(3, 'ping', empty).encode()
+	work.close()
+	mut output := &StdioOutput{
+		writer: &FailingWriter{}
+	}
+	server.handle_stdio_messages(work, mut output, stdio_session_id, .stdio) or {
+		assert err.msg().contains('stdio writer is broken')
+		return
+	}
+	assert false, 'a failed write must end the stdio handler'
+}
+
+fn test_stdio_server_serves_a_process_until_its_input_ends() {
+	request := new_request(1, 'ping', empty).encode()
+	stdin_path := os.join_path(os.vtmp_dir(), 'mcp_stdio_${os.getpid()}.in')
+	os.write_file(stdin_path, request + '\n')!
+	defer {
+		os.rm(stdin_path) or {}
+	}
+	mut process := os.new_process(os.executable())
+	process.set_args([stdio_listen_probe, 'server'])
+	process.set_stdin_path(stdin_path)
+	process.set_redirect_stdio()
+	process.run()
+	timer := time.new_stopwatch()
+	mut output := ''
+	for process.is_alive() {
+		output += process.stdout_read()
+		if timer.elapsed() > 30 * time.second {
+			process.signal_kill()
+			break
+		}
+		time.sleep(time.millisecond)
+	}
+	output += process.stdout_read()
+	process.wait()
+	code := process.code
+	process.close()
+	assert code == 0, output
+	assert decode_response(output.trim_space())!.result == '{}'
+}
+
+fn accept_modes_for(value string) AcceptModes {
+	return parse_accept(http.new_header(key: .accept, value: value))
+}
+
+fn test_parse_accept_q_zero_refuses_a_media_type() {
+	json_refused := accept_modes_for('application/json;q=0')
+	assert !json_refused.json
+	all_refused := accept_modes_for('*/*;q=0')
+	assert !all_refused.json
+	assert !all_refused.sse
+}
+
+fn test_parse_accept_specific_ranges_override_wildcards() {
+	json_only := accept_modes_for('*/*;q=0, application/json')
+	assert json_only.json
+	assert !json_only.sse
+	assert !json_only.prefers_sse()
+	sse_only := accept_modes_for('application/json;q=0, */*')
+	assert !sse_only.json
+	assert sse_only.sse
+	assert sse_only.prefers_sse()
+}
+
+fn test_parse_accept_prefers_the_higher_q_value() {
+	sse_preferred := accept_modes_for('text/event-stream;q=0.9, application/json;q=0.5')
+	assert sse_preferred.json
+	assert sse_preferred.sse
+	assert sse_preferred.prefers_sse()
+	equal := accept_modes_for('application/json, text/event-stream')
+	assert equal.json
+	assert equal.sse
+	assert !equal.prefers_sse()
 }

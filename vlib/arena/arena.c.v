@@ -61,9 +61,7 @@ pub fn try_new(config Config) ?Arena {
 
 @[inline]
 fn check_supported() {
-	$if prealloc {
-		$compile_error('module `arena` does not support `-prealloc`; use `prealloc_scope_begin()` instead')
-	}
+	// -prealloc arenas are backed by prealloc scopes in builtin.
 	$if vgc ? {
 		$compile_error('module `arena` supports `-gc none` and the default Boehm GC, not `-gc vgc`')
 	}

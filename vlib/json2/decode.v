@@ -79,12 +79,14 @@ struct StructKeyDecodeResult[T] {
 }
 
 // DecoderOptions provides options for JSON decoding.
-// By default, decoding is lenient. Use `strict: true` for strict type conversion
-// and `json5: true` to accept JSON5 syntax.
+// By default, decoding is lenient. Use `strict: true` for strict type conversion.
+// `json5: true` selects JSON5 syntax for the entry points that accept it.
 @[markused; params]
 pub struct DecoderOptions {
 pub:
-	// json5 accepts JSON5 comments, keys, strings, trailing commas and numbers.
+	// json5 selects JSON5 comments, keys, strings, trailing commas and numbers in
+	// `decode_reuse`, `parse`, `parse_text`, `parse_file`, `decode_file` and `decode_any`.
+	// `decode` and `decode_standard` ignore it; use `decode_json5` for JSON5 input.
 	json5 bool
 	// In strict mode, quoted strings are not accepted as numbers.
 	// For example, '"123"' will fail to decode as int in strict mode,
@@ -440,29 +442,31 @@ fn decoder_for_text(val string, params DecoderOptions) !Decoder {
 	return decoder
 }
 
-// decode decodes a JSON string into a specified type.
-// By default, decoding is lenient. Use `strict: true` for strict type conversion
-// and `json5: true` to accept JSON5 syntax.
+// decode decodes a standard JSON string into a specified type.
+// By default, decoding is lenient. Use `strict: true` for strict type conversion.
+// JSON5 input is not accepted here; use decode_json5 for that (see issue #31406).
 // Use decode_standard to avoid generating JSON5 decoding code for the target type.
 // Input nested deeper than 512 array/object levels errors. Recursive Any values are
 // additionally limited to 256 containers.
 @[inline; manualfree]
 pub fn decode[T](val string, params DecoderOptions) !T {
-	if params.json5 {
-		mut buffer := DecodeBuffer{}
-		defer {
-			unsafe { buffer.values_info.free() }
-		}
-		return decode_json5[T](val, mut buffer, params)
-	}
 	return decode_standard[T](val, params)
+}
+
+// decode_json5 decodes a JSON5 string into a specified type.
+@[manualfree]
+pub fn decode_json5[T](val string, params DecoderOptions) !T {
+	mut buffer := DecodeBuffer{}
+	defer {
+		unsafe { buffer.values_info.free() }
+	}
+	return decode_json5_buffer[T](val, mut buffer, params)
 }
 
 // decode_standard decodes standard JSON into a specified type without generating
 // JSON5 decoding code. It is lenient by default; use `strict: true` for strict
 // type conversion. The `json5` option is ignored; JSON5 syntax is always rejected.
-// Input nested deeper than 512 array/object levels errors. Recursive Any values are
-// additionally limited to 256 containers.
+// Input nested deeper than 512 array/object levels errors.
 @[manualfree]
 pub fn decode_standard[T](val string, params DecoderOptions) !T {
 	mut decoder := decoder_for_text(val, params)!
@@ -476,16 +480,17 @@ pub fn decode_standard[T](val string, params DecoderOptions) !T {
 	return decoder.decode_root[T]()
 }
 
-// decode_reuse decodes with the same options and validation as decode, reusing
-// buffer's token allocation and growing it during validation instead of counting
-// values in a separate pass. Returned values remain valid when buffer is reused,
-// including after an error. The caller must provide exclusive access to buffer.
+// decode_reuse decodes with the same validation as decode while also honoring
+// `json5: true` for JSON5 input. It reuses buffer's token allocation and grows it
+// during validation instead of counting values in a separate pass. Returned values
+// remain valid when buffer is reused, including after an error. The caller must
+// provide exclusive access to buffer.
 // Input nested deeper than 512 array/object levels errors. Recursive Any values are
 // additionally limited to 256 containers.
 @[manualfree]
 pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOptions) !T {
 	if params.json5 {
-		return decode_json5[T](val, mut buffer, params)
+		return decode_json5_buffer[T](val, mut buffer, params)
 	}
 	if val == '' {
 		return JsonDecodeError{
@@ -502,7 +507,9 @@ pub fn decode_reuse[T](val string, mut buffer DecodeBuffer, params DecoderOption
 	}
 	defer {
 		buffer.values_info = unsafe { decoder.values_info }
-		unsafe { decoder.source_values_info.free() }
+		unsafe {
+			decoder.source_values_info.free()
+		}
 	}
 	decoder.values_info.clear()
 	decoder.check_root_json_format()!
@@ -579,11 +586,14 @@ fn (mut decoder Decoder) decode_option_payload[P](_ ?P) !P {
 	}
 }
 
+// create_decoded_ptr allocates the target of a decoded pointer. It returns nil for an
+// interface or `voidptr` target, which the caller fills in or leaves null.
+@[unsafe]
 fn create_decoded_ptr[T](_ &T) &T {
 	$if T is $interface {
-		return unsafe { nil }
+		return nil
 	} $else $if T.unaliased_typ is voidptr {
-		return unsafe { nil }
+		return nil
 	} $else {
 		// Typed initialization retains struct defaults and container element metadata.
 		return $new(T)
@@ -631,9 +641,16 @@ fn (mut decoder Decoder) cached_struct_field_infos[T]() &StructFieldInfoCache {
 	// Publish immutable field metadata only after its initialization completes.
 	if stdatomic.load_u64(&initialized) == 0 {
 		if stdatomic.fetch_add_u64(&initializing, 1) == 0 {
-			cache = &StructFieldInfoCache{}
+			mut field_count := 0
 			$for field in T.fields {
-				cache.field_infos << struct_field_info(field.name, field.attrs)
+				field_count++
+			}
+			cache = &StructFieldInfoCache(vcalloc_heap(int(sizeof(StructFieldInfoCache))))
+			cache.field_infos = field_cache_array[StructFieldInfo](field_count)
+			mut i := 0
+			$for field in T.fields {
+				cache.field_infos[i] = struct_field_info(field.name, field.attrs)
+				i++
 			}
 			stdatomic.store_u64(&initialized, 1)
 		} else {
@@ -1074,7 +1091,7 @@ fn (mut decoder Decoder) decode_struct_field[F](field &F, is_raw bool, is_requir
 			}
 		}
 		$if F.indirections == 1 {
-			mut decoded_ptr := create_decoded_ptr(*field)
+			mut decoded_ptr := unsafe { create_decoded_ptr(*field) }
 			decoder.decode_value(mut decoded_ptr)!
 			unsafe {
 				*field = decoded_ptr
@@ -1539,7 +1556,7 @@ fn (mut decoder Decoder) decode_element[E](mut element E) ! {
 		if decoder.values_info[decoder.current_idx].value_kind == .null {
 			decoder.current_idx++
 		} else {
-			mut decoded_ptr := create_decoded_ptr(element)
+			mut decoded_ptr := unsafe { create_decoded_ptr(element) }
 			decoder.decode_value(mut decoded_ptr)!
 			element = decoded_ptr
 		}
@@ -1626,7 +1643,7 @@ fn (mut decoder Decoder) decode_array_element[E](initial E) !E {
 		if decoder.current_value().value_kind == .null {
 			decoder.current_idx++
 		} else {
-			mut decoded_ptr := create_decoded_ptr(element)
+			mut decoded_ptr := unsafe { create_decoded_ptr(element) }
 			decoder.decode_value(mut decoded_ptr)!
 			element = decoded_ptr
 		}

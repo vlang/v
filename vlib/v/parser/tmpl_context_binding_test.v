@@ -4,7 +4,7 @@ import os
 import v.pref
 
 fn test_veb_template_preserves_user_ctx_binding() {
-	root := os.join_path(os.temp_dir(), 'v3_tmpl_context_binding_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_tmpl_context_binding_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -37,7 +37,7 @@ fn test_veb_template_preserves_user_ctx_binding() {
 }
 
 fn test_template_lookup_stops_at_project_boundaries() {
-	root := os.join_path(os.real_path(os.vtmp_dir()), 'v3_tmpl_boundary_${os.getpid()}')
+	root := os.join_path(os.real_path(os.vtmp_dir()), 'v_tmpl_boundary_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	source_dir := os.join_path(root, 'child', 'src')
 	os.mkdir_all(source_dir) or { panic(err) }

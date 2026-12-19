@@ -1,6 +1,8 @@
 #ifndef BIG_ARITHMETIC_HEAP_TRACKING_H
 #define BIG_ARITHMETIC_HEAP_TRACKING_H
 
+#include <stdint.h>
+
 #ifndef CUSTOM_DEFINE_track_heap
 #error "big arithmetic allocation tests require -d track_heap"
 #endif
@@ -11,7 +13,7 @@ static unsigned long long big_heap_sizes[BIG_HEAP_SLOTS];
 static int big_heap_enabled;
 static int big_heap_overflow;
 
-void vheap_alloc(void *pointer, unsigned long long size) {
+void vheap_alloc(void *pointer, uint64_t size) {
     if (!big_heap_enabled || !pointer) return;
     for (int i = 0; i < BIG_HEAP_SLOTS; i++) {
         if (!big_heap_live[i]) {

@@ -27,6 +27,20 @@ fn test_parallel_amap_with_empty_arrays() {
 	assert true
 }
 
+fn test_parallel_run_with_non_empty_arrays() {
+	parallel.run([u8(1), 2, 3], fn (x u8) {})
+	parallel.run([u32(1), 2, 3], fn (x u32) {})
+}
+
+fn test_parallel_amap_with_non_empty_arrays() {
+	assert parallel.amap([u8(1), 2, 3], fn (x u8) int {
+		return x + 1
+	}) == [2, 3, 4]
+	assert parallel.amap([1, 2, 3], fn (x int) u8 {
+		return u8(x)
+	}) == [u8(1), 2, 3]
+}
+
 fn test_parallel_run() {
 	counters := []int{len: 10, init: index}
 	mut calls := []int{len: counters.len}

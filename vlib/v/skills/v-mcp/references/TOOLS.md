@@ -49,6 +49,18 @@ before reading one.
 
 A `path` that is not a directory is reported as an error rather than an empty list.
 
+### `v_repo_brief`
+
+The whole repo in one call: the manifest, the dependencies, and the file list
+with sizes. The output is capped, so one call orients instead of N file reads.
+
+```json
+{"path": "src"}
+```
+
+Omit `path` for the whole project. `truncated` says whether the file list was
+cut; when it is true, the totals cover only the files listed.
+
 ## Code
 
 ### `v_symbols`
@@ -134,6 +146,68 @@ that would otherwise read as a failed check.
 `label`: a `builder error`, or each declaration of a redefinition, labelled
 `conflicting declaration`. Read `output` when it is present: it is compiler output
 that no diagnostic accounts for.
+
+### `v_build`
+
+A full-codegen build of a file or directory. Unlike `v_check`, this also
+catches backend and linker failures. The binary goes to a temp dir, never the
+project.
+
+```json
+{"path": "src"}
+```
+
+### `v_fmt_check`
+
+Whether files are formatted (`v fmt -c`). Check-only, never writes anything.
+
+```json
+{"path": "src"}
+```
+
+### `v_vet`
+
+Run `v vet` and return its warnings. Read-only, changes nothing.
+
+```json
+{"path": "src"}
+```
+
+### `v_affected`
+
+The test files a change can reach through the local import graph. Pass a file
+or directory, or omit it to use the git worktree (staged, unstaged and
+untracked files). Same-module tests count via their directory. Only modules
+under the project root are followed, and a project that is not a git checkout
+needs an explicit `path`.
+
+```json
+{"path": "src/parser.v"}
+```
+
+Run this before `v_test_run` to avoid the full suite after every small change.
+
+### `v_verify`
+
+Prove `requires`/`ensures` contracts, assertions and scalar arithmetic safety
+with an SMT solver. It starts the compiler and the solver, so it is slow, and it
+is read-only: it proves obligations about the project without editing it.
+
+```json
+{"path": "src", "solver_kind": "z3",
+ "resource_limit": 1000000, "timeout_ms": 60000, "allow_skips": false}
+```
+
+Only `path` is required. The response carries `started`, `exit_code`, a `result`
+label (`proved`, `unproved`, `invalid` or `incomplete`), the parsed counts when
+the verifier printed its summary (`proved`, `disproved`, `unknown`,
+`functions_checked`, `skipped`, `cached`) and the verifier's `output`.
+
+A supported function may generate no obligations. Inspect the counts even
+after exit 0. Exit 3 means incomplete coverage. When no functions qualify,
+`functions_checked` is zero and `skipped` reports the size of the skipped
+selection. The solver path is configured on the server. If a required solver
+cannot be started, the verifier exits with code 2.
 
 ### `v_test_run`
 

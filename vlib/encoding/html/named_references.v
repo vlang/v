@@ -328,7 +328,7 @@ const named_references = {
 	'NotGreaterTilde':                 `≵`
 	// 'NotHumpDownHump':                 `≎̸` // not compatible as rune
 	// 'NotHumpEqual':                    `≏̸` // not compatible as rune
-	// 'NotLeftTriangle':                 `⋪`
+	'NotLeftTriangle':                 `⋪`
 	// 'NotLeftTriangleBar':              `⧏̸`
 	'NotLeftTriangleEqual':            `⋬`
 	'NotLess':                         `≮`
@@ -1841,7 +1841,7 @@ const named_references = {
 	'spar':                            `∥`
 	'sqcap':                           `⊓`
 	// 'sqcaps':                          `⊓︀` // not compatible as rune
-	// 'sqcup':                           `⊔` // not compatible as rune
+	'sqcup':                           `⊔`
 	// 'sqcups':                          `⊔︀` // not compatible as rune
 	'sqsub':                           `⊏`
 	'sqsube':                          `⊑`

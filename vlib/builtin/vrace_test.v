@@ -157,4 +157,67 @@ $if vrace ? {
 		t.wait()
 		assert vrace_report_count() == 1
 	}
+
+	struct VraceTextBox {
+	mut:
+		text string
+	}
+
+	fn vrace_thread_write(addr voidptr) {
+		vrace_write(addr)
+	}
+
+	fn test_vrace_detects_unsynchronised_writes() {
+		vrace_reset()
+		value := vrace_test_word()
+		defer { unsafe { free(value) } }
+		before := vrace_report_count()
+		t := spawn vrace_thread_write(value)
+		vrace_write(value)
+		t.wait()
+		assert vrace_report_count() > before
+	}
+
+	fn vrace_text_len(s string) int {
+		return s.len
+	}
+
+	fn test_vrace_string_read_reports_race() {
+		vrace_reset()
+		// Allocated here and freed: a local whose field address `spawn` takes
+		// would move to the heap, where nothing frees it in this test.
+		mut box := &VraceTextBox{
+			text: 'initial'
+		}
+		defer { unsafe { free(box) } }
+		// Record a write without mutating the string. Join before checking the
+		// read so reset never runs while a worker is still using the detector.
+		t := spawn vrace_test_access(&box.text, true)
+		t.wait()
+		before := vrace_report_count()
+		assert vrace_text_len(box.text) == 7
+		assert vrace_report_count() == before + 1
+	}
+
+	fn vrace_next_index(mut calls []int) int {
+		calls[0]++
+		return 0
+	}
+
+	fn test_vrace_write_evaluates_index_once() {
+		vrace_reset()
+		mut calls := [0]
+		mut items := [1]
+		items[vrace_next_index(mut calls)]++
+		assert calls[0] == 1
+		assert items[0] == 2
+	}
+
+	fn test_vrace_range_helpers_agree_with_single_access() {
+		mut buf := [4]int{}
+		before := vrace_report_count()
+		vrace_writerange(&buf, int(sizeof(buf)))
+		vrace_readrange(&buf, int(sizeof(buf)))
+		assert vrace_report_count() == before
+	}
 }

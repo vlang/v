@@ -6,7 +6,7 @@ Pure V bzip2 encoder/decoder.
 
 - Pure V implementation (no C wrappers)
 - bzip2 stream compression (`BZh1`..`BZh9`)
-- bzip2 stream decompression
+- bzip2 stream decompression, including concatenated streams (as written by pbzip2)
 - Block and stream CRC validation
 - Deterministic output for identical input/params
 

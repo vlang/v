@@ -4,12 +4,12 @@ import v.flat
 
 #flag @VMODROOT/vlib/v/modulecache/file_metadata.o
 
-fn C.v3_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
+fn C.v_modulecache_file_metadata(&char, int, &u64, &u64, &u64, &u64, &u64, &u64, &u64) int
 
 $if !windows {
 	#flag @VMODROOT/vlib/v/bench/peak_rss.o
 
-	fn C.v3_bench_peak_rss_kb() i64
+	fn C.v_bench_peak_rss_kb() i64
 }
 
 // Decode only interpreter-owned memory before passing a native path to the host.
@@ -25,7 +25,7 @@ fn (e &Eval) runtime_native_cstring(value Value) !string {
 }
 
 fn (mut e Eval) maybe_call_runtime_native_builtin(fn_name string, args []Value) !MaybeValue {
-	if fn_name == 'v3_bench_peak_rss_kb' {
+	if fn_name == 'v_bench_peak_rss_kb' {
 		if e.comptime_mode {
 			return error('vmeta: host peak memory is not available at compile time')
 		}
@@ -36,10 +36,10 @@ fn (mut e Eval) maybe_call_runtime_native_builtin(fn_name string, args []Value) 
 			return error('v.eval: native peak memory helper is not available on Windows')
 		} $else {
 			// Use the compiler's helper for its platform units and failure sentinel.
-			return runtime_os_value(Value(C.v3_bench_peak_rss_kb()))
+			return runtime_os_value(Value(C.v_bench_peak_rss_kb()))
 		}
 	}
-	if fn_name != 'v3_modulecache_file_metadata' { return MaybeValue{} }
+	if fn_name != 'v_modulecache_file_metadata' { return MaybeValue{} }
 	if e.comptime_mode {
 		return error('vmeta: host file metadata is not available at compile time')
 	}
@@ -61,7 +61,7 @@ fn (mut e Eval) maybe_call_runtime_native_builtin(fn_name string, args []Value) 
 		outputs << (e.cast_reference(arg, flat.source_type_id('&u64'))! as ReferenceValue)
 	}
 	mut values := [7]u64{}
-	kind := C.v3_modulecache_file_metadata(&char(path.str), nofollow, &values[0], &values[1],
+	kind := C.v_modulecache_file_metadata(&char(path.str), nofollow, &values[0], &values[1],
 		&values[2], &values[3], &values[4], &values[5], &values[6])
 	if kind != 0 {
 		for index, reference in outputs {

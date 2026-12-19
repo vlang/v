@@ -7,9 +7,11 @@ on:
       - 'vlib/v/driver/cached_declarations_test.v'
       - 'vlib/v/types/checker_ownership_d_ownership.v'
       - 'vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v'
-      - 'vlib/v/compiler_tests/autofree_filter_result_test.v'
-      - 'vlib/v/compiler_tests/autofree_conditional_string_test.v'
-      - 'vlib/v/compiler_tests/autofree_builder_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v'
+      - 'vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v'
+      - 'vlib/v/compiler_tests/autofree_temporary_receiver_test.v'
+      - 'vlib/v/transform/autofree_call_args.v'
+      - 'vlib/v/transform/transform.v'
       - '.github/workflows/cached_utf8_ownership_ci.yml'
   workflow_dispatch:
 
@@ -33,30 +35,33 @@ jobs:
       - name: Rebuild compiler
         id: rebuild
         run: ./v self
-      - name: Verify builder storage and copied strings
+      - name: Verify builder storage, copied strings and conditional string ownership
         run: |
-          ./v fmt -w vlib/v/compiler_tests/autofree_builder_cleanup_test.v vlib/v/types/checker_ownership_d_ownership.v
+          ./v fmt -w vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v vlib/v/types/checker_ownership_d_ownership.v
           git diff --exit-code
-          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_builder_cleanup_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v
           VTEST_AUTOFREE_ASAN=1 ASAN_OPTIONS=detect_leaks=1 VFLAGS='-cc clang' \
-            ./v -cc clang -silent vlib/v/compiler_tests/autofree_builder_cleanup_test.v
-      - name: Verify conditional string ownership
+            ./v -cc clang -silent vlib/v/compiler_tests/autofree_builder_cleanup_and_conditional_string_test.v
+      - name: Verify temporary receiver formatting and docs
         run: |
-          ./v fmt -verify vlib/v/compiler_tests/autofree_conditional_string_test.v
-          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
+          ./v fmt -w vlib/v/transform/autofree_call_args.v vlib/v/transform/transform.v vlib/v/compiler_tests/autofree_temporary_receiver_test.v vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
+          git diff --exit-code
+          ./v check-md doc/autofree-semantics.md
+      - name: Verify temporary receiver cleanup
+        if: ${{ !cancelled() && steps.rebuild.outcome == 'success' }}
+        run: |
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_temporary_receiver_test.v
           VTEST_AUTOFREE_ASAN=1 ASAN_OPTIONS=detect_leaks=1 VFLAGS='-cc clang' \
-            ./v -cc clang -silent vlib/v/compiler_tests/autofree_conditional_string_test.v
-      - name: Verify builtin filter ownership and borrowed controls
+            ./v -cc clang -silent vlib/v/compiler_tests/autofree_temporary_receiver_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v
+      - name: Verify builtin filter ownership, borrowed controls and anonymous cleanup
         run: |
-          ./v fmt -verify vlib/v/compiler_tests/autofree_filter_result_test.v vlib/v/types/checker_ownership_d_ownership.v
+          ./v fmt -verify vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v vlib/v/types/checker_ownership_d_ownership.v
           ./v check-md doc/ownership.md
           ./v check-md vlib/v/skills/v-memory/references/OWNERSHIP.md
-          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_filter_result_test.v
-          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_filter_result_test.v
-      - name: Verify anonymous cleanup from the merged dependency
-        run: |
-          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_fn_literal_cleanup_test.v
-          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_fn_literal_cleanup_test.v
+          VFLAGS='-cc gcc' ./v -cc gcc -silent vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v
+          VFLAGS='-cc clang' ./v -cc clang -silent vlib/v/compiler_tests/autofree_filter_result_and_fn_literal_cleanup_test.v
       - name: Install native compiler-test dependencies
         id: dependencies
         run: |
@@ -76,4 +81,3 @@ jobs:
           ./v fmt -verify vlib/v/driver/cached_declarations.v
           ./v -cc gcc -silent vlib/v/driver/cached_declarations_test.v
           ./v -cc clang -silent vlib/v/driver/cached_declarations_test.v
-          ./v -cc clang -silent vlib/v/compiler_tests/ownership_stdlib_string_borrows_test.v

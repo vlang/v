@@ -12,6 +12,7 @@ import v.flat
 // `lock m {...}`/`rlock m {...}` block, and the transformer wraps it in one (see
 // vlib/v/transform/shared_map.v, which must accept the same forms).
 struct SharedMapAutolock {
+	base flat.NodeId
 	key  string
 	mode u8 // `r` or `w`
 }
@@ -165,6 +166,7 @@ fn (tc &TypeChecker) shared_map_base_autolock(id flat.NodeId, mode u8) ?SharedMa
 		return none
 	}
 	return SharedMapAutolock{
+		base: id
 		key:  key
 		mode: mode
 	}

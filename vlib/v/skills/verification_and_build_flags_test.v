@@ -1,0 +1,62 @@
+module main
+
+import os
+
+// Exercise the partial-coverage and solver options documented in v-verify.
+fn test_verification_skill_exits_and_coverage() {
+	root := os.join_path(os.vtmp_dir(), 'skill_verify_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'sample.v')
+	os.write_file(src, 'module sample\nfn unsupported() { for {} }\n')!
+	empty := os.exec([@VEXE, 'verify', '--allow-skips', root])
+	assert empty.exit_code == 3, empty.output
+	assert empty.output.contains('0 functions checked from the selection; 1 skipped'), empty.output
+	os.write_file(src, 'module sample\nfn successor(x u32) u32\n\trequires x < 100\n\tensures result == x + 1\n{\n\treturn x + 1\n}\n')!
+	invalid := os.exec([@VEXE, 'verify', '--timeout-ms', '0', src])
+	assert invalid.exit_code == 2, invalid.output
+	solver := os.find_abs_path_of_executable(os.getenv_opt('Z3_EXE') or { 'z3' }) or { return }
+	queries := os.join_path(root, 'out.smt2')
+	proof := os.exec([@VEXE, 'verify', '--solver-kind', 'z3', '--solver', solver, '--resource-limit',
+		'2000000', '--emit-smt', queries, src])
+	assert proof.exit_code == 0, proof.output
+	assert proof.output.contains('1 functions checked; 0 skipped'), proof.output
+	assert os.file_size(queries) > 0
+	os.write_file(src, 'module sample\nfn broken(x int) { assert x > 0 }\n')!
+	failed := os.exec([@VEXE, 'verify', '--solver', solver, src])
+	assert failed.exit_code == 1, failed.output
+	assert failed.output.contains('1 disproved'), failed.output
+}
+
+// The optimization level and the build mode of V itself are independent.
+fn test_workflow_skill_optimization_and_manifest() {
+	root := os.join_path(os.vtmp_dir(), 'skill_optimization_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	src := os.join_path(root, 'main.v')
+	os.write_file(src, "fn main() { \$if prod { \$compile_error('unexpected production mode') } }\n")!
+	for level in ['-O0', '-O1', '-O2', '-O3', '-Os', '-Oz'] {
+		checked := os.exec([@VEXE, level, '-check', src])
+		assert checked.exit_code == 0, checked.output
+	}
+	os.write_file(os.join_path(root, 'v.mod'), "Module { name: 'sample' require_vprod: true }\n")!
+	checked := os.exec([@VEXE, '-check', src])
+	if checked.exit_code != 0 {
+		assert checked.output.contains('require_vprod requires a V compiler built with -prod'), checked.output
+	}
+}
+
+// The parser rejects method contracts before the formatter can process them.
+// Compile the exact negative example from the skill instead.
+fn test_verification_skill_rejected_method_contract() {
+	doc := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'v', 'skills', 'v-verify', 'references',
+		'CONTRACTS.md'))!
+	src := doc.all_after('## Rejected forms').all_after('```v ignore\n').all_before('```')
+	assert src.contains('fn (mut c Counter) bump()')
+	path := os.join_path(os.vtmp_dir(), 'skill_method_contract_${os.getpid()}.v')
+	os.write_file(path, src)!
+	defer { os.rm(path) or {} }
+	checked := os.exec([@VEXE, '-check', path])
+	assert checked.exit_code != 0
+	assert checked.output.contains('function contracts are unsupported on methods'), checked.output
+}

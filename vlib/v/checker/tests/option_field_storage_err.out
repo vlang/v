@@ -1,0 +1,41 @@
+vlib/v/checker/tests/option_field_storage_err.vv:12:12: error: cannot take the address of mutable array elements outside unsafe blocks
+   10 | fn main() {
+   11 |     mut items := [Wrapper{}]
+   12 |     _ = &items[0].value
+      |               ~~~
+   13 |     _ = &(items)[0].value
+   14 |     mut holder := Holder{items: [Wrapper{}]}
+vlib/v/checker/tests/option_field_storage_err.vv:13:14: error: cannot take the address of mutable array elements outside unsafe blocks
+   11 |     mut items := [Wrapper{}]
+   12 |     _ = &items[0].value
+   13 |     _ = &(items)[0].value
+      |                 ~~~
+   14 |     mut holder := Holder{items: [Wrapper{}]}
+   15 |     _ = &holder.items[0].value
+vlib/v/checker/tests/option_field_storage_err.vv:15:19: error: cannot take the address of mutable array elements outside unsafe blocks
+   13 |     _ = &(items)[0].value
+   14 |     mut holder := Holder{items: [Wrapper{}]}
+   15 |     _ = &holder.items[0].value
+      |                      ~~~
+   16 |     _ = &(holder.items)[0].value
+   17 |     fixed := [Wrapper{}]!
+vlib/v/checker/tests/option_field_storage_err.vv:16:21: error: cannot take the address of mutable array elements outside unsafe blocks
+   14 |     mut holder := Holder{items: [Wrapper{}]}
+   15 |     _ = &holder.items[0].value
+   16 |     _ = &(holder.items)[0].value
+      |                        ~~~
+   17 |     fixed := [Wrapper{}]!
+   18 |     _ = &fixed[0].value
+vlib/v/checker/tests/option_field_storage_err.vv:18:7: error: cannot reference fixed array `fixed` outside `unsafe` blocks as it is supposed to be stored on stack
+   16 |     _ = &(holder.items)[0].value
+   17 |     fixed := [Wrapper{}]!
+   18 |     _ = &fixed[0].value
+      |          ~~~~~
+   19 |     mut entries := {'x': Wrapper{}}
+   20 |     _ = &entries['x'].value
+vlib/v/checker/tests/option_field_storage_err.vv:20:14: error: cannot take the address of map values outside `unsafe`
+   18 |     _ = &fixed[0].value
+   19 |     mut entries := {'x': Wrapper{}}
+   20 |     _ = &entries['x'].value
+      |                 ~~~~~
+   21 | }

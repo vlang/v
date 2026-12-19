@@ -121,3 +121,22 @@ fn test_temp_dir() {
 		assert c.is_digit()
 	}
 }
+
+fn test_temp_file_and_dir_fall_back_to_temp_dir_for_empty_path() {
+	mut f, path := util.temp_file(path: '') or {
+		assert false
+		return
+	}
+	assert os.is_file(path)
+	assert os.dir(path) == os.temp_dir().trim_right(os.path_separator)
+	f.close()
+	os.rm(path) or {}
+
+	dir := util.temp_dir(path: '') or {
+		assert false
+		return
+	}
+	assert os.is_dir(dir)
+	assert os.dir(dir) == os.temp_dir().trim_right(os.path_separator)
+	os.rmdir_all(dir) or {}
+}

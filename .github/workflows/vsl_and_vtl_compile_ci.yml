@@ -86,6 +86,19 @@ jobs:
           v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
           cd "$vsl_dir"
           v retry -- v install
+      - name: Patch VSL for the current V
+        # A separate step: cmd/tools/vtl_ci_test.py runs the install steps against fixture
+        # repositories that do not have the patched files.
+        run: |
+          vsl_dir="$HOME/.vmodules/vsl"
+          # Remove once VSL no longer returns null from the safe find_bin_by_index (an error since
+          # #34756) and no longer has a bare return in the generic typed_error (checked since #33412).
+          vsl_patch="$GITHUB_WORKSPACE/.github/vsl_current_v.patch"
+          if git -C "$vsl_dir" apply --check "$vsl_patch"; then
+            git -C "$vsl_dir" apply "$vsl_patch"
+          else
+            git -C "$vsl_dir" apply --reverse --check "$vsl_patch"
+          fi
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |
@@ -183,6 +196,19 @@ jobs:
           v retry -- git -C "$vsl_dir" fetch --depth=1 origin "$VSL_CI_REVISION:refs/remotes/origin/ci-pinned"
           git -C "$vsl_dir" checkout --detach "$VSL_CI_REVISION"
           v retry -- git -C "$vsl_dir" submodule update --init --recursive --depth=1
+      - name: Patch VSL for the current V
+        # A separate step: cmd/tools/vtl_ci_test.py runs the install steps against fixture
+        # repositories that do not have the patched files.
+        run: |
+          vsl_dir="$HOME/.vmodules/vsl"
+          # Remove once VSL no longer returns null from the safe find_bin_by_index (an error since
+          # #34756) and no longer has a bare return in the generic typed_error (checked since #33412).
+          vsl_patch="$GITHUB_WORKSPACE/.github/vsl_current_v.patch"
+          if git -C "$vsl_dir" apply --check "$vsl_patch"; then
+            git -C "$vsl_dir" apply "$vsl_patch"
+          else
+            git -C "$vsl_dir" apply --reverse --check "$vsl_patch"
+          fi
       - name: Skip optional Vulkan examples on macOS
         if: runner.os == 'macOS'
         run: |

@@ -39,7 +39,7 @@ fn preload_batch_test_type_renames(mut p parser.Parser, files []string, backend 
 	mut renamed_any := false
 	mut file_number := 0
 	for file in files {
-		if !is_v3_test_file(file, backend, prefs.target) {
+		if !is_v_test_file(file, backend, prefs.target) {
 			continue
 		}
 		file_number++

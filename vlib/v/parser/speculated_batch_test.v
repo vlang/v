@@ -6,7 +6,7 @@ import v.pref
 import v.workers
 
 fn speculated_batch_test_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_speculated_batch_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_speculated_batch_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root

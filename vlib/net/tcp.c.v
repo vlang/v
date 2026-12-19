@@ -45,6 +45,8 @@ mut:
 }
 
 // dial_tcp will try to create a new TcpConn to the given address.
+// Connection failures use err_connection_refused, err_connect_timed_out, or
+// err_connect_failed codes; the message retains each native socket error.
 pub fn dial_tcp(oaddress string) !&TcpConn {
 	mut address := oaddress
 	$if windows {
@@ -94,6 +96,8 @@ pub fn dial_tcp(oaddress string) !&TcpConn {
 }
 
 // dial_tcp_with_bind will bind the given local address `laddr` and dial.
+// Connection failures use the same error codes as dial_tcp. Bind errors retain
+// the native socket code.
 pub fn dial_tcp_with_bind(saddr string, laddr string) !&TcpConn {
 	addrs := resolve_addrs_fuzzy(saddr, .tcp) or {
 		return error('${err.msg()}; could not resolve address ${saddr} in dial_tcp_with_bind')
@@ -222,29 +226,40 @@ pub fn (c &TcpConn) read_ptr(buf_ptr &u8, len int) !int {
 		return error_with_code(err_timed_out.msg(), err_timed_out.code())
 	}
 	if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
-		c.wait_for_read()!
-		res = if c.is_blocking {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
-		} else {
-			C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
-		}
-		if res == 0 {
-			return io.Eof{}
-		}
-		if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
-			return error_with_code(err_timed_out.msg(), err_timed_out.code())
-		}
-		$if trace_tcp ? {
-			eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
-				unsafe { buf_ptr.vstring_with_len(len) })
-		}
-		$if trace_tcp_data_read ? {
-			if res > 0 {
-				eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
-					unsafe { buf_ptr.vstring_with_len(res) })
+		for {
+			c.wait_for_read()!
+			res = if c.is_blocking {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, 0)
+			} else {
+				C.recv(c.sock.handle, voidptr(buf_ptr), len, msg_dontwait)
 			}
+			ecode = error_code()
+			if res == 0 {
+				return io.Eof{}
+			}
+			if res > 0 && deadline_set(c.read_deadline) && time.now() >= c.read_deadline {
+				return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			}
+			if res < 0 {
+				if socket_read_timeout && ecode in [int(error_ewouldblock), int(error_eagain)] {
+					return error_with_code(err_timed_out.msg(), err_timed_out.code())
+				}
+				if ecode in [int(error_ewouldblock), int(error_eagain), C.EINTR] {
+					continue
+				}
+			}
+			$if trace_tcp ? {
+				eprintln('<<< TcpConn.read_ptr  | c.sock.handle: ${c.sock.handle} | buf_ptr: ${ptr_str(buf_ptr)} | len: ${len} | res: ${res} | code: ${ecode} |\n' +
+					unsafe { buf_ptr.vstring_with_len(len) })
+			}
+			$if trace_tcp_data_read ? {
+				if res > 0 {
+					eprintln('<<< TcpConn.read_ptr  | 2 data.len: ${res:6} | hex: ${unsafe { buf_ptr.vbytes(res) }.hex()} | data: ' +
+						unsafe { buf_ptr.vstring_with_len(res) })
+				}
+			}
+			return socket_error(res)
 		}
-		return socket_error(res)
 	} else {
 		wrap_error(ecode)!
 	}
@@ -534,7 +549,7 @@ fn listen_tcp_addr(addr Addr, saddr string, options ListenOptions) !&TcpListener
 	$if !net_nonblocking_sockets ? {
 		socket_error_message(res,
 			'listening on ${saddr} with maximum backlog pending queue of ${options.backlog}, failed')!
-		return &TcpListener(unsafe { nil }) // for compiler passed
+		return &TcpListener(nil) // for compiler passed
 	} $else {
 		// non-blocking sockets may also not succeed immediately when they listen() and need to check the status and take action accordingly.
 		for {
@@ -597,11 +612,13 @@ pub fn (mut l TcpListener) accept_only() !&TcpConn {
 	}
 
 	mut new_handle := C.accept(l.sock.handle, 0, 0)
-	code := error_code()
+	mut code := error_code()
 	if !l.is_blocking && new_handle <= 0 {
-		if code in [int(error_einprogress), int(error_ewouldblock), int(error_eagain), C.EINTR] {
+		for new_handle <= 0 && code in [int(error_einprogress), int(error_ewouldblock),
+			int(error_eagain), C.EINTR] {
 			l.wait_for_accept()!
 			new_handle = C.accept(l.sock.handle, 0, 0)
+			code = error_code()
 		}
 	}
 	if new_handle <= 0 {
@@ -690,8 +707,12 @@ fn tcp_socket_from_handle(sockfd int) !TcpSocket {
 	s.set_dualstack(true) or {
 		// Not ipv6, we dont care
 	}
-	addr := addr_from_socket_handle(sockfd)
+	addr := addr_from_socket_handle(sockfd)!
 	s.set_default_options(addr.family())!
+	$if net_nonblocking_sockets ? {
+		// Accepted sockets do not inherit O_NONBLOCK on Linux.
+		set_blocking(sockfd, false)!
+	}
 
 	return s
 }
@@ -778,6 +799,26 @@ fn (mut s TcpSocket) close() ! {
 
 const connect_timeout = 5 * time.second
 
+fn tcp_connect_ready(handle int) !bool {
+	$if windows {
+		// Winsock signals successful connects in writefds and failed connects
+		// in exceptfds. In both cases the caller reads SO_ERROR.
+		writable := C.fd_set{}
+		failed := C.fd_set{}
+		C.FD_ZERO(&writable)
+		C.FD_ZERO(&failed)
+		C.FD_SET(handle, &writable)
+		C.FD_SET(handle, &failed)
+		timeout := C.timeval{
+			tv_sec: u64(connect_timeout / time.second)
+		}
+		count := socket_error(C.select(0, nil, &writable, &failed, &timeout))!
+		return count > 0
+	} $else {
+		return select(handle, .write, connect_timeout)
+	}
+}
+
 fn (mut s TcpSocket) connect(a Addr) ! {
 	$if net_nonblocking_sockets ? {
 		res := C.connect(s.handle, voidptr(&a), a.len())
@@ -797,26 +838,23 @@ fn (mut s TcpSocket) connect(a Addr) ! {
 			// determine whether connect() completed successfully (SO_ERROR is zero) or
 			// unsuccessfully (SO_ERROR is one of the usual error codes  listed  here,
 			// ex‐ plaining the reason for the failure).
-			write_result := select(s.handle, .write, connect_timeout)!
-			err := i32(0) // SO_ERROR is a C `int`; i32 storage keeps &err int* and sizeof 4
-			len := sizeof(err)
-			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &err, &len)
-			if xyz == 0 && err == 0 {
-				return
+			ready := tcp_connect_ready(s.handle) or {
+				return error_with_code(err.msg(), err_connect_failed.code())
 			}
-			if write_result {
-				if xyz == 0 {
-					wrap_error(err)!
-					return
-				}
-				return
+			if !ready {
+				return error_with_code(err_connect_timed_out.msg(), err_connect_timed_out.code())
 			}
-			return error_with_code(err_timed_out.msg(), err_timed_out.code())
+			socket_code := i32(0) // SO_ERROR is a C `int`, including with -d net_int64.
+			len := sizeof(socket_code)
+			xyz := C.getsockopt(s.handle, C.SOL_SOCKET, C.SO_ERROR, &socket_code, &len)
+			socket_error(xyz) or { return tcp_connect_error(err) }
+			wrap_error(socket_code) or { return tcp_connect_error(err) }
+			return
 		}
-		wrap_error(ecode)!
+		wrap_error(ecode) or { return tcp_connect_error(err) }
 		return
 	} $else {
 		x := C.connect(s.handle, voidptr(&a), a.len())
-		socket_error(x)!
+		socket_error(x) or { return tcp_connect_error(err) }
 	}
 }

@@ -170,22 +170,20 @@ fn test_autofree_array_append_copies_borrowed_receiver_fields() {
 			for name in ['append_from_value_receiver', 'append_from_value_parameter',
 				'append_from_nested_parameter', 'append_from_parenthesized_parameter',
 				'append_from_indexed_parameter', 'append_from_pointer_receiver',
-				'append_from_optional_array', 'append_after_sibling_shadow'] {
+				'append_from_optional_array', 'append_after_sibling_shadow', 'append_from_owned_local'] {
 				body := autofree_array_append_receiver_body(code, name)
 				assert body.contains('array_push('), '${context} ${name}: ${body}'
 				assert body.count('string__clone(') == expected_clones, '${context} ${name}: ${body}'
 			}
-			// Fresh local fields and call results retain their storage-transfer behavior.
-			for name in ['append_from_owned_local', 'append_from_shadowed_parameter',
-				'append_from_fresh_call'] {
-				body := if name == 'append_from_shadowed_parameter' {
-					autofree_array_append_receiver_literal_body(code, name)
-				} else {
-					autofree_array_append_receiver_body(code, name)
-				}
-				assert body.contains('array_push('), '${context} ${name}: ${body}'
-				assert !body.contains('string__clone('), '${context} ${name}: ${body}'
-			}
+			// A field of an owned local is copied, also when the local is named like a
+			// parameter: the local still frees the field when it goes out of scope.
+			literal_body := autofree_array_append_receiver_literal_body(code, 'append_from_shadowed_parameter')
+			assert literal_body.contains('array_push('), '${context}: ${literal_body}'
+			assert literal_body.count('string__clone(') == expected_clones, '${context}: ${literal_body}'
+			// Call results retain their storage-transfer behavior.
+			fresh_body := autofree_array_append_receiver_body(code, 'append_from_fresh_call')
+			assert fresh_body.contains('array_push('), '${context}: ${fresh_body}'
+			assert !fresh_body.contains('string__clone('), '${context}: ${fresh_body}'
 		}
 	}
 }

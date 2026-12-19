@@ -25,6 +25,10 @@ pub fn getenv_opt(key string) ?string {
 		v, found := fsys_getenv(key)
 		return if found { v } else { none }
 	} $else {
+		// Hosted builds keep reading libc's live environment even when `-d vlibc`
+		// is set: vlibc has no mutable environment table yet, and its helpers
+		// read the startup snapshot from /proc/self/environ, which cannot see
+		// os.setenv/os.unsetenv changes. Reads and writes must use the same table.
 		unsafe {
 			$if windows {
 				kw := key.to_wide()
@@ -51,7 +55,7 @@ pub fn getenv_opt(key string) ?string {
 // setenv sets the value of an environment variable with `name` to `value`.
 pub fn setenv(name string, value string, overwrite bool) int {
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_set(name, value, overwrite)
 		} $else {
 			return -1
@@ -80,7 +84,7 @@ pub fn setenv(name string, value string, overwrite bool) int {
 // unsetenv clears an environment variable with `name`.
 pub fn unsetenv(name string) int {
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_unset(name)
 		} $else {
 			return -1
@@ -106,7 +110,7 @@ pub fn environ() map[string]string {
 	// TODO how to declare Virtual C globals?
 	// const C.environ &&char
 	$if (freestanding || syscalls) && !(macos && arm64) && !v_bare_system_environment ? {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_all()
 		}
 		$if linux {
@@ -122,6 +126,8 @@ pub fn environ() map[string]string {
 				C.FreeEnvironmentStringsW(estrings)
 			}
 		} $else {
+			// As in getenv_opt, hosted builds read libc's live table even with
+			// `-d vlibc`, so the map reflects setenv/unsetenv mutations.
 			// if anything belongs to an unsafe block, this abomination absolutely does.
 			start := unsafe { &&char(voidptr(C.environ)) }
 			if start == unsafe { nil } { return res }

@@ -771,3 +771,74 @@ pub fn or_u32(addr &u32, mask u32) u32 {
 	}
 	return old
 }
+
+// Ordered word primitives used by the generic API in ordering.v.
+// x86-64 has strong TSO memory ordering: plain loads are acquire and plain
+// stores are release, so only .seq_cst needs the locked instructions.
+// The compare-and-swap keeps the locked form: it is the atomicity guarantee.
+
+fn load_u32o(ptr &u32, order Ordering) u32 {
+	_ = order
+	return load_u32(ptr)
+}
+
+fn store_u32o(ptr &u32, val u32, order Ordering) {
+	if order == .seq_cst {
+		store_u32(ptr, val)
+		return
+	}
+	asm volatile amd64 {
+		mov rdx, ptr
+		test rdx, 3
+		jz '1f'
+		call panicUnaligned
+		jmp '2f'
+		1:
+		mov eax, val
+		mov [rdx], eax
+		2:
+		; ; r (ptr)
+		  r (val)
+		; eax
+		  rdx
+		  memory
+	}
+}
+
+fn cas_u32o(ptr &u32, old u32, new u32, order Ordering) bool {
+	_ = order
+	return cas_u32(ptr, old, new)
+}
+
+fn load_u64o(ptr &u64, order Ordering) u64 {
+	_ = order
+	return load_u64(ptr)
+}
+
+fn store_u64o(ptr &u64, val u64, order Ordering) {
+	if order == .seq_cst {
+		store_u64(ptr, val)
+		return
+	}
+	asm volatile amd64 {
+		mov rdx, ptr
+		test rdx, 7
+		jz '1f'
+		call panicUnaligned
+		jmp '2f'
+		1:
+		mov rax, val
+		mov [rdx], rax
+		2:
+		; ; r (ptr)
+		  r (val)
+		; rax
+		  rdx
+		  memory
+	}
+}
+
+fn cas_u64o(ptr &u64, old u64, new u64, order Ordering) bool {
+	_ = order
+	return cas_u64(ptr, old, new)
+}

@@ -4,7 +4,7 @@ import os
 import v.cmdexec
 
 fn test_import_used_only_in_veb_template_is_not_unused() {
-	root := os.join_path(os.vtmp_dir(), 'v3_template_import_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_template_import_${os.getpid()}')
 	os.mkdir_all(os.join_path(root, 'views'))!
 	os.mkdir_all(os.join_path(root, 'web', 'templates'))!
 	defer {

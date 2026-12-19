@@ -65,7 +65,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				match node.op {
 					.plus {
 						if g.width(value.typ) < 32 {
-							return g.define_promoted(g.promoted_term(value), value.typ, false)
+							return g.define_promoted(g.promoted_term(value), value.typ)
 						}
 						return value
 					}
@@ -81,8 +81,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 								literal_integer: -value.literal_integer
 							}
 						}
+						// The C backend casts a narrow negation back to its own type.
 						result := if g.width(value.typ) < 32 {
-							g.define_promoted('(bvneg ${g.promoted_term(value)})', value.typ, false)
+							g.stored_value(g.define_promoted('(bvneg ${g.promoted_term(value)})',
+								value.typ))
 						} else {
 							g.define('(bvneg ${value.term})', value.typ)
 						}
@@ -94,8 +96,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 						if value.is_literal {
 							g.check_literal_result(node, ~value.literal_integer)!
 						}
+						// The C backend casts a narrow complement back to its own type.
 						result := if g.width(value.typ) < 32 {
-							g.define_promoted('(bvnot ${g.promoted_term(value)})', value.typ, false)
+							g.stored_value(g.define_promoted('(bvnot ${g.promoted_term(value)})',
+								value.typ))
 						} else {
 							g.define('(bvnot ${value.term})', value.typ)
 						}
@@ -243,10 +247,6 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 		|| right.typ.is_float()) {
 		return g.failure(node, 'container comparisons and operators are unsupported')
 	}
-	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
-		if left.arithmetic_root { left = g.stored_value(left) }
-		if right.arithmetic_root { right = g.stored_value(right) }
-	}
 	if op in [.eq, .ne, .lt, .le, .gt, .ge] && left.typ != right.typ {
 		// The C backend compares an untyped constant expression by its exact
 		// value, so a composed literal that fits the other operand's type
@@ -342,9 +342,12 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	left_term := if narrow && op !in [.div, .mod] { g.promoted_term(left) } else { left.term }
 	right_term := if narrow && op !in [.div, .mod] { g.promoted_term(right) } else { right.term }
-	result := if narrow && typ != .boolean && op !in [.div, .mod] {
-		g.define_promoted('(${smt_op} ${left_term} ${right_term})', typ, op in [.plus, .minus,
-			.mul])
+	result := if narrow && op in [.plus, .minus, .mul] {
+		// The C backend casts narrow `+`, `-` and `*` back to their own type, so the
+		// result wraps like a stored value (#34768).
+		g.stored_value(g.define_promoted('(${smt_op} ${left_term} ${right_term})', typ))
+	} else if narrow && typ != .boolean && op !in [.div, .mod] {
+		g.define_promoted('(${smt_op} ${left_term} ${right_term})', typ)
 	} else {
 		g.define('(${smt_op} ${left_term} ${right_term})', typ)
 	}
