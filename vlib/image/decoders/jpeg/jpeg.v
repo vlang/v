@@ -2255,7 +2255,7 @@ $if windows {
 // `&stack_local` into a spawn makes V heap-escape it with no way to
 // free; the main thread frees it right after barrier_wait returns.
 fn new_barrier_counter() &u64 {
-	return &u64(unsafe { vcalloc_noscan(int(sizeof(u64))) })
+	return &u64(vcalloc_noscan(int(sizeof(u64))))
 }
 
 fn free_barrier_counter(cnt &u64) {
@@ -2824,7 +2824,7 @@ fn (mut d JpegDecoder) render() !common.Image {
 				if by1 > comp.blocks_h {
 					by1 = comp.blocks_h
 				}
-				spawn idct_worker(dptr, comp, unsafe { &planes[i][0] }, unsafe { &crops[i][0] },
+				spawn idct_worker(dptr, comp, &planes[i][0], &crops[i][0],
 					padded_ws[i], dims[2 * i], dims[2 * i + 1], by0, by1, done)
 				tasks++
 				by0 = by1
@@ -2835,7 +2835,7 @@ fn (mut d JpegDecoder) render() !common.Image {
 	} else {
 		for i in 0 .. d.ch_count {
 			comp := comps[i]
-			idct_band(dptr, comp, unsafe { &planes[i][0] }, unsafe { &crops[i][0] },
+			idct_band(dptr, comp, &planes[i][0], &crops[i][0],
 				padded_ws[i], dims[2 * i], dims[2 * i + 1], 0, comp.blocks_h)
 		}
 	}
@@ -3038,6 +3038,8 @@ fn (mut d JpegDecoder) load_jpeg() !common.Image {
 // PUBLIC API
 // ============================================================================
 
+// decode decodes a JPEG image from data, returning an error when the input
+// is not a valid JPEG.
 pub fn decode(data []u8) !common.Image {
 	if data.len < 2 || data[0] != 0xFF || data[1] != 0xD8 {
 		return error('Not a valid JPEG file (missing SOI marker)')

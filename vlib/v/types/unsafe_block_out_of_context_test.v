@@ -9,7 +9,7 @@ import v.pref
 // the block it is in. Writing a union's fields inside `unsafe {}` must still not
 // be reported as reading a union field outside `unsafe`.
 fn test_union_field_inside_unsafe_block_checked_out_of_context() {
-	path := os.join_path(os.vtmp_dir(), 'v3_union_unsafe_block_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_union_unsafe_block_${os.getpid()}.v')
 	os.write_file(path, 'module main
 struct RwCmd {
 mut:
@@ -53,7 +53,7 @@ fn main() {
 
 // The same for a cast from voidptr, which outside `unsafe` is warned about.
 fn test_voidptr_cast_inside_unsafe_block_checked_out_of_context() {
-	path := os.join_path(os.vtmp_dir(), 'v3_voidptr_cast_unsafe_block_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_voidptr_cast_unsafe_block_${os.getpid()}.v')
 	os.write_file(path, 'module main
 __global refcounts = voidptr(0)
 fn main() {
@@ -84,7 +84,7 @@ fn main() {
 // The same through a `defer`: its body stays inside the `unsafe` block that holds it,
 // while a `defer` outside of `unsafe` is still reported.
 fn test_union_field_inside_defer_in_unsafe_block_checked_out_of_context() {
-	path := os.join_path(os.vtmp_dir(), 'v3_union_unsafe_defer_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_union_unsafe_defer_${os.getpid()}.v')
 	os.write_file(path, 'module main
 union Num {
 mut:
@@ -133,7 +133,7 @@ fn main() {
 }
 
 fn test_defer_recheck_uses_lexical_unsafe_context() {
-	path := os.join_path(os.vtmp_dir(), 'v3_defer_exit_unsafe_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_defer_exit_unsafe_${os.getpid()}.v')
 	os.write_file(path, 'module main
 union DeferNum {
 mut:

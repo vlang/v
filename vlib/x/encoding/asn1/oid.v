@@ -96,7 +96,7 @@ fn ObjectIdentifier.from_bytes(src []u8) !ObjectIdentifier {
 		val, pos = decode_base128_int(src, pos)!
 		s[i] = val
 	}
-	s = unsafe { s[0..i] }
+	s = s[0..i]
 
 	oid := ObjectIdentifier{
 		value: s
@@ -149,7 +149,7 @@ fn ObjectIdentifier.decode_with_rule(bytes []u8, rule EncodingRule) !(ObjectIden
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('ObjectIdentifier: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	oid := ObjectIdentifier.from_bytes(content)!

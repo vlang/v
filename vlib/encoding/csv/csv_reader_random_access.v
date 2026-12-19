@@ -140,18 +140,28 @@ pub fn csv_reader(cfg RandomAccessReaderConfig) !&RandomAccessReader {
 			return error('ERROR: file ${cfg.file_path} not found!')
 		}
 		cr.mem_buf_type = file_csv // File buffer
+		cr.f = os.open_file(cfg.file_path, 'rb')!
+		cr.f.seek(0, .end) or {
+			cr.f.close()
+			return err
+		}
+		cr.f_len = cr.f.tell() or {
+			cr.f.close()
+			return err
+		}
+		cr.f.seek(cfg.start_index, .start) or {
+			cr.f.close()
+			return err
+		}
+		cr.index = cr.f.tell() or {
+			cr.f.close()
+			return err
+		}
 		// allocate the memory
 		unsafe {
 			cr.mem_buf = malloc(cfg.mem_buf_size)
 			cr.mem_buf_size = cfg.mem_buf_size
 		}
-		cr.f = os.open_file(cfg.file_path, 'rb')!
-
-		cr.f.seek(0, .end)!
-		cr.f_len = cr.f.tell()!
-
-		cr.f.seek(cfg.start_index, .start)!
-		cr.index = cr.f.tell()!
 
 		if cfg.end_index == -1 {
 			cr.end_index = cr.f_len
@@ -159,7 +169,11 @@ pub fn csv_reader(cfg RandomAccessReaderConfig) !&RandomAccessReader {
 
 		// check if BOM header is in the file
 		if cr.index == 0 {
-			if cr.f.read_into_ptr(cr.mem_buf, 4)! == 4 {
+			read_bytes := cr.f.read_into_ptr(cr.mem_buf, 4) or {
+				cr.dispose_csv_reader()
+				return err
+			}
+			if read_bytes == 4 {
 				unsafe {
 					if *&u8(cr.mem_buf) == 0xEF && *(&u8(cr.mem_buf) + 1) == 0xBB
 						&& *(&u8(cr.mem_buf) + 2) == 0xBF {
@@ -168,7 +182,10 @@ pub fn csv_reader(cfg RandomAccessReaderConfig) !&RandomAccessReader {
 					}
 				}
 			}
-			cr.f.seek(cfg.start_index, .start)!
+			cr.f.seek(cfg.start_index, .start) or {
+				cr.dispose_csv_reader()
+				return err
+			}
 		}
 	}
 
@@ -182,7 +199,10 @@ pub fn csv_reader(cfg RandomAccessReaderConfig) !&RandomAccessReader {
 
 	cr.create_map_csv = cfg.create_map_csv
 	if cr.create_map_csv {
-		cr.map_csv()!
+		cr.map_csv() or {
+			cr.dispose_csv_reader()
+			return err
+		}
 	}
 
 	return cr
@@ -386,62 +406,71 @@ pub fn (mut cr RandomAccessReader) get_cell(cfg GetCellConfig) !string {
 			start++
 		}
 
-		mut len := end - start
-		// println("len calc: ${len}")
-		if len <= 0 {
+		if start < 0 || end < start || end > cr.end_index
+			|| (cr.mem_buf_type == file_csv && end > cr.f_len) {
+			return error('ERROR: CSV cell range is outside the source!')
+		}
+		len := end - start
+		if len == 0 {
 			return cr.empty_cell
 		}
-
-		// fill the buffer if needed
-		if !(start >= cr.mem_buf_start && end < cr.mem_buf_end) {
-			cr.fill_buffer(start)!
+		if len > i64(max_int) - 1 {
+			return error('ERROR: CSV cell is too large to return!')
 		}
+
+		read_file_cell := cr.mem_buf_type == file_csv && len > cr.mem_buf_size
+		if read_file_cell {
+			cr.f.seek(start, .start)!
+		} else {
+			// Keep the configured file buffer as a read window, not a cell limit.
+			if !(start >= cr.mem_buf_start && end <= cr.mem_buf_end) {
+				cr.fill_buffer(start)!
+			}
+			if start < cr.mem_buf_start || end > cr.mem_buf_end {
+				return error('ERROR: CSV cell is not fully available in the read buffer!')
+			}
+		}
+
+		mut tmp_mem := unsafe { malloc_noscan(int(len + 1)) }
+		if read_file_cell {
+			read_bytes_count := cr.f.read_into_ptr(tmp_mem, int(len)) or {
+				unsafe {
+					free(tmp_mem)
+				}
+				return err
+			}
+			if read_bytes_count != int(len) {
+				unsafe {
+					free(tmp_mem)
+				}
+				return error('ERROR: CSV cell changed while it was being read!')
+			}
+		} else {
+			mem_start := unsafe { &u8(cr.mem_buf) + start - cr.start_index }
+			unsafe {
+				vmemcpy(tmp_mem, mem_start, int(len))
+			}
+		}
+
 		unsafe {
-			// execute this section only if we need to remove the quotes
-			if cr.quote_remove {
-				// println("[${start},${end}] len:${len}")
-				// remove front quote and spaces
-				mut tmp_p := &u8(cr.mem_buf) + start - cr.start_index
-				for start < end {
-					if *tmp_p == cr.quote {
-						start++
-						break
-					}
-					start++
-					tmp_p++
-				}
-				// println("after start quote filtering [${start},${end}] len:${len}")
-				// remove back quote and spaces
-				tmp_p = &u8(cr.mem_buf) + end - cr.start_index
-				for end > start {
-					if *tmp_p == cr.quote {
-						break
-					}
-					tmp_p--
-					end--
-				}
-				// println("after end quote filtering [${start},${end}] len:${len}")
-
-				len = end - start
-				// println("len calc2: ${len}")
-				if len <= 0 {
-					return cr.empty_cell
-				}
-				// println("[${start},${end}] len:${len}")
+			mut cell_start := 0
+			mut cell_end := int(len)
+			if cr.quote_remove && cell_end >= 2 && tmp_mem[cell_start] == cr.quote
+				&& tmp_mem[cell_end - 1] == cr.quote {
+				// Strip the surrounding quotes only when the cell really has them.
+				cell_start++
+				cell_end--
 			}
-
-			// create the string from the buffer
-			mut tmp_mem := malloc_noscan(int(len + 1))
-			/*
-			defer {
+			cell_len := cell_end - cell_start
+			if cell_len <= 0 {
 				free(tmp_mem)
+				return cr.empty_cell
 			}
-			*/
-			mem_start := &u8(cr.mem_buf) + start - cr.start_index
-			vmemcpy(tmp_mem, mem_start, int(len))
-			tmp_mem[len] = 0 // 0 for C string compatibility
-			ret_str := tos(tmp_mem, int(len))
-			return ret_str
+			if cell_start > 0 {
+				vmemmove(tmp_mem, &u8(tmp_mem) + cell_start, cell_len)
+			}
+			tmp_mem[cell_len] = 0 // 0 for C string compatibility
+			return tos(tmp_mem, cell_len)
 		}
 	}
 	return cr.default_cell

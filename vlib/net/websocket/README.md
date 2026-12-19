@@ -56,7 +56,23 @@ Set `ClientOpt.max_message_bytes` or `ServerOpt.max_message_bytes` to a positive
 limit for the application. A frame or fragmented message that exceeds it is
 closed with status 1009 before its payload is read.
 
+A `Server` listens on every address of its family unless `ServerOpt.host` names one:
+`websocket.new_server(.ip, 8080, '', host: '127.0.0.1')` accepts connections from the
+local machine only. The host must be an address of the server's family (`'::1'` for `.ip6`).
+
 ## Owning a client connection
+
+Each connection emits one close event. A peer's close code and reason are preserved;
+an unexpected read failure without a close frame reports 1006 (abnormal closure),
+which is never sent as a close frame.
+
+When `listen()` is running, `close()` sends the closing frame and shuts down the TCP
+socket to wake the reader. The listener then closes the descriptor, releases TLS and
+fragment state, and emits the close event. Join the listener before reconnecting or
+disposing the client. Closing a client without a running listener performs cleanup
+synchronously. Pending frame writes finish before the socket is released.
+Winsock does not wake a blocked wait when another thread shuts the socket down, so on
+Windows a plain socket reader rechecks for `close()` every 100 ms while it waits.
 
 Plain `ws://` clients and accepted server connections do not create TLS contexts.
 Only `wss://` clients allocate them, including the fresh context retained for reconnection
@@ -71,3 +87,15 @@ A custom dialer must provide any proxy tunnel itself; `proxy_url` is rejected on
 After joining all readers and writers, call `client.dispose()` to release the connection and
 TLS resources. It is safe before connecting, after a failed connection, or more than once.
 Disposal is terminal: create a new client for a later connection.
+
+## Upgrading an existing server transport
+
+After parsing and validating an HTTP upgrade request, pass its stream and
+`Sec-WebSocket-Key` to `server.handle_transport_handshake(transport, is_ssl, key)`.
+The `ServerTransport` provides `read`, `write`, and `close`. Its reads must include
+any unread bytes already buffered by the HTTP parser. A TLS adapter must
+serialize access to its TLS session while allowing pending writes to proceed.
+Its `close` method must be safe to call from another thread and wake a pending `read`.
+
+The method sends the opening response, dispatches callbacks until the connection
+ends, and closes the transport on both success and failure.

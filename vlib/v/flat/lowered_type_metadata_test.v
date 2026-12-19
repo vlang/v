@@ -15,8 +15,8 @@ fn test_lowered_type_metadata_slots_preserve_each_other_and_existing_metadata() 
 	before := node.payload
 	node.set_generated_variant_type_id(variant)
 	node.set_mut_optional_arg_view_type_id(view)
-	assert node_payload_at(before).generated_variant_type == 0
-	assert node_payload_at(before).mut_optional_arg_view_type == 0
+	assert unsafe { node_payload_at(before) }.generated_variant_type == 0
+	assert unsafe { node_payload_at(before) }.mut_optional_arg_view_type == 0
 	node.set_generic_params(['U'])
 	node.set_generic_params_and_constraints(['U'], ['dep.OtherConstraint'])
 	node.set_generic_params_and_constraint_ids(['U'], [source_type_id('dep.FinalConstraint')])

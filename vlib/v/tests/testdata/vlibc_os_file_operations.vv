@@ -1,0 +1,58 @@
+fn check_vlibc_os_files(args []string) ! {
+	assert os.is_main_thread()
+	assert os.getwd() == args[3]
+	uts := os.uname()
+	assert uts.sysname != '' && uts.machine != ''
+	path := args[0]
+	missing := args[1]
+	link := args[2]
+	mut bytes := []u8{len: 65537, init: u8(index % 251)}
+	assert !os.exists(link)
+	os.write_bytes(path, bytes)!
+	assert os.exists(path) && os.exists(link)
+	assert os.readlink(link)! == path
+	second_link := path + '.second'
+	os.symlink(path, second_link)!
+	assert os.readlink(second_link)! == path
+	os.rm(second_link)!
+	assert !os.exists(missing)
+	assert os.read_bytes(path)! == bytes
+	link_stat := os.stat(link)!
+	assert link_stat.inode == os.stat(path)!.inode, 'stat did not follow the link'
+	assert link_stat.dev == os.lstat(link)!.dev
+	assert link_stat.dev != 0 && link_stat.ctime > 0
+	assert os.lstat(link)!.mode & 0o170000 == 0o120000, 'lstat did not see the link itself'
+	assert link_stat.mode & 0o170000 == 0o100000, 'stat did not see the regular file'
+	assert os.read_file(path)!.bytes() == bytes
+	mut opened := os.open_file(path, 'r')!
+	opened.close()
+	mut created := os.open_file(path + '.created', 'w', 0o640)!
+	created.write_string('created')!
+	created.close()
+	assert os.read_file(path + '.created')! == 'created'
+	os.rm(path + '.created')!
+	binary := [u8(97), 0, 98].bytestr()
+	os.write_file(path, binary)!
+	assert os.read_file(path)! == binary
+	os.write_file(path, '')!
+	assert os.read_file(path)! == ''
+	assert os.read_bytes(path)!.len == 0
+	mut pipe_fds := os.pipe()!
+	os.fd_write(pipe_fds.write_fd, 'fd pipe ok')
+	assert os.fd_close(pipe_fds.write_fd) == 0
+	pipe_data, pipe_count := os.fd_read(pipe_fds.read_fd, 64)
+	assert os.fd_close(pipe_fds.read_fd) == 0
+	assert pipe_data == 'fd pipe ok' && pipe_count == 10
+	mut write_failed := false
+	os.write_file(missing + '/child', 'x') or {
+		assert err.code() == 2
+		write_failed = true
+	}
+	assert write_failed
+	os.read_file(missing) or {
+		assert err.code() == 2
+		println('file operations ok')
+		return
+	}
+	assert false, 'missing file read unexpectedly succeeded'
+}

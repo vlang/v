@@ -379,7 +379,7 @@ fn (mut c H2ServerConn) serve(mut handler Handler) ! {
 }
 
 fn (mut c H2ServerConn) should_track_idle_read() bool {
-	return c.idle_handle > 0 && c.idle_conns != unsafe { nil }
+	return c.idle_handle > 0 && c.idle_conns != nil
 }
 
 fn (mut c H2ServerConn) read_client_preface() ! {

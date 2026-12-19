@@ -6,9 +6,11 @@ import os
 import v.astquery
 import v.skills
 
-// The tests below exercise the tool handlers in process. They deliberately avoid
+// The tests below exercise the tool handlers in process. Most of them avoid
 // `v_check`, `v_run`, `v_test_run` and `v_doctor`: those start the compiler, and
-// a test that shells out would test the sandbox as much as the code.
+// a test that shells out tests the sandbox as much as the code. The few that do
+// run the compiler check what only a real run shows, like how `v_check` counts a
+// `builder error`.
 
 const test_root = os.join_path(os.vtmp_dir(), 'v_vmcp_test_${os.getpid()}')
 
@@ -114,7 +116,9 @@ fn mcp_text_of(json_text string) string {
 
 fn test_every_tool_is_named_and_described() {
 	mut names := []string{}
-	for spec in tool_specs() {
+	// Include the optional VLS tool, so it is validated whether or not `vls`
+	// is installed on this host.
+	for spec in tool_specs_for(true) {
 		assert spec.tool.name != '', 'a tool has no name'
 		assert spec.tool.description.trim_space() != '', '${spec.tool.name} has no description'
 		assert spec.tool.input_schema != '', '${spec.tool.name} has no input schema'
@@ -125,26 +129,37 @@ fn test_every_tool_is_named_and_described() {
 	// Every documented tool is present. A name here that no tool implements is a
 	// gap in the catalogue; a tool here that this list omits is a silent addition.
 	for expected in ['v_project_info', 'v_modules', 'v_files', 'v_ast', 'v_symbols', 'v_symbol_at',
-		'v_references', 'v_stdlib_doc', 'v_check', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills',
-		'v_run', 'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
+		'v_references', 'v_stdlib_doc', 'v_check', 'v_verify', 'v_build', 'v_fmt_check', 'v_vet',
+		'v_affected', 'v_repo_brief', 'v_test_run', 'v_doctor', 'v_veb_routes', 'v_skills', 'v_run',
+		'v_eval', 'v_edit_replace', 'v_rename_symbol', 'v_format'] {
 		assert expected in names, '${expected} is missing from the catalogue'
 	}
 }
 
 // Limit the unencoded catalogue strings separately from the complete response.
 // These are UTF-8 byte budgets, not model-specific token counts.
-const max_catalogue_content_bytes = 12000
+const max_catalogue_content_bytes = 14000
 
-// The current writable/read-only responses are 12,580/9,763 bytes including LF.
-// A 13,000-byte ceiling leaves 420 bytes of headroom for serialized metadata.
-const max_tools_list_response_bytes = 13000
+const max_tools_list_response_bytes = 17000
 
+// The optional `v_vls` tool, registered only when `vls` is installed, has its
+// own small allowance on top of the budgets above. The budgets themselves are
+// measured without it, so an installed VLS does not change what they check.
+const max_vls_catalogue_content_bytes = 400
+const max_vls_tools_list_response_bytes = 500
+
+// Both catalogue shapes are measured: the budget holds whether or not `vls` is
+// installed, independent of this host.
 fn test_tool_catalogue_stays_within_content_byte_budget() {
-	mut total := 0
-	for spec in tool_specs() {
-		total += spec.tool.name.len + spec.tool.description.len + spec.tool.input_schema.len
+	for with_vls in [false, true] {
+		mut total := 0
+		for spec in tool_specs_for(with_vls) {
+			total += spec.tool.name.len + spec.tool.description.len + spec.tool.input_schema.len
+		}
+		allowance := if with_vls { max_vls_catalogue_content_bytes } else { 0 }
+		budget := max_catalogue_content_bytes + allowance
+		assert total < budget, 'catalogue content (with_vls: ${with_vls}) is ${total} bytes, over the ${budget} byte budget'
 	}
-	assert total < max_catalogue_content_bytes, 'catalogue content is ${total} bytes, over the ${max_catalogue_content_bytes} byte budget'
 }
 
 // The catalogue is the whole public surface: `--read-only` drops exactly the
@@ -152,7 +167,7 @@ fn test_tool_catalogue_stays_within_content_byte_budget() {
 fn test_read_only_keeps_only_the_safe_tools() {
 	read_only := new_workspace(@VEXEROOT, probe_root()!, true)
 	mut kept := []string{}
-	for spec in tool_specs() {
+	for spec in tool_specs_for(true) {
 		if !read_only.read_only || spec.read_only() {
 			kept << spec.tool.name
 		}
@@ -164,8 +179,8 @@ fn test_read_only_keeps_only_the_safe_tools() {
 		assert name !in kept, '${name} is a writing tool'
 	}
 	// Every read-only tool survives.
-	for name in ['v_project_info', 'v_symbols', 'v_ast', 'v_references', 'v_check', 'v_skills',
-		'v_eval'] {
+	for name in ['v_project_info', 'v_symbols', 'v_ast', 'v_references', 'v_check', 'v_verify',
+		'v_skills', 'v_eval', 'v_vls'] {
 		assert name in kept, '${name} should be available in read-only mode'
 	}
 }
@@ -418,7 +433,7 @@ fn test_check_json_pages_diagnostics_but_keeps_totals() {
 		exit_code: 1
 		command:   'v -check a.v'
 	}
-	answer := check_json(ws, probe_path('main.v'), run, items, 2)
+	answer := check_json(ws, probe_path('main.v'), run, items, '', 2)
 	flat := replace_all(answer, '\t', '')
 	// Counts describe all three; only the array is paged.
 	assert field(flat, 'error_count') == '2', answer
@@ -495,6 +510,20 @@ fn test_run_result_without_diagnostics_or_started_child() {
 	assert 'exit_code' !in not_started
 	assert 'ok' !in not_started
 	assert 'error_count' !in not_started
+}
+
+fn test_run_result_keeps_application_logs_out_of_the_diagnostic_counts() {
+	ws := probe_workspace()
+	output := '{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n'
+	answer := run_result_json(ws, probe_path('main.v'), CompilerRun{
+		output: output
+	}, 10)
+	parsed := json.decode[map[string]json.Any](answer) or { panic(err) }
+	assert parsed['ok']!.bool()
+	assert parsed['error_count']!.int() == 0
+	assert parsed['warning_count']!.int() == 0
+	assert 'diagnostics' !in parsed
+	assert parsed['output']!.str() == output.trim_space()
 }
 
 fn test_module_path_prefers_the_project_over_an_installed_module() {
@@ -600,7 +629,7 @@ fn test_a_run_that_never_started_says_so_instead_of_reporting_an_exit_code() {
 		command:      'v check main.v'
 		launch_error: 'exec failed (SetHandleInformation): The handle is invalid.'
 	}
-	answer := check_json(ws, probe_path('main.v'), run, [], 0)
+	answer := check_json(ws, probe_path('main.v'), run, [], '', 0)
 	assert answer.contains('"started":\tfalse'), answer
 	assert answer.contains('could not be started'), answer
 	// An `error_count` of zero next to a non-zero exit code would read as a clean
@@ -619,7 +648,7 @@ fn test_a_run_that_did_start_reports_its_exit_code() {
 		path: 'main.v'
 		line: 1
 		kind: 'error'
-	}], 0)
+	}], '', 0)
 	assert answer.contains('"started":\ttrue'), answer
 	assert answer.contains('"exit_code":\t1'), answer
 	assert answer.contains('"error_count":\t1'), answer
@@ -706,6 +735,16 @@ fn test_skills_lists_the_catalog_and_the_install_state() {
 	assert answer.contains('"out_of_date"'), answer
 	assert answer.contains('"in_project"'), answer
 	assert answer.contains('"in_global"'), answer
+}
+
+fn test_bundled_skills_are_published_as_resources() {
+	// register_resources registers every bundled skill through the Skills
+	// extension; a collision, a bad SKILL.md frontmatter or an unreadable file
+	// would fail here. The mcp module's own tests cover the served wire shape.
+	ws := probe_workspace()
+	mut server := mcp.new_server(server_config(ws))
+	register_resources(mut server, ws) or { panic(err) }
+	assert skills.catalog(ws.vroot).len > 0
 }
 
 fn test_eval_runs_a_snippet() {
@@ -1062,6 +1101,173 @@ fn test_parse_diagnostics_ignores_a_line_that_is_not_a_diagnostic() {
 	assert items.len == 0, items.len.str()
 }
 
+fn test_read_check_output_reads_json_diagnostics() {
+	output := '{"file":"a.v","line":2,"col":9,"end_line":2,"end_col":12,"severity":"error",' +
+		'"message":"cannot use `string` as type `int` in return argument","details":"one\\ntwo",' +
+		'"called_from":[{"file":"b.v","line":7,"col":3}]}\n' +
+		'{"severity":"error","label":"builder error","message":"redefinition of function `main`"}\n' +
+		'{"file":"c.v","line":1,"col":8,"end_line":1,"end_col":17,"severity":"warning","message":"unused"}\n'
+	items, unclaimed := read_check_output(output)
+	assert unclaimed == '', unclaimed
+	assert items.len == 3, items.len.str()
+	assert items[0].path == 'a.v' && items[0].line == 2 && items[0].column == 9, '${items[0]}'
+	assert items[0].end_line == 2 && items[0].end_column == 12, '${items[0]}'
+	assert items[0].kind == 'error' && items[0].label == '', '${items[0]}'
+	assert items[0].details == 'one\ntwo', items[0].details
+	assert items[0].called_from == [CallSite{
+		path:   'b.v'
+		line:   7
+		column: 3
+	}], '${items[0].called_from}'
+	// A message without a position is still a record, and still an error.
+	assert !items[1].parsed(), '${items[1]}'
+	assert items[1].label == 'builder error', items[1].label
+	assert items[2].kind == 'warning', items[2].kind
+	assert count_errors(items) == 2
+	assert count_by_kind(items, 'warning') == 1
+}
+
+fn test_read_check_output_keeps_the_text_the_json_does_not_cover() {
+	output := 'Compiler output from the default V compiler:\n' +
+		'{"file":"a.v","line":1,"col":1,"end_line":1,"end_col":2,"severity":"error","message":"first"}\n' +
+		"builder error: c.v doesn't exist\n" +
+		'b.v:3:4: error: second\n    3 |     x\n      |     ^\n' +
+		'{"severity":"notice","message":"third"}\n' + '{"not":"a diagnostic"}\n'
+	items, unclaimed := read_check_output(output)
+	// The records keep the order the compiler printed them in.
+	assert items.map(it.message) == ['first', 'second', 'third'], '${items.map(it.message)}'
+	assert items[1].path == 'b.v' && items[1].line == 3, '${items[1]}'
+	// The lines after a text diagnostic are its source context, as in text mode.
+	assert items[1].raw.contains('|     x'), items[1].raw
+	assert count_errors(items) == 2
+	assert unclaimed.contains('Compiler output from the default V compiler:'), unclaimed
+	assert unclaimed.contains("builder error: c.v doesn't exist"), unclaimed
+	assert unclaimed.contains('{"not":"a diagnostic"}'), unclaimed
+	assert !unclaimed.contains('second'), unclaimed
+}
+
+fn test_read_check_output_of_a_clean_check_is_empty() {
+	items, unclaimed := read_check_output('')
+	assert items.len == 0
+	assert unclaimed == ''
+}
+
+fn test_diagnostic_json_adds_the_span_and_details_only_when_known() {
+	rendered := Diagnostic{
+		path:        'a.v'
+		line:        2
+		column:      9
+		end_line:    2
+		end_column:  12
+		kind:        'error'
+		label:       'builder error'
+		message:     'boom'
+		details:     'why'
+		called_from: [CallSite{
+			path:   'b.v'
+			line:   7
+			column: 3
+		}]
+	}.to_json()
+	parsed := json.decode[map[string]json.Any](rendered) or { panic('the diagnostic did not render') }
+	assert (parsed['end_line'] or { json.Any(0) }).int() == 2, rendered
+	assert (parsed['end_column'] or { json.Any(0) }).int() == 12, rendered
+	assert parsed['label']!.str() == 'builder error', rendered
+	assert parsed['details']!.str() == 'why', rendered
+	sites := (parsed['called_from'] or { json.Any([]json.Any{}) }).as_array()
+	assert sites.len == 1, rendered
+	site := sites[0].as_map()
+	assert site['path']!.str() == 'b.v', rendered
+	assert (site['line'] or { json.Any(0) }).int() == 7, rendered
+	assert (site['column'] or { json.Any(0) }).int() == 3, rendered
+	plain := Diagnostic{
+		path:    'a.v'
+		line:    1
+		column:  1
+		kind:    'error'
+		message: 'boom'
+	}.to_json()
+	for key in ['end_line', 'end_column', 'label', 'details', 'called_from', 'raw'] {
+		assert !plain.contains('"${key}"'), plain
+	}
+}
+
+fn test_check_json_shows_the_output_no_diagnostic_claimed() {
+	ws := probe_workspace()
+	run := CompilerRun{
+		exit_code: 1
+		command:   'v -json-errors -check main.v'
+	}
+	answer := check_json(ws, probe_path('main.v'), run, [], 'V panic: boom', 0)
+	assert field(replace_all(answer, '\t', ''), 'output') == 'V panic: boom', answer
+	clean := check_json(ws, probe_path('main.v'), CompilerRun{
+		command: 'v -json-errors -check main.v'
+	}, [], '', 0)
+	assert !clean.contains('"output"'), clean
+}
+
+fn test_check_counts_a_builder_error_and_reports_its_span() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.root, 'missing_import.v'),
+		'module main\n\nimport no_such_module_for_vmcp\n')!
+	answer := call_tool_on(ws, 'v_check', '{"path": "missing_import.v"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '1', answer
+	// The text form says `builder error:`, which is no known kind; the JSON form
+	// says `severity: error`, so the failed check is no longer counted as clean.
+	assert field(flat, 'error_count') == '1', answer
+	assert answer.contains('"label":\t"builder error"'), answer
+	assert answer.contains('"end_column":'), answer
+	assert !answer.contains('"raw"'), answer
+}
+
+fn test_check_reports_a_warning_without_counting_an_error() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.root, 'unused.v'),
+		'module main\n\nfn unused_local() {\n\tx := 1\n}\n')!
+	answer := call_tool_on(ws, 'v_check', '{"path": "unused.v"}')
+	flat := replace_all(answer, '\t', '')
+	assert field(flat, 'exit_code') == '0', answer
+	assert field(flat, 'error_count') == '0', answer
+	assert field(flat, 'warning_count') == '1', answer
+	assert answer.contains('unused variable'), answer
+	assert !answer.contains('"output"'), answer
+}
+
+// A program printing JSON is not a compiler diagnostic. The compiler's agent
+// envelope (a supported severity, a message and an error_code) is what
+// separates the two; without it a successful
+// `println('{"message":"ready"}')` became a fabricated error.
+fn test_parse_diagnostics_does_not_read_application_json_as_a_diagnostic() {
+	items := parse_diagnostics('{"message":"ready"}\n')
+	assert items.len == 0, items.len.str()
+	assert count_errors(items) == 0
+	// An ordinary application log carries severity and message too.
+	logged := parse_diagnostics('{"severity":"error","message":"database unavailable"}\n{"severity":"warning","message":"retrying"}\n')
+	assert logged.len == 0, logged.len.str()
+	assert count_errors(logged) == 0
+	// A real compiler diagnostic, including one without a position, is kept.
+	located := parse_diagnostics('{"file":"main.v","line":2,"col":5,"severity":"error","message":"boom","error_code":"E_ERROR"}\n')
+	assert located.len == 1, located.len.str()
+	assert located[0].kind == 'error'
+	assert located[0].message == 'boom'
+	assert located[0].error_code == 'E_ERROR'
+	without_position := parse_diagnostics('{"severity":"warning","message":"careful","error_code":"E_WARNING"}\n')
+	assert without_position.len == 1, without_position.len.str()
+	assert without_position[0].kind == 'warning'
+	assert !without_position[0].parsed()
+}
+
+// The agent envelope is opt-in for the tools that parse diagnostics. Adding it
+// to every compiler invocation makes a PATH-resolved utility receive a flag it
+// does not understand.
+fn test_run_compiler_does_not_add_the_agent_flag_to_every_invocation() {
+	ws := Workspace{ compiler: @VEXE, root: os.real_path(probe_root()!) }
+	run := run_compiler(&ws, ['version'])
+	assert run.command.contains('version'), run.command
+	assert !run.command.contains('-agent-errors'), run.command
+}
+
 fn test_diagnostic_json_carries_the_fields_a_reader_needs() {
 	parsed := json.decode[map[string]json.Any](Diagnostic{
 		path:    'main.v'
@@ -1177,52 +1383,104 @@ struct WireToolListResponse {
 	result WireToolList
 }
 
+// Exercise the real launcher and server without spending the wire tests'
+// timeout on optimizing and linking a cold tool build.
+fn wire_server_args(root string, read_only bool) []string {
+	mut args := ['-no-prod-options', 'mcp', 'serve', '--root', root]
+	if read_only { args << '--read-only' }
+	return args
+}
+
+// write_stub_vls writes an executable `vls` stand-in under `root`, so the wire
+// test can list the catalogue with VLS present on any host.
+fn write_stub_vls(root string) !string {
+	dir := os.join_path(root, 'stub_vls_bin')
+	os.mkdir_all(dir)!
+	name := $if windows { 'vls.exe' } $else { 'vls' }
+	path := os.join_path(dir, name)
+	// Only the file's presence and executable bit matter: listing never runs it.
+	os.write_file(path, '#!/bin/sh\nexit 1\n')!
+	os.chmod(path, 0o755)!
+	return path
+}
+
+// wire_server_env returns the server environment with VLS detection pinned:
+// VLS_PATH is `vls_path`, and PATH entries holding a `vls` are dropped, so an
+// installed VLS on this host does not change what the test measures.
+fn wire_server_env(vls_path string) map[string]string {
+	mut env := os.environ()
+	env.delete('VLS_PATH')
+	if vls_path != '' {
+		env['VLS_PATH'] = vls_path
+	}
+	for key in ['PATH', 'Path'] {
+		value := env[key] or { continue }
+		mut kept := []string{}
+		for dir in value.split(os.path_delimiter) {
+			if dir != '' && (is_vls_binary(os.join_path(dir, 'vls'))
+				|| is_vls_binary(os.join_path(dir, 'vls.exe'))) {
+				continue
+			}
+			kept << dir
+		}
+		env[key] = kept.join(os.path_delimiter)
+	}
+	return env
+}
+
 fn test_tools_list_wire_schemas_are_valid_in_both_modes() {
 	root := probe_root()!
 	input := os.join_path(root, 'mcp_requests.jsonl')
 	os.write_file(input, '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"${mcp.protocol_version}","capabilities":{},"clientInfo":{"name":"schema-test","version":"1"}}}\n' +
 		'{"jsonrpc":"2.0","method":"notifications/initialized"}\n' +
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n')!
-	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
-		mut process := os.new_process(@VEXE)
-		process.set_args(args)
-		process.set_redirect_stdio()
-		process.set_stdin_path(input)
-		process.run()
-		output := process.stdout_slurp()
-		errors := process.stderr_slurp()
-		process.wait()
-		assert process.code == 0, errors
-		process.close()
-		mut listed := false
-		assert output.ends_with('\n'), output
-		for line in output.split('\n') {
-			if line == '' { continue }
-			response := json.decode[WireToolListResponse](line, strict: true)!
-			if response.id != 2 { continue }
-			listed = true
-			response_bytes := line.len + 1 // Include the stdio framing LF.
-			assert response_bytes <= max_tools_list_response_bytes, 'tools/list response is ${response_bytes} bytes, over the ${max_tools_list_response_bytes} byte budget'
-			raw_response := json.decode[map[string]json.Any](line, strict: true)!
-			raw_result := raw_response['result']!.as_map()
-			for raw_tool in raw_result['tools']!.as_array() {
-				properties := raw_tool.as_map()
-				assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
-			}
-			expected := if read_only { 15 } else { 18 }
-			assert response.result.tools.len == expected, line
-			for tool in response.result.tools {
-				schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
-				assert schema_type.str() == 'object', tool.name
-				assert 'properties' in tool.input_schema, tool.name
-				if read_only {
-					assert tool.name !in ['v_edit_replace', 'v_rename_symbol', 'v_format']
+	stub_vls := write_stub_vls(root)!
+	for with_vls in [false, true] {
+		for read_only in [false, true] {
+			mut process := os.new_process(@VEXE)
+			process.set_args(wire_server_args(root, read_only))
+			process.set_environment(wire_server_env(if with_vls { stub_vls } else { '' }))
+			process.set_redirect_stdio()
+			process.set_stdin_path(input)
+			process.run()
+			output := process.stdout_slurp()
+			errors := process.stderr_slurp()
+			process.wait()
+			assert process.code == 0, errors
+			process.close()
+			mut listed := false
+			assert output.ends_with('\n'), output
+			for line in output.split('\n') {
+				if line == '' { continue }
+				response := json.decode[WireToolListResponse](line, strict: true)!
+				if response.id != 2 { continue }
+				listed = true
+				response_bytes := line.len + 1 // Include the stdio framing LF.
+				allowance := if with_vls { max_vls_tools_list_response_bytes } else { 0 }
+				budget := max_tools_list_response_bytes + allowance
+				assert response_bytes <= budget, 'tools/list response (with_vls: ${with_vls}, read_only: ${read_only}) is ${response_bytes} bytes, over the ${budget} byte budget'
+				raw_response := json.decode[map[string]json.Any](line, strict: true)!
+				raw_result := raw_response['result']!.as_map()
+				for raw_tool in raw_result['tools']!.as_array() {
+					properties := raw_tool.as_map()
+					assert 'title' !in properties, 'tools/list must omit the redundant title for ${properties['name']!.str()}'
+				}
+				expected := (if read_only { 21 } else { 24 }) + (if with_vls { 1 } else { 0 })
+				assert response.result.tools.len == expected, line
+				for tool in response.result.tools {
+					schema_type := tool.input_schema['type'] or { panic('missing schema type for ${tool.name}') }
+					assert schema_type.str() == 'object', tool.name
+					assert 'properties' in tool.input_schema, tool.name
+					if read_only {
+						assert tool.name !in ['v_edit_replace', 'v_rename_symbol', 'v_format']
+					}
+					if !with_vls {
+						assert tool.name != 'v_vls', 'v_vls is listed without a vls binary'
+					}
 				}
 			}
+			assert listed, output
 		}
-		assert listed, output
 	}
 }
 
@@ -1284,10 +1542,8 @@ fn test_oversized_ast_wire_result_is_bounded_valid_json_in_both_modes() {
 		'{"jsonrpc":"2.0","id":2,"method":"tools/list"}\n' +
 		'{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"v_ast","arguments":{"path":"large.v"}}}\n')!
 	for read_only in [false, true] {
-		mut args := ['mcp', 'serve', '--root', root]
-		if read_only { args << '--read-only' }
 		mut process := os.new_process(@VEXE)
-		process.set_args(args)
+		process.set_args(wire_server_args(root, read_only))
 		process.set_redirect_stdio()
 		process.set_stdin_path(input)
 		process.run()
@@ -1458,6 +1714,16 @@ fn test_claude_style_clients_take_a_command_string_and_args() {
 	claude := find_harness('claude-code') or { panic('claude-code is missing') }
 	entry := claude.entry('C:\\v\\v.exe', ['mcp', 'serve'])
 	assert entry.contains('"command": "C:\\\\v\\\\v.exe"'), entry
+	assert entry.contains('"args": ["mcp", "serve"]'), entry
+}
+
+fn test_antigravity_uses_its_own_mcp_config_files() {
+	h := find_harness('antigravity') or { panic('antigravity is missing') }
+	assert h.key == 'mcpServers'
+	assert h.user.replace('\\', '/').ends_with('.gemini/config/mcp_config.json'), h.user
+	assert h.path_for('/work', true).replace('\\', '/').ends_with('/work/.agents/mcp_config.json')
+	entry := h.entry('/usr/bin/v', ['mcp', 'serve'])
+	assert entry.contains('"command": "/usr/bin/v"'), entry
 	assert entry.contains('"args": ["mcp", "serve"]'), entry
 }
 
@@ -1992,7 +2258,7 @@ fn test_a_project_install_creates_the_file_for_every_client_that_has_one() {
 		assert has_entry(read_config(path), h.key, server_id), '${h.name}: ' + read_config(path)
 		seen++
 	}
-	assert seen == 5, 'expected five clients with a project file, got ${seen}'
+	assert seen == 6, 'expected six clients with a project file, got ${seen}'
 }
 
 fn test_opencode_uses_the_root_project_file_unless_another_already_exists() {
@@ -2354,4 +2620,272 @@ fn test_server_exe_resolves_the_selected_symlink() {
 		os.rm(executable) or {}
 	}
 	assert server_exe_for(link, @VEXE, false) == os.real_path(executable)
+}
+
+fn test_agent_diagnostic_preserves_span_and_call_sites_in_mixed_output() {
+	log := '{"severity":"error","message":"offline","error_code":"DB_TIMEOUT"}'
+	diagnostic := '{"severity":"error","message":"bad type","error_code":"E_CHECK_UNKNOWN_TYPE","file":"main.v","line":2,"col":5,"end_line":2,"end_col":8,"details":"in template","called_from":[{"file":"view.v","line":4,"col":2}]}'
+	other_log := '{"severity":"error","message":"offline","error_code":"E_NETWORK"}'
+	items := parse_diagnostics(log + '\n' + other_log + '\n' + diagnostic)
+	assert items.len == 1
+	assert items[0].end_column == 8
+	assert items[0].details == 'in template'
+	assert items[0].called_from.len == 1
+	assert items[0].called_from[0].path == 'view.v'
+}
+
+fn test_repo_brief_lists_the_probe_project() {
+	answer := call_tool('v_repo_brief', '{}')
+	assert answer.contains('main.v'), answer
+	assert answer.contains('probe'), answer
+	assert answer.contains('"totals_partial"'), answer
+	assert answer.contains('"truncated":\tfalse') || answer.contains('"truncated": false'), answer
+}
+
+fn test_repo_brief_reports_a_missing_directory() {
+	answer := call_tool('v_repo_brief', '{"path":"no_such_dir"}')
+	assert answer.contains('error'), answer
+}
+
+fn test_affected_with_an_explicit_test_path_returns_it() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"main_test.v"}')
+	assert answer.contains('main_test.v'), answer
+	assert answer.contains('"count"'), answer
+}
+
+fn test_affected_expands_a_directory_seed() {
+	ws := probe_workspace()
+	os.write_file(os.join_path(ws.project_root, 'main_test.v'), 'module main\nfn test_probe() {\n\tassert true\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"."}')
+	assert answer.contains('main_test.v'), answer
+}
+
+fn test_affected_follows_block_imports_to_other_directories() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'mymod'))!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod.v'), "module mymod\npub fn hello() string {\n\treturn 'hi'\n}\n")!
+	os.write_file(os.join_path(ws.project_root, 'mymod', 'mymod_test.v'), "module mymod\nfn test_hello() {\n\tassert hello() == 'hi'\n}\n")!
+	os.mkdir_all(os.join_path(ws.project_root, 'other'))!
+	os.write_file(os.join_path(ws.project_root, 'other', 'other_test.v'), "module other\n\nimport (\n\tmymod\n)\n\nfn test_uses_mymod() {\n\tassert mymod.hello() == 'hi'\n}\n")!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"mymod/mymod.v"}')
+	// Same-module test, found through its directory.
+	assert answer.contains('mymod_test.v'), answer
+	// Cross-directory test, found through the parenthesised import block.
+	assert answer.contains('other_test.v'), answer
+}
+
+fn test_affected_without_git_explains_itself() {
+	// The probe fixture is not a git checkout, so the worktree default cannot work.
+	answer := call_tool('v_affected', '{}')
+	assert answer.contains('error'), answer
+	assert answer.contains('git'), answer
+}
+
+fn test_affected_includes_same_module_tests_of_transitively_reached_modules() {
+	ws := probe_workspace()
+	os.mkdir_all(os.join_path(ws.project_root, 'dep'))!
+	os.write_file(os.join_path(ws.project_root, 'dep', 'dep.v'), 'module dep\npub fn value() int {\n\treturn 1\n}\n')!
+	os.mkdir_all(os.join_path(ws.project_root, 'consumer'))!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer.v'), 'module consumer\nimport dep\npub fn value() int {\n\treturn dep.value()\n}\n')!
+	os.write_file(os.join_path(ws.project_root, 'consumer', 'consumer_test.v'), 'module consumer\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	answer := call_tool_on(ws, 'v_affected', '{"path":"dep/dep.v"}')
+	// consumer_test.v imports nothing, but its module is reached through
+	// consumer.v, so the change can break it.
+	assert answer.contains('consumer/consumer_test.v'), answer
+	assert answer.contains('"count": 1') || answer.contains('"count":\t1'), answer
+}
+
+// git_affected_root creates an isolated git checkout for worktree-default
+// `v_affected` tests. Each caller uses its own directory so parallel cases
+// cannot share state.
+fn git_affected_root(name string) string {
+	root := os.join_path(os.vtmp_dir(), 'v_vmcp_affected_${name}_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	os.write_file(os.join_path(root, 'v.mod'), sample_manifest) or { panic(err) }
+	assert os.exec(['git', '-C', root, 'init']).exit_code == 0
+	os.exec(['git', '-C', root, 'config', 'user.email', 'test@example.com'])
+	os.exec(['git', '-C', root, 'config', 'user.name', 'Test'])
+	return os.real_path(root)
+}
+
+fn git_commit_all(root string) {
+	assert os.exec(['git', '-C', root, 'add', '-A']).exit_code == 0
+	commit := os.exec(['git', '-C', root, 'commit', '-m', 'fixture'])
+	assert commit.exit_code == 0, commit.output
+}
+
+fn test_affected_keeps_deleted_sources_in_the_seeds() {
+	root := git_affected_root('deleted')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'library.v'), 'module main\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'library_test.v'), 'module main\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	git_commit_all(root)
+	os.rm(os.join_path(root, 'library.v'))!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// The remaining test depends on the removed function and must run, even
+	// though its worktree file is gone.
+	assert answer.contains('library_test.v'), answer
+	assert answer.contains('library.v'), answer
+}
+
+fn test_affected_expands_new_untracked_directories() {
+	root := git_affected_root('untracked')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	os.write_file(os.join_path(root, 'main.v'), 'module main\nfn main() {}\n')!
+	git_commit_all(root)
+	os.mkdir_all(os.join_path(root, 'fresh'))!
+	os.write_file(os.join_path(root, 'fresh', 'fresh.v'), 'module fresh\npub fn value() int {\n\treturn 1\n}\n')!
+	os.write_file(os.join_path(root, 'fresh', 'fresh_test.v'), 'module fresh\nfn test_value() {\n\tassert value() == 1\n}\n')!
+	ws := new_workspace(@VEXEROOT, root, false)
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	// `git status --porcelain` collapses `fresh/` to one directory entry;
+	// the tool must still report the files inside it.
+	assert answer.contains('fresh/fresh_test.v') || answer.contains('fresh_test.v'), answer
+}
+
+fn test_changed_path_from_status_unquotes_quoted_paths() {
+	assert changed_path_from_status('?? "fresh file.v"') == 'fresh file.v'
+	assert changed_path_from_status(' M "a\\"b.v"') == 'a"b.v'
+	assert changed_path_from_status('R  old.v -> "new file.v"') == 'new file.v'
+}
+
+fn test_affected_tracks_deleted_modules_by_exact_directory() {
+	root := git_affected_root('deleted_module')
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for dir in ['foo', 'bar', 'foobar'] {
+		os.mkdir_all(os.join_path(root, dir))!
+	}
+	source := os.join_path(root, 'foo', 'foo.v')
+	os.write_file(source, 'module foo\n')!
+	os.write_file(os.join_path(root, 'bar', 'bar_test.v'), 'module bar\nimport foo\n')!
+	os.write_file(os.join_path(root, 'foobar', 'foobar.v'), 'module foobar\n')!
+	git_commit_all(root)
+	ws := new_workspace(@VEXEROOT, root, false)
+	unrelated := call_tool_on(ws, 'v_affected', '{"path":"foobar/foobar.v"}')
+	assert !unrelated.contains('bar_test.v'), unrelated
+	os.rm(source)!
+	os.rmdir(os.dir(source))!
+	answer := call_tool_on(ws, 'v_affected', '{}')
+	assert answer.contains('bar_test.v'), answer
+	bad := call_tool_on(ws, 'v_affected', '{"base":"unknown-commit"}')
+	assert bad.contains('Could not determine changes'), bad
+}
+
+// verify_spec returns the catalogue entry for `v_verify`.
+fn verify_spec() ToolSpec {
+	for spec in tool_specs() {
+		if spec.tool.name == 'v_verify' {
+			return spec
+		}
+	}
+	panic('v_verify is not in the catalogue')
+}
+
+// solver_path returns an installed Z3, or an empty string.
+//
+// A proof needs a real solver, so the proof test is skipped rather than failed
+// on a machine that has none. The environment override comes first, matching the
+// verifier's own lookup.
+fn solver_path() string {
+	if solver := os.getenv_opt('Z3_EXE') {
+		if os.is_file(solver) {
+			return solver
+		}
+	}
+	return os.find_abs_path_of_executable('z3') or { '' }
+}
+
+fn test_v_verify_is_read_only() {
+	assert verify_spec().read_only()
+}
+
+fn test_v_verify_requires_a_path() {
+	answer := call_tool('v_verify', '{}')
+	assert answer.contains('`path` is required'), answer
+}
+
+fn test_v_verify_rejects_a_missing_path() {
+	answer := call_tool('v_verify', '{"path": "missing.v"}')
+	assert answer.contains('does not exist'), answer
+}
+
+fn test_v_verify_rejects_client_executables() {
+	ws := probe_workspace()
+	os.write_file(probe_path('contract.v'), 'module main\n\nfn add(a int, b int) int {\n\treturn a + b\n}\n')!
+	answer := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver": "no-such-solver"}')
+	assert answer.contains('solver executables must be configured on the server'), answer
+	invalid := call_tool_on(ws, 'v_verify', '{"path": "contract.v", "solver_kind": "other"}')
+	assert invalid.contains('solver_kind must be z3 or cvc5'), invalid
+}
+
+fn test_v_verify_proves_a_contract_with_a_solver() {
+	solver := solver_path()
+	if solver == '' {
+		eprintln('skipping v_verify proof: no Z3 (set Z3_EXE or put z3 on PATH)')
+		return
+	}
+	ws := probe_workspace()
+	contract := 'module main\n\n' + 'fn successor(x int) int\n' + '\trequires\n\t\tx >= 0\n\t\tx < 100\n' +
+		'\tensures\n\t\tresult == x + 1\n' + '{\n\treturn x + 1\n}\n'
+	os.write_file(probe_path('proved.v'), contract)!
+	answer := call_tool_on(ws, 'v_verify', '{"path": "proved.v", "solver_kind": "z3"}')
+	assert field(answer, 'started') == 'true', answer
+	assert field(answer, 'exit_code') == '0', answer
+	assert field(answer, 'result') == 'proved', answer
+	assert field(answer, 'proved') != '0', answer
+	assert field(answer, 'skipped') == '0', answer
+}
+
+fn test_verify_result_names_each_exit_code() {
+	assert verify_result(0) == 'proved'
+	assert verify_result(1) == 'unproved'
+	assert verify_result(2) == 'invalid'
+	assert verify_result(3) == 'incomplete'
+	assert verify_result(4) == 'error'
+}
+
+fn test_parse_verify_summary_reads_the_counts() {
+	summary := parse_verify_summary('note\n4 proved, 0 disproved, 1 unknown; 2 functions checked; 3 skipped; 5 cached\n') or {
+		panic('the summary line was not read')
+	}
+	assert summary.proved == 4
+	assert summary.disproved == 0
+	assert summary.unknown == 1
+	assert summary.checked == 2
+	assert summary.skipped == 3
+	assert summary.cached == 5
+}
+
+fn test_parse_verify_summary_reports_absence() {
+	if _ := parse_verify_summary('v verify: cannot find Z3 executable') {
+		assert false, 'a run with no summary must not report zero counts'
+	}
+}
+
+fn test_v_verify_reports_empty_selection_counts() {
+	ws := probe_workspace()
+	answer := verify_json(ws, probe_path('empty.v'), CompilerRun{
+		exit_code: 3
+		output:    '0 functions checked from the selection; 2 skipped; verification is incomplete\n'
+	})
+	assert field(answer, 'result') == 'incomplete', answer
+	assert field(answer, 'functions_checked') == '0', answer
+	assert field(answer, 'skipped') == '2', answer
+	assert field(answer, 'proved') == '0', answer
+}
+
+fn test_parse_verify_summary_rejects_malformed_count() {
+	if _ := parse_verify_summary('0 functions checked from the selection; x skipped; verification is incomplete') {
+		assert false
+	}
 }

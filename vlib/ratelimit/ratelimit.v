@@ -32,7 +32,7 @@ mut:
 	cap     f64
 	tokens  f64
 	last    i64 // millisecond timestamp of the last refill
-	now     fn () i64
+	now     fn () i64 @[required]
 	allowed u64
 	denied  u64
 }

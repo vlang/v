@@ -6,7 +6,7 @@ import v.pref
 import v.workers
 
 fn source_texts_test_root(name string) string {
-	root := os.join_path(os.vtmp_dir(), 'v3_parser_source_texts_${name}_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_parser_source_texts_${name}_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	return root
@@ -154,21 +154,16 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 	os.write_file(os.join_path(root, 'worker.txt'), 'first\nsecond\n')!
 	mut files := []string{cap: 4}
 	mut texts := map[string]string{}
+	// Keep four files above the parallel parse byte threshold.
+	padding := '/*' + ' '.repeat(40 * 1024) + '*/\n'
 	for file_index in 0 .. 4 {
-		mut src := strings.new_builder(48_000)
-		src.writeln('module main')
-		src.writeln('')
-		if file_index == 0 {
-			src.writeln('fn templated_action() string {')
-			src.writeln("\treturn \$tmpl('worker.txt')")
-			src.writeln('}')
-			src.writeln('')
-		}
-		for i in 0 .. 800 {
-			src.writeln('fn kept_text_padding_${file_index}_${i}() int { return ${i} }')
+		template := if file_index == 0 {
+			"fn templated_action() string {\n\treturn \$tmpl('worker.txt')\n}\n\n"
+		} else {
+			''
 		}
 		path := os.join_path(root, '${file_index}.v')
-		text := src.str()
+		text := 'module main\n\n${template}${padding}fn kept_text_${file_index}() int { return ${file_index} }\n'
 		os.write_file(path, text)!
 		files << path
 		texts[path] = text
@@ -194,6 +189,10 @@ fn test_parallel_parse_keeps_each_text_under_the_id_of_its_file() {
 		file := p.a.source_files[file_id] or { panic('missing retained source ${file_id}') }
 		assert text == texts[file.name], file.name
 	}
+	p.a.close_workers()
+	p.release_source_texts()
+	assert p.a.source_texts.len == 0
+	assert p.retained_source_buffers.len == 0
 }
 
 // The parallel const prepasses scan the sources before the workers parse them.
@@ -211,15 +210,21 @@ fn test_parallel_const_prepasses_scan_the_preloaded_sources() {
 		"\$if chosen == 'yes' { fn selected() string { return 'yes' } } \$else { fn selected() string { return 'no' } }\n",
 		'fn main() { println(selected()) }\n',
 	]
-	on_disk := "const chosen = 'no'\n"
+	disk_override := "module main\nconst chosen = 'no'\n"
+	source_size := 40_000
+	mut padded := strings.new_builder(source_size + 1)
 	mut paths := []string{}
 	mut sources := []string{}
 	for i, content in contents {
 		path := os.join_path(root, '${i}.v')
-		module_content := 'module main\n' + content
-		source := module_content + '\n'.repeat(40000 - module_content.len)
-		disk_content := if i == 1 { 'module main\n' + on_disk } else { module_content }
-		os.write_file(path, disk_content + '\n'.repeat(40000 - disk_content.len))!
+		padded.write_string2('module main\n', content)
+		padded.write_repeated_rune(`\n`, source_size - padded.len)
+		source := padded.str()
+		if i == 1 {
+			padded.write_string(disk_override)
+			padded.write_repeated_rune(`\n`, source_size - padded.len)
+			os.write_file(path, padded.str())!
+		}
 		paths << path
 		sources << source
 	}

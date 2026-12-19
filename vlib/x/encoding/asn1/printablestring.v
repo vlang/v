@@ -86,7 +86,7 @@ fn PrintableString.decode_with_rule(bytes []u8, rule EncodingRule) !(PrintableSt
 		if content_pos >= bytes.len || content_pos + length > bytes.len {
 			return error('PrintableString: truncated payload bytes')
 		}
-		unsafe { bytes[content_pos..content_pos + length] }
+		bytes[content_pos..content_pos + length]
 	}
 
 	pst := PrintableString.from_bytes(content)!

@@ -1,9 +1,13 @@
 // Vlibc freestanding regression tests for amd64 and arm64 Linux.
 import os
+import v.tests.testdata.c_compiler_choices
 
 const vexe = @VEXE
+const vlibc_os_file_operations = $embed_file('testdata/vlibc_os_file_operations.vv')
 
 const vlibc_program = "import os
+
+const child_exit_delay_ns = 5_000_000
 
 struct State {
 mut:
@@ -15,7 +19,6 @@ mut:
 
 struct Work {
 	index int
-	delay u64
 mut:
 	state &State
 }
@@ -23,7 +26,6 @@ mut:
 fn worker(arg u64) {
 	assert !os.is_main_thread()
 	mut work := unsafe { &Work(arg) }
-	if work.delay > 0 { vlibc_sleep_ns(work.delay) }
 	for _ in 0 .. 10000 {
 		vlibc_mutex_lock(mut work.state.mutex)
 		work.state.count++
@@ -38,6 +40,11 @@ fn check(e VlibcErrno) {
 }
 
 fn main() {
+	if os.args[1] == '--os-files' {
+		check_vlibc_os_files(os.args[2..])!
+		return
+	}
+	println(@CCOMPILER)
 	assert os.is_main_thread()
 	mut words := [u32(0x11223344), u32(0), u32(0xaabbccdd), u32(0)]!
 	vlibc_store_u32(&words[1], 7)
@@ -47,13 +54,14 @@ fn main() {
 	assert vlibc_cas_u32(&words[1], 7, 9) && words[1] == 9
 	assert words[0] == 0x11223344 && words[2] == 0xaabbccdd
 	mut state := State{mutex: vlibc_mutex_init(), cond: vlibc_cond_init()}
-	slow := Work{state: &state, index: 0, delay: 50000000}
-	fast := Work{state: &state, index: 1, delay: 0}
-	mut one, e1 := vlibc_thread_spawn(worker, u64(&slow))
-	check(e1)
-	mut two, e2 := vlibc_thread_spawn(worker, u64(&fast))
-	check(e2)
+	first := Work{state: &state, index: 0}
+	second := Work{state: &state, index: 1}
+	// Keep count at zero until the first condition wait releases the mutex.
 	vlibc_mutex_lock(mut state.mutex)
+	mut one, e1 := vlibc_thread_spawn(worker, u64(&first))
+	check(e1)
+	mut two, e2 := vlibc_thread_spawn(worker, u64(&second))
+	check(e2)
 	for state.count < 20000 {
 		vlibc_cond_wait(mut state.cond, mut state.mutex)
 	}
@@ -107,7 +115,7 @@ fn main() {
 	child := vlibc_fork()
 	assert child >= 0
 	if child == 0 {
-		vlibc_sleep_ns(50000000)
+		vlibc_sleep_ns(child_exit_delay_ns)
 		exit(7)
 	}
 	mut status := i32(0)
@@ -117,7 +125,7 @@ fn main() {
 	other := vlibc_fork()
 	assert other >= 0
 	if other == 0 {
-		vlibc_sleep_ns(50000000)
+		vlibc_sleep_ns(child_exit_delay_ns)
 		exit(9)
 	}
 	wp, wpe := vlibc_waitpid(other)
@@ -159,27 +167,75 @@ fn test_vlibc_freestanding() {
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
-	os.write_file(source, vlibc_program)!
+	os.write_file(source, vlibc_program + vlibc_os_file_operations.to_string())!
 	os.symlink('fixture.txt', os.join_path(root, 'file_link'))!
 	os.symlink('.', os.join_path(root, 'dir_link'))!
 	os.symlink('missing.txt', os.join_path(root, 'dangling_link'))!
+	// The inherited builds already cover a leading, unambiguous -cc in VFLAGS.
+	vflags := os.split_args(os.getenv('VFLAGS')) or { []string{} }
+	inherited_cc := if vflags.len >= 2 && vflags[0] == '-cc'
+		&& !vflags[2..].any(it == '-cc' || it.starts_with('-cc=')) {
+		vflags[1]
+	} else {
+		''
+	}
 	mut compilers := ['']
-	for cc in ['gcc', 'clang'] {
+	for cc in ['gcc', 'clang'].filter(it != inherited_cc) {
 		if _ := os.find_abs_path_of_executable(cc) { compilers << cc }
 	}
-	for cc in compilers {
-		for optimized in [false, true] {
+	mut compiler_args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
+	job := os.getenv('GITHUB_JOB')
+	msan_job := job == 'sanitize-memory-clang'
+	asan_job := job == 'sanitize-address-clang-without-gc'
+	asan_glibc := $if glibc ? { asan_job } $else { false }
+	if msan_job || asan_glibc {
+		// Use the Ubuntu shard's host libc define for the compiler probes.
+		compiler_args << '-glibc'
+	}
+	for optimized in [false, true] {
+		mut default_cc := ''
+		for cc in compilers {
+			if c_compiler_choices.matches_default(default_cc, cc) {
+				continue
+			}
 			name := if cc == '' { 'default' } else { cc }
 			exe := os.join_path(root, 'main_${name}_${optimized}')
-			mut args := [vexe, '-nocache', '-freestanding', '-d', 'vlibc']
+			mut args := compiler_args.clone()
 			if cc != '' { args << ['-cc', cc] }
-			if optimized { args << '-prod' }
+			if optimized {
+				args << '-prod'
+				if msan_job || asan_job {
+					// Keep the atomic and threading checks under native optimization.
+					args << ['-cflags', '-O2']
+				}
+			}
 			args << ['-o', exe, source]
 			build := os.exec(args)
 			assert build.exit_code == 0, '${name} prod=${optimized}: ${build.output}'
 			run := os.exec([exe, os.join_path(root, 'fixture.txt'), root])
 			assert run.exit_code == 0, '${name} prod=${optimized}: ${run.output}'
-			assert run.output == 'threads and atomics ok\ndescriptors and network order ok\nwaitpid and status ok\nfile=hello\n', run.output
+			compiler, output := run.output.split_once('\n') or { panic(run.output) }
+			assert output == 'threads and atomics ok\ndescriptors and network order ok\nwaitpid and status ok\nfile=hello\n', run.output
+			if cc == '' {
+				default_cc = compiler
+				check_os_files(root, exe)!
+			}
 		}
 	}
+}
+
+// Check the freestanding os paths in a fresh process with the default compiler.
+fn check_os_files(root string, exe string) ! {
+	dir := os.join_path(root, 'os_files')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	path := os.join_path(dir, 'data.bin')
+	missing := os.join_path(dir, 'missing')
+	link := os.join_path(dir, 'link')
+	os.symlink(path, link)!
+	run := os.exec(['/bin/sh', '-c', 'umask 0; exec "$@"', 'sh', exe, '--os-files', path, missing,
+		link, os.getwd()])
+	assert run.exit_code == 0, run.output
+	assert run.output == 'file operations ok\n', run.output
+	assert os.stat(path)!.mode & 0o777 == 0o666
 }

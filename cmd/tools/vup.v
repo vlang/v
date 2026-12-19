@@ -4,6 +4,8 @@ import os
 import v.skills
 import v.util.version
 import v.util.recompilation
+import v.util.vprocessguard
+import v.util.winpath
 
 const vexe = os.real_path(os.getenv_opt('VEXE') or { @VEXE })
 
@@ -41,13 +43,23 @@ const usage = 'Usage: v up [options]\n' +
 	'                     Windows ARM64 uses the native PowerShell bootstrap script.\n' +
 	'  -skip_current      Recompile even when the checkout is already at the\n' +
 	'                     revision.\n' +
+	'  --no-mcp           Do not stop running V processes before clearing caches.\n' +
+	'  --kill-mcp         Stop them without asking, for unattended updates.\n' +
 	'  -h, -help, --help  Show this help and exit.\n' +
 	'\n' +
 	'See `v help up` for what an update does.\n'
 
 // known_options are the options `v up` acts on. Anything else stops it before
 // the update starts, so a mistyped flag cannot pull and rebuild the compiler.
-const known_options = ['-v', '-prod', '-skills', '-skip_v_self', '-skip_current']
+const known_options = [
+	'-v',
+	'-prod',
+	'-skills',
+	'-skip_v_self',
+	'-skip_current',
+	vprocessguard.no_mcp_flag,
+	vprocessguard.kill_mcp_flag,
+]
 
 const help_options = ['-h', '-help', '--help', 'help']
 
@@ -86,21 +98,26 @@ fn main() {
 		eprintln(usage.trim_space())
 		exit(1)
 	}
+	guard := vprocessguard.parse_options(os.args[1..]) or {
+		eprintln(err.msg())
+		exit(1)
+	}
 	app := new_app()
 	recompilation.must_be_enabled(app.vroot, 'Please install V from source, to use `v up` .')
 	// Keep caller-relative cache locations stable for wipe-cache after entering the checkout.
+	start := os.getwd()
 	vcache := os.getenv_opt('VCACHE') or { os.join_path(os.vmodules_dir(), '.cache') }
 	if vcache.trim_space() != '' {
-		os.setenv('VCACHE', os.abs_path(vcache), true)
+		os.setenv('VCACHE', caller_path('VCACHE', vcache, start), true)
 	}
-	for name in ['V3CACHE', 'VTOOLS_CACHE_DIR'] {
+	for name in ['V3CACHE', 'VTOOLS_CACHE_DIR', 'VTMP'] {
 		if cache := os.getenv_opt(name) {
 			if cache.trim_space() != '' {
-				os.setenv(name, os.abs_path(cache), true)
+				os.setenv(name, caller_path(name, cache, start), true)
 			}
 		}
 	}
-	os.setenv('VTMP', os.abs_path(os.vtmp_dir()), true)
+	os.setenv('VTMP', caller_path('VTMP', os.vtmp_dir(), start), true)
 	os.chdir(app.vroot)!
 	println('Updating V...')
 	previous_checkout_hash := version.githash(app.vroot) or { '' }
@@ -112,8 +129,7 @@ fn main() {
 		exit(1)
 	}
 	current_v_hash := app.current_v_hash() or {
-		// A fallback-built tool can restore a missing primary compiler at its own
-		// revision. An existing compiler with an unknown revision must rebuild.
+		// Rebuild an existing compiler with an unknown revision.
 		if !os.exists(app.current_vexe_path()) { @VCURRENTHASH } else { '' }
 	}
 	current_hash_from_filesystem := version.githash(vroot) or { '' }
@@ -134,7 +150,7 @@ fn main() {
 				exit(1)
 			}
 		}
-		app.finish_update(needs_cache_wipe || missing_compiler)
+		app.finish_update(needs_cache_wipe || missing_compiler, guard.opts)
 		return
 	}
 	if os.user_os() == 'windows' {
@@ -157,12 +173,41 @@ fn main() {
 		eprintln('`v up` failed. Run `cd ${os.quoted_path(app.vroot)} && ${v_upstream_pull_command()} && ${get_make_cmd_name()}` to finish updating V.')
 		exit(1)
 	}
-	app.finish_update(needs_cache_wipe)
+	app.finish_update(needs_cache_wipe, guard.opts)
+}
+
+// caller_path makes the cache folder `path`, which the setting `name` holds, absolute from the
+// folder `start` that `v up` was started from, before `v up` enters the checkout. A `..` in it is
+// left for the system to take, as the folder above the one the path has led to so far, through any
+// link on the way: that is how builds and `v wipe-cache` take it, while `os.abs_path` takes it as
+// text. Windows takes `..` as text too, and it takes `C:cache` from the folder that is current on
+// drive `C:`, and `\cache` from the root of the current drive. Windows itself makes such a path and a
+// relative one absolute, all of it at once, as for the wipe; a link that the current folder is, is
+// not followed. A tool that V starts is not told which folder is current on a drive other than the
+// current one, so `Q:cache` is taken from the root of `Q:` there, and not as the wipe takes it. When
+// `start` has no name (it was removed, or a folder above it may not be read), a relative path names
+// no folder that can be told, and `v up` stops.
+fn caller_path(name string, path string, start string) string {
+	// On Windows `os.is_abs_path` takes `\cache` for absolute, which is another folder after a change
+	// of drive. Elsewhere `winpath` gives the path as it is.
+	separators := [u8(`\\`), `/`]
+	no_drive := path.len > 0 && path[0] in separators && !(path.len > 1 && path[1] in separators)
+	full := if no_drive || !os.is_abs_path(path) { winpath.absolute_path(path) } else { path }
+	if os.is_abs_path(full) {
+		return full
+	}
+	if start == '' {
+		eprintln('v up: ${name} holds the relative path `${path}`, and the folder `v up` was started from has no name (it was removed, or a folder above it may not be read), so there is no telling which folder that is.')
+		exit(1)
+	}
+	return start.trim_right(os.path_separator) + os.path_separator + path
 }
 
 // finish_update reports the result and clears caches only when the update requires it.
-// On Windows, the launcher cleans caches after this executable exits.
-fn (app App) finish_update(needs_cache_wipe bool) {
+// On Windows, the launcher cleans caches after this executable exits. Running V
+// processes are stopped before that wipe, and the cached MCP server is rebuilt
+// once the caches are gone.
+fn (app App) finish_update(needs_cache_wipe bool, guard vprocessguard.Options) {
 	// Private handshake; keep in sync with cmd/v/toolcache.v.
 	deferred_wipe_exit_code := 80
 	app.show_current_v_version()
@@ -171,18 +216,36 @@ fn (app App) finish_update(needs_cache_wipe bool) {
 	} $else {
 		false
 	}
+	mut stopped_mcp := false
+	if needs_cache_wipe && os.user_os() == 'windows' {
+		result := vprocessguard.stop_managed(vprocessguard.discover_cache(guard), guard, os.is_atty(0) == 1,
+			vprocessguard.ask_default, vprocessguard.kill_default)
+		stopped_mcp = result.stopped.any(it.name.to_lower() == 'vmcp.exe')
+	}
 	if needs_cache_wipe && !defer_cleanup {
 		app.wipe_cache()
+		if stopped_mcp {
+			vprocessguard.rebuild_mcp_tool(app.vexe)
+			vprocessguard.reconnect_hint()
+		}
 	}
 	app.report_skills()
 	app.report_fmt_hook()
 	if needs_cache_wipe && defer_cleanup {
+		if stopped_mcp {
+			vprocessguard.request_rebuild()
+		}
 		exit(deferred_wipe_exit_code)
 	}
 }
 
 fn (app App) wipe_cache() {
-	result := os.exec([app.current_vexe_path(), 'wipe-cache'])
+	mut wipe_args := [app.current_vexe_path(), 'wipe-cache']
+	// The updater has already applied the user's decision.
+	$if windows {
+		wipe_args << vprocessguard.no_mcp_flag
+	}
+	result := os.exec(wipe_args)
 	if result.output != '' {
 		println(result.output.trim_space())
 	}
@@ -552,17 +615,6 @@ fn (app App) current_vbackup_name() string {
 }
 
 fn (app App) current_vexe_path() string {
-	// The V3 dispatcher delegates building `vup` to `v1_fallback`. In that case
-	// @VEXE identifies the fallback, but `v up` must inspect and rebuild the main
-	// compiler next to it.
-	if os.file_name(app.vexe) in ['v1_fallback', 'v1_fallback.exe'] {
-		primary_vexe := os.join_path_single(app.vroot, if os.user_os() == 'windows' {
-			'v.exe'
-		} else {
-			'v'
-		})
-		return primary_vexe
-	}
 	if os.exists(app.vexe) {
 		return app.vexe
 	}

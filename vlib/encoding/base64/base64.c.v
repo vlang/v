@@ -80,8 +80,8 @@ pub fn decode_in_buffer(data &string, buffer &u8) int {
 	return decode_from_buffer(buffer, data.str, data.len)
 }
 
-// decode_from_buffer decodes the base64 encoded ASCII bytes from `data` into `buffer`.
-// decode_from_buffer returns the size of the decoded data in the buffer.
+// decode_in_buffer_bytes decodes the base64 encoded ASCII bytes from `data` into `buffer`.
+// decode_in_buffer_bytes returns the size of the decoded data in the buffer.
 // Please note: The `buffer` should be large enough (i.e. 3/4 of the data.len, or larger)
 // to hold the decoded data.
 // Please note: This function does NOT allocate new memory, and is thus suitable for handling very large strings.

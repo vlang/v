@@ -1,6 +1,6 @@
 import os
 
-const tfolder = os.join_path(os.vtmp_dir(), 'os_walk_dir_tests')
+const tfolder = os.join_path(os.vtmp_dir(), 'walk_dir_${os.getpid()}')
 
 // The tree every test walks. Kept small and fixed so the expected visit order can
 // be written out literally.
@@ -22,6 +22,11 @@ fn build_tree() {
 }
 
 fn testsuite_begin() {
+	// A run that panicked can have left the file `a\b` of the sibling-order test, which
+	// rmdir_all can not remove: it joins the names it lists into paths, and `\` becomes `/`.
+	$if !windows {
+		os.rm(os.join_path_single(tfolder, 'by_name') + '/a\\b') or {}
+	}
 	os.rmdir_all(tfolder) or {}
 	assert !os.is_dir(tfolder)
 	os.mkdir_all(tfolder)!
@@ -168,7 +173,8 @@ fn test_walk_dir_reports_directories_and_their_types() {
 // siblings still are.
 fn test_walk_dir_skip_dir_prunes_only_that_subtree() {
 	prune := os.join_path_single(tfolder, 'prune_me')
-	os.mkdir_all(os.join_path_single(prune, 'inner')) or { panic(err) }
+	os.mkdir(prune) or { panic(err) }
+	os.mkdir(os.join_path_single(prune, 'inner')) or { panic(err) }
 	os.write_file(os.join_path_single(prune, 'inside.txt'), 'x') or { panic(err) }
 	os.write_file(os.join_path_single(os.join_path_single(prune, 'inner'), 'deep.txt'),
 		'x') or { panic(err) }
@@ -189,7 +195,7 @@ fn test_walk_dir_skip_dir_prunes_only_that_subtree() {
 // Vetoing the root itself leaves nothing below it visited.
 fn test_walk_dir_skip_dir_on_the_root_stops_below_it() {
 	mut c := Collector{
-		prune: 'os_walk_dir_tests'
+		prune: os.base(tfolder)
 	}
 	walk_all(mut c)
 	assert c.visits.len == 1, 'visits = ${c.visits}'
@@ -200,9 +206,9 @@ fn test_walk_dir_stop_ends_the_walk() {
 	// A tree of its own, so the expectation does not depend on where a marker
 	// happens to sort among the other tests' entries.
 	stop_root := os.join_path_single(tfolder, 'stop_root')
-	os.mkdir_all(stop_root) or { panic(err) }
+	os.mkdir(stop_root) or { panic(err) }
 	os.write_file(os.join_path_single(stop_root, 'one.txt'), 'x') or { panic(err) }
-	os.mkdir_all(os.join_path_single(stop_root, 'two')) or { panic(err) }
+	os.mkdir(os.join_path_single(stop_root, 'two')) or { panic(err) }
 	os.write_file(os.join_path_single(stop_root, 'three.txt'), 'x') or { panic(err) }
 
 	mut c := Collector{
@@ -230,7 +236,8 @@ fn test_walk_dir_does_not_follow_symlinks() {
 	$if !windows {
 		links_root := os.join_path_single(tfolder, 'links_root')
 		real := os.join_path_single(links_root, 'real')
-		os.mkdir_all(real) or { panic(err) }
+		os.mkdir(links_root) or { panic(err) }
+		os.mkdir(real) or { panic(err) }
 		defer {
 			os.rmdir_all(links_root) or {}
 		}
@@ -259,8 +266,10 @@ fn test_walk_dir_reports_a_directory_it_cannot_list() {
 		}
 		locked_root := os.join_path_single(tfolder, 'locked_root')
 		locked := os.join_path_single(locked_root, 'aa')
-		os.mkdir_all(os.join_path_single(locked, 'inside')) or { panic(err) }
-		os.mkdir_all(os.join_path_single(locked_root, 'zz')) or { panic(err) }
+		os.mkdir(locked_root) or { panic(err) }
+		os.mkdir(locked) or { panic(err) }
+		os.mkdir(os.join_path_single(locked, 'inside')) or { panic(err) }
+		os.mkdir(os.join_path_single(locked_root, 'zz')) or { panic(err) }
 		os.chmod(locked, 0o000) or { panic(err) }
 		defer {
 			os.chmod(locked, 0o755) or {}
@@ -320,8 +329,8 @@ fn test_walk_dir_handles_a_deep_tree() {
 	mut deep := tfolder
 	for _ in 0 .. depth {
 		deep = os.join_path_single(deep, 'd')
+		os.mkdir(deep) or { panic(err) }
 	}
-	os.mkdir_all(deep) or { panic(err) }
 	mut c := Collector{
 		sep_byte: os.path_separator[0]
 	}
@@ -330,9 +339,31 @@ fn test_walk_dir_handles_a_deep_tree() {
 	// descent into the 'd' chain is asserted here.
 	assert c.deepest >= depth, 'walk reached ${c.deepest} separators, expected at least ${depth}'
 	assert c.failed.len == 0, 'unexpected read failures deep in the tree: ${c.failed}'
-	mut cur := deep
 	for _ in 0 .. depth {
-		cur = os.dir(cur)
+		os.rmdir(deep) or { panic(err) }
+		deep = os.dir(deep)
 	}
-	os.rmdir_all(cur) or {}
+}
+
+// Siblings are visited in the lexical order of their names. Outside Windows a name may hold a
+// `\`, which joining it into a path rewrites to `/`, so their paths sort in another order: the
+// directory `a0` and what is in it come before the file `a\b` all the same.
+fn test_walk_dir_sorts_siblings_by_their_names() {
+	$if !windows {
+		root := os.join_path_single(tfolder, 'by_name')
+		os.mkdir_all(os.join_path_single(root, 'a0')) or { panic(err) }
+		defer {
+			// rmdir_all joins the names it lists into paths too, so it can not remove `a\b`.
+			os.rm(root + '/a\\b') or {}
+			os.rmdir_all(root) or {}
+		}
+		os.write_file(os.join_path_single(root, 'a-'), 'x') or { panic(err) }
+		os.write_file(os.join_path(root, 'a0', 'in_a0'), 'x') or { panic(err) }
+		os.write_file(root + '/a\\b', 'x') or { panic(err) }
+		assert os.ls(root)!.sorted() == ['a-', 'a0', 'a\\b']
+		mut c := Collector{}
+		walk_root(mut c, root)
+		// The entry `a\b` is looked up under the path that joining gave it, which does not exist.
+		assert c.visits == ['by_name', 'by_name/a-', 'by_name/a0', 'by_name/a0/in_a0', 'by_name/a/b'], 'visits = ${c.visits}'
+	}
 }

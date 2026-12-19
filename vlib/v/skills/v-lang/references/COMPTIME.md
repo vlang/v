@@ -14,13 +14,138 @@ import inside one is safe.
 | --- | --- |
 | `$if` | choose code at compile time |
 | `$for` | unroll a loop at compile time |
+| `$name(args)` | call a V function at compile time |
+| `$comptime(expression)` | execute V code at compile time |
 | `$compile_error` | stop the build with a message |
 | `$compile_warn` | report without stopping |
 | `$embed_file` | inline a file's bytes or text |
+| `$embed_dir`, `$embed_files` | inline a directory or glob as an `EmbeddedFS` |
 | `$tmpl` | render a template |
+| `$html` | render an escaped HTML template |
 | `$env` | read an environment variable |
 | `$d` | read a `-d name=value` define |
-| `$typeof`, `$sizeof`, `$isref`, `$isreftype`, `$isnil`, `$dump` | introspection |
+| `$res` | embed an Android resource |
+| `$pkgconfig` | query pkg-config |
+| `$typeof`, `$sizeof`, `$isreftype`, `$__offsetof`, `$dump` | aliases of `typeof`, `sizeof`, `isreftype`, `__offsetof`, `dump`; prefer those |
+
+## Execute ordinary V functions
+
+Prefix a call with `$` when its result must be computed during compilation: `$sum_to(10)` is the
+same as `$comptime(sum_to(10))`. Use `$comptime(expression)` for any other expression. The regular
+compiler evaluates both without an additional flag. Use `$comptime { ... }` for multiple steps.
+The last expression gives the block its value. Runtime locals are unavailable during evaluation.
+Compilation fails if evaluation fails.
+
+```v
+fn sum_to(n int) int {
+	mut total := 0
+	for i in 1 .. n + 1 {
+		total += i
+	}
+	return total
+}
+
+const total = $sum_to(10)
+
+fn main() {
+	text := $comptime {
+		n := total
+		n.str()
+	}
+	assert text == '55'
+}
+```
+
+`meta_reference_test.v` checks this example using the regular compiler. See
+[`doc/meta.md`](../../../../../doc/meta.md) for supported values and evaluation limits.
+
+To select a type for a declaration, declare the function with `comptime fn` and return `type`.
+
+```v
+comptime fn word(bits int) type {
+	if bits == 32 {
+		return u32
+	}
+	return u64
+}
+
+type Word = $word(32)
+
+fn main() {
+	assert sizeof(Word) == 4
+}
+```
+
+For a fixed layout, return an anonymous struct directly. When exporting a type from a public
+function, place the fields that callers can access under `pub:`. A generic function can use
+its type parameters in the fields. Each call substitutes the supplied types into the layout.
+
+For a computed layout, start with `mut s := $struct()` and call `s.add_field(name, type)`
+in an ordinary `for` loop. Names must be unique V field identifiers. Fields keep their
+insertion order.
+
+```v
+pub comptime fn point_type[T]() type {
+	return struct {
+	pub:
+		x T
+	}
+}
+
+comptime fn columns(n int) type {
+	mut s := $struct()
+	for i in 0 .. n {
+		s.add_field('col_${i}', int)
+	}
+	return s
+}
+
+type Point = $point_type[int]()
+type SmallPoint = $point_type[u16]()
+type Row = $columns(2)
+
+fn main() {
+	assert sizeof(SmallPoint) == 2
+	p := Point{ x: 20 }
+	row := Row{ col_0: p.x, col_1: 22 }
+	assert row.col_0 + row.col_1 == 42
+}
+```
+
+Use ordinary formatted interpolation or `.str()` to build strings during meta evaluation.
+Arrays, maps, and default struct strings retain their runtime formatting, including nested
+values and pure V custom `str` methods. Widths and precisions must also be available at compile
+time. `meta_reference_test.v` compares a formatted aggregate report with its runtime result.
+
+Layout queries require a concrete target. Meta evaluation rejects empty aggregate layouts,
+including aggregates containing empty fields, because their size depends on the target C compiler.
+It also rejects layout queries for portable C output (`-os cross`).
+`meta_reference_test.v` checks both rejected forms.
+
+Do not use `-check-overflow` for programs containing compile-time requests; the compiler rejects
+this combination, including when the option comes from `VFLAGS`. `meta_reference_test.v` verifies
+these option errors.
+
+During compile-time evaluation, converting a type alias that implements `IError` to an interface
+produces a compilation error. `meta_reference_test.v` checks this for an alias of a struct.
+
+Compile-time evaluation can follow an enum initializer to an implicitly numbered member
+of an enum declared later.
+
+```v
+enum Early {
+	value = int(Later.next)
+}
+
+enum Later {
+	first = 40
+	next
+}
+
+fn main() {
+	assert $comptime(int(Early.value)) == 41
+}
+```
 
 ## Built-in `$if` conditions
 
@@ -28,10 +153,40 @@ import inside one is safe.
 `ios`, `js`, `wasm32`, `tinyc`, `gc_boehm`, `gcc`, `clang`, `msvc`, `tcc`,
 `debug`, `prod`, and their negations with `!`.
 
+## Struct type checks
+
+Use `$if T is $struct` to select a concrete struct value. A pointer to a struct and an
+interface value, including `IError`, do not match.
+
+```v
+struct Item {
+	x int
+}
+
+fn kind[T](value T) string {
+	$if T is $struct {
+		return 'struct'
+	} $else {
+		return 'other'
+	}
+}
+
+fn main() {
+	item := Item{1}
+	assert kind(item) == 'struct'
+	assert kind(&item) == 'other'
+	assert kind(IError(none)) == 'other'
+}
+```
+
 ## Custom flags
 
-A flag you define needs the `?`. Without it, `$if` expects a builtin and a custom
-name silently fails to match — so your branch is dropped without a word.
+A flag you define needs the `?`. Without it, `$if my_feature {` reads the name as
+an identifier: it works while you build with `-d my_feature`, and the build fails
+with `undefined ident: my_feature` as soon as someone builds without it.
+The diagnostic suggests passing `-d my_feature` or using `$if my_feature ?`.
+Put default-on behavior in the optional condition's `$else` branch. These forms and
+the diagnostic are checked by `custom_flag_diagnostic_test.v` under `vlib/v/skills/`.
 
 ```v ignore
 // Enabled by: v -d my_feature
@@ -40,7 +195,8 @@ $if my_feature ? {
 }
 ```
 
-The V repo itself uses this: `v -d trace_checker`, `v -d v3`, `v -d tinyc`.
+The standard library uses this throughout, for example `$if trace_ssl ?` and
+`$if ownership ?`.
 
 ## Imports belong inside the $if
 
@@ -80,20 +236,70 @@ For reflection over types at runtime there is none — that is what `$for` is fo
 See `v-memory` for the `unsafe` escape hatch when you genuinely need a type
 parameter.
 
+Inside a field loop, use `field.attributes` for typed metadata. The legacy `field.attrs`
+string array is deprecated. Narrow each attribute with `$if attr is Schema` before reading
+schema fields or calling schema methods. Omitted arguments use the schema's defaults.
+In this example, only the field with `@[Enabled]` instantiates `run_item`.
+
+```v
+@[attribute]
+struct Enabled {
+	label string = 'item'
+}
+
+fn (e Enabled) matches(name string) bool {
+	return e.label == name
+}
+
+struct Item {}
+
+fn (i Item) run() int {
+	return 7
+}
+
+struct Config {
+	ignored int
+	item    Item @[Enabled]
+}
+
+fn run_item[T](item T) int {
+	return item.run()
+}
+
+fn main() {
+	config := Config{}
+	$for field in Config.fields {
+		$for attr in field.attributes {
+			$if attr is Enabled {
+				assert attr.matches(field.name)
+				assert run_item(config.$(field.name)) == 7
+			}
+		}
+	}
+}
+```
+
 ## $embed_file
 
-`$embed_file` inlines a file as a compile-time constant. Without `-prod` it
-inlines the **path**, not the contents; with `-prod` it inlines the bytes. This is
-a documented difference and it bites people who test a build and ship a different
-one.
+`$embed_file` returns an `EmbedFileData`, not a string: call `.to_string()` or
+`.to_bytes()` for the contents. With `-prod` the bytes are inlined into the binary.
+Without it, the program reads the file from disk when the contents are first
+asked for, so a development build fails at run time if the file has moved. This
+bites people who test one build and ship the other.
 
 ```v ignore
-// -prod only: the contents
-const help_text = $embed_file('help.txt')
+const help = $embed_file('help.txt')
 
-// Always: the path
-const help_path = $embed_file('help.txt')
+fn main() {
+	println(help.to_string())
+}
 ```
+
+`$embed_dir('assets')` and `$embed_files('assets/**/*.png')` return an
+`EmbeddedFS`, a read-only filesystem that implements the `io.fs` interfaces.
+Names starting with `.` or `_` are skipped unless `all` is passed, and `-prod`
+carries the bytes just like `$embed_file`. The file list is fixed at build time;
+in a development build the contents are still read from disk.
 
 ## Verification
 

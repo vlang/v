@@ -1,5 +1,10 @@
 # Type checking
 
+A local declaration cannot reuse an imported module name or its alias. This also applies
+to each name in a multi-return declaration such as `dir, file := split(path)`. Choose
+a different local name or use `_` to discard a value. The checker also reports conflicts
+with the current module name in files that declare a single-component module path.
+
 Compiler stages can retain a checked expression's semantic identity with
 `TypeChecker.checked_expr_type_id(node)`. The returned `TypeId` belongs to that checker's
 interner; a different worker can assign the same number to a different type.
@@ -188,6 +193,12 @@ by type tests or comptime field iteration retain their existing lowering and che
 Loop bindings also retain the inferred types of their iterables, including local containers
 initialized from expressions whose types are resolved during lowering.
 
+Default `sort()` and `sorted()` require an ordering for aggregate element types. Arrays, maps,
+sum types, interfaces, and structs without `<` need a custom comparator. Concrete generic
+comparisons and `arrays.min`/`arrays.max` report unordered operands during checking, before C
+generation. Declared ordering operators, runtime smartcasts, and inactive comptime branches keep
+their normal behavior.
+
 Compiler integrations can prepare a `LibraryBodyFrontier` after the initial semantic check
 and pass reached declaration IDs to `TypeChecker.check_library_body_frontier_nodes`.
 The snapshot preserves declaration order, source context, and checking ranges. A changed
@@ -269,6 +280,15 @@ Returning a mutable array parameter in a value-array sum variant creates an inde
 A selected pointer-array variant keeps borrowing the caller's storage. Option and Result wrappers
 preserve the successful payload's ownership and their existing none or error cleanup.
 
+With `-autofree`, copying a value sum without direct pointer variants from retained indexed
+storage gives the destination independent owned payloads. This includes a sum field of an array
+element used in an append or struct initializer. Nested borrowed pointer variants keep their
+identity; nested owned pointer variants receive a new box and recursively cloned contents.
+A potentially owned pointer to an uncloneable resource cannot be copied this way. Sum variants
+with an erased or unknown C pointee layout need an explicit clone method on the enclosing type,
+even when a particular value is borrowed, because that type can also hold an owned allocation.
+Ordinary pointer fields remain references, and strict `-ownership` keeps its existing move policy.
+
 The following sum lifetime and cleanup checks apply with `-ownership` and `-autofree`, using
 `checker_sum_escape_d_ownership.v`. Autofree shares the escape analysis with ownership mode,
 but retains its compatibility copy policy instead of ownership's move policy. These are current
@@ -319,3 +339,32 @@ Same-sum wrappers preserve conditional cleanup even when their sources are borro
 Loop exits preserve the source loans held at `break` or `continue`, including labeled exits.
 Only paths that continue within the body reach a later replacement; replacements after the loop
 apply to its exited paths too.
+
+## Raw x86 assembly checks
+`checker_asm_raw.v` checks operand widths and `checker_asm_raw_clobbers.v` checks undeclared
+writes. `doc/docs.md` says what they report. They do not model an assembler: a template they
+cannot read as plain AT&T code is not checked. The choices below rest on what GNU as 2.44, GCC 14
+and clang 19.1.7 did on x86-64 Linux; run them again before changing one.
+
+* A `rep` counts for the string instruction after it only where no assembler that takes the
+  spelling puts it elsewhere. `rep` on its own line, and `wait rep` on one line (which clang
+  refuses), reach the next instruction. Both encode `lock` and `rep` on separate lines, in either
+  order, and `lock` before a `rep movsb` line, as one instruction that faults. Other spellings of
+  `rep` with `lock` or `wait` are refused by GNU as, and refused or read in different ways by
+  clang, so none counts.
+* Alignment after a lone `rep` may emit padding that takes the prefix (`.p2align 4`), or nothing
+  (`.p2align 0`).
+* A fill byte is code: `.p2align 1, 0x41` at an odd offset makes the next `movl $1, %eax` write
+  `r8d`.
+* Some prefixes change what is written: `data16 push %rsi` pushes 16 bits, `rex.b movl $1, %esi`
+  writes `r14d`, and `rex.w movl` becomes a `movabs` that takes the next bytes.
+* In an i386 block clang ignores a clobber such as `rbx`, and GCC saves `ebx` for it.
+* GCC prints a narrow `A` operand at its own width; clang prints `eax` on i386 and `rax` on amd64.
+  clang gives two narrow `A` outputs one register, and GCC gives an `A` input the register of an
+  `a` input with the same value.
+* A `#` in a constraint hides the rest of its alternative: `=d#r` is `rdx`. `[name]` matches an
+  output, as a digit does.
+* Letters of a limited class, found by leaving one register free at a time: `Q` is `rax` to `rdx`,
+  `R` those and `rsi`, `rdi` and `rbp`, and `U` (GCC only) the call-clobbered registers.
+* The two-letter names were enumerated with both compilers, each with integer, floating, vector,
+  mask and constant operands. Those in `inline_asm_raw_other_names` never held a general register.

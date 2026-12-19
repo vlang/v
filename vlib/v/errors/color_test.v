@@ -54,7 +54,7 @@ fn test_positionless_and_missing_source_diagnostics_use_colors() {
 }
 
 fn test_source_colors_preserve_context_and_display_width() {
-	path := os.join_path(os.vtmp_dir(), 'v3_diagnostic_colors_${os.getpid()}.v')
+	path := os.join_path(os.vtmp_dir(), 'v_diagnostic_colors_${os.getpid()}.v')
 	source := 'fn main() {\n\tprintln("界")\n}\n'
 	os.write_file(path, source)!
 	defer {

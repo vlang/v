@@ -27,10 +27,19 @@ A deadline applies where an operation waits before its system call: the
 `wait_for_read`/`wait_for_write`/`wait_for_accept` methods, and in the default build TCP reads and
 accepts and UDP reads. In the default build, writes (TCP, UDP and Unix) and Unix stream reads and
 accepts call `send`/`recv`/`accept` first and block there, where no deadline reaches them. Builds
-with `-d net_nonblocking_sockets` or `-use-coroutines` take other paths.
+with `-d net_nonblocking_sockets` or `-use-coroutines` wait first instead, so deadlines apply
+there too. `-use-coroutines` builds enable `net_nonblocking_sockets` from the driver: sockets
+are nonblocking and waits run in 1 ms coroutine slices, so sibling coroutines keep running.
 
 Networking APIs support `-autofree`. Invalid-port and timeout results own their error values,
 while preserving the messages and codes of the corresponding `net.err_*` constants.
+
+Failed TCP connection attempts use stable error codes: `err_connection_refused.code()` for a
+refused connection, `err_connect_timed_out.code()` for a connection timeout, and
+`err_connect_failed.code()` for other connection failures. `dial_tcp` and `dial_tcp_with_bind`
+retain the native socket diagnostics in their messages. When several resolved addresses fail,
+the returned code describes the last attempt. Address resolution and local bind errors retain
+their existing error codes. Read timeouts use `err_timed_out_code`, including mbedTLS reads.
 
 UDP multicast example:
 
@@ -54,6 +63,32 @@ address read off a socket with `peer_addr()` stays usable as a dial target.
 bracketed IPv6, and results omit brackets and ports. Pass only a host name: `host:port` inputs,
 malformed brackets, empty names, and names containing NUL bytes return errors. DNS results depend
 on the host's resolver configuration and can contain more than one address.
+
+## TLS trust stores
+
+TLS clients that do not receive an explicit CA bundle use the operating system
+trust store: `SSL_CERT_FILE` when set, otherwise the well-known bundle paths on
+Unix-like systems. An existing but empty or unreadable store is an error; it is
+never replaced with public roots. An explicitly configured CA bundle always
+replaces the default store, and a bundle containing any unparseable certificate
+is rejected rather than partially trusted.
+
+Applications that need roots on a system with no trust store can opt in to the
+embedded Mozilla snapshot. Only binaries that import this module contain the
+embedded bundle:
+
+```v
+import net.mbedtls.fallback
+
+fn main() {
+	fallback.install()
+}
+```
+
+On Windows, the mbedTLS/HTTP-3 path does not read the Windows certificate store
+yet: HTTP/1.1 and HTTP/2 use SChannel there, while HTTP/3 needs
+`SSL_CERT_FILE` or the opt-in fallback. Native CryptoAPI and macOS Keychain
+integration is follow-up work.
 
 ## IPv4 subnets
 

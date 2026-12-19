@@ -8,10 +8,9 @@ module builtin
 // - No openat, clock_gettime, nanosleep, getcwd or uname syscalls: open(5),
 //   stat64(338)/fstat64(339), gettimeofday(116), select(93), sysctl(202) and
 //   fcntl F_GETPATH(50) are used instead.
-// - Threads and their sync use libSystem pthread (like Go's runtime does):
-//   a macOS process always starts via dyld, which links libSystem anyway,
-//   so there is no such thing as a libSystem-free macOS binary in practice.
-//   Everything else stays raw-syscall pure.
+// - Standalone AMD64 threads reuse V's raw kernel thread/TLS runtime.
+//   ARM64 and host-managed thread modes keep libSystem pthreads. The legacy
+//   vlibc mutex/condition wrappers below still require host pthread services.
 
 $if !i386 {
 	struct VlibcTimespec {
@@ -60,6 +59,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	fn C.pthread_create(thread &voidptr, attr voidptr, start voidptr, arg voidptr) int
@@ -108,6 +111,15 @@ $if !i386 {
 	// vlibc_sys_stat64 writes path metadata into the native 64-bit stat layout.
 	pub fn vlibc_sys_stat64(path &u8, buf &MacStat64) VlibcErrno {
 		_, er := sys_call2(mac_nr_stat64, u64(path), u64(buf))
+		if er == 0 {
+			return VlibcErrno.enoerror
+		}
+		return unsafe { VlibcErrno(er) }
+	}
+
+	// vlibc_sys_lstat64 writes symlink metadata into the native 64-bit stat layout.
+	pub fn vlibc_sys_lstat64(path &u8, buf &MacStat64) VlibcErrno {
+		_, er := sys_call2(mac_nr_lstat64, u64(path), u64(buf))
 		if er == 0 {
 			return VlibcErrno.enoerror
 		}
@@ -174,6 +186,18 @@ $if !i386 {
 	// vlibc_sys_geteuid returns the effective user ID.
 	pub fn vlibc_sys_geteuid() i64 {
 		rc, _ := sys_call0(mac_nr_geteuid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		rc, _ := sys_call0(mac_nr_getgid)
+		return i64(rc)
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		rc, _ := sys_call0(mac_nr_getegid)
 		return i64(rc)
 	}
 
@@ -363,13 +387,30 @@ $if !i386 {
 		return vlibc_now_realtime_ns()
 	}
 
-	// vlibc_sleep_ns requests a sleep duration in nanoseconds; signals may interrupt it.
+	// vlibc_sleep_ns requests a sleep duration in nanoseconds, retrying the
+	// unelapsed part when a signal handler interrupts select().
 	pub fn vlibc_sleep_ns(nsec u64) {
-		mut tv := MacTimeval{
-			sec:  i64(nsec / 1_000_000_000)
-			usec: i32((nsec % 1_000_000_000) / 1000)
+		mut remaining := nsec
+		for remaining > 0 {
+			start := vlibc_now_monotonic_ns()
+			mut tv := MacTimeval{
+				sec:  i64(remaining / 1_000_000_000)
+				usec: i32((remaining % 1_000_000_000) / 1000)
+			}
+			_, e := vlibc_sys_select(0, unsafe { nil }, unsafe { nil }, unsafe { nil }, &tv)
+			if e == .eintr {
+				// Darwin select does not report the unslept interval in tv.
+				elapsed := vlibc_now_monotonic_ns() - start
+				if elapsed > 0 {
+					if u64(elapsed) >= remaining {
+						return
+					}
+					remaining -= u64(elapsed)
+				}
+				continue
+			}
+			return
 		}
-		vlibc_sys_select(0, unsafe { nil }, unsafe { nil }, unsafe { nil }, &tv)
 	}
 
 	fn vlibc_sysctl_string(mib0 int, mib1 int) string {
@@ -422,8 +463,21 @@ $if !i386 {
 	// ---- file ----
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_follow(path, true)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_follow(path, false)
+	}
+
+	fn vlibc_stat_follow(path string, follow bool) (VlibcStat, VlibcErrno) {
 		mut raw := MacStat64{}
-		e := vlibc_sys_stat64(path.str, &raw)
+		e := if follow {
+			vlibc_sys_stat64(path.str, &raw)
+		} else {
+			vlibc_sys_lstat64(path.str, &raw)
+		}
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -436,6 +490,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = u32(raw.nlink)
 		s.blksize = u32(raw.blksize)
+		s.dev = u64(u32(raw.dev))
+		s.rdev = u64(u32(raw.rdev))
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 
@@ -447,6 +505,30 @@ $if !i386 {
 	// vlibc_close closes a file descriptor.
 	pub fn vlibc_close(fd i64) VlibcErrno {
 		return vlibc_sys_close(fd)
+	}
+
+	// macOS has no fchmodat syscall; chmod is the same operation.
+	const vlibc_nr_chmod = u64(0x200000f)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		rc, er := sys_call2(vlibc_nr_chmod, u64(path.str), mode)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		rc, er := sys_call3(mac_nr_readlink, u64(path.str), u64(buf), u64(size))
+		n, e := bsd_split(rc, er)
+		return int(n), e
+	}
+
+	// vlibc_symlink creates a symbolic link at link_name pointing to target.
+	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
+		rc, er := sys_call2(mac_nr_symlink, u64(target.str), u64(link_name.str))
+		_, e := bsd_split(rc, er)
+		return e
 	}
 
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
@@ -977,17 +1059,24 @@ $if !i386 {
 		}
 	}
 
-	// ---- threads via libSystem pthread ----
+	// Standalone AMD64 uses V's kernel thread/TLS runtime. Host-managed builds
+	// retain pthreads, including ARM64's libSystem route.
 	type VlibcThreadFn = fn (u64)
 
 	struct MacThreadStart {
-		fn_ptr VlibcThreadFn
-		arg    u64
-		done   u32
+		fn_ptr    VlibcThreadFn
+		arg       u64
+		done      u32
+		thread_id u64
+		started   u32
 	}
 
 	fn macos_thread_entry(raw voidptr) voidptr {
-		s := &MacThreadStart(raw)
+		s := unsafe { &MacThreadStart(raw) }
+		$if freestanding && !native && amd64 && !v_bare_no_startup ? {
+			s.thread_id = bf_gettid()
+			vlibc_store_u32(&s.started, 1)
+		}
 		s.fn_ptr(s.arg)
 		vlibc_store_u32(&s.done, 1)
 		return unsafe { nil }
@@ -997,41 +1086,58 @@ $if !i386 {
 	pub:
 		fn_ptr VlibcThreadFn
 		arg    u64
-		start  &MacThreadStart
+		start  &MacThreadStart = unsafe { nil }
 		thread voidptr
 		tid    i64
 		done   u32
 	}
 
-	// vlibc_thread_spawn starts a worker with its own argument and stack state.
+	// vlibc_thread_spawn starts a worker with independent argument and TLS state.
+	// Its callback context uses the ordinary heap, even inside a scoped arena.
 	pub fn vlibc_thread_spawn(fn_ptr VlibcThreadFn, arg u64) (VlibcThread, VlibcErrno) {
-		mut t := VlibcThread{}
-		t.fn_ptr = fn_ptr
-		t.arg = arg
-		ctx := &MacThreadStart(malloc(sizeof(MacThreadStart)))
+		mut t := VlibcThread{ fn_ptr: fn_ptr, arg: arg }
+		if fn_ptr == unsafe { nil } { return t, .einval }
+		ctx := unsafe { &MacThreadStart(vcalloc_heap(sizeof(MacThreadStart))) }
+		if ctx == unsafe { nil } { return t, .enomem }
 		ctx.fn_ptr = fn_ptr
 		ctx.arg = arg
-		ctx.done = 0
 		t.start = ctx
-		t.done = 0
-		t.thread = unsafe { nil }
-		rc := C.pthread_create(&t.thread, unsafe { nil }, voidptr(macos_thread_entry), voidptr(ctx))
+		mut rc := i32(0)
+		$if freestanding && !native && amd64 && !v_bare_no_startup ? {
+			t.thread = bare_thread_create(macos_thread_entry, ctx, 0, 0, &rc)
+		} $else {
+			rc = i32(C.pthread_create(&t.thread, unsafe { nil }, voidptr(macos_thread_entry), ctx))
+		}
 		if rc != 0 {
-			free(ctx)
+			unsafe { vfree_heap(ctx) }
+			t.start = unsafe { nil }
+			t.thread = unsafe { nil }
 			return t, unsafe { VlibcErrno(rc) }
 		}
-		// No pthread_threadid call here: the pthread handle identifies the thread.
+		// This is a join handle, rather than a native numeric thread ID.
 		t.tid = i64(t.thread)
-		return t, VlibcErrno.enoerror
+		return t, .enoerror
 	}
 
-	// vlibc_thread_join waits for kernel thread exit before releasing its stack.
+	// vlibc_thread_join waits for kernel exit before releasing callback storage.
+	// Failure leaves the join handle owned by the caller; success consumes it.
 	pub fn vlibc_thread_join(mut t VlibcThread) VlibcErrno {
-		rc := C.pthread_join(t.thread, unsafe { nil })
-		if rc != 0 { return unsafe { VlibcErrno(rc) } }
-		free(t.start)
+		if t.thread == unsafe { nil } { return .esrch }
+		$if freestanding && !native && amd64 && !v_bare_no_startup ? {
+			if vlibc_load_u32(&t.start.started) != 0 {
+				id := bf_gettid()
+				if id != 0 && id == t.start.thread_id { return .edeadlk }
+			}
+			bare_thread_join(t.thread)
+		} $else {
+			rc := C.pthread_join(t.thread, unsafe { nil })
+			if rc != 0 { return unsafe { VlibcErrno(rc) } }
+		}
+		unsafe { vfree_heap(t.start) }
 		t.start = unsafe { nil }
-		return VlibcErrno.enoerror
+		t.thread = unsafe { nil }
+		t.done = 1
+		return .enoerror
 	}
 
 	// ---- mutex/cond via libSystem pthread ----
