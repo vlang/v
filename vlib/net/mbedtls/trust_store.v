@@ -143,8 +143,9 @@ pub fn probe_ca_directories(dir_list string) CaStoreProbe {
 	}
 }
 
-// probe_system_ca_store probes $SSL_CERT_FILE, then $SSL_CERT_DIR, and
-// otherwise the well-known OS CA bundle paths. Environment overrides are
+// probe_system_ca_store probes $SSL_CERT_FILE, then $SSL_CERT_DIR, then the
+// Windows ROOT store on Windows, and otherwise the well-known OS CA bundle
+// paths. Environment overrides are
 // authoritative: a path they name that is missing or unusable is reported as
 // unreadable, never skipped in favour of another store or embedded roots.
 pub fn probe_system_ca_store() CaStoreProbe {
@@ -162,6 +163,12 @@ pub fn probe_system_ca_store() CaStoreProbe {
 	env_dir := os.getenv('SSL_CERT_DIR')
 	if env_dir != '' {
 		return probe_ca_directories(env_dir)
+	}
+	$if windows {
+		native := probe_native_ca_store()
+		if native.state != .absent {
+			return native
+		}
 	}
 	return probe_ca_candidates(system_ca_files)
 }
@@ -237,7 +244,7 @@ fn resolve_ca_store(probe CaStoreProbe, fallback_pem string) !CaTrustStore {
 				net.err_tls_certificate_invalid_code)
 		}
 		.empty {
-			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty; refusing to substitute embedded public roots',
+			return error_with_code('net.mbedtls: OS CA trust store ${probe.path} exists but is empty or has no usable certificates; refusing to substitute embedded public roots',
 				net.err_tls_certificate_invalid_code)
 		}
 		.unreadable {
