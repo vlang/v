@@ -31,6 +31,8 @@ pub:
 struct PoolSlot {
 	driver     &Driver = unsafe { nil }
 	created_at time.Time
+	id         u64
+	state      &SlotState = unsafe { nil }
 }
 
 // PoolWaiter is one caller queued for pool capacity. ch receives either a
@@ -49,6 +51,8 @@ mut:
 	idle         []PoolSlot
 	waiters      []&PoolWaiter
 	open_count   int
+	next_slot_id u64
+	next_stmt_id u64
 	max_open     int
 	max_idle     int
 	max_lifetime time.Duration
@@ -70,8 +74,22 @@ fn pool_slot_expired(slot PoolSlot, lifetime time.Duration) bool {
 }
 
 fn pool_close_slot(slot PoolSlot) {
+	// Prepared statements belong to the physical connection, so release them
+	// before the driver closes it.
+	if !isnil(slot.state) {
+		mut state := slot.state
+		state.close_all()
+	}
 	mut driver := slot.driver
 	driver.close() or {}
+}
+
+// new_stmt_id returns a process-unique id for a pooled statement.
+fn (mut p Pool) new_stmt_id() u64 {
+	p.mu.lock()
+	defer { p.mu.unlock() }
+	p.next_stmt_id++
+	return p.next_stmt_id
 }
 
 // wake_waiters must be called with mu locked. A nil slot means retry acquisition.
@@ -103,6 +121,8 @@ fn (p &Pool) wrap(slot PoolSlot) &Conn {
 		state:      &ConnState{ driver: slot.driver }
 		pool:       p
 		created_at: slot.created_at
+		id:         slot.id
+		slot:       slot.state
 	}
 }
 
@@ -146,6 +166,8 @@ pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 		}
 		if p.max_open == 0 || p.open_count < p.max_open {
 			p.open_count++
+			p.next_slot_id++
+			slot_id := p.next_slot_id
 			p.mu.unlock()
 			driver := p.factory.connect() or {
 				p.mu.lock()
@@ -161,7 +183,12 @@ pub fn (mut p Pool) acquire_ctx(mut ctx context.Context) !&Conn {
 				p.mu.unlock()
 				return error('db: driver factory returned a nil connection')
 			}
-			slot := PoolSlot{ driver: driver, created_at: time.now() }
+			slot := PoolSlot{
+				driver:     driver
+				created_at: time.now()
+				id:         slot_id
+				state:      &SlotState{}
+			}
 			p.mu.lock()
 			closed := p.closed
 			p.mu.unlock()
@@ -234,7 +261,12 @@ pub fn (mut p Pool) release(conn &Conn) {
 		state.mu.unlock()
 		return
 	}
-	slot := PoolSlot{ driver: state.driver, created_at: conn.created_at }
+	slot := PoolSlot{
+		driver:     state.driver
+		created_at: conn.created_at
+		id:         conn.id
+		state:      conn.slot
+	}
 	state.driver = unsafe { nil }
 	state.mu.unlock()
 	mut driver := slot.driver

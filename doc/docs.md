@@ -1040,9 +1040,78 @@ Pointer subtraction returns `int`, including in translated C code.
 An unsafe `bool(value)` cast from a machine-sized integer yields `false` for zero
 and `true` for every other value.
 
+### Arbitrary-width integers
+
+Write `uN` for an unsigned integer with exactly `N` bits of precision and `iN` for a signed
+two's-complement integer. Replace `N` with a decimal width from 1 to 65535, without leading
+zeroes. For example, `u24` holds 0 through 16777215, and `i7` holds -64 through 63.
+`i1` holds -1 and 0. The standard integer types keep their existing representations.
+
+```v
+fn main() {
+	mut color := u24(0xff_ffff)
+	color++
+	assert color == 0
+	assert bitsof(u24) == 24
+	assert sizeof(u24) == 3
+
+	flag := u257(1) << 256
+	assert flag >> 256 == 1
+	assert i7(-1) >>> 1 == u7(63)
+}
+```
+
+`bitsof` takes a fixed-width integer type name and returns the precision as a compile-time
+constant. On the C backend an integer occupies the smallest whole number of bytes that can
+hold it. For example, `u24` uses three bytes and `u129` uses seventeen. Arithmetic uses a
+scalar or fixed 64-bit words and needs no heap allocation.
+
+Ordinary arrays give each element its own bytes. Use `[N]T{packed: true}` to store
+fixed-width integers back to back across byte boundaries. `[]T{len: N, packed: true}`
+makes the same fixed-size array. Both forms require a positive decimal literal for `N`.
+Use the bracketed length in field declarations and function signatures.
+
+The first element begins at the low bit of the first byte. Padding occurs only after
+the final element. You can read and write elements by index, but you cannot take the
+address of a packed element or slice a packed array.
+
+```v
+fn main() {
+	mut samples := [8]u7{packed: true}
+	samples[1] = 100
+	samples[2] = 17
+	assert samples[1] == 100
+	assert samples[2] == 17
+	other := []u7{len: 8, packed: true}
+	assert sizeof(samples) == 7
+	assert sizeof(other) == 7
+	assert sizeof([8]u7) == 8
+}
+```
+
+Arithmetic wraps at the declared width. Signed division truncates toward zero.
+`>>` preserves the sign of a signed value. `>>>` fills with zeros and returns the unsigned
+type of the same width. An explicit cast can narrow a runtime value. Use `-check-casts` to
+trap lossy conversions and `-check-overflow` to trap arithmetic overflow on the C backend.
+Out-of-range positive literal casts such as `u7(128)` are compile-time errors.
+Direct casts between floating-point values and custom integers wider than 64 bits
+are unsupported. The standard `i128` and `u128` types retain their numeric casts.
+
+The C, native AMD64 and native ARM64 backends support the full range of integer widths.
+On both native targets, `u65` uses nine bytes and `u257` uses 33 bytes. Arithmetic on
+multiword integers uses temporary storage on the stack.
+
+Bit-packed fixed arrays support indexing, updates and iteration on C, native AMD64,
+native ARM64, WebAssembly, the evaluator, JavaScript and FastC. The byte layout is the
+same on each backend, including for elements wider than 64 bits. WebAssembly's restrictions
+on ordinary fixed arrays still apply. The JavaScript compatibility generator uses
+`Uint8Array` storage and `BigInt` arithmetic. FastC generates byte arrays and uses
+temporary words for arithmetic. Both support packed arrays within their existing subsets
+of V.
+
 ### 128-bit integers
 
-The native ARM64 backend compares `i128` and `u128` using both 64-bit limbs.
+The native AMD64 and ARM64 backends compare `i128` and `u128` using both 64-bit limbs.
 Signed ordering uses the high limb's sign; equality compares every bit.
 Ordering follows the signedness of the leftmost 128-bit operand, as in the C backend.
 
@@ -5842,6 +5911,11 @@ References to a sum and reference variants refer to different storage:
 | `&Value` | The complete sum, including its selected variant |
 | `Value` with an `&Point` variant | A point allocated separately from the sum |
 
+If `value` already has sum type `Value`, use `&value` to refer to it. In safe code,
+`&Value(value)` is rejected because the cast would point to a copy. To refer to a separate
+copy, assign `copy := value` and take `&copy`. You can still use `&Value(point)` to construct
+a new sum from a declared variant, even when that variant is itself a sum type.
+
 Value and reference variants, including different reference depths, are distinct variants.
 Use the declared variant type in `is`, `as`, and `match`.
 A reference to a selected value borrows that payload's storage. Keep the containing sum alive
@@ -7749,8 +7823,8 @@ no-op and memory is reclaimed in bulk at scope end or process exit.
 Request-scoped work should use `prealloc_scope_begin()` /
 `prealloc_scope_end()` (see `vlib/builtin/README.md`); that scope API is
 `unsafe` because a rewound or freed scope invalidates its pointers.
-`-prealloc` needs `_Thread_local` (bundled tcc is excluded on some CI jobs)
-and macOS support is partial.
+`-prealloc` needs `_Thread_local` (bundled tcc is excluded). Linux, the BSDs
+and Windows run it in CI; macOS is currently build-tested only.
 
 For scoped arenas, use the `arena` module: while an arena is pushed on a
 thread, all V allocations on that thread (strings, arrays, maps, ...) come
@@ -10469,7 +10543,8 @@ fn main() {
 You can iterate over struct fields using `.fields`, it also works with generic types
 (e.g. `T.fields`) and generic arguments (e.g. `param.fields` where `fn gen[T](param T) {`).
 
-Each field's `.attrs` is an array of strings. Inside the reflection loop, you can use
+Each field's `.attrs` is an array of strings, deprecated in favour of the typed
+`.attributes` view (see [.attributes](#comptime-attrs)). Inside the reflection loop, you can use
 `for attr in field.attrs` or `for index, attr in field.attrs` to process these strings at runtime,
 including calls such as `attr.split_any(':')`. The index has type `int`.
 
@@ -10887,6 +10962,53 @@ Its `.data()` method also accepts immutable values and constants, returning a by
 Use the returned value: discarding `$embed_file` as a statement is an error, including
 when it is the fallback value of an unused `or` expression with nested `or` blocks.
 Passing it as a call argument consumes the value, even when the call has an `or` block.
+
+#### `$embed_dir` and `$embed_files`
+
+`$embed_dir(<path>)` embeds a whole directory, recursively, and returns an
+[EmbeddedFS](https://modules.vlang.io/v.embed_file.html#EmbeddedFS), a read-only
+filesystem of the embedded files:
+
+```v ignore
+import io.fs
+import v.embed_file
+
+const assets = $embed_dir('assets')
+
+fn main() {
+	logo := fs.read_file(assets, 'images/logo.png')!
+	println(logo.len)
+	for entry in fs.read_dir(assets, 'images')! {
+		println(entry.name())
+	}
+}
+```
+
+`$embed_files(<pattern>...)` embeds the files matching one or more glob patterns
+instead. `*`, `?` and `[...]` match within one path element, like `path.match`,
+and a whole `**` element matches any number of elements. A pattern that names a
+directory matches everything below it. The filesystem is rooted at the common
+literal prefix of the patterns.
+
+```v ignore
+const web = $embed_files('web/**/*.html', 'web/**/*.css')
+```
+
+Paths are relative to the source file, and support the same `@VEXEROOT`,
+`@VMODROOT`, `@DIR`, `$d` and `$env` compile time parts as `$embed_file`.
+
+Names starting with `.` or `_` are skipped, including their subdirectories. Pass
+`all` to include them: `$embed_dir('assets', all)`. Symbolic links and other
+non-regular files are skipped.
+
+As with `$embed_file`, a development build stores the absolute paths and reads
+the contents from disk on first use; `-prod` (and portable `-os cross` output)
+embeds the bytes. The list of files is fixed at build time in both: a file added
+to the directory needs a rebuild, while an edited file is re-read in development
+builds.
+
+`EmbeddedFS` implements the `io.fs` interfaces (`FS`, `ReadFileFS`, `ReadDirFS`,
+`StatFS` and `SubFS`), so every `io.fs` helper works with it.
 
 #### `$tmpl` for embedding and parsing V template files
 

@@ -436,7 +436,7 @@ fn (mut b Builder) build_array_store_after_rhs(lhs_id flat.NodeId, lhs flat.Node
 		// rebuild it.
 		return false
 	}
-	index := b.build_expr(b.a.child(&lhs, 1))
+	index := b.build_index_operand(base_id, b.a.child(&lhs, 1))
 	rhs := b.build_expr(rhs_id)
 	if b.index_needs_bounds_check(&lhs) {
 		b.emit_index_bounds_check(index, b.array_ptr_len(array_ptr), .array_set)

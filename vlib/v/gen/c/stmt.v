@@ -4271,7 +4271,7 @@ fn (mut g FlatGen) assert_capture_c_type(id flat.NodeId) ?(string, bool) {
 	typ := g.usable_expr_type(id)
 	clean := g.value_unalias_type(typ)
 	// Wide integers can be C structs; copy their values without a scalar cast.
-	is_number := (clean.is_integer() || clean.is_float()) && int128_signedness(clean) == none
+	is_number := (clean.is_integer() || clean.is_float()) && int128_signedness(clean) == none && !types.is_custom_integer(clean)
 	match clean {
 		types.Primitive, types.String, types.Char, types.Rune, types.ISize, types.USize,
 		types.Enum, types.Struct, types.Array, types.Map, types.SumType, types.Interface,
@@ -9055,7 +9055,7 @@ fn (mut g FlatGen) gen_decl_assign(node flat.Node) {
 				|| flat.source_type_shape(node.typ).has(.array_type) || flat.source_type_shape(lhs.typ).has(.array_type)
 			if init_type is types.ArrayFixed && !is_dynamic_array_init {
 				lhs_str := g.decl_lhs_str(lhs_id)
-				if node.value == 'static' && rhs.children_count == 0 {
+				if (node.value == 'static' || init_type.is_packed) && rhs.children_count == 0 {
 					g.gen_fixed_array_zero_init_decl(lhs_id, init_type, decl_prefix, lhs_is_defer_capture)
 				} else {
 					if !lhs_is_defer_capture {
@@ -10764,7 +10764,8 @@ fn (mut g FlatGen) gen_assign(node flat.Node) {
 					i += 2
 					continue
 				}
-				if g.gen_checked_integer_assign(lhs_id, rhs_id, lhs_type, rhs_type, node.op) {
+				if g.gen_width_update(node.op, lhs_id, rhs_id, lhs_type, rhs_type)
+					|| g.gen_checked_integer_assign(lhs_id, rhs_id, lhs_type, rhs_type, node.op) {
 					g.expected_enum = 0
 					i += 2
 					continue

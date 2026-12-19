@@ -154,7 +154,7 @@ fn (mut encoder Encoder) encode_value[T](val T) {
 			$for member in T.values {
 				if member.value == val {
 					enum_val = member.name
-					for attr in member.attrs {
+					for attr in member.attributes {
 						if json_attr := json_attr_value(attr) {
 							enum_val = json_attr
 						}
@@ -560,7 +560,7 @@ fn (mut encoder Encoder) encode_enum[T](val T) {
 		$for member in T.values {
 			if member.value == val {
 				enum_val = member.name
-				for attr in member.attrs {
+				for attr in member.attributes {
 					if json_attr := json_attr_value(attr) {
 						enum_val = json_attr
 					}
@@ -786,14 +786,14 @@ mut:
 
 // Per-operation metadata, such as Doc field lookups, uses the caller's allocator.
 @[inline; manualfree]
-fn encoder_field_info(field_name string, attrs []string) EncoderFieldInfo {
+fn encoder_field_info(field_name string, attrs []VAttribute) EncoderFieldInfo {
 	return new_encoder_field_info(field_name, attrs, false)
 }
 
-// Keep runtime attribute parsing outside the compile-time field loop. Only the
+// Keep attribute parsing outside the compile-time field loop. Only the
 // process-wide cache requests persistent string storage.
 @[manualfree; noinline]
-fn new_encoder_field_info(field_name string, attrs []string, persistent bool) EncoderFieldInfo {
+fn new_encoder_field_info(field_name string, attrs []VAttribute, persistent bool) EncoderFieldInfo {
 	mut is_skip := false
 	mut key_name := ''
 	mut is_omitempty := false
@@ -801,7 +801,7 @@ fn new_encoder_field_info(field_name string, attrs []string, persistent bool) En
 	mut is_json_null := false
 	mut is_raw := false
 	for attr in attrs {
-		match attr {
+		match attr.name {
 			'skip' {
 				is_skip = true
 				break
@@ -821,13 +821,12 @@ fn new_encoder_field_info(field_name string, attrs []string, persistent bool) En
 			else {}
 		}
 
-		if attr.starts_with('json:') {
-			json_attr := json_attr_value(attr) or { continue }
-			if json_attr == '-' {
+		if attr.name == 'json' && attr.has_arg {
+			if attr.arg == '-' {
 				is_skip = true
 				break
 			}
-			key_name = json_attr
+			key_name = attr.arg
 		}
 	}
 	resolved_key := if persistent {
@@ -947,7 +946,7 @@ fn (mut encoder Encoder) cached_field_infos[T]() &EncoderFieldInfoCache {
 		cache.field_infos = field_cache_array[EncoderFieldInfo](field_count)
 		mut i := 0
 		$for field in T.fields {
-			cache.field_infos[i] = new_encoder_field_info(field.name, field.attrs, true)
+			cache.field_infos[i] = new_encoder_field_info(field.name, field.attributes, true)
 			i++
 		}
 		// Publish every field before another thread can read the immutable cache.
@@ -1128,7 +1127,7 @@ fn (mut encoder Encoder) encode_plain_struct_fields[T](val T, was_first bool) bo
 	mut is_first := was_first
 	mut i := 0
 	$for field in T.fields {
-		if !field.attrs.contains('skip') {
+		if !field.attributes.any(it.name == 'skip') {
 			$if field.typ is $shared {
 				shared field_value := unsafe { val.$(field.name) }
 				rlock field_value {
@@ -1175,7 +1174,7 @@ fn (mut encoder Encoder) encode_embedded_struct_fields[T](val T, was_first bool,
 					used_keys, child_reserved_keys, new_prefix)
 			}
 		} $else {
-			if !field.attrs.contains('skip') {
+			if !field.attributes.any(it.name == 'skip') {
 				$if field.typ is $shared {
 					shared field_value := unsafe { val.$(field.name) }
 					rlock field_value {
