@@ -608,3 +608,46 @@ fn test_nested_append_clones_borrowed_fixed_array_projection() {
 	assert holder.words == ['source-changed', 'fixed-b']!
 	assert nested['a']['b'] == [['fixed-a', 'fixed-b']!]
 }
+
+fn grow_point_outer_key(mut m map[string]map[string]NestedMapPoint) string {
+	for i in 0 .. 2000 {
+		m['g${i}'] = map[string]NestedMapPoint{}
+	}
+	return 'b'
+}
+
+fn delete_point_outer_key(mut m map[string]map[string]NestedMapPoint) string {
+	m.delete('a')
+	return 'b'
+}
+
+// The inner key of `m[k1][k2].field += v` runs before the inner map is looked up,
+// so a key that grows or deletes from the outer map cannot leave a dangling slot.
+fn test_field_compound_assign_after_key_changes_outer_map() {
+	mut grown := map[string]map[string]NestedMapPoint{}
+	grown['a'] = {
+		'b': NestedMapPoint{
+			x: 1
+		}
+	}
+	grown['a'][grow_point_outer_key(mut grown)].x += 2
+	assert grown['a']['b'].x == 3
+	assert grown.len == 2001
+	mut missing := map[string]map[string]NestedMapPoint{}
+	missing['a'][grow_point_outer_key(mut missing)].x += 4
+	assert missing['a']['b'].x == 4
+	assert missing.len == 2001
+	mut deleted := map[string]map[string]NestedMapPoint{}
+	deleted['a'] = {
+		'b': NestedMapPoint{
+			x: 1
+		}
+	}
+	deleted['a'][delete_point_outer_key(mut deleted)].x += 5
+	assert deleted['a']['b'].x == 5
+	assert deleted.len == 1
+	mut deleted_missing := map[string]map[string]NestedMapPoint{}
+	deleted_missing['a'][delete_point_outer_key(mut deleted_missing)].y -= 6
+	assert deleted_missing['a']['b'].y == -6
+	assert deleted_missing.len == 1
+}
