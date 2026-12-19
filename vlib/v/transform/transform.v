@@ -10188,7 +10188,12 @@ fn (mut t Transformer) collect_local_closure_cleanup_candidates(id NodeId, state
 			if lhs.kind != .ident || lhs.value_text().len == 0 || lhs.value_text() == '_' {
 				continue
 			}
-			if t.expr_allocates_fresh_runtime_closure(rhs_id)
+			// A closure returned by a call is as fresh as a literal: the callee created it
+			// and transfers it to this binding, which must destroy it at scope exit when
+			// the value does not escape. `exclusive_closure_return_fns` proves the callee
+			// returns a new closure on every path without aliasing it.
+			if (t.expr_allocates_fresh_runtime_closure(rhs_id)
+				|| t.call_returns_exclusive_closure(rhs_id))
 				&& !t.fresh_runtime_closure_expr_captures_name(rhs_id, lhs.value_text()) {
 				candidates << LocalClosureDeclCandidate{
 					source_id: int(rhs_id)

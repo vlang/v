@@ -4659,3 +4659,74 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+// A closure returned by a call owns its captured context, so the receiving local
+// must destroy it at scope exit like a local closure literal (issue 34584).
+fn test_returned_closure_destroys_owned_capture() {
+	v_bin := ownership_compiler
+	free_code := r'
+struct Resource {
+	id int
+}
+
+@[unsafe]
+fn (mut r Resource) free() {
+	println("resource freed")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	drop_code := r'
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {
+	println("resource dropped")
+}
+
+fn make_closure() fn () int {
+	r := Resource{id: 7}
+	return fn [r] () int {
+		return r.id
+	}
+}
+
+fn main() {
+	{
+		f := make_closure()
+		println(f())
+	}
+	println("after")
+}
+'
+	for name, result in {
+		'returned_closure_autofree':  run_autofree_check(v_bin, 'returned_closure_autofree',
+			free_code)
+		'returned_closure_ownership': run_ownership_check(v_bin, 'returned_closure_ownership',
+			drop_code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		expected := if name == 'returned_closure_autofree' {
+			'7\nresource freed\nafter'
+		} else {
+			'7\nresource dropped\nafter'
+		}
+		assert run.output.trim_space() == expected, run.output
+	}
+}
