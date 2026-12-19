@@ -6382,6 +6382,59 @@ fn (tc &TypeChecker) ownership_copies_receiver_array_field(fn_name string, id fl
 		&& tc.ownership_autofree_copies_pointer_receiver_field(fn_name, id, field)
 }
 
+// ownership_type_reaches_reference reports whether a value of `typ` holds a reference, such
+// as a `&T` or `?&T` field, a shared field, or a C or union type, directly or through its
+// value fields, arrays and options. A handwritten free() can release what a reference points
+// to, which a copy shares with its source.
+fn (tc &TypeChecker) ownership_type_reaches_reference(typ Type, mut seen map[u32]bool) bool {
+	clean := unalias_type(typ)
+	match clean {
+		Pointer {
+			return true
+		}
+		Array {
+			return tc.ownership_type_reaches_reference(clean.elem_type, mut seen)
+		}
+		ArrayFixed {
+			return tc.ownership_type_reaches_reference(clean.elem_type, mut seen)
+		}
+		Map {
+			return tc.ownership_type_reaches_reference(clean.key_type, mut seen)
+				|| tc.ownership_type_reaches_reference(clean.value_type, mut seen)
+		}
+		OptionType {
+			return tc.ownership_type_reaches_reference(clean.base_type, mut seen)
+		}
+		ResultType {
+			return tc.ownership_type_reaches_reference(clean.base_type, mut seen)
+		}
+		Struct {
+			name := clean.source_type_id()
+			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
+				|| tc.type_text_has_generic_placeholder(name) {
+				return true
+			}
+			if seen[name] {
+				return false
+			}
+			seen[name] = true
+			for field in tc.struct_fields_for_type(name) {
+				if tc.struct_field_is_shared(name, field.name)
+					|| tc.ownership_type_reaches_reference(field.typ, mut seen) {
+					return true
+				}
+			}
+			return false
+		}
+		String, Primitive, Char, Rune, Enum {
+			return false
+		}
+		else {
+			return true
+		}
+	}
+}
+
 // ownership_copy_drop_is_independent is ownership_copy_has_independent_storage
 // for a copy that is only dropped: a reference field (`&T` or `?&T`) is shared
 // with the source, and a builtin drop never frees what it points to. A type
@@ -6396,17 +6449,21 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 			return tc.ownership_copy_drop_is_independent(clean.elem_type, mut seen)
 		}
 		Struct {
-			// A handwritten free() or Drop may release what a shared `&T`
-			// field points to, so dropping the copy would free the source's data.
-			name := clean.source_type_id()
-			if tc.ownership_type_has_explicit_drop(name) {
-				return false
-			}
 			// The copy calls a handwritten clone (see __v_default_clone), which
-			// gives the copy its own storage.
+			// gives the copy its own storage, so its free() releases only that.
 			clean_type := Type(clean)
 			if tc.ownership_type_has_clone_method(&clean_type) {
 				return true
+			}
+			// A handwritten free() or Drop may release what a shared `&T`
+			// field points to, so dropping the copy would free the source's data.
+			// Without a reference to reach, it releases only the copy's own storage.
+			name := clean.source_type_id()
+			if tc.ownership_type_has_explicit_drop(name) {
+				mut reach_seen := map[u32]bool{}
+				if tc.ownership_type_reaches_reference(clean, mut reach_seen) {
+					return false
+				}
 			}
 			if flat.source_type_query(name).has(.c_prefix) || name in tc.unions
 				|| tc.type_text_has_generic_placeholder(name) {
