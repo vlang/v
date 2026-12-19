@@ -22,11 +22,14 @@ fn test_generic_method_receiver_index_separates_modules_and_preserves_order() {
 }
 
 fn test_generic_operator_specializations_keep_only_module_qualified_c_names() {
-	for op in ['[]', '[]=', '+'] {
-		bare := 'Box[int].${op}'
-		qualified := 'pkg.boxes.${bare}'
-		assert !specialization_name_is_bare_module_spelling('pkg.boxes', c_name(qualified), qualified)
-		assert specialization_name_is_bare_module_spelling('pkg.boxes', c_name(bare), qualified)
+	// As a standalone C name, clock would be escaped to v_clock.
+	for mod in ['pkg.boxes', 'clock'] {
+		for op in ['[]', '[]=', '+'] {
+			bare := 'Box[int].${op}'
+			qualified := '${mod}.${bare}'
+			assert !specialization_name_is_bare_module_spelling(mod, c_name(qualified), qualified)
+			assert specialization_name_is_bare_module_spelling(mod, c_name(bare), qualified)
+		}
 	}
 }
 

@@ -5515,9 +5515,10 @@ fn (mut t Transformer) register_specialized_fn_signature_value(decl GenericFnDec
 // `Set_int__add`, which name `main.Set[int].add` when the program has its own `Set`.
 fn specialization_name_is_bare_module_spelling(module string, name string, qname string) bool {
 	if !qualifies_names(module) || name == qname || name.starts_with('${module}.') { return false }
-	// A lowered operator puts its namespace before the receiver's module.
+	// Operator names prefix the sanitized receiver. Its module is part of
+	// the full name, so it does not get standalone C name escapes.
 	if name.starts_with(naming.operator_method_c_prefix) {
-		return !name.starts_with('${naming.operator_method_c_prefix}${c_name(module)}__')
+		return !name.starts_with('${naming.operator_method_c_prefix}${naming.sanitize(module)}__')
 	}
 	return !name.starts_with('${c_name(module)}__')
 }
