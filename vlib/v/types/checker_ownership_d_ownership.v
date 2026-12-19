@@ -5862,7 +5862,8 @@ fn (tc &TypeChecker) ownership_fn_name(node flat.Node) string {
 fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen map[u32]bool) bool {
 	clean := unalias_type(typ)
 	match clean {
-		String, Primitive, Char, Rune, ISize, USize, Enum { return true }
+		// A copy of a function value shares only code, which no drop frees.
+		String, Primitive, Char, Rune, ISize, USize, Enum, FnType { return true }
 		Array {
 			return tc.ownership_copy_has_independent_storage(clean.elem_type, mut seen)
 		}
@@ -5884,6 +5885,24 @@ fn (tc &TypeChecker) ownership_copy_has_independent_storage(typ Type, mut seen m
 			for field in tc.struct_fields_for_type(name) {
 				if tc.struct_field_is_shared(name, field.name)
 					|| !tc.ownership_copy_has_independent_storage(field.typ, mut seen) {
+					return false
+				}
+			}
+			return true
+		}
+		SumType {
+			// The copy clones the variant (see the default clone of a sum type),
+			// so it is independent when each variant is.
+			name_id := clean.source_type_id()
+			if seen[name_id] { return true }
+			seen[name_id] = true
+			if tc.sum_escape_has_pointer_variant(clean) { return false }
+			base_name := tc.sum_base_name(name_id)
+			variants := tc.sum_types.type_ids(base_name) or { return false }
+			for variant in variants {
+				concrete := tc.parse_type(tc.concrete_sum_variant_name(name_id, variant))
+				if unalias_type(concrete) is Pointer
+					|| !tc.ownership_copy_has_independent_storage(concrete, mut seen) {
 					return false
 				}
 			}
