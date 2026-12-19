@@ -88,15 +88,16 @@ fn test_wasm_unsupported_aggregate_reports_source_error() {
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
 	v_bin := wasm_diagnostic_compiler(workspace)
-	source_path := os.join_path(workspace, 'v_wasm_dynamic_map_${os.getpid()}.v')
+	// Maps of scalar/string keys are supported now; a nested dynamic array is not.
+	source_path := os.join_path(workspace, 'v_wasm_nested_array_${os.getpid()}.v')
 	output_path := source_path.all_before_last('.') + '.wasm'
 	os.write_file(source_path,
-		'fn main() {\n\tmut values := map[string]int{}\n\tvalues["one"] = 1\n}\n')!
+		'fn main() {\n\tmut values := [][]int{}\n\tvalues << [1]\n}\n')!
 	result :=
 		os.exec([v_bin, '-b', 'wasm', '-o', output_path, source_path])
 	assert result.exit_code != 0, result.output
-	assert result.output.contains('v_wasm_dynamic_map_${os.getpid()}.v:1:4:'), result.output
-	assert result.output.contains('the V wasm backend does not support type `map[string]int` yet'), result.output
+	assert result.output.contains('v_wasm_nested_array_${os.getpid()}.v:1:4:'), result.output
+	assert result.output.contains('the V wasm backend does not support type `[][]int` yet'), result.output
 
 	assert !result.output.contains('panic:'), result.output
 }
