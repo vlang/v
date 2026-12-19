@@ -4605,3 +4605,57 @@ fn main() {
 	assert inner.exit_code != 0
 	assert inner.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), inner.output
 }
+
+fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
+	v_bin := ownership_compiler
+	// The clone-or-reject rule for an interface cast applies to the concrete source
+	// type: a borrowed struct that can be cloned is cloned before it is boxed.
+	code := '
+interface Shape {
+	area() int
+}
+
+struct Rect {
+	name string
+	w    int
+}
+
+fn (r Rect) area() int {
+	return r.w
+}
+
+struct Holder {
+	r Rect
+}
+
+fn get_shape(h &Holder) Shape {
+	return Shape(h.r)
+}
+
+fn main() {
+	h := Holder{
+		r: Rect{
+			name: "r".repeat(4)
+			w:    8
+		}
+	}
+	s := get_shape(&h)
+	println(s.area())
+	if s is Rect {
+		println(s.name)
+	}
+	println(h.r.name)
+}
+'
+	for name, result in {
+		'borrowed_cloneable_interface_cast_ownership': run_ownership_check(v_bin,
+			'borrowed_cloneable_interface_cast_ownership', code)
+		'borrowed_cloneable_interface_cast_autofree':  run_autofree_check(v_bin,
+			'borrowed_cloneable_interface_cast_autofree', code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
+	}
+}
