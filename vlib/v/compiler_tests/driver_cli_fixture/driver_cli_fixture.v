@@ -7,11 +7,11 @@ import v.cmdexec
 // that the test runner can run them at the same time.
 
 const driver_cli_vlib_dir = os.dir(os.dir(os.dir(os.dir(@FILE))))
-const driver_cli_v3_src = os.join_path(os.dir(os.dir(os.dir(@FILE))), 'v.v')
+const driver_cli_v_src = os.join_path(os.dir(os.dir(os.dir(@FILE))), 'v.v')
 
 // driver_cli_compilers_dir returns the folder of the compilers that this test program builds.
 pub fn driver_cli_compilers_dir() string {
-	return os.join_path(os.vtmp_dir(), 'v3_driver_cli_compilers_${os.getpid()}')
+	return os.join_path(os.vtmp_dir(), 'v_driver_cli_compilers_${os.getpid()}')
 }
 
 // build_driver_cli_v3 returns a compiler built from the V3 sources of this checkout,
@@ -20,18 +20,18 @@ pub fn build_driver_cli_v3() string {
 	// Preserve compiler build options inherited by standalone test invocations.
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3')
 	if os.getenv('VFLAGS') == '' && os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(driver_cli_v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(driver_cli_v_src) {
 		return os.real_path(shared)
 	}
 	// Compiler self-builds already enable preallocation.
-	return build_driver_cli_v3_with_flags(os.join_path(driver_cli_compilers_dir(), 'plain'), [])
+	return build_driver_cli_v_with_flags(os.join_path(driver_cli_compilers_dir(), 'plain'), [])
 }
 
-// build_driver_cli_v3_with_flags builds the V3 compiler with `flags` into `root`, once.
-pub fn build_driver_cli_v3_with_flags(root string, flags []string) string {
+// build_driver_cli_v_with_flags builds the V3 compiler with `flags` into `root`, once.
+pub fn build_driver_cli_v_with_flags(root string, flags []string) string {
 	// The compiler appends `.exe` to an extension-less `-o` target on Windows;
 	// return the name it actually produces, so the callers can spawn it.
-	mut bin := os.join_path(root, 'v3_driver_cli')
+	mut bin := os.join_path(root, 'v_driver_cli')
 	$if windows {
 		bin += '.exe'
 	}
@@ -41,7 +41,7 @@ pub fn build_driver_cli_v3_with_flags(root string, flags []string) string {
 	os.mkdir_all(root) or { panic(err) }
 	mut args := ['-gc', 'none']
 	args << flags
-	args << ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o', bin, driver_cli_v3_src]
+	args << ['-path', '${driver_cli_vlib_dir}|@vlib|@vmodules', '-o', bin, driver_cli_v_src]
 	mut result := os.Result{}
 	$if macos {
 		mut environment := os.environ()
@@ -83,15 +83,15 @@ pub fn driver_cli_module_cache_args(args []string) []string {
 }
 
 // assert_driver_cli_failure checks that `args` fail with an output that contains `message`.
-pub fn assert_driver_cli_failure(v3_bin string, args []string, message string) {
-	result := cmdexec.run(v3_bin, args)
+pub fn assert_driver_cli_failure(v_bin string, args []string, message string) {
+	result := cmdexec.run(v_bin, args)
 	assert result.exit_code != 0, 'expected failure for ${args}: ${result.output}'
 	assert result.output.contains(message), result.output
 }
 
-// run_driver_with_stdin_file runs `v3_bin` with its standard input read from `stdin_path`.
-pub fn run_driver_with_stdin_file(v3_bin string, args []string, stdin_path string) os.Result {
-	mut process := os.new_process(v3_bin)
+// run_driver_with_stdin_file runs `v_bin` with its standard input read from `stdin_path`.
+pub fn run_driver_with_stdin_file(v_bin string, args []string, stdin_path string) os.Result {
+	mut process := os.new_process(v_bin)
 	process.set_args(args)
 	process.set_stdin_path(stdin_path)
 	return collect_driver_process_result(mut process)
@@ -114,17 +114,17 @@ pub fn collect_driver_process_result(mut process os.Process) os.Result {
 	}
 }
 
-// run_driver_with_environment runs `v3_bin` with exactly the variables of `environment`.
-pub fn run_driver_with_environment(v3_bin string, args []string, environment map[string]string) os.Result {
-	mut process := os.new_process(v3_bin)
+// run_driver_with_environment runs `v_bin` with exactly the variables of `environment`.
+pub fn run_driver_with_environment(v_bin string, args []string, environment map[string]string) os.Result {
+	mut process := os.new_process(v_bin)
 	process.set_args(args)
 	process.set_environment(environment)
 	return collect_driver_process_result(mut process)
 }
 
-// run_driver_in_work_folder runs `v3_bin` in the folder `work_folder`.
-pub fn run_driver_in_work_folder(v3_bin string, args []string, work_folder string) os.Result {
-	mut process := os.new_process(v3_bin)
+// run_driver_in_work_folder runs `v_bin` in the folder `work_folder`.
+pub fn run_driver_in_work_folder(v_bin string, args []string, work_folder string) os.Result {
+	mut process := os.new_process(v_bin)
 	process.set_args(args)
 	process.set_work_folder(work_folder)
 	return collect_driver_process_result(mut process)

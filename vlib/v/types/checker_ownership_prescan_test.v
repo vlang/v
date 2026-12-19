@@ -2,6 +2,8 @@ module types
 
 $if ownership ? {
 	import v.flat
+	import v.parser
+	import v.pref
 }
 
 fn test_ownership_prescan_reports_exhaustion_without_a_source_position() {
@@ -430,6 +432,188 @@ fn test_ownership_prescan_wrapped_mut_sum_returns_acquire_owned_storage() {
 			assert (0 in return_slots) == fresh
 			assert (0 in return_sources) == (!fresh && index != 13)
 			assert return_params.len == if fresh || index == 13 { 0 } else { 1 }
+		}
+	}
+}
+
+fn test_ownership_prescan_retains_return_edges_across_rounds() {
+	$if ownership ? {
+		// The reverse scan learns leaf's return source first. Only middle is pending
+		// in round two, so outer needs the edge it recorded in the first round.
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('returns.v', 'module main
+fn leaf(p &int) &int { return p }
+fn middle(p &int) &int { return leaf(p) }
+fn outer(p &int) &int { return middle(p) }
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		items := tc.ownership_fn_scan_items()
+		assert items.len == 3
+		tc.ownership_prescan_fn_returns(items, 3)
+		assert tc.errors.len == 0, tc.errors.str()
+		for name in ['leaf', 'middle', 'outer'] {
+			assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
+		}
+	}
+}
+
+fn test_worker_fresh_string_returns_are_private_until_merge() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut parent := TypeChecker.new(&a)
+		parent.ownership = new_ownership_state()
+		parent.ownership.fresh_string_returns['before'] = true
+		mut worker := TypeChecker.new(&a)
+		worker.ownership_fork_for_parallel_check(parent, true)
+		worker.ownership.own_summaries()
+		worker.ownership.fresh_string_returns['added'] = true
+		assert worker.ownership.fresh_string_returns['before']
+		assert 'added' !in parent.ownership.fresh_string_returns
+		parent.ownership_merge_parallel_check_worker(worker)
+		assert parent.ownership.fresh_string_returns['added']
+	}
+}
+
+fn test_nested_ownership_batch_changes_reach_parent() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut parent := TypeChecker.new(&a)
+		parent.ownership = new_ownership_state()
+		mut worker := TypeChecker.new(&a)
+		worker.ownership_fork_for_parallel_check(parent, false)
+		mut batch := TypeChecker.new(&a)
+		batch.ownership_fork_for_parallel_check(worker, true)
+		batch.ownership.mark_fn_return_owned('nested')
+		batch.ownership.mark_fn_param_key_owned('nested__param_0')
+		batch.ownership_add_fn_return_slot('nested', 1)
+		assert 'nested' !in worker.ownership.ownership_fns
+		worker.ownership_merge_parallel_check_worker(batch)
+		assert 'nested' !in parent.ownership.ownership_fns
+		parent.ownership_merge_parallel_check_worker(worker)
+		assert parent.ownership.ownership_fns['nested']
+		assert parent.ownership.ownership_fn_params['nested__param_0']
+		assert parent.ownership.ownership_fn_return_slots['nested'] == [1]
+	}
+}
+
+fn test_ownership_prescan_round_item_indexes_are_private_until_promoted() {
+	$if ownership ? {
+		mut a := flat.FlatAst.new()
+		mut tc := TypeChecker.new(&a)
+		tc.ownership = new_ownership_state()
+		tc.ownership_return_item_by_name['outer'] = 0
+		tc.ownership_param_item_by_name['outer'] = 0
+		$if prealloc {
+			// The round writes fn literals inside its own arena; the promoted keys
+			// must still be readable after that arena is released and reused.
+			scope := unsafe { prealloc_scope_begin() }
+			mut r := tc.ownership_prescan_round_fork()
+			r.ownership_return_item_by_name['outer' + '__fn_literal_${7}'] = 0
+			r.ownership_param_item_by_name['outer' + '__fn_literal_${8}'] = 0
+			assert 'outer__fn_literal_7' !in tc.ownership_return_item_by_name
+			assert 'outer__fn_literal_8' !in tc.ownership_param_item_by_name
+			unsafe { prealloc_scope_leave(scope) }
+			tc.ownership_prescan_round_promote(r)
+			unsafe { prealloc_scope_free_after(scope) }
+			reuse := unsafe { prealloc_scope_begin() }
+			mut junk := []string{}
+			for i in 0 .. 1000 {
+				junk << 'x'.repeat(24) + i.str()
+			}
+			assert junk.len == 1000
+			unsafe { prealloc_scope_end(reuse) }
+		} $else {
+			mut r := tc.ownership_prescan_round_fork()
+			r.ownership_return_item_by_name['outer' + '__fn_literal_${7}'] = 0
+			r.ownership_param_item_by_name['outer' + '__fn_literal_${8}'] = 0
+			assert 'outer__fn_literal_7' !in tc.ownership_return_item_by_name
+			assert 'outer__fn_literal_8' !in tc.ownership_param_item_by_name
+			tc.ownership_prescan_round_promote(r)
+		}
+		assert tc.ownership_return_item_by_name.keys() == ['outer', 'outer__fn_literal_7']
+		assert tc.ownership_return_item_by_name['outer__fn_literal_7'] == 0
+		assert tc.ownership_param_item_by_name.keys() == ['outer', 'outer__fn_literal_8']
+		assert tc.ownership_param_item_by_name['outer__fn_literal_8'] == 0
+	}
+}
+
+fn test_ownership_prescan_fn_literal_returns_across_rounds() {
+	$if ownership ? {
+		// The returned fn literal is registered while `outer` is scanned in the first
+		// round; later rounds must still find it and record `outer` as its caller.
+		mut p := parser.Parser.new(pref.new_preferences())
+		a := p.parse_text('literals.v', 'module main
+fn leaf(p &int) &int { return p }
+fn middle(p &int) &int { return leaf(p) }
+fn outer() fn (&int) &int { return fn (q &int) &int { return middle(q) } }
+fn caller(p &int) &int { return outer()(p) }
+')
+		assert p.diagnostics.len == 0, p.diagnostics.str()
+		mut tc := TypeChecker.new(a)
+		tc.collect(a)
+		items := tc.ownership_fn_scan_items()
+		assert items.len == 4
+		tc.ownership_prescan_fn_returns(items, 4)
+		assert tc.errors.len == 0, tc.errors.str()
+		for name in ['leaf', 'middle'] {
+			assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
+		}
+		mut literal_returns := 0
+		for name, sources in tc.ownership_state().ownership_fn_returns_param {
+			if name.contains('__fn_literal_') {
+				assert sources == [0], name
+				literal_returns++
+			}
+		}
+		assert literal_returns == 1, tc.ownership_state().ownership_fn_returns_param.str()
+		tc.ownership_prescan_owned_call_params(items, 4)
+		assert tc.errors.len == 0, tc.errors.str()
+	}
+}
+
+fn test_ownership_prescan_rounds_keep_shared_interner_types() {
+	$if ownership ? {
+		// The driver turns scoped workers off for programs with missing imports, so
+		// a round must not get its own arena: its fork shares tc's interner, and types
+		// interned during the round would be freed while tc still refers to them.
+		for scoped in [false, true] {
+			mut p := parser.Parser.new(pref.new_preferences())
+			a := p.parse_text('interned.v', 'module main
+fn leaf(p &int, m map[u16][]i8) &int { return p }
+fn middle(p &int, m map[u16][]i8) &int { return leaf(p, m) }
+fn outer(p &int, q []map[i8]&u16) &int {
+	mut local := map[u32][]&i16{}
+	local[1] = []&i16{}
+	return middle(p, map[u16][]i8{})
+}
+')
+			assert p.diagnostics.len == 0, p.diagnostics.str()
+			mut tc := TypeChecker.new(a)
+			tc.scope_parallel_check_workers = scoped
+			tc.collect(a)
+			items := tc.ownership_fn_scan_items()
+			assert items.len == 3
+			tc.ownership_prescan_fn_returns(items, 4)
+			tc.ownership_prescan_owned_call_params(items, 4)
+			assert tc.errors.len == 0, tc.errors.str()
+			$if prealloc {
+				// Reuse any arena storage that a round may have released.
+				reuse := unsafe { prealloc_scope_begin() }
+				mut junk := []string{}
+				for i in 0 .. 4000 {
+					junk << 'x'.repeat(48) + i.str()
+				}
+				assert junk.len == 4000
+				unsafe { prealloc_scope_end(reuse) }
+			}
+			for name in ['leaf', 'middle', 'outer'] {
+				assert tc.ownership_state().ownership_fn_returns_param[name] == [0], name
+			}
+			assert tc.parse_type(flat.source_type_id('map[u16][]i8')).name() == 'map[u16][]i8'
+			assert tc.parse_type(flat.source_type_id('[]map[i8]&u16')).name() == '[]map[i8]&u16'
+			assert tc.parse_type(flat.source_type_id('map[u32][]&i16')).name() == 'map[u32][]&i16'
 		}
 	}
 }

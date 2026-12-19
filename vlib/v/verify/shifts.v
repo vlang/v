@@ -6,6 +6,9 @@ fn (mut g Generator) shift(node &flat.Node, op flat.Op, left Value, right Value,
 	if !left.typ.is_integer() || !right.typ.is_integer() {
 		return g.failure(node, 'shift operands must be integers')
 	}
+	if left.rune_literal || right.rune_literal {
+		return g.failure(node, 'shifted rune literals require an explicit integer cast')
+	}
 	if left.is_literal && op == .right_shift_unsigned {
 		return g.failure(node, 'logical right shifts of untyped literals require an explicit cast')
 	}

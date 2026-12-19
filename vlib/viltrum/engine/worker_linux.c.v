@@ -11,27 +11,23 @@ import viltrum.driver
 #include <sys/socket.h>
 #include <netinet/tcp.h>
 #include <errno.h>
+#include <sys/prctl.h>
+#include "@VMODROOT/engine/wait_linux.h"
+#include "@VMODROOT/engine/ring_linux.h"
 
 $if gcboehm ? {
 	#include <gc/gc.h>
 }
 
-#include "@VMODROOT/engine/wait_linux.h"
-#include "@VMODROOT/engine/ring_linux.h"
-
 fn C.epoll_create1(flags int) int
+fn C.prctl(option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) int
 fn C.epoll_ctl(epfd int, op int, fd int, event &C.epoll_event) int
 fn C.viltrum_epoll_wait(epfd int, events &C.epoll_event, maxevents int, timeout_ns i64) int
 fn C.accept4(sockfd int, addr voidptr, addrlen voidptr, flags int) int
 fn C.sendfile(out_fd int, in_fd int, offset &i64, count u64) i64
-fn C.GC_expand_hp(n uint) int
 fn C.viltrum_ring_new(entries u32) voidptr
 fn C.viltrum_ring_free(r voidptr)
 fn C.viltrum_ring_batch(r voidptr, q &C.viltrum_send, n int, slab &u8) int
-fn C.GC_get_heap_size() uint
-fn C.GC_get_free_bytes() uint
-fn C.GC_get_gc_no() uint
-fn C.GC_get_unmapped_bytes() uint
 
 @[typedef]
 union C.epoll_data_t {
@@ -97,6 +93,8 @@ mut:
 	nsend      int
 	slab       []u8 // their output (send_slab), so wbuf goes back to the pool at once
 	direct     bool // send_batch is finishing flushes: they call send()
+	slice      int  // events between due timers and sends inside a turn; 0: at its end only
+	spin       Spin // adaptive busy-poll before a blocking wait
 
 	drivers          []driver.Driver
 	driver_deadlines []i64  // parallel to drivers, max_i64 when no deadline
@@ -116,7 +114,10 @@ mut:
 	sent int
 }
 
-fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opts Options, hub &Hub, mut stop Stop, mut count ConnCount) {
+fn run_worker(index int, cpu int, lfds []int, listeners []Listener, r &router.Router, opts Options, hub &Hub, mut stop Stop, mut count ConnCount) {
+	if cpu >= 0 {
+		pin_cpu(cpu) // before the worker's memory is first touched
+	}
 	// cold: one Loop per worker, on the heap. A by-value Loop holding conns would be
 	// pinned (walked, and past 32 conns locked) around every call in the event loop
 	// by V's -prod Boehm codegen; see jsonenc.encode_into.
@@ -130,8 +131,17 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 		inbox:    hub.boxes[index]
 		ring:     C.viltrum_ring_new(ring_entries)
 		gc_watch: index == 0
+		slice:    env_int('VILTRUM_SLICE', turn_slice)
+		spin:     Spin{
+			window: i64(env_int('VILTRUM_SPIN_US', int(spin_window_ns / 1000))) * 1000
+		}
 	}
 	l.w.hub = hub
+	// The worker sleeps in epoll_pwait2 until the next timer is due, and the kernel lets
+	// that sleep run late by the thread's timer slack, 50 us by default: every deferred
+	// response (Ctx.after) went out up to 50 us late. 1 ns leaves epoll's own slack,
+	// 0.1% of the sleep (10 us at most for a 10 ms wait).
+	_ = C.prctl(C.PR_SET_TIMERSLACK, 1, 0, 0, 0)
 	if !isnil(l.ring) {
 		l.slab = []u8{cap: send_slab}
 		l.sendq = []C.viltrum_send{len: ring_entries}
@@ -182,7 +192,7 @@ fn run_worker(index int, lfds []int, listeners []Listener, r &router.Router, opt
 	}
 	for ln in listeners {
 		if ln.http3 && ok {
-			mut q := new_quic(l.w)
+			mut q := new_quic(l.w, l.count, index)
 			ok = q.open(listeners, l.srvs)
 			for fd in q.fds {
 				ok = ok && l.ctl(C.EPOLL_CTL_ADD, fd, u32(C.EPOLLIN))
@@ -220,9 +230,23 @@ fn (mut l Loop) run() {
 		}
 		// with handshakes queued, only look for what is ready and run the next one
 		wait := if l.hs_head < l.hs.len { i64(0) } else { l.wait_ns() }
-		n := C.viltrum_epoll_wait(l.epfd, &events[0], max_events, wait)
+		n := if wait > 0 && l.spin.window > 0 {
+			l.wait_spin(&events[0], wait)
+		} else {
+			C.viltrum_epoll_wait(l.epfd, &events[0], max_events, wait)
+		}
 		l.now = time.ticks()
+		// a long turn answers due timers and sends what it wrote every slice events,
+		// not only once all of its up to max_events are handled
+		mut next := if l.slice > 0 { l.slice } else { max_events }
 		for i in 0 .. n {
+			if i == next {
+				next += l.slice
+				l.fire()
+				if l.nsend > 0 {
+					l.send_batch()
+				}
+			}
 			fd := unsafe { events[i].data.fd }
 			if fd == l.inbox.efd {
 				l.drain_inbox()
@@ -279,6 +303,29 @@ fn (mut l Loop) run() {
 		}
 	}
 	C.close(l.epfd)
+}
+
+// wait_spin waits up to wait ns, polling first while the worker is busy (Spin).
+fn (mut l Loop) wait_spin(events &C.epoll_event, wait i64) int {
+	t0 := time.sys_mono_now() // the turn's end
+	mut n := 0
+	mut left := wait
+	if l.spin.hot() {
+		limit := if wait < l.spin.window { wait } else { l.spin.window }
+		for {
+			n = C.viltrum_epoll_wait(l.epfd, events, max_events, 0)
+			spent := i64(time.sys_mono_now() - t0)
+			if n != 0 || spent >= limit {
+				left = wait - spent
+				break
+			}
+		}
+	}
+	if n == 0 && left > 0 {
+		n = C.viltrum_epoll_wait(l.epfd, events, max_events, left)
+	}
+	l.spin.after(n, t0, time.sys_mono_now())
+	return n
 }
 
 // wait_ns is the epoll timeout: until the next deferred response is due, and at most
@@ -671,21 +718,6 @@ fn (mut l Loop) new_conn() &Conn {
 		gc_headroom()
 	}
 	return &Conn{}
-}
-
-// gc_headroom grows the GC heap by half when it is three quarters full. Boehm grows it
-// 8 MiB at a time and, with nothing to free, marks the whole heap before each step:
-// pooled connections are all live, so at hundreds of thousands of them every few
-// thousand connects stopped every worker for a mark that grew with the heap, and at
-// ~250K TLS connections (2.6 KB each) it gave up ("Too many retries in GC_allocobj").
-// Grown by half, the collections stay logarithmic in the connection count.
-fn gc_headroom() {
-	$if gcboehm ? {
-		heap := C.GC_get_heap_size()
-		if C.GC_get_free_bytes() < heap / 4 {
-			_ = C.GC_expand_hp(heap / 2)
-		}
-	}
 }
 
 // gc_pace doubles the GC heap, up to gc_heap_max, when more than gc_max_per_sec

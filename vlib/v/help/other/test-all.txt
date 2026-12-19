@@ -12,3 +12,7 @@ invariants of the compiler.
 Compiler options given to `v test-all`, or set through VFLAGS, are
 applied to all of the checks.
 Checks requiring unsupported compiler features are reported as skipped.
+
+The runner clears VFLAGS and exports the session compiler flags in
+VTEST_VFLAGS. A test that invokes V can opt in to these flags by passing
+the arguments from `os.split_args(os.getenv('VTEST_VFLAGS'))!` to that build.

@@ -331,6 +331,36 @@ fn read_skills(mut client mcp.Client) ! {
 }
 ```
 
+## Resource templates with handlers
+
+`add_resource_template` advertises a template in `resources/templates/list`.
+When the resource does not exist up front - a file created after startup - pair
+the template with a handler and the server serves matching URIs too:
+
+```v oksyntax
+import mcp
+
+mut server := mcp.new_server(name: 'files', version: '0.1.0')
+server.add_resource_template_handler(mcp.ResourceTemplate{
+	uri_template: 'file://{+path}'
+	name:         'files'
+}, fn (_ mcp.Context, uri string) !mcp.ReadResourceResult {
+	return mcp.ReadResourceResult{
+		contents: [
+			mcp.ResourceContents{
+				uri:       uri
+				mime_type: 'text/plain'
+				text:      'contents of ${uri}'
+			},
+		]
+	}
+})!
+```
+
+A `{name}` expression matches one non-empty path segment; `{+name}` matches the
+rest of the URI, slashes included. An enumerated resource always wins over a
+template.
+
 ## 2026-07-28 stateless mode
 
 Under 2026-07-28 there is no session and no handshake. Every request carries
@@ -527,7 +557,7 @@ but `mount` returns an error.
 v test vlib/mcp
 ```
 
-`spec_compliance_test.v` and `spec_compliance_2026_test.v` cross-check wire
+`spec_compliance_test.v` cross-checks wire
 shapes against the [official 2025-11-25 schema][schema-2025] and
 [2026-07-28 schema][schema-2026]. Add a case there whenever a payload field
 changes.

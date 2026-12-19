@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn test_generic_struct_literal_with_qualified_type_argument() {
-	root := os.join_path(os.vtmp_dir(), 'v3_generic_struct_literal_qualified_type_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_generic_struct_literal_qualified_type_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(os.join_path(root, 'record')) or { panic(err) }
 	defer {
@@ -34,7 +34,7 @@ fn main() {
 }
 
 fn test_selective_import_generic_argument_resolution() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_selective_generic_args_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_selective_generic_args_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer { os.rmdir_all(dir) or {} }
 	files := {
@@ -311,7 +311,7 @@ fn main() {
 // caller's type. That path uses a separate generic callee so neither case can
 // supply the other's specialization.
 fn test_generic_parameter_wins_over_same_named_selective_import() {
-	dir := os.join_path(os.vtmp_dir(), 'v3_generic_param_shadow_${tempname.unique_token()}')
+	dir := os.join_path(os.vtmp_dir(), 'v_generic_param_shadow_${tempname.unique_token()}')
 	os.mkdir(dir)!
 	defer {
 		os.rmdir_all(dir) or {}
@@ -363,15 +363,15 @@ fn main() {
 }
 
 fn test_each_unresolved_module_import_is_reported() {
-	root := os.join_path(os.vtmp_dir(), 'v3_missing_import_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_missing_import_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
-	module_name := 'definitely_missing_v3_review_module'
-	empty_module_name := 'empty_target_v3_review_module'
+	module_name := 'definitely_missing_v_review_module'
+	empty_module_name := 'empty_target_v_review_module'
 	empty_module_dir := os.join_path(root, empty_module_name)
 	os.mkdir_all(empty_module_dir) or { panic(err) }
-	os.write_file(os.join_path(empty_module_dir, 'only_d_v3_review_never.v'),
+	os.write_file(os.join_path(empty_module_dir, 'only_d_v_review_never.v'),
 		'module ${empty_module_name}\n') or { panic(err) }
 	os.write_file(os.join_path(root, 'main.v'), 'module main
 
@@ -410,7 +410,7 @@ fn helper() {}
 // The command has to be runnable as printed, and it may only be printed when the
 // directory really holds a module this build could have used.
 fn test_removed_modules_directory_reports_the_move_it_needs() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modules_layout_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modules_layout_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
@@ -452,7 +452,7 @@ fn test_removed_modules_directory_reports_the_move_it_needs() {
 	disabled_root := os.join_path(root, 'disabled')
 	disabled_dir := os.join_path(disabled_root, 'modules', 'disabled_helper')
 	os.mkdir_all(disabled_dir) or { panic(err) }
-	os.write_file(os.join_path(disabled_dir, 'helper_d_v3_layout_never.v'), 'module disabled_helper\n') or {
+	os.write_file(os.join_path(disabled_dir, 'helper_d_v_layout_never.v'), 'module disabled_helper\n') or {
 		panic(err)
 	}
 	write_modules_layout_main(disabled_root, 'disabled_helper')
@@ -502,7 +502,7 @@ fn write_modules_layout_main(root string, import_path string) {
 }
 
 fn test_eager_import_resolution_matches_authoritative_resolution() {
-	root := os.join_path(os.vtmp_dir(), 'v3_eager_import_project_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_eager_import_project_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	output := os.join_path(root, 'program')
@@ -744,7 +744,7 @@ fn main() {
 // to C and landed on the same-named struct in `x.bench`.
 
 fn alias_shadow_build_and_run(name string, files map[string]string, input string) os.Result {
-	root := os.join_path(os.vtmp_dir(), 'v3_alias_shadow_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_alias_shadow_${name}_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	defer { os.rmdir_all(root) or {} }
 	for path, content in files {
@@ -975,11 +975,11 @@ fn main() {
 }
 
 fn test_imported_module_fn_short_name_does_not_pollute_builtin_return_type() {
-	root := os.join_path(os.vtmp_dir(), 'v3_module_fn_collision_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_module_fn_collision_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	main_path := module_fn_collision_write_project(root)
-	out := os.join_path(root, 'v3_module_fn_collision_out')
+	out := os.join_path(root, 'v_module_fn_collision_out')
 	compile := os.exec([@VEXE, '-nocache', main_path, '-b', 'c', '-o', '${out}'])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('C compilation failed'), compile.output
@@ -1034,7 +1034,7 @@ pub fn greeting() string {
 }
 
 fn test_a_module_checked_out_beside_the_project_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sibling_module_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -1065,7 +1065,7 @@ fn main() {
 // The walk goes all the way up, not one level: a file deep inside the project still
 // reaches a module sitting beside the project root.
 fn test_the_walk_reaches_past_more_than_one_level() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sibling_module_deep_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_deep_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -1099,7 +1099,7 @@ fn main() {
 // project sits above it in `foo`. Asking only the leaf directory for a manifest finds
 // none, which would make a submodule of a neighbour look like a stranger.
 fn test_a_dotted_submodule_of_a_neighbour_is_found() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sibling_module_dotted_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_dotted_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -1147,7 +1147,7 @@ fn main() {
 // copy sits, before it reaches what is beside the project, so a source file buried
 // in the project still gets the project's own copy.
 fn test_the_projects_own_modules_beat_a_neighbour_of_the_same_name() {
-	root := os.join_path(os.vtmp_dir(), 'v3_sibling_module_own_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_sibling_module_own_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}
@@ -1206,7 +1206,7 @@ fn main() {
 // out to the project and its neighbours, as any other file would. The old layout
 // does not survive between the very modules that have to move out of it.
 fn test_a_modules_directory_is_not_a_lookup_root_for_the_files_in_it() {
-	root := os.join_path(os.vtmp_dir(), 'v3_modules_not_a_root_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_modules_not_a_root_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer {
 		os.rmdir_all(root) or {}

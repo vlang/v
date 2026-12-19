@@ -39,7 +39,7 @@ fn test_reported_paths_use_the_separator_of_the_host() {
 }
 
 fn test_template_call_stack_includes_every_parent() {
-	root := os.join_path(os.temp_dir(), 'v3_template_call_stack_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_template_call_stack_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -143,7 +143,7 @@ fn test_diagnostic_run_finds_lines_in_any_order() {
 }
 
 fn test_diagnostic_run_formats_like_separate_diagnostics() {
-	root := os.join_path(os.temp_dir(), 'v3_diagnostic_run_${os.getpid()}')
+	root := os.join_path(os.temp_dir(), 'v_diagnostic_run_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {

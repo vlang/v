@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn fn_value_new_fixture_dir() string {
-	root := os.join_path(os.vtmp_dir(), 'v3_fn_value_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_fn_value_${tempname.unique_token()}')
 	os.mkdir(root) or { panic(err) }
 	return root
 }
@@ -14,7 +14,7 @@ fn fn_value_write_project_file(root string, rel string, src string) {
 }
 
 fn fn_value_write_project(fixture_dir string, name string, files map[string]string) string {
-	root := os.join_path(fixture_dir, 'v3_${name}_project')
+	root := os.join_path(fixture_dir, 'v_${name}_project')
 	if os.exists(root) {
 		os.rmdir_all(root) or { panic(err) }
 	}
@@ -27,7 +27,7 @@ fn fn_value_write_project(fixture_dir string, name string, files map[string]stri
 
 fn fn_value_compile_good_project(fixture_dir string, name string, input string, files map[string]string) string {
 	root := fn_value_write_project(fixture_dir, name, files)
-	good_bin := os.join_path(fixture_dir, 'v3_${name}')
+	good_bin := os.join_path(fixture_dir, 'v_${name}')
 	compile := os.exec([@VEXE, os.join_path(root, input), '-b', 'c', '-o', good_bin])
 	assert compile.exit_code == 0, '${name}: compile failed: ${compile.output}'
 	assert !compile.output.contains('C compilation failed'), '${name}: C compilation failed: ${compile.output}'
@@ -75,7 +75,7 @@ fn fn_value_check_literal_pointer(generated string, module_name string, result_t
 
 fn fn_value_run_project_bad(fixture_dir string, name string, files map[string]string) string {
 	root := fn_value_write_project(fixture_dir, name, files)
-	bad_bin := os.join_path(fixture_dir, 'v3_${name}')
+	bad_bin := os.join_path(fixture_dir, 'v_${name}')
 	main_path := os.join_path(root, 'main.v')
 	compile := os.exec([@VEXE, '-b', 'c', '-nocolor', '-o', bad_bin, main_path])
 	assert compile.exit_code != 0, '${name}: compile unexpectedly succeeded: ${compile.output}'

@@ -10,8 +10,8 @@ fn test_literal_resolution_matches_uncached_with_and_without_body_memo() {
 		ids << a.add_val(kind, '1')
 	}
 	ids << a.add_val(.char_literal, 'c:x')
-	ids << a.add_val(.string_literal, '__v3_comptime_zero')
-	ids << a.add_val(.string_literal, '__v3_comptime_new')
+	ids << a.add_val(.string_literal, '__v_comptime_zero')
+	ids << a.add_val(.string_literal, '__v_comptime_new')
 	mut tc := TypeChecker.new(&a)
 	for active in [false, true] {
 		if active { tc.arm_body_resolve_memo(0, a.nodes.len - 1) }

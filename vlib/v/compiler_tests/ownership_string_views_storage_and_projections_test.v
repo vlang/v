@@ -522,15 +522,15 @@ fn main() {
 
 fn test_uncloneable_borrowed_projection_copies_are_rejected() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
 
-	root := os.join_path(os.vtmp_dir(), 'v3_borrowed_projection_error_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_borrowed_projection_error_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	source := os.join_path(root, 'main.v')
@@ -571,14 +571,14 @@ fn compile_borrowed_projection_fixture(compiler string, mode string, root string
 
 fn test_borrowed_projection_regressions_by_context() {
 	shared := os.getenv('V3_TEST_UNIT_SHARED_V3_OWNERSHIP')
-	v3_src := os.join_path(os.dir(@FILE), '../v.v')
+	v_src := os.join_path(os.dir(@FILE), '../v.v')
 	compiler := if os.is_file(shared) && os.is_executable(shared)
-		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v3_src) {
+		&& os.real_path(os.getenv('V3_TEST_UNIT_V3_SRC')) == os.real_path(v_src) {
 		os.real_path(shared)
 	} else {
 		@VEXE
 	}
-	root := os.join_path(os.vtmp_dir(), 'v3_borrowed_projection_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_borrowed_projection_${tempname.unique_token()}')
 	os.mkdir(root)!
 	defer { os.rmdir_all(root) or {} }
 	common := os.read_file(os.join_path(borrowed_projection_fixture_dir, 'common.v.txt'))!

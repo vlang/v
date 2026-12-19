@@ -13,8 +13,8 @@ fn test_incremental_program_cache_recompiles_real_main_logic() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_program_logic_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_program_logic_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -39,7 +39,7 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'before'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -59,7 +59,7 @@ fn main() {
 }
 ")
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'baseline'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -83,7 +83,7 @@ fn main() {
 }
 ")
 	snapshot_output := os.join_path(root, 'snapshot')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, snapshot_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, snapshot_output)
 	assert run_module_cache_binary(snapshot_output) == 'snapshot logic'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -110,7 +110,7 @@ fn main() {
 ")
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('check (incremental)'), incremental.output
@@ -122,8 +122,8 @@ fn test_incremental_program_cache_resolves_compile_signature_artifacts() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_compile_signature_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_compile_signature_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -150,7 +150,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41'
 	write_module_cache_file(root, 'main.v', 'module main
 
@@ -166,7 +166,7 @@ fn main() {
 ')
 	baseline_output := os.join_path(root, 'baseline')
 	baseline :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', baseline_output, main_file])
 	assert baseline.exit_code == 0, baseline.output
 	assert baseline.output.contains('check (incremental)'), baseline.output
@@ -185,7 +185,7 @@ fn main() {
 ')
 	strict_seed_output := os.join_path(root, 'strict_seed')
 	strict_seed :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-strict', '-o', strict_seed_output, strict_seed_file])
 	assert strict_seed.exit_code == 0, strict_seed.output
 	assert run_module_cache_binary(strict_seed_output) == '40'
@@ -204,7 +204,7 @@ fn main() {
 ')
 	strict_output := os.join_path(root, 'strict')
 	strict :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-strict', '-o', strict_output, main_file])
 	assert strict.exit_code == 0, strict.output
 	assert strict.output.contains('check (incremental)'), strict.output
@@ -216,8 +216,8 @@ fn test_incremental_program_cache_rebuilds_rejected_restored_body() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_rejected_body_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_rejected_body_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -258,11 +258,11 @@ fn main() {
 				&& it.ends_with('{'))
 			assert main_definitions.len == 1, body
 			main_definition := main_definitions[0]
-			rejected := main_definition + '\nstruct v3_recovery_probe { int value; };\nstruct v3_recovery_probe { int value; };'
+			rejected := main_definition + '\nstruct v_recovery_probe { int value; };\nstruct v_recovery_probe { int value; };'
 			os.write_file(bodies[0], body.replace_once(main_definition, rejected)) or { panic(err) }
 		}
 		compiled := os.exec(['env', 'VFLAGS=', 'V3CACHE=${cache_dir}', 'V3_CACHE_TRACE=1',
-			'V3_CACHE_DISABLE_INCREMENTAL=', v3_bin, '-no-retry-compilation', '-gc', 'none', '-cc',
+			'V3_CACHE_DISABLE_INCREMENTAL=', v_bin, '-no-retry-compilation', '-gc', 'none', '-cc',
 			real_cc, '-show-timings', '-enable-globals', '-o', output, main_file])
 		assert compiled.exit_code == 0, compiled.output
 		assert compiled.output.count('the C compiler rejected the program main restored by the incremental cache') == int(reject), compiled.output
@@ -274,8 +274,8 @@ fn test_incremental_program_cache_reuses_cached_module_objects() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_object_reuse_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_object_reuse_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -304,7 +304,7 @@ fn main() {
 	first_output := os.join_path(root, 'first')
 	// The module cache follows the system C compiler: a bundled TCC builds without it.
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert run_module_cache_binary(first_output) == '41'
@@ -322,7 +322,7 @@ fn main() {
 ')
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v_bin, '-cc', 'cc',
 			'-show-timings', '-enable-globals', '-v', '-cc', 'cc', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('check (incremental)'), incremental.output
@@ -336,7 +336,7 @@ fn main() {
 }
 
 fn test_module_cache_keeps_programs_that_use_the_closure_runtime() {
-	v3_bin := module_cache_compiler()
+	v_bin := module_cache_compiler()
 	root := os.join_path(os.temp_dir(), 'v3_module_cache_closure_runtime_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
@@ -361,7 +361,7 @@ fn main() {
 	first_output := os.join_path(root, 'first')
 	// The module cache follows the system C compiler: a bundled TCC builds without it.
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v_bin, '-cc', 'cc',
 			'-show-timings', '-enable-globals', '-v', '-cc', 'cc', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert !first.output.contains('V3 module cache fallback'), first.output
@@ -369,7 +369,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v3_bin, '-cc', 'cc',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', 'V3_CACHE_TRACE=1', v_bin, '-cc', 'cc',
 			'-show-timings', '-enable-globals', '-v', '-cc', 'cc', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('V3 module cache fallback'), second.output
@@ -382,8 +382,8 @@ fn test_main_native_header_bypasses_incremental_program_cache() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_incremental_main_native_insert_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_incremental_main_native_insert_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -408,7 +408,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '41'
 	write_module_cache_file(root, 'main.v', 'module main
 
@@ -426,7 +426,7 @@ fn main() {
 ')
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert !incremental.output.contains('check (incremental)'), incremental.output
@@ -438,8 +438,8 @@ fn test_incremental_program_cache_emits_new_body_support_typedefs() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_body_support_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_body_support_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -462,7 +462,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '1'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -480,7 +480,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == '2'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -500,7 +500,7 @@ fn main() {
 ')
 	fixed_array_output := os.join_path(root, 'fixed_array')
 	fixed_array :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', fixed_array_output, main_file])
 	assert fixed_array.exit_code == 0, fixed_array.output
 	assert fixed_array.output.contains('cgen (incremental)'), fixed_array.output
@@ -524,7 +524,7 @@ fn main() {
 ')
 	fn_pointer_output := os.join_path(root, 'fn_pointer')
 	fn_pointer :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', fn_pointer_output, main_file])
 	assert fn_pointer.exit_code == 0, fn_pointer.output
 	assert fn_pointer.output.contains('cgen (incremental)'), fn_pointer.output
@@ -535,8 +535,8 @@ fn test_incremental_program_cache_adds_println_to_main() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_add_println_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_add_println_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -549,7 +549,7 @@ fn main() {}
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == ''
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -560,7 +560,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == ''
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -572,7 +572,7 @@ fn main() {
 ")
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('check (incremental)'), incremental.output
@@ -584,8 +584,8 @@ fn test_incremental_program_cache_materializes_new_generic_type_argument() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_generic_type_arg_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_generic_type_arg_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -630,7 +630,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '40'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -647,7 +647,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == '41'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -665,7 +665,7 @@ fn main() {
 ')
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('check (incremental)'), incremental.output
@@ -688,7 +688,7 @@ fn main() {
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('check (incremental)'), second.output
@@ -710,7 +710,7 @@ fn main() {
 ')
 	struct_output := os.join_path(root, 'struct')
 	struct_result :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', struct_output, main_file])
 	assert struct_result.exit_code == 0, struct_result.output
 	assert struct_result.output.contains('check (incremental)'), struct_result.output
@@ -723,8 +723,8 @@ fn test_incremental_program_cache_materializes_new_generic_struct_type() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_generic_struct_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_generic_struct_type_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -754,7 +754,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '40'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -773,7 +773,7 @@ fn main() {
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('monomorphize (incremental)'), second.output
@@ -785,8 +785,8 @@ fn test_incremental_program_cache_falls_back_for_newly_reachable_function() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_program_reachability_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_program_reachability_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -805,7 +805,7 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'before'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -820,7 +820,7 @@ fn main() {
 ")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (incremental)'), second.output
@@ -831,8 +831,8 @@ fn test_incremental_program_cache_reuses_cached_stringifier() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_stringifier_reachability_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_stringifier_reachability_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -855,7 +855,7 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'before'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -877,7 +877,7 @@ fn main() {
 ")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('cgen (incremental)'), second.output
@@ -888,8 +888,8 @@ fn test_incremental_program_cache_falls_back_for_newly_reachable_non_main_functi
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_non_main_reachability_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_non_main_reachability_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -920,7 +920,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, root, first_output)
+	compile_module_cache_project(v_bin, cache_dir, root, first_output)
 	assert run_module_cache_binary(first_output) == 'before'
 
 	write_module_cache_file(root, 'worker/worker.v', "module worker
@@ -935,7 +935,7 @@ pub fn value() string {
 ")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, root])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (incremental)'), second.output
@@ -946,8 +946,8 @@ fn test_incremental_program_cache_falls_back_for_new_interface_dispatch() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_interface_dispatch_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_interface_dispatch_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -972,7 +972,7 @@ fn main() {
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'before'
 
 	write_module_cache_file(root, 'main.v', "module main
@@ -994,7 +994,7 @@ fn main() {
 ")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (incremental)'), second.output
@@ -1005,8 +1005,8 @@ fn test_incremental_program_cache_invalidates_for_top_level_statement_change() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_top_level_stmt_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_top_level_stmt_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1016,13 +1016,13 @@ fn test_incremental_program_cache_invalidates_for_top_level_statement_change() {
 	write_module_cache_file(root, 'main.v', 'println(1)\n')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '1'
 
 	write_module_cache_file(root, 'main.v', 'println(2)\n')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (cached)'), second.output
@@ -1033,8 +1033,8 @@ fn test_incremental_program_cache_preserves_top_level_statement_order() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_top_level_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_top_level_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1044,18 +1044,18 @@ fn test_incremental_program_cache_preserves_top_level_statement_order() {
 	write_module_cache_file(root, 'main.v', "println('cold first')\nprintln('cold second')\n")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'cold first\ncold second'
 
 	write_module_cache_file(root, 'main.v', "println('first')\nprintln('second')\n")
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'first\nsecond'
 
 	write_module_cache_file(root, 'main.v', "println('second')\nprintln('first')\n")
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (cached)'), second.output
@@ -1066,8 +1066,8 @@ fn test_incremental_program_cache_invalidates_for_function_attribute_change() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_function_attribute_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_function_attribute_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1089,7 +1089,7 @@ fn main() {}
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 
 	write_module_cache_file(root, 'main.v', 'module main
 
@@ -1105,7 +1105,7 @@ fn main() {}
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code != 0, second.output
 	assert second.output.contains('missing return'), second.output
@@ -1116,8 +1116,8 @@ fn test_incremental_program_cache_invalidates_for_reflected_declaration_attribut
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_reflected_attribute_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_reflected_attribute_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1126,7 +1126,7 @@ fn test_incremental_program_cache_invalidates_for_reflected_declaration_attribut
 	main_file := os.join_path(root, 'main.v')
 	write_module_cache_file(root, 'main.v', 'module main
 
-@[first]
+@["first"]
 struct Tagged {}
 
 fn main() {
@@ -1137,12 +1137,12 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'first'
 
 	write_module_cache_file(root, 'main.v', 'module main
 
-@[second]
+@["second"]
 struct Tagged {}
 
 fn main() {
@@ -1153,7 +1153,7 @@ fn main() {
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('check (incremental)'), second.output
@@ -1164,8 +1164,8 @@ fn test_incremental_program_cache_preserves_global_initializer_order() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_global_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_global_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1189,7 +1189,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '12'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -1209,7 +1209,7 @@ fn main() {
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (cached)'), second.output
@@ -1220,8 +1220,8 @@ fn test_incremental_program_cache_preserves_runtime_const_initializer_order() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_runtime_const_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_runtime_const_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1244,7 +1244,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'first\nsecond\n3'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -1263,7 +1263,7 @@ fn main() {
 ')
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (cached)'), second.output
@@ -1271,14 +1271,14 @@ fn main() {
 }
 
 fn test_cgen_cache_invalidates_for_resolved_dynamic_flag_change() {
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_dynamic_c_flag_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_dynamic_c_flag_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
-	write_module_cache_file(root, 'old.c', 'int v3_dynamic_flag_value(void) { return 1; }\n')
+	write_module_cache_file(root, 'old.c', 'int v_dynamic_flag_value(void) { return 1; }\n')
 	old_object := os.join_path(root, 'old.o')
 	old_cc := os.exec(['cc', '-c', '-o', '${old_object}', os.join_path(root, 'old.c')])
 	assert old_cc.exit_code == 0, old_cc.output
@@ -1287,24 +1287,24 @@ fn test_cgen_cache_invalidates_for_resolved_dynamic_flag_change() {
 
 #flag \$first_existing('@DIR/new.o', '@DIR/old.o')
 
-fn C.v3_dynamic_flag_value() int
+fn C.v_dynamic_flag_value() int
 
 fn main() {
-	println(C.v3_dynamic_flag_value())
+	println(C.v_dynamic_flag_value())
 }
 ")
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '1'
 
-	write_module_cache_file(root, 'new.c', 'int v3_dynamic_flag_value(void) { return 2; }\n')
+	write_module_cache_file(root, 'new.c', 'int v_dynamic_flag_value(void) { return 2; }\n')
 	new_object := os.join_path(root, 'new.o')
 	new_cc := os.exec(['cc', '-c', '-o', '${new_object}', os.join_path(root, 'new.c')])
 	assert new_cc.exit_code == 0, new_cc.output
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert !second.output.contains('cgen (cached)'), second.output
@@ -1315,8 +1315,8 @@ fn test_cached_dev_tcc_bypasses_native_source_link_flags() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_native_link_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_native_link_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1324,22 +1324,22 @@ fn test_cached_dev_tcc_bypasses_native_source_link_flags() {
 	}
 	write_module_cache_file(root, 'v.mod', "Module { name: 'cached_dev_native_link' }\n")
 	write_module_cache_file(root, 'native.m',
-		'int v3_cached_dev_native_value(void) { return 73; }\n')
+		'int v_cached_dev_native_value(void) { return 73; }\n')
 	main_file := os.join_path(root, 'main.v')
 	write_module_cache_file(root, 'main.v', 'module main
 
 #flag @VMODROOT/native.m
 
-fn C.v3_cached_dev_native_value() int
+fn C.v_cached_dev_native_value() int
 
 fn main() {
-	println(C.v3_cached_dev_native_value())
+	println(C.v_cached_dev_native_value())
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'output')
 	compile :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-show-timings', '-enable-globals',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-show-timings', '-enable-globals',
 			'-o', output, main_file])
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('tcc.exe'), compile.output
@@ -1350,15 +1350,15 @@ fn test_cached_standalone_links_plain_c_source_flags() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_c_source_link_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_c_source_link_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	write_module_cache_file(root, 'v.mod', "Module { name: 'cached_dev_c_source_link' }\n")
-	write_module_cache_file(root, 'helper.c', 'int v3_cached_dev_c_source_value(void) {
+	write_module_cache_file(root, 'helper.c', 'int v_cached_dev_c_source_value(void) {
 	return 79;
 }
 ')
@@ -1367,16 +1367,16 @@ fn test_cached_standalone_links_plain_c_source_flags() {
 
 #flag @VMODROOT/helper.c
 
-fn C.v3_cached_dev_c_source_value() int
+fn C.v_cached_dev_c_source_value() int
 
 fn main() {
-	println(C.v3_cached_dev_c_source_value())
+	println(C.v_cached_dev_c_source_value())
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-showcc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-showcc', '-show-timings',
 			'-enable-globals', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert first.output.contains('> cc '), first.output
@@ -1385,7 +1385,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-showcc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-showcc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('> cc '), second.output
@@ -1397,15 +1397,15 @@ fn test_cached_standalone_links_forced_c_source_operands() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_forced_c_source_link_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_forced_c_source_link_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	write_module_cache_file(root, 'v.mod', "Module { name: 'cached_dev_forced_c_source_link' }\n")
-	write_module_cache_file(root, 'helper', 'int v3_cached_dev_forced_c_source_value(void) {
+	write_module_cache_file(root, 'helper', 'int v_cached_dev_forced_c_source_value(void) {
 	return 83;
 }
 ')
@@ -1414,16 +1414,16 @@ fn test_cached_standalone_links_forced_c_source_operands() {
 
 #flag -x c @VMODROOT/helper -x none
 
-fn C.v3_cached_dev_forced_c_source_value() int
+fn C.v_cached_dev_forced_c_source_value() int
 
 fn main() {
-	println(C.v3_cached_dev_forced_c_source_value())
+	println(C.v_cached_dev_forced_c_source_value())
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
 	first :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-showcc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-showcc', '-show-timings',
 			'-enable-globals', '-o', first_output, main_file])
 	assert first.exit_code == 0, first.output
 	assert first.output.contains('> cc '), first.output
@@ -1432,7 +1432,7 @@ fn main() {
 
 	second_output := os.join_path(root, 'second')
 	second :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-showcc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-showcc', '-show-timings',
 			'-enable-globals', '-o', second_output, main_file])
 	assert second.exit_code == 0, second.output
 	assert second.output.contains('> cc '), second.output
@@ -1444,8 +1444,8 @@ fn test_incremental_program_cache_synthesizes_new_sum_equality_helpers() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_sum_eq_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_sum_eq_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -1468,7 +1468,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'true'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -1486,7 +1486,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'false'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -1503,7 +1503,7 @@ fn main() {
 ')
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('transform (incremental)'), incremental.output
@@ -1512,8 +1512,8 @@ fn main() {
 }
 
 fn test_native_static_function_bypasses_module_cache() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_static_fn_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_static_fn_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1546,19 +1546,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	native_header := module_cache_artifact(cache_dir, 'native_', '.vh')
 	assert native_header.len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_native_source_bypass_preserves_cross_module_prototype() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_cross_module_fn_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_cross_module_fn_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1595,19 +1595,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'caller_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_native_macro_include_bypass_follow_transitive_headers() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_transitive_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_transitive_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1666,26 +1666,26 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	// Macro-expanded includes are opaque to the shipped native-input scanner.
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'caller_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	header_path := os.join_path(root, 'owner', 'types_a.h')
 	header := os.read_file(header_path) or { panic(err) }
 	os.write_file(header_path, header.replace('V3_NATIVE_INITIAL_VALUE 41', 'V3_NATIVE_INITIAL_VALUE 51')) or { panic(err) }
 	third_output := os.join_path(root, 'third')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, third_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, third_output)
 	assert run_module_cache_binary(third_output) == '52'
 }
 
 fn test_cached_native_type_declarations_propagate_recursive_branch_ambiguity() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_recursive_branch_ambiguity_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_recursive_branch_ambiguity_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1716,11 +1716,11 @@ pub fn marker() int {
 #endif
 #include V3_RECURSIVE_BRANCH_TYPES
 
-V3RecursiveBranchType v3_make_recursive_branch_value(void) {
+V3RecursiveBranchType v_make_recursive_branch_value(void) {
 	return (V3RecursiveBranchType){41};
 }
 
-int v3_read_recursive_branch_value(V3RecursiveBranchType value) {
+int v_read_recursive_branch_value(V3RecursiveBranchType value) {
 	return value.value;
 }
 ')
@@ -1728,11 +1728,11 @@ int v3_read_recursive_branch_value(V3RecursiveBranchType value) {
 
 import owner
 
-fn C.v3_make_recursive_branch_value() C.V3RecursiveBranchType
-fn C.v3_read_recursive_branch_value(C.V3RecursiveBranchType) int
+fn C.v_make_recursive_branch_value() C.V3RecursiveBranchType
+fn C.v_read_recursive_branch_value(C.V3RecursiveBranchType) int
 
 pub fn value() int {
-	return C.v3_read_recursive_branch_value(C.v3_make_recursive_branch_value()) + owner.marker()
+	return C.v_read_recursive_branch_value(C.v_make_recursive_branch_value()) + owner.marker()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -1746,19 +1746,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'caller_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_inserted_header_root_types_bypass_module_cache() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_inserted_header_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_inserted_header_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1771,10 +1771,10 @@ struct C.V3InsertedHeaderType {
 	value int
 }
 
-fn C.v3_inserted_header_make() C.V3InsertedHeaderType
+fn C.v_inserted_header_make() C.V3InsertedHeaderType
 
 pub fn make() C.V3InsertedHeaderType {
-	return C.v3_inserted_header_make()
+	return C.v_inserted_header_make()
 }
 
 pub fn read(value C.V3InsertedHeaderType) int {
@@ -1785,7 +1785,7 @@ pub fn read(value C.V3InsertedHeaderType) int {
 	int value;
 } V3InsertedHeaderType;
 
-static inline V3InsertedHeaderType v3_inserted_header_make(void) {
+static inline V3InsertedHeaderType v_inserted_header_make(void) {
 	return (V3InsertedHeaderType){41};
 }
 ')
@@ -1809,21 +1809,21 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o') == ''
 	assert module_cache_artifact(cache_dir, 'caller_', '.o') == ''
 
 	first_hashes := module_cache_object_hashes(cache_dir)
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_private_native_type_groups_bypass_module_cache() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_grouped_native_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_grouped_native_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1847,9 +1847,9 @@ typedef struct V3GroupedPrivate V3GroupedPrivate;
 struct V3GroupedPrivate {
 	int value;
 };
-static int v3_grouped_owner_state = 1;
-int v3_grouped_owner_value(void) {
-	return v3_grouped_owner_state;
+static int v_grouped_owner_state = 1;
+int v_grouped_owner_value(void) {
+	return v_grouped_owner_state;
 }
 #endif
 ')
@@ -1860,17 +1860,17 @@ import owner
 #define V3_GROUPED_CONSUMER_IMPL
 #insert "@DIR/native.h"
 
-fn C.v3_grouped_consumer_value() int
+fn C.v_grouped_consumer_value() int
 
 pub fn value() int {
 	owner.marker()
-	return C.v3_grouped_consumer_value()
+	return C.v_grouped_consumer_value()
 }
 ')
 	write_module_cache_file(root, 'consumer/native.h', '#ifdef V3_GROUPED_CONSUMER_IMPL
-static int v3_grouped_consumer_value(void) {
+static int v_grouped_consumer_value(void) {
 	V3GroupedPrivate value = {41};
-	return value.value + v3_grouped_owner_value();
+	return value.value + v_grouped_owner_value();
 }
 #endif
 ')
@@ -1885,19 +1885,19 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'consumer_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_macro_declared_native_types_bypass_module_cache() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_macro_native_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_macro_native_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1910,10 +1910,10 @@ struct C.V3MacroNativeType {
 	value int
 }
 
-fn C.v3_macro_type_make() C.V3MacroNativeType
+fn C.v_macro_type_make() C.V3MacroNativeType
 
 pub fn make() C.V3MacroNativeType {
-	return C.v3_macro_type_make()
+	return C.v_macro_type_make()
 }
 
 pub fn read(value C.V3MacroNativeType) int {
@@ -1923,7 +1923,7 @@ pub fn read(value C.V3MacroNativeType) int {
 	write_module_cache_file(root, 'owner/native.h', '#define V3_DECLARE_NATIVE_TYPE(name) typedef struct { int value; } name
 V3_DECLARE_NATIVE_TYPE(V3MacroNativeType);
 
-static inline V3MacroNativeType v3_macro_type_make(void) {
+static inline V3MacroNativeType v_macro_type_make(void) {
 	return (V3MacroNativeType){41};
 }
 ')
@@ -1947,21 +1947,21 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o') == ''
 	assert module_cache_artifact(cache_dir, 'caller_', '.o') == ''
 
 	first_hashes := module_cache_object_hashes(cache_dir)
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_native_macro_include_bypass_use_preceding_root_macros() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_preceding_root_macro_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_preceding_root_macro_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -1982,11 +1982,11 @@ typedef struct {
 ')
 	write_module_cache_file(root, 'owner/owner.h', '#include V3_PRECEDING_TYPES_HEADER
 
-static inline V3PrecedingRootType v3_make_preceding_root_value(void) {
+static inline V3PrecedingRootType v_make_preceding_root_value(void) {
 	return (V3PrecedingRootType){V3_NATIVE_INITIAL_VALUE};
 }
 
-static inline int v3_read_preceding_root_value(V3PrecedingRootType value) {
+static inline int v_read_preceding_root_value(V3PrecedingRootType value) {
 	return value.value;
 }
 ')
@@ -1994,11 +1994,11 @@ static inline int v3_read_preceding_root_value(V3PrecedingRootType value) {
 
 import owner
 
-fn C.v3_make_preceding_root_value() C.V3PrecedingRootType
-fn C.v3_read_preceding_root_value(C.V3PrecedingRootType) int
+fn C.v_make_preceding_root_value() C.V3PrecedingRootType
+fn C.v_read_preceding_root_value(C.V3PrecedingRootType) int
 
 pub fn value() int {
-	return C.v3_read_preceding_root_value(C.v3_make_preceding_root_value()) + owner.marker()
+	return C.v_read_preceding_root_value(C.v_make_preceding_root_value()) + owner.marker()
 }
 ')
 	main_file := os.join_path(root, 'main.v')
@@ -2012,26 +2012,26 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	// Macro-expanded includes are opaque to the shipped native-input scanner.
 	assert module_cache_artifact(cache_dir, 'owner_', '.o').len == 0
 	assert module_cache_artifact(cache_dir, 'caller_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	header_path := os.join_path(root, 'owner', 'types.h')
 	header := os.read_file(header_path) or { panic(err) }
 	os.write_file(header_path, header.replace('V3_NATIVE_INITIAL_VALUE 41', 'V3_NATIVE_INITIAL_VALUE 51')) or { panic(err) }
 	third_output := os.join_path(root, 'third')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, third_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, third_output)
 	assert run_module_cache_binary(third_output) == '52'
 }
 
 fn test_unknown_native_header_branches_bypass_module_cache() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_repeated_branch_type_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_repeated_branch_type_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -2083,21 +2083,21 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'owner_', '.o') == ''
 	assert module_cache_artifact(cache_dir, 'caller_', '.o') == ''
 
 	first_hashes := module_cache_object_hashes(cache_dir)
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 	assert changed_module_cache_objects(first_hashes, module_cache_object_hashes(cache_dir)).len == 0
 }
 
 fn test_native_source_bypass_includes_root_once() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_root_include_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_root_include_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -2137,18 +2137,18 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
 fn test_native_source_bypass_preserves_directive_context() {
-	v3_bin := module_cache_compiler()
-	root := create_module_cache_shipped_project('v3_cached_native_directive_context_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := create_module_cache_shipped_project('v_cached_native_directive_context_${os.getpid()}')
 	defer {
 		os.rmdir_all(os.dir(root)) or {}
 	}
@@ -2189,12 +2189,12 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '42'
 	assert module_cache_artifact(cache_dir, 'native_', '.o').len == 0
 
 	second_output := os.join_path(root, 'second')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, second_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, second_output)
 	assert run_module_cache_binary(second_output) == '42'
 }
 
@@ -2202,8 +2202,8 @@ fn test_cached_dev_dylib_invalidates_for_named_static_archive_change() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_named_archive_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_named_archive_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2244,8 +2244,8 @@ fn main() {
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '1'
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '1'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '1'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '1'
 
 	write_module_cache_file(root, 'archive/value.c', 'int cached_archive_value(void) {
 	return 2;
@@ -2256,15 +2256,15 @@ fn main() {
 	assert second_cc.exit_code == 0, second_cc.output
 	second_ar := os.exec(['ar', 'rcs', '${library}', '${library_object}'])
 	assert second_ar.exit_code == 0, second_ar.output
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '2'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '2'
 }
 
 fn test_cached_dev_dylib_invalidates_for_force_loaded_static_archive_change() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_force_loaded_archive_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_force_loaded_archive_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2304,8 +2304,8 @@ fn main() {
 }
 ')
 	cache_dir := os.join_path(root, 'cache')
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '3'
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '3'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '3'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '3'
 
 	write_module_cache_file(root, 'archive/value.c', 'int force_loaded_archive_value(void) {
 	return 4;
@@ -2316,15 +2316,15 @@ fn main() {
 	assert second_cc.exit_code == 0, second_cc.output
 	second_ar := os.exec(['ar', 'rcs', '${library}', '${library_object}'])
 	assert second_ar.exit_code == 0, second_ar.output
-	assert run_cached_module_cache_project(v3_bin, cache_dir, main_file) == '4'
+	assert run_cached_module_cache_project(v_bin, cache_dir, main_file) == '4'
 }
 
 fn test_standalone_build_preserves_split_weak_library_flag() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_cached_dev_weak_library_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_cached_dev_weak_library_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2360,14 +2360,14 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	output := os.join_path(root, 'output')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, output)
 	assert run_module_cache_binary(output) == '42'
 	inspection := os.exec(['otool', '-l', output])
 	assert inspection.exit_code == 0, inspection.output
 	assert inspection.output.contains('cmd LC_LOAD_WEAK_DYLIB'), inspection.output
 	assert inspection.output.contains(library), inspection.output
 	warm_output := os.join_path(root, 'warm')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, warm_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, warm_output)
 	assert run_module_cache_binary(warm_output) == '42'
 }
 
@@ -2375,8 +2375,8 @@ fn test_incremental_cgen_preserves_interface_type_ids() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_interface_ids_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_interface_ids_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2423,7 +2423,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'dogcat\ndog'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2464,7 +2464,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'dogcat\ndog'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2506,7 +2506,7 @@ fn main() {
 ')
 	incremental_output := os.join_path(root, 'incremental')
 	incremental :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', incremental_output, main_file])
 	assert incremental.exit_code == 0, incremental.output
 	assert incremental.output.contains('cgen (incremental)'), incremental.output
@@ -2517,8 +2517,8 @@ fn test_incremental_program_cache_preserves_import_order() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_import_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_import_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2554,7 +2554,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == 'first\nsecond\ncold'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2569,7 +2569,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == 'first\nsecond\ndone'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2585,7 +2585,7 @@ fn main() {
 ')
 	reordered_output := os.join_path(root, 'reordered')
 	reordered :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', reordered_output, main_file])
 	assert reordered.exit_code == 0, reordered.output
 	assert run_module_cache_binary(reordered_output) == 'second\nfirst\ndone'
@@ -2595,8 +2595,8 @@ fn test_incremental_program_cache_preserves_directive_order() {
 	$if !macos {
 		return
 	}
-	v3_bin := module_cache_compiler()
-	root := os.join_path(os.temp_dir(), 'v3_incremental_directive_order_${os.getpid()}')
+	v_bin := module_cache_compiler()
+	root := os.join_path(os.temp_dir(), 'v_incremental_directive_order_${os.getpid()}')
 	os.rmdir_all(root) or {}
 	os.mkdir_all(root) or { panic(err) }
 	defer {
@@ -2619,7 +2619,7 @@ fn main() {
 ')
 	cache_dir := os.join_path(root, 'cache')
 	first_output := os.join_path(root, 'first')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, first_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, first_output)
 	assert run_module_cache_binary(first_output) == '2'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2637,7 +2637,7 @@ fn main() {
 }
 ')
 	baseline_output := os.join_path(root, 'baseline')
-	compile_module_cache_project(v3_bin, cache_dir, main_file, baseline_output)
+	compile_module_cache_project(v_bin, cache_dir, main_file, baseline_output)
 	assert run_module_cache_binary(baseline_output) == '2'
 
 	write_module_cache_file(root, 'main.v', 'module main
@@ -2656,7 +2656,7 @@ fn main() {
 ')
 	reordered_output := os.join_path(root, 'reordered')
 	reordered :=
-		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v3_bin, '-cc', 'cc', '-show-timings',
+		os.exec(['env', 'V3CACHE=' + '${cache_dir}', v_bin, '-cc', 'cc', '-show-timings',
 			'-enable-globals', '-o', reordered_output, main_file])
 	assert reordered.exit_code == 0, reordered.output
 	assert run_module_cache_binary(reordered_output) == '1'

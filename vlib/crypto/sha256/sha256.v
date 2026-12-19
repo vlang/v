@@ -32,8 +32,10 @@ const init5_224 = u32(0x68581511)
 const init6_224 = u32(0x64F98FA7)
 const init7_224 = u32(0xBEFA4FA4)
 
-// digest represents the partial evaluation of a checksum.
-struct Digest {
+// Digest holds a streaming SHA-256 or SHA-224 computation.
+// Use new() or new224() to initialize its buffers.
+@[noinit]
+pub struct Digest {
 mut:
 	h     []u32
 	x     []u8
@@ -48,10 +50,8 @@ pub fn (mut d Digest) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		d.x.free()
-		d.h.free()
-	}
+	d.x.free()
+	d.h.free()
 }
 
 fn (mut d Digest) init() {

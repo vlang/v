@@ -23,7 +23,11 @@ fn initialize_field_caches_in_scoped_allocator() {
 		}
 		encoded := unsafe { encoder.cached_field_infos[AllocatorCacheMessage]() }
 		decoded := unsafe { decoder.cached_struct_field_infos[AllocatorCacheMessage]() }
-		transient := encoder_field_info('original', ['json: renamed'])
+		transient := encoder_field_info('original', [VAttribute{
+			name:    'json'
+			has_arg: true
+			arg:     'renamed'
+		}])
 		assert unsafe { prealloc_scope_owns(inner, transient.key_name.str) }
 		assert unsafe { prealloc_scope_owns(inner, transient.compact_key.str) }
 		for scope in [outer, inner] {
@@ -49,7 +53,11 @@ fn initialize_field_caches_in_scoped_allocator() {
 		}
 		encoded := unsafe { encoder.cached_field_infos[AllocatorCacheMessage]() }
 		decoded := unsafe { decoder.cached_struct_field_infos[AllocatorCacheMessage]() }
-		transient := encoder_field_info('original', ['json: renamed'])
+		transient := encoder_field_info('original', [VAttribute{
+			name:    'json'
+			has_arg: true
+			arg:     'renamed'
+		}])
 		assert storage.owns(transient.key_name.str)
 		assert storage.owns(transient.compact_key.str)
 		assert !storage.owns(encoded)

@@ -862,7 +862,10 @@ jobs:
       - name: Clone current Vinix
         run: |
           v retry -- git clone --depth=1 --branch master https://github.com/vlang/vinix.git
-          # Remove once Vinix initializes InetSocket.family only once.
+          # Remove once Vinix uses the qualified symbol for dev.serial.panic_out,
+          # no longer initializes InetSocket.family twice, and no longer returns
+          # null references from safe functions (marked @[unsafe] here, with
+          # FileSystem.instantiate/create/symlink returning options).
           vinix_patch="$GITHUB_WORKSPACE/.github/vinix_current_v.patch"
           if git -C vinix apply --check "$vinix_patch"; then
             git -C vinix apply "$vinix_patch"

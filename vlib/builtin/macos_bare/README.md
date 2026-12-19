@@ -133,12 +133,12 @@ and validation token across the callback, including nested signal delivery.
 Registration and the entry exclude profiling and call tracing. ARM64 keeps its
 libSystem signal implementation.
 
-`vlib/v/compiler_tests/macos_v_signal_test.v` checks the generated V policy
-through an independent C ABI consumer and a raw-dispatch substitute. Its native
-Mac test checks repeated and nested delivery, mask restoration, previous
-handlers, inherited ignored dispositions, errno separation, and a blocking
-read restarted after a V handler runs on a worker thread. Debug and production
-binaries must have no runtime imports.
+`vlib/v/compiler_tests/ierror_payload_macos_signal_and_inline_asm_test.v` checks
+the generated V policy through an independent C ABI consumer and a raw-dispatch
+substitute. Its native Mac test checks repeated and nested delivery, mask
+restoration, previous handlers, inherited ignored dispositions, errno
+separation, and a blocking read restarted after a V handler runs on a worker
+thread. Debug and production binaries must have no runtime imports.
 
 ## POSIX byte I/O and assertion failure
 
@@ -158,11 +158,11 @@ then follows this same termination path. It accepts Darwin's null and legacy
 minus-one function pointers. These exports exclude profiling and tracing.
 ARM64 and embedding hosts keep their system I/O and abnormal-termination ABI.
 
-`vlib/v/compiler_tests/macos_libc_abi_test.v` executes the generated V helpers
-against an independent LP64 SDK model at `-O0` and `-O3`, including `-autofree`,
-short/interrupted I/O, terminal fallback, protected memory boundaries, and real
-Linux signal termination through substituted kernel transport. Its separate
-Mac fixture uses SDK-typed calls and a hosted wait-status controller to check
-native SIGABRT, worker and simultaneous callers, pre-initialization assertions,
-and the absence of libSystem imports. Linux transport tests do not establish
-native Darwin execution.
+`vlib/v/compiler_tests/macos_libc_abi_test.v` executes
+the generated V helpers against an independent LP64 SDK model at `-O0` and
+`-O3`, including `-autofree`, short/interrupted I/O, terminal fallback,
+protected memory boundaries, and real Linux signal termination through
+substituted kernel transport. Its separate Mac fixture uses SDK-typed calls and
+a hosted wait-status controller to check native SIGABRT, worker and simultaneous
+callers, pre-initialization assertions, and the absence of libSystem imports.
+Linux transport tests do not establish native Darwin execution.

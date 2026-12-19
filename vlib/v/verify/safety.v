@@ -66,7 +66,7 @@ fn (mut g Generator) arithmetic_safety(node &flat.Node, op flat.Op, left Value, 
 
 fn (g &Generator) coerce(node &flat.Node, value Value, target Scalar, infix bool) !Value {
 	if value.typ == target { return value }
-	if target.is_integer() && value.typ == .integer && value.is_literal {
+	if target.is_integer() && (value.typ == .integer || value.rune_literal) && value.is_literal {
 		if infix && !value.literal_atom {
 			return g.failure(node, 'composed integer literals mixed with ${target.name()} require an explicit cast')
 		}

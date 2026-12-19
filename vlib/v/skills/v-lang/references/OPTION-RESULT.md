@@ -154,6 +154,37 @@ the error. Anywhere else, make the boundary explicit:
 port := find_port(cfg) or { return error('no port configured') }
 ```
 
+## Operators on unwrapped values
+
+Unwrapping with `!`, `?`, or `or {}` preserves operator overloads on an alias,
+including an alias of a sum type:
+
+```v
+type Value = int | string
+
+type Ordered = Value
+
+fn (a Ordered) < (b Ordered) bool {
+	return (a as int) < (b as int)
+}
+
+fn result_value(value Ordered) !Ordered {
+	return value
+}
+
+fn option_value(value Ordered) ?Ordered {
+	return value
+}
+
+fn main() {
+	a := Ordered(Value(1))
+	b := Ordered(Value(2))
+	assert a < result_value(b)!
+	assert option_value(a)? < b
+	assert a < (option_value(b) or { a })
+}
+```
+
 ## Smart casts
 
 Inside `if x != none`, V narrows `x`, so the unwrapped value is available without
@@ -178,7 +209,60 @@ fn main() {
 }
 ```
 
-The guard is the idiomatic form, because it cannot be forgotten.
+A comparison with `none` still checks the original option inside a smart cast, even when
+parentheses surround the variable.
+
+```v
+fn main() {
+	value := ?int(42)
+	if value != none {
+		// vfmt off
+		assert (value) != none
+		// vfmt on
+	}
+}
+```
+
+Use the narrowed value on the right of `value == none || ...`, where that operand
+runs only when the option is present. The `else` branch of `if value == none`
+also reads the payload:
+
+```v
+fn exceeds(value ?int, limit int) bool {
+	return value == none || value > limit
+}
+
+fn with_default(value ?int) int {
+	return if value == none { 0 } else { value }
+}
+
+fn main() {
+	assert exceeds(none, 3)
+	assert exceeds(5, 3)
+	assert !exceeds(2, 3)
+	assert with_default(none) == 0
+	assert with_default(5) == 5
+}
+```
+
+Dereference a narrowed optional pointer to read its payload, including inside
+an array mapper:
+
+```v
+type Value = int | string
+
+fn copies(pointer ?&Value) []Value {
+	if pointer != none {
+		return [1, 2].map(*pointer)
+	}
+	return []
+}
+
+fn main() {
+	assert copies(&Value(1)) == [Value(1), Value(1)]
+	assert copies(none) == []Value{}
+}
+```
 
 ## Rules that are not negotiable
 

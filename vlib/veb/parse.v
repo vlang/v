@@ -14,8 +14,8 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 	mut methods := []http.Method{}
 	mut path := ''
 	mut host := ''
-	mut openapi_metadata := false
-	mut openapi_metadata_name := ''
+	mut handler_metadata := false
+	mut handler_metadata_name := ''
 
 	for i := 0; i < x.len; {
 		attr := x[i]
@@ -44,18 +44,27 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 		}
 		attribute_name := attr.all_before(':').all_after_last('.')
 		if attribute_name == 'OpenApi' {
-			if openapi_metadata {
-				return error('a route can declare only one OpenAPI metadata method')
+			if handler_metadata {
+				return error('a route can declare only one handler-level OpenAPI metadata method')
 			}
-			openapi_metadata = true
+			handler_metadata = true
 			if attr.contains(':') {
-				openapi_metadata_name = attr.all_after(':').trim_space().trim('\'"')
+				handler_metadata_name = attr.all_after(':').trim_space().trim('\'"')
 			}
 			x.delete(i)
 			continue
 		}
 		if attribute_name == 'OpenApi_handler' {
-			openapi_metadata_name = attr.all_after(':').trim_space().trim('\'"')
+			handler_metadata_name = attr.all_after(':').trim_space().trim('\'"')
+			x.delete(i)
+			continue
+		}
+		if attribute_name in [
+			'OpenApiSummary',
+			'OpenApiSummary_value',
+			'OpenApiOperationId',
+			'OpenApiOperationId_value',
+		] {
 			x.delete(i)
 			continue
 		}
@@ -66,8 +75,8 @@ fn parse_attrs(name string, attrs []string) !([]http.Method, string, string) {
 		}
 		i++
 	}
-	if openapi_metadata && openapi_metadata_name == '' {
-		return error('OpenAPI metadata method name must not be empty')
+	if handler_metadata && handler_metadata_name == '' {
+		return error('handler-level OpenAPI metadata method name must not be empty')
 	}
 	if x.len > 0 {
 		return http.UnexpectedExtraAttributeError{
@@ -161,7 +170,24 @@ fn json_form_value(value json2.Any) ?string {
 	return value.str()
 }
 
-// has_route_attributes checks if a method has attributes that indicate it should be a route handler
+// route_attrs_strings converts the typed comptime attribute view (`[]VAttribute`)
+// into the legacy string-token form consumed by parse_attrs / has_route_attributes.
+fn route_attrs_strings(attrs []VAttribute) []string {
+	mut out := []string{}
+	for attr in attrs {
+		if attr.has_arg && attr.name == 'description' {
+			// route_description removes the outer delimiters. Keep quotes and
+			// whitespace that belong to the decoded description itself.
+			out << "description: '${attr.arg}'"
+		} else if attr.has_arg {
+			out << '${attr.name}: ${attr.arg}'
+		} else {
+			out << attr.name
+		}
+	}
+	return out
+}
+
 fn has_route_attributes(attrs []string) bool {
 	if attrs.len == 0 {
 		return false

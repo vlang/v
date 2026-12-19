@@ -28,10 +28,8 @@ pub fn (mut c AesCipher) free() {
 	$if prealloc {
 		return
 	}
-	unsafe {
-		c.enc.free()
-		c.dec.free()
-	}
+	c.enc.free()
+	c.dec.free()
 }
 
 // new_cipher creates and returns a new `AesCipher`.

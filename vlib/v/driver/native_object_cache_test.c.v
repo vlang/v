@@ -20,7 +20,7 @@ fn test_msvc_native_objects_fit_a_nested_build_directory() ! {
 	mut compiler := ''
 	mut saved := []MsvcSavedVariable{}
 	$if windows {
-		compiler = v3_c_compiler_command_alias('msvc', 'windows')
+		compiler = v_c_compiler_command_alias('msvc', 'windows')
 		saved = msvc_require_cl(compiler, 'windows', pref.host_target())
 	} $else {
 		compiler = os.join_path(root, 'mock-msvc')

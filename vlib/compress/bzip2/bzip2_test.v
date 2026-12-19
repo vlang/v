@@ -43,7 +43,7 @@ fn test_roundtrip_binary_data() {
 }
 
 fn test_roundtrip_long_runs() {
-	src := 'a'.repeat(2000).bytes()
+	src := []u8{len: 2000, init: `a`}
 	check_bzip2_roundtrip(src)
 	// The round-trip helper borrows the input.
 	unsafe { src.free() }
@@ -92,7 +92,7 @@ fn test_decompress_known_python_vector_repeated_a() {
 	bz2 :=
 		must_decode_hex('425a6839314159265359ca3d8dfb000000010420000400200021008283177245385090ca3d8dfb')
 	plain := decompress(bz2) or { panic(err) }
-	expected := 'a'.repeat(200).bytes()
+	expected := []u8{len: 200, init: `a`}
 	assert plain == expected
 	// The test owns the input, output, and expected bytes.
 	unsafe {
@@ -116,6 +116,43 @@ fn test_decompress_rejects_crc_mismatch() {
 	// Corrupt the stored block CRC field (bytes 10..13 in a single-block stream).
 	bz2[10] ^= 0x01
 	_ := decompress(bz2) or {
+		assert err.msg().contains('crc mismatch')
+		return
+	}
+	assert false
+}
+
+fn test_decompress_concatenated_streams() {
+	first := compress('first '.bytes(), block_size: 1)!
+	second := compress('second'.bytes(), block_size: 9)!
+	empty := compress([]u8{})!
+	mut joined := first.clone()
+	joined << empty
+	joined << second
+	assert decompress(joined)!.bytestr() == 'first second'
+	// Zero bytes after the last stream are still accepted.
+	joined << [u8(0), 0]
+	assert decompress(joined)!.bytestr() == 'first second'
+}
+
+fn test_decompress_rejects_garbage_after_a_stream() {
+	mut data := compress('hello'.bytes())!
+	data << 'BZ'.bytes()
+	_ := decompress(data) or {
+		assert err.msg().contains('trailing non-zero bits')
+		return
+	}
+	assert false
+}
+
+fn test_decompress_checks_the_crc_of_a_later_stream() {
+	mut data := compress('first'.bytes())!
+	second := compress('second'.bytes())!
+	start := data.len
+	data << second
+	// Corrupt the stored block CRC field of the second stream.
+	data[start + 10] ^= 0x01
+	_ := decompress(data) or {
 		assert err.msg().contains('crc mismatch')
 		return
 	}
