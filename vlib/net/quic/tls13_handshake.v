@@ -426,7 +426,7 @@ pub fn (mut h Tls13ClientHandshake) process_server_hello_or_retry(msg HandshakeM
 				return handshake_error(.illegal_parameter, 'quic: HelloRetryRequest cipher_suite 0x${parsed.cipher_suite:04x} was not offered')
 			}
 			if selected_group := parsed.selected_group {
-				if selected_group != named_group_secp256r1 {
+				if selected_group != named_group_secp256r1 && selected_group != named_group_x25519 {
 					// v1 offers only secp256r1 (Phase 1's OpenSSL-backed ECDH
 					// support) -- a server asking for anything else cannot be
 					// satisfied, and there is no fallback group to try.
