@@ -1835,6 +1835,51 @@ pub fn (m &Manager) valid_header(module_name string, source_files []string) ?Ent
 	}
 }
 
+// valid_import_header reports whether the cached declaration header of a module
+// still declares its interface, even when its sources changed since the header
+// was written. An importer parses the interface of a module, not its body: the
+// stamp's `source=` line is not consulted, and its `interface=` line must match
+// the header file. The owner of the sources decides with valid_header.
+pub fn (m &Manager) valid_import_header(module_name string, source_files []string) ?Entry {
+	if !m.enabled || source_files.len == 0 {
+		return none
+	}
+	entry := m.entry(module_name, source_files)
+	if !os.is_file(entry.header) {
+		return none
+	}
+	stamp := os.read_file(entry.header_stamp) or { return none }
+	header := os.read_file(entry.header) or { return none }
+	flags := header_stamp_interface_flags(stamp, m.salt, header_signature(header)) or { return none }
+	return Entry{
+		...entry
+		source_bodies:       flags.source_bodies
+		source_bodies_known: true
+		calls_recover:       flags.calls_recover
+		auto_str_types:      flags.auto_str_types
+	}
+}
+
+// header_stamp_interface_flags reports the flags of a header stamp whose
+// interface line is `iface`, independently of the source signature it records.
+fn header_stamp_interface_flags(stamp string, salt string, iface string) ?HeaderStampFlags {
+	prefix := 'format=${cache_format}\nconfig=${hash_text(salt)}\n'
+	if !stamp.starts_with(prefix) {
+		return none
+	}
+	rest := stamp[prefix.len..]
+	source_end := rest.index_after_('\n', 0)
+	if source_end < 0 || !rest.starts_with('source=') {
+		return none
+	}
+	after_source := rest[source_end + 1..]
+	interface_end := after_source.index_after_('\n', 0)
+	if interface_end < 0 || after_source[..interface_end] != 'interface=${iface}' {
+		return none
+	}
+	return header_stamp_flags_after_interface(after_source[interface_end + 1..])
+}
+
 // header_needs_source reports whether a declaration header has bodies that must
 // remain available to per-program monomorphization.
 pub fn header_needs_source(entry Entry) bool {
@@ -1905,6 +1950,13 @@ pub fn header_c_struct_sources(header string) map[string]string {
 
 // valid_object reports whether a cached object matches the supplied sources.
 pub fn (m &Manager) valid_object(cache_name string, source_files []string) ?Entry {
+	mut dependency_metadata := map[string]string{}
+	return m.valid_object_with_metadata_cache(cache_name, source_files, mut dependency_metadata)
+}
+
+// valid_object_with_metadata_cache is valid_object that reuses the metadata of
+// the dependencies that other objects of this build listed.
+pub fn (m &Manager) valid_object_with_metadata_cache(cache_name string, source_files []string, mut dependency_metadata map[string]string) ?Entry {
 	if !m.enabled || source_files.len == 0 {
 		return none
 	}
@@ -1915,7 +1967,8 @@ pub fn (m &Manager) valid_object(cache_name string, source_files []string) ?Entr
 	}
 	stamp := os.read_file(entry.object_stamp) or { return none }
 	source_hash := m.cacheable_source_signature(source_files) or { return none }
-	if !object_stamp_valid(m.dir, stamp, entry_stamp(m.salt, source_hash)) {
+	if !object_stamp_valid_with_metadata_cache(m.dir, stamp, entry_stamp(m.salt, source_hash), mut
+		dependency_metadata) {
 		cache_trace_module_miss(cache_name, 'object source or dependency changed')
 		return none
 	}
@@ -2781,7 +2834,8 @@ pub fn (m &Manager) write_object_stamp(object Entry, module_name string, source_
 		os.rm(entry.object_stamp) or {}
 		return
 	}
-	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs, compile_signature)
+	stamp := object_entry_stamp(m.dir, m.salt, m.source_signature(source_files), dependency_inputs,
+		compile_signature, entry.header)
 	write_atomic(object.object_stamp, stamp)!
 	write_atomic(entry.object_stamp, stamp)!
 	m.record_object_variant(module_name, source_files, compile_signature, object.object.all_before_last('.o').all_after_last('_'))!
@@ -2797,7 +2851,7 @@ pub fn (m &Manager) write_reused_stamp(module_name string, source_files []string
 	}
 	entry := m.entry(module_name, source_files)
 	write_atomic(entry.object_stamp, object_entry_stamp(m.dir, m.salt, m.source_signature(source_files),
-		dependency_inputs, compile_signature))!
+		dependency_inputs, compile_signature, entry.header))!
 }
 
 fn write_atomic(path string, content string) ! {
@@ -2824,7 +2878,8 @@ fn entry_stamp(salt string, source_hash string) string {
 }
 
 fn header_entry_stamp(salt string, source_hash string, header string) string {
-	return entry_stamp(salt, source_hash) + 'source_bodies=${int(header.contains(source_body_marker))}\n' +
+	return entry_stamp(salt, source_hash) + 'interface=${header_signature(header)}\n' +
+		'source_bodies=${int(header.contains(source_body_marker))}\n' +
 		'recover=${int(header_text_calls_recover(header))}\n'
 }
 
@@ -2843,19 +2898,34 @@ fn header_stamp_flags(stamp string, expected_entry string) ?HeaderStampFlags {
 	if !stamp.starts_with(expected_entry) {
 		return none
 	}
-	// The two flag lines come first; the types of auto-str helpers follow them.
-	first_end := stamp.index_after_('\n', expected_entry.len)
+	// The interface line follows the source signature.
+	rest := stamp[expected_entry.len..]
+	if !rest.starts_with('interface=') {
+		return none
+	}
+	interface_end := rest.index_after_('\n', 0)
+	if interface_end < 0 {
+		return none
+	}
+	return header_stamp_flags_after_interface(rest[interface_end + 1..])
+}
+
+// header_stamp_flags_after_interface parses the flags of a header stamp after
+// its interface line: the two flag lines first, the types of auto-str helpers
+// after them.
+fn header_stamp_flags_after_interface(rest string) ?HeaderStampFlags {
+	first_end := rest.index_after_('\n', 0)
 	if first_end < 0 {
 		return none
 	}
-	flags_end := stamp.index_after_('\n', first_end + 1)
+	flags_end := rest.index_after_('\n', first_end + 1)
 	if flags_end < 0 {
 		return none
 	}
-	mut flags := header_stamp_flag_lines(stamp[expected_entry.len..flags_end + 1])?
-	if flags_end + 1 < stamp.len {
+	mut flags := header_stamp_flag_lines(rest[..flags_end + 1])?
+	if flags_end + 1 < rest.len {
 		mut auto_str_types := []string{}
-		for line in stamp[flags_end + 1..].split_into_lines() {
+		for line in rest[flags_end + 1..].split_into_lines() {
 			if !line.starts_with(auto_str_stamp_prefix) || line.len == auto_str_stamp_prefix.len {
 				return none
 			}
@@ -2915,10 +2985,19 @@ fn stamp_dependency_path(dir string, name string) string {
 	return name
 }
 
-fn object_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, compile_signature string) string {
+fn object_entry_stamp(dir string, salt string, source_hash string, dependency_inputs map[string]string, compile_signature string, interface_header string) string {
 	mut out := strings.new_builder(256 + dependency_inputs.len * 96)
 	out.write_string(entry_stamp(salt, source_hash))
 	out.writeln('compile=${hash_text(compile_signature)}')
+	// The interface that the C of this object was generated against. It is
+	// recorded like a dependency, so a build refuses the object when the header
+	// no longer has that text, even when the sources still have this signature.
+	if interface_header.len > 0 {
+		interface_signature := file_signature(interface_header)
+		if interface_signature.len > 0 {
+			out.writeln('interface=${stamp_dependency_name(dir, interface_header)}\t${interface_signature}\t${file_metadata_signature_from_before_build(interface_header)}')
+		}
+	}
 	mut paths := dependency_inputs.keys()
 	paths.sort()
 	for path in paths {
@@ -2967,7 +3046,13 @@ fn object_stamp_valid_with_metadata_cache(dir string, stamp string, expected_ent
 			has_compile_signature = true
 			continue
 		}
-		dependency := parse_object_stamp_dependency_view(dir, line) or { return false }
+		mut dependency_line := line
+		if line.starts_with('interface=') {
+			// The interface is recorded like a dependency: its file and content
+			// signature say whether the object was built against this header.
+			dependency_line = 'dependency=' + line['interface='.len..]
+		}
+		dependency := parse_object_stamp_dependency_view(dir, dependency_line) or { return false }
 		current_metadata := dependency_metadata[dependency.path] or {
 			metadata := file_metadata_signature(dependency.path.clone())
 			dependency_metadata[dependency.path] = metadata

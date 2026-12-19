@@ -222,8 +222,9 @@ fn test_object_stamp_stays_valid_in_a_copy_of_the_cache() {
 	signature := file_signature(os.join_path(original, 'dep.vh'))
 	stamp := object_entry_stamp(original, 'salt', 'source', {
 		os.join_path(original, 'dep.vh'): signature
-	}, 'compile')
+	}, 'compile', os.join_path(original, 'dep.vh'))
 	assert stamp.contains('dependency=${cache_dir_dependency_prefix}dep.vh\t')
+	assert stamp.contains('interface=${cache_dir_dependency_prefix}dep.vh\t')
 	assert !stamp.contains(original)
 	expected := entry_stamp('salt', 'source')
 	assert object_stamp_valid(original, stamp, expected)
@@ -254,7 +255,7 @@ fn test_object_stamp_lines_are_all_checked() {
 		os.write_file(path, name)!
 		inputs[path] = file_signature(path)
 	}
-	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags')
+	stamp := object_entry_stamp(root, 'salt', 'source', inputs, 'flags', '')
 	expected := entry_stamp('salt', 'source')
 	assert object_stamp_valid(root, stamp, expected)
 	assert object_stamp_dependencies_match(root, stamp, inputs)
@@ -2116,4 +2117,170 @@ fn test_write_atomic_with_long_stamp_name() ! {
 	write_atomic(path, 'second')!
 	assert os.read_file(path)! == 'second'
 	assert os.ls(root)! == [name]
+}
+
+// An importer parses the interface of a module, not its body: a private
+// non-inline body edit keeps the header valid for it, while the owner's entry,
+// whose stamp covers the sources, is invalid.
+fn test_interface_identity_survives_a_private_body_edit() {
+	root := os.join_path(os.vtmp_dir(), 'v_import_header_private_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	manager := Manager{
+		dir:            os.join_path(root, 'cache')
+		enabled:        true
+		salt:           'import header'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	dep_source := os.join_path(root, 'dep.v')
+	dep_text := 'module dep
+
+pub fn value() int {
+	return helper()
+}
+
+fn helper() int {
+	return 41
+}
+'
+	os.write_file(dep_source, dep_text)!
+	dep_header := header_of_source(root, 'dep', dep_text)
+	manager.write_header('dep', [dep_source], dep_header)!
+	manager.write_stamp('dep', [dep_source], map[string]string{}, 'flags')!
+	dep_header_path := manager.entry('dep', [dep_source]).header
+	user_source := os.join_path(root, 'user.v')
+	user_text := 'module user
+
+import dep
+
+pub fn doubled() int {
+	return dep.value() * 2
+}
+'
+	os.write_file(user_source, user_text)!
+	manager.write_header('user', [user_source], header_of_source(root, 'user', user_text))!
+	manager.write_stamp('user', [user_source], {
+		dep_header_path: file_signature(dep_header_path)
+	}, 'flags')!
+
+	// A private body edit changes the sources, not the declarations.
+	edited := dep_text.replace('return 41', 'return 43')
+	os.write_file(dep_source, edited)!
+	assert header_of_source(root, 'dep', edited) == dep_header
+
+	mut dependency_metadata := map[string]string{}
+	assert manager.valid_entry_with_metadata_cache('dep', [dep_source], mut
+		dependency_metadata) == none
+	assert manager.valid_header('dep', [dep_source]) == none
+	imported := manager.valid_import_header('dep', [dep_source]) or {
+		panic('an importer cannot read the unchanged interface')
+	}
+	assert imported.header == dep_header_path
+	assert !header_needs_source(imported)
+	// The stamp of an import does not describe the sources, so it hands out no
+	// source digest that an unchanged-build receipt could trust.
+	assert imported.source_digests.len == 0
+	// The object of the importer was compiled against this interface.
+	assert manager.valid_object_with_metadata_cache('user', [user_source], mut
+		dependency_metadata) != none
+}
+
+// A generic body is part of the header text, so editing it changes the
+// interface: an importer may still read the new header, but its object was
+// compiled against the old one.
+fn test_interface_identity_changes_with_a_generic_body() {
+	root := os.join_path(os.vtmp_dir(), 'v_import_header_generic_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	manager := Manager{
+		dir:            os.join_path(root, 'cache')
+		enabled:        true
+		salt:           'generic interface'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	dep_source := os.join_path(root, 'dep.v')
+	dep_text := 'module dep
+
+pub fn identity[T](value T) T {
+	return value
+}
+'
+	os.write_file(dep_source, dep_text)!
+	dep_header := header_of_source(root, 'dep', dep_text)
+	manager.write_header('dep', [dep_source], dep_header)!
+	manager.write_stamp('dep', [dep_source], map[string]string{}, 'flags')!
+	dep_header_path := manager.entry('dep', [dep_source]).header
+	user_source := os.join_path(root, 'user.v')
+	user_text := 'module user
+
+import dep
+
+pub fn same[T](value T) T {
+	return dep.identity(value)
+}
+'
+	os.write_file(user_source, user_text)!
+	manager.write_header('user', [user_source], header_of_source(root, 'user', user_text))!
+	manager.write_stamp('user', [user_source], {
+		dep_header_path: file_signature(dep_header_path)
+	}, 'flags')!
+
+	// The body of a generic function is embedded in the header.
+	edited := dep_text.replace('\treturn value\n', "\tprintln('generic')\n\treturn value\n")
+	os.write_file(dep_source, edited)!
+	edited_header := header_of_source(root, 'dep', edited)
+	assert edited_header != dep_header
+	assert edited_header.contains("println('generic')")
+	// The owner's header file has the new interface before its stamp does.
+	os.write_file(dep_header_path, edited_header)!
+
+	mut dependency_metadata := map[string]string{}
+	// The stamp was written for the old interface, so it no longer describes the
+	// header file, and an importer may not read it...
+	assert manager.valid_import_header('dep', [dep_source]) == none
+	// ...and no object that was compiled against the old interface serves it.
+	assert manager.valid_object_with_metadata_cache('user', [user_source], mut
+		dependency_metadata) == none
+	// Once the owner publishes the new interface, an importer may read it again.
+	manager.write_header('dep', [dep_source], edited_header)!
+	assert manager.valid_import_header('dep', [dep_source]) != none
+}
+
+// The object of a module is bound to the interface that its C was generated
+// against: a changed header refuses it even when its sources did not change.
+fn test_interface_identity_binds_the_object() {
+	root := os.join_path(os.vtmp_dir(), 'v_object_interface_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	os.mkdir_all(root) or { panic(err) }
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	manager := Manager{
+		dir:            os.join_path(root, 'cache')
+		enabled:        true
+		salt:           'object interface'
+		pkg_probes:     &PkgConfigProbes{}
+		source_paths:   &SourcePaths{}
+		parsed_sources: &ParsedSources{}
+	}
+	source := os.join_path(root, 'lib.v')
+	os.write_file(source, 'module lib\n\npub fn value() int {\n\treturn 1\n}\n')!
+	header := 'module lib\n\npub fn value() int\n'
+	manager.write_header('lib', [source], header)!
+	manager.write_stamp('lib', [source], map[string]string{}, 'flags')!
+	header_path := manager.entry('lib', [source]).header
+	assert os.read_file(manager.entry('lib', [source]).object_stamp)!.contains('interface=')
+	assert manager.valid_object('lib', [source]) != none
+	os.write_file(header_path, header + '\n// interface changed\n')!
+	assert manager.valid_object('lib', [source]) == none
 }

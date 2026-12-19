@@ -30926,15 +30926,34 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 					}
 				} else if !cache_state.force_source
 					&& cache_module !in cache_state.force_source_modules {
-					if cached := cache_state.manager.valid_entry_with_metadata_cache(cache_module, mod_files, mut cache_state.dependency_metadata) {
-						record_v_cached_source_digests(mut cache_state, cached.source_digests)
-						cache_module_calls_recover(mut cache_state, modulecache.header_calls_recover(cached))
+					mut cached := cache_state.manager.valid_entry_with_metadata_cache(cache_module, mod_files, mut
+						cache_state.dependency_metadata)
+					mut cached_object := ''
+					if entry := cached {
+						// The whole entry is valid: the interface and the object are
+						// the ones of these sources, so its digests are theirs.
+						record_v_cached_source_digests(mut cache_state, entry.source_digests)
+					} else if imported := cache_state.manager.valid_import_header(cache_module, mod_files) {
+						// The interface did not change while the stamp of the sources
+						// did. The header may be parsed, and the object only when its
+						// stamp still matches these sources, see valid_object. Nothing
+						// of that entry vouches for the sources, so its digests are not
+						// recorded as theirs.
+						if object := cache_state.manager.valid_object_with_metadata_cache(cache_module,
+							mod_files, mut cache_state.dependency_metadata)
+						{
+							cached = imported
+							cached_object = object.object
+						}
+					}
+					if cached_entry := cached {
+						cache_module_calls_recover(mut cache_state, modulecache.header_calls_recover(cached_entry))
 						owned_sources_need_check := mod_files.any(types.shadow_roots_own_file(it, shadow_diagnostic_root, shadow_explicit_roots, shadow_dependency_roots))
-						if !modulecache.header_needs_source(cached) && !owned_sources_need_check && !v_tcc_dylib_needs_native_sources(cache_state, cached.header, mod_files, prefs.vroot) {
-							parse_files = [cached.header]
+						if !modulecache.header_needs_source(cached_entry) && !owned_sources_need_check && !v_tcc_dylib_needs_native_sources(cache_state, cached_entry.header, mod_files, prefs.vroot) {
+							parse_files = [cached_entry.header]
 							if mod_files.len > 0 {
-								a.cached_header_sources[cached.header] = mod_files[0]
-								a.cached_header_module_sources[cached.header] = mod_files.clone()
+								a.cached_header_sources[cached_entry.header] = mod_files[0]
+								a.cached_header_module_sources[cached_entry.header] = mod_files.clone()
 							}
 						} else {
 							// Cached declaration headers omit local bindings. Project-owned
@@ -30943,9 +30962,13 @@ fn resolve_imports(mut a flat.FlatAst, mut p parser.Parser, prefs &pref.Preferen
 							cache_state.source_body_modules[cache_module] = true
 						}
 						if parse_files.len > 0 {
-							cache_module_auto_str_types(mut cache_state, cached, parse_files[0])
+							cache_module_auto_str_types(mut cache_state, cached_entry, parse_files[0])
 						}
-						cache_state.objects[cache_module] = cached.object
+						cache_state.objects[cache_module] = if cached_object.len > 0 {
+							cached_object
+						} else {
+							cached_entry.object
+						}
 					} else {
 						cache_state.parsed_from_source[cache_module] = true
 						cache_state.source_body_modules[cache_module] = true
