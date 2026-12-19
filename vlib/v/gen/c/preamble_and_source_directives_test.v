@@ -1125,7 +1125,7 @@ fn test_x86_64_sdk_symbol_table_matches_the_installed_sdk() {
 }
 
 fn test_freestanding_threads_use_canonical_kernel_runtime() {
-	for target in ['linux:amd64', 'linux:arm64', 'macos:amd64'] {
+	for target in ['linux:amd64', 'linux:arm64', 'linux:i386', 'macos:amd64'] {
 		for preamble in ['system', 'headerless', 'target'] {
 			mut g := FlatGen.new()
 			parts := target.split(':')

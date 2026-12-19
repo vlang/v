@@ -22543,14 +22543,14 @@ fn (mut g FlatGen) headerless_execinfo_declarations() {
 
 fn (g &FlatGen) uses_bare_threads() bool {
 	return 'freestanding' in g.compile_defines && 'v_bare_no_startup' !in g.compile_defines
-		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+		&& ((g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64', 'x86'])
 			|| (g.target.os in ['macos', 'darwin'] && g.target.arch == 'amd64'))
 }
 
 fn (g &FlatGen) unsupported_freestanding_threads() bool {
 	return 'freestanding' in g.compile_defines
 		&& g.target.os !in ['macos', 'darwin', 'vinix']
-		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64'])
+		&& !(g.target.os == 'linux' && g.target.arch in ['amd64', 'arm64', 'x86'])
 }
 
 fn (mut g FlatGen) unsupported_freestanding_thread_runtime() {
@@ -27224,7 +27224,8 @@ fn (g &FlatGen) global_is_thread_local(name string) bool {
 		return false
 	}
 	if 'freestanding' in g.compile_defines
-		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64']) {
+		&& (g.target.os !in ['linux', 'macos', 'darwin'] || g.target.arch !in ['amd64', 'arm64',
+			'x86']) {
 		return false
 	}
 	return name.contains('__anon_fn_') || g.is_builtin_autostr_addr_state(name)
