@@ -12611,6 +12611,7 @@ pub fn run(args []string) {
 	mut backend := 'c'
 	mut backend_explicit := false
 	mut backend_from_project := false
+	mut backend_source := ''
 	mut target_os := os.user_os()
 	mut cross_output := false
 	mut target_os_explicit := false
@@ -13146,6 +13147,12 @@ pub fn run(args []string) {
 			i += 2
 		} else if args[i] == '-profile-no-inline' {
 			profile_no_inline = true
+			i++
+		} else if args[i] == '-backend-source' && i + 1 < args.len {
+			backend_source = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-backend-source=') {
+			backend_source = args[i].all_after('=')
 			i++
 		} else if args[i] == '-path' && i + 1 < args.len {
 			module_search_path_spec = args[i + 1]
@@ -13806,7 +13813,7 @@ pub fn run(args []string) {
 		record_user_define(mut user_defines, mut compile_values, 'ownership')
 	}
 	if backend !in ['c', 'fastc', 'arm64', 'amd64', 'wasm', 'eval']
-		&& !(backend == 'js' && is_checker_fixture) {
+		&& !(backend == 'js' && is_checker_fixture) && backend_source == '' {
 		eprintln('unknown backend `${backend}`; expected c, fastc, arm64, amd64, wasm, or eval')
 		exit(1)
 	}
@@ -14390,6 +14397,7 @@ pub fn run(args []string) {
 	}
 	prefs.user_defines = user_defines
 	prefs.compile_values = compile_values.clone()
+	prefs.backend_source = backend_source
 	prefs.module_search_paths = pref.expand_module_search_paths(module_search_path_spec, prefs.vroot).map(os.abs_path(it))
 	if is_checker_fixture {
 		fixture_modules := os.join_path(os.dir(os.real_path(input_file)), 'modules')
@@ -14456,6 +14464,12 @@ pub fn run(args []string) {
 	}
 	prefs.supports_inline_asm = is_checker_fixture || (backend == 'fastc' && c_only
 		&& target.arch in ['amd64', 'arm64'])
+	if prefs.backend_source != '' {
+		// `bin_file` is the requested output. `output_file` has already been
+		// rewritten to a `.c` intermediate for non-C backends.
+		run_inprocess_backend(prefs, bin_file, input_file, backend_explicit)
+		return
+	}
 	if require_allocator && backend != 'c' {
 		eprintln('-explicit-alloc: allocator contexts require the C backend')
 		exit(1)
