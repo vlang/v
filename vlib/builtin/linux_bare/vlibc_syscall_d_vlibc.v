@@ -31,6 +31,8 @@ $if !i386 {
 		const vlibc_sys_nr_gettid = u64(178)
 		const vlibc_sys_nr_getuid = u64(174)
 		const vlibc_sys_nr_geteuid = u64(175)
+		const vlibc_sys_nr_getgid = u64(176)
+		const vlibc_sys_nr_getegid = u64(177)
 		const vlibc_sys_nr_kill = u64(129)
 		const vlibc_sys_nr_tgkill = u64(131)
 		const vlibc_sys_nr_rt_sigaction = u64(134)
@@ -89,6 +91,8 @@ $if !i386 {
 		const vlibc_sys_nr_gettid = u64(186)
 		const vlibc_sys_nr_getuid = u64(102)
 		const vlibc_sys_nr_geteuid = u64(107)
+		const vlibc_sys_nr_getgid = u64(104)
+		const vlibc_sys_nr_getegid = u64(108)
 		const vlibc_sys_nr_kill = u64(62)
 		const vlibc_sys_nr_tgkill = u64(234)
 		const vlibc_sys_nr_rt_sigaction = u64(13)
@@ -275,6 +279,16 @@ $if !i386 {
 	// vlibc_sys_geteuid returns the effective user ID.
 	pub fn vlibc_sys_geteuid() i64 {
 		return i64(sys_call0(vlibc_sys_nr_geteuid))
+	}
+
+	// vlibc_sys_getgid returns the real group ID.
+	pub fn vlibc_sys_getgid() i64 {
+		return i64(sys_call0(vlibc_sys_nr_getgid))
+	}
+
+	// vlibc_sys_getegid returns the effective group ID.
+	pub fn vlibc_sys_getegid() i64 {
+		return i64(sys_call0(vlibc_sys_nr_getegid))
 	}
 
 	// vlibc_sys_kill sends a signal to a process or process group.

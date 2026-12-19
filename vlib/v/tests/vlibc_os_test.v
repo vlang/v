@@ -67,6 +67,38 @@ fn main() {
 }
 "
 
+const vlibc_process_program = "import os
+
+#include <pthread.h>
+
+fn C.pthread_atfork(prepare voidptr, parent voidptr, child voidptr) int
+
+fn atfork_child() {
+	os.setenv('VLIBC_ATFORK_CHILD', '1', true)
+}
+
+fn main() {
+	assert os.getgid() == os.args[1].int()
+	assert os.getegid() == os.args[2].int()
+	assert C.pthread_atfork(unsafe { nil }, unsafe { nil }, voidptr(atfork_child)) == 0
+	pid := os.fork()
+	if pid == 0 {
+		// Hosted vlibc keeps libc's pthreads, so fork must run the atfork handlers.
+		if os.getenv('VLIBC_ATFORK_CHILD') != '1' {
+			exit(92)
+		}
+		os.execve('/bin/sh', ['-c', 'exit 42'], ['PATH=/usr/bin:/bin']) or { exit(90) }
+		exit(91)
+	}
+	assert pid > 0
+	mut status := 0
+	waited := os.wait4(pid, &status, 0, unsafe { nil })
+	assert waited == pid
+	assert (status >> 8) & 0xff == 42
+	println('process ok')
+}
+"
+
 const vlibc_os_errors_program = "import os
 
 fn check_error(name string, path string, err IError) {
@@ -226,6 +258,41 @@ fn test_vlibc_os_rm_file_dir_and_symlink() {
 			assert os.exists(keep), '${freestanding}/${optimized}: symlink target was removed'
 		}
 	}
+}
+
+fn test_vlibc_os_fork_execve() {
+	$if !(linux || macos || freebsd || openbsd || netbsd || dragonfly || solaris) {
+		return
+	}
+	$if !amd64 && !arm64 {
+		return
+	}
+	root := os.join_path(os.vtmp_dir(), 'vlibc_os_process_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, vlibc_process_program)!
+	for optimized in [false, true] {
+		exe := os.join_path(root, 'process_${optimized}')
+		mut args := vlibc_os_compile_args(false, optimized)
+		args << ['-o', exe, source]
+		build := os.exec(args)
+		assert build.exit_code == 0, '${optimized}: ${build.output}'
+		run := os.exec([exe, os.getgid().str(), os.getegid().str()])
+		assert run.exit_code == 0, '${optimized}: ${run.output}'
+		assert run.output == 'process ok\n', run.output
+	}
+}
+
+fn test_uname_keeps_its_doc_comment() {
+	// A declaration between the doc comment and `pub fn uname` hides it from vdoc.
+	source := os.read_file(os.join_path(@VEXEROOT, 'vlib', 'os', 'os_nix.c.v'))!
+	lines := source.split_into_lines()
+	idx := lines.index('pub fn uname() Uname {')
+	assert idx > 0
+	assert lines[idx - 1].starts_with('//'), lines[idx - 1]
 }
 
 fn test_vlibc_rejects_unsupported_backend_and_target() {
