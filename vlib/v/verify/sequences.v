@@ -7,11 +7,12 @@ import v.pref
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
 	// The AST spells a `mut x T` parameter's type as `&T`.
-	name := if node.is_mut && node.typ_text().starts_with('&') {
+	written := if node.is_mut && node.typ_text().starts_with('&') {
 		node.typ_text()[1..]
 	} else {
 		node.typ_text()
 	}
+	name := g.alias_target(node, written) or { written }
 	if name.starts_with('&') {
 		record := g.record_type(node, name[1..])
 		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
@@ -55,6 +56,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 		name:      node.value
 		typ:       g.scalar(node, name)!
 		enum_name: g.enum_key(node, name)
+		type_name: if name != written { g.alias_key(node, written) } else { '' }
 	}
 }
 
@@ -88,7 +90,12 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
-		return Value{ term: symbol, typ: parameter.typ, enum_name: parameter.enum_name }
+		return Value{
+			term:      symbol
+			typ:       parameter.typ
+			enum_name: parameter.enum_name
+			type_name: parameter.type_name
+		}
 	}
 	g.uses_arrays = true
 	if parameter.element_type.is_float() { g.uses_floats = true }

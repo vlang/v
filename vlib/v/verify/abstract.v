@@ -129,15 +129,26 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
 	mut changed := []string{}
-	// Writes through an address keep the length of the array they point into.
-	mut addressed := map[string]bool{}
+	// Writes through an element address or a shared array buffer keep the
+	// array's length; `&a` exposes the array header itself.
+	mut keep_length := map[string]bool{}
+	// An opaque argument can point into any memory the caller has exposed.
+	mut receives_opaque := false
+	mut writes_references := false
 	for index, parameter in signature.parameters {
 		argument := g.a.node(argument_ids[index])
-		// An opaque value or field is not modeled; changes to it are invisible.
-		if _ := g.forwarded_opaque(argument_ids[index], state) { continue }
+		// An opaque value or field is not modeled itself, but it can alias
+		// modeled memory, as `a.data` does for an array `a`.
+		if _ := g.forwarded_opaque(argument_ids[index], state) {
+			receives_opaque = true
+			continue
+		}
 		if argument.kind == .ident && argument.children_count == 0 {
 			if binding := state.bindings[argument.value] {
-				if binding.value.typ == .opaque { continue }
+				if binding.value.typ == .opaque {
+					receives_opaque = true
+					continue
+				}
 				if binding.value.typ == .reference {
 					// The callee, or C code it calls, can write the local behind a
 					// reference, even through an immutable parameter.
@@ -147,7 +158,13 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					}
 					g.check_local_effect(node)!
 					if target !in changed { changed << target }
+					writes_references = true
 					continue
+				}
+				if binding.value.typ == .dictionary {
+					// V lets a callee store an immutable map in a `mut` field and
+					// write through it; local maps cannot be refreshed yet.
+					return g.failure(argument, 'abstract calls cannot receive local maps')
 				}
 				if parameter.is_mut {
 					if !binding.is_mut || binding.value.typ !in [.record, .array]
@@ -156,6 +173,15 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 					}
 					g.check_local_effect(node)!
 					changed << argument.value
+					continue
+				}
+				if binding.value.typ == .array && binding.value.fixed_length < 0 {
+					// The callee shares the buffer and V lets it write elements
+					// through a `mut` field it stores the array in.
+					g.check_local_effect(node)!
+					g.escaped[argument.value] = true
+					if argument.value !in changed { changed << argument.value }
+					keep_length[argument.value] = true
 					continue
 				}
 			}
@@ -173,31 +199,65 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 			if binding.value.typ in [.reference, .channel, .worker, .dictionary] {
 				return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
 			}
-			if binding.value.typ == .opaque { continue }
-			if g.a.node(operand_id).kind != .ident {
+			if binding.value.typ == .opaque {
+				receives_opaque = true
+				continue
+			}
+			operand := g.a.node(operand_id)
+			if operand.kind != .ident {
 				g.expression(operand_id, mut state)!
 			}
 			// The body is not seen, and any callee can pass the pointer on to C
-			// code that writes through it, whatever V's mutability says.
+			// code that writes through it, whatever V's mutability says. The
+			// pointer can also be kept and used by a later call.
 			g.check_local_effect(node)!
+			g.escaped[root] = true
 			if root !in changed { changed << root }
-			addressed[root] = true
+			if operand.kind == .index {
+				keep_length[root] = true
+			} else {
+				g.escaped_headers[root] = true
+			}
 			continue
 		}
 		if parameter.is_mut {
 			return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
 		}
 		value := g.expression(argument_ids[index], mut state)!
-		// An immutable map or reference cannot be written through; channel and
-		// thread handles can always be used, so they stay unsupported.
 		if value.typ in [.channel, .worker] {
 			return g.failure(argument, 'abstract calls cannot receive channel or thread handles')
+		}
+		if value.typ == .dictionary {
+			return g.failure(argument, 'abstract calls cannot receive local maps')
+		}
+	}
+	if receives_opaque || writes_references {
+		// Every reference target and exposed local may alias what the callee
+		// writes: references to one local, `mut` parameters behind opaque
+		// pointers, and buffers of array parameters.
+		g.check_local_effect(node)!
+		for binding_name, binding in state.bindings {
+			mut exposed := ''
+			if binding.value.typ == .reference {
+				exposed = binding.value.target
+			} else if receives_opaque && (g.escaped[binding_name]
+				|| (binding_name in g.entry_bindings && (binding.value.typ == .array
+					|| (binding.is_mut && binding.value.typ == .record)))) {
+				exposed = binding_name
+			}
+			if exposed != '' && exposed in state.bindings && exposed !in changed {
+				changed << exposed
+				target := state.bindings[exposed].value
+				if target.typ == .array && target.fixed_length < 0 {
+					keep_length[exposed] = !g.escaped_header(exposed)
+				}
+			}
 		}
 	}
 	result := g.abstract_value(node, name, signature.result, mut state)!
 	for variable in changed {
 		previous := state.bindings[variable]
-		fresh := if addressed[variable] && previous.value.typ in [.array, .text] {
+		fresh := if keep_length[variable] && previous.value.typ in [.array, .text] {
 			g.loop_sequence('${variable} after call', previous.value, false, mut state)
 		} else {
 			g.havoc_value(variable, previous.value, mut state)
@@ -287,6 +347,10 @@ fn (g &Generator) record_name_for(node &flat.Node, typ string) ?string {
 // abstract_method_target names the builtin method for a receiver whose type
 // the call graph pass could not resolve, such as `s.starts_with` on a string.
 fn (g &Generator) abstract_method_target(receiver Value, method string) string {
+	if receiver.typ != .opaque && receiver.type_name != ''
+		&& '${receiver.type_name}.${method}' in g.signatures {
+		return '${receiver.type_name}.${method}'
+	}
 	type_name := match receiver.typ {
 		.text { 'string' }
 		.array { 'array' }
@@ -410,4 +474,10 @@ fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, 
 		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
 	}
 	return g.abstract_value(node, name, signature.result, mut state)
+}
+
+// escaped_header reports whether the address of a whole array local, which
+// exposes its length, was passed to an abstract call.
+fn (g &Generator) escaped_header(name string) bool {
+	return g.escaped_headers[name]
 }

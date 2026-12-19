@@ -52,10 +52,8 @@ fn (mut g Generator) collect_enum(node &flat.Node, name string) {
 
 // enum_key returns the qualified name of an enum type spelled at `node`.
 fn (g &Generator) enum_key(node &flat.Node, name string) string {
-	file, _ := g.node_source(node)
-	key := qualified_function(g.modules[file], name)
-	if key in g.enums { return key }
-	return if name in g.enums { name } else { '' }
+	key := g.type_key_at(node, name)
+	return if key in g.enums { key } else { '' }
 }
 
 fn (g &Generator) enum_info(node &flat.Node, name string) ?EnumInfo {
@@ -102,3 +100,31 @@ fn (mut g Generator) expecting_enum(id flat.NodeId, enum_name string, mut state 
 	defer { g.expected_enum = saved }
 	return g.expression(id, mut state)
 }
+
+// alias_target returns the target of a type alias such as `type Duration = i64`.
+// V3 emits the target type, so the alias has the same values.
+fn (g &Generator) alias_target(node &flat.Node, name string) ?string {
+	key := g.alias_key(node, name)
+	if key == '' { return none }
+	// An alias with an operator overload is not its target type: `a + b` calls
+	// the overload, and arithmetic results would not keep the alias.
+	for operator in overloadable_operators {
+		if '${key}.${operator}' in g.signatures { return none }
+	}
+	mut target := g.aliases[key]
+	// Follow chains of aliases, which cannot be cyclic.
+	for _ in 0 .. 8 {
+		next := g.aliases[g.alias_key(node, target)] or { break }
+		target = next
+	}
+	return target
+}
+
+// alias_key returns the qualified name of an alias spelled at `node`.
+fn (g &Generator) alias_key(node &flat.Node, name string) string {
+	key := g.type_key_at(node, name)
+	return if key in g.aliases { key } else { '' }
+}
+
+const overloadable_operators = ['+', '-', '*', '/', '%', '==', '!=', '<', '>', '<=', '>=', '^',
+	'|', '&', '<<', '>>']

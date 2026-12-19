@@ -94,8 +94,8 @@ fn handles() {
 }
 ')!
 	assert abstract_skip_reason(program, 'ambiguous') != ''
-	// An immutable map cannot be written through; a channel can always be used.
-	assert abstract_skip_reason(program, 'sharing') == ''
+	// V lets a callee write an immutable map through a `mut` field.
+	assert abstract_skip_reason(program, 'sharing').contains('maps')
 	assert abstract_skip_reason(program, 'handles').contains('channel')
 }
 
