@@ -79,6 +79,7 @@ const external_commands = [
 	'tracev',
 	'translate',
 	'unlink',
+	'unsafe-report',
 	'up',
 	'update',
 	'upgrade',
