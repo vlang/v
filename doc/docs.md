@@ -4795,6 +4795,10 @@ fn (foo &Foo) bar() {
 `foo` is still immutable and can't be changed. For that,
 `(mut foo Foo)` must be used.
 
+When a returned call borrows a constant struct through an implicit reference
+parameter of the same pointer type, it uses the constant's address. This is
+the same storage as when the caller uses an explicit `&`.
+
 When immutable reference parameters to structs are compared with `==` or `!=`,
 V compares their addresses, not their fields. Dereference the parameters explicitly
 to compare their values instead:
