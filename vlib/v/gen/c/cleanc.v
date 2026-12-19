@@ -19656,12 +19656,25 @@ fn (mut g FlatGen) gen_operator_expr(id flat.NodeId, node &flat.Node) {
 			g.write('(')
 			g.gen_expr(g.a.child(node, 0))
 			if node.value == ownership_propagation_sync_expr_value {
-				_ = g.take_propagation_ownership_drops()
+				g.skip_forwarded_propagation_cleanup()
 			}
 			g.write(')')
 		}
 		else { g.gen_access_expr(id, node) }
 	}
+}
+
+// skip_forwarded_propagation_cleanup keeps the ownership records in step for a
+// `return f()!` that returns the result of `f()` as it is. The checker records the
+// cleanup of the `!` (and the scopes of the defers that it runs) as for any other
+// `!`, so they are generated here and then removed.
+fn (mut g FlatGen) skip_forwarded_propagation_cleanup() {
+	_ = g.take_propagation_ownership_drops()
+	start := g.sb.len
+	line_start := g.line_start
+	g.gen_fn_exit_lock_leaves_and_defers()
+	g.sb.go_back_to(start)
+	g.line_start = line_start
 }
 
 fn (mut g FlatGen) gen_access_expr(id flat.NodeId, node &flat.Node) {
@@ -30558,6 +30571,12 @@ fn integer_sign_kind(typ types.Type) int {
 	}
 	if typ is types.Primitive && typ.props.has(.integer) {
 		return if typ.props.has(.unsigned) { 1 } else { -1 }
+	}
+	if typ is types.USize || typ is types.Rune {
+		return 1
+	}
+	if typ is types.ISize {
+		return -1
 	}
 	return 0
 }

@@ -102,3 +102,54 @@ fn main() {
 	assert run.exit_code == 0, run.output
 	assert run.output.trim_space() == 'xxyyy\nrss\nxx\nqQ\npppq\nq'
 }
+
+// A `match` branch tail with two values, followed by a block that declares a value
+// with an owned field: its free must stay in that block.
+fn test_autofree_multi_value_match_tail_keeps_struct_field_free_in_block() ! {
+	dir := os.join_path(os.vtmp_dir(), 'autofree_multi_match_take_${os.getpid()}')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
+	source := os.join_path(dir, 'main.v')
+	os.write_file(source, 'struct Taken {
+	found bool
+	rest  string
+}
+
+fn take(s string) !Taken {
+	if s == "" {
+		return error("empty")
+	}
+	return Taken{
+		found: s.starts_with("ab")
+		rest:  s.clone()
+	}
+}
+
+fn parse(raw string) !int {
+	x, y := match raw.len {
+		1 { "a".repeat(3), "b".repeat(3) }
+		else { raw.clone(), raw.to_upper() }
+	}
+	if raw.len > 2 {
+		taken := take(raw)!
+		if taken.found {
+			return 5
+		}
+		return 7
+	}
+	return x.len + y.len
+}
+
+fn main() {
+	println(parse("abc") or { -1 })
+	println(parse("xyz") or { -1 })
+	println(parse("q") or { -1 })
+}
+')!
+	exe := os.join_path(dir, 'main')
+	build := os.exec([@VEXE, '-nocache', '-autofree', '-gc', 'none', '-o', exe, source])
+	assert build.exit_code == 0, build.output
+	run := os.exec([exe])
+	assert run.exit_code == 0, run.output
+	assert run.output.trim_space() == '5\n7\n6'
+}

@@ -1688,20 +1688,20 @@ mut:
 	// escaping_address_locals names the locals of the current function whose address
 	// outlives it (`field: &local`, `return &local`), which live on the heap as in V.
 	escaping_address_locals map[string]bool
-	uses_pthread_tls     bool
-	translated           bool
-	path                 string
-	source_offset        int
-	source_origins       []FastcSourceOrigin
-	source_line_offset   int
-	source_column_offset int
-	module_name          string
-	imports              map[string]string
-	s                    scanner.Scanner
-	tok                  token.Token
-	lit                  string
-	out                  strings.Builder
-	protos               strings.Builder
+	uses_pthread_tls        bool
+	translated              bool
+	path                    string
+	source_offset           int
+	source_origins          []FastcSourceOrigin
+	source_line_offset      int
+	source_column_offset    int
+	module_name             string
+	imports                 map[string]string
+	s                       scanner.Scanner
+	tok                     token.Token
+	lit                     string
+	out                     strings.Builder
+	protos                  strings.Builder
 	// The prototypes of this file's exported C functions: see FastcUnitLayout.
 	export_prototypes []string
 	// The function definitions of this file, recorded for the reachability
