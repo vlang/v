@@ -16,7 +16,7 @@ fn main() {
 	veb.run[App, Context](mut app, port)
 }
 
-pub fn (mut app App) index() veb.Result {
+pub fn (mut app App) index(mut ctx Context) veb.Result {
 	return $veb.html()
 }
 

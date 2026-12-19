@@ -469,8 +469,8 @@ fn unnamed(int) int {
 	})
 }
 
-fn test_export_wrapper_for_veb_handler_forwards_implicit_ctx() {
-	root := export_attr_fixture_dir('veb_implicit_ctx_export_wrapper')
+fn test_export_wrapper_for_veb_handler_forwards_ctx() {
+	root := export_attr_fixture_dir('veb_ctx_export_wrapper')
 	defer { os.rmdir_all(root) or {} }
 	export_attr_write_project(root, {
 		'main.v': "module main
@@ -484,13 +484,13 @@ pub struct Context {
 pub struct App {}
 
 @[export: 'raw_show']
-pub fn (app &App) show(id int) veb.Result {
+pub fn (app &App) show(mut ctx Context, id int) veb.Result {
 	_ = id
 	return ctx.text('ok')
 }
 
 @[export: 'raw_show_underscore']
-pub fn (app &App) show_underscore(_ int) veb.Result {
+pub fn (app &App) show_underscore(mut ctx Context, _ int) veb.Result {
 	return ctx.text('ok')
 }
 

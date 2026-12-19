@@ -622,15 +622,14 @@ fn (mut tc TypeChecker) collect_pass1_stage_beside_late_indexes(a &flat.FlatAst)
 // registrations.
 struct Pass2FnPrep {
 mut:
-	prepared            bool
-	ret_type            Type = builtin_void_type
-	ptypes              []Type
-	param_type_ids      []u32
-	shared_params       []bool
-	is_variadic         bool
-	is_c_variadic       bool
-	has_mut_receiver    bool
-	has_forwardable_ctx bool
+	prepared         bool
+	ret_type         Type = builtin_void_type
+	ptypes           []Type
+	param_type_ids   []u32
+	shared_params    []bool
+	is_variadic      bool
+	is_c_variadic    bool
+	has_mut_receiver bool
 	// The names pass 2 registers the function under, when names_ready.
 	names_ready         bool
 	qname               string
@@ -700,19 +699,15 @@ fn (mut tc TypeChecker) compute_pass2_fn_prep(node flat.Node) Pass2FnPrep {
 		param_type_ids << param_type_source_id
 		shared_params << param_source_type_is_shared(child.typ)
 	}
-	has_forwardable_ctx := tc.fn_needs_implicit_veb_ctx(node)
-	ptypes = tc.fn_param_types_with_implicit_veb_ctx(node, ptypes)
-	shared_params = tc.fn_shared_params_with_implicit_veb_ctx(node, shared_params)
 	return Pass2FnPrep{
-		prepared:            true
-		ret_type:            ret_type
-		ptypes:              ptypes
-		param_type_ids:      param_type_ids
-		shared_params:       shared_params
-		is_variadic:         is_variadic
-		is_c_variadic:       is_c_variadic
-		has_mut_receiver:    has_mut_receiver
-		has_forwardable_ctx: has_forwardable_ctx
+		prepared:         true
+		ret_type:         ret_type
+		ptypes:           ptypes
+		param_type_ids:   param_type_ids
+		shared_params:    shared_params
+		is_variadic:      is_variadic
+		is_c_variadic:    is_c_variadic
+		has_mut_receiver: has_mut_receiver
 	}
 }
 
@@ -1154,9 +1149,6 @@ fn (mut tc TypeChecker) replay_pass2_registrations(group int, data voidptr, star
 					}
 					1 {
 						tc.fn_variadic[registration.name] = registration.is_variadic
-						if registration.implicit_veb_ctx || tc.fn_implicit_veb_ctx.len > 0 {
-							tc.fn_implicit_veb_ctx[registration.name] = registration.implicit_veb_ctx
-						}
 					}
 					2 {
 						tc.add_receiver_method_suffix_index(registration.name)
@@ -4690,7 +4682,6 @@ fn (mut tc TypeChecker) check_fn_decl_semantics_with_context(fn_idx int, node fl
 		}
 		tc.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
-	tc.insert_implicit_veb_ctx(node)
 	if !fast_valid_build {
 		tc.check_veb_app_method_params(flat.NodeId(fn_idx), node)
 	}
@@ -6405,16 +6396,15 @@ fn clone_parallel_type_error(err TypeError) TypeError {
 
 fn clone_parallel_call_info(info CallInfo) CallInfo {
 	return CallInfo{
-		name:                 info.name.clone()
-		params:               clone_owned_types(info.params)
-		shared_params:        info.shared_params.clone()
-		return_type:          clone_owned_type(info.return_type)
-		has_receiver:         info.has_receiver
-		is_variadic:          info.is_variadic
-		is_c_variadic:        info.is_c_variadic
-		params_known:         info.params_known
-		has_implicit_veb_ctx: info.has_implicit_veb_ctx
-		arg_offset:           info.arg_offset
+		name:          info.name.clone()
+		params:        clone_owned_types(info.params)
+		shared_params: info.shared_params.clone()
+		return_type:   clone_owned_type(info.return_type)
+		has_receiver:  info.has_receiver
+		is_variadic:   info.is_variadic
+		is_c_variadic: info.is_c_variadic
+		params_known:  info.params_known
+		arg_offset:    info.arg_offset
 	}
 }
 

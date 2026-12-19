@@ -2427,13 +2427,7 @@ fn (mut t Transformer) collect_interface_call_boxes(call_id NodeId, node Node) {
 		0
 	}
 	logical_args := explicit_args - field_init_args + if field_init_args > 0 { 1 } else { 0 }
-	hidden_ctx_offset := if t.tc.fn_implicit_veb_ctx[call_name]
-		&& params.len - param_offset > logical_args {
-		1
-	} else {
-		0
-	}
-	logical_params := params.len - param_offset - hidden_ctx_offset
+	logical_params := params.len - param_offset
 	mut omitted_params_struct := u32(0)
 	if variadic_idx < 0 && logical_params != logical_args {
 		if logical_params == logical_args + 1 {
@@ -2444,12 +2438,12 @@ fn (mut t Transformer) collect_interface_call_boxes(call_id NodeId, node Node) {
 			return
 		}
 	}
-	if variadic_idx >= 0 && logical_args < variadic_idx - param_offset - hidden_ctx_offset {
+	if variadic_idx >= 0 && logical_args < variadic_idx - param_offset {
 		return
 	}
 	for arg_idx in 0 .. explicit_args {
 		arg_id := t.child(node, arg_idx + 1)
-		param_idx := arg_idx + param_offset + hidden_ctx_offset
+		param_idx := arg_idx + param_offset
 		arg := t.node_value(arg_id)
 		if arg.kind == .field_init {
 			if param_idx < params.len {

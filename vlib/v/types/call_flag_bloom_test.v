@@ -5,7 +5,6 @@ fn set_call_flag(mut tc TypeChecker, table int, name string) {
 		0 { tc.fn_shared_params[name] = [true] }
 		1 { tc.fn_variadic[name] = true }
 		2 { tc.c_variadic_fns[name] = true }
-		3 { tc.fn_implicit_veb_ctx[name] = true }
 		else {}
 	}
 }
@@ -21,9 +20,6 @@ fn assert_call_flag(info CallInfo, table int) {
 		2 {
 			assert info.is_c_variadic
 		}
-		3 {
-			assert info.has_implicit_veb_ctx
-		}
 		else {}
 	}
 }
@@ -32,9 +28,8 @@ fn test_call_flag_bloom_covers_only_set_flags() {
 	mut tc := TypeChecker{}
 	tc.fn_variadic['plain'] = false
 	tc.c_variadic_fns['plain'] = false
-	tc.fn_implicit_veb_ctx['plain'] = false
 	tc.fn_shared_params['plain'] = []bool{}
-	for table in 0 .. 4 {
+	for table in 0 .. 3 {
 		set_call_flag(mut tc, table, 'flagged_${table}')
 	}
 	tc.prepare_check_name_filters()
@@ -44,8 +39,8 @@ fn test_call_flag_bloom_covers_only_set_flags() {
 	assert tc.call_flag_bloom.excludes('absent', count)
 	plain := tc.call_info('plain', false)
 	assert plain.shared_params.len == 0
-	assert !plain.is_variadic && !plain.is_c_variadic && !plain.has_implicit_veb_ctx
-	for table in 0 .. 4 {
+	assert !plain.is_variadic && !plain.is_c_variadic
+	for table in 0 .. 3 {
 		name := 'flagged_${table}'
 		assert !tc.call_flag_bloom.excludes(name, count)
 		assert_call_flag(tc.call_info(name, false), table)
@@ -53,7 +48,7 @@ fn test_call_flag_bloom_covers_only_set_flags() {
 }
 
 fn test_call_flag_bloom_invalidates_when_any_sparse_table_grows() {
-	for table in 0 .. 4 {
+	for table in 0 .. 3 {
 		mut tc := TypeChecker{}
 		tc.prepare_check_name_filters()
 		name := 'late_function'
@@ -73,7 +68,7 @@ fn test_call_flag_bloom_is_disabled_by_registration() {
 	assert tc.call_flag_bloom.excludes('late_variadic', tc.call_flag_tables_count())
 	// Overwriting an entry keeps the table sizes, so the registration itself
 	// must turn the filter off.
-	tc.register_fn_ancillary_owned('late_variadic', []bool{}, true, false)
+	tc.register_fn_ancillary_owned('late_variadic', []bool{}, true)
 	assert tc.call_info('late_variadic', false).is_variadic
 	tc.prepare_check_name_filters()
 	assert tc.call_flag_bloom.excludes('late_c', tc.call_flag_tables_count())

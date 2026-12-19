@@ -33,7 +33,6 @@ const cgen_thread_array_source_type = flat.source_type_id('thread[]')
 const cgen_u128_source_type = flat.source_type_id('u128')
 const cgen_uint_source_type = flat.source_type_id('uint')
 const cgen_veb_context_source_type = flat.source_type_id('veb.Context')
-const cgen_veb_result_source_type = flat.source_type_id('veb.Result')
 const cgen_void_pointer_prefix_source_type = flat.source_type_id('&void')
 // portable_uint_c_type is the unsigned counterpart of `types.portable_int_c_type`.
 const portable_uint_c_type = '__v_uint'
@@ -6333,11 +6332,9 @@ fn (mut g FlatGen) compute_collect_gen_fn_prep(node flat.Node, module_name strin
 		}
 		param_idx++
 	}
-	params := if ptypes.len == 0 { typed_params } else { ptypes }
-	ptypes = g.fn_param_types_with_implicit_veb_ctx(node, params)
-	if shared_params.len > 0 {
-		shared_params = g.fn_shared_params_with_implicit_veb_ctx(node, shared_params)
-	}
+	// Nothing changed locally: keep the shared signature array instead of
+	// returning an empty list (or a copy of the same types).
+	ptypes = if ptypes.len == 0 { typed_params } else { ptypes }
 	return_type := g.tc.intern_type_reference(g.fn_node_return_type(node, module_name))
 	return CollectGenFnPrep{
 		prepared:           true

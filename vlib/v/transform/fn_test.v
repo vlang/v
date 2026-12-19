@@ -1295,9 +1295,9 @@ fn test_parallel_worker_reuses_prebuilt_call_param_decl_index() {
 	assert !t.call_param_types_prepared
 }
 
-fn test_implicit_veb_call_aligns_ordinary_and_reflected_args_with_abi_params() {
+fn test_reflected_call_aligns_ordinary_args_with_abi_params() {
 	mut a := flat.FlatAst.new()
-	a.add_val(.file, 'implicit_veb_call_params_test.v')
+	a.add_val(.file, 'reflected_call_params_test.v')
 	a.add_val(.module_decl, 'main')
 	receiver_param := a.add_node(flat.Node{
 		kind:  .param
@@ -1309,14 +1309,20 @@ fn test_implicit_veb_call_aligns_ordinary_and_reflected_args_with_abi_params() {
 		value: 'value'
 		typ:   flat.source_type_string
 	})
+	ctx_param := a.add_node(flat.Node{
+		kind:  .param
+		value: 'ctx'
+		typ:   flat.source_type_id('mut Context')
+	})
 	decl_children := a.children.len
 	a.children << receiver_param
+	a.children << ctx_param
 	a.children << value_param
 	a.add_node(flat.Node{
 		kind:           .fn_decl
 		value:          'App.show'
 		children_start: decl_children
-		children_count: 2
+		children_count: 3
 	})
 	receiver := a.add_node(flat.Node{
 		kind:  .ident
@@ -1404,7 +1410,6 @@ fn test_implicit_veb_call_aligns_ordinary_and_reflected_args_with_abi_params() {
 	tc.structs[flat.source_type_id('App')] = []types.StructField{}
 	tc.structs[flat.source_type_id('Context')] = []types.StructField{}
 	tc.interface_names[flat.source_type_id('RouteArg')] = true
-	tc.fn_implicit_veb_ctx['App.show'] = true
 	tc.fn_param_types['App.show'] = [
 		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
 		tc.parse_type(flat.source_type_id('mut Context')),
@@ -1416,20 +1421,20 @@ fn test_implicit_veb_call_aligns_ordinary_and_reflected_args_with_abi_params() {
 	assert normal_params[0] is types.Struct
 	assert normal_params[1] is types.Pointer
 	assert normal_params[2] is types.String
-	assert t.call_param_offset_for_node('App.show', a.node(normal_call), normal_params) == 2
+	assert t.call_param_offset_for_node('App.show', a.node(normal_call), normal_params) == 1
 	reflected_params := t.call_param_types_for_node('App.show', a.node(reflected_call))
 	assert reflected_params.len == 3
 	assert reflected_params[1] is types.Pointer
 	assert reflected_params[2] is types.String
 	assert t.call_param_offset_for_node('App.show', a.node(reflected_call), reflected_params) == 1
-	assert t.call_param_offset_for_node('App.show', a.node(main_ctx_call), reflected_params) == 2
-	assert t.call_param_offset_for_node('App.show', a.node(reflected_route_call), reflected_params) == 2
+	assert t.call_param_offset_for_node('App.show', a.node(main_ctx_call), reflected_params) == 1
+	assert t.call_param_offset_for_node('App.show', a.node(reflected_route_call), reflected_params) == 1
 	interface_params := [
 		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
 		tc.parse_type(flat.source_type_id('mut Context')),
 		types.Type(types.Interface{ name_id: flat.source_type_id('RouteArg') }),
 	]
-	assert t.call_param_offset_for_node('App.show', a.node(main_ctx_call), interface_params) == 2
+	assert t.call_param_offset_for_node('App.show', a.node(main_ctx_call), interface_params) == 1
 }
 
 fn test_non_veb_reflected_call_keeps_receiver_param_offset() {

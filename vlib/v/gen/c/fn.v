@@ -6156,7 +6156,6 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 			}
 		}
 	}
-	g.insert_cur_implicit_veb_ctx_param(node)
 	g.prepare_function_defers(prelude_scan.defer_ids)
 	is_entry_main := is_main_fn_in_main_module(module_name, node.value) && g.test_files.len == 0
 		&& !g.suppress_main
@@ -6482,10 +6481,7 @@ fn (g &FlatGen) exported_symbol_attribute() string {
 
 fn (mut g FlatGen) export_wrapper_arg_names(node flat.Node) []string {
 	mut args := []string{}
-	needs_implicit_ctx := g.fn_needs_implicit_veb_ctx(node)
-	insert_implicit_ctx_after_first := needs_implicit_ctx && g.fn_has_receiver_param(node)
 	mut written := 0
-	mut implicit_ctx_written := false
 	for i in 0 .. node.children_count {
 		param_id := g.a.child(&node, i)
 		p := g.a.node(param_id)
@@ -6499,14 +6495,6 @@ fn (mut g FlatGen) export_wrapper_arg_names(node flat.Node) []string {
 		}
 		args << param_name
 		written++
-		if insert_implicit_ctx_after_first && !implicit_ctx_written {
-			args << 'ctx'
-			written++
-			implicit_ctx_written = true
-		}
-	}
-	if needs_implicit_ctx && !implicit_ctx_written {
-		args << 'ctx'
 	}
 	return args
 }
@@ -6544,7 +6532,7 @@ fn (mut g FlatGen) export_wrapper_call_args(node flat.Node, module_name string) 
 					effective << g.fn_node_effective_param_type(value_param, typed[parameter])
 					parameter++
 				}
-				parameters = g.fn_param_types_with_implicit_veb_ctx(node, effective)
+				parameters = effective.clone()
 				parameters_ready = true
 			}
 			if index < parameters.len && unalias_type(parameters[index]) is types.Pointer {
@@ -6626,11 +6614,6 @@ fn (mut g FlatGen) write_export_wrapper_params(node flat.Node, module_name strin
 
 fn (mut g FlatGen) write_export_wrapper_v_c_abi_params(node flat.Node, module_name string) {
 	typed_params := g.fn_node_param_types(node, module_name)
-	// The wrapper forwards a veb handler's implicit `ctx` (see export_wrapper_arg_names),
-	// so it must also receive it, at the position the wrapped function declares it.
-	needs_implicit_ctx := g.fn_needs_implicit_veb_ctx(node)
-	insert_implicit_ctx_after_first := needs_implicit_ctx && g.fn_has_receiver_param(node)
-	mut implicit_ctx_written := false
 	mut param_idx := 0
 	mut written := 0
 	for i in 0 .. node.children_count {
@@ -6671,19 +6654,6 @@ fn (mut g FlatGen) write_export_wrapper_v_c_abi_params(node flat.Node, module_na
 				g.current_param_use_cname(param.value)
 			})
 		}
-		written++
-		if insert_implicit_ctx_after_first && !implicit_ctx_written {
-			g.write(', ')
-			g.write_implicit_veb_ctx_param()
-			written++
-			implicit_ctx_written = true
-		}
-	}
-	if needs_implicit_ctx && !implicit_ctx_written {
-		if written > 0 {
-			g.write(', ')
-		}
-		g.write_implicit_veb_ctx_param()
 		written++
 	}
 	if written == 0 {
@@ -10133,36 +10103,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 			} else {
 				param_types.len
 			}
-			callee_has_implicit_ctx := g.tc.fn_implicit_veb_ctx.len > 0 && g.call_has_implicit_veb_ctx([
-				actual_fn,
-				emitted_param_name,
-				emitted_callee_name,
-				fn_name,
-				target_name,
-				method_name,
-			])
-			// A veb handler whose hidden `Context` parameter (param index 1, right
-			// after the receiver) was omitted by the caller forwards the enclosing
-			// handler's context in that slot so the remaining explicit arguments
-			// still line up with their parameters.
-			expected_non_ctx := if is_method { param_types.len - 1 } else { param_types.len }
-			may_forward_ctx := callee_has_implicit_ctx && param_types.len > 1
-				&& num_call_args < expected_non_ctx && g.is_implicit_veb_ctx_param(param_types[1])
-			mut current_ctx_name := if may_forward_ctx {
-				g.cur_veb_ctx_name() or { '' }
-			} else {
-				''
-			}
-			forward_ctx := may_forward_ctx && current_ctx_name.len > 0
-			if forward_ctx && is_method {
-				g.write(', ${g.current_param_use_cname(current_ctx_name)}')
-			}
 			mut emitted_arg_count := 0
 			for i in arg_start .. node.children_count {
 				mut arg_idx := if is_method { i } else { i - 1 }
-				if forward_ctx && (is_method || i - arg_start >= 1) {
-					arg_idx++
-				}
 				arg_id := g.a.child(node, i)
 				if int(arg_id) < 0 {
 					continue
@@ -10478,14 +10421,9 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					}
 				}
 				g.expected_enum = 0
-				// A no-arg delegation leaves the forwarded ctx as the final argument;
-				// emit it here, right after the receiver, for the lowered free call.
-				if forward_ctx && !is_method && i - arg_start == 0 {
-					g.write(', ${g.current_param_use_cname(current_ctx_name)}')
-				}
 			}
 			// Count the forwarded ctx (if any) as already supplied.
-			actual_args := emitted_arg_count + (if forward_ctx { 1 } else { 0 })
+			actual_args := emitted_arg_count
 			// A C-style `...` tail is not a V array parameter: omitted variadic
 			// args must not be defaulted to an empty array.
 			expected_args := if is_method {
@@ -10504,17 +10442,7 @@ fn (mut g FlatGen) gen_call(id flat.NodeId, node &flat.Node) {
 					if is_method || actual_args > 0 || emitted_defaults > 0 {
 						g.write(', ')
 					}
-					// The implicit veb `Context` parameter is supplied from the
-					// enclosing handler's context, not a zero/default value.
-					implicit_ctx := callee_has_implicit_ctx && g.is_implicit_veb_ctx_param(pt)
-					if implicit_ctx && current_ctx_name.len == 0 {
-						current_ctx_name = g.cur_veb_ctx_name() or { '' }
-					}
-					if implicit_ctx && current_ctx_name.len > 0 {
-						g.write(g.current_param_use_cname(current_ctx_name))
-					} else {
-						g.gen_default_value_for_type(pt)
-					}
+					g.gen_default_value_for_type(pt)
 					emitted_defaults++
 				}
 			}
@@ -17280,25 +17208,12 @@ fn (mut g FlatGen) gen_transformed_method_ident_call(id flat.NodeId, node flat.N
 			g.write('})[0]')
 		}
 	}
-	resolved_call := g.resolved_call_name(id) or { '' }
-	callee_has_implicit_ctx := g.tc.fn_implicit_veb_ctx.len > 0 && g.call_has_implicit_veb_ctx([
-		resolved_call,
-		fn_node.value,
-		emitted_name,
-	])
-	may_forward_ctx := callee_has_implicit_ctx && params.len > 1
-		&& node.children_count - 1 < params.len && g.is_implicit_veb_ctx_param(params[1])
-	current_ctx_name := if may_forward_ctx { g.cur_veb_ctx_name() or { '' } } else { '' }
-	forward_ctx := may_forward_ctx && current_ctx_name.len > 0
-	if forward_ctx {
-		g.write(', ${g.current_param_use_cname(current_ctx_name)}')
-	}
-	mut next_param_idx := if forward_ctx { 2 } else { 1 }
+	mut next_param_idx := 1
 	concrete_optional_args := g.call_uses_concrete_optional_params(emitted_name)
 		|| g.call_uses_concrete_optional_params(fn_node.value)
 	for i in 2 .. node.children_count {
 		arg_id := g.a.child(&node, i)
-		param_idx := i - 1 + (if forward_ctx { 1 } else { 0 })
+		param_idx := i - 1
 		if param_idx >= params.len {
 			continue
 		}
@@ -20366,70 +20281,6 @@ fn c_extern_param_needs_const_prefix(param_name string, raw_typ string, pt &type
 		&& pt is types.Pointer
 }
 
-fn (mut g FlatGen) insert_cur_implicit_veb_ctx_param(node flat.Node) {
-	if !g.fn_needs_implicit_veb_ctx(node) {
-		return
-	}
-	insert_idx := g.fn_implicit_veb_ctx_insert_index(node)
-	ctx_type := g.tc.intern_type_reference(g.implicit_veb_ctx_type())
-	mut names := []string{cap: g.cur_param_names.len + 1}
-	mut type_values := []&types.Type{cap: g.cur_param_type_values.len + 1}
-	for i, name in g.cur_param_names {
-		if i == insert_idx {
-			names << 'ctx'
-			type_values << ctx_type
-		}
-		names << name
-		type_values << g.cur_param_type_values[i]
-	}
-	if insert_idx >= g.cur_param_names.len {
-		names << 'ctx'
-		type_values << ctx_type
-	}
-	g.cur_param_names = names
-	g.cur_param_type_values = type_values
-	g.cur_param_types['ctx'] = ctx_type
-	g.cur_param_name_bits |= current_param_name_bit('ctx')
-	g.tc.cur_scope.insert_id(flat.source_type_id('ctx'), 'ctx', ctx_type)
-}
-
-fn (mut g FlatGen) fn_param_types_with_implicit_veb_ctx(node flat.Node, params []types.Type) []types.Type {
-	if !g.fn_needs_implicit_veb_ctx(node) {
-		return params
-	}
-	insert_idx := g.fn_implicit_veb_ctx_insert_index(node)
-	ctx_type := g.implicit_veb_ctx_type()
-	mut result := []types.Type{cap: params.len + 1}
-	for i, param in params {
-		if i == insert_idx {
-			result << ctx_type
-		}
-		result << param
-	}
-	if insert_idx >= params.len {
-		result << ctx_type
-	}
-	return result
-}
-
-fn (mut g FlatGen) fn_shared_params_with_implicit_veb_ctx(node flat.Node, flags []bool) []bool {
-	if !g.fn_needs_implicit_veb_ctx(node) {
-		return flags
-	}
-	insert_idx := g.fn_implicit_veb_ctx_insert_index(node)
-	mut result := []bool{cap: flags.len + 1}
-	for i, flag in flags {
-		if i == insert_idx {
-			result << false
-		}
-		result << flag
-	}
-	if insert_idx >= flags.len {
-		result << false
-	}
-	return result
-}
-
 fn (g &FlatGen) fn_param_is_shared(fn_name string, idx int) bool {
 	if g.shared_param_index_empty || (!g.has_shared_params && g.tc.fn_shared_params.len == 0) || idx < 0 || fn_name.len == 0 {
 		return false
@@ -20563,66 +20414,6 @@ fn (mut g FlatGen) gen_shared_local_receiver_arg(base_id flat.NodeId) bool {
 	return true
 }
 
-fn (mut g FlatGen) fn_needs_implicit_veb_ctx(node flat.Node) bool {
-	// Only a `...Result` return can be `veb.Result`; skip the receiver scan for the rest.
-	if node.typ != cgen_veb_result_source_type && !node.typ_text().ends_with('Result') {
-		return false
-	}
-	return g.fn_has_receiver_param(node) && g.fn_returns_veb_result(node)
-		&& !g.fn_receiver_type_is_context(node) && !g.fn_has_veb_context_param(node)
-		&& g.type_name_known_in_current_module('Context')
-}
-
-// is_implicit_veb_ctx_param reports whether a callee parameter is the hidden
-// veb `Context` pointer that callers do not supply explicitly.
-fn (g &FlatGen) is_implicit_veb_ctx_param(pt &types.Type) bool {
-	if pt is types.Pointer {
-		return flat.source_type_syntax(pt.base_type.source_type_id()).unqualified() == flat.source_type_id('Context')
-	}
-	return implicit_veb_ctx_short_type_id(pt.source_type_id()) == flat.source_type_id('Context')
-}
-
-fn implicit_veb_ctx_short_type_id(type_id u32) u32 {
-	base := if flat.source_type_shape(type_id).has(.mutable_type) {
-		flat.source_type_syntax(type_id).raw_base()
-	} else {
-		type_id
-	}
-	return flat.source_type_syntax(flat.source_type_syntax(base).pointer_raw_base()).unqualified()
-}
-
-fn (g &FlatGen) call_has_implicit_veb_ctx(names []string) bool {
-	if g.tc.fn_implicit_veb_ctx.len == 0 {
-		return false
-	}
-	for name in names {
-		if name.len == 0 {
-			continue
-		}
-		if g.tc.fn_implicit_veb_ctx[name] {
-			return true
-		}
-		cname := g.cname(name)
-		if cname != name && g.tc.fn_implicit_veb_ctx[cname] {
-			return true
-		}
-	}
-	return false
-}
-
-fn (g &FlatGen) cur_veb_ctx_name() ?string {
-	for i, name in g.cur_param_names {
-		if i < g.cur_param_type_values.len {
-			param_type := g.cur_param_type_values[i]
-			short_name := implicit_veb_ctx_short_type_id(param_type.source_type_id())
-			if short_name == flat.source_type_id('Context') || g.tc.is_veb_context_type(param_type) {
-				return name
-			}
-		}
-	}
-	return none
-}
-
 fn (g &FlatGen) type_name_known_in_current_module(name string) bool {
 	qualified_qname_id := g.tc.qualify_type_name(flat.source_type_id(name))
 	return qualified_qname_id in g.struct_decl_infos || g.tc.type_aliases.contains(qualified_qname_id) || qualified_qname_id in g.tc.enum_names
@@ -20639,61 +20430,6 @@ fn (g &FlatGen) type_name_known(name_id u32) bool {
 		|| g.tc.type_aliases.contains(qname_id) || name_id in g.tc.structs || qname_id in g.tc.structs
 		|| name_id in g.tc.enum_names || qname_id in g.tc.enum_names || g.tc.sum_types.contains(name_id)
 		|| g.tc.sum_types.contains(qname_id) || name_id in g.tc.interface_names || qname_id in g.tc.interface_names
-}
-
-fn (mut g FlatGen) fn_returns_veb_result(node flat.Node) bool {
-	if node.typ == cgen_veb_result_source_type {
-		return true
-	}
-	// Only a spelling ending in `Result` can resolve to `veb.Result`; skip the
-	// type parse for every other method return type.
-	if !flat.source_type_syntax(node.typ).result_suffix() {
-		return false
-	}
-	ret := g.parse_node_type(&node)
-	return ret.source_type_id() == cgen_veb_result_source_type
-}
-
-fn (mut g FlatGen) fn_has_veb_context_param(node flat.Node) bool {
-	for i in 0 .. node.children_count {
-		p := g.a.child_node(&node, i)
-		if p.kind == .param && g.tc.is_veb_context_type(g.tc.parse_type(p.typ)) {
-			return true
-		}
-	}
-	return false
-}
-
-fn (g &FlatGen) fn_implicit_veb_ctx_insert_index(node flat.Node) int {
-	if g.fn_has_receiver_param(node) {
-		return 1
-	}
-	return 0
-}
-
-fn (g &FlatGen) fn_has_receiver_param(node flat.Node) bool {
-	if !node.value.contains('.') || node.children_count == 0 {
-		return false
-	}
-	first := g.a.child_node(&node, 0)
-	if first.kind != .param || first.typ == 0 {
-		return false
-	}
-	receiver := c_short_name_view(c_owner_name_view(node.value))
-	param_type := flat.source_type_name(flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified())
-	return receiver == param_type
-}
-
-fn (g &FlatGen) fn_receiver_type_is_context(node flat.Node) bool {
-	if !g.fn_has_receiver_param(node) {
-		return false
-	}
-	first := g.a.child_node(&node, 0)
-	return flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified() == flat.source_type_id('Context')
-}
-
-fn (mut g FlatGen) implicit_veb_ctx_type() types.Type {
-	return *g.tc.parse_type(flat.source_type_id('mut Context'))
 }
 
 fn (mut g FlatGen) fn_node_return_type(node flat.Node, module_name string) types.Type {
@@ -20806,9 +20542,6 @@ fn (mut g FlatGen) fn_node_return_type_from_signatures(node flat.Node, module_na
 
 @[direct_array_access]
 fn (mut g FlatGen) fn_node_param_types(node flat.Node, module_name string) []types.Type {
-	if g.fn_needs_implicit_veb_ctx(node) {
-		return []types.Type{}
-	}
 	mut explicit_params := 0
 	for i in 0 .. node.children_count {
 		if g.a.child_node(&node, i).kind != .param {
@@ -20984,18 +20717,12 @@ fn (mut g FlatGen) write_fn_node_params(node flat.Node) {
 			params_len++
 		}
 	}
-	needs_implicit_ctx := g.fn_needs_implicit_veb_ctx(node)
-	if needs_implicit_ctx {
-		params_len++
-	}
 	if params_len == 0 {
 		g.write('void')
 		return
 	}
 	mut written := 0
 	mut param_idx := 0
-	mut implicit_ctx_written := false
-	insert_implicit_ctx_after_first := needs_implicit_ctx && g.fn_has_receiver_param(node)
 	typed_params := g.fn_node_param_types(node, g.tc.cur_module)
 	concrete_optional_params := g.is_specialized_generic_fn_node(node)
 	for i in 0 .. node.children_count {
@@ -21054,20 +20781,9 @@ fn (mut g FlatGen) write_fn_node_params(node flat.Node) {
 			g.write(param_name)
 		}
 		written++
-		if insert_implicit_ctx_after_first && !implicit_ctx_written {
-			if written < params_len {
-				g.write(', ')
-			}
-			g.write_implicit_veb_ctx_param()
-			written++
-			implicit_ctx_written = true
-		}
 		if written < params_len {
 			g.write(', ')
 		}
-	}
-	if needs_implicit_ctx && !implicit_ctx_written {
-		g.write_implicit_veb_ctx_param()
 	}
 }
 
@@ -21098,12 +20814,6 @@ fn (mut g FlatGen) explicit_mut_pointer_param_type(param flat.Node, typ types.Ty
 
 fn (g &FlatGen) is_specialized_generic_fn_node(node flat.Node) bool {
 	return g.cur_fn_is_specialized || g.name_uses_specialized_generic_abi(node.value)
-}
-
-fn (mut g FlatGen) write_implicit_veb_ctx_param() {
-	pt := g.implicit_veb_ctx_type()
-	g.write(g.tc.c_type(pt))
-	g.write(' ctx')
 }
 
 // write_c_fn_node_params writes c fn node params output for c.

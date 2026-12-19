@@ -362,7 +362,6 @@ pub:
 	is_variadic                bool
 	is_c_variadic              bool
 	params_known               bool
-	has_implicit_veb_ctx       bool
 	is_unsafe_interface_method bool
 	arg_offset                 int
 }
@@ -1290,7 +1289,6 @@ pub mut:
 	specialized_generic_fns           map[string]bool
 	fn_variadic                       map[string]bool
 	c_variadic_fns                    map[string]bool
-	fn_implicit_veb_ctx               map[string]bool
 	receiver_method_suffix_index      map[u32]u32 // suffix spelling ID -> method spelling ID, or zero if ambiguous
 	receiver_method_short_names       map[string]bool
 	collection_method_short_names     map[string]bool // short names of `[]T.m` and `map[K]V.m` methods
@@ -1578,7 +1576,7 @@ pub mut:
 	const_overflow_last_size     int       // its node count, 0 when it is not constant
 	global_name_bloom            NameBloom // of global_names
 	call_flag_bloom              NameBloom // of the set call_info flags, see call_flag_tables_count
-	call_flag_lens               [4]int    // call_flag_table_lens when call_flag_bloom was built
+	call_flag_lens               [3]int    // call_flag_table_lens when call_flag_bloom was built
 	// The last call whose callee generic_compile_error_instantiation found to be
 	// no generic function: its children start, callee name and module.
 	nongeneric_call_start  int = -1
@@ -1919,7 +1917,6 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		specialized_generic_fns:               tc.specialized_generic_fns
 		fn_variadic:                           tc.fn_variadic
 		c_variadic_fns:                        tc.c_variadic_fns
-		fn_implicit_veb_ctx:                   tc.fn_implicit_veb_ctx
 		receiver_method_suffix_index:          tc.receiver_method_suffix_index
 		receiver_method_short_names:           tc.receiver_method_short_names
 		collection_method_short_names:         tc.collection_method_short_names
@@ -2369,7 +2366,6 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.fn_generic_params = clone_owned_string_id_list_map(tc.fn_generic_params)
 	tc.mut_receiver_methods = clone_owned_string_bool_map(tc.mut_receiver_methods)
 	tc.c_variadic_fns = clone_owned_string_bool_map(tc.c_variadic_fns)
-	tc.fn_implicit_veb_ctx = clone_owned_string_bool_map(tc.fn_implicit_veb_ctx)
 	tc.promote_scoped_declaration_visibility()
 	tc.fn_type_files = clone_owned_string_string_map(tc.fn_type_files)
 	tc.fn_ownership_names = clone_owned_string_string_map(tc.fn_ownership_names)
@@ -2423,7 +2419,6 @@ pub fn (mut tc TypeChecker) clone_registered_fn_metadata_owned() {
 	tc.fn_shared_params = shared_params.move()
 	tc.fn_variadic = clone_owned_string_bool_map(tc.fn_variadic)
 	tc.c_variadic_fns = clone_owned_string_bool_map(tc.c_variadic_fns)
-	tc.fn_implicit_veb_ctx = clone_owned_string_bool_map(tc.fn_implicit_veb_ctx)
 	tc.fn_type_modules = clone_owned_string_string_map(tc.fn_type_modules)
 	tc.fn_type_files = clone_owned_string_string_map(tc.fn_type_files)
 	tc.fn_ownership_names = clone_owned_string_string_map(tc.fn_ownership_names)
@@ -5248,7 +5243,6 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 				is_variadic := prep.is_variadic
 				is_c_variadic := prep.is_c_variadic
 				has_mut_receiver := prep.has_mut_receiver
-				has_forwardable_ctx := prep.has_forwardable_ctx
 				if fast_pass2_registration {
 					// The signature arrays are immutable after registration. Keep one
 					// master-arena copy shared by the semantic, lowered, legacy, and
@@ -5259,7 +5253,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					} else {
 						shared_params
 					}
-					tc.register_fn_signature_owned(qname, lowered_qname, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
+					tc.register_fn_signature_owned(qname, lowered_qname, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic)
 					if is_c_variadic {
 						tc.register_c_variadic_fn_with_lowered(qname, lowered_qname)
 					}
@@ -5268,7 +5262,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					}
 					if tc.cur_module in ['', 'main', 'builtin'] && qname != node.value
 						&& !tc.pass2_fn_name_registered(node.value) {
-						tc.register_fn_signature_owned(node.value, lowered_source_name, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic, has_forwardable_ctx)
+						tc.register_fn_signature_owned(node.value, lowered_source_name, node.typ, ret_type, owned_ptypes, owned_shared_params, is_variadic)
 						if is_c_variadic {
 							tc.register_c_variadic_fn_with_lowered(node.value, lowered_source_name)
 						}
@@ -5277,7 +5271,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 						}
 					}
 				} else {
-					tc.register_fn_signature(qname, ret_type, ptypes, shared_params, is_variadic, has_forwardable_ctx)
+					tc.register_fn_signature(qname, ret_type, ptypes, shared_params, is_variadic)
 					if is_c_variadic {
 						tc.register_c_variadic_fn(qname)
 					}
@@ -5287,7 +5281,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					tc.register_fn_ret_type_text_with_lowered(qname, tc.cached_c_name(qname), node.typ)
 					if tc.cur_module in ['', 'main', 'builtin'] && qname != node.value
 						&& !tc.pass2_fn_name_registered(node.value) {
-						tc.register_fn_signature(node.value, ret_type, ptypes, shared_params, is_variadic, has_forwardable_ctx)
+						tc.register_fn_signature(node.value, ret_type, ptypes, shared_params, is_variadic)
 						if is_c_variadic {
 							tc.register_c_variadic_fn(node.value)
 						}
@@ -5463,7 +5457,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 				tc.c_fn_module_variadic[module_key] = is_variadic
 				tc.unsafe_c_fns[module_key] = !node.is_mut
 				if node.value !in tc.v_fn_semantic_names {
-					tc.register_fn_signature(node.value, ret_type, ptypes, []bool{}, is_variadic, false)
+					tc.register_fn_signature(node.value, ret_type, ptypes, []bool{}, is_variadic)
 				}
 				if is_variadic {
 					tc.c_fn_abi_variadic_prefixes[c_name] = if ptypes.len > 0 {
@@ -5474,7 +5468,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 					tc.register_c_variadic_fn(node.value)
 				}
 				if !node.value.starts_with('C.') {
-					tc.register_fn_signature('C.${node.value}', ret_type, ptypes, []bool{}, is_variadic, false)
+					tc.register_fn_signature('C.${node.value}', ret_type, ptypes, []bool{}, is_variadic)
 					if is_variadic {
 						tc.register_c_variadic_fn('C.${node.value}')
 					}
@@ -5530,7 +5524,7 @@ fn (mut tc TypeChecker) collect_pass2(a &flat.FlatAst, entries []i32, pass2_prep
 							shared_params << param_source_type_is_shared(child.typ)
 							param_mutability << child.is_mut
 						}
-						tc.register_fn_name_alias(mname, ret_type, ptypes, shared_params, is_variadic, false)
+						tc.register_fn_name_alias(mname, ret_type, ptypes, shared_params, is_variadic)
 						tc.declaration_param_mutability[mname] = param_mutability
 						if f.is_mut {
 							tc.register_mut_receiver_method(mname)
@@ -6399,11 +6393,6 @@ fn (mut tc TypeChecker) prepare_check_name_filters_opt(scan_nodes bool) {
 			tc.call_flag_bloom.add(name)
 		}
 	}
-	for name, has_ctx in tc.fn_implicit_veb_ctx {
-		if has_ctx {
-			tc.call_flag_bloom.add(name)
-		}
-	}
 	tc.call_flag_lens = tc.call_flag_table_lens()
 	tc.call_flag_bloom.count = call_flag_bloom_built
 }
@@ -6414,9 +6403,8 @@ const call_flag_bloom_built = u64(1)
 // call_flag_table_lens are the sizes of the sparse tables that call_info reads
 // besides the signatures.
 @[inline]
-fn (tc &TypeChecker) call_flag_table_lens() [4]int {
-	return [tc.fn_shared_params.len, tc.fn_variadic.len, tc.c_variadic_fns.len,
-		tc.fn_implicit_veb_ctx.len]!
+fn (tc &TypeChecker) call_flag_table_lens() [3]int {
+	return [tc.fn_shared_params.len, tc.fn_variadic.len, tc.c_variadic_fns.len]!
 }
 
 // call_flag_tables_count is call_flag_bloom_built while no flag table changed
@@ -6426,8 +6414,7 @@ fn (tc &TypeChecker) call_flag_table_lens() [4]int {
 @[inline]
 fn (tc &TypeChecker) call_flag_tables_count() u64 {
 	if tc.call_flag_lens[0] != tc.fn_shared_params.len || tc.call_flag_lens[1] != tc.fn_variadic.len
-		|| tc.call_flag_lens[2] != tc.c_variadic_fns.len
-		|| tc.call_flag_lens[3] != tc.fn_implicit_veb_ctx.len {
+		|| tc.call_flag_lens[2] != tc.c_variadic_fns.len {
 		return name_bloom_invalid_count
 	}
 	return call_flag_bloom_built
@@ -9392,15 +9379,14 @@ fn (tc &TypeChecker) has_explicit_import(alias string) bool {
 const receiver_method_suffix_ambiguous = '__v_receiver_method_suffix_ambiguous__'
 
 struct FnAncillaryRegistration {
-	name             string
-	ret_type         Type
-	params           []Type // when fn_param_types is left to a lane (defer_fn_params)
-	shared_params    []bool
-	is_variadic      bool
-	implicit_veb_ctx bool
-	file             string
-	write_file       bool
-	file_only        bool // names the file of `name` and registers nothing else
+	name          string
+	ret_type      Type
+	params        []Type // when fn_param_types is left to a lane (defer_fn_params)
+	shared_params []bool
+	is_variadic   bool
+	file          string
+	write_file    bool
+	file_only     bool // names the file of `name` and registers nothing else
 }
 
 struct FnNamePairRegistration {
@@ -9446,51 +9432,51 @@ fn (mut tc TypeChecker) set_mut_receiver_method(name string, lowered_name string
 
 // register_fn_signature_owned installs aliases that may share immutable
 // master-owned signature arrays. lowered_name must be cached_c_name(name).
-fn (mut tc TypeChecker) register_fn_signature_owned(name string, lowered_name string, text_id u32, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
-	tc.register_fn_name_alias_owned(name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+fn (mut tc TypeChecker) register_fn_signature_owned(name string, lowered_name string, text_id u32, ret_type Type, params []Type, shared_params []bool, is_variadic bool) {
+	tc.register_fn_name_alias_owned(name, ret_type, params, shared_params, is_variadic)
 	// Return type text follows exactly the same alias decision as the signature.
 	tc.register_fn_ret_type_text(name, text_id)
 	if lowered_name != name && lowered_name !in tc.v_fn_semantic_names {
-		tc.register_fn_name_alias_owned(lowered_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+		tc.register_fn_name_alias_owned(lowered_name, ret_type, params, shared_params, is_variadic)
 		tc.register_fn_ret_type_text(lowered_name, text_id)
 	}
 	if name.ends_with('.str') {
 		receiver := name.all_before_last('.')
 		legacy_name := '${receiver}_str'
 		if !legacy_name.contains('.') {
-			tc.register_fn_name_alias_owned(legacy_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+			tc.register_fn_name_alias_owned(legacy_name, ret_type, params, shared_params, is_variadic)
 		}
 	}
 }
 
 // register_fn_signature updates register fn signature state for types.
-fn (mut tc TypeChecker) register_fn_signature(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
-	tc.register_fn_name_alias(name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+fn (mut tc TypeChecker) register_fn_signature(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool) {
+	tc.register_fn_name_alias(name, ret_type, params, shared_params, is_variadic)
 	lowered_name := tc.cached_c_name(name)
 	if lowered_name != name && lowered_name !in tc.v_fn_semantic_names {
-		tc.register_fn_name_alias(lowered_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+		tc.register_fn_name_alias(lowered_name, ret_type, params, shared_params, is_variadic)
 	}
 	if name.ends_with('.str') {
 		receiver := name.all_before_last('.')
 		legacy_name := '${receiver}_str'
 		if !legacy_name.contains('.') {
-			tc.register_fn_name_alias(legacy_name, ret_type, params, shared_params, is_variadic, implicit_veb_ctx)
+			tc.register_fn_name_alias(legacy_name, ret_type, params, shared_params, is_variadic)
 		}
 	}
 }
 
 // register_fn_name_alias updates register fn name alias state for types.
-fn (mut tc TypeChecker) register_fn_name_alias(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+fn (mut tc TypeChecker) register_fn_name_alias(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool) {
 	owned_params := params.clone()
 	owned_shared_params := if shared_params.len > 0 {
 		shared_params.clone()
 	} else {
 		shared_params
 	}
-	tc.register_fn_name_alias_owned(name, ret_type, owned_params, owned_shared_params, is_variadic, implicit_veb_ctx)
+	tc.register_fn_name_alias_owned(name, ret_type, owned_params, owned_shared_params, is_variadic)
 }
 
-fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type, params []Type, shared_params []bool, is_variadic bool) {
 	// C externs live in one global namespace and modules routinely redeclare
 	// them with refined types (builtin: `C.pthread_join(thread voidptr, ...)`,
 	// v.workers: `C.pthread_join(thread C.pthread_t, ...)`). The
@@ -9522,25 +9508,24 @@ fn (mut tc TypeChecker) register_fn_name_alias_owned(name string, ret_type Type,
 	}
 	if tc.defer_fn_ancillary {
 		tc.fn_ancillary_registrations << FnAncillaryRegistration{
-			name:             name
-			ret_type:         ret_type
-			params:           if tc.defer_fn_params { params } else { []Type{} }
-			shared_params:    shared_params
-			is_variadic:      is_variadic
-			implicit_veb_ctx: implicit_veb_ctx
-			file:             tc.cur_file
-			write_file:       write_file
+			name:          name
+			ret_type:      ret_type
+			params:        if tc.defer_fn_params { params } else { []Type{} }
+			shared_params: shared_params
+			is_variadic:   is_variadic
+			file:          tc.cur_file
+			write_file:    write_file
 		}
 	} else {
 		tc.register_generated_fn_return_type(name, ret_type)
 		if write_file {
 			tc.fn_type_files[name] = tc.cur_file
 		}
-		tc.register_fn_ancillary_owned(name, shared_params, is_variadic, implicit_veb_ctx)
+		tc.register_fn_ancillary_owned(name, shared_params, is_variadic)
 	}
 }
 
-fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params []bool, is_variadic bool, implicit_veb_ctx bool) {
+fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params []bool, is_variadic bool) {
 	tc.disable_call_flag_bloom()
 	if shared_params.len > 0 {
 		tc.fn_shared_params[name] = shared_params
@@ -9549,11 +9534,6 @@ fn (mut tc TypeChecker) register_fn_ancillary_owned(name string, shared_params [
 		tc.fn_shared_params.delete(name)
 	}
 	tc.fn_variadic[name] = is_variadic
-	if implicit_veb_ctx || tc.fn_implicit_veb_ctx.len > 0 {
-		// All readers default absent entries to false, so false inserts only
-		// matter once the map holds any true entry (veb builds).
-		tc.fn_implicit_veb_ctx[name] = implicit_veb_ctx
-	}
 	tc.add_receiver_method_suffix_index(name)
 }
 
@@ -10032,7 +10012,6 @@ fn (mut tc TypeChecker) annotate_fn_node(id flat.NodeId, node flat.Node) {
 	for param_id in tc.a.children_of(&node) {
 		tc.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
-	tc.insert_implicit_veb_ctx(node)
 	for i in 0 .. node.children_count {
 		child := tc.a.child_node(&node, i)
 		if child.kind != .param {
@@ -10750,7 +10729,7 @@ fn (tc &TypeChecker) should_annotate_fn(node flat.Node, used_fns map[string]bool
 		return true
 	}
 	qname := checker_qualified_fn_name(tc.cur_module, node.value)
-	if qname in tc.a.export_fn_names || tc.fn_is_veb_app_handler(node) || node.value in used_fns || qname in used_fns {
+	if qname in tc.a.export_fn_names || node.value in used_fns || qname in used_fns {
 		return true
 	}
 	cname := tc.cached_c_name(qname)
@@ -11341,8 +11320,6 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node
 			actual_count += arg_type.types.len - 1
 		}
 	}
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	ctx_omitted := ctx_count > 0 && actual_count < info.params.len
 	collapsed_target := if field_init_args > 0 {
 		tc.collapsed_call_arg_type(node, info) or { builtin_void_type }
 	} else {
@@ -11356,8 +11333,7 @@ fn (mut tc TypeChecker) annotate_call_expected_exprs(id flat.NodeId, source_node
 			tc.annotate_collapsed_field_expected_expr(arg_id, raw_arg.value, collapsed_target)
 			continue
 		}
-		arg_shift := if ctx_omitted { ctx_count } else { 0 }
-		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 }) + arg_shift + expanded_arg_offset
+		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 }) + expanded_arg_offset
 		if (info.is_c_variadic && param_idx >= c_variadic_fixed_param_count(info)) || param_idx >= info.params.len {
 			continue
 		}
@@ -11468,12 +11444,7 @@ fn (tc &TypeChecker) collapsed_call_arg_raw_param_idx(node flat.Node, info CallI
 		return -1
 	}
 	recv_extra := if info.has_receiver { 1 } else { 0 }
-	collapsed := if field_init_args > 0 { 1 } else { 0 }
-	actual_count := node.children_count - 1 - info.arg_offset - field_init_args + collapsed + recv_extra
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	ctx_omitted := ctx_count > 0 && actual_count < info.params.len
-	arg_shift := if ctx_omitted { ctx_count } else { 0 }
-	return first_field - 1 - info.arg_offset + recv_extra + arg_shift
+	return first_field - 1 - info.arg_offset + recv_extra
 }
 
 fn (tc &TypeChecker) collapsed_call_arg_param_idx(node flat.Node, info CallInfo) int {
@@ -11909,16 +11880,15 @@ fn (tc &TypeChecker) specialized_index_overload_call_info(type_name_id u32, meth
 		return info
 	}
 	return CallInfo{
-		name:                 concrete
-		params:               info.params.clone()
-		shared_params:        info.shared_params.clone()
-		return_type:          info.return_type
-		has_receiver:         info.has_receiver
-		is_variadic:          info.is_variadic
-		is_c_variadic:        info.is_c_variadic
-		params_known:         info.params_known
-		has_implicit_veb_ctx: info.has_implicit_veb_ctx
-		arg_offset:           info.arg_offset
+		name:          concrete
+		params:        info.params.clone()
+		shared_params: info.shared_params.clone()
+		return_type:   info.return_type
+		has_receiver:  info.has_receiver
+		is_variadic:   info.is_variadic
+		is_c_variadic: info.is_c_variadic
+		params_known:  info.params_known
+		arg_offset:    info.arg_offset
 	}
 }
 
@@ -15838,56 +15808,6 @@ fn is_valid_export_c_name(name string) bool {
 	return true
 }
 
-fn (mut tc TypeChecker) insert_implicit_veb_ctx(node flat.Node) {
-	if !tc.fn_needs_implicit_veb_ctx(node) {
-		return
-	}
-	// The implicit veb `ctx` is a `mut ctx Context` parameter — veb hands the
-	// handler a mutable context. Register it as a mut-param binding (not a plain
-	// immutable local) so mut-receiver methods like `ctx.json(...)` / `ctx.set_status(...)`
-	// see a mutable lvalue receiver.
-	typ := tc.implicit_veb_ctx_type()
-	owner := tc.cur_scope.insert_with_owner_id(flat.source_type_id('ctx'), 'ctx', typ)
-	tc.fn_context.mut_param_base_types['ctx'] = mut_param_base_type(typ)
-	tc.fn_context.mut_param_owners['ctx'] = owner
-}
-
-fn (tc &TypeChecker) fn_param_types_with_implicit_veb_ctx(node flat.Node, params []Type) []Type {
-	if !tc.fn_needs_implicit_veb_ctx(node) {
-		return params
-	}
-	insert_idx := tc.fn_implicit_veb_ctx_insert_index(node)
-	mut result := []Type{cap: params.len + 1}
-	for i, param in params {
-		if i == insert_idx {
-			result << tc.implicit_veb_ctx_type()
-		}
-		result << param
-	}
-	if insert_idx >= params.len {
-		result << tc.implicit_veb_ctx_type()
-	}
-	return result
-}
-
-fn (tc &TypeChecker) fn_shared_params_with_implicit_veb_ctx(node flat.Node, flags []bool) []bool {
-	if !tc.fn_needs_implicit_veb_ctx(node) {
-		return flags
-	}
-	insert_idx := tc.fn_implicit_veb_ctx_insert_index(node)
-	mut result := []bool{cap: flags.len + 1}
-	for i, flag in flags {
-		if i == insert_idx {
-			result << false
-		}
-		result << flag
-	}
-	if insert_idx >= flags.len {
-		result << false
-	}
-	return result
-}
-
 // param_source_type_is_shared inspects a source annotation without decoding unpadded text.
 fn param_source_type_is_shared(source_id u32) bool {
 	return flat.source_type_shape(trimmed_source_type_id(source_id)).has(.shared_type)
@@ -15895,26 +15815,6 @@ fn param_source_type_is_shared(source_id u32) bool {
 
 fn decl_assign_is_shared_marker(value string) bool {
 	return value == 'shared' || value.starts_with('shared:')
-}
-
-fn (tc &TypeChecker) implicit_veb_ctx_type() Type {
-	return *tc.parse_type(checker_source_mut_context)
-}
-
-fn (tc &TypeChecker) fn_needs_implicit_veb_ctx(node flat.Node) bool {
-	return tc.fn_is_veb_app_handler(node) && !tc.fn_has_veb_context_param(node)
-}
-
-fn (tc &TypeChecker) fn_is_veb_app_handler(node flat.Node) bool {
-	return tc.fn_returns_veb_result(node) && tc.fn_has_receiver_param(node)
-		&& !tc.fn_receiver_type_is_context(node) && tc.type_name_known_in_current_module(checker_source_context)
-}
-
-fn (tc &TypeChecker) fn_implicit_veb_ctx_insert_index(node flat.Node) int {
-	if tc.fn_has_receiver_param(node) {
-		return 1
-	}
-	return 0
 }
 
 fn (tc &TypeChecker) fn_has_receiver_param(node flat.Node) bool {
@@ -15930,38 +15830,6 @@ fn (tc &TypeChecker) fn_has_receiver_param(node flat.Node) bool {
 	// A receiver spelling that was never interned cannot equal the parameter type.
 	receiver_id := flat.source_type_existing_id(receiver) or { return false }
 	return receiver_id == param_type
-}
-
-fn (tc &TypeChecker) fn_receiver_type_is_context(node flat.Node) bool {
-	if !tc.fn_has_receiver_param(node) {
-		return false
-	}
-	first := tc.a.child_node(&node, 0)
-	return flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified() == checker_source_context
-}
-
-fn (tc &TypeChecker) fn_has_veb_context_param(node flat.Node) bool {
-	for i in 0 .. node.children_count {
-		p := tc.a.child_node(&node, i)
-		if p.kind != .param {
-			if tc.prefix_param_scan {
-				break
-			}
-			continue
-		}
-		// The signature pass can run before every embedded struct relation is
-		// available in a parallel worker. Recognize the conventional context
-		// spelling directly so an explicit `mut ctx Context` is never also given
-		// a hidden context parameter. Only the unqualified local `Context` counts:
-		// a qualified `other.Context` (for example an imported alias of `string`)
-		// shares the leaf name but is not a veb context, so it must fall through to
-		// the semantic check below.
-		if veb_receiver_source_type_id(p.typ) == checker_source_context || tc.source_type_embeds_veb_context(p.typ)
-			|| tc.is_veb_context_type(tc.parse_type(p.typ)) {
-			return true
-		}
-	}
-	return false
 }
 
 fn veb_receiver_source_type_id(type_id u32) u32 {

@@ -373,7 +373,7 @@ fn tmpl_interp_format_split(content string) ?(string, string) {
 }
 
 // tmpl_format_is_string_safe reports whether a `${expr:fmt}` format specifier can be
-// applied to `veb.filter_html`'s string result. Width/precision/flags and the string
+// applied to `helper`'s string result. Width/precision/flags and the string
 // specifier `s` are safe; a numeric/float/char specifier implies a non-string value
 // (which v1 does not escape), so those are left unescaped and unwrapped instead.
 fn tmpl_format_is_string_safe(fmt string) bool {
@@ -443,7 +443,7 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 				}
 				escaped := if mode == .html {
 					true
-				} else if mode == .veb {
+				} else if mode == .veb || helper.len > 0 {
 					ch == `@`
 				} else {
 					false
@@ -499,7 +499,7 @@ fn tmpl_line_content(line string, mode TmplMode, helper string) string {
 							i++
 							continue
 						}
-						if mode != .text {
+						if mode != .text || helper.len > 0 {
 							// A bare `@ident` has no format specifier (it stops at the
 							// first non-identifier char), so wrap it directly.
 							sb.write_string('\${${helper}(')
@@ -1318,9 +1318,9 @@ fn (mut p Parser) compile_template_file(template_file string, bname string, mode
 			else {}
 		}
 		// Only HTML text lines reach here (simple/js/css states are emitted and continue
-		// above). `%key` / `%raw key` is veb's translation shorthand; `$html` has no
-		// translation hook. Preserve expansion for both legacy template modes.
-		line_to_render := if mode != .html {
+		// above). `%key` / `%raw key` translation is a veb feature, so expand it only
+		// for a `$veb.html()` template before the line's `@`-interpolations are rendered.
+		line_to_render := if mode == .veb {
 			expand_veb_tr_shorthand(line, p.veb_context_name())
 		} else {
 			line
@@ -1394,6 +1394,8 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 	// call syntax and, when it is absent, fall back to the unknown-comptime handling
 	// (consume to the statement end and yield an empty string literal), exactly like
 	// `$veb.htm()` above.
+	// `$tmpl('path', escaper)`: an optional compile-time escaper function reference.
+	mut escaper := ''
 	if p.tok != .lpar {
 		for p.tok != .semicolon && p.tok != .eof {
 			p.next()
@@ -1416,29 +1418,36 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 		arg = p.resolve_tmpl_path_arg(arg_id)
 	}
 	if p.tok == .comma {
-		// Capture the remaining arguments verbatim. The typed-template call is re-parsed
-		// as an ordinary V call, so trailing struct literals (`title: ...`) and V's
-		// `@[params]` defaults are handled by the normal parser, not by `tmpl.v`.
-		args_start := p.tok_pos + 1
-		args_span_start = p.tok_pos
-		mut depth := 0
-		mut args_end := args_start
-		for p.tok != .eof && p.tok != .semicolon {
-			if p.tok == .lpar {
-				depth++
-			}
-			if p.tok == .rpar {
-				if depth == 0 {
-					args_end = p.tok_pos
-					break
-				}
-				depth--
-			}
+		if mode == .text {
+			// `$tmpl('path', escaper)`: the optional compile-time escaper function
+			// reference applied to every interpolation of the template.
 			p.next()
-		}
-		args_span_end = args_end
-		if args_end > args_start {
-			args_src = p.s.src[args_start..args_end]
+			escaper = p.parse_tmpl_escaper_arg()
+		} else {
+			// Capture the remaining arguments verbatim. The typed-template call is re-parsed
+			// as an ordinary V call, so trailing struct literals (`title: ...`) and V's
+			// `@[params]` defaults are handled by the normal parser, not by `tmpl.v`.
+			args_start := p.tok_pos + 1
+			args_span_start = p.tok_pos
+			mut depth := 0
+			mut args_end := args_start
+			for p.tok != .eof && p.tok != .semicolon {
+				if p.tok == .lpar {
+					depth++
+				}
+				if p.tok == .rpar {
+					if depth == 0 {
+						args_end = p.tok_pos
+						break
+					}
+					depth--
+				}
+				p.next()
+			}
+			args_span_end = args_end
+			if args_end > args_start {
+				args_src = p.s.src[args_start..args_end]
+			}
 		}
 	}
 	for p.tok != .rpar && p.tok != .eof && p.tok != .semicolon {
@@ -1543,12 +1552,16 @@ fn (mut p Parser) parse_template_expr(mode TmplMode) flat.NodeId {
 		.html { 'html' }
 		.text { 'tmpl' }
 	}
-	return p.add_node(flat.Node{
+	id := p.add_node(flat.Node{
 		kind:  .veb_template
 		value: path
 		typ:   flat.source_type_id(typ)
 		pos:   p.span_to(call_start)
 	})
+	if escaper.len > 0 {
+		p.veb_template_escapers[int(id)] = escaper
+	}
+	return id
 }
 
 // resolve_tmpl_path_arg resolves a `$tmpl(expr)` / `$veb.html(expr)` path argument
@@ -1576,6 +1589,67 @@ fn (p &Parser) resolve_tmpl_path_arg(id flat.NodeId) string {
 		return comptime_cond_value(value)
 	}
 	return ''
+}
+
+// parse_tmpl_escaper_arg parses the optional second `$tmpl` argument, a
+// compile-time function reference applied to each interpolation. It diagnoses an
+// empty or non-reference argument and returns '' in that case (the recorded
+// diagnostic fails the compile; parsing continues past it).
+fn (mut p Parser) parse_tmpl_escaper_arg() string {
+	if p.tok == .rpar || p.tok == .eof || p.tok == .semicolon {
+		p.record_diagnostic('`\$tmpl()` escaper argument expected after `,`', p.tok_pos)
+		return ''
+	}
+	esc_id := p.expr(.lowest)
+	esc_pos := p.a.node(esc_id).pos
+	escaper := p.resolve_tmpl_escaper_arg(esc_id) or {
+		p.record_diagnostic_span('`\$tmpl()` escaper must be a compile-time function reference like `veb.filter_html`',
+			esc_pos.offset, esc_pos.end)
+		return ''
+	}
+	return escaper
+}
+
+// resolve_tmpl_escaper_arg returns the function reference spelled by a parsed
+// `$tmpl` escaper argument (`name` or `module.name`), or none when the expression
+// is not a plain reference (a call, a literal, an index, …). Existence and the
+// `fn (string) string`-compatible signature are checked when the generated
+// `<escaper>(expr)` call is type checked.
+fn (p &Parser) resolve_tmpl_escaper_arg(id flat.NodeId) ?string {
+	if int(id) < 0 || int(id) >= p.a.nodes.len {
+		return none
+	}
+	node := p.a.nodes[int(id)]
+	match node.kind {
+		.ident {
+			if !tmpl_fn_ref_name_is_valid(node.value) {
+				return none
+			}
+			return node.value
+		}
+		.selector {
+			if node.children_count != 1 || !tmpl_fn_ref_name_is_valid(node.value) {
+				return none
+			}
+			base := p.resolve_tmpl_escaper_arg(p.a.child(&node, 0)) or { return none }
+			return '${base}.${node.value}'
+		}
+		else {
+			return none
+		}
+	}
+}
+
+fn tmpl_fn_ref_name_is_valid(name string) bool {
+	if name.len == 0 || !is_tmpl_ident_start(name[0]) {
+		return false
+	}
+	for i in 1 .. name.len {
+		if !is_tmpl_ident_part(name[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // resolve_veb_template_path mirrors v1's lookup: an argument-less `$veb.html()`
@@ -1844,7 +1918,7 @@ fn (mut p Parser) remap_template_source(first_node int, first_diagnostic int, ge
 	mut controls := []TemplateControlSourceMap{cap: source_lines.len}
 	mut has_control := []bool{cap: source_lines.len}
 	for source_line in source_lines {
-		mut expanded_template_line := if mode != .html {
+		mut expanded_template_line := if mode == .veb {
 			expand_veb_tr_shorthand(source_line.text, context_name)
 		} else {
 			source_line.text
@@ -2169,7 +2243,7 @@ fn (mut p Parser) expand_veb_template_stmt(stmt_id flat.NodeId) ?[]flat.NodeId {
 		child_id := p.a.child(&node, 0)
 		child := p.a.nodes[int(child_id)]
 		if child.kind == .veb_template {
-			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(child)
+			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(child_id)
 			src += '\nreturn ${p.template_value_expr(child, bname)}\n'
 			ids := p.parse_stmts_from_source(src, child.value, child.pos, source_lines, mode, helper)
 			if ids.len > 0 {
@@ -2204,7 +2278,7 @@ fn (mut p Parser) expand_veb_template_stmt(stmt_id flat.NodeId) ?[]flat.NodeId {
 			// (see mark_node_mut); re-emit `mut` so the reparsed binding is not
 			// lowered as an immutable local and reject later mutation of `x`.
 			mut_prefix := if node.kind == .decl_assign && node.is_mut { 'mut ' } else { '' }
-			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(rhs)
+			bname, mut src, source_lines, mode, helper := p.veb_template_builder_source(rhs_id)
 			value_expr := p.template_value_expr(rhs, bname)
 			src += '\n${mut_prefix}${lhs.value} ${bind_op} ${value_expr}\n'
 			return p.parse_stmts_from_source(src, rhs.value, rhs.pos, source_lines, mode, helper)
@@ -2258,8 +2332,7 @@ fn (mut p Parser) expand_veb_template_stmt(stmt_id flat.NodeId) ?[]flat.NodeId {
 		return none
 	}
 	for tid in tmpl_ids {
-		tnode := p.a.nodes[int(tid)]
-		repl := p.veb_template_iife_replacement(tnode) or { return none }
+		repl := p.veb_template_iife_replacement(tid) or { return none }
 		p.a.nodes[int(tid)] = p.a.nodes[int(repl)]
 	}
 	return [stmt_id]
@@ -2395,7 +2468,7 @@ fn (mut p Parser) inline_templates_as_closures(id flat.NodeId) {
 	}
 	node := p.a.nodes[int(id)]
 	if node.kind == .veb_template {
-		if repl := p.veb_template_iife_replacement(node) {
+		if repl := p.veb_template_iife_replacement(id) {
 			p.a.nodes[int(id)] = p.a.nodes[int(repl)]
 		}
 		return
@@ -2457,11 +2530,12 @@ fn (mut p Parser) inline_lambda_body_templates(id flat.NodeId) {
 }
 
 // veb_template_iife_replacement builds `(fn [captures] () <ret> { <builder>; return
-// <value> }())` for a template placeholder, so it renders in place (preserving
+// <value> }())` for the template placeholder at `id`, so it renders in place (preserving
 // short-circuit / conditional evaluation). The closure explicitly captures the locals
 // the template's interpolations reference, since v3 closures do not auto-capture.
-fn (mut p Parser) veb_template_iife_replacement(tmpl flat.Node) ?flat.NodeId {
-	bname, builder_src, source_lines, mode, helper := p.veb_template_builder_source(tmpl)
+fn (mut p Parser) veb_template_iife_replacement(id flat.NodeId) ?flat.NodeId {
+	tmpl := p.a.nodes[int(id)]
+	bname, builder_src, source_lines, mode, helper := p.veb_template_builder_source(id)
 	// Parse the builder once to discover which names it references, so the closure can
 	// capture the locals among them (capturing a `const`/`fn` too is harmless).
 	builder_ids := p.parse_stmts_from_source(builder_src, tmpl.value, tmpl.pos, source_lines, mode, helper)
@@ -2779,14 +2853,19 @@ fn (mut p Parser) parse_veb_template_replacement_expr(src string, tmpl flat.Node
 	return none
 }
 
-fn (mut p Parser) veb_template_builder_source(tmpl flat.Node) (string, string, []TemplateSourceLine, TmplMode, string) {
+fn (mut p Parser) veb_template_builder_source(id flat.NodeId) (string, string, []TemplateSourceLine, TmplMode, string) {
+	tmpl := p.a.nodes[int(id)]
 	bname := 'v3tmpl_${p.veb_tmpl_counter}'
 	p.veb_tmpl_counter++
 	mode := template_mode_from_typ(tmpl.typ_text())
-	helper := match mode {
+	mut helper := match mode {
 		.veb { 'veb.filter_html' }
 		.html { '${p.template_module_alias()}.filter' }
 		.text { '' }
+	}
+	if escaper := p.veb_template_escapers[int(id)] {
+		// `$tmpl('path', escaper)`: an explicit escaper overrides the mode-derived helper.
+		helper = escaper
 	}
 	source, source_lines := p.compile_template_file(tmpl.value, bname, mode, helper)
 	return bname, source, source_lines, mode, helper

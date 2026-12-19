@@ -22,12 +22,12 @@ fn main() {
 }
 
 // XTODO template broken (@)
-pub fn (mut app App) index() veb.Result {
+pub fn (mut app App) index(mut ctx Context) veb.Result {
 	title := 'SSE Example'
 	return $veb.html()
 }
 
-fn (mut app App) sse() veb.Result {
+fn (mut app App) sse(mut ctx Context) veb.Result {
 	ctx.takeover_conn()
 	spawn handle_sse_conn(mut ctx)
 	return veb.no_result()

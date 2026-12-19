@@ -25,12 +25,12 @@ fn main() {
 	veb.run[App, Context](mut app, port)
 }
 
-pub fn (mut app App) index() veb.Result {
+pub fn (mut app App) index(mut ctx Context) veb.Result {
 	return $veb.html()
 }
 
 @['/upload'; post]
-pub fn (mut app App) upload() veb.Result {
+pub fn (mut app App) upload(mut ctx Context) veb.Result {
 	dump(ctx.form)
 	dump(ctx.files)
 	fdata := ctx.files['upfile']
@@ -39,7 +39,7 @@ pub fn (mut app App) upload() veb.Result {
 }
 
 @['/submit'; post]
-pub fn (mut app App) submit() veb.Result {
+pub fn (mut app App) submit(mut ctx Context) veb.Result {
 	dump(ctx.form)
 	form_data := ctx.form.clone()
 	return $veb.html()

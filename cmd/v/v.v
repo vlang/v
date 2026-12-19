@@ -34,6 +34,7 @@ const external_commands = [
 	'doctor',
 	'download',
 	'env',
+	'explain',
 	'fmt',
 	'generate',
 	'git-fmt-hook',

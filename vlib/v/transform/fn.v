@@ -2819,7 +2819,7 @@ fn (t &Transformer) call_param_offset(call_name string, node Node, params []type
 fn (mut t Transformer) call_param_offset_for_node(call_name string, node Node, params []types.Type) int {
 	mut param_offset := t.call_param_offset(call_name, node, params)
 	if param_offset != 0 || call_name == '' || params.len == 0 {
-		return param_offset + t.implicit_veb_ctx_param_offset(call_name, node, params)
+		return param_offset
 	}
 	selector_id := t.call_selector_callee_id(node) or { return param_offset }
 	selector := t.node_value(selector_id)
@@ -2844,41 +2844,7 @@ fn (mut t Transformer) call_param_offset_for_node(call_name string, node Node, p
 		// call_param_offset cannot recognize it; keep explicit args aligned.
 		param_offset = 1
 	}
-	return param_offset + t.implicit_veb_ctx_param_offset(call_name, node, params)
-}
-
-fn (mut t Transformer) implicit_veb_ctx_param_offset(call_name string, node Node, params []types.Type) int {
-	abi_params := t.implicit_veb_call_param_types(call_name) or { return 0 }
-	if t.receiver_call_uses_comptime_method_selector(node) {
-		if params.len < 2 { return 0 }
-		args, has_spread := t.logical_call_arg_ids(node)
-		mut module_name := t.cur_module
-		if !isnil(t.tc) {
-			module_name = t.tc.fn_type_modules[call_name] or { t.cur_module }
-		}
-		if has_spread {
-			if args.len > 0 && t.call_arg_matches_abi_type(args[0], params[1], module_name) {
-				return 0
-			}
-			return 1
-		}
-		declared_count := params.len - 2
-		if args.len > declared_count { return 0 }
-		// Follow the checker's arity-based omission rule. In the ambiguous range,
-		// prefer binding arguments to declared route params, including interfaces
-		// implemented by the concrete Context type.
-		if t.reflected_veb_route_args_match(args, params, 0, module_name) { return 1 }
-		// If that binding is invalid, the first argument may instead be the explicit
-		// ctx when every omitted trailing route parameter has a default shape.
-		if args.len > 0 && t.call_arg_matches_abi_type(args[0], params[1], module_name)
-			&& args.len - 1 >= t.implicit_veb_min_required_route_args(call_name, params)
-			&& t.reflected_veb_route_args_match(args, params, 1, module_name) {
-			return 0
-		}
-		return 1
-	}
-	if params.len != abi_params.len { return 0 }
-	return 1
+	return param_offset
 }
 
 fn (t &Transformer) logical_call_arg_ids(node Node) ([]NodeId, bool) {
@@ -2897,76 +2863,6 @@ fn (t &Transformer) logical_call_arg_ids(node Node) ([]NodeId, bool) {
 		args << arg_id
 	}
 	return args, has_spread
-}
-
-fn (mut t Transformer) reflected_veb_route_args_match(args []NodeId, params []types.Type, arg_start int, module_name string) bool {
-	route_count := args.len - arg_start
-	if route_count < 0 || route_count > params.len - 2 { return false }
-	for route_idx in 0 .. route_count {
-		arg_id := args[arg_start + route_idx]
-		if t.a.node(arg_id).kind == .field_init { continue }
-		mut actual := t.specialized_expr_type_name(arg_id)
-		if actual == flat.source_type_unknown {
-			actual = t.a.node(arg_id).typ
-		}
-		mut expected := t.semantic_type_name(params[route_idx + 2])
-		if module_name in ['', 'main'] {
-			actual = type_text_without_main_locks(actual)
-			expected = type_text_without_main_locks(expected)
-		}
-		if !t.resolved_receiver_arg_compatible(arg_id, actual, expected) { return false }
-	}
-	return true
-}
-
-fn (t &Transformer) implicit_veb_min_required_route_args(call_name string, params []types.Type) int {
-	mut count := params.len - 2
-	if count > 0 && t.call_is_variadic(call_name) {
-		count--
-	}
-	for count > 0 {
-		param := params[count + 1]
-		if param is types.OptionType {
-			count--
-			continue
-		}
-		if _ := t.params_struct_type_name(t.semantic_type_name(param)) {
-			count--
-			continue
-		}
-		break
-	}
-	return count
-}
-
-fn (t &Transformer) call_arg_matches_abi_type(arg_id NodeId, expected types.Type, expected_module string) bool {
-	if arg_id < 0 { return false }
-	arg := t.a.node(arg_id)
-	expected_name_id := t.semantic_type_name(expected)
-	expected_type := type_text_without_main_locks(t.normalize_type_in_module(expected_name_id, expected_module))
-	mut candidates := [t.node_type(arg_id), arg.typ]
-	if arg.kind == .ident {
-		candidates << t.raw_var_type(arg.value)
-		candidates << t.var_type(arg.value)
-	}
-	for candidate in candidates {
-		if candidate == 0 { continue }
-		arg_type := (if arg.is_mut && !is_pointer_type(candidate)
-			&& !has_shape(candidate, .mutable_type) {
-			pointer_to(candidate)
-		} else {
-			candidate
-		})
-		// ABI metadata stores main-module types bare, while an imported generic
-		// specialization locks the same type as `main.X` to avoid local collisions.
-		if expected_module in ['', 'main'] && source_type_syntax(arg_type).main_fragment()
-			&& type_text_without_main_locks(arg_type) == type_text_without_main_locks(expected_name_id) {
-			return true
-		}
-		actual := type_text_without_main_locks(t.normalize_type_in_module(arg_type, t.cur_module))
-		if actual != 0 && actual == expected_type { return true }
-	}
-	return false
 }
 
 fn (t &Transformer) call_selector_callee_id(node Node) ?NodeId {
@@ -3307,14 +3203,12 @@ fn (mut t Transformer) call_param_types(call_name string) []types.Type {
 	if call_name == '' || isnil(t.tc) {
 		return []types.Type{}
 	}
-	if params := t.implicit_veb_call_param_types(call_name) { return params }
 	if params := t.call_param_types_from_decl(call_name) { return params }
 	params := t.tc.fn_param_types[call_name] or { return []types.Type{} }
 	return params
 }
 
 fn (mut t Transformer) call_param_types_for_node(call_name string, node Node) []types.Type {
-	if params := t.implicit_veb_call_param_types(call_name) { return params }
 	// A local function value shadows a same-named declaration.
 	if fn_type := t.local_fn_value_callee_type(node) { return fn_type.params.map(*it.typ) }
 	if node.children_count > 0 {
@@ -3364,16 +3258,6 @@ fn (mut t Transformer) call_param_types_for_node(call_name string, node Node) []
 		return []types.Type{}
 	}
 	return t.tc.fn_param_types[call_name] or { []types.Type{} }
-}
-
-fn (t &Transformer) implicit_veb_call_param_types(call_name string) ?[]types.Type {
-	if call_name == '' || isnil(t.tc) || t.tc.fn_implicit_veb_ctx.len == 0 { return none }
-	for name in [call_name, c_name(call_name)] {
-		if t.tc.fn_implicit_veb_ctx[name] {
-			if params := t.tc.fn_param_types[name] { return params }
-		}
-	}
-	return none
 }
 
 // local_fn_value_callee_type returns the function type of the local variable or

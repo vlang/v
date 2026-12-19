@@ -3347,14 +3347,15 @@ fn same(value IValue) bool {
 	return value == value
 }
 
-pub fn (app &App) handler(value IValue) veb.Result {
+pub fn (app &App) handler(mut ctx Context, value IValue) veb.Result {
 	_ = app
+	_ = ctx
 	println(same(value).str())
 	return veb.Result{}
 }
 
-pub fn (app &App) index() veb.Result {
-	app.handler(Value{
+pub fn (app &App) index(mut ctx Context) veb.Result {
+	app.handler(mut ctx, Value{
 		n: 3
 	})
 	return veb.Result{}

@@ -4365,7 +4365,6 @@ fn (g &FlatGen) clone_parallel_type_checker_legacy() &types.TypeChecker {
 		fn_generic_params:                     g.tc.fn_generic_params
 		specialized_generic_fns:               g.tc.specialized_generic_fns
 		fn_variadic:                           g.tc.fn_variadic
-		fn_implicit_veb_ctx:                   g.tc.fn_implicit_veb_ctx
 		c_variadic_fns:                        g.tc.c_variadic_fns
 		structs:                               g.tc.structs
 		struct_modules:                        g.tc.struct_modules

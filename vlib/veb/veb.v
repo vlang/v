@@ -83,6 +83,16 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 	mut routes := map[string]Route{}
 	$for method in A.methods {
 		$if method.return_type is Result || method.return_type is !Result {
+			// A route handler declares its request context explicitly as the first
+			// parameter. The compiler no longer inserts one, so a missing or
+			// mistyped context is reported here with a migration hint instead.
+			$if method.args.len == 0 {
+				$compile_error('veb route handler must declare `mut ctx Context` as the first parameter')
+			} $else $if method.args[0].typ is &X || method.args[0].typ is &Context || method.args[0].typ is X || method.args[0].typ is Context {
+				// The first parameter is the request context, passed by the dispatcher.
+			} $else {
+				$compile_error('veb route handler must declare `mut ctx Context` as the first parameter')
+			}
 			mut parameter_names := []string{}
 			$if method.args.len > 1 {
 				for param in method.args[1..] {
@@ -91,8 +101,8 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 			}
 			// The kinds ride alongside the names by index. A nested `$for` over a
 			// sliced `method.args` unrolls to nothing, so this walks the full
-			// `method.params` instead and drops index 0, the request context,
-			// which the dispatcher passes separately.
+			// `method.params` instead and drops index 0, the explicitly declared
+			// request context, which the dispatcher passes separately.
 			mut parameter_kinds := []ParamKind{}
 			$for param in method.params {
 				$if param.typ is string {
@@ -101,7 +111,19 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 					parameter_kinds << .integer
 				} $else $if param.typ is bool {
 					parameter_kinds << .boolean
+				} $else $if param.typ is $int {
+					// Wider integers are still populated from the URL; only the
+					// exact `int` kind gets dispatcher validation.
+					parameter_kinds << .other
+				} $else $if param.typ is $interface {
+					// An interface parameter can accept the URL string, matching
+					// what the compiler allows for veb app methods.
+					parameter_kinds << .other
+				} $else $if param.typ is &X || param.typ is &Context || param.typ is X || param.typ is Context {
+					// The request context is not filled from the URL.
+					parameter_kinds << .other
 				} $else {
+					$compile_error('veb route parameter must be `string`, an integer or `bool`; only these types are populated from the URL')
 					parameter_kinds << .other
 				}
 			}
@@ -131,6 +153,16 @@ fn generate_routes[A, X](app &A) !map[string]Route {
 			}
 			insert_route_metadata(mut routes, method.name, method.attrs, parameter_names, parameter_kinds, handler)!
 		} $else {
+			// A method with route attributes must return `veb.Result` or
+			// `!veb.Result`. Verb and host attributes are recognized at compile
+			// time; a path-only attribute is still caught by the runtime check.
+			$for attr in method.attributes {
+				$if attr.name in ['get', 'post', 'put', 'patch', 'delete', 'head', 'options', 'GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS'] {
+					$compile_error('veb route handler must return `veb.Result` or `!veb.Result`')
+				} $else $if attr.name == 'host' {
+					$compile_error('veb route handler must return `veb.Result` or `!veb.Result`')
+				}
+			}
 			// If we have route attributes, but the wrong return type, return an error
 			if has_route_attributes(method.attrs) {
 				return error('method `${method.name}` at `${method.location}` has route attributes but invalid return type. Handler methods must return `veb.Result` or `!veb.Result`')

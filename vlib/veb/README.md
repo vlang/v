@@ -302,8 +302,9 @@ running with `-d new_veb` without SSL.
 
 To add endpoints to your web server, you must extend the `App` struct.
 For routing you can either use auto-mapping of function names or specify the path as an attribute.
-The function expects a parameter of your Context type and a response of the type `veb.Result`
-(or `!veb.Result` when the endpoint can fail, see Handlers that return `!veb.Result`).
+The function must declare your Context type as its first parameter (`mut ctx Context`) and must
+return `veb.Result` (or `!veb.Result` when the endpoint can fail, see Handlers that return
+`!veb.Result`). The context parameter is not optional and is never inserted by the compiler.
 
 **Example:**
 
@@ -392,8 +393,8 @@ parameters are passed as arguments. V will cast the parameter to any of V's prim
 To pass a parameter to an endpoint, you simply define it inside an attribute, e. g.
 `@['/hello/:user]`.
 After it is defined in the attribute, you have to add it as a function parameter.
-Parameters after `ctx` are populated from strings, so they currently must be `string`,
-integer, or `bool`.
+Parameters after `ctx` are populated from strings, so they must be `string`, an integer type,
+or `bool`; any other type is a compile-time error.
 
 **Example:**
 

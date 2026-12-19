@@ -10540,15 +10540,14 @@ fn (tc &TypeChecker) explicit_generic_call_info(name string, has_receiver bool, 
 		tc.fn_ret_types[name] or { builtin_void_type }
 	}
 	return CallInfo{
-		name:                 name
-		params:               sub_params
-		shared_params:        tc.fn_shared_params[name] or { []bool{} }
-		return_type:          sub_ret
-		has_receiver:         has_receiver
-		is_variadic:          tc.fn_variadic[name] or { false }
-		is_c_variadic:        tc.c_variadic_fns[name] or { false }
-		params_known:         true
-		has_implicit_veb_ctx: tc.fn_implicit_veb_ctx[name] or { false }
+		name:          name
+		params:        sub_params
+		shared_params: tc.fn_shared_params[name] or { []bool{} }
+		return_type:   sub_ret
+		has_receiver:  has_receiver
+		is_variadic:   tc.fn_variadic[name] or { false }
+		is_c_variadic: tc.c_variadic_fns[name] or { false }
+		params_known:  true
 	}
 }
 
@@ -10597,17 +10596,16 @@ fn (tc &TypeChecker) module_function_call_info(node flat.Node, name string) Call
 	info := tc.call_info(name, false)
 	params := if info.params.len > 0 { info.params[1..].clone() } else { []Type{} }
 	return CallInfo{
-		name:                 info.name
-		params:               params
-		return_type:          Type(ResultType{
+		name:          info.name
+		params:        params
+		return_type:   Type(ResultType{
 			base_type: tc.parse_type(type_arg_source_id)
 		})
-		has_receiver:         info.has_receiver
-		is_variadic:          info.is_variadic
-		is_c_variadic:        info.is_c_variadic
-		params_known:         info.params_known
-		has_implicit_veb_ctx: info.has_implicit_veb_ctx
-		arg_offset:           1
+		has_receiver:  info.has_receiver
+		is_variadic:   info.is_variadic
+		is_c_variadic: info.is_c_variadic
+		params_known:  info.params_known
+		arg_offset:    1
 	}
 }
 
@@ -10714,13 +10712,12 @@ fn (tc &TypeChecker) call_info(name string, has_receiver bool) CallInfo {
 		}
 	} else {
 		CallInfo{
-			name:                 name
-			shared_params:        tc.fn_shared_params[name] or { []bool{} }
-			return_type:          return_type
-			has_receiver:         has_receiver
-			is_variadic:          tc.fn_variadic[name] or { false }
-			is_c_variadic:        tc.c_variadic_fns[name] or { false }
-			has_implicit_veb_ctx: tc.fn_implicit_veb_ctx[name] or { false }
+			name:          name
+			shared_params: tc.fn_shared_params[name] or { []bool{} }
+			return_type:   return_type
+			has_receiver:  has_receiver
+			is_variadic:   tc.fn_variadic[name] or { false }
+			is_c_variadic: tc.c_variadic_fns[name] or { false }
 		}
 	}
 	if params := tc.fn_param_types[name] {
@@ -10967,14 +10964,13 @@ fn (tc &TypeChecker) fixed_array_dynamic_receiver_call_info(base_type Type, arr 
 			params[0] = base_type
 		}
 		return CallInfo{
-			name:                 info.name
-			params:               params
-			return_type:          info.return_type
-			has_receiver:         info.has_receiver
-			is_variadic:          info.is_variadic
-			is_c_variadic:        info.is_c_variadic
-			params_known:         info.params_known
-			has_implicit_veb_ctx: info.has_implicit_veb_ctx
+			name:          info.name
+			params:        params
+			return_type:   info.return_type
+			has_receiver:  info.has_receiver
+			is_variadic:   info.is_variadic
+			is_c_variadic: info.is_c_variadic
+			params_known:  info.params_known
 		}
 	}
 	return none
@@ -13024,17 +13020,7 @@ fn (tc &TypeChecker) visible_call_param_hinted(info CallInfo, param_idx int, mut
 		return none
 	}
 	decl := hint.decl
-	mut source_param_idx := param_idx
-	if info.has_implicit_veb_ctx {
-		ctx_idx := tc.fn_implicit_veb_ctx_insert_index(tc.a.nodes[decl.idx])
-		if source_param_idx == ctx_idx {
-			return none
-		}
-		if source_param_idx > ctx_idx {
-			source_param_idx--
-		}
-	}
-	return tc.visible_mutation_fn_param(decl, source_param_idx)
+	return tc.visible_mutation_fn_param(decl, param_idx)
 }
 
 fn (tc &TypeChecker) call_param_requires_mut_pointer_slot(info CallInfo, param_idx int) bool {
@@ -13145,14 +13131,6 @@ fn (tc &TypeChecker) call_param_is_mut(info CallInfo, param_idx int) bool {
 // call_param_is_mut_hinted is call_param_is_mut with the call's declaration
 // memoized in `hint`.
 fn (tc &TypeChecker) call_param_is_mut_hinted(info CallInfo, param_idx int, mut hint CallParamHint) bool {
-	if info.has_implicit_veb_ctx {
-		decl_module := tc.fn_type_modules[info.name] or { '' }
-		if decl := tc.visible_mutation_fn_decl(info.name, decl_module) {
-			if param_idx == tc.fn_implicit_veb_ctx_insert_index(tc.a.nodes[decl.idx]) {
-				return true
-			}
-		}
-	}
 	if param := tc.visible_call_param_hinted(info, param_idx, mut hint) {
 		return param.is_mut
 	}
@@ -14090,9 +14068,6 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 		return
 	}
 	recv_extra := if info.has_receiver { 1 } else { 0 }
-	actual_count := node.children_count - 1 - info.arg_offset + recv_extra
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	ctx_omitted := ctx_count > 0 && actual_count < info.params.len
 	collapsed_target := tc.collapsed_call_arg_type(node, info) or { builtin_void_type }
 	mut expanded_arg_offset := 0
 	for i in 1 + info.arg_offset .. node.children_count {
@@ -14106,8 +14081,7 @@ fn (mut tc TypeChecker) check_valid_call_arg_types(id flat.NodeId, node flat.Nod
 			}
 			continue
 		}
-		arg_shift := if ctx_omitted { ctx_count } else { 0 }
-		param_idx := i - 1 - info.arg_offset + recv_extra + arg_shift + expanded_arg_offset
+		param_idx := i - 1 - info.arg_offset + recv_extra + expanded_arg_offset
 		check_arg_id := tc.spread_arg_value(arg_id) or { arg_id }
 		has_dsl_scope := tc.call_arg_needs_array_dsl_scope(info.name, param_idx)
 		if has_dsl_scope {
@@ -14240,25 +14214,15 @@ fn (tc &TypeChecker) call_mut_param_can_retag(info CallInfo, param_idx int) bool
 		tc.fn_type_modules[info.name] or { '' }
 	}
 	decl := tc.visible_mutation_fn_decl(info.name, decl_module) or { return true }
-	mut source_param_idx := param_idx
 	fn_node := tc.a.nodes[decl.idx]
-	if info.has_implicit_veb_ctx {
-		ctx_idx := tc.fn_implicit_veb_ctx_insert_index(fn_node)
-		if source_param_idx == ctx_idx {
-			return true
-		}
-		if source_param_idx > ctx_idx {
-			source_param_idx--
-		}
-	}
-	cache_id := visible_mutation_cache_id(decl, source_param_idx)
+	cache_id := visible_mutation_cache_id(decl, param_idx)
 	if !isnil(tc.visible_mutation_cache) {
 		cache := tc.visible_mutation_cache
 		if cache_id in cache.rebind_results {
 			return cache.rebind_results[cache_id]
 		}
 	}
-	param := tc.visible_mutation_fn_param(decl, source_param_idx) or {
+	param := tc.visible_mutation_fn_param(decl, param_idx) or {
 		tc.cache_mut_param_rebind_result(cache_id, true)
 		return true
 	}
@@ -14471,11 +14435,6 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			expanded_overflow_arg = arg_id
 		}
 	}
-	// A hidden veb `Context` parameter may be supplied implicitly from the
-	// enclosing handler instead of by the caller, so accept argument counts both
-	// with the ctx (route dispatch) and without it (handler delegation).
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	ctx_omitted := ctx_count > 0 && actual_count < info.params.len
 	if field_init_args > 0 && tc.should_diagnose(id) {
 		// Trailing `key: value` args collapse into one struct argument; reject
 		// them against a parameter that cannot take a struct literal (e.g. a
@@ -14569,7 +14528,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		actual_count += tc.nonvariadic_spread_extra_arg_count(node, info, recv_extra)
 	}
 	if (actual_count < info.params.len
-		&& actual_count < tc.min_required_arg_count(info) - ctx_count)
+		&& actual_count < tc.min_required_arg_count(info))
 		|| (!info.is_variadic && actual_count > info.params.len) {
 		for i in 1 .. node.children_count {
 			arg_id := tc.call_arg_value(tc.a.child(&node, i))
@@ -14584,7 +14543,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 		} else {
 			c_variadic_fixed_param_count(info)
 		}
-		expected_count := signature_param_count - recv_extra - ctx_count
+		expected_count := signature_param_count - recv_extra
 		found_count := actual_count - recv_extra
 		grammar := if expected_count == 1 { 'argument' } else { 'arguments' }
 		message := 'expected ${expected_count} ${grammar}, but got ${found_count}'
@@ -14786,12 +14745,7 @@ fn (mut tc TypeChecker) check_call_arg_types(id flat.NodeId, node flat.Node, inf
 			}
 			continue
 		}
-		// When the caller omitted the implicit veb `Context` parameter, skip it
-		// (it is inserted right after the receiver) while mapping the caller's
-		// positional arguments to the callee's params.
-		arg_shift := if ctx_omitted { ctx_count } else { 0 }
-		argument_number := i - info.arg_offset + arg_shift + expanded_arg_offset
-		param_idx := argument_number - 1 + recv_extra
+		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 }) + expanded_arg_offset
 		check_arg_id := tc.spread_arg_value(arg_id) or { arg_id }
 		has_dsl_scope := tc.call_arg_needs_array_dsl_scope(info.name, param_idx)
 		if has_dsl_scope {
@@ -17685,16 +17639,15 @@ fn (mut tc TypeChecker) specialize_plain_generic_call_info(node flat.Node, info 
 		tc.substitute_generic_type_values(info.return_type, concrete_types, generic_params)
 	}
 	return CallInfo{
-		name:                 info.name
-		params:               sub_params
-		shared_params:        info.shared_params.clone()
-		return_type:          sub_ret
-		has_receiver:         info.has_receiver
-		is_variadic:          info.is_variadic
-		is_c_variadic:        info.is_c_variadic
-		params_known:         true
-		has_implicit_veb_ctx: info.has_implicit_veb_ctx
-		arg_offset:           info.arg_offset
+		name:          info.name
+		params:        sub_params
+		shared_params: info.shared_params.clone()
+		return_type:   sub_ret
+		has_receiver:  info.has_receiver
+		is_variadic:   info.is_variadic
+		is_c_variadic: info.is_c_variadic
+		params_known:  true
+		arg_offset:    info.arg_offset
 	}
 }
 

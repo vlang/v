@@ -15,7 +15,6 @@ const markused_source_type_i128 = flat.source_type_id('i128')
 const markused_source_type_u128 = flat.source_type_id('u128')
 const markused_source_type_float_literal = flat.source_type_id('float literal')
 const markused_source_type_closure_runtime = flat.source_type_id('__v_builtin_closure_runtime')
-const markused_source_type_veb_result = flat.source_type_id('veb.Result')
 
 // library_seeds are the functions that every program keeps, whatever it calls.
 // Compiler helpers, including interface generators, follow ordinary call edges.
@@ -1060,7 +1059,6 @@ fn mark_used_with_test_files(a &flat.FlatAst, tc &types.TypeChecker, test_files 
 		}
 	}
 	if !trivial_literal_output {
-		enqueue_veb_handler_roots(a, seed_tc, mut used, mut queue)
 		enqueue_test_file_roots(a, test_files, mut used, mut queue)
 		for seed in library_seeds {
 			queue << seed
@@ -3320,6 +3318,21 @@ fn (c &CallCollector) may_target_interface_params(name string) bool {
 	return short in c.iface_param_gate
 }
 
+// markused_fn_has_receiver_param reports whether the first parameter of the
+// method `node` is its receiver.
+fn markused_fn_has_receiver_param(a &flat.FlatAst, node flat.Node) bool {
+	if !node.value.contains('.') || node.children_count == 0 {
+		return false
+	}
+	first := a.child_node(&node, 0)
+	if first.kind != .param || first.typ == 0 {
+		return false
+	}
+	receiver := flat.source_type_syntax(flat.source_type_syntax(node.source_value_id()).qualifier()).unqualified()
+	param_type := flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified()
+	return receiver == param_type
+}
+
 // enqueue_auto_roots supports enqueue auto roots handling for markused.
 fn enqueue_auto_roots(a &flat.FlatAst, fn_decls map[string]FnDeclInfo, reachable_modules map[string]bool, mut used map[string]bool, mut queue []string) {
 	for name, info in fn_decls {
@@ -3368,73 +3381,6 @@ fn enqueue_export_roots(a &flat.FlatAst, tc &types.TypeChecker, mut used map[str
 			else {}
 		}
 	}
-}
-
-fn enqueue_veb_handler_roots(a &flat.FlatAst, tc &types.TypeChecker, mut used map[string]bool, mut queue []string) {
-	// Most programs, including compiler self-hosts, do not import veb. Avoid
-	// parsing every function return type when its Result type is absent.
-	if !markused_type_name_known_in_module(tc, 'veb', flat.source_type_id('Result')) {
-		return
-	}
-	mut cur_module := ''
-	for node_idx in tc.top_level_idx {
-		node := a.nodes[node_idx]
-		match node.kind {
-			.file {
-				cur_module = ''
-			}
-			.module_decl {
-				cur_module = node.value
-			}
-			.fn_decl {
-				if markused_fn_needs_implicit_veb_ctx(a, tc, cur_module, node) {
-					enqueue(qualify_fn(cur_module, node.value), mut used, mut queue)
-				}
-			}
-			else {}
-		}
-	}
-}
-
-fn markused_fn_needs_implicit_veb_ctx(a &flat.FlatAst, tc &types.TypeChecker, cur_module string, node flat.Node) bool {
-	return markused_fn_returns_veb_result(tc, node) && markused_fn_has_receiver_param(a, node)
-		&& !markused_fn_receiver_type_is_context(a, node)
-		&& markused_type_name_known_in_module(tc, cur_module, flat.source_type_id('Context'))
-}
-
-fn markused_fn_returns_veb_result(tc &types.TypeChecker, node flat.Node) bool {
-	if node.typ == markused_source_type_veb_result {
-		return true
-	}
-	ret := tc.parse_type(node.typ)
-	return ret.source_type_id() == markused_source_type_veb_result
-}
-
-fn markused_fn_has_receiver_param(a &flat.FlatAst, node flat.Node) bool {
-	if !node.value.contains('.') || node.children_count == 0 {
-		return false
-	}
-	first := a.child_node(&node, 0)
-	if first.kind != .param || first.typ == 0 {
-		return false
-	}
-	receiver := flat.source_type_syntax(flat.source_type_syntax(node.source_value_id()).qualifier()).unqualified()
-	param_type := flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified()
-	return receiver == param_type
-}
-
-fn markused_fn_receiver_type_is_context(a &flat.FlatAst, node flat.Node) bool {
-	if !markused_fn_has_receiver_param(a, node) {
-		return false
-	}
-	first := a.child_node(&node, 0)
-	return flat.source_type_syntax(flat.source_type_syntax(first.typ).pointer_raw_base()).unqualified() == flat.source_type_id('Context')
-}
-
-fn markused_type_name_known_in_module(tc &types.TypeChecker, module_name string, typ u32) bool {
-	qtyp_id := markused_qualify_source_type(module_name, typ)
-	return tc.type_aliases.contains(qtyp_id) || qtyp_id in tc.structs || qtyp_id in tc.interface_names
-		|| qtyp_id in tc.enum_names || tc.sum_types.contains(qtyp_id)
 }
 
 fn enqueue_test_file_roots(a &flat.FlatAst, test_files map[string]bool, mut used map[string]bool, mut queue []string) {

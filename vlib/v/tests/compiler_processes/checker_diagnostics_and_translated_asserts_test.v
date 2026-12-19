@@ -395,6 +395,8 @@ fn add_veb_method_rejections(mut batch CheckerDiagnosticBatch) ! {
 	os.mkdir(veb_dir)!
 	os.write_file(os.join_path(veb_dir, 'result.v'), 'module veb
 
+pub struct Context {}
+
 @[noinit]
 pub struct Result {}
 
@@ -403,16 +405,11 @@ pub fn no_result() Result {
 }
 ')!
 	batch.add('veb_method.v', 'import veb
-struct Context {}
+struct Context { veb.Context }
 struct VebApp {}
-fn (app VebApp) index() veb.Result { return veb.no_result() }
-fn missing_mut(app VebApp) {
-  mut ctx := Context{}
-  \$for method in VebApp.methods {
-    \$if method.name == "index" {
-      app.\$method(ctx)
-    }
-  }
+fn (app VebApp) index(mut ctx Context) veb.Result {
+  _ = ctx
+  return veb.no_result()
 }
 fn wrong_type(app VebApp) {
   mut number := 1
@@ -423,13 +420,11 @@ fn wrong_type(app VebApp) {
   }
 }
 fn check_veb_arguments() {
-  missing_mut(VebApp{})
   wrong_type(VebApp{})
 }
 ', 'check_veb_arguments')!
 
-	batch.expect_line('veb_method.v', 9, 'method `index` parameter `ctx` is `mut')
-	batch.expect_line('veb_method.v', 17, 'cannot use `int`', 'in argument 1 to `VebApp.index`')
+	batch.expect_line('veb_method.v', 12, 'cannot use `&int`', 'in argument 1 to `VebApp.index`')
 }
 
 fn add_escaped_c_field_rejections(mut batch CheckerDiagnosticBatch) ! {

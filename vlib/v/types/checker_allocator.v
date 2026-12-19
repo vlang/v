@@ -43,11 +43,6 @@ pub fn (mut tc TypeChecker) materialize_allocator_arguments(mut a flat.FlatAst) 
 		file := a.source_files[node.pos.id] or { continue }
 		tc.enter_file(file.name)
 		tc.enter_module(tc.file_modules[file.name] or { 'main' })
-		if tc.declaration_has_attribute(flat.NodeId(index), 'allocator')
-			&& tc.fn_needs_implicit_veb_ctx(node) {
-			tc.record_transform_error(flat.NodeId(index), node.pos,
-				'@[allocator] cannot be combined with an implicit veb context; declare the veb context explicitly')
-		}
 		if tc.allocator_body_mentions_target(flat.NodeId(index), short_names) {
 			tc.annotate_fn_node(flat.NodeId(index), node)
 		}

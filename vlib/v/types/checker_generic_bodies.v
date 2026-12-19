@@ -312,7 +312,6 @@ fn (tc &TypeChecker) checked_generic_fn_body(node flat.Node, fn_idx int, texts m
 	for param_id in tc.a.children_of(&node) {
 		w.insert_fn_param_binding(param_id, tc.a.node(param_id))
 	}
-	w.insert_implicit_veb_ctx(node)
 	w.check_fn_body(node)
 	w.pop_scope()
 	$if ownership ? {

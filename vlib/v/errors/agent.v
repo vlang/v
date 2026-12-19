@@ -74,26 +74,86 @@ pub fn agent_context_snippet(file &token.File, pos token.Pos) string {
 	return lines[start.line - 1].trim_right('\r')
 }
 
+// AgentCodeInfo documents one stable agent diagnostic code.
+pub struct AgentCodeInfo {
+pub:
+	code        string
+	explanation string
+	fix         string
+}
+
+// agent_code_infos is the catalogue of documented diagnostic codes.
+pub const agent_code_infos = [
+	AgentCodeInfo{
+		code:        'E_CHECK_UNDEFINED_VAR'
+		explanation: 'V requires every variable to be declared before it is used. An identifier that resolves to no declaration in scope is an error.'
+		fix:         'Declare the variable before use, for example `name := value`, or fix the typo in its name.'
+	},
+	AgentCodeInfo{
+		code:        'E_CHECK_UNDEFINED_IDENT'
+		explanation: 'The identifier does not resolve to any declaration in the current scope.'
+		fix:         'Check the spelling, or add the missing import or declaration.'
+	},
+	AgentCodeInfo{
+		code:        'E_CHECK_UNKNOWN_TYPE'
+		explanation: 'The named type is not declared or imported in the current scope.'
+		fix:         'Declare or import the type, or correct its name.'
+	},
+	AgentCodeInfo{
+		code:        'E_CHECK_TYPE_MISMATCH'
+		explanation: 'The value does not match the expected type.'
+		fix:         'Convert the value to the expected type, or change the declaration.'
+	},
+	AgentCodeInfo{
+		code:        'E_PARSER_EXPECTED_TYPE'
+		explanation: 'The parser expected a type name in this position.'
+		fix:         'Replace the token with a valid type name.'
+	},
+	AgentCodeInfo{
+		code:        'E_PARSER_EXPECTED'
+		explanation: 'The parser expected a different token here.'
+		fix:         'Insert the missing token or remove the unexpected one.'
+	},
+	AgentCodeInfo{
+		code:        'E_CHECK_UNUSED'
+		explanation: 'The declaration is never used, which usually indicates dead code or a typo.'
+		fix:         'Remove the declaration, use its value, or discard the value with `_` (for example `_ := value`).'
+	},
+	AgentCodeInfo{
+		code:        'E_WARNING'
+		explanation: 'A warning that does not stop compilation.'
+		fix:         'Address the warning, or confirm it is intentional.'
+	},
+	AgentCodeInfo{
+		code:        'E_NOTICE'
+		explanation: 'A notice that does not stop compilation.'
+		fix:         'Read the notice; no change may be required.'
+	},
+	AgentCodeInfo{
+		code:        'E_ERROR'
+		explanation: 'An error without a more specific code.'
+		fix:         'Apply the change indicated by the diagnostic message.'
+	},
+]
+
+// agent_code_info returns the catalogue entry for a code, or a generic entry
+// for a code the catalogue does not know yet.
+pub fn agent_code_info(code string) AgentCodeInfo {
+	for info in agent_code_infos {
+		if info.code == code {
+			return info
+		}
+	}
+	return AgentCodeInfo{
+		code:        code
+		explanation: 'See the referenced documentation for details.'
+		fix:         'Apply the change indicated by the diagnostic message.'
+	}
+}
+
 // agent_explanation returns the rationale for a stable diagnostic code.
 pub fn agent_explanation(code string) string {
-	return match code {
-		'E_CHECK_UNDEFINED_VAR' {
-			'V requires every variable to be declared before it is used. An identifier that resolves to no declaration in scope is an error.'
-		}
-		'E_CHECK_UNDEFINED_IDENT' {
-			'The identifier does not resolve to any declaration in the current scope.'
-		}
-		'E_CHECK_UNKNOWN_TYPE' {
-			'The named type is not declared or imported in the current scope.'
-		}
-		'E_CHECK_TYPE_MISMATCH' { 'The value does not match the expected type.' }
-		'E_PARSER_EXPECTED_TYPE' { 'The parser expected a type name in this position.' }
-		'E_PARSER_EXPECTED' { 'The parser expected a different token here.' }
-		'E_CHECK_UNUSED' {
-			'The declaration is never used, which usually indicates dead code or a typo.'
-		}
-		else { 'See the referenced documentation for details.' }
-	}
+	return agent_code_info(code).explanation
 }
 
 // agent_context_snippet_for_path returns the offending source line for a path-based
@@ -112,22 +172,5 @@ pub fn agent_context_snippet_for_path(path string, line int) string {
 
 // agent_suggested_fix returns concrete guidance for a stable diagnostic code.
 pub fn agent_suggested_fix(code string, message string) string {
-	return match code {
-		'E_CHECK_UNDEFINED_VAR' {
-			'Declare the variable before use, for example `name := value`, or fix the typo in its name.'
-		}
-		'E_CHECK_UNDEFINED_IDENT' {
-			'Check the spelling, or add the missing import or declaration.'
-		}
-		'E_CHECK_UNKNOWN_TYPE' { 'Declare or import the type, or correct its name.' }
-		'E_CHECK_TYPE_MISMATCH' {
-			'Convert the value to the expected type, or change the declaration.'
-		}
-		'E_PARSER_EXPECTED_TYPE' { 'Replace the token with a valid type name.' }
-		'E_PARSER_EXPECTED' { 'Insert the missing token or remove the unexpected one.' }
-		'E_CHECK_UNUSED' {
-			'Remove the declaration, use its value, or discard the value with `_` (for example `_ := value`).'
-		}
-		else { 'Apply the change indicated by the diagnostic message.' }
-	}
+	return agent_code_info(code).fix
 }

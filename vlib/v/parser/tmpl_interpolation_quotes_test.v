@@ -12,6 +12,20 @@ fn test_template_at_interpolation_preserves_strings_before_html_escaping() {
 	assert tmpl_line_content(line, .veb, 'veb.filter_html') == r"${veb.filter_html(greet('}'))} ${veb.filter_html(if cond { 'x' } else { 'y' })}"
 }
 
+// The escaper is a parameter, not a hardcoded veb function: any function reference
+// is emitted around the interpolation.
+fn test_template_at_interpolation_uses_the_given_escaper() {
+	line := r"@{name} @count"
+	assert tmpl_line_content(line, .text, 'shout') == r"${shout(name)} ${shout(count)}"
+}
+
+// A string-safe format specifier stays outside the escaper call; a numeric one is
+// emitted unescaped, matching the existing `$veb.html` behavior.
+fn test_template_format_specifier_stays_outside_the_escaper() {
+	assert tmpl_line_content(r"@{s:5s}", .text, 'esc') == r"${esc(s):5s}"
+	assert tmpl_line_content(r"@{n:5d}", .text, 'esc') == r"${n:5d}"
+}
+
 fn test_template_line_keeps_expression_escapes_and_escapes_literal_text() {
 	line := r"literal 'quote' \slash ${greet('it\'s fine')} ${greet('\n')}"
 	assert tmpl_line_content(line, .text, '') == r"literal \'quote\' \\slash ${greet('it\'s fine')} ${greet('\n')}"

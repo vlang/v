@@ -75,7 +75,7 @@ want to protect.
 _main.v_
 
 ```v ignore
-fn (app &App) index(mut ctx) veb.Result {
+fn (app &App) index(mut ctx Context) veb.Result {
 	// assign the config before generating the token on non-middleware routes
 	ctx.config = csrf_config
 	// this function will set a cookie header and generate a CSRF token
@@ -84,7 +84,7 @@ fn (app &App) index(mut ctx) veb.Result {
 }
 
 @[post]
-fn (app &App) login(mut ctx, password string) veb.Result {
+fn (app &App) login(mut ctx Context, password string) veb.Result {
 	// implement your own password validation here
 	if password == 'password' {
 		return ctx.text('You are logged in!')
@@ -130,7 +130,7 @@ and cookie combination is not valid.
 
 ```v ignore
 @[post]
-fn (app &App) login(mut ctx, password string) veb.Result {
+fn (app &App) login(mut ctx Context, password string) veb.Result {
 	if csrf.protect(mut ctx, csrf_config) == false {
 		// CSRF verification failed!
 	}
@@ -158,7 +158,7 @@ before calling `set_token` so the token matches the session on the next request.
 **Example:**
 
 ```v ignore
-fn (app &App) index(mut ctx) veb.Result {
+fn (app &App) index(mut ctx Context) veb.Result {
 	ctx.config = csrf_config
 	token := ctx.set_csrf_token(mut ctx)
 }

@@ -2053,7 +2053,6 @@ vlib/v/compiler_tests/transformer_parity_test.v
 vlib/v/compiler_tests/type_checker_errors_test.v
 vlib/v/compiler_tests/union_byte_contains_codegen_test.v
 vlib/v/compiler_tests/unknown_fn_error_test.v
-vlib/v/compiler_tests/veb_implicit_ctx_test.v
 vlib/v/compiler_tests/wasm_codegen_test.v
 vlib/v/compiler_tests/x11_source_abi_alias_codegen_test.v
 vlib/veb/assets/assets_test.v

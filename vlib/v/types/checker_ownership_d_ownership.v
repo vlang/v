@@ -1747,7 +1747,7 @@ fn (mut tc TypeChecker) ownership_should_defer_call_arg_aggregate_consumption(no
 		return true
 	}
 	param_idx := tc.ownership_call_arg_decl_param_idx(info, child_idx)
-	type_param_idx := param_idx + tc.ownership_call_arg_shift(node, info)
+	type_param_idx := param_idx
 	arg_id := tc.call_arg_value(tc.a.child(&node, child_idx))
 	variadic_elem_idx := tc.ownership_call_arg_variadic_elem_idx(info, type_param_idx, arg_id)
 	expected := tc.ownership_call_arg_expected_type(info, type_param_idx, variadic_elem_idx)
@@ -4520,8 +4520,7 @@ fn (mut tc TypeChecker) ownership_collect_fn_signature(node flat.Node) {
 }
 
 fn (mut tc TypeChecker) ownership_collect_fn_param_mut(module_name string, node flat.Node) {
-	mut params := tc.ownership_node_param_mut_flags(node)
-	params = tc.ownership_param_mut_with_implicit_veb_ctx(node, params)
+	params := tc.ownership_node_param_mut_flags(node)
 	name := ownership_qualify_fn_decl_name(module_name, node.value)
 	tc.ownership_register_fn_param_mut(name, params)
 	if name != node.value && (node.value.contains('.') || module_name in ['', 'main', 'builtin']) {
@@ -4546,24 +4545,6 @@ fn (tc &TypeChecker) ownership_node_param_mut_flags(node flat.Node) []bool {
 		}
 	}
 	return params
-}
-
-fn (tc &TypeChecker) ownership_param_mut_with_implicit_veb_ctx(node flat.Node, params []bool) []bool {
-	if !tc.fn_needs_implicit_veb_ctx(node) {
-		return params
-	}
-	insert_idx := tc.fn_implicit_veb_ctx_insert_index(node)
-	mut result := []bool{cap: params.len + 1}
-	for i, param in params {
-		if i == insert_idx {
-			result << false
-		}
-		result << param
-	}
-	if insert_idx >= params.len {
-		result << false
-	}
-	return result
 }
 
 fn (mut tc TypeChecker) ownership_register_fn_param_mut(name string, params []bool) {
@@ -8687,7 +8668,6 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 		return returns_owned
 	}
 	return_param_idxs := tc.ownership_state().ownership_fn_returns_param[info.name] or { []int{} }
-	arg_shift := tc.ownership_call_arg_shift(node, info)
 	if info.has_receiver && node.children_count > 0 && info.params.len > 0 {
 		fn_node := tc.a.child_node(&node, 0)
 		if fn_node.kind == .selector && fn_node.children_count > 0 {
@@ -8723,7 +8703,7 @@ fn (mut tc TypeChecker) ownership_prescan_call_for_owned_calls(id flat.NodeId, n
 			continue
 		}
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i)
-		type_param_idx := param_idx + arg_shift
+		type_param_idx := param_idx
 		variadic_elem_idx := tc.ownership_call_arg_variadic_elem_idx(info, type_param_idx, arg_value_id)
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
@@ -9002,26 +8982,6 @@ fn (mut tc TypeChecker) ownership_record_return_dependency(callee_name string) {
 	tc.ownership_return_edges << (u64(callee_idx) << 32) | u64(caller_idx)
 }
 
-fn (tc &TypeChecker) ownership_call_arg_shift(node flat.Node, info CallInfo) int {
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	if ctx_count == 0 {
-		return 0
-	}
-	mut field_init_args := 0
-	for i in 1 .. node.children_count {
-		if tc.a.child_node(&node, i).kind == .field_init {
-			field_init_args++
-		}
-	}
-	collapsed := if field_init_args > 0 { 1 } else { 0 }
-	recv_extra := if info.has_receiver { 1 } else { 0 }
-	actual_count := node.children_count - 1 - field_init_args + collapsed + recv_extra
-	if actual_count < info.params.len {
-		return ctx_count
-	}
-	return 0
-}
-
 fn (tc &TypeChecker) ownership_call_arg_decl_param_idx(info CallInfo, child_idx int) int {
 	return if info.has_receiver { child_idx } else { child_idx - 1 }
 }
@@ -9074,7 +9034,7 @@ fn (tc &TypeChecker) ownership_call_collapsed_struct_decl_param_idx(node flat.No
 	}
 	target := tc.collapsed_call_arg_type(node, info) or { return -1 }
 	_ := struct_type_from_type(unalias_and_unwrap_pointer_type(target)) or { return -1 }
-	return type_param_idx - tc.ownership_call_arg_shift(node, info)
+	return type_param_idx
 }
 
 fn (tc &TypeChecker) ownership_collapsed_field_suffix(node flat.Node, info CallInfo, field_name string) string {
@@ -12867,7 +12827,7 @@ fn (mut tc TypeChecker) ownership_register_fn_literal_signature(fn_name string, 
 	}
 	ret_type := tc.parse_type(node.typ)
 	if !tc.parallel_check_sparse {
-		tc.register_fn_signature(fn_name, ret_type, params, shared_params, false, false)
+		tc.register_fn_signature(fn_name, ret_type, params, shared_params, false)
 		if tc.ownership_return_record_calls || tc.ownership_param_track_changes {
 			// A formerly unresolved call can now bind to the new literal signature.
 			tc.selected_file_resolve_context_changed()
@@ -15871,7 +15831,7 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i)
-		type_param_idx := param_idx + tc.ownership_call_arg_shift(node, info)
+		type_param_idx := param_idx
 		variadic_elem_idx := tc.ownership_call_arg_variadic_elem_idx(info, type_param_idx, arg_value_id)
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx, variadic_elem_idx)
 		target_suffix := ownership_call_arg_variadic_suffix(variadic_elem_idx)
@@ -16039,7 +15999,7 @@ fn (mut tc TypeChecker) ownership_copy_library_call_args(id flat.NodeId, node fl
 		arg_value_id := tc.call_arg_value(tc.a.child(&node, i))
 		arg_id := tc.spread_arg_value(arg_value_id) or { arg_value_id }
 		param_idx := tc.ownership_call_arg_decl_param_idx(info, i)
-		type_param_idx := param_idx + tc.ownership_call_arg_shift(node, info)
+		type_param_idx := param_idx
 		variadic_elem_idx := tc.ownership_call_arg_variadic_elem_idx(info, type_param_idx,
 			arg_value_id)
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(param_idx,
@@ -17925,7 +17885,6 @@ fn (tc &TypeChecker) ownership_call_arg_for_return_param_source_info(node flat.N
 			}
 		}
 	}
-	arg_shift := tc.ownership_call_arg_shift(node, info)
 	for i in 1 .. node.children_count {
 		arg_node := tc.a.child_node(&node, i)
 		if arg_node.kind == .field_init {
@@ -17934,7 +17893,7 @@ fn (tc &TypeChecker) ownership_call_arg_for_return_param_source_info(node flat.N
 		arg_value_id := tc.call_arg_value(tc.a.child(&node, i))
 		arg_id := tc.spread_arg_value(arg_value_id) or { arg_value_id }
 		raw_param_idx := tc.ownership_call_arg_decl_param_idx(info, i)
-		type_param_idx := raw_param_idx + arg_shift
+		type_param_idx := raw_param_idx
 		variadic_elem_idx := tc.ownership_call_arg_variadic_elem_idx(info, type_param_idx, arg_value_id)
 		target_param_idx := tc.ownership_call_arg_variadic_decl_param_idx(raw_param_idx, variadic_elem_idx)
 		if target_param_idx != param_idx {

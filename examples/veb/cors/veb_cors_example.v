@@ -25,7 +25,7 @@ pub struct App {
 // to JS scripts, running on arbitrary other origins/domains.
 
 @[post]
-pub fn (app &App) time() veb.Result {
+pub fn (app &App) time(mut ctx Context) veb.Result {
 	return ctx.json({
 		'time': time.now().format_ss_milli()
 	})

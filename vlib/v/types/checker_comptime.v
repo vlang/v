@@ -341,28 +341,8 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 	}
 	mut return_type := u32(0)
 	for method in value_cases.cases {
-		method_key := tc.concrete_method_signature_key(receiver_name_id, method.name) or {
-			'${receiver_name}.${method.name}'
-		}
-		has_implicit_ctx := tc.fn_implicit_veb_ctx[method_key]
-		params := tc.fn_param_types[method_key] or { []Type{} }
-		mut explicit_ctx := has_implicit_ctx && fixed_arg_count == actual_count
-			&& actual_count > method.param_types.ids.len
-		if has_implicit_ctx && fixed_arg_count > 0 && params.len > 1 {
-			actual := tc.resolve_type(tc.call_arg_value(tc.a.child(&node, 1)))
-			ctx_matches := tc.receiver_compatible(actual, params[1])
-				|| tc.type_compatible(actual, params[1])
-			if fixed_arg_count < actual_count {
-				explicit_ctx = ctx_matches
-			} else if !explicit_ctx && ctx_matches && method.param_types.ids.len > 0 {
-				first_route_param := tc.comptime_static_method_param_type(receiver_name_id, method, 0)
-				explicit_ctx = !tc.receiver_compatible(actual, first_route_param)
-					&& !tc.type_compatible(actual, first_route_param)
-			}
-		}
-		param_offset := if explicit_ctx { 1 } else { 0 }
-		param_count := method.param_types.ids.len + param_offset
-		min_count := tc.comptime_static_method_min_arg_count(receiver_name_id, method) + param_offset
+		param_count := method.param_types.ids.len
+		min_count := tc.comptime_static_method_min_arg_count(receiver_name_id, method)
 		is_variadic := method.param_types.ids.len > 0
 			&& flat.source_type_shape(method.param_types.ids.last()).has(.variadic)
 		if (!is_variadic && fixed_arg_count > param_count)
@@ -387,24 +367,9 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 			tc.record_error_severity_at(.call_arg_mismatch, 'expected ${param_count} arguments to method ${receiver_name}.${method.name}, but got ${actual_count}', id, pos, 'cgen error:')
 			return
 		}
-		if explicit_ctx && params.len > 1 {
-			arg_id := tc.call_arg_value(tc.a.child(&node, 1))
-			actual := tc.resolve_type(arg_id)
-			if actual !is Unknown && !tc.receiver_compatible(actual, params[1])
-				&& !tc.type_compatible(actual, params[1]) {
-				tc.record_error_at(.call_arg_mismatch, 'cannot use `${actual.name()}` as `${call_argument_type_name(params[1])}` in argument 1 to `${receiver_name}.${method.name}`', arg_id, tc.a.node(arg_id).pos)
-				return
-			}
-			if !tc.a.node(arg_id).is_mut && !tc.disable_explicit_mutability {
-				tc.record_argument_error(.call_arg_mismatch, 'method `${method.name}` parameter `ctx` is `mut`, so use `mut ${tc.source_text_for_node(arg_id)}` instead', arg_id)
-				return
-			}
-		}
+
 		for arg_index in 0 .. fixed_arg_count {
-			param_index := arg_index - param_offset
-			if param_index < 0 {
-				continue
-			}
+			param_index := arg_index
 			raw_arg_id := tc.a.child(&node, arg_index + 1)
 			raw_arg := tc.a.child_node(&node, arg_index + 1)
 			arg_id := tc.call_arg_value(raw_arg_id)
@@ -464,7 +429,7 @@ fn (mut tc TypeChecker) check_comptime_static_method_var_call(id flat.NodeId, no
 				// The transformer passes the embedded struct of the first argument
 				// when that is what the method expects (`&ctx->veb__Context`), see
 				// transform_comptime_method_embedded_arg.
-				passes_embedded := arg_index == 0 && !has_implicit_ctx && expected is Pointer
+				passes_embedded := arg_index == 0 && expected is Pointer
 					&& tc.receiver_embeds(value, expected)
 				if expected is Pointer && !passes_embedded
 					&& !tc.type_compatible(value, expected.base_type) {
@@ -502,9 +467,6 @@ fn (tc &TypeChecker) comptime_static_method_param_type(receiver_name_id u32, met
 		'${flat.source_type_name(receiver_name_id)}.${method.name}'
 	}
 	params := tc.fn_param_types[method_key] or { []Type{} }
-	if tc.fn_implicit_veb_ctx[method_key] && params.len == method.param_types.ids.len + 2 {
-		return params[arg_index + 2]
-	}
 	if params.len == method.param_types.ids.len + 1 {
 		return params[arg_index + 1]
 	}
@@ -515,23 +477,11 @@ fn (mut tc TypeChecker) check_comptime_static_call_metadata_arg_types(id flat.No
 	if !info.params_known {
 		return
 	}
-	mut field_init_args := 0
-	for i in 1 .. node.children_count {
-		if tc.a.child_node(&node, i).kind == .field_init {
-			field_init_args++
-		}
-	}
-	collapsed := if field_init_args > 0 { 1 } else { 0 }
-	recv_extra := if info.has_receiver { 1 } else { 0 }
-	mut actual_count := node.children_count - 1 - info.arg_offset - field_init_args + collapsed + recv_extra
-	ctx_count := if info.has_implicit_veb_ctx { 1 } else { 0 }
-	ctx_omitted := ctx_count > 0 && actual_count < info.params.len
 	for i in 1 + info.arg_offset .. node.children_count {
 		if tc.a.child_node(&node, i).kind == .field_init {
 			continue
 		}
-		arg_shift := if ctx_omitted { ctx_count } else { 0 }
-		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 }) + arg_shift
+		param_idx := i - 1 - info.arg_offset + (if info.has_receiver { 1 } else { 0 })
 		if (info.is_c_variadic && param_idx >= c_variadic_fixed_param_count(info)) || param_idx >= info.params.len {
 			continue
 		}
@@ -17676,7 +17626,6 @@ fn (tc &TypeChecker) conservative_call_alias_arguments(call flat.Node, info Call
 		}
 	}
 	mut param_idx := if info.has_receiver { 1 } else { 0 }
-	mut layout_known := !info.has_implicit_veb_ctx
 	mut collapsed_target := Type(Unknown{})
 	mut has_collapsed_target := false
 	for i in 1 + info.arg_offset .. call.children_count {
@@ -17684,7 +17633,7 @@ fn (tc &TypeChecker) conservative_call_alias_arguments(call flat.Node, info Call
 		arg_id := tc.call_arg_value(tc.a.child(&call, i))
 		if raw_arg.kind == .field_init {
 			if !has_collapsed_target {
-				collapsed_target = tc.opaque_call_param_type(info, param_idx, layout_known)
+				collapsed_target = tc.opaque_call_param_type(info, param_idx)
 				has_collapsed_target = true
 				param_idx++
 			}
@@ -17703,10 +17652,10 @@ fn (tc &TypeChecker) conservative_call_alias_arguments(call flat.Node, info Call
 				elem_type := array_like_elem_type(unwrap_pointer(tc.resolve_type(spread_id))) or {
 					Type(Unknown{})
 				}
-				mut can_alias := !layout_known || !info.params_known || param_idx >= info.params.len
+				mut can_alias := !info.params_known || param_idx >= info.params.len
 				for spread_param_idx in param_idx .. info.params.len {
 					if tc.opaque_call_copied_value_can_be_returned(elem_type,
-						tc.opaque_call_param_type(info, spread_param_idx, layout_known)) {
+						tc.opaque_call_param_type(info, spread_param_idx)) {
 						can_alias = true
 						break
 					}
@@ -17716,11 +17665,10 @@ fn (tc &TypeChecker) conservative_call_alias_arguments(call flat.Node, info Call
 				}
 				// A nonvariadic spread supplies all remaining parameters.
 				param_idx = info.params.len
-				layout_known = false
 				continue
 			}
 		}
-		param_type := tc.opaque_call_param_type(info, param_idx, layout_known)
+		param_type := tc.opaque_call_param_type(info, param_idx)
 		if tc.opaque_call_arg_can_be_returned(arg_id, param_type) {
 			sources << arg_id
 		}
@@ -17730,13 +17678,13 @@ fn (tc &TypeChecker) conservative_call_alias_arguments(call flat.Node, info Call
 	return sources
 }
 
-fn (tc &TypeChecker) opaque_call_param_type(info CallInfo, param_idx int, layout_known bool) Type {
+fn (tc &TypeChecker) opaque_call_param_type(info CallInfo, param_idx int) Type {
 	formal_idx := if info.is_variadic && info.params.len > 0 && param_idx >= info.params.len - 1 {
 		info.params.len - 1
 	} else {
 		param_idx
 	}
-	if !layout_known || !info.params_known || formal_idx >= info.params.len {
+	if !info.params_known || formal_idx >= info.params.len {
 		return Type(Unknown{})
 	}
 	return tc.call_arg_expected_type(info, formal_idx)

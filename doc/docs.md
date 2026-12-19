@@ -10713,8 +10713,8 @@ Runtime loops over slices such as `method.args[1..]` retain each parameter's `na
 Runtime dispatch can select calls with different arities using `method.args.len` or
 `method.params.len` guards, including guards combined with runtime conditions. In these branches,
 calls incompatible with the current method's arity are omitted. Compatible calls still enforce
-mutable parameter requirements. Methods with an implicit veb context accept an explicit context
-before their declared route arguments; that inserted context is absent from `method.args` metadata.
+mutable parameter requirements. A veb route handler's request context is an ordinary explicit
+parameter, so it appears in `method.args` metadata like every other parameter.
 
 ```v
 struct Test {
@@ -10938,6 +10938,14 @@ numbers: [1, 2, 3]
 2
 3
 ```
+
+An optional second argument applies an escaper to every interpolation:
+`$tmpl('path/to/template.html', veb.filter_html)` renders `@{value}` and `@value`
+through `veb.filter_html`. The escaper is a compile-time function reference (a
+plain name or a `module.name`), not a runtime expression; without it,
+interpolations are inserted unescaped. `$veb.html(...)` is the veb form of this:
+it uses `veb.filter_html` as its escaper and returns a `veb.Result`. The `%key`
+translation shorthand is expanded only by `$veb.html()`.
 
 See more [details](https://github.com/vlang/v/blob/master/vlib/v/TEMPLATES.md)
 

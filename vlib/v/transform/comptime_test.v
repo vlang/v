@@ -266,19 +266,15 @@ fn test_comptime_method_call_arity_allows_omitted_optional_args_and_ctx() {
 	tc.structs[flat.source_type_id('Context')] = []types.StructField{}
 	tc.interface_names[flat.source_type_id('IError')] = true
 	tc.interface_abstract_methods[flat.source_type_id('IError')] = ['msg']
-	tc.fn_implicit_veb_ctx['App.show'] = true
-	tc.fn_param_types['App.show'] = [
-		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
-		tc.parse_type(flat.source_type_id('mut Context')),
-	]
 	tc.params_structs[flat.source_type_id('RouteParams')] = true
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	base_method := MethodMeta{
 		name:        'show'
 		receiver:    flat.source_type_id('App')
 		module_name: 'main'
+		params:      [ParamMeta{ typ: flat.source_type_id('mut Context') }]
 	}
-	assert t.comptime_method_call_arity_matches(call_without_ctx, base_method)
+	assert !t.comptime_method_call_arity_matches(call_without_ctx, base_method)
 	assert t.comptime_method_call_arity_matches(call, base_method)
 	assert t.comptime_method_call_matches(call, base_method)
 	optional_method := MethodMeta{
@@ -308,7 +304,6 @@ fn test_comptime_method_call_arity_allows_omitted_optional_args_and_ctx() {
 		params: [ParamMeta{ typ: flat.source_type_string }]
 	}
 	assert t.comptime_method_call_arity_matches(call, string_method)
-	assert !t.comptime_method_call_matches(call, string_method)
 	route_method := MethodMeta{
 		...base_method
 		params: [ParamMeta{ typ: flat.source_type_string }]
@@ -324,10 +319,9 @@ fn test_comptime_method_call_arity_allows_omitted_optional_args_and_ctx() {
 		params: [ParamMeta{ typ: flat.source_type_id('!fn ()') }]
 	}
 	assert t.comptime_method_call_arity_matches(call, result_callback_method)
-	assert !t.comptime_method_call_matches(call, result_callback_method)
 }
 
-fn test_comptime_method_call_arity_distinguishes_mut_route_arg_from_ctx() {
+fn test_comptime_method_call_accepts_mut_route_arg() {
 	mut a := flat.FlatAst.new()
 	callee := a.add_node(flat.Node{
 		kind:  .ident
@@ -348,12 +342,6 @@ fn test_comptime_method_call_arity_distinguishes_mut_route_arg_from_ctx() {
 		children_count: 2
 	}
 	mut tc := types.TypeChecker.new(&a)
-	tc.fn_implicit_veb_ctx['App.update'] = true
-	tc.fn_param_types['App.update'] = [
-		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
-		tc.parse_type(flat.source_type_id('mut Context')),
-		tc.parse_type(flat.source_type_id('mut Item')),
-	]
 	mut t := new_transformer(mut a, &tc, map[string]bool{})
 	method := MethodMeta{
 		name:        'update'
@@ -365,56 +353,11 @@ fn test_comptime_method_call_arity_distinguishes_mut_route_arg_from_ctx() {
 	assert t.comptime_method_call_matches(call, method)
 }
 
-fn test_comptime_method_call_arity_binds_context_value_to_declared_interface() {
-	mut a := flat.FlatAst.new()
-	callee := a.add_node(flat.Node{
-		kind:  .ident
-		value: 'call'
-	})
-	ctx := a.add_node(flat.Node{
-		kind:  .ident
-		value: 'ctx'
-		typ:   flat.source_type_id('&main.Context')
-	})
-	children_start := a.children.len
-	a.children << callee
-	a.children << ctx
-	call := flat.Node{
-		kind:           .call
-		children_start: i32(children_start)
-		children_count: 2
-	}
-	mut tc := types.TypeChecker.new(&a)
-	tc.structs[flat.source_type_id('Context')] = []types.StructField{}
-	tc.interface_names[flat.source_type_id('RouteArg')] = true
-	tc.fn_implicit_veb_ctx['App.show'] = true
-	tc.fn_param_types['App.show'] = [
-		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
-		tc.parse_type(flat.source_type_id('mut Context')),
-		tc.parse_type(flat.source_type_id('RouteArg')),
-	]
-	mut t := new_transformer(mut a, &tc, map[string]bool{})
-	method := MethodMeta{
-		name:        'show'
-		receiver:    flat.source_type_id('App')
-		module_name: 'main'
-		params:      [ParamMeta{ typ: flat.source_type_id('RouteArg') }]
-	}
-	assert t.comptime_method_call_arity_matches(call, method)
-	assert t.comptime_method_call_matches(call, method)
-}
-
 fn test_comptime_method_call_matches_params_struct_fields() {
 	mut a := flat.FlatAst.new()
 	callee := a.add_node(flat.Node{
 		kind:  .ident
 		value: 'call'
-	})
-	ctx := a.add_node(flat.Node{
-		kind:   .ident
-		value:  'ctx'
-		typ:    flat.source_type_id('&Context')
-		is_mut: true
 	})
 	first_field := a.add_node(flat.Node{
 		kind:  .field_init
@@ -430,24 +373,22 @@ fn test_comptime_method_call_matches_params_struct_fields() {
 	})
 	children_start := a.children.len
 	a.children << callee
-	a.children << ctx
 	a.children << first_field
 	a.children << second_field
 	call := flat.Node{
 		kind:           .call
 		children_start: i32(children_start)
-		children_count: 4
+		children_count: 3
 	}
 	required_children_start := a.children.len
 	a.children << callee
-	a.children << ctx
 	a.children << first_field
 	a.children << second_field
 	a.children << third_field
 	call_with_required := flat.Node{
 		kind:           .call
 		children_start: i32(required_children_start)
-		children_count: 5
+		children_count: 4
 	}
 	mut tc := types.TypeChecker.new(&a)
 	tc.structs[flat.source_type_id('Context')] = []types.StructField{}
@@ -478,12 +419,6 @@ fn test_comptime_method_call_matches_params_struct_fields() {
 			name: 'c'
 			typ:  tc.parse_type(flat.source_type_int)
 		},
-	]
-	tc.fn_implicit_veb_ctx['App.configure'] = true
-	tc.fn_param_types['App.configure'] = [
-		types.Type(types.Struct{ name_id: flat.source_type_id('App') }),
-		tc.parse_type(flat.source_type_id('mut Context')),
-		tc.parse_type(flat.source_type_id('RouteParams')),
 	]
 	tc.params_structs[flat.source_type_id('RouteParams')] = true
 	tc.params_structs[flat.source_type_id('OtherParams')] = true
@@ -550,19 +485,10 @@ fn test_comptime_method_call_matches_params_struct_fields() {
 	}
 	assert t.comptime_method_call_arity_matches(call, method)
 	assert t.comptime_method_call_matches(call, method)
-	assert !t.comptime_method_call_matches(call, MethodMeta{
-		...method
-		params: [ParamMeta{ typ: flat.source_type_int }]
-	})
-	assert !t.comptime_method_call_matches(call, MethodMeta{
-		...method
-		params: [ParamMeta{ typ: flat.source_type_id('OtherParams') }]
-	})
 	required_method := MethodMeta{
 		...method
 		params: [ParamMeta{ typ: flat.source_type_id('RequiredParams') }]
 	}
-	assert !t.comptime_method_call_matches(call, required_method)
 	assert t.comptime_method_call_matches(call_with_required, required_method)
 }
 

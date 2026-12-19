@@ -118,8 +118,9 @@ mut:
 	cur_fn_generic_params        []string
 	inside_type_fn               bool
 	public_type_fn               bool
-	cur_veb_ctx_name             string // source-level name of the active veb request context
-	veb_tmpl_counter             int    // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	cur_veb_ctx_name             string         // source-level name of the active veb request context
+	veb_tmpl_counter             int            // monotonic id for unique `$veb.html`/`$tmpl` builder var names
+	veb_template_escapers        map[int]string // escaper function reference per `.veb_template` node id
 	has_veb_template             bool
 	generated_template_sources   []GeneratedTemplateSource
 	typed_template_names         map[string]string // typed-template key -> generated fn name, per file
@@ -395,6 +396,7 @@ pub fn Parser.new(prefs &pref.Preferences) &Parser {
 		file_method_names:              map[string]bool{}
 		local_binding_counts:           map[string]int{}
 		global_names:                   map[string]bool{}
+		veb_template_escapers:          map[int]string{}
 		active_lambda_param_counts:     map[string]int{}
 		unsupported_inline_asm_guards:  map[int]bool{}
 		sql_query_data_aliases:         map[string]bool{}

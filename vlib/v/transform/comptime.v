@@ -2485,8 +2485,7 @@ fn (t &Transformer) comptime_method_call_arity_matches(node Node, method MethodM
 	args, has_spread := t.logical_call_arg_ids(node)
 	if has_spread { return true }
 	actual_count := args.len
-	hidden_ctx_count := if t.method_has_implicit_veb_ctx(method) { 1 } else { 0 }
-	max_count := method.params.len + hidden_ctx_count
+	max_count := method.params.len
 	min_count := t.comptime_method_min_required_arg_count(method)
 	if actual_count < min_count { return false }
 	return (method.params.len > 0 && has_shape(method.params[method.params.len - 1].typ, .variadic))
@@ -2494,88 +2493,7 @@ fn (t &Transformer) comptime_method_call_arity_matches(node Node, method MethodM
 }
 
 fn (mut t Transformer) comptime_method_call_matches(node Node, method MethodMeta) bool {
-	if !t.comptime_method_call_arity_matches(node, method) { return false }
-	if !t.method_has_implicit_veb_ctx(method) { return true }
-	args, has_spread := t.logical_call_arg_ids(node)
-	if has_spread { return true }
-	// Match the checker's omission rule first: while the call does not exceed the
-	// declared route arity, its first argument belongs to the first route param.
-	ctx_omitted := args.len <= method.params.len
-	if t.comptime_method_call_args_match_with_ctx(node, args, method, !ctx_omitted) { return true }
-	// An explicit ctx can still be followed only by omittable route params. This
-	// is the second valid interpretation of an otherwise incompatible omitted-ctx
-	// binding, not a type-based override of the checker's arity decision.
-	return ctx_omitted && t.comptime_method_call_args_match_with_ctx(node, args, method, true)
-}
-
-fn (mut t Transformer) comptime_method_call_args_match_with_ctx(node Node, args []NodeId, method MethodMeta, explicit_ctx bool) bool {
-	mut route_start := 0
-	if explicit_ctx {
-		if args.len == 0 || !t.comptime_method_call_arg_matches_hidden_veb_ctx(args[0], method) {
-			return false
-		}
-		route_start = 1
-	}
-	route_count := args.len - route_start
-	min_count := t.comptime_method_min_required_arg_count(method)
-	is_variadic := method.params.len > 0
-		&& has_shape(method.params[method.params.len - 1].typ, .variadic)
-	if route_count < min_count || (!is_variadic && route_count > method.params.len) { return false }
-	for route_idx in 0 .. route_count {
-		param_idx := if route_idx < method.params.len { route_idx } else { method.params.len - 1 }
-		if param_idx < 0 { continue }
-		param := method.params[param_idx]
-		decl_module := if param.module_name.len > 0 {
-			param.module_name
-		} else {
-			method.module_name
-		}
-		mut expected := param.typ
-		if is_variadic && param_idx == method.params.len - 1 && has_shape(expected, .variadic) {
-			expected = raw_base(expected)
-		}
-		expected = t.qualify_generic_arg_for_decl_module(expected, decl_module)
-		arg_id := args[route_start + route_idx]
-		if t.a.node(arg_id).kind == .field_init {
-			if !t.comptime_method_field_group_matches(node, arg_id, expected) { return false }
-			continue
-		}
-		mut actual := t.specialized_expr_type_name(arg_id)
-		if actual == flat.source_type_unknown {
-			actual = t.a.node(arg_id).typ
-		}
-		if decl_module in ['', 'main'] {
-			expected = type_text_without_main_locks(expected)
-			actual = type_text_without_main_locks(actual)
-		}
-		if !t.resolved_receiver_arg_compatible(arg_id, actual, expected) { return false }
-	}
-	return true
-}
-
-fn (mut t Transformer) comptime_method_field_group_matches(node Node, first_field_id NodeId, expected_id u32) bool {
-	struct_type := t.params_struct_type_name(expected_id) or {
-		t.struct_arg_type_name(expected_id) or { return false }
-	}
-
-	mut field_start := -1
-	for i in 1 .. node.children_count {
-		if t.child(node, i) == first_field_id {
-			field_start = i
-			break
-		}
-	}
-	return field_start >= 0 && t.specialized_struct_field_args_match(node, field_start, struct_type, false)
-}
-
-fn (t &Transformer) comptime_method_call_arg_matches_hidden_veb_ctx(arg_id NodeId, method MethodMeta) bool {
-	receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
-	if receiver_name.len == 0 { return false }
-	params := t.implicit_veb_call_param_types('${receiver_name}.${method.name}') or {
-		return false
-	}
-	// Method ABI parameters start with the receiver, followed by the inserted ctx.
-	return params.len >= 2 && t.call_arg_matches_abi_type(arg_id, params[1], method.module_name)
+	return t.comptime_method_call_arity_matches(node, method)
 }
 
 fn (t &Transformer) comptime_method_min_required_arg_count(method MethodMeta) int {
@@ -2603,19 +2521,6 @@ fn (t &Transformer) comptime_method_min_required_arg_count(method MethodMeta) in
 		break
 	}
 	return count
-}
-
-// method_has_implicit_veb_ctx reports whether `method` is a veb route handler that
-// declares no `ctx` parameter and therefore had one inserted into its signature.
-fn (t &Transformer) method_has_implicit_veb_ctx(method MethodMeta) bool {
-	if isnil(t.tc) || t.tc.fn_implicit_veb_ctx.len == 0 || method.name.len == 0 { return false }
-	receiver_name := source_type_name(comptime_method_receiver_name(method.receiver, method.module_name))
-	if receiver_name.len == 0 { return false }
-	key := '${receiver_name}.${method.name}'
-	for name in [key, c_name(key)] {
-		if t.tc.fn_implicit_veb_ctx[name] { return true }
-	}
-	return false
 }
 
 fn (mut t Transformer) clone_method_subst_scoped(id NodeId, var_name string, method MethodMeta, inner_vars []string) ?NodeId {
@@ -3017,8 +2922,7 @@ fn (mut t Transformer) clone_method_subst_children_with_value(node Node, var_nam
 	}
 	start := t.a.children.len
 	t.a.children << children
-	if node.kind == .call && children.len > 1 && method.params.len > 0
-		&& !t.method_has_implicit_veb_ctx(method) {
+	if node.kind == .call && children.len > 1 && method.params.len > 0 {
 		callee := t.a.node(children[0])
 		if callee.kind == .selector && comptime_method_selector_marker in callee.generic_params() {
 			if embedded_ctx := t.transform_comptime_method_embedded_arg(children[1],
