@@ -7982,7 +7982,8 @@ fn (mut tc TypeChecker) ownership_prescan_expr_for_owned_calls(id flat.NodeId, m
 			return owned || (tc.autofree_mode && tc.ownership_fresh_string_conditional(id))
 		}
 		.match_stmt {
-			return tc.ownership_prescan_match_expr_for_owned_calls(node, mut owned_locals, mut local_types)
+			owned := tc.ownership_prescan_match_expr_for_owned_calls(node, mut owned_locals, mut local_types)
+			return owned || (tc.autofree_mode && tc.ownership_fresh_string_conditional(id))
 		}
 		.or_expr {
 			return tc.ownership_prescan_or_expr_for_owned_calls(node, mut owned_locals, mut local_types)
@@ -17751,9 +17752,30 @@ fn (tc &TypeChecker) ownership_fresh_string_conditional(id flat.NodeId) bool {
 		if tc.a.node(source_id).kind != .call { return false }
 		return tc.ownership_fn_returns_fresh_string(tc.ownership_call_name(source_id))
 	}
+	if node.kind == .match_stmt {
+		return tc.ownership_fresh_string_match(node)
+	}
 	if node.kind != .if_expr || node.children_count < 3 { return false }
 	return tc.ownership_fresh_string_branch(tc.a.child(node, 1))
 		&& tc.ownership_fresh_string_branch(tc.a.child(node, 2))
+}
+
+// ownership_fresh_string_match reports a `match` expression whose every branch
+// yields an allocation or a literal. A `match` that is a value must be
+// exhaustive, so each input has one of those values.
+fn (tc &TypeChecker) ownership_fresh_string_match(node flat.Node) bool {
+	if node.children_count < 2 { return false }
+	for i in 1 .. node.children_count {
+		branch_id := tc.a.child(&node, i)
+		if !tc.valid_node_id(branch_id) { return false }
+		branch := tc.a.nodes[int(branch_id)]
+		if branch.kind != .match_branch { return false }
+		tail_id := tc.branch_tail_expr_id(branch_id)
+		if !tc.valid_node_id(tail_id) || !tc.ownership_fresh_string_branch(tail_id) {
+			return false
+		}
+	}
+	return true
 }
 
 fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
@@ -17767,7 +17789,7 @@ fn (tc &TypeChecker) ownership_fresh_string_branch(id flat.NodeId) bool {
 			return node.children_count > 0
 				&& tc.ownership_fresh_string_branch(tc.a.child(node, node.children_count - 1))
 		}
-		.if_expr { return tc.ownership_fresh_string_conditional(clean_id) }
+		.if_expr, .match_stmt { return tc.ownership_fresh_string_conditional(clean_id) }
 		.call {
 			return tc.ownership_type_is_string(tc.resolve_type(clean_id))
 				&& tc.ownership_expr_creates_owned_value(clean_id)
