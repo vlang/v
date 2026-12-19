@@ -111,10 +111,9 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 				}
 				return ''
 			}
-			if owner.starts_with('&') {
-				return g.failure(callee, 'unsupported method receiver')
-			}
-			target = '${owner}.${callee.value}'
+			// A method through a reference names the struct's method; the call
+			// dereferences the receiver for a value receiver.
+			target = '${owner.trim_left('&')}.${callee.value}'
 			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind != .ident || callee.children_count != 0 {
 			return g.failure(node, 'unsupported indirect call')
@@ -208,6 +207,13 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		// the returned snapshot or any caller binding in this subset.
 		if g.a.node(id).kind != .defer_stmt { g.statement(id, mut state)! }
 	}
+	// A void body, or a `!`/`?` body without a payload, can also end without
+	// `return`; that path exits too, successfully for a fallible function.
+	if function.result_type == .void && function.return_bindings.len == 0
+		&& state.path != 'false' {
+		present := if function.return_mode != '' { 'true' } else { '' }
+		g.capture_inline_exit(state.path, Value{ typ: .void, present: present })
+	}
 	state.path = g.inline_exit.path
 	return g.inline_exit.value
 }
@@ -224,6 +230,8 @@ fn (mut g Generator) capture_inline_exit(path string, value Value) {
 			payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
 			Value{ ...payload, present: present.term }
 		}
+	} else if value.typ == .void {
+		value
 	} else if value.typ == .record {
 		g.merge_record(path, value, previous.value)
 	} else {

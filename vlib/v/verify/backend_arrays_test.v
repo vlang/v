@@ -45,6 +45,20 @@ fn kept() i8 {
 	assert other.values[1] == 5
 	return r.values[0]
 }
+fn forward(out &i8) { C.fill_lanes(out, 4) }
+fn forwarded() i8 {
+	mut r := Mask{}
+	r.values[1] = 5
+	forward(&r.values[0])
+	assert r.values[1] == 5
+	return r.values[0]
+}
+fn forwarded_local() i8 {
+	mut x := i8(5)
+	forward(&x)
+	assert x == 5
+	return x
+}
 fn out_of_bounds(i int) {
 	mut r := Mask{}
 	r.values[i] = 1
@@ -78,9 +92,12 @@ fn test_backend_addresses_field_elements_and_float_arrays() ! {
 	}
 	for name, expected in {
 		// C may write anywhere in the struct whose field address it received.
-		'filled':        Status.disproved
-		'kept':          Status.proved
-		'out_of_bounds': Status.disproved
+		'filled':          Status.disproved
+		// An immutable V reference can still reach C code that writes it.
+		'forwarded':       Status.disproved
+		'forwarded_local': Status.disproved
+		'kept':            Status.proved
+		'out_of_bounds':   Status.disproved
 	} {
 		kind_of_goal := if name == 'out_of_bounds' { 'element index' } else { 'assertion' }
 		goals := program.obligations.filter(it.function_name == name
