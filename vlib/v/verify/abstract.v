@@ -309,3 +309,28 @@ fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
 	binding := state.bindings[node.value] or { return none }
 	return if binding.value.typ == .opaque { binding.value } else { none }
 }
+
+// operator_overload translates an operator on two structs of the same type as
+// an abstract call to its overload, such as `fn (a V) + (b V) V`. V derives
+// `!=` from `==` and `>`, `<=` and `>=` from `<`; the fresh Boolean result
+// covers the negated and swapped forms too. Both operands are already checked.
+fn (mut g Generator) operator_overload(node &flat.Node, op flat.Op, left Value, mut state State) !Value {
+	symbol := match op {
+		.plus { '+' }
+		.minus { '-' }
+		.mul { '*' }
+		.div { '/' }
+		.mod { '%' }
+		.eq, .ne { '==' }
+		.lt, .gt, .le, .ge { '<' }
+		else { return g.failure(node, 'unsupported struct operator `${op}`') }
+	}
+	name := '${left.record_name}.${symbol}'
+	signature := g.signatures[name] or {
+		return g.failure(node, 'struct operator `${symbol}` has no overload')
+	}
+	if signature.ambiguous || signature.parameters.len != 2 {
+		return g.failure(node, 'struct operator `${symbol}` cannot be abstracted')
+	}
+	return g.abstract_value(node, name, signature.result, mut state)
+}

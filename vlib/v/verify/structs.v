@@ -14,6 +14,7 @@ struct StructField {
 	fixed_length int = -1
 	type_text    string
 	module_name  string
+	enum_name    string
 }
 
 // RecordLeaf is one stored component of a record value: a scalar or fixed
@@ -36,6 +37,10 @@ fn (mut g Generator) collect_structs(strict bool, attributes map[int][]string) !
 		file := g.a.node(flat.NodeId(raw))
 		for id in g.a.children_of(file) {
 			node := g.a.node(id)
+			if node.kind == .enum_decl {
+				g.collect_enum(node, qualified_function(g.modules[file.value], node.value))
+				continue
+			}
 			if node.kind !in [.struct_decl, .interface_decl] { continue }
 			name := qualified_function(g.modules[file.value], node.value)
 			if name in seen || attributes[int(id)].any(attribute_name(it) !in neutral_struct_attributes) {
@@ -231,6 +236,7 @@ fn (g &Generator) struct_fields(node &flat.Node) !map[string]StructField {
 		fields[field.value] = StructField{
 			typ:          typ
 			is_mut:       flags.contains('m')
+			enum_name:    g.enum_key(field, field.typ_text())
 			default_term: default_term
 		}
 	}
@@ -297,7 +303,7 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		if field.typ == .opaque {
 			return g.failure(init, 'field `${init.value}` has a type outside the verification model')
 		}
-		value := g.expression(g.a.child(init, 0), mut state)!
+		value := g.expecting_enum(g.a.child(init, 0), field.enum_name, mut state)!
 		g.set_field(init, mut fields, init.value, field, value)!
 		initialized[init.value] = true
 	}
@@ -333,7 +339,7 @@ fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {
 			length:       '(_ bv${field.fixed_length} ${g.word_bits})'
 		}
 	}
-	return Value{ typ: field.typ, term: owner.fields[node.value] }
+	return Value{ typ: field.typ, term: owner.fields[node.value], enum_name: field.enum_name }
 }
 
 // field_owner returns the binding name of the mutable local struct that owns

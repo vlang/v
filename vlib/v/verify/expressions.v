@@ -124,8 +124,20 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 				return g.failure(node, 'unsupported binary expression')
 			}
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+				left_node := g.a.child_node(node, 0)
+				right_node := g.a.child_node(node, 1)
+				if left_node.kind == .enum_val && right_node.kind != .enum_val {
+					// A `.member` has no effects, so the other side can go first.
+					right := g.size_or_value(g.a.child(node, 1), mut state)!
+					left := g.enum_member(left_node, right.enum_name)!
+					return g.binary(node, node.op, left, right, mut state)
+				}
 				left := g.size_or_value(g.a.child(node, 0), mut state)!
-				right := g.size_or_value(g.a.child(node, 1), mut state)!
+				right := if right_node.kind == .enum_val {
+					g.enum_member(right_node, left.enum_name)!
+				} else {
+					g.size_or_value(g.a.child(node, 1), mut state)!
+				}
 				return g.binary(node, node.op, left, right, mut state)
 			}
 			left := g.expression(g.a.child(node, 0), mut state)!
@@ -149,7 +161,11 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
 			target := g.scalar(node, node.value_text())!
-			return g.cast(node, g.a.child(node, 0), target, mut state)
+			value := g.cast(node, g.a.child(node, 0), target, mut state)!
+			return Value{
+				...value
+				enum_name: g.enum_key(node, node.value_text())
+			}
 		}
 		.call {
 			callee := g.a.child_node(node, 0)
@@ -161,7 +177,10 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 		}
 		.if_expr { return g.if_value(node, mut state) }
 		.match_stmt { return g.scalar_match(node, true, mut state) }
-		.selector { return g.selector(node, mut state) }
+		.selector {
+			if value := g.qualified_enum_member(node, state) { return value }
+			return g.selector(node, mut state)
+		}
 		.struct_init { return g.struct_literal(node, mut state) }
 		.or_expr { return g.handle_outcome(node, mut state) }
 		.map_init { return g.map_literal(node, mut state) }
@@ -176,6 +195,14 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			return g.failure(node, 'unsupported postfix expression')
 		}
 		.string_literal { return g.string_literal(node) }
+		.enum_val { return g.enum_member(node, g.expected_enum) }
+		.string_interp { return g.string_interpolation(node, mut state) }
+		.block {
+			if node.value == 'unsafe' && node.children_count > 0 {
+				return g.unsafe_value(node, mut state)
+			}
+			return g.failure(node, 'unsupported verification expression `block`')
+		}
 		.char_literal { return g.rune_literal(node) }
 		else {
 			return g.failure(node, 'unsupported verification expression `${node.kind}`')
@@ -279,6 +306,10 @@ fn (mut g Generator) binary(node &flat.Node, op flat.Op, left_value Value, right
 	}
 	if left.typ == .text && right.typ == .text {
 		return g.string_operation(node, op, left, right, mut state)
+	}
+	if left.typ == .record && right.typ == .record && left.record_name == right.record_name
+		&& left.interface_name == '' && right.interface_name == '' {
+		return g.operator_overload(node, op, left, mut state)
 	}
 	if !(left.typ.is_scalar() || left.typ.is_float()) || !(right.typ.is_scalar()
 		|| right.typ.is_float()) {

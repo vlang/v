@@ -50,7 +50,12 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
 	}
-	return Parameter{ node: node_id, name: node.value, typ: g.scalar(node, name)! }
+	return Parameter{
+		node:      node_id
+		name:      node.value
+		typ:       g.scalar(node, name)!
+		enum_name: g.enum_key(node, name)
+	}
 }
 
 fn (g &Generator) array_sort(element Scalar) string {
@@ -76,7 +81,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
-		return Value{ term: symbol, typ: parameter.typ }
+		return Value{ term: symbol, typ: parameter.typ, enum_name: parameter.enum_name }
 	}
 	g.uses_arrays = true
 	if parameter.element_type.is_float() { g.uses_floats = true }
