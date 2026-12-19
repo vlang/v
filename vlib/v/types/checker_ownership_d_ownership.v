@@ -3276,12 +3276,49 @@ fn (tc &TypeChecker) ownership_collect_drop_type_names(typ Type, mut names []u32
 	}
 }
 
-// ownership_check_must_consume_local reports a declared local that is still owned when it
-// leaves scope. A conditionally moved value keeps its owned_vars entry (see
-// ownership_merge_branch_moved), so moved_vars is deliberately not consulted: on the path
-// where it was not moved, the value would be dropped implicitly.
+// ownership_param_owns_storage reports whether `name` is a by-value parameter that the
+// callee genuinely owns: a value parameter (not a `mut`, `&` or `shared` alias) whose type
+// has a destructor target, so leaving it owned at the function exit would drop it
+// implicitly. Captures and shared parameters alias storage of the caller or of the
+// enclosing function, not of the callee, and a `drop` method's receiver is destroyed by
+// that method.
+fn (tc &TypeChecker) ownership_param_owns_storage(name string, type_name u32) bool {
+	if name !in tc.fn_context.value_param_owners {
+		return false
+	}
+	if name in tc.fn_context.shared_owners {
+		return false
+	}
+	if tc.ownership_param_is_drop_receiver(name) {
+		return false
+	}
+	if _ := tc.ownership_owned_storage_drop_target(type_name, false) {
+		return true
+	}
+	return false
+}
+
+// ownership_param_is_drop_receiver reports whether `name` is the receiver of the
+// current `drop` method, which consumes the value by destroying it.
+fn (tc &TypeChecker) ownership_param_is_drop_receiver(name string) bool {
+	if !tc.valid_node_id(flat.NodeId(tc.cur_fn_node_id)) {
+		return false
+	}
+	node := tc.a.nodes[tc.cur_fn_node_id]
+	if node.children_count == 0 || node.value.all_after_last('.') != 'drop' {
+		return false
+	}
+	receiver := tc.a.child_node(&node, 0)
+	return receiver.kind == .param && receiver.op == .dot && receiver.value == name
+}
+
+// ownership_check_must_consume_local reports a value of a `MustConsume` type that is
+// still owned when it leaves scope: a declared local, or a by-value parameter that the
+// callee owns (see ownership_param_owns_storage). A conditionally moved value keeps its
+// owned_vars entry (see ownership_merge_branch_moved), so moved_vars is deliberately not
+// consulted: on the path where it was not moved, the value would be dropped implicitly.
 fn (mut tc TypeChecker) ownership_check_must_consume_local(name string, declared_local bool) {
-	if !declared_local || tc.autofree_mode || tc.ownership_checks_suppressed() {
+	if tc.autofree_mode || tc.ownership_checks_suppressed() {
 		return
 	}
 	if name == '' || name.contains('.') || name.contains('[') {
@@ -3294,6 +3331,9 @@ fn (mut tc TypeChecker) ownership_check_must_consume_local(name string, declared
 	}
 	type_name := st.owned_var_types.type_id(name) or { return }
 	if !tc.ownership_type_is_must_consume(type_name) {
+		return
+	}
+	if !declared_local && !tc.ownership_param_owns_storage(name, type_name) {
 		return
 	}
 	key := '${st.cur_fn}\x01${name}'

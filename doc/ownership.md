@@ -439,8 +439,13 @@ fn main() {
 ```
 
 A value that is only conditionally consumed is still owned on the path where it was not,
-so it is reported as well. The check applies to declared locals; function parameters are
-not checked in this version.
+so it is reported as well. The check applies to declared locals and to by-value
+parameters, including value receivers, that the callee owns: a parameter whose type has
+destructor work at function exit, such as an explicit `drop()` method or a field that
+requires one. `mut`, `&` and `shared` parameters alias storage that belongs to the caller
+or to the enclosing function, so they are not checked, and neither is a parameter of a
+type that the callee would not destroy. A `drop()` method's own receiver is not checked
+either, since that method consumes the value by destroying it.
 
 ### Explicit lifetimes
 

@@ -2958,6 +2958,83 @@ fn run(cond bool) {
 	assert fail_conditional.output.contains('unconsumed value `handle`'), fail_conditional.output
 }
 
+fn test_ownership_must_consume_parameter() {
+	v_bin := ownership_compiler
+
+	ok_param := run_ownership_check(v_bin, 'must_consume_param_ok', '
+interface Drop {
+mut:
+	drop()
+}
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut resource Resource) drop() {
+	println(resource.id)
+}
+
+struct Handle implements MustConsume {
+	resource Resource
+}
+
+fn forward(handle Handle) Handle {
+	return handle
+}
+
+fn borrow(handle &Handle) {
+	println(handle.resource.id)
+}
+
+fn mborrow(mut handle Handle) {
+	println(handle.resource.id)
+}
+
+fn borrows_only() Handle {
+	mut handle := Handle{resource: Resource{id: 1}}
+	borrow(handle)
+	mborrow(mut handle)
+	return handle
+}
+
+fn main() {
+	_ := forward(forward(Handle{resource: Resource{id: 2}}))
+	_ := borrows_only()
+}
+')
+	assert ok_param.exit_code == 0, ok_param.output
+
+	fail_param := run_ownership_check(v_bin, 'must_consume_param_leak', '
+interface Drop {
+mut:
+	drop()
+}
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut resource Resource) drop() {
+	println(resource.id)
+}
+
+struct Handle implements MustConsume {
+	resource Resource
+}
+
+fn leak(handle Handle) {
+	println(handle.resource.id)
+}
+
+fn main() {
+	leak(Handle{resource: Resource{id: 3}})
+}
+')
+	assert fail_param.exit_code != 0
+	assert fail_param.output.contains('unconsumed value `handle` of type `Handle`; types implementing `MustConsume` must be consumed before they leave scope'), fail_param.output
+}
+
 fn test_autofree_literal_only_program_keeps_ierror_destructors() {
 	v_bin := ownership_compiler
 	ok_multi := run_autofree_check(v_bin, 'literal_only_mixed_output', "
