@@ -67,11 +67,14 @@ on the host's resolver configuration and can contain more than one address.
 ## TLS trust stores
 
 TLS clients that do not receive an explicit CA bundle use the operating system
-trust store: `SSL_CERT_FILE` when set, otherwise the well-known bundle paths on
-Unix-like systems. An existing but empty or unreadable store is an error; it is
-never replaced with public roots. An explicitly configured CA bundle always
-replaces the default store, and a bundle containing any unparseable certificate
-is rejected rather than partially trusted.
+trust store: `SSL_CERT_FILE` when set, then `SSL_CERT_DIR` (a platform-separated
+list of OpenSSL `c_rehash`-style directories), otherwise the well-known bundle
+paths on Unix-like systems. An existing but empty or unreadable store is an
+error; it is never replaced with public roots. An explicitly configured CA
+bundle always replaces the default store, and a bundle containing any
+unparseable certificate is rejected rather than partially trusted.
+`default_ca_store()` returns a `CaTrustStore` whose `description()` names the
+selected source for diagnostics.
 
 Applications that need roots on a system with no trust store can opt in to the
 embedded Mozilla snapshot. Only binaries that import this module contain the
