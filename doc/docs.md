@@ -3277,6 +3277,10 @@ When iterating a reference to a map (`for key, value in &m`), values with ordina
 are pointers to their entries. Assigning one to another variable preserves its reference to the
 same entry. If the map element is already a pointer or an optional, the loop value keeps that
 element type instead.
+
+On the C backend, a mutable optional loop value obtained through a local map
+reference is a copy. Assigning to the loop value updates the copy. Iterate over
+the map value itself to replace the stored option.
 A pointer to a nested array or map remains a reference container when iterated again,
 including through parentheses or a closure capture.
 Fixed-array map values also refer to their entry storage, so changes through the reference update
