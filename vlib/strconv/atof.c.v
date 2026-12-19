@@ -456,18 +456,50 @@ fn converter(mut pn PrepNumber) u64 {
 	return result
 }
 
-// mul_decimal multiplies the big-endian decimal digits in place by m.
-fn mul_decimal(mut dec []u8, m u8) {
-	mut carry := u32(0)
-	for i := dec.len - 1; i >= 0; i-- {
-		v := u32(dec[i]) * m + carry
-		dec[i] = u8(v % 10)
-		carry = v / 10
+// exact_max_digits bounds the significant digits kept from the input for the exact
+// rounding check. An f64 rounding midpoint has at most 768 significant digits, so
+// digits past this bound only tell whether the input is above the kept prefix.
+const exact_max_digits = 800
+
+// pow5_13 and pow2_29 are the largest powers of 5 and 2 below 2^31; multiplying by
+// them instead of by 5 or 2 keeps the midpoint computation to a few dozen passes.
+const pow5_13 = u64(1220703125)
+const pow2_29 = u64(536870912)
+const limb_base = u64(1_000_000_000)
+
+// mul_limbs multiplies the little-endian base 1e9 number in place by m < 2^31.
+fn mul_limbs(mut limbs []u32, m u64) {
+	mut carry := u64(0)
+	for i in 0 .. limbs.len {
+		v := u64(limbs[i]) * m + carry
+		limbs[i] = u32(v % limb_base)
+		carry = v / limb_base
 	}
 	for carry > 0 {
-		dec.insert(0, u8(carry % 10))
-		carry /= 10
+		limbs << u32(carry % limb_base)
+		carry /= limb_base
 	}
+}
+
+// limbs_to_digits returns the big-endian decimal digits, without leading zeros,
+// of the little-endian base 1e9 number in limbs.
+fn limbs_to_digits(limbs []u32) []u8 {
+	mut out := []u8{cap: limbs.len * 9}
+	mut tmp := [9]u8{}
+	for li := limbs.len - 1; li >= 0; li-- {
+		mut v := limbs[li]
+		for k := 8; k >= 0; k-- {
+			tmp[k] = u8(v % 10)
+			v /= 10
+		}
+		for k in 0 .. 9 {
+			if out.len == 0 && tmp[k] == 0 {
+				continue
+			}
+			out << tmp[k]
+		}
+	}
+	return out
 }
 
 // cmp_decimal compares two non-negative decimal numbers, each given as
@@ -489,13 +521,17 @@ fn cmp_decimal(d1 []u8, e1 int, d2 []u8, e2 int) int {
 	return 0
 }
 
-// exact_decimal returns the significant digits of the number in s[..end], in
-// big-endian order and without leading zeros, and the power of ten exponent:
-// the number is digits * 10^exponent. s[..end] is a number accepted by parser.
-fn exact_decimal(s string, end int) ([]u8, int) {
-	mut dec := []u8{cap: end}
+// exact_decimal returns up to exact_max_digits significant digits of the number
+// in s[..end], in big-endian order and without leading zeros, the power of ten
+// exponent, so that the kept prefix is digits * 10^exponent, and whether a
+// nonzero digit was dropped after the prefix. s[..end] is a number accepted by
+// parser.
+fn exact_decimal(s string, end int) ([]u8, int, bool) {
+	mut dec := []u8{cap: if end < exact_max_digits { end } else { exact_max_digits }}
 	mut exponent := 0
 	mut frac_digits := 0
+	mut dropped_int_digits := 0
+	mut truncated := false
 	mut i := 0
 	if s[0] == `+` || s[0] == `-` {
 		i++
@@ -515,9 +551,24 @@ fn exact_decimal(s string, end int) ([]u8, int) {
 		if !c.is_digit() {
 			break
 		}
-		dec << (c - c_zero)
-		if in_fraction {
-			frac_digits++
+		d := c - c_zero
+		if dec.len == 0 && d == 0 {
+			// A leading zero: only its position matters.
+			if in_fraction {
+				frac_digits++
+			}
+		} else if dec.len < exact_max_digits {
+			dec << d
+			if in_fraction {
+				frac_digits++
+			}
+		} else {
+			if !in_fraction {
+				dropped_int_digits++
+			}
+			if d != 0 {
+				truncated = true
+			}
 		}
 		i++
 	}
@@ -546,11 +597,7 @@ fn exact_decimal(s string, end int) ([]u8, int) {
 			exponent = -exponent
 		}
 	}
-	mut first := 0
-	for first < dec.len && dec[first] == 0 {
-		first++
-	}
-	return dec[first..], exponent - frac_digits
+	return dec, exponent - frac_digits + dropped_int_digits, truncated
 }
 
 // exact_round corrects the magnitude bits, rounded from the first 18 digits
@@ -568,24 +615,40 @@ fn exact_round(s string, end int, bits u64) u64 {
 	}
 	odd = odd * 2 + 1
 	binexp--
-	mut mid_digits := []u8{cap: 800}
-	for d in odd.str() {
-		mid_digits << (d - c_zero)
+	// The midpoint as a little-endian base 1e9 integer: odd * 2^binexp, or
+	// odd * 5^-binexp * 10^binexp for a negative binexp. It has at most 86 limbs.
+	mut limbs := []u32{cap: 88}
+	for odd > 0 {
+		limbs << u32(odd % limb_base)
+		odd /= limb_base
 	}
 	mut mid_exp := 0
-	if binexp >= 0 {
-		for _ in 0 .. binexp {
-			mul_decimal(mut mid_digits, 2)
-		}
-	} else {
-		n := -binexp
+	mut n := if binexp >= 0 { binexp } else { -binexp }
+	big_factor := if binexp >= 0 { pow2_29 } else { pow5_13 }
+	big_step := if binexp >= 0 { 29 } else { 13 }
+	small_factor := if binexp >= 0 { u64(2) } else { u64(5) }
+	for n >= big_step {
+		mul_limbs(mut limbs, big_factor)
+		n -= big_step
+	}
+	if n > 0 {
+		mut m := u64(1)
 		for _ in 0 .. n {
-			mul_decimal(mut mid_digits, 5)
+			m *= small_factor
 		}
+		mul_limbs(mut limbs, m)
+	}
+	if binexp < 0 {
 		mid_exp = binexp
 	}
-	dec_digits, dec_exp := exact_decimal(s, end)
-	match cmp_decimal(dec_digits, dec_exp, mid_digits, mid_exp) {
+	mid_digits := limbs_to_digits(limbs)
+	dec_digits, dec_exp, truncated := exact_decimal(s, end)
+	mut cmp := cmp_decimal(dec_digits, dec_exp, mid_digits, mid_exp)
+	if cmp == 0 && truncated {
+		// The kept prefix equals the midpoint and a dropped digit is nonzero.
+		cmp = 1
+	}
+	match cmp {
 		-1 {
 			return bits
 		}
