@@ -6,6 +6,7 @@ fn test_rope_empty_state_and_errors() ! {
 	assert rope.is_empty()
 	assert rope.to_string() == ''
 	rope.append('')
+	rope.insert(0, '')!
 	assert rope.is_empty()
 
 	if _ := rope.insert(-1, 'x') {
