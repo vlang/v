@@ -831,7 +831,7 @@ enum TestArrayMetadataName {
 struct TestArrayDefaults {
 	arg   []TestArrayMetadataName
 	nums  []int    = [-2, 0x10]
-	names []string = ['a,b', 'c']
+	names []string = ['a,b', 'c', r'${raw}']
 	count int      = 1
 }
 
@@ -847,7 +847,7 @@ fn test_attribute_array_defaults_and_metadata_like_members() {
 	$for attr in test_array_defaults_fn.attributes {
 		$if attr is TestArrayDefaults {
 			assert attr.nums == [-2, 16]
-			assert attr.names == ['a,b', 'c']
+			assert attr.names == ['a,b', 'c', r'${raw}']
 			assert attr.total() == 19
 			$if .typ in attr.arg && TestArrayMetadataName.typ in attr.arg {
 				$if .unaliased_typ in attr.arg && TestArrayMetadataName.unaliased_typ in attr.arg {

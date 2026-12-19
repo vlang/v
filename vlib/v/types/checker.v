@@ -19319,7 +19319,10 @@ fn (tc &TypeChecker) attribute_schema_default_raw(field AttributeSchemaField, de
 					&& tc.a.child_node(child, 0).kind == .int_literal {
 					values << '-' + tc.a.child_node(child, 0).value
 				} else {
-					values << tc.attribute_schema_default_raw(elem, id, module)?
+					raw := tc.attribute_schema_default_raw(elem, id, module)?
+					// Scalar string defaults are already decoded. Escape dollar
+					// signs when quoting them again for the array scanner.
+					values << if raw.starts_with("'") { raw.replace(r'$', r'\$') } else { raw }
 				}
 			}
 			return '[' + values.join(', ') + ']'
