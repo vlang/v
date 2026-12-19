@@ -1,0 +1,7 @@
+vlib/v/checker/tests/sendable_reassigned_closure_err.vv:14:10: error: spawned closure capture `p` of type `Parcel[&int]` is not sendable: field `value` of `Parcel[&int]` is not sendable: reference `&int` is not sendable (pointers cannot be transferred)
+   12 |         return 0
+   13 |     }
+   14 |     f = fn [p] () int {
+      |             ^
+   15 |         return *p.value
+   16 |     }
