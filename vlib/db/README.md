@@ -81,8 +81,9 @@ remain usable until released, when they are closed. Acquisition errors from the 
 are returned to the caller; construction itself does not connect. `db.open()` and existing
 backend-specific pools retain their current APIs.
 
-Use a checked-out `Conn` to pin several statements to one session. The shared pool does
-not yet provide an ORM adapter or a pooled prepared-statement manager.
+Use a checked-out `Conn` to pin several statements to one session. `new_orm_conn` and
+`new_orm_tx` adapt pinned connections for the ORM; see [ORM adapter](#orm-adapter). The shared
+pool does not yet provide a pooled prepared-statement manager.
 
 ## Shared transactions
 
@@ -122,6 +123,57 @@ use its native transaction API or SQL dialect. This keeps the existing `Driver` 
 unchanged. The hook receives a validated, unquoted savepoint name, or an empty name for other
 commands; it must report database failures accurately. Built-in SQLite checks transaction
 result codes, MySQL uses backtick identifiers, and MSSQL uses its own transaction syntax.
+
+## ORM adapter
+
+`new_orm_conn(mut database)` checks out one connection and returns an `OrmConn` that
+implements `orm.Connection`. The connection stays pinned until `close()`, so every ORM
+statement - including the `last_id()` call the ORM emits right after an `INSERT` - runs on
+the same physical connection. `last_id()` can therefore never read another pooled
+connection's insert id. Pinning also keeps SQLite `:memory:` data consistent for the whole
+unit of work.
+
+```v ignore
+import db
+
+mut database := db.open_pooled(db.DriverConfig{
+	kind: .sqlite
+	path: 'app.db'
+}, max_open_conns: 4)!
+defer { database.close() or {} }
+
+mut conn := db.new_orm_conn(mut database)!
+defer { conn.close() or {} }
+
+// conn can be used anywhere the ORM accepts a connection:
+// sql conn { ... }, orm.new_query[T](conn), orm.new_db(conn, scope), ...
+```
+
+`new_orm_tx(tx)` wraps an active `Tx` as an `OrmTx` that implements
+`orm.TransactionalConnection`, including `orm_begin`, `orm_commit`, `orm_rollback`, and the
+savepoint methods. `orm_begin` is a no-op because the wrapped `Tx` already began the
+transaction; `orm_commit` and `orm_rollback` finish it. `last_id()` returns `0` after the
+transaction finished.
+
+```v ignore
+mut tx := database.begin()!
+mut orm_tx := db.new_orm_tx(tx)!
+defer { orm_tx.orm_rollback() or {} }
+// sql orm_tx { ... }
+orm_tx.orm_commit()!
+```
+
+Both adapters delegate ORM statements to the driver's own ORM implementation through the
+`OrmDriver` interface, so types, `NULL`s, and dialect details are handled exactly as on a
+direct connection. A driver opts in by implementing
+`orm_connection() orm.Connection` and returning a connection bound to the same physical
+connection. Built-in SQLite supports this; `new_orm_conn` and `new_orm_tx` return an explicit
+error for drivers that do not.
+
+One `OrmConn` is one unit of work. Its methods are serialized, but interleaved
+`insert`/`last_id` sequences from different threads share the pinned connection's insert
+state, so give each concurrent sequence its own adapter. A pinned connection also occupies
+pool capacity: keep `max_open_conns` above one when other work runs at the same time.
 
 ## Cross-driver consistency helpers
 
