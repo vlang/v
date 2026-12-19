@@ -191,6 +191,42 @@ fn test_field_assign_into_an_existing_empty_inner_map() {
 	assert points['a'].len == 1
 }
 
+fn test_field_updates_insert_missing_outer_keys() {
+	mut points := map[string]map[string]NestedMapPoint{}
+	points['a']['b'].x = 3
+	points['c']['d'].x++
+	points['e']['f'].y += 4
+	points['g']['h'].y -= 2
+	assert points.str() == "{'a': {'b': NestedMapPoint{\n    x: 3\n    y: 0\n}}, 'c': {'d': NestedMapPoint{\n    x: 1\n    y: 0\n}}, 'e': {'f': NestedMapPoint{\n    x: 0\n    y: 4\n}}, 'g': {'h': NestedMapPoint{\n    x: 0\n    y: -2\n}}}"
+	mut keyed := map[int]map[u8]NestedMapPoint{}
+	keyed[7][1].x = 5
+	keyed[7][2].x++
+	keyed[8][3].y += 6
+	assert keyed[7][1].x == 5
+	assert keyed[7][2].x == 1
+	assert keyed[8][3].y == 6
+	assert keyed.len == 2
+	mut deep := map[string]map[string]map[string]NestedMapPoint{}
+	deep['a']['b']['c'].x++
+	deep['a']['d']['e'].y += 2
+	assert deep['a']['b']['c'].x == 1
+	assert deep['a']['d']['e'].y == 2
+	assert deep.len == 1
+	assert deep['a'].len == 2
+}
+
+fn test_field_assign_grows_an_existing_inner_map() {
+	mut points := map[string]map[string]NestedMapPoint{}
+	for i in 0 .. 100 {
+		points['a']['k${i}'].x = i
+	}
+	assert points.len == 1
+	assert points['a'].len == 100
+	for i in 0 .. 100 {
+		assert points['a']['k${i}'].x == i
+	}
+}
+
 fn replace_point_outer_rhs(mut m map[string]map[string]NestedMapPoint) int {
 	m['a'] = map[string]NestedMapPoint{
 		'fresh': NestedMapPoint{
@@ -229,10 +265,13 @@ fn test_field_assign_after_rhs_changes_outer_map() {
 	assert grown.len == 2001
 	mut missing := map[string]map[string]NestedMapPoint{}
 	missing['a']['b'].x = 4
-	assert missing.len == 0
+	assert missing['a']['b'].x == 4
+	assert missing.len == 1
 	mut deep_missing := map[string]map[string]map[string]NestedMapPoint{}
 	deep_missing['a']['b']['c'].x = 4
-	assert deep_missing.len == 0
+	assert deep_missing['a']['b']['c'].x == 4
+	assert deep_missing.len == 1
+	assert deep_missing['a'].len == 1
 	mut deep_replaced := map[string]map[string]map[string]NestedMapPoint{}
 	deep_replaced['a']['b']['old'].x = 1
 	deep_replaced['a']['b']['c'].x = replace_deep_point_outer_rhs(mut deep_replaced)

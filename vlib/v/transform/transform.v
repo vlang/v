@@ -15066,6 +15066,9 @@ pub fn (mut t Transformer) transform_lvalue(id NodeId) NodeId {
 			mut new_children := []NodeId{cap: node.children_count}
 			new_children << if t.is_range_index_expr(id) {
 				t.transform_index_base_expr(t.first_child(node))
+			} else if slot := t.map_index_inner_map_slot(t.first_child(node)) {
+				// `m[k1][k2].field += v` writes through the inner map stored at `k1`.
+				slot
 			} else {
 				t.transform_element_index_base_expr(t.first_child(node))
 			}

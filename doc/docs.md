@@ -2330,9 +2330,9 @@ Casting the map value itself with `voidptr(m)` is invalid, including inside `uns
 Methods and references on map iteration values address the stored element, including nested maps.
 Postfix updates to a mutable map value field, such as `m[key].level++`, update the stored
 entry and insert a zero value first when the key is absent. The key is evaluated once.
-For nested maps, initialize the outer entry before updating a field through its inner map.
-A lookup for a missing outer key produces a temporary map. Assigning a field through that
-lookup discards the write. Assign the inner map at the outer key first to retain the update.
+Field updates through nested maps, such as `m[outer][inner].count = 21`, `+=`, and `++`,
+also update the stored entries. A missing outer key first gets an empty inner map. Reads such as
+`m[outer][inner].count` do not insert keys.
 
 ```v
 struct Counter {
@@ -2343,13 +2343,11 @@ mut:
 fn main() {
 	mut counters := map[string]map[string]Counter{}
 	counters['group']['item'].count = 21
-	assert 'group' !in counters
-
-	counters['group'] = {
-		'item': Counter{}
-	}
-	counters['group']['item'].count = 21
+	counters['other']['item'].count++
 	assert counters['group']['item'].count == 21
+	assert counters['other']['item'].count == 1
+	assert counters['missing']['item'].count == 0
+	assert 'missing' !in counters
 }
 ```
 
