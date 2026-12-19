@@ -55,10 +55,11 @@ const cached_runtime_function_names = ['__as_cast', '__calloc', '__exit', '__fre
 	'panic_recover_frame', 'parse_int', 'parse_uint', 'parser', 'prealloc_scope_begin',
 	'prealloc_scope_end', 'prealloc_scope_free_after', 'print', 'println', 'ptr_str', 'quote',
 	'realloc_data', 'recover', 'repeat', 'repeat_string', 'string_plus_many', 'sum64', 'tos', 'tos2',
-	'tos3', 'tos4', 'tos5', 'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64',
-	'v_fixed_index_u64', 'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_memdup_typed',
-	'vgc_scan_range', 'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset', 'vrace_read', 'vrace_readrange',
-	'vrace_thread_exit', 'vrace_write', 'vrace_writerange']
+	'tos3', 'tos4', 'tos5', 'v3_multi_cast', 'v3_packed_copy', 'v3_packed_format', 'v3_packed_offset',
+	'v_arena_push', 'v_arena_scope_enter', 'v_fixed_index', 'v_fixed_index_i64', 'v_fixed_index_u64',
+	'v_gettid', 'v_realloc', 'vcalloc', 'vcalloc_noscan', 'vgc_memdup_typed', 'vgc_scan_range',
+	'vmemcmp', 'vmemcpy', 'vmemmove', 'vmemset', 'vrace_read', 'vrace_readrange', 'vrace_thread_exit',
+	'vrace_write', 'vrace_writerange']
 
 // cached_module_function_names are the plain functions of the other modules of
 // vlib that a stage of the compiler spells in a string literal, with the name of
@@ -115,7 +116,7 @@ const cached_function_name_patterns = ['*.after_call_hook', '*.arg*', '*.attrs',
 	'*__param_*', '*_aligned', '*_break', '*_callback', '*_calls', '*_clone', '*_continue', '*_ctx',
 	'*_free', '*_hash', '*_idx', '*_key_*', '*_map_key', '*_number_*', '*_object', '*_source',
 	'*_str', '*_thread_args', '*_value_*', '*data', '*defined', '*nil', '.arg*', 'arg*', 'main*',
-	'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'vpc_*_*']
+	'map_clone_int_*', 'map_eq_int_*', 'map_hash_int_*', 'ptr_*', 'v3_multi_*', 'vpc_*_*']
 
 // module_lifecycle_function_names are the functions that a program calls for each
 // of its modules that has them, without a call in its source.

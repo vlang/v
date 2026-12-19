@@ -56,7 +56,7 @@ fn main() {
 		total += r.fns[i](i + 1)
 	}
 	key := "d"
-	total += r.named[key](10)
+	total += unsafe { r.named[key](10) }
 	idx := 0
 	r.void_fns[idx]()
 	println(total)
@@ -85,7 +85,7 @@ fn call_local_container_values() {
 		fns[slot]()
 	}
 	key := "k"
-	m[key]()
+	unsafe { m[key]() }
 }
 ')!
 	out := os.join_path(root, 'v_fn_index_container_calls')

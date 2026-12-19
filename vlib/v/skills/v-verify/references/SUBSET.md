@@ -15,14 +15,14 @@ ones, and never turns a skipped function into a proof.
 | Types | `bool`, `int`, `uint`, `isize`, signed and unsigned 8/16/32/64-bit integers |
 | Inputs | Immutable scalars, scalar arrays, numeric-length fixed arrays, strings |
 | Contracts | `requires`, `ensures`, implicit postcondition `result` |
-| Calls | Non-recursive functions across files; public contracts across modules |
+| Calls | Non-recursive functions across files; public contracts; abstract calls |
 | Locals | Single-variable declarations, optional `mut`, assignments |
 | Arithmetic | `+`, `-`, `*`, `/`, `%`, unary `+` and `-` |
 | Bitwise | `&`, `\|`, `^`, unary `~`, `<<`, `>>`, `>>>` |
 | Comparisons | `==`, `!=`, `<`, `<=`, `>`, `>=` |
 | Boolean | `!`, `&&`, `\|\|`, including short-circuit guards |
 | Conversions | Supported integer casts, with value-preservation obligations |
-| Containers | Immutable `.len`, indexed reads, bounds checks, scalar literals |
+| Containers | `.len`, indexed reads, string slices, bounds checks, string and array results |
 | Constants | Lazily checked supported scalar and array initializers |
 | Control flow | `if`/`else`, conditional values, blocks, early returns |
 | Assertions | Ordinary `assert condition`, without a message |
@@ -31,6 +31,22 @@ ones, and never turns a skipped function into a proof.
 unsigned ordering. There is no cross-target verification: the proof model and
 the compiler check use the standard C backend, and FastC, the native backends
 and alternative modes that change semantics are outside it.
+
+String slices check that their bounds are in order and within the string, and
+read the same bytes. Array slices share their buffer and are skipped.
+
+```v shared
+module properties
+
+pub fn check_slice(s string) {
+	if s.len < 3 {
+		return
+	}
+	middle := s[1..3]
+	assert middle.len == 2
+	assert middle[0] == s[1]
+}
+```
 
 ## Bounded loops
 
@@ -52,6 +68,78 @@ pub fn check_loops(values [2]int, n int) {
 		assert i == 0
 		break
 	}
+}
+```
+
+## Unmodeled values and `mut` parameters
+
+A parameter, field, result or array element of a type outside the subset is
+opaque. The function is checked while it only stores, returns or forwards that
+value; arrays of opaque elements keep their length. The `.len` of an opaque
+array, map or string, a `nil` comparison, `key in m` and a scalar field of an
+opaque struct are fresh values, unrelated to other reads: `size` and `empty`
+below are checked. A `mut` struct or scalar
+array parameter is a mutable local of the function's own proof; a caller's
+variable gets a fresh value after the call. Rune literals compare and match as
+character constants. Here all three functions are checked; `fill` proves its
+writes are in bounds because the loop cannot change `buf.len`.
+
+```v shared
+module properties
+
+struct Entry {
+	name  string
+	count int
+}
+
+fn (e Entry) has_count() bool {
+	return e.count > 0
+}
+
+struct Stack[T] {
+	items []T
+	count int
+}
+
+fn size(s Stack[int]) int {
+	return s.items.len
+}
+
+fn empty(s Stack[int]) bool {
+	return s.count == 0
+}
+
+fn fill(mut buf [8]u8, names []string) {
+	for i in 0 .. buf.len {
+		buf[i] = `0`
+	}
+}
+
+fn digit(c u8) int {
+	return match c {
+		`0` { 0 }
+		`1` { 1 }
+		else { -1 }
+	}
+}
+```
+
+## Abstract calls
+
+A call to a skipped function, a `fn C.name` prototype or a builtin method of a
+string, array or scalar is abstract: the arguments are checked and the result
+is a fresh value of the declared type. Nothing is assumed about what the callee
+returns, so `has_prefix` below is checked, while its result is unconstrained.
+Calls that pass maps, references, channels or threads are still skipped.
+
+```v shared
+module properties
+
+fn has_prefix(s string, limit int) bool {
+	if s.starts_with('v') {
+		return s.len <= limit
+	}
+	return false
 }
 ```
 

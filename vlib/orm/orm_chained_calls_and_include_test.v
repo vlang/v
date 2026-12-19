@@ -520,7 +520,7 @@ fn test_include_counts_queries_and_deduplicates_paths() {
 	assert rows.len == 2
 	assert rows[0].children.len == 1
 	assert rows[1].children.len == 0
-	assert log.tables == ['orm_include_parents', 'orm_include_children', 'orm_include_children']
+	assert log.tables == ['orm_include_parents', 'orm_include_children']
 	log.tables.clear()
 	assert parents.include('children')!.count()! == 2
 	assert log.tables == ['orm_include_parents']
@@ -736,6 +736,91 @@ struct IncludeAliasedFkeyGrandkid {
 	name     string @[sql: 'display_name']
 }
 
+fn test_include_batches_every_level() {
+	mut db := new_include_database()!
+	defer { db.close() or {} }
+	mut log := &IncludeQueryLog{}
+	mut counted := IncludeCountingConnection{
+		DB:  db
+		log: log
+	}
+	mut parents := orm.new_query[IncludeParent](counted)
+	mut children := orm.new_query[IncludeChild](db)
+	mut grandkids := orm.new_query[IncludeGrandkid](db)
+	mut toys := orm.new_query[IncludeToy](db)
+	parents.insert(IncludeParent{ name: 'second parent' })!
+	second_parent_id := parents.last_id()
+	children.insert(IncludeChild{
+		parent_id: second_parent_id
+		name:      'second child'
+	})!
+	second_child_id := children.last_id()
+	grandkids.insert(IncludeGrandkid{
+		child_id: second_child_id
+		name:     'second grandkid'
+	})!
+	second_grandkid_id := grandkids.last_id()
+	toys.insert(IncludeToy{
+		grandkid_id: second_grandkid_id
+		name:        'second toy'
+	})!
+	log.tables.clear()
+	rows := parents.include('children')!.then_include('grandkids')!.then_include('toys')!.order(.asc,
+		'id')!.query()!
+	assert rows.len == 2
+	assert rows[0].children.len == 1
+	assert rows[1].children.len == 1
+	assert rows[1].children[0].grandkids[0].toys[0].name == 'second toy'
+	// One query per table and level, however many parent rows exist.
+	assert log.tables == ['orm_include_parents', 'orm_include_children', 'orm_include_grandkids',
+		'orm_include_toys']
+}
+
+fn test_include_splits_large_key_sets_into_batches() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	mut log := &IncludeQueryLog{}
+	mut counted := IncludeCountingConnection{
+		DB:  db
+		log: log
+	}
+	mut parents := orm.new_query[IncludeParent](counted)
+	mut children := orm.new_query[IncludeChild](db)
+	parents.create()!
+	children.create()!
+	total := 501
+	for i in 0 .. total {
+		parents.insert(IncludeParent{ name: 'parent ${i}' })!
+		children.insert(IncludeChild{
+			parent_id: i + 1
+			name:      'child ${i}'
+		})!
+	}
+	log.tables.clear()
+	rows := parents.include('children')!.order(.asc, 'id')!.query()!
+	assert rows.len == total
+	assert rows[0].children.len == 1
+	assert rows[total - 1].children[0].name == 'child ${total - 1}'
+	// 501 keys exceed the 500-key batch, so children load in two queries.
+	assert log.tables == ['orm_include_parents', 'orm_include_children', 'orm_include_children']
+}
+
+fn test_include_with_no_rows_skips_relation_queries() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	mut log := &IncludeQueryLog{}
+	mut counted := IncludeCountingConnection{
+		DB:  db
+		log: log
+	}
+	mut parents := orm.new_query[IncludeParent](counted)
+	parents.create()!
+	log.tables.clear()
+	rows := parents.include('children')!.query()!
+	assert rows.len == 0
+	assert log.tables == ['orm_include_parents']
+}
+
 fn new_include_database() !sqlite.DB {
 	mut db := sqlite.connect(':memory:')!
 	mut parents := orm.new_query[IncludeParent](db)
@@ -778,4 +863,56 @@ fn new_include_database() !sqlite.DB {
 		name:        'toy'
 	})!
 	return db
+}
+
+@[table: 'orm_include_required_owners']
+struct IncludeRequiredOwner {
+	id    int                  @[primary; sql: serial]
+	name  string               @[required]
+	pets  []IncludeRequiredPet @[fkey: 'owner_id']
+	badge IncludeRequiredBadge
+}
+
+@[table: 'orm_include_required_pets']
+struct IncludeRequiredPet {
+	id       int @[primary; sql: serial]
+	owner_id int
+	name     string @[required]
+}
+
+@[table: 'orm_include_required_badges']
+struct IncludeRequiredBadge {
+	id    int    @[primary; sql: serial]
+	label string @[required]
+}
+
+fn test_include_loads_relation_targets_with_required_fields() {
+	mut db := sqlite.connect(':memory:')!
+	defer { db.close() or {} }
+	mut owners := orm.new_query[IncludeRequiredOwner](db)
+	owners.create()!
+	orm.new_query[IncludeRequiredPet](db).create()!
+	orm.new_query[IncludeRequiredBadge](db).create()!
+	owners.insert(IncludeRequiredOwner{
+		name:  'ann'
+		pets:  [IncludeRequiredPet{
+			name: 'rex'
+		}, IncludeRequiredPet{
+			name: 'tom'
+		}]
+		badge: IncludeRequiredBadge{
+			label: 'gold'
+		}
+	})!
+	rows := owners.include('pets')!.include('badge')!.query()!
+	assert rows.len == 1
+	assert rows[0].name == 'ann'
+	assert rows[0].pets.map(it.name) == ['rex', 'tom']
+	assert rows[0].badge.label == 'gold'
+	implicit := sql db {
+		select from IncludeRequiredOwner
+	}!
+	assert implicit.len == 1
+	assert implicit[0].pets.len == 2
+	assert implicit[0].badge.label == 'gold'
 }

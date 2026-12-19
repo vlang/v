@@ -4424,6 +4424,68 @@ fn main() {
 	assert filter_result.exit_code == 0, filter_result.output
 }
 
+fn test_borrowed_drop_field_conversion_is_rejected() {
+	v_bin := ownership_compiler
+	// An interface init or alias conversion copies its source into a new owner.
+	// Copying a borrowed Drop field must be rejected like any other by-value use
+	// instead of creating a second owner that double frees.
+	alias_cast := run_ownership_check(v_bin, 'borrowed_drop_alias_cast', '
+type Alias = Resource
+
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+struct Holder {
+	r Resource
+}
+
+fn make_alias(h &Holder) Alias {
+	return Alias(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_alias(&h)
+}
+')
+	assert alias_cast.exit_code != 0
+	assert alias_cast.output.contains('cannot copy borrowed'), alias_cast.output
+
+	interface_cast := run_ownership_check(v_bin, 'borrowed_drop_interface_cast', '
+interface Runner {
+	id() int
+}
+
+struct Resource implements Runner, Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn make_runner(h &Holder) Runner {
+	return Runner(h.r)
+}
+
+fn main() {
+	h := Holder{}
+	_ := make_runner(&h)
+}
+')
+	assert interface_cast.exit_code != 0
+	assert interface_cast.output.contains('cannot copy borrowed'), interface_cast.output
+}
+
 fn test_ownership_spawn_handle_outlives_borrowed_local() {
 	v_bin := ownership_compiler
 	fail := run_ownership_check(v_bin, 'spawn_handle_outlives_borrowed_local', '
@@ -4542,4 +4604,143 @@ fn main() {
 ')
 	assert inner.exit_code != 0
 	assert inner.output.contains('thread handle `t` outlives borrowed local `y`; call `t.wait()` first'), inner.output
+}
+
+fn test_borrowed_cloneable_field_interface_cast_is_cloned() {
+	v_bin := ownership_compiler
+	// The clone-or-reject rule for an interface cast applies to the concrete source
+	// type: a borrowed struct that can be cloned is cloned before it is boxed.
+	code := '
+interface Shape {
+	area() int
+}
+
+struct Rect {
+	name string
+	w    int
+}
+
+fn (r Rect) area() int {
+	return r.w
+}
+
+struct Holder {
+	r Rect
+}
+
+fn get_shape(h &Holder) Shape {
+	return Shape(h.r)
+}
+
+fn main() {
+	h := Holder{
+		r: Rect{
+			name: "r".repeat(4)
+			w:    8
+		}
+	}
+	s := get_shape(&h)
+	println(s.area())
+	if s is Rect {
+		println(s.name)
+	}
+	println(h.r.name)
+}
+'
+	for name, result in {
+		'borrowed_cloneable_interface_cast_ownership': run_ownership_check(v_bin,
+			'borrowed_cloneable_interface_cast_ownership', code)
+		'borrowed_cloneable_interface_cast_autofree':  run_autofree_check(v_bin,
+			'borrowed_cloneable_interface_cast_autofree', code)
+	} {
+		assert result.exit_code == 0, result.output
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, run.output
+		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
+	}
+}
+
+fn test_borrowed_drop_field_value_receiver_is_rejected() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_drop_value_receiver', '
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	h := Holder{}
+	println(measure(&h))
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('cannot copy borrowed'), res.output
+}
+
+fn test_borrowed_cloneable_drop_field_value_receiver_is_cloned() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_cloneable_drop_value_receiver', '
+struct Resource implements Drop {
+	id  int
+	ptr voidptr
+}
+
+fn (mut r Resource) drop() {
+	println("drop " + r.id.str())
+	unsafe { free(r.ptr) }
+}
+
+fn (r &Resource) clone() Resource {
+	return Resource{
+		id:  r.id + 100
+		ptr: unsafe { malloc(64) }
+	}
+}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn measure_mut(mut h Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	mut h := Holder{
+		r: Resource{
+			id:  7
+			ptr: unsafe { malloc(64) }
+		}
+	}
+	println(measure(&h))
+	println(measure_mut(mut h))
+	println("after")
+}
+')
+	assert res.exit_code == 0, res.output
+	run := os.exec([os.join_path(ownership_work_dir, 'borrowed_cloneable_drop_value_receiver', 'out')])
+	assert run.exit_code == 0, run.output
+	// Each call drops its own clone; the field is dropped once, with its holder.
+	assert run.output.trim_space() == 'drop 107\n107\ndrop 107\n107\nafter\ndrop 7', run.output
 }

@@ -88,6 +88,18 @@ fn (mut g Generator) map_lookup(table Value, id flat.NodeId, mut state State) !V
 
 fn (mut g Generator) map_contains(node &flat.Node, mut state State) !Value {
 	if node.children_count != 2 { return g.failure(node, 'expected a map membership test') }
+	// Membership in an unmodeled map or array is a fresh Boolean; the key is
+	// still checked.
+	if owner := g.opaque_operand(g.a.child(node, 1), state) {
+		if container_kind(owner.type_name) in ['array', 'map'] {
+			key := g.a.child(node, 0)
+			if _ := g.opaque_operand(key, state) {
+			} else {
+				g.expression(key, mut state)!
+			}
+			return g.fresh_scalar(g.source_text(node), .boolean)
+		}
+	}
 	table := g.expression(g.a.child(node, 1), mut state)!
 	if table.typ != .dictionary { return g.failure(node, 'expected a local map') }
 	value := g.map_lookup(table, g.a.child(node, 0), mut state)!

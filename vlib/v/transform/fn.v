@@ -1866,7 +1866,9 @@ fn (mut t Transformer) transform_call_args(id NodeId, node Node) NodeId {
 				continue
 			}
 		}
-		if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
+		if const_ref := t.transform_returned_struct_const_ref(id, arg_id, param_type) {
+			new_children << const_ref
+		} else if converted := t.transform_mut_optional_pointer_address_call_arg(arg_id, param_type) {
 			new_children << converted
 		} else if converted := t.transform_mut_optional_value_call_arg(arg_id, param_type) {
 			new_children << converted.value
@@ -3936,6 +3938,19 @@ fn (mut t Transformer) builtin_addr_expr(arg_id NodeId, arg_type_id u32) NodeId 
 	return t.make_prefix(.amp, arg_id)
 }
 
+// transform_returned_struct_const_ref takes the same address as an explicit &constant
+// when an implicit reference could be returned by the call.
+fn (mut t Transformer) transform_returned_struct_const_ref(call_id NodeId, arg_id NodeId, param_type u32) ?NodeId {
+	if !t.in_return_expr || !is_pointer_type(param_type) || isnil(t.tc) { return none }
+	const_type := t.raw_const_type_name_for_expr(arg_id) or { return none }
+	if !escape_type_is_struct_value(t.tc.parse_type(const_type)) { return none }
+	if t.normalize_type_alias(const_type) != t.normalize_type_alias(raw_base(param_type))
+		|| t.normalize_type_alias(t.node_type(call_id)) != t.normalize_type_alias(param_type) {
+		return none
+	}
+	return t.make_address(t.transform_expr(arg_id), param_type)
+}
+
 fn (mut t Transformer) transform_implicit_ref_arg(arg_id NodeId, param_type_id u32) ?NodeId {
 	arg_node := t.node_value(arg_id)
 	mut data_node := arg_node
@@ -5947,6 +5962,11 @@ fn (t &Transformer) promote_numeric_literal_infix_type(lhs_id NodeId, lhs_type u
 // constant that the integer type `other_type` can hold: `u8(255) + c` stays a u8 for
 // `const c = 3`, while a value out of range leaves the operation an `int`.
 fn (t &Transformer) promote_int_constant_infix_type(const_id NodeId, const_type u32, other_type u32) ?u32 {
+	if const_type in [flat.source_type_int, transform_identity_int_literal]
+		&& flat.is_custom_integer_name(source_type_name(other_type)) {
+		mut path := []NodeId{}
+		if _ := t.untyped_int_constant_value(const_id, mut path) { return other_type }
+	}
 	if const_type != flat.source_type_int || other_type !in [flat.source_type_u8, flat.source_type_u16,
 		flat.source_type_i8, flat.source_type_i16, flat.source_type_u32, flat.source_type_u64,
 		flat.source_type_uint] {
@@ -6047,7 +6067,10 @@ fn int_stringify_rank(typ u32) int {
 		flat.source_type_i64, flat.source_type_u64, flat.source_type_isize, flat.source_type_uint {
 			64
 		}
-		else { 32 }
+		else {
+			width := int(flat.integer_width(source_type_name(typ)))
+			if width == 0 { 32 } else { width }
+		}
 	}
 }
 
@@ -6060,7 +6083,7 @@ fn (t &Transformer) is_numeric_stringify_type(typ_id u32) bool {
 		transform_identity_float_literal, flat.source_type_rune] {
 		return true
 	}
-	return typ_id in t.enum_types
+	return typ_id in t.enum_types || flat.is_custom_integer_name(source_type_name(typ_id))
 }
 
 // is_enum_stringify_type reports whether is enum stringify type applies in transform.
@@ -6292,6 +6315,9 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 	if normalized_stringify_type != clean_typ {
 		return t.wrap_string_conversion(expr, normalized_stringify_type)
 	}
+	if clean_shape.has(.bracketed) && flat.packed_element(source_type_name(clean_type_id)) != '' {
+		return t.make_call_typed('__v3_packed_array_str', [expr], flat.source_type_string)
+	}
 	if t.is_fixed_array_type(clean_type_id) {
 		if is_ref { return t.lower_ref_value_str(expr, typ_id, '&nil') }
 		array_type := array_of(fixed_array_elem_type(clean_typ))
@@ -6465,6 +6491,17 @@ fn (mut t Transformer) wrap_string_conversion(expr NodeId, typ_id u32) NodeId {
 			t.mark_fn_used_name(method_name)
 			return t.make_call_typed(method_name, [expr], flat.source_type_string)
 		}
+	}
+	if flat.is_custom_integer_name(source_type_name(clean_typ)) {
+		name := source_type_name(clean_typ)
+		// Native and WebAssembly share the scalar formatters with the C backend.
+		if flat.integer_width(name) < 64 {
+			if name[0] == `u` {
+				return t.make_scalar_str_call('u64.str', [t.cast_to(flat.source_type_u64, expr)])
+			}
+			return t.make_scalar_str_call('i64.str', [t.cast_to(flat.source_type_i64, expr)])
+		}
+		return t.make_call_typed(name + '__str', [expr], flat.source_type_string)
 	}
 	match clean_typ {
 		flat.source_type_bool {
@@ -9170,6 +9207,7 @@ fn (mut t Transformer) wrap_formatted_string_conversion(expr NodeId, typ_id u32,
 // would cut the value back to its low half.
 fn is_wide_integer_type_name(name_id u32) bool {
 	return name_id in [transform_source_type_u128, transform_source_type_i128]
+		|| flat.is_custom_integer_name(source_type_name(name_id))
 }
 
 // wide_integer_format_conversion lowers a format specifier on a 128-bit value. The
@@ -9212,11 +9250,16 @@ fn (mut t Transformer) wide_integer_format_conversion(expr NodeId, typ_id u32, f
 		width = w
 	}
 	if base > 0 {
-		text = t.make_call_typed('u128__str_base',
-			[
-				t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
-				t.make_int_literal(base),
-			], flat.source_type_string)
+		type_name := source_type_name(t.trimmed_type_id(typ_id))
+		if flat.is_custom_integer_name(type_name) {
+			text = t.make_call_typed(type_name + '__str_base', [expr, t.make_int_literal(base)], flat.source_type_string)
+		} else {
+			text = t.make_call_typed('u128__str_base',
+				[
+					t.make_cast(source_type_id('u128'), expr, source_type_id('u128')),
+					t.make_int_literal(base),
+				], flat.source_type_string)
+		}
 		if format == 'X' {
 			text = t.make_call_typed('v_string_upper_ascii', [text], flat.source_type_string)
 		}
@@ -16372,9 +16415,24 @@ fn (t &Transformer) resolved_call_uses_receiver_type(base_id NodeId, receiver_ty
 	return false
 }
 
-// receiver_base_for_resolved_method
-// supports helper handling in transform.
+// receiver_base_for_resolved_method lowers the receiver of a resolved method call. A
+// by-value receiver that the checker marked as a copy of borrowed storage (for example
+// `h.r.m()` through `h &Holder`) is cloned, because the callee owns and drops it.
 fn (mut t Transformer) receiver_base_for_resolved_method(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
+	base := t.receiver_base_for_resolved_method_value(base_id, method_name, params,
+		receiver_param_type)
+	if receiver_param_type == u32(0) || source_type_shape(receiver_param_type).has(.pointer) {
+		return base
+	}
+	if t.trim_pointer_type(t.node_type(base_id)) != t.trim_pointer_type(receiver_param_type) {
+		// An embedded receiver was already projected to the receiver type.
+		if !t.borrowed_projection_clone_required(base_id, receiver_param_type) { return base }
+		return t.make_compiler_default_borrowed_clone_value(base, receiver_param_type, true)
+	}
+	return t.clone_borrowed_projection(base_id, base, receiver_param_type)
+}
+
+fn (mut t Transformer) receiver_base_for_resolved_method_value(base_id NodeId, method_name string, params []types.Type, receiver_param_type u32) NodeId {
 	method_receiver_id := t.trim_pointer_type(source_type_id(owner_name_view(method_name)))
 	base_node := t.a.node(base_id)
 	if base_node.kind == .ident && base_node.value in t.heaped_amp_locals

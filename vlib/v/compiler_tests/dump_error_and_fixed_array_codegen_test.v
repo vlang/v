@@ -404,7 +404,7 @@ pub fn pointer_score(idx int) int {
 	third := Thing{
 		n: 5
 	}
-	mut ptrs := [3]&Thing{}
+	mut ptrs := unsafe { [3]&Thing{} }
 	ptrs[0] = &first
 	ptrs[1] = &second
 	ptrs[2] = &third
@@ -465,7 +465,7 @@ fn test_imported_type_authority_for_if_expr_and_fixed_array_index() {
 	assert !generated.contains('\nColor __if_val_'), generated
 	assert !generated.contains('main__Color __if_val_'), generated
 
-	assert generated.contains('fixture__Thing* ptrs[3];'), generated
+	assert generated.contains('fixture__Thing* ptrs[3] = {0};'), generated
 	assert generated.contains('fixture__Thing* item = ptrs[v_fixed_index(idx, 3)];'), generated
 	assert generated.contains('fixture__Thing item = (*(fixture__Thing*)array_get(fixture__vals, idx));'), generated
 	assert !generated.contains('Array_fixed_fixture__Thingptr_3 item'), generated

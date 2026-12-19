@@ -62,13 +62,16 @@ fn (mut b Builder) pop_defer_scope(emit bool) {
 }
 
 // activate_deferred_stmt marks a defer statement as reached and remembers it
-// for the exit of the enclosing scope.
-fn (mut b Builder) activate_deferred_stmt(body_id flat.NodeId) {
+// for the exit of the enclosing scope. A function-scoped `defer(fn)` is not
+// registered in the lexical scope: it runs only on the function-return path.
+fn (mut b Builder) activate_deferred_stmt(body_id flat.NodeId, function_scoped bool) {
 	if active := b.defer_active_slots[body_id] {
 		b.defer_body_enabled[body_id] = true
 		one := b.m.get_or_add_const(b.i1_type, '1')
 		b.emit2(.store, b.void_type, one, active)
-		b.defer_registrations << body_id
+		if !function_scoped {
+			b.defer_registrations << body_id
+		}
 	}
 }
 

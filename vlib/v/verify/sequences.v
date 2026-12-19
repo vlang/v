@@ -6,10 +6,18 @@ import v.pref
 
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
-	name := node.typ_text()
+	// The AST spells a `mut x T` parameter's type as `&T`.
+	written := if node.is_mut && node.typ_text().starts_with('&') {
+		node.typ_text()[1..]
+	} else {
+		node.typ_text()
+	}
+	name, context_id := g.alias_resolution(node, written) or { written, node_id }
+	// The rest of an alias's target type resolves in the alias's module.
+	context := g.a.node(context_id)
 	if name.starts_with('&') {
-		record := g.record_type(node, name[1..])
-		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
+		record := g.record_type(context, name[1..])
+		element := if record != '' { Scalar.record } else { g.scalar(context, name[1..])! }
 		if record in g.interfaces {
 			return g.failure(node, 'unsupported reference parameter')
 		}
@@ -18,7 +26,7 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .reference, element_type: element, record_name: record }
 	}
-	record_name := g.record_type(node, name)
+	record_name := g.record_type(context, name)
 	if record_name != '' {
 		if record_name in g.interfaces && (node.op == .dot || g.interfaces[record_name].len > 0) {
 			return g.failure(node, 'interface parameters require immutable fields only')
@@ -38,13 +46,20 @@ fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 			}
 			fixed_length = int(length)
 		}
-		element := g.scalar(node, name[end + 1..])!
-		if !element.is_integer() && element != .boolean {
-			return g.failure(node, 'only immutable arrays of scalar elements are supported')
+		mut element := g.scalar(context, name[end + 1..]) or { Scalar.opaque }
+		if !element.is_integer() && element != .boolean && !element.is_float() {
+			// Elements of other types are opaque: the length is modeled.
+			element = .opaque
 		}
 		return Parameter{ node: node_id, name: node.value, typ: .array, element_type: element, fixed_length: fixed_length }
 	}
-	return Parameter{ node: node_id, name: node.value, typ: g.scalar(node, name)! }
+	return Parameter{
+		node:      node_id
+		name:      node.value
+		typ:       g.scalar(context, name)!
+		enum_name: g.enum_key(context, name)
+		type_name: if name != written { g.alias_key(node, written) } else { '' }
+	}
 }
 
 fn (g &Generator) array_sort(element Scalar) string {
@@ -60,6 +75,14 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		}
 		return bind_reference(parameter, value, mut state.bindings)
 	}
+	if parameter.typ == .opaque {
+		node := g.a.node(parameter.node)
+		file, _ := g.node_source(node)
+		return Value{
+			typ:       .opaque
+			type_name: type_key(g.modules[file], node.typ_text())
+		}
+	}
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)
@@ -69,9 +92,15 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		type_name := if declared == 'usize' { declared } else { parameter.typ.name() }
 		g.inputs << Input{ name: parameter.name, symbol: symbol, type_name: type_name }
 		g.definitions << '(declare-fun ${symbol} () ${g.sort(parameter.typ)})'
-		return Value{ term: symbol, typ: parameter.typ }
+		return Value{
+			term:      symbol
+			typ:       parameter.typ
+			enum_name: parameter.enum_name
+			type_name: parameter.type_name
+		}
 	}
 	g.uses_arrays = true
+	if parameter.element_type.is_float() { g.uses_floats = true }
 	g.definitions << '(declare-fun ${symbol} () ${g.array_sort(parameter.element_type)})'
 	mut length := '(_ bv${parameter.fixed_length} ${g.word_bits})'
 	if parameter.fixed_length < 0 {
@@ -93,7 +122,13 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if node.children_count != 1 {
 		return g.failure(node, 'unsupported selector')
 	}
+	if owner := g.opaque_operand(g.a.child(node, 0), state) {
+		return g.opaque_selector(node, owner, mut state)
+	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
+		return g.raw_pointer(node, value, state)
+	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
@@ -119,6 +154,7 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 }
 
 fn (mut g Generator) sequence_index(node &flat.Node, mut state State) !Value {
+	if node.value == 'range' { return g.string_slice(node, mut state) }
 	if node.children_count != 2 || node.op != .none {
 		return g.failure(node, 'only a single checked element index is supported')
 	}
@@ -150,7 +186,9 @@ fn (mut g Generator) checked_index(node &flat.Node, value Value, mut state State
 }
 
 fn (mut g Generator) read_element(node &flat.Node, value Value, index_bits string) Value {
+	if value.element_type == .opaque { return Value{ typ: .opaque } }
 	result := g.define(value.element_at(index_bits), value.element_type)
+	if value.element_type.is_float() { return result }
 	g.inputs << Input{ name: g.source_text(node), symbol: result.term, type_name: value.element_type.name() }
 	return result
 }
@@ -269,4 +307,66 @@ fn (g &Generator) builtin_bound(node &flat.Node, name string) !Value {
 		g.minimum_bits(typ)
 	}
 	return Value{ term: term, typ: typ }
+}
+
+// array_shape returns the element type and fixed length (-1 for dynamic) of a
+// scalar array type such as `[]u8` or `[4]int`.
+fn (g &Generator) array_shape(node &flat.Node, name string) !(Scalar, int) {
+	end := name.index(']') or { return g.failure(node, 'invalid array type') }
+	mut fixed_length := -1
+	if end > 1 {
+		length := strconv.parse_uint(name[1..end], 10, 31) or {
+			return g.failure(node, 'fixed array lengths must be nonnegative decimal constants')
+		}
+		fixed_length = int(length)
+	}
+	element := g.scalar(node, name[end + 1..]) or { Scalar.opaque }
+	if !element.is_integer() && element != .boolean && !element.is_float() {
+		return Scalar.opaque, fixed_length
+	}
+	return element, fixed_length
+}
+
+// string_slice models `s[low..high]`, flattened to the string, the optional
+// low bound (`empty` when left out) and the optional high bound. The result is
+// a fresh string reading the same bytes; strings are immutable, so sharing them
+// is unobservable. Array slices share their buffer and are rejected.
+fn (mut g Generator) string_slice(node &flat.Node, mut state State) !Value {
+	if node.children_count !in [2, 3] || node.op != .none {
+		return g.failure(node, 'unsupported slice expression')
+	}
+	value := g.expression(g.a.child(node, 0), mut state)!
+	if value.typ != .text {
+		return g.failure(node, 'array slices share their buffer and are not supported')
+	}
+	length64 := g.resize(value.length, .integer, .unsigned64)
+	low := g.slice_bound(node, g.a.child(node, 1), '(_ bv0 64)', mut state)!
+	high := if node.children_count == 3 {
+		g.slice_bound(node, g.a.child(node, 2), length64, mut state)!
+	} else {
+		length64
+	}
+	bounds := '(and (bvule ${low} ${high}) (bvule ${high} ${length64}))'
+	g.safety(node, 'slice bounds are in range', bounds, mut state)
+	state.path = g.path_and(state.path, bounds)
+	start := g.resize(low, .unsigned64, .integer)
+	length := g.resize('(bvsub ${high} ${low})', .unsigned64, .integer)
+	body := value.element_at('(bvadd i ${start})')
+	return g.text_value(node, body, length, -1, value.text_parts + 1)
+}
+
+// slice_bound returns one bound of a slice as a 64-bit term that the caller
+// compares unsigned; a negative bound fails the obligation it adds.
+fn (mut g Generator) slice_bound(node &flat.Node, id flat.NodeId, default string, mut state State) !string {
+	if g.a.node(id).kind == .empty { return default }
+	bound := g.expression(id, mut state)!
+	if !bound.typ.is_integer() { return g.failure(node, 'a slice bound must be an integer') }
+	bound_type := g.actual_type(bound)
+	bound64 := g.resize(bound.term, bound_type, .unsigned64)
+	if !bound_type.is_unsigned() {
+		nonnegative := '(bvsge ${bound64} (_ bv0 64))'
+		g.safety(node, 'slice bound is not negative', nonnegative, mut state)
+		state.path = g.path_and(state.path, nonnegative)
+	}
+	return bound64
 }

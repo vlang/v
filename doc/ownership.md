@@ -680,7 +680,7 @@ struct Config {
 }
 
 fn main() {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	other := config.clone() // another owner, Config is not cloned
 	println(config.strong_count()) // 2
 	println(arc.ptr_eq(&config, &other)) // true
@@ -699,7 +699,7 @@ struct Config {
 }
 
 fn make_weak() arc.Weak[Config] {
-	config := arc.new(Config{ name: 'prod' })
+	config := arc.new[Config](name: 'prod')
 	// `config`, the last strong owner, drops the value when it leaves scope.
 	return config.downgrade()
 }

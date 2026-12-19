@@ -154,9 +154,6 @@ pub mut:
 	rpool BufPool
 	wpool BufPool
 	bpool BufPool // grown write buffers, at most big_pool_max (lend_big)
-	// TLS 1.3 record buffers no connection holds (tls13_linux.c.v)
-	tin_pool  BufPool
-	tout_pool BufPool
 	// HTTP/2 scratch (h2.v), sized on the first HTTP/2 connection: decoded fields, the
 	// request as an HTTP/1.1 head and its body, the response the handler wrote, and
 	// its header block, and its trailer fields as lines
@@ -272,10 +269,6 @@ pub fn (mut w Worker) lend(mut c Conn) {
 		} else {
 			w.wpool.take(write_buf_size)
 		}
-	}
-	if !isnil(c.tls) {
-		mut t := c.tls
-		w.tls_lend(mut t)
 	}
 }
 

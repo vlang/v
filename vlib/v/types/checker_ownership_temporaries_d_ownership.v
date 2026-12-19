@@ -387,6 +387,11 @@ fn (mut tc TypeChecker) ownership_independent_call_storage(id flat.NodeId, visit
 
 fn (tc &TypeChecker) ownership_independent_builtin_call(name string, typ u32) bool {
 	if typ != flat.source_type_string { return false }
+	// `[]string.join` copies its strings into a new allocation (or returns a
+	// literal). The call resolves to `[]string.join`, or to `array.join`.
+	if name in ['array.join', '[]string.join'] {
+		return tc.ownership_fn_declared_in_builtin('[]string.join')
+	}
 	module_name := if name in ['string.clone', 'string.clone_static', 'string.repeat', 'string.+',
 		'string.plus', 'string_plus_many', 'string.to_upper', 'string.to_lower', 'string.to_upper_ascii',
 		'string.to_lower_ascii'] {
@@ -587,39 +592,55 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 // field borrows its value). After a call that does not keep its argument, the
 // caller frees only these fields.
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(id flat.NodeId) []string {
+	fresh, _ := tc.ownership_struct_literal_field_kinds(id)
+	return fresh
+}
+
+// ownership_struct_literal_shallow_fields is the fields of the struct literal `id`
+// that are array literals of borrowed elements. After a call that does not keep
+// its argument, the caller frees only the storage of these arrays.
+pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(id flat.NodeId) []string {
+	_, shallow := tc.ownership_struct_literal_field_kinds(id)
+	return shallow
+}
+
+fn (mut tc TypeChecker) ownership_struct_literal_field_kinds(id flat.NodeId) ([]string, []string) {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind != .struct_init {
-		return []string{}
+		return []string{}, []string{}
 	}
 	typ := unalias_type(tc.resolve_type(id))
 	if typ !is Struct || typ.source_type_id() in tc.unions
 		|| tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
-		return []string{}
+		return []string{}, []string{}
 	}
 	fields := tc.struct_fields_for_type(typ.source_type_id())
 	mut result := []string{}
+	mut shallow := []string{}
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(node, i)
 		if field.kind != .field_init || field.children_count != 1 {
-			return []string{}
+			return []string{}, []string{}
 		}
 		name := if field.value != '' {
 			field.value
 		} else if i < fields.len {
 			fields[i].name
 		} else {
-			return []string{}
+			return []string{}, []string{}
 		}
-		field_type := tc.struct_field_type_name(typ.source_type_id(), name) or { return []string{} }
+		field_type := tc.struct_field_type_name(typ.source_type_id(), name) or { return []string{}, []string{} }
 		if !tc.ownership_type_requires_destruction(tc.parse_type(field_type)) {
 			continue
 		}
 		if tc.ownership_value_has_independent_storage(tc.a.child(field, 0), field_type, []flat.NodeId{},
 			1) {
 			result << name
+		} else if tc.ownership_call_array_literal_borrows_elements(tc.a.child(field, 0), tc.parse_type(field_type)) {
+			shallow << name
 		}
 	}
-	return result
+	return result, shallow
 }
 
 fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node, typ u32, visiting []flat.NodeId, depth int) bool {
@@ -891,6 +912,54 @@ fn (tc &TypeChecker) ownership_param_strings_map_clone(node flat.Node, callee fl
 		&& tc.ownership_fn_declared_in_builtin('string.clone')
 }
 
+// ownership_param_for_in_reads_elements returns where the body of the loop
+// `for k, v in parameter` starts, when the loop only reads the elements of the
+// array or map parameter: each loop variable is a string or a value that owns
+// nothing, and the body does not let it escape.
+fn (tc &TypeChecker) ownership_param_for_in_reads_elements(node flat.Node, parameter string, param_type Type, depth int) ?int {
+	if node.value != '3' || node.op == .amp || node.children_count < 3 {
+		return none
+	}
+	container := tc.a.child_node(node, 2)
+	if container.kind != .ident || container.value != parameter {
+		return none
+	}
+	clean := unalias_type(param_type)
+	mut var_types := []Type{}
+	if clean is Map {
+		var_types << *clean.key_type
+		var_types << *clean.value_type
+	} else if clean is Array {
+		var_types << builtin_int_type
+		var_types << *clean.elem_type
+	} else {
+		return none
+	}
+	for i in 0 .. 2 {
+		var := tc.a.child_node(node, i)
+		if var.kind != .ident {
+			return none
+		}
+		if var.value in ['', '_'] {
+			continue
+		}
+		if var.value == parameter {
+			return none
+		}
+		var_type := var_types[i]
+		if unalias_type(var_type) !is String && !tc.ownership_param_value_has_nothing_to_free(var_type) {
+			return none
+		}
+		for j in 3 .. node.children_count {
+			if !tc.ownership_param_does_not_escape(tc.a.child(node, j), var.value, var_type,
+				depth) {
+				return none
+			}
+		}
+	}
+	return 3
+}
+
 fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter string, param_type Type, depth int) bool {
 	if !tc.ownership_expr_mentions_name(id, parameter) { return true }
 	node := tc.a.node(id)
@@ -954,6 +1023,21 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	}
 	if node.kind == .call && node.children_count > 0 {
 		callee := tc.a.child_node(node, 0)
+		// `p.bytes()` copies the bytes of a string into a new array.
+		if node.children_count == 1 && callee.kind == .selector && callee.value == 'bytes'
+			&& callee.children_count == 1 {
+			if resolved := tc.resolved_call_name(id) {
+				if resolved == 'string.bytes' && tc.ownership_fn_declared_in_builtin('string.bytes') {
+					if typ := tc.ownership_param_projection_type(tc.a.child(callee, 0), parameter,
+						param_type)
+					{
+						if unalias_type(typ) is String {
+							return true
+						}
+					}
+				}
+			}
+		}
 		if tc.ownership_param_strings_map_clone(node, callee, parameter, param_type) {
 			return true
 		}
@@ -1076,6 +1160,19 @@ fn (tc &TypeChecker) ownership_param_does_not_escape(id flat.NodeId, parameter s
 	if node.kind in [.ident, .selector, .index] {
 		typ := tc.ownership_param_projection_type(id, parameter, param_type) or { return false }
 		return ownership_scalar_cannot_retain_storage(typ)
+	}
+	if node.kind == .for_in_stmt {
+		if body_start := tc.ownership_param_for_in_reads_elements(node, parameter, param_type,
+			depth)
+		{
+			for i in body_start .. node.children_count {
+				if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type,
+					depth) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 	for i in 0 .. node.children_count {
 		if !tc.ownership_param_does_not_escape(tc.a.child(node, i), parameter, param_type, depth) {

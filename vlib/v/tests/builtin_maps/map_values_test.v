@@ -101,7 +101,7 @@ fn test_map_get_anon_fn_value_with_mut_arg() {
 	}
 
 	mut bar := Bar{}
-	ret := foo[0](mut bar)
+	ret := unsafe { foo[0](mut bar) }
 
 	println(ret)
 	assert ret == 22
