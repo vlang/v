@@ -14286,6 +14286,11 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 			}
 			source := tc.a.child(&node, 0)
 			tc.ownership_note_borrowed_interface_unwrap(source)
+			// A call that can return a borrowed argument whose value has no copy leaves the
+			// local a borrow, so the local never frees the caller's storage.
+			if tc.ownership_unwrapped_call_returns_uncopied_param(source) {
+				return false
+			}
 			// A call that returns its argument gets the same copy of the unwrapped value as
 			// a plain call result, so the local does not share the argument's storage.
 			prev_unwrapped_call := tc.ownership_state().unwrapped_call_id
@@ -14303,6 +14308,39 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 	}
 
 	return tc.ownership_collect_expr_result(lhs_name, if_id, lhs_type, pos, mut moved_sources)
+}
+
+// ownership_unwrapped_call_returns_uncopied_param reports whether the `!`, `?` or `or {}`
+// source `id` is an -autofree call that can return an argument the caller does not own,
+// when the success type has a custom free() but no clone(), so it cannot get a copy.
+fn (mut tc TypeChecker) ownership_unwrapped_call_returns_uncopied_param(id flat.NodeId) bool {
+	if !tc.autofree_mode {
+		return false
+	}
+	call_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(call_id) || tc.a.nodes[int(call_id)].kind != .call {
+		return false
+	}
+	fn_name := tc.ownership_call_name(call_id)
+	params := tc.ownership_state().ownership_fn_returns_param[fn_name] or { return false }
+	typ := sum_escape_success_type(tc.resolve_type(call_id))
+	if !tc.ownership_type_requires_destruction(typ) {
+		return false
+	}
+	if (tc.ownership_drop_target_for_type_name(typ.source_type_id()) == none
+		|| tc.ownership_custom_drops_have_clone(typ))
+		&& tc.ownership_borrowed_copy_missing_clone(call_id, typ) == none {
+		return false
+	}
+	node := tc.a.nodes[int(call_id)]
+	for param_idx in params {
+		arg_id := tc.ownership_call_arg_for_return_param(call_id, node, param_idx) or { continue }
+		arg_name := tc.ownership_expr_ident_name(arg_id)
+		if arg_name.len > 0 && arg_name !in tc.ownership_state().owned_vars {
+			return true
+		}
+	}
+	return false
 }
 
 // ownership_mark_autofree_branch_index_copy makes a branch result that reads a map value or an
