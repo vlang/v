@@ -790,11 +790,10 @@ fn main() {
 			native: 'cba\n399\n'
 		},
 		StubCase{
-			tag:     'pointer_strings'
-			stub:    'tos2 / vstring / vstring_with_len / tos_clone'
-			source:  stub_source_pointer
-			native:  'hello world\nhello\nhello world\nhello world\n\n1204\n604\n1204\n'
-			refuses: 'wasm: unsupported external function `C.strlen`'
+			tag:    'pointer_strings'
+			stub:   'tos2 / vstring / vstring_with_len / tos_clone'
+			source: stub_source_pointer
+			native: 'hello world\nhello\nhello world\nhello world\n\n1204\n604\n1204\n'
 		},
 	]
 }

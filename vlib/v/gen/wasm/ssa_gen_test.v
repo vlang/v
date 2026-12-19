@@ -527,6 +527,35 @@ assert.equal(e.probe(), 42);
 ')
 }
 
+fn test_ssa_wasm_strlen_intrinsic() {
+	dir := ssa_wasm_test_dir('strlen')
+	defer { os.rmdir_all(dir) or {} }
+	mut modules := []string{cap: 2}
+	for production in [false, true] {
+		m, config := ssa_wasm_emit('strlen_${production}', '
+pub fn c_str_len(s &u8) int {
+	return unsafe { tos2(s).len }
+}
+', production)
+		mut g := SSAGen.new(m)
+		g.configure({
+			'c_str_len': 'c_str_len'
+		}, config.init_fns, '')
+		g.gen() or { panic(err) }
+		path := os.join_path(dir, 'strlen_${production}.wasm')
+		g.write(path) or { panic(err) }
+		modules << path
+	}
+	assert_ssa_wasm_execution(modules, '
+const ptr = e.__v_alloc(6) >>> 0;
+new Uint8Array(e.memory.buffer, ptr, 6).set([104, 101, 108, 108, 111, 0]);
+assert.equal(e.c_str_len(ptr), 5);
+const empty = e.__v_alloc(1) >>> 0;
+new Uint8Array(e.memory.buffer, empty, 1).set([0]);
+assert.equal(e.c_str_len(empty), 0);
+')
+}
+
 fn test_ssa_wasm_function_references_and_indirect_calls() {
 	dir := ssa_wasm_test_dir('indirect')
 	defer { os.rmdir_all(dir) or {} }
