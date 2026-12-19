@@ -6,6 +6,20 @@ $if amd64 || arm64 || i386 {
 	@[inline]
 	fn bare_cas_u32(ptr &u32, old u32, new u32) bool {
 		mut swapped := u8(0)
+		$if i386 {
+			asm volatile i386 {
+				mov eax, old
+				lock cmpxchg [ptr], new
+				sete swapped
+				; =r (swapped)
+				; r (old)
+				  r (ptr)
+				  r (new)
+				; eax
+				  cc
+				  memory
+			}
+		}
 		$if arm64 {
 			// Named operands use X registers; copy word values into explicit W aliases.
 			old_word := u64(old)
@@ -36,20 +50,8 @@ $if amd64 || arm64 || i386 {
 				  cc
 				  memory
 			}
-		} $else $if i386 {
-			asm volatile i386 {
-				mov eax, old
-				lock cmpxchg [ptr], new
-				sete swapped
-				; =r (swapped)
-				; r (old)
-				  r (ptr)
-				  r (new)
-				; eax
-				  cc
-				  memory
-			}
-		} $else {
+		}
+		$if amd64 {
 			asm volatile amd64 {
 				mov eax, old
 				lock cmpxchg [ptr], new
@@ -70,6 +72,16 @@ $if amd64 || arm64 || i386 {
 	@[inline]
 	fn bare_load_u32(ptr &u32) u32 {
 		mut value := u32(0)
+		$if i386 {
+			// x86 loads are acquire operations; the memory clobber keeps the
+			// compiler from moving them across this point.
+			asm volatile i386 {
+				mov value, [ptr]
+				; =r (value)
+				; r (ptr)
+				; memory
+			}
+		}
 		$if arm64 {
 			mut loaded_word := u64(0)
 			asm volatile arm64 {
@@ -81,16 +93,8 @@ $if amd64 || arm64 || i386 {
 				  memory
 			}
 			value = u32(loaded_word)
-		} $else $if i386 {
-			// x86 loads are acquire operations; the memory clobber keeps the
-			// compiler from moving them across this point.
-			asm volatile i386 {
-				mov value, [ptr]
-				; =r (value)
-				; r (ptr)
-				; memory
-			}
-		} $else {
+		}
+		$if amd64 {
 			asm volatile amd64 {
 				mov value, [ptr]
 				; =r (value)
@@ -104,6 +108,16 @@ $if amd64 || arm64 || i386 {
 	// bare_store_u32 stores a word with release ordering.
 	@[inline]
 	fn bare_store_u32(ptr &u32, val u32) {
+		$if i386 {
+			// x86 stores are release operations; the memory clobber keeps the
+			// compiler from moving them across this point.
+			asm volatile i386 {
+				mov [ptr], val
+				; ; r (ptr)
+				    r (val)
+				; memory
+			}
+		}
 		$if arm64 {
 			stored_word := u64(val)
 			asm volatile arm64 {
@@ -114,16 +128,8 @@ $if amd64 || arm64 || i386 {
 				; x4
 				  memory
 			}
-		} $else $if i386 {
-			// x86 stores are release operations; the memory clobber keeps the
-			// compiler from moving them across this point.
-			asm volatile i386 {
-				mov [ptr], val
-				; ; r (ptr)
-				    r (val)
-				; memory
-			}
-		} $else {
+		}
+		$if amd64 {
 			asm volatile amd64 {
 				mov [ptr], val
 				; ; r (ptr)
@@ -134,7 +140,7 @@ $if amd64 || arm64 || i386 {
 	}
 }
 
-$if amd64 || arm64 {
+$if amd64 || arm64 || i386 {
 	// VlibcThreadFn is the entry point of a freestanding thread.
 	pub type VlibcThreadFn = fn (u64)
 
@@ -153,12 +159,61 @@ $if amd64 || arm64 {
 		host_handle      uint
 	}
 
-	// The child never returns through the parent's frame. Its entry function and
-	// argument live at its own stack top, and the kernel clears tid_addr on exit.
+	// BareThreadTlsAllocation is the TLS state a spawned thread needs, shared
+	// by every architecture. Each arch defines the helper in its own plain
+	// guard, so portable C output keeps exactly one definition per target.
+	struct BareThreadTlsAllocation {
+		mapping      voidptr
+		mapping_size u64
+		pointer      voidptr
+		desc         u32
+		error        Errno
+	}
+
+	$if i386 {
+		fn bare_thread_tls_allocation() BareThreadTlsAllocation {
+			allocation := bare_tls_allocate_i386_result()
+			return BareThreadTlsAllocation{
+				mapping:      allocation.mapping
+				mapping_size: allocation.mapping_size
+				pointer:      allocation.pointer
+				desc:         u32(uint(allocation.desc))
+				error:        allocation.error
+			}
+		}
+	}
+
+	$if amd64 {
+		fn bare_thread_tls_allocation() BareThreadTlsAllocation {
+			tls, err := bare_tls_allocate()
+			return BareThreadTlsAllocation{
+				mapping:      tls.mapping
+				mapping_size: u64(tls.mapping_size)
+				pointer:      tls.pointer
+				error:        err
+			}
+		}
+	}
+
+	$if arm64 {
+		fn bare_thread_tls_allocation() BareThreadTlsAllocation {
+			tls, err := bare_tls_allocate()
+			return BareThreadTlsAllocation{
+				mapping:      tls.mapping
+				mapping_size: u64(tls.mapping_size)
+				pointer:      tls.pointer
+				error:        err
+			}
+		}
+	}
+
+	// The child never returns through the parent's frame. Its entry function,
+	// argument and TLS descriptor live at its own stack top, and the kernel
+	// clears tid_addr on exit.
 	fn bare_clone_raw(newsp voidptr, tid_addr &u32, tls_pointer voidptr) i64 {
 		mut result := i64(0)
-		flags := if tls_pointer == unsafe { nil } { u64(0x00350f00) } else { u64(0x003d0f00) }
 		$if arm64 {
+			flags := if tls_pointer == unsafe { nil } { u64(0x00350f00) } else { u64(0x003d0f00) }
 			asm volatile arm64 {
 				mov x1, newsp
 				mov x2, tid_addr
@@ -192,7 +247,57 @@ $if amd64 || arm64 {
 				  cc
 				  memory
 			}
-		} $else {
+		} $else $if i386 {
+			// clone on i386 takes ebx=flags, ecx=child stack, edx=parent TID
+			// and edi=child TID. The child returns from int 0x80 on its new
+			// stack, where the header holds the entry, argument and TLS
+			// descriptor. It installs TLS itself, so CLONE_SETTLS and its
+			// descriptor handling by clone are not needed.
+			parent_tid := tid_addr
+			child_tid := tid_addr
+			flags32 := u32(0x00350f00)
+			mut result32 := i32(0)
+			asm volatile i386 {
+				mov eax, 120
+				int 0x80
+				test eax, eax
+				jnz '1f'
+				mov edx, [esp + 28]
+				mov eax, 243
+				mov ebx, edx
+				int 0x80
+				test eax, eax
+				jnz '2f'
+				mov eax, [edx]
+				shl eax, 3
+				or eax, 3
+				mov gs, ax
+				mov eax, [esp]
+				mov ebx, [esp + 8]
+				and esp, 0xfffffff0
+				sub esp, 8
+				push 0
+				push ebx
+				call eax
+				xor ebx, ebx
+				mov eax, 1
+				int 0x80
+				2:
+				mov ebx, 127
+				mov eax, 1
+				int 0x80
+				1:
+				; =a (result32)
+				; b (flags32)
+				  c (newsp)
+				  d (parent_tid)
+				  D (child_tid)
+				; cc
+				  memory
+			}
+			result = i64(result32)
+		} $else $if amd64 {
+			flags := if tls_pointer == unsafe { nil } { u64(0x00350f00) } else { u64(0x003d0f00) }
 			asm volatile amd64 {
 				mov rsi, newsp
 				mov rdx, tid_addr
@@ -232,7 +337,21 @@ $if amd64 || arm64 {
 	// Startup preserves AT_PAGESZ before running native constructors. An embedded
 	// runtime can ask the host libc for its page size instead.
 	fn bare_thread_page_size() u64 {
-		$if linux && freestanding && !native && !v_bare_no_startup ?&& !v_bare_libc ? {
+		$if i386 {
+			// The i386 startup keeps no auxv pointer, so read AT_PAGESZ from the
+			// vector beside argv.
+			unsafe {
+				if g_main_argv == unsafe { nil } { return 4096 }
+				mut cursor := &uint(&&char(g_main_argv) + g_main_argc + 1)
+				for *cursor != 0 { cursor++ }
+				cursor++
+				for cursor[0] != 0 {
+					if cursor[0] == 6 { return u64(cursor[1]) } // AT_PAGESZ
+					cursor += 2
+				}
+			}
+			return 4096
+		} $else $if linux && freestanding && !native && !v_bare_no_startup ?&& !v_bare_libc ? {
 			return u64(bare_native_getauxval(6))
 		} $else {
 			return u64(C.sysconf(C._SC_PAGESIZE))
@@ -241,11 +360,13 @@ $if amd64 || arm64 {
 
 	// The clone trampoline reads the first two words from the initial stack pointer.
 	// The kernel TID cell and mapping metadata stay above the child's active stack.
+	// tls_desc is a user_desc address for i386; other targets pass TLS to clone.
 	struct BareThreadStackHeader {
 		entry      u64
 		argument   u64
 		guard_size u64
 		tid        u32
+		tls_desc   u32
 	}
 
 	// The header lives in the stack mapping. Pass the handle by value so the
@@ -287,22 +408,31 @@ $if amd64 || arm64 {
 			}
 		}
 		t.stack = voidptr(u64(mem) + guard_size)
-		header := t.bare_stack_header()
+		mut header := t.bare_stack_header()
 		// The new mapping is private and writable until clone publishes it.
 		unsafe { *header = BareThreadStackHeader{ entry: u64(fn_ptr), argument: arg, guard_size: guard_size } }
 		t.tid_addr = &header.tid
 		mut tls_pointer := voidptr(unsafe { nil })
 		$if freestanding && !native && !v_bare_libc ? {
-			tls, tls_error := bare_tls_allocate()
+			mut tls_mapping := voidptr(unsafe { nil })
+			mut tls_mapping_size := u64(0)
+			mut tls_error := Errno.enoerror
+			// The header carries the descriptor the i386 child installs
+			// before it calls the entry function.
+			allocation := bare_thread_tls_allocation()
+			tls_error = allocation.error
+			tls_mapping = allocation.mapping
+			tls_mapping_size = allocation.mapping_size
+			tls_pointer = allocation.pointer
+			unsafe { header.tls_desc = allocation.desc }
 			if tls_error != .enoerror {
 				sys_munmap(mem, total)
 				t.stack = unsafe { nil }
 				t.tid_addr = unsafe { nil }
 				return t, unsafe { Errno(tls_error) }
 			}
-			t.tls_mapping = tls.mapping
-			t.tls_mapping_size = u64(tls.mapping_size)
-			tls_pointer = tls.pointer
+			t.tls_mapping = tls_mapping
+			t.tls_mapping_size = tls_mapping_size
 		}
 		t.tid = bare_clone_raw(header, t.tid_addr, tls_pointer)
 		if t.tid < 0 {
