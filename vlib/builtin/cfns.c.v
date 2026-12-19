@@ -707,16 +707,16 @@ fn C.abort()
 @[markused]
 fn C.getenv(const_name &char) &char
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.pow(x f64, y f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.fabs(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.floor(x f64) f64
 
-@[markused]
+@[markused; noalloc; nosuspend]
 fn C.ceil(x f64) f64
 
 @[markused]
