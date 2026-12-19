@@ -442,6 +442,23 @@ fn main() {
 	assert ok_lambda_match_branch_local.exit_code == 0, ok_lambda_match_branch_local.output
 }
 
+// #34040: an imported generic default value instantiated with a concrete
+// single-letter type must keep its array identity under -ownership.
+fn test_ownership_generic_json_single_letter_type() {
+	v_bin := ownership_compiler
+	source_path := os.join_path(ownership_vlib_dir, 'v', 'tests', 'generics',
+		'generic_json2_single_letter_type_test.v')
+	source := os.read_file(source_path) or { panic(err) }
+	result := run_ownership_check(v_bin, 'generic_json2_single_letter_type', source +
+		'
+fn main() {
+	test_imported_generics_keep_concrete_single_letter_type_arguments()
+	test_generic_parameter_shadows_concrete_single_letter_type_in_forwarded_calls()
+}
+')
+	assert result.exit_code == 0, result.output
+}
+
 fn test_ownership_rejects_local_shadowing() {
 	v_bin := ownership_compiler
 	for i, body in [
