@@ -17732,10 +17732,10 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 }
 
 // The builtin `.str()` of a number, `bool` or `rune` builds its text in a new buffer, or
-// returns a literal whose free is a no-op, and `string.bytes()` copies the receiver into a new
-// array. Their unsafe buffer construction hides this from the return summaries.
+// returns a literal whose free is a no-op, and `string.bytes()` and `string.runes()` copy the
+// receiver into a new array. Their unsafe buffer reads hide this from the return summaries.
 fn (tc &TypeChecker) ownership_builtin_fresh_copy_call_name(name string) bool {
-	if name == 'string.bytes' {
+	if name in ['string.bytes', 'string.runes'] {
 		return tc.ownership_fn_declared_in_builtin(name)
 	}
 	if !name.ends_with('.str') {
@@ -17750,7 +17750,7 @@ fn (tc &TypeChecker) ownership_builtin_fresh_copy_call(node flat.Node, fn_name s
 	if fn_name.contains('.') {
 		return tc.ownership_builtin_fresh_copy_call_name(fn_name)
 	}
-	if fn_name !in ['str', 'bytes'] || node.children_count == 0 {
+	if fn_name !in ['str', 'bytes', 'runes'] || node.children_count == 0 {
 		return false
 	}
 	callee := tc.a.child_node(&node, 0)
