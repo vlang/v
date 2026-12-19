@@ -20006,6 +20006,14 @@ fn (mut tc TypeChecker) check_attribute_arg_value(node_id flat.NodeId, schema At
 	}
 }
 
+// attribute_integer_decimal returns the normalized spelling used to compare
+// integer literals in attribute array conditions, including 128-bit values.
+pub fn attribute_integer_decimal(literal string) ?string {
+	magnitude := integer_literal_magnitude(literal.replace('_', ''))?
+	digits := decimal_magnitude_of_base(magnitude, integer_literal_radix(magnitude))?
+	return if literal.starts_with('-') && digits != '0' { '-' + digits } else { digits }
+}
+
 // The standard range helper parses up to 64 bits. Compare wider literals
 // using the same decimal magnitudes as integer cast checking.
 fn attribute_integer_outside_range(literal string, bounds IntegerTypeRange) bool {

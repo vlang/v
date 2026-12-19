@@ -1888,7 +1888,7 @@ fn subst_attribute_schema_field_cond(cond string, var_name string, attr Attribut
 
 // comptime_attribute_schema_field_cond_value is the condition text of a bound
 // schema field value. Integers are written in decimal, so that `0x10` matches
-// a `16` in the condition. Arrays keep their `[...]` literal text.
+// a `16` in the condition. Arrays use the same token boundaries as lowering.
 fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, raw string) string {
 	return match field.kind {
 		.string_ {
@@ -1906,10 +1906,29 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 				raw
 			}
 		}
-		.boolean, .enum_, .array_ {
+		.array_ {
+			comptime_attribute_array_cond_value(raw)
+		}
+		.boolean, .enum_ {
 			raw
 		}
 	}
+}
+
+// A narrowed schema can override metadata such as `arg`. The condition
+// evaluator needs a comma-delimited list with ordinary quoted strings.
+fn comptime_attribute_array_cond_value(raw string) string {
+	text := raw.trim_space()
+	if !comptime_attribute_value_is_array(text) { return raw }
+	mut items := []string{}
+	for item in types.attribute_array_parts(text[1..text.len - 1]) {
+		items << if comptime_attr_is_string_literal(item) {
+			comptime_cond_string_literal(comptime_attr_unquote(item))
+		} else {
+			item
+		}
+	}
+	return '[' + items.join(', ') + ']'
 }
 
 // narrowed returns `attr` as seen inside a `$if attr is Schema` branch that
@@ -6381,18 +6400,19 @@ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
 					}
 				}
 			} else {
-				needle := comptime_cond_operand(needle_text) or { return none }
 				if list.starts_with('[') && list.ends_with(']') {
+					needle := comptime_cond_list_operand(needle_text) or { return none }
 					mut rest := trimmed_transform_text(list[1..list.len - 1])
 					for rest.len > 0 {
 						comma := comptime_condition_top_level_index(rest, ',')
 						item := if comma >= 0 { rest[..comma] } else { rest }
-						value := comptime_cond_operand(item) or { return none }
+						value := comptime_cond_list_operand(item) or { return none }
 						found = found || value == needle
 						if comma < 0 { break }
 						rest = trimmed_transform_text(rest[comma + 1..])
 					}
 				} else {
+					needle := comptime_cond_operand(needle_text) or { return none }
 					value := comptime_cond_string_member(list) or { list }
 					if !comptime_cond_is_quoted_literal(value) { return none }
 					found = comptime_unquote(value).contains(needle)
@@ -6429,6 +6449,16 @@ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
 		return !inner
 	}
 	return none
+}
+
+// Compare integer list operands by value on both sides of `in`, keeping
+// quoted strings such as '0x10' distinct from '16'.
+fn comptime_cond_list_operand(operand string) ?string {
+	clean := comptime_condition_strip_outer_parens(trimmed_transform_text(operand))
+	if clean.len > 0 && (clean[0].is_digit() || clean[0] == `-`) && comptime_attribute_is_integer_literal(clean) {
+		return types.attribute_integer_decimal(clean) or { clean }
+	}
+	return comptime_cond_operand(clean)
 }
 
 // comptime_cond_operand returns a comparison operand as the text to compare: a string

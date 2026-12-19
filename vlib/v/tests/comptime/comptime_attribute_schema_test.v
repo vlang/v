@@ -634,3 +634,27 @@ fn test_attribute_schema_array_honors_raw_strings() {
 	}
 	assert seen
 }
+
+@[attribute]
+struct TestArrayMetadataSchema {
+	arg  []int
+	name []string
+}
+
+@[TestArrayMetadataSchema(arg: [1 2 /* second */, 0x10], name: [r'a,b', '0x10'])]
+fn test_array_metadata_schema_fn() {}
+
+fn test_attribute_array_membership_in_narrowed_conditions() {
+	mut seen := false
+	$for attr in test_array_metadata_schema_fn.attributes {
+		$if attr is TestArrayMetadataSchema {
+			assert 2 in attr.arg
+			assert 16 in attr.arg
+			assert 'a,b' in attr.name
+			$if 2 in attr.arg && 16 in attr.arg && 0x10 in attr.arg && 'a,b' in attr.name && '16' !in attr.name {
+				seen = true
+			}
+		}
+	}
+	assert seen
+}
