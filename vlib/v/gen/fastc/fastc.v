@@ -5960,11 +5960,32 @@ pub fn fastc_new_unit_object_cache(output string, tcc string, base_args []string
 	}
 	dir := os.join_path_single(os.vtmp_dir(), 'fastc_unit_objects')
 	os.mkdir_all(dir) or { return FastcUnitObjectCache{} }
+	fastc_evict_unit_objects(dir)
 	configuration := fastc_unit_cache_configuration(tcc, base_args)
 	return FastcUnitObjectCache{
 		dir:    dir
 		prefix: fastc_unit_cache_hash(os.real_path(output), 0).hex()
 		key:    fastc_unit_cache_hash(headers, fastc_unit_cache_hash(configuration, 1))
+	}
+}
+
+// fastc_unit_object_days is how long an object that no build restores is kept.
+const fastc_unit_object_days = 7
+
+// fastc_evict_unit_objects removes the objects that no build restored for a week, such
+// as those of outputs that no longer exist. It runs at most once a day.
+fn fastc_evict_unit_objects(dir string) {
+	marker := os.join_path_single(dir, 'evicted')
+	now := time.now().unix()
+	if os.exists(marker) && os.file_last_mod_unix(marker) > now - 24 * 3600 {
+		return
+	}
+	os.write_file(marker, '') or { return }
+	for name in os.ls(dir) or { return } {
+		path := os.join_path_single(dir, name)
+		if name.ends_with('.o') && os.file_last_mod_unix(path) < now - fastc_unit_object_days * 24 * 3600 {
+			os.rm(path) or {}
+		}
 	}
 }
 
@@ -5990,6 +6011,9 @@ fn (cache FastcUnitObjectCache) restore(index int, key u64, object string) bool 
 	}
 	os.rm(object) or {}
 	fastc_copy_cached_link(path, object) or { return false }
+	// A restored object counts as used for eviction.
+	now := time.now().unix()
+	os.utime(path, now, now) or {}
 	return true
 }
 
