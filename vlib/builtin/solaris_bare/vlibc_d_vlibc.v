@@ -475,6 +475,13 @@ $if !i386 {
 		return int(n), e
 	}
 
+	// vlibc_symlink creates a symbolic link at link_name pointing to target.
+	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
+		rc, er := sys_call2(sol_nr_symlink, u64(target.str), u64(link_name.str))
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.
 	pub fn vlibc_read_all(fd i64) ([]u8, VlibcErrno) {
 		mut cap := int(4096)

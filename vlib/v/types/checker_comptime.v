@@ -19667,6 +19667,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.check_node_with_expected_context(rhs_id, expected_type)
 		}
 		tc.mut_binding_value_id = saved_mut_binding_value_id
+		tc.track_prealloc_scope_assign(lhs_id, rhs_id, node.op)
 		if node.op == .assign {
 			tc.record_null_constant_reference_error(.assignment_mismatch, rhs_id, expected_type)
 		}

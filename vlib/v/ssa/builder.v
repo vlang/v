@@ -10736,7 +10736,10 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 				rhs_val = b.m.get_or_add_const(storage, '0')
 			}
 		}
-		if rhs_val == 0 { rhs_val = b.build_expr(rhs_id) }
+		if rhs_val == 0 {
+			rhs_val = b.build_expr(rhs_id)
+		}
+		rhs_val = b.copy_fixed_array_rhs(rhs_id, rhs_val)
 		mut rhs_type := b.value_type(rhs_val)
 		declared_type_source_id := b.declared_v_type_name(lhs_id, rhs_id)
 		declared_storage_type := if declared_type_source_id != 0 {
@@ -10841,11 +10844,11 @@ fn (mut b Builder) build_assign(node flat.Node) {
 		if lhs.kind == .ident {
 			if addr := b.vars.get(lhs.value_text()) {
 				if node.op == .assign {
-					rhs_val := if parallel_values.len > 0 {
+					rhs_val := b.copy_fixed_array_rhs(rhs_id, if parallel_values.len > 0 {
 						parallel_values[i / 2]
 					} else {
 						b.build_assign_rhs(lhs, rhs_id)
-					}
+					})
 					target_addr := if lhs.value_text() in b.mut_param_names
 						&& !b.mut_value_param_pointer_rebind(lhs.value_text(), b.deref_type(addr), rhs_id, rhs_val) {
 						b.build_lvalue_addr(lhs_id)
@@ -16720,6 +16723,31 @@ fn (mut b Builder) fixed_array_value(value ValueID, typ TypeID) ValueID {
 	return b.emit1(.load, typ, storage)
 }
 
+// copy_fixed_array_rhs gives a fixed array read from existing storage (a
+// variable, field or element) its own slot. Inside a function a fixed array is
+// the pointer to its elements, so binding that pointer to another variable
+// would alias the storage, while V copies fixed arrays by value. Literals,
+// inits and calls already produce fresh storage.
+fn (mut b Builder) copy_fixed_array_rhs(rhs_id flat.NodeId, value ValueID) ValueID {
+	if int(rhs_id) < 0 || value <= 0 || !b.is_pointer_type(b.value_type(value)) {
+		return value
+	}
+	if b.a.nodes[int(rhs_id)].kind !in [.ident, .selector, .index, .prefix, .paren] {
+		return value
+	}
+	type_name := b.checked_expr_type_name(rhs_id)
+	if type_name == 0 || !b.is_fixed_array_type_name(type_name) {
+		return value
+	}
+	// resolve_type gives the element pointer a fixed array lives as; the copy
+	// needs the array value type itself.
+	typ := b.resolve_struct_storage_type(type_name, b.cur_module)
+	if typ <= 0 || typ >= b.m.type_store.types.len || b.m.type_store.types[typ].kind != .array_t {
+		return value
+	}
+	return b.fixed_array_storage(b.fixed_array_value(value, typ))
+}
+
 // fixed_array_storage keeps a fixed array returned by value in a slot of the
 // caller and gives the pointer to its elements, the form fixed arrays take
 // inside a function.
@@ -18047,7 +18075,12 @@ fn (mut b Builder) default_system_error_value(typ_id TypeID) ValueID {
 	return b.emit1(.load, typ_id, alloca)
 }
 
-fn (mut b Builder) build_const_i32_array_arg(id flat.NodeId) ?ValueID {
+// build_const_int_array_arg materializes a const integer array literal in
+// stack storage and returns the base pointer with its element type. The
+// element type comes from the first element expression: materializing every
+// const array as i32 truncates u64 elements, and the indexed load then reads
+// only half of each element.
+fn (mut b Builder) build_const_int_array_arg(id flat.NodeId) ?(ValueID, TypeID) {
 	if int(id) < 0 {
 		return none
 	}
@@ -18063,22 +18096,26 @@ fn (mut b Builder) build_const_i32_array_arg(id flat.NodeId) ?ValueID {
 	if expr.kind != .array_literal || expr.children_count == 0 {
 		return none
 	}
+	mut elem_type := b.global_constant_type(b.a.child(&expr, 0))
+	if elem_type <= 0 {
+		elem_type = b.i32_type
+	}
 	mut values := []string{}
 	for i in 0 .. expr.children_count {
 		child_id := b.a.child(&expr, i)
 		value := b.const_int_literal_value(child_id) or { return none }
 		values << value
 	}
-	ptr_i32 := b.m.type_store.get_ptr(b.i32_type)
+	ptr_elem := b.m.type_store.get_ptr(elem_type)
 	count := b.m.get_or_add_const(b.i64_type, '${values.len}')
-	alloca := b.emit1(.alloca, ptr_i32, count)
+	alloca := b.emit1(.alloca, ptr_elem, count)
 	for i, value in values {
-		const_val := b.m.get_or_add_const(b.i32_type, value)
-		off := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(b.i32_type)}')
-		slot := b.emit2(.get_element_ptr, ptr_i32, alloca, off)
+		const_val := b.m.get_or_add_const(elem_type, value)
+		off := b.m.get_or_add_const(b.i64_type, '${i * b.m.type_size(elem_type)}')
+		slot := b.emit2(.get_element_ptr, ptr_elem, alloca, off)
 		b.emit2(.store, b.void_type, const_val, slot)
 	}
-	return alloca
+	return alloca, elem_type
 }
 
 fn (b &Builder) const_int_literal_value(id flat.NodeId) ?string {
@@ -19072,15 +19109,15 @@ fn (mut b Builder) build_index(id flat.NodeId, node flat.Node) ValueID {
 	b.check_wide_integer_index(node)
 	base_id := b.a.child(&node, 0)
 	if node.children_count >= 2 {
-		if base := b.build_const_i32_array_arg(base_id) {
+		if base, elem_type := b.build_const_int_array_arg(base_id) {
 			index := b.build_expr(b.a.child(&node, 1))
 			if b.index_needs_bounds_check(&node) {
 				b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), .array_get)
 			}
-			elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.i32_type)}')
+			elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(elem_type)}')
 			offset := b.emit2(.mul, b.i64_type, index, elem_size)
-			elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(b.i32_type), base, offset)
-			return b.emit1(.load, b.i32_type, elem_ptr)
+			elem_ptr := b.emit2(.add, b.m.type_store.get_ptr(elem_type), base, offset)
+			return b.emit1(.load, elem_type, elem_ptr)
 		}
 		if fixed_type_source_id := b.fixed_array_expr_type_name(base_id) {
 			if node.value == 'range' {
@@ -19353,14 +19390,14 @@ fn (mut b Builder) build_index_addr(id flat.NodeId, node flat.Node) ValueID {
 		return tmp
 	}
 	base_id := b.a.child(&node, 0)
-	if base := b.build_const_i32_array_arg(base_id) {
+	if base, elem_type := b.build_const_int_array_arg(base_id) {
 		index := b.build_expr(b.a.child(&node, 1))
 		if b.index_needs_bounds_check(&node) {
 			b.emit_index_bounds_check(index, b.const_array_literal_len(base_id), check_kind)
 		}
-		elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(b.i32_type)}')
+		elem_size := b.m.get_or_add_const(b.i64_type, '${b.m.type_size(elem_type)}')
 		offset := b.emit2(.mul, b.i64_type, index, elem_size)
-		return b.emit2(.add, b.m.type_store.get_ptr(b.i32_type), base, offset)
+		return b.emit2(.add, b.m.type_store.get_ptr(elem_type), base, offset)
 	}
 	if fixed_type_source_id := b.fixed_array_expr_type_name(base_id) {
 		index := b.build_expr(b.a.child(&node, 1))

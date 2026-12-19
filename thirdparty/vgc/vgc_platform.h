@@ -32,9 +32,19 @@
   #define vgc_atomic_store_u32(ptr, val) __atomic_store_4((uint32_t*)(ptr), (uint32_t)(val), 5)
   #define vgc_atomic_load_u64(ptr) ((uint64_t)__atomic_load_8((uint64_t*)(ptr), 5))
   #define vgc_atomic_store_u64(ptr, val) __atomic_store_8((uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_add_u64(ptr, val) __atomic_add_fetch((volatile uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_sub_u64(ptr, val) __atomic_sub_fetch((volatile uint64_t*)(ptr), (uint64_t)(val), 5)
-  #define vgc_atomic_add_u32(ptr, val) __atomic_add_fetch((volatile uint32_t*)(ptr), (uint32_t)(val), 5)
+  // Older TinyCC releases (the musl bundle, for one) have no __atomic_add_fetch or
+  // __atomic_sub_fetch builtin, so those calls became undefined symbols. Every
+  // libtcc1.a provides the fetch-then-op helpers; add the operand back to return
+  // the new value like the other branches do.
+  extern uint32_t __atomic_fetch_add_4(uint32_t* ptr, uint32_t val, int order);
+  extern uint64_t __atomic_fetch_add_8(uint64_t* ptr, uint64_t val, int order);
+  extern uint64_t __atomic_fetch_sub_8(uint64_t* ptr, uint64_t val, int order);
+  static inline uint64_t vgc_tcc_atomic_add_u64(uint64_t* ptr, uint64_t val) { return __atomic_fetch_add_8(ptr, val, 5) + val; }
+  static inline uint64_t vgc_tcc_atomic_sub_u64(uint64_t* ptr, uint64_t val) { return __atomic_fetch_sub_8(ptr, val, 5) - val; }
+  static inline uint32_t vgc_tcc_atomic_add_u32(uint32_t* ptr, uint32_t val) { return __atomic_fetch_add_4(ptr, val, 5) + val; }
+  #define vgc_atomic_add_u64(ptr, val) vgc_tcc_atomic_add_u64((uint64_t*)(ptr), (uint64_t)(val))
+  #define vgc_atomic_sub_u64(ptr, val) vgc_tcc_atomic_sub_u64((uint64_t*)(ptr), (uint64_t)(val))
+  #define vgc_atomic_add_u32(ptr, val) vgc_tcc_atomic_add_u32((uint32_t*)(ptr), (uint32_t)(val))
   #define vgc_atomic_cas_u32(ptr, expected, desired) __atomic_compare_exchange_4((uint32_t*)(ptr), (uint32_t*)(expected), (uint32_t)(desired), 5, 5)
   #define vgc_atomic_exchange_u32(ptr, val) ((uint32_t)__atomic_exchange_4((uint32_t*)(ptr), (uint32_t)(val), 5))
   #if defined(__x86_64__) || defined(__i386__)

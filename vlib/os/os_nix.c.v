@@ -543,6 +543,13 @@ pub fn raw_execute(cmd string) Result {
 // symlink creates a symbolic link named link_name, which points to target.
 // It returns a POSIX error message, if it can not do so.
 pub fn symlink(target string, link_name string) ! {
+	$if vlibc ? {
+		e := vlibc_symlink(target, link_name)
+		if e != .enoerror {
+			return error_with_code(posix_get_error_msg(int(e)), int(e))
+		}
+		return
+	}
 	res := C.symlink(&char(target.str), &char(link_name.str))
 	if res == 0 {
 		return
