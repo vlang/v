@@ -33,6 +33,8 @@ case "$*" in
     '-o v3 cmd/v') cp "$0" v3 ;;
     '-o v4 cmd/v') cp "$0" v4 ;;
     '-d debug_malloc -d debug_realloc -o vdebug1 cmd/v') ;;
+    # The prealloc test groups run with the flags each one needs.
+    '-prealloc -gc none'*) ;;
     cmd/tools/test_if_v_test_system_works.v)
         record verify_v_test_works
         printf '#!/bin/sh\nexit 0\n' > cmd/tools/test_if_v_test_system_works

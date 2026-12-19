@@ -39,6 +39,9 @@ fn build_v_with_prealloc() {
 	exec_args(['./vprealloc', '-o', 'v3', 'cmd/v'])
 	exec_args(['./v3', '-o', 'v4', 'cmd/v'])
 	exec_args(['./v4', '-d', 'debug_malloc', '-d', 'debug_realloc', '-o', 'vdebug1', 'cmd/v'])
+	// The prealloc tests are behind `$if prealloc`, so a normal test run does
+	// not execute them. Run them explicitly with the flags each group needs.
+	common.run_prealloc_tests(os.split_args(prealloc_cc_flag) or { panic(err) })
 	if common.is_github_job {
 		println('::endgroup::')
 	}
