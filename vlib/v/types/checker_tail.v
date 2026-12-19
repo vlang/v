@@ -4755,9 +4755,11 @@ fn (mut tc TypeChecker) check_call(id flat.NodeId, node flat.Node) {
 				return
 			}
 		} else if callee.kind == .index && callee.children_count > 1
-			&& tc.call_callee_indexes_container(callee) {
-			// A container index used as the callee is resolved without visiting the
-			// index expression, which would skip its missing-key and nil diagnostics.
+			&& tc.call_callee_indexes_container(callee)
+			&& unalias_type(tc.resolve_type(tc.a.child(callee, 0))) is Map {
+			// A map index used as the callee is resolved without visiting the index
+			// expression, which would skip its missing-key diagnostics. Other containers
+			// (arrays, raw pointers, aliases of pointers) have no such diagnostics.
 			tc.check_node(callee_id)
 		}
 		if callee.kind == .ident && tc.ident_resolves_to_value(callee.value) {
