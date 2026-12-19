@@ -29,12 +29,14 @@ pub fn (mut rb RingBuffer[T]) push(element T) ! {
 
 // pop returns the oldest element in the buffer.
 pub fn (mut rb RingBuffer[T]) pop() !T {
-	mut v := rb.content[rb.reader]
 	if rb.is_empty() {
 		return error('Buffer is empty')
-	} else {
-		rb.move_reader()
 	}
+	mut v := rb.content[rb.reader]
+	// The returned value takes the element's ownership. Clearing the slot keeps
+	// the buffer from destroying a second owner of the same resources.
+	rb.content[rb.reader] = T{}
+	rb.move_reader()
 	return v
 }
 
