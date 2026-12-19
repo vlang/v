@@ -135,14 +135,23 @@ fn is_append(node &flat.Node) bool {
 
 fn (mut g Generator) append_element(node &flat.Node, mut state State) ! {
 	owner := g.a.child_node(node, 0)
+	if _ := g.opaque_operand(g.a.child(node, 0), state) {
+		// Appending to an unmodeled array, such as a field `s.items`, only
+		// writes unmodeled memory. The appended value is no longer modeled.
+		g.forget_value(g.a.child(node, 1), mut state)!
+		return
+	}
 	array := g.mutable_array(owner, state)!
 	if array.fixed_length >= 0 { return g.failure(node, 'cannot append to a fixed array') }
-	rhs := g.expression(g.a.child(node, 1), mut state)!
 	// Any value can be appended to an array of opaque elements; V's checker
-	// has validated its type.
+	// has validated its type. An appended array shares its buffer.
 	value := if array.element_type == .opaque {
-		Value{ typ: .opaque }
+		g.forget_value(g.a.child(node, 1), mut state)!
+		Value{
+			typ: .opaque
+		}
 	} else {
+		rhs := g.expression(g.a.child(node, 1), mut state)!
 		g.stored_value(g.coerce(node, rhs, array.element_type, false)!)
 	}
 	length := g.grown_length(node, array.length, '(_ bv1 ${g.word_bits})', false, mut state)

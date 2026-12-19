@@ -123,6 +123,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 2 {
 				return g.failure(node, 'unsupported binary expression')
 			}
+			if result := g.opaque_nil_comparison(node, state) { return result }
 			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 				left_node := g.a.child_node(node, 0)
 				right_node := g.a.child_node(node, 1)
@@ -160,6 +161,7 @@ fn (mut g Generator) expression(id flat.NodeId, mut state State) !Value {
 			if node.children_count != 1 { return g.failure(node, 'unsupported cast expression') }
 			view := g.record_type(node, node.value_text())
 			if view in g.interfaces { return g.interface_cast(node, view, mut state) }
+			if g.unmodeled_cast(node) { return g.unmodeled_cast_value(node, mut state) }
 			target := g.scalar(node, node.value_text())!
 			value := g.cast(node, g.a.child(node, 0), target, mut state)!
 			return Value{

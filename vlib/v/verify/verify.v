@@ -140,6 +140,8 @@ mut:
 	aliases map[string]string
 	// The declaration of each alias; its target is resolved in that module.
 	alias_nodes map[string]flat.NodeId
+	// Every struct declaration that is not declared twice, by qualified name.
+	struct_nodes map[string]flat.NodeId
 	// Import aliases of each file, to qualify names such as `time.Time`.
 	file_imports map[string]map[string]string
 	// Locals whose memory an abstract call received, by address or buffer.

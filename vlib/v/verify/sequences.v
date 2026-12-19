@@ -122,6 +122,9 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 	if node.children_count != 1 {
 		return g.failure(node, 'unsupported selector')
 	}
+	if owner := g.opaque_operand(g.a.child(node, 0), state) {
+		return g.opaque_selector(node, owner, mut state)
+	}
 	value := g.expression(g.a.child(node, 0), mut state)!
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!

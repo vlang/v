@@ -214,7 +214,10 @@ fn (g &Generator) collect_function(id flat.NodeId) !Function {
 		Scalar.void
 	} else {
 		// An unmodeled option or result payload is opaque; the presence is modeled.
-		g.scalar(node, result_name[mode.len..]) or { Scalar.opaque }
+		// A string payload is checked when returned, then forgotten: expanded
+		// calls do not join string results.
+		payload := g.scalar(node, result_name[mode.len..]) or { Scalar.opaque }
+		if payload == .text { Scalar.opaque } else { payload }
 	}
 	if mode != '' && (return_bindings.len + requires.len + ensures.len != 0
 		|| (!result_type.is_integer() && result_type !in [.boolean, .void, .opaque])) {
