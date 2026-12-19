@@ -385,9 +385,11 @@ pub fn update() {
 ```
 
 Indexed writes have the same bounds checks as reads. Compound updates also check arithmetic
-safety. Start a mutable dynamic array with an array literal of scalars, an empty initializer,
-a literal `len` of at most 64 zero-filled elements, or a dynamic array's `.clone()`. Reassignment
-follows the same rules. Dynamic arrays support appending one element with `<<`. Fixed arrays
+safety. Start a mutable dynamic array with an array literal of scalars, an initializer such as
+`[]int{len: n, cap: m, init: v}`, or a dynamic array's `.clone()`. A length or capacity must
+not be negative, and `init` may not use `index` or call functions; `[N]T{init: v}` fills a
+fixed array. Reassignment follows the same rules. Dynamic arrays support appending one
+element with `<<`. Fixed arrays
 support element updates and copies of the same shape.
 
 Mutable string variables support reassignment, `+` and `+=`. Concatenation checks that the
@@ -588,8 +590,9 @@ bounds checks, `for` loops, appends and `[]T{}` work, and reading an element giv
 value.
 
 A `!` or `?` function without a payload, or with an opaque or string payload, is checked like
-a scalar one: `return` or reaching the end succeeds, and `return error('literal')` or
-`return none` fails. A returned string is checked and then opaque to callers. Calls are
+a scalar one: `return` or reaching the end succeeds, and `return none` or returning a call
+of a function that returns `IError`, such as `error('${x} failed')`, fails. A returned string
+is checked and then opaque to callers. Calls are
 expanded as before. Handlers of such calls can be statement blocks, and
 `f()!` and `f() or { ... }` can be statements. A propagated call fails the current function
 whenever the callee fails, whatever the callee is. A fallback for an opaque payload must
@@ -649,6 +652,10 @@ A call with reference parameters to a checked function is expanded, also without
 and the callee's view of each target is written back; when it returns an array, a string or
 an opaque value it is not expanded and the targets get fresh values. Passing one local by
 reference twice is skipped.
+
+A C global or macro such as `C.stdout` is an opaque value, and a cast such as `int(C.EOF)` is
+a fresh value. An enum shorthand argument such as `.not_found` takes the enum of the
+parameter, and `x in [a, b]` compares `x` with each element.
 
 A method call on an opaque value or field, such as `c.mu.lock()` or `sb.write_string(s)`,
 resolves by the value's declared type and is an abstract call. `v verify` reads the
