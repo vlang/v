@@ -6077,7 +6077,15 @@ fn (mut p Parser) parse_comptime_cond() string {
 	mut prev_tok_str := ''
 	mut prev_and_starts_type := false
 	for p.tok != .lcbr && p.tok != .eof {
-		raw_tok_str := p.comptime_cond_token_text()
+		mut raw_tok_str := p.comptime_cond_token_text()
+		// Keep a unary sign attached to its literal in the stored condition
+		// and in vfmt output. A binary minus remains a separate operator.
+		if p.tok == .minus && prev_tok_str in ['', '(', '[', ',', '&&', '||', '==', '!=', '<',
+			'>', '<=', '>=']
+			&& p.peek() == .number {
+			p.next()
+			raw_tok_str = '-' + p.lit
+		}
 		tok_str := if raw_tok_str.starts_with('@') && !p.prefs.is_fmt {
 			p.resolve_comptime_at_values_at(raw_tok_str, p.tok_pos)
 		} else {
@@ -6375,6 +6383,9 @@ fn (p &Parser) comptime_cond_token_text() string {
 	}
 	if tok == .ge {
 		return '>='
+	}
+	if tok == .minus {
+		return '-'
 	}
 	if tok == .left_shift {
 		return '<<'

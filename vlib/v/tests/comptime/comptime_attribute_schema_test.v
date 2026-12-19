@@ -635,13 +635,16 @@ fn test_attribute_schema_array_honors_raw_strings() {
 	assert seen
 }
 
+type TestArrayModeAlias = TestArrayEdgeMode
+
 @[attribute]
 struct TestArrayMetadataSchema {
 	arg  []int
 	name []string
+	kind []TestArrayModeAlias
 }
 
-@[TestArrayMetadataSchema(arg: [1 2 /* second */, 0x10], name: [r'a,b', '0x10'])]
+@[TestArrayMetadataSchema(arg: [1 2 /* second */, 0x10, -3], name: [r'a,b', '0x10'], kind: [.write])]
 fn test_array_metadata_schema_fn() {}
 
 fn test_attribute_array_membership_in_narrowed_conditions() {
@@ -652,7 +655,13 @@ fn test_attribute_array_membership_in_narrowed_conditions() {
 			assert 16 in attr.arg
 			assert 'a,b' in attr.name
 			$if 2 in attr.arg && 16 in attr.arg && 0x10 in attr.arg && 'a,b' in attr.name && '16' !in attr.name {
-				seen = true
+				$if -3 in attr.arg && 3 !in attr.arg && -2 !in attr.arg {
+					$if TestArrayEdgeMode.write in attr.kind && TestArrayEdgeMode.read !in attr.kind {
+						$if .write in attr.kind && TestArrayModeAlias.write in attr.kind {
+							seen = true
+						}
+					}
+				}
 			}
 		}
 	}

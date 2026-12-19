@@ -194,7 +194,9 @@ struct AttributeSchemaFieldInfo {
 	name string
 	kind AttributeSchemaFieldKind
 	// type_id is the declared field type; for an enum field, the enum itself.
-	type_id u32
+	type_id      u32
+	elem_kind    AttributeSchemaFieldKind
+	elem_type_id u32
 }
 
 // AttributeSchemaInfo is a struct registered with `@[attribute]`.
@@ -202,8 +204,8 @@ struct AttributeSchemaInfo {
 	name   string
 	module string
 	fields []AttributeSchemaFieldInfo
-	// supported is false when a field type is not a string, integer, bool, or
-	// enum. The checker rejects such a schema, so its uses stay legacy.
+	// Unsupported scalar or array types keep their legacy representation
+	// so the checker can diagnose the schema.
 	supported bool
 }
 
@@ -903,15 +905,11 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 			if !supported { break }
 			// The checker leaves embedded structs out of a schema's fields too.
 			if field.is_embed { continue }
-			kind, type_id := comptime_attribute_schema_field_kind(field.typ) or {
+			info := comptime_attribute_schema_field(field.name, field.typ) or {
 				supported = false
 				break
 			}
-			fields << AttributeSchemaFieldInfo{
-				name:    field.name
-				kind:    kind
-				type_id: type_id
-			}
+			fields << info
 		}
 		schemas << AttributeSchemaInfo{
 			name:      name
@@ -923,11 +921,30 @@ fn (t &Transformer) build_comptime_attribute_schemas() []AttributeSchemaInfo {
 	return schemas
 }
 
-// comptime_attribute_schema_field_kind classifies a schema field type like
-// the checker's `attribute_field_kind`: aliases are followed, then strings,
-// all integer types, bool, and enums are accepted. It also returns the type
-// of the literal bound to the field: the declared type, or the enum.
-fn comptime_attribute_schema_field_kind(typ types.Type) ?(AttributeSchemaFieldKind, u32) {
+// Resolve the element once, in the schema's module. Conditions and literal
+// lowering both need the enum name even when an alias wraps the array.
+fn comptime_attribute_schema_field(name string, typ types.Type) ?AttributeSchemaFieldInfo {
+	clean := types.unalias_type(&typ)
+	if clean is types.Array {
+		elem := types.unalias_type(clean.elem_type)
+		elem_kind, elem_id := comptime_attribute_schema_scalar_kind(elem)?
+		return AttributeSchemaFieldInfo{
+			name:         name
+			kind:         .array_
+			type_id:      typ.source_type_id()
+			elem_kind:    elem_kind
+			elem_type_id: elem_id
+		}
+	}
+	kind, type_id := comptime_attribute_schema_scalar_kind(typ)?
+	return AttributeSchemaFieldInfo{
+		name:    name
+		kind:    kind
+		type_id: type_id
+	}
+}
+
+fn comptime_attribute_schema_scalar_kind(typ types.Type) ?(AttributeSchemaFieldKind, u32) {
 	clean := types.unalias_type(&typ)
 	if clean is types.String { return AttributeSchemaFieldKind.string_, typ.source_type_id() }
 	if clean.is_integer() { return AttributeSchemaFieldKind.integer, typ.source_type_id() }
@@ -936,12 +953,6 @@ fn comptime_attribute_schema_field_kind(typ types.Type) ?(AttributeSchemaFieldKi
 	}
 	if clean is types.Enum {
 		return AttributeSchemaFieldKind.enum_, clean.name_id
-	}
-	if clean is types.Array {
-		elem := types.unalias_type(clean.elem_type)
-		if elem is types.String || elem.is_integer() || elem.source_type_id() == flat.source_type_bool || elem is types.Enum {
-			return AttributeSchemaFieldKind.array_, typ.source_type_id()
-		}
 	}
 	return none
 }
@@ -1795,67 +1806,28 @@ fn (mut t Transformer) make_attribute_schema_field_literal(field AttributeSchema
 			if inner.starts_with('[') && inner.ends_with(']') {
 				inner = inner[1..inner.len - 1]
 			}
-			// Resolve the element type from the declared array type, mirroring
-			// comptime_attribute_schema_field_kind: aliases are followed, so
-			// `[]MyInt` dispatches on `int` and `[]MyEnum` builds enum values
-			// instead of falling back to strings.
-			mut elem_is_string := false
-			mut elem_is_int := false
-			mut elem_is_bool := false
-			mut elem_is_enum := false
-			mut elem_type_id := u32(0)
-			mut elem_enum_name := ''
-			if !isnil(t.tc) {
-				parsed_arr := t.tc.parse_type(field.type_id)
-				if !(parsed_arr is types.Unknown) {
-					arr_clean := types.unalias_type(parsed_arr)
-					if arr_clean is types.Array {
-						elem := types.unalias_type(arr_clean.elem_type)
-						if elem is types.String {
-							elem_is_string = true
-						} else if elem.is_integer() {
-							elem_is_int = true
-							elem_type_id = elem.source_type_id()
-						} else if elem.source_type_id() == flat.source_type_bool {
-							elem_is_bool = true
-						} else if elem is types.Enum {
-							elem_is_enum = true
-							elem_type_id = elem.name_id
-							elem_enum_name = flat.source_type_name(elem_type_id)
-						}
-					}
-				}
-			}
-			if inner.len > 0 {
-				for part in types.attribute_array_parts(inner) {
-					p := part.trim_space()
-					if p.len == 0 { continue }
-					if elem_is_string {
-						elems << t.make_string_literal(comptime_attr_unquote(p))
-					} else if elem_is_int {
-						// Keep the sign separate so the backend sees the magnitude's
-						// radix prefix and can lower wide integer casts correctly.
-						negative := p.starts_with('-')
-						magnitude := if negative { p[1..] } else { p }
-						digits := t.make_int_literal_typed(magnitude, flat.source_type_int)
-						value := if negative { t.make_prefix(.minus, digits) } else { digits }
-						elems << if elem_type_id == flat.source_type_int {
-							value
-						} else {
-							t.cast_to(elem_type_id, value)
-						}
-					} else if elem_is_bool {
-						elems << t.make_bool_literal(p == 'true')
-					} else if elem_is_enum {
-						name := if p.starts_with('.') { p[1..] } else { comptime_attr_unquote(p) }
-						elems << t.a.add_node(flat.Node{
-							kind:  .enum_val
-							value: '${elem_enum_name}.${name}'
-							typ:   elem_type_id
-						})
+			elem_type_id := field.elem_type_id
+			for part in types.attribute_array_parts(inner) {
+				p := part.trim_space()
+				if p.len == 0 { continue }
+				if field.elem_kind == .integer {
+					// Keep the sign separate so the backend sees the magnitude's
+					// radix prefix and can lower wide integer casts correctly.
+					negative := p.starts_with('-')
+					magnitude := if negative { p[1..] } else { p }
+					digits := t.make_int_literal_typed(magnitude, flat.source_type_int)
+					value := if negative { t.make_prefix(.minus, digits) } else { digits }
+					elems << if elem_type_id == flat.source_type_int {
+						value
 					} else {
-						elems << t.make_string_literal(comptime_attr_unquote(p))
+						t.cast_to(elem_type_id, value)
 					}
+				} else if field.elem_kind == .boolean {
+					elems << t.make_bool_literal(p == 'true')
+				} else if field.elem_kind == .enum_ {
+					elems << t.add_typed_value(.enum_val, flat.source_type_name(elem_type_id) + p, elem_type_id)
+				} else {
+					elems << t.make_string_literal(comptime_attr_unquote(p))
 				}
 			}
 			t.make_array_literal_typed(elems, field.type_id)
@@ -1907,7 +1879,7 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 			}
 		}
 		.array_ {
-			comptime_attribute_array_cond_value(raw)
+			comptime_attribute_array_cond_value(field, raw)
 		}
 		.boolean, .enum_ {
 			raw
@@ -1917,13 +1889,15 @@ fn comptime_attribute_schema_field_cond_value(field AttributeSchemaFieldInfo, ra
 
 // A narrowed schema can override metadata such as `arg`. The condition
 // evaluator needs a comma-delimited list with ordinary quoted strings.
-fn comptime_attribute_array_cond_value(raw string) string {
+fn comptime_attribute_array_cond_value(field AttributeSchemaFieldInfo, raw string) string {
 	text := raw.trim_space()
 	if !comptime_attribute_value_is_array(text) { return raw }
 	mut items := []string{}
 	for item in types.attribute_array_parts(text[1..text.len - 1]) {
-		items << if comptime_attr_is_string_literal(item) {
+		items << if field.elem_kind == .string_ {
 			comptime_cond_string_literal(comptime_attr_unquote(item))
+		} else if field.elem_kind == .enum_ {
+			flat.source_type_name(field.elem_type_id) + item
 		} else {
 			item
 		}
@@ -6408,6 +6382,7 @@ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
 						item := if comma >= 0 { rest[..comma] } else { rest }
 						value := comptime_cond_list_operand(item) or { return none }
 						found = found || value == needle
+							|| t.comptime_cond_enum_list_match(needle_text, item)
 						if comma < 0 { break }
 						rest = trimmed_transform_text(rest[comma + 1..])
 					}
@@ -6449,6 +6424,22 @@ fn (mut t Transformer) eval_field_cond(cond string) ?bool {
 		return !inner
 	}
 	return none
+}
+
+// Match only unquoted members of a known enum. An alias and the shorthand
+// .member both denote the member of the declared array element type.
+fn (t &Transformer) comptime_cond_enum_list_match(needle_text string, item_text string) bool {
+	if isnil(t.tc) || !needle_text.contains('.') || !item_text.contains('.') { return false }
+	needle := comptime_condition_strip_outer_parens(trimmed_transform_text(needle_text))
+	item := trimmed_transform_text(item_text)
+	if needle.contains_any('\'"`') || item.contains_any('\'"`')
+		|| needle.all_after_last('.') != item.all_after_last('.') {
+		return false
+	}
+	target := source_type_id(item.all_before_last('.'))
+	if target !in t.tc.enum_names { return false }
+	if needle.starts_with('.') { return true }
+	return t.normalize_type_alias(source_type_id(needle.all_before_last('.'))) == target
 }
 
 // Compare integer list operands by value on both sides of `in`, keeping
