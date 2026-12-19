@@ -9,7 +9,7 @@ module threads
 // See https://stackoverflow.com/a/31277163/1904615
 
 $if !windows && !android {
-	$if freestanding && linux && !native && !i386 {
+	$if freestanding && linux && !native {
 		// Standalone Linux uses the bare clone/TLS runtime. Embedded code
 		// retains the host's pthread implementation.
 		$if v_bare_no_startup ? {

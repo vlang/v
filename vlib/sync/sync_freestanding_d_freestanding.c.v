@@ -1,6 +1,6 @@
 module sync
 
-$if (linux || (macos && amd64)) && !native && !i386 {
+$if (linux || (macos && amd64)) && !native {
 	fn C.atomic_load_u32(voidptr) u32
 	fn C.atomic_store_u32(voidptr, u32)
 	fn C.atomic_compare_exchange_strong_u32(voidptr, voidptr, u32) bool
