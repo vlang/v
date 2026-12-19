@@ -170,3 +170,25 @@ fn main() {
 		assert os.read_file(cached)! == os.read_file(uncached)!, 'step ${step}'
 	}
 }
+
+fn test_file_cache_keeps_the_most_recently_used_builds() {
+	root := os.join_path(os.vtmp_dir(), 'fastc_file_cache_eviction_${os.getpid()}')
+	os.rmdir_all(root) or {}
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	for i in 0 .. fastc_kept_build_caches + 3 {
+		dir := os.join_path(root, 'fastc_files_${i}')
+		os.mkdir_all(dir)!
+		os.write_file(os.join_path(dir, 'used'), '')!
+		// Older builds were used longer ago.
+		os.utime(os.join_path(dir, 'used'), 1000 + i, 1000 + i)!
+	}
+	current := os.join_path(root, 'fastc_files_0')
+	fastc_evict_build_caches(root, current)
+	kept := os.ls(root)!.filter(it.starts_with('fastc_files_'))
+	assert kept.len == fastc_kept_build_caches + 1
+	assert 'fastc_files_0' in kept
+	assert 'fastc_files_10' in kept
+	assert 'fastc_files_1' !in kept
+}

@@ -60,10 +60,43 @@ fn fastc_open_build_cache(prefs &pref.Preferences) ?&FastcFileCache {
 	build_key := fastc_file_cache_hash(build_text, 0)
 	dir := os.join_path_single(os.vtmp_dir(), 'fastc_files_${build_key.hex()}')
 	os.mkdir_all(dir) or { return none }
+	// The time of `used` orders the caches of different builds for eviction.
+	os.write_file(os.join_path_single(dir, 'used'), '') or {}
+	fastc_evict_build_caches(os.vtmp_dir(), dir)
 	return &FastcFileCache{
 		dir:   dir
 		vroot: prefs.vroot
 		key:   build_key
+	}
+}
+
+// fastc_kept_build_caches is how many builds keep their file caches. Every change of
+// compiler or preferences (a define holding a commit hash, for one) starts a new cache.
+const fastc_kept_build_caches = 8
+
+// fastc_evict_build_caches removes the file caches of all but the most recently used
+// builds. `current` is never removed.
+fn fastc_evict_build_caches(root string, current string) {
+	names := (os.ls(root) or { return }).filter(it.starts_with('fastc_files_'))
+	if names.len <= fastc_kept_build_caches {
+		return
+	}
+	mut used := map[string]i64{}
+	for name in names {
+		used[name] = os.file_last_mod_unix(os.join_path_single(os.join_path_single(root, name),
+			'used'))
+	}
+	mut ordered := names.clone()
+	ordered.sort_with_compare(fn [used] (a &string, b &string) int {
+		ua := used[*a] or { 0 }
+		ub := used[*b] or { 0 }
+		return if ua > ub { -1 } else if ua < ub { 1 } else { compare_strings(a, b) }
+	})
+	for name in ordered[fastc_kept_build_caches..] {
+		path := os.join_path_single(root, name)
+		if path != current {
+			os.rmdir_all(path) or {}
+		}
 	}
 }
 
