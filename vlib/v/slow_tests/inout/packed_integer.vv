@@ -75,4 +75,17 @@ fn main() {
 	mut bytes := [2]u8{packed: true}
 	bytes[1] = 201
 	println(int(bytes[1]))
+
+	shift := 128
+	a[0] = 1
+	a[1] = 127
+	a[0] <<= shift
+	a[1] >>= shift
+	assert int(a[0]) == 0
+	assert int(a[1]) == 0
+	mut colors := [2]u24{packed: true}
+	colors[0] = 16777215
+	one := u32(1)
+	assert int(colors[0] + one) == 16777216
+	assert int(one + colors[0]) == 16777216
 }

@@ -9,6 +9,7 @@ struct JsInteger {
 	code   string
 	width  int
 	signed bool
+	untyped bool
 	len    int
 	record string
 }

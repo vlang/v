@@ -52,4 +52,14 @@ fn main() {
 	top := u65535(1) << 65534
 	println(u64(top >> 65534))
 	println((top + top) == 0)
+
+	wide := u129(1) << 128
+	negative := i65(-1)
+	zero := i129(0)
+	assert negative < wide
+	assert wide > negative
+	assert zero < wide
+	assert wide > zero
+	assert i65(-1) < u128(0)
+	assert (u128(1) << 127) > negative
 }

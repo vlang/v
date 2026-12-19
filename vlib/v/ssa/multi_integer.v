@@ -178,11 +178,43 @@ fn (mut b Builder) multi_infix(id flat.NodeId, node flat.Node) ?ValueID {
 	}
 	left := b.multi_operand(lid, typ)
 	right := if shift { b.build_expr(rid) } else { b.multi_operand(rid, typ) }
+	if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+		// After extension both values have the same size, but an unsigned high
+		// bit must never be treated as a sign bit, even at the maximum width.
+		return b.multi_compare(node.op, left, right, typ, b.multi_operand_signed(lid, typ),
+			b.multi_operand_signed(rid, typ))
+	}
 	result := b.multi_operation(node.op, left, right, typ)
 	if standard_wider && b.is_multi_type(b.value_type(result)) {
 		return b.multi_convert(result, b.wide_integer_type(), false)
 	}
 	return result
+}
+
+fn (b &Builder) multi_operand_signed(id flat.NodeId, typ TypeID) bool {
+	if !isnil(b.tc) && !b.is_integer_literal_expr(id) {
+		_, signed := types.integer_precision(b.tc.resolve_type(id)) or {
+			return !b.m.type_store.types[typ].is_unsigned
+		}
+		return signed
+	}
+	return !b.m.type_store.types[typ].is_unsigned
+}
+
+fn (mut b Builder) multi_compare(op flat.Op, left ValueID, right ValueID, typ TypeID, signed_left bool, signed_right bool) ValueID {
+	bits := b.multi_int(int(b.m.type_store.types[typ].integer_bits))
+	native_int := b.resolve_type(flat.source_type_int)
+	cmp := b.emit_runtime_call('v3_multi_compare', native_int, [b.multi_copy(left),
+		b.multi_copy(right), bits, b.multi_bool(signed_left), b.multi_bool(signed_right)])
+	code := match op {
+		.eq { OpCode.eq }
+		.ne { OpCode.ne }
+		.lt { OpCode.lt }
+		.le { OpCode.le }
+		.gt { OpCode.gt }
+		else { OpCode.ge }
+	}
+	return b.emit2(code, b.i1_type, cmp, b.m.get_or_add_const(native_int, '0'))
 }
 
 fn (mut b Builder) multi_shift_count(value ValueID) ValueID {
@@ -222,19 +254,6 @@ fn (mut b Builder) multi_operation(op flat.Op, left ValueID, right ValueID, typ 
 		return b.emit1(.load, result, dst)
 	}
 	rhs := b.multi_copy(b.multi_convert(right, typ, false))
-	if op in [.eq, .ne, .lt, .le, .gt, .ge] {
-		native_int := b.resolve_type(flat.source_type_int)
-		cmp := b.emit_runtime_call('v3_multi_compare', native_int, [a, rhs, bits, signed])
-		code := match op {
-			.eq { OpCode.eq }
-			.ne { OpCode.ne }
-			.lt { OpCode.lt }
-			.le { OpCode.le }
-			.gt { OpCode.gt }
-			else { OpCode.ge }
-		}
-		return b.emit2(code, b.i1_type, cmp, b.m.get_or_add_const(native_int, '0'))
-	}
 	dst := b.multi_slot(typ)
 	match op {
 		.mul, .mul_assign {

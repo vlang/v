@@ -230,6 +230,23 @@ fn (mut g FlatGen) width_operand(id flat.NodeId, src types.Type, dst types.Type,
 
 fn (mut g FlatGen) gen_width_cast(target types.Type, id flat.NodeId, source types.Type, explicit bool) bool {
 	if !types.is_custom_integer(target) && !types.is_custom_integer(source) { return false }
+	if types.unalias_type(target).is_float() {
+		bits, _ := types.integer_precision(source) or { return false }
+		if bits > 64 { return false }
+		value := width_unpack(g.expr_to_string(id), source)
+		g.write('((${g.value_c_type(target)})(${value}))')
+		return true
+	}
+	if types.unalias_type(source).is_float() {
+		bits, _ := types.integer_precision(target) or { return false }
+		if bits > 64 { return false }
+		// Every custom scalar fits in i64. Truncate the fraction before
+		// applying the same width and overflow rules as an integer cast.
+		value := '((i64)(${g.expr_to_string(id)}))'
+		result := g.width_conversion(value, types.Type(types.i64_), target, explicit && g.cast_checks_active())
+		g.write(width_pack(result, target))
+		return true
+	}
 	if !types.unalias_type(target).is_integer() || !types.unalias_type(source).is_integer() {
 		return false
 	}

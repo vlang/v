@@ -14374,6 +14374,11 @@ fn (mut b Builder) build_infix(id flat.NodeId, node flat.Node) ValueID {
 			} else {
 				rhs_infix_type
 			}
+			if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
+				return b.multi_compare(node.op, b.multi_convert(lhs, typ, b.is_signed_wide_integer_expr(lhs_id)),
+					b.multi_convert(rhs, typ, b.is_signed_wide_integer_expr(rhs_id)), typ,
+					b.multi_operand_signed(lhs_id, lhs_infix_type), b.multi_operand_signed(rhs_id, rhs_infix_type))
+			}
 			return b.multi_operation(node.op, b.multi_convert(lhs, typ, false), rhs, typ)
 		}
 	}

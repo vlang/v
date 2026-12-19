@@ -141,7 +141,7 @@ fn (mut g JsPackedGen) function_body(n &flat.Node) ?string {
 fn (mut g JsPackedGen) bind(name string, value JsInteger) string {
 	g.next++
 	code := 'vLocal${g.next}'
-	g.locals[name] = JsInteger{ ...value, code: code }
+	g.locals[name] = JsInteger{ ...value, code: code, untyped: false }
 	return code
 }
 
@@ -194,6 +194,16 @@ fn js_packed_binary(left JsInteger, right JsInteger, op flat.Op) ?JsInteger {
 	}
 	value := '(${lhs} ${operator} ${rhs})'
 	if op in [.lt, .gt, .eq, .ne, .ge, .le] { return JsInteger{ code: value } }
+	// Ordinary binary expressions widen to the typed operand that can hold
+	// both values. Literals adapt to their peer. Updates and shifts keep the LHS.
+	if !shift && op in [.plus, .minus, .mul, .div, .mod, .amp, .pipe, .xor] {
+		if left.untyped && right.untyped {
+			return JsInteger{ code: value, width: 64, signed: true, untyped: true }
+		}
+		if left.untyped || (!right.untyped && right.width > left.width) {
+			return js_integer_wrap(value, right.width, right.signed)
+		}
+	}
 	return js_integer_wrap(value, left.width, left.signed && !logical)
 }
 
@@ -201,7 +211,10 @@ fn (g &JsPackedGen) expr(n &flat.Node) ?JsInteger {
 	match n.kind {
 		.ident { return g.locals[n.value] or { none } }
 		.paren { return g.expr(g.a.child_node(n, 0)) }
-		.int_literal { return js_integer_literal(n.value, 64, true) }
+		.int_literal {
+			literal := js_integer_literal(n.value, 64, true)?
+			return JsInteger{ ...literal, untyped: true }
+		}
 		.struct_init {
 			if n.children_count > 0 { return none }
 			name := n.value_text()
@@ -285,7 +298,8 @@ fn (g &JsPackedGen) expr(n &flat.Node) ?JsInteger {
 			arg := g.expr(g.a.child_node(n, 0))?
 			if n.op !in [.minus, .bit_not] { return none }
 			op := if n.op == .minus { '-' } else { '~' }
-			return js_integer_wrap(op + arg.code, arg.width, arg.signed)
+			result := js_integer_wrap(op + arg.code, arg.width, arg.signed)
+			return JsInteger{ ...result, untyped: arg.untyped }
 		}
 		.infix {
 			left := g.expr(g.a.child_node(n, 0))?

@@ -348,3 +348,19 @@ fn test_integer_stride_map_keys_and_packed_byte_boundary() {
 	assert z[7] == 0
 	assert sizeof(z) == 2
 }
+
+fn compact_to_float(value i24) f64 {
+	return f64(value)
+}
+
+fn float_to_compact(value f64) i24 {
+	return i24(value)
+}
+
+fn test_float_compact_integer_conversions() {
+	assert compact_to_float(i24(-123)) == -123.0
+	assert float_to_compact(-123.75) == i24(-123)
+	value := u24(16777215)
+	assert f32(value) == 16777215.0
+	assert u24(f64(value)) == value
+}

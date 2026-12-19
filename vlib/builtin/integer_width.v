@@ -51,12 +51,10 @@ fn v3_multi_cast(dst &u8, bits int, src &u8, from int, signed bool) {
 	v3_multi_mask(dst, bits)
 }
 
-fn v3_multi_compare(a &u8, b &u8, bits int, signed bool) int {
-	if signed {
-		negative := v3_multi_negative(a, bits)
-		if negative != v3_multi_negative(b, bits) {
-			return if negative { -1 } else { 1 }
-		}
+fn v3_multi_compare(a &u8, b &u8, bits int, signed_a bool, signed_b bool) int {
+	negative := signed_a && v3_multi_negative(a, bits)
+	if negative != (signed_b && v3_multi_negative(b, bits)) {
+		return if negative { -1 } else { 1 }
 	}
 	for i := (bits - 1) / 8; i >= 0; i-- {
 		diff := v3_multi_get(a, i) - v3_multi_get(b, i)
@@ -125,7 +123,7 @@ fn v3_multi_divide(dst &u8, a &u8, b &u8, bits int, signed bool, remainder bool)
 			v3_multi_put(dst, i, n)
 			carry = n >> 8
 		}
-		subtract := v3_multi_compare(dst, b, bits, false) >= 0
+		subtract := v3_multi_compare(dst, b, bits, false, false) >= 0
 		if subtract {
 			v3_multi_binary(dst, dst, b, bits, `-`)
 		}

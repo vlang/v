@@ -272,7 +272,14 @@ fn (mut g Parser) packed_update(name string, base string, info flat.PackedArray)
 		g.packed_wide_expr(info, .lowest)!
 	} else {
 		value := g.read_expression([token.Token.semicolon, token.Token.rcbr])!
-		'vfp_int((i64)(${value}), ${info.bits})'
+		// Shift counts saturate at the element width. Narrowing first would
+		// turn a count such as 128 into zero on a seven-bit element.
+		bits := if op in [.left_shift_assign, .right_shift_assign, .right_shift_unsigned_assign] {
+			64
+		} else {
+			info.bits
+		}
+		'vfp_int((i64)(${value}), ${bits})'
 	}
 	if op != .assign {
 		operator := fastc_packed_opcode(op) or { return g.unsupported('packed update operator') }
