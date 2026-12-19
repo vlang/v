@@ -367,7 +367,7 @@ pub fn fastc_compile_prestarted_rendering_c_units(mut prestarted FastcPrestarted
 // fastc_compile_rendering_c_units starts concurrent TinyCC processes while
 // their translation units are still being rendered, then streams each unit
 // as soon as its render worker completes.
-pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut prepared_link FastcPreparedLink, preload_link bool) ![]string {
+pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rendering FastcRenderingCUnits, prepared FastcPreparedUnits, mut prepared_link FastcPreparedLink, preload_link bool, object_cache FastcUnitObjectCache) ![]string {
 	if rendering.paths.len != rendering.workers.len
 		|| prepared.entries.len != rendering.paths.len {
 		return error('invalid rendering FastC unit layout')
@@ -377,9 +377,23 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 	mut compiles := []FastcUnitCompile{len: rendering.paths.len}
 	mut writers := []thread bool{len: rendering.paths.len}
 	mut handed := []bool{len: rendering.paths.len}
+	// A unit whose text a previous build compiled reuses that object. Its text is
+	// known only once it is rendered, so a cached build starts each compile after
+	// the render of its unit instead of before.
+	mut restored := []bool{len: rendering.paths.len}
+	mut unit_keys := []u64{len: rendering.paths.len}
 	mut start_error := ''
 	for i in rendering.order {
 		object := prepared.entries[i].object
+		mut source := ''
+		if object_cache.enabled() {
+			source = rendering.workers[i].wait()
+			unit_keys[i] = object_cache.unit_key(source)
+			if object_cache.restore(i, unit_keys[i], object) {
+				restored[i] = true
+				continue
+			}
+		}
 		mut args := [tcc]
 		args << base_args
 		args << ['-c', '-', '-o', object]
@@ -396,13 +410,25 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 			object:  object
 		}
 		handed[i] = true
-		writers[i] = spawn fastc_render_unit_stdin(write_fd, rendering.workers[i])
+		writers[i] = if object_cache.enabled() {
+			spawn fastc_write_unit_stdin(write_fd, source)
+		} else {
+			spawn fastc_render_unit_stdin(write_fd, rendering.workers[i])
+		}
 	}
 	if bench_phases {
-		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us streamed=rendering')
+		eprintln('fastc-phase tcc.units_started ${sw.elapsed().microseconds()}us streamed=rendering restored=${restored.count(it)}')
 	}
 	mut failure := start_error
 	for i, compile in compiles {
+		if restored[i] {
+			if preload_link && failure == '' {
+				fastc_add_prepared_link_input(mut prepared_link, prepared.entries[i].object) or {
+					failure = err.msg()
+				}
+			}
+			continue
+		}
 		if !handed[i] {
 			continue
 		}
@@ -421,14 +447,19 @@ pub fn fastc_compile_rendering_c_units(tcc string, base_args []string, mut rende
 			} else {
 				'could not write FastC source for ${compile.object}'
 			}
-		} else if code == 0 && preload_link && failure == '' {
-			fastc_add_prepared_link_input(mut prepared_link, compile.object) or {
-				failure = err.msg()
+		} else if code == 0 && written {
+			if object_cache.enabled() {
+				object_cache.publish(i, unit_keys[i], compile.object)
+			}
+			if preload_link && failure == '' {
+				fastc_add_prepared_link_input(mut prepared_link, compile.object) or {
+					failure = err.msg()
+				}
 			}
 		}
 	}
 	for i, was_handed in handed {
-		if !was_handed {
+		if !was_handed && !restored[i] && !object_cache.enabled() {
 			rendering.workers[i].wait()
 		}
 	}

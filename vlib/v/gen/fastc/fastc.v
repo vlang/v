@@ -5945,3 +5945,71 @@ fn fastc_split_aggregate_fixed_array_aliases(head string, fixed_array_declaratio
 	}
 	return kept.str(), moved.str()
 }
+
+// FastcUnitObjectCache keeps the TinyCC object of each translation unit of one output
+// between builds, one per unit slot. A unit whose text is unchanged compiles to the same
+// object: `key` covers TinyCC, its arguments and every header the units can include.
+pub struct FastcUnitObjectCache {
+pub:
+	dir    string
+	prefix string
+	key    u64
+}
+
+// fastc_new_unit_object_cache returns the unit cache of `output`. `headers` identifies
+// the content of every header the program's units can include; empty disables the cache.
+pub fn fastc_new_unit_object_cache(output string, tcc string, base_args []string, headers string) FastcUnitObjectCache {
+	if headers == '' || os.getenv('V3_FASTC_NO_FILE_CACHE') != '' {
+		return FastcUnitObjectCache{}
+	}
+	dir := os.join_path_single(os.vtmp_dir(), 'fastc_unit_objects')
+	os.mkdir_all(dir) or { return FastcUnitObjectCache{} }
+	configuration := fastc_unit_cache_configuration(tcc, base_args)
+	return FastcUnitObjectCache{
+		dir:    dir
+		prefix: fastc_unit_cache_hash(os.real_path(output), 0).hex()
+		key:    fastc_unit_cache_hash(headers, fastc_unit_cache_hash(configuration, 1))
+	}
+}
+
+pub fn (cache FastcUnitObjectCache) enabled() bool {
+	return cache.dir != ''
+}
+
+fn (cache FastcUnitObjectCache) unit_key(source string) u64 {
+	return fastc_unit_cache_hash(source, cache.key)
+}
+
+// slot_path names the object of unit `index` compiled from the text with `key`.
+fn (cache FastcUnitObjectCache) slot_path(index int, key u64) string {
+	return os.join_path_single(cache.dir, '${cache.prefix}-${index}-${key.hex()}.o')
+}
+
+// restore places the kept object of unit `index` at `object` when it was compiled
+// from the same text.
+fn (cache FastcUnitObjectCache) restore(index int, key u64, object string) bool {
+	path := cache.slot_path(index, key)
+	if !os.is_file(path) || os.file_size(path) == 0 {
+		return false
+	}
+	os.rm(object) or {}
+	fastc_copy_cached_link(path, object) or { return false }
+	return true
+}
+
+// publish keeps `object` as unit `index`, replacing the slot's previous object.
+fn (cache FastcUnitObjectCache) publish(index int, key u64, object string) {
+	path := cache.slot_path(index, key)
+	if os.is_file(path) {
+		return
+	}
+	slot := '${cache.prefix}-${index}-'
+	for name in os.ls(cache.dir) or { []string{} } {
+		if name.starts_with(slot) && name.ends_with('.o') {
+			os.rm(os.join_path_single(cache.dir, name)) or {}
+		}
+	}
+	staged := '${path}.${os.getpid()}.tmp'
+	fastc_copy_cached_link(object, staged) or { return }
+	os.mv(staged, path) or { os.rm(staged) or {} }
+}
