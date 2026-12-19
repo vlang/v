@@ -187,6 +187,9 @@ fn v3_c_debug_dir_after_cc(direct bool, output string, status int) {
 				break
 			}
 			if v3_c_debug_dir_swap(word, (word & ~c_debug_dir_state_mask) | c_debug_dir_publishing) {
+				// Nothing remains to move. Finish here so a later exit cannot
+				// wait for its own publication or roll back the linked sources.
+				v3_keep_new_c_debug_dir(v3_watched_c_debug_dir())
 				break
 			}
 		}

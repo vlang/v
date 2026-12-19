@@ -117,9 +117,47 @@ fn test_c_debug_build_preserves_unrelated_paths() {
 	}
 }
 
+fn test_a_build_refused_after_losing_the_marker_explains_how_to_retry() {
+	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_unmarked_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() { println("original") }')!
+	mut executable := os.join_path(root, 'program')
+	$if windows {
+		executable += '.exe'
+	}
+	dir := os.join_path(root, '.${os.base(executable)}.v3cc.cg')
+	args := [@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source]
+	// A first build stopped between making the directory and marking it.
+	os.mkdir(dir)!
+	first := os.exec(args)
+	assert first.exit_code == 1 && first.output.contains('Move ${dir} aside and build again'), first.output
+	assert os.ls(dir)!.len == 0
+	os.rename(dir, dir + '.empty')!
+	build_with_c_debug(source, executable)
+	// Cleanup stopped after deleting the marker. A marked backup is no
+	// proof that V owns the remaining files in the other directory.
+	before := os.read_bytes(executable)!
+	backup := dir + '.prev'
+	os.rename(dir, backup)!
+	os.mkdir(dir)!
+	os.write_file(os.join_path(dir, 'src.c'), 'partial')!
+	second := os.exec(args)
+	assert second.exit_code == 1 && second.output.contains('Move ${dir} aside and build again'), second.output
+	assert os.read_bytes(executable)! == before
+	assert os.read_file(os.join_path(backup, 'src.c'))!.contains('original')
+	os.rename(dir, dir + '.saved')!
+	os.write_file(source, 'fn main() { println("replacement") }')!
+	build_with_c_debug(source, executable)
+	assert os.read_file(os.join_path(dir + '.saved', 'src.c'))! == 'partial'
+	assert os.read_file(os.join_path(dir, 'src.c'))!.contains('replacement')
+	assert !os.exists(backup)
+}
+
 // A `-cg` rebuild that could not give the sources back is not started. Here the name the
 // directory would be set aside under is taken by a file, so the directory cannot be moved: the
-// build ends with an error that names both, and neither the sources nor the executable in
+// build names the obstruction and how to move it. Neither the sources nor the executable in
 // place are touched. With the name free again the same rebuild goes through.
 fn test_a_rebuild_that_could_not_give_the_sources_back_is_not_started_and_changes_nothing() {
 	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_refused_${os.getpid()}')
@@ -142,12 +180,26 @@ fn test_a_rebuild_that_could_not_give_the_sources_back_is_not_started_and_change
 	result := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source])
 	assert result.exit_code == 1, result.output
 	assert result.output.contains('did not start this build'), result.output
-	assert result.output.contains(kept) && result.output.contains(in_the_way), result.output
+	assert result.output.contains('Move ${in_the_way} aside and build again'), result.output
 	assert os.read_file(os.join_path(kept, 'src.c'))! == c_before, 'the C sources in place are unchanged'
 	assert os.read_bytes(executable)! == executable_before, 'the executable in place is unchanged'
 	assert os.read_file(in_the_way)! == 'in the way'
 	assert os.ls(root)!.filter(it.contains('.v3cc.')).len == 2, os.ls(root)!.str()
 	os.rm(in_the_way)!
+	$if !windows {
+		if os.getuid() != 0 {
+			// The paths now pass the ownership checks. A read-only parent
+			// still prevents the actual rename to the backup location.
+			os.chmod(root, 0o555)!
+			denied := os.exec([@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source])
+			os.chmod(root, 0o755)!
+			assert denied.exit_code == 1, denied.output
+			assert denied.output.contains('it cannot be moved to ${in_the_way}'), denied.output
+			assert os.read_bytes(executable)! == executable_before
+			assert os.read_file(os.join_path(kept, 'src.c'))! == c_before
+			assert !os.exists(in_the_way)
+		}
+	}
 	build_with_c_debug(source, executable)
 	assert os.read_file(os.join_path(kept, 'src.c'))!.contains('second build')
 	assert os.ls(root)!.filter(it.contains('.v3cc.')) == [os.base(kept)]

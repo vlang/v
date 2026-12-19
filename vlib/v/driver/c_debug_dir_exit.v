@@ -9,11 +9,17 @@ import os.filelock
 // unlink it on unlock, since a contender may already have the old file open.
 const v3_c_debug_dir_lock = &V3CachePopulationLock{}
 
+// A FIFO can also have size zero. Opening one for the lock would block.
+fn v3_c_debug_empty_file(path string) bool {
+	info := os.stat(path) or { return false }
+	return info.get_filetype() == .regular && info.size == 0
+}
+
 fn v3_lock_c_debug_dir(dir string) ! {
 	parent := os.dir(dir)
 	v_mkdir_all_shared(parent)!
 	path := os.join_path_single(parent, '.v-cg.lock')
-	if os.is_link(path) || (os.exists(path) && !os.is_file(path)) {
+	if os.is_link(path) || (os.exists(path) && !v3_c_debug_empty_file(path)) {
 		return error('invalid lock file ${path}')
 	}
 	mut file := os.open_file(path, 'a')!
@@ -37,6 +43,23 @@ fn v3_unlock_c_debug_dir() {
 	}
 }
 
+// A restart can wait for a child process even when restoring the sources
+// failed. Leave the backup for the child's setup, and make sure the parent's
+// exit hook can no longer touch the child's directory after releasing the lock.
+fn v3_prepare_c_build_restart(dir string) {
+	cleanup_c_build_dir(dir)
+	if !v3_c_debug_dir_lock.acquired {
+		return
+	}
+	// A caller that already tried cleanup can pass an empty path.
+	watched := v3_watched_c_debug_dir()
+	if watched != '' {
+		v3_keep_c_debug_dir_untouched(watched)
+		v3_unwatch_c_debug_dir()
+	}
+	v3_unlock_c_debug_dir()
+}
+
 // A fixed name alone does not identify a compiler-owned directory.
 const v3_c_debug_dir_marker = '.v-cg-sources'
 
@@ -54,14 +77,17 @@ fn v3_remove_c_debug_dir(dir string) {
 
 fn v3_check_c_debug_paths(dir string) ! {
 	for path in [dir, v3_c_debug_dir_set_aside(dir), v3_c_debug_dir_interrupted(dir)] {
-		if os.is_link(path) || (os.exists(path) && (!os.is_dir(path)
-			|| !os.is_file(os.join_path_single(path, v3_c_debug_dir_marker)))) {
-			return error('unrelated path ${path} is in the way')
+		marker := os.join_path_single(path, v3_c_debug_dir_marker)
+		if os.is_link(path) || (os.exists(path) && (!os.is_dir(path) || os.is_link(marker)
+			|| !v3_c_debug_empty_file(marker))) {
+			// A crash can also leave an unmarked directory beside a valid
+			// backup. The backup alone does not identify the other directory.
+			return error('it cannot verify ownership of ${path}. Move ${path} aside and build again. Nothing was changed.')
 		}
 	}
 	retired := v3_c_debug_dir_retired(dir)
-	if os.is_link(retired) || (os.exists(retired) && (!os.is_file(retired) || os.file_size(retired) != 0)) {
-		return error('unrelated path ${retired} is in the way')
+	if os.is_link(retired) || (os.exists(retired) && !v3_c_debug_empty_file(retired)) {
+		return error('it cannot verify ownership of ${retired}. Move ${retired} aside and build again. Nothing was changed.')
 	}
 }
 

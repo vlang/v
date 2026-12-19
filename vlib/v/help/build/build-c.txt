@@ -505,8 +505,9 @@ see also `v help build`.
       executable and neither `-o` nor `-keepc` is given, and so is `v -cg file_test.v`.)
       A second build targeting the same retained directory fails while the first
       holds the output lock. The shared lock file `.v-cg.lock` stays in the parent
-      directory. Unrelated paths without the compiler's `.v-cg-sources` marker
-      are left alone.
+      directory. If a directory lacks the compiler's `.v-cg-sources` marker,
+      for example after an abrupt shutdown, V leaves it alone. Move the path
+      named in the error aside and build again. Keep any marked backup in place.
       The next `-cg` build of the same output replaces the directory when it succeeds; a
       build that fails leaves the directory, and the executable it belongs to, as they
       were. So does a build that is interrupted (Ctrl-C; SIGINT, SIGTERM, and SIGHUP

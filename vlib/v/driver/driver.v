@@ -7845,7 +7845,8 @@ fn v3_set_aside_c_debug_dir(cc_dir string) string {
 		if os.exists(cc_dir) {
 			v3_c_debug_dir_watched_len = 0
 			v3_end_c_debug_dir_setup(c_debug_dir_idle)
-			return v3_refuse_c_debug_build(cc_dir, 'the interrupted build directory cannot be removed')
+			v3_keep_c_debug_dir_untouched(cc_dir)
+			return 'error: -cg did not start this build because it cannot remove the interrupted build directory ${cc_dir}. Close any open files there and build again. The previous C sources are safe in ${set_aside}.'
 		}
 		v3_end_c_debug_dir_setup(c_debug_dir_armed)
 		return ''
@@ -7885,6 +7886,7 @@ fn v3_refuse_c_debug_build(cc_dir string, why string) string {
 // v3_keep_new_c_debug_dir is called when the new executable is in place: the sources of the
 // one it replaced are no longer named by anything.
 fn v3_keep_new_c_debug_dir(cc_dir string) {
+	v3_keep_c_debug_dir_untouched(cc_dir)
 	v3_end_c_debug_dir_publication(cc_dir, true)
 	v3_unwatch_c_debug_dir()
 }
@@ -20176,6 +20178,9 @@ pub fn run(args []string) {
 				os.cp(tcc_cached_executable, cc_out) or {}
 				tcc_cache_hit = os.is_file(cc_out)
 				used_tcc = tcc_cache_hit
+				if tcc_cache_hit {
+					v3_c_debug_dir_after_cc(cc_out_is_final, cc_out, 0)
+				}
 			}
 			if verbose || show_cc {
 				println('  > ${cmdexec.display(tcc_path, tcc_args)}${if tcc_cache_hit {
@@ -20538,7 +20543,7 @@ pub fn run(args []string) {
 			v3_c_debug_dir_after_cc(cc_out_is_final, cc_out, result.exit_code)
 			if result.exit_code == v_parallel_cc_monolithic_exit_code
 				&& result.output == v_parallel_cc_monolithic_message {
-				cleanup_c_build_dir(cc_dir)
+				v3_prepare_c_build_restart(cc_dir)
 				mut regeneration_args := ['-d', v_parallel_cc_monolithic_define]
 				for arg in args {
 					if arg != macos_v_compat_c99_flag {
@@ -20585,7 +20590,7 @@ pub fn run(args []string) {
 					}
 					mut retry_args := v_retry_compilation_args(args, c_compiler_arg_index, fallback)
 					retry_args.prepend(v_restart_diagnostics_flags(retry_args))
-					cleanup_c_build_dir(cc_dir)
+					v3_prepare_c_build_restart(cc_dir)
 					// The retry is another process on every platform.
 					release_v_cache_population_lock()
 					retry_result := cmdexec.run(os.executable(), retry_args)
@@ -20694,7 +20699,8 @@ Please install the corresponding development package/libraries and make sure the
 				exit(1)
 			}
 		}
-		if keep_c_debug_dir {
+		// A direct link has already committed its sources.
+		if keep_c_debug_dir && v3_c_debug_dir_watched_len > 0 {
 			v3_keep_new_c_debug_dir(cc_dir)
 		}
 		$if windows {
@@ -21383,7 +21389,7 @@ fn v_recover_from_cache_failure(output string, cc_dir string) bool {
 	for artifact in artifacts {
 		eprintln('  ${artifact}')
 	}
-	cleanup_c_build_dir(cc_dir)
+	v3_prepare_c_build_restart(cc_dir)
 	os.setenv(v_cache_recovery_env, '1', true)
 	executable := os.executable()
 	// The parser and checker warnings were already shown by this process.
@@ -21466,7 +21472,7 @@ fn v_regenerate_after_implicit_tcc(args []string, c_compiler_arg_index int, cc_d
 			failure))
 	}
 	retry_args.prepend(v_restart_diagnostics_flags(retry_args))
-	cleanup_c_build_dir(cc_dir)
+	v3_prepare_c_build_restart(cc_dir)
 	flush_stdout()
 	flush_stderr()
 	$if windows {
@@ -23317,7 +23323,7 @@ fn restart_v_without_cache(build_dir string) {
 
 fn restart_v_with_args(extra_args []string, build_dir string) {
 	release_v_module_object_cache_build()
-	cleanup_c_build_dir(build_dir)
+	v3_prepare_c_build_restart(build_dir)
 	executable := os.executable()
 	mut args := extra_args.clone()
 	args << v_restart_diagnostics_flags([...os.args, ...extra_args])

@@ -60,19 +60,102 @@ fn test_a_failed_build_gives_the_set_aside_directory_back() {
 	assert read_c_debug_dir(dir) == 'old'
 }
 
-fn test_a_signal_after_a_direct_link_waits_for_publication() {
+fn test_a_direct_link_finishes_publication_before_raising_a_signal() {
 	root := c_debug_dir_fixture('direct')
 	defer {
 		puts_the_c_debug_dir_signals_at_rest()
 		os.rmdir_all(root) or {}
 	}
+	dir := os.join_path(root, '.direct.dll.v3cc.cg')
+	write_c_debug_dir(dir, 'old')
+	assert v3_set_aside_c_debug_dir(dir) == ''
+	write_c_debug_dir(dir, 'new')
 	output := os.join_path(root, 'direct.dll')
 	os.write_file(output, 'linked')!
-	stdatomic.store_u64(&v3_c_debug_dir_word, c_debug_dir_armed)
 	assert v3_c_debug_dir_signal_step(c_debug_dir_armed, int(os.Signal.int)) == .noted
+	os.signal_opt(.int, counts_a_c_debug_dir_signal)!
+	mut signals := unsafe { c_debug_dir_test_signals }
+	signals.seen = 0
+	signals.dir = dir
 	v3_c_debug_dir_after_cc(true, output, 0)
-	v3_begin_c_debug_dir_publication()
-	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == int(os.Signal.int)
+	assert v3_c_debug_dir_state_is(c_debug_dir_idle)
+	assert v3_watched_c_debug_dir() == ''
+	assert signals.seen == 1 && signals.in_place == 'new'
+	assert !os.exists(v3_c_debug_dir_set_aside(dir))
+	cleanup_c_build_dir(dir)
+	assert read_c_debug_dir(dir) == 'new'
+}
+
+fn test_failed_rollback_rename_keeps_the_watch_for_a_retry() {
+	$if !windows {
+		if !can_block_c_debug_dir() {
+			return
+		}
+		root := c_debug_dir_fixture('rollback_rename')
+		defer {
+			os.chmod(root, 0o755) or {}
+			os.rmdir_all(root) or {}
+		}
+		dir := os.join_path(root, '.program.v3cc.cg')
+		write_c_debug_dir(dir, 'old')
+		assert v3_set_aside_c_debug_dir(dir) == ''
+		// No new directory to remove. Only the rename back can fail here.
+		os.chmod(root, 0o555)!
+		cleanup_c_build_dir(dir)
+		assert !os.exists(dir)
+		assert v3_watched_c_debug_dir() == dir
+		assert read_c_debug_dir(v3_c_debug_dir_set_aside(dir)) == 'old'
+		os.chmod(root, 0o755)!
+		v3_give_back_c_debug_dir_at_exit()
+		assert read_c_debug_dir(dir) == 'old'
+		assert v3_watched_c_debug_dir() == ''
+	}
+}
+
+// A restarted compiler must be able to take the parent's lock even after
+// an incomplete rollback. The parent must never roll back the child's build.
+fn test_restart_hands_the_output_to_the_next_compiler() {
+	root := c_debug_dir_fixture('restart')
+	defer {
+		v3_unlock_c_debug_dir()
+		os.rmdir_all(root) or {}
+	}
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() { println("restarted") }')!
+	mut output := os.join_path(root, 'program')
+	$if windows {
+		output += '.exe'
+	}
+	dir := os.join_path(root, '.${os.base(output)}.v3cc.cg')
+	args := [@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', output, source]
+	v3_lock_c_debug_dir(dir)!
+	write_c_debug_dir(dir, 'old')
+	os.write_file(os.join_path(dir, v3_c_debug_dir_marker), '')!
+	assert v3_set_aside_c_debug_dir(dir) == ''
+	write_c_debug_dir(dir, 'unfinished')
+	os.write_file(os.join_path(dir, v3_c_debug_dir_marker), '')!
+	blocked := os.exec(args)
+	assert blocked.exit_code != 0 && blocked.output.contains('cannot lock'), blocked.output
+	assert read_c_debug_dir(dir) == 'unfinished'
+	assert read_c_debug_dir(v3_c_debug_dir_set_aside(dir)) == 'old'
+	if can_block_c_debug_dir() {
+		mut block := hold_c_debug_dir(dir)
+		cleanup_c_build_dir(dir)
+		block.release()
+		assert v3_watched_c_debug_dir() == dir
+		assert v3_c_debug_dir_lock.acquired
+	}
+	// Some restart paths already tried cleanup and pass an empty path.
+	v3_prepare_c_build_restart('')
+	assert v3_watched_c_debug_dir() == ''
+	assert !v3_c_debug_dir_lock.acquired
+	assert read_c_debug_dir(v3_c_debug_dir_set_aside(dir)) == 'old'
+	child := os.exec(args)
+	assert child.exit_code == 0, child.output
+	v3_give_back_c_debug_dir_at_exit()
+	cleanup_c_build_dir(dir)
+	assert read_c_debug_dir(dir).contains('restarted')
+	assert !os.exists(v3_c_debug_dir_set_aside(dir))
 }
 
 fn test_a_build_that_succeeds_drops_the_set_aside_directory() {
@@ -654,6 +737,11 @@ fn test_a_directory_that_cannot_be_removed_does_not_swallow_the_one_set_aside() 
 	// the watch goes on: the exit hook, or a signal, tries again
 	assert v3_watched_c_debug_dir() == dir
 	assert v3_c_debug_dir_state_is(c_debug_dir_armed)
+	// A second build that still cannot remove the unfinished files must
+	// identify the backup as the location of the previous C sources.
+	refusal := v3_set_aside_c_debug_dir(dir)
+	assert refusal.contains('previous C sources are safe in ${set_aside}'), refusal
+	assert read_c_debug_dir(set_aside) == 'old'
 	block.release()
 	v3_check_c_debug_paths(dir)!
 	// the next build of the output keeps what is set aside, and a failure gives it back
