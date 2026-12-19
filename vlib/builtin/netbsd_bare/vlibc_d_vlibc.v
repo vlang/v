@@ -551,7 +551,7 @@ $if !i386 {
 	// vlibc_chmod changes permission bits, following symbolic links.
 	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
 		// AT_FDCWD (-100) in the low 32 bits, as the kernel reads it.
-		rc, er := sys_call3(vlibc_nr_fchmodat, u64(0xffffff9c), u64(path.str), mode)
+		rc, er := sys_call4(vlibc_nr_fchmodat, u64(0xffffff9c), u64(path.str), mode, 0)
 		_, e := bsd_split(rc, er)
 		return e
 	}
