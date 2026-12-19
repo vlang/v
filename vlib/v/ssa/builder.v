@@ -1272,6 +1272,13 @@ fn (mut b Builder) register_checker_interface_inner(name_id u32) ?TypeID {
 		b.interface_types[short_name] = typ_id
 		return typ_id
 	}
+	// Register the identity before resolving fields that point back to this interface.
+	typ_id := b.m.type_store.register(Type{ kind: .struct_t })
+	b.interface_types[interface_name] = typ_id
+	b.interface_types[raw_name] = typ_id
+	b.interface_types[short_name] = typ_id
+	b.interface_type_names[typ_id] = interface_name
+	b.ssa_type_names[typ_id] = interface_name
 	ptr_i8 := b.m.type_store.get_ptr(b.i8_type)
 	mut interface_fields := []TypeID{}
 	interface_fields << ptr_i8
@@ -1282,16 +1289,11 @@ fn (mut b Builder) register_checker_interface_inner(name_id u32) ?TypeID {
 		interface_fields << b.ssa_type_from_checker_type(field.typ)
 		interface_field_names << field.name
 	}
-	typ_id := b.m.type_store.register(Type{
+	b.m.type_store.types[typ_id] = Type{
 		kind:        .struct_t
 		fields:      interface_fields
 		field_names: interface_field_names
-	})
-	b.interface_types[interface_name] = typ_id
-	b.interface_types[raw_name] = typ_id
-	b.interface_types[short_name] = typ_id
-	b.interface_type_names[typ_id] = interface_name
-	b.ssa_type_names[typ_id] = interface_name
+	}
 	return typ_id
 }
 
