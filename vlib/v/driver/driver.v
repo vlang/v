@@ -24,6 +24,7 @@ import v.modulecache
 import v.parser
 import v.pref
 import v.scanner
+import v.target as target_spec
 import v.tempname
 import v.token as compiler_token
 import v.transform
@@ -3430,6 +3431,43 @@ fn v_target_arch_for_request(host pref.Target, target_os string, target_arch str
 	return target_arch
 }
 
+// v_target_spec_from_target describes a compiler target as a target manifest,
+// so `-dump-target` can print one without a manifest file.
+fn v_target_spec_from_target(t pref.Target) target_spec.TargetSpec {
+	pointer_bytes := t.pointer_bits / 8
+	return target_spec.TargetSpec{
+		schema:        1
+		name:          '${t.os}-${t.arch}'
+		os:            t.os
+		family:        t.os
+		arch:          t.arch
+		triple:        '${t.arch}-${t.os}'
+		data_model:    target_spec.DataModel{
+			pointer:     pointer_bytes
+			long:        if t.os == 'windows' { 4 } else { pointer_bytes }
+			int:         4
+			char_signed: v_host_char_signed()
+		}
+		endian:        t.endian
+		float_abi:     'hard'
+		libc:          'hosted'
+		threads:       true
+		object_format: t.object_format
+		entry:         'main'
+		backend:       'c'
+	}
+}
+
+// v_host_char_signed reports whether plain C char is signed on the host. It
+// only describes the host default printed by `-dump-target`; a manifest states
+// its own data model.
+fn v_host_char_signed() bool {
+	$if amd64 || x86 {
+		return true
+	}
+	return false
+}
+
 fn v_macos_linux_cross_compile(host pref.Target, target pref.Target, backend string, c_compiler string) bool {
 	return host.os == 'macos' && target.os == 'linux' && backend == 'c'
 		&& v_is_macos_linux_cross_compiler(c_compiler)
@@ -6359,7 +6397,7 @@ fn v_crun_build_identity(state &V3ModuleCacheState, prefs &pref.Preferences, use
 }
 
 fn cli_usage() string {
-	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
+	return 'usage: v3 [run|crun|test] <file.v|directory> [options]\n' + '  -o <output>                  output binary or C file\n' + '  -b <c|fastc|native|arm64|amd64|x64|wasm|eval> backend\n' + '  -native                      native backend for the target architecture\n' + '  -os <name> -arch <name>      target platform\n' + '  -target <file>              target manifest (JSON) selecting the platform\n' + '  -dump-target                print the resolved target specification and exit\n' + '  -cc <compiler>               C compiler executable\n' + '  -cflags <flags>              extra C compiler options\n' + '  -ldflags <flags>             extra options appended to the link command\n' + '  -syscalls, -bare             bare V runtime with libc available (C backend)\n' + '  -vlibc                       enable the vlibc API with the selected V runtime\n' + '  -no-system-libc              omit implicit CRT/libc linkage\n' + '  -shim-libc                   alias for -vlibc -no-system-libc\n' + '  -thread-stack-size <bytes>   spawned-thread stack size\n' + '  -use-coroutines             use the native coroutine scheduler\n' + '  -hot-fn <name>              extract raw machine code for one function (hot reload, arm64)\n' + '  -std <standard>              C standard: c89|c90|c99|c11|c17|c23 or gnu89|gnu90|gnu99|gnu11|gnu17|gnu23\n' + '  -c-extensions <iso|gnu>      override the extension mode of -std\n' + '  -cxx-std <standard>          C++ standard for C++ helper objects (default gnu++17)\n' + '  -error-c-std-downgrade       fail instead of warning when the compiler downgrades a C standard\n' + '  -strict-c                    enforce the selected ISO standard across all C sources\n' + '  -prod -c99 -shared -strict   C build modes\n' + '  -v                           verbose stage profiling\n' + '  -show-timings                compiler stage timings without verbose traces\n' + '  -show-instructions           -show-timings plus retired CPU instructions per stage (macOS)\n' + '  -show-regalloc-stats         register allocation statistics of the native backends\n' + '  -silent                      suppress benchmark output\n' + '  -showcc                      print C compiler commands\n' + '  -trace-calls                 trace function entries to stderr\n' + '  -trace-fns <patterns>        restrict tracing to functions or modules\n' + '  -race                        detect data races at runtime (ThreadSanitizer)\n' + '  -profile [file]              write V1-compatible function profile data\n' + '  -profile-fns <names>         profile only named functions and their callees\n' + '  -profile-no-inline           omit @[inline] functions from the profile\n' + '  -no-memory-limit             disable the 10176 MiB user-build memory safety limit\n' + '  -memory-limit <size>         set a custom user-build memory safety limit\n                               to specify unit append K|M|G (or k|m|g) (default: M)\n' + '  -explicit-alloc              require contexts for allocating application functions\n' + '  -d <name>                    compile-time define'
 }
 
 fn normalize_backend_name(name string) string {
@@ -11693,12 +11731,13 @@ fn parse_memory_limit(value string) !i64 {
 }
 
 fn v_driver_option_requires_value(option string) bool {
-	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-compile-backend',
-		'--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size', '-hot-fn', '-path',
-		'-cov', '-coverage', '-file-list', '-message-limit', '-printfn', '-generate-c-project',
-		'-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem', '-exclude',
-		'-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info', '-raw-vsh-tmp-prefix',
-		'-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions', '-cxx-std']
+	return option in ['-e', '-o', '-output', '-b', '-backend', '-os', '-arch', '-target',
+		'-compile-backend', '--compile-backend', '-d', '-define', '-gc', '-cc', '-thread-stack-size',
+		'-hot-fn', '-path', '-cov', '-coverage', '-file-list', '-message-limit', '-printfn',
+		'-generate-c-project', '-test-runner', '-run-only', '-profile-fns', '-trace-fns', '-subsystem',
+		'-exclude', '-dump-files', '-icon', '--icon', '-seticon', '--seticon', '-line-info',
+		'-raw-vsh-tmp-prefix', '-memory-limit', '--memory-limit', '-meta-limit', '-std', '-c-extensions',
+		'-cxx-std']
 }
 
 // format_v_dumped_c_flags keeps value-taking flags on one line with their value, as V 0.5.2
@@ -12616,6 +12655,8 @@ pub fn run(args []string) {
 	mut target_os_explicit := false
 	mut target_arch := pref.host_arch()
 	mut target_arch_explicit := false
+	mut target_spec_file := ''
+	mut dump_target := false
 	mut c_compiler := 'cc'
 	mut c_compiler_explicit := false
 	mut c_compiler_arg_index := -1
@@ -13042,6 +13083,10 @@ pub fn run(args []string) {
 				dump_defines = value
 			}
 			i += if i + 1 < args.len { 2 } else { 1 }
+		} else if args[i] == '-dump-target' {
+			// Must be matched before the `-d<define>` shorthand below.
+			dump_target = true
+			i++
 		} else if args[i] in ['-disable-explicit-mutability', '--disable-explicit-mutability'] {
 			disable_explicit_mutability = true
 			no_cache = true
@@ -13156,6 +13201,16 @@ pub fn run(args []string) {
 			// backend must not generate a second `_start` beside it.
 			record_user_define(mut user_defines, mut compile_values, 'v_bare_custom_startup')
 			i += 2
+		} else if args[i] == '-target' && i + 1 < args.len {
+			target_spec_file = args[i + 1]
+			i += 2
+		} else if args[i].starts_with('-target=') {
+			target_spec_file = args[i].all_after('=')
+			if target_spec_file == '' {
+				eprintln('option `-target` requires a manifest file')
+				exit(1)
+			}
+			i++
 		} else if args[i] == '-exclude' && i + 1 < args.len {
 			for pattern in args[i + 1].split_any(',') {
 				trimmed := pattern.trim_space()
@@ -13457,6 +13512,72 @@ pub fn run(args []string) {
 				}
 			}
 			i++
+		}
+	}
+	// A target manifest is data: read and validate it before the target is
+	// resolved, so one platform reaches the whole driver.
+	mut target_manifest := target_spec.TargetSpec{}
+	if target_spec_file.len > 0 {
+		manifest_path := os.real_path(target_spec_file)
+		manifest_text := os.read_file(manifest_path) or {
+			eprintln('cannot read target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		target_manifest = target_spec.decode(manifest_text) or {
+			eprintln('invalid target manifest `${target_spec_file}`: ${err.msg()}')
+			exit(1)
+		}
+		manifest_problems := target_manifest.validate(os.dir(manifest_path))
+		if manifest_problems.len > 0 {
+			for problem in manifest_problems {
+				eprintln('invalid target manifest `${target_spec_file}`: ${problem}')
+			}
+			exit(1)
+		}
+	}
+	if dump_target {
+		host_spec := v_target_spec_from_target(pref.host_target())
+		mut resolved := host_spec
+		if target_spec_file.len > 0 {
+			resolved = target_manifest.with_defaults(host_spec)
+		}
+		if target_os_explicit {
+			resolved.os = pref.normalized_os(target_os.trim_space().to_lower())
+			resolved.family = resolved.os
+		}
+		if target_arch_explicit {
+			resolved.arch = pref.normalized_arch(target_arch.trim_space().to_lower())
+		}
+		if target_spec_file.len == 0 {
+			// Without a manifest the pair may still name a known target:
+			// describe it with the compiler's own knowledge.
+			if known := pref.target_from(resolved.os, resolved.arch) {
+				resolved = v_target_spec_from_target(known)
+			}
+		}
+		println(resolved.to_json())
+		exit(0)
+	}
+	if target_spec_file.len > 0 {
+		manifest_os := pref.normalized_os(target_manifest.os.trim_space().to_lower())
+		manifest_arch := pref.normalized_arch(target_manifest.arch.trim_space().to_lower())
+		if target_os_explicit
+			&& pref.normalized_os(target_os.trim_space().to_lower()) != manifest_os {
+			eprintln('target manifest `${target_spec_file}` selects OS `${manifest_os}`, which conflicts with `-os ${target_os}`')
+			exit(1)
+		}
+		if target_arch_explicit
+			&& pref.normalized_arch(target_arch.trim_space().to_lower()) != manifest_arch {
+			eprintln('target manifest `${target_spec_file}` selects architecture `${manifest_arch}`, which conflicts with `-arch ${target_arch}`')
+			exit(1)
+		}
+		if manifest_target := pref.target_from(manifest_os, manifest_arch) {
+			target_os = manifest_target.os
+			target_arch = manifest_target.arch
+		} else {
+			eprintln('v: target `${target_manifest.name}` (${manifest_os}/${manifest_arch}) is not known to this compiler')
+			eprintln('v: custom targets need the platform contract; see https://github.com/vlang/v/issues/35055')
+			exit(1)
 		}
 	}
 	if backend == 'native' {
@@ -14209,6 +14330,8 @@ pub fn run(args []string) {
 	prefs.meta_limit = meta_limit
 	prefs.check_overflow = check_overflow
 	prefs.orm_schema_file = orm_schema_file
+	prefs.target_spec_file = target_spec_file
+	prefs.dump_target = dump_target
 	if raw_vsh_tmp_prefix != '' {
 		prefs.raw_vsh_file = os.real_path(input_file)
 	}

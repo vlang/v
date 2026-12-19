@@ -310,6 +310,21 @@ see also `v help build`.
       `$if` conditions *inside* the selected files, it does not combine the
       platform files themselves.
 
+   -target <file>
+      Read a target manifest (JSON, schema 1) that describes the platform
+      to build for, and apply its OS and architecture. `-dump-target`
+      prints the manifest merged with defaults. Relative paths inside the
+      manifest resolve against its own directory. A manifest naming an OS
+      or architecture the compiler does not know is refused: custom
+      targets need the platform contract tracked in
+      https://github.com/vlang/v/issues/35055 . See doc/targets.md.
+
+   -dump-target
+      Print the resolved target specification as JSON and exit, without
+      compiling. With `-target`, this is the manifest merged with the
+      schema defaults; otherwise it describes the host target (or the
+      `-os`/`-arch` pair).
+
    -m32, -m64
       These are not V compiler options: `v -m32` is rejected with
       `unknown option`. To build 32-bit code, select the target and pass
