@@ -55,6 +55,42 @@ pub fn check_loops(values [2]int, n int) {
 }
 ```
 
+## Unmodeled values and `mut` parameters
+
+A parameter or struct field of a type outside the subset is opaque. The function
+is checked while it never reads or writes that value. A `mut` scalar, struct or
+scalar array parameter is a mutable local of the function's own proof, but calls
+to such functions are skipped. Rune literals compare and match as character
+constants. Here all three functions are checked; `fill` proves its writes are in
+bounds because the loop cannot change `buf.len`.
+
+```v shared
+module properties
+
+struct Entry {
+	name  string
+	count int
+}
+
+fn (e Entry) has_count() bool {
+	return e.count > 0
+}
+
+fn fill(mut buf [8]u8, names []string) {
+	for i in 0 .. buf.len {
+		buf[i] = `0`
+	}
+}
+
+fn digit(c u8) int {
+	return match c {
+		`0` { 0 }
+		`1` { 1 }
+		else { -1 }
+	}
+}
+```
+
 ## Skipped, with reasons
 
 Check the diagnostics for each function and its callers. See the
