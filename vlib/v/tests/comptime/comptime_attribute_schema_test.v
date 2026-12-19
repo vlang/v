@@ -1,5 +1,6 @@
 import attrscomposition as left
 import attrscomposition as right
+import attrscomposition { Color }
 
 // Typed custom attribute materialization (vlang/rfcs#35): a use whose name
 // matches a registered `@[attribute]` schema exposes its fields in
@@ -663,6 +664,27 @@ fn test_attribute_array_membership_in_narrowed_conditions() {
 						}
 					}
 				}
+			}
+		}
+	}
+	assert seen
+}
+
+@[attribute]
+struct TestArrayImportSchema {
+	arg []Color
+}
+
+@[TestArrayImportSchema(arg: [.first])]
+fn test_array_import_schema_fn() {}
+
+fn test_attribute_array_selective_import_membership() {
+	mut seen := false
+	$for attr in test_array_import_schema_fn.attributes {
+		$if attr is TestArrayImportSchema {
+			assert Color.first in attr.arg
+			$if Color.first in attr.arg && Color.plain !in attr.arg {
+				seen = true
 			}
 		}
 	}

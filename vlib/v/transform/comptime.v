@@ -6439,7 +6439,8 @@ fn (t &Transformer) comptime_cond_enum_list_match(needle_text string, item_text 
 	target := source_type_id(item.all_before_last('.'))
 	if target !in t.tc.enum_names { return false }
 	if needle.starts_with('.') { return true }
-	return t.comptime_normalize_type_alias_chain(source_type_id(needle.all_before_last('.'))) == target
+	source := t.comptime_resolve_selective_import_type(source_type_id(needle.all_before_last('.')))
+	return t.comptime_normalize_type_alias_chain(source) == target
 }
 
 // An equal magnitude must fit in four bits per digit of the shorter
