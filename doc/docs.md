@@ -6898,6 +6898,11 @@ fn main() {
 }
 ```
 
+Sending a value through a channel can preserve references to its backing storage.
+For example, arrays nested in the sent value can still share elements with the
+sender. Synchronize later access to those elements or make independent copies
+before sending if both goroutines need to modify them.
+
 #### Buffered Channels
 
 Buffered channels allow you to push multiple items without blocking,
