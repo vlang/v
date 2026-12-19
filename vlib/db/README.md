@@ -81,6 +81,14 @@ remain usable until released, when they are closed. Acquisition errors from the 
 are returned to the caller; construction itself does not connect. `db.open()` and existing
 backend-specific pools retain their current APIs.
 
+Operations that accept a `context.Context` stop waiting for pool capacity when the context
+is canceled or its deadline passes: `Pool.acquire_ctx`, `DB.acquire_ctx`, `DB.exec_ctx`,
+`DB.exec_one_ctx`, and `DB.exec_param_many_ctx`. Cancellation is checked before checkout,
+while waiting for capacity, after checkout, and before the query starts. The context's own
+error (`context canceled` or `context deadline exceeded`) is returned unchanged. A query
+that has already started cannot be interrupted, because `Driver` has no interrupt hook; its
+connection is still released when the operation returns.
+
 Use a checked-out `Conn` to pin several statements to one session. The shared pool does
 not yet provide an ORM adapter or a pooled prepared-statement manager.
 
