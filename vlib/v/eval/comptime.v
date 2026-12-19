@@ -427,9 +427,26 @@ fn (e &Eval) comptime_mixed_sign_comparison(node &flat.Node, left Value, right V
 	})
 }
 
+// The evaluator stores u64 scalars in i64. Recover their magnitude before
+// mixing them with values whose arithmetic uses arbitrary precision.
+fn (e &Eval) wide_operand(id flat.NodeId, value Value) Value {
+	if value is i64 && value < 0 {
+		typ := e.comptime_numeric_type(e.infer_expr_type_name(id))
+		if typ in [flat.source_type_u64, flat.source_type_uint] {
+			return Value(WideInteger{flat.source_type_u64, big.integer_from_u64(u64(value))})
+		}
+	}
+	return value
+}
+
 fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value {
 	if !e.comptime_mode && (left is ReferenceValue || right is ReferenceValue) {
 		return e.apply_infix(node.op, left, right)
+	}
+	if (left is WideInteger || right is WideInteger)
+		&& node.op !in [.left_shift, .right_shift, .right_shift_unsigned] {
+		return wide_infix(node.op, e.wide_operand(e.child(node, 0), left),
+			e.wide_operand(e.child(node, 1), right))
 	}
 	lhs := if node.op in [.eq, .ne, .lt, .le, .gt, .ge] {
 		e.comptime_comparison_operand(e.child(node, 0), left)
@@ -448,6 +465,11 @@ fn (mut e Eval) comptime_infix(node &flat.Node, left Value, right Value) !Value 
 }
 
 fn (mut e Eval) comptime_typed_infix(op flat.Op, left Value, right Value, source_type u32) !Value {
+	if left is i64 && right is WideInteger && op in [.left_shift, .right_shift, .right_shift_unsigned] {
+		// Keep the left operand's precision. A high count must not wrap to zero.
+		count := if right.number.bit_len() > 6 { i64(64) } else { i64(right.number.int()) }
+		return e.comptime_typed_infix(op, left, Value(count), source_type)
+	}
 	if left is WideInteger || right is WideInteger { return wide_infix(op, left, right) }
 	// Division and shifts use typed runtime helpers. Cgen wraps `+`, `-` and `*` on
 	// i8, u8, i16 and u16 in their own type. Other scalar arithmetic keeps C's integer

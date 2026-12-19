@@ -1867,7 +1867,12 @@ fn (mut e Eval) exec_compound_assignment_pair_flow(op flat.Op, lhs_id flat.NodeI
 	if rhs_signal.kind != .normal {
 		return rhs_signal
 	}
-	rhs := flow_value(rhs_signal)
+	value := flow_value(rhs_signal)
+	rhs := if value is i64 && value < 0 && flat.integer_width(flat.source_type_name(target_type)) > 64 {
+		e.wide_operand(rhs_id, value)
+	} else {
+		value
+	}
 	return e.apply_compound_target_flow(op, lhs_id, rhs, declare, if target_type != 0 {
 		target_type
 	} else {
@@ -1930,6 +1935,11 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 	}
 	rhs := flow_value(rhs_signal)
 	if op == .assign || op == .none {
+		// A struct copy owns its inline fixed arrays, including packed buffers.
+		// Dynamic fields retain their original backing storage.
+		if rhs is StructValue && e.node(rhs_id).kind != .struct_init {
+			return value_flow(e.copy_inline_value(rhs)!)
+		}
 		return FlowSignal{
 			values: [rhs]
 		}
@@ -1939,8 +1949,9 @@ fn (mut e Eval) assignment_value_flow(op flat.Op, lhs_id flat.NodeId, rhs_id fla
 		return left_signal
 	}
 	left := flow_value(left_signal)
+	operand := if left is WideInteger { e.wide_operand(rhs_id, rhs) } else { rhs }
 	return FlowSignal{
-		values: [e.apply_assignment_op(op, left, rhs, e.assignment_target_type_name(lhs_id, false))!]
+		values: [e.apply_assignment_op(op, left, operand, e.assignment_target_type_name(lhs_id, false))!]
 	}
 }
 

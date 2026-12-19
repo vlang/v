@@ -9809,6 +9809,11 @@ fn (tc &TypeChecker) builtin_receiver_method_call_info(base_type Type, method st
 		}
 		return known_method_call('${unalias_type(base_type).name()}.${method}', params, builtin_string_type)
 	}
+	// Nonstandard widths have no fixed-width builtin hex_full method.
+	// Falling through would resolve a compact receiver to a u8 method.
+	if method == 'hex_full' && is_custom_integer(unwrap_pointer(base_type)) {
+		return none
+	}
 	if !tc.is_builtin_hex_receiver(base_type) || method !in ['hex', 'hex_full'] {
 		return none
 	}

@@ -228,6 +228,8 @@ fn (mut g Parser) packed_wide_expr(info flat.PackedArray, min_bp token.BindingPo
 			variable := fastc_c_value_identifier(name)
 			code = if local.typ == info.elem {
 				variable
+			} else if fastc_is_unsigned_integer_type(g.underlying_alias_type(local.typ)) {
+				'vfp_uint(${variable}, ${info.bits})'
 			} else {
 				'vfp_int(${variable}, ${info.bits})'
 			}

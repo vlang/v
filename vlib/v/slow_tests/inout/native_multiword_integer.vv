@@ -25,6 +25,10 @@ fn flip_large(x u65) u65 {
 	return ~x
 }
 
+fn accept_wide(value i129) i129 {
+	return value
+}
+
 fn main() {
 	mut packet := MultiwordRecord{start: 71, tag: 83, last: 127}
 	packet.low = u65(-1)
@@ -82,4 +86,15 @@ fn main() {
 	minus_one := i128(-1)
 	sum += minus_one
 	assert sum == -1
+	sum = minus_one
+	assert sum == -1
+	assert accept_wide(minus_one) == -1
+	assert accept_wide(u128(1) << 127) > 0
+	mut dividend := i32(-9)
+	divisor := u24(2)
+	dividend /= divisor
+	assert dividend == -4
+	dividend = -9
+	dividend %= divisor
+	assert dividend == -1
 }

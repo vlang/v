@@ -336,8 +336,9 @@ fn (mut g JsPackedGen) statement(n &flat.Node) ?string {
 		}
 		if lhs.kind == .ident {
 			dest := g.expr(lhs)?
-			if dest.len > 0 {
-				if n.op != .assign || dest.len != rhs.len || dest.width != rhs.width { return none }
+			if dest.len > 0 || dest.record != '' {
+				if n.op != .assign || dest.len != rhs.len || dest.width != rhs.width
+					|| dest.record != rhs.record { return none }
 				return '${dest.code}.set(${rhs.code});'
 			}
 			value := if n.op == .assign { rhs } else { js_packed_binary(dest, rhs, n.op)? }

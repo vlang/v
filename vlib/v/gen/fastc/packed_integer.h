@@ -8,6 +8,12 @@ static inline VfpValue vfp_int(i64 x, int bits) {
 	return result;
 }
 
+static inline VfpValue vfp_uint(u64 x, int bits) {
+	VfpValue result = {{0}};
+	vbi_convert(result.d, bits, 0, &x, 64, 0);
+	return result;
+}
+
 static inline VfpValue vfp_read(const u8 *p, u64 offset, int width) {
 	VfpValue result = {{0}};
 	vbi_load_bits(result.d, p, offset, width);

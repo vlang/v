@@ -10507,7 +10507,7 @@ fn (mut b Builder) build_stmt(id flat.NodeId) {
 					if b.is_interface_type_id(ret_type) && b.value_type(val) != ret_type {
 						val = b.box_interface_value(ret_type, b.checked_expr_type_name(expr_id), val)
 					} else {
-						val = b.fixed_array_value(b.coerce_value_for_type(val, ret_type), ret_type)
+						val = b.fixed_array_value(b.coerce_expr_for_type(expr_id, val, ret_type), ret_type)
 					}
 				}
 				if is_option_like && b.value_type(val) != ret_type {
@@ -10733,7 +10733,7 @@ fn (mut b Builder) build_multi_return_value(ret_type TypeID, node flat.Node) Val
 		field_ptr := b.block_struct_field_ptr(b.cur_block, alloca, ret_type, i)
 		mut value := b.build_expr(b.a.child(&node, i))
 		field_type := typ.fields[i]
-		value = b.coerce_value_for_type(value, field_type)
+		value = b.coerce_expr_for_type(b.a.child(&node, i), value, field_type)
 		value = b.fixed_array_value(value, field_type)
 		b.emit2(.store, b.void_type, value, field_ptr)
 	}
@@ -10778,7 +10778,7 @@ fn (mut b Builder) build_decl_assign(node flat.Node) {
 			TypeID(0)
 		}
 		if declared_storage_type > 0 {
-			rhs_val = b.coerce_value_for_type(rhs_val, declared_storage_type)
+			rhs_val = b.coerce_expr_for_type(rhs_id, rhs_val, declared_storage_type)
 			value_typ := b.value_type(rhs_val)
 			// A scalar declared type must not retype an aggregate value: an
 			// unresolved declared type falls back to i64, and promoting a
@@ -10893,7 +10893,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 					} else {
 						addr
 					}
-					b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(target_addr)),
+					b.emit2(.store, b.void_type, b.coerce_expr_for_type(rhs_id, rhs_val, b.deref_type(target_addr)),
 						target_addr)
 				} else {
 					flag_pointer := node.op in [.amp_assign, .pipe_assign, .xor_assign]
@@ -10929,7 +10929,7 @@ fn (mut b Builder) build_assign(node flat.Node) {
 				} else {
 					b.build_assign_rhs(lhs, rhs_id)
 				}
-				b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(addr)),
+				b.emit2(.store, b.void_type, b.coerce_expr_for_type(rhs_id, rhs_val, b.deref_type(addr)),
 					addr)
 			} else {
 				field_type := b.deref_type(addr)
@@ -10962,7 +10962,7 @@ fn (mut b Builder) build_selector_assign(node flat.Node) {
 			field_ptr := b.build_selector_addr(lhs)
 			if node.op == .assign {
 				rhs_val := b.build_assign_rhs(lhs, rhs_id)
-				b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(field_ptr)),
+				b.emit2(.store, b.void_type, b.coerce_expr_for_type(rhs_id, rhs_val, b.deref_type(field_ptr)),
 					field_ptr)
 			} else {
 				field_type := b.deref_type(field_ptr)
@@ -10997,7 +10997,7 @@ fn (mut b Builder) build_index_assign(node flat.Node) {
 		addr := b.build_index_lvalue_addr(lhs_id, b.a.nodes[int(lhs_id)], node.op)
 		if node.op == .assign {
 			rhs_val := b.build_expr(rhs_id)
-			b.emit2(.store, b.void_type, b.coerce_value_for_type(rhs_val, b.deref_type(addr)),
+			b.emit2(.store, b.void_type, b.coerce_expr_for_type(rhs_id, rhs_val, b.deref_type(addr)),
 				addr)
 		} else {
 			field_type := b.deref_type(addr)
@@ -16751,7 +16751,7 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 					args << b.build_expr(base_id)
 				}
 			} else {
-				args << b.coerce_value_for_type(b.build_expr(base_id), param_types[0])
+				args << b.coerce_expr_for_type(base_id, b.build_expr(base_id), param_types[0])
 			}
 		} else {
 			args << b.build_expr(base_id)
@@ -17405,6 +17405,10 @@ fn is_single_qualified_name(name string) bool {
 }
 
 fn (mut b Builder) coerce_value_for_type(value ValueID, param_type TypeID) ValueID {
+	return b.coerce_expr_for_type(flat.empty_node, value, param_type)
+}
+
+fn (mut b Builder) coerce_expr_for_type(id flat.NodeId, value ValueID, param_type TypeID) ValueID {
 	value_type := b.value_type(value)
 	if value_type > 0 && value_type < b.m.type_store.types.len {
 		typ := b.m.type_store.types[value_type]
@@ -17420,7 +17424,10 @@ fn (mut b Builder) coerce_value_for_type(value ValueID, param_type TypeID) Value
 		}
 	}
 	if b.is_multi_type(param_type) {
-		return b.multi_convert(value, param_type, false)
+		// The i128 and u128 storage types are identical. Use the source
+		// expression to distinguish sign extension from zero extension.
+		signed := int(id) >= 0 && value_type == b.wide_integer_type() && b.is_signed_wide_integer_expr(id)
+		return b.multi_convert(value, param_type, signed)
 	}
 	if b.is_int_type(param_type) && b.is_int_type(value_type) {
 		return b.coerce_numeric_value(value, param_type)
@@ -17511,7 +17518,7 @@ fn (mut b Builder) build_typed_call_arg(id flat.NodeId, param_type TypeID, allow
 		// variable holding a mutable pointer needs the load below.
 		return b.emit1(.bitcast, param_type, value)
 	}
-	return b.coerce_value_for_type(value, param_type)
+	return b.coerce_expr_for_type(id, value, param_type)
 }
 
 fn (mut b Builder) build_flag_enum_method_call(base_id flat.NodeId, method string, node flat.Node) ?ValueID {
@@ -19756,7 +19763,7 @@ fn (mut b Builder) build_storable_field_value(expr_id flat.NodeId, field_type_na
 			}
 		}
 	}
-	return b.coerce_store_value(value, field_type)
+	return b.coerce_store_expr(value, field_type, expr_id)
 }
 
 fn (mut b Builder) build_struct_init(id flat.NodeId, node flat.Node) ValueID {
@@ -19908,20 +19915,24 @@ fn (mut b Builder) build_sum_init(node flat.Node, typ TypeID, name u32) ValueID 
 		ptr := b.get_field_ptr(storage, field.value)
 		value_type := b.field_type_name(name, field.value)
 		value := b.build_field_value(b.a.child(field, 0), value_type)
-		stored := b.coerce_store_value(value, b.deref_type(ptr))
+		stored := b.coerce_store_expr(value, b.deref_type(ptr), b.a.child(field, 0))
 		b.emit2(.store, b.void_type, stored, ptr)
 	}
 	return b.emit1(.load, typ, storage)
 }
 
 fn (mut b Builder) coerce_store_value(source ValueID, target_type TypeID) ValueID {
+	return b.coerce_store_expr(source, target_type, flat.empty_node)
+}
+
+fn (mut b Builder) coerce_store_expr(source ValueID, target_type TypeID, id flat.NodeId) ValueID {
 	if b.value_type(source) != target_type {
 		// `text DisplayText = ''` stores a variant value into a sum type.
 		if wrapped := b.wrap_value_in_sum(target_type, source) {
 			return wrapped
 		}
 	}
-	value := b.coerce_value_for_type(source, target_type)
+	value := b.coerce_expr_for_type(id, source, target_type)
 	mut result := b.coerce_int_value(value, target_type)
 	value_type := b.value_type(value)
 	if b.is_interface_type_id(target_type) && value_type != target_type {
@@ -21192,6 +21203,17 @@ fn (mut b Builder) build_compound_assign_value(op flat.Op, current ValueID, rhs 
 				b.m.type_store.get_uint(width)
 			} else {
 				b.m.type_store.get_int(width)
+			}
+		}
+		// A u24 operand occupies a 32-bit register but fits in i32. The
+		// declared widths determine signed division and remainder.
+		if op in [.div_assign, .mod_assign] && !isnil(b.tc) && int(rhs_id) >= 0 {
+			lt := b.tc.resolve_type(lhs_id)
+			rt := b.tc.resolve_type(rhs_id)
+			if types.is_custom_integer(lt) || types.is_custom_integer(rt) {
+				if promoted := types.infix_integer_promotion_type(lt, rt) {
+					common = b.ssa_type_from_checker_type(promoted)
+				}
 			}
 		}
 		left := b.coerce_numeric_value(current, common)

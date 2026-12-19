@@ -85,6 +85,16 @@ fn main() {
 	assert u65(high) == u65(18446744073709551615)
 	assert i129(high) == i129(18446744073709551615)
 	assert i129(i64(-1)) == -1
+	assert u65(0) + high == u65(high)
+	assert high + u65(0) == u65(high)
+	assert high > i129(-1)
+	mut total := i129(0)
+	total += high
+	assert total == i129(high)
+	count := u65(1)
+	assert int(u7(64) << count) == 0
+	assert int(u7(4) >> count) == 2
+	assert int(u7(1) << (count << 64)) == 0
 }
 ') or { panic(err) }
 }
