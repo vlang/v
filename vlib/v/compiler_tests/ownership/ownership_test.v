@@ -4659,3 +4659,129 @@ fn main() {
 		assert run.output.trim_space() == '8\nrrrr\nrrrr', run.output
 	}
 }
+
+fn test_interface_borrowed_reads_do_not_require_clone() {
+	v_bin := ownership_compiler
+	cases := {
+		'interface_array_iteration_readonly':        r'
+interface Widget {
+mut:
+	init()
+}
+
+struct Label {}
+
+fn (mut label Label) init() {}
+
+fn main() {
+	values := [
+		Widget(Label{}),
+	]
+	for value in values {
+		_ = value
+	}
+}
+'
+		'interface_map_iteration_readonly':          r'
+interface Value {}
+
+fn main() {
+	values := map[string]Value{
+		"key": Value(1)
+	}
+	for key, value in values {
+		assert key == "key"
+		assert value is int
+	}
+}
+'
+		'interface_smartcast_return':                r'
+interface Empty {}
+
+interface Named {
+	name string
+}
+
+struct Item {
+	name string
+}
+
+fn convert(value Empty) ?Named {
+	if value is Named {
+		return value
+	}
+	return none
+}
+
+fn main() {
+	result := convert(Empty(Item{"x"})) or { panic("missing") }
+	assert result.name == "x"
+}
+'
+		'interface_mut_guard_through_pointer_field': r'
+interface Counter {
+mut:
+	next() int
+}
+
+struct RealCounter {
+mut:
+	n int
+}
+
+fn (mut counter RealCounter) next() int {
+	counter.n++
+	return counter.n
+}
+
+struct Holder {
+mut:
+	slot ?Counter
+}
+
+fn make_counter() ?&RealCounter {
+	return &RealCounter{}
+}
+
+fn main() {
+	mut holder := &Holder{}
+	value := make_counter()
+	holder.slot = value
+	if mut counter := holder.slot {
+		assert counter.next() == 1
+		assert counter.next() == 2
+	}
+}
+'
+		'interface_deref_argument':                  r'
+interface Named {
+	name() string
+}
+
+struct Record {
+	label string
+}
+
+fn (r &Record) name() string {
+	return r.label
+}
+
+fn read(item ?Named) string {
+	value := item or { return "" }
+	return value.name()
+}
+
+fn main() {
+	mut boxed := Named(Record{"record"})
+	pointer := &boxed
+	assert read(*pointer) == "record"
+}
+'
+	}
+	for name, code in cases {
+		result := run_ownership_check(v_bin, name, code)
+		assert result.exit_code == 0, '${name}: ${result.output}'
+		run := os.exec([os.join_path(ownership_work_dir, name, 'out')])
+		assert run.exit_code == 0, '${name}: ${run.output}'
+	}
+}

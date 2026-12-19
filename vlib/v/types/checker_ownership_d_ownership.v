@@ -3597,6 +3597,23 @@ fn (mut tc TypeChecker) ownership_note_binding(name string, typ Type, pos flat.N
 		st.autofree_guard_sources['${st.cur_fn}\x01${name}'] = source_name
 		return
 	}
+	// A mutable guard over a field reached through a pointer aliases that field:
+	// the pointee keeps owning the payload, so the binding is a borrow rather than
+	// a second owner that would drop the same heap box.
+	if source_name.len > 0 && tc.ownership_type_requires_destruction(typ)
+		&& tc.ownership_projection_reads_through_pointer(source_id) {
+		guard_id := tc.direct_parent_id(source_id)
+		if tc.valid_node_id(guard_id) {
+			guard := tc.a.node(guard_id)
+			if guard.kind == .decl_assign && guard.children_count > 0
+				&& tc.a.child_node(guard, 0).is_mut {
+				st.owned_vars.delete(name)
+				st.owned_var_types.delete(name)
+				tc.ownership_add_borrow(source_name, name, pos, true)
+				return
+			}
+		}
+	}
 	// Check copies of global optional fields like caller-owned fields.
 	global_field := source_name.contains('.') && !source_name.contains('[')
 		&& tc.ident_is_global_binding(source_name.all_before('.'))
@@ -10855,8 +10872,8 @@ fn (mut tc TypeChecker) ownership_bind_for_in_var_from_storage(target_name strin
 		target_type := tc.resolve_type(target_id)
 		if tc.ownership_type_requires_destruction(target_type) {
 			if _ := tc.ownership_default_clone_missing_method(target_type) {
-				// The checker has already rejected this loop binding. Keep the shallow
-				// recovery value non-owning so error recovery cannot drop container storage.
+				// No clone is emitted for this binding, so it stays a non-owning
+				// view: dropping the shallow copy would destroy container storage.
 			} else {
 				moved_types << target_type.source_type_id()
 			}
@@ -15891,6 +15908,8 @@ fn (mut tc TypeChecker) ownership_after_call(id flat.NodeId, node flat.Node, inf
 			continue
 		}
 		if expected !is Void && expected !is Pointer
+			&& !tc.ownership_deref_arg_borrows(arg_id, call_name, target_param_idx,
+				target_suffix, expected)
 			&& tc.ownership_borrowed_projection_action(arg_id, arg_id) != .not_borrowed {
 			continue
 		}
@@ -16084,6 +16103,30 @@ fn (mut tc TypeChecker) ownership_call_param_takes_ownership(fn_name string, par
 		}
 	}
 	return false
+}
+
+// ownership_expr_is_pointer_deref reports whether `id` is a dereference `*p`, which
+// only ever reads the pointee and cannot transfer ownership of it.
+fn (tc &TypeChecker) ownership_expr_is_pointer_deref(id flat.NodeId) bool {
+	clean_id := tc.ownership_unwrap_expr(id)
+	if !tc.valid_node_id(clean_id) {
+		return false
+	}
+	node := tc.a.nodes[int(clean_id)]
+	return node.kind == .prefix && node.op == .mul && node.children_count > 0
+}
+
+// ownership_deref_arg_borrows reports whether a call argument that dereferences a
+// pointer can stay a borrow: the callee does not own the parameter, and the value has
+// no independent clone to hand it anyway.
+fn (mut tc TypeChecker) ownership_deref_arg_borrows(arg_id flat.NodeId, fn_name string, param_idx int, suffix string, expected Type) bool {
+	if !tc.ownership_expr_is_pointer_deref(arg_id) {
+		return false
+	}
+	if tc.ownership_default_clone_missing_method(tc.resolve_type(arg_id)) == none {
+		return false
+	}
+	return !tc.ownership_call_param_takes_ownership(fn_name, param_idx, suffix, expected)
 }
 
 // A by-value String parameter can become owning through another call site. Give that
@@ -20322,11 +20365,29 @@ fn (tc &TypeChecker) ownership_expr_borrows_storage(id flat.NodeId) bool {
 	is_variant_cast := variant_source_id != flat.empty_node
 		&& tc.ownership_expr_ident_name(variant_source_id).len > 0
 		&& unwrap_pointer(tc.resolve_type(variant_source_id)) == tc.resolve_type(variant_source_id)
+	if is_variant_cast {
+		source_name := tc.ownership_expr_ident_name(variant_source_id)
+		if source_name.len > 0 && source_name !in tc.ownership.owned_vars
+			&& unalias_type(tc.resolve_type(variant_source_id)) is Interface {
+			// Casting an interface view to another interface only relabels the shared
+			// heap box: there is no owner to copy or move.
+			return false
+		}
+	}
 	is_const_read := tc.ownership_expr_reads_const_storage(clean_id)
 	if is_const_read && tc.ownership_expr_reads_error_sentinel(clean_id) {
 		return false
 	}
 	is_smartcast_variant := tc.ownership_expr_is_smartcast_variant_ident(clean_id)
+	if is_smartcast_variant {
+		name := tc.ownership_expr_ident_name(clean_id)
+		if name.len > 0 && name in tc.ownership.owned_vars {
+			// The smartcast payload belongs to storage this function owns, so
+			// returning or passing it transfers the owner. There is no retained
+			// storage to copy from.
+			return false
+		}
+	}
 	// A `for mut` binding reads its container slot through a pointer, like `*ptr`.
 	is_loop_binding := node.kind == .ident && tc.ownership_name_is_mut_loop_binding(node.value)
 	if !is_field && !is_slice && !is_index && !is_deref && !is_variant_cast && !is_smartcast_variant

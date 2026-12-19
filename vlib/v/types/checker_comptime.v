@@ -16306,6 +16306,13 @@ fn (mut tc TypeChecker) check_for_in_binding_clone(target_id flat.NodeId, typ Ty
 	if tc.autofree_mode {
 		return
 	}
+	// Interface values have no compiler-default clone, so the transformer emits no
+	// clone for an interface loop binding: the binding only views the shared heap
+	// box owned by the container. Rejecting it would make every interface
+	// container impossible to iterate, even when the body only reads the value.
+	if unalias_type(typ) is Interface {
+		return
+	}
 	bad_type := tc.ownership_default_clone_missing_method(typ) or { return }
 	tc.record_error(.call_arg_mismatch, 'cannot iterate over ownership-bearing ${role}: `${bad_type}` requires ownership destruction but has no `clone()` method', target_id)
 }
