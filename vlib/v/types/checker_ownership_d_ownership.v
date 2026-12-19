@@ -6109,10 +6109,110 @@ fn (tc &TypeChecker) ownership_type_reaches_reference(typ Type, mut seen map[u32
 	}
 }
 
+// ownership_explicit_drop_frees_own_fields reports whether every handwritten free() of the
+// struct `typ` only calls `.free()` on value fields of its receiver, each of which releases
+// only its own storage. A free() that does anything else, such as releasing a resource
+// found through an id or a file descriptor, can release what a copy shares with its source.
+// A type with a drop() method, or with no free() declaration found, is never accepted.
+fn (tc &TypeChecker) ownership_explicit_drop_frees_own_fields(typ Struct, mut seen map[u32]bool) bool {
+	name := typ.source_type_id()
+	if seen[name] {
+		return true
+	}
+	seen[name] = true
+	free_names := receiver_method_name_candidates(Type(typ), 'free', tc.cur_module)
+	drop_names := receiver_method_name_candidates(Type(typ), 'drop', tc.cur_module)
+	mut found := false
+	for idx in tc.top_level_idx {
+		node := tc.a.nodes[idx]
+		if node.kind != .fn_decl || node.children_count == 0 {
+			continue
+		}
+		is_free := node.value.ends_with('.free')
+		if !is_free && !node.value.ends_with('.drop') {
+			continue
+		}
+		names := if is_free { free_names } else { drop_names }
+		if !names.any(it == node.value || it.ends_with('.${node.value}')) {
+			continue
+		}
+		if !is_free {
+			return false
+		}
+		receiver := tc.a.child_node(&node, 0)
+		if receiver.kind != .param || receiver.op != .dot {
+			continue
+		}
+		found = true
+		for i in 1 .. node.children_count {
+			if !tc.ownership_drop_stmt_frees_own_field(tc.a.child(&node, i), receiver.value,
+				name, mut seen) {
+				return false
+			}
+		}
+	}
+	return found
+}
+
+// ownership_drop_stmt_frees_own_field reports whether the statement `id` of a handwritten
+// free() is a `receiver.field.free()` call on a value field of `owner` that releases only its
+// own storage, or a block of such calls.
+fn (tc &TypeChecker) ownership_drop_stmt_frees_own_field(id flat.NodeId, receiver string, owner u32, mut seen map[u32]bool) bool {
+	if !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.node(id)
+	if node.kind == .expr_stmt || node.kind == .block {
+		for i in 0 .. node.children_count {
+			if !tc.ownership_drop_stmt_frees_own_field(tc.a.child(node, i), receiver, owner, mut
+				seen) {
+				return false
+			}
+		}
+		return true
+	}
+	if node.kind != .call || node.children_count != 1 {
+		return false
+	}
+	callee := tc.a.child_node(node, 0)
+	if callee.kind != .selector || callee.value != 'free' || callee.children_count != 1 {
+		return false
+	}
+	field_node := tc.a.child_node(callee, 0)
+	if field_node.kind != .selector || field_node.children_count != 1 {
+		return false
+	}
+	base := tc.a.child_node(field_node, 0)
+	if base.kind != .ident || base.value != receiver
+		|| tc.struct_field_is_shared(owner, field_node.value) {
+		return false
+	}
+	for field in tc.struct_fields_for_type(owner) {
+		if field.name != field_node.value {
+			continue
+		}
+		field_type := unalias_type(field.typ)
+		match field_type {
+			String, Array, Map {
+				return true
+			}
+			Struct {
+				return !tc.ownership_type_has_explicit_drop(field_type.source_type_id())
+					|| tc.ownership_explicit_drop_frees_own_fields(field_type, mut seen)
+			}
+			else {
+				return false
+			}
+		}
+	}
+	return false
+}
+
 // ownership_copy_drop_is_independent is ownership_copy_has_independent_storage
 // for a copy that is only dropped: a reference field (`&T` or `?&T`) is shared
 // with the source, and a builtin drop never frees what it points to. A type
-// with a handwritten free() or Drop is never independent.
+// with a handwritten free() or Drop is independent only when it has its own
+// clone(), or reaches no reference and its free() only frees its value fields.
 fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u32]bool) bool {
 	clean := unalias_type(typ)
 	match clean {
@@ -6130,12 +6230,18 @@ fn (tc &TypeChecker) ownership_copy_drop_is_independent(typ Type, mut seen map[u
 				return true
 			}
 			// A handwritten free() or Drop may release what a shared `&T`
-			// field points to, so dropping the copy would free the source's data.
-			// Without a reference to reach, it releases only the copy's own storage.
+			// field points to, or a resource found through an id or a file
+			// descriptor that the copy shares with its source. It is only
+			// independent when it reaches no reference and only frees the
+			// receiver's own value fields.
 			name := clean.source_type_id()
 			if tc.ownership_type_has_explicit_drop(name) {
 				mut reach_seen := map[u32]bool{}
 				if tc.ownership_type_reaches_reference(clean, mut reach_seen) {
+					return false
+				}
+				mut drop_seen := map[u32]bool{}
+				if !tc.ownership_explicit_drop_frees_own_fields(clean, mut drop_seen) {
 					return false
 				}
 			}
