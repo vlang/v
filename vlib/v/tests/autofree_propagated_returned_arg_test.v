@@ -110,3 +110,59 @@ fn test_propagated_nested_call_keeps_argument() {
 	assert unsafe { freed_count } == 0
 	assert a[0].a == 9
 }
+
+fn fresh_result() ![]Elem {
+	return [Elem{1}, Elem{2}]
+}
+
+fn fresh_option() ?[]Elem {
+	return [Elem{1}, Elem{2}]
+}
+
+struct ElemHolder {
+	arr []Elem
+}
+
+fn field_result(h ElemHolder) ![]Elem {
+	return h.arr
+}
+
+fn len_if_result(a []Elem) !int {
+	x := if a.len > 0 { id_result(a)! } else { fresh_result()! }
+	return x.len
+}
+
+fn len_if_option(a []Elem) ?int {
+	x := if a.len > 0 { id_option(a)? } else { fresh_option()? }
+	return x.len
+}
+
+fn len_if_field(a []Elem) !int {
+	x := if a.len > 1 { id_result(a)! } else { field_result(ElemHolder{ arr: a })! }
+	return x.len
+}
+
+fn len_match_result(a []Elem) !int {
+	x := match a.len {
+		0 { fresh_result()! }
+		else {
+			if a.len > 5 { fresh_result()! } else { id_result(a)! }
+		}
+	}
+	return x.len
+}
+
+fn test_conditional_propagated_branch_keeps_argument() {
+	a := [Elem{5}]
+	unsafe {
+		freed_count = 0
+	}
+	assert len_if_result(a)! == 1
+	assert len_if_option(a)? == 1
+	assert len_if_field(a)! == 1
+	assert len_match_result(a)! == 1
+	assert unsafe { freed_count } == 0
+	assert a[0].a == 5
+	assert len_if_result([]Elem{})! == 2
+	assert len_if_option([]Elem{})? == 2
+}

@@ -14224,6 +14224,12 @@ fn (mut tc TypeChecker) ownership_collect_conditional_result(lhs_name string, if
 		return false
 	}
 	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
+		&& tc.ownership_conditional_has_uncopied_param_branch(if_id, 0) {
+		// One branch can yield a borrowed argument that cannot get a copy, so the whole
+		// result stays a borrow, even when another branch yields a fresh value (a leak).
+		return false
+	}
+	if tc.autofree_mode && tc.a.nodes[int(if_id)].kind in [.if_expr, .match_stmt]
 		&& tc.ownership_conditional_branches_only_borrow(if_id, 0) {
 		// No branch makes the result an owner, so it stays a borrow and a branch that
 		// yields a name the function doesn't own needs no copy.
@@ -14308,6 +14314,49 @@ fn (mut tc TypeChecker) ownership_collect_conditional_branches(lhs_name string, 
 	}
 
 	return tc.ownership_collect_expr_result(lhs_name, if_id, lhs_type, pos, mut moved_sources)
+}
+
+// ownership_conditional_has_uncopied_param_branch reports whether any branch of the `if` or
+// `match` `id`, including nested conditionals, yields an unwrapped call that can return a
+// borrowed argument without a copy.
+fn (mut tc TypeChecker) ownership_conditional_has_uncopied_param_branch(id flat.NodeId, depth int) bool {
+	if depth > 32 || !tc.valid_node_id(id) {
+		return false
+	}
+	node := tc.a.nodes[int(id)]
+	match node.kind {
+		.if_expr {
+			if node.children_count > 1
+				&& tc.ownership_conditional_has_uncopied_param_branch(tc.branch_tail_expr_id(tc.a.child(&node, 1)), depth + 1) {
+				return true
+			}
+			if node.children_count > 2 {
+				else_id := tc.a.child(&node, 2)
+				if tc.valid_node_id(else_id) && tc.a.nodes[int(else_id)].kind == .if_expr {
+					return tc.ownership_conditional_has_uncopied_param_branch(else_id, depth + 1)
+				}
+				return tc.ownership_conditional_has_uncopied_param_branch(tc.branch_tail_expr_id(else_id), depth + 1)
+			}
+		}
+		.match_stmt {
+			for i in 1 .. node.children_count {
+				branch_id := tc.a.child(&node, i)
+				if !tc.valid_node_id(branch_id) || tc.a.nodes[int(branch_id)].kind != .match_branch {
+					continue
+				}
+				if tc.ownership_conditional_has_uncopied_param_branch(tc.branch_tail_expr_id(branch_id), depth + 1) {
+					return true
+				}
+			}
+		}
+		.or_expr {
+			if node.children_count > 0 {
+				return tc.ownership_unwrapped_call_returns_uncopied_param(tc.a.child(&node, 0))
+			}
+		}
+		else {}
+	}
+	return false
 }
 
 // ownership_unwrapped_call_returns_uncopied_param reports whether the `!`, `?` or `or {}`
