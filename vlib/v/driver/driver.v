@@ -18226,6 +18226,21 @@ pub fn run(args []string) {
 		b.step('finalize')
 	}
 	mut cg_pre_sw := time.new_stopwatch()
+	// Optimizer fallbacks are notes for -stats / -v; they never affect codegen.
+	// They are copied to plain data here because v.ssa is only imported when the
+	// SSA-consuming backends are compiled in.
+	// The log is only recorded when it will be printed, and only builds that
+	// ran the SSA optimizer print a report.
+	report_native_fallbacks := show_test_stats || verbose
+	mut native_optimizer_ran := false
+	mut native_fallback_lines := []string{}
+	mut native_fallback_counts := map[string]int{}
+	defer {
+		if native_optimizer_ran {
+			print_native_fallbacks(native_fallback_lines, native_fallback_counts, show_test_stats,
+				verbose)
+		}
+	}
 	if backend == 'wasm' {
 		if msg := unsupported_backend_error(a, &pre_tc, used_fns, backend) {
 			eprintln(msg)
@@ -18251,7 +18266,13 @@ pub fn run(args []string) {
 			b.step('ssa build')
 			if is_prod {
 				wasmgen.mark_noinline_intrinsics(mut m, config.bits_intrinsics)
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			}
 			m.release_codegen_analysis_metadata()
@@ -18348,7 +18369,13 @@ pub fn run(args []string) {
 
 			run_ssa_optimizer := is_prod && m.values.len <= amd64_prod_ssa_optimizer_max_values
 			if run_ssa_optimizer {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 			} else if is_prod && verbose {
 				eprintln('amd64: skipping global SSA optimizer for ${m.values.len} values to bound compiler memory')
@@ -18624,7 +18651,13 @@ pub fn run(args []string) {
 			b.metric('SSA blocks before optimize', m.blocks.len, 'blocks')
 
 			if is_prod {
+				m.fallbacks.enabled = report_native_fallbacks
 				optimize.optimize(mut m)
+				native_optimizer_ran = true
+				if report_native_fallbacks {
+					record_native_fallbacks(m.fallbacks, mut native_fallback_lines, mut
+						native_fallback_counts)
+				}
 				b.step('optimize')
 				b.metric('SSA values after optimize', m.values.len, 'values')
 				b.metric('SSA instructions after optimize', m.instrs.len, 'instructions')
@@ -32505,4 +32538,40 @@ fn module_subdir_has_v_sources(module_root string, dir string, prefs &pref.Prefe
 		}
 	}
 	return false
+}
+
+// print_native_fallbacks reports the SSA optimizer fallbacks collected while
+// building a native backend. -stats always prints the summary; -v lists every
+// entry too. Nothing is printed for a clean build unless -stats asked for it.
+fn print_native_fallbacks(lines []string, counts map[string]int, show_stats bool, verbose bool) {
+	if !show_stats && !verbose {
+		return
+	}
+	if lines.len == 0 && !show_stats {
+		return
+	}
+	println('native fallbacks: ${lines.len}')
+	mut pass_names := counts.keys()
+	pass_names.sort()
+	for pass_name in pass_names {
+		println('  ${pass_name}: ${counts[pass_name]}')
+	}
+	if verbose {
+		for line in lines {
+			println('  ${line}')
+		}
+	}
+}
+
+$if !skip_ssa ? {
+	// record_native_fallbacks copies the optimizer's notes into plain data the
+	// driver report can print after the SSA module is gone.
+	fn record_native_fallbacks(log &ssa.FallbackLog, mut lines []string, mut counts map[string]int) {
+		for entry in log.entries {
+			lines << entry.str()
+		}
+		for pass_name, count in log.summary() {
+			counts[pass_name] += count
+		}
+	}
 }
