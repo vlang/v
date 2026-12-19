@@ -1152,7 +1152,10 @@ fn (t &Transformer) interface_impl_type_id_iface_candidates(iface_id u32) []u32 
 	mut result := []u32{}
 	for candidate in candidates {
 		if candidate == 0 || candidate in result { continue }
-		if t.is_builtin_ierror_interface_name(candidate) || candidate in t.tc.interface_names {
+		candidate_syntax := source_type_syntax(candidate)
+		if t.is_builtin_ierror_interface_name(candidate) || candidate in t.tc.interface_names
+			|| (candidate_syntax.generic_app_valid()
+				&& candidate_syntax.generic_app_base() in t.tc.interface_names) {
 			result << candidate
 		}
 	}
