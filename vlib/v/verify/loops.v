@@ -128,7 +128,12 @@ fn (mut g Generator) array_loop(node &flat.Node, key string, value_id flat.NodeI
 	// body cannot write memory, so the snapshot holds in every iteration.
 	if owner.kind == .selector && !body.any(g.may_write(it)) {
 		if snapshot := g.snapshot(owner_id, state) {
+			writes := g.memory_writes
 			g.iterate_array(node, key, value_id, snapshot, body, mut state)!
+			// Code that runs implicitly, such as an overload, also writes.
+			if g.memory_writes != writes {
+				return g.failure(node, 'the body of a loop over an unmodeled array can write memory')
+			}
 			return
 		}
 	}

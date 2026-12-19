@@ -459,9 +459,9 @@ fn (mut g Generator) call(node &flat.Node, mut state State) !Value {
 fn (mut g Generator) call_with_results(node &flat.Node, mut state State, named bool, worker bool, mut outputs []Value) !Value {
 	// The callee can write unmodeled memory, and an expanded body reuses
 	// names of the caller.
-	g.memory_epoch++
+	g.memory_write()
 	defer {
-		g.memory_epoch++
+		g.memory_write()
 	}
 	if g.in_contract { return g.failure(node, 'calls inside contract expressions are unsupported') }
 	if g.constant_stack.len > 0 {

@@ -356,7 +356,29 @@ fn (mut g Generator) struct_literal(node &flat.Node, mut state State) !Value {
 		g.set_field(init, mut fields, init.value, field, value)!
 		initialized[init.value] = true
 	}
+	// Omitted fields take their defaults, which can run code, also inside
+	// unmodeled field types.
+	if g.omitted_fields_run_code(name, initialized) {
+		return g.failure(node, 'a struct literal with computed defaults is unsupported')
+	}
 	return Value{ typ: .record, record_name: name, fields: fields }
+}
+
+// omitted_fields_run_code reports whether a literal of `record` that leaves out
+// the fields not in `initialized` runs code to create their defaults.
+fn (g &Generator) omitted_fields_run_code(record string, initialized map[string]bool) bool {
+	decl_id := g.struct_nodes[record] or { return true }
+	decl := g.a.node(decl_id)
+	file, _ := g.node_source(decl)
+	for field_id in g.a.children_of(decl) {
+		field := g.a.node(field_id)
+		if field.kind != .field_decl || initialized[field.value] { continue }
+		for child in g.a.children_of(field) {
+			if !g.is_plain_default(child) { return true }
+		}
+		if g.type_runs_code(g.modules[file], field.typ_text(), 1) { return true }
+	}
+	return false
 }
 
 fn (g &Generator) field_value(node &flat.Node, owner Value) !Value {

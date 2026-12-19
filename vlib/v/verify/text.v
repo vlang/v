@@ -83,9 +83,7 @@ fn (mut g Generator) string_interpolation(node &flat.Node, mut state State) !Val
 		}
 	}
 	if runs_code {
-		g.current_calls_unseen = true
-		g.memory_epoch++
-		g.havoc_written(node, []string{}, map[string]bool{}, receives_opaque, false, mut state)!
+		g.unseen_effect(node, receives_opaque, mut state)!
 	}
 	line, column := source_position(g.source, node.pos.offset)
 	return g.loop_sequence('interpolation at ${line}:${column}', Value{

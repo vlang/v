@@ -31,6 +31,12 @@ fn (mut g Generator) zero_array(node &flat.Node) !Value {
 	if element != .boolean && !element.is_integer() && !element.is_float() {
 		element = .opaque
 	}
+	// `[]T{len: n}` creates `n` zero values, whose defaults can run code.
+	file, _ := g.node_source(node)
+	if element == .opaque && node.children_count == 1
+		&& g.type_runs_code(g.modules[file], node.value_text(), 0) {
+		return g.failure(node, 'array elements with computed defaults are unsupported')
+	}
 	mut count := 0
 	if node.children_count == 1 {
 		field := g.a.child_node(node, 0)
