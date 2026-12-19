@@ -1768,6 +1768,11 @@ Use `<< ...array` to explicitly append the array's elements. For an interface ar
 converts each element separately. `array.insert(index, ...values)` and
 `array.prepend(...values)` also convert each source element to the destination element type.
 
+The display representation of a string array wraps each element in single quotes.
+Quotes in the elements stay verbatim, so arrays with different element boundaries
+can produce identical display strings. Compare the arrays directly for equality
+and use a serialization format when the element boundaries must be recoverable.
+
 #### Array Fields
 
 There are two fields that control the "size" of an array:
