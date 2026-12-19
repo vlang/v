@@ -17711,8 +17711,10 @@ pub fn (tc &TypeChecker) ownership_expr_creates_owned_value(id flat.NodeId) bool
 			&& tc.ownership_fn_declared_in_stdlib_module(name, 'strings') {
 			return true
 		}
-		// `[]string.join` fills a string struct built over a fresh allocation.
-		if name == 'array.join' && tc.ownership_fn_declared_in_builtin(name) {
+		// `[]string.join` fills a string struct built over a fresh allocation. The
+		// call resolves to `[]string.join`, or to `array.join` in older lowering.
+		if name in ['array.join', '[]string.join']
+			&& tc.ownership_fn_declared_in_builtin('[]string.join') {
 			return true
 		}
 	}
