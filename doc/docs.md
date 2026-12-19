@@ -7749,8 +7749,8 @@ no-op and memory is reclaimed in bulk at scope end or process exit.
 Request-scoped work should use `prealloc_scope_begin()` /
 `prealloc_scope_end()` (see `vlib/builtin/README.md`); that scope API is
 `unsafe` because a rewound or freed scope invalidates its pointers.
-`-prealloc` needs `_Thread_local` (bundled tcc is excluded on some CI jobs)
-and macOS support is partial.
+`-prealloc` needs `_Thread_local` (bundled tcc is excluded). Linux, the BSDs
+and Windows run it in CI; macOS is currently build-tested only.
 
 For scoped arenas, use the `arena` module: while an arena is pushed on a
 thread, all V allocations on that thread (strings, arrays, maps, ...) come
