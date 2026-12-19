@@ -1,14 +1,22 @@
 module virtual
 
-// vm_supported reports whether the v86 library is loaded.
-pub fn vm_supported() bool {
-	return bool(JS.eval('typeof V86 !== "undefined"'))
+// vm_supported reports whether a VM backend is loaded for the configured
+// architecture. Call vm_supported_for with "x86", "x86_64", "arm64", etc.
+pub fn vm_supported_for(architecture string) bool {
+	JS.eval('globalThis.__vbrowser_vm_supported = (arch) => { const a = String(arch).toLowerCase(); if (["x86", "i386", "i686", "x86_32"].includes(a)) return typeof V86 !== "undefined"; return typeof QemuWasm !== "undefined"; }')
+	return bool(JS.__vbrowser_vm_supported(architecture))
 }
 
-// vm_create boots a v86 instance into the element with `screen_id`.
-// `config_json` has the fields of VmConfig.
+// vm_supported reports whether any supported VM library is loaded.
+pub fn vm_supported() bool {
+	return bool(JS.eval('typeof V86 !== "undefined" || typeof QemuWasm !== "undefined"'))
+}
+
+// vm_create boots a VM into the element with `screen_id`. `config_json` has
+// the fields of VmConfig. The backend is selected from `architecture` unless
+// `backend` is explicitly "v86" or "qemu_wasm".
 pub fn vm_create(screen_id string, config_json string) JS.Any {
-	JS.eval('globalThis.__vbrowser_vm_create = (id, json) => { const c = JSON.parse(json); const disk = {}; disk[c.disk_kind || "cdrom"] = { url: c.disk_url }; return new V86({ screen_container: document.getElementById(id), bios: { url: c.bios_url }, vga_bios: { url: c.vga_bios_url }, memory_size: (c.memory_mb || 128) * 1024 * 1024, autostart: !!c.autostart, ...disk }); }')
+	JS.eval('globalThis.__vbrowser_vm_create = (id, json) => { const c = JSON.parse(json); const arch = String(c.architecture || "x86").toLowerCase(); const x86 = ["x86", "i386", "i686", "x86_32"].includes(arch); const backend = c.backend && c.backend !== "auto" ? c.backend : (x86 ? "v86" : "qemu_wasm"); const screen = document.getElementById(id); if (backend === "v86") { if (typeof V86 === "undefined") throw new Error("V86 is not loaded"); const disk = {}; disk[c.disk_kind || "cdrom"] = { url: c.disk_url }; return new V86({ screen_container: screen, bios: { url: c.bios_url }, vga_bios: { url: c.vga_bios_url }, memory_size: (c.memory_mb || 128) * 1024 * 1024, autostart: !!c.autostart, ...disk }); } if (backend === "qemu_wasm") { if (typeof QemuWasm === "undefined") throw new Error("QemuWasm is not loaded"); return QemuWasm.create({ screen_container: screen, architecture: arch, machine: c.machine || ((arch.startsWith("arm") || arch === "riscv64") ? "virt" : "q35"), bios_url: c.bios_url, kernel_url: c.kernel_url, initrd_url: c.initrd_url, disk_url: c.disk_url, disk_kind: c.disk_kind || "cdrom", memory_mb: c.memory_mb || 128, autostart: !!c.autostart }); } throw new Error("unknown VM backend: " + backend); }')
 	return JS.__vbrowser_vm_create(screen_id, config_json)
 }
 
