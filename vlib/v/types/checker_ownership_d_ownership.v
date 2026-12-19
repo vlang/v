@@ -2064,6 +2064,13 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		// scope-drop slot. Counting them shifts every later lexical scope.
 		return
 	}
+	if scope_node.kind == .block && scope_node.value == 'comma_exprs'
+		&& tc.ownership_comma_exprs_in_if_branch(frame.scope_id) {
+		// The values of a multi-value `if` branch (`x, y`) are flattened into the
+		// branch by the transformer, so they do not consume a codegen scope-drop slot
+		// either. A multi-value `match` branch keeps them in their own block.
+		return
+	}
 	if scope_node.kind == .block && tc.direct_parent_kind(frame.scope_id) == .defer_stmt {
 		// The root defer block is emitted inline by cgen each time the defer runs. It
 		// does not consume a scope-drop slot; nested blocks still do.
@@ -2088,6 +2095,16 @@ fn (mut tc TypeChecker) ownership_record_scope_drops(frame OwnershipScopeFrame) 
 		st.drop_at_scope_exit['${frame.cur_fn}\x01${tc.ownership_drop_source_file()}\x01${index}'] = entries
 		tc.ownership_note_drop_types(frame.cur_fn, entries)
 	}
+}
+
+// ownership_comma_exprs_in_if_branch reports whether the `comma_exprs` block `id`
+// holds the values of an `if` branch, which the transformer emits inline.
+fn (tc &TypeChecker) ownership_comma_exprs_in_if_branch(id flat.NodeId) bool {
+	parent_id := tc.direct_parent_id(id)
+	if !tc.valid_node_id(parent_id) || tc.a.node(parent_id).kind != .block {
+		return false
+	}
+	return tc.direct_parent_kind(parent_id) == .if_expr
 }
 
 fn (mut tc TypeChecker) ownership_live_drop_entry(name string) ?OwnershipDropEntry {
