@@ -4893,6 +4893,13 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 			if supplied_fields[field.name] || field.has_default || field.typ is OptionType {
 				continue
 			}
+			if tc.refined_aliases.len > 0 {
+				if info := tc.refined_alias_info(&field.typ) {
+					if !info.range_.contains_value(false, '0') {
+						tc.record_error_at(.assignment_mismatch, 'field `${init_struct.name()}.${field.name}` must be initialized because zero is outside range `${info.range_.raw_text}`', id, tc.struct_init_head_pos(node))
+					}
+				}
+			}
 			context_type := tc.expected_context_for_expr(id) or { builtin_void_type }
 			context_expects_interface := unalias_and_unwrap_pointer_type(context_type) is Interface
 			if unalias_type(field.typ) is Interface && !context_expects_interface
@@ -8931,6 +8938,11 @@ fn (mut tc TypeChecker) check_index(id flat.NodeId, node flat.Node) {
 					tc.record_warning_at(.cannot_index, 'accessing map value that contain pointers requires an `or {}` block outside `unsafe`', id, index_pos)
 				}
 			}
+			if tc.unsafe_depth == 0 && !tc.index_is_handled_by_guard_or_or_block(id)
+				&& !tc.index_is_assignment_target(id) && tc.refined_rejects_zero(base_type.value_type) {
+				tc.record_error_at(.cannot_index, 'zero value is outside the range of `${base_type.value_type.name()}`; handle a missing key with `or {}` or an `if` guard',
+					id, tc.index_brackets_pos(node))
+			}
 			tc.register_synth_type(id, base_type.value_type)
 			return
 		}
@@ -11025,6 +11037,16 @@ fn (tc &TypeChecker) type_compatible_unequal(actual &Type, expected &Type) bool 
 	}
 	if tc.sum_variant_type_for_pattern(expected_name_comparison_type_id, actual_name_comparison_type_id) != none {
 		return true
+	}
+	// A refined alias is distinct from its base: a raw value never flows into
+	// it implicitly, while equal refinements stay mutually compatible.
+	if expected_refined := tc.refined_alias_info(expected) {
+		if actual_refined := tc.refined_alias_info(actual) {
+			if tc.refined_names_match(actual_refined.name_id, expected_refined.name_id) {
+				return true
+			}
+		}
+		return false
 	}
 	if actual is Alias && expected is Alias {
 		return tc.type_compatible(actual.base_type, expected.base_type)
@@ -21137,7 +21159,7 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 					&& (tc.integer_shift_bit_size(lt) < 32 || *unalias_type(lt) == Type(bool_)) {
 					return Type(i32_)
 				}
-				return lt_raw
+				return tc.refined_stripped_arithmetic_type(lt_raw)
 			}
 			if tc.node_is_in_translated_file(id) && translated_numeric_type(lt)
 				&& translated_numeric_type(rt)
@@ -21160,11 +21182,11 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 			}
 			if int_promoted := tc.int_literal_promoted_infix_type(lhs_id, rhs_id, lt,
 				rt) {
-				return int_promoted
+				return tc.refined_stripped_arithmetic_type(int_promoted)
 			}
 			if int_promoted := tc.int_literal_promoted_infix_type(rhs_id, lhs_id, rt,
 				lt) {
-				return int_promoted
+				return tc.refined_stripped_arithmetic_type(int_promoted)
 			}
 			// Promote integers up to 64 bits to the float alias's base type.
 			// Keep 128-bit arithmetic on its existing path until float operands
@@ -21185,7 +21207,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				}
 				return builtin_f64_type
 			}
-			return infix_integer_promotion_type(lt, rt) or { lt }
+			if promoted := infix_integer_promotion_type(lt, rt) {
+				return tc.refined_stripped_arithmetic_type(promoted)
+			}
+			return tc.refined_stripped_arithmetic_type(lt)
 		}
 		.prefix {
 			if node.op == .amp && node.children_count > 0 {
@@ -21262,6 +21287,10 @@ fn (tc &TypeChecker) infer_unannotated_expr_type(id flat.NodeId, node &flat.Node
 				if inner is Channel {
 					return *inner.elem_type
 				}
+			}
+			if node.op in [.plus, .minus, .bit_not] && node.children_count > 0 {
+				return tc.refined_stripped_arithmetic_type(tc.resolve_type(tc.a.child(node,
+					0)))
 			}
 			return tc.resolve_type(tc.a.child(node, 0))
 		}

@@ -1324,6 +1324,7 @@ pub mut:
 	type_alias_modules                    map[u32]string
 	type_alias_generic_params             map[u32][]u32 // generic alias base name -> type-param spelling IDs
 	type_alias_c_abi_fns                  map[u32]string
+	refined_aliases                       map[u32]RefinedAliasDecl
 	recursive_alias_names                 map[u32]bool
 	sum_types                             flat.SourceTypeListBindings
 	sum_generic_params                    map[u32][]u32 // generic sum type base name -> type-param spelling IDs (e.g. Tree -> [T])
@@ -2100,6 +2101,7 @@ fn (tc &TypeChecker) fork_program_view(ast &flat.FlatAst, direct_dependencies_by
 		declaration_attributes:                tc.declaration_attributes
 		c_noescape_params:                     tc.c_noescape_params
 		attribute_schemas:                     tc.attribute_schemas
+		refined_aliases:                       tc.refined_aliases
 		type_declaration_ids:                  tc.type_declaration_ids
 		first_type_declaration_ids:            tc.first_type_declaration_ids
 		strings_builder_bindings:              tc.strings_builder_bindings
@@ -2390,6 +2392,7 @@ pub fn (mut tc TypeChecker) clone_transform_metadata_owned() {
 	tc.c_typedef_structs = tc.c_typedef_structs.clone()
 	tc.type_alias_generic_params = clone_owned_id_list_map(tc.type_alias_generic_params)
 	tc.type_alias_c_abi_fns = clone_owned_source_type_string_map(tc.type_alias_c_abi_fns)
+	tc.refined_aliases = tc.refined_aliases.clone()
 	tc.sum_types = tc.sum_types.clone_owned()
 	tc.sum_generic_params = clone_owned_id_list_map(tc.sum_generic_params)
 	tc.enum_names = tc.enum_names.clone()
@@ -4948,6 +4951,7 @@ fn (mut tc TypeChecker) collect_resolution_tail(a &flat.FlatAst) {
 	tc.timing_step(mut step_sw, 'rs static names')
 	tc.build_const_suffixes()
 	tc.fold_struct_fixed_array_lens()
+	tc.check_refined_alias_requirements()
 	tc.build_struct_embed_index()
 	tc.timing_step(mut step_sw, 'rs suffix+embed')
 	if tc.building_v_fast {
@@ -5105,6 +5109,7 @@ fn (mut tc TypeChecker) collect_pass1(a &flat.FlatAst, entries []i32, parallel_d
 							tc.type_alias_c_abi_fns[node.source_value_id()] = c_abi_fn
 						}
 					}
+					tc.register_refined_alias_range(node, tl_idx, qname_id, node.source_value_id())
 				}
 			}
 			.interface_decl {
@@ -18898,6 +18903,7 @@ const builtin_attribute_names = [
 	'private',
 	'put',
 	'pb',
+	'range',
 	'raw',
 	'references',
 	'repeats',
