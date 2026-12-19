@@ -37,6 +37,10 @@ $if !i386 {
 		ino     u64
 		nlink   u32
 		blksize u32
+		dev     u64
+		rdev    u64
+		atime   i64
+		ctime   i64
 	}
 
 	// ---- sys wrappers (Solaris numbers) ----
@@ -435,10 +439,22 @@ $if !i386 {
 	}
 
 	// ---- file ----
+	// vlibc_at_symlink_nofollow makes stat act on a symlink itself, like lstat.
+	const vlibc_at_symlink_nofollow = u64(0x1000)
+
 	// vlibc_stat returns file metadata, following symbolic links.
 	pub fn vlibc_stat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, 0)
+	}
+
+	// vlibc_lstat returns file metadata for the path itself, not a symlink target.
+	pub fn vlibc_lstat(path string) (VlibcStat, VlibcErrno) {
+		return vlibc_stat_at(path, vlibc_at_symlink_nofollow)
+	}
+
+	fn vlibc_stat_at(path string, flags u64) (VlibcStat, VlibcErrno) {
 		mut raw := SolStatRaw{}
-		e := vlibc_sys_fstatat(sol_at_fdcwd, path.str, &raw, 0)
+		e := vlibc_sys_fstatat(sol_at_fdcwd, path.str, &raw, flags)
 		if e != .enoerror {
 			return VlibcStat{}, e
 		}
@@ -451,6 +467,10 @@ $if !i386 {
 		s.ino = raw.ino
 		s.nlink = raw.nlink
 		s.blksize = u32(raw.blksize)
+		s.dev = raw.dev
+		s.rdev = raw.rdev
+		s.atime = raw.atime.sec
+		s.ctime = raw.ctime.sec
 		return s, VlibcErrno.enoerror
 	}
 
@@ -462,6 +482,33 @@ $if !i386 {
 	// vlibc_close closes a file descriptor.
 	pub fn vlibc_close(fd i64) VlibcErrno {
 		return vlibc_sys_close(fd)
+	}
+
+	const vlibc_nr_fchmodat = u64(101)
+
+	// vlibc_chmod changes permission bits, following symbolic links.
+	pub fn vlibc_chmod(path string, mode u64) VlibcErrno {
+		rc, er := sys_call4(vlibc_nr_fchmodat, sol_at_fdcwd, u64(path.str), mode, 0)
+		_, e := bsd_split(rc, er)
+		return e
+	}
+
+	// illumos SYS_readlinkat, verified in syscalls.v's header.
+	const vlibc_nr_readlinkat = u64(22)
+
+	// vlibc_readlink copies a symlink target into buf and returns its length.
+	pub fn vlibc_readlink(path string, buf &u8, size int) (int, VlibcErrno) {
+		rc, er := sys_call4(vlibc_nr_readlinkat, sol_at_fdcwd, u64(path.str), u64(buf),
+			u64(size))
+		n, e := bsd_split(rc, er)
+		return int(n), e
+	}
+
+	// vlibc_symlink creates a symbolic link at link_name pointing to target.
+	pub fn vlibc_symlink(target string, link_name string) VlibcErrno {
+		rc, er := sys_call2(sol_nr_symlink, u64(target.str), u64(link_name.str))
+		_, e := bsd_split(rc, er)
+		return e
 	}
 
 	// vlibc_read_all reads until EOF, preserving partial bytes when a read fails.

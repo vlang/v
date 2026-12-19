@@ -1765,8 +1765,15 @@ pub fn chmod(path string, mode int) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		if C.chmod(&char(path.str), mode) != 0 {
-			return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+		$if vlibc ? {
+			e := vlibc_chmod(path, u64(mode))
+			if e != .enoerror {
+				return error_with_code('chmod failed: ' + posix_get_error_msg(int(e)), int(e))
+			}
+		} $else {
+			if C.chmod(&char(path.str), mode) != 0 {
+				return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+			}
 		}
 	}
 }

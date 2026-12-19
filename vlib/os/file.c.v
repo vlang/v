@@ -132,6 +132,14 @@ pub fn open_file(path string, mode string, options ...int) !File {
 			// to_wide allocates a buffer that nothing else holds, so it is freed here.
 			defer { unsafe { free(w_path) } }
 			fd = C._wopen(w_path, flags, permission)
+		} $else $if vlibc ? {
+			fd64, e := vlibc_open(p, u64(flags | C.O_CLOEXEC), u64(permission))
+			if e != .enoerror {
+				// error_posix() below reads the C errno.
+				C.errno = int(e)
+				return error_posix()
+			}
+			fd = int(fd64)
 		} $else {
 			fd = C.open(&char(p.str), flags | C.O_CLOEXEC, permission)
 		}
