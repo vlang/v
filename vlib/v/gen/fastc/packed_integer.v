@@ -127,15 +127,34 @@ fn (mut g Parser) packed_count(stops []token.Token) !string {
 	mut scan := g.s
 	mut tok := g.tok
 	mut name := g.lit
-	for tok == .lpar {
-		tok = scan.scan()
-		name = scan.lit
-	}
-	if tok == .name {
-		if info := g.packed_wide_operand(name, scan) {
-			raw := g.packed_wide_expr(info, .lowest)!
-			return 'vfp_count(${raw}, ${info.bits})'
+	// Inspect the whole expression before consuming any operand. In particular,
+	// 1 + wide and wide + 1 must take the same multiword path. Nested indices
+	// and explicit scalar casts are separate conversion boundaries.
+	mut depth := 0
+	mut nested := 0
+	mut previous := token.Token.unknown
+	for tok != .eof {
+		if depth == 0 && tok in stops { break }
+		if tok in [.lsbr, .lpar] {
+			depth++
+			if nested == 0 && (tok == .lsbr || previous == .name) { nested = depth }
+		} else if tok in [.rsbr, .rpar] {
+			if depth == 0 { break }
+			if depth == nested { nested = 0 }
+			depth--
+		} else if nested == 0 && tok == .name && previous != .dot {
+			if info := g.packed_wide_operand(name, scan) {
+				raw := g.packed_wide_expr(info, .lowest)!
+				return 'vfp_count(${raw}, ${info.bits})'
+			}
 		}
+		previous = tok
+		end := scan.pos
+		tok = scan.scan()
+		if depth == 0 && !previous.is_infix() && fastc_source_range_has_newline(scan.src, end, scan.pos) {
+			break
+		}
+		name = scan.lit
 	}
 	return g.read_expression(stops)
 }

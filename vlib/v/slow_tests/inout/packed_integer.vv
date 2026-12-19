@@ -129,4 +129,10 @@ fn main() {
 	assert int(a[1]) == 22
 	a[1] >>= huge
 	assert int(a[1]) == 0
+	a[0] = 22
+	a[1] = 22
+	a[0] >>= 1 + huge
+	a[1] >>= huge + 1
+	assert int(a[0]) == 0
+	assert int(a[1]) == 0
 }

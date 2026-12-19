@@ -2137,7 +2137,7 @@ fn (mut g FlatGen) scalar_array_store_helper() {
 	store_base := '__internal_symbol_scalar_store_base_##N'
 	store_index := '__internal_symbol_scalar_store_index_##N'
 	store_value := '__internal_symbol_scalar_store_value_##N'
-	g.write('#define __internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); int ${store_index} = (I); T ${store_value} = (V); ')
+	g.write('#define __internal_symbol_scalar_store(T, N, A, I, V) do { Array* ${store_base} = (A); i64 ${store_index} = (I); T ${store_value} = (V); ')
 	// The RHS may change both the buffer and the length. Resolve the bounds and
 	// the destination only after it has finished, exactly as array__set does.
 	if 'no_bounds_checking' !in g.compile_defines {
@@ -2300,7 +2300,7 @@ fn (mut g FlatGen) gen_direct_array_elem_store(node flat.Node, arr_type types.Ar
 		g.write('&')
 		g.gen_expr(base_id)
 	}
-	g.write('; int ${index_tmp} = ')
+	g.write('; i64 ${index_tmp} = ')
 	g.gen_array_index_operand(idx_id)
 	g.write('; ')
 	// The lvalue of one element, in the same spelling the direct element load in
@@ -2490,7 +2490,7 @@ fn (mut g FlatGen) gen_index_assign(node flat.Node) {
 				g.write('&')
 				g.gen_expr(base_id)
 			}
-			g.write('; int _i${tmp} = ')
+			g.write('; i64 _i${tmp} = ')
 			g.gen_array_index_operand(g.a.child(&lhs, 1))
 			if node.op == .assign {
 				if fixed := array_fixed_type(arr_type.elem_type) {
