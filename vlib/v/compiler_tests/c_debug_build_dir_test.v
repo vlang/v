@@ -87,6 +87,36 @@ fn test_a_c_debug_run_that_removes_its_program_names_no_directory() {
 	assert said >= 0 && said < ran, kept.output
 }
 
+fn test_c_debug_build_preserves_unrelated_paths() {
+	root := os.join_path(os.vtmp_dir(), 'c_debug_dir_occupied_${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {} }
+	source := os.join_path(root, 'main.v')
+	os.write_file(source, 'fn main() {}')!
+	mut executable := os.join_path(root, 'program')
+	$if windows {
+		executable += '.exe'
+	}
+	dir := os.join_path(root, '.${os.base(executable)}.v3cc.cg')
+	args := [@VEXE, '-cg', '-gc', 'none', '-nocache', '-o', executable, source]
+	os.write_file(dir, 'unrelated')!
+	blocked := os.exec(args)
+	assert blocked.exit_code != 0 && blocked.output.contains('did not start'), blocked.output
+	assert os.read_file(dir)! == 'unrelated'
+	assert !os.exists(dir + '.prev')
+	os.rm(dir)!
+	for path in [dir, dir + '.prev', dir + '.interrupted'] {
+		os.mkdir(path)!
+		sentinel := os.join_path(path, 'src.c')
+		os.write_file(sentinel, 'unrelated')!
+		result := os.exec(args)
+		assert result.exit_code != 0 && result.output.contains('did not start'), result.output
+		assert os.read_file(sentinel)! == 'unrelated'
+		assert !os.exists(executable)
+		os.rmdir_all(path)!
+	}
+}
+
 // A `-cg` rebuild that could not give the sources back is not started. Here the name the
 // directory would be set aside under is taken by a file, so the directory cannot be moved: the
 // build ends with an error that names both, and neither the sources nor the executable in
@@ -565,6 +595,17 @@ fn test_an_interrupt_of_the_compiler_alone_is_answered_when_the_c_compiler_is_ov
 	}
 	assert waiting, 'the second build did not reach the C compiler: ${build.stdout_slurp()} ${build.stderr_slurp()}'
 	assert os.read_file(os.join_path(set_aside, 'src.c'))! == first_c
+	// Another process must not take the live build for an interrupted one.
+	competing := os.exec([@VEXE, '-cg', '-cc', real_gcc, '-gc', 'none', '-nocache', '-o',
+		executable, source])
+	assert competing.exit_code != 0 && competing.output.contains('cannot lock'), competing.output
+	assert os.read_bytes(executable)! == first_executable
+	assert os.read_file(os.join_path(set_aside, 'src.c'))! == first_c
+	assert os.read_file(c_source)!.contains('second build')
+	// Different outputs in the same directory may still build independently.
+	other := os.join_path(root, 'other')
+	build_with_c_debug(source, other)
+	assert os.exec([other]).output.trim_space() == 'second build'
 	// the compiler alone, not its process group: the C compiler goes on
 	interrupt := os.exec(['/bin/kill', '-INT', '${build.pid}'])
 	assert interrupt.exit_code == 0, interrupt.output

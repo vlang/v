@@ -55,6 +55,24 @@ fn test_a_failed_build_gives_the_set_aside_directory_back() {
 	cleanup_c_build_dir(dir)
 	assert read_c_debug_dir(dir) == 'old'
 	assert !os.exists(v3_c_debug_dir_set_aside(dir))
+	// The cache retry path can call cleanup again before starting its child.
+	cleanup_c_build_dir(dir)
+	assert read_c_debug_dir(dir) == 'old'
+}
+
+fn test_a_signal_after_a_direct_link_waits_for_publication() {
+	root := c_debug_dir_fixture('direct')
+	defer {
+		puts_the_c_debug_dir_signals_at_rest()
+		os.rmdir_all(root) or {}
+	}
+	output := os.join_path(root, 'direct.dll')
+	os.write_file(output, 'linked')!
+	stdatomic.store_u64(&v3_c_debug_dir_word, c_debug_dir_armed)
+	assert v3_c_debug_dir_signal_step(c_debug_dir_armed, int(os.Signal.int)) == .noted
+	v3_c_debug_dir_after_cc(true, output, 0)
+	v3_begin_c_debug_dir_publication()
+	assert v3_take_c_debug_dir_publication(c_debug_dir_idle) == int(os.Signal.int)
 }
 
 fn test_a_build_that_succeeds_drops_the_set_aside_directory() {
@@ -620,8 +638,10 @@ fn test_a_directory_that_cannot_be_removed_does_not_swallow_the_one_set_aside() 
 	dir := os.join_path(root, '.program.v3cc.cg')
 	set_aside := v3_c_debug_dir_set_aside(dir)
 	write_c_debug_dir(dir, 'old')
+	os.write_file(os.join_path(dir, v3_c_debug_dir_marker), '')!
 	v3_set_aside_c_debug_dir(dir)
 	write_c_debug_dir(dir, 'new, unfinished')
+	os.write_file(os.join_path(dir, v3_c_debug_dir_marker), '')!
 	mut block := hold_c_debug_dir(dir)
 	defer {
 		block.release()
@@ -635,6 +655,7 @@ fn test_a_directory_that_cannot_be_removed_does_not_swallow_the_one_set_aside() 
 	assert v3_watched_c_debug_dir() == dir
 	assert v3_c_debug_dir_state_is(c_debug_dir_armed)
 	block.release()
+	v3_check_c_debug_paths(dir)!
 	// the next build of the output keeps what is set aside, and a failure gives it back
 	v3_set_aside_c_debug_dir(dir)
 	write_c_debug_dir(dir, 'newer, unfinished')

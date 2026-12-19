@@ -2,6 +2,68 @@
 module driver
 
 import os
+import os.filelock
+
+// The lock must stay at the same path while the build renames and replaces its
+// directories. Keep one file per parent, with a byte range per output. Never
+// unlink it on unlock, since a contender may already have the old file open.
+const v3_c_debug_dir_lock = &V3CachePopulationLock{}
+
+fn v3_lock_c_debug_dir(dir string) ! {
+	parent := os.dir(dir)
+	v_mkdir_all_shared(parent)!
+	path := os.join_path_single(parent, '.v-cg.lock')
+	if os.is_link(path) || (os.exists(path) && !os.is_file(path)) {
+		return error('invalid lock file ${path}')
+	}
+	mut file := os.open_file(path, 'a')!
+	file.close()
+	// A case-insensitive filesystem can map two spellings to the same output.
+	slot := u64(os.base(dir).to_lower().hash() & 0x7fffffff)
+	mut file_lock := filelock.new_file(path, mode: .exclusive, start: slot, len: 1)
+	if !file_lock.try_acquire() {
+		return error('another build may be using this output')
+	}
+	mut held := unsafe { v3_c_debug_dir_lock }
+	held.file_lock = file_lock
+	held.acquired = true
+}
+
+fn v3_unlock_c_debug_dir() {
+	mut held := unsafe { v3_c_debug_dir_lock }
+	if held.acquired {
+		held.file_lock.release()
+		held.acquired = false
+	}
+}
+
+// A fixed name alone does not identify a compiler-owned directory.
+const v3_c_debug_dir_marker = '.v-cg-sources'
+
+// Recursive removal can delete the marker even if another file is still
+// open. Keep a partially removed directory identifiable for the next build.
+fn v3_remove_c_debug_dir(dir string) {
+	marker := os.join_path_single(dir, v3_c_debug_dir_marker)
+	marked := os.is_file(marker)
+	os.rmdir_all(dir) or {
+		if marked && os.is_dir(dir) && !os.exists(marker) {
+			os.write_file(marker, '') or {}
+		}
+	}
+}
+
+fn v3_check_c_debug_paths(dir string) ! {
+	for path in [dir, v3_c_debug_dir_set_aside(dir), v3_c_debug_dir_interrupted(dir)] {
+		if os.is_link(path) || (os.exists(path) && (!os.is_dir(path)
+			|| !os.is_file(os.join_path_single(path, v3_c_debug_dir_marker)))) {
+			return error('unrelated path ${path} is in the way')
+		}
+	}
+	retired := v3_c_debug_dir_retired(dir)
+	if os.is_link(retired) || (os.exists(retired) && (!os.is_file(retired) || os.file_size(retired) != 0)) {
+		return error('unrelated path ${retired} is in the way')
+	}
+}
 
 // A `-cg` build sets the C sources of the executable in place aside while it runs (see
 // v3_set_aside_c_debug_dir), and a build that fails has to give them back. A build has many

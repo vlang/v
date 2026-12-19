@@ -3513,7 +3513,11 @@ fn cleanup_c_build_dir(dir string) {
 		return
 	}
 	watched := dir == v3_watched_c_debug_dir()
-	if watched && !v3_c_debug_dir_on_the_build_thread() {
+	if !watched {
+		os.rmdir_all(dir) or {}
+		return
+	}
+	if !v3_c_debug_dir_on_the_build_thread() {
 		// Another thread of the build is ending the process: a panic there runs the exit
 		// hook on that thread. The thread that set the directory aside may be in the middle
 		// of a write into it, and sources given back now would be written over. They stay
@@ -3526,18 +3530,25 @@ fn cleanup_c_build_dir(dir string) {
 	// The watched directory is the one a signal asks the build to give back: the build
 	// takes the word before it touches the directories, and a signal that comes meanwhile
 	// waits in it (see v3_begin_c_debug_dir_rollback).
-	owned := watched && v3_begin_c_debug_dir_rollback()
+	owned := v3_begin_c_debug_dir_rollback()
 	gave_back := v3_give_back_c_build_dir(dir)
-	if watched && gave_back {
+	finished := gave_back || !v3_c_debug_dir_is_set_aside(dir)
+	if finished {
+		// A cache restart can call cleanup twice. Once the lock is released,
+		// a second cleanup could delete the restored or another build's sources.
+		v3_keep_c_debug_dir_untouched(dir)
 		// Nothing is set aside for this process any more. A build it starts next (the
 		// restart paths) sets the directory aside for itself, and an interrupt that
 		// reaches both must find one of them giving it back, not two.
 		v3_c_debug_dir_watched_len = 0
 	}
 	if owned {
-		v3_end_c_debug_dir_rollback(if gave_back { c_debug_dir_idle } else { c_debug_dir_armed })
-	} else if watched && gave_back {
+		v3_end_c_debug_dir_rollback(if finished { c_debug_dir_idle } else { c_debug_dir_armed })
+	} else if finished {
 		v3_disarm_c_debug_dir_signals()
+	}
+	if finished {
+		v3_unlock_c_debug_dir()
 	}
 }
 
@@ -3546,7 +3557,7 @@ fn cleanup_c_build_dir(dir string) {
 // was retired is the sources of an executable that was replaced: it is not given back, and
 // is removed when it can be.
 fn v3_give_back_c_build_dir(dir string) bool {
-	os.rmdir_all(dir) or {}
+	v3_remove_c_debug_dir(dir)
 	if !os.is_dir(v3_c_debug_dir_set_aside(dir)) {
 		return false
 	}
@@ -3561,7 +3572,7 @@ fn v3_give_back_c_build_dir(dir string) bool {
 		// found by nothing. Set aside, they are what the next build of this output keeps.
 		return false
 	}
-	os.rename(v3_c_debug_dir_set_aside(dir), dir) or {}
+	os.rename(v3_c_debug_dir_set_aside(dir), dir) or { return false }
 	return true
 }
 
@@ -7780,9 +7791,13 @@ fn v3_c_debug_dir_set_aside(cc_dir string) string {
 // of this process (v3_keep_c_debug_dir_untouched), whichever exit is taken.
 fn v3_set_aside_c_debug_dir(cc_dir string) string {
 	v3_forget_untouched_c_debug_dir()
+	if os.is_link(cc_dir) || (os.exists(cc_dir) && !os.is_dir(cc_dir)) {
+		v3_keep_c_debug_dir_untouched(cc_dir)
+		return 'error: -cg did not start this build because ${cc_dir} is not a build directory'
+	}
 	// what a build of this output replaced and did not get to remove (see
 	// v3_c_debug_dir_interrupted)
-	os.rmdir_all(v3_c_debug_dir_interrupted(cc_dir)) or {}
+	v3_remove_c_debug_dir(v3_c_debug_dir_interrupted(cc_dir))
 	set_aside := v3_c_debug_dir_set_aside(cc_dir)
 	// A set-aside directory with the retired mark is what a build that SUCCEEDED could not
 	// take away: the sources of an executable that was replaced, not of the one in place.
@@ -7806,7 +7821,12 @@ fn v3_set_aside_c_debug_dir(cc_dir string) string {
 	if os.is_dir(set_aside) {
 		// A build that was interrupted left this set aside: it is the one to keep, and what
 		// is in place is what that build left.
-		os.rmdir_all(cc_dir) or {}
+		v3_remove_c_debug_dir(cc_dir)
+		if os.exists(cc_dir) {
+			v3_c_debug_dir_watched_len = 0
+			v3_end_c_debug_dir_setup(c_debug_dir_idle)
+			return v3_refuse_c_debug_build(cc_dir, 'the interrupted build directory cannot be removed')
+		}
 		v3_end_c_debug_dir_setup(c_debug_dir_armed)
 		return ''
 	}
@@ -18611,17 +18631,29 @@ pub fn run(args []string) {
 			c_compiler_output_name_for_target(prefs.normalized_target_os(), is_shared, is_o,
 				bin_file)
 		}
+		c_debug_program_removed := (should_run && remove_binary_after_run)
+			|| (!should_run && !skip_running && test_files.len > 0
+				&& (!explicit_output || is_checker_fixture || show_test_stats))
+		keep_c_debug_dir := is_c_debug && !c_debug_program_removed
 		mut cc_out_is_final := false
 		if !c_only {
 			cc_dir = os.join_path_single(v_output_dir(bin_file), v3_cc_dir_name(os.base(bin_file),
-				is_c_debug, tempname.unique_token()))
+				keep_c_debug_dir, tempname.unique_token()))
 			// tcc.exe is not long-path aware, so a build dir near MAX_PATH cannot hold its files.
 			// A long output name may also require a shorter directory. A flag with a relative path
 			// that leaves the directory names a file beside the output, so the dir stays then.
 			if program_executable_output_dir.len == 0 {
 				cc_dir, cc_dir_moved = v_short_build_dir(cc_dir, cc_output_name)
 			}
-			if is_c_debug {
+			if keep_c_debug_dir {
+				v3_lock_c_debug_dir(cc_dir) or {
+					eprintln('error: -cg did not start this build because it cannot lock ${cc_dir}: ${err}')
+					exit(1)
+				}
+				v3_check_c_debug_paths(cc_dir) or {
+					eprintln('error: -cg did not start this build because ${err}')
+					exit(1)
+				}
 				// The directory of an earlier `-cg` build of this output is replaced when this
 				// build succeeds, and given back when it fails. When it could not be given
 				// back, the build is not started.
@@ -18636,6 +18668,13 @@ pub fn run(args []string) {
 				eprintln('failed to create C build directory ${cc_dir}: ${err}')
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
+			}
+			if keep_c_debug_dir {
+				os.write_file(os.join_path_single(cc_dir, v3_c_debug_dir_marker), '') or {
+					eprintln('failed to mark C build directory ${cc_dir}: ${err}')
+					cleanup_c_build_dir(cc_dir)
+					exit(1)
+				}
 			}
 			cc_src = os.join_path_single(cc_dir, 'src.c')
 			cc_out = v_staged_output_for(cc_dir, cc_output_name, os.abs_path(bin_file),
@@ -20021,8 +20060,8 @@ pub fn run(args []string) {
 		// names (plus the code-directory hashes covering them). Compiling fixed `src.c` to a fixed
 		// target-aware output name keeps those embedded names identical, so the self-host chain is
 		// byte-for-byte reproducible
-		// (v5 == v6). A random per-invocation directory beside the final output prevents
-		// concurrent compilers targeting the same path from sharing partial files.
+		// (v5 == v6). Concurrent compilers use separate directories, except for
+		// retained -cg sources, which are locked for the duration of the build.
 		// A signal that came since the C was generated, while the objects of the modules
 		// were made or taken from the cache: the build stops here, and starts no C compiler
 		// for the program.
@@ -20135,8 +20174,7 @@ pub fn run(args []string) {
 				} else {
 					run_v_tcc_executable_link(tcc_path, tcc_args, cc_dir, cc_out, verbose || show_cc)
 				}
-				// a signal that came while the C compiler ran: the build stops here
-				v3_c_debug_dir_checkpoint()
+				v3_c_debug_dir_after_cc(cc_out_is_final, cc_out, result.exit_code)
 				show_v_c_compiler_output(show_c_output, tcc_path, result)
 				if result.exit_code == 0 {
 					used_tcc = true
@@ -20263,8 +20301,7 @@ pub fn run(args []string) {
 				}
 				linked
 			}
-			// a signal that came while the C compiler ran: the build stops here
-			v3_c_debug_dir_checkpoint()
+			v3_c_debug_dir_after_cc(cc_out_is_final, cc_out, result.exit_code)
 			show_v_c_compiler_output(show_c_output, tcc_path, result)
 			used_tcc = result.exit_code == 0
 			if !used_tcc {
@@ -20478,8 +20515,7 @@ pub fn run(args []string) {
 					}
 				}
 			}
-			// a signal that came while the C compiler ran: the build stops here
-			v3_c_debug_dir_checkpoint()
+			v3_c_debug_dir_after_cc(cc_out_is_final, cc_out, result.exit_code)
 			if result.exit_code == v_parallel_cc_monolithic_exit_code
 				&& result.output == v_parallel_cc_monolithic_message {
 				cleanup_c_build_dir(cc_dir)
@@ -20622,27 +20658,23 @@ Please install the corresponding development package/libraries and make sure the
 				exit(1)
 			}
 		}
-		if is_c_debug {
+		if keep_c_debug_dir {
 			// From here until the directory that was set aside is let go, a signal waits:
 			// which sources belong to the executable in place changes with this move.
-			// Not covered: when the C compiler wrote the output where it stays (a DLL on
-			// Windows whose name fits in no shorter directory, and only when no file had
-			// that name), the output was in place before this line, and a signal between
-			// the C compile and here still gives back what was set aside.
 			v3_begin_c_debug_dir_publication()
 		}
 		if !(cc_out_is_final && staged_binary == cc_out) {
 			print_post_link_step(verbose || show_cc, post_link_move_step(staged_binary, bin_file))
 			os.mv(staged_binary, bin_file) or {
 				eprintln('failed to finalize ${bin_file}: ${err}')
-				if is_c_debug {
+				if keep_c_debug_dir {
 					v3_end_c_debug_dir_publication(cc_dir, false)
 				}
 				cleanup_c_build_dir(cc_dir)
 				exit(1)
 			}
 		}
-		if is_c_debug {
+		if keep_c_debug_dir {
 			v3_keep_new_c_debug_dir(cc_dir)
 		}
 		$if windows {
@@ -20666,10 +20698,8 @@ Please install the corresponding development package/libraries and make sure the
 		// C debug information names these exact sources, including the per-build src.c.
 		// Keep them available for the debugger instead of retaining only a renamed copy,
 		// unless the program is removed once it has run, which `-cg run` does.
-		c_debug_program_removed := (should_run && remove_binary_after_run)
-			|| (!should_run && !skip_running && test_files.len > 0
-				&& (!explicit_output || is_checker_fixture || show_test_stats))
-		if is_c_debug && !c_debug_program_removed {
+		if keep_c_debug_dir {
+			v3_unlock_c_debug_dir()
 			// Said here, where the executable is in place and the directory is the one that
 			// stays: a build that failed, or that removes the directory below, kept nothing.
 			eprintln(v3_c_debug_dir_note(cc_dir))

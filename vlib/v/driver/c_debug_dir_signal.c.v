@@ -103,7 +103,7 @@ fn v3_drop_retired_c_debug_dir(cc_dir string) bool {
 		return true
 	}
 	set_aside := v3_c_debug_dir_set_aside(cc_dir)
-	os.rmdir_all(set_aside) or {}
+	v3_remove_c_debug_dir(set_aside)
 	if os.exists(set_aside) {
 		return false
 	}
@@ -174,6 +174,24 @@ fn v3_c_debug_dir_checkpoint() {
 	// or when there was nothing for this thread to give back. Either way the build was
 	// asked to stop, and has nothing to go on with.
 	exit(1)
+}
+
+// A Windows DLL may already be at its final path when the linker returns.
+// Once published, a pending signal must keep its sources. Transfer that signal
+// to the publication state before the next checkpoint can roll anything back.
+fn v3_c_debug_dir_after_cc(direct bool, output string, status int) {
+	if direct && status == 0 && os.is_file(output) && os.file_size(output) > 0 {
+		for {
+			word := v3_c_debug_dir_load()
+			if word & c_debug_dir_state_mask != c_debug_dir_armed {
+				break
+			}
+			if v3_c_debug_dir_swap(word, (word & ~c_debug_dir_state_mask) | c_debug_dir_publishing) {
+				break
+			}
+		}
+	}
+	v3_c_debug_dir_checkpoint()
 }
 
 // v3_raise_waiting_c_debug_dir_signal is called by the build when it has let go of the word
@@ -350,7 +368,7 @@ fn v3_retire_c_debug_dir_set_aside(cc_dir string) string {
 		return set_aside
 	}
 	for _ in 0 .. 5 {
-		os.rmdir_all(set_aside) or {}
+		v3_remove_c_debug_dir(set_aside)
 		if !os.exists(set_aside) {
 			return ''
 		}
@@ -378,7 +396,7 @@ fn v3_end_c_debug_dir_publication(cc_dir string, published bool) {
 	})
 	v3_raise_waiting_c_debug_dir_signal(waiting)
 	if replaced.len > 0 {
-		os.rmdir_all(replaced) or {}
+		v3_remove_c_debug_dir(replaced)
 	}
 	if published {
 		// a retired directory that can go now goes with its mark, and so does a mark that
