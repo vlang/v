@@ -38,13 +38,14 @@ fn hidden_statement() { $if debug == true { assert false }; assert true }
 fn pruned_statement() { $if false { assert false }; assert true }
 $if false { fn conditional() { assert false } }
 ', 64)!
-	// A branch the host target cannot compile is not part of the program.
-	assert program.functions == 2
-	assert program.obligations.len == 2
-	assert program.skipped.len == 3
+	// A declaration inside a top-level `$if` is checked whichever branch the
+	// target selects, so its failing assertion is reported rather than erased.
+	assert program.functions == 3
+	assert program.obligations.len == 3
+	assert program.skipped.len == 2
 	assert program.skipped.any(it.function_name == 'disabled' && it.reason.contains('attribute'))
 	assert program.skipped.any(it.function_name == 'hidden_statement' && it.reason.contains('unsupported'))
-	assert program.skipped.any(it.function_name == 'conditional' && it.reason.contains('conditional'))
+	assert program.obligations.any(it.function_name == 'conditional')
 	translated := generate_partial('translated.v', '@[translated]\nmodule main\nfn x() { assert true }', 64)!
 	assert translated.functions == 0
 	assert translated.skipped.len == 1

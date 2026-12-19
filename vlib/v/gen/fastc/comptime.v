@@ -1820,14 +1820,27 @@ fn (mut g Parser) read_comptime_d_expression() !string {
 	if g.tok != .string {
 		return g.unsupported('`\$d` compile-time value key')
 	}
-	g.next() // the define name (only meaningful with `-d name=value`, not transported)
+	name := fastc_string_literal_content(g.lit)
+	g.next()
 	g.expect(.comma)!
 	default_value := g.read_expression([token.Token.rpar])!
 	value_type := g.last_expression_type
 	g.expect(.rpar)!
 	g.last_expression_type = value_type
 	g.last_expression = []FastcExpressionToken{}
-	return default_value
+	// `-d name=value` replaces the default, in the default's type.
+	value := g.prefs.compile_values[name] or { return default_value }
+	if value_type == flat.source_type_string {
+		return '_S(${fastc_c_string(fastc_string_literal(value))!})'
+	}
+	if value_type == flat.source_type_bool {
+		return if value in ['1', 'true'] { 'true' } else { 'false' }
+	}
+	if value.len > 0 && (value[0].is_digit() || value[0] in [`-`, `+`, `.`])
+		&& value.bytes().all(it.is_alnum() || it in [`.`, `_`, `-`, `+`]) {
+		return '(${value})'
+	}
+	return g.unsupported('`\$d` value `${value}` for `${name}`')
 }
 
 // read_comptime_embed_file lowers `$embed_file('path')` by reading the file at
@@ -2182,6 +2195,9 @@ fn (mut g Parser) read_comptime_if_expression() !string {
 	}
 	if g.tok == .name && g.lit == 'embed_file' {
 		return g.read_comptime_embed_file()!
+	}
+	if g.tok == .name && g.lit in ['embed_dir', 'embed_files'] {
+		return g.unsupported('`\$${g.lit}` is not supported by the fastc backend')
 	}
 	g.expect(.key_if)!
 	condition := g.parse_comptime_or()!

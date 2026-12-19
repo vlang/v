@@ -10,11 +10,13 @@ struct LinuxMmapArgs {
 }
 
 fn split_int_errno(rc_in uint) (i64, Errno) {
-	rc := int(rc_in)
-	if rc < 0 {
-		return i64(-1), unsafe { Errno(-rc) }
+	// The kernel reports errors as -errno, i.e. 0xfffff001..0xffffffff on
+	// i386. Testing the sign bit alone would misread a valid address from
+	// mmap/mremap (for example 0xf7fa9000) as a negative error.
+	if rc_in >= 0xfffff001 {
+		return i64(-1), unsafe { Errno(-int(rc_in)) }
 	}
-	return i64(rc), Errno.enoerror
+	return i64(rc_in), Errno.enoerror
 }
 
 // 3 sys_read

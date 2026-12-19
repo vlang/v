@@ -481,10 +481,12 @@ The command stops at C source generation without running the user program.
 | Area | Supported |
 | --- | --- |
 | Files | Selected files or module directories, plus called imported functions |
-| Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `f32`, `f64` |
+| Types | `bool`, `int`, `uint`, `isize`, 8/16/32/64-bit integers, `rune`, `f32`, `f64` |
 | Generics | One explicit scalar type argument, scalar arguments and result |
 | Interfaces | Read-only fields and statically resolved zero-argument methods |
 | Inputs | Immutable scalars, plain structs, scalar arrays, fixed arrays, strings |
+| Mutable inputs | `mut` scalars, plain structs and scalar arrays; calls to them are skipped |
+| Other types | Parameters and struct fields that the body never reads or writes |
 | Contracts | `requires`, `ensures`, implicit `result` or named scalar return slots |
 | Calls | Direct recursion, cross-file calls and public contracts across modules |
 | Locals | Declarations, optional `mut`, assignments, `++`/`--`, multiple-return destructuring |
@@ -502,11 +504,11 @@ The command stops at C source generation without running the user program.
 | Inline assembly | AArch64 `mul`, `umulh`, `adds` and `adc` on 64-bit registers |
 | Unsafe code | Same-size scalar reinterpretation `*unsafe { &T(&x) }` |
 | C translation | Optional equivalence check for a single unsigned bitwise function |
-| Control flow | `if`/`else`, conditional values, scalar literal `match`, blocks, returns, `panic` |
+| Control flow | `if`/`else`, conditional values, integer `match`, blocks, returns, `panic` |
 | Loops | Bounded literal and symbolic ranges, immutable arrays and conditional loops |
 | Loop jumps | Unlabelled `break` and `continue` in expanded loops |
 | Defer | Direct function-body `defer` |
-| Structs | Local scalar fields, named literals, copies, field updates and value receivers |
+| Structs | Scalar fields, named literals, copies, field updates, `++`/`--` and receivers |
 | References | Local addresses, read-only parameters, dereferences and plain struct allocations |
 | Concurrency | Private buffered scalar channels and isolated scalar workers |
 | Assertions | Ordinary `assert condition`, without an assertion message |
@@ -521,8 +523,31 @@ other multiple assignments, unsupported `match` forms, globals, shared memory, u
 This also applies to unsupported code in unreachable branches.
 Unrelated declarations remain available to the compiler check.
 The `inline`, `direct_array_access`, and `ignore_overflow` attributes are
-accepted without suppressing verification's bounds or overflow goals; other function attributes
-are skipped. C/compiler directives block verification of their containing module.
+accepted without suppressing verification's bounds or overflow goals. The `noinline`,
+`manualfree`, `markused`, `unsafe`, `must_use`, `deprecated` and `deprecated_after` attributes
+do not change a body's meaning and are accepted too; other function attributes, such as
+`@[if flag ?]` and `noreturn`, are skipped. The `has_globals`, `generated`, `manualfree`,
+`deprecated` and `deprecated_after` module attributes are accepted; uses of globals are still
+skipped. Other module attributes, such as `translated`, block verification of the file.
+
+`#include`, `#preinclude`, `#postinclude`, `#insert`, `#pkgconfig` and `#flag` directives
+belong to the trusted C toolchain, like the headers of the default C preamble. V emits
+lowercase local names and module-prefixed global names, so a `#flag -D` or `-U` of a macro
+without lowercase letters, such as `-DGC_THREADS`, cannot rename them. Any other macro flag,
+`-include`, `-imacros` and unknown directives block verification of their containing module.
+Headers and C inputs must not define macros that rename identifiers in the generated C.
+
+A parameter or struct field of a type outside the subset, such as `[]string`, `voidptr` or
+an unsupported struct, is opaque. A function that never reads or writes it is checked, and
+it can pass an opaque parameter on to another opaque parameter of a call. Any other read or
+write, and any initializer for an opaque field, skips the function. Literals leave opaque
+fields at their defaults.
+
+A `mut` parameter of a scalar, plain struct or scalar array type is a mutable local of the
+function's own proof. Its updates reach the caller, which the verifier does not model yet, so
+calls to such functions are skipped. A function with two `mut` parameters, or with a `mut`
+parameter beside a reference or another array parameter, is skipped because the arguments
+can alias. Functions with `mut` parameters cannot have contracts.
 
 Shift expressions preserve V's fixed-width results, including signed and unsigned right shifts.
 Safety additionally requires the count to be nonnegative and less than the operand width.
@@ -539,9 +564,11 @@ Use explicitly typed local variables to establish the intended width in these ca
 
 ### Scalar matches
 
-In function bodies, `match` statements and value expressions can match an `int` or `bool`
+In function bodies, `match` statements and value expressions can match an integer or `bool`
 subject against literal values, with a final `else` arm. Integer patterns are restricted to
-unambiguous signed 32-bit magnitudes; comma-separated literals are supported. The subject is
+unambiguous signed 32-bit magnitudes that fit the subject type; ASCII rune literals such as
+`` `a` `` and the escapes `\n`, `\t`, `\r`, `\0`, `\\` and quotes are accepted as patterns
+and in expressions. Comma-separated literals are supported. The subject is
 evaluated once and only the chosen arm's effects and obligations are reachable. A match value
 must have `int` or `bool` results of the same type in every arm. The verifier rejects ranges,
 nonliteral patterns, aggregate and sum-type patterns, matches without `else`, and matches with
@@ -704,6 +731,10 @@ a backend or architecture suffix, such as `bits.v`, `bits.c.v` and `bits.arm64.v
 same module. The verifier checks each declaration separately and reports it as `name@file`.
 A call depends on every declaration, so its proof holds whichever one the build selects.
 The declarations must have the same parameters, result types and contract text.
+Functions declared in the branches of a top-level `$if` chain are checked the same way,
+whichever branch the target selects; a repeated name is reported as `name@file:line`.
+Range loops whose upper bound is `.len` of a `mut` array are expanded only when the body
+cannot change that length: element writes are allowed, appends and reassignments are not.
 
 An `asm arm64` block is modeled on arm64 hosts when it uses only `mul`, `umulh`, `adds` and
 `adc` on its operands or `xzr`, inputs with the `r` constraint and outputs with `=&r`, which
@@ -742,19 +773,22 @@ fn read(value int) int
 }
 ```
 
-Plain structs with integer and Boolean fields can be parameters, results and local values.
+Structs can be parameters, results and local values. Their integer and Boolean fields are
+modeled; fields of other types are opaque.
 Named literals zero-initialize omitted fields. A copy keeps its own values when a mutable
 field of the original changes. Ordinary function contracts can read fields of parameters
-and `result`. The verifier skips custom field defaults, embedded or nested structs, aggregate
-comparisons and positional literals. Use a separate local for an `if` or `match` value
-in a field initializer or in a call that takes a struct.
+and `result`. The verifier skips defaults of scalar fields, embedded structs, aggregate
+comparisons and positional literals; nested struct fields are opaque. Use a separate local
+for an `if` or `match` value in a field initializer or in a call that takes a struct.
 
-Methods take named immutable struct receivers. The verifier checks the method independently
-and expands value-returning calls with the actual receiver and arguments. A function can
-expand up to 64 calls across methods, fallible calls, generic specializations, interface
-consumers, functions with reference parameters and workers without contracts, including nested
-calls. Further expansion skips that function.
-Mutable, pointer and static receivers, recursion and contracts on methods remain unsupported.
+Methods with a receiver of any parameter type, including operator overloads such as `==`,
+are checked as functions; calls resolve only struct receivers. The verifier checks the method
+independently and expands value-returning calls with the actual receiver and arguments.
+A function can expand up to 64 calls across methods, fallible calls, generic specializations,
+interface consumers, functions with reference parameters and workers without contracts,
+including nested calls. Further expansion skips that function.
+Calls to methods with `mut` receivers, pointer and static receivers, recursion and contracts
+on methods remain unsupported.
 
 ### Scalar generics and interfaces
 

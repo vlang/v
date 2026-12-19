@@ -107,7 +107,7 @@ $if freestanding || syscalls {
 	// targets. Other Linux backends retain their /proc startup snapshot because
 	// the experimental native backend lowers argv pointer walks differently.
 	fn fsys_getenv(key string) (string, bool) {
-		$if freestanding && (linux || (macos && amd64)) && !native && !i386 {
+		$if freestanding && (linux || (macos && amd64)) && !native {
 			return fsys_environment_get(key)
 		}
 		$if linux {

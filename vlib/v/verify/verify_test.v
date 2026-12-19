@@ -69,7 +69,7 @@ fn test_generate_rejects_parser_transformations_before_they_disappear() {
 		r'$if false { fn hidden() { assert false } }
 		fn visible() { assert true }',
 		r'fn f() { $if false { assert false }; assert true }',
-		r'#flag -DVERIFY_TEST
+		r'#flag -Dvalue=other
 		fn f() { assert true }',
 		r'#line 900 "different.v"
 		fn f() { assert true }',
@@ -89,11 +89,11 @@ fn test_generate_rejects_unsupported_constructs_in_every_branch() {
 	cases := [
 		'import os\nfn f() { assert true }',
 		'const value = 1\nfn f() { assert value == 1 }',
-		'struct Box { value f64 }\nfn f() { assert true }',
+		'struct Box { value int = 1 }\nfn f() { assert true }',
 		'fn f[T](value T) { assert true }',
-		'fn f(value &&int) { assert true }',
-		'fn f(mut value int) { assert true }',
-		'fn (value int) method() { assert value == value }',
+		'fn f(value &&int) { assert value == value }',
+		'fn f(mut value int) { assert true }\nfn g() { mut x := 1; f(mut x) }',
+		'fn (value int) method() int { return value }\nfn g(x int) int { return x.method() }',
 		'fn f() { assert true; for false {} }',
 		'fn f() { assert true; if false { for {} } }',
 		'fn f() { assert true; if false { unsupported() } }',

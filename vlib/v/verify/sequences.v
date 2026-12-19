@@ -6,7 +6,12 @@ import v.pref
 
 fn (g &Generator) parameter(node_id flat.NodeId) !Parameter {
 	node := g.a.node(node_id)
-	name := node.typ_text()
+	// The AST spells a `mut x T` parameter's type as `&T`.
+	name := if node.is_mut && node.typ_text().starts_with('&') {
+		node.typ_text()[1..]
+	} else {
+		node.typ_text()
+	}
 	if name.starts_with('&') {
 		record := g.record_type(node, name[1..])
 		element := if record != '' { Scalar.record } else { g.scalar(node, name[1..])! }
@@ -60,6 +65,7 @@ fn (mut g Generator) parameter_value(parameter Parameter, symbol string, mut sta
 		}
 		return bind_reference(parameter, value, mut state.bindings)
 	}
+	if parameter.typ == .opaque { return Value{ typ: .opaque } }
 	if parameter.typ.is_float() { return g.fresh_scalar(parameter.name, parameter.typ) }
 	if parameter.typ == .record {
 		return g.symbolic_record(parameter.record_name, parameter.name)

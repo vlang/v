@@ -4333,6 +4333,7 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	mut letters := []u8{}
 	mut paren_depth := 0
 	mut invalid_idx := -1
+	mut plus_pos := -1
 	for i, ch in fmt {
 		if ch == `(` {
 			paren_depth++
@@ -4348,6 +4349,9 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 		}
 		if paren_depth > 0 {
 			continue
+		}
+		if ch == `+` {
+			plus_pos = i
 		}
 		if (ch >= `a` && ch <= `z`) || (ch >= `A` && ch <= `Z`) {
 			letters << ch
@@ -4379,6 +4383,17 @@ fn (mut tc TypeChecker) check_string_interpolation_format(id flat.NodeId, node f
 	}
 	spec := letters[0]
 	spec_pos := token.new_span(node.pos.id, node.pos.end - 1, node.pos.end)
+	if plus_pos >= 0 && spec in [`b`, `o`, `x`, `X`] {
+		plus_span := token.new_span(node.pos.id, node.pos.offset + plus_pos, node.pos.offset +
+			plus_pos + 1)
+		base := match spec {
+			`b` { 'binary' }
+			`o` { 'octal' }
+			else { 'hexadecimal' }
+		}
+		tc.record_error_at(.call_arg_mismatch, '${base} interpolation does not support the `+` sign flag', id, plus_span)
+		return
+	}
 	known := spec in [`d`, `u`, `x`, `X`, `o`, `b`, `c`, `s`, `S`, `e`, `E`, `f`, `F`, `g`, `G`,
 		`r`, `R`, `p`]
 	if !known {
@@ -4474,6 +4489,11 @@ fn (mut tc TypeChecker) check_prefix_expr(id flat.NodeId, node flat.Node) {
 		return
 	}
 	tc.check_node(child_id)
+	$if ownership ? {
+		if node.op == .amp && child.kind == .struct_init {
+			tc.ownership_clone_heap_literal_param_fields(child_id)
+		}
+	}
 	child_type := unalias_type(tc.resolve_type(child_id))
 	if child_type is Unknown {
 		return
@@ -8484,10 +8504,50 @@ fn comptime_condition_scalar_value(raw string) ?string {
 	return none
 }
 
+// comptime_condition_type_operand resolves a type parameter's immediate pointee.
+// It returns none while the operand is still unknown, and 0 when a known type has
+// no pointee (it is not a pointer), so that the comparison is false.
+fn (tc &TypeChecker) comptime_condition_type_operand(id u32) ?u32 {
+	clean := trimmed_source_type_id(id)
+	name := flat.source_type_name(clean)
+	suffix := '.pointee_type'
+	if !name.ends_with(suffix) {
+		return tc.instance_type_text(clean)
+	}
+	base := tc.comptime_condition_type_operand(flat.source_type_id(name[..name.len - suffix.len]))?
+	if base == 0 {
+		return u32(0)
+	}
+	if flat.source_type_syntax(base).bare_generic() && !tc.type_name_known(base) {
+		return none
+	}
+	mut pointee := unalias_type(tc.parse_type(base))
+	if pointee is Unknown {
+		return none
+	}
+	if pointee is OptionType {
+		pointee = unalias_type(pointee.base_type)
+	}
+	if pointee is Pointer {
+		return pointee.base_type.source_type_id()
+	}
+	return u32(0)
+}
+
+fn comptime_is_pointee_operand(id u32) bool {
+	return flat.source_type_name(trimmed_source_type_id(id)).ends_with('.pointee_type')
+}
+
 // comptime_type_matches decides `actual is expected` in a `$if` for the spellings
 // of its two sides; `expected` can be a type group such as `$int`.
 fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source_id u32) ?bool {
-	mut actual_id := tc.instance_type_text(trimmed_source_type_id(actual_source_id))
+	mut actual_id := tc.comptime_condition_type_operand(actual_source_id) or { return none }
+	clean_expected := tc.comptime_condition_type_operand(expected_source_id) or { return none }
+	// A known type without a pointee never matches a `.pointee_type` operand.
+	if (actual_id == 0 && comptime_is_pointee_operand(actual_source_id))
+		|| (clean_expected == 0 && comptime_is_pointee_operand(expected_source_id)) {
+		return false
+	}
 	// The left side can also name a value: smartcasts and scopes are keyed by text.
 	actual_symbol := flat.source_type_name(actual_id)
 	if smartcast := tc.smartcasts[actual_symbol] {
@@ -8498,7 +8558,6 @@ fn (tc &TypeChecker) comptime_type_matches(actual_source_id u32, expected_source
 		}
 		actual_id = semantic_type.source_type_id()
 	}
-	clean_expected := trimmed_source_type_id(expected_source_id)
 	if actual_id == 0 || clean_expected == 0
 		|| (flat.source_type_syntax(actual_id).bare_generic() && !tc.type_name_known(actual_id)) {
 		return none
@@ -19664,6 +19723,7 @@ fn (mut tc TypeChecker) check_assign(id flat.NodeId, node flat.Node) {
 			tc.check_node_with_expected_context(rhs_id, expected_type)
 		}
 		tc.mut_binding_value_id = saved_mut_binding_value_id
+		tc.track_prealloc_scope_assign(lhs_id, rhs_id, node.op)
 		if node.op == .assign {
 			tc.record_null_constant_reference_error(.assignment_mismatch, rhs_id, expected_type)
 		}

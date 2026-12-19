@@ -79,7 +79,7 @@ fn test_unsupported_loops_and_struct_operations() {
 		'struct Box { x int }\nfn f() { mut b := Box{}; b.x = 2 }',
 		'struct Box { x int }\nfn f(b Box) { assert b.y == 0 }',
 		'struct Box { x int }\nfn f(b Box) { assert b == b }',
-		'struct Box { x int }\nfn (mut b Box) update() { assert true }',
+		'struct Box { x int }\nfn (mut b Box) update(mut c Box) { assert true }',
 		'struct Box { x int }\nstruct Other { x int }\nfn f(b Box) Other { return b }',
 	] {
 		_ := generate('unsupported.v', source, 64) or { continue }

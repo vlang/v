@@ -16,8 +16,8 @@ fn (mut g Generator) scalar_match(node &flat.Node, wants_value bool, mut state S
 		return g.failure(node, 'unsupported scalar match (requires at most 64 arms and a final else)')
 	}
 	subject := g.stored_value(g.expression(g.a.child(node, 0), mut state)!)
-	if subject.typ !in [.integer, .boolean] {
-		return g.failure(node, 'match subject must be int or bool')
+	if subject.typ != .boolean && !subject.typ.is_integer() {
+		return g.failure(node, 'match subject must be an integer or bool')
 	}
 	mut arms := []MatchArm{}
 	children := g.a.children_of(node)
@@ -65,10 +65,12 @@ fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {
 			typ:  .boolean
 		}
 	}
-	if typ != .integer {
+	if !typ.is_integer() {
 		return g.failure(node, 'match pattern must be a literal of the subject type')
 	}
-	value := if node.kind == .int_literal {
+	value := if node.kind == .char_literal {
+		g.rune_literal(node)!
+	} else if node.kind == .int_literal {
 		g.integer_literal(node, false)!
 	} else if node.kind == .prefix && node.op == .minus && node.children_count == 1
 		&& g.a.child_node(node, 0).kind == .int_literal {
@@ -79,7 +81,7 @@ fn (g &Generator) match_literal(node &flat.Node, typ Scalar) !Value {
 	if value.literal_integer < -2147483647 || value.literal_integer > 2147483647 {
 		return g.failure(node, 'match literal is outside the supported signed range')
 	}
-	return value
+	return g.coerce(node, value, typ, false)
 }
 
 fn (mut g Generator) match_chain(node &flat.Node, arms []MatchArm, wants_value bool, mut state State) !Value {

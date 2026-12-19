@@ -1,0 +1,6 @@
+vlib/v/checker/tests/filter_callback_factory_implicit_it_err.vv:8:35: error: a filter callback factory cannot use the implicit `it`
+    6 |
+    7 | fn main() {
+    8 |     println([1, 2, 3].filter(factory(it)))
+      |                                      ~~
+    9 | }

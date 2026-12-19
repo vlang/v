@@ -1,3 +1,5 @@
+// vtest build: !msvc
+
 module atomics
 
 fn test_atomic_wrapper_u32() {

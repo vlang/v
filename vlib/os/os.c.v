@@ -351,13 +351,22 @@ pub fn rename_dir(src string, dst string) ! {
 			)
 		}
 	} $else {
-		ret := C.rename(&char(src.str), &char(dst.str))
-		if ret != 0 {
-			code := C.errno
-			return error_posix(
-				msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
-				code: code
-			)
+		$if vlibc ? {
+			e := vlibc_rename(src, dst)
+			if e != .enoerror {
+				code := int(e)
+				return error_with_code('failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}',
+					code)
+			}
+		} $else {
+			ret := C.rename(&char(src.str), &char(dst.str))
+			if ret != 0 {
+				code := C.errno
+				return error_posix(
+					msg:  'failed to rename ${src} to ${dst}: ${posix_get_error_msg(code)}'
+					code: code
+				)
+			}
 		}
 	}
 }
@@ -1675,6 +1684,9 @@ pub fn fork() int {
 	} $else $if freestanding || syscalls {
 		return bf_fork()
 	} $else {
+		// Hosted vlibc builds keep libc's pthreads and allocator, so they must use
+		// libc's fork: it runs the pthread_atfork handlers (Boehm GC registers some)
+		// and resets libc's internal locks in the child.
 		return C.fork()
 	}
 }
@@ -1756,8 +1768,15 @@ pub fn chmod(path string, mode int) ! {
 		return
 	}
 	$if !freestanding && !syscalls {
-		if C.chmod(&char(path.str), mode) != 0 {
-			return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+		$if vlibc ? {
+			e := vlibc_chmod(path, u64(mode))
+			if e != .enoerror {
+				return error_with_code('chmod failed: ' + posix_get_error_msg(int(e)), int(e))
+			}
+		} $else {
+			if C.chmod(&char(path.str), mode) != 0 {
+				return error_posix(msg: 'chmod failed: ' + posix_get_error_msg(C.errno))
+			}
 		}
 	}
 }
@@ -1865,6 +1884,14 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 		res = C._execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	} $else $if freestanding || syscalls {
 		res = bf_execve(&char(cmdpath.str), cargv.data, cenvs.data)
+	} $else $if vlibc ? {
+		// argv[0] is the program path, matching the C execve call below.
+		mut vargv := []string{cap: cmdargs.len + 1}
+		vargv << cmdpath
+		for arg in cmdargs {
+			vargv << arg
+		}
+		res = vlibc_execve(cmdpath, vargv, child_envs)
 	} $else {
 		res = C.execve(&char(cmdpath.str), cargv.data, cenvs.data)
 	}
@@ -1873,6 +1900,12 @@ pub fn execve(cmdpath string, cmdargs []string, envs []string) ! {
 	$if freestanding || syscalls {
 		if res == -1 {
 			return last_error()
+		}
+	} $else $if vlibc ? {
+		// vlibc_execve reports the raw negative errno instead of setting errno.
+		if res < 0 {
+			code := -res
+			return error_with_code(posix_get_error_msg(code), code)
 		}
 	} $else {
 		if res == -1 {

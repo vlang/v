@@ -49,6 +49,7 @@ fn (mut g Generator) invariant_loop(node &flat.Node, mut state State) ! {
 		if value.typ == .record {
 			mut fields := value.fields.clone()
 			for key, field in g.structs[value.record_name] {
+				if field.typ == .opaque { continue }
 				if writes[name] || writes['${name}.${key}'] {
 					fields[key] = g.fresh_scalar('loop ${name}.${key}', field.typ).term
 				}
@@ -116,7 +117,12 @@ fn (g &Generator) loop_writes(id flat.NodeId, mut writes map[string]bool) {
 		expr := g.a.child_node(node, 0)
 		if is_append(expr) { writes[g.a.child_node(expr, 0).value] = true }
 		if expr.kind == .postfix && expr.op in [.inc, .dec] && expr.children_count == 1 {
-			writes[g.a.child_node(expr, 0).value] = true
+			target := g.a.child_node(expr, 0)
+			if target.kind == .selector && target.children_count == 1 {
+				writes['${g.a.child_node(target, 0).value}.${target.value}'] = true
+			} else {
+				writes[target.value] = true
+			}
 		}
 	}
 	if node.kind == .asm_stmt {

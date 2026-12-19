@@ -311,6 +311,43 @@ and eight-byte shadow words limit its accuracy.
 The command and API examples are exercised by
 `vlib/v/skills/vrace_runtime_test.v` and `vlib/builtin/vrace_test.v`.
 
+## Coroutines with -use-coroutines
+
+With `-use-coroutines` (hosted macOS/Linux/Windows C backend, `-gc none`), a detached
+`go` queues work on the main thread's local scheduler. Drive that scheduler with
+`coroutines.sleep()` from the main function. `spawn` and joinable `go` handles
+still use native threads. Plain `net` socket waits yield to the scheduler;
+other blocking calls (file I/O, DNS, TLS) still block the scheduler thread, so
+use `spawn` for those.
+
+```v
+import coroutines as co
+import time
+
+fn ticker(done chan int) {
+	for n in 1 .. 4 {
+		co.sleep(1 * time.millisecond)
+		done <- n
+	}
+}
+
+fn main() {
+	done := chan int{cap: 3}
+	go ticker(done)
+	for _ in 0 .. 1000 {
+		co.sleep(1 * time.millisecond)
+		if done.len == 3 {
+			break
+		}
+	}
+	mut total := 0
+	for _ in 0 .. 3 {
+		total += <-done
+	}
+	assert total == 6
+}
+```
+
 ## Related Skills
 
 - **Mutability**: see [v-lang](../v-lang/SKILL.md) for `mut` parameters and

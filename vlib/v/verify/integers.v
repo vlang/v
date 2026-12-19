@@ -37,6 +37,7 @@ fn (typ Scalar) name() string {
 		.channel { 'channel' }
 		.worker { 'thread' }
 		.dictionary { 'map' }
+		.opaque { 'unmodeled value' }
 		.void { 'void' }
 	}
 }

@@ -76,23 +76,6 @@ fn add96(s2 u32, s1 u32, s0 u32, d2 u32, d1 u32, d0 u32) (u32, u32, u32) {
 	return r2, r1, r0
 }
 
-// subtraction on 96 bit
-fn sub96(s2 u32, s1 u32, s0 u32, d2 u32, d1 u32, d0 u32) (u32, u32, u32) {
-	mut w := u64(0)
-	mut r0 := u32(0)
-	mut r1 := u32(0)
-	mut r2 := u32(0)
-	w = u64(s0) - u64(d0)
-	r0 = u32(w)
-	w >>= 32
-	w += u64(s1) - u64(d1)
-	r1 = u32(w)
-	w >>= 32
-	w += u64(s2) - u64(d2)
-	r2 = u32(w)
-	return r2, r1, r0
-}
-
 // Utility functions
 fn is_digit(x u8) bool {
 	return x >= c_zero && x <= c_nine

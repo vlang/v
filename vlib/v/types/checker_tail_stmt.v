@@ -443,7 +443,7 @@ fn (mut tc TypeChecker) check_unused_expression_statement(id flat.NodeId) {
 }
 
 fn (tc &TypeChecker) expr_source_contains_embed_file(id flat.NodeId) bool {
-	return tc.source_text_for_node(id).contains('$embed_file')
+	return tc.source_text_for_node(id).contains('$embed_')
 }
 
 fn (tc &TypeChecker) nested_embed_file_value(id flat.NodeId) ?flat.NodeId {
@@ -4507,12 +4507,12 @@ fn (tc &TypeChecker) extract_else_branch_smartcasts(id flat.NodeId) []LocalBindi
 	return []LocalBinding{}
 }
 
-// The parser gives `$embed_file` a runtime struct type that is not written in
-// source. A handwritten literal of that same type still follows import rules.
-fn (tc &TypeChecker) struct_init_is_synthetic_embed_file(id flat.NodeId) bool {
+// The parser gives `$embed_file`, `$embed_dir` and `$embed_files` runtime
+// struct types that are not written in source. A handwritten literal of those
+// same types still follows import rules.
+fn (tc &TypeChecker) struct_init_is_synthetic_embed(id flat.NodeId) bool {
 	node := tc.a.node(id)
-	if node.kind != .struct_init
-		|| node.source_value_id() != checker_tail_source_embed_file_data {
+	if node.kind != .struct_init {
 		return false
 	}
 	source := tc.source_text_for_node(id)
@@ -4521,7 +4521,12 @@ fn (tc &TypeChecker) struct_init_is_synthetic_embed_file(id flat.NodeId) bool {
 	}
 	// Whitespace and comments may separate `$` from the compile-time name.
 	first, _ := code_bounds_of(source[1..])
-	return first >= 0 && source[first + 1..].starts_with('embed_file')
+	if first < 0 {
+		return false
+	}
+	name := source[first + 1..]
+	return name.starts_with('embed_file') || name.starts_with('embed_dir')
+		|| name.starts_with('embed_files')
 }
 
 // struct_init_private_type_id checks each C-alias target from the module that
@@ -4587,7 +4592,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		node.source_value_id()
 	}
 	init_type_text := flat.source_type_name(init_type_id)
-	is_synthetic_embed_file := tc.struct_init_is_synthetic_embed_file(id)
+	is_synthetic_embed := tc.struct_init_is_synthetic_embed(id)
 	// A materialized value carries its canonical type, not a constructor written
 	// at the requesting expression. Its retained original source owns access
 	// checks; the generated fields still undergo normal type checking below.
@@ -4595,7 +4600,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 		&& node.flags & flat.node_flag_meta_materialized_struct != 0
 	// Synthesized literals have no source spelling of their type: meta values,
 	// `$embed_file`, and `Expr.Count(x)`, lowered to a hidden variant struct literal.
-	raw_source_type_text := if is_synthetic_embed_file
+	raw_source_type_text := if is_synthetic_embed
 		|| is_meta_materialized
 		|| flat.source_type_syntax(node.source_value_id()).named_variant() {
 		''
@@ -4920,7 +4925,7 @@ fn (mut tc TypeChecker) check_struct_init(id flat.NodeId, node flat.Node) {
 					expected = typ
 					found = true
 				}
-				if found && tc.unsafe_depth == 0 && !is_synthetic_embed_file && !is_meta_materialized
+				if found && tc.unsafe_depth == 0 && !is_synthetic_embed && !is_meta_materialized
 					&& tc.resolve_selective_import_type_symbol_id(init_type_id) == none {
 					owner_base_id := if flat.source_type_shape(init_name_id).has(.leading_bracket) {
 						init_name_id
@@ -9391,6 +9396,7 @@ fn (mut tc TypeChecker) check_ident(id flat.NodeId, node flat.Node) {
 	$if ownership ? {
 		tc.ownership_check_ident(id, node)
 	}
+	tc.warn_prealloc_scope_dead_read(id, node)
 	if is_bare_generic_param(name) {
 		active_generic_ident := tc.active_generic_param(name)
 			|| tc.node_has_enclosing_generic_param(id, name)
@@ -15943,6 +15949,12 @@ fn (tc &TypeChecker) struct_init_field_lookup_name(literal_name_id u32, parsed_n
 
 fn (tc &TypeChecker) struct_fields_for_init(struct_name_id u32) []StructField {
 	syntax := flat.source_type_syntax(struct_name_id)
+	// A `thread T` handle has no fields. Its unqualified spelling is T's short
+	// name, so the lookups below would hand back T's fields.
+	if flat.source_type_query(struct_name_id).has(.thread_suffix)
+		|| flat.source_type_shape(struct_name_id).has(.thread_type) {
+		return []StructField{}
+	}
 	is_generic := syntax.application_valid()
 	generic_args := syntax.application_args()
 	// Concrete fields survive template erasure and already contain substituted types.

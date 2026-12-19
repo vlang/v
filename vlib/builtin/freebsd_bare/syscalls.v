@@ -115,6 +115,7 @@ $if !i386 {
 	const fb_nr_getppid = u64(39)
 	const fb_nr_dup = u64(41)
 	const fb_nr_getgid = u64(47)
+	const fb_nr_getegid = u64(43)
 	const fb_nr_sigaltstack = u64(53)
 	const fb_nr_ioctl = u64(54)
 	const fb_nr_symlink = u64(57)

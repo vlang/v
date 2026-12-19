@@ -72,6 +72,9 @@ enum Scalar {
 	channel
 	worker
 	dictionary
+	// An opaque value has a type outside the model. It can be passed on to
+	// another opaque parameter, but any read rejects the enclosing function.
+	opaque
 	void
 }
 
@@ -93,6 +96,8 @@ struct Value {
 	is_literal      bool
 	literal_integer i64
 	literal_atom    bool
+	// A rune literal is an untyped C character constant that V types as `rune`.
+	rune_literal bool
 	// Narrow C `|`, `&`, `^` and unary `+` are promoted until a storage or cast boundary.
 	promoted     bool
 	element_type Scalar
@@ -237,6 +242,13 @@ pub fn generate(file string, source string, word_bits int) !Program {
 
 // Reject constructs the parser can expand, omit, or normalize before inspecting
 // the AST. In particular, an attribute can turn a function into an empty stub.
+// is_compile_time_name reports whether a scanned name is a compile-time
+// pseudo-variable such as `@FN` or `@VEXE`. An `@` before a lowercase name,
+// as in `@union` or `@type`, only escapes a keyword and names an identifier.
+fn is_compile_time_name(lit string) bool {
+	return lit.starts_with('@') && !(lit.len > 1 && (lit[1] == `_` || lit[1].is_letter() && lit[1] >= `a`))
+}
+
 fn preflight(file string, source string, prefs &pref.Preferences) ! {
 	mut s := scanner.new_scanner(prefs, .normal)
 	s.init(&token.File{
@@ -255,7 +267,7 @@ fn preflight(file string, source string, prefs &pref.Preferences) ! {
 		legacy_attribute := (tok == .lsbr && parentheses == 0 && braces == 0 && !in_function)
 			|| (previous == .lsbr && tok == .key_if)
 		if legacy_attribute || tok in [.dollar, .attribute, .hash, .key_unsafe, .key_static,
-			.key_shared, .key_atomic, .key_volatile] || (tok == .name && s.lit.starts_with('@')) {
+			.key_shared, .key_atomic, .key_volatile] || (tok == .name && is_compile_time_name(s.lit)) {
 			line, column := source_position(source, s.pos)
 			return error('${file}:${line}:${column}: unsupported verification syntax `${tok}`')
 		}
@@ -318,7 +330,8 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 		'f32' { Scalar.float32 }
 		'f64' { Scalar.float64 }
 		'int' { Scalar.integer }
-		'u32' { Scalar.unsigned }
+		// The C backend stores `rune` as `u32`.
+		'u32', 'rune' { Scalar.unsigned }
 		'i8' { Scalar.signed8 }
 		'i16' { Scalar.signed16 }
 		'i32' { Scalar.signed32 }

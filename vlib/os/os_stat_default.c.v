@@ -13,24 +13,44 @@ pub fn stat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
-		unsafe {
-			res := C.stat(&char(path.str), &s)
-			if res != 0 {
-				return error_posix()
+		$if vlibc ? {
+			st, e := vlibc_stat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
 			}
 			return Stat{
-				dev:   u64(s.st_dev)
-				inode: s.st_ino
-				nlink: s.st_nlink
-				mode:  s.st_mode
-				uid:   s.st_uid
-				gid:   s.st_gid
-				rdev:  u64(s.st_rdev)
-				size:  u64(s.st_size)
-				atime: s.st_atime
-				mtime: s.st_mtime
-				ctime: s.st_ctime
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.stat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return Stat{
+					dev:   u64(s.st_dev)
+					inode: s.st_ino
+					nlink: s.st_nlink
+					mode:  s.st_mode
+					uid:   s.st_uid
+					gid:   s.st_gid
+					rdev:  u64(s.st_rdev)
+					size:  u64(s.st_size)
+					atime: s.st_atime
+					mtime: s.st_mtime
+					ctime: s.st_ctime
+				}
 			}
 		}
 	}
@@ -47,24 +67,44 @@ pub fn lstat(path string) !Stat {
 		return fsys_stat_from_norm(stx)
 	}
 	$if !freestanding && !syscalls {
-		mut s := C.stat{}
-		unsafe {
-			res := C.lstat(&char(path.str), &s)
-			if res != 0 {
-				return error_posix()
+		$if vlibc ? {
+			st, e := vlibc_lstat(path)
+			if e != .enoerror {
+				return error_with_code(posix_get_error_msg(int(e)), int(e))
 			}
 			return Stat{
-				dev:   u64(s.st_dev)
-				inode: s.st_ino
-				nlink: s.st_nlink
-				mode:  s.st_mode
-				uid:   s.st_uid
-				gid:   s.st_gid
-				rdev:  u64(s.st_rdev)
-				size:  u64(s.st_size)
-				atime: s.st_atime
-				mtime: s.st_mtime
-				ctime: s.st_ctime
+				dev:   st.dev
+				inode: st.ino
+				mode:  st.mode
+				nlink: u64(st.nlink)
+				uid:   st.uid
+				gid:   st.gid
+				rdev:  st.rdev
+				size:  u64(st.size)
+				atime: st.atime
+				mtime: st.mtime
+				ctime: st.ctime
+			}
+		} $else {
+			mut s := C.stat{}
+			unsafe {
+				res := C.lstat(&char(path.str), &s)
+				if res != 0 {
+					return error_posix()
+				}
+				return Stat{
+					dev:   u64(s.st_dev)
+					inode: s.st_ino
+					nlink: s.st_nlink
+					mode:  s.st_mode
+					uid:   s.st_uid
+					gid:   s.st_gid
+					rdev:  u64(s.st_rdev)
+					size:  u64(s.st_size)
+					atime: s.st_atime
+					mtime: s.st_mtime
+					ctime: s.st_ctime
+				}
 			}
 		}
 	}

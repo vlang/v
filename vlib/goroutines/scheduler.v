@@ -59,7 +59,11 @@ fn newproc1(f voidptr, arg voidptr, mut pp Processor) &Goroutine {
 	$if !windows {
 		if gp.stack == unsafe { nil } {
 			stack_size := default_stack_size
-			gp.stack = unsafe { malloc(stack_size) }
+			gp.stack = guarded_stack_alloc(stack_size)
+			if gp.stack == unsafe { nil } {
+				// The OS refused the guarded mapping; an unguarded stack still runs.
+				gp.stack = unsafe { malloc(stack_size) }
+			}
 			gp.stack_size = stack_size
 		}
 	}

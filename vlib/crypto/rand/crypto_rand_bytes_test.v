@@ -282,6 +282,23 @@ fn test_int_big() {
 	l := rand.int_big(m)! // actual large number
 	assert l < m
 	assert l > n
+
+	// The range is [0, n), so n - 1 must be reachable. With int_big(2) both
+	// values have to show up; the chance of a false failure is 2^-199.
+	mut seen_zero := false
+	mut seen_one := false
+	two := big.integer_from_int(2)
+	for _ in 0 .. 200 {
+		v := rand.int_big(two)!
+		assert v < two
+		if v == big.integer_from_int(0) {
+			seen_zero = true
+		} else {
+			assert v == big.integer_from_int(1)
+			seen_one = true
+		}
+	}
+	assert seen_zero && seen_one, 'int_big(2) did not produce both 0 and 1'
 }
 
 fn test_empty_reads_succeed() {

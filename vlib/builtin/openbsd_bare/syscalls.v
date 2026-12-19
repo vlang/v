@@ -118,6 +118,7 @@ $if !i386 {
 	const ob_nr_fstatat = u64(42)
 	const ob_nr_sigaction = u64(46)
 	const ob_nr_getgid = u64(47)
+	const ob_nr_getegid = u64(43)
 	const ob_nr_sigprocmask = u64(48)
 	const ob_nr_mmap = u64(49)
 	const ob_nr_fstat = u64(53)
