@@ -138,6 +138,14 @@ pub fn open(config DriverConfig) !&Driver {
 	}
 }
 
+// open_direct creates one raw, unpooled connection. It is the explicit escape
+// hatch for callers that need a single `Driver`: it is a thin alias for `open`
+// and keeps that function's behavior and return type unchanged. Prefer
+// open_pooled or open_named unless you specifically need one connection.
+pub fn open_direct(config DriverConfig) !&Driver {
+	return open(config)
+}
+
 fn open_sqlite(config DriverConfig) !&Driver {
 	path := if config.path != '' { config.path } else { config.dbname }
 	if path == '' {
