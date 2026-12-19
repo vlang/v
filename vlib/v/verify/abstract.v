@@ -153,8 +153,18 @@ fn (mut g Generator) abstract_value(node &flat.Node, name string, typ string, mu
 	line, column := source_position(g.source, node.pos.offset)
 	label := 'result of ${name} at ${line}:${column}'
 	if typ in ['', 'void'] { return Value{ typ: .void } }
-	if typ.starts_with('?') || typ.starts_with('!') || typ.starts_with('(') {
-		return g.failure(node, 'abstract calls with fallible or multiple results are unsupported')
+	if typ.starts_with('?') || typ.starts_with('!') {
+		mut payload := g.abstract_value(node, name, typ[1..], mut state)!
+		if payload.typ !in [.void, .boolean, .text, .array] && !payload.typ.is_integer()
+			&& !payload.typ.is_float() {
+			// Handlers join payloads with a conditional; keep other payloads opaque.
+			payload = Value{ typ: .opaque }
+		}
+		present := g.fresh_scalar('${label} succeeded', .boolean)
+		return Value{ ...payload, present: present.term }
+	}
+	if typ.starts_with('(') {
+		return g.failure(node, 'abstract calls with multiple results are unsupported')
 	}
 	if typ == 'string' {
 		value := g.loop_sequence(label, Value{ typ: .text, element_type: .unsigned8 }, true, mut
@@ -165,12 +175,12 @@ fn (mut g Generator) abstract_value(node &flat.Node, name string, typ string, mu
 		return g.symbolic_record(record, label)
 	}
 	if typ.starts_with('[]') {
-		element := g.scalar(node, typ[2..]) or { Scalar.void }
-		if element.is_integer() || element == .boolean {
-			return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
-				true, mut state)
+		mut element := g.scalar(node, typ[2..]) or { Scalar.opaque }
+		if !element.is_integer() && element != .boolean {
+			element = .opaque
 		}
-		return Value{ typ: .opaque }
+		return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
+			true, mut state)
 	}
 	scalar := g.scalar(node, typ) or { return Value{ typ: .opaque } }
 	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
@@ -235,4 +245,14 @@ fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, me
 		...signature
 		parameters: signature.parameters[1..]
 	}, argument_ids[1..], mut state)
+}
+
+// forwarded_opaque returns the value of a plain local or parameter of an
+// unmodeled type. Copying or returning it reads nothing the proof models.
+fn (g &Generator) forwarded_opaque(id flat.NodeId, state State) ?Value {
+	if int(id) < 0 || int(id) >= g.a.nodes.len { return none }
+	node := g.a.node(id)
+	if node.kind != .ident || node.children_count != 0 || node.is_mut { return none }
+	binding := state.bindings[node.value] or { return none }
+	return if binding.value.typ == .opaque { binding.value } else { none }
 }

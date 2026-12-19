@@ -356,6 +356,9 @@ fn (g &Generator) scalar(node &flat.Node, name string) !Scalar {
 }
 
 fn (g &Generator) sort(typ Scalar) string {
+	// Opaque array elements are never read; a one-bit placeholder keeps the
+	// array term well-sorted.
+	if typ == .opaque { return '(_ BitVec 1)' }
 	if typ.is_float() { return '(_ FloatingPoint ${typ.fp_format()})' }
 	return if typ == .boolean { 'Bool' } else { '(_ BitVec ${g.width(typ)})' }
 }
@@ -471,7 +474,13 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				if node.children_count != 1 {
 					return g.failure(node, 'return requires one value')
 				}
-				value := g.expression(g.a.child(node, 0), mut state)!
+				value := if g.return_type == .opaque {
+					g.forwarded_opaque(g.a.child(node, 0), state) or {
+						g.expression(g.a.child(node, 0), mut state)!
+					}
+				} else {
+					g.expression(g.a.child(node, 0), mut state)!
+				}
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
 				if g.return_type == .array && (returned.element_type != g.return_element
 					|| returned.fixed_length != g.return_fixed) {
@@ -494,6 +503,11 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				}
 				if expr.kind == .postfix && expr.op in [.inc, .dec] {
 					g.increment(expr, mut state)!
+					return
+				}
+				if expr.kind == .or_expr {
+					// `f()!` and `f() or { ... }` statements discard the payload.
+					g.expression(g.a.child(node, 0), mut state)!
 					return
 				}
 			}

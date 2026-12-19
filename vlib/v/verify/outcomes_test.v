@@ -40,7 +40,7 @@ fn test_fallible_dependencies_and_skipped_handlers() ! {
 		assert 'maybe' in last.dependencies
 	}
 	for source in [
-		'fn f() ?[]int { return none }',
+		'fn f(code string) !int { return error(code) }',
 		'fn f() !int { return error_with_code("no", 1) }',
 		'fn f() !int { return none }',
 		'fn f() ?int { return error("no") }',

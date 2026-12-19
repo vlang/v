@@ -42,6 +42,7 @@ fn (mut g Generator) assignment_value(node &flat.Node, mut state State) !Value {
 	id := g.a.child(node, 1)
 	expr := g.a.node(id)
 	if node.kind == .decl_assign {
+		if value := g.forwarded_opaque(id, state) { return value }
 		if expr.kind == .prefix && expr.op == .amp && expr.children_count == 1 {
 			return g.address_of(expr, mut state)
 		}

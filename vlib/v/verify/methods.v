@@ -215,8 +215,12 @@ fn (mut g Generator) capture_inline_exit(path string, value Value) {
 		value
 	} else if g.return_mode != '' {
 		present := g.define('(ite ${path} ${value.present} ${previous.value.present})', .boolean)
-		payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
-		Value{ ...payload, present: present.term }
+		if value.typ in [.void, .opaque] {
+			Value{ typ: value.typ, present: present.term }
+		} else {
+			payload := g.define('(ite ${path} ${value.term} ${previous.value.term})', value.typ)
+			Value{ ...payload, present: present.term }
+		}
 	} else if value.typ == .record {
 		g.merge_record(path, value, previous.value)
 	} else {
