@@ -587,39 +587,55 @@ fn (mut tc TypeChecker) ownership_value_has_independent_storage(id flat.NodeId, 
 // field borrows its value). After a call that does not keep its argument, the
 // caller frees only these fields.
 pub fn (mut tc TypeChecker) ownership_struct_literal_fresh_fields(id flat.NodeId) []string {
+	fresh, _ := tc.ownership_struct_literal_field_kinds(id)
+	return fresh
+}
+
+// ownership_struct_literal_shallow_fields is the fields of the struct literal `id`
+// that are array literals of borrowed elements. After a call that does not keep
+// its argument, the caller frees only the storage of these arrays.
+pub fn (mut tc TypeChecker) ownership_struct_literal_shallow_fields(id flat.NodeId) []string {
+	_, shallow := tc.ownership_struct_literal_field_kinds(id)
+	return shallow
+}
+
+fn (mut tc TypeChecker) ownership_struct_literal_field_kinds(id flat.NodeId) ([]string, []string) {
 	node := tc.a.node(tc.ownership_unwrap_expr(id))
 	if node.kind != .struct_init {
-		return []string{}
+		return []string{}, []string{}
 	}
 	typ := unalias_type(tc.resolve_type(id))
 	if typ !is Struct || typ.source_type_id() in tc.unions
 		|| tc.ownership_type_has_explicit_drop(typ.source_type_id()) {
-		return []string{}
+		return []string{}, []string{}
 	}
 	fields := tc.struct_fields_for_type(typ.source_type_id())
 	mut result := []string{}
+	mut shallow := []string{}
 	for i in 0 .. node.children_count {
 		field := tc.a.child_node(node, i)
 		if field.kind != .field_init || field.children_count != 1 {
-			return []string{}
+			return []string{}, []string{}
 		}
 		name := if field.value != '' {
 			field.value
 		} else if i < fields.len {
 			fields[i].name
 		} else {
-			return []string{}
+			return []string{}, []string{}
 		}
-		field_type := tc.struct_field_type_name(typ.source_type_id(), name) or { return []string{} }
+		field_type := tc.struct_field_type_name(typ.source_type_id(), name) or { return []string{}, []string{} }
 		if !tc.ownership_type_requires_destruction(tc.parse_type(field_type)) {
 			continue
 		}
 		if tc.ownership_value_has_independent_storage(tc.a.child(field, 0), field_type, []flat.NodeId{},
 			1) {
 			result << name
+		} else if tc.ownership_call_array_literal_borrows_elements(tc.a.child(field, 0), tc.parse_type(field_type)) {
+			shallow << name
 		}
 	}
-	return result
+	return result, shallow
 }
 
 fn (mut tc TypeChecker) ownership_struct_has_independent_storage(node flat.Node, typ u32, visiting []flat.NodeId, depth int) bool {
