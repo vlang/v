@@ -4423,3 +4423,33 @@ fn main() {
 ')
 	assert filter_result.exit_code == 0, filter_result.output
 }
+
+fn test_borrowed_drop_field_value_receiver_is_rejected() {
+	v_bin := ownership_compiler
+	res := run_ownership_check(v_bin, 'borrowed_drop_value_receiver', '
+struct Resource implements Drop {
+	id int
+}
+
+fn (mut r Resource) drop() {}
+
+fn (r Resource) id() int {
+	return r.id
+}
+
+struct Holder {
+	r Resource
+}
+
+fn measure(h &Holder) int {
+	return h.r.id()
+}
+
+fn main() {
+	h := Holder{}
+	println(measure(&h))
+}
+')
+	assert res.exit_code != 0
+	assert res.output.contains('cannot copy borrowed'), res.output
+}
