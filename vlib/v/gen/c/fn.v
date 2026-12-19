@@ -6061,6 +6061,7 @@ fn (mut g FlatGen) gen_fn_in_module(node_id flat.NodeId, node flat.Node, module_
 	g.ownership_loop_control_index = 0
 	g.ownership_loop_iteration_index = 0
 	g.ownership_scope_index = 0
+	g.comptime_for_iteration_depth = 0
 	g.cur_return_drops.clear()
 	g.loop_depth = 0
 	g.loop_label_depths.clear()

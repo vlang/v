@@ -1364,6 +1364,7 @@ mut:
 	ownership_loop_control_index   int
 	ownership_loop_iteration_index int
 	ownership_scope_index          int
+	comptime_for_iteration_depth   int
 	cur_return_drops               []types.OwnershipDropEntry
 	pending_return_scope_drops     []types.OwnershipDropEntry
 	expected_expr_type             types.Type = cgen_void_type
