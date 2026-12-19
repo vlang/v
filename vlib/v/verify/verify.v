@@ -121,16 +121,20 @@ struct Generator {
 	a         &flat.FlatAst
 	word_bits int
 mut:
-	file                 string
-	source               string
-	node_files           map[int]string
-	sources              map[string]string
-	modules              map[string]string
-	c_builtins           map[string]map[string]bool
-	override_groups      map[string][]string
-	loop_frames          []LoopFrame
-	structs              map[string]map[string]StructField
-	method_targets       map[int]string
+	file             string
+	source           string
+	node_files       map[int]string
+	sources          map[string]string
+	modules          map[string]string
+	c_builtins       map[string]map[string]bool
+	override_groups  map[string][]string
+	loop_frames      []LoopFrame
+	structs          map[string]map[string]StructField
+	method_targets   map[int]string
+	signatures       map[string]Signature
+	abstract_targets map[string]bool
+	// Method calls whose receiver type is known only during translation.
+	abstract_methods     map[int]string
 	in_induction         bool
 	uses_floats          bool
 	uses_reals           bool
@@ -145,6 +149,8 @@ mut:
 	function_name        string
 	return_mode          string
 	return_type          Scalar
+	return_element       Scalar
+	return_fixed         int = -1
 	return_bindings      []ReturnBinding
 	return_record        string
 	inline_exit          InlineExit
@@ -467,6 +473,10 @@ fn (mut g Generator) statement(id flat.NodeId, mut state State) ! {
 				}
 				value := g.expression(g.a.child(node, 0), mut state)!
 				returned = g.convert_value(node, value, g.return_type, g.return_record)!
+				if g.return_type == .array && (returned.element_type != g.return_element
+					|| returned.fixed_length != g.return_fixed) {
+					return g.failure(node, 'returned array shape does not match the result type')
+				}
 			}
 			g.check_return(node, returned, state)!
 			state.path = 'false'

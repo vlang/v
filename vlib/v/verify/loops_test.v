@@ -41,11 +41,11 @@ fn test_project_range_loop_rejects_inclusive_syntax() ! {
 			fn caller() { inclusive() }
 			fn exclusive() { for i in 0 .. 1 { assert i == 0 } }'
 		program := generate_partial('ranges.v', source, bits)!
-		assert program.functions == 1
-		assert program.skipped.len == 2
+		// `caller` makes an abstract call to the skipped function.
+		assert program.functions == 2
+		assert program.skipped.len == 1
 		assert program.skipped.any(it.function_name == 'inclusive'
 			&& it.reason.contains('only exclusive range loops'))
-		assert program.skipped.any(it.function_name == 'caller')
 		assert program.obligations.len == 1
 		assert program.obligations[0].function_name == 'exclusive'
 	}
@@ -128,15 +128,14 @@ fn test_literal_range_loop_exact_budget_and_partial_rollback() ! {
 				for k in 0 .. 1 { assert k == 0 }
 			}
 			fn caller() { over_budget(); assert true }', bits)!
-		assert program.functions == 1
-		assert program.selected_functions == 1
-		assert program.obligations.len == 1
-		assert program.obligations[0].function_name == 'good'
-		assert program.skipped.len == 2
+		assert program.functions == 2
+		assert program.selected_functions == 2
+		// No partial query of the over-budget body survives.
+		assert program.obligations.all(it.function_name in ['good', 'caller'])
+		assert program.obligations.filter(it.function_name == 'caller').all(it.dependencies.len == 0)
+		assert program.skipped.len == 1
 		assert program.skipped.any(it.function_name == 'over_budget'
 			&& it.reason.contains('expansion budget exceeded'))
-		assert program.skipped.any(it.function_name == 'caller'
-			&& it.reason.contains('over_budget'))
 	}
 }
 

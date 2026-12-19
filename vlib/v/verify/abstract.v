@@ -1,0 +1,238 @@
+module verify
+
+import v.flat
+
+// SignatureParameter is one declared parameter of a callee, including its receiver.
+struct SignatureParameter {
+	name   string
+	typ    string
+	is_mut bool
+}
+
+// Signature is the declared interface of a function, independent of whether its
+// body can be verified. It lets a caller treat the function as an abstract call.
+struct Signature {
+	parameters []SignatureParameter
+	result     string
+	ambiguous  bool
+}
+
+// collect_signatures records the signatures of all functions in `a`. Signature
+// files are keyed by their unqualified names, like builtin functions and
+// methods (`string.starts_with`). `fn C.name` prototypes are keyed as `C.name`.
+// A name with two different declarations is ambiguous and never abstracted.
+fn collect_signatures(a &flat.FlatAst, modules map[string]string, unqualified bool, mut signatures map[string]Signature) {
+	for raw in a.file_node_ids {
+		file_node := a.node(flat.NodeId(raw))
+		module_name := modules[file_node.value]
+		mut ids := []flat.NodeId{}
+		for child in a.children_of(file_node) {
+			node := a.node(child)
+			if node.kind in [.fn_decl, .c_fn_decl] {
+				ids << child
+			} else if node.kind == .comptime_if {
+				collect_conditional_functions(a, child, mut ids)
+			}
+		}
+		for id in ids {
+			node := a.node(id)
+			mut name := node.value
+			if node.kind == .c_fn_decl {
+				if !name.starts_with('C:') { continue }
+				name = 'C.${name.all_after('C:')}'
+			} else if !unqualified {
+				name = qualified_function(module_name, name)
+			}
+			signature := function_signature(a, node) or { Signature{ ambiguous: true } }
+			if previous := signatures[name] {
+				if previous != signature {
+					signatures[name] = Signature{ ambiguous: true }
+				}
+				continue
+			}
+			signatures[name] = signature
+		}
+	}
+}
+
+fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
+	if node.generic_params().len != 0 { return none }
+	mut parameters := []SignatureParameter{}
+	for child_id in a.children_of(node) {
+		child := a.node(child_id)
+		if child.kind != .param { continue }
+		if child.op !in [.none, .dot] || child.children_count != 0 { return none }
+		typ := child.typ_text()
+		parameters << SignatureParameter{
+			name:   child.value
+			typ:    if child.is_mut && typ.starts_with('&') { typ[1..] } else { typ }
+			is_mut: child.is_mut
+		}
+	}
+	return Signature{
+		parameters: parameters
+		result:     node.typ_text()
+	}
+}
+
+// check_array_result_sharing rejects a call whose dynamic array result can share
+// storage with a mutable local array argument. A later write through either
+// name would change the other, which fresh results do not model.
+fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) ! {
+	for id in argument_ids {
+		argument := g.a.node(id)
+		if argument.kind != .ident || argument.children_count != 0 { continue }
+		binding := state.bindings[argument.value] or { continue }
+		if binding.is_mut && binding.value.typ == .array && binding.value.fixed_length < 0 {
+			return g.failure(node, 'an array result can share storage with the mutable array `${argument.value}`')
+		}
+	}
+}
+
+fn (g &Generator) can_abstract(name string) bool {
+	signature := g.signatures[name] or { return false }
+	return !signature.ambiguous && name !in g.override_groups
+}
+
+// abstract_call translates a call to a function whose body is not verified.
+// Arguments are evaluated with their own obligations. The result is a fresh
+// value of the declared result type, and every variable that the callee can
+// change through a `mut` parameter or receiver gets a fresh value. The callee
+// cannot change other modeled state: immutable V parameters cannot be written,
+// and handles and references, which could reach shared state, are rejected.
+// A callee that panics or does not return only removes paths.
+fn (mut g Generator) abstract_call(node &flat.Node, name string, argument_ids []flat.NodeId, mut state State) !Value {
+	signature := g.signatures[name] or { return g.failure(node, 'unknown function `${name}`') }
+	return g.abstract_call_with(node, name, signature, argument_ids, mut state)
+}
+
+fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature Signature, argument_ids []flat.NodeId, mut state State) !Value {
+	if signature.ambiguous || signature.parameters.len != argument_ids.len {
+		return g.failure(node, 'call to `${name}` cannot be abstracted')
+	}
+	if signature.result.starts_with('[]') {
+		g.check_array_result_sharing(node, argument_ids, state)!
+	}
+	mut changed := []string{}
+	for index, parameter in signature.parameters {
+		argument := g.a.node(argument_ids[index])
+		if argument.kind == .ident && argument.children_count == 0 {
+			if binding := state.bindings[argument.value] {
+				if binding.value.typ == .opaque { continue }
+				if parameter.is_mut {
+					if !binding.is_mut || binding.value.typ !in [.record, .array]
+						&& !binding.value.typ.is_scalar() && !binding.value.typ.is_float() {
+						return g.failure(argument, 'a mut argument of an abstract call must be a mutable local struct, array or scalar')
+					}
+					g.check_local_effect(node)!
+					changed << argument.value
+					continue
+				}
+			}
+		}
+		if parameter.is_mut {
+			return g.failure(argument, 'a mut argument of an abstract call must be a local variable')
+		}
+		value := g.expression(argument_ids[index], mut state)!
+		if value.typ in [.channel, .worker, .reference, .dictionary] {
+			return g.failure(argument, 'abstract calls cannot receive maps, handles or references')
+		}
+	}
+	result := g.abstract_value(node, name, signature.result, mut state)!
+	for variable in changed {
+		state.bindings[variable] = Binding{
+			is_mut: true
+			value:  g.havoc_value(variable, state.bindings[variable].value, mut state)
+		}
+	}
+	return result
+}
+
+// abstract_value returns a fresh value of the declared type `typ`.
+fn (mut g Generator) abstract_value(node &flat.Node, name string, typ string, mut state State) !Value {
+	line, column := source_position(g.source, node.pos.offset)
+	label := 'result of ${name} at ${line}:${column}'
+	if typ in ['', 'void'] { return Value{ typ: .void } }
+	if typ.starts_with('?') || typ.starts_with('!') || typ.starts_with('(') {
+		return g.failure(node, 'abstract calls with fallible or multiple results are unsupported')
+	}
+	if typ == 'string' {
+		value := g.loop_sequence(label, Value{ typ: .text, element_type: .unsigned8 }, true, mut
+			state)
+		return value
+	}
+	if record := g.record_name_for(node, typ) {
+		return g.symbolic_record(record, label)
+	}
+	if typ.starts_with('[]') {
+		element := g.scalar(node, typ[2..]) or { Scalar.void }
+		if element.is_integer() || element == .boolean {
+			return g.loop_sequence(label, Value{ typ: .array, element_type: element, fixed_length: -1 },
+				true, mut state)
+		}
+		return Value{ typ: .opaque }
+	}
+	scalar := g.scalar(node, typ) or { return Value{ typ: .opaque } }
+	if scalar.is_integer() || scalar == .boolean || scalar.is_float() {
+		return g.fresh_scalar(label, scalar)
+	}
+	return Value{ typ: .opaque }
+}
+
+fn (g &Generator) record_name_for(node &flat.Node, typ string) ?string {
+	record := g.record_type(node, typ)
+	if record == '' || record in g.interfaces { return none }
+	return record
+}
+
+// abstract_method_target names the builtin method for a receiver whose type
+// the call graph pass could not resolve, such as `s.starts_with` on a string.
+fn (g &Generator) abstract_method_target(receiver Value, method string) string {
+	type_name := match receiver.typ {
+		.text { 'string' }
+		.array { 'array' }
+		else {
+			if receiver.typ.is_integer() || receiver.typ.is_float() || receiver.typ == .boolean {
+				receiver.typ.name()
+			} else {
+				''
+			}
+		}
+	}
+	return if type_name == '' { '' } else { '${type_name}.${method}' }
+}
+
+// abstract_method_call resolves `receiver.method(...)` by the receiver's type and
+// translates it as an abstract call.
+fn (mut g Generator) abstract_method_call(node &flat.Node, callee &flat.Node, method string, restricted bool, mut state State) !Value {
+	if restricted || callee.children_count != 1 {
+		return g.failure(node, 'unsupported method receiver')
+	}
+	receiver_id := g.a.child(callee, 0)
+	receiver := g.a.node(receiver_id)
+	// Peek at a local receiver so a `mut` receiver is not evaluated twice.
+	value := if receiver.kind == .ident && receiver.children_count == 0
+		&& receiver.value in state.bindings {
+		state.bindings[receiver.value].value
+	} else {
+		g.expression(receiver_id, mut state)!
+	}
+	target := g.abstract_method_target(value, method)
+	if target == '' || !g.can_abstract(target) {
+		return g.failure(callee, 'unsupported method receiver')
+	}
+	mut argument_ids := [receiver_id]
+	argument_ids << g.a.children_of(node)[1..]
+	if receiver.kind == .ident && receiver.children_count == 0 && receiver.value in state.bindings {
+		return g.abstract_call(node, target, argument_ids, mut state)
+	}
+	// The receiver was evaluated above; pass the remaining arguments only.
+	signature := g.signatures[target]
+	if signature.parameters.len == 0 || signature.parameters[0].is_mut {
+		return g.failure(callee, 'a mut receiver of an abstract call must be a local variable')
+	}
+	return g.abstract_call_with(node, target, Signature{
+		...signature
+		parameters: signature.parameters[1..]
+	}, argument_ids[1..], mut state)
+}

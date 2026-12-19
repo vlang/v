@@ -90,6 +90,12 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 			name, typ := g.generic_target(callee)!
 			target = name
 			if typ !in generic_calls[name] { generic_calls[name] << typ }
+		} else if callee.kind == .selector && callee.children_count == 1
+			&& g.a.child_node(callee, 0).kind == .ident && g.a.child_node(callee, 0).value == 'C'
+			&& 'C' !in locals {
+			// `C.name(...)` calls a C prototype; it is translated as an abstract call.
+			target = 'C.${callee.value}'
+			g.method_targets[int(g.a.child(node, 0))] = target
 		} else if callee.kind == .selector && callee.children_count == 1 {
 			owner := g.collect_calls(g.a.child(callee, 0), mut locals, mut calls, mut generic_calls)!
 			if owner == '' && callee.value in ['clone', 'wait'] && node.children_count == 1 {
@@ -97,7 +103,15 @@ fn (mut g Generator) collect_calls(id flat.NodeId, mut locals map[string]string,
 				// or consumes the thread handle in the assignment translator.
 				return ''
 			}
-			if owner == '' || owner.starts_with('&') {
+			if owner == '' {
+				// Resolved against builtin signatures once the receiver type is known.
+				g.abstract_methods[int(g.a.child(node, 0))] = callee.value
+				for child in g.a.children_of(node)[1..] {
+					g.collect_calls(child, mut locals, mut calls, mut generic_calls)!
+				}
+				return ''
+			}
+			if owner.starts_with('&') {
 				return g.failure(callee, 'unsupported method receiver')
 			}
 			target = '${owner}.${callee.value}'
@@ -160,6 +174,8 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	saved_exit := g.inline_exit
 	saved_mode := g.return_mode
 	saved_type := g.return_type
+	saved_element := g.return_element
+	saved_fixed := g.return_fixed
 	saved_bindings := g.return_bindings
 	saved_record := g.return_record
 	saved_branch := g.in_value_branch
@@ -167,6 +183,8 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 	g.inline_exit = InlineExit{ active: true }
 	g.return_mode = function.return_mode
 	g.return_type = function.result_type
+	g.return_element = function.result_element
+	g.return_fixed = function.result_fixed
 	g.return_bindings = function.return_bindings
 	g.return_record = function.result_record
 	g.in_value_branch = false
@@ -175,6 +193,8 @@ fn (mut g Generator) inline_result(function Function, mut state State) !Value {
 		g.inline_exit = saved_exit
 		g.return_mode = saved_mode
 		g.return_type = saved_type
+		g.return_element = saved_element
+		g.return_fixed = saved_fixed
 		g.return_bindings = saved_bindings
 		g.return_record = saved_record
 		g.in_value_branch = saved_branch
