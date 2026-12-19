@@ -4681,6 +4681,9 @@ or result interface; the conversion is applied once.
 Returning a stored pointer field returns that pointer value. It does not borrow the storage of
 the containing struct, unlike taking the address of one of its fields.
 
+With the C backend's default memory management, a local struct whose implicit
+reference can escape through a returned call stays alive after its function returns.
+
 For a field declared as `letter ?rune`, `field := &token.letter` takes the address of the
 whole option. The pointer has type `&?rune` and remains valid when the field holds `none`.
 Use `if letter := *field { ... }` to read the payload. A guard on `field` itself is invalid
