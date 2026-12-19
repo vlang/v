@@ -646,6 +646,21 @@ fn test_verify_ecdsa_sha256_with_p384_issuer() ! {
 	trust_store.certs << issuer
 	validator := new_validator(trust_store)
 	validator.verify_certificate_chain([leaf, issuer], 'example.com')!
+
+	// The same issuer's local trust constraints apply even if the server
+	// sends only the leaf. Its signature is valid under the issuer above.
+	mut restricted := new_trust_store()
+	restricted.certs << Certificate{
+		...issuer
+		name_constraints_present: true
+		permitted_dns:            ['unrelated.example']
+	}
+	constrained := new_validator(restricted)
+	constrained.verify_certificate_chain([leaf], 'example.com') or {
+		assert err.msg().contains('cannot be verified up to a trusted root CA')
+		return
+	}
+	assert false, 'expected the local issuer name constraint to apply'
 }
 
 // ---- Name-constraint subtree matching ----

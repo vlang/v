@@ -138,24 +138,13 @@ pub fn (v &Validator) verify_certificate_chain(chain []Certificate, hostname str
 	// RSA leaf-key strength floor (default 2048 bits); escape hatch: Validator.set_min_rsa_bits.
 	check_leaf_rsa_floor(leaf, v.effective_min_rsa_bits())!
 
-	// Name constraints (RFC 5280 §4.2.1.10, §6.1.4(o)): a constraining CA binds every
-	// subordinate beneath it, not just the leaf. Apply each CA's constraints to every
-	// certificate it issues directly or indirectly — all chain indices below the CA.
-	for i in 1 .. chain.len {
-		for j in 0 .. i {
-			enforce_name_constraints(chain[i], chain[j]) or {
-				return error('pki: certificate at chain index ${i} restricts subordinate at index ${j}: ${err.msg()}')
-			}
-		}
-	}
-
 	// Select and validate a path ending at an available trust anchor.
 	// Certificates above the chosen anchor are extraneous (RFC 8446 §4.4.2) and
 	// are not required to validate. The shortest validating path wins, so a
 	// peer-supplied cross-signed copy of the anchor cannot reject a chain whose
 	// valid path already terminates at a locally trusted root.
 	for anchor_idx in 0 .. chain.len {
-		if !cert_anchors_to_trusted_root(chain[anchor_idx], v.store.certs, now) {
+		if !path_anchors_to_trusted_root(chain[..anchor_idx + 1], v.store.certs, now) {
 			continue
 		}
 		for i in 0 .. anchor_idx {
@@ -187,6 +176,12 @@ pub fn (v &Validator) verify_certificate_chain(chain []Certificate, hostname str
 			if now > parent.not_after_unix {
 				return error('pki: intermediate certificate expired at chain index ${i + 1}')
 			}
+			// Only issuers on this path constrain the names below them.
+			for j in 0 .. i + 1 {
+				enforce_name_constraints(parent, chain[j]) or {
+					return error('pki: certificate at chain index ${i + 1} restricts subordinate at index ${j}: ${err.msg()}')
+				}
+			}
 			verify_cert_signature(child, parent) or {
 				return error('pki: signature verification failed at chain index ${i}: ${err.msg()}')
 			}
@@ -196,11 +191,10 @@ pub fn (v &Validator) verify_certificate_chain(chain []Certificate, hostname str
 	return error('pki: certificate chain cannot be verified up to a trusted root CA')
 }
 
-// cert_anchors_to_trusted_root reports whether `cert` is trusted directly or
-// verifies under a valid stored root (RFC 5280 §6.1.1). A raw-byte match on the
-// anchor is accepted without a signature; otherwise the issuer/subject names
-// must match and the certificate must verify under the root's public key.
-fn cert_anchors_to_trusted_root(cert Certificate, roots []Certificate, now i64) bool {
+// path_anchors_to_trusted_root checks whether the last certificate in a
+// nonempty path is a stored root or was signed by one that permits this path.
+fn path_anchors_to_trusted_root(path []Certificate, roots []Certificate, now i64) bool {
+	cert := path.last()
 	for root in roots {
 		if now < root.not_before_unix || now > root.not_after_unix {
 			continue
@@ -217,15 +211,26 @@ fn cert_anchors_to_trusted_root(cert Certificate, roots []Certificate, now i64) 
 		if root.has_key_usage && !key_usage_bit(root.key_usage, 5) {
 			continue
 		}
-		if cert.raw == root.raw {
+		is_anchor := cert.raw == root.raw
+		if !is_anchor {
+			if cert.issuer_dn != root.subject_dn {
+				continue
+			}
+			verify_cert_signature(cert, root) or { continue }
+		}
+		// Apply local root constraints even when the peer omitted the root.
+		// A different trusted issuer may also match this certificate.
+		end := if is_anchor { path.len - 1 } else { path.len }
+		mut permitted := true
+		for child in path[..end] {
+			enforce_name_constraints(root, child) or {
+				permitted = false
+				break
+			}
+		}
+		if permitted {
 			return true
 		}
-		if cert.issuer_dn != root.subject_dn {
-			continue
-		}
-		// Failed under this root — another may share the subject.
-		verify_cert_signature(cert, root) or { continue }
-		return true
 	}
 	return false
 }
@@ -233,8 +238,8 @@ fn cert_anchors_to_trusted_root(cert Certificate, roots []Certificate, now i64) 
 // chain_has_trusted_anchor reports whether any certificate in the validated
 // peer chain is trusted directly or verifies under a valid stored root.
 fn chain_has_trusted_anchor(chain []Certificate, roots []Certificate, now i64) bool {
-	for cert in chain {
-		if cert_anchors_to_trusted_root(cert, roots, now) {
+	for i in 0 .. chain.len {
+		if path_anchors_to_trusted_root(chain[..i + 1], roots, now) {
 			return true
 		}
 	}

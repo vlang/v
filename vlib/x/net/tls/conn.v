@@ -74,8 +74,8 @@ const max_tolerated_records_per_read = 100
 // rekey (plus a KeyUpdate response write), so the bound fires before that work.
 const max_post_handshake_messages_per_record = 1000
 
-// Conn is a TLS 1.3 client connection over TCP, built only by dial(). A single
-// mutex serializes every public operation; see the lock discipline note below.
+// Conn is a TLS 1.3 client connection over TCP, built only by dial().
+// One reader can run concurrently with a writer or close().
 @[noinit]
 pub struct Conn {
 mut:
@@ -209,7 +209,12 @@ pub fn dial(address string, config Config) !&Conn {
 
 	// Open the TCP transport first: every later failure path must close it.
 	mut sock := net.dial_tcp(address)!
-	// Apply one bounded timeout to both directions (caller's value, else 30s).
+	// TcpConn.write can apply its timeout only when send would block.
+	sock.set_blocking(false) or {
+		sock.close() or {}
+		return err
+	}
+	// Apply the configured I/O timeout to both directions.
 	timeout := if config.timeout > 0 { config.timeout } else { 30 * time.second }
 	sock.set_read_timeout(timeout)
 	sock.set_write_timeout(timeout)
@@ -289,6 +294,7 @@ pub fn dial(address string, config Config) !&Conn {
 }
 
 // read decrypts application data into buf. Returns bytes read (0 on clean close).
+// A second read while another reader is waiting for data returns an error.
 pub fn (mut c Conn) read(mut buf []u8) !int {
 	// Serialize the whole read path: recv_buf, the read protection state and the sticky error.
 	c.guard.lock()
@@ -318,9 +324,21 @@ pub fn (mut c Conn) read(mut buf []u8) !int {
 		return 0
 	}
 
+	// The parked reader owns sock_buf while the guard is released.
+	if c.readers > 0 {
+		return error('tls: read already in progress')
+	}
+
 	mut tolerated_records := 0
 	for {
 		rec := c.read_raw_record() or {
+			// A local close while the socket read was parked is clean EOF.
+			if c.fatal_error != '' {
+				return error(c.fatal_error)
+			}
+			if c.closed {
+				return 0
+			}
 			// A socket-level I/O failure (per-op timeout, EINTR, EAGAIN) is the
 			// caller's condition, not a protocol fault: pass it through unpinned
 			// and un-destroyed so a retry or close() still works. Everything else
@@ -414,8 +432,8 @@ pub fn (mut c Conn) read(mut buf []u8) !int {
 @[direct_array_access]
 pub fn (mut c Conn) write(data []u8) !int {
 	// Serialize against other writers and the read path's KeyUpdate response. Writes
-	// stay under guard because sock.write is bounded by dial()'s write timeout, so a
-	// held guard never pins close(); any failure is terminal and aborts in place.
+	// stay under guard. The socket timeout bounds each wait for write readiness.
+	// Any failure is terminal and aborts in place.
 	c.guard.lock()
 	defer {
 		c.guard.unlock()
@@ -1090,7 +1108,10 @@ fn (mut c Conn) destroy_all() ! {
 	c.session_tickets = []handshake.NewSessionTicket{}
 	// Zero the socket staging and framing buffers: they hold ciphertext/framed bytes
 	// that must not survive in freed memory (§7.5 spirit).
-	zero_bytes(mut c.sock_buf)
+	// A parked socket read still owns this buffer until finish_parked_read.
+	if c.readers == 0 {
+		zero_bytes(mut c.sock_buf)
+	}
 	zero_bytes(mut c.recv_buf)
 	c.recv_pos = 0
 }
@@ -1131,6 +1152,9 @@ fn (mut c Conn) send_failure_alert() {
 // to call even when nothing is pending.
 fn (mut c Conn) finish_parked_read() {
 	c.readers--
+	if c.readers == 0 && c.closed {
+		zero_bytes(mut c.sock_buf)
+	}
 	if c.sock_close_pending && c.readers <= 0 && !c.sock_closed && c.sock != unsafe { nil } {
 		c.sock.close() or {}
 		c.sock_closed = true

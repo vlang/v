@@ -323,6 +323,15 @@ fn test_capability_default_offer_order() ! {
 }
 
 fn test_handshake_options_default_validator() ! {
+	// The default constructor must propagate a missing system bundle.
+	pki.system_root_cas() or {
+		expected := err.msg()
+		new_tls_handshake('example.com') or {
+			assert err.msg() == expected
+			return
+		}
+		assert false, 'expected the default validator to require system roots'
+	}
 	h := new_tls_handshake('example.com')!
 	assert h.state() == .start
 }

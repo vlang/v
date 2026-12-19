@@ -3,7 +3,8 @@
 X.509 / ASN.1 decoding and RFC 5280 certificate-chain validation for the `tls` client. This
 module answers one question — *can this certificate list be trusted for this hostname?* — and
 nothing else in the stack re-decides it. It is built from V's `crypto` packages and this module's
-own DER reader; there are no OpenSSL bindings.
+own DER reader. `crypto.ecdsa` uses the bundled mbedTLS backend by default and OpenSSL
+when built with `-d use_openssl`.
 
 This README summarizes the module's public entry points, layout, and security posture.
 
@@ -30,6 +31,15 @@ fn main() {}
 
 `new_insecure_validator()` is the only way to turn verification off, and it is a separate
 constructor so the dangerous intent is spelled out at the call site rather than hidden in a flag.
+
+## System roots and explicit trust stores
+
+`system_root_cas()` checks standard Unix PEM bundle paths and caches the first bundle
+that provides certificates. It does not read the Windows certificate store. On Windows or
+a system without a supported bundle, supply trusted roots explicitly. Use
+`pki.new_trust_store()`, load the roots with `add_der` or `add_pem`, and pass the store as
+`tls.Config.root_cas` to `tls.dial`. For the standalone handshake, pass
+`pki.new_validator(store)` as `HandshakeOptions.validator`.
 
 ## File map
 
@@ -59,7 +69,7 @@ Each `*_test.v` sits beside its source. `pki_test.v` holds validator- and helper
 - **pathLenConstraint** (RFC 5280 §4.2.1.9) counted against intermediates below each constrained
   CA; a malformed INTEGER never maps to the unlimited sentinel.
 - **Name constraints** (RFC 5280 §4.2.1.10): each CA binds every subordinate beneath it; implicit
-  subtree tagging is decoded. Permitted subtrees are one namespace across dNSName and iPAddress.
+  subtree tagging is decoded. DNS and IP subtrees are checked separately.
 - **Hostname matching** (RFC 6125 §6.4.3/§6.4.4): IP literals match iPAddress SANs only; a present
   SAN disables the CN; single-label wildcards; CN fallback only when no SAN list exists.
 - **Signature schemes**: RSA-PSS (SHA-256/384/512, RFC 4055 §3.1 refuses any other hash rather

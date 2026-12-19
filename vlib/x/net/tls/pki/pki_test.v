@@ -9,6 +9,7 @@ module pki
 
 import encoding.base64
 import math.big
+import os
 import time
 
 // test_hostname_matching pins the RFC 6125 §6.4.3 matcher rules: exact
@@ -120,16 +121,21 @@ fn test_ip_san_matching() {
 	assert !ip_san_matches([], '1.1.1.1')
 }
 
-// test_system_trust_store_loading smoke-checks the loader against the host's
-// real CA store, so it presumes an installed bundle (Linux ca-certificates,
-// macOS /etc/ssl/cert.pem, etc.). Path probing and PEM slicing live here rather
-// than in the parser tests because they depend on os.exists and file layout,
-// not on crafted certificate bytes.
-fn test_system_trust_store_loading() {
+// A platform without a system PEM bundle (e.g. Windows) must report the
+// missing roots. When a bundle is installed, require actual parsed certificates.
+fn test_system_trust_store_loading() ! {
 	mut ts := new_trust_store()
-	count := ts.load_system_ca_bundle() or { 0 }
-	// On this Linux system, ca-certificates should contain > 50 root CAs
+	if !system_ca_bundle_paths.any(os.is_file(it)) {
+		ts.load_system_ca_bundle() or {
+			assert err.msg() == 'trust_store: no system root CA bundle found'
+			assert ts.certs.len == 0
+			return
+		}
+		assert false, 'expected an error without a system CA bundle'
+	}
+	count := ts.load_system_ca_bundle()!
 	assert count > 0
+	assert ts.certs.len == count
 }
 
 // test_is_ip_literal pins the address/name classifier: valid dotted-quad IPv4
@@ -253,10 +259,12 @@ fn test_verify_certificate_chain_ignores_expired_cross_signed_tail() {
 		not_after_unix:  now + 60
 	}
 	expired_copy := Certificate{
-		raw:             [u8(0x02)]
-		is_ca:           true
-		not_before_unix: now - 60
-		not_after_unix:  now - 1 // expired
+		name_constraints_present: true
+		permitted_dns:            ['unrelated.example']
+		raw:                      [u8(0x02)]
+		is_ca:                    true
+		not_before_unix:          now - 60
+		not_after_unix:           now - 1 // expired
 	}
 	// The leaf is the trusted root itself (raw match anchors at chain index 0);
 	// the peer redundantly supplies an expired cross-signed copy above it.

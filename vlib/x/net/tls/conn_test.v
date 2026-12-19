@@ -492,7 +492,8 @@ fn test_close_wipes_read_protection_states_and_buffers() ! {
 	assert c.close_notify_sent
 	// A read after the single-phase teardown returns a clean 0, never a stale fatal error.
 	mut buf := []u8{len: 4}
-	assert c.read(mut buf)! == 0
+	n := c.read(mut buf)!
+	assert n == 0
 }
 
 // test_write_abort_terminates_read_side proves a write-origin abort destroys the
@@ -561,62 +562,62 @@ fn test_default_config_applies_field_defaults() {
 	assert cfg.timeout == 30 * time.second
 }
 
-// parked_read_worker blocks in Conn.read() until it returns (a parked socket read
-// released guard, an unguarded close(), or the read timeout) and reports completion.
-fn parked_read_worker(mut cc Conn, done_ch chan bool) {
+fn parked_read_worker(mut cc Conn, done_ch chan int) {
 	mut buf := []u8{len: 16}
-	cc.read(mut buf) or {
-		done_ch <- true
-		return
-	}
-	done_ch <- true
+	n := cc.read(mut buf) or { -1 }
+	done_ch <- n
 }
 
-// test_close_is_not_blocked_by_parked_read pins the single-mutex invariant: read()
-// releases guard around the indefinite blocking sock.read(), so a concurrent close()
-// acquires guard and returns promptly instead of deadlocking behind a parked reader.
-// The client socket carries a 1s read timeout as a hard backstop, so the assertion is
-// that close() itself completes well under it — the property a lock held across the
-// read would violate.
+// Close while the reader owns sock_buf, then let the peer wake it with data.
+// The last reader must clear the buffer, release the descriptor and see clean EOF.
 fn test_close_is_not_blocked_by_parked_read() ! {
 	mut listener := net.listen_tcp(.ip, '127.0.0.1:0')!
 	defer {
 		listener.close() or {}
 	}
-	local := listener.addr()!
-	mut cli := net.dial_tcp(local.str())!
-	cli.set_read_timeout(1 * time.second)
-	mut hs := handshake.new_tls_handshake('', handshake.HandshakeOptions{ validator: pki.new_validator(pki.new_trust_store()) })!
-	mut c := &Conn{
-		sock:               cli
-		hs:                 hs
-		recv_buf:           []u8{}
-		app_buf:            []u8{}
-		app_pos:            0
-		closed:             false
-		close_notify_sent:  false
-		sock_closed:        false
-		fatal_error:        ''
-		peer_terminated:    false
-		failure_alert_sent: false
-		fail_alert:         none
-		guard:              sync.new_mutex()
-		negotiated_alpn:    ''
-		server_name:        ''
-		rec:                new_record_layer()
+	mut c := new_test_conn()!
+	c.sock = net.dial_tcp(listener.addr()!.str())!
+	mut peer := listener.accept()!
+	defer {
+		peer.close() or {}
+		c.close() or {}
 	}
-	done_ch := chan bool{cap: 1}
+	c.sock.set_blocking(false)!
+	c.sock.set_read_timeout(10 * time.second)
+	done_ch := chan int{cap: 1}
 	spawn parked_read_worker(mut c, done_ch)
-	// Give the reader time to park inside sock.read() with guard released.
-	time.sleep(150 * time.millisecond)
-	t0 := time.sys_mono_now()
+	deadline := mono_ms() + 5000
+	for {
+		c.guard.lock()
+		parked := c.readers == 1
+		c.guard.unlock()
+		if parked {
+			break
+		}
+		if mono_ms() >= deadline {
+			return error('reader did not park')
+		}
+		time.sleep(time.millisecond)
+	}
+	mut second := []u8{len: 1}
+	if n := c.read(mut second) {
+		return error('overlapping read returned ${n} bytes')
+	} else {
+		assert err.msg() == 'tls: read already in progress'
+	}
 	c.close()!
-	close_us := (time.sys_mono_now() - t0) / 1000
-	// Drain the reader: it returns once the closed socket aborts sock.read() or, at
-	// the latest, when its 1s read timeout fires.
-	_ := <-done_ch
-	assert close_us < 900000 // µs; well under the 1s read timeout
-	assert c.closed
+	c.guard.lock()
+	pending := c.sock_close_pending && !c.sock_closed
+	c.guard.unlock()
+	assert pending
+	peer.write([u8(1)])!
+	read_count := <-done_ch
+	assert read_count == 0
+	assert c.closed && c.sock_closed && !c.sock_close_pending
+	assert c.readers == 0 && c.fatal_error == ''
+	assert c.sock_buf.len == recv_read_size && c.sock_buf.all(it == 0)
+	mut buf := []u8{len: 1}
+	assert c.read(mut buf)! == 0
 }
 
 // test_is_transport_error_predicate pins the socket-read timeout classifier boundary

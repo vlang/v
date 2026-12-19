@@ -109,21 +109,21 @@ pub fn (mut ts TrustStore) add_pem(pem_content string) !int {
 	return count
 }
 
-// load_system_ca_bundle attempts to load trusted root CAs from standard system
-// paths. There is no portable trust-store API across Linux distributions, so each
-// known bundle location is probed and the first that yields certificates wins.
-pub fn (mut ts TrustStore) load_system_ca_bundle() !int {
-	paths := [
-		'/etc/ssl/certs/ca-certificates.crt', // Debian/Ubuntu/Gentoo
-		'/etc/pki/tls/certs/ca-bundle.crt', // Fedora/RHEL/CentOS
-		'/etc/ca-certificates/extracted/tls-ca-bundle.pem', // Arch Linux
-		'/etc/ssl/ca-bundle.pem', // OpenSUSE
-		'/etc/pki/tls/cacert.pem', // OpenELEC
-		'/usr/local/share/certs/ca-root-nss.crt', // FreeBSD
-		'/etc/ssl/cert.pem', // Alpine / macOS
-	]
+// system_ca_bundle_paths lists the PEM bundles probed in preference order.
+const system_ca_bundle_paths = [
+	'/etc/ssl/certs/ca-certificates.crt', // Debian/Ubuntu/Gentoo
+	'/etc/pki/tls/certs/ca-bundle.crt', // Fedora/RHEL/CentOS
+	'/etc/ca-certificates/extracted/tls-ca-bundle.pem', // Arch Linux
+	'/etc/ssl/ca-bundle.pem', // OpenSUSE
+	'/etc/pki/tls/cacert.pem', // OpenELEC
+	'/usr/local/share/certs/ca-root-nss.crt', // FreeBSD
+	'/etc/ssl/cert.pem', // Alpine / macOS
+]
 
-	for path in paths {
+// load_system_ca_bundle loads the first system PEM bundle that yields certificates.
+// Callers on systems without a supported bundle can use add_pem or add_der instead.
+pub fn (mut ts TrustStore) load_system_ca_bundle() !int {
+	for path in system_ca_bundle_paths {
 		if os.exists(path) {
 			// Stat-check BEFORE read_file so an oversized / mislabelled bundle
 			// does not allocate a huge in-memory buffer for a file we intend to

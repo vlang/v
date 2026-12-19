@@ -1,48 +1,40 @@
 # tls.handshake
 
-The transport-neutral TLS 1.3 handshake core ([RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)):
-ClientHello/ServerHello, the §7.1 key schedule, the running transcript, the encrypted flight, and
-secret lifecycle. It does **not** frame or encrypt transport records or packets — that belongs to
-the adapters. Keeping this core importable is what lets both a TCP client (`tls.Conn`) and a QUIC
-engine drive the same state machine without importing each other's transport.
+The TLS 1.3 handshake core ([RFC 8446](https://www.rfc-editor.org/rfc/rfc8446)) handles
+ClientHello and ServerHello, the key schedule, the handshake transcript and the encrypted
+handshake messages. The transport handles record or packet framing and encryption.
 
-This file orients you to the layout. The transport-facing contract is documented in depth in
-[`CONTRACT.md`](./CONTRACT.md), and the eight-step QUIC engine loop over the seam is walked
-through in [`QUIC.md`](./QUIC.md).
+## Choosing a transport
 
-## One core, one type, two guarded surfaces
+Both constructors return a `HandshakeCore`. Choose the transport when creating it.
 
-There is a single `HandshakeCore` holding the shared TLS semantics and both transport surfaces.
-It is a private type, but its curated entry points are `pub` directly on it; the two constructors
-fix the transport mode once, at construction:
+- `new_tls_handshake(server_name, options)` creates a core for TLS records over TCP.
+  `tls.Conn` uses this mode. It supports KeyUpdate and returns record keys and IVs.
+- `new_quic_handshake(server_name, options)` also supplies header protection keys.
+  The caller handles QUIC packets and CRYPTO stream reassembly. V's `net.quic` module
+  currently uses its own handshake implementation.
 
-- **`new_tls_handshake(server_name, options)`** — TLS-over-TCP record mode (`is_quic false`). Answers the shared key accessors with record legs (hp empty) and implements the TLS
-  KeyUpdate ratchet, returning the generation it ratcheted to.
-- **`new_quic_handshake(server_name, options)`** — QUIC mode (`is_quic true`). Answers the same
-  accessors with RFC 9001 packet legs — key, iv and hp filled — handed out in the same
-  `TrafficKeys`/`KeyMaterial` handle shape; QUIC packet types and CRYPTO
-  reassembly live in the QUIC engine, not here.
-
-A caller still picks its transport at construction, but the mode is now a runtime flag: the
-key accessor (`traffic_keys()`) is shared — both modes answer it, in their own leg shape.
-What remains transport-specific guards itself:
-a TLS-record-only call on a QUIC-mode core (`next_application_key_material()`,
-`take_buffered_handshake_bytes()`) and a QUIC-only call on a TLS-mode core
-(`peer_transport_parameters()`, `is_hello_retry_request_received()`) each return a plain
-error without touching state or keys, the same convention as the out-of-phase guards.
+Use `traffic_keys()` in either mode. Record-specific methods such as
+`next_application_key_material()` and `take_buffered_handshake_bytes()` return an error in
+QUIC mode. The same applies to `peer_transport_parameters()` and
+`is_hello_retry_request_received()` in record mode.
 
 ```v
-mut hs := new_tls_handshake(server_name, opts)! // or new_quic_handshake(...)
-client_hello := hs.create_client_hello()!
-messages := hs.receive_initial_bytes(bytes)! // or hs.receive_handshake_bytes(bytes)!
-state := hs.state()
+import x.net.tls.handshake
+
+fn main() {
+	mut hs := handshake.new_tls_handshake('example.com')!
+	client_hello := hs.create_client_hello()!
+	println(client_hello.len)
+}
 ```
 
 `HandshakeOptions` (defined in `state_machine.v`) configures ALPN, the certificate validator, the
-initial and preference-ordered supported groups, cipher suites, and signature algorithms. Empty
-lists keep the built-in defaults; if no validator is supplied the constructors use the system root
-CA bundle. The selected signature-algorithm list also constrains which server
-`CertificateVerify` schemes the client accepts.
+initial and preference-ordered supported groups, cipher suites, and signature algorithms.
+Empty lists keep the built-in defaults. The selected signature algorithms also constrain
+which server `CertificateVerify` schemes the client accepts. The constructors use system
+roots by default. On platforms without a supported PEM bundle, including Windows,
+[provide an explicit validator](../pki/README.md#system-roots-and-explicit-trust-stores).
 
 ## File map
 
@@ -73,7 +65,6 @@ messages.v            HandshakeType/NamedGroup/SignatureScheme/CipherSuite + hea
 aead.v                cipher-suite → AEAD/hash helpers
 alert.v               §6 alert vocabulary; quic_connection_error (§4.8) mapping
 post_handshake.v      NewSessionTicket and KeyUpdate parsing
-passthrough.v         recordless message-framing helper
 ```
 
 Each `*_test.v` sits beside its source.
@@ -87,24 +78,19 @@ Each `*_test.v` sits beside its source.
   (secret material under §7.5 lifecycle rules), `destroy_*` (whole-adapter teardown); `take_*`
   is orthogonal (an ownership move, not a clear).
 - **Atomic failure classification.** The private `classify_failure(alert, message)` pins the alert
-  `failure_alert()` will surface, zeroizes secrets, and returns the error — a peer-triggered decode
-  error always both tears down and reports the RFC-correct alert, never a stale default. `fail_with()`
-  is the `err.msg()`-unwrapping shorthand used by parse sites.
+  returned by `failure_alert()`, zeroizes secrets and returns the error. Parse sites use
+  `fail_with()` to extract `err.msg()`.
 - **Named phase material.** Handshake and application traffic secrets are stored as flat
-  `[]u8` fields on the core keyed by direction and phase (`c_hsk_tsec`/`s_hsk_tsec`, `c_app_tsec`/`s_app_tsec`); the core's
-  TLS-record side derives the record keys on demand, one `KeyMaterial` handle per direction,
-  returned as a single `TrafficKeys` generation the caller owns — the same shape a QUIC-mode
-  core returns for the same calls, with the header-protection slot filled. Inbound bytes
-  share one reassembly buffer across both phases. Per-phase wipe and install helpers take a whole
-  phase's two directions (and each key with its nonce base) together, so they cannot be cleared or
-  advanced independently — and because the phase is fixed by which accessor produced the
-  generation, a wrong-phase install is not expressible at all.
+  `[]u8` fields keyed by direction and phase (`c_hsk_tsec`, `s_hsk_tsec`, `c_app_tsec` and
+  `s_app_tsec`). The caller owns the returned `TrafficKeys` generation. It contains one
+  `KeyMaterial` per direction. QUIC also uses the header protection field. Both phases
+  share one reassembly buffer for inbound bytes.
 - **One state machine.** `HandshakeState` is the single public enum, mirroring the client
   states of RFC 8446 Appendix A.1 (`start`, `wait_sh`, `wait_ee`, `wait_cert_cr`, `wait_cert`,
   `wait_cv`, `wait_finished`, `connected`, plus an implementation `failed`). It is itself the
-  ordering cursor: `is_handshake_message_accepted()` gates the encrypted flight — EncryptedExtensions,
-  optional CertificateRequest, Certificate, CertificateVerify, Finished — so handlers only parse and
-  transition, and `state()` returns the cursor directly.
+  ordering cursor. `is_handshake_message_accepted()` checks the order of EncryptedExtensions,
+  optional CertificateRequest, Certificate, CertificateVerify and Finished. `state()` returns
+  the cursor directly.
 - A requested empty client Certificate is deferred until the server Finished is verified,
   preserving the RFC 8446 server-flight transcript; the client Finished then includes it.
 - **Key-material readiness** is inferred from `state()`: handshake keys are installable once the
@@ -125,12 +111,11 @@ key schedule, and the reassembly buffer. It delegates certificate trust decision
 ## Testing
 
 ```
-v test src/tls/handshake/
+./v test vlib/x/net/tls/handshake/
 ```
 
 Covers the RFC 8448 §3 key-schedule and transcript vectors, ServerHello/HRR codecs against
 hand-built and malformed fixtures, the full HRR state-machine path (group change, cookie echo,
 cipher-suite binding, replay rejection), alert classification, and CertificateVerify
 scheme-vs-key-type and curve binding. The complete flight is exercised end to end against the
-in-repo fake server (`src/tls/fakeserver/`). See [`QUIC.md`](./QUIC.md) for how a QUIC engine
-drives this same core.
+in-repo fake server (`vlib/x/net/tls/fakeserver/`).

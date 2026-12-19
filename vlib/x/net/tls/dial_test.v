@@ -267,6 +267,48 @@ fn test_dial_completes_full_handshake_and_reads_app_data() ! {
 	assert res == 'OK'
 }
 
+// Stop reading after the handshake. The server watchdog closes the socket if
+// a regression blocks the client inside send instead of timing out.
+fn test_dial_write_timeout_when_peer_stops_reading() ! {
+	release := chan bool{cap: 1}
+	addr, res_ch := start_scripted_server(fn [release] (mut c net.TcpConn) ! {
+		c.sock.set_option_int(.receive_buf_size, 4096)!
+		full_handshake_script(mut c)!
+		select {
+			_ := <-release {
+			}
+			10 * time.second {
+				return error('client write did not time out')
+			}
+		}
+	})
+	if addr.starts_with('ERR') {
+		return error(addr)
+	}
+	mut conn := dial(addr,
+		server_name: fakeserver.server_name
+		root_cas:    fakeserver.test_trust_store()!
+		timeout:     10 * time.second
+	)!
+	defer {
+		conn.close() or {}
+	}
+	mut buf := []u8{len: 64}
+	_ := conn.read(mut buf)!
+	conn.sock.sock.set_option_int(.send_buf_size, 4096)!
+	conn.sock.set_write_timeout(100 * time.millisecond)
+	conn.write([]u8{len: 1024 * 1024}) or {
+		release <- true
+		result := <-res_ch
+		assert result == 'OK'
+		assert err.msg().contains(net.err_timed_out.msg())
+		assert conn.closed
+		return
+	}
+	release <- true
+	assert false, 'expected a write timeout with a stalled peer'
+}
+
 // test_dial_chacha20_end_to_end negotiates TLS_CHACHA20_POLY1305_SHA256 alone and
 // completes the full handshake plus one application read over it. This is the
 // regression guard for the §7.5 key-ownership bug: new_tls_protection_from_keys scrubs the
@@ -415,6 +457,10 @@ fn key_update_rekey_script(mut c net.TcpConn) ! {
 	c.write(aenc.encrypt_record(.application_data, 'rekeyed tail'.bytes())!.serialize()) or {
 		return err
 	}
+	reply := app_dec.decrypt_record(scripted_read_record(mut c)!)!
+	if reply.content_type != .application_data || reply.plaintext != 'client reply'.bytes() {
+		return error('unexpected application data after KeyUpdate')
+	}
 }
 
 // test_dial_accepts_two_key_updates_rekeys_and_wipes_superseded_protection checks
@@ -442,7 +488,7 @@ fn test_dial_accepts_two_key_updates_rekeys_and_wipes_superseded_protection() ! 
 	// wipe then zeroes this same buffer in place, which the alias observes; a `.clone()`
 	// would instead snapshot the pre-rekey nonzero bytes and defeat the assertion below.
 	mut old_iv := unsafe { conn.rec.s_app_protection.iv }
-	assert old_iv.len == 12 && old_iv[0] != 0
+	assert old_iv.len == 12 && old_iv.any(it != 0)
 
 	mut tail := []u8{len: 32}
 	m := conn.read(mut tail)! // this read takes both KeyUpdates, then decrypts generation 2
@@ -457,6 +503,11 @@ fn test_dial_accepts_two_key_updates_rekeys_and_wipes_superseded_protection() ! 
 	assert !nonzero, 'the superseded read protection state must zero its nonce base (§7.5)'
 	assert conn.rec.s_app_protection.iv.len == 12 // the new generation is live
 
+	// A nonblocking socket lets TcpConn enforce the timeout on a stalled write.
+	assert !conn.sock.is_blocking
+	reply := 'client reply'.bytes()
+	written := conn.write(reply)!
+	assert written == reply.len
 	conn.close() or {}
 	res := <-res_ch
 	assert res == 'OK'
@@ -485,7 +536,8 @@ fn test_dial_rejects_oversized_client_hello() ! {
 		timeout:     5 * time.second
 	) or {
 		assert err.msg().contains('ClientHello exceeds one record')
-		assert <-res_ch == 'OK'
+		result := <-res_ch
+		assert result == 'OK'
 		return
 	}
 	assert false, 'an oversized ClientHello must abort before framing'
