@@ -55,6 +55,10 @@ fn sum_to(n int) int {
 	return s
 }
 
+fn divmod(a int, b int) (int, int) {
+	return a / b, a % b
+}
+
 fn main() {
 	a := [1, 2, 3, 4, 5]
 	mut t := 0
@@ -82,6 +86,8 @@ fn main() {
 		})
 	}
 	println("tour sumtype field=\${area(canvas.shape)}")
+	q, r := divmod(17, 5)
+	println("tour tuple=\${q} \${r}")
 	s := "abc"
 	println("tour len=\${s.len} upper=\${s.to_upper()}")
 	println("tour exit=7")
@@ -96,6 +102,7 @@ const tour_expected = [
 	'tour point=3004',
 	'tour sumtype=6 12',
 	'tour sumtype field=12',
+	'tour tuple=3 2',
 	'tour len=3 upper=ABC',
 	'tour exit=7',
 ]
