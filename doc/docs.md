@@ -3657,6 +3657,12 @@ if you are inside an inner scope (deep inside an `if` or `for`).
 
 For these more rare cases, you can use: `defer(fn) {}` instead of just `defer {}`.
 
+When a loop reaches a `defer(fn)` block several times, it runs that block once per
+registration at function exit. Registrations of one block run together, in reverse
+source order of the blocks. Each execution reads its bindings at function exit.
+For example, registering an `a` block and then a `b` block on each of two loop
+iterations runs the blocks in the order `b, b, a, a`.
+
 #### Recovering from panics
 
 On supported C backend targets (the default), in a program that calls
