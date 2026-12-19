@@ -27,13 +27,13 @@ pub type WsOrigin = fn (origin string) bool
 @[heap]
 pub struct WsHandler {
 pub:
-	on_open      WsOpen        = unsafe { nil }
-	on_message   WsOnMessage   = unsafe { nil }
-	on_close     WsOnClose     = unsafe { nil }
+	on_open      WsOpen        = nil
+	on_message   WsOnMessage   = nil
+	on_close     WsOnClose     = nil
 	max_message  int           = 1024 * 1024
 	idle_timeout time.Duration = 120 * time.second
 	protocols    []string
-	check_origin WsOrigin = unsafe { nil }
+	check_origin WsOrigin = nil
 }
 
 // WsMessage is one whole message. data points into connection buffers and is valid
@@ -381,7 +381,7 @@ pub fn (mut c Context) ws_upgrade(h &WsHandler) {
 	if c.ws_proto >= 0 {
 		c.set_header('Sec-WebSocket-Protocol', h.protocols[c.ws_proto])
 	}
-	c.ws = unsafe { h }
+	c.ws = h
 	c.no_content(101)
 }
 

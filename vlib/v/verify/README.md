@@ -43,12 +43,29 @@ absolute value model. The caller must ensure the linked symbol implements that m
 Each call emits a safety check excluding the most negative 32-bit integer. Unique exact
 declarations of the GCC/Clang `__builtin_clz`, `__builtin_ctz` and `__builtin_popcount`
 builtins (and their `ll` variants) are modeled too; `clz` and `ctz` calls require a nonzero
-argument. Other C prototypes are not counted as functions; calls to them skip the caller.
+argument. Other C prototypes are not counted as functions; calls to them are abstract calls.
 
 Statement `$if` chains are evaluated for the host C target. Flags the target does not decide,
 such as the C compiler or `-d` defines, become free Boolean atoms, so every allowed branch is
 checked. Declarations of one function in a file family such as `bits.v`, `bits.c.v` and
 `bits.arm64.v` are each checked and reported as `name@file`; calls depend on all of them.
+Functions declared in the branches of a top-level `$if` chain are checked the same way, and
+a repeated name is reported as `name@file:line`.
+
+Struct fields can be scalars, strings, fixed scalar arrays and nested structs, with literal
+scalar defaults. Parameters, struct fields, results, option and result payloads, and array
+elements of other types are opaque: a function that only produces, stores or forwards them is
+still checked, and any read skips it. Arrays of opaque elements keep their length. `mut` struct and
+scalar array parameters are mutable locals of the callee's proof; the caller's variable gets
+a fresh value after the call. Strings and scalar arrays can be returned; callers receive a
+fresh sequence. C headers, inserted C, link flags, raw C conditionals and macros that cannot
+rename V-emitted identifiers are trusted toolchain inputs; other macros, `#pragma` and
+unknown directives block the module.
+
+Calls to skipped functions, `fn C.name` prototypes and builtin methods are abstract calls when
+the callee has one unambiguous signature: arguments are checked, the result is a fresh value
+of the declared type, and `mut` arguments and receivers get fresh values. `SourceFile` inputs
+with `signatures_only: true`, such as the builtin module, only supply these signatures.
 
 `prepare_c_translation(file, source)` models one unsigned bitwise function. Type-check
 the same snapshot and pass the complete function printed by the standard C backend
@@ -56,9 +73,13 @@ to `translation.obligation(emitted)`. Solve the resulting obligation to check ex
 equivalence. The CLI handles these steps with `v verify --check-c-backend mix.v`.
 This check excludes the C toolchain and any other generated functions.
 
-Only exclusive literal ranges such as `for i in 0 .. 4` can be unrolled. Project verification
-skips functions containing inclusive `...` loops and their callers. V rejects that syntax
-during ordinary compilation.
+Exclusive literal ranges and fixed immutable arrays are unrolled exactly. Ranges with stable
+immutable `int` bounds or immutable array lengths, and iteration over immutable dynamic
+arrays, use guarded expansion up to the remaining per-function budget. An explicit proof
+obligation checks that no running path needs another iteration; failure is not a proof of
+coverage. Unlabelled `break` and `continue` in expanded loops preserve their path-local updates.
+Project verification still skips inclusive `...` loops, live mutable bounds, mutable collection
+iteration and other unsupported forms. V rejects inclusive range syntax during ordinary compilation.
 
 Functions are checked under their `requires` clauses; `ensures` conditions bind `result`
 or the named scalar return slots at each return. Calls prove preconditions and use the callee's

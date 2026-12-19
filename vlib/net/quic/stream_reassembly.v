@@ -134,7 +134,18 @@ fn (mut r StreamReassembler) append_or_validate(offset u64, data []u8) ! {
 	}
 	if u64(d.len) > overlap_len {
 		growth := u64(d.len) - overlap_len
-		if u64(r.received.len) + growth > max_stream_buffered_bytes {
+		end := consumed + growth
+		mut buffered := u64(r.received.len) + growth
+		// Promotion moves pending bytes into received. Only the suffix
+		// beyond this append still needs space in the combined window.
+		for frag in r.pending {
+			frag_end := frag.offset + u64(frag.data.len)
+			if frag_end > end {
+				start := if frag.offset > end { frag.offset } else { end }
+				buffered += frag_end - start
+			}
+		}
+		if buffered > max_stream_buffered_bytes {
 			return error('quic: STREAM data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream (consume and discard() received data to free room)')
 		}
 		r.received << d[overlap_len..]
@@ -171,10 +182,12 @@ pub fn (mut r StreamReassembler) note_final_size(final_size u64) ! {
 // add ingests one STREAM frame's (offset, data) into the reassembler.
 // Frames may arrive out of order; both immediately-contiguous and
 // out-of-order fragments are accepted and, for the latter, held until the
-// gap before them closes. The max_stream_buffered_bytes cap is enforced
-// against the UNCONSUMED window (received + pending), not the frame's wire
-// offset -- see append_or_validate for the received-side check and below
-// for the pending-side one.
+// gap before them closes. Matching overlaps are merged before checking
+// the pending fragment and byte limits. Conflicting fragments stay queued
+// for validation when the gap closes.
+// The max_stream_buffered_bytes cap applies to readable and pending bytes
+// together. A frame that would exceed it is rejected before either buffer
+// changes. Calling discard() on consumed data frees space for a retry.
 pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 	if data.len == 0 {
 		return
@@ -189,19 +202,72 @@ pub fn (mut r StreamReassembler) add(offset u64, data []u8) ! {
 	if offset <= r.consumed_len() {
 		r.append_or_validate(offset, data)!
 	} else {
-		if r.pending.len >= max_stream_pending_fragments {
-			return error('quic: STREAM has too many out-of-order fragments buffered (limit ${max_stream_pending_fragments})')
-		}
+		mut covered := [max_stream_pending_fragments]bool{}
+		mut retained := 0
 		mut pending_bytes := u64(0)
-		for frag in r.pending {
+		mut left := -1
+		mut right := -1
+		mut merged_start := offset
+		mut merged_end := end
+		for i, frag in r.pending {
+			frag_end := frag.offset + u64(frag.data.len)
+			start := if offset > frag.offset { offset } else { frag.offset }
+			stop := if end < frag_end { end } else { frag_end }
+			if start < stop && frag.data[start - frag.offset..stop - frag.offset] == data[start - offset..stop - offset] {
+				if frag.offset <= offset && frag_end >= end {
+					return
+				}
+				// Keep competing extensions on either side for validation.
+				// Their bytes outside the incoming range may disagree.
+				if frag.offset < offset {
+					if left < 0 {
+						left = i
+						merged_start = frag.offset
+						covered[i] = true
+					}
+				} else if frag_end > end {
+					if right < 0 {
+						right = i
+						merged_end = frag_end
+						covered[i] = true
+					}
+				} else {
+					covered[i] = true
+				}
+				if covered[i] {
+					continue
+				}
+			}
+			retained++
 			pending_bytes += u64(frag.data.len)
 		}
-		if pending_bytes + u64(data.len) > max_stream_buffered_bytes {
+		if retained >= max_stream_pending_fragments {
+			return error('quic: STREAM has too many out-of-order fragments buffered (limit ${max_stream_pending_fragments})')
+		}
+		merged_len := merged_end - merged_start
+		if u64(r.received.len) + pending_bytes + merged_len > max_stream_buffered_bytes {
 			return error('quic: STREAM out-of-order data at offset ${offset} (length ${data.len}) would exceed the ${max_stream_buffered_bytes}-byte buffering limit for this stream')
 		}
+		// Keep the original queue intact until the replacement fits both limits.
+		mut merged := []u8{cap: int(merged_len)}
+		if left >= 0 {
+			merged << r.pending[left].data[..offset - merged_start]
+		}
+		merged << data
+		if right >= 0 {
+			frag := r.pending[right]
+			merged << frag.data[end - frag.offset..]
+		}
+		if retained < r.pending.len {
+			for i := r.pending.len - 1; i >= 0; i-- {
+				if covered[i] {
+					r.pending.delete(i)
+				}
+			}
+		}
 		r.pending << StreamDataFragment{
-			offset: offset
-			data:   data.clone()
+			offset: merged_start
+			data:   merged
 		}
 	}
 	r.promote_ready()!

@@ -349,7 +349,7 @@ fn (mut g Parser) read_spawn_expression() !string {
 		FastcExpressionToken{
 			tok:    .name
 			lit:    call
-			source: fastc_token_source(call)
+			source: unsafe { fastc_token_source(call) }
 			typ:    thread_type_id
 		},
 	]

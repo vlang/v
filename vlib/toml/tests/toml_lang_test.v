@@ -281,23 +281,19 @@ fn to_toml_lang(value ast.Value) string {
 			return '{ "type": "integer", "value": "${value.i64()}" }'
 		}
 		map[string]ast.Value {
-			mut str := '{ '
+			mut fields := []string{cap: value.len}
 			for key, val in value {
 				json_key := json2.Any(key).json_str()
-				str += ' ${json_key}: ${to_toml_lang(val)},'
+				fields << ' ${json_key}: ${to_toml_lang(val)}'
 			}
-			str = str.trim_right(',')
-			str += ' }'
-			return str
+			return '{ ${fields.join(',')} }'
 		}
 		[]ast.Value {
-			mut str := '[ '
+			mut items := []string{cap: value.len}
 			for val in value {
-				str += ' ${to_toml_lang(val)},'
+				items << ' ${to_toml_lang(val)}'
 			}
-			str = str.trim_right(',')
-			str += ' ]\n'
-			return str
+			return '[ ${items.join(',')} ]\n'
 		}
 	}
 

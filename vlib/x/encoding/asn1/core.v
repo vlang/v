@@ -96,7 +96,7 @@ pub fn (t Tag) encode(mut dst []u8) ! {
 pub fn Tag.from_bytes(bytes []u8) !(Tag, []u8) {
 	tag, next_pos := Tag.decode(bytes)!
 	if next_pos < bytes.len {
-		rest := unsafe { bytes[next_pos..] }
+		rest := bytes[next_pos..]
 		return tag, rest
 	}
 	if next_pos == bytes.len {

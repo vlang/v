@@ -78,11 +78,16 @@ fn test_slice_delete() {
 	assert c == [3.75, 4.25, -1.5]
 }
 
+const one_to_three = [1, 2, 3]
+const one_to_four = [1, 2, 3, 4]
+const one_to_five = [1, 2, 3, 4, 5]
+const three_to_one = [3, 2, 1]
+
 fn test_delete_last_uses_in_place_fast_path_for_unique_arrays() {
 	mut a := [1, 2, 3, 4]
 	old_data := a.data
 	a.delete(a.len - 1)
-	assert a == [1, 2, 3]
+	assert a == one_to_three
 	assert a.data == old_data
 	assert a.cap == 4
 	unsafe {
@@ -95,8 +100,8 @@ fn test_delete_last_detaches_when_a_slice_exists() {
 	b := unsafe { a[..a.len] }
 	old_data := a.data
 	a.delete(a.len - 1)
-	assert a == [1, 2, 3]
-	assert b == [1, 2, 3, 4]
+	assert a == one_to_three
+	assert b == one_to_four
 	assert a.data != old_data
 }
 
@@ -104,7 +109,7 @@ fn test_delete_last_clears_removed_slot_for_unique_arrays() {
 	mut a := [1, 2, 3, 4]
 	old_data := a.data
 	a.delete_last()
-	assert a == [1, 2, 3]
+	assert a == one_to_three
 	assert a.data == old_data
 	assert a.cap == 4
 	unsafe {
@@ -165,7 +170,7 @@ fn test_slice_pop_detaches_immediately() {
 	b[0] = 20
 	b << 99
 	assert last == 4
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [20, 3, 99]
 }
 
@@ -175,7 +180,7 @@ fn test_slice_trim_detaches_immediately() {
 	b.trim(1)
 	b[0] = 20
 	b << 99
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [20, 99]
 }
 
@@ -184,7 +189,7 @@ fn test_slice_clear_detaches_immediately() {
 	mut b := unsafe { a[1..4] }
 	b.clear()
 	b << 77
-	assert a == [1, 2, 3, 4, 5]
+	assert a == one_to_five
 	assert b == [77]
 }
 
@@ -258,7 +263,7 @@ fn test_insert() {
 fn test_insert_many() {
 	mut a := [3, 4]
 	a.insert(0, [1, 2])
-	assert a == [1, 2, 3, 4]
+	assert a == one_to_four
 	b := [5, 6]
 	a.insert(1, b)
 	assert a == [1, 5, 6, 2, 3, 4]
@@ -280,7 +285,7 @@ fn test_prepend() {
 fn test_prepend_many() {
 	mut a := [3, 4]
 	a.prepend([1, 2])
-	assert a == [1, 2, 3, 4]
+	assert a == one_to_four
 	b := [5, 6]
 	a.prepend(b)
 	assert a == [5, 6, 1, 2, 3, 4]
@@ -1082,12 +1087,12 @@ fn test_sort_by_different_order_of_a_b() {
 	mut x := [1, 2, 3]
 	x.sort(a < b)
 	println(x)
-	assert x == [1, 2, 3]
+	assert x == one_to_three
 
 	mut y := [1, 2, 3]
 	y.sort(b < a)
 	println(y)
-	assert y == [3, 2, 1]
+	assert y == three_to_one
 }
 
 fn test_f32_sort() {
@@ -1378,10 +1383,10 @@ fn test_a_b_paras_sort() {
 	mut arr_i := [1, 3, 2]
 	arr_i.sort(a < b)
 	println(arr_i)
-	assert arr_i == [1, 2, 3]
+	assert arr_i == one_to_three
 	arr_i.sort(b < a)
 	println(arr_i)
-	assert arr_i == [3, 2, 1]
+	assert arr_i == three_to_one
 
 	mut arr_f := [1.1, 3.3, 2.2]
 	arr_f.sort(a < b)
@@ -2296,11 +2301,11 @@ struct SortPageObject {
 }
 
 fn compare_page_object_keys_asc(a &SortPageObject, b &SortPageObject) int {
-	return a.key[0] - b.key[0]
+	return int(a.key[0]) - int(b.key[0])
 }
 
 fn compare_page_object_keys_desc(a &SortPageObject, b &SortPageObject) int {
-	return b.key[0] - a.key[0]
+	return int(b.key[0]) - int(a.key[0])
 }
 
 fn test_sorted_with_compare_2d_array() {
@@ -2339,4 +2344,57 @@ fn test_sort_with_compare_small_unsigned_difference() {
 	mut objects4 := [a, b, c]
 	objects4.sort_with_compare(compare_page_object_keys_desc)
 	assert objects4.map(it.key.bytestr()) == ['C', 'B', 'A']
+}
+
+fn test_try_push_within_capacity() {
+	mut a := []int{cap: 2}
+	v1 := 10
+	v2 := 20
+	v3 := 30
+	assert a.try_push(v1)
+	assert a.try_push(v2)
+	assert a == [10, 20]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_push(v3)
+	assert a == [10, 20]
+	assert a.len == 2
+	assert a.cap == 2
+	// After growth the same push succeeds.
+	a << v3
+	assert a.try_push(v3)
+	assert a == [10, 20, 30, 30]
+}
+
+fn test_try_push_refuses_slice_with_spare_capacity() {
+	mut parent := []int{cap: 2}
+	parent << 1
+	parent << 2
+	mut view := unsafe { parent[..] }
+	unsafe { view.len = 1 }
+	assert view.flags.has(.is_slice)
+	assert view.cap > view.len
+	// Pushing would write into the parent's buffer, so it is refused.
+	assert !view.try_push(9)
+	assert view.len == 1
+	assert parent == [1, 2]
+}
+
+fn test_try_insert_within_capacity() {
+	mut a := []int{cap: 3}
+	a << 1
+	a << 3
+	v := 2
+	v4 := 4
+	assert a.try_insert(1, v)
+	assert a == [1, 2, 3]
+	// At capacity: refused, and nothing changed.
+	assert !a.try_insert(0, v4)
+	assert a == [1, 2, 3]
+	// Out of range: refused, and nothing changed.
+	assert !a.try_insert(9, v4)
+	assert a == [1, 2, 3]
+	// After growth it succeeds again.
+	a << 5
+	assert a.try_insert(0, v4)
+	assert a == [4, 1, 2, 3, 5]
 }

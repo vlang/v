@@ -25,9 +25,11 @@ Module {
 A dependency is a package name, optionally followed by `@` and a version range
 (`^0.1.47`, `>=0.4.0 <0.6.0`) or an exact Git ref (`@v1.2.3`). A bare name follows
 the package's default branch. vpm also reads `dev_dependencies`,
-`dependency_overrides`, `min_v` and `retracted`; `cmd/tools/vpm/README.md` has the
-details. The folder holding `v.mod` is the root that the project's imports resolve
-against.
+`dependency_overrides`, `min_v`, `retracted` and `workspaces`;
+`cmd/tools/vpm/README.md` has the details. `require_vprod: true` is enforced by the
+compiler, not vpm: it refuses to build unless V itself was built with `-prod`,
+telling you to rebuild with `v -prod self`. The folder holding `v.mod` is the root
+that the project's imports resolve against.
 
 ## Where an import is looked up
 
@@ -36,21 +38,35 @@ For `import foo.bar`, in order:
 1. The project root, the folder holding the nearest `v.mod`: `foo/bar/` there.
    This includes packages installed with `v install --local`.
 2. `foo/bar/` beside the importing file.
-3. `vlib/` of the V source tree, for the standard library.
-4. Members declared by the nearest workspace root's `workspaces` list, matched
+3. Sibling modules beside the importing module inside the same project. An entry
+   module without a manifest or checkout boundary also checks its immediate siblings.
+   Thus testing `src/api` can import `src/config` just as building all of `src` can.
+   Sibling directories containing only programs with explicit or implicit `module main`
+   do not shadow standard library modules.
+4. `vlib/` of the V source tree, for the standard library.
+5. Members declared by the nearest workspace root's `workspaces` list, matched
    by their `v.mod` names. A declared member takes priority over an installed copy.
-5. The module directory: `~/.vmodules`, or the directories listed in `VMODULES`,
-   which replaces `~/.vmodules` rather than adding to it. `v install` and `v link`
-   put packages here.
-6. The parent folders of the importing file, so two sibling checkouts can import
+6. The directories in `VMODULES`, or the default from `os.vmodules_dir()`.
+   Unix root uses `/var/lib/v/vmodules`. Other users get `~/.vmodules` with an
+   existing home or `.vmodules` under `os.vtmp_dir()` otherwise. `v install` and
+   `v link` put packages here.
+7. The parent folders of the importing file, so two sibling checkouts can import
    each other without being installed.
 
-Imports written inside the standard library skip application project-root modules.
+`compiler_profiling_and_sibling_module_test.v` under `vlib/v/skills/` checks the sibling lookup with
+and without a project manifest. A manifest or project boundary at the entry module
+keeps separate projects in the later lookup steps.
+
+Imports in the standard library skip application project-root modules. External
+dependencies search their own modules and the standard library first. With the
+default search paths, a dependency can still import a module supplied only by
+the application as a last resort. Both cases are covered by
+`vlib/v/skills/external_import_precedence_test.v`.
 A user submodule such as `repro.io` keeps its own namespace when it imports
 standard-library code that depends on `io`. This also applies when running the
 submodule's tests directly.
 
-That is the default. `-path` replaces steps 3 through 5 with its own `|`-separated
+That is the default. `-path` replaces steps 4 through 6 with its own `|`-separated
 list, in which `@vlib` and `@vmodules` stand for the standard library and module
 directories. The virtual
 `modules/` directory is no longer searched; the compiler says so, and
@@ -74,6 +90,7 @@ repository.
 ```bash
 v list                 # what is installed
 v outdated             # what has a newer version
+v audit                # what matches a security advisory
 v upgrade              # update them
 v why <package>        # which dependency pulled it in
 v mod graph            # the dependency edges, offline

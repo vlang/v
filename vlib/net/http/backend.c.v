@@ -38,7 +38,7 @@ fn net_ssl_do(req &Request, port int, method Method, host_name string, path stri
 		)!
 		ssl_conn.dial(host_name, port) or {
 			retries++
-			if is_no_need_retry_error(err.code()) || retries >= req.max_retries {
+			if is_no_need_retry(err) || retries >= req.max_retries {
 				return err
 			}
 			continue
@@ -86,12 +86,12 @@ fn (req &Request) h2_exchange(mut conn H2Conn, method Method, host_name string, 
 	on_progress := req.on_progress
 	on_progress_body := req.on_progress_body
 	mut on_data := H2DataFn(unsafe { nil })
-	if on_progress != unsafe { nil } || on_progress_body != unsafe { nil } {
+	if on_progress != nil || on_progress_body != nil {
 		on_data = fn [req, on_progress, on_progress_body] (chunk []u8, body_so_far u64, body_expected u64, status int) ! {
-			if on_progress != unsafe { nil } {
+			if on_progress != nil {
 				on_progress(req, chunk, body_so_far)!
 			}
-			if on_progress_body != unsafe { nil } {
+			if on_progress_body != nil {
 				on_progress_body(req, chunk, body_so_far, body_expected, status)!
 			}
 		}
@@ -108,7 +108,7 @@ fn (req &Request) h2_exchange(mut conn H2Conn, method Method, host_name string, 
 		stop_receiving_limit: req.stop_receiving_limit
 	}
 	h2resp := conn.do(h2req)!
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(h2resp.body.len))!
 	}
 	return h2_response_to_http(h2resp,
@@ -119,7 +119,7 @@ fn (req &Request) h2_exchange(mut conn H2Conn, method Method, host_name string, 
 }
 
 fn read_from_ssl_connection_cb(con voidptr, buf &u8, bufsize int) !int {
-	mut ssl_conn := unsafe { &ssl.SSLConn(con) }
+	mut ssl_conn := &ssl.SSLConn(con)
 	return ssl_conn.socket_read_into_ptr(buf, bufsize)
 }
 
@@ -138,7 +138,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 		eprint(response_text)
 		eprintln('')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	return parse_received_response(response_text, response_info)
@@ -151,7 +151,7 @@ fn (req &Request) do_request(req_headers string, mut ssl_conn ssl.SSLConn) !Resp
 // carry another request (see ReceivedResponseInfo.reusable).
 fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Response, bool) {
 	ssl_conn.write_string(raw) or {
-		return error('http.transport: TLS connection write failed: ${err.msg()}')
+		return error_with_code('http.transport: TLS connection write failed: ${err.msg()}', err.code())
 	}
 	mut content := strings.new_builder(4096)
 	response_info := req.receive_all_data_from_cb_in_builder(mut content, voidptr(ssl_conn),
@@ -162,7 +162,7 @@ fn (req &Request) h1_exchange_ssl(mut ssl_conn ssl.SSLConn, raw string) !(Respon
 		eprint(response_text)
 		eprintln('')
 	}
-	if req.on_finish != unsafe { nil } {
+	if req.on_finish != nil {
 		req.on_finish(req, u64(response_text.len))!
 	}
 	resp := parse_received_response(response_text, response_info)!

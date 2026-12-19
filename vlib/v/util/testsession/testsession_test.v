@@ -45,3 +45,38 @@ fn test_only_sessions_of_dead_owners_are_removed() {
 	// The linked cache is shared with other sessions.
 	assert os.is_file(shared_object)
 }
+
+fn test_object_cache_is_shared_through_a_pointer_without_links() {
+	shared := os.join_path(test_root, 'pointer_root', shared_object_cache)
+	dir := os.join_path(test_root, 'pointer_session')
+	os.mkdir_all(dir)!
+	// Without a link or a pointer, a session uses its own folder.
+	assert object_cache_dir(dir) == os.join_path(dir, shared_object_cache)
+	share_object_cache(dir, shared, false)
+	assert !os.exists(os.join_path(dir, shared_object_cache))
+	assert os.is_file(os.join_path(dir, shared_object_cache_pointer))
+	assert object_cache_dir(dir) == os.real_path(shared)
+	// The session's own folder, a link included, takes precedence over the pointer.
+	own := os.join_path(dir, shared_object_cache)
+	os.mkdir(own)!
+	assert object_cache_dir(dir) == own
+	os.rmdir(own)!
+	// A pointer to anything but an existing object cache folder is ignored.
+	os.write_file(os.join_path(dir, shared_object_cache_pointer), os.join_path(test_root, 'x'))!
+	assert object_cache_dir(dir) == own
+	os.rmdir_all(dir)!
+}
+
+fn test_object_cache_is_linked_when_links_can_be_made() {
+	$if windows {
+		return
+	}
+	shared := os.join_path(test_root, 'link_root', shared_object_cache)
+	dir := os.join_path(test_root, 'link_session')
+	os.mkdir_all(dir)!
+	share_object_cache(dir, shared, true)
+	assert os.is_link(os.join_path(dir, shared_object_cache))
+	assert !os.exists(os.join_path(dir, shared_object_cache_pointer))
+	assert os.real_path(object_cache_dir(dir)) == os.real_path(shared)
+	os.rmdir_all(dir)!
+}

@@ -5,7 +5,7 @@ import v.parser
 import v.pref
 
 fn test_return_analysis_preserves_local_noreturn_shadowing() {
-	root := os.join_path(os.vtmp_dir(), 'v3_return_tail_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_return_tail_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'main.v')

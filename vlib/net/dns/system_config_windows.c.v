@@ -25,15 +25,15 @@ const windows_if_oper_status_up = u32(1)
 struct AdapterAddresses {
 	length                   u32
 	if_index                 u32
-	next                     &AdapterAddresses = unsafe { nil }
-	adapter_name             &char             = unsafe { nil }
+	next                     &AdapterAddresses = nil
+	adapter_name             &char             = nil
 	first_unicast_address    voidptr
 	first_anycast_address    voidptr
 	first_multicast_address  voidptr
-	first_dns_server_address &AdapterDnsServer = unsafe { nil }
-	dns_suffix               &u16              = unsafe { nil }
-	description              &u16              = unsafe { nil }
-	friendly_name            &u16              = unsafe { nil }
+	first_dns_server_address &AdapterDnsServer = nil
+	dns_suffix               &u16              = nil
+	description              &u16              = nil
+	friendly_name            &u16              = nil
 	physical_address         [8]u8
 	physical_address_length  u32
 	flags                    u32
@@ -47,7 +47,7 @@ struct AdapterAddresses {
 struct AdapterDnsServer {
 	length       u32
 	reserved     u32
-	next         &AdapterDnsServer = unsafe { nil }
+	next         &AdapterDnsServer = nil
 	sockaddr     voidptr
 	sockaddr_len i32
 }
@@ -65,14 +65,14 @@ fn system_config() !ResolvConf {
 	// to_wide allocates a buffer that nothing else holds, so it is freed here.
 	defer { unsafe { free(library_name) } }
 	library := C.LoadLibraryW(library_name)
-	if library == unsafe { nil } {
+	if library == nil {
 		return error('cannot load iphlpapi.dll')
 	}
 	defer {
 		C.FreeLibrary(library)
 	}
 	symbol := C.GetProcAddress(library, &u8(c'GetAdaptersAddresses'))
-	if symbol == unsafe { nil } {
+	if symbol == nil {
 		return error('iphlpapi.dll has no GetAdaptersAddresses')
 	}
 	get_adapters_addresses := GetAdaptersAddressesFn(symbol)
@@ -84,7 +84,7 @@ fn system_config() !ResolvConf {
 	mut status := windows_error_buffer_overflow
 	for _ in 0 .. 3 {
 		buf = []u8{len: int(size)}
-		status = get_adapters_addresses(0, flags, unsafe { nil }, buf.data, &size)
+		status = get_adapters_addresses(0, flags, nil, buf.data, &size)
 		if status != windows_error_buffer_overflow {
 			break
 		}
@@ -96,12 +96,12 @@ fn system_config() !ResolvConf {
 		return error('GetAdaptersAddresses failed with error ${status}')
 	}
 	mut servers := []string{}
-	mut adapter := unsafe { &AdapterAddresses(buf.data) }
-	for adapter != unsafe { nil } {
+	mut adapter := &AdapterAddresses(buf.data)
+	for adapter != nil {
 		if adapter.oper_status == windows_if_oper_status_up {
 			mut dns := adapter.first_dns_server_address
-			for dns != unsafe { nil } {
-				if dns.sockaddr != unsafe { nil } && dns.sockaddr_len > 0 {
+			for dns != nil {
+				if dns.sockaddr != nil && dns.sockaddr_len > 0 {
 					sockaddr := unsafe { (&u8(dns.sockaddr)).vbytes(dns.sockaddr_len) }
 					if server := windows_sockaddr_server(sockaddr) {
 						if server !in servers {

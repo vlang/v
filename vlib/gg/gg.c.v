@@ -1016,6 +1016,9 @@ pub fn (ctx &Context) end(options EndOptions) {
 	ctx.r.draw()
 	gfx.end_pass()
 	gfx.commit()
+	if ctx.font_inited && ctx.ft != unsafe { nil } && ctx.ft.rt != unsafe { nil } {
+		ctx.ft.rt.release_retired()
+	}
 	/*
 	if gg.config.wait_events {
 		// println('gg: waiting')

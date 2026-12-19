@@ -145,6 +145,7 @@ $if !i386 {
 	const mac_nr_waitid = u64(0x20000ad)
 	const mac_nr_fstat64 = u64(0x2000153)
 	const mac_nr_stat64 = u64(0x2000152)
+	const mac_nr_lstat64 = u64(0x2000154)
 	const mac_nr_getdirentries64 = u64(0x2000158)
 	const mac_nr_mmap = u64(0x20000c5)
 	const mac_nr_lseek = u64(0x20000c7)

@@ -27,6 +27,11 @@ fn test_zstd() {
 	assert decompress(compressed)! == roundtrip_input
 }
 
+fn test_zstd_empty_roundtrip() {
+	compressed := compress([]u8{})!
+	assert decompress(compressed)! == []u8{}
+}
+
 fn test_zstd_builds_with_cstrict_on_linux() {
 	$if linux {
 		root := os.join_path(os.vtmp_dir(), 'zstd_cstrict_${os.getpid()}')
@@ -44,32 +49,49 @@ fn test_zstd_builds_with_cstrict_on_linux() {
 	}
 }
 
+fn matches_roundtrip_input(params CompressParams) !bool {
+	compressed := compress(roundtrip_input, params)!
+	return decompress(compressed)! == roundtrip_input
+}
+
 fn test_zstd_deferent_compression_level() {
-	for level in [1000, 0, 1, 15] {
-		compressed := compress(roundtrip_input, compression_level: level)!
-		assert decompress(compressed)! == roundtrip_input, 'compression level ${level}'
+	levels := [1000, 0, 1, 15]!
+	mut jobs := []thread !bool{cap: levels.len}
+	for level in levels {
+		jobs << spawn matches_roundtrip_input(compression_level: level)
+	}
+	for i, job in jobs {
+		level := levels[i]
+		matches := job.wait()!
+		assert matches, 'compression level ${level}'
 	}
 }
 
 fn test_zstd_nb_threads() {
-	for threads in [0, 1, 15] {
+	for threads in [0, 1, 15]! {
 		compressed := compress(roundtrip_input, nb_threads: threads)!
 		assert decompress(compressed)! == roundtrip_input, 'thread count ${threads}'
 	}
 }
 
 fn test_zstd_checksum_flag() {
-	for checksum in [true, false] {
+	for checksum in [true, false]! {
 		compressed := compress(roundtrip_input, checksum_flag: checksum)!
 		assert decompress(compressed)! == roundtrip_input, 'checksum flag ${checksum}'
 	}
 }
 
 fn test_zstd_deferent_strategy() {
-	for strategy in [Strategy.default, .fast, .dfast, .greedy, .lazy, .lazy2, .btlazy2, .btopt,
-		.btultra, .btultra2] {
-		compressed := compress(roundtrip_input, strategy: strategy)!
-		assert decompress(compressed)! == roundtrip_input, 'strategy ${strategy}'
+	strategies := [Strategy.default, .fast, .dfast, .greedy, .lazy, .lazy2, .btlazy2, .btopt, .btultra,
+		.btultra2]!
+	mut jobs := []thread !bool{cap: strategies.len}
+	for strategy in strategies {
+		jobs << spawn matches_roundtrip_input(strategy: strategy)
+	}
+	for i, job in jobs {
+		strategy := strategies[i]
+		matches := job.wait()!
+		assert matches, 'strategy ${strategy}'
 	}
 }
 
@@ -182,21 +204,24 @@ fn test_zstd_stream() {
 	buffer_size := 16 * 1024
 	mut buf_in := []u8{len: buffer_size}
 	mut buf_out := []u8{len: buffer_size}
-	decompress_file(s('readme_level_19.zst'), s('tmp_file1'), mut buf_in, mut buf_out)!
-	compress_file(s('tmp_file1'), s('tmp_file.zstd'), mut buf_in, mut buf_out,
+	source_path := s('tmp_file1')
+	compressed_path := s('tmp_file.zstd')
+	decoded_path := s('tmp_file2')
+	decompress_file(s('readme_level_19.zst'), source_path, mut buf_in, mut buf_out)!
+	compress_file(source_path, compressed_path, mut buf_in, mut buf_out,
 		compression_level: 6
 		nb_threads:        1
 		checksum_flag:     true
 	)!
-	decompress_file(s('tmp_file.zstd'), s('tmp_file2'), mut buf_in, mut buf_out)!
-	file1 := os.read_file(s('tmp_file1'))!
+	decompress_file(compressed_path, decoded_path, mut buf_in, mut buf_out)!
+	file1 := os.read_file(source_path)!
 	assert file1.contains('## Acknowledgement')
 	assert file1.contains('## Troubleshooting')
-	file2 := os.read_file(s('tmp_file2'))!
+	file2 := os.read_file(decoded_path)!
 	assert file1 == file2
-	os.rm(s('tmp_file1'))!
-	os.rm(s('tmp_file2'))!
-	os.rm(s('tmp_file.zstd'))!
+	os.rm(source_path)!
+	os.rm(decoded_path)!
+	os.rm(compressed_path)!
 }
 
 // store_array compress an `array`'s data, and store it to file `fname`.
@@ -225,16 +250,21 @@ struct MemoryTrace {
 fn test_zstd_store_load_array() {
 	fname := os.join_path(os.vtmp_dir(), 'zstd_mem_trace_${os.getpid()}.zst')
 	defer { os.rm(fname) or {} }
-	mut traces := []MemoryTrace{cap: 1000}
-	for i in 0 .. 1000 {
-		traces << MemoryTrace{
-			operation: u64(`L`)
-			address:   u64(i)
-			size:      u8(i % 8)
-		}
-	}
+	traces := []MemoryTrace{len: 1000, init: MemoryTrace{
+		operation: u64(`L`)
+		address:   u64(index)
+		size:      u8(index % 8)
+	}}
 	store_array[MemoryTrace](fname, traces, compression_level: 8)!
 	assert load_array[MemoryTrace](fname)! == traces
+}
+
+fn test_zstd_store_load_empty_array() {
+	fname := os.join_path(os.vtmp_dir(), 'zstd_empty_${os.getpid()}.zst')
+	defer { os.rm(fname) or {} }
+	empty := []MemoryTrace{}
+	store_array[MemoryTrace](fname, empty)!
+	assert load_array[MemoryTrace](fname)!.len == 0
 }
 
 fn assert_decompress_error(data []u8, reason string) ! {
@@ -261,6 +291,54 @@ fn test_zstd_invalid_compression() {
 	data[1] = 0x8b
 	assert_decompress_error(data,
 		'An error occurred (e.g. invalid magic number, srcSize too small)')!
+}
+
+fn test_zstd_rejects_huge_declared_content_size() {
+	// A 13-byte frame header declaring 2^63-1 bytes of content.
+	huge := [u8(0x28), 0xb5, 0x2f, 0xfd, 0xe0, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f]
+	if _ := decompress(huge) {
+		assert false, 'decompress accepted a frame declaring 2^63-1 bytes'
+	} else {
+		assert err.msg().contains('exceeds the maximum')
+	}
+	// The same header declaring 2^63 bytes, which is negative when cast to int.
+	negative := [u8(0x28), 0xb5, 0x2f, 0xfd, 0xe0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80]
+	if _ := decompress(negative) {
+		assert false, 'decompress accepted a frame declaring 2^63 bytes'
+	} else {
+		assert err.msg().contains('exceeds the maximum')
+	}
+}
+
+fn test_zstd_decompress_short_input() {
+	// Only one byte of magic: the frame header size must come from data.len,
+	// not from a fixed maximum, otherwise the library reads past the buffer.
+	if _ := decompress([u8(0x28)]) {
+		assert false, 'decompress accepted a 1-byte input'
+	} else {
+		assert err.msg() == 'An error occurred (e.g. invalid magic number, srcSize too small)'
+	}
+}
+
+fn test_zstd_load_array_rejects_huge_declared_length() {
+	fname := os.join_path(os.vtmp_dir(), 'zstd_bad_len_${os.getpid()}.zst')
+	defer {
+		os.rm(fname) or {}
+	}
+	// Valid frames whose first 8 decoded bytes are an absurd array length:
+	// 2^64-1 (does not fit in int) and 2^40 (fits, but exceeds the byte cap).
+	for payload in [
+		[u8(0xff), 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff],
+		[u8(0x00), 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00],
+	] {
+		compressed := compress(payload)!
+		os.write_file_array(fname, compressed)!
+		if _ := load_array[u8](fname) {
+			assert false, 'load_array accepted a huge declared length'
+		} else {
+			assert err.msg().contains('exceeds the maximum') || err.msg().contains('does not fit')
+		}
+	}
 }
 
 fn test_zstd_with_corruption() {

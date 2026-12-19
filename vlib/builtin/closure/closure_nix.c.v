@@ -27,7 +27,7 @@ fn closure_mtx_ptr_platform() voidptr {
 @[inline]
 fn closure_alloc_platform() &u8 {
 	mut p := &u8(unsafe { nil })
-	$if freestanding && linux && !native && (amd64 || arm64) {
+	$if freestanding && linux && !native && (amd64 || arm64 || i386) {
 		p = unsafe { &u8(C.v_closure_map(uint(g_closure.v_page_size * 2))) }
 		if isnil(p) {
 			panic('closure: could not map executable page storage')
@@ -59,7 +59,7 @@ fn closure_alloc_platform() &u8 {
 
 @[inline]
 fn closure_memory_protect_platform(ptr voidptr, size int, attr MemoryProtectAtrr) {
-	$if freestanding && linux && !native && (amd64 || arm64) {
+	$if freestanding && linux && !native && (amd64 || arm64 || i386) {
 		protection := if attr == .read_exec { 5 } else { 3 }
 		if attr == .read_exec {
 			unsafe { C.v_closure_flush_code(ptr, uint(size)) }
@@ -88,7 +88,7 @@ fn closure_memory_protect_platform(ptr voidptr, size int, attr MemoryProtectAtrr
 fn get_page_size_platform() int {
 	// Determine system page size
 	mut page_size := 0x4000
-	$if freestanding && linux && !native && (amd64 || arm64) {
+	$if freestanding && linux && !native && (amd64 || arm64 || i386) {
 		page_size = int(C.v_closure_page_size())
 		if page_size <= 0 || page_size > 65536 || (page_size & (page_size - 1)) != 0 {
 			panic('closure: unsupported kernel page size')

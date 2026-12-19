@@ -416,6 +416,10 @@ pub type NotificationHandler = fn (ctx Context, method string, params string)
 // ResourceHandler handles `resources/read` for a registered resource URI.
 pub type ResourceHandler = fn (ctx Context, uri string) !ReadResourceResult
 
+// ResourceTemplateHandler serves a concrete URI that matched a registered
+// resource template, for resources that are not enumerated up front.
+pub type ResourceTemplateHandler = fn (ctx Context, uri string) !ReadResourceResult
+
 // PromptHandler handles `prompts/get` for a registered prompt.
 pub type PromptHandler = fn (ctx Context, arguments string) !GetPromptResult
 
@@ -803,17 +807,21 @@ mut:
 	skills                map[string]RegisteredSkill
 	skill_uris            []string
 	skill_dirs            map[string]bool
+	skill_file_digests    map[string]string
 	http_server           &http.Server = unsafe { nil }
 	tools                 map[string]RegisteredTool
 	tool_names            []string
 	resources             map[string]RegisteredResource
 	resource_uris         []string
 	resource_templates    map[string]ResourceTemplate
-	resource_template_ids []string
-	prompts               map[string]RegisteredPrompt
-	prompt_names          []string
-	completions           map[string]RegisteredCompletion
-	state                 shared ServerState
+	// resource_template_handlers serves URIs matched by a template instead of
+	// an enumerated resource.
+	resource_template_handlers map[string]ResourceTemplateHandler
+	resource_template_ids      []string
+	prompts                    map[string]RegisteredPrompt
+	prompt_names               []string
+	completions                map[string]RegisteredCompletion
+	state                      shared ServerState
 }
 
 // new_server constructs a new MCP server.
@@ -824,28 +832,30 @@ pub fn new_server(config ServerConfig) Server {
 		panic('mcp.new_server: protocol_version `${preferred_version}` is not listed in supported_versions (${supported_versions})')
 	}
 	return Server{
-		server_info:           normalize_server_info(config)
-		protocol_version:      preferred_version
-		supported_versions:    supported_versions
-		cache_ttl_ms:          config.cache_ttl_ms
-		cache_scope:           config.cache_scope
-		capabilities_override: config.capabilities.trim_space()
-		instructions:          config.instructions
-		http_path:             normalize_http_path(config.http_path)
-		max_stdio_frame_bytes: config.max_stdio_frame_bytes
-		allowed_origins:       config.allowed_origins.clone()
-		enable_logging:        config.enable_logging
-		enable_skills:         config.enable_skills
-		enable_directory_read: config.enable_directory_read
-		notification_handler:  config.notification_handler
-		tools:                 map[string]RegisteredTool{}
-		resources:             map[string]RegisteredResource{}
-		resource_templates:    map[string]ResourceTemplate{}
-		prompts:               map[string]RegisteredPrompt{}
-		completions:           map[string]RegisteredCompletion{}
-		skills:                map[string]RegisteredSkill{}
-		skill_dirs:            map[string]bool{}
-		state:                 ServerState{
+		server_info:                normalize_server_info(config)
+		protocol_version:           preferred_version
+		supported_versions:         supported_versions
+		cache_ttl_ms:               config.cache_ttl_ms
+		cache_scope:                config.cache_scope
+		capabilities_override:      config.capabilities.trim_space()
+		instructions:               config.instructions
+		http_path:                  normalize_http_path(config.http_path)
+		max_stdio_frame_bytes:      config.max_stdio_frame_bytes
+		allowed_origins:            config.allowed_origins.clone()
+		enable_logging:             config.enable_logging
+		enable_skills:              config.enable_skills
+		enable_directory_read:      config.enable_directory_read
+		notification_handler:       config.notification_handler
+		tools:                      map[string]RegisteredTool{}
+		resources:                  map[string]RegisteredResource{}
+		resource_templates:         map[string]ResourceTemplate{}
+		resource_template_handlers: map[string]ResourceTemplateHandler{}
+		prompts:                    map[string]RegisteredPrompt{}
+		completions:                map[string]RegisteredCompletion{}
+		skills:                     map[string]RegisteredSkill{}
+		skill_dirs:                 map[string]bool{}
+		skill_file_digests:         map[string]string{}
+		state:                      ServerState{
 			sessions:             map[string]Session{}
 			listen_subscriptions: map[string]ListenSubscription{}
 		}
@@ -903,6 +913,18 @@ pub fn (mut s Server) add_resource_template(template ResourceTemplate) ! {
 	s.resource_templates[template.uri_template] = template
 	s.resource_template_ids << template.uri_template
 	s.broadcast_notification('notifications/resources/list_changed', empty_object.str())
+}
+
+// add_resource_template_handler registers a resource template together with
+// the handler that serves the concrete URIs matching it. A URI that is not an
+// enumerated resource still reads through the template, so a filesystem that
+// creates files after registration stays readable.
+pub fn (mut s Server) add_resource_template_handler(template ResourceTemplate, handler ResourceTemplateHandler) ! {
+	if isnil(handler) {
+		return error('mcp.Server.add_resource_template_handler: nil handler')
+	}
+	s.add_resource_template(template)!
+	s.resource_template_handlers[template.uri_template] = handler
 }
 
 // add_prompt registers a prompt and its handler.
@@ -1313,6 +1335,9 @@ fn (s &Server) replay_events_after(session_id string, last_event_id int) []Logge
 // also the only transport that can push notifications for a live
 // `subscriptions/listen` stream.
 pub fn (mut s Server) serve_stdio() ! {
+	$if windows {
+		set_stdin_binary_mode()
+	}
 	mut stdout := os.stdout()
 	mut source := StdinReader{}
 	mut sink := StdioWriter{
@@ -1699,22 +1724,36 @@ fn (mut s Server) serve_stdio_transport(mut reader io.Reader, mut writer io.Writ
 			continue
 		}
 		bytes_read := reader.read(mut chunk) or {
+			if err is os.Eof || err is io.Eof {
+				s.flush_stdio_framer(mut framer, work, session_id)
+				work.close()
+				handler.wait()!
+				return s.finish_stdio_stream(mut output)
+			}
 			work.close()
 			handler.wait()!
-			if err is os.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
-			if err is io.Eof {
-				return s.finish_stdio_stream(mut output)
-			}
 			return err
 		}
 		if bytes_read == 0 {
+			s.flush_stdio_framer(mut framer, work, session_id)
 			work.close()
 			handler.wait()!
 			return s.finish_stdio_stream(mut output)
 		}
 		framer.chunk = chunk[..bytes_read]
+	}
+}
+
+// flush_stdio_framer hands the frame the stream ended without a delimiter for
+// to the handler, so a client that writes its last message and closes the pipe
+// still gets an answer. It must run before the work channel is closed.
+fn (mut s Server) flush_stdio_framer(mut framer StdioFramer, work chan string, session_id string) {
+	final := framer.flush()
+	if final == '' {
+		return
+	}
+	if !s.deliver_stdio_response(final, session_id) {
+		work <- final
 	}
 }
 
@@ -2286,6 +2325,12 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 	if skill_uri := s.skill_uri_for_resource(params.uri) {
 		return s.read_skill_resource(req, ctx, skill_uri, params.uri)
 	}
+	if template_handler := s.template_handler_for(params.uri) {
+		result := template_handler(ctx, params.uri) or { return err }
+		return HandledRequest{
+			response: response_with_json(req.id, encode_value(result))
+		}
+	}
 	return ProtocolError{
 		response_error: ResponseError{
 			code:    resource_not_found.code
@@ -2294,6 +2339,56 @@ fn (mut s Server) handle_resources_read(req Request, ctx Context) !HandledReques
 		}
 		request_id:     req.id
 	}
+}
+
+// template_handler_for returns the handler of the first registered template
+// that matches `uri`, in uri_template order.
+fn (s &Server) template_handler_for(uri string) ?ResourceTemplateHandler {
+	mut templates := s.resource_template_handlers.keys()
+	templates.sort()
+	for template in templates {
+		if uri_matches_template(template, uri) {
+			if handler := s.resource_template_handlers[template] {
+				return handler
+			}
+		}
+	}
+	return none
+}
+
+// uri_matches_template reports whether `uri` fills `template`. A `{name}`
+// expression matches one non-empty segment without `/`; a `{+name}` expression
+// matches anything, slashes included (RFC 6570 levels 1 and 2).
+fn uri_matches_template(template string, uri string) bool {
+	// Track the reachable URI offsets after each literal or expression.
+	// Adjacent variables can have many equivalent splits. Visit each offset once per step.
+	mut reachable := []bool{len: uri.len + 1}
+	reachable[0] = true
+	mut i := 0
+	for i < template.len {
+		if template[i] == `{` {
+			end := template[i..].index_u8(`}`)
+			if end < 0 {
+				return false
+			}
+			allow_slash := template[i + 1] == `+`
+			mut active := false
+			for j in 0 .. uri.len {
+				start := reachable[j]
+				reachable[j] = active
+				active = (active || start) && (allow_slash || uri[j] != `/`)
+			}
+			reachable[uri.len] = active
+			i += end + 1
+		} else {
+			for j := uri.len; j > 0; j-- {
+				reachable[j] = reachable[j - 1] && uri[j - 1] == template[i]
+			}
+			reachable[0] = false
+			i++
+		}
+	}
+	return reachable[uri.len]
 }
 
 struct SetLevelParams {
@@ -2670,9 +2765,10 @@ fn (s &Server) capabilities_json(version string) string {
 	if s.completions.len != 0 {
 		parts << '"completions":{}'
 	}
-	if (s.enable_skills || s.enable_directory_read) && version == protocol_version_2026_07_28 {
+	if s.enable_skills && version == protocol_version_2026_07_28 {
 		// `extensions` only exists in the 2026-07-28 capabilities schema, and the
-		// Skills extension is specified against that revision.
+		// Skills extension is specified against that revision. Directory reads
+		// are a setting of the extension, so they are advertised only with it.
 		settings := if s.enable_directory_read { '{"directoryRead":true}' } else { '{}' }
 		parts << '"extensions":{"${skills_extension}":${settings}}'
 	}
@@ -3508,33 +3604,86 @@ fn build_sse_stream(events []LoggedEvent) string {
 	return chunks.join('')
 }
 
-// accept_modes describes which response Content-Types the client tolerates.
+// AcceptModes describes which response Content-Types the client tolerates.
+// A type is tolerated when its best matching q-value is above zero; the
+// q-values also decide which tolerated type is preferred.
 struct AcceptModes {
-	json bool
-	sse  bool
+	json   bool
+	sse    bool
+	json_q f64
+	sse_q  f64
+}
+
+// prefers_sse reports whether an SSE response should be chosen: SSE is
+// accepted, and it either is the only accepted type or has the higher q-value.
+fn (a AcceptModes) prefers_sse() bool {
+	return a.sse && (!a.json || a.sse_q > a.json_q)
+}
+
+// AcceptMatch keeps the q-value of the most specific Accept media range seen
+// for one supported media type. specificity is -1 until a range matches.
+struct AcceptMatch {
+mut:
+	specificity int = -1
+	q           f64
+}
+
+fn (mut m AcceptMatch) offer(specificity int, q f64) {
+	if specificity > m.specificity || (specificity == m.specificity && q > m.q) {
+		m.specificity = specificity
+		m.q = q
+	}
+}
+
+// accept_q returns the q-value of one media range, defaulting to 1.
+fn accept_q(params []string) f64 {
+	mut q := f64(1)
+	for param in params {
+		p := param.trim_space().to_lower()
+		if p.starts_with('q=') {
+			q = p[2..].trim_space().f64()
+		}
+	}
+	return q
 }
 
 // parse_accept extracts JSON/SSE acceptance from a comma-separated Accept header.
-// `*/*` and `application/*` / `text/*` wildcards count as accepting the matching type.
+// `*/*` and `application/*` / `text/*` wildcards match the corresponding type;
+// the most specific matching range decides its q-value, and q=0 refuses it.
 fn parse_accept(header http.Header) AcceptModes {
 	accept := header.get(.accept) or { '' }
 	if accept.trim_space() == '' {
 		return AcceptModes{
-			json: true
-			sse:  true
+			json:   true
+			sse:    true
+			json_q: 1
+			sse_q:  1
 		}
 	}
-	mut modes := AcceptModes{}
+	mut json_match := AcceptMatch{}
+	mut sse_match := AcceptMatch{}
 	for raw in accept.split(',') {
-		entry := raw.split(';')[0].trim_space().to_lower()
+		parts := raw.split(';')
+		entry := parts[0].trim_space().to_lower()
+		q := accept_q(parts[1..])
 		match entry {
-			'*/*', '' { modes = AcceptModes{true, true} }
-			'application/json', 'application/*' { modes = AcceptModes{true, modes.sse} }
-			'text/event-stream', 'text/*' { modes = AcceptModes{modes.json, true} }
+			'*/*', '' {
+				json_match.offer(0, q)
+				sse_match.offer(0, q)
+			}
+			'application/json' { json_match.offer(2, q) }
+			'application/*' { json_match.offer(1, q) }
+			'text/event-stream' { sse_match.offer(2, q) }
+			'text/*' { sse_match.offer(1, q) }
 			else {}
 		}
 	}
-	return modes
+	return AcceptModes{
+		json:   json_match.q > 0
+		sse:    sse_match.q > 0
+		json_q: json_match.q
+		sse_q:  sse_match.q
+	}
 }
 
 // origin_is_allowed enforces the spec MUST: validate Origin to prevent DNS rebinding.
@@ -3732,7 +3881,7 @@ pub fn (mut s Server) handle_http_request(req http.Request) http.Response {
 	if !dispatch_result.has_response {
 		return json_http_response(.accepted, '', '')
 	}
-	use_sse := accept.sse && !accept.json
+	use_sse := accept.prefers_sse()
 	mut body := ''
 	mut content_type := default_content_type
 	if use_sse {
@@ -3806,7 +3955,7 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	if mismatch := validate_stateless_headers(req, envelope) {
 		return error_http_response(.bad_request, mismatch)
 	}
-	if envelope.method == 'subscriptions/listen' && !(accept.sse && !accept.json) {
+	if envelope.method == 'subscriptions/listen' && !(accept.prefers_sse()) {
 		// An HTTP listen stream only exists as a finite SSE response.
 		return error_http_response(.not_acceptable, ResponseError{
 			code:    invalid_request.code
@@ -3827,7 +3976,7 @@ fn (mut s Server) handle_http_stateless(req http.Request, envelope MessageEnvelo
 	}
 	mut body := dispatch_result.response
 	mut content_type := default_content_type
-	if accept.sse && !accept.json {
+	if accept.prefers_sse() {
 		// The notifications of this request ride the same stream as its
 		// response; there is no session left to buffer them for later.
 		mut chunks := []string{cap: dispatch_result.events.len +

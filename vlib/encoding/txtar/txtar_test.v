@@ -90,6 +90,25 @@ fn test_parse_file() {
 	assert a.str() == simple_archive_content
 }
 
+fn test_unpack_rejects_unsafe_entry_paths() {
+	root := os.join_path(os.vtmp_dir(), 'txtar_unsafe_${os.getpid()}')
+	base := os.join_path(root, 'base')
+	os.mkdir_all(base)!
+	defer {
+		os.rmdir_all(root) or {}
+	}
+	unsafe_names := ['../escaped.txt', 'a/../b.txt', 'a//b.txt', '/absolute.txt', 'C:/drive.txt',
+		'C:drive.txt', 'a\\..\\b.txt']
+	for name in unsafe_names {
+		a := txtar.parse('-- ${name} --\ncontent\n')
+		assert a.files.len == 1
+		txtar.unpack(a, base) or { continue }
+		assert false, 'unpack accepted unsafe entry path "${name}"'
+	}
+	assert !os.exists(os.join_path(root, 'escaped.txt'))
+	assert !os.exists(os.join_path(base, 'b.txt'))
+}
+
 fn test_unpack_to_folder_then_pack_same_folder() {
 	dump(@LOCATION)
 	folder := os.join_path(os.vtmp_dir(), 'txtar_folder')
@@ -117,4 +136,37 @@ fn check_folder(folder string) {
 	assert os.is_file(os.join_path(folder, 'empty'))
 	assert os.is_file(os.join_path(folder, 'folder2/another.txt'))
 	assert os.is_file(os.join_path(folder, 'folder3/final.txt'))
+}
+
+fn test_parse_crlf_file_markers() {
+	a := txtar.parse('comment\r\n-- file --\r\ndata\r\n-- b.txt --\r\nmore\r\n')
+	assert a.comment == 'comment\r\n'
+	assert a.files.len == 2
+	assert a.files[0].path == 'file'
+	assert a.files[0].content == 'data\r\n'
+	assert a.files[1].path == 'b.txt'
+	assert a.files[1].content == 'more\r\n'
+}
+
+fn test_parse_crlf_marker_at_start_and_end() {
+	a := txtar.parse('-- first --\r\n-- last --\r\n')
+	assert a.comment == ''
+	assert a.files.len == 2
+	assert a.files[0].path == 'first'
+	assert a.files[0].content == ''
+	assert a.files[1].path == 'last'
+	assert a.files[1].content == ''
+}
+
+fn test_parse_lone_cr_does_not_end_a_marker() {
+	a := txtar.parse('-- first --\n-- last --\r')
+	assert a.files.len == 1
+	assert a.files[0].path == 'first'
+	assert a.files[0].content == '-- last --\r\n'
+}
+
+fn test_parse_cr_inside_marker_name_is_not_a_line_ending() {
+	a := txtar.parse('-- a\r --\n')
+	assert a.files.len == 1
+	assert a.files[0].path == 'a'
 }

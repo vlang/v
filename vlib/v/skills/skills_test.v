@@ -1,6 +1,7 @@
 module main
 
 import os
+import v.cmdexec
 import v.skills
 
 const test_root = os.join_path(os.vtmp_dir(), 'v_skills_test_${os.getpid()}')
@@ -731,23 +732,19 @@ fn test_every_bundled_skill_has_balanced_code_fences() {
 	}
 }
 
-// `v check-md` compiles every `v` fence it finds, and a skill's examples are
-// fragments: they have no `module main` and reference functions that do not exist.
-// They must therefore be marked `v ignore`, or `check-md` tries to build them.
-fn test_every_v_fence_in_a_bundled_skill_is_marked_ignore() {
+// SKILL.md is exempt from the repository Markdown pass because of its front matter.
+// Check the bodies separately so standalone examples must build and fragments need v ignore.
+fn test_bundled_skill_examples_pass_check_md() ! {
+	dir := os.join_path(test_root, 'examples')
+	os.mkdir_all(dir)!
+	defer { os.rmdir_all(dir) or {} }
 	for skill in skills.catalog(@VEXEROOT) {
-		content := os.read_file(os.join_path_single(skill.directory, 'SKILL.md')) or {
-			continue
-		}
+		content := os.read_file(os.join_path_single(skill.directory, 'SKILL.md'))!
 		_, body := split_front_matter(skills.strip_bom(content))
-		for line in body.split_into_lines() {
-			if !line.starts_with('```v') {
-				continue
-			}
-			assert line.trim_space() != '```v', '${skill.name}: this fence would be ' +
-				'compiled as an example, but a skill fragment does not build on its own'
-		}
+		os.write_file(os.join_path_single(dir, '${skill.name}.md'), body)!
 	}
+	result := cmdexec.run_with_timeout(@VEXE, ['check-md', '-silent', dir], 180_000)
+	assert result.exit_code == 0, result.output
 }
 
 fn test_every_bundled_reference_file_is_still_checked_by_check_md() {

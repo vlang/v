@@ -3,6 +3,7 @@
 // that can be found in the LICENSE file.
 module main
 
+import crypto.sha256
 import os
 import v.cmdexec
 import v.driver
@@ -14,6 +15,7 @@ const v_version = '0.5.3'
 const external_commands = [
 	'api',
 	'ast',
+	'audit',
 	'bin2v',
 	'bug',
 	'bug-report',
@@ -45,6 +47,7 @@ const external_commands = [
 	'missdoc',
 	'mod',
 	'new',
+	'orm',
 	'outdated',
 	'pbgen',
 	'quest',
@@ -111,6 +114,9 @@ fn main() {
 	os.setenv('VEXE', vexe, true)
 	os.setenv('VCHILD', 'true', true)
 	mut args := remove_obsolete_skip_unused_flag(merged_v_args())
+	command_index, command := find_command(args)
+	driver.maybe_delegate_to_vvmrc(vvmrc_command_target(args, command_index), compiler_option_requested(args,
+		'-v'))
 	if args.len == 0 {
 		run_external_tool(args, -1, 'repl')
 		return
@@ -119,7 +125,6 @@ fn main() {
 		return
 	}
 	compiler_args := compiler_args_before_program(args)
-	command_index, command := find_command(args)
 	// Tool arguments belong to the tool, including a completion query for the removed flag.
 	option_args := if command in external_commands || command == 'help' {
 		args[..command_index]
@@ -134,8 +139,8 @@ fn main() {
 	// Refuse the TinyCC and -prod combination before dispatch.
 	if command !in external_commands
 		&& command !in ['version', '-version', '--version', 'help', '-h', '--help', 'new', 'init',
-			'install', 'link', 'list', 'outdated', 'remove', 'registry', 'search', 'show', 'unlink',
-			'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
+			'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
+			'unlink', 'update', 'upgrade', 'vlib-docs', 'get', 'interpret']
 		&& pref.tcc_with_prod_requested(compiler_args) {
 		eprintln('tcc is not allowed with -prod')
 		exit(1)
@@ -161,8 +166,8 @@ fn main() {
 		return
 	}
 	if command in external_commands
-		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'remove',
-			'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+		|| command in ['new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit',
+			'remove', 'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 		if command == 'test' {
 			runs := project_test_runs(args, command_index)
 			if runs.len > 1 {
@@ -488,7 +493,7 @@ fn run_uncached_optional_compiler(vexe string, compiler_source string, name stri
 	build_args << ['-d', 'v_cached_tool', '-o', binary, compiler_source]
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(tool_build_environment(true))
+	build.set_environment(tool_build_environment(name, true))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -526,8 +531,8 @@ fn find_command(args []string) (int, string) {
 		}
 		if arg in external_commands
 			|| arg in ['version', '-version', '--version', 'help', '-h', '--help', 'get', 'interpret',
-				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'remove', 'registry',
-				'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
+				'new', 'init', 'generate', 'install', 'link', 'list', 'outdated', 'audit', 'remove',
+				'registry', 'search', 'show', 'unlink', 'update', 'upgrade', 'vlib-docs'] {
 			return i, arg
 		}
 		if !arg.starts_with('-') {
@@ -535,6 +540,86 @@ fn find_command(args []string) (int, string) {
 		}
 	}
 	return -1, ''
+}
+
+// vvmrc_unpinned_commands maintain or report on the running compiler and its module
+// store. They always run with the running compiler, even when a project pin is missing.
+const vvmrc_unpinned_commands = ['version', '-version', '--version', 'doctor', 'up', 'self', 'symlink',
+	'wipe-cache', 'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search',
+	'show', 'unlink', 'update', 'upgrade']
+
+// vvmrc_command_target finds a command's existing target, or the working directory.
+// Option values and program arguments must never become paths for project lookup.
+// An empty result means the command ignores project pins.
+fn vvmrc_command_target(args []string, command_index int) string {
+	command := if command_index >= 0 { args[command_index] } else { '' }
+	if command in vvmrc_unpinned_commands {
+		return ''
+	}
+	workdir := os.getwd()
+	if command in ['help', '-h', '--help', 'complete', 'env', 'mod'] {
+		return workdir
+	}
+	mut command_prefix_follows := command_index < 0 || command == 'watch'
+	mut option_value_follows := false
+	for i, arg in args {
+		if option_value_follows {
+			option_value_follows = false
+			continue
+		}
+		if i == command_index {
+			continue
+		}
+		// Inline and stdin sources are written to the working directory and compiled by a
+		// nested command, which applies the pin with the generated source as its target.
+		if is_inline_source_option(arg) || arg == '-' {
+			return ''
+		}
+		if arg in ['-prof', '-profile'] {
+			option_value_follows = profile_option_consumes_value(args, i)
+			continue
+		}
+		if vvmrc_option_consumes_value(command, arg, i > command_index && command_index >= 0) {
+			option_value_follows = true
+			continue
+		}
+		if arg.starts_with('-') {
+			continue
+		}
+		if command_prefix_follows {
+			if arg in ['run', 'crun'] {
+				command_prefix_follows = false
+				continue
+			}
+			if arg == 'build' {
+				continue
+			}
+		}
+		if os.exists(arg) {
+			return arg
+		}
+		// Stop at the first positional argument: later arguments may belong to a program.
+		return workdir
+	}
+	return workdir
+}
+
+fn vvmrc_option_consumes_value(command string, arg string, tool_option bool) bool {
+	if tool_option {
+		match command {
+			'doc' { return arg in ['-f', '-o', '-os', '-theme-dir'] }
+			'fmt' { return arg in ['-b', '-backend', '-path', '-worker'] }
+			'vet' { return false }
+			'watch' {
+				if arg in ['-a', '-add', '--add', '-i', '-ignore', '--ignore', '-o', '-only-watch',
+					'--only-watch', '-before', '--before', '-after', '--after'] {
+					return true
+				}
+			}
+			else {}
+		}
+	}
+	return arg == '-cf' || pref.option_may_consume_value(arg)
 }
 
 fn run_external_tool(args []string, command_index int, command string) {
@@ -551,8 +636,8 @@ fn run_external_tool(args []string, command_index int, command string) {
 		'new', 'init' {
 			'vcreate'
 		}
-		'install', 'link', 'list', 'outdated', 'remove', 'registry', 'search', 'show', 'unlink',
-		'update', 'upgrade', 'why', 'vendor' {
+		'install', 'link', 'list', 'outdated', 'audit', 'remove', 'registry', 'search', 'show',
+		'unlink', 'update', 'upgrade', 'why', 'vendor' {
 			'vpm'
 		}
 		'vlib-docs' {
@@ -638,48 +723,194 @@ fn find_external_tool_source(base string) ?string {
 	return none
 }
 
+// bundled_tool_binary accepts only a release formatter whose recorded source
+// files and module directory listings still match after extraction.
+fn bundled_tool_binary(vroot string, tool_name string, tool_source string, compiler string, build_args []string) ?string {
+	if tool_name != 'vfmt' || build_args.len != 0 || tool_cache_is_disabled()
+		|| ambient_build_variables.any(os.getenv(it) != '') {
+		return none
+	}
+	binary := os.join_path(vroot, 'cmd', 'tools', tool_name + tool_exe_suffix())
+	if !os.is_file(binary) || !os.is_executable(binary) {
+		return none
+	}
+	binary_time := os.file_last_mod_unix(binary)
+	if binary_time < last_modified(compiler) || binary_time < last_modified(tool_source) {
+		return none
+	}
+	lines := os.read_lines(os.join_path(vroot, 'cmd', 'tools', 'vfmt.sources')) or { return none }
+	if lines.len < 3 {
+		return none
+	}
+	// Reject legacy V-only lists and incomplete copies of the release manifest.
+	rows := lines[..lines.len - 1]
+	if lines.last() != 'end ${sha256.hexhash(rows.join('\n'))}' {
+		return none
+	}
+	mut found_source := false
+	mut found_gc := false
+	for line in rows {
+		parts := line.split_nth(' ', 3)
+		if parts.len != 3 || parts[2] == '' || os.is_abs_path(parts[2]) || '..' in parts[2].split('/') {
+			return none
+		}
+		path := os.join_path(vroot, parts[2])
+		match parts[0] {
+			'f' {
+				if tool_application_manifest_identity(path) != 'sha256:${parts[1]}' {
+					return none
+				}
+				if parts[2] == 'cmd/tools/vfmt.v' {
+					found_source = true
+				} else if parts[2] == 'thirdparty/libgc/gc.c' {
+					found_gc = true
+				}
+			}
+			'n' {
+				// A new native input can change the compiler's include search.
+				mut names := os.ls(path) or { return none }
+				names.sort()
+				if sha256.hexhash(names.join('\n')) != parts[1] {
+					return none
+				}
+			}
+			'd' {
+				if dir_stamp(path) != parts[1] {
+					return none
+				}
+			}
+			else { return none }
+		}
+	}
+	if !found_source || !found_gc {
+		return none
+	}
+	return binary
+}
+
 // launch_external_tool starts a `cmd/tools/` program, reusing the binary that was compiled
 // for a previous invocation whenever all of its sources are unchanged. Compiling a tool takes
 // seconds, while running one usually takes milliseconds, so tools that are invoked once per
-// file (`v fmt -verify`, `v vet`) are unusable without this.
+// file (`v fmt -verify`, `v vet`) are unusable without this. A tool bundled with a release
+// is used directly, since it was built for the very compiler that is launching it.
 fn launch_external_tool(vroot string, tool_name string, tool_source string, prefix_args []string, tool_args []string) {
-	compile_args := external_tool_compile_args(tool_name, prefix_args)
 	build_args := external_tool_build_args(tool_name, prefix_args)
+	if bundled := bundled_tool_binary(vroot, tool_name, tool_source, os.real_path(os.executable()), build_args) {
+		if tool_cache_is_verbose() {
+			eprintln('> using the bundled `${tool_name}` at `${bundled}`')
+		}
+		exec_cached_tool(bundled, tool_args)
+	}
+	compile_args := external_tool_compile_args(tool_name, prefix_args)
 	if !tool_cache_is_disabled() {
 		vexe := os.real_path(os.executable())
-		if entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) {
-			reason := tool_cache_stale_reason(entry)
-			if reason == '' {
-				if tool_cache_is_verbose() {
-					eprintln('> reusing the cached `${tool_name}` at `${entry.binary}`')
-				}
-				exec_cached_tool(entry.binary, tool_args)
-			}
-			// Install what the tool needs from outside vlib first: this can make a recorded
-			// `cannot import module` failure below stale, since it stamps the missing module.
-			install_external_tool_modules(tool_name, tool_source, compile_args)
-			if recorded := unbuildable_tool_failure(entry) {
-				// Rebuilding a tool that is already known to not compile would cost seconds on
-				// every single invocation, so report the recorded failure straight away instead.
-				eprintln(recorded.trim_space())
-				exit(1)
-			}
+		// A working plain build is reused before the production build is tried.
+		// A C-stage failure is deliberately not recorded as a source failure, so
+		// without this check a toolchain that consistently fails `-prod` would
+		// repeat that whole failing build on every invocation before reaching
+		// the plain binary it already has.
+		if plain := fresh_cached_tool_binary(vexe, vroot, tool_name, tool_source, build_args) {
 			if tool_cache_is_verbose() {
-				eprintln('> recompiling `${tool_name}`, because ${reason}')
+				eprintln('> reusing the cached `${tool_name}` at `${plain}`')
 			}
-			build_tool_binary(vexe, entry) or {
-				eprintln(err.msg().trim_space())
-				exit(1)
+			exec_cached_tool(plain, tool_args)
+		}
+		// A production binary runs every invocation faster for the cost of one
+		// slower build, so the cached build tries `-prod` first. Each variant
+		// has its own cache key, and a failed production build falls back to
+		// the plain one instead of failing the invocation.
+		if prod_args := prod_tool_build_args(tool_name, build_args) {
+			if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, prod_args, tool_args, true) {
+				return
 			}
-			exec_cached_tool(entry.binary, tool_args)
-		} else {
-			if tool_cache_is_verbose() {
-				eprintln('> running `${tool_name}` from source, because ${err.msg()}')
-			}
+		}
+		if run_cached_tool_entry(vexe, vroot, tool_name, tool_source, compile_args, build_args, tool_args, false) {
+			return
 		}
 	}
 	install_external_tool_modules(tool_name, tool_source, compile_args)
 	exit(run_uncached_external_tool(os.executable(), tool_name, tool_source, build_args, tool_args))
+}
+
+// prod_tool_build_args returns the build arguments with `-prod` appended, or
+// none when the launcher should use the requested build arguments directly.
+fn prod_tool_build_args(tool_name string, build_args []string) ?[]string {
+	// Replacing the compiler invalidates its tool cache key. The next self
+	// build would pay for optimizing the helper again before it can run.
+	if tool_name == 'vself' || '-prod' in build_args {
+		return none
+	}
+	mut prod_args := build_args.clone()
+	prod_args << '-prod'
+	if pref.tcc_with_prod_requested(prod_args) {
+		return none
+	}
+	return prod_args
+}
+
+// fresh_cached_tool_binary returns a plain cache binary whose recorded inputs
+// still match, or none when that entry has to be built or rebuilt. Keeping the
+// lookup separate from run_cached_tool_entry lets the launcher reuse a working
+// fallback before attempting a production build that may fail again.
+fn fresh_cached_tool_binary(vexe string, vroot string, tool_name string, tool_source string, build_args []string) ?string {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+		return none
+	}
+	if tool_cache_stale_reason(entry) != '' {
+		return none
+	}
+	return entry.binary
+}
+
+// run_cached_tool_entry serves one cache entry: it reuses the binary when
+// fresh, else installs the tool's external modules, refuses a recorded
+// failure, builds, and execs. It never returns on success, since exec replaces
+// the process. False means the caller should try another entry: no usable
+// cache slot, a recorded failure, or a failed build. A failed production
+// build is one such case: the caller falls back to the plain entry.
+fn run_cached_tool_entry(vexe string, vroot string, tool_name string, tool_source string, compile_args []string, build_args []string, tool_args []string, is_prod_fallback bool) bool {
+	entry := tool_cache_entry(vexe, vroot, tool_name, tool_source, build_args) or {
+		if tool_cache_is_verbose() {
+			eprintln('> running `${tool_name}` from source, because ${err.msg()}')
+		}
+		return false
+	}
+	reason := tool_cache_stale_reason(entry)
+	if reason == '' {
+		if tool_cache_is_verbose() {
+			eprintln('> reusing the cached `${tool_name}` at `${entry.binary}`')
+		}
+		exec_cached_tool(entry.binary, tool_args)
+	}
+	// Install what the tool needs from outside vlib first: this can make a recorded
+	// `cannot import module` failure below stale, since it stamps the missing module.
+	install_external_tool_modules(tool_name, tool_source, compile_args)
+	if recorded := unbuildable_tool_failure(entry) {
+		if is_prod_fallback {
+			// A production build already known to fail for these sources is
+			// not an error: the plain build below may still succeed.
+			return false
+		}
+		// Rebuilding a tool that is already known to not compile would cost seconds on
+		// every single invocation, so report the recorded failure straight away instead.
+		eprintln(recorded.trim_space())
+		exit(1)
+	}
+	if tool_cache_is_verbose() {
+		eprintln('> recompiling `${tool_name}`, because ${reason}')
+	}
+	build_tool_binary(vexe, entry) or {
+		if is_prod_fallback {
+			if tool_cache_is_verbose() {
+				eprintln('> production build of `${tool_name}` failed, falling back: ${err.msg().trim_space()}')
+			}
+			return false
+		}
+		eprintln(err.msg().trim_space())
+		exit(1)
+	}
+	exec_cached_tool(entry.binary, tool_args)
+	return true
 }
 
 // run_uncached_external_tool keeps directory inputs from publishing a shared executable
@@ -694,13 +925,12 @@ fn run_uncached_external_tool(vexe string, tool_name string, tool_source string,
 	binary := os.join_path(stage_dir, '${tool_name}${tool_exe_suffix()}')
 	mut build_args := compiler_build_args.clone()
 	build_args << ['-d', 'v_cached_tool', '-o', binary, tool_source]
-	mut environment := os.environ()
-	// The prefix already includes VFLAGS. Keep the original environment for the tool,
-	// but do not prepend the flags twice or retry its build with another compiler.
-	environment['VFLAGS'] = ''
+	// The prefix already includes VFLAGS. Build with tool_build_environment, which clears
+	// it (and VCOVDIR for the test runners), so the flags are not prepended twice, and do
+	// not retry the build with another compiler.
 	mut build := os.new_process(vexe)
 	build.set_args(build_args)
-	build.set_environment(environment)
+	build.set_environment(tool_build_environment(tool_name, false))
 	build.wait()
 	build_code := build.code
 	build.close()
@@ -761,6 +991,9 @@ fn external_tool_compile_args(tool_name string, prefix_args []string) []string {
 		// vfmt reads `-path` from VFLAGS itself, to find the modules a file imports.
 		// Building it with them only made a new build of the tool for every `-path`.
 		compile_args = external_tool_args_without_path(compile_args)
+	}
+	if tool_name in tools_built_without_coverage {
+		compile_args = external_tool_args_without_coverage(compile_args)
 	}
 	if tool_name in ['vself', 'vup', 'vdoctor', 'vsymlink'] {
 		compile_args = external_tool_args_without_gc(compile_args)
@@ -830,12 +1063,22 @@ fn external_tool_args_without_target(args []string) []string {
 
 // external_tool_args_without_path removes `-path` and its value.
 fn external_tool_args_without_path(args []string) []string {
+	return external_tool_args_without_options(args, ['-path'])
+}
+
+// external_tool_args_without_coverage removes `-coverage` or `-cov` and its folder.
+fn external_tool_args_without_coverage(args []string) []string {
+	return external_tool_args_without_options(args, ['-coverage', '-cov'])
+}
+
+// external_tool_args_without_options removes each of `options` and the value after it.
+fn external_tool_args_without_options(args []string, options []string) []string {
 	mut result := []string{cap: args.len}
-	mut skip_path_value := false
+	mut skip_option_value := false
 	mut value_follows := false
 	for i, arg in args {
-		if skip_path_value {
-			skip_path_value = false
+		if skip_option_value {
+			skip_option_value = false
 			continue
 		}
 		if value_follows {
@@ -843,8 +1086,8 @@ fn external_tool_args_without_path(args []string) []string {
 			value_follows = false
 			continue
 		}
-		if arg == '-path' {
-			skip_path_value = true
+		if arg in options {
+			skip_option_value = true
 			continue
 		}
 		result << arg

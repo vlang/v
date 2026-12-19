@@ -58,13 +58,13 @@ fn test_clang_builds_get_the_manifest() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang')!
+	root := manifest_test_root('v_long_path_manifest_clang')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
 	src := os.join_path(@VEXEROOT, 'examples', 'hello_world.v')
 	exe := os.join_path(root, 'hello_clang.exe')
-	// `-parallel-cc` links in `compile_v3_parallel_c`, the others in the driver's own command.
+	// `-parallel-cc` links in `compile_v_parallel_c`, the others in the driver's own command.
 	for flags in [[]string{}, []string{}, ['-nocache'], ['-g'], ['-parallel-cc'],
 		['-parallel-cc', '-nocache']] {
 		os.rm('${exe}.manifest') or {}
@@ -87,7 +87,7 @@ fn test_clang_build_removes_the_sidecar_of_an_earlier_build() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_sidecar')!
+	root := manifest_test_root('v_long_path_manifest_clang_sidecar')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -114,7 +114,7 @@ fn test_clang_icon_build_embeds_the_icon_and_the_manifest() ! {
 		eprintln('skipped: no MinGW clang')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_icon')!
+	root := manifest_test_root('v_long_path_manifest_clang_icon')!
 	defer {
 		os.rmdir_all(root) or {}
 	}
@@ -145,7 +145,7 @@ fn test_clang_builds_through_gnu_ld_keep_the_sidecar() ! {
 		eprintln('skipped: no MinGW clang, or no GNU ld')
 		return
 	}
-	root := manifest_test_root('v3_long_path_manifest_clang_gnu_ld')!
+	root := manifest_test_root('v_long_path_manifest_clang_gnu_ld')!
 	defer {
 		os.rmdir_all(root) or {}
 	}

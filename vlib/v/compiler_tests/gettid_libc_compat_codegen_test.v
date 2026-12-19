@@ -12,7 +12,7 @@ fn test_v_gettid_uses_declared_libc_compat_helper() {
 	$if !linux {
 		return
 	}
-	workspace := os.join_path(os.vtmp_dir(), 'v3_gettid_compat_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_gettid_compat_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
 	src := os.join_path(workspace, 'main.v')
@@ -31,7 +31,7 @@ fn main() {
 	assert compile.exit_code == 0, compile.output
 	assert !compile.output.contains('implicit declaration'), compile.output
 	generated := os.read_file(bin + '.c') or { panic(err) }
-	assert generated.contains('static inline u32 v3_gettid(void)'), generated
+	assert generated.contains('static inline u32 v_runtime_gettid(void)'), generated
 	assert generated.contains('#elif defined(__arm__)'), generated
 	assert generated.contains('#elif defined(__riscv) && __riscv_xlen == 64'), generated
 	assert generated.contains('#elif defined(__loongarch_lp64)'), generated
@@ -52,7 +52,7 @@ fn test_v_gettid_with_explicit_c_syscall_keeps_one_syscall_decl() {
 	$if !linux {
 		return
 	}
-	workspace := os.join_path(os.vtmp_dir(), 'v3_gettid_explicit_syscall_${tempname.unique_token()}')
+	workspace := os.join_path(os.vtmp_dir(), 'v_gettid_explicit_syscall_${tempname.unique_token()}')
 	os.mkdir(workspace)!
 	defer { os.rmdir_all(workspace) or {} }
 	src := os.join_path(workspace, 'main.v')
@@ -74,7 +74,7 @@ fn main() {
 	assert compile.exit_code == 0, compile.output
 	generated := os.read_file(bin + '.c') or { panic(err) }
 	assert generated.contains('i32 syscall(i32 number, ...);'), generated
-	assert generated.contains('static inline u32 v3_gettid(void)'), generated
+	assert generated.contains('static inline u32 v_runtime_gettid(void)'), generated
 	assert generated.contains('syscall(SYS_gettid)'), generated
 	assert !generated.contains('long syscall(long number, ...);'), generated
 	run := os.exec([bin])

@@ -364,3 +364,19 @@ fn short_module_name(name string) string {
 fn highlight_suggestion(message string) string {
 	return ansi.bright_blue_stderr(message)
 }
+
+// embed_pattern_prefix returns the literal path before the first wildcard
+// element of an `$embed_dir`/`$embed_files` pattern, using `/` as separator.
+// The parser and the module cache both use it, so they agree on which
+// directory a pattern reads.
+pub fn embed_pattern_prefix(pattern string) string {
+	parts := pattern.replace('\\', '/').split('/')
+	for i, part in parts {
+		for c in part {
+			if c in [`*`, `?`, `[`] {
+				return parts[..i].join('/')
+			}
+		}
+	}
+	return parts.join('/')
+}

@@ -9,7 +9,7 @@ import v.pref
 // per call. Two files declaring the same bare name must each see only their
 // own declaration, and a forked parallel worker must share the index.
 fn test_bare_fn_names_are_indexed_per_file_and_shared_with_workers() {
-	root := os.join_path(os.vtmp_dir(), 'v3_file_bare_fn_names_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_file_bare_fn_names_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	first := os.join_path(root, 'first.v')
@@ -47,7 +47,7 @@ fn test_bare_fn_names_are_indexed_per_file_and_shared_with_workers() {
 }
 
 fn test_bare_fn_index_matches_a_top_level_walk() {
-	root := os.join_path(os.vtmp_dir(), 'v3_file_bare_fn_walk_${os.getpid()}')
+	root := os.join_path(os.vtmp_dir(), 'v_file_bare_fn_walk_${os.getpid()}')
 	os.mkdir_all(root)!
 	defer { os.rmdir_all(root) or {} }
 	path := os.join_path(root, 'walk.v')

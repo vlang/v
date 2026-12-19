@@ -2,7 +2,7 @@ import os
 import v.tempname
 
 fn veb_ctx_test_dir(name string) !string {
-	root := os.join_path(os.vtmp_dir(), 'v3_veb_ctx_${name}_${tempname.unique_token()}')
+	root := os.join_path(os.vtmp_dir(), 'v_veb_ctx_${name}_${tempname.unique_token()}')
 	os.mkdir(root)!
 	return root
 }
@@ -49,9 +49,9 @@ fn main() {
 	_ := app.index()
 }
 '
-	src_file := os.join_path(root, 'v3_veb_ctx.v')
+	src_file := os.join_path(root, 'v_veb_ctx.v')
 	os.write_file(src_file, src) or { panic(err) }
-	c_out := os.join_path(root, 'v3_veb_ctx.c')
+	c_out := os.join_path(root, 'v_veb_ctx.c')
 	compile := os.exec([@VEXE, '-no-memory-limit', src_file, '-o', '${c_out}'])
 	assert compile.exit_code == 0, compile.output
 	c_code := os.read_file(c_out) or { '' }
@@ -199,15 +199,15 @@ fn main() {
 	veb.run_at[App, Context](mut app, port: 0) or { panic(err) }
 }
 '
-	src_file := os.join_path(root, 'v3_veb_complete_context_receiver.v')
+	src_file := os.join_path(root, 'v_veb_complete_context_receiver.v')
 	os.write_file(src_file, src) or { panic(err) }
-	bin_out := os.join_path(root, 'v3_veb_complete_context_receiver')
+	bin_out := os.join_path(root, 'v_veb_complete_context_receiver')
 	compile := os.exec([@VEXE, '-no-memory-limit', '-b', 'c', src_file, '-o', bin_out])
 	assert compile.exit_code == 0, compile.output
 	c_code := os.read_file(bin_out + '.c') or { panic(err) }
 	assert c_code.contains('Context__before_request(user_context)'), c_code
 	assert !c_code.contains('Context__before_request(&user_context->veb__Context)'), c_code
-	assert c_code.contains('AnonStruct_v3_inferred_'), c_code
+	assert c_code.contains('AnonStruct_inferred_'), c_code
 	assert !c_code.contains('v_struct'), c_code
 }
 
@@ -320,9 +320,9 @@ fn main() {
 	check_interface_arg()
 }
 '
-	src_file := os.join_path(root, 'v3_veb_reflected_context_arguments.v')
+	src_file := os.join_path(root, 'v_veb_reflected_context_arguments.v')
 	os.write_file(src_file, src) or { panic(err) }
-	bin_out := os.join_path(root, 'v3_veb_reflected_context_arguments')
+	bin_out := os.join_path(root, 'v_veb_reflected_context_arguments')
 	compile := os.exec([@VEXE, '-no-memory-limit', '-b', 'c', src_file, '-o', bin_out])
 	assert compile.exit_code == 0, compile.output
 	run := os.exec([bin_out])
@@ -390,9 +390,9 @@ fn main() {
 	veb.run[CustomApp, Context](mut app, 8080)
 }
 '
-	src_file := os.join_path(root, 'v3_veb_context_receivers.v')
+	src_file := os.join_path(root, 'v_veb_context_receivers.v')
 	os.write_file(src_file, src) or { panic(err) }
-	c_out := os.join_path(root, 'v3_veb_context_receivers.c')
+	c_out := os.join_path(root, 'v_veb_context_receivers.c')
 	compile := os.exec([@VEXE, '-no-memory-limit', '-nocache', src_file, '-o', '${c_out}'])
 	assert compile.exit_code == 0, compile.output
 	c_code := os.read_file(c_out) or { '' }

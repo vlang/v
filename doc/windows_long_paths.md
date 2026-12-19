@@ -88,8 +88,15 @@ is past `MAX_PATH`. When the C build directory next to the output (also the one 
 `-b fastc`), or the TinyCC preflight directory under the temporary folder, would be 240
 characters or longer, V uses a short name
 for it under `%LOCALAPPDATA%\v3cc`, which only the user can write to. That per-build directory
-is removed after the build; the `v3cc` folder itself stays. Shorter directories keep their
-usual place, and other operating systems never move them.
+is removed after the build; the `v3cc` folder itself stays. Other operating systems keep their
+usual build directories.
+
+V links a Windows DLL under its own filename so programs import it by the correct name.
+On Windows, a shorter directory also moves if the DLL path reaches `MAX_PATH` and fits
+under the short root. If neither staging path fits, V can link a new DLL directly
+at its final path. A failed link can leave a partial new file. V always stages a
+replacement to protect the existing DLL. If the required path reaches `MAX_PATH`,
+TinyCC stops before linking. Use a shorter path or a long-path-aware compiler.
 
 The C build directory stays where it is when a C or linker flag holds a relative path that
 leaves it, such as `-L../libs`, since such a path names a file beside the output.
