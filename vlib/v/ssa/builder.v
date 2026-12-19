@@ -156,6 +156,8 @@ mut:
 	defer_body_enabled       map[flat.NodeId]bool
 	defer_registrations      []flat.NodeId
 	defer_scope_markers      []int
+	panic_cleanup_block      int
+	defer_emission_depth     int
 	pending_loop_label       string
 	loop_targets             []LoopTargets
 	top_level_main           bool
@@ -1806,6 +1808,7 @@ fn (mut b Builder) register_globals() {
 	b.ensure_runtime_global('g_main_argc', b.i64_type)
 	b.ensure_runtime_global('g_main_argv',
 		b.m.type_store.get_ptr(b.m.type_store.get_ptr(b.i8_type)))
+	b.register_panic_globals()
 }
 
 fn (mut b Builder) initialize_global(index int, id flat.NodeId) {
@@ -4873,6 +4876,16 @@ fn (mut b Builder) generate_print_body(func_id int, fd_value string, newline boo
 fn (mut b Builder) generate_panic_body(func_id int) {
 	entry := b.m.add_block(func_id, 'entry')
 	message := b.func_add_argument(func_id, b.str_type, 'message')
+	if b.panic_recovery_enabled() {
+		// Record the panic; the call-site check unwinds it.
+		active_addr := b.panic_active_addr()
+		one := b.m.get_or_add_const(b.i1_type, '1')
+		b.block_instr2(.store, entry, b.void_type, one, active_addr)
+		msg_addr := b.panic_message_addr()
+		b.block_instr2(.store, entry, b.void_type, message, msg_addr)
+		b.block_instr0(.ret, entry, b.void_type)
+		return
+	}
 	if eprintln_id := b.runtime_fn_lookup('eprintln') {
 		fn_ref := b.m.add_value(.func_ref, b.void_type, 'eprintln', eprintln_id)
 		b.block_instr2(.call, entry, b.void_type, fn_ref, message)
@@ -10106,6 +10119,8 @@ fn (mut b Builder) reset_function_state() {
 	b.defer_body_enabled.clear()
 	b.defer_registrations.clear()
 	b.defer_scope_markers.clear()
+	b.panic_cleanup_block = no_panic_cleanup_block
+	b.defer_emission_depth = 0
 	b.pending_loop_label = ''
 	b.loop_targets.clear()
 	template := b.module_var_template()
@@ -16525,6 +16540,9 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 	if !is_c_call && fn_node.kind == .ident && b.is_local_function_value(id, fn_node_id) {
 		return b.build_indirect_call(id, node, fn_node_id)
 	}
+	if !is_c_call && b.panic_recovery_enabled() && resolved_name in ['recover', 'builtin.recover'] {
+		return b.build_recover_value(b.option_type_id(flat.source_type_id('string'), false))
+	}
 
 	mut fn_idx := 0
 	runtime_call := !is_c_call && node.pos == token.Pos{} && resolved_name in b.runtime_fn_ids
@@ -16762,6 +16780,7 @@ fn (mut b Builder) build_call(id flat.NodeId, node flat.Node) ValueID {
 		args = b.fix_native_map_callback_args(node, mut args)
 	}
 	result := b.m.add_instr(.call, b.cur_block, ret_type, args)
+	b.emit_panic_check()
 	if b.call_never_returns(id, resolved_name, is_c_call) {
 		b.emit0(.unreachable, b.void_type)
 	}
