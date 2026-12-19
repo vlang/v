@@ -3485,9 +3485,10 @@ fn c_compiler_target_args(target pref.Target, c_compiler string, compiler_explic
 		return ['-target', 'x86_64-linux-gnu', '-isystem',
 			os.join_path(linux_cross_sysroot, 'include')]
 	}
-	if host.os == 'linux' && host.arch == 'amd64' && target.os == 'linux'
+	if !compiler_explicit && host.os == 'linux' && host.arch == 'amd64' && target.os == 'linux'
 		&& target.arch == 'x86' {
-		// A 64-bit gcc/clang needs -m32 to produce 32-bit objects and links.
+		// The default 64-bit gcc/clang needs -m32 to produce 32-bit objects and links.
+		// An explicitly selected compiler may already target i386 by itself.
 		return ['-m32']
 	}
 	// emcc encodes its wasm target itself, whether it was named explicitly or
