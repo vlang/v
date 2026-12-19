@@ -660,10 +660,12 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ NodeId, sourc
 		display := t.interface_as_display_type(impl)
 		cond := t.make_infix(.eq, source_typ, t.make_int_literal(type_id))
 		named := t.make_assign(t.make_ident(message), t.make_string_literal('as cast: cannot cast `${display}` to `${target}`'))
-		panic_body << t.make_if(cond, t.make_block([named]), t.make_empty())
+		panic_body << t.make_if_with_skip_ownership_drops(cond, t.make_block_skip_scope_drops([named]),
+			t.make_empty())
 	}
 	panic_body << t.make_expr_stmt(t.make_call('panic', [t.make_ident(message)]))
-	if matching.len == 0 { return t.make_block(panic_body) }
+	// The checker did not see these blocks, so they must not take the drops of a source scope.
+	if matching.len == 0 { return t.make_block_skip_scope_drops(panic_body) }
 	mut mismatch := flat.empty_node
 	mut compared := map[int]bool{}
 	for mapping in matching {
@@ -676,7 +678,8 @@ fn (mut t Transformer) make_interface_as_mismatch_panic(source_typ NodeId, sourc
 			t.make_infix(.logical_and, mismatch, not_mapped)
 		}
 	}
-	return t.make_if(mismatch, t.make_block(panic_body), t.make_empty())
+	return t.make_if_with_skip_ownership_drops(mismatch, t.make_block_skip_scope_drops(panic_body),
+		t.make_empty())
 }
 
 // make_interface_as_concrete_mismatch_panic makes the statement that panics when the dynamic
