@@ -184,3 +184,253 @@ fn test_values_that_become_unmodeled_escape() ! {
 		assert !results.contains(.proved), label
 	}
 }
+
+// Programs from a soundness audit. Every assertion fails at run time.
+const audit_cases = {
+	'pointer kept by C, written by a later call': 'fn C.keep(p voidptr)
+fn C.poke()
+fn check() {
+	mut x := 0
+	C.keep(voidptr(&x))
+	x = 0
+	C.poke()
+	assert x == 0
+}
+'
+	'kept pointer written by a field method':     'fn C.keep(p voidptr)
+fn C.poke()
+struct Timer {
+mut:
+	ticks int
+}
+struct Box {
+mut:
+	timer Timer
+	k     int
+}
+fn (mut t Timer) stop() {
+	C.poke()
+	t.ticks = 0
+}
+fn check() {
+	mut b := Box{}
+	C.keep(voidptr(&b.k))
+	b.k = 0
+	b.timer.stop()
+	assert b.k == 0
+}
+'
+	'pointer stored by a checked method':         'struct Timer {
+mut:
+	owner voidptr
+}
+struct Box {
+mut:
+	timer Timer
+	k     int
+}
+fn (mut b Box) init() {
+	b.timer = Timer{
+		owner: voidptr(&b.k)
+	}
+}
+fn (mut t Timer) stop() {
+	unsafe {
+		mut p := &int(t.owner)
+		*p = 9
+	}
+}
+fn check() {
+	mut b := Box{}
+	b.init()
+	b.k = 0
+	b.timer.stop()
+	assert b.k == 0
+}
+'
+	'mut argument escaping in a checked callee':  'fn C.keep(p voidptr)
+fn C.poke_p(q voidptr)
+struct Foo {
+mut:
+	n int
+}
+fn reg(mut q Foo) {
+	C.keep(voidptr(&q.n))
+}
+fn check() {
+	mut x := Foo{}
+	reg(mut x)
+	x.n = 0
+	h := voidptr(0)
+	C.poke_p(h)
+	assert x.n == 0
+}
+'
+	'array stored by a checked callee':           'struct S {
+mut:
+	items []int
+	n     int
+}
+fn wrap(a []int) S {
+	return S{
+		items: a
+	}
+}
+fn poke(items []int) {
+	mut h := S{
+		items: items
+	}
+	h.items[0] = 9
+}
+fn check() {
+	a := [3, 2, 1]
+	s := wrap(a)
+	poke(s.items)
+	assert a[0] == 3
+}
+'
+	'map stored in an unmodeled field':           'struct S {
+mut:
+	m map[string]int
+}
+fn put(m map[string]int) {
+	mut h := S{
+		m: m
+	}
+	h.m["a"] = 9
+}
+fn check() {
+	m := {
+		"a": 1
+	}
+	s := S{
+		m: m
+	}
+	put(s.m)
+	assert m["a"] == 1
+}
+'
+	'string result sharing a mutable array':      'fn C.view(b []u8) string
+fn check() {
+	mut buf := [u8(97), 98, 99]
+	s := C.view(buf)
+	if s.len != 3 {
+		return
+	}
+	first := s[1]
+	buf[1] = first + 1
+	assert s[1] == first
+}
+'
+	'string result of a checked view':            'fn C.tos(p &u8, n int) string
+fn view(b []u8) string {
+	return C.tos(&b[0], b.len)
+}
+fn check() {
+	mut buf := [u8(97), 98, 99]
+	s := view(buf)
+	if s.len != 3 {
+		return
+	}
+	first := s[1]
+	buf[1] = first + 1
+	assert s[1] == first
+}
+'
+	'generic field named like an alias':          'type T = u8
+struct Box[T] {
+	x T
+}
+fn check(p &Box[i64]) {
+	v := p.x
+	assert v <= 255
+}
+'
+	'array result sharing an unmodeled field':    'struct S {
+mut:
+	items []int
+}
+fn (s S) view() []int {
+	return s.items
+}
+fn poke(items []int) {
+	mut h := S{
+		items: items
+	}
+	h.items[0] = 9
+}
+fn check(s S) {
+	v := s.view()
+	if v.len == 0 {
+		return
+	}
+	x := v[0]
+	poke(s.items)
+	assert v[0] == x
+}
+'
+}
+
+fn test_audited_programs_are_never_proved() ! {
+	config := opaque_reads_config() or { return }
+	for label, source in audit_cases {
+		program := generate_partial('audit.c.v', source, 64)!
+		for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+			assert check(goal, config)!.status != .proved, '${label}: ${goal.description}'
+		}
+	}
+}
+
+fn test_generic_arguments_from_other_modules_keep_the_struct_module() ! {
+	config := opaque_reads_config() or { return }
+	program := generate_sources([
+		SourceFile{
+			file:          'beta/beta.v'
+			module_name:   'beta'
+			is_dependency: true
+			source:        'module beta
+pub struct Foo {
+pub:
+	y int
+}
+'
+		},
+		SourceFile{
+			file:        'alpha/alpha.v'
+			module_name: 'alpha'
+			imports:     {
+				'beta': 'beta'
+			}
+			source:      'module alpha
+import beta
+pub struct Box[T] {
+pub:
+	x i64
+	t T
+}
+pub fn get(p &Box[beta.Foo]) {
+	v := p.x
+	assert v <= 255
+}
+'
+		},
+		SourceFile{
+			file:        'main.v'
+			module_name: 'main'
+			imports:     {
+				'alpha': 'alpha'
+			}
+			source:      'import alpha
+struct Box {
+	x u8
+}
+fn run() {
+	_ := Box{}
+}
+'
+		},
+	], 64)!
+	for goal in program.obligations.filter(it.description.starts_with('assertion')) {
+		assert check(goal, config)!.status != .proved, goal.description
+	}
+}

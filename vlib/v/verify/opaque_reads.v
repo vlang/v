@@ -81,7 +81,10 @@ fn (g &Generator) opaque_field(owner Value, name string) ?OpaqueField {
 			type_name: type_key(module_name, text)
 		}
 		if g.enum_key(field, text) != '' { return opaque }
-		// A generic parameter such as `T` does not resolve, so it stays opaque.
+		// A generic parameter such as `T` stays unmodeled, even when a type of
+		// the same name exists.
+		generics := g.a.node(id).generic_params()
+		if generics.len > 0 && type_names(text).any(it in generics) { return opaque }
 		typ := g.scalar(field, text) or { return opaque }
 		if typ.is_integer() || typ == .boolean || typ.is_float() {
 			return OpaqueField{
@@ -205,6 +208,10 @@ fn (mut g Generator) forget_value(id flat.NodeId, mut state State) ! {
 		}
 	}
 	value := g.expression(id, mut state)!
+	if value.typ in [.dictionary, .channel, .worker] {
+		// Local maps and handles cannot be refreshed after unseen writes.
+		return g.failure(node, 'a map or handle cannot become an unmodeled value')
+	}
 	if value.typ == .reference {
 		g.escaped[value.target] = true
 	}
@@ -238,4 +245,40 @@ fn (mut g Generator) unmodeled_cast_value(node &flat.Node, mut state State) !Val
 		typ:       .opaque
 		type_name: type_key(g.modules[file], node.value_text())
 	}
+}
+
+// raw_pointer translates `s.str` of a string or `a.data` of an array: an
+// unmodeled pointer to its bytes. Unmodeled code can write through it, so the
+// local that holds the bytes escapes, and so does every array sharing them.
+fn (mut g Generator) raw_pointer(node &flat.Node, value Value, state State) Value {
+	if root := g.address_root(g.a.child(node, 0)) {
+		g.escaped[root] = true
+	}
+	if value.typ == .array && value.fixed_length < 0 {
+		for name, binding in state.bindings {
+			if binding.value.typ == .array && binding.value.term == value.term {
+				g.escaped[name] = true
+			}
+		}
+	}
+	return Value{
+		typ:       .opaque
+		type_name: if value.typ == .text { 'u8' } else { 'voidptr' }
+	}
+}
+
+// type_names splits a type such as `map[K]&Node[V]` into its names.
+fn type_names(text string) []string {
+	mut names := []string{}
+	mut start := -1
+	for i, c in text {
+		if c.is_letter() || c.is_digit() || c == `_` || c == `.` {
+			if start < 0 { start = i }
+		} else if start >= 0 {
+			names << text[start..i]
+			start = -1
+		}
+	}
+	if start >= 0 { names << text[start..] }
+	return names
 }

@@ -60,7 +60,13 @@ fn merge_signature(name string, previous Signature, current Signature) Signature
 // `Foo` in module `m` is `m.Foo`; builtin and qualified names stay as written.
 fn type_key(module_name string, text string) string {
 	name := text.trim_left('&')
-	if name == '' || name.contains('.') || module_name in ['', 'main', 'builtin'] {
+	// `Box[beta.Foo]` is still the local `Box`; only the base name decides.
+	base := if name.starts_with('[') || name.starts_with('map[') {
+		name
+	} else {
+		name.all_before('[')
+	}
+	if name == '' || base.contains('.') || module_name in ['', 'main', 'builtin'] {
 		return name
 	}
 	return '${module_name}.${name}'
@@ -133,12 +139,32 @@ fn function_signature(a &flat.FlatAst, node &flat.Node) ?Signature {
 fn (g &Generator) check_array_result_sharing(node &flat.Node, argument_ids []flat.NodeId, state State) ! {
 	for id in argument_ids {
 		argument := g.a.node(id)
-		if argument.kind != .ident || argument.children_count != 0 { continue }
-		binding := state.bindings[argument.value] or { continue }
-		if binding.is_mut && binding.value.typ == .array && binding.value.fixed_length < 0 {
-			return g.failure(node, 'an array result can share storage with the mutable array `${argument.value}`')
+		// `a`, `&a[0]` or `s.items` can point into a mutable local.
+		operand := if argument.kind == .prefix && argument.op == .amp && argument.children_count == 1 {
+			g.a.child(argument, 0)
+		} else {
+			id
+		}
+		root := g.address_root(operand) or { continue }
+		binding := state.bindings[root] or { continue }
+		if binding.is_mut && ((binding.value.typ == .array && binding.value.fixed_length < 0)
+			|| (binding.value.typ == .record && operand != id)) {
+			return g.failure(node, 'an array or string result can share storage with the mutable `${root}`')
 		}
 	}
+}
+
+// share_result records that an array or string result of a call can share
+// memory with its arguments or with escaped locals. Later unseen calls give it
+// fresh values, but direct writes to a mutable escaped local would not, so
+// such locals rule the call out.
+fn (mut g Generator) share_result(node &flat.Node, result Value, state State) ! {
+	for name, binding in state.bindings {
+		if g.escaped[name] && binding.is_mut && binding.value.typ in [.array, .record] {
+			return g.failure(node, 'an array or string result can share storage with the mutable escaped `${name}`')
+		}
+	}
+	if result.term != '' { g.escaped_terms[result.term] = true }
 }
 
 fn (g &Generator) can_abstract(name string) bool {
@@ -162,9 +188,11 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 	if signature.ambiguous || signature.parameters.len != argument_ids.len {
 		return g.failure(node, 'call to `${name}` cannot be abstracted')
 	}
-	if signature.result.starts_with('[]') {
+	shared_result := signature.result.starts_with('[]') || signature.result == 'string'
+	if shared_result {
 		g.check_array_result_sharing(node, argument_ids, state)!
 	}
+	g.current_calls_unseen = true
 	mut changed := []string{}
 	// Writes through an element address or a shared array buffer keep the
 	// array's length; `&a` exposes the array header itself.
@@ -305,6 +333,10 @@ fn (mut g Generator) abstract_call_with(node &flat.Node, name string, signature 
 		Value{ typ: .opaque }
 	} else {
 		g.abstract_value(node, name, signature.result, mut state)!
+	}
+	if shared_result && (receives_opaque || writes_references || changed.len > 0
+		|| changed_fields.len > 0) {
+		g.share_result(node, result, state)!
 	}
 	g.havoc_written(node, changed, keep_length, receives_opaque, writes_references, mut state)!
 	for field in changed_fields {
@@ -628,6 +660,19 @@ fn (g &Generator) escaped_header(name string) bool {
 fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_length map[string]bool, receives_opaque bool, writes_references bool, mut state State) ! {
 	mut changed := written.clone()
 	mut keep := keep_length.clone()
+	// Unseen code can write through a pointer that an earlier call kept, so
+	// every escaped local, and every result that shares its memory, is
+	// exposed to every unseen call.
+	for binding_name, binding in state.bindings {
+		if (g.escaped[binding_name] || (binding.value.term != ''
+			&& g.escaped_terms[binding.value.term])) && binding_name !in changed {
+			g.check_local_effect(node)!
+			changed << binding_name
+			if binding.value.typ in [.array, .text] && binding.value.fixed_length < 0 {
+				keep[binding_name] = !g.escaped_header(binding_name)
+			}
+		}
+	}
 	if receives_opaque || writes_references {
 		// Every reference target and exposed local may alias what the callee
 		// writes: references to one local, `mut` parameters behind opaque
@@ -650,6 +695,8 @@ fn (mut g Generator) havoc_written(node &flat.Node, written []string, keep_lengt
 				if target.typ == .array && target.fixed_length < 0 {
 					keep[exposed] = !g.escaped_header(exposed)
 				}
+				// Writes through `s.str` change bytes, never the length.
+				if target.typ == .text { keep[exposed] = !g.escaped_header(exposed) }
 			}
 		}
 	}

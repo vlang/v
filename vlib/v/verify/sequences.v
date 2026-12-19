@@ -126,6 +126,9 @@ fn (mut g Generator) selector(node &flat.Node, mut state State) !Value {
 		return g.opaque_selector(node, owner, mut state)
 	}
 	value := g.expression(g.a.child(node, 0), mut state)!
+	if (node.value == 'str' && value.typ == .text) || (node.value == 'data' && value.typ == .array) {
+		return g.raw_pointer(node, value, state)
+	}
 	if value.typ == .reference {
 		target := g.dereference(node, value, state)!
 		if target.typ != .record { return g.failure(node, 'expected a struct reference') }
